@@ -16,7 +16,7 @@ Group related synchronous edits in one `do` request with up to 500 actions. This
    {"do": "add_region", "track": "pad", "at": "17", "length": "1 bar", "notes": [["17.1", "4 beats", "C3", 80]]}]}
 ```
 
-- **A synchronous request that changes the project gets one row in history.** It names the agent and the person who granted access. That person can undo the step separately in the history window. The agent can undo it too. The person’s ⌘Z skips agent edits so they can undo their own playing safely. See [Undo and history](../features/collaboration.md#undo-and-history). If any action fails, the whole request fails.
+- **A synchronous request that changes the project gets one row in history.** It names the agent and the person who granted access. That person can undo the step separately in the history window. The agent can undo it too. The person’s ⌘Z skips agent edits so they can undo their own playing safely. See [Undo and history](../features/collaboration.md#undo-and-history). If any action fails, the whole request fails. Only the [actions that prepare a recording](editing.md#edit-several-channel-strips-at-once) at its end are different.
 - Later actions can use objects that earlier actions create. Use `as` to give an object a name for this request. The name must contain more than whitespace. You can’t use an assigned lowercase ID. Moss also reserves `all`, `selected`, `next`, `off`, `No Output` and `Stereo Out` in any combination of upper and lower case. If you misspell an argument, the error lists the available fields.
 - Moss reads before it writes. It runs slow tasks such as finding transients and measuring loudness in the background, then applies the edits together. If someone edits the project while you wait, Moss uses the updated project.
 - If the request is too large to sync in one go, Moss rejects it and explains how to split it up.
@@ -31,6 +31,7 @@ Use a fresh ID to rerun a failed or cancelled job. Moss doesn’t reserve an ID 
 | | How to specify it |
 | --- | --- |
 | Tracks, regions, plug-ins and buses | Use short IDs such as `t3`, `r12` and `s5`. Sends use `b1`, markers `m1`, arrangement sections `a1`, chords `h1`, groups `g1` and zones `z1`. Moss assigns IDs on first mention. All connections share them while the project stays open. IDs are lowercase. `A1` is a name. Moss checks tracks, regions, markers, sections and groups for name conflicts. If an ID exactly matches the name of another object of the same kind, Moss rejects the action and lists both IDs. After deletion or undo, a missing ID gives an error. Moss never falls back to a name. Restore the object and the ID works again. You can also name tracks, sections and markers. Use IDs for duplicate names |
+| Project audio file | Give `add_audio` the `recording` ID from [read audio](reading.md#project-audio). Files can have the same name |
 | Position | Use bar.beat.sixteenth.tick, as in `"17"`, `"17.3"` or `"17.3.2.120"`. Ticks can include fractions, as in `"1.4.4.240.9375"`. Reads preserve fractions. Writes round to the nearest 1/16 tick. Beats, sixteenths and ticks start at 1 and must fit in the bar, beat and sixteenth respectively. Ticks must be below 241. In 4/4, write `2` for the next bar. `1.5` is invalid |
 | Length | Use `"2 bars"`, `"3 beats"`, `"1/16"`, `"1/8T"`, `"1/4."` or `"30 ms"`. Moss reports whole bars only when both ends fall on bar lines. Fractional ticks work too. Moss converts milliseconds from the start of the interval, following tempo changes along the way. A `grid` accepts only note values, beats, bars and ticks. In `move_regions`, `change_notes`, `flex_marker` and `move_pitch_notes`, a negative `by` such as `"-30 ms"` counts back from the original position |
 | Pitch | Use `"C3"` for middle C, as in Logic Pro, or a number from 0 to 127 |
@@ -41,7 +42,7 @@ Use list numbers for notes, takes, comps, transients and Flex Pitch notes. Each 
 
 If you haven’t read that list for a region, Moss uses the order at the start of the request. Earlier actions in the request can’t shift later numbers. If an item is gone, Moss rejects the request and names the person who deleted it if that information is available. It accepts an unseen number only if every item you saw is still in place. Otherwise, read the list again.
 
-If two reads disagree on the numbering, the new numbers replace the old ones. Each connection remembers up to 50,000 entries. Moss forgets the least recently used lists first. Read those lists again. After reconnecting under the same agent name, reread any lists the earlier connection used. Short IDs still work while the project stays open.
+If two reads disagree on the numbering, the new numbers replace the old ones. Each connection remembers up to 50,000 entries. Moss forgets the least recently used lists first. Read those lists again. After reconnecting under the same agent name, reread any lists the earlier connection used. Short IDs still work while the project stays open. When the person opens [another alternative](mcp.md#when-the-person-opens-another-alternative), the numbers no longer count, but short IDs do.
 
 A region matches a range if its right edge falls after `from` and its left edge falls before `to`. Include loops and muted regions. Ignore tails beyond the edges.
 
@@ -64,6 +65,8 @@ The same Rust types define action arguments and descriptions. Use `find_actions`
 
 ## Background jobs
 
-Send a separate request for each bounce, import (including sample files), slice to Sampler, normalization, export or measurement. Use the returned `job` number to [check or cancel the job](mcp.md#check-or-cancel-a-job). When `finished` is true, read `result` or `error`. You can read the last 100 completed results again. Moss applies imports, sampling operations, normalization and bounces in place only when they finish. It uses the original agent and label.
+Send a separate request for each bounce, freeze, import (including sample files), slice to Sampler, normalization, export, measurement or template. Also send [`join_regions`](editing.md#regions) alone without `as` when it makes a new recording. Always send [`flatten_takes` with `merge:true`](editing.md#takes-and-comps) alone, even for a whole take that finishes at once.
+
+If you get a `job` number, use it to [check or cancel the job](mcp.md#check-or-cancel-a-job). When `finished` is true, read `result` or `error`. You can read the last 100 completed results again. Moss applies job edits only when they finish. It uses the original agent and label.
 
 For jobs that edit the project, find the step number in `result.step`. See [Files and measurements](editing.md#files-and-measurements) for arguments.

@@ -3,6 +3,8 @@
 //! every section another key signature, so it is known which one is gone, plays twice or
 //! stands in the wrong section.
 
+mod places;
+
 use std::collections::BTreeSet;
 
 use super::*;
@@ -69,6 +71,8 @@ struct Partners {
     /// Whether the song has keys and chords, and whether they undo anything. Without this
     /// a seed does what it has always done.
     harmony: bool,
+    /// Where recordings are heard, if they do more than the others.
+    places: Option<places::Places>,
 }
 
 impl Partners {
@@ -132,6 +136,7 @@ impl Partners {
             deletes: seed.is_multiple_of(2),
             resizes: seed.is_multiple_of(5),
             harmony,
+            places: None,
         };
         partners.everybody();
         // Some clocks are ahead.
@@ -159,7 +164,8 @@ impl Partners {
         let was_recording = records[who];
         if self.below(4) == 0 {
             if was_recording {
-                self.land(who);
+                self.watch(who, |it| it.land(who));
+                self.cross(who);
             }
             self.records.as_mut().unwrap()[who] = !was_recording;
             return true;
@@ -169,12 +175,13 @@ impl Partners {
 
     /// What was played goes into the regions that are there now.
     fn land(&mut self, who: usize) {
-        let start = self.below(4 * PARTS) as Ticks * BAR + 2 * BEAT;
+        let bars = if self.are_near() { 8 } else { 4 * PARTS };
+        let start = self.below(bars) as Ticks * BAR + 2 * BEAT;
         let number = self.played.len() + self.sung.len();
         let tracks = self.editors[who].project().tracks_in_order().into_iter();
         let mut keys = tracks.filter(|track| track.kind == TrackKind::Instrument);
         let track = keys.next().unwrap().id;
-        let is_sung = self.below(2) == 0;
+        let is_sung = self.below(if self.are_near() { 4 } else { 2 }) == 0;
         let e = &mut self.editors[who];
         if is_sung {
             let file = hash(100 + number as u8);
@@ -191,16 +198,21 @@ impl Partners {
             e.record_takes(self.audio, &new, "Take").unwrap();
             self.sung.push(file);
         } else {
-            let key = 127 - number as u8;
             let under = e.project().clips_on(track);
             let under = under.filter(|clip| clip.start <= start && start + BEAT <= clip.end());
             let into = under.max_by_key(|clip| (clip.start, clip.id));
             let into = into.map(|clip| clip.id);
-            let notes = [note(start, BEAT / 2, key)];
-            e.record_midi(track, into, start, start + BEAT, &notes, &[])
-                .unwrap();
-            self.played.push(key);
+            self.play(who, track, into, start);
         }
+    }
+
+    fn play(&mut self, who: usize, track: TrackId, into: Option<ClipId>, start: Ticks) {
+        let key = 127 - (self.played.len() + self.sung.len()) as u8;
+        let notes = [note(start, BEAT / 2, key)];
+        self.editors[who]
+            .record_midi(track, into, start, start + BEAT, &notes, &[])
+            .unwrap();
+        self.played.push(key);
     }
 
     fn below(&mut self, n: usize) -> usize {
@@ -233,6 +245,9 @@ impl Partners {
         if self.harmony {
             (kinds, chord) = (19, self.pick(&chords));
             start = self.pick(&starts).unwrap_or(0);
+        }
+        if let Some(kind) = self.more(number) {
+            return self.do_more(who, kind);
         }
         if number % kinds < 3 {
             // Takes everything with it that stands in the section.
@@ -373,8 +388,10 @@ impl Partners {
     fn connect(&mut self, who: usize, all: bool) {
         let gets = all || self.below(4) > 0;
         let some = self.below(6);
+        let mut unsent = self.unsent_of(who);
+        unsent.retain(|change| self.server.iter().all(|other| other.id != change.id));
         let e = &mut self.editors[who];
-        for change in e.take_outgoing() {
+        for change in unsent.into_iter().chain(e.take_outgoing()) {
             self.server
                 .push(Change::from_bytes(&change.to_bytes()).unwrap());
         }
@@ -397,7 +414,7 @@ impl Partners {
         for who in 0..self.editors.len() {
             if self.is_recording(who) {
                 self.connect(who, true);
-                self.land(who);
+                self.watch(who, |it| it.land(who));
                 self.records.as_mut().unwrap()[who] = false;
             }
         }
@@ -865,16 +882,19 @@ impl Partners {
     }
 }
 
-/// `MOSS_PARTNERS` is the number of seeds, and `MOSS_PARTNERS_FROM` the first one. Returns
-/// how many there were, in how many something was taken back, and how many were checked
-/// completely.
+/// `MOSS_PARTNERS` is the number of seeds, and `MOSS_PARTNERS_FROM` the first one.
+fn seeds(count: u64) -> std::ops::Range<u64> {
+    let number = |name| std::env::var(name).ok()?.parse().ok();
+    let first = number("MOSS_PARTNERS_FROM").unwrap_or(0);
+    first..first + number("MOSS_PARTNERS").unwrap_or(count)
+}
+
+/// Returns how many songs there were, in how many something was taken back, and how many
+/// were checked completely.
 fn try_songs(song: fn(u64) -> Partners) -> (usize, usize, usize) {
-    let seeds = std::env::var("MOSS_PARTNERS").ok();
-    let seeds = seeds.and_then(|text| text.parse().ok()).unwrap_or(300);
+    let seeds = seeds(300);
     let (mut crossed, mut clean) = (0, 0);
-    let first = std::env::var("MOSS_PARTNERS_FROM").ok();
-    let first = first.and_then(|text| text.parse().ok()).unwrap_or(0);
-    for seed in first..first + seeds {
+    for seed in seeds.clone() {
         song(seed).restore_in_section(seed);
         let mut partners = song(seed);
         let run = std::panic::AssertUnwindSafe(|| partners.run());
@@ -886,7 +906,7 @@ fn try_songs(song: fn(u64) -> Partners) -> (usize, usize, usize) {
         crossed += usize::from(told.contains(&Outcome::TakenBack));
         clean += usize::from(!told.contains(&Outcome::Both) && !told.contains(&Outcome::Moved));
     }
-    (seeds as usize, crossed, clean)
+    (seeds.count(), crossed, clean)
 }
 
 #[test]
@@ -1029,4 +1049,57 @@ fn joining_in_opposite_orders_does_not_double_the_music() {
 #[test]
 fn a_later_cut_shows_the_notes_of_both_joins() {
     Partners::new(334351).run();
+}
+
+/// In about one in 110,000 songs of three people and one in 300,000 of two, a region
+/// ends in another section, a note plays twice or an added note is gone. Everybody still
+/// gets the same song. Rules that repaired these songs lost recordings or changed finished
+/// songs elsewhere.
+#[test]
+#[ignore = "known misplaced regions, missing and doubled notes"]
+fn still_in_another_section_or_twice() {
+    let plain: fn(u64) -> Partners = Partners::new;
+    let songs = [
+        // A late take-back leaves notes in another section.
+        (plain, &[20077449, 20096807, 30054503, 20189817][..]),
+        (Partners::who_record, &[30116163]),
+        // Only one half moved, but the join took both along.
+        (plain, &[30108721]),
+        // A repeated cut leaves note 17 in another section.
+        (plain, &[10166242]),
+        // Two made the same join. One move was missed, or repeated so that note 10
+        // starts before the song and is no longer heard.
+        (plain, &[40058848, 40091291]),
+        // Other misplaced notes, with and without recordings or chords.
+        (plain, &[40265478, 500014438]),
+        (Partners::who_record, &[5075559]),
+        (Partners::with_harmony, &[530024742]),
+        // The old region comes back beside the one made for the recording.
+        (Partners::who_record, &[20177196, 30087714, 20307130]),
+        // The same recording in two joins or in two regions made for it.
+        (Partners::who_record, &[1961922, 40383294, 2492294]),
+        // Undoing a join doubles note 4.
+        (Partners::with_harmony, &[40191526]),
+        // From 1,800,000 more songs: notes in another section.
+        (
+            plain,
+            &[900096218, 900473021, 900511802, 900517433, 900553317],
+        ),
+        (
+            Partners::with_harmony,
+            &[900049612, 900100452, 900298692, 900356206],
+        ),
+        (Partners::who_record, &[900118192]),
+        // The added note 21 is gone, and nobody was told.
+        (plain, &[900169591]),
+    ];
+    let mut wrong = Vec::new();
+    for (song, seeds) in songs {
+        for &seed in seeds {
+            if std::panic::catch_unwind(|| song(seed).run()).is_err() {
+                wrong.push(seed);
+            }
+        }
+    }
+    assert_eq!(wrong, []);
 }

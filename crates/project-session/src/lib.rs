@@ -23,12 +23,14 @@ mod effects;
 mod voice_chat;
 pub use effects::{
     midi_parameters, parameter as built_in_parameter, parameters as built_in_parameters,
+    standing_at,
 };
 pub use moss_project_model::MidiEffect;
 mod error;
 mod midi_files;
 pub use midi_files::MidiPreview;
 mod playback_plan;
+mod plugin_favorites;
 mod plugin_ownership;
 mod profile;
 mod recording;
@@ -36,6 +38,8 @@ mod session;
 mod sharing;
 mod sounds;
 mod state;
+mod take_audition;
+mod templates;
 mod transport;
 mod wording;
 
@@ -43,22 +47,28 @@ pub use automation::{AutomationMode, Movable, parameter_title};
 pub use error::SessionError;
 pub use moss_instruments::{Instrument, PADS};
 pub use playback_plan::RegionSound;
+pub use plugin_favorites::{FavoritesFile, PluginFavorites, PluginGroup, catalog_key};
 pub use profile::{Profile, SavedServer};
-pub use recording::{
-    InterruptedRecording, Keyboards, LiveEvent, MONITORING_NOTICE, PreviousPass, RecordingPreview,
-};
-pub use session::{AgentEdit, Session, StackView};
+pub use recording::{InterruptedRecording, Keyboards, LiveEvent, PreviousPass, RecordingPreview};
+pub use session::{AgentEdit, Session, StackView, TrackSetup, TracksToAdd};
 pub use sharing::{
-    FollowState, PersonState, PreparedJoin, ShareTarget, SharedCopy, SharingState, SharingStatus,
+    FollowState, Others, PersonState, PreparedJoin, Sent, ShareTarget, SharedCopy, SharingState,
+    SharingStatus,
 };
 pub use sounds::{
     Analysis, BounceRange, BounceResult, BounceSource, BuildWait, Destination, ExportOptions,
-    FileImport, FileState, FilesPerBounce, GainMethod, GainProcess, GainTarget, InPlaceOptions,
-    JobId, Late, LevelResult, LoadedPlugin, Meter as LevelMeter, Normalize, Pitches, PluginHost,
-    RegionLevels, RenderOptions, Reply, SampleTarget, SliceAt, SliceBy, SlotState, SlotStatus,
-    SourceAction, SystemPlugins, UnavailableAudio, has_regions, recorded_tempos, slice_tempo,
+    FileImport, FileOverview, FileState, FilesPerBounce, FreezeState, GainMethod, GainProcess,
+    GainTarget, InPlaceOptions, JobId, Joined, Late, LevelResult, Listening, LoadedPlugin,
+    Meter as LevelMeter, Normalize, Pitches, PluginHost, RegionLevels, RenderOptions, Reply,
+    SampleTarget, SliceAt, SliceBy, SlotState, SlotStatus, SourceAction, SystemPlugins,
+    UnavailableAudio, has_regions, recorded_tempos, slice_tempo,
 };
-pub use state::{Changed, InputMonitoring, Job, JobKind, Output, Preferences, Setup, TrackState};
+pub use state::{
+    Changed, FinishedRecording, InputMonitoring, Job, JobKind, KEYBOARD_TRANSPOSE, Notice, Offer,
+    Output, Preferences, Setup, TrackState, transposed,
+};
+pub use take_audition::AuditionedTake;
+pub use templates::{SavingTemplate, Template, TemplateCopy};
 pub use transport::{Audition, Transport};
 pub use voice_chat::{CallState, CallStatus, Caller, MOST_VOLUME_DB};
 
@@ -69,7 +79,7 @@ pub use moss_audio_engine::{
 pub use moss_effects::{
     Effect, Kind, Meters as EffectMeters, Parameter, Unit, compressor_curve, eq_response,
 };
-pub use moss_media_files::{Format, Peaks};
+pub use moss_media_files::{FileFacts, Format, Peaks};
 pub use moss_midi_input::{InputId, InputInfo, MidiEvent};
 pub use moss_plugin_host::{
     AudioConfig, Health, KeyPress, ParameterEdit, ParameterInfo, PluginError, PluginInfo, TimedEdit,
@@ -87,5 +97,11 @@ pub const MAX_CHANGE: usize = moss_sharing::MAX_CHANGE;
 #[cfg(test)]
 extern crate self as moss_project_session;
 #[cfg(test)]
+#[path = "../../test-support/links.rs"]
+mod links;
+#[cfg(test)]
 #[path = "../tests/support.rs"]
 mod support;
+#[cfg(test)]
+#[path = "../tests/support/server.rs"]
+mod test_server;

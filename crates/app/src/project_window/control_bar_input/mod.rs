@@ -2,6 +2,7 @@
 
 use gpui::{Context, Entity, Focusable, MouseButton, Subscription, Window, div, prelude::*, px};
 use moss_project_model::{ChordId, PointId, Ticks};
+use moss_ui_kit::words::Text;
 
 mod key_and_chord;
 use key_and_chord::Music;
@@ -51,7 +52,7 @@ pub struct ControlBarInput {
     music: Music,
     /// Says so while what this is about is no longer in the song. An undo may
     /// bring it back.
-    gone: Option<&'static str>,
+    gone: Option<Text>,
     previous: gpui::FocusHandle,
     _subscriptions: [Subscription; 2],
 }
@@ -139,7 +140,7 @@ impl ProjectWindow {
         self.check_entry(cx);
         let Some(entry) = &self.entry else { return };
         if let Some(gone) = entry.gone {
-            self.document.update(cx, |w, cx| w.complain(gone, cx));
+            self.document.update(cx, |w, cx| w.complain(gone.0, cx));
             return self.close_entry(window, cx);
         }
         let field = entry.field.clone();
@@ -201,21 +202,22 @@ impl ProjectWindow {
             Subject::Signature { start } => {
                 let bar = self.document.read(cx).project().bars().at(start).index + 1;
                 (
-                    format!("Time Signature at Bar {bar}"),
-                    "Beats per bar, and the note value of a beat: 7/8",
+                    t!("Time Signature at Bar {bar}", bar),
+                    t!("Beats per bar, and the note value of a beat: 7/8"),
                 )
             }
             Subject::Key { start } => {
                 let bar = self.document.read(cx).project().bars().at(start).index + 1;
-                (format!("Key Signature at Bar {bar}"), "")
+                (t!("Key Signature at Bar {bar}", bar), "")
             }
             Subject::Chord { .. } | Subject::After { .. } => {
                 let start = entry.music.chord_start()?;
                 let bars = self.document.read(cx).project().bars();
                 let division = self.timeline.read(cx).grid.division_length();
+                let position = Position::of(start, bars, division);
                 (
-                    format!("Chord at {}", Position::of(start, bars, division)),
-                    "Tab for the next chord, Shift-Tab for the previous one.",
+                    t!("Chord at {position}", position),
+                    t!("Tab for the next chord, Shift-Tab for the previous one."),
                 )
             }
             Subject::Tempo { point } => {
@@ -224,19 +226,22 @@ impl ProjectWindow {
                 let title = match project.tempo_point(point) {
                     Some(it) => {
                         let position = Position::of(it.tick, project.bars(), division);
-                        format!("Tempo from {position}")
+                        t!("Tempo from {position}", position)
                     }
-                    None => "Tempo".to_owned(),
+                    None => t!("Tempo").to_owned(),
                 };
-                (title, "Beats per minute, from 20 to 400")
+                (title, t!("Beats per minute, from 20 to 400"))
             }
             _ => (
-                "Go to Position".to_owned(),
-                "Bar, beat, division and tick, or minutes:seconds",
+                t!("Go to Position").to_owned(),
+                t!("Bar, beat, division and tick, or minutes:seconds"),
             ),
         };
         let (title, hint) = match entry.gone {
-            Some(gone) => (gone.to_owned(), "OK closes this and changes nothing."),
+            Some(gone) => (
+                gone.look_up().to_owned(),
+                t!("OK closes this and changes nothing."),
+            ),
             None => (title, hint),
         };
         let dialog =
@@ -280,10 +285,10 @@ impl ProjectWindow {
                         .flex()
                         .justify_end()
                         .gap_2()
-                        .child(widgets::button("dialog-cancel", "Cancel").on_click(
+                        .child(widgets::button("dialog-cancel", t!("Cancel")).on_click(
                             cx.listener(|this, _, window, cx| this.close_entry(window, cx)),
                         ))
-                        .child(widgets::toggle("dialog-ok", "OK", true).on_click(
+                        .child(widgets::toggle("dialog-ok", t!("OK"), true).on_click(
                             cx.listener(|this, _, window, cx| this.confirm_entry(window, cx)),
                         )),
                 );

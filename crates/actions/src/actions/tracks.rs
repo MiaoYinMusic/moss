@@ -35,6 +35,13 @@ pub(super) const ACTIONS: &[Action] = &[
         GROUP,
         r#"{"tracks":["Clicks"],"first":1}"#,
     ),
+    action::<Monitor>(
+        "monitor_tracks",
+        GROUP,
+        r#"{"tracks":["Clicks"],"on":true}"#,
+    ),
+    action::<Freeze>("freeze_track", GROUP, r#"{"track":"Clicks"}"#),
+    action::<Unfreeze>("unfreeze_track", GROUP, r#"{"track":"Clicks"}"#),
     action::<Output>("add_output_bus", GROUP, r#"{"track":"Organ","all":true}"#),
     action::<RemoveOutput>("remove_output_bus", GROUP, r#"{"track":"Organ"}"#),
     action::<DeleteTrack>("delete_track", GROUP, r#"{"track":"t1"}"#),
@@ -538,6 +545,8 @@ struct CreateStack {
     tracks: Vec<TrackRef>,
     kind: Stack,
     name: Option<String>,
+    /// #RRGGBB or auto.
+    colour: Option<String>,
     r#as: Option<String>,
 }
 impl Act for CreateStack {
@@ -547,9 +556,11 @@ impl Act for CreateStack {
             Stack::Folder => moss_project_model::StackKind::Folder,
             Stack::Summing => moss_project_model::StackKind::Summing,
         };
-        let id =
-            s.editor
-                .create_track_stack(&ids, kind, self.name.as_deref().unwrap_or_default())?;
+        let name = self.name.as_deref().unwrap_or_default();
+        let id = s.editor.create_track_stack(&ids, kind, name)?;
+        if let Some(text) = self.colour {
+            s.editor.set_track_colour(id, colour(&text)?)?;
+        }
         Ok(
             json!({"track":s.made(Thing::Track(id),self.r#as.as_deref())?,"affected":affected(s,&[id])}),
         )
@@ -677,8 +688,9 @@ impl Act for Solo {
 #[doc = concat!(
     "Arm or disarm tracks on this ",
     moss_project_session::computer!(),
-    ". Send alone. Does not start recording."
+    ". Send alone or at the end of a request. Does not start"
 )]
+/// recording.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Arm {
@@ -717,10 +729,91 @@ impl Act for Arm {
 }
 
 #[doc = concat!(
+    "Let the person hear the inputs of audio tracks on this ",
+    moss_project_session::computer!(),
+    ", or stop that. Send alone or"
+)]
+/// at the end of a request.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Monitor {
+    #[schemars(length(min = 1))]
+    tracks: Vec<TrackRef>,
+    on: bool,
+}
+
+impl Act for Monitor {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
+        let tracks = audio_tracks(s, &self.tracks)?;
+        *s.work = Some(crate::jobs::Work::Local(
+            tracks,
+            crate::jobs::Local::Monitor(self.on),
+        ));
+        Ok(json!({"local":true}))
+    }
+}
+
+/// Let tracks play a file of their sound in front of the fader, so that their plug-ins need
+#[doc = concat!(
+    "no processor on this ",
+    moss_project_session::computer!(),
+    ". For a stack, freeze the tracks in it. Fader, pan, mute, solo and"
+)]
+/// sends stay live. Everything else of a frozen track refuses edits until unfreeze_track.
+/// Send alone and poll job.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Freeze {
+    track: Option<TrackRef>,
+    #[schemars(length(min = 1))]
+    tracks: Option<Vec<TrackRef>>,
+}
+
+impl Act for Freeze {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
+        let tracks = s.targets(self.track, self.tracks)?;
+        *s.work = Some(crate::jobs::Work::Freeze(tracks));
+        Ok(json!({"local":true}))
+    }
+}
+
+#[doc = concat!(
+    "Delete the files of frozen tracks on this ",
+    moss_project_session::computer!(),
+    ", so that they play live and can be edited"
+)]
+/// again. For a stack, unfreeze the tracks in it. Send alone, before the edits.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Unfreeze {
+    track: Option<TrackRef>,
+    #[schemars(length(min = 1))]
+    tracks: Option<Vec<TrackRef>>,
+}
+
+impl Act for Unfreeze {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
+        let tracks = s.targets(self.track, self.tracks)?;
+        *s.work = Some(crate::jobs::Work::Unfreeze(tracks));
+        Ok(json!({"local":true}))
+    }
+}
+
+fn audio_tracks(s: &mut ActionContext, tracks: &[TrackRef]) -> Result<Vec<TrackId>, Problem> {
+    let tracks = s.tracks(tracks)?;
+    let is_audio = |&id| (s.project().track(id)).is_some_and(|t| t.kind == TrackKind::Audio);
+    if !tracks.iter().all(is_audio) {
+        return Err(Problem::new("Choose only audio tracks for inputs."));
+    }
+    Ok(tracks)
+}
+
+#[doc = concat!(
     "Assign consecutive audio inputs in track order on this ",
     moss_project_session::computer!(),
-    ". Send alone."
+    ". Send alone or at the end of"
 )]
+/// a request.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Inputs {
@@ -736,14 +829,7 @@ struct Inputs {
 
 impl Act for Inputs {
     fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
-        let tracks = s.tracks(&self.tracks)?;
-        if tracks.iter().any(|&id| {
-            s.project()
-                .track(id)
-                .is_none_or(|t| t.kind != TrackKind::Audio)
-        }) {
-            return Err(Problem::new("Choose only audio tracks for inputs."));
-        }
+        let tracks = audio_tracks(s, &self.tracks)?;
         let first = self
             .first
             .checked_sub(1)

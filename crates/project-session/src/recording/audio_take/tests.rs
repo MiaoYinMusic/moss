@@ -68,8 +68,8 @@ fn the_new_recording_is_heard_where_it_covers_old_ones() {
     let before = add_old(&mut editor, track, 0, 2);
     let inside = add_old(&mut editor, track, 2 * BAR, 1);
     let beyond = add_old(&mut editor, track, 3 * BAR, 4);
-    let is_there = land(&mut editor, &written(track, BAR, 4 * BAR_FRAMES));
-    assert!(is_there.unwrap());
+    let clips = land(&mut editor, &written(track, BAR, 4 * BAR_FRAMES));
+    assert!(!clips.unwrap().is_empty());
     let expected = [
         (0, BAR, false),
         (BAR, 5 * BAR, true),
@@ -95,6 +95,169 @@ fn stopping_a_little_late_does_not_cut_the_next_region() {
     assert_eq!(clip(&editor, next).length, 2 * BAR);
     let expected = [(0, 2 * BAR, true), (2 * BAR, 4 * BAR, false)];
     assert_eq!(heard(&editor, track), expected);
+}
+
+#[test]
+fn the_punch_end_is_deliberate_even_just_inside_the_next_region() {
+    use moss_project_model::OverlappingAudio;
+
+    for mode in OverlappingAudio::ALL {
+        let (mut editor, track) = editor();
+        let old = add_old(&mut editor, track, BAR, 2);
+        let end = BAR + BAR / 4;
+        let mut take = written(track, 0, 2 * BAR_FRAMES);
+        take.facts.punch = Some(Punch {
+            left: 0,
+            right: end,
+        });
+        take.facts.overlapping = mode;
+        land(&mut editor, &take).unwrap();
+        let region = clip(&editor, old);
+        let expected = [(0, end, true), (end, 3 * BAR, false)];
+        assert_eq!(heard(&editor, track), expected);
+        match mode {
+            OverlappingAudio::TakeFolder => {
+                assert_eq!(editor.project().takes_of(&region).unwrap().takes.len(), 2);
+                assert_eq!(editor.project().clips_on(track).count(), 1);
+            }
+            OverlappingAudio::NewRegion => {
+                assert!(region.chosen.is_none());
+                assert_eq!(region.start, BAR);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_cycle_jump_inside_the_punch_also_sets_an_exact_end() {
+    let (mut editor, track) = editor();
+    add_old(&mut editor, track, BAR, 2);
+    let end = BAR + BAR / 4;
+    let mut take = written(track, 0, BAR_FRAMES * 5 / 4);
+    // It was longer when the recording began.
+    take.facts.cycle = Some((0, 2 * BAR));
+    take.facts.punch = Some(Punch {
+        left: 0,
+        right: 2 * BAR,
+    });
+    let jump = Segment {
+        frame: BAR_FRAMES * 5 / 4,
+        tick: 0.,
+        pass: 1,
+        ..take.facts.segments[0]
+    };
+    take.facts.segments.push(jump);
+    land(&mut editor, &take).unwrap();
+    assert_eq!(
+        heard(&editor, track),
+        [(0, end, true), (end, 3 * BAR, false)]
+    );
+}
+
+#[test]
+fn stopping_behind_the_end_of_an_older_cycle_is_still_stopping_late() {
+    let (mut editor, track) = editor();
+    let next = add_old(&mut editor, track, BAR, 2);
+    let mut take = written(track, 0, BAR_FRAMES * 5 / 4);
+    take.facts.cycle = Some((0, BAR));
+    take.facts.punch = Some(Punch {
+        left: 0,
+        right: 2 * BAR,
+    });
+    let found = land(&mut editor, &take).unwrap();
+    assert!(!found.contains(&next));
+    assert_eq!(
+        heard(&editor, track),
+        [(0, BAR, true), (BAR, 3 * BAR, false)]
+    );
+}
+
+#[test]
+fn only_the_punch_and_its_crossfades_go_into_the_file() {
+    let punch = Punch {
+        left: 30,
+        right: 40,
+    };
+    let segment = |frame, tick, pass| Segment {
+        frame,
+        tick,
+        ticks_per_frame: 1.0,
+        pass,
+    };
+    let first = segment(0, 0.25, 0);
+    let mut facts = Facts::of_lost_file(100.0, Bpm::default());
+    facts.from = punch.left;
+    let still = Segment {
+        ticks_per_frame: 0.0,
+        ..segment(45, 35.0, 0)
+    };
+    let tail = |frame, pass| Segment {
+        ticks_per_frame: 1e-9,
+        ..segment(frame, 20.0, pass)
+    };
+    // At 100 Hz there are two frames on each side.
+    for (segments, raw, expected) in [
+        (vec![], 0..50, vec![]),
+        (vec![first], 0..28, vec![]),
+        (
+            vec![first],
+            0..50,
+            vec![(28..42, Some(segment(7, 28.25, 0)))],
+        ),
+        (vec![first], 35..50, vec![(35..42, None)]),
+        (vec![first], 42..50, vec![]),
+        // The tail and the lead-in touch, or overlap.
+        (
+            vec![first, segment(40, 26.0, 1)],
+            40..60,
+            vec![(40..56, Some(segment(7, 26.0, 1)))],
+        ),
+        (
+            vec![first, segment(40, 27.0, 1)],
+            40..60,
+            vec![(40..55, Some(segment(7, 27.0, 1)))],
+        ),
+        (vec![segment(12, 35.0, 0)], 0..10, vec![]),
+        (
+            vec![segment(12, 35.0, 0)],
+            0..16,
+            vec![(12..16, Some(segment(7, 35.0, 0)))],
+        ),
+        (
+            vec![
+                first,
+                segment(32, 31.5, 0),
+                still,
+                segment(50, 50.0, 1),
+                segment(70, 20.0, 2),
+            ],
+            20..90,
+            vec![
+                (28..32, Some(segment(7, 28.25, 0))),
+                (32..43, Some(segment(11, 31.5, 0))),
+                (70..72, Some(tail(22, 2))),
+                (78..90, Some(segment(24, 28.0, 2))),
+            ],
+        ),
+    ] {
+        assert_eq!(parts(&segments, raw.clone(), 7, punch, &facts), expected);
+        let mut file = 7;
+        for frame in raw {
+            let one = parts(&segments, frame..frame + 1, file, punch, &facts);
+            let kept = expected.iter().find(|(range, _)| range.contains(&frame));
+            if let Some((range, beginning)) = kept {
+                let start = if frame == range.start {
+                    *beginning
+                } else {
+                    None
+                };
+                assert_eq!(one, [(frame..frame + 1, start)]);
+                file += 1;
+            } else {
+                assert!(one.is_empty());
+            }
+        }
+    }
 }
 
 #[test]
@@ -154,7 +317,7 @@ fn a_file_without_music_changes_nothing() {
     let mut written = written(track, BAR, BAR_FRAMES / 2);
     // Only half of the count-in.
     written.facts.segments[0].tick = 0.0;
-    assert!(!land(&mut editor, &written).unwrap());
+    assert_eq!(land(&mut editor, &written).unwrap(), []);
     assert_eq!(editor.project().clips_on(track).count(), 0);
 }
 
@@ -348,7 +511,7 @@ fn a_take_shorter_than_one_tick_after_a_tempo_change_is_empty() {
     let (mut editor, track) = editor();
     let take = written(track, 0, 30);
     editor.set_bpm(Bpm::new(60.0).unwrap()).unwrap();
-    assert!(!land(&mut editor, &take).unwrap());
+    assert_eq!(land(&mut editor, &take).unwrap(), []);
     assert!(editor.project().clips().next().is_none());
 }
 
@@ -358,7 +521,7 @@ fn a_count_in_before_bar_one_is_kept_out_of_the_comp() {
     add_old(&mut editor, track, 0, 2);
     let mut take = written(track, 0, 2 * BAR_FRAMES);
     take.facts.segments[0].tick = -BAR as f64;
-    assert!(land(&mut editor, &take).unwrap());
+    assert!(!land(&mut editor, &take).unwrap().is_empty());
     let spans = editor.project().audio_spans(track);
     assert_eq!(
         (spans[0].start, spans[0].end, spans[0].first_frame),
@@ -373,7 +536,9 @@ fn recording_notes_never_follow_a_stale_link() {
     let path = folder.path().join("voice.caf");
     let outside = folder.path().join("private");
     fs::write(&outside, "unchanged").unwrap();
-    std::os::unix::fs::symlink(&outside, path.with_extension("new")).unwrap();
+    if !crate::links::symlink(&outside, &path.with_extension("new")) {
+        return;
+    }
     let facts = Facts::of_lost_file(48_000.0, Bpm::default());
     write_note(&path, &facts).unwrap();
     assert_eq!(fs::read(outside).unwrap(), b"unchanged");

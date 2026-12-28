@@ -346,8 +346,10 @@ impl Editor {
     /// Gives buses or the main output a row in the tracks area, or takes it away.
     /// Their curves of automation are there.
     pub fn show_in_tracks(&mut self, tracks: &[TrackId], shown: bool) -> Result<(), EditError> {
-        let verb = if shown { "Show" } else { "Hide" };
-        let label = title(verb, tracks.len(), "Track");
+        let label = match shown {
+            true => title(tracks.len(), "Show Track", "Show {n} Tracks"),
+            false => title(tracks.len(), "Hide Track", "Hide {n} Tracks"),
+        };
         self.edit(ChangeKind::Edit, &label, |editor| {
             for track in tracks {
                 if editor.find_track(*track)?.kind.has_clips()

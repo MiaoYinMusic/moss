@@ -5,10 +5,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::*;
-use crate::{EditError, FolderError, InputChannels, UndoScope};
+use crate::project_file::links::symlink;
+use crate::{EditError, FolderError, InputChannels, ProjectFolder, Snapshot, UndoScope};
 
 /// A folder of its own for each test, removed at the end.
-pub(super) struct Scratch(PathBuf);
+pub(super) struct Scratch(pub PathBuf);
 
 impl Scratch {
     pub fn new(name: &str) -> Self {
@@ -183,6 +184,73 @@ fn a_damaged_end_is_cut_off_and_kept() {
     }
 }
 
+/// Names, lengths and times.
+fn listing(folder: &Path) -> Vec<(std::ffi::OsString, u64, std::time::SystemTime)> {
+    let entry = |entry: std::io::Result<fs::DirEntry>| {
+        let entry = entry.unwrap();
+        let meta = entry.metadata().unwrap();
+        (entry.file_name(), meta.len(), meta.modified().unwrap())
+    };
+    let mut all: Vec<_> = fs::read_dir(folder).unwrap().map(entry).collect();
+    all.sort();
+    all
+}
+
+#[test]
+fn a_glance_leaves_a_project_as_it_is() {
+    let scratch = Scratch::new("glance");
+    let path = scratch.project();
+    let mut e = Editor::create(&path, person(0)).unwrap();
+    let track = e.synth_track("Organ");
+    e.chords(track, BAR, BAR);
+    e.save().unwrap();
+    // While somebody has it open.
+    let glance = ProjectFolder::glance(&path).unwrap();
+    assert_eq!(&glance.project, e.project());
+    assert_eq!(glance.local.unwrap().person, person(0).id);
+    assert!(!glance.is_damaged);
+    let project = e.project().clone();
+    drop(e);
+    fs::remove_file(path.join("lock")).unwrap();
+    let before = listing(&path);
+    assert_eq!(ProjectFolder::glance(&path).unwrap().project, project);
+    assert_eq!(
+        listing(&path),
+        before,
+        "nothing is written, not even a lock"
+    );
+
+    // As after a crash. What comes before it is what opening it would keep.
+    let log = path.join("changes.log");
+    let whole = fs::read(&log).unwrap();
+    fs::write(&log, &whole[..whole.len() - 5]).unwrap();
+    let before = listing(&path);
+    let glance = ProjectFolder::glance(&path).unwrap();
+    assert_eq!(listing(&path), before, "it is not repaired");
+    assert!(glance.is_damaged);
+    let refused = Snapshot::read(&path, person(1).id).map(drop);
+    assert!(matches!(refused, Err(FolderError::Damaged(_))));
+    let (e, repaired) = Editor::open(&path, person(0)).unwrap();
+    assert!(repaired.is_some());
+    assert_eq!(&glance.project, e.project());
+    drop(e);
+
+    // Settings that cannot be read say nothing about the song.
+    fs::write(path.join("local"), b"?").unwrap();
+    let glance = ProjectFolder::glance(&path).unwrap();
+    assert!(glance.local.is_none() && !glance.is_damaged);
+
+    // A Moss that does not exist yet has written the last change.
+    let (mut e, _) = Editor::open(&path, person(0)).unwrap();
+    e.folder_mut()
+        .unwrap()
+        .append_raw(&[crate::NEWEST_FORMAT + 1, 1]);
+    let newer = ProjectFolder::glance(&path).map(drop);
+    assert!(matches!(newer, Err(FolderError::TooNew)));
+    let nothing = ProjectFolder::glance(&scratch.0).map(drop);
+    assert!(matches!(nothing, Err(FolderError::NotAProject(_))));
+}
+
 #[test]
 fn damaged_local_settings_do_not_lock_anybody_out() {
     let scratch = Scratch::new("local");
@@ -291,11 +359,13 @@ fn copying_refuses_a_link_at_the_destination() {
     let dest = scratch.0.join("copy");
     fs::write(&source, b"music").unwrap();
     fs::write(&target, b"private").unwrap();
-    std::os::unix::fs::symlink(&target, &dest).unwrap();
-    assert!(crate::project_file::copy(&source, &dest).is_err());
-    assert_eq!(fs::read(&target).unwrap(), b"private");
-    assert_eq!(fs::read_link(&dest).unwrap(), target);
-    fs::remove_file(&dest).unwrap();
+    if symlink(&target, &dest) {
+        assert!(crate::project_file::copy(&source, &dest).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"private");
+        assert!(dest.is_symlink());
+        assert_eq!(dest.canonicalize().unwrap(), target.canonicalize().unwrap());
+        fs::remove_file(&dest).unwrap();
+    }
     fs::hard_link(&target, &dest).unwrap();
     assert!(crate::project_file::copy(&source, &dest).is_err());
     assert_eq!(fs::read(&target).unwrap(), b"private");
@@ -332,6 +402,90 @@ fn save_as_keeps_a_sparse_recording_sparse() {
 }
 
 #[test]
+fn the_folder_says_what_no_server_has_confirmed() {
+    let scratch = Scratch::new("confirmed");
+    let path = scratch.project();
+    let confirmed = || ProjectFolder::is_confirmed(&path);
+    let mut e = Editor::create(&path, person(0)).unwrap();
+    e.rename_project("Song").unwrap();
+    assert_eq!(confirmed().unwrap(), None, "nobody has shared it");
+
+    let ids: Vec<_> = e.unsent().map(|change| change.id).collect();
+    for (number, id) in (1..).zip(ids) {
+        assert_ne!(confirmed().unwrap(), Some(true));
+        e.acknowledged(id, number).unwrap();
+    }
+    assert_eq!(confirmed().unwrap(), Some(true));
+    let log = path.join("changes.log");
+    let whole = fs::read(&log).unwrap();
+    e.rename_project("Other").unwrap();
+    assert_eq!(confirmed().unwrap(), Some(false));
+
+    // What a crash has cut off can be a change that nobody has.
+    let more = fs::read(&log).unwrap();
+    fs::write(&log, &more[..whole.len() + 3]).unwrap();
+    assert!(matches!(confirmed(), Err(FolderError::Damaged(_))));
+    fs::write(&log, &whole).unwrap();
+    drop(e);
+    let mut e = open(&path);
+    assert_eq!(confirmed().unwrap(), Some(true));
+    e.leave_server().unwrap();
+    assert_eq!(
+        confirmed().unwrap(),
+        Some(false),
+        "the next one has nothing"
+    );
+}
+
+#[test]
+fn only_a_real_folder_with_a_log_is_a_project() {
+    let scratch = Scratch::new("check");
+    let path = scratch.project();
+    let is_none = |path: &Path| {
+        let is_none = matches!(ProjectFolder::check(path), Err(FolderError::NotAProject(_)));
+        assert!(is_none, "{}", path.display());
+    };
+    is_none(&path);
+    drop(Editor::create(&path, person(0)).unwrap());
+    let before = listing(&path);
+    ProjectFolder::check(&path).unwrap();
+    assert_eq!(listing(&path), before, "nothing is written");
+
+    let link = scratch.0.join("Link.moss");
+    if symlink(&path, &link) {
+        is_none(&link);
+    }
+    let other = scratch.0.join("Other.moss");
+    fs::create_dir(&other).unwrap();
+    is_none(&other);
+    if symlink(&path.join("changes.log"), &other.join("changes.log")) {
+        is_none(&other);
+        fs::remove_file(other.join("changes.log")).unwrap();
+    }
+    for text in ["", "MOSS", "a diary of changes"] {
+        fs::write(other.join("changes.log"), text).unwrap();
+        is_none(&other);
+    }
+}
+
+#[test]
+fn another_project_in_the_same_place_has_another_id() {
+    let scratch = Scratch::new("place");
+    let path = scratch.project();
+    assert!(ProjectFolder::local_id_at(&path).is_err());
+    let mut e = Editor::create(&path, person(0)).unwrap();
+    let id = e.folder().unwrap().local_id().unwrap();
+    e.rename_project("Song").unwrap();
+    drop(e);
+    assert_eq!(ProjectFolder::local_id_at(&path).unwrap(), id);
+    let moved = scratch.0.join("Moved.moss");
+    fs::rename(&path, &moved).unwrap();
+    assert_eq!(ProjectFolder::local_id_at(&moved).unwrap(), id);
+    drop(Editor::create(&path, person(0)).unwrap());
+    assert_ne!(ProjectFolder::local_id_at(&path).unwrap(), id);
+}
+
+#[test]
 fn save_as_makes_a_project_of_its_own() {
     let scratch = Scratch::new("save-as");
     let path = scratch.project();
@@ -362,6 +516,20 @@ fn save_as_makes_a_project_of_its_own() {
     assert_eq!(e.project().name(), "Copy");
     let sound = e.folder().unwrap().files().join("sub/a.caf");
     assert_eq!(fs::read(sound).unwrap(), b"sound");
+}
+
+#[test]
+fn save_as_leaves_out_what_somebody_is_just_writing() {
+    let scratch = Scratch::new("save-as-while-writing");
+    let mut e = Editor::create(&scratch.project(), person(0)).unwrap();
+    let files = e.folder().unwrap().files();
+    for name in ["take.caf", ".moss-1-2.tmp", ".moss-lock"] {
+        fs::write(files.join(name), b"sound").unwrap();
+    }
+    e.save_as(&scratch.0.join("Copy.moss")).unwrap();
+    let copied = fs::read_dir(e.folder().unwrap().files()).unwrap();
+    let copied: Vec<_> = copied.map(|file| file.unwrap().file_name()).collect();
+    assert_eq!(copied, ["take.caf"]);
 }
 
 #[test]
@@ -533,14 +701,15 @@ fn a_shared_arrangement_survives_reopening_and_an_older_reader() {
 
 #[test]
 fn opening_never_writes_through_metadata_links() {
-    use std::os::unix::fs::{PermissionsExt, symlink};
     let scratch = Scratch::new("metadata-links");
     let path = scratch.project();
     drop(Editor::create(&path, person(0)).unwrap());
     let victim = scratch.0.join("private");
     fs::write(&victim, "untouched").unwrap();
     for name in ["local.new", "local-extra.new", "local-extra"] {
-        symlink(&victim, path.join(name)).unwrap();
+        if !symlink(&victim, &path.join(name)) {
+            return;
+        }
     }
     let mut editor = open(&path);
     editor
@@ -552,8 +721,34 @@ fn opening_never_writes_through_metadata_links() {
     for name in ["local", "local-extra"] {
         let meta = path.join(name).symlink_metadata().unwrap();
         assert!(meta.is_file());
-        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        }
     }
+}
+
+/// Windows marks a folder that has an icon of its own as read-only, and writes into it all the
+/// same.
+#[cfg(windows)]
+#[test]
+fn a_song_in_a_folder_with_an_icon_is_edited_like_any_other() {
+    let scratch = Scratch::new("read-only-folder");
+    let path = scratch.project();
+    let e = Editor::create(&path, person(0)).unwrap();
+    let mark = |path: &Path, read_only| {
+        let mut rights = path.metadata().unwrap().permissions();
+        rights.set_readonly(read_only);
+        fs::set_permissions(path, rights).unwrap();
+    };
+    mark(&path, true);
+    let in_marked_folder = e.can_edit_by_itself();
+    mark(&path, false);
+    mark(&path.join("changes.log"), true);
+    let with_marked_log = e.can_edit_by_itself();
+    mark(&path.join("changes.log"), false);
+    assert_eq!((in_marked_folder, with_marked_log), (true, false));
 }
 
 #[test]
@@ -567,7 +762,45 @@ fn opening_never_repairs_a_linked_log() {
     let mut bytes = fs::read(&victim).unwrap();
     bytes.extend(b"broken");
     fs::write(&victim, &bytes).unwrap();
-    std::os::unix::fs::symlink(&victim, log).unwrap();
+    if !symlink(&victim, &log) {
+        return;
+    }
     assert!(Editor::open(&path, person(1)).is_err());
     assert_eq!(fs::read(victim).unwrap(), bytes);
+}
+
+#[test]
+fn previewing_an_edit_leaves_the_document_history_and_pending_changes_alone() {
+    let scratch = Scratch::new("preview");
+    let path = scratch.project();
+    let mut e = Editor::create(&path, person(0)).unwrap();
+    let track = e.synth_track("Keys");
+    let before = e.project().clone();
+    let document = e.document().clone();
+    let history = e.history().len();
+    e.take_dirty();
+    e.take_outgoing();
+    for fails in [false, true] {
+        let result = e.preview(|editor| {
+            editor.chords(track, 0, BAR);
+            if fails {
+                return Err(EditError::Impossible("no room"));
+            }
+            Ok(())
+        });
+        if fails {
+            assert!(result.is_err());
+        } else {
+            let (project, dirty) = result.unwrap();
+            assert_eq!(project.performance(track).notes.len(), 4);
+            assert_eq!(dirty.tracks, [track].into());
+        }
+        assert_eq!(e.history().len(), history);
+        assert_eq!(e.project(), &before);
+        assert_eq!(e.document(), &document);
+        assert!(e.take_dirty().is_empty());
+        assert!(e.take_outgoing().is_empty());
+    }
+    drop(e);
+    assert_eq!(open(&path).document(), &document);
 }

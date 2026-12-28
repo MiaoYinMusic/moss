@@ -5,9 +5,10 @@ pub(crate) mod timing;
 
 use super::*;
 use crate::wire::{Hello, Reply, Request};
+use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
-use std::io::Write as _;
+use std::io::{Read, Write as _};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -304,7 +305,24 @@ fn raw(addr: SocketAddr) -> TcpStream {
 }
 
 fn reply(socket: &TcpStream) -> Reply {
-    wire::read(socket, wire::FRAME_LIMIT, Instant::now() + LIMIT).unwrap()
+    said(socket)
+}
+
+// What the server says next. When a request comes more than a second after the one before and in
+// two pieces, the server first says that it is alive. That depends on the clock, so no test
+// may count on it or trip over it.
+fn said<T: DeserializeOwned>(mut socket: &TcpStream) -> T {
+    let alive = wire::encode(&Reply::Alive).unwrap();
+    socket.set_read_timeout(Some(LIMIT)).unwrap();
+    loop {
+        let mut size = [0; 4];
+        socket.read_exact(&mut size).unwrap();
+        let mut bytes = vec![0; u32::from_be_bytes(size) as usize];
+        socket.read_exact(&mut bytes).unwrap();
+        if bytes != alive {
+            return wire::decode(&bytes).unwrap();
+        }
+    }
 }
 
 #[test]
@@ -1056,8 +1074,6 @@ fn losing_the_key_file_cannot_give_away_existing_history() {
 #[test]
 fn an_upload_refuses_links_swapped_in_after_the_offer() {
     use crate::transfers::{Job, Transfers};
-    use std::os::unix::fs::symlink;
-
     for replace_folder in [false, true] {
         let temp = Temp::new();
         let folder = temp.0.join("files");
@@ -1081,7 +1097,9 @@ fn an_upload_refuses_links_swapped_in_after_the_offer() {
         let original = if replace_folder { &folder } else { &path };
         let moved = temp.0.join("moved");
         fs::rename(original, &moved).unwrap();
-        symlink(moved, original).unwrap();
+        if !crate::links::symlink(&moved, original) {
+            return;
+        }
         assert!(
             matches!(transfers.request(), Some(Err(Event::FileError { hash: h, .. })) if h == hash)
         );
@@ -1207,6 +1225,35 @@ fn two_uploaders_can_restore_a_deleted_file_for_a_waiting_reader() {
     }
     c.wait(|e| matches!(e, Event::FileReady { .. }));
     assert_eq!(fs::read(temp.0.join(hex(&hash))).unwrap(), bytes);
+}
+
+#[test]
+fn shortened_history_leaves_a_partial_upload_alone() {
+    let temp = Temp::new();
+    let path = temp.0.join("changes");
+    let mut log = change_log::Log::open(&path).unwrap();
+    log.append(&[change(1)]).unwrap();
+    let store = files::Store::new(temp.0.clone(), Arc::default());
+    let audio = vec![7; CHUNK_SIZE + 1];
+    let hash = Sha256::digest(&audio).into();
+    let total = audio.len() as u64;
+    let chunk = &audio[..CHUNK_SIZE];
+    assert!(matches!(
+        store.put(hash, total, 0, chunk.to_vec()).unwrap(),
+        Reply::Resume(_, offset) if offset == CHUNK_SIZE as u64
+    ));
+
+    fs::write(&path, []).unwrap();
+    let error = log.append(&[change(2)]).unwrap_err();
+    assert_eq!(fs::metadata(path).unwrap().len(), 0);
+    let part = temp.0.join(hex(&hash)).with_extension("part");
+    assert_eq!(fs::read(part).unwrap(), chunk);
+    assert_eq!(
+        error.to_string(),
+        "The server is missing part of the project history. Stop using the old invitation. \
+         Compare everyone's edits and check for recordings that haven't arrived before sharing \
+         a verified copy as a new project."
+    );
 }
 
 #[test]
@@ -2123,6 +2170,7 @@ fn an_unread_body_times_out_after_ten_seconds_without_progress() {
     panic!("the peer never stopped accepting data");
 }
 
+#[cfg(unix)]
 #[test]
 fn unlimited_server_skips_unrelated_folders() {
     use std::os::unix::fs::PermissionsExt;
@@ -2239,7 +2287,9 @@ fn cleanup_returns_both_the_file_slot_and_the_bytes() {
     fs::write(&path, vec![1; CHUNK_SIZE]).unwrap();
     space.refresh().unwrap();
     assert!(store.offer(other, 1).is_err());
-    fs::File::open(&path)
+    fs::File::options()
+        .write(true)
+        .open(&path)
         .unwrap()
         .set_modified(std::time::SystemTime::now() - Duration::from_secs(25 * 3600))
         .unwrap();
@@ -3548,8 +3598,7 @@ fn listing_updates_never_reach_a_0_2_2_client() {
     for remote in [true, false] {
         let mut socket = TcpStream::connect(server.address()).unwrap();
         socket.write_all(b"MOSS\0\x02").unwrap();
-        let until = Instant::now() + LIMIT;
-        assert_eq!(wire::read::<u8>(&socket, 1024, until).unwrap(), 15);
+        assert_eq!(said::<u8>(&socket), 15);
         let hello: OldHello = (
             [1; 16],
             [2; 32],
@@ -3559,13 +3608,12 @@ fn listing_updates_never_reach_a_0_2_2_client() {
             None,
         );
         wire::write(&socket, &hello).unwrap();
-        assert_eq!(wire::read::<u8>(&socket, 1024, until).unwrap(), 0);
-        let (tag, people): (u8, Vec<OldPerson>) =
-            wire::read(&socket, wire::FRAME_LIMIT, until).unwrap();
+        assert_eq!(said::<u8>(&socket), 0);
+        let (tag, people): (u8, Vec<OldPerson>) = said(&socket);
         assert_eq!((tag, people.len()), (5, 2));
         let ping = |t0: i64| {
             wire::write(&socket, &(3u8, t0)).unwrap();
-            let (tag, echo, _): (u8, i64, i64) = wire::read(&socket, 128, until).unwrap();
+            let (tag, echo, _): (u8, i64, i64) = said(&socket);
             assert_eq!((tag, echo), (6, t0.abs()));
         };
         ping(if remote { -wire::now() } else { wire::now() });

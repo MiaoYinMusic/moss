@@ -78,3 +78,59 @@ pub(crate) fn message(note: &NoteEvent) -> Option<(u32, u32, u32)> {
         _ => return None,
     })
 }
+
+/// The opposite of [`message`], from any channel. `None` for what no device gets.
+pub(crate) fn event(offset: u32, [status, a, b]: [u8; 3]) -> Option<NoteEvent> {
+    let (a, b) = (a & 127, b & 127);
+    let part = |v: u8| f32::from(v) / 127.;
+    let (key, kind) = match status & 0xf0 {
+        0x90 if b != 0 => (a, NoteKind::On { velocity: part(b) }),
+        0x80 | 0x90 => (a, NoteKind::Off),
+        0xb0 => {
+            let (controller, value) = (a, part(b));
+            (0, NoteKind::Control { controller, value })
+        }
+        0xd0 => (0, NoteKind::Pressure(part(a))),
+        0xe0 => {
+            let bend = u16::from(b) << 7 | u16::from(a);
+            // The same number of steps on each side, so that both ends are reached.
+            let half = if bend < 8192 { 8192. } else { 8191. };
+            (0, NoteKind::PitchBend((f32::from(bend) - 8192.) / half))
+        }
+        _ => return None,
+    };
+    Some(NoteEvent { offset, key, kind })
+}
+
+#[test]
+fn a_message_becomes_the_same_event_again() {
+    let kinds = [
+        (60, NoteKind::On { velocity: 1. }),
+        (127, NoteKind::Off),
+        (0, NoteKind::Pressure(1.)),
+        (0, NoteKind::PitchBend(-1.)),
+        (0, NoteKind::PitchBend(0.)),
+        (0, NoteKind::PitchBend(1.)),
+        (
+            0,
+            NoteKind::Control {
+                controller: 64,
+                value: 0.,
+            },
+        ),
+    ];
+    for (key, kind) in kinds {
+        let original = NoteEvent {
+            offset: 5,
+            key,
+            kind,
+        };
+        let (status, a, b) = message(&original).unwrap();
+        // On channel 4.
+        let bytes = [status as u8 + 3, a as u8, b as u8];
+        assert_eq!(event(5, bytes), Some(original));
+    }
+    // A strike without velocity is a release.
+    assert_eq!(event(0, [0x90, 60, 0]).unwrap().kind, NoteKind::Off);
+    assert_eq!(event(0, [0xc0, 1, 0]), None);
+}

@@ -2,7 +2,7 @@
 //! this Mac.
 
 use gpui::{Pixels, px};
-use moss_project_model::Ticks;
+use moss_project_model::{MAX_TIME, Project, Ticks};
 use serde::{Deserialize, Serialize};
 
 use crate::project_window::control_bar::Display;
@@ -14,7 +14,17 @@ const VERSION: u8 = 1;
 
 pub const INSPECTOR_WIDTH: f32 = 224.0;
 pub const SIDE_WIDTH: f32 = 280.0;
+/// The name of the song and its alternatives. On a Mac, this is the title bar.
+pub const TITLE_ROW_HEIGHT: f32 = 28.0;
+/// The menus, above everything else. Elsewhere they are not in the window.
+#[cfg(target_os = "linux")]
+pub const MENUS_HEIGHT: f32 = crate::app_menu_linux::STRIP_HEIGHT;
+#[cfg(not(target_os = "linux"))]
+pub const MENUS_HEIGHT: f32 = 0.0;
+pub const BELOW_TITLE_ROW: f32 = MENUS_HEIGHT + TITLE_ROW_HEIGHT;
 pub const CONTROL_BAR_HEIGHT: f32 = 56.0;
+/// All of them, one above the other.
+pub const BARS_HEIGHT: f32 = BELOW_TITLE_ROW + CONTROL_BAR_HEIGHT;
 /// The tracks stay at least this high.
 const MIN_TRACKS_HEIGHT: f32 = 160.0;
 const MIN_LOWER_HEIGHT: f32 = 180.0;
@@ -33,16 +43,25 @@ pub enum Side {
     People,
     History,
     Messages,
+    Audio,
 }
 
 impl Side {
-    pub const ALL: [Self; 3] = [Self::People, Self::History, Self::Messages];
+    pub const ALL: [Self; 4] = [Self::Audio, Self::People, Self::History, Self::Messages];
+
+    pub fn width(self) -> f32 {
+        match self {
+            Self::Audio => 360.,
+            _ => SIDE_WIDTH,
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::People => "People",
-            Self::History => "History",
-            Self::Messages => "Messages",
+            Self::Audio => t!("Project Audio"),
+            Self::People => t!("People"),
+            Self::History => t!("History"),
+            Self::Messages => t!("Messages"),
         }
     }
 }
@@ -115,10 +134,17 @@ impl Layout {
 pub struct SavedWindow {
     #[serde(skip)]
     pub stacks: moss_project_session::StackView,
+    /// See [`Self::playhead_in`].
+    #[serde(skip)]
+    pub playhead: Ticks,
     pub layout: Layout,
     pub view: View,
     pub cycle: Option<(Ticks, Ticks)>,
     pub cycle_is_on: bool,
+    #[serde(skip)]
+    pub punch: Option<(Ticks, Ticks)>,
+    #[serde(skip)]
+    pub punch_is_on: bool,
     pub metronome: bool,
     pub master_db: f64,
     pub track: Option<u128>,
@@ -136,13 +162,35 @@ impl SavedWindow {
     }
 
     pub fn with_extra(mut self, extra: &[u8]) -> Self {
-        if let Ok(((automation, globals), rest)) = postcard::take_from_bytes(extra) {
-            self.view.globals = globals;
-            if let Ok((stacks, tail)) = postcard::take_from_bytes(rest) {
-                self.stacks = stacks;
-                self.view.globals.chord = postcard::from_bytes(tail).unwrap_or(true);
-            }
-            self.view.shows_automation = automation;
+        let Ok(((automation, globals), rest)) = postcard::take_from_bytes(extra) else {
+            return self;
+        };
+        self.view.shows_automation = automation;
+        self.view.globals = globals;
+        let Ok((stacks, rest)) = postcard::take_from_bytes(rest) else {
+            return self;
+        };
+        self.stacks = stacks;
+        let Ok((chord, rest)) = postcard::take_from_bytes(rest) else {
+            return self;
+        };
+        self.view.globals.chord = chord;
+        let Ok((playhead, rest)) = postcard::take_from_bytes(rest) else {
+            return self;
+        };
+        self.playhead = playhead;
+        let Ok(((open, last), rest)) = postcard::take_from_bytes(rest) else {
+            return self;
+        };
+        if open {
+            self.layout.side = Some(Side::Audio);
+        }
+        if last {
+            self.layout.last_side = Side::Audio;
+        }
+        if let Ok(((range, on), _)) = postcard::take_from_bytes(rest) {
+            self.punch = range;
+            self.punch_is_on = on;
         }
         self
     }
@@ -150,7 +198,15 @@ impl SavedWindow {
     pub fn write(&self) -> Vec<u8> {
         // Postcard is positional. Adding fields inside View would consume
         // the cycle and everything that follows it in a 0.2.1 window.
-        postcard::to_extend(self, vec![VERSION]).expect("plain values in memory")
+        // 0.2.11 knows only three sides. It ignores the tail of the extra settings.
+        let mut saved = self.clone();
+        if saved.layout.side == Some(Side::Audio) {
+            saved.layout.side = None;
+        }
+        if saved.layout.last_side == Side::Audio {
+            saved.layout.last_side = Side::People;
+        }
+        postcard::to_extend(&saved, vec![VERSION]).expect("plain values in memory")
     }
 
     pub fn write_extra(&self) -> Vec<u8> {
@@ -159,14 +215,121 @@ impl SavedWindow {
             self.view.globals,
             &self.stacks,
             self.view.globals.chord,
+            self.playhead,
+            self.layout.side == Some(Side::Audio),
+            self.layout.last_side == Side::Audio,
+            self.punch,
+            self.punch_is_on,
         ))
-        .expect("only visibility flags")
+        .expect("only plain values")
+    }
+
+    /// Where the playhead stopped. A new song has the window of its template, and begins at
+    /// the first bar.
+    pub fn playhead_in(&self, project: &Project) -> Ticks {
+        match project.clips().next() {
+            Some(_) => self.playhead.clamp(0, MAX_TIME),
+            None => 0,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_audio_is_only_in_the_tail_of_the_window() {
+        #[derive(Deserialize, Serialize, PartialEq, Debug)]
+        enum OldSide {
+            People,
+            History,
+            Messages,
+        }
+        type OldLayout = (
+            bool,
+            Option<Lower>,
+            Option<OldSide>,
+            OldSide,
+            f32,
+            f32,
+            Display,
+        );
+        type OldWindow = (
+            OldLayout,
+            View,
+            Option<(Ticks, Ticks)>,
+            bool,
+            bool,
+            f64,
+            Option<u128>,
+            Option<[f32; 4]>,
+        );
+        type OldExtra = (bool, [bool; 4], moss_project_session::StackView, bool);
+
+        let mut saved = SavedWindow {
+            track: Some(12),
+            bounds: Some([3., 4., 1200., 600.]),
+            playhead: 123_456,
+            ..SavedWindow::default()
+        };
+        saved.view.globals.chord = false;
+        saved.layout.show_side(Side::Audio);
+        for open in [true, false] {
+            let bytes = saved.write();
+            let extra = saved.write_extra();
+            let old: OldWindow = postcard::from_bytes(&bytes[1..]).unwrap();
+            let flags: OldExtra = postcard::from_bytes(&extra).unwrap();
+            assert_eq!(old.0.2, None);
+            assert_eq!(old.0.3, OldSide::People);
+            assert_eq!((old.6, old.7), (saved.track, saved.bounds));
+            assert!(!flags.3);
+            assert_eq!(SavedWindow::read(&bytes).unwrap().with_extra(&extra), saved);
+            assert_eq!(saved.layout.side.is_some(), open);
+
+            let mut old = old;
+            old.0.2 = Some(OldSide::Messages);
+            old.0.3 = OldSide::Messages;
+            let bytes = postcard::to_extend(&old, vec![VERSION]).unwrap();
+            let extra = postcard::to_stdvec(&flags).unwrap();
+            let reopened = SavedWindow::read(&bytes).unwrap().with_extra(&extra);
+            assert_eq!(reopened.layout.side, Some(Side::Messages));
+            assert_eq!(reopened.layout.last_side, Side::Messages);
+            assert!(!reopened.view.globals.chord);
+            assert_eq!(reopened.playhead, 0);
+            saved.layout.toggle_side();
+        }
+    }
+
+    /// Between 0.2.11 and Project Audio the tail ended with the playhead.
+    #[test]
+    fn a_window_without_project_audio_has_its_playhead_and_reads_a_new_one() {
+        use moss_project_session::StackView;
+
+        for side in [Side::Audio, Side::History] {
+            let mut saved = SavedWindow {
+                playhead: 123_456,
+                ..SavedWindow::default()
+            };
+            saved.layout.show_side(Side::Messages);
+            let globals = saved.view.globals;
+            let old = postcard::to_stdvec(&(true, globals, &saved.stacks, false, 654_321_i64));
+            let read = SavedWindow::read(&saved.write()).unwrap();
+            let read = read.with_extra(&old.unwrap());
+            assert_eq!(read.playhead, 654_321);
+            assert_eq!(read.layout, saved.layout);
+
+            saved.layout.show_side(side);
+            // As `with_extra` read it then.
+            let extra = saved.write_extra();
+            type Flags = (bool, [bool; 4]);
+            let (_, rest) = postcard::take_from_bytes::<Flags>(&extra).unwrap();
+            let (stacks, rest) = postcard::take_from_bytes::<StackView>(rest).unwrap();
+            let (chord, rest) = postcard::take_from_bytes::<bool>(rest).unwrap();
+            let playhead: Ticks = postcard::from_bytes(rest).unwrap();
+            assert_eq!((stacks, chord, playhead), (saved.stacks, true, 123_456));
+        }
+    }
 
     #[test]
     fn a_window_from_0_2_1_keeps_its_cycle_and_monitor_level() {
@@ -213,6 +376,8 @@ mod tests {
     #[test]
     fn old_and_new_windows_agree_on_flags_and_stacks() {
         use crate::timeline::global_tracks::GlobalTrack::*;
+        use crate::timeline::global_tracks::Visible;
+        use moss_project_session::StackView;
         type Old = (
             bool,
             [bool; 4],
@@ -235,9 +400,120 @@ mod tests {
             [false, true, false, true, true]
         );
         saved.view.globals.chord = false;
+        let before = saved.clone();
+        saved.punch = Some((100, 500));
+        saved.punch_is_on = true;
+        assert_ne!(saved, before);
+        assert_eq!(saved.write(), before.write());
+        let new = saved.write_extra();
+        assert_eq!(postcard::from_bytes::<Old>(&new).unwrap(), old);
+
+        // The reader in 0.2.10 stops at chord.
+        let ((automation, mut globals), rest) =
+            postcard::take_from_bytes::<(bool, Visible)>(&new).unwrap();
+        let (stacks, tail) = postcard::take_from_bytes::<StackView>(rest).unwrap();
+        globals.chord = postcard::from_bytes::<bool>(tail).unwrap();
+        assert_eq!(automation, saved.view.shows_automation);
+        assert_eq!(globals, saved.view.globals);
+        assert_eq!(stacks, saved.stacks);
+
+        let read = |extra: &[u8]| SavedWindow::read(&saved.write()).unwrap().with_extra(extra);
+        assert_eq!(read(&new), saved);
+        assert_eq!(read(&new[..new.len() - tail.len() + 1]), before);
+        assert_eq!(read(&new[..new.len() - 1]), before);
+    }
+
+    #[test]
+    fn a_window_from_0_2_10_begins_at_the_first_bar_and_reads_a_new_one() {
+        use moss_project_model::TrackId;
+        type Old = (bool, [bool; 4], (Vec<TrackId>, Vec<TrackId>, bool), bool);
+        let old: Old = (
+            true,
+            [false; 4],
+            (vec![TrackId::OUTPUT], vec![], true),
+            false,
+        );
+        let bytes = postcard::to_stdvec(&old).unwrap();
+        let mut saved = SavedWindow::default().with_extra(&bytes);
+        assert!(!saved.view.globals.chord);
+        assert_eq!(saved.playhead, 0);
+        saved.playhead = 123_456;
         let new = saved.write_extra();
         assert_eq!(postcard::from_bytes::<Old>(&new).unwrap(), old);
         assert_eq!(SavedWindow::default().with_extra(&new), saved);
+    }
+
+    #[test]
+    fn the_punch_range_stands_behind_the_panel_and_needs_nothing_after_it() {
+        use moss_project_model::TrackId;
+        let closed = (vec![TrackId::OUTPUT], Vec::<TrackId>::new(), true);
+        let flags = postcard::to_stdvec(&(true, [true; 4], closed, false)).unwrap();
+        let mut saved = SavedWindow::default().with_extra(&flags);
+        saved.cycle = Some((0, 100));
+        assert!(!saved.view.globals.chord);
+        let extra = |saved: &SavedWindow| {
+            let v = &saved.view;
+            // What 0.2.11 writes, and what was added since.
+            let released = (
+                v.shows_automation,
+                v.globals,
+                &saved.stacks,
+                v.globals.chord,
+            );
+            let released = postcard::to_stdvec(&released).unwrap();
+            let playhead = postcard::to_stdvec(&saved.playhead).unwrap();
+            (released.clone(), [released, playhead].concat())
+        };
+        let read = |saved: &SavedWindow, extra: &[u8]| {
+            let window = SavedWindow::read(&saved.write()).unwrap();
+            window.with_extra(extra)
+        };
+        assert_eq!(read(&saved, &extra(&saved).0), saved);
+
+        saved.playhead = 123_456;
+        let (_, with_playhead) = extra(&saved);
+        assert_eq!(read(&saved, &with_playhead), saved);
+        // Project Audio is neither open nor the last panel, and there is no range.
+        assert_eq!(
+            saved.write_extra(),
+            [&with_playhead[..], &[0, 0], &[0, 0]].concat()
+        );
+
+        for (side, panel) in [(None, [0, 1]), (Some(Side::Audio), [1, 1])] {
+            saved.layout.last_side = Side::Audio;
+            saved.layout.side = side;
+            let with_panel = [&with_playhead[..], &panel].concat();
+            let without = SavedWindow {
+                punch: None,
+                punch_is_on: false,
+                ..saved.clone()
+            };
+            assert_eq!(read(&saved, &with_panel), without);
+
+            saved.punch = Some((1, 300));
+            saved.punch_is_on = true;
+            assert_eq!(saved.write(), without.write());
+            let new = saved.write_extra();
+            // There is a range, its ends as zigzag varints, and it is on.
+            let punch = [1, 2, 0xd8, 0x04, 1];
+            assert_eq!(new, [&with_panel[..], &punch].concat());
+            assert_eq!(read(&saved, &new), saved);
+            assert_eq!(read(&saved, &[&new[..], &[1, 9, 255]].concat()), saved);
+            for cut in with_panel.len()..new.len() {
+                assert_eq!(read(&saved, &new[..cut]), without, "{cut}");
+            }
+
+            // This is how the window is read that knows the panel, but no punch range.
+            type Known = (bool, crate::timeline::global_tracks::Visible);
+            let (_, rest) = postcard::take_from_bytes::<Known>(&new).unwrap();
+            let (_, tail) =
+                postcard::take_from_bytes::<moss_project_session::StackView>(rest).unwrap();
+            let (_, tail) = postcard::take_from_bytes::<bool>(tail).unwrap();
+            let (playhead, tail) = postcard::take_from_bytes::<Ticks>(tail).unwrap();
+            let known = postcard::from_bytes::<(bool, bool)>(tail).unwrap();
+            assert_eq!(playhead, 123_456);
+            assert_eq!(known, (side.is_some(), true));
+        }
     }
 
     #[test]

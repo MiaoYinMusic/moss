@@ -228,7 +228,11 @@ impl Editor {
     /// Removes the markers at these frames. What they held moves back to where
     /// the markers around them want it.
     pub fn delete_flex_markers(&mut self, clip: ClipId, frames: &[i64]) -> Result<(), EditError> {
-        let label = title("Delete", frames.len(), "Flex Marker");
+        let label = title(
+            frames.len(),
+            "Delete Flex Marker",
+            "Delete {n} Flex Markers",
+        );
         self.edit(ChangeKind::Edit, &label, |editor| {
             let flexing = editor.flexing(clip)?;
             let mut points = flexing.map.points().to_vec();

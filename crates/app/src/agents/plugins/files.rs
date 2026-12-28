@@ -3,28 +3,35 @@ use super::{Home, Record};
 use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
-    ffi::CString,
     fs,
     io::{self, Read, Write},
-    os::fd::AsRawFd,
-    os::unix::{
-        ffi::OsStrExt,
-        fs::{OpenOptionsExt, symlink},
-    },
     path::{Path, PathBuf},
 };
 
-#[cfg_attr(
-    target_os = "linux",
-    expect(dead_code, reason = "plug-ins are not published on Linux yet")
-)]
-fn path_string(path: &Path) -> io::Result<CString> {
-    CString::new(path.as_os_str().as_bytes()).map_err(io::Error::other)
+#[cfg(target_os = "macos")]
+fn path_string(path: &Path) -> io::Result<std::ffi::CString> {
+    std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).map_err(io::Error::other)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
+fn unavailable() -> io::Error {
+    io::Error::other(match cfg!(windows) {
+        true => "Plug-ins are not available on Windows yet.",
+        false => "Plug-ins are not available on Linux yet.",
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
 fn attributes(_from: &Path, _to: &Path) -> io::Result<()> {
-    Err(io::Error::other("Plug-ins are not available on Linux yet."))
+    Err(unavailable())
+}
+
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+
+#[cfg(windows)]
+fn symlink(_from: PathBuf, _to: &Path) -> io::Result<()> {
+    Err(unavailable())
 }
 
 #[cfg(target_os = "macos")]
@@ -133,14 +140,14 @@ pub(super) fn bundle(
     let mut left = SIZE;
     let mut hash = Sha256::new();
     let mut buf = vec![0; 65536];
-    let large = || io::Error::other("Keep the bundle below 500 MB and 20,000 entries.");
-    let escape = || io::Error::other("Keep every link and file inside the bundle.");
+    let large = || io::Error::other(n!("Keep the bundle below 500 MB and 20,000 entries.").0);
+    let escape = || io::Error::other(n!("Keep every link and file inside the bundle.").0);
     while let Some(rel) = todo.pop() {
         running()?;
         let from = root.join(&rel);
         let to = copy.map(|dir| dir.join(&rel));
         let meta = from.symlink_metadata()?;
-        let name = rel.as_os_str().as_bytes();
+        let name = rel.as_os_str().as_encoded_bytes();
         hash.update(name.len().to_le_bytes());
         hash.update(name);
         if meta.is_symlink() {
@@ -159,7 +166,7 @@ pub(super) fn bundle(
             } else {
                 link
             };
-            let bytes = link.as_os_str().as_bytes();
+            let bytes = link.as_os_str().as_encoded_bytes();
             hash.update(b"link");
             hash.update(bytes.len().to_le_bytes());
             hash.update(bytes);
@@ -190,10 +197,13 @@ pub(super) fn bundle(
             left = left.checked_sub(meta.len()).ok_or_else(large)?;
             hash.update(b"file");
             hash.update(meta.len().to_le_bytes());
-            let mut input = fs::File::options()
-                .read(true)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                .open(&from)?;
+            let mut options = fs::File::options();
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::custom_flags(
+                &mut options,
+                libc::O_NOFOLLOW | libc::O_NONBLOCK,
+            );
+            let mut input = options.read(true).open(&from)?;
             let mut output = to.as_ref().map(fs::File::create_new).transpose()?;
             let mut remaining = meta.len();
             while remaining != 0 {
@@ -212,8 +222,11 @@ pub(super) fn bundle(
             if let (Some(out), Some(to)) = (output, &to) {
                 out.set_permissions(meta.permissions())?;
                 attributes(&from, to)?;
+                #[cfg(windows)]
+                out.sync_all()?;
+                #[cfg(unix)]
                 // SAFETY: the output file owns this descriptor until after fsync.
-                if unsafe { libc::fsync(out.as_raw_fd()) } != 0 {
+                if unsafe { libc::fsync(std::os::fd::AsRawFd::as_raw_fd(&out)) } != 0 {
                     return Err(io::Error::last_os_error());
                 }
                 continue;
@@ -235,9 +248,9 @@ impl Stage {
         fs::create_dir(&path)?;
         Ok(Self(path))
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     pub fn publish(&self, _dest: &Path) -> io::Result<()> {
-        Err(io::Error::other("Plug-ins are not available on Linux yet."))
+        Err(unavailable())
     }
     #[cfg(target_os = "macos")]
     pub fn publish(&self, dest: &Path) -> io::Result<()> {
@@ -264,7 +277,8 @@ impl Home {
     pub fn open(root: PathBuf) -> io::Result<Self> {
         fs::create_dir_all(&root)?;
         if !root.symlink_metadata()?.is_dir() {
-            return Err(io::Error::other("Use a real Plug-ins folder."));
+            // The Settings show it.
+            return Err(io::Error::other(n!("Use a real Plug-ins folder.").0));
         }
         let root = root.canonicalize()?;
         let mut records = vec![];
@@ -294,14 +308,29 @@ impl Home {
                 _ => {}
             }
         }
-        Ok(Self {
+        let mut home = Self {
             root,
             records,
             skipped,
             grants: Default::default(),
             system: Default::default(),
-        })
+            trust: Default::default(),
+            shown: Default::default(),
+            checks: vec![],
+        };
+        home.check_all();
+        Ok(home)
     }
+}
+
+/// Replaces the record of an installed build. The bundle stays as it is.
+pub(super) fn rewrite(root: &Path, record: &Record) -> io::Result<()> {
+    let folder = record.folder(root);
+    let next = folder.join(".record.json");
+    let file = fs::File::create(&next)?;
+    serde_json::to_writer(&file, record)?;
+    file.sync_all()?;
+    fs::rename(next, folder.join("record.json"))
 }
 
 fn read_record(root: &Path, path: &Path) -> io::Result<Record> {

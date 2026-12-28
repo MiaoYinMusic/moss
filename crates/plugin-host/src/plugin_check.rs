@@ -4,7 +4,6 @@ use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::{self, Read};
-use std::os::{fd::OwnedFd, unix::net::UnixStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -33,6 +32,8 @@ pub struct Check {
     pub tail: u32,
     pub outputs: Vec<String>,
     pub side_chain: bool,
+    pub takes_notes: bool,
+    pub sends_notes: bool,
     pub blocks: u64,
     pub mean: f64,
     pub worst: f64,
@@ -71,12 +72,14 @@ struct Test<'a> {
 }
 
 pub fn check(info: &PluginInfo, previous: Option<&PluginInfo>) -> Check {
-    check_until_cancelled(info, previous, &AtomicBool::new(false))
+    check_until_cancelled(info, || previous, &AtomicBool::new(false))
 }
 
-pub fn check_until_cancelled(
+/// Asks for the previous build right before it opens. Its files may have changed since
+/// the check began.
+pub fn check_until_cancelled<'a>(
     info: &PluginInfo,
-    previous: Option<&PluginInfo>,
+    previous: impl FnOnce() -> Option<&'a PluginInfo>,
     cancelled: &AtomicBool,
 ) -> Check {
     let mut test = Test {
@@ -155,7 +158,7 @@ fn lines(bytes: &[u8]) -> Vec<String> {
 
 // A helper may inherit stderr. Stop reading when the last test owner leaves.
 pub(crate) fn capture(log: &Arc<Mutex<Vec<u8>>>) -> io::Result<std::process::Stdio> {
-    let (mut read, write) = UnixStream::pair()?;
+    let (mut read, write) = crate::process::socket_pair()?;
     read.set_read_timeout(Some(Duration::from_millis(50)))?;
     let log = Arc::downgrade(log);
     std::thread::Builder::new().spawn(move || {
@@ -181,7 +184,7 @@ pub(crate) fn capture(log: &Arc<Mutex<Vec<u8>>>) -> io::Result<std::process::Std
             }
         }
     })?;
-    Ok(OwnedFd::from(write).into())
+    Ok(crate::process::as_stdio(write))
 }
 
 impl Test<'_> {
@@ -301,11 +304,17 @@ impl Test<'_> {
         Ok(result)
     }
 
-    fn run(&mut self, info: &PluginInfo, previous: Option<&PluginInfo>) -> Run {
+    fn run<'a>(
+        &mut self,
+        info: &PluginInfo,
+        previous: impl FnOnce() -> Option<&'a PluginInfo>,
+    ) -> Run {
         let mut first = self.open(info, "loading")?;
         let p = &first.plugin;
         self.report.outputs = p.output_names().iter().map(|n| clean(n)).collect();
         self.report.side_chain = p.has_side_chain();
+        self.report.takes_notes = p.takes_notes();
+        self.report.sends_notes = p.sends_notes();
         self.report.parameters = self.parameters(p)?;
         self.report.parameters_eligible =
             self.report.parameters.iter().filter(|p| p.writable).count();
@@ -351,7 +360,7 @@ impl Test<'_> {
         self.close(fresh)?;
         let saved = self.save(info, false)?;
         self.restore(info, saved, sound)?;
-        if let Some(old) = previous {
+        if let Some(old) = previous() {
             match self.save(old, true) {
                 Ok(saved) => self.restore(info, saved, sound)?,
                 Err(why) => {
@@ -504,6 +513,7 @@ impl Test<'_> {
     ) -> Result<f32, String> {
         self.running()?;
         let instrument = a.plugin.info().is_instrument();
+        let hears_notes = instrument || a.plugin.takes_notes();
         let mut left = [0.; 512];
         let mut right = [0.; 512];
         let (l, r) = (&mut left[..n], &mut right[..n]);
@@ -535,8 +545,13 @@ impl Test<'_> {
         a.position += n as i64;
         let deadline = self.deadline.min(Instant::now() + STEP);
         a.audio.begin_callback(n);
-        a.audio
-            .begin(&clock, if instrument { notes } else { &[] }, deadline, l, r);
+        a.audio.begin(
+            &clock,
+            if hears_notes { notes } else { &[] },
+            deadline,
+            l,
+            r,
+        );
         if !a.audio.finish(deadline, l, r)
             || a.plugin.timing().late != 0
             || Instant::now() >= deadline

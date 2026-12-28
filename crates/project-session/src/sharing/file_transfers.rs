@@ -1,5 +1,5 @@
 //! Files on their way: to the server whatever this computer has, and from there
-//! what the project needs.
+//! what the project needs and the file somebody asked for.
 //!
 //! The client of `moss-sharing` sends and fetches them, one after the other. So it
 //! only gets one of each kind at a time, and what is needed soon never waits behind
@@ -9,14 +9,13 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use moss_media_files::Store;
-use moss_project_model::{Editor, FileHash, Project};
+use moss_project_model::{Editor, FileHash, Project, project_file};
 use moss_sharing::{Client, Event};
 
 use super::upload_receipts::{History, Log, Upload};
@@ -27,7 +26,14 @@ use crate::{FileState, Job, JobKind};
 const REST: Duration = Duration::from_millis(100);
 /// After an error, such as a full disk.
 const RETRY: Duration = Duration::from_secs(20);
-const LINKED: &str = " is linked to another file and was not shared.";
+
+fn linked(name: &str) -> String {
+    format!("{name} is linked to another file and was not shared.")
+}
+
+fn is_linked(reason: &str) -> bool {
+    reason.ends_with(" is linked to another file and was not shared.")
+}
 
 struct Retry {
     at: Instant,
@@ -78,6 +84,9 @@ pub(super) struct Files {
     wanted: Vec<FileHash>,
     /// What it does not need now, but should have before it leaves the server.
     wanted_too: BTreeSet<FileHash>,
+    /// What the song does not need: first what an edit waits for, then what somebody
+    /// wants to look at or hear.
+    requested: [Option<FileHash>; 2],
     /// What the client has been told to fetch and the store does not have yet.
     asked: HashMap<FileHash, Asked>,
     receiving: Option<Transfer>,
@@ -108,6 +117,23 @@ impl Files {
 
     pub fn project_changed(&mut self) {
         self.needs_downloads = true;
+    }
+
+    /// Asked in every frame, so the same one again changes nothing.
+    pub fn request(&mut self, core: &mut Core, file: Option<FileHash>, for_edit: bool) {
+        let requested = &mut self.requested[usize::from(!for_edit)];
+        if *requested != file {
+            core.changed.files.extend(*requested);
+            core.changed.files.extend(file);
+            *requested = file;
+            // Somebody can have taken it out of the folder since the last look.
+            self.is_stale |= file.is_some();
+        }
+    }
+
+    /// Whether the server has said that it does not have it.
+    pub fn is_absent(&self, file: FileHash) -> bool {
+        matches!(self.asked.get(&file), Some(Asked::Absent))
     }
 
     /// The server has them. They come after what the project needs.
@@ -197,6 +223,11 @@ impl Files {
             self.wanted.retain(|file| !here.contains(file));
             self.wanted_too.retain(|file| !here.contains(file));
             self.asked.retain(|file, _| !here.contains(file));
+            // It can also have been put there by hand, which nobody else has noticed.
+            for requested in &mut self.requested {
+                self.arrived
+                    .extend(requested.take_if(|file| here.contains(file)));
+            }
         }
     }
 
@@ -294,10 +325,6 @@ impl Files {
         if self.scan_error.is_some() {
             return;
         }
-        let can_try = |file: &FileHash| {
-            let failed = self.failed.get(file);
-            failed.is_none_or(|at| at.elapsed() > RETRY)
-        };
         if self.sending.is_none()
             && let Some((file, path)) = self
                 .to_send
@@ -309,11 +336,11 @@ impl Files {
                 .parent()
                 .filter(|dir| dir.symlink_metadata().is_ok_and(|m| m.is_dir()))
                 .and_then(|_| path.symlink_metadata().ok());
-            let Some(metadata) = metadata.filter(|m| m.is_file()) else {
+            if !metadata.is_some_and(|m| m.is_file()) {
                 self.look_again();
                 return;
-            };
-            if metadata.nlink() != 1 {
+            }
+            if project_file::names_at(&path).is_ok_and(|names| names != 1) {
                 self.linked(core, file, &path);
                 return;
             }
@@ -325,23 +352,35 @@ impl Files {
         let Some(missing) = missing else { return };
         // Until the folder has been read, a new file of this computer looks like one
         // that is missing.
-        if self.receiving.is_none() && !self.is_stale && !self.is_looking {
-            let wanted = missing.iter().chain(&self.wanted).chain(&self.wanted_too);
-            let next = { wanted }.find(|file| {
-                !self.here.contains(file) && !self.asked.contains_key(file) && can_try(file)
-            });
-            if let Some(&file) = next {
-                if let Err(error) = moss_project_model::project_file::directory(&incoming) {
-                    self.has_failed(core, file, &format!("Cannot receive this file. {error}"));
-                    return;
-                }
-                client.download(file.0, incoming);
-                self.asked.insert(file, Asked::Coming);
-                self.receiving = Some(Transfer::new(&core.editor, file));
-                core.changed.jobs = true;
-                core.changed.files.insert(file);
+        if self.receiving.is_none()
+            && !self.is_stale
+            && !self.is_looking
+            && let Some(file) = self.next_download(missing)
+        {
+            if let Err(error) = project_file::directory(&incoming) {
+                self.has_failed(core, file, &format!("Cannot receive this file. {error}"));
+                return;
             }
+            client.download(file.0, incoming);
+            self.asked.insert(file, Asked::Coming);
+            self.receiving = Some(Transfer::new(&core.editor, file));
+            core.changed.jobs = true;
+            core.changed.files.insert(file);
         }
+    }
+
+    fn next_download(&self, missing: &[FileHash]) -> Option<FileHash> {
+        missing
+            .iter()
+            .chain(&self.wanted)
+            .chain(&self.wanted_too)
+            .copied()
+            .chain(self.requested.into_iter().flatten())
+            .find(|file| {
+                !self.here.contains(file)
+                    && !self.asked.contains_key(file)
+                    && self.failed.get(file).is_none_or(|at| at.elapsed() > RETRY)
+            })
     }
 
     /// What the client says about files.
@@ -371,6 +410,8 @@ impl Files {
                     transfer.fraction = done as f32 / total.max(1) as f32;
                 }
                 if !uploading {
+                    // The server may have found one it reported missing.
+                    self.asked.insert(file, Asked::Coming);
                     core.changed.files.insert(file);
                 }
             }
@@ -442,7 +483,7 @@ impl Files {
     }
 
     fn rejected(&mut self, core: &mut Core, file: FileHash, reason: String) {
-        if reason.ends_with(LINKED) {
+        if is_linked(&reason) {
             self.warn_link(core, file, reason);
             self.look_again();
             return;
@@ -477,11 +518,11 @@ impl Files {
 
     fn linked(&mut self, core: &mut Core, file: FileHash, path: &Path) {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        self.warn_link(core, file, format!("{name}{LINKED}"));
+        self.warn_link(core, file, linked(&name));
     }
 
     fn warn_link(&mut self, core: &mut Core, file: FileHash, reason: String) {
-        if reason.ends_with(LINKED) {
+        if is_linked(&reason) {
             self.retries.remove(&file);
             self.blocked.insert(file);
             self.remember(file, Some(Upload::Failed(reason.clone())));
@@ -502,22 +543,26 @@ impl Files {
     /// Tries again later, and says it only once.
     fn has_failed(&mut self, core: &mut Core, file: FileHash, text: &str) {
         self.asked.remove(&file);
+        core.changed.files.insert(file);
         self.is_stale = true;
         if self.failed.insert(file, Instant::now()).is_none() {
             core.notice(text);
         }
     }
 
-    /// `None` for a file that nobody can send now.
-    pub fn progress(&self, file: FileHash, is_alone: bool) -> Option<FileState> {
+    /// `None` for a file that nobody can send now. `is_missed` if the song has just found out
+    /// that it needs it.
+    pub fn progress(&self, file: FileHash, is_missed: bool, is_alone: bool) -> Option<FileState> {
         if let Some(transfer) = self.receiving.as_ref().filter(|it| it.file == file) {
             return Some(FileState::Downloading(transfer.fraction));
         }
+        let is_wanted = is_missed || self.wanted.contains(&file);
         match self.asked.get(&file) {
             Some(Asked::Arrived) => Some(FileState::Downloading(1.0)),
-            Some(Asked::Absent) if is_alone => None,
+            Some(Asked::Absent) if is_alone || !is_wanted => None,
             Some(_) => Some(FileState::Downloading(0.0)),
-            None => (self.wanted.contains(&file)).then_some(FileState::Downloading(0.0)),
+            None => (is_wanted || self.requested.contains(&Some(file)))
+                .then_some(FileState::Downloading(0.0)),
         }
     }
 
@@ -567,9 +612,16 @@ impl Transfer {
     }
 
     fn new(editor: &Editor, file: FileHash) -> Self {
+        let name = name_of(editor, file).or_else(|| {
+            editor
+                .audio_files()
+                .into_iter()
+                .find(|row| row.file == file)
+                .map(|row| row.name)
+        });
         Self {
             file,
-            name: name_of(editor, file).unwrap_or_else(|| "A file".into()),
+            name: name.unwrap_or_else(|| "A file".into()),
             fraction: 0.0,
         }
     }
@@ -713,10 +765,19 @@ struct Scan {
     hard_links: Vec<FileHash>,
 }
 
+/// Those that the server should have, also if they cannot be sent.
+pub(super) fn all_in(folder: &Path) -> io::Result<Vec<FileHash>> {
+    let scan = files_in(folder)?;
+    let files = scan.files.into_iter().map(|it| it.0);
+    Ok(files
+        .chain(scan.skipped.into_iter().map(|it| it.0))
+        .collect())
+}
+
 /// Never mistake a partial listing for a complete one. DirEntry::metadata
 /// inspects a link itself, even when its target is outside the project.
 fn files_in(folder: &Path) -> io::Result<Scan> {
-    moss_project_model::project_file::check_directory(folder)?;
+    project_file::check_directory(folder)?;
     let mut scan = Scan::default();
     let mut files = Vec::new();
     for entry in fs::read_dir(folder)? {
@@ -739,20 +800,20 @@ fn files_in(folder: &Path) -> io::Result<Scan> {
         let name = entry.file_name();
         let name = name.to_string_lossy();
         if !metadata.is_file() {
-            let kind = if metadata.is_symlink() {
-                "a symbolic link"
-            } else {
-                "not a regular file"
-            };
-            scan.skipped.push((
-                file,
-                format!(
-                    "Moss skipped {name}. It is {kind}. Replace it with a regular file to share it."
+            let what = match metadata.is_symlink() {
+                true => format!(
+                    "Moss skipped {name}. It is a symbolic link. Replace it with a regular file \
+                     to share it."
                 ),
-            ));
-        } else if metadata.nlink() != 1 {
+                false => format!(
+                    "Moss skipped {name}. It is not a regular file. Replace it with a regular \
+                     file to share it."
+                ),
+            };
+            scan.skipped.push((file, what));
+        } else if project_file::names_at(&path).is_ok_and(|names| names != 1) {
             scan.hard_links.push(file);
-            scan.skipped.push((file, format!("{name}{LINKED}")));
+            scan.skipped.push((file, linked(&name)));
         } else {
             files.push((metadata.len(), file, path));
         }
@@ -772,7 +833,7 @@ fn keep(store: &Store, file: FileHash, path: &Path) -> Result<(), String> {
         return fs::remove_file(path).map_err(|error| error.to_string());
     }
     let named = path.with_extension(extension_of(&start_of(path).map_err(|e| e.to_string())?));
-    fs::rename(path, &named).map_err(|error| error.to_string())?;
+    project_file::replace(path, &named).map_err(|error| error.to_string())?;
     let kept = store.put_file(&named).map_err(|error| error.to_string());
     let _ = fs::remove_file(&named);
     match kept {
@@ -792,6 +853,7 @@ fn start_of(path: &Path) -> io::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::links::symlink;
     use crate::support::TempFolder;
 
     #[test]
@@ -890,14 +952,15 @@ mod tests {
 
     #[test]
     fn symbolic_links_are_never_queued_for_upload() {
-        use std::os::unix::fs::symlink;
         let folder = TempFolder::new("links");
         let outside = TempFolder::new("outside");
         let name = format!("{}.wav", FileHash([4; 32]));
         let private = outside.path().join(&name);
         fs::write(&private, b"unrelated").unwrap();
-        symlink(&private, folder.path().join(name)).unwrap();
-        symlink(outside.path(), folder.path().join("files")).unwrap();
+        if !symlink(&private, &folder.path().join(name)) {
+            return;
+        }
+        symlink(outside.path(), &folder.path().join("files"));
         assert!(files_in(folder.path()).unwrap().files.is_empty());
         assert!(files_in(&folder.path().join("files")).is_err());
     }

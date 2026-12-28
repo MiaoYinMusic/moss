@@ -1,5 +1,5 @@
 //! One canvas for the ruler, the waveforms, the hits and the flex markers.
-use super::pitch::{band, handles};
+use super::pitch::handles;
 use super::*;
 use crate::commands;
 use crate::commands::{
@@ -8,15 +8,16 @@ use crate::commands::{
 };
 use crate::musical_time::Position;
 use crate::piano_roll::key_name;
+use crate::timeline::paint::{mark_peak, wave_span};
 use crate::widgets::editor_paint::{label, paint_lines, paint_tag, rect, vertical};
 use crate::widgets::icons::Icon;
-use crate::widgets::theme;
+use crate::widgets::{MenuLine, theme};
 use gpui::{
     Action, ContentMask, CursorStyle, Div, FontWeight, HitboxBehavior, Hsla, MouseUpEvent,
-    PinchEvent, Render, Stateful, canvas, div, fill,
+    PinchEvent, Render, canvas, div, fill,
 };
-use moss_project_model::SAMPLE_RATE;
-use moss_project_model::{PitchNote, PitchScale};
+use moss_project_model::{PitchNote, PitchScale, SAMPLE_RATE, gain_of};
+use moss_ui_kit::words::Text;
 
 /// One press of a zoom key, as in the tracks area.
 const ZOOM_STEP: f64 = 1.25;
@@ -25,11 +26,21 @@ const MIN_GAP: f32 = 4.0;
 /// The part of a marker that looks like something to hold.
 const HANDLE: f32 = 7.0;
 
-pub fn mode_name(mode: FlexMode) -> &'static str {
+const ROOTS: [&str; 12] = [
+    "C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B",
+];
+const CHROMATIC: Text = n!("Chromatic");
+const SCALES: [(Text, u16); 3] = [
+    (CHROMATIC, 0xfff),
+    (n!("Major"), PitchScale::MAJOR),
+    (n!("Minor"), PitchScale::MINOR),
+];
+
+pub fn mode_name(mode: FlexMode) -> Text {
     match mode {
-        FlexMode::Slicing => "Slicing",
-        FlexMode::Polyphonic => "Polyphonic",
-        FlexMode::Pitch => "Flex Pitch",
+        FlexMode::Slicing => n!("Slicing"),
+        FlexMode::Polyphonic => n!("Polyphonic"),
+        FlexMode::Pitch => n!("Flex Pitch"),
     }
 }
 
@@ -39,6 +50,26 @@ impl AudioEditor {
         run: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
         cx.listener(move |editor, _: &A, _, cx| run(editor, cx))
+    }
+}
+
+impl Menus for AudioEditor {
+    fn menu_lines(&self, _: &App) -> Vec<MenuLine<Self>> {
+        match self.menu {
+            Some(Menu::Mode) => self.mode_lines(),
+            Some(Menu::Snap) => self.snap_lines(),
+            Some(Menu::Root) if self.pitch_mode() => self.root_lines(),
+            Some(Menu::Scale) if self.pitch_mode() => self.scale_lines(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn menu_keys(&self) -> &widgets::MenuKeys {
+        &self.menu_keys
+    }
+
+    fn close_menu(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.cancel(cx);
     }
 }
 
@@ -65,8 +96,13 @@ impl Render for AudioEditor {
                     window.with_content_mask(Some(ContentMask { bounds }), |window| {
                         editor.paint(bounds, is_hovered, window, cx);
                     });
-                    if let Some(cursor) = editor.cursor(window) {
-                        window.set_cursor_style(cursor, &hit);
+                    match editor.cursor(window) {
+                        // A drag goes on outside of the editor.
+                        Some(cursor) if editor.gesture.is_some() => {
+                            window.set_window_cursor_style(cursor);
+                        }
+                        Some(cursor) => window.set_cursor_style(cursor, &hit),
+                        None => {}
                     }
                 });
                 let (target, area) = (view.clone(), hit.clone());
@@ -93,7 +129,7 @@ impl Render for AudioEditor {
                     }
                 });
                 window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
-                    if phase.capture() && e.button == MouseButton::Left {
+                    if phase.capture() && view.read(cx).is_held_with(e.button) {
                         view.update(cx, Self::release);
                     }
                 });
@@ -101,8 +137,8 @@ impl Render for AudioEditor {
         )
         .size_full();
         let nothing = match &self.content {
-            None => Some("Select an audio region to edit it."),
-            Some(c) if c.regions.is_empty() => Some("There is no audio on this track yet."),
+            None => Some(t!("Select an audio region to edit it.")),
+            Some(c) if c.regions.is_empty() => Some(t!("There is no audio on this track yet.")),
             Some(_) => None,
         };
         div()
@@ -112,7 +148,10 @@ impl Render for AudioEditor {
             .bg(theme::panel())
             .text_color(theme::text())
             .text_size(px(12.0))
-            .key_context("AudioEditor")
+            .key_context(match self.has_menu(cx) {
+                true => "AudioEditor TextField",
+                false => "AudioEditor",
+            })
             .track_focus(&self.focus)
             .border_1()
             .border_color(theme::border())
@@ -131,6 +170,12 @@ impl Render for AudioEditor {
                 }))
                 .on_action(Self::on::<commands::TransposeDown>(cx, |e, cx| {
                     e.pitch_command(PitchAction::Shift(-100), cx)
+                }))
+                .on_action(Self::on::<commands::TransposeOctaveUp>(cx, |e, cx| {
+                    e.pitch_command(PitchAction::Shift(1200), cx)
+                }))
+                .on_action(Self::on::<commands::TransposeOctaveDown>(cx, |e, cx| {
+                    e.pitch_command(PitchAction::Shift(-1200), cx)
                 }))
                 .on_action(Self::on::<commands::NudgeLeft>(cx, |e, cx| {
                     e.pitch_key(
@@ -184,7 +229,9 @@ impl Render for AudioEditor {
                 cx.notify();
             }))
             .on_action(Self::on::<ZoomToFit>(cx, |editor, cx| {
+                let before = editor.viewport;
                 editor.fit();
+                editor.former.keep(before, editor.viewport);
                 cx.notify();
             }))
             .on_action(Self::on::<ZoomIn>(cx, |e, cx| e.zoom_by(ZOOM_STEP, cx)))
@@ -230,42 +277,27 @@ impl AudioEditor {
         selected.sort_unstable();
         selected.dedup();
         let caption = match (c, selected.len()) {
-            (None, _) => "No Region Selected".to_owned(),
+            (None, _) => t!("No Region Selected").to_owned(),
             (Some(c), 0) => c.name.clone(),
             (Some(c), 1) if is_comp => c.name.clone(),
             (Some(_), 1) => region.map(|r| r.name.clone()).unwrap_or_default(),
-            (Some(c), count) => format!("{} · {count} regions selected", c.name),
+            (Some(c), count) => t!(
+                count,
+                "{name} · {n} region selected" | "{name} · {n} regions selected",
+                name = c.name
+            ),
         };
         let mode = c.and_then(|c| c.mode);
-        let modes = [FlexMode::Slicing, FlexMode::Polyphonic, FlexMode::Pitch].map(|choice| {
-            let name = mode_name(choice);
-            let row = widgets::menu_row(format!("flex-{name}"), name, mode == Some(choice));
-            row.on_click(cx.listener(move |editor, _, _, cx| {
-                editor.menu = None;
-                cx.emit(AudioEvent::SetMode(choice));
-                cx.notify();
-            }))
-        });
-        let snaps = Snap::ALL.map(|snap| {
-            let name = snap.label();
-            let row = widgets::menu_row(format!("audio-{name}"), name, self.grid.snap == snap);
-            row.on_click(cx.listener(move |editor, _, _, cx| {
-                editor.grid.snap = snap;
-                editor.grid.is_on = true;
-                editor.menu = None;
-                cx.notify();
-            }))
-        });
-        let flex = widgets::icon_button("audio-flex", "Flex", Icon::Flex, mode.is_some())
+        let flex = widgets::icon_button("audio-flex", t!("Flex"), Icon::Flex, mode.is_some())
             .tooltip(widgets::tip(hint::<ToggleFlex>()))
             .on_click(cx.listener(|_, _, _, cx| cx.emit(AudioEvent::ToggleFlex)));
-        let snap = widgets::icon_button("audio-snap", "Snap", Icon::Snap, self.grid.is_on)
+        let snap = widgets::icon_button("audio-snap", t!("Snap"), Icon::Snap, self.grid.is_on)
             .tooltip(widgets::tip(hint::<ToggleSnap>()))
             .on_click(cx.listener(|editor, _, _, cx| {
                 editor.grid.is_on = !editor.grid.is_on;
                 cx.notify();
             }));
-        let mode_name = mode.map_or("Off", mode_name);
+        let mode_name = mode.map_or(t!("Off"), |mode| mode_name(mode).look_up());
         widgets::toolbar()
             // Keep related controls together when the inspector or a side
             // panel leaves too little room for one row.
@@ -284,7 +316,7 @@ impl AudioEditor {
                 div()
                     .flex_none()
                     .font_weight(FontWeight::MEDIUM)
-                    .child("Audio"),
+                    .child(t!("Audio")),
             )
             .child(
                 div()
@@ -309,24 +341,89 @@ impl AudioEditor {
                 bar.children(self.pitch_tools(window, cx))
             })
             .when(c.is_some(), |bar| {
-                let mode = self.menu_button(Menu::Mode, "audio-mode", mode_name, modes, cx);
+                let mode = self.menu_button(Menu::Mode, "audio-mode", mode_name, cx);
                 bar.child(widgets::group().child(flex).child(mode))
             })
             .child(widgets::group().child(snap).child(self.menu_button(
                 Menu::Snap,
                 "audio-menu",
-                self.grid.snap.label(),
-                snaps,
+                self.grid.snap.label().look_up(),
                 cx,
             )))
     }
 
-    fn menu_button<const N: usize>(
+    fn mode_lines(&self) -> Vec<MenuLine<Self>> {
+        let Some(c) = &self.content else {
+            return Vec::new();
+        };
+        let modes = [FlexMode::Slicing, FlexMode::Polyphonic, FlexMode::Pitch].map(|mode| {
+            let (name, is_used) = (mode_name(mode), c.mode == Some(mode));
+            let id = format!("flex-{}", name.0);
+            MenuLine::new(
+                id,
+                name.look_up(),
+                is_used,
+                move |editor: &mut Self, _, cx| {
+                    editor.menu = None;
+                    cx.emit(AudioEvent::SetMode(mode));
+                },
+            )
+        });
+        modes.into()
+    }
+
+    fn snap_lines(&self) -> Vec<MenuLine<Self>> {
+        let snaps = Snap::ALL.map(|snap| {
+            let (name, is_used) = (snap.label(), self.grid.snap == snap);
+            let id = format!("audio-{}", name.0);
+            MenuLine::new(
+                id,
+                name.look_up(),
+                is_used,
+                move |editor: &mut Self, _, _| {
+                    editor.grid.snap = snap;
+                    editor.grid.is_on = true;
+                    editor.menu = None;
+                },
+            )
+        });
+        snaps.into()
+    }
+
+    fn root_lines(&self) -> Vec<MenuLine<Self>> {
+        let roots = (0..).zip(ROOTS).map(|(root, name)| {
+            let is_used = self.pitch.scale.root == root;
+            let id = format!("pitch-root-{root}");
+            MenuLine::new(id, name, is_used, move |editor: &mut Self, _, _| {
+                editor.menu = None;
+                editor.pitch.scale.root = root;
+            })
+        });
+        roots.collect()
+    }
+
+    fn scale_lines(&self) -> Vec<MenuLine<Self>> {
+        let scales = SCALES.map(|(name, mask)| {
+            let is_used = self.pitch.scale.intervals == mask;
+            let id = format!("pitch-{}", name.0);
+            MenuLine::new(
+                id,
+                name.look_up(),
+                is_used,
+                move |editor: &mut Self, _, _| {
+                    editor.menu = None;
+                    editor.pitch.scale.intervals = mask;
+                },
+            )
+        });
+        scales.into()
+    }
+
+    fn menu_button(
         &self,
         menu: Menu,
         id: &'static str,
         label: &'static str,
-        rows: [Stateful<Div>; N],
         cx: &Context<Self>,
     ) -> Div {
         let is_open = self.menu == Some(menu);
@@ -335,21 +432,33 @@ impl AudioEditor {
             editor.menu = (!is_open).then_some(menu);
             cx.notify();
         }));
-        let close = cx.listener(|editor, _: &MouseDownEvent, _, cx| {
-            editor.menu = None;
-            cx.notify();
-        });
+        let close = cx.listener(|editor, _: &MouseDownEvent, _, cx| editor.cancel(cx));
         div().relative().child(button).when(is_open, |button| {
-            button.child(widgets::menu_below(rows, close))
+            button.child(widgets::menu_below(self.menu_rows(cx), close))
         })
     }
 
     fn cursor(&self, window: &Window) -> Option<CursorStyle> {
         let p = window.mouse_position();
+        let drag = self.gesture.as_ref().map(|g| &g.drag);
+        let m = window.modifiers();
+        match drag {
+            Some(Drag::Zoom) => return Some(CursorStyle::Crosshair),
+            Some(Drag::RulerZoom { .. }) => return Some(CursorStyle::ResizeUpDown),
+            Some(_) => {}
+            None if self.pitch.drag.is_some() => {}
+            None if widgets::has_zoom_tool(m) && self.areas.lane.contains(&p) => {
+                return Some(CursorStyle::Crosshair);
+            }
+            None if m == Modifiers::alt() && self.areas.ruler.contains(&p) => {
+                return Some(CursorStyle::ResizeUpDown);
+            }
+            None => {}
+        }
         if self.pitch_mode() {
             return None;
         }
-        if self.gesture.is_some() {
+        if drag.is_some() {
             return Some(CursorStyle::ResizeLeftRight);
         }
         let marker = self
@@ -387,16 +496,21 @@ impl AudioEditor {
         if self.pitch_mode() {
             if let Some(d) = &self.pitch.drag {
                 if d.handle.is_none() {
-                    rect(window, band(d.start, d.now), theme::accent().opacity(0.25));
+                    let area = widgets::area_between(d.start, d.now);
+                    rect(window, area, theme::accent().opacity(0.25));
                 } else if d.action.is_some() {
                     paint_tag(d.label.clone(), d.now, bounds, window, cx);
                 }
             }
-        } else if is_hovered && self.gesture.is_none() && self.menu.is_none() {
+        } else if is_hovered
+            && self.gesture.is_none()
+            && self.menu.is_none()
+            && !widgets::has_zoom_tool(window.modifiers())
+        {
             self.paint_hint(window);
         }
         let playhead = match self.gesture.as_ref().map(|g| &g.drag) {
-            Some(Drag::Seek(tick)) => *tick as f64,
+            Some(Drag::Seek(tick) | Drag::RulerZoom { at: tick, .. }) => *tick as f64,
             _ => self.playhead,
         };
         let x = window.pixel_snap(self.x(playhead));
@@ -557,7 +671,9 @@ impl AudioEditor {
     ) {
         let pixel = px(1.0 / window.scale_factor());
         let middle = body.center().y;
-        let scale = body.size.height * 0.5 * self.wave_zoom;
+        let gain = gain_of(region.clip.gain_db);
+        let span = wave_span(body, body, gain, self.wave_zoom, pixel);
+        let mut marks = Vec::new();
         // The middle line shows where there is silence.
         let line = Rect::new(point(body.left(), middle), size(body.size.width, pixel));
         rect(window, line, ink);
@@ -566,15 +682,21 @@ impl AudioEditor {
         let mut from = frame(x);
         while x < body.right() {
             let to = frame(x + pixel);
-            let (low, high) = region.range(from, to);
-            let top = (middle - scale * high).max(body.top());
-            let bottom = (middle - scale * low).min(body.bottom());
-            if bottom - top > pixel {
+            let (top, bottom, over) = span(region.range(from, to));
+            if over {
+                let left = x.max(body.left());
+                let right = (x + pixel).min(body.right());
+                mark_peak(&mut marks, body, left, right);
+            }
+            if over || bottom - top > pixel {
                 let column = Rect::new(point(x, top), size(pixel, bottom - top));
                 window.paint_quad(fill(column, ink));
             }
             x += pixel;
             from = to;
+        }
+        for mark in marks {
+            rect(window, mark, theme::alarm());
         }
     }
 
@@ -655,7 +777,7 @@ impl AudioEditor {
         let Some(gesture) = &self.gesture else { return };
         let position = |tick| Position::of(tick, &c.bars, self.grid.division_length());
         let text = match &gesture.drag {
-            Drag::Seek(tick) => position(*tick).to_string(),
+            Drag::Seek(tick) | Drag::RulerZoom { at: tick, .. } => position(*tick).to_string(),
             Drag::Marker(held) if gesture.moved => {
                 let Some(region) = self.region(held.clip) else {
                     return;
@@ -666,6 +788,11 @@ impl AudioEditor {
                 format!("{}    {ms:+.1} ms", position(tick.round() as Ticks))
             }
             Drag::Marker(_) => return,
+            Drag::Zoom => {
+                let area = widgets::area_between(gesture.pressed, gesture.now);
+                let area = area.intersect(&self.areas.lane);
+                return window.paint_quad(widgets::drawn_area(area));
+            }
         };
         paint_tag(text, gesture.now, bounds, window, cx);
     }
@@ -673,34 +800,7 @@ impl AudioEditor {
 
 impl AudioEditor {
     fn pitch_tools(&self, window: &mut Window, cx: &mut Context<Self>) -> [Div; 2] {
-        const ROOTS: [&str; 12] = [
-            "C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B",
-        ];
-        const SCALES: [(&str, u16); 3] = [
-            ("Chromatic", 0xfff),
-            ("Major", PitchScale::MAJOR),
-            ("Minor", PitchScale::MINOR),
-        ];
         let scale = self.pitch.scale;
-        let roots = std::array::from_fn::<_, 12, _>(|i| {
-            let name = ROOTS[i];
-            widgets::menu_row(format!("pitch-root-{i}"), name, scale.root == i as u8).on_click(
-                cx.listener(move |e, _, _, cx| {
-                    e.menu = None;
-                    e.pitch.scale.root = i as u8;
-                    cx.notify();
-                }),
-            )
-        });
-        let scales = SCALES.map(|(name, mask)| {
-            widgets::menu_row(format!("pitch-{name}"), name, scale.intervals == mask).on_click(
-                cx.listener(move |e, _, _, cx| {
-                    e.menu = None;
-                    e.pitch.scale.intervals = mask;
-                    cx.notify();
-                }),
-            )
-        });
         let strength = self.pitch.strength;
         let view = cx.entity();
         let slider = widgets::slider(
@@ -718,18 +818,18 @@ impl AudioEditor {
         let name = SCALES
             .iter()
             .find(|(_, mask)| *mask == scale.intervals)
-            .map_or("Chromatic", |s| s.0);
+            .map_or(CHROMATIC, |s| s.0);
         let group = || div().flex().flex_none().items_center().gap(px(8.));
         let quantize = group()
             .child(
                 widgets::group().child(
                     widgets::icon_button(
                         "pitch-scissors",
-                        "Scissors",
+                        t!("Scissors"),
                         Icon::Scissors,
                         self.pitch.scissors,
                     )
-                    .tooltip(widgets::tip("Split pitch notes (I)"))
+                    .tooltip(widgets::tip(t!("Split pitch notes (I)")))
                     .on_click(cx.listener(|e, _, _, cx| {
                         e.pitch.scissors = !e.pitch.scissors;
                         cx.notify();
@@ -737,27 +837,26 @@ impl AudioEditor {
                 ),
             )
             .child(
-                widgets::button("pitch-time", "Quantize Time")
+                widgets::button("pitch-time", t!("Quantize Time"))
                     .on_click(cx.listener(|e, _, _, cx| e.quantize(cx))),
             )
-            .child("Scale Quantize")
+            .child(t!("Scale Quantize"))
             .child(
                 widgets::group()
                     .child(self.menu_button(
                         Menu::Root,
                         "pitch-root",
                         ROOTS[scale.root as usize],
-                        roots,
                         cx,
                     ))
-                    .child(self.menu_button(Menu::Scale, "pitch-scale", name, scales, cx)),
+                    .child(self.menu_button(Menu::Scale, "pitch-scale", name.look_up(), cx)),
             );
         let correction = group()
-            .child("Pitch Correction")
+            .child(t!("Pitch Correction"))
             .child(slider)
             .child(div().w(px(36.)).text_right().child(format!("{strength}%")))
             .child(
-                widgets::button("pitch-apply", "Apply").on_click(cx.listener(
+                widgets::button("pitch-apply", t!("Apply")).on_click(cx.listener(
                     move |e, _, _, cx| e.pitch_command(PitchAction::Correct(scale, strength), cx),
                 )),
             );
@@ -842,7 +941,7 @@ impl AudioEditor {
             label(
                 window,
                 cx,
-                "Analysing pitch…".into(),
+                t!("Analysing pitch…").into(),
                 body.left() + px(12.),
                 body.center().y,
                 theme::text(),
@@ -853,7 +952,8 @@ impl AudioEditor {
             label(
                 window,
                 cx,
-                "No notes found. Try a solo voice or bass, or transpose the whole region.".into(),
+                t!("No notes found. Try a solo voice or bass, or transpose the whole region.")
+                    .into(),
                 body.left() + px(12.),
                 body.center().y,
                 theme::text(),

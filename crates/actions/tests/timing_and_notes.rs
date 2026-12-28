@@ -268,8 +268,113 @@ fn joining_cannot_silence_the_other_region() {
         &["unmute", "r2"],
     );
 }
+fn join_and_undo(d: &mut ActionRunner, r: &mut Rig) {
+    let done = join_in_a_job(d, r, &json!([{"do":"join_regions","regions":["r1","r2"]}]));
+    d.undo(r, done["result"]["step"].as_u64().unwrap()).unwrap();
+    assert_eq!(r.project().clips().len(), 2);
+}
+
+/// One region is left.
+fn join_in_a_job(d: &mut ActionRunner, r: &mut Rig, actions: &Value) -> Value {
+    let request = json!({"label":"Join","actions":actions});
+    let request = serde_json::from_value(request).unwrap();
+    let Outcome::Done(answer) = d.perform(r, &Pointing::default(), &request).unwrap() else {
+        panic!("the join should start at once")
+    };
+    let job = answer["job"].as_u64().unwrap();
+    support::wait_for_message([&mut *r], "join", |[r]| {
+        d.job(r, job).unwrap()["finished"] == true
+    });
+    let done = d.job(r, job).unwrap();
+    assert!(done["error"].is_null(), "{done}");
+    assert_eq!(r.project().clips().len(), 1);
+    done
+}
+
+const NEEDS_LOOP: &str = "or one that repeats with Loop";
+
 #[test]
-fn audio_join_explains_the_mismatch() {
+fn one_looped_midi_region_joins_at_once() {
+    let (mut d, mut r) = keys();
+    let join = json!({"do":"join_regions","regions":"r1","as":"joined"});
+    refused(&mut d, &mut r, join.clone(), &["r1:", NEEDS_LOOP]);
+    let done = perform(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"set_region","regions":"r1","loop_until":"3.3"},
+            join,
+            {"do":"transpose","regions":"joined","semitones":12}
+        ]),
+    )
+    .unwrap();
+    let region = done[1]["region"].as_str().unwrap();
+    let read = d.read_region(&r, region, 0).unwrap();
+    let starts = read["events"].as_array().unwrap().iter().map(|e| &e[0]);
+    assert!(starts.eq(["1.2", "2.2", "3.2"]), "{read}");
+    let mut clips = r.project().clips();
+    assert_eq!(clips.next().unwrap().end(), 10 * BEAT);
+    assert!(clips.next().is_none());
+}
+
+/// Otherwise the request would need a new recording, which cannot have MIDI in it.
+#[test]
+fn joining_all_regions_leaves_out_a_loop_that_is_alone_on_its_track() {
+    let (mut d, mut r) = audio();
+    let line = |at| {
+        json!({"do":"add_region","track":"Keys","at":at,"length":"1 bar",
+            "notes":[[format!("{at}.2"),"1/8",60,80]]})
+    };
+    let done = perform(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"set_region","regions":"r1","loop_until":"4"},
+            {"do":"add_track","kind":"instrument","instrument":"Synth","name":"Keys"},
+            line("1"),
+            line("2"),
+            {"do":"join_regions","regions":"all"}
+        ]),
+    )
+    .unwrap();
+    assert_eq!(done[4]["regions"].as_array().unwrap().len(), 1, "{done}");
+    assert_eq!(done[4]["left_out"].as_array().unwrap().len(), 1, "{done}");
+    assert_eq!(done[4]["left_out"][0]["region"], "r1");
+    // It is meant if nothing else is there.
+    let done = perform(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"set_region","regions":{"track":"Keys"},"loop_until":"5"},
+            {"do":"join_regions","regions":{"track":"Keys"}}
+        ]),
+    )
+    .unwrap();
+    assert!(done[1]["left_out"].is_null(), "{done}");
+    let mut clips = r.project().clips();
+    let keys = clips.find(|c| c.kind == TrackKind::Instrument).unwrap();
+    assert_eq!(keys.end(), 16 * BEAT);
+}
+
+#[test]
+fn one_looped_recording_joins_in_a_job() {
+    let (mut d, mut r) = audio();
+    let join = json!([{"do":"join_regions","regions":"r1"}]);
+    refused(&mut d, &mut r, join[0].clone(), &["r1:", NEEDS_LOOP]);
+    let looped = json!([{"do":"set_region","regions":"r1","loop_until":"4"}]);
+    perform(&mut d, &mut r, looped).unwrap();
+    let old = r.project().clips().next().unwrap().id;
+    let done = join_in_a_job(&mut d, &mut r, &join);
+    let new = r.project().clips().next().unwrap();
+    assert_ne!(new.id, old);
+    assert_eq!((new.start, new.end()), (0, 12 * BEAT));
+    d.undo(&mut r, done["result"]["step"].as_u64().unwrap())
+        .unwrap();
+    assert_eq!(r.project().clips().next().unwrap().id, old);
+}
+
+#[test]
+fn audio_join_needs_a_job_for_different_gains_loops_or_gaps() {
     let (mut d, mut r) = audio();
     perform(
         &mut d,
@@ -277,31 +382,29 @@ fn audio_join_explains_the_mismatch() {
         json!([{"do":"split_regions","regions":"r1","at":["2"]}]),
     )
     .unwrap();
-    for (change, why) in [
-        (json!({"gain_db":-1}), "gain"),
-        (json!({"gain_db":0,"loop_until":"4"}), "loop"),
-        (json!({"loop_until":"off"}), "gap"),
+    for changes in [
+        json!([{"do":"set_region","regions":"r2","gain_db":-1}]),
+        json!([{"do":"set_region","regions":"r2","gain_db":0,"loop_until":"4"}]),
+        json!([
+            {"do":"set_region","regions":"r2","loop_until":"off"},
+            {"do":"move_regions","regions":"r2","by":"1 beat"}
+        ]),
     ] {
-        let mut set = json!({"do":"set_region","regions":"r2"});
-        set.as_object_mut()
-            .unwrap()
-            .extend(change.as_object().unwrap().clone());
-        perform(&mut d, &mut r, json!([set])).unwrap();
-        if why == "gap" {
-            perform(
-                &mut d,
-                &mut r,
-                json!([{"do":"move_regions","regions":"r2","by":"1 beat"}]),
-            )
-            .unwrap();
-        }
-        refused(
-            &mut d,
-            &mut r,
-            json!({"do":"join_regions","regions":["r1","r2"]}),
-            &[why, "r2"],
-        );
+        perform(&mut d, &mut r, changes).unwrap();
+        join_and_undo(&mut d, &mut r);
     }
+    perform(
+        &mut d,
+        &mut r,
+        json!([
+            {"do":"move_regions","regions":"r2","by":"-1 beat"},
+            {"do":"join_regions","regions":["r1","r2"],"as":"joined"},
+            {"do":"set_region","regions":"joined","gain_db":-3}
+        ]),
+    )
+    .unwrap();
+    assert_eq!(r.project().clips().len(), 1);
+    assert_eq!(r.project().clips().next().unwrap().gain_db, -3.);
 }
 fn takes() -> (ActionRunner, Rig) {
     let mut r = Rig::new("Anna");
@@ -618,6 +721,63 @@ fn timing_uses_the_same_note_choice_as_transpose() {
         &["MIDI", "choose"],
     );
 }
+#[test]
+fn an_octave_is_twelve_semitones_inside_keys_0_to_127() {
+    let (mut d, mut r) = keys();
+    let notes = json!([["3", "1/8", "C2", 80], ["3.2", "1/8", "G2", 80]]);
+    let add = json!({"do":"add_region","track":"Keys","at":"3","length":"1 bar","notes":notes});
+    perform(&mut d, &mut r, json!([add])).unwrap();
+    let pitches = |d: &mut ActionRunner, r: &Rig| {
+        let events = d.read_region(r, "r2", 0).unwrap()["events"].clone();
+        let events = events.as_array().unwrap().iter();
+        events
+            .map(|e| e[2].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(pitches(&mut d, &r), ["C2", "G2"]);
+    let octave = |semitones: i32| -> Request {
+        let action = json!({"do":"transpose","regions":"r2","semitones":semitones});
+        serde_json::from_value(json!({"label":"Octave","actions":[action]})).unwrap()
+    };
+    let steps = r.editor().history().len();
+    let Outcome::Done(answer) = d
+        .perform(&mut r, &Pointing::default(), &octave(12))
+        .unwrap()
+    else {
+        panic!("a transposition waits for nothing")
+    };
+    assert_eq!(pitches(&mut d, &r), ["C3", "G3"]);
+    assert_eq!(r.editor().history().len(), steps + 1);
+    d.undo(&mut r, answer["step"].as_u64().unwrap()).unwrap();
+    assert_eq!(pitches(&mut d, &r), ["C2", "G2"]);
+    d.perform(&mut r, &Pointing::default(), &octave(-12))
+        .unwrap();
+    assert_eq!(pitches(&mut d, &r), ["C1", "G1"]);
+
+    // A region given by name fails the request if one note would leave the keys.
+    let wide = json!([["5", "1/8", "C8", 80], ["5.2", "1/8", "C-1", 80]]);
+    let add = json!({"do":"add_region","track":"Keys","at":"5","length":"1 bar","notes":wide});
+    perform(&mut d, &mut r, json!([add])).unwrap();
+    let octave = |semitones: i32| json!({"do":"transpose","regions":"r3","semitones":semitones});
+    refused(&mut d, &mut r, octave(12), &["0 to 127"]);
+    perform(&mut d, &mut r, json!([octave(-12)])).unwrap();
+    refused(&mut d, &mut r, octave(-12), &["0 to 127"]);
+    let events = d.read_region(&r, "r3", 0).unwrap()["events"].clone();
+    assert_eq!(
+        (&events[0][2], &events[1][2]),
+        (&json!("C7"), &json!("C-2"))
+    );
+    // Of all regions, only that one stays, and the answer lists it.
+    let all = json!({"do":"transpose","regions":"all","semitones":-12});
+    let answer = perform(&mut d, &mut r, json!([all])).unwrap();
+    let left_out = answer[0]["left_out"].as_array().unwrap();
+    assert_eq!(left_out.len(), 1, "{answer}");
+    assert_eq!(left_out[0]["region"], "r3");
+    assert_eq!(pitches(&mut d, &r), ["C0", "G0"]);
+    let events = d.read_region(&r, "r3", 0).unwrap()["events"].clone();
+    assert_eq!(events[0][2], "C7");
+}
+
 #[test]
 fn controller_labels_round_trip() {
     let (mut d, mut r) = keys();
@@ -1782,7 +1942,7 @@ fn setting_flex_names_only_regions_that_change_direction() {
 }
 
 #[test]
-fn separate_flex_edits_and_an_ordinary_region_explain_the_refusal() {
+fn separate_flex_edits_need_a_new_recording_even_after_reset() {
     let (mut d, mut r) = audio();
     refused(
         &mut d,
@@ -1803,12 +1963,7 @@ fn separate_flex_edits_and_an_ordinary_region_explain_the_refusal() {
         if reset {
             perform(&mut d, &mut r, json!([{"do":"reset_flex","regions":"all"}])).unwrap();
         }
-        refused(
-            &mut d,
-            &mut r,
-            json!({"do":"join_regions","regions":["r1","r2"]}),
-            &["Flex", "Bounce in Place"],
-        );
+        join_and_undo(&mut d, &mut r);
     }
 }
 

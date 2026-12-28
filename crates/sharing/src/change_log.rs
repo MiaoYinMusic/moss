@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Seek, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
@@ -32,10 +32,12 @@ impl Log {
     }
 
     pub fn open_in(path: &Path, space: StorageLimits) -> io::Result<Self> {
+        // Windows cannot shorten a file that is open for appending.
         let file = OpenOptions::new()
             .create(true)
+            .truncate(false)
             .read(true)
-            .append(true)
+            .write(true)
             .open(path)?;
         let size = file.metadata()?.len();
         let mut log = Self {
@@ -89,7 +91,9 @@ impl Log {
         let size = self.file.metadata()?.len();
         if size < self.end() {
             return Err(invalid(
-                "Missing project history. Stop the server and restore the backup.",
+                "The server is missing part of the project history. Stop using the old invitation. \
+                 Compare everyone's edits and check for recordings that haven't arrived before sharing \
+                 a verified copy as a new project.",
             ));
         }
         let (mut records, mut ends) = (Vec::new(), Vec::new());
@@ -123,6 +127,7 @@ impl Log {
         if size > self.end() {
             self.file.set_len(self.end())?;
         }
+        self.file.seek(SeekFrom::Start(self.end()))?;
         self.space
             .grow(records.len() as u64, None, || self.file.write_all(&records))?;
         self.file.sync_all()?;

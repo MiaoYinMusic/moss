@@ -7,11 +7,14 @@ use std::ffi::c_void;
 use std::ptr::{self, NonNull};
 
 use super::property::{GLOBAL, set};
-use crate::HostError;
+use crate::{HostError, sent_notes::SentNotes};
 
 pub(super) struct Block {
     pub input: [[f32; MAX_BLOCK]; 2],
     pub frames: usize,
+    /// Where these frames begin in the block of the engine.
+    pub start: u32,
+    pub sent: SentNotes,
     pub sample: f64,
     pub rate: f64,
     pub transport: Option<Transport>,
@@ -25,6 +28,8 @@ impl Block {
             transport: None,
             input: [[0.; MAX_BLOCK]; 2],
             frames: 0,
+            start: 0,
+            sent: SentNotes::new(),
             sample: 0.,
             changed: true,
         }

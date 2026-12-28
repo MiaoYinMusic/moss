@@ -112,11 +112,10 @@ impl Belongings {
                     true => "The notes and settings are theirs to change now.",
                     false => "The settings are theirs to change now.",
                 };
-                format!(
-                    "{who} has taken over {} on “{track}”. {what} To take it back, click the \
-                     plug-in in the channel strip, and choose Take Over.",
-                    names.join(", ")
-                )
+                let gone = format!("{who} has taken over {} on “{track}”.", names.join(", "));
+                let back = "To take it back, click the plug-in in the channel strip, and choose \
+                    Take Over.";
+                format!("{gone} {what} {back}")
             })
             .collect();
         for notice in notices {

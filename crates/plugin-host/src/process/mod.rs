@@ -22,18 +22,20 @@
 mod timing;
 
 mod client;
-mod executable;
+pub(crate) mod executable;
 mod keys;
 mod protocol;
-#[cfg_attr(target_os = "linux", path = "realtime_linux.rs")]
+#[cfg_attr(not(target_os = "macos"), path = "realtime_linux.rs")]
 mod realtime;
 mod remote;
-#[cfg_attr(target_os = "linux", path = "server_linux.rs")]
+#[cfg_attr(not(target_os = "macos"), path = "server_linux.rs")]
 mod server;
 #[cfg(target_os = "macos")]
 mod settling;
 mod shared_memory;
 
+use std::io;
+use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 pub use client::{Health, PluginError, PluginProcess, RetiredPlugin, wait_for};
@@ -42,6 +44,8 @@ pub(crate) use keys::KeyQueue;
 pub use realtime::make_realtime;
 pub(crate) use remote::MissedNotes;
 pub use remote::Timing;
+#[cfg(target_os = "macos")]
+pub(crate) use shared_memory::note_ports;
 
 /// Set only for plugin processes.
 const VARIABLE: &str = "MOSS_PLUGIN_PROCESS";
@@ -49,9 +53,58 @@ const VARIABLE: &str = "MOSS_PLUGIN_PROCESS";
 /// How long a plugin process may take to close its plugin before it ends itself.
 const CLOSING_TIME: Duration = Duration::from_secs(5);
 
+// On macOS UnixStream::pair sets close-on-exec after socketpair returns.
+// Don't let a concurrent scan or load inherit either end in between.
+#[cfg(target_os = "macos")]
+static SPAWNING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(unix)]
+pub(crate) use std::os::unix::net::UnixStream as Socket;
+
+/// Only its methods are used. There is never such a connection, see [`socket_pair`].
+#[cfg(windows)]
+pub(crate) use std::net::TcpStream as Socket;
+
+/// Every scan and every plug-in process needs this first, so here all of them end.
+#[cfg(windows)]
+pub(crate) fn socket_pair() -> io::Result<(Socket, Socket)> {
+    Err(io::Error::other(
+        "plug-ins are not available on Windows yet",
+    ))
+}
+
+#[cfg(windows)]
+pub(crate) fn as_stdio(_: Socket) -> Stdio {
+    Stdio::null()
+}
+
+#[cfg(unix)]
+pub(crate) fn as_stdio(socket: Socket) -> Stdio {
+    std::os::fd::OwnedFd::from(socket).into()
+}
+
+#[cfg(unix)]
+pub(crate) fn socket_pair() -> io::Result<(Socket, Socket)> {
+    #[cfg(target_os = "macos")]
+    let _guard = SPAWNING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    Socket::pair()
+}
+
+pub(crate) fn spawn(mut command: Command) -> io::Result<Child> {
+    crate::file_limit::prepare(&mut command);
+    #[cfg(target_os = "macos")]
+    let _guard = SPAWNING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    command.spawn()
+}
+
 /// In `main()`: if this is a plugin process, serves the app and never returns.
 pub fn run_child_if_requested() {
     if std::env::var_os(VARIABLE).is_some() {
+        crate::file_limit::restore();
         server::run();
     }
     executable::remember_version();

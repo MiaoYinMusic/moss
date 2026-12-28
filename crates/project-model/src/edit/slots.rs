@@ -148,7 +148,7 @@ impl Editor {
                 .project
                 .clips()
                 .filter(|c| c.sound_from == t)
-                .map(|c| c.source)
+                .flat_map(|c| self.project.sources_of(c))
                 .collect();
             for source in sources {
                 for c in self.project.controls(source).iter() {
@@ -187,14 +187,8 @@ impl Editor {
             // A removed instance has no destination. Do not leave its
             // events for the next instance to inherit.
             let Some(kind) = kind else { continue };
-            self.put_control(
-                source,
-                &crate::NewControl {
-                    tick: c.tick,
-                    amount: c.amount,
-                    kind,
-                },
-            )?;
+            let control = crate::NewControl::from(&c);
+            self.put_control(source, &crate::NewControl { kind, ..control })?;
         }
         Ok(())
     }
@@ -427,8 +421,11 @@ impl Editor {
     pub fn bypass_slot(&mut self, slot: SlotId, bypassed: bool) -> Result<(), EditError> {
         let old = self.find_slot(slot)?;
         old.device.check_supported()?;
-        let verb = if bypassed { "Bypass" } else { "Turn On" };
-        let label = format!("{verb} {}", old.device.name());
+        let name = old.device.name();
+        let label = match bypassed {
+            true => format!("Bypass {name}"),
+            false => format!("Turn On {name}"),
+        };
         self.edit(ChangeKind::Plugin, &label, |editor| {
             editor.check_slot_removal(&old)?;
             editor.put(slot, Field::BYPASSED, bypassed);
@@ -705,6 +702,16 @@ mod tests {
         assert_eq!(e.project().slots(t)[0].id, b);
         assert_eq!(e.project().curve(lane(a)).unwrap().at(1.), 0.25);
         assert_eq!(e.project().curve(lane(b)).unwrap().at(1.), 0.75);
+    }
+    #[test]
+    fn reordering_twins_keeps_their_lines_bent() {
+        let (mut e, t, a, _) = twins();
+        let lane = Automated::Parameter(a, 7);
+        let ends = [(1, 0.25), (99, 0.75)].map(|(t, v)| (t, v, crate::Bend::new(0.5).unwrap()));
+        e.add_course(lane, &ends).unwrap();
+        let before = e.project().curve(lane).cloned();
+        e.move_slot(a, t, 1).unwrap();
+        assert_eq!(e.project().curve(lane).cloned(), before);
     }
     #[test]
     fn removing_the_first_twin_keeps_the_second_curve() {

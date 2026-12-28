@@ -89,6 +89,14 @@ impl Field {
     /// Of a comp that came with a copy of a region: that copy. Not set: somebody made it,
     /// or gave it a name.
     pub const MADE_FOR: Self = Self(54);
+    /// The source of a take of notes. Only audio takes use [`Self::SOURCE`].
+    pub const NOTES: Self = Self(55);
+    /// Of a note or a controller event: the edge of a region over which somebody held it while
+    /// recording takes, so that it goes on here. An ID that names no object, see
+    /// [`crate::Hold`].
+    pub const HOLD_FROM: Self = Self(56);
+    /// The edge over which it goes on in another region.
+    pub const HOLD_TO: Self = Self(57);
 
     // Sources, notes, controller events and points of automation. A note is
     // created with all its values in one; these replace single ones later.
@@ -99,6 +107,11 @@ impl Field {
     pub const AMOUNT: Self = Self(64);
     pub const BEND: Self = Self(65);
     pub const TEMPO: Self = Self(66);
+    /// How far the line that leaves a point of automation is bent, from -1 to 1. See
+    /// [`crate::Bend`]. On tracks it belongs to the point, in regions to the controller
+    /// event. Versions up to 0.2.11 keep it and go straight. The ramps of the tempo have
+    /// another shape and use [`Self::BEND`].
+    pub const LINE_BEND: Self = Self(67);
 
     // Sends. [`Self::BYPASSED`] is the fourth.
     /// Not set: the bus that it was created with.
@@ -283,7 +296,9 @@ pub enum Birth {
         bpm: f64,
     },
     /// [`Field::SOURCE`] is its recording, whose beat zero is that of the folder.
-    /// [`Field::LEFT`] and [`Field::RIGHT`] say which part of it.
+    /// [`Field::LEFT`] and [`Field::RIGHT`] say which part of it. Of notes, all of
+    /// [`Field::NOTES`] plays, and they say which part of it is from [`Field::OWNER`]. Around
+    /// that it has what was there before.
     Take {
         folder: TakeFolderId,
     },
@@ -304,7 +319,8 @@ pub enum Birth {
         to: TrackId,
     },
     /// A point on a curve of automation, at a time of the project.
-    /// [`Field::START`] and [`Field::AMOUNT`] replace its time and value.
+    /// [`Field::START`] and [`Field::AMOUNT`] replace its time and value, and
+    /// [`Field::LINE_BEND`] bends the line that leaves it.
     Point {
         of: Automated,
         tick: Ticks,
@@ -386,8 +402,8 @@ impl Automated {
         crate::thinned(points, self.motion(), |value| self.height(value), tolerance)
     }
 
-    /// How far up this value lies where the curve is drawn, from 0 to 1. Lines
-    /// between two points are straight there.
+    /// How far up this value lies where the curve is drawn, from 0 to 1. A line
+    /// without a bend is straight there.
     pub fn height(self, value: f64) -> f64 {
         match self {
             Self::Volume(_) | Self::Level(_) => fader_position(value),
@@ -876,6 +892,20 @@ impl Value {
         }
     }
 
+    /// No less than the bytes of [`Self::append_to`]. Quick for what there are many of.
+    pub(crate) fn size_at_most(&self) -> usize {
+        match self {
+            Self::Unset | Self::Flag(_) | Self::Integer(_) | Self::Number(_) => 16,
+            Self::Object(_)
+            | Self::File(_)
+            | Self::Placement(_)
+            | Self::Birth(
+                Birth::Clip | Birth::Note { .. } | Birth::Point { .. } | Birth::FlexMarker { .. },
+            ) => 100,
+            other => other.append_to(Vec::new()).len(),
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn to_bytes(&self) -> Vec<u8> {
         self.append_to(Vec::new())
@@ -934,6 +964,16 @@ impl From<Placement> for Value {
 impl From<Birth> for Value {
     fn from(value: Birth) -> Self {
         Self::Birth(value)
+    }
+}
+
+impl From<crate::Bend> for Value {
+    /// Straight is nothing at all, so that songs without a bend stay as they were.
+    fn from(bend: crate::Bend) -> Self {
+        match bend.is_straight() {
+            true => Self::Unset,
+            false => Self::Number(bend.get()),
+        }
     }
 }
 

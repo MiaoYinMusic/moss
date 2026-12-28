@@ -1,20 +1,31 @@
-//! Two people talk while they work on one project. The server runs inside the session
-//! that shares, and everything goes over 127.0.0.1. No sound card takes part.
+//! Two people talk while they work on one project. It is shared through a server, and
+//! everything goes over 127.0.0.1. No sound card takes part.
 
 mod support;
+#[path = "support/server.rs"]
+mod test_server;
 #[path = "../../test-support/timing.rs"]
 mod timing;
 
 use std::f32::consts::TAU;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use moss_project_model::PersonId;
 use moss_project_session::{CallStatus, OfflineInput, Session, SharingStatus};
 use support::{Rig, TICK, peak, until};
+use test_server::TestServer;
 
-/// Anna shares her project, and Ben has joined it. Both have a microphone, and can talk.
+/// Anna shares her project through a server, and Ben has joined it. Both have a microphone,
+/// and can talk.
 fn in_a_call() -> ([Rig; 2], [OfflineInput; 2]) {
+    through(&TestServer::start())
+}
+
+fn through(server: &Rc<TestServer>) -> ([Rig; 2], [OfflineInput; 2]) {
     let (mut a, mut b) = (Rig::new("Anna"), Rig::without_project("Ben"));
+    a.use_server(server);
+    b.use_server(server);
     a.share().unwrap();
     a.until("Anna can copy the invitation", |a| {
         a.sharing().status == SharingStatus::Connected && a.sharing().unsent == 0
@@ -159,10 +170,6 @@ fn volume_of_one_person() -> bool {
 }
 
 #[test]
-#[cfg_attr(
-    target_os = "linux",
-    ignore = "voice calls are not available on Linux yet"
-)]
 fn who_leaves_the_call_is_gone_from_it_and_stays_in_the_project() {
     let ([mut a, mut b], _inputs) = in_a_call();
     b.set_microphone(true).unwrap();
@@ -189,10 +196,6 @@ fn who_leaves_the_call_is_gone_from_it_and_stays_in_the_project() {
 }
 
 #[test]
-#[cfg_attr(
-    target_os = "linux",
-    ignore = "voice calls are not available on Linux yet"
-)]
 fn the_microphone_is_off_whenever_a_project_opens() {
     let ([mut a, mut b], _inputs) = in_a_call();
     a.set_microphone(true).unwrap();
@@ -218,10 +221,6 @@ fn the_microphone_is_off_whenever_a_project_opens() {
 }
 
 #[test]
-#[cfg_attr(
-    target_os = "linux",
-    ignore = "voice calls are not available on Linux yet"
-)]
 fn the_microphone_is_seen_on_and_off_at_once() {
     let ([mut a, _b], _inputs) = in_a_call();
     // A second click can come before the next tick, and an agent asks at once.
@@ -261,14 +260,12 @@ fn without_an_output_the_listener_still_sees_who_speaks() {
 }
 
 #[test]
-#[cfg_attr(
-    target_os = "linux",
-    ignore = "voice calls are not available on Linux yet"
-)]
 fn sharing_again_never_reopens_the_microphone_or_changes_another_project() {
     let mut projects = [Rig::new("Anna"), Rig::new("Ben")];
     let mut inputs = Vec::new();
+    let server = TestServer::start();
     for rig in &mut projects {
+        rig.use_server(&server);
         rig.share().unwrap();
         rig.until("ready", |s| s.call().status == CallStatus::Ready);
         inputs.push(rig.use_offline_input(1));
@@ -282,4 +279,31 @@ fn sharing_again_never_reopens_the_microphone_or_changes_another_project() {
     assert!(!a.call().microphone);
     assert!(b.call().microphone);
     assert!(projects.iter().all(|s| s.call().callers.is_empty()));
+}
+
+#[test]
+fn a_server_on_loopback_in_the_settings_has_a_call_too() {
+    // As in the stories.
+    let ([a, b], _inputs) = through(&TestServer::on_loopback());
+    for rig in [&a, &b] {
+        let invite = rig.sharing().invite.clone().unwrap();
+        assert!(invite.starts_with("moss://") && !rig.sharing().is_host);
+    }
+}
+
+#[test]
+fn a_project_that_moves_from_this_mac_to_a_server_gets_a_call() {
+    let mut a = Rig::new("Anna");
+    a.share().unwrap();
+    a.until("shared on this computer", |a| {
+        a.sharing().status == SharingStatus::Connected && a.sharing().unsent == 0
+    });
+    assert_eq!(a.call().status, CallStatus::OnlyHere);
+    a.use_server(&TestServer::start());
+    a.move_to_server(false, 0).unwrap();
+    a.until("the call is there", |s| {
+        s.call().status == CallStatus::Ready
+    });
+    let invite = a.sharing().invite.clone().unwrap();
+    assert!(invite.starts_with("moss+tls://") && !a.call().microphone);
 }

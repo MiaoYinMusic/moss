@@ -1,9 +1,9 @@
 //! Shapes and labels shared by editors.
 
-use crate::theme;
+use crate::{theme, words};
 use gpui::{
-    App, Bounds, Hsla, PathBuilder, Pixels, Point, TextAlign, TextRun, Window, fill, font, point,
-    px, size,
+    App, Bounds, Hsla, PathBuilder, Pixels, Point, ShapedLine, TextAlign, TextRun, Window, fill,
+    point, px, size,
 };
 
 type Rect = Bounds<Pixels>;
@@ -60,17 +60,7 @@ pub fn label(
     center: Pixels,
     color: Hsla,
 ) {
-    let run = TextRun {
-        len: text.len(),
-        font: font(".SystemUIFont"),
-        color,
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let line = window
-        .text_system()
-        .shape_line(text.into(), px(11.0), &[run], None);
+    let line = shaped(text, color, window);
     line.paint(
         point(x, center - px(7.0)),
         px(14.0),
@@ -82,9 +72,42 @@ pub fn label(
     .ok();
 }
 
+fn shaped(text: String, color: Hsla, window: &Window) -> ShapedLine {
+    let run = TextRun {
+        len: text.len(),
+        font: crate::font(),
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let system = window.text_system();
+    system.shape_line(text.into(), px(11.0), &[run], None)
+}
+
+/// How wide [`label`] draws it.
+pub fn label_width(text: &str, window: &Window) -> Pixels {
+    shaped(text.into(), theme::text(), window).width
+}
+
+/// Of a box with such a label and `margins` on both sides together. The guess is only for English.
+pub fn tag_width(text: &str, guess: f32, margins: f32, window: &Window) -> Pixels {
+    match words::is_english() {
+        true => px(guess),
+        false => in_steps(label_width(text, window) + px(margins)),
+    }
+}
+
+/// So that a box is still while the numbers in it change.
+fn in_steps(needed: Pixels) -> Pixels {
+    const STEP: Pixels = px(12.0);
+    STEP * (needed / STEP).ceil()
+}
+
 /// What is being dragged, in words next to the pointer.
 pub fn paint_tag(text: String, at: Point<Pixels>, bounds: Rect, window: &mut Window, cx: &mut App) {
-    let w = px(text.chars().count() as f32 * 6.0 + 18.0);
+    let guess = text.chars().count() as f32 * 6.0 + 18.0;
+    let w = tag_width(&text, guess, 16.0, window);
     let x = (at.x + px(12.0)).min(bounds.right() - w).max(bounds.left());
     let y = if at.y - bounds.top() > px(40.0) {
         at.y - px(36.0)
@@ -99,4 +122,26 @@ pub fn paint_tag(text: String, at: Point<Pixels>, bounds: Rect, window: &mut Win
             .border_color(theme::text_dim()),
     );
     label(window, cx, text, x + px(8.0), b.center().y, theme::text());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn a_tag_in_english_is_as_wide_as_guessed(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
+        cx.update(|window, _| {
+            for text in ["Move", "Move Notes to Playhead"] {
+                assert_eq!(tag_width(text, 40.0, 8.0, window), px(40.0));
+            }
+        });
+    }
+
+    #[test]
+    fn a_measured_tag_has_room_and_is_still_while_numbers_change() {
+        assert_eq!(in_steps(px(60.0)), px(60.0));
+        assert_eq!(in_steps(px(61.0)), px(72.0));
+        assert_eq!(in_steps(px(70.0)), px(72.0));
+    }
 }

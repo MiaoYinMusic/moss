@@ -12,7 +12,7 @@ use crate::{
 };
 use gpui::{App, Entity, Global, WeakEntity};
 use moss_actions::{ActionRunner, Pointing, SharedRunnerState};
-use moss_project_model::{ClipId, NoteId};
+use moss_project_model::{ChangeId, ClipId, NoteId};
 use moss_project_session::Session;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -56,6 +56,7 @@ struct Client {
     recent: Option<(Instant, String)>,
 }
 struct Job {
+    /// For the window.
     label: String,
     state: Value,
 }
@@ -65,6 +66,9 @@ struct Call {
     args: Value,
     // "selected" must not follow a later click while waiting for analysis.
     pointing: Option<Pointing>,
+    /// What the agent knew when it sent this, or else what was open. It can read another one
+    /// while this waits.
+    alternative: ChangeId,
     measurement: Option<Value>,
     received: Instant,
     progress: u64,
@@ -184,11 +188,17 @@ impl Agents {
             if self.server.is_some() || self.problem.is_some() {
                 self.stop(s);
             }
+            // A plug-in that changed since the person allowed it asks without agents too.
+            let status = Status {
+                plugin: self.plugins.changed(s, cx),
+                declined_plugins: self.plugins.has_declines(cx),
+                ..Default::default()
+            };
             if cx
                 .try_global::<Status>()
-                .is_some_and(|v| v != &Status::default())
+                .map_or(status != Status::default(), |v| v != &status)
             {
-                cx.set_global(Status::default());
+                cx.set_global(status);
             }
             return;
         };
@@ -196,8 +206,9 @@ impl Agents {
             match Server::open(folder) {
                 Ok(server) => self.server = Some(server),
                 Err(e) => {
-                    self.problem = Some(format!(
-                        "Check the Agents folder in this profile, then switch agents off and on. {e}"
+                    self.problem = Some(t!(
+                        "Check the Agents folder in this profile, then switch agents off and on. {error}",
+                        error = e
                     ))
                 }
             }
@@ -248,7 +259,7 @@ impl Agents {
                         c.jobs.insert(
                             id,
                             Job {
-                                label: "Checking plug-in".into(),
+                                label: t!("Checking plug-in").into(),
                                 state: result.clone(),
                             },
                         );
@@ -282,11 +293,16 @@ impl Agents {
             }
         }
         status.plugin = self.plugins.tick(s, cx);
-        status.declined_plugins = self.plugins.has_declines();
+        status.declined_plugins = self.plugins.has_declines(cx);
         status.connected.sort();
         if cx.try_global::<Status>() != Some(&status) {
             cx.set_global(status);
         }
+    }
+
+    /// The agents and the templates that they have saved since the last call.
+    pub fn take_saved_templates(&self) -> Vec<(String, String)> {
+        self.shared.take_saved_templates()
     }
 
     /// Take our completions before Workspace drains the human's jobs.
@@ -387,6 +403,8 @@ impl Client {
                         tool,
                         args,
                         pointing: None,
+                        alternative: (self.desk.alternative())
+                            .unwrap_or_else(|| s.editor().alternative()),
                         measurement: None,
                         received: now.checked_sub(waited).unwrap_or(now),
                         progress: 0,
@@ -410,7 +428,7 @@ impl Client {
         }
         if call.progress == 0 {
             self.peer
-                .reply(Reply::Progress(key, 0, "Working in Moss".into()));
+                .reply(Reply::Progress(key, 0, n!("Working in Moss").0.into()));
             if matches!(call.tool.as_str(), "do" | "measure") {
                 // Show the label and let the window paint before starting an edit.
                 call.progress = 1;
@@ -419,7 +437,12 @@ impl Client {
             }
         }
         let p = call.pointing.get_or_insert_default();
-        match self.execute(s, p, &call.tool, &call.args) {
+        let is_edit = matches!(call.tool.as_str(), "do" | "measure" | "undo");
+        let result = match is_edit {
+            true => self.desk.check_alternative(s, Some(call.alternative)),
+            false => Ok(()),
+        };
+        match result.and_then(|()| self.execute(s, p, &call.tool, &call.args)) {
             Ok(result) => {
                 if let Some(id) = result["job"].as_u64()
                     && result["finished"] != true
@@ -427,7 +450,7 @@ impl Client {
                     && let std::collections::btree_map::Entry::Vacant(entry) = self.jobs.entry(id)
                 {
                     let (label, state) = match call.tool.as_str() {
-                        "job" => ("Working in Moss".into(), result.clone()),
+                        "job" => (t!("Working in Moss").into(), result.clone()),
                         _ => (
                             label,
                             serde_json::json!({"job":id,"finished":false,"queued":true}),
@@ -467,6 +490,12 @@ impl Client {
             Err(e) => {
                 let mut error =
                     serde_json::json!({"error":e.text,"owner":e.owner,"names_are_data":true});
+                if !e.frozen.is_empty() {
+                    error["frozen"] = serde_json::json!(self.desk.ids_of(&e.frozen));
+                }
+                if call.tool == "transport" {
+                    error["audition"] = self.desk.audition(s);
+                }
                 if matches!(call.tool.as_str(), "do" | "undo" | "look")
                     || (call.tool == "read" && call.args["kind"] == "project")
                 {
@@ -488,31 +517,37 @@ pub fn access(cx: &mut App, id: u64, allow: bool) {
 }
 
 impl Status {
-    pub fn sign(&self) -> Option<gpui::Stateful<gpui::Div>> {
+    /// On the Share button. Where there is room for nothing but this, a click on it is for
+    /// sharing.
+    pub fn sign(&self, is_only_this: bool) -> Option<gpui::Stateful<gpui::Div>> {
         use gpui::{prelude::*, px};
         let (_, name) = self.connected.first()?;
-        let text = if self.connected.len() == 1 {
-            name.clone()
-        } else {
-            format!("{} agents", self.connected.len())
+        let agents = match self.connected.len() {
+            1 => name.clone(),
+            count => t!(count, "{n} agent" | "{n} agents"),
         };
-        Some(
-            crate::widgets::button("agents-sign", "AI")
-                .rounded_full()
-                .text_xs()
-                .text_color(crate::widgets::theme::accent())
-                .px(px(6.))
-                .tooltip(crate::widgets::tip(format!(
-                    "{text} · Open Agents settings"
-                )))
-                .on_click(|_, _, cx| {
-                    cx.stop_propagation();
-                    cx.defer(crate::settings_window::open_agents);
-                }),
-        )
+        let sign = crate::widgets::button("agents-sign", "AI")
+            .rounded_full()
+            .text_xs()
+            .text_color(crate::widgets::theme::accent())
+            .px(px(6.));
+        if is_only_this {
+            return Some(sign.tooltip(crate::widgets::tip(t!("{agents} · Share", agents))));
+        }
+        let tip = crate::widgets::tip(t!("{agents} · Open Agents settings", agents));
+        Some(sign.tooltip(tip).on_click(|_, _, cx| {
+            cx.stop_propagation();
+            cx.defer(crate::settings_window::open_agents);
+        }))
     }
 
-    pub fn popup(&self) -> Option<gpui::Div> {
+    /// A question waits for an answer.
+    pub fn asks(&self) -> bool {
+        self.asking.is_some() || self.plugin.is_some()
+    }
+
+    /// In the Share button. What an agent does right now begins at `top` in the window.
+    pub fn popup(&self, top: f32) -> Option<gpui::Div> {
         use crate::widgets::{self, Floating};
         use gpui::{Anchor, FontWeight, anchored, deferred, div, prelude::*, px};
         let panel = div()
@@ -526,13 +561,17 @@ impl Status {
             .whitespace_normal();
         let panel = if let Some((id, name)) = &self.asking {
             let id = *id;
-            let title = format!("{name} wants to work in this project");
-            let note = "This local client can read and edit the song and import files. Allow only a client you just started.";
-            let decline = widgets::button("agent-decline", "Not Now").on_click(move |_, _, cx| {
-                cx.stop_propagation();
-                access(cx, id, false);
-            });
-            let allow = widgets::primary("agent-allow", "Allow").on_click(move |_, _, cx| {
+            let title = t!("{name} wants to work in this project", name);
+            let note = t!(
+                "This local client can read and edit the song, import files, save or replace \
+                 templates and change your favorite plug-ins. Allow only a client you just started."
+            );
+            let decline =
+                widgets::button("agent-decline", t!("Not Now")).on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    access(cx, id, false);
+                });
+            let allow = widgets::primary("agent-allow", t!("Allow")).on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 access(cx, id, true);
             });
@@ -554,20 +593,32 @@ impl Status {
                         .child(allow),
                 )
         } else if let Some(question) = &self.plugin {
-            let job = question.job;
-            let title = format!(
-                "{} wants to add {}",
-                question.agent,
-                question.path.file_name()?.to_string_lossy()
-            );
+            let file = question.path.file_name()?.to_string_lossy();
+            let (title, ask) = if question.changed {
+                (
+                    t!("{file} has changed since you allowed it", file),
+                    t!(
+                        "{agent} added it. Its files are no longer those that you allowed. Allow Moss to load them?",
+                        agent = question.agent
+                    ),
+                )
+            } else {
+                (
+                    t!("{agent} wants to add {file}", agent = question.agent, file),
+                    t!("Allow this agent to add builds from this path? \
+                        Later builds from this path are installed without asking again.")
+                    .into(),
+                )
+            };
             let choice = |id: &'static str, label: &'static str, yes| {
+                let question = question.clone();
                 widgets::button(id, label).on_click(move |event, _, cx| {
                     cx.stop_propagation();
                     if matches!(event, gpui::ClickEvent::Mouse(_))
                         && let Some(w) = crate::application::project(cx).cloned()
                     {
                         w.update(cx, |w, cx| {
-                            w.agents.plugins.access(job, yes, cx);
+                            w.agents.plugins.answer(&question, yes, cx);
                             cx.notify()
                         });
                     }
@@ -578,15 +629,17 @@ impl Status {
                 .w(px(400.))
                 .child(widgets::text("plugin-question", title).font_weight(FontWeight::SEMIBOLD))
                 .child(div().child(question.path.display().to_string()))
-                .child("A plug-in is a program that can read and change everything you can.")
-                .child("Allow this agent to add builds from this path?")
+                .child(t!(
+                    "A plug-in is a program that can read and change everything you can."
+                ))
+                .child(ask)
                 .child(
                     div()
                         .flex()
                         .justify_end()
                         .gap_2()
-                        .child(choice("plugin-no", "Decline", false))
-                        .child(choice("plugin-yes", "Allow", true)),
+                        .child(choice("plugin-no", t!("Decline"), false))
+                        .child(choice("plugin-yes", t!("Allow"), true)),
                 )
         } else {
             let label = self.working.as_ref()?;
@@ -604,11 +657,7 @@ impl Status {
                 .absolute()
                 // What it does comes up again and again. Show it over the lanes,
                 // where it hides no buttons and clicks go through it.
-                .top(px(if self.asking.is_some() || self.plugin.is_some() {
-                    42.
-                } else {
-                    118.
-                }))
+                .top(px(if self.asks() { 42. } else { top - 12. }))
                 .right_0()
                 .child(deferred(at).priority(3)),
         )
@@ -633,6 +682,7 @@ mod tests {
             tool: tool.into(),
             args,
             pointing: None,
+            alternative: s.editor().alternative(),
             measurement: None,
             received: Instant::now(),
             progress: 1,
@@ -646,12 +696,97 @@ mod tests {
         answer.unwrap_or_else(|e| e)
     }
 
+    /// A call as it arrives, and then waits until it is its turn.
+    fn sent(
+        c: &mut Client,
+        writer: &mut impl std::io::Write,
+        s: &mut Session,
+        call: &Value,
+    ) -> Call {
+        let (tool, args) = (call[0].as_str().unwrap().into(), call[1].clone());
+        let received_ms = wire::now_ms();
+        let call = Request::Call {
+            key: 1,
+            tool,
+            args,
+            received_ms,
+        };
+        wire::send(writer, &call).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while c.calls.is_empty() {
+            assert!(c.receive(s) && Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        let mut call = c.calls.pop_front().unwrap();
+        call.progress = 1;
+        call
+    }
+
+    /// While a request waits for something, the agent can already read what is open then.
+    #[test]
+    fn a_call_is_for_the_alternative_that_was_open_when_it_was_sent() {
+        let mut rig = crate::presenters::support::Rig::new("Anna");
+        let slow = rig.new_alternative("Slow").unwrap();
+        let add = json!({"label":"Pad","actions":[{"do":"add_track","name":"Pad","kind":"audio"}]});
+        for call in [json!(["do", add]), json!(["undo", {"step":1}])] {
+            for (has_looked, is_late) in [(true, false), (false, false), (true, true)] {
+                let (peer, other) = wire::UnixStream::pair().unwrap();
+                let mut writer = other.try_clone().unwrap();
+                let mut reader = std::io::BufReader::new(other);
+                let peer = Peer::start(peer).unwrap();
+                let shared = SharedRunnerState::default();
+                let mut client = Client::new(1, "Band".into(), peer, true, shared);
+                rig.open_alternative(slow).unwrap();
+                if has_looked {
+                    ask(&mut client, &mut reader, &mut rig, "look", json!({}));
+                }
+                if is_late {
+                    // Sent after that, but the agent does not know it yet.
+                    rig.open_alternative(ChangeId::MAIN).unwrap();
+                }
+                let waiting = sent(&mut client, &mut writer, &mut rig, &call);
+                rig.open_alternative(ChangeId::MAIN).unwrap();
+                ask(&mut client, &mut reader, &mut rig, "look", json!({}));
+                client.run(&mut rig, waiting);
+                let bytes = wire::line(&mut reader, wire::MAX).unwrap().unwrap();
+                let Reply::Answer(1, Err(body)) = serde_json::from_slice(&bytes).unwrap() else {
+                    panic!("{call} went to the other alternative, looked before: {has_looked}")
+                };
+                let why = body["error"].as_str().unwrap();
+                assert!(
+                    why.starts_with("The window shows the alternative “Main” now"),
+                    "{why}"
+                );
+                assert!(rig.project().tracks_in_order().is_empty());
+            }
+        }
+    }
+
+    /// Nothing has happened there meanwhile, so the agent still knows what it edits.
+    #[test]
+    fn a_call_can_wait_until_the_person_is_back() {
+        let mut rig = crate::presenters::support::Rig::new("Anna");
+        let slow = rig.new_alternative("Slow").unwrap();
+        let (peer, other) = wire::UnixStream::pair().unwrap();
+        let mut writer = other.try_clone().unwrap();
+        let mut reader = std::io::BufReader::new(other);
+        let peer = Peer::start(peer).unwrap();
+        let mut client = Client::new(1, "Band".into(), peer, true, SharedRunnerState::default());
+        ask(&mut client, &mut reader, &mut rig, "look", json!({}));
+        let add = json!({"label":"Pad","actions":[{"do":"add_track","name":"Pad","kind":"audio"}]});
+        let waiting = sent(&mut client, &mut writer, &mut rig, &json!(["do", add]));
+        rig.open_alternative(ChangeId::MAIN).unwrap();
+        rig.open_alternative(slow).unwrap();
+        client.run(&mut rig, waiting);
+        assert_eq!(rig.project().tracks_in_order().len(), 1);
+    }
+
     #[test]
     fn every_answer_tells_once_what_others_have_done() {
         let mut rig = crate::presenters::support::Rig::new("Anna");
         let shared = SharedRunnerState::default();
         let [mut a, mut b] = [1, 2].map(|id| {
-            let (peer, other) = std::os::unix::net::UnixStream::pair().unwrap();
+            let (peer, other) = wire::UnixStream::pair().unwrap();
             let wait = Some(Duration::from_secs(30));
             other.set_read_timeout(wait).unwrap();
             let peer = Peer::start(peer).unwrap();
@@ -684,6 +819,9 @@ mod tests {
         assert_eq!(rows[4][2], json!([tracks[6]["id"]]));
         let rows = b(s, "transport", json!({"action":"stop"}))["others"].take();
         assert_eq!(rows["more"], 2);
+        let refused = b(s, "transport", json!({"action":"audition_take"}));
+        assert!(refused["error"].is_string());
+        assert_eq!(refused.get("audition"), Some(&Value::Null));
 
         s.undo(moss_project_model::UndoScope::Everything).unwrap();
         let found = a(s, "find_actions", json!({}));
@@ -706,7 +844,7 @@ mod tests {
     #[test]
     fn a_full_queue_preserves_the_other_calls_and_time_already_waited() {
         let mut rig = crate::presenters::support::Rig::new("Anna");
-        let (peer, mut other) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (peer, mut other) = wire::UnixStream::pair().unwrap();
         let mut client = Client::new(
             1,
             "Codex".into(),
@@ -753,7 +891,7 @@ mod tests {
     #[test]
     fn errors_before_approval_carry_no_project_news() {
         let mut rig = crate::presenters::support::Rig::new("Anna");
-        let (peer, other) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (peer, other) = wire::UnixStream::pair().unwrap();
         other
             .set_read_timeout(Some(Duration::from_secs(30)))
             .unwrap();
@@ -782,7 +920,7 @@ mod tests {
         let mut agents = Agents::default();
         let mut rig = crate::presenters::support::Rig::new("Anna");
         for (id, name) in [(1, "Band"), (2, "Band"), (3, "Other")] {
-            let (peer, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+            let (peer, _other) = wire::UnixStream::pair().unwrap();
             agents.clients.push_back(Client::new(
                 id,
                 name.into(),
@@ -801,7 +939,7 @@ mod tests {
     #[test]
     fn queued_jobs_and_failures_have_distinct_wire_answers() {
         let mut rig = crate::presenters::support::Rig::new("Anna");
-        let (peer, other) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (peer, other) = wire::UnixStream::pair().unwrap();
         other
             .set_read_timeout(Some(Duration::from_secs(30)))
             .unwrap();
@@ -833,6 +971,7 @@ mod tests {
                 tool: "job".into(),
                 args: json!({"job":id}),
                 pointing: None,
+                alternative: ChangeId::MAIN,
                 measurement: None,
                 received: Instant::now(),
                 progress: 1,
@@ -868,7 +1007,8 @@ mod tests {
             })
             .unwrap();
         let document = cx.new(|_| Workspace::new(session));
-        let timeline = cx.new(|cx| Timeline::new(document.clone(), None, cx));
+        let catalog = cx.new(|_| std::rc::Rc::default());
+        let timeline = cx.new(|cx| Timeline::new(document.clone(), catalog, None, cx));
         let roll = cx.new(PianoRoll::new);
         let mut agents = Agents::default();
         agents.attach(&roll, &timeline);
@@ -892,9 +1032,38 @@ mod tests {
         assert!(p.markers.is_empty() && p.sections.is_empty());
     }
 
+    #[gpui::test]
+    fn the_window_says_which_template_an_agent_has_saved(cx: &mut gpui::TestAppContext) {
+        use crate::{presenters::support::Rig, project_window::workspace::Workspace};
+        use gpui::AppContext;
+
+        let rig = Rig::without_project("Anna");
+        let session = Session::create(&rig.song(), rig.setup()).unwrap();
+        let document = cx.new(|_| Workspace::new(session));
+        document.update(cx, |w, cx| {
+            let (peer, other) = wire::UnixStream::pair().unwrap();
+            let wait = Duration::from_secs(30);
+            other.set_read_timeout(Some(wait)).unwrap();
+            let peer = Peer::start(peer).unwrap();
+            let mut client = Client::new(1, "Band".into(), peer, true, w.agents.shared.clone());
+            let mut reader = std::io::BufReader::new(other);
+            let save = json!({"label":"Save","actions":[{"do":"save_template","name":"Rock"}]});
+            ask(&mut client, &mut reader, w.session_mut(), "do", save);
+            let start = Instant::now();
+            while w.notices.banner().is_none() {
+                assert!(start.elapsed() < wait, "the template takes too long");
+                w.tick(cx);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let told = &w.notices.banner().unwrap().text;
+            assert_eq!(told, "Band saved the template “Rock”.");
+            assert!(w.session().template("Rock").unwrap().exists());
+        });
+    }
+
     #[test]
     fn a_job_answers_when_it_is_done_and_holds_up_nothing_else() {
-        let (peer, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (peer, _other) = wire::UnixStream::pair().unwrap();
         let mut client = Client::new(
             1,
             "Codex".into(),
@@ -911,6 +1080,7 @@ mod tests {
             tool: tool.into(),
             args,
             pointing: None,
+            alternative: ChangeId::MAIN,
             measurement: None,
             received: Instant::now().checked_sub(waited).unwrap(),
             progress: 0,
@@ -932,7 +1102,7 @@ mod tests {
     #[test]
     fn measure_waits_on_its_job_without_submitting_it_twice() {
         let mut rig = crate::presenters::support::Rig::new("Anna");
-        let (peer, other) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (peer, other) = wire::UnixStream::pair().unwrap();
         other
             .set_read_timeout(Some(Duration::from_secs(30)))
             .unwrap();
@@ -959,6 +1129,7 @@ mod tests {
             tool: "measure".into(),
             args: json!({"from":"1","to":"2"}),
             pointing: None,
+            alternative: ChangeId::MAIN,
             measurement: None,
             received: Instant::now(),
             progress: 1,

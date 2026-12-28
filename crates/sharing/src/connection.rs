@@ -7,7 +7,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock, Weak};
@@ -272,10 +272,15 @@ fn dial_deadline(now: Instant, until: Instant) -> Instant {
 impl Connection {
     pub fn close(&self) {
         self.closed.store(true, Ordering::Release);
-        let _ = match &self.socket {
-            Socket::Tcp(socket) => socket.shutdown(Shutdown::Both),
-            Socket::Link(link) => link.stream.shutdown(Shutdown::Both),
-        };
+        match &self.socket {
+            Socket::Tcp(socket) => wire::hang_up(socket),
+            #[cfg(windows)]
+            Socket::Link(link) => wire::hang_up(&link.stream),
+            #[cfg(unix)]
+            Socket::Link(link) => {
+                let _ = link.stream.shutdown(std::net::Shutdown::Both);
+            }
+        }
         for other in self.others.lock().expect("connections").drain(..) {
             if let Some(other) = other.upgrade() {
                 other.close();
@@ -516,14 +521,12 @@ fn handshake(
             use rustls::CertificateError::{NotValidForName, NotValidForNameContext};
             let reason = match error {
                 rustls::Error::InvalidCertificate(NotValidForName | NotValidForNameContext { .. }) =>
-                    format!("The certificate of {host} is not valid for that name."),
+                    format!("The certificate of {host} is not valid for that name. The local network may be interfering. Check the network or ask the owner to check the server certificate."),
                 rustls::Error::InvalidCertificate(_) =>
-                    format!("Moss could not verify the certificate of {host}."),
+                    format!("Moss could not verify the certificate of {host}. The local network may be interfering. Check the network or ask the owner to check the server certificate."),
                 _ => return invalid(format!("Could not establish TLS with {host}. The local network may be blocking the connection. Check the network and server address.")),
             };
-            io::Error::new(io::ErrorKind::InvalidData, CertificateError(format!(
-                "{reason} The local network may be interfering. Check the network or ask the owner to check the server certificate."
-            )))
+            io::Error::new(io::ErrorKind::InvalidData, CertificateError(reason))
         })?;
     }
 }

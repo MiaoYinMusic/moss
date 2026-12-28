@@ -147,6 +147,7 @@ impl Singer {
 
 fn note(start: Ticks, length: Ticks, key: u8) -> NewNote {
     NewNote {
+        hold: Default::default(),
         start,
         length,
         key,
@@ -1783,19 +1784,22 @@ fn a_key_is_let_go_when_somebody_else_stops() {
     until([&mut anna, &mut ben], "both play", |rigs| {
         rigs.iter().all(|rig| rig.transport().playing)
     });
-    anna.stop();
     // A key is down in each moment, also in the one in which Ben hears of the stop.
-    let mut key = 40;
-    until([&mut anna, &mut ben], "Ben stops", |[_, ben]| {
-        if !ben.transport().playing {
-            return true;
-        }
-        key += 1;
-        let velocity = 100;
+    // The first goes down before it, because the stop can reach him at once.
+    let mut pressed = (40..100).cycle();
+    let mut press = |ben: &Rig| {
+        let (key, velocity) = (pressed.next().unwrap(), 100);
         inject(ben, Message::NoteOn { key, velocity });
-        false
+    };
+    press(&ben);
+    anna.stop();
+    until([&mut anna, &mut ben], "Ben stops", |[_, ben]| {
+        let has_stopped = !ben.transport().playing;
+        if !has_stopped {
+            press(ben);
+        }
+        has_stopped
     });
-    assert!(key > 40);
     ben.follow(false);
     ben.record().unwrap();
     ben.play_for(BAR_TIME + BEAT_TIME);
@@ -2237,7 +2241,7 @@ fn region_parameters_reach_the_same_frame_live_in_a_bounce_and_for_ben() {
         nth: 1,
         parameter: 7,
     };
-    let point = |tick, amount| NewControl { tick, kind, amount };
+    let point = |tick, amount| NewControl::new(tick, kind, amount);
     let points = [
         point(0, 0.0),
         point(BEAT, 1.0),

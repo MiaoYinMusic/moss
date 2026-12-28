@@ -1,26 +1,32 @@
 //! Region selection and gestures. Only the preview moves until mouse-up.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use crate::macos::LOOP_POINTER;
-use crate::project_window::workspace::{Overview, Workspace};
+use crate::project_window::workspace::{Overview, Selection, Workspace};
 use crate::timeline::global_tracks::Selected;
 use crate::timeline::paint::clip_title_bottom;
+use crate::timeline::region_automation::Placement;
 use crate::timeline::region_clipboard::Clipboard;
-use crate::timeline::{Gesture, OpenEditor, Timeline, Tool, passed_threshold};
+use crate::timeline::{Copied, Gesture, OpenEditor, Timeline, Tool, passed_threshold};
+use crate::widgets;
 use gpui::{
     App, Bounds, Context, CursorStyle, Modifiers, MouseDownEvent, MouseMoveEvent, Pixels, Point,
-    Window, point,
+    Window,
 };
+use moss_media_files::Peaks;
 use moss_project_model::{
-    Clip, ClipId, ClipTarget, EditError, Editor, Loop, MAX_TIME, Project, TICKS_PER_SHOWN_TICK,
-    Ticks, TrackId, TrackKind,
+    Clip, ClipId, ClipTarget, DragMode, EditError, Editor, FileHash, Loop, MAX_TIME, Project,
+    TICKS_PER_SHOWN_TICK, Ticks, TrackId, TrackKind, gain_of,
 };
+use moss_project_session::Joined;
+use moss_ui_kit::words::Text;
 
 type Pt = Point<Pixels>;
 
-const NO_REGIONS: &str =
-    "This channel cannot hold regions. Choose an audio or software instrument track.";
+const NO_REGIONS: Text =
+    n!("This channel cannot hold regions. Choose an audio or software instrument track.");
 
 pub(crate) struct RegionFade {
     owner: ClipId,
@@ -96,11 +102,7 @@ pub struct Band {
 
 impl Band {
     pub fn bounds(self) -> Bounds<Pixels> {
-        let (a, b) = (self.pressed, self.now);
-        Bounds::from_corners(
-            point(a.x.min(b.x), a.y.min(b.y)),
-            point(a.x.max(b.x), a.y.max(b.y)),
-        )
+        widgets::area_between(self.pressed, self.now)
     }
 }
 
@@ -141,7 +143,6 @@ pub struct RegionDrag {
 #[derive(Debug)]
 pub struct Pasted {
     ids: Vec<ClipId>,
-    track: TrackId,
     /// How the playhead moved.
     start: Ticks,
     end: Ticks,
@@ -150,10 +151,10 @@ pub struct Pasted {
 }
 
 impl Pasted {
-    /// The main track of a stack stands for those in it.
-    fn is_on(&self, track: TrackId, project: &Project) -> bool {
+    /// Whether one of them is now on a track that gets a copy.
+    fn is_where(&self, targets: &[ClipTarget], project: &Project) -> bool {
         let mut clips = self.ids.iter().filter_map(|id| project.clip(*id));
-        self.track == track || clips.any(|c| c.track == track)
+        clips.any(|c| targets.iter().any(|t| t.track == c.track))
     }
 
     /// Where they are now. Somebody else may have moved or deleted them.
@@ -170,6 +171,10 @@ impl Pasted {
 }
 
 impl RegionDrag {
+    pub fn moves_pitch(self) -> bool {
+        matches!(self.part, Part::Pitch(_)) && self.now != self.pressed
+    }
+
     /// Selection follows the press. A crossing on either side edits
     /// the outgoing region, which need not be selected.
     pub fn target(self) -> ClipId {
@@ -208,17 +213,17 @@ impl RegionDrag {
 
     pub fn label(self) -> &'static str {
         match self.part {
-            Part::Pitch(_) => "Pitch",
-            Part::Move if self.alias => "Alias",
-            Part::Move if self.copy => "Copy",
-            Part::Move => "Move",
-            Part::Curve { .. } => "Fade Curve",
-            Part::Left | Part::Right if self.stretch.is_some() => "Stretch",
-            Part::Left | Part::Right => "Trim",
-            Part::Loop => "Loop",
-            Part::Fade { cross: true, .. } => "Crossfade",
-            Part::Fade { incoming: true, .. } => "Fade In",
-            Part::Fade { .. } => "Fade Out",
+            Part::Pitch(_) => t!("Pitch"),
+            Part::Move if self.alias => t!("Alias"),
+            Part::Move if self.copy => t!("Copy"),
+            Part::Move => t!("Move"),
+            Part::Curve { .. } => t!("Fade Curve"),
+            Part::Left | Part::Right if self.stretch.is_some() => t!("Stretch"),
+            Part::Left | Part::Right => t!("Trim"),
+            Part::Loop => t!("Loop"),
+            Part::Fade { cross: true, .. } => t!("Crossfade"),
+            Part::Fade { incoming: true, .. } => t!("Fade In"),
+            Part::Fade { .. } => t!("Fade Out"),
         }
     }
 }
@@ -371,11 +376,17 @@ impl Timeline {
         self.show_takes(&shown, true, cx);
     }
 
-    pub fn join(&mut self, cx: &mut Context<Self>) {
+    pub fn join(&mut self, flatten: bool, cx: &mut Context<Self>) {
         self.document.update(cx, |w, cx| {
             let ids = w.selection().regions.clone();
-            if let Some(id) = w.edit(cx, |e| e.join_clips(&ids)) {
-                w.select(w.project().clip(id).map(|c| c.track), vec![id], cx);
+            let joined = if flatten {
+                w.change(cx, |s| s.flatten_and_merge(&ids, None))
+            } else {
+                w.change(cx, |s| s.join_regions(&ids, None))
+            };
+            if let Some(Joined::Now(ids)) = joined {
+                let first = ids.first().and_then(|&id| w.project().clip(id));
+                w.select(first.map(|c| c.track), ids, cx);
             }
         });
     }
@@ -405,48 +416,88 @@ impl Timeline {
     }
 
     fn shift(&mut self, delta: Ticks, copy: bool, cx: &mut Context<Self>) {
-        self.document.update(cx, |w, cx| {
-            let targets: Vec<_> = w
-                .selected_regions()
-                .map(|c| ClipTarget {
-                    clip: c.id,
-                    track: c.track,
-                    start: c.start + delta,
-                })
-                .collect();
-            if let Some(first) = targets.first() {
-                place(w, &targets, first.track, copy, false, cx);
-            }
-        });
+        let targets: Vec<_> = self
+            .document
+            .read(cx)
+            .selected_regions()
+            .map(|c| ClipTarget {
+                clip: c.id,
+                track: c.track,
+                start: c.start + delta,
+            })
+            .collect();
+        if let Some(first) = targets.first() {
+            self.place(
+                Placement::Regions {
+                    track: first.track,
+                    targets,
+                    copy,
+                    alias: false,
+                    // Only the mouse obeys the Drag mode.
+                    mode: DragMode::Overlap,
+                },
+                cx,
+            );
+        }
     }
 
     pub fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {
+        if cut && self.cut_points(cx) {
+            return cx.notify();
+        }
         if self.copy_chords(cx) || self.copy_tempo(cx) || self.copy_points(cx) {
             if cut {
                 self.delete_selected(cx);
             }
+            cx.emit(Copied);
             return cx.notify();
         }
         let w = self.document.read(cx);
-        if w.selection().regions.is_empty() {
+        let selection = w.selection().clone();
+        if selection.regions.is_empty() {
             return;
         }
-        self.clipboard = Clipboard::copy(w);
+        if cut {
+            self.place(Placement::Cut(selection), cx);
+        } else {
+            let clipboard = Clipboard::regions(w.project(), w.selected_regions());
+            self.copied(clipboard, selection, cx);
+        }
+    }
+
+    pub(super) fn copied(
+        &mut self,
+        clipboard: Clipboard,
+        selection: Selection,
+        cx: &mut Context<Self>,
+    ) {
+        self.clipboard = clipboard;
         // Also after a cut, for when it is undone.
-        let copied = w.selection().track.map(|track| Pasted {
-            ids: w.selection().regions.clone(),
-            track,
+        self.pasted = vec![Pasted {
+            ids: selection.regions,
             start: 0,
             end: 0,
             is_there: true,
-        });
-        self.pasted = copied.into_iter().collect();
+        }];
         self.automation.copied.clear();
         self.globals.clear_clipboard();
+        cx.emit(Copied);
         cx.notify();
-        if cut {
-            self.delete_selected(cx);
+    }
+
+    // Never on top of what was copied, or of another copy.
+    pub(super) fn paste_start(
+        &self,
+        project: &Project,
+        targets: &[ClipTarget],
+        mut at: Ticks,
+    ) -> Ticks {
+        let taken = (self.pasted.iter()).filter(|p| p.is_where(targets, project));
+        let taken: Vec<_> = taken.filter_map(|p| p.range(project)).collect();
+        while let Some(range) = taken.iter().find(|range| range.contains(&at)) {
+            at = range.end;
         }
+        at
     }
 
     pub fn paste(&mut self, cx: &mut Context<Self>) {
@@ -460,44 +511,53 @@ impl Timeline {
         if !self.automation.copied.is_empty() {
             return self.paste_points(at, cx);
         }
-        let Some(track) = self.document.read(cx).selection().track else {
+        let w = self.document.read(cx);
+        let Some(track) = w.selection().track else {
             return;
         };
-        // Never on top of what was copied, or of another copy. While stopped, the
-        // playhead already waits behind the last one.
-        let project = self.document.read(cx).project();
-        let taken = self.pasted.iter().filter(|p| p.is_on(track, project));
-        let taken: Vec<_> = taken.filter_map(|p| p.range(project)).collect();
-        let mut at = at;
-        while let Some(range) = taken.iter().find(|range| range.contains(&at)) {
-            at = range.end;
+        let project = w.project();
+        if !w.session().closed(track, false)
+            && project.track(track).is_some_and(|t| !t.kind.has_clips())
+        {
+            return self
+                .document
+                .update(cx, |w, cx| w.complain(NO_REGIONS.look_up(), cx));
         }
-        let pasted = self.document.update(cx, |w, cx| {
-            if !w.session().closed(track, false)
-                && w.project()
-                    .track(track)
-                    .is_some_and(|t| !t.kind.has_clips())
-            {
-                w.complain(NO_REGIONS, cx);
-                return None;
-            }
-            let ids = w.edit(cx, |e| self.clipboard.paste(e, track, at))?;
-            let mut pasted = Pasted {
-                ids,
-                track,
-                start: at,
-                end: at,
-                is_there: true,
-            };
-            pasted.end = pasted.range(w.project())?.end;
-            w.select(Some(track), pasted.ids.clone(), cx);
-            Some(pasted)
-        });
-        if let Some(pasted) = pasted {
+        let targets = match self.clipboard.targets(project, track, at) {
+            Ok(targets) => targets,
+            Err(error) => return self.complain(error, cx),
+        };
+        self.place(Placement::Paste { targets, track, at }, cx);
+    }
+
+    pub(super) fn complain(&self, error: EditError, cx: &mut Context<Self>) {
+        self.document.update(cx, |w, cx| w.complain(error, cx));
+    }
+
+    pub(super) fn pasted(&mut self, ids: Vec<ClipId>, at: Ticks, cx: &mut Context<Self>) {
+        let mut pasted = Pasted {
+            ids,
+            start: at,
+            end: at,
+            is_there: true,
+        };
+        if let Some(range) = pasted.range(self.document.read(cx).project()) {
+            pasted.end = range.end;
             if !self.playing {
                 self.go_to(pasted.end, cx);
             }
             self.pasted.push(pasted);
+        }
+    }
+
+    /// Another alternative is open. The cards for the first track were about the empty song, and
+    /// what is missing here was not undone.
+    pub(crate) fn song_changed(&mut self, cx: &mut Context<Self>) {
+        self.first = None;
+        self.waiting = None;
+        let project = self.document.read(cx).project();
+        for p in &mut self.pasted {
+            p.is_there = p.range(project).is_some();
         }
     }
 
@@ -683,15 +743,18 @@ impl Timeline {
 
     pub fn region_cursor(&self, p: Pt, cx: &Context<Self>) -> Option<CursorStyle> {
         if self.block_under(p, cx).is_some() {
-            return Some(if self.tool == Tool::Scissors {
-                CursorStyle::Crosshair
-            } else {
-                CursorStyle::OpenHand
+            return Some(match self.tool {
+                Tool::Scissors => CursorStyle::Crosshair,
+                Tool::Gain => CursorStyle::OperationNotAllowed,
+                _ => CursorStyle::OpenHand,
             });
         }
         let c = self.clip_under(p, cx)?;
-        if self.tool == Tool::Scissors {
-            return Some(CursorStyle::Crosshair);
+        match self.tool {
+            Tool::Scissors => return Some(CursorStyle::Crosshair),
+            Tool::Gain if c.kind == TrackKind::Audio => return Some(CursorStyle::ResizeUpDown),
+            Tool::Gain => return Some(CursorStyle::OperationNotAllowed),
+            _ => {}
         }
         Some(match self.part(c, p, Modifiers::default(), cx) {
             Part::Loop => LOOP_POINTER,
@@ -708,11 +771,25 @@ impl Timeline {
         cx: &mut Context<Self>,
     ) {
         let (p, m) = (event.position, event.modifiers);
+        let under = self.take_under(p, cx);
+        if let Some(button) = under.filter(|it| it.speaker) {
+            self.gesture = self.document.update(cx, |w, cx| {
+                let session = w.session_mut();
+                match session.audition_take(button.clip, button.take, None, true) {
+                    Ok(()) => Some(Gesture::Listen(button.clip)),
+                    Err(error) => {
+                        w.complain(error, cx);
+                        None
+                    }
+                }
+            });
+            return;
+        }
         let w = self.document.read(cx);
         self.before_drag = w.selection().clone();
         let track = self.track_under(p, cx).or(w.selection().track);
         self.globals.selected = Selected::Nothing;
-        if self.press_curve(event, cx) || self.press_takes(event, cx) {
+        if self.press_curve(event, cx) || self.press_takes(event, under, cx) {
             return;
         }
         let w = self.document.read(cx);
@@ -725,6 +802,9 @@ impl Timeline {
             return;
         }
         if let Some((main, block)) = self.block_under(p, cx) {
+            if self.tool == Tool::Gain {
+                return self.press_gain(event, main, &block.clips, false, cx);
+            }
             if self.tool == Tool::Scissors {
                 self.select(Some(main), w.with_partners(block.clips), cx);
                 self.split(self.snapped_tick_under(p, m, cx), cx);
@@ -735,6 +815,9 @@ impl Timeline {
         }
         if let Some(c) = self.clip_under(p, cx) {
             let id = c.id;
+            if self.tool == Tool::Gain {
+                return self.press_gain(event, c.track, &[id], c.kind == TrackKind::Audio, cx);
+            }
             if self.tool == Tool::Scissors {
                 let at = self.snapped_tick_under(p, m, cx);
                 self.select(track, w.with_partners([id]), cx);
@@ -762,7 +845,9 @@ impl Timeline {
             && kind != TrackKind::Audio
         {
             if !kind.has_clips() {
-                return self.document.update(cx, |w, cx| w.complain(NO_REGIONS, cx));
+                return self
+                    .document
+                    .update(cx, |w, cx| w.complain(NO_REGIONS.look_up(), cx));
             }
             let start = self.snapped_tick_under(p, m, cx);
             self.add_region(id, start, cx);
@@ -778,18 +863,14 @@ impl Timeline {
         }
     }
 
-    fn start_region_drag(
+    pub(super) fn select_for_drag(
         &mut self,
-        event: &MouseDownEvent,
         track: TrackId,
         clicked: &[ClipId],
-        part: Part,
+        m: Modifiers,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let w = self.document.read(cx);
-        let m = event.modifiers;
-        let overview = w.session().closed(track, false).then_some(track);
-        let id = clicked[0];
         let selected = clicked.iter().all(|&id| w.is_selected(id));
         let ids = if selected {
             w.selection().regions.clone()
@@ -801,12 +882,26 @@ impl Timeline {
             ids
         };
         self.select(Some(track), ids, cx);
+        selected && m.shift
+    }
+
+    fn start_region_drag(
+        &mut self,
+        event: &MouseDownEvent,
+        track: TrackId,
+        clicked: &[ClipId],
+        part: Part,
+        cx: &mut Context<Self>,
+    ) {
+        let w = self.document.read(cx);
+        let overview = w.session().closed(track, false).then_some(track);
+        let toggle = self.select_for_drag(track, clicked, event.modifiers, cx);
         self.gesture = Some(Gesture::Region(RegionDrag {
-            id,
+            id: clicked[0],
             pressed: event.position,
             now: event.position,
             part,
-            toggle: selected && m.shift,
+            toggle,
             overview,
             copy: false,
             alias: false,
@@ -893,7 +988,7 @@ impl Timeline {
         view.seconds = Some(
             project.tempo().frames_between(c.start, c.end()) / moss_project_model::SAMPLE_RATE,
         );
-        view.columns = sample_columns(project, c, |file| w.peaks(file))?.into();
+        view.columns = sample_columns(project, c, 878, |file| w.peaks(file))?.into();
         Some(view)
     }
 
@@ -1125,7 +1220,32 @@ impl Timeline {
             && let Some(id) = self.track_under(drag.now, cx)
             && w.project().track(id).is_some_and(|t| !t.kind.has_clips())
         {
-            return self.document.update(cx, |w, cx| w.complain(NO_REGIONS, cx));
+            return self
+                .document
+                .update(cx, |w, cx| w.complain(NO_REGIONS.look_up(), cx));
+        }
+        if drag.part == Part::Move && !preview.is_empty() {
+            let Some(anchor) = preview.iter().find(|c| c.id == drag.target()) else {
+                return;
+            };
+            let targets = preview
+                .iter()
+                .map(|c| ClipTarget {
+                    clip: c.id,
+                    start: c.start,
+                    track: c.track,
+                })
+                .collect();
+            return self.place(
+                Placement::Regions {
+                    track: anchor.track,
+                    targets,
+                    copy: drag.copy,
+                    alias: drag.alias,
+                    mode: self.drag_mode,
+                },
+                cx,
+            );
         }
         self.document.update(cx, |w, cx| {
             let Some(c) = w.project().clip(drag.id) else {
@@ -1165,26 +1285,7 @@ impl Timeline {
                 return;
             };
             match drag.part {
-                Part::Pitch(_) => (),
-                Part::Move => {
-                    let targets: Vec<_> = preview
-                        .iter()
-                        .map(|c| ClipTarget {
-                            clip: c.id,
-                            start: c.start,
-                            track: c.track,
-                        })
-                        .collect();
-                    if let Some(ids) = w.edit(cx, |e| {
-                        e.drag_regions(&targets, drag.copy, drag.alias, self.drag_mode)
-                    }) {
-                        w.select(
-                            Some(w.session().visible_parent(anchor.track, false)),
-                            ids,
-                            cx,
-                        );
-                    }
-                }
+                Part::Pitch(_) | Part::Move => (),
                 Part::Left | Part::Right => {
                     let left = drag.part == Part::Left;
                     if let Some(ratio) = drag.stretch {
@@ -1206,8 +1307,8 @@ impl Timeline {
                 }
                 Part::Loop => {
                     let label = match anchor.looped {
-                        Loop::Off => "Turn Off Loop",
-                        _ => "Loop Region",
+                        Loop::Off => n!("Turn Off Loop"),
+                        _ => n!("Loop Region"),
                     };
                     let changed = preview.iter().filter(|c| {
                         (w.project().clip(c.id)).is_some_and(|old| old.looped != c.looped)
@@ -1215,7 +1316,7 @@ impl Timeline {
                     let changed: Vec<_> = changed.map(|c| (c.id, c.looped)).collect();
                     if !changed.is_empty() {
                         w.edit(cx, |e| {
-                            e.group(label, |e| {
+                            e.group(label.0, |e| {
                                 (changed.iter())
                                     .try_for_each(|(id, looped)| e.loop_clips(&[*id], *looped))
                             })
@@ -1240,27 +1341,6 @@ impl Timeline {
                 }
             }
         });
-    }
-}
-
-fn place(
-    w: &mut Workspace,
-    targets: &[ClipTarget],
-    track: TrackId,
-    copy: bool,
-    alias: bool,
-    cx: &mut Context<Workspace>,
-) {
-    let ids = w.edit(cx, |e| {
-        if copy {
-            e.copy_clips(targets, alias)
-        } else {
-            e.move_clips(targets)?;
-            Ok(targets.iter().map(|t| t.clip).collect())
-        }
-    });
-    if let Some(ids) = ids {
-        w.select(Some(w.session().visible_parent(track, false)), ids, cx);
     }
 }
 
@@ -1317,12 +1397,15 @@ fn trim(c: &mut Clip, project: &Project, delta: Ticks, left: bool) {
     };
 }
 
-fn sample_columns(
+/// The lowest and the highest sample in each of `count` parts of a region. `None` if one of
+/// its files has no peaks.
+pub fn sample_columns(
     project: &Project,
     clip: &Clip,
-    peaks: impl Fn(moss_project_model::FileHash) -> Option<std::sync::Arc<moss_media_files::Peaks>>,
+    count: usize,
+    mut peaks: impl FnMut(FileHash) -> Option<Arc<Peaks>>,
 ) -> Option<Vec<(f32, f32)>> {
-    let mut columns = vec![None::<(f32, f32)>; 878];
+    let mut columns = vec![None::<(f32, f32)>; count];
     let width = clip.length as f64 / columns.len() as f64;
     let flex = project.track(clip.track)?.flex;
     for section in project.sections(clip) {
@@ -1345,12 +1428,18 @@ fn sample_columns(
             });
         }
     }
-    Some(columns.into_iter().map(Option::unwrap_or_default).collect())
+    let gain = gain_of(clip.gain_db);
+    let scale = |sample: f32| (sample * gain).clamp(-1., 1.);
+    let columns = columns.into_iter().map(|column| {
+        let (low, high) = column.unwrap_or_default();
+        (scale(low), scale(high))
+    });
+    Some(columns.collect())
 }
 
 #[test]
 fn sampler_preview_follows_the_comp_and_leaves_gaps_silent() {
-    use moss_project_model::{Bpm, FileHash, NewTake, NewTakes, Stroke, demo};
+    use moss_project_model::{Bpm, NewTake, NewTakes, Stroke, demo};
     let mut editor = demo::editor(0, 7);
     let length = moss_project_model::TICKS_PER_QUARTER;
     let takes = NewTakes {
@@ -1393,14 +1482,26 @@ fn sampler_preview_follows_the_comp_and_leaves_gaps_silent() {
     }
     let peaks = std::sync::Arc::new(peaks);
     let project = editor.project();
-    let columns =
-        sample_columns(project, project.clip(id).unwrap(), |_| Some(peaks.clone())).unwrap();
+    let columns = sample_columns(project, project.clip(id).unwrap(), 878, |_| {
+        Some(peaks.clone())
+    })
+    .unwrap();
     assert_eq!(columns[175], (columns[200].0, columns[100].1));
     assert_eq!(columns[200], peaks.range(0, 1000..2000));
     assert_eq!(columns[351], columns[200]);
     assert_eq!(columns[440], (0., 0.));
     assert_eq!(columns[526], columns[800]);
     assert_eq!(columns[800], peaks.range(0, 40000..41000));
+
+    editor.set_clip_gain(&[id], 6.0206).unwrap();
+    let project = editor.project();
+    let louder = sample_columns(project, project.clip(id).unwrap(), 878, |_| {
+        Some(peaks.clone())
+    })
+    .unwrap();
+    assert_eq!(louder[200].1, columns[200].1 * 2.);
+    assert_eq!(louder[440], (0., 0.));
+    assert_eq!(louder[800], (1., 1.));
 }
 
 #[test]
@@ -1420,8 +1521,10 @@ fn reversed_sampler_preview_draws_the_last_frames_first() {
     let peaks = std::sync::Arc::new(peaks);
     editor.set_region_reverse(&[id], true).unwrap();
     let project = editor.project();
-    let columns =
-        sample_columns(project, project.clip(id).unwrap(), |_| Some(peaks.clone())).unwrap();
+    let columns = sample_columns(project, project.clip(id).unwrap(), 878, |_| {
+        Some(peaks.clone())
+    })
+    .unwrap();
     assert_eq!(columns[100], peaks.range(0, frames - 2000..frames - 1000));
     assert_eq!(columns[800], peaks.range(0, 1000..2000));
 }

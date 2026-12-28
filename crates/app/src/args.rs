@@ -42,6 +42,10 @@ pub struct Args {
     pub capture: Option<(PathBuf, std::time::Duration)>,
     #[cfg(feature = "capture")]
     pub show: Option<String>,
+    /// The name of a file in `ui-kit/languages`, `test`, `long`, or `settings` for what the
+    /// profile says.
+    #[cfg(feature = "drive")]
+    pub language: Option<String>,
 }
 
 impl Args {
@@ -63,6 +67,8 @@ impl Args {
             capture: None,
             #[cfg(feature = "capture")]
             show: None,
+            #[cfg(feature = "drive")]
+            language: None,
         };
         while let Some(arg) = args.next() {
             let name = arg.to_string_lossy().into_owned();
@@ -100,6 +106,8 @@ impl Args {
                 "--bench-offscreen" => parsed.bench_offscreen = true,
                 #[cfg(feature = "capture")]
                 "--show" => parsed.show = Some(value()?.to_string_lossy().into_owned()),
+                #[cfg(feature = "drive")]
+                "--language" => parsed.language = Some(value()?.to_string_lossy().into_owned()),
                 #[cfg(feature = "capture")]
                 "--capture" => {
                     let path = value()?.into();
@@ -148,6 +156,21 @@ impl Args {
         Ok(home.join("Library/Application Support/Moss"))
     }
 
+    /// Where Moss keeps what belongs to its user, and not to a project. This part of a profile
+    /// stays on the computer, because it holds sockets, locks and the names of its devices.
+    #[cfg(windows)]
+    pub fn profile_folder(&self) -> Result<PathBuf, String> {
+        if let Some(folder) = &self.profile {
+            return Ok(folder.clone());
+        }
+        let folder = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        let folder = folder.filter(|folder| folder.is_absolute());
+        folder.map(|folder| folder.join("Moss")).ok_or_else(|| {
+            "Moss cannot find your folder for app data. Start it with --profile and a folder."
+                .into()
+        })
+    }
+
     /// Where Moss keeps what belongs to its user, and not to a project.
     #[cfg(target_os = "linux")]
     pub fn profile_folder(&self) -> Result<PathBuf, String> {
@@ -191,6 +214,11 @@ fn number<T: std::str::FromStr>(name: &str, value: OsString) -> Result<T, String
 mod tests {
     use super::*;
 
+    /// This path from the top of a disk.
+    fn top(path: &str) -> PathBuf {
+        std::path::absolute(PathBuf::from("/").join(path)).unwrap()
+    }
+
     fn parse(args: &[&str]) -> Result<Args, String> {
         Args::parse(args.iter().map(OsString::from))
     }
@@ -199,7 +227,7 @@ mod tests {
     fn reads_options_and_rejects_mistakes() {
         let args = parse(&["--clips", "1000", "--mute", "--profile", "/a b"]).unwrap();
         assert_eq!((args.clips, args.mute, args.play), (1000, true, false));
-        assert_eq!(args.profile_folder(), Ok("/a b".into()));
+        assert_eq!(args.profile_folder(), Ok(top("a b")));
         assert_eq!(args.project, None);
         assert_eq!(args.buffer_frames, None);
         let args = parse(&["--mute", "/a/My Song.moss/"]).unwrap();
@@ -210,6 +238,16 @@ mod tests {
         assert!(parse(&["--clips", "100000"]).is_ok());
         assert!(parse(&["--clips", "100001"]).is_err());
         assert!(parse(&["--nonsense"]).is_err());
+    }
+
+    /// It has a setting instead.
+    #[test]
+    fn a_released_moss_takes_no_language_as_an_option() {
+        let args = parse(&["--language", "zh-Hans"]);
+        #[cfg(feature = "drive")]
+        assert_eq!(args.unwrap().language.as_deref(), Some("zh-Hans"));
+        #[cfg(not(feature = "drive"))]
+        assert_eq!(args, Err(USAGE.to_owned()));
     }
 
     #[cfg(target_os = "linux")]
@@ -283,10 +321,10 @@ mod tests {
             "/a b",
             "/x.moss",
         ]);
-        let options = args.unwrap().for_restart(Some("/My Song.moss".into()));
+        let options = args.unwrap().for_restart(Some(top("My Song.moss")));
         let again = Args::parse(options.into_iter()).unwrap();
-        assert_eq!(again.project, Some("/My Song.moss".into()));
-        assert_eq!(again.profile, Some("/a b".into()));
+        assert_eq!(again.project, Some(top("My Song.moss")));
+        assert_eq!(again.profile, Some(top("a b")));
         assert_eq!((again.buffer_frames, again.mute), (Some(64), true));
         assert!(!again.play);
         assert!(parse(&[]).unwrap().for_restart(None).is_empty());

@@ -99,8 +99,9 @@ Each loaded plug-in has its own process. The host cannot control what the plug-i
 ```
 
 - The audio thread never reads `Project`. After each edit, `Planner` in `project-session` compiles it into an immutable `Plan` and sends it through a ring buffer. Unchanged tracks reuse data from the previous plan.
+- To audition a take, `Editor::preview` gives `Session` the project as it would be with that take chosen. `Planner::instead` holds temporary plans for the affected tracks and keeps the original plans ready. From rest, the engine makes a private run while `transport.playing` stays false, so Moss writes no automation and starts no shared playback. Plug-in parameters always come from the original plan, because a plug-in keeps the last value it gets and saves it with its settings. Only a rendered file of the take, played where the plug-in does not run, has its knob movements in it. The take’s MIDI controllers do play. Those without a known rest, such as volume and expression, stay in the plug-in as after playing on a keyboard.
 - When the audio thread replaces an object, it returns the old one through a second queue. The main thread frees it. The audio thread never calls `free`.
-- The audio thread schedules cycle boundaries and metronome clicks to the sample. `Engine::offline` runs the same code without an audio device. Tests use it to check the position of every click.
+- The audio thread times cycle jumps, Autopunch transitions and metronome clicks to the sample. `Engine::offline` runs the same code without an audio device. Tests use it to check the position of every click.
 - The audio clock drives the onscreen playhead. The callback publishes a position and timestamp. The UI interpolates from the timestamp and subtracts output latency.
 
 ## Windows
@@ -111,7 +112,7 @@ application             App-wide profile, keyboard, plug-in list, start window, 
         ├ workspace     Session, selection, indexes by track and time, messages
         ├ timeline      Tracks area
         ├ presenters/*  Convert Session data to view data and view events to Session calls
-        └ Mixer, inspector, Piano Roll, Audio Editor, People, History, Share, etc.
+        └ Mixer, inspector, Piano Roll, Audio Editor, Project Audio, People, History, Share, etc.
           Each view knows only its own data.
 ```
 
@@ -123,10 +124,11 @@ application             App-wide profile, keyboard, plug-in list, start window, 
   The window redraws every display frame during playback. Otherwise it redraws only on changes. The mixer, inspector, Piano Roll and right panel each cache their layout and skip layout work when unchanged.
 - **Commands** share one table in `commands/mod.rs` across menus, shortcuts, pop-up menus and keys forwarded by plug-in windows. GPUI key bindings repeat when held and can fire while typing, so Moss handles single-character shortcuts separately. Plug-in windows can trigger only a small subset of commands because plug-ins sometimes forward keys they already used.
 - **Messages** from `workspace.complain` and `Session` appear in a banner for a few seconds and remain in Messages on the right.
-- **Local settings** for each project include window layout, zoom, cycle range and master volume. The profile stores audio devices, count-in, name and color. It defaults to `~/Library/Application Support/Moss`. Use `--profile` to run two independent copies on one Mac.
+- **Local settings** for each project include window layout, zoom, cycle range, Autopunch range and switch, and master volume. The profile stores audio devices, count-in, name, color, and favorite plug-ins with their groups. It defaults to `~/Library/Application Support/Moss`. Use `--profile` to run two independent copies on one Mac.
 - **File dialogs** all go through `file_dialogs.rs` so scripts can choose files for the user. See [UI tests](ui-tests.md).
 - **Icons** are custom drawings in `ui-kit/src/icons.rs`.
 - **Colors** live in `ui-kit/src/theme.rs`.
+- **Texts** of the window are marked with `t!` and translated in `ui-kit/languages`. `main` picks the language from the settings or the computer before the first window opens, and it stays until Moss quits. Whatever goes into the song, a file, a log or an answer to an agent stays English. A third language is one more `.po` file in that folder, and the build finds it by itself. Its first entry holds the name of the language for Settings, which computers get it, and its plural rule. The [guide](../../../crates/ui-kit/languages/README.md) shows how to add a text or a language.
 - **Parameter panels** start with the [Bell example](../../../crates/ui-kit/examples/bell.rs). Give one `Parameters` entity the table, values and automation marks. Lay out rows, cards and envelopes, then listen for `Edit`. The kit handles drags and typing. The app adds the slot, routes undo and keeps EQ band rules, waveforms and slices.
 
 ### Selection and linked controls
@@ -180,7 +182,9 @@ Asynchronous file imports, sample slicing and plug-in state saves retain the ini
 
 If `ActionRunner::perform` returns `NotYet`, retry the original request after Session advances. On `Done`, `done` contains individual results. Only actual edits get an undo ID (`step`).
 
-Send each bounce, import, sample file import, slice to Sampler, normalization, export or measurement on its own. Once you have a `job`, poll `ActionRunner::job` after `Session::tick` and before the window calls `take_finished`. `SharedRunnerState::collect` continues collecting results when no connection polls. Use `ActionRunner::cancel` to cancel.
+Send each bounce, import, sample file import, slice to Sampler, normalization, export or measurement on its own. The same goes for `flatten_takes` with `merge:true` and for `join_regions` when it needs a new recording. Joins have their own queue. `Session::join_progress` reports progress and `take_finished_job` returns the same result type as a bounce.
+
+Once you have a `job`, poll `ActionRunner::job` after `Session::tick` and before the window calls `take_finished`. `SharedRunnerState::collect` continues collecting results when no connection polls. Use `ActionRunner::cancel` to cancel.
 
 ### Requirements for new actions
 

@@ -17,6 +17,10 @@ pub struct SlotState {
     pub status: SlotStatus,
     pub window_is_open: bool,
     pub has_side_chain: bool,
+    /// Whether it has an input and an output for notes. An effect with an input hears
+    /// those of its track.
+    pub takes_notes: bool,
+    pub sends_notes: bool,
     /// In samples.
     pub latency: u32,
 }
@@ -28,6 +32,8 @@ pub enum SlotStatus {
     Ready,
     /// It works, but has not kept up with playing during the last seconds.
     Late,
+    /// Its track is frozen and plays a file. It starts again when that ends.
+    Frozen,
     /// It did not start, has crashed or does not respond. An instrument is silent
     /// then, an effect lets the sound pass, until [`Session::restart_plugin`]. A
     /// sentence for the user that says why.
@@ -43,6 +49,8 @@ pub enum SlotStatus {
 pub enum FileState {
     /// In memory.
     Ready,
+    /// On this computer, but not in memory, because nothing in the song needs it.
+    OnDisk,
     /// On the way from the disk, with the share that is done.
     Loading(f32),
     /// On the way from the others.
@@ -177,6 +185,11 @@ impl Session {
         self.sounds.peaks(file)
     }
 
+    /// The waveforms of all files that are in memory now, also for other alternatives.
+    pub fn all_peaks(&self) -> impl Iterator<Item = (FileHash, Arc<Peaks>)> {
+        self.sounds.all_peaks()
+    }
+
     /// A file as it is, in interleaved stereo at [`SAMPLE_RATE`](crate::SAMPLE_RATE),
     /// for a waveform that shows single frames.
     pub fn frames(&self, file: FileHash) -> Option<Arc<[f32]>> {
@@ -237,7 +250,7 @@ impl Session {
                     .files
                     .pitches(p, p.recording(source)?.file, Some(source))
             },
-            &|file| Some(sounds.samples(file, &Shape::faster(1.0))?.data.len() as u64 / 2),
+            &|file| sounds.read_frames(file),
         )
     }
 

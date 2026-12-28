@@ -3,6 +3,8 @@
 
 mod support;
 
+#[path = "../../test-support/links.rs"]
+mod links;
 #[path = "../../test-support/timing.rs"]
 mod timing;
 
@@ -10,19 +12,19 @@ use std::fs;
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use moss_media_files::{Store, write_wav};
 use moss_midi_input::Message;
 use moss_project_model::demo::SplitMix64;
 use moss_project_model::{
-    Bpm, Choice, Chord, Clip, ClipId, Control, ControlKind, FileHash, KeySignature, NewControl,
-    NewNote, NewRecording, NewTake, NewTakes, Section, SongSectionId, Stroke, TICKS_PER_QUARTER,
-    TrackId, TrackKind, UndoScope,
+    Automated, Bpm, ChangeId, Choice, Chord, Clip, ClipId, Control, ControlKind, Device, FileHash,
+    KeySignature, NewControl, NewNote, NewRecording, NewTake, NewTakes, PersonId, Section,
+    SongSectionId, StackKind, Stroke, TICKS_PER_QUARTER, TrackId, TrackKind, UndoScope,
 };
 use moss_project_session::{
-    FileState, Format, JobKind, MidiEvent, PersonState, Preferences, RegionSound, Session,
-    SharingStatus, SlotStatus,
+    AutomationMode, FileState, Format, JobKind, MidiEffect, MidiEvent, PersonState, Preferences,
+    RegionSound, Session, SharingStatus, SlotStatus, TrackSetup, TracksToAdd, midi_parameters,
 };
 use moss_sharing::Invite;
 use support::{Rig, TICK, TempFolder, difference, instrument, peak, until};
@@ -95,21 +97,28 @@ fn add_file(rig: &mut Rig, seed: u64, frames: u64) -> FileHash {
 /// A recording on a new track.
 fn record(rig: &mut Rig, seed: u64, frames: u64) -> FileHash {
     let file = add_file(rig, seed, frames);
-    let recording = NewRecording {
+    add_region(rig, file, frames);
+    file
+}
+
+fn recording(file: FileHash, frames: u64) -> NewRecording {
+    NewRecording {
         file,
         frames,
         beat_zero: 0,
         bpm: None,
         follow_tempo: false,
-    };
+    }
+}
+
+fn add_region(rig: &mut Rig, file: FileHash, frames: u64) {
     rig.edit(|editor| {
         editor.group("Record", |editor| {
             let track = editor.add_track(TrackKind::Audio, "Voice", None)?;
-            editor.add_recording(track, recording, 0, 0, "Take")
+            editor.add_recording(track, recording(file, frames), 0, 0, "Take")
         })
     })
     .unwrap();
-    file
 }
 
 fn store(rig: &Rig) -> Store {
@@ -148,10 +157,11 @@ fn distance(rigs: &[&mut Rig; 2]) -> f64 {
 
 /// Waits until both play at the same place, and checks that it stays so.
 fn play_together(a: &mut Rig, b: &mut Rig, from: i64, to: i64) {
-    let range = from as f64..to as f64;
+    // They play already while they wait at `from` for the moment to begin.
+    let has_begun = |at: f64| at > from as f64 && at < to as f64;
     until([a, b], "both play", |rigs| {
         rigs.iter()
-            .all(|rig| rig.transport().playing && range.contains(&rig.playhead()))
+            .all(|rig| rig.transport().playing && has_begun(rig.playhead()))
             && distance(rigs) < 50.0
     });
     let start = Instant::now();
@@ -159,6 +169,24 @@ fn play_together(a: &mut Rig, b: &mut Rig, from: i64, to: i64) {
         assert!(distance(rigs) < 50.0, "{} ms apart", distance(rigs));
         start.elapsed() > Duration::from_millis(400)
     });
+}
+
+/// Enough for whatever is on its way to arrive.
+fn pass_time<const N: usize>(rigs: [&mut Rig; N]) {
+    let start = Instant::now();
+    until(rigs, "some time passes", |_| {
+        start.elapsed() > Duration::from_millis(400)
+    });
+}
+
+/// Whose press on Play Together has brought this person in, each time the window was told.
+fn callers(rig: &Rig) -> Vec<PersonId> {
+    let changes = rig.changes.iter();
+    changes.filter_map(|changed| changed.brought_in).collect()
+}
+
+fn is_in(rig: &Rig) -> bool {
+    rig.follow_state().is_following
 }
 
 // ---- one project ----------------------------------------------------------------
@@ -201,11 +229,7 @@ fn two_people_shape_one_controller_at_the_same_time() {
             let clip = editor.add_midi_clip(track, 0, 2 * BAR, "")?;
             let source = editor.project().clip(clip).unwrap().source;
             let events = [(0, 0.5), (BEAT, -0.5), (2 * BEAT, 0.25), (BAR, 0.0)];
-            let events = events.map(|(tick, amount)| NewControl {
-                tick,
-                kind: bend,
-                amount,
-            });
+            let events = events.map(|(tick, amount)| NewControl::new(tick, bend, amount));
             editor.add_controls(source, &events)?;
             Ok(source)
         })
@@ -232,7 +256,10 @@ fn two_people_shape_one_controller_at_the_same_time() {
     };
     b.edit(|editor| {
         editor.group("Draw Pitch Bend", |editor| {
-            let steps = [(3 * BEAT, 0.75), (3 * BEAT + 50, 1.0)];
+            let steps = [
+                (3 * BEAT, 0.75, Default::default()),
+                (3 * BEAT + 50, 1.0, Default::default()),
+            ];
             editor.draw_controls(source, bend, 3 * BEAT..BAR, &steps)?;
             editor.place_controls(source, &[last], "Move Pitch Bend")
         })
@@ -467,6 +494,105 @@ fn of_two_arrangements_at_the_same_moment_one_is_taken_back() {
     }
 }
 
+#[test]
+fn several_new_tracks_are_one_step_for_both() {
+    let (mut a, mut b) = together();
+    let band = a
+        .edit(|e| {
+            e.group("Before", |e| {
+                e.add_track(TrackKind::Audio, "Vocal 2", None)?;
+                e.add_track(TrackKind::Bus, "Band", None)
+            })
+        })
+        .unwrap();
+    agree(&mut a, &mut b);
+    let steps = [&a, &b].map(|rig| rig.history().len());
+
+    let new = TracksToAdd {
+        setup: TrackSetup::Instrument(Some(Device::Plugin(instrument()))),
+        name: "Vocal".into(),
+        count: 3,
+        colour: Some(0xf0_80_a0),
+        output: Some(band),
+        after: None,
+    };
+    let added = a.add_tracks(&new).unwrap();
+    assert_eq!(added.len(), 3);
+    agree(&mut a, &mut b);
+    assert_eq!(
+        [&a, &b].map(|rig| rig.history().len()),
+        steps.map(|n| n + 1)
+    );
+    let check = |rig: &Rig| {
+        for (&id, name) in added.iter().zip(["Vocal 1", "Vocal 3", "Vocal 4"]) {
+            let track = rig.project().track(id).unwrap();
+            assert_eq!((track.name.as_str(), track.colour), (name, new.colour));
+            assert_eq!(track.output, Some(band));
+            assert_eq!(
+                rig.project().instrument(id).unwrap().device,
+                Device::Plugin(instrument())
+            );
+        }
+        let rows = rig.project().tracks_in_order();
+        let ids: Vec<_> = rows.iter().map(|track| track.id).collect();
+        assert!(ids.ends_with(&added), "{ids:?}");
+    };
+    check(&a);
+    check(&b);
+
+    // Unlike a plug-in that is added to a track, these go with one Cmd-Z.
+    a.undo(UndoScope::Edits).unwrap();
+    agree(&mut a, &mut b);
+    assert_eq!(track_names(&b), ["Vocal 2"]);
+    a.redo(UndoScope::Edits).unwrap();
+    agree(&mut a, &mut b);
+    check(&a);
+    check(&b);
+
+    // All or nothing, if the bus is gone meanwhile.
+    b.edit(|e| e.delete_tracks(&[band])).unwrap();
+    agree(&mut a, &mut b);
+    let before = (a.project().clone(), a.history().len());
+    a.add_tracks(&new).unwrap_err();
+    assert_eq!((a.project(), a.history().len()), (&before.0, before.1));
+}
+
+#[test]
+fn new_tracks_go_where_the_chosen_track_is() {
+    let mut rig = Rig::new("Anna");
+    let kick = add_track(&mut rig, "Kick");
+    let last = add_track(&mut rig, "Last");
+    let drums = rig
+        .create_track_stack(&[kick], StackKind::Summing, "Drums", None)
+        .unwrap();
+    let mut new = TracksToAdd {
+        setup: TrackSetup::Audio,
+        name: String::new(),
+        count: 2,
+        colour: None,
+        output: None,
+        after: Some(kick),
+    };
+    let inside = rig.add_tracks(&new).unwrap();
+    assert_eq!(rig.project().subtracks(drums), [&[kick], &*inside].concat());
+    for &id in &inside {
+        assert_eq!(rig.project().track(id).unwrap().output, Some(drums));
+    }
+
+    // A bus of its own would be hidden, and the empty song would stay empty.
+    new.setup = TrackSetup::Bus;
+    new.after = Some(last);
+    let buses = rig.add_tracks(&new).unwrap();
+    new.after = Some(kick);
+    let subgroup = rig.add_tracks(&new).unwrap();
+    let rows = rig.project().tracks_in_order();
+    let shown: Vec<_> = rows.iter().map(|track| track.id).collect();
+    assert!(shown.ends_with(&[&[last], &*buses].concat()), "{shown:?}");
+    assert!(subgroup.iter().all(|id| shown.contains(id)));
+    let names = buses.iter().map(|&id| rig.project().track(id).unwrap());
+    assert!(names.map(|t| t.name.as_str()).eq(["Bus 1", "Bus 2"]));
+}
+
 /// Both have worked for a long time without a connection. The changes come in many parts.
 #[test]
 fn long_work_without_a_connection_comes_together() {
@@ -601,6 +727,7 @@ fn what_others_do_during_a_recording_is_told_after_it() {
             b.select_track(Some(track));
         }
         let note = NewNote {
+            hold: Default::default(),
             start: 0,
             length: 480,
             key: 60,
@@ -901,6 +1028,7 @@ fn a_change_that_is_too_large_is_told() {
     let (mut a, mut b) = together();
     let notes: Vec<_> = (0..200_000)
         .map(|i| NewNote {
+            hold: Default::default(),
             start: i * 960,
             length: 900,
             key: (i % 128) as u8,
@@ -971,6 +1099,64 @@ fn a_wrong_invitation_says_what_is_wrong() {
     agree(&mut a, &mut b);
 }
 
+/// Until Moss can share alternatives.
+#[test]
+fn a_song_has_alternatives_or_is_shared_but_not_both() {
+    let (mut a, mut b) = together();
+    let invitation = invite(&a);
+    for rig in [&mut a, &mut b] {
+        let why = rig.new_alternative("Slow").unwrap_err().to_string();
+        assert!(
+            why.starts_with("A shared song cannot have alternatives yet."),
+            "{why}"
+        );
+        assert_eq!(rig.editor().alternatives().len(), 1);
+    }
+    b.stop_sharing().unwrap();
+    b.new_alternative("Slow").unwrap();
+    let why = b.begin_share().unwrap_err().to_string();
+    assert!(
+        why.starts_with("This song has alternatives, and Moss cannot share those yet."),
+        "{why}"
+    );
+    assert_eq!(b.sharing().status, SharingStatus::NotShared);
+    b.close();
+    let Err(error) = Session::join(&invitation, &b.song(), b.setup()) else {
+        panic!("joined with alternatives");
+    };
+    let why = error.to_string();
+    assert!(
+        why.starts_with("Your copy of this song has alternatives"),
+        "{why}"
+    );
+    b.open();
+    assert_eq!(b.sharing().status, SharingStatus::NotShared);
+    assert_eq!(b.editor().alternatives().len(), 2);
+}
+
+/// Only Anna can write this knob. Ben would wait in vain until it works.
+#[test]
+fn a_ride_that_belongs_to_somebody_else_does_not_hold_a_switch_up() {
+    let (mut a, mut b) = together();
+    let (track, _) = a.add_instrument("Keys");
+    let effect = MidiEffect::Arpeggiator;
+    let slot = a.insert_midi_effect(track, effect, None).unwrap();
+    let knob = Automated::Knob(slot, midi_parameters(effect)[0].id);
+    a.edit(|e| e.add_points(knob, &[(0, 0.0)])).unwrap();
+    agree(&mut a, &mut b);
+    b.stop_sharing().unwrap();
+    b.new_alternative("Slow").unwrap();
+    // This mode also writes what nobody touches.
+    b.set_automation_mode(&[track], AutomationMode::Write);
+    b.play_from(0);
+    b.play_for(Duration::from_millis(500));
+    assert!(b.being_written(knob).is_some());
+    b.open_alternative(ChangeId::MAIN).unwrap();
+    b.tick();
+    let why = b.notices().pop().unwrap();
+    assert!(why.contains("Anna"), "{why}");
+}
+
 #[test]
 fn joining_does_not_touch_what_is_there() {
     let (mut a, mut b) = together();
@@ -997,6 +1183,86 @@ fn only_a_project_on_disk_can_be_shared() {
 }
 
 // ---- files ------------------------------------------------------------------------
+
+#[test]
+fn only_the_requested_unused_recording_comes_after_a_reconnect() {
+    let mut a = Rig::new("Host");
+    let [file, other] = [1, 2].map(|seed| add_file(&mut a, seed, 1_000));
+    // In one change, or somebody who joins needs them until the deletion arrives, too.
+    a.edit(|editor| {
+        editor.group("Record", |editor| {
+            let track = editor.add_track(TrackKind::Audio, "Voice", None)?;
+            for file in [file, other] {
+                let clip = editor.add_recording(track, recording(file, 1_000), 0, 0, "Take")?;
+                editor.delete_clips(&[clip])?;
+            }
+            Ok(())
+        })
+    })
+    .unwrap();
+    a.share().unwrap();
+    a.until("both files on the server", |s| {
+        s.sharing().uploads == Some(0) && s.sharing().unsent == 0
+    });
+    let mut b = Rig::without_project("Guest");
+    b.join(&invite(&a));
+    agree(&mut a, &mut b);
+    assert!(b.is_with_others(file) && b.is_with_others(other));
+    assert_eq!(path_of(&b, file), None);
+
+    b.fetch_file(Some(other));
+    b.fetch_file(None);
+    assert!(b.is_with_others(other));
+    b.fetch_file(Some(other));
+    b.fetch_file(Some(file));
+    assert!(b.is_with_others(other) && !b.is_with_others(file));
+    assert_eq!(b.file_state(file), FileState::Downloading(0.0));
+    assert_eq!(b.files_missing_to_move(), 0);
+    a.close();
+    b.until("offline", is_offline);
+    assert!(b.is_with_others(file));
+    a.open();
+    b.begin_share().unwrap();
+    b.until("receiving the deleted take", |s| {
+        s.jobs()
+            .iter()
+            .any(|job| job.kind == JobKind::Receiving && job.name == "Take")
+    });
+    b.until("on disk", |s| s.file_state(file) == FileState::OnDisk);
+    assert!(b.changes.last().unwrap().files.contains(&file));
+    assert!(b.frames(file).is_none());
+    assert!(!b.is_with_others(file));
+    assert_same_file(&a, &b, file);
+    assert_eq!(path_of(&b, other), None);
+    // Neither another selection in the list nor closing it ends what an edit waits for.
+    b.request_file_overview(other);
+    b.fetch_file(Some(file));
+    b.fetch_file(None);
+    b.until("for the edit", |s| s.file_overview(other).is_some());
+}
+
+#[test]
+fn a_file_that_nobody_has_is_missing_until_somebody_brings_it() {
+    let (mut a, mut b) = together();
+    let file = add_file(&mut Rig::new("Source"), 7, 1_000);
+    assert!(b.is_with_others(file));
+    b.fetch_file(Some(file));
+    b.until("the server has no copy", |s| {
+        s.file_state(file) == FileState::Missing
+    });
+    assert!(!b.is_with_others(file));
+    assert_eq!(add_file(&mut a, 7, 1_000), file);
+    add_track(&mut a, "Voice");
+    a.until("uploaded", |s| s.sharing().uploads == Some(0));
+    b.until("received", |s| s.file_state(file) == FileState::OnDisk);
+
+    // Put into the folder by hand. The panel asks in every frame.
+    let file = add_file(&mut b, 8, 1_000);
+    until([&mut b], "seen in the folder", |[b]| {
+        b.fetch_file(Some(file));
+        b.file_state(file) == FileState::OnDisk
+    });
+}
 
 #[test]
 fn files_go_both_ways() {
@@ -1128,6 +1394,7 @@ fn an_instrument_that_only_one_has_is_heard_by_both() {
     let mut a = Rig::new("Anna");
     let (track, _) = a.add_instrument("Organ");
     let note = |start, key| NewNote {
+        hold: Default::default(),
         start,
         length: TICKS_PER_QUARTER,
         key,
@@ -1356,10 +1623,7 @@ fn one_switch_is_enough_for_both() {
     b.stop();
     a.stop();
     a.play_from(0);
-    let start = Instant::now();
-    until([&mut a, &mut b], "some time passes", |_| {
-        start.elapsed() > Duration::from_millis(400)
-    });
+    pass_time([&mut a, &mut b]);
     assert!(!b.follow_state().is_following && !b.transport().playing);
     assert!(!person(&b, "Ben").is_following && person(&b, "Anna").is_following);
 
@@ -1374,11 +1638,93 @@ fn one_switch_is_enough_for_both() {
     // Who was brought in does not bring the others in again.
     a.follow(false);
     a.stop();
-    let start = Instant::now();
-    until([&mut a, &mut b], "some time passes", |_| {
-        start.elapsed() > Duration::from_millis(400)
-    });
+    pass_time([&mut a, &mut b]);
     assert!(!a.follow_state().is_following && b.follow_state().is_following);
+}
+
+/// Whoever clicks when, a click on what is on already changes nothing.
+#[test]
+fn both_choose_together_in_any_order() {
+    fn one_after_the_other(first: &mut Rig, second: &mut Rig) {
+        first.follow(true);
+        until(
+            [&mut *first, &mut *second],
+            "the other one is in",
+            |[_, second]| is_in(second),
+        );
+        second.follow(true);
+        first.follow(true);
+        pass_time([&mut *first, &mut *second]);
+        assert!(is_in(first) && is_in(second));
+        assert_eq!(callers(first), []);
+        assert_eq!(callers(second), [first.editor().me()]);
+    }
+    let (mut a, mut b) = together();
+    one_after_the_other(&mut a, &mut b);
+    let (mut a, mut b) = together();
+    one_after_the_other(&mut b, &mut a);
+
+    // Neither has heard of the other one yet.
+    let (mut a, mut b) = together();
+    a.follow(true);
+    b.follow(true);
+    pass_time([&mut a, &mut b]);
+    for rig in [&a, &b] {
+        assert!(is_in(rig));
+        assert_eq!(callers(rig), [], "it was their own click");
+    }
+}
+
+#[test]
+fn each_press_tells_once_who_has_brought_me_in() {
+    let (mut a, mut b) = together();
+    let anna = a.editor().me();
+    let press = |a: &mut Rig| {
+        a.follow(false);
+        a.follow(true);
+    };
+    for times in 1..=2 {
+        press(&mut a);
+        until([&mut a, &mut b], "Ben is in", |[_, b]| is_in(b));
+        assert_eq!(b.changes.last().unwrap().brought_in, Some(anna));
+        pass_time([&mut a, &mut b]);
+        assert_eq!(callers(&b), vec![anna; times]);
+        b.follow(false);
+    }
+
+    // Ben plays alone, so she does not reach him, also not when he has stopped.
+    b.play_from(4 * BAR);
+    press(&mut a);
+    pass_time([&mut a, &mut b]);
+    b.stop();
+    pass_time([&mut a, &mut b]);
+    assert!(!is_in(&b) && person(&b, "Anna").is_following);
+    assert_eq!(callers(&b), [anna; 2]);
+    assert_eq!(callers(&a), []);
+}
+
+/// Everybody tells who comes back all that they have told before.
+#[test]
+fn a_new_connection_is_no_new_press() {
+    let (mut a, mut b) = together();
+    let mut c = Rig::without_project("Cleo");
+    c.join(&invite(&a));
+    c.until("Cleo is there", is_connected);
+    c.follow(true);
+    let cleo = c.editor().me();
+    until([&mut a, &mut b, &mut c], "Ben is in", |[_, b, _]| is_in(b));
+    b.follow(false);
+    a.close();
+    until([&mut b, &mut c], "the server is gone", |rigs| {
+        rigs.iter().all(|rig| is_offline(rig))
+    });
+    a.open();
+    until([&mut a, &mut b, &mut c], "all are back", |[_, b, _]| {
+        is_connected(b) && person(b, "Cleo").is_following
+    });
+    pass_time([&mut a, &mut b, &mut c]);
+    assert!(!is_in(&b) && is_in(&c));
+    assert_eq!(callers(&b), [cleo]);
 }
 
 #[test]
@@ -1392,6 +1738,7 @@ fn who_opens_the_project_later_is_brought_in() {
         b.follow_state().is_following
     });
     play_together(&mut a, &mut b, 0, 16 * BAR);
+    assert_eq!(callers(&b), [a.editor().me()]);
 }
 
 /// The server keeps the last command also when the one who gave it is gone.
@@ -1482,6 +1829,7 @@ fn add_downbeat(b: &mut Rig) -> moss_project_model::SlotId {
         let clip = editor.add_midi_clip(track, 0, 2 * BAR, "")?;
         let source = editor.project().clip(clip).unwrap().source;
         let note = NewNote {
+            hold: Default::default(),
             start: BAR,
             length: TICKS_PER_QUARTER,
             key: 60,
@@ -1540,7 +1888,13 @@ fn the_room_has_one_cycle() {
             .all(|rig| rig.transport().active_cycle() == Some((BAR, 2 * BAR)))
             && rigs[0].playhead() > (BAR + TICKS_PER_QUARTER) as f64 + 1.0
     });
+    // Autopunch is local even while the cycle is shared.
+    let punch = Some((BAR, BAR + TICKS_PER_QUARTER));
+    a.set_punch(punch, true).unwrap();
     play_together(&mut a, &mut b, BAR, 2 * BAR);
+    assert_eq!(a.transport().active_punch(), punch);
+    assert_eq!(b.transport().punch, None);
+    assert_eq!(b.follow_state().leader, Some(b.editor().me()));
 
     a.follow(false);
     assert_eq!(
@@ -1658,14 +2012,13 @@ fn a_recording_leaves_the_room() {
     // She has pressed stop, so what Ben plays does not begin here now. Going to the
     // beginning does not stop him either.
     assert!(!a.transport().playing && a.follow_state().is_following);
+    assert!(a.follow_state().waits && !b.follow_state().waits);
     a.stop();
-    let start = Instant::now();
-    until([&mut a, &mut b], "some time passes", |_| {
-        start.elapsed() > Duration::from_millis(400)
-    });
+    pass_time([&mut a, &mut b]);
     assert!(!a.transport().playing && b.transport().playing);
     b.play_from(30 * BAR);
     play_together(&mut a, &mut b, 30 * BAR, 31 * BAR);
+    assert!(!a.follow_state().waits);
 
     // Anna records, and plays it to both.
     a.seek(0);
@@ -1679,7 +2032,7 @@ fn a_recording_leaves_the_room() {
     play_together(&mut a, &mut b, BAR, 2 * BAR);
 }
 
-/// Play together was switched on by somebody else while she recorded.
+/// Play Together was switched on by somebody else while she recorded.
 #[test]
 fn after_a_recording_it_is_not_too_late() {
     let (mut a, mut b) = together();
@@ -1692,10 +2045,97 @@ fn after_a_recording_it_is_not_too_late() {
         person(a, "Ben").is_following
     });
     assert!(a.transport().recording && !a.follow_state().is_following);
+    assert_eq!(callers(&a), [], "she is not in yet");
     a.cancel_recording();
     a.until("Anna is there too", |a| a.follow_state().is_following);
+    assert_eq!(callers(&a), [b.editor().me()]);
     b.play_from(BAR);
     play_together(&mut a, &mut b, BAR, 2 * BAR);
+    assert_eq!(callers(&a), [b.editor().me()]);
+}
+
+#[test]
+fn a_choice_during_a_recording_counts_afterwards() {
+    let (mut a, mut b) = together();
+    let ben = b.editor().me();
+    let (track, _) = a.add_instrument("Keys");
+    agree(&mut a, &mut b);
+    a.select_track(Some(track));
+    let press = |a: &mut Rig, b: &mut Rig| {
+        b.follow(false);
+        b.follow(true);
+        pass_time([a, b]);
+    };
+    let choose = |a: &mut Rig, on| {
+        a.follow(on);
+        assert!(a.tick().sharing, "the window has to show it");
+        assert_eq!(a.follow_state().comes_back, on);
+    };
+    a.follow(true);
+    pass_time([&mut a, &mut b]);
+
+    // She was in before, so nobody brings her in.
+    a.record().unwrap();
+    assert!(!is_in(&a) && a.follow_state().comes_back);
+    press(&mut a, &mut b);
+    a.cancel_recording();
+    a.tick();
+    assert!(is_in(&a) && !a.follow_state().comes_back);
+    assert_eq!(callers(&a), []);
+
+    // She chooses Alone and is out afterwards, unless Ben presses once more.
+    for is_called in [false, true] {
+        a.follow(true);
+        a.record().unwrap();
+        choose(&mut a, false);
+        if is_called {
+            press(&mut a, &mut b);
+        }
+        assert_eq!(a.follow_state().comes_back, is_called);
+        a.cancel_recording();
+        pass_time([&mut a, &mut b]);
+        assert_eq!(is_in(&a), is_called);
+        assert_eq!(callers(&a), vec![ben; usize::from(is_called)]);
+    }
+
+    // Her own choice is the last word.
+    for on in [true, false] {
+        a.follow(false);
+        a.record().unwrap();
+        press(&mut a, &mut b);
+        assert!(a.follow_state().comes_back);
+        choose(&mut a, !on);
+        choose(&mut a, on);
+        a.cancel_recording();
+        pass_time([&mut a, &mut b]);
+        assert_eq!(is_in(&a), on);
+    }
+    assert_eq!(callers(&a), [ben]);
+}
+
+/// Otherwise Cleo hears that it was Anna, who has only been brought in herself.
+#[test]
+fn who_chooses_alone_during_a_recording_calls_nobody_any_more() {
+    let (mut a, mut b) = together();
+    let (track, _) = a.add_instrument("Keys");
+    agree(&mut a, &mut b);
+    a.select_track(Some(track));
+    a.follow(true);
+    until([&mut a, &mut b], "Ben is in", |[_, b]| is_in(b));
+    a.record().unwrap();
+    a.follow(false);
+    a.cancel_recording();
+    b.follow(false);
+    pass_time([&mut a, &mut b]);
+    b.follow(true);
+    until([&mut a, &mut b], "Anna is in", |[a, b]| {
+        is_in(a) && person(b, "Anna").is_following
+    });
+
+    let mut c = Rig::without_project("Cleo");
+    c.join(&invite(&a));
+    until([&mut a, &mut b, &mut c], "Cleo is in", |[_, _, c]| is_in(c));
+    assert_eq!(callers(&c), [b.editor().me()]);
 }
 
 #[test]
@@ -1786,7 +2226,9 @@ fn a_link_among_the_recordings_is_skipped_and_reported() {
     let path = path_of(&rig, file).unwrap();
     let private = rig.folder().join("private");
     fs::rename(&path, &private).unwrap();
-    std::os::unix::fs::symlink(&private, path).unwrap();
+    if !links::symlink(&private, &path) {
+        return;
+    }
     rig.share().unwrap();
     until([&mut rig], "notice about the skipped link", |[rig]| {
         rig.notices().concat().contains("symbolic link")
@@ -1807,13 +2249,19 @@ fn a_linked_media_folder_is_refused_before_opening_the_store() {
     rig.close();
     let folder = rig.song().join("files");
     fs::remove_dir(&folder).unwrap();
-    std::os::unix::fs::symlink(rig.folder(), &folder).unwrap();
+    if !links::symlink(rig.folder(), &folder) {
+        return;
+    }
     let error = Session::open(&rig.song(), rig.setup())
         .err()
         .expect("opened a link");
     assert!(error.to_string().contains("symbolic link"));
-    fs::remove_file(&folder).unwrap();
-    std::os::unix::fs::symlink(rig.folder().join("absent"), &folder).unwrap();
+    // Windows has two kinds of links.
+    match cfg!(windows) {
+        true => fs::remove_dir(&folder).unwrap(),
+        false => fs::remove_file(&folder).unwrap(),
+    }
+    links::symlink(&rig.folder().join("absent"), &folder);
     let error = Session::open(&rig.song(), rig.setup())
         .err()
         .expect("opened a broken link");
@@ -2000,6 +2448,79 @@ fn a_full_project_reports_the_upload_refusal_and_stays_connected() {
 }
 
 #[test]
+fn shorter_server_history_while_a_recording_is_on_its_way() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    let folder = TempFolder::new("relay");
+    let server = moss_sharing::Server::start(folder.path(), 0).unwrap();
+    let address = server.address();
+    let relay = moss_sharing::test_relay::Relay::start(address, false);
+    let mut a = Rig::new("Anna");
+    let mut b = Rig::without_project("Ben");
+    // Keep the file outside Anna's project until the server stops.
+    let file = add_file(&mut a, 7, 50_000);
+    let take = path_of(&a, file).unwrap();
+    let pending = a.folder().join("pending.wav");
+    fs::rename(&take, &pending).unwrap();
+
+    a.profile.set_tls_options(relay.options());
+    b.profile.set_tls_options(relay.options());
+    a.profile
+        .set_server(&relay.address().to_string(), "")
+        .unwrap();
+    a.share().unwrap();
+    b.join(&invite(&a));
+    agree(&mut a, &mut b);
+
+    let project = fs::read_dir(folder.path())
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.is_dir())
+        .unwrap();
+    let changes = project.join("changes");
+    let before = fs::metadata(&changes).unwrap().len();
+    add_track(&mut b, "Bass");
+    add_region(&mut a, file, 50_000);
+    agree(&mut a, &mut b);
+    assert_eq!(b.project().clips().len(), 1);
+    assert_eq!(b.files_on_their_way(), 1);
+    let edited = b.project().clone();
+
+    drop(server);
+    assert!(fs::metadata(&changes).unwrap().len() > before);
+    fs::File::options()
+        .write(true)
+        .open(changes)
+        .unwrap()
+        .set_len(before)
+        .unwrap();
+    fs::rename(pending, take).unwrap();
+    let _server = moss_sharing::Server::start(folder.path(), address).unwrap();
+    until([&mut a, &mut b], "both are refused", |rigs| {
+        rigs.iter()
+            .all(|rig| matches!(rig.sharing().status, SharingStatus::Refused(_)))
+    });
+    assert!(!project.join(file.to_string()).exists());
+    assert_eq!(path_of(&b, file), None);
+    assert!(store(&a).verify(&moss_media_files::Hash(file.0)).unwrap());
+    for rig in [&a, &b] {
+        assert_eq!(rig.project(), &edited);
+        let SharingStatus::Refused(reason) = &rig.sharing().status else {
+            unreachable!()
+        };
+        let text = reason.to_lowercase();
+        for word in ["is complete", "backup", "restore"] {
+            assert!(!text.contains(word), "{reason}");
+        }
+        for word in ["missing", "compare", "recordings", "save as", "new project"] {
+            assert!(text.contains(word), "{reason}");
+        }
+    }
+}
+
+#[test]
 fn a_remote_server_keeps_the_project_when_anna_closes() {
     if !moss_sharing::test_relay::available() {
         return;
@@ -2084,13 +2605,85 @@ fn a_remote_server_keeps_the_project_when_anna_closes() {
     assert!(!a.sharing().is_host);
 }
 
+/// By how much the last edit is later than the server's clock says now, in milliseconds. That
+/// clock is `late`.
+fn ahead_of_server(rig: &Rig, late: Duration) -> i64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap() - late;
+    let edit = rig.history().last().unwrap().unix_ms;
+    edit as i64 - now.as_millis() as i64
+}
+
+/// Both Macs are three seconds fast. Ben stays connected. Anna quits Moss, starts it again
+/// without a network, and is the first who gives the track a name.
+#[test]
+fn a_fast_mac_has_the_time_of_the_server_after_an_offline_restart() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    const FAST: Duration = Duration::from_secs(3);
+    let in_time = |rig: &Rig, edit: &str| {
+        let ahead = ahead_of_server(rig, FAST);
+        assert!(ahead.abs() < 1_500, "{edit}: {ahead} ms ahead");
+    };
+    let folder = TempFolder::new("fast");
+    let server = moss_sharing::Server::start(folder.path(), 0).unwrap();
+    let relay = moss_sharing::test_relay::Relay::with_late_clock(server.address(), FAST);
+    let mut a = Rig::new("Anna");
+    let mut b = Rig::without_project("Ben");
+    a.profile.set_tls_options(relay.options());
+    b.profile.set_tls_options(relay.options());
+    a.profile
+        .set_server(&relay.address().to_string(), "")
+        .unwrap();
+    let track = add_track(&mut a, "Voice");
+    a.share().unwrap();
+    a.until("shared", |a| is_connected(a) && a.sharing().unsent == 0);
+    b.join(&invite(&a));
+    agree(&mut a, &mut b);
+    // No edit is dated before one that its author knew. Those from before the first
+    // connection are three seconds ahead.
+    let start = Instant::now();
+    until([&mut a, &mut b], "the server is as late as that", |_| {
+        start.elapsed() > FAST
+    });
+    a.edit(|editor| editor.rename_track(track, "Online"))
+        .unwrap();
+    in_time(&a, "Anna online");
+    agree(&mut a, &mut b);
+
+    a.close();
+    let nobody = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut away = relay.options();
+    away.resolve.as_mut().unwrap().1 = nobody.local_addr().unwrap();
+    drop(nobody);
+    // Opening the project tells the others the new name. That is an edit, too.
+    a.profile.set_me("Anna Lee", None).unwrap();
+    a.restart();
+    a.profile.set_tls_options(away);
+    a.open();
+    a.until("Anna is offline", is_offline);
+    a.edit(|editor| editor.rename_track(track, "Anna’s"))
+        .unwrap();
+    in_time(&a, "Anna offline");
+    thread::sleep(Duration::from_secs(1));
+    b.edit(|editor| editor.rename_track(track, "Ben’s"))
+        .unwrap();
+    in_time(&b, "Ben online");
+
+    a.close();
+    a.profile.set_tls_options(relay.options());
+    a.open();
+    agree(&mut a, &mut b);
+    assert_eq!(track_names(&a), ["Ben’s"], "the later name wins");
+}
+
 /// Anna shares on her Mac with Ben, and there is a server that she can choose.
 fn together_beside_a_server() -> (
-    Rig,
-    Rig,
-    moss_sharing::test_relay::Relay,
-    moss_sharing::Server,
     TempFolder,
+    moss_sharing::Server,
+    moss_sharing::test_relay::Relay,
+    Rig,
+    Rig,
 ) {
     let folder = TempFolder::new("relay");
     let server = moss_sharing::Server::start_with_key(folder.path(), 0, Some([0x12; 32])).unwrap();
@@ -2098,7 +2691,8 @@ fn together_beside_a_server() -> (
     let (a, b) = together();
     a.profile.set_tls_options(relay.options());
     b.profile.set_tls_options(relay.options());
-    (a, b, relay, server, folder)
+    // The folder goes last, when the server no longer writes into it.
+    (folder, server, relay, a, b)
 }
 
 fn choose(rig: &Rig, relay: &moss_sharing::test_relay::Relay) {
@@ -2111,7 +2705,7 @@ fn a_project_moves_from_this_mac_to_a_server() {
     if !moss_sharing::test_relay::available() {
         return;
     }
-    let (mut a, mut b, relay, _server, _folder) = together_beside_a_server();
+    let (_folder, _server, relay, mut a, mut b) = together_beside_a_server();
     let take = record(&mut a, 1, 200_000);
     add_track(&mut b, "Bass");
     let gone = add_track(&mut a, "Gone");
@@ -2183,7 +2777,7 @@ fn ben_joins_again_after_the_project_has_moved() {
     if !moss_sharing::test_relay::available() {
         return;
     }
-    let (mut a, mut b, relay, _server, _folder) = together_beside_a_server();
+    let (_folder, _server, relay, mut a, mut b) = together_beside_a_server();
     add_track(&mut b, "Bass");
     agree(&mut a, &mut b);
     b.close();
@@ -2215,7 +2809,7 @@ fn a_project_stays_here_if_the_server_does_not_take_it() {
     if !moss_sharing::test_relay::available() {
         return;
     }
-    let (mut a, mut b, relay, server, folder) = together_beside_a_server();
+    let (folder, server, relay, mut a, mut b) = together_beside_a_server();
     let local = invite(&a);
     let address = relay.address().to_string();
     for is_gone in [false, true] {
@@ -2259,7 +2853,7 @@ fn share_goes_to_the_server_that_has_been_chosen_since() {
     if !moss_sharing::test_relay::available() {
         return;
     }
-    let (mut a, mut b, relay, _server, _folder) = together_beside_a_server();
+    let (_folder, _server, relay, mut a, mut b) = together_beside_a_server();
     let local = invite(&a);
     add_track(&mut b, "Bass");
     agree(&mut a, &mut b);
@@ -2296,7 +2890,7 @@ fn a_project_does_not_move_before_the_files_of_the_others_are_here() {
     if !moss_sharing::test_relay::available() {
         return;
     }
-    let (mut a, mut b, relay, _server, _folder) = together_beside_a_server();
+    let (_folder, _server, relay, mut a, mut b) = together_beside_a_server();
     choose(&a, &relay);
     let file = record(&mut b, 6, 1_000_000);
     until([&mut a, &mut b], "Anna has the region", |[a, _]| {
@@ -2323,7 +2917,7 @@ fn a_project_moves_without_a_file_that_nobody_has() {
     if !moss_sharing::test_relay::available() {
         return;
     }
-    let (mut a, mut b, relay, _server, _folder) = together_beside_a_server();
+    let (_folder, _server, relay, mut a, mut b) = together_beside_a_server();
     choose(&a, &relay);
     let file = record(&mut b, 6, 1000);
     until([&mut a, &mut b], "Anna has the file", |[a, _]| {
@@ -2361,7 +2955,7 @@ fn a_file_goes_along_that_only_the_history_needs() {
         return;
     }
     for is_stopped in [false, true] {
-        let (mut a, mut b, relay, _server, _folder) = together_beside_a_server();
+        let (_folder, _server, relay, mut a, mut b) = together_beside_a_server();
         choose(&a, &relay);
         // With this, the server on Anna's Mac goes on.
         let mut other = Session::create(&a.folder().join("Other.moss"), a.setup()).unwrap();
@@ -2441,7 +3035,7 @@ fn a_project_moves_with_an_edit_that_is_too_large_to_be_shared() {
     if !moss_sharing::test_relay::available() {
         return;
     }
-    let (mut a, _b, relay, _server, _folder) = together_beside_a_server();
+    let (_folder, _server, relay, mut a, _b) = together_beside_a_server();
     choose(&a, &relay);
     add_track(&mut a, &"x".repeat(moss_sharing::MAX_CHANGE + 1));
     a.tick();
@@ -2462,7 +3056,7 @@ fn a_project_is_in_the_list_when_the_server_has_its_history() {
         return;
     }
     for does_she_ask_again in [false, true] {
-        let (mut a, mut b, relay, _server, _folder) = together_beside_a_server();
+        let (_folder, _server, relay, mut a, mut b) = together_beside_a_server();
         for number in 0..400 {
             add_track(&mut b, &format!("Ben {number}"));
             b.tick();
@@ -2506,7 +3100,7 @@ fn a_project_moves_while_others_work_on_it() {
     if !moss_sharing::test_relay::available() {
         return;
     }
-    let (mut a, mut b, relay, _server, _folder) = together_beside_a_server();
+    let (_folder, _server, relay, mut a, mut b) = together_beside_a_server();
     choose(&a, &relay);
     a.move_to_server(false, 0).unwrap();
     let mut count = 0;
@@ -2541,7 +3135,7 @@ fn a_stopped_project_gets_what_others_have_done_since_before_it_moves() {
     if !moss_sharing::test_relay::available() {
         return;
     }
-    let (mut a, mut b, relay, _server, _folder) = together_beside_a_server();
+    let (_folder, _server, relay, mut a, mut b) = together_beside_a_server();
     // With this, the server on Anna's Mac goes on.
     let mut other = Session::create(&a.folder().join("Other.moss"), a.setup()).unwrap();
     other.share().unwrap();

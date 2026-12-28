@@ -270,6 +270,7 @@ fn inspect(d: &mut ActionRunner, s: &mut Session) -> Value {
     pointing.as_object_mut().unwrap().remove("names_are_data");
     assert_eq!(pointing, view["pointing"]);
     for kind in [
+        "audio",
         "plugins",
         "tempo",
         "signatures",
@@ -281,7 +282,9 @@ fn inspect(d: &mut ActionRunner, s: &mut Session) -> Value {
         "history",
     ] {
         let page = pages(d, s, json!({"kind":kind}));
-        if kind == "history" {
+        if kind == "audio" {
+            assert_eq!(list(&page["items"]).len(), s.editor().audio_files().len());
+        } else if kind == "history" {
             assert_eq!(list(&page["items"]).len(), s.history().len());
         } else {
             view[kind] = page["items"].clone();
@@ -462,6 +465,7 @@ fn restored(before: &Project, after: &Project, request: &Request) {
         request.actions.iter().any(|a| matches!(
             string(&a["do"]),
             "add_region"
+                | "add_audio"
                 | "copy_regions"
                 | "duplicate_track"
                 | "make_independent"
@@ -620,6 +624,10 @@ fn check_values(bars: &Bars, before: &Value, after: &Value, a: &Value, result: &
             by(&after["tracks"], "id", &a["tracks"][0])["armed"],
             a["on"]
         ),
+        "monitor_tracks" => assert_eq!(
+            by(&after["tracks"], "id", &a["tracks"][0])["monitoring"],
+            a["on"]
+        ),
         "set_zone" => {
             let zone = tracks(after)
                 .iter()
@@ -735,7 +743,7 @@ fn plan(s: &mut Session) {
     // Two who edit at the same moment are told what has become of it.
     let is_shared = s.project().people().count() > 1;
     let mut notices = changes.notices.iter();
-    let is_expected = notices.all(|text| is_shared && text.starts_with("For Band: "));
+    let is_expected = notices.all(|notice| is_shared && notice.text.starts_with("For Band: "));
     assert!(is_expected, "{:?}", changes.notices);
     assert!(
         s.project() == &Project::of(s.editor().document()),
@@ -909,7 +917,7 @@ fn order(r: &mut Random) -> Vec<&'static str> {
             "group_into_bus",
             "delete_track",
         ],
-        vec!["set_track_inputs", "arm_tracks"],
+        vec!["set_track_inputs", "monitor_tracks", "arm_tracks"],
         vec!["add_output_bus", "remove_output_bus"],
         vec![
             "add_effect",
@@ -1059,12 +1067,12 @@ fn generate(op: &str, v: &Value, r: &mut Random, p: &Project) -> Value {
         "rename" => json!({"do":"set_strip","track":mic,"name":name}),
         "set_output" => json!({"do":op,"track":t,"to":bus}),
         "set_track_inputs" => json!({"do":op,"tracks":[mic],"first":1+r.next(3),"stereo":true}),
-        "arm_tracks" => json!({"do":op,"tracks":[mic],"on":true}),
+        "monitor_tracks" | "arm_tracks" => json!({"do":op,"tracks":[mic],"on":true}),
         "duplicate_track" => json!({"do":op,"track":t,"content":r.next(2)==1,"name":"Copy"}),
         "delete_track" => json!({"do":op,"track":named(v,"Copy")["id"]}),
         "move_tracks" => json!({"do":op,"tracks":[named(v,"Copy")["id"]],"before":t,"stack":null}),
         "create_track_stack" => {
-            json!({"do":op,"tracks":[mic,named(v,"Copy")["id"]],"name":"Layers","kind":"folder"})
+            json!({"do":op,"tracks":[mic,named(v,"Copy")["id"]],"name":"Layers","kind":"folder","colour":colour})
         }
         "flatten_track_stack" | "convert_folder_stack" => {
             json!({"do":op,"track":named(v,"Layers")["id"]})
@@ -1325,9 +1333,11 @@ fn round(seed: u64) -> Counts {
 
 // These requests need a running plug-in. The parameter snapshots arrive on later ticks.
 fn plugin_requests(seed: u64, counts: &mut Counts) {
+    use moss_project_session::LiveEvent;
+
     let mut r = Random(seed);
     let mut rig = Rig::new("Band");
-    let (_, slot) = rig.add_instrument("Keys");
+    let (track, slot) = rig.add_instrument("Keys");
     rig.edit(|e| e.hand_over_slot(slot, PersonId::from_raw(123)))
         .unwrap();
     let mut desk = ActionRunner::new("Band");
@@ -1353,6 +1363,17 @@ fn plugin_requests(seed: u64, counts: &mut Counts) {
     rig.until("first settings", |s| {
         s.plugin_parameters(slot).is_some() && s.project().slot(slot).unwrap().state.is_some()
     });
+    rig.select_track(Some(track));
+    rig.play_from(0);
+    rig.play_for(5 * support::TICK);
+    let key = 48 + (seed % 24) as u8;
+    rig.play_live(LiveEvent::NoteOn { key, velocity: 90 });
+    rig.play_for(10 * support::TICK);
+    rig.play_live(LiveEvent::NoteOff { key });
+    let capture = send(&mut desk, &mut rig, json!({"do":"capture_midi"}));
+    rig.stop();
+    let step = capture["step"].as_u64().unwrap();
+    desk.undo(&mut rig, step).unwrap();
     let before = rig.project().slot(slot).unwrap().state;
     let plugin = rig.plugin();
     let first = rig.plugin_parameters(slot).unwrap()[0].clone();
@@ -1403,8 +1424,11 @@ fn random_requests() {
                 | "import_audio"
                 | "import_midi"
                 | "bounce_in_place"
+                | "freeze_track"
+                | "unfreeze_track"
                 | "export"
                 | "measure"
+                | "save_template"
         ) {
             continue;
         }
@@ -1848,6 +1872,13 @@ fn recordings(seed: u64) -> Counts {
         p.send(&mut s, json!([a]));
         in_phase(&s);
     }
+    let audio = pages(&mut p.desk, &mut s, json!({"kind":"audio"}));
+    let file = &audio["items"][0]["recording"];
+    p.send(
+        &mut s,
+        json!([{"do":"add_audio","recording":file,"track":track,"at":"1"}]),
+    )
+    .unwrap();
     p.counts
 }
 

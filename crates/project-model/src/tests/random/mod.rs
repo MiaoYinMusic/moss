@@ -2,18 +2,22 @@
 //! long time, and get the changes of the others in any order and more than once.
 //! The seeds are fixed. To look for more, set `MOSS_SEEDS` and optionally `MOSS_SEEDS_FROM`.
 
+mod alternatives;
 mod concurrent_edits;
 mod partial_undo;
+mod single_actions;
 mod song_sharing;
+mod templates;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fs;
 
 use super::*;
 use crate::demo::SplitMix64;
 use crate::{
-    Agent, Automated, Bpm, BuiltIn, ChangeId, ChangeKind, Clip, ClipTarget, ControlKind, EditError,
-    FlexMode, FlexPoint, Loop, NewControl, NewTake, NewTakes, Point, SendId, Stroke, Tap,
-    TimeSignature, UndoScope,
+    Agent, Automated, Bend, Bpm, BuiltIn, ChangeId, ChangeKind, Clip, ClipTarget, ControlKind,
+    EditError, FlexMode, FlexPoint, Loop, Motion, NewControl, NewMidiTake, NewTake, NewTakes,
+    OverlappingAudio, Point, SendId, Stroke, Tap, TimeSignature, UndoScope,
 };
 
 fn seed_range(count: u64) -> std::ops::Range<u64> {
@@ -31,6 +35,13 @@ struct Session {
     changes: Vec<Change>,
     missing: Vec<Vec<usize>>,
     is_online: Vec<bool>,
+}
+
+fn some_bend(motion: Motion, number: usize) -> Bend {
+    match motion {
+        Motion::Step => Bend::STRAIGHT,
+        _ => Bend::new((number % 5) as f64 / 2.0 - 1.0).unwrap(),
+    }
 }
 
 /// What people do in the mixer.
@@ -73,6 +84,7 @@ fn mix(
                 .map(|point| Point {
                     tick: (point.tick + tick - 4 * BAR).max(0),
                     value: -point.value,
+                    bend: some_bend(curve.motion(), number),
                     ..*point
                 })
                 .collect();
@@ -376,6 +388,7 @@ impl Session {
             (24, Some(_), _, _, Some(source)) => {
                 e.add_notes(source, &[note(tick, BEAT, number as u8 % 128)])?;
                 let control = NewControl {
+                    hold: Default::default(),
                     tick,
                     kind: if number.is_multiple_of(3) {
                         ControlKind::Parameter {
@@ -387,6 +400,7 @@ impl Session {
                         ControlKind::Controller(64)
                     },
                     amount: (number % 2) as f32,
+                    bend: Default::default(),
                 };
                 e.add_controls(source, &[control])?;
             }
@@ -439,7 +453,10 @@ impl Session {
                         source,
                         ControlKind::PitchBend,
                         tick..tick + BAR,
-                        &[(tick, 0.5), (tick + BEAT, -0.5)],
+                        &[
+                            (tick, 0.5, Default::default()),
+                            (tick + BEAT, -0.5, Default::default()),
+                        ],
                     )?,
                     4 => {
                         let first = e.project().controls(source).first().copied();
@@ -458,12 +475,32 @@ impl Session {
             (40 | 41, _, Some(track), ..) => {
                 let into = clip.filter(|_| !number.is_multiple_of(3));
                 let played = [note(tick, BAR, 62), note(tick + BAR, BEAT, 64)];
-                let pedal = NewControl {
-                    tick,
-                    kind: ControlKind::Controller(64),
-                    amount: 1.0,
-                };
-                e.record_midi(track, into, tick, tick + 2 * BAR, &played, &[pedal])?;
+                let pedal = NewControl::new(tick, ControlKind::Controller(64), 1.0);
+                if number.is_multiple_of(2) {
+                    // So few numbers that the parts of different recordings meet.
+                    let edge = |n: u128| Some(crate::ObjectId::from_raw(1 + n % 3));
+                    let i = tick as u128 / 7;
+                    let hold = crate::Hold {
+                        from: edge(i),
+                        to: edge(i + 1),
+                    };
+                    let held = |start, length, key| NewNote {
+                        hold,
+                        ..note(start, length, key)
+                    };
+                    let pass = |key| NewMidiTake {
+                        start: tick,
+                        end: tick + 2 * BAR,
+                        notes: vec![held(tick, BAR, key), held(tick + BAR, BEAT, key + 2)],
+                        controls: vec![NewControl { hold, ..pedal }],
+                        ..Default::default()
+                    };
+                    let takes = [pass(62), pass(65), pass(68)];
+                    let count = 1 + number / 2 % 3;
+                    e.record_midi_takes(track, into, &takes[..count], Some(number % count))?;
+                } else {
+                    e.record_midi(track, into, tick, tick + 2 * BAR, &played, &[pedal])?;
+                }
             }
             (42, _, Some(track), ..) => {
                 let modes = [None, Some(FlexMode::Slicing), Some(FlexMode::Polyphonic)];
@@ -519,7 +556,11 @@ impl Session {
                     },
                     takes,
                 };
-                e.record_takes(track, &new, name)?;
+                let overlapping = match number % 3 {
+                    0 => OverlappingAudio::NewRegion,
+                    _ => OverlappingAudio::TakeFolder,
+                };
+                e.record_takes_over(track, &new, name, &new.bpm.into(), overlapping)?;
             }
             (50..=52 | 57 | 58, Some(clip), ..) => {
                 let Some(folder) = e.project().takes_of(e.project().clip(clip).unwrap()) else {
@@ -741,7 +782,11 @@ impl Session {
                             e.thin_controls(source, c.kind, 0.01)?;
                         }
                         2 => e.move_controls(source, &[c.id], BEAT, 0.1)?,
-                        3 => e.change_controls(source, &[crate::Control { tick, ..*c }], "Move")?,
+                        3 => {
+                            let bend = some_bend(c.kind.motion(), number);
+                            let moved = crate::Control { tick, bend, ..*c };
+                            e.change_controls(source, &[moved], "Move")?;
+                        }
                         _ => e.write_controls(
                             source,
                             c.kind,
@@ -982,7 +1027,7 @@ impl Session {
                     );
                 }
                 assert_eq!(curve.motion(), crate::Motion::Straight);
-                assert!(curve.points().iter().all(|(_, v)| (0.0..=1.0).contains(v)));
+                assert!(curve.points().iter().all(|p| (0.0..=1.0).contains(&p.1)));
             }
             let notes = performance.notes;
             let mut ends = BTreeMap::new();

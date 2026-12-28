@@ -5,11 +5,15 @@ use std::collections::BTreeMap;
 
 use moss_audio_engine::{Heard, host_time_from_nanos};
 use moss_plugin_host::ParameterEdit;
-use moss_project_model::{Automated, Editor, MAX_TIME, SlotId, Ticks, TrackId};
+use moss_project_model::{
+    Automated, Clip, ClipId, Editor, MAX_TIME, Project, SlotId, Ticks, TrackId,
+};
 
 use crate::automation::{Pass, RAMP, TOLERANCE};
 use crate::state::Core;
 use crate::{AutomationMode, SessionError};
+
+mod recovery;
 
 #[derive(Default)]
 pub(in crate::sounds) struct PluginAutomation {
@@ -21,6 +25,8 @@ pub(in crate::sounds) struct PluginAutomation {
 pub(crate) struct RecordedAutomation {
     pub track: TrackId,
     finished: Vec<Ride>,
+    saved: usize,
+    next: usize,
 }
 
 impl RecordedAutomation {
@@ -28,11 +34,45 @@ impl RecordedAutomation {
         Self {
             track,
             finished: Vec::new(),
+            saved: 0,
+            next: 0,
         }
     }
 
-    pub fn land(&self, editor: &mut Editor) -> Vec<String> {
-        let mut notices = Vec::new();
+    /// After the last log entry, both at Stop and after a crash. The hand can have
+    /// stood still across both edges, with no point between them.
+    pub fn cut(&mut self, left: Ticks, right: Ticks) -> bool {
+        self.finished.retain_mut(|ride| {
+            if let Some(first) = ride.passes.first() {
+                ride.fixed.get_or_insert(first.points[0].1);
+            }
+            ride.passes.retain_mut(|pass| {
+                let start = pass.start.max(left);
+                let last = pass.last().min(right - 1);
+                if start > last {
+                    return false;
+                }
+                let first = pass.points.partition_point(|p| p.0 <= start) - 1;
+                pass.points.drain(..first);
+                pass.start = start;
+                pass.points[0].0 = start;
+                let n = pass.points.partition_point(|p| p.0 <= last);
+                pass.points.truncate(n);
+                let held = pass.points.last().unwrap().1;
+                pass.note(last, held);
+                true
+            });
+            // The Touch return must end here too.
+            ride.cycle = Some((left, right));
+            !ride.passes.is_empty()
+        });
+        self.saved = self.finished.len();
+        !self.finished.is_empty()
+    }
+
+    /// Returns the regions that have it now, and what to tell about it.
+    pub fn land(&self, editor: &mut Editor) -> (Vec<ClipId>, Vec<String>) {
+        let (mut clips, mut notices) = (Vec::new(), Vec::new());
         let mut outside = false;
         for ride in &self.finished {
             let project = editor.project();
@@ -41,25 +81,41 @@ impl RecordedAutomation {
                 outside = true;
                 continue;
             }
+            let regions: Vec<_> = project
+                .clips_on(self.track)
+                .filter(|c| !c.muted && c.pinned.is_none() && c.sound_from == self.track)
+                .collect();
             outside |= ride.passes.iter().any(|pass| {
-                pass.points.iter().any(|&(tick, _)| {
-                    !project.clips_on(self.track).any(|c| {
-                        !c.muted
-                            && c.pinned.is_none()
-                            && c.sound_from == self.track
-                            && (c.start..c.repeats_until).contains(&tick)
-                    })
+                pass.points.iter().any(|(tick, _)| {
+                    !(regions.iter()).any(|c| (c.start..c.repeats_until).contains(tick))
                 })
             });
+            // Which of them the ride gets into depends on what lies on top and on who may
+            // change what. See what has changed instead.
+            let reached = regions.into_iter().filter(|c| {
+                let mut passes = ride.passes.iter();
+                passes.any(|pass| c.start <= pass.last() && pass.start < c.repeats_until)
+            });
+            // The parts of a region that was split share a source, but not what they play of it.
+            let played = |project: &Project, clip: &Clip| -> Vec<_> {
+                let range = clip.source_start..clip.source_end;
+                let controls = project.controls(clip.source);
+                let played = controls.iter().filter(|c| range.contains(&c.tick));
+                played.copied().collect()
+            };
+            let reached: Vec<_> = reached.map(|c| (c.clone(), played(project, c))).collect();
             // A removed or locked plug-in must never cost the musician the notes.
-            if let Some(message) = ride.write(editor) {
-                notices.push(message);
+            notices.extend(ride.write(editor));
+            for (clip, before) in reached {
+                if played(editor.project(), &clip) != before {
+                    clips.push(clip.id);
+                }
             }
         }
         if outside {
             notices.push("Some automation was skipped because there was no MIDI region there. Add a MIDI region or choose a time inside one.".to_owned());
         }
-        notices
+        (clips, notices)
     }
 }
 
@@ -78,26 +134,26 @@ struct Ride {
     pass: u32,
     passes: Vec<Pass>,
     stopped: Option<Ticks>,
+    logged: Option<recovery::Logged>,
 }
 
-fn mode(core: &Core, track: TrackId) -> AutomationMode {
-    if core
-        .editor
-        .project()
-        .track(track)
-        .is_none_or(|t| t.ignores_automation)
-    {
+fn mode(core: &Core, track: TrackId, time: u64) -> AutomationMode {
+    let project = core.editor.project();
+    if core.private_at(time) || project.track(track).is_none_or(|t| t.ignores_automation) {
         return AutomationMode::Read;
     }
     core.mix.modes.get(&track).copied().unwrap_or_default()
 }
 
 fn position(core: &Core, time: u64) -> Heard {
-    core.engine.heard_at(time).unwrap_or_else(|| Heard {
+    let mut at = core.engine.heard_at(time).unwrap_or_else(|| Heard {
         tick: core.engine.playhead(),
         pass: 0,
+        seeks: core.engine.seeks(),
         playing: core.transport.playing,
-    })
+    });
+    at.playing &= !core.private_at(time);
+    at
 }
 
 impl PluginAutomation {
@@ -167,6 +223,12 @@ impl PluginAutomation {
         {
             self.release(core, id, position(core, deadline));
         }
+        if core.private_at(time)
+            && let Some(ride) = self.rides.get(&id)
+            && ride.mode != AutomationMode::Read
+        {
+            self.finish(core, id);
+        }
         let project = core.editor.project();
         let Some(track) = project.slot(slot).and_then(|s| project.track(s.track)) else {
             return;
@@ -179,18 +241,15 @@ impl PluginAutomation {
                 .is_none_or(|r| r.deadline.is_some() || r.latched_until.is_some());
         let ride = self.rides.entry(id).or_insert_with(|| Ride {
             cycle: core.transport.active_cycle(),
-            began: core.editor.begin_automation(),
-            track: track.id,
-            of: Automated::Parameter(slot, id),
-            mode: mode(core, track.id),
             jumps: core.jumps,
-            fixed,
-            value: None,
-            deadline: None,
-            latched_until: None,
             pass: at.pass,
-            passes: Vec::new(),
-            stopped: None,
+            ..Ride::new(
+                &core.editor,
+                track.id,
+                Automated::Parameter(slot, id),
+                mode(core, track.id, time),
+                fixed,
+            )
         });
         ride.latched_until = None;
         ride.deadline = implicit.then(|| time.saturating_add(host_time_from_nanos(500_000_000)));
@@ -259,10 +318,10 @@ impl PluginAutomation {
     /// Write starts at the current position of every existing curve, even
     /// before the first touch. A region ride stops at that region's edge.
     pub fn begin_write(&mut self, core: &mut Core, slot: SlotId, track: TrackId) {
-        if !core.transport.playing || mode(core, track) != AutomationMode::Write {
+        let now = core.engine.host_time();
+        if !core.transport.playing || mode(core, track, now) != AutomationMode::Write {
             return;
         }
-        let now = core.engine.host_time();
         let here = position(core, now);
         if !here.playing || here.tick < 0.0 {
             return;
@@ -323,7 +382,7 @@ impl PluginAutomation {
             if closing
                 || at_end
                 || (jumped && ride.mode != AutomationMode::Read)
-                || ride.mode != mode(core, ride.track)
+                || ride.mode != mode(core, ride.track, now)
                 || (!core.transport.playing && !ride.passes.is_empty())
             {
                 self.finish(core, id);
@@ -334,6 +393,31 @@ impl PluginAutomation {
 }
 
 impl Ride {
+    fn new(
+        editor: &Editor,
+        track: TrackId,
+        of: Automated,
+        mode: AutomationMode,
+        fixed: Option<f64>,
+    ) -> Self {
+        Self {
+            cycle: None,
+            began: editor.begin_automation(),
+            track,
+            of,
+            mode,
+            jumps: 0,
+            fixed,
+            value: None,
+            deadline: None,
+            latched_until: None,
+            pass: 0,
+            passes: Vec::new(),
+            stopped: None,
+            logged: None,
+        }
+    }
+
     fn note(&mut self, core: &Core, at: Heard, value: f64) {
         if !at.playing
             || self.mode == AutomationMode::Read
@@ -367,6 +451,13 @@ impl Ride {
                 let mut index = 0;
                 self.passes.retain(|p| {
                     let keep = index == newest || p.start < start || p.last() >= end;
+                    if !keep
+                        && let Some(log) = &mut self.logged
+                        && index <= log.pass
+                    {
+                        log.pass = index;
+                        log.point = 0;
+                    }
                     index += 1;
                     keep
                 });

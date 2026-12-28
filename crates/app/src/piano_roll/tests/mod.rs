@@ -2,6 +2,8 @@
 
 use super::*;
 mod controller_lane;
+mod ruler_zoom;
+mod zoom_tool;
 use gpui::{
     Entity, MouseUpEvent, PinchEvent, Render, ScrollDelta, TestAppContext, VisualTestContext, div,
 };
@@ -27,6 +29,7 @@ const SHIFT: Modifiers = Modifiers {
 
 fn content() -> RollContent {
     let note = |id, start, key, velocity| RollNote {
+        hold: Default::default(),
         id,
         start,
         length: 480 * T,
@@ -97,6 +100,10 @@ impl<'a> Rig<'a> {
 
     fn read<T>(&self, f: impl FnOnce(&PianoRoll) -> T) -> T {
         self.cx.read(|cx| f(self.roll.read(cx)))
+    }
+
+    fn view(&self) -> Viewport {
+        self.read(|r| r.viewport)
     }
 
     fn at(&self, t: Ticks, k: u8) -> Pt {
@@ -176,15 +183,15 @@ impl<'a> Rig<'a> {
 }
 
 #[test]
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "linux"))]
 fn the_pointer_tip_names_the_mac_key() {
-    assert_eq!(paint::POINTER_TIP, "Pointer tool. ⌘ gives the Pencil");
+    assert_eq!(paint::pointer_tip(), "Pointer tool. ⌘ gives the Pencil");
 }
 
 #[test]
 #[cfg(target_os = "linux")]
 fn the_pointer_tip_names_the_linux_key() {
-    assert_eq!(paint::POINTER_TIP, "Pointer tool. Super gives the Pencil");
+    assert_eq!(paint::pointer_tip(), "Pointer tool. Super gives the Pencil");
 }
 
 #[gpui::test]
@@ -283,6 +290,16 @@ fn selection_band_shift_click_and_navigation_follow_time(cx: &mut TestAppContext
     assert_eq!(r.edits(), [RollEvent::Delete { ids: vec![1, 2, 3] }]);
     r.cx.simulate_click(r.at(4100 * T, 61), NONE);
     assert!(r.selected().is_empty());
+}
+
+#[gpui::test]
+fn the_number_of_selected_notes_stays_in_a_narrow_window(cx: &mut TestAppContext) {
+    let r = Rig::new(cx);
+    r.cx.simulate_click(r.at(1200 * T, 60), NONE);
+    let wide = r.cx.debug_bounds("roll-chosen").unwrap().size.width;
+    r.cx.simulate_resize(size(px(400.0), px(320.0)));
+    let narrow = r.cx.debug_bounds("roll-chosen").unwrap().size.width;
+    assert_eq!(narrow, wide);
 }
 
 #[gpui::test]
@@ -601,7 +618,8 @@ fn platform_edit_keys_reach_the_focused_roll(cx: &mut TestAppContext) {
             start: 0,
             length: 480 * T,
             key: 60,
-            velocity: 65
+            velocity: 65,
+            hold: Default::default(),
         }
     );
 }
@@ -626,9 +644,16 @@ fn scrolling_zoom_and_refitting_a_different_region(cx: &mut TestAppContext) {
     r.cx.simulate_click(a, NONE);
     let view = |r: &Rig| r.read(|v| v.viewport);
     let before = view(&r);
-    r.key("cmd-right");
-    assert!(view(&r).ticks_per_px() < before.ticks_per_px());
-    r.key("cmd-left");
+    for (closer, back) in [
+        ("cmd-right", "cmd-left"),
+        ("cmd-=", "cmd--"),
+        ("cmd-+", "cmd--"),
+    ] {
+        r.key(closer);
+        assert!(view(&r).ticks_per_px() < before.ticks_per_px(), "{closer}");
+        r.key(back);
+        assert!((view(&r).ticks_per_px() - before.ticks_per_px()).abs() < 0.001);
+    }
     r.key("cmd-down");
     assert!(view(&r).track_height() > before.track_height());
     r.key("cmd-up");
@@ -712,6 +737,7 @@ fn source_offset_is_independent_of_the_left_border(cx: &mut TestAppContext) {
 fn index_keeps_sustains_and_skips_invisible_notes() {
     let mut notes: Vec<_> = (0..20000)
         .map(|i| RollNote {
+            hold: Default::default(),
             id: i as u128,
             key: 60,
             velocity: 80,
@@ -789,6 +815,72 @@ fn escape_restores_the_band_and_abandons_ruler_and_resize(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn a_selected_note_lies_above_the_one_that_covers_its_end(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let mut c = content();
+    let notes = Arc::make_mut(&mut c.notes);
+    (notes[2].start, notes[2].key) = (1200 * T, 60);
+    r.set(Some(c));
+    let end = r.at(1430 * T, 60);
+    r.cx.simulate_click(end, NONE);
+    assert_eq!(r.selected(), [2], "the later one is above");
+    r.cx.simulate_click(r.at(1000 * T, 60), NONE);
+    assert_eq!(r.selected(), [1]);
+    r.take();
+    r.drag(end, r.at(1190 * T, 60), NONE);
+    assert_eq!(
+        r.edits(),
+        [RollEvent::Resize {
+            ids: vec![1],
+            left: false,
+            ticks: -240 * T
+        }]
+    );
+    assert_eq!(r.selected(), [1]);
+}
+
+#[gpui::test]
+fn a_selected_note_hides_none_inside_it_and_keeps_both_ends(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let mut c = content();
+    let note = |id, start, length| RollNote {
+        id,
+        start: start * T,
+        length: length * T,
+        key: 60,
+        ..c.notes[0]
+    };
+    // One begins with the long one, one ends with it.
+    c.notes = Arc::from([
+        note(9, 960, 1440),
+        note(1, 960, 240),
+        note(2, 1440, 240),
+        note(3, 2160, 240),
+    ]);
+    r.set(Some(c));
+    let long = r.at(1320 * T, 60);
+    for (inside, id) in [(1080, 1), (1560, 2), (2280, 3)] {
+        r.cx.simulate_click(long, NONE);
+        assert_eq!(r.selected(), [9]);
+        r.cx.simulate_click(r.at(inside * T, 60), NONE);
+        assert_eq!(r.selected(), [id]);
+    }
+    r.cx.simulate_click(long, NONE);
+    r.take();
+    for (from, to, left) in [(970, 730, true), (2390, 2150, false)] {
+        r.drag(r.at(from * T, 60), r.at(to * T, 60), NONE);
+        assert_eq!(
+            r.edits(),
+            [RollEvent::Resize {
+                ids: vec![9],
+                left,
+                ticks: -240 * T
+            }]
+        );
+    }
+}
+
+#[gpui::test]
 fn chords_keep_separate_velocity_stems_and_the_shortest_note_limits_a_trim(
     cx: &mut TestAppContext,
 ) {
@@ -822,7 +914,7 @@ fn chords_keep_separate_velocity_stems_and_the_shortest_note_limits_a_trim(
 }
 
 #[gpui::test]
-fn fits_the_full_midi_range_and_refuses_out_of_range_group_edits(cx: &mut TestAppContext) {
+fn fits_the_full_midi_range_and_keeps_groups_behind_the_start(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let mut c = content();
     c.id = 43;
@@ -837,10 +929,31 @@ fn fits_the_full_midi_range_and_refuses_out_of_range_group_edits(cx: &mut TestAp
     assert!(lanes.contains(&r.at(3000 * T, 127)));
     r.cx.simulate_click(r.at(2100 * T, 62), NONE);
     r.key("cmd-a");
-    for key in ["alt-up", "alt-shift-down", "alt-left"] {
-        r.key(key);
-    }
+    r.key("alt-left");
     assert!(r.edits().is_empty());
+}
+
+#[gpui::test]
+fn transposing_asks_for_the_whole_step_also_without_room(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let mut c = content();
+    // C8, which has no octave above it. The editor refuses it and says why.
+    Arc::make_mut(&mut c.notes)[0].key = 120;
+    r.set(Some(c));
+    r.cx.simulate_click(r.at(2100 * T, 62), NONE);
+    r.key("cmd-a");
+    r.key("alt-shift-up");
+    r.key("alt-shift-down");
+    // As from the menus.
+    r.cx.dispatch_action(crate::commands::TransposeOctaveUp);
+    r.cx.dispatch_action(crate::commands::TransposeOctaveDown);
+    r.key("alt-up");
+    r.key("alt-down");
+    let asked = [12, -12, 12, -12, 1, -1].map(|semitones| RollEvent::Transpose {
+        ids: vec![1, 2, 3],
+        semitones,
+    });
+    assert_eq!(r.edits(), asked);
 }
 
 #[gpui::test]
@@ -872,6 +985,11 @@ fn note_actions_follow_the_selection_playhead_and_recording(cx: &mut TestAppCont
     use crate::menus::{ForceLegato, RemoveOverlaps};
     let mut r = Rig::new(cx);
     let mut c = content();
+    let hold = moss_project_model::Hold {
+        to: Some(moss_project_model::ObjectId::from_raw(42)),
+        ..Default::default()
+    };
+    Arc::make_mut(&mut c.notes)[1].hold = hold;
     Arc::make_mut(&mut c.notes)[1].length = 2500 * T;
     Arc::make_mut(&mut c.notes)[0].key = 60;
     r.set(Some(c));
@@ -925,6 +1043,7 @@ fn note_actions_follow_the_selection_playhead_and_recording(cx: &mut TestAppCont
     assert_eq!(
         notes[0],
         NewNote {
+            hold,
             start: 0,
             length: 2500 * T,
             key: 60,
@@ -951,4 +1070,23 @@ fn note_actions_follow_the_selection_playhead_and_recording(cx: &mut TestAppCont
         r.key(k);
     }
     assert!(r.edits().is_empty());
+}
+
+#[test]
+fn a_late_release_can_be_selected_and_joined_but_never_strikes_a_key() {
+    let mut head = content().notes[0];
+    head.length = 4 * T;
+    let mut tail = RollNote {
+        id: 4,
+        start: head.start + T,
+        length: T,
+        velocity: 0,
+        ..head
+    };
+    tail.hold.from = Some(moss_project_model::ObjectId::from_raw(42));
+    let notes = Notes::new(&[head, tail]);
+    let info = SelectionInfo::new(&[head.id, tail.id], &notes);
+    assert!(info.join);
+    assert!(!info.legato && !info.overlap);
+    assert_eq!((head.attack(), tail.attack()), (Some(100), None));
 }

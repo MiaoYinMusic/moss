@@ -49,8 +49,10 @@ impl Apart {
                 "Match them",
             ),
             Self::Ms(ms) => {
-                let side = if *ms < 0. { "earlier" } else { "later" };
-                let why = format!("{b} lies {:.0} ms {side} than {a}", ms.abs());
+                let why = match *ms < 0. {
+                    true => format!("{b} lies {:.0} ms earlier than {a}", ms.abs()),
+                    false => format!("{b} lies {ms:.0} ms later than {a}"),
+                };
                 (why, "Move one of them")
             }
             Self::Comp => (
@@ -945,6 +947,9 @@ impl Editor {
         before: Option<&[CompPart]>,
         after: &[CompPart],
     ) -> Result<Vec<Partner>, EditError> {
+        if clip.kind != crate::TrackKind::Audio {
+            return Ok(Vec::new());
+        }
         let tracks = self.locked_tracks(clip.track);
         Microphones::new(self).plans(clip, before, after, &tracks)
     }

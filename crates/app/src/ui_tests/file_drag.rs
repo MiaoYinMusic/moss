@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 const Q: Ticks = TICKS_PER_QUARTER;
 
-fn audio(r: &Rig) -> PathBuf {
+pub(super) fn audio(r: &Rig) -> PathBuf {
     let path = r.parts.folder().join("Loop.wav");
     write_wav(&path, &vec![0.25; 96001], SAMPLE_RATE, 1, Format::Float32).unwrap();
     path
@@ -49,7 +49,7 @@ fn midi(r: &Rig, conductor: bool) -> PathBuf {
     path
 }
 
-fn project(cx: &mut TestAppContext) -> Rig<'_> {
+pub(super) fn project(cx: &mut TestAppContext) -> Rig<'_> {
     let parts = support::Rig::without_project("file-drag");
     let mut session = Session::create(&parts.song(), parts.setup()).unwrap();
     session
@@ -64,7 +64,7 @@ fn project(cx: &mut TestAppContext) -> Rig<'_> {
 }
 
 impl Rig<'_> {
-    fn enter_files(&mut self, position: Point<Pixels>, paths: Vec<PathBuf>) {
+    pub(super) fn enter_files(&mut self, position: Point<Pixels>, paths: Vec<PathBuf>) {
         let paths = ExternalPaths(paths.into_iter().collect());
         self.cx
             .simulate_event(FileDropEvent::Entered { position, paths });
@@ -72,13 +72,13 @@ impl Rig<'_> {
         self.cx.run_until_parked();
     }
 
-    fn file_plan<R>(&mut self, read: impl FnOnce(Preview) -> R) -> R {
+    pub(super) fn file_plan<R>(&mut self, read: impl FnOnce(Preview) -> R) -> R {
         self.timeline.update(self.cx, |t, cx| {
             read(t.file_preview(Modifiers::default(), cx).unwrap())
         })
     }
 
-    fn wait_import(&mut self, ready: impl Fn(&Project) -> bool) {
+    pub(super) fn wait_import(&mut self, ready: impl Fn(&Project) -> bool) {
         let start = std::time::Instant::now();
         while !self.project(&ready) {
             assert!(start.elapsed() < support::LIMIT);
@@ -181,6 +181,25 @@ fn moves_reuse_peaks_and_cancel_discards_every_row(cx: &mut TestAppContext) {
         assert!(r.timeline(|t| t.files.is_none()));
         assert_eq!(r.project(|p| p.clips().len()), 0);
     }
+}
+
+#[gpui::test]
+fn a_file_can_be_dropped_in_the_middle_of_an_empty_song(cx: &mut TestAppContext) {
+    let mut r = project(cx);
+    let all = r.project(|p| p.tracks_in_order().iter().map(|t| t.id).collect::<Vec<_>>());
+    (r.document)
+        .update(r.cx, |w, cx| w.edit(cx, |e| e.delete_tracks(&all)))
+        .unwrap();
+    r.frames();
+    // Right on a card.
+    let position = r.center("new-audio");
+    let path = midi(&r, false);
+    r.enter_files(position, vec![path]);
+    r.cx.simulate_event(FileDropEvent::Submit { position });
+    r.wait_import(|p| p.clips().len() == 2);
+    r.frames();
+    assert!(r.cx.debug_bounds("new-audio").is_none());
+    assert!(r.timeline(|t| t.dialog.is_none()));
 }
 
 #[gpui::test]
@@ -430,7 +449,7 @@ fn the_first_midi_files_meter_and_tempo_also_apply_to_queued_audio(cx: &mut Test
     });
 }
 
-fn open_panel(r: &mut Rig, kind: Instrument) -> moss_project_model::SlotId {
+pub(super) fn open_panel(r: &mut Rig, kind: Instrument) -> moss_project_model::SlotId {
     let track = r.project(|p| p.tracks_in_order()[1].id);
     let slot = r.document.update(r.cx, |w, cx| {
         w.with_session(cx, |s| {
@@ -472,6 +491,15 @@ fn a_file_lands_after_the_last_input_was_a_key(cx: &mut TestAppContext) {
     r.enter_files(position, vec![path]);
     r.cx.simulate_event(FileDropEvent::Submit { position });
     r.wait_import(|p| p.zones(slot).count() == 1);
+
+    // A file of the project does not have to be imported again.
+    r.press("f", false);
+    r.tick();
+    r.frames();
+    let from = r.center("file-0");
+    r.drag_moves(from, position, Modifiers::default());
+    r.cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
+    assert_eq!(r.project(|p| p.zones(slot).count()), 2);
 }
 
 #[gpui::test]
@@ -611,4 +639,33 @@ fn a_midi_file_that_would_end_too_late_leaves_the_first_tempo_to_the_next_file(
     });
     r.cx.simulate_event(FileDropEvent::Submit { position });
     assert_eq!(r.project(|p| p.clips().len()), 2);
+}
+
+/// The next key that is played would change the sample in the other song.
+#[gpui::test]
+fn a_sampler_does_not_learn_a_key_for_another_alternative(cx: &mut TestAppContext) {
+    let mut r = project(cx);
+    let path = audio(&r);
+    let slot = open_panel(&mut r, Instrument::Sampler);
+    let position = point(px(710.), px(345.));
+    r.enter_files(position, vec![path]);
+    r.cx.simulate_event(FileDropEvent::Submit { position });
+    r.wait_import(|p| p.zones(slot).count() == 1);
+    r.click_and_draw("sampler-Slice");
+    r.press("cmd-k", false);
+    for (goes_back, key) in [(false, "a"), (true, "s")] {
+        r.click_and_draw("slice-learn");
+        if goes_back {
+            r.open_alternative(moss_project_model::ChangeId::MAIN);
+            assert_eq!(r.open_name(), "Main");
+        } else {
+            r.cx.dispatch_action(crate::commands::NewAlternative);
+            r.type_keys("enter");
+            assert_eq!(r.open_name(), "Alternative 1");
+        }
+        let song = r.project(Project::clone);
+        r.press(key, false);
+        r.tick();
+        assert!(r.project(|p| *p == song), "{key}");
+    }
 }

@@ -1,12 +1,13 @@
 //! Take folders share their choices with copies of the folder.
 use super::{Act, Action, action};
 use crate::{
-    Problem,
+    ActionRunner, Problem,
     action_context::{ActionContext, Regions, TrackRef},
     list_numbers::List,
     short_ids::Thing,
 };
-use moss_project_model::{Choice, Clip, ClipTarget, TrackKind};
+use moss_project_model::{Agent, Choice, Clip, ClipId, ClipTarget, TakeId, TrackKind};
+use moss_project_session::Session;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -118,7 +119,7 @@ impl Act for Pack {
     }
 }
 
-/// Unpack take folders, leaving the alternatives muted on the same track or on new tracks.
+/// Unpack take folders, leaving the alternatives muted on the same track or, for audio, on new tracks.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Unpack {
@@ -144,6 +145,55 @@ impl Act for Unpack {
         })?;
         answer["tracks"] = json!(s.track_names(&tracks));
         Ok(answer)
+    }
+}
+
+impl ActionRunner {
+    /// Resolve a take as in edit_take, without making an edit or a history step.
+    pub fn resolve_take(
+        &self,
+        session: &mut Session,
+        region: &str,
+        number: usize,
+    ) -> Result<(ClipId, TakeId), Problem> {
+        self.check_alternative(session, self.alternative())?;
+        let by = Agent {
+            name: self.agent.clone(),
+            task: 0,
+        };
+        let mut names = self.shared.names.borrow_mut();
+        names.name_conflicts(session.project());
+        session.edit_with_analysis(|editor, hits, pitches, frames| {
+            // Messages call the person by name, not "You".
+            editor.set_agent(Some(by));
+            let mut s = ActionContext {
+                editor,
+                hits,
+                pitches,
+                frames,
+                names: &mut names,
+                known: &self.numbers,
+                numbers: &mut Default::default(),
+                catalog: &Default::default(),
+                work: &mut None,
+                pointing: &Default::default(),
+                request_pitch: &mut None,
+                request_overview: &mut None,
+                lost_files: &Default::default(),
+                aliases: &Default::default(),
+                new: &mut Default::default(),
+                ambiguous: &mut Vec::new(),
+                left_out: Vec::new(),
+            };
+            let chosen = s
+                .region(region)
+                .and_then(|clip| Ok((clip.id, choice(&mut s, &clip, Some(number), None)?)));
+            editor.set_agent(None);
+            let (clip, Choice::Take(take)) = chosen? else {
+                unreachable!("only a take number was given")
+            };
+            Ok((clip, take))
+        })
     }
 }
 

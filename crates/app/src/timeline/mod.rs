@@ -4,9 +4,11 @@ pub(super) mod automation;
 #[cfg(feature = "capture")]
 pub(super) mod capture;
 pub(super) mod files;
+mod gain;
 pub(super) mod global_tracks;
 pub(super) mod grid;
 pub(super) mod paint;
+pub(super) mod region_automation;
 pub(super) mod region_clipboard;
 pub(super) mod regions;
 pub(super) mod ruler;
@@ -16,12 +18,13 @@ pub(super) mod viewport;
 pub(super) mod waveform;
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Bounds, Context, CursorStyle, Entity, EventEmitter, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, PinchEvent, Pixels, Point, Render, ScrollEvent, TouchPhase, Window, point,
-    prelude::*, px, size,
+    App, Bounds, Context, CursorStyle, Entity, EventEmitter, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, PinchEvent, Pixels, Point, Render, ScrollEvent, TouchPhase,
+    Window, point, prelude::*, px, size,
 };
 use moss_project_model::{Clip, ClipId, Ticks, TrackId};
 use serde::{Deserialize, Serialize};
@@ -29,6 +32,9 @@ use serde::{Deserialize, Serialize};
 use crate::benchmark::Bench;
 use crate::benchmark::frame_stats::FrameClock;
 use crate::menus::{OpenMenu, Popup};
+use crate::mixer::channel_strip::StripEvent;
+use crate::mixer::plugin_menu::PluginCatalog;
+use crate::project_window::new_track::NewTrack;
 use crate::project_window::track_dialogs::Dialog;
 use crate::project_window::workspace::{Command, ProjectChanged, Recorded, Selection, Workspace};
 use crate::timeline::automation::{Automation, CurveDrag};
@@ -37,17 +43,14 @@ use crate::timeline::grid::Grid;
 use crate::timeline::paint::TimelineElement;
 use crate::timeline::region_clipboard::Clipboard;
 use crate::timeline::regions::{Band, Pasted, RegionDrag};
-use crate::timeline::ruler::{Cycle, CycleDrag, SignatureDrag};
+use crate::timeline::ruler::{Locators, RangeDrag, SignatureDrag, Strip};
 use crate::timeline::takes::{Swipe, Takes};
 use crate::timeline::track_header::HeaderDrag;
-use crate::timeline::viewport::{Extent, Viewport, ZoomLevels};
+use crate::timeline::viewport::{Extent, FormerViews, TRACK_HEIGHT, Viewport, ZoomLevels};
 use crate::widgets;
 
 pub const HEADER_WIDTH: f32 = 250.0;
-/// The upper part of the ruler, for the cycle range.
-const CYCLE_HEIGHT: f32 = 16.0;
-/// The lower part, for the playhead.
-const SEEK_HEIGHT: f32 = 22.0;
+pub const RULER_HEIGHT: f32 = 38.0;
 
 /// Things stay put until the pointer has moved this far, so that a click with
 /// an unsteady hand moves nothing.
@@ -63,9 +66,13 @@ pub enum Tool {
     Pencil,
     /// Splits regions.
     Scissors,
+    /// Changes the volume of audio regions.
+    Gain,
 }
 
 pub struct Timeline {
+    /// For the instrument of a new track.
+    pub catalog: Entity<Rc<PluginCatalog>>,
     pub panels: Option<Entity<crate::effect_panel::Panels>>,
     pub document: Entity<Workspace>,
     pub viewport: Viewport,
@@ -80,6 +87,11 @@ pub struct Timeline {
     pub moving_tracks: Vec<TrackId>,
     pub focus: gpui::FocusHandle,
     pub dialog: Option<Dialog>,
+    /// The cards for the first track, as long as there is none.
+    pub first: Option<Entity<NewTrack>>,
+    /// The same cards, when somebody else has added a track. If they are in use, the window
+    /// puts them into the dialog as soon as nothing else has the keys.
+    pub waiting: Option<Entity<NewTrack>>,
     pub tool: Tool,
     pub drag_mode: moss_project_model::DragMode,
     pub takes: Takes,
@@ -91,7 +103,8 @@ pub struct Timeline {
     pub cursor: Option<CursorStyle>,
 
     /// As in the session, see [`Workspace::session`].
-    pub cycle: Cycle,
+    pub cycle: Locators,
+    pub punch: Locators,
     pub grid: Grid,
     /// Whether the view follows the playhead.
     pub catch: bool,
@@ -104,8 +117,9 @@ pub struct Timeline {
     pub playing: bool,
     /// A command has moved the playhead, maybe out of view.
     has_jumped: bool,
-    /// The view before and after the last zoom to fit.
-    fitted: Option<(Viewport, Viewport)>,
+    former: FormerViews,
+    /// The view after the last zoom to fit.
+    fitted: Option<Viewport>,
     frames: FrameClock,
     scrolled_at: Option<Instant>,
     scroll_zooms: bool,
@@ -143,16 +157,21 @@ impl EventEmitter<crate::project_window::control_bar_input::Subject> for Timelin
 /// The user wants to look into this region.
 pub struct OpenEditor(pub ClipId);
 
+/// The timeline's clipboard now takes precedence over the Piano Roll's.
+pub struct Copied;
+
 impl EventEmitter<OpenEditor> for Timeline {}
+impl EventEmitter<Copied> for Timeline {}
 impl EventEmitter<OpenMenu> for Timeline {}
+impl EventEmitter<StripEvent> for Timeline {}
 
 /// Where the parts of the timeline were last laid out, in window coordinates.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Areas {
     pub headers: Bounds<Pixels>,
-    /// The upper half of the ruler.
     pub cycle: Bounds<Pixels>,
-    /// The lower half of the ruler.
+    /// Empty while Autopunch is off.
+    pub punch: Bounds<Pixels>,
     pub seek: Bounds<Pixels>,
     /// The global tracks. Empty if they are hidden.
     pub globals: Bounds<Pixels>,
@@ -160,7 +179,7 @@ pub struct Areas {
 }
 
 impl Areas {
-    fn split(bounds: Bounds<Pixels>, globals: f32) -> Self {
+    fn split(bounds: Bounds<Pixels>, globals: f32, autopunch: bool) -> Self {
         let left = px(HEADER_WIDTH);
         let width = (bounds.size.width - left).max(px(1.0));
         let mut top = px(0.0);
@@ -169,16 +188,30 @@ impl Areas {
             top += height;
             row
         };
-        let cycle = row(px(CYCLE_HEIGHT));
-        let seek = row(px(SEEK_HEIGHT));
+        let (cycle, punch) = if autopunch { (12., 10.) } else { (16., 0.) };
+        let seek = RULER_HEIGHT - cycle - punch;
+        let cycle = row(px(cycle));
+        let punch = row(px(punch));
+        let seek = row(px(seek));
         let globals = row(px(globals));
         let height = (bounds.bottom() - globals.bottom()).max(px(1.0));
         Self {
             headers: Bounds::new(point(bounds.left(), globals.bottom()), size(left, height)),
             cycle,
+            punch,
             seek,
             globals,
             lanes: row(height),
+        }
+    }
+
+    fn strip_at(&self, at: Point<Pixels>) -> Option<Strip> {
+        if self.cycle.contains(&at) {
+            Some(Strip::Cycle)
+        } else if self.punch.size.height > px(0.) && self.punch.contains(&at) {
+            Some(Strip::Punch)
+        } else {
+            None
         }
     }
 }
@@ -188,23 +221,40 @@ impl Areas {
 #[derive(Clone, Debug)]
 pub enum Gesture {
     Region(RegionDrag),
+    Gain(gain::GainDrag),
     Band(Band),
     Header(HeaderDrag),
-    Cycle(CycleDrag),
+    Range(RangeDrag),
     Signature(SignatureDrag),
     /// Of a marker or a section.
     Box(BoxDrag),
     Chord(ChordDrag),
     Tempo(TempoDrag),
     Swipe(Swipe),
+    Listen(ClipId),
     Curve(CurveDrag),
     Playhead {
         at: Ticks,
     },
+    /// An area drawn with the Zoom tool.
+    Zoom {
+        pressed: Point<Pixels>,
+        now: Point<Pixels>,
+    },
+    /// Down or up from `pressed`. `view` is the one from before.
+    RulerZoom {
+        pressed: Point<Pixels>,
+        view: Viewport,
+    },
 }
 
 impl Timeline {
-    pub fn new(document: Entity<Workspace>, bench: Option<Bench>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        document: Entity<Workspace>,
+        catalog: Entity<Rc<PluginCatalog>>,
+        bench: Option<Bench>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.observe(&document, |this, _, cx| {
             this.sync_with_document(cx);
             cx.notify();
@@ -222,6 +272,7 @@ impl Timeline {
         })
         .detach();
         let mut this = Self {
+            catalog,
             panels: None,
             drag_mode: document.read(cx).session().drag_mode(),
             document,
@@ -236,6 +287,8 @@ impl Timeline {
             moving_tracks: Vec::new(),
             focus: cx.focus_handle(),
             dialog: None,
+            first: None,
+            waiting: None,
             tool: Tool::default(),
             takes: Takes::default(),
             stack_view: moss_project_session::StackView::default(),
@@ -243,7 +296,8 @@ impl Timeline {
             hover: None,
             gesture: None,
             cursor: None,
-            cycle: Cycle::default(),
+            cycle: Locators::default(),
+            punch: Locators::default(),
             grid: Grid::default(),
             catch: true,
             globals: Globals::default(),
@@ -251,6 +305,7 @@ impl Timeline {
             reached: 0,
             playing: false,
             has_jumped: false,
+            former: FormerViews::default(),
             fitted: None,
             frames: FrameClock::default(),
             scrolled_at: None,
@@ -285,6 +340,7 @@ impl Timeline {
     fn sync_with_document(&mut self, cx: &mut Context<Self>) {
         let document = self.document.read(cx);
         if document.is_closed() {
+            self.dialog = None;
             self.clear_files(cx);
             return;
         }
@@ -297,8 +353,15 @@ impl Timeline {
         let transport = document.session().transport();
         if let Some((start, end)) = transport.cycle {
             let is_on = transport.cycle_is_on;
-            self.cycle = Cycle { start, end, is_on };
+            self.cycle = Locators { start, end, is_on };
         }
+        let previous_punch = self.punch;
+        let (start, end) = transport.punch.unwrap_or_default();
+        self.punch = Locators {
+            start,
+            end,
+            is_on: transport.punch_is_on,
+        };
         self.catch |= transport.playing && !self.playing;
         self.playing = transport.playing;
         let project = document.project();
@@ -317,17 +380,18 @@ impl Timeline {
             self.gesture = None;
         }
         let is_gone = |gesture: &mut Gesture| match gesture {
+            Gesture::Gain(drag) => project.clip(drag.id).is_none(),
             Gesture::Region(drag) => {
                 project.clip(drag.id).is_none() || project.clip(drag.target()).is_none()
             }
             Gesture::Header(drag) => !drag.ordering() && project.track(drag.track).is_none(),
+            Gesture::Range(drag) => drag.strip == Strip::Punch && self.punch != previous_punch,
             Gesture::Box(drag) => !drag.is_in(project),
             Gesture::Chord(drag) => !drag.refresh(project),
             Gesture::Signature(drag) => !drag.is_in(project),
             Gesture::Swipe(swipe) => !swipe.is_current(project),
             Gesture::Curve(drag) => {
-                project.track(drag.lane.track).is_none()
-                    || project.track_of(drag.lane.of) != Some(drag.lane.track)
+                project.track(drag.lane.track).is_none() || drag.is_gone(project)
             }
             _ => false,
         };
@@ -335,7 +399,15 @@ impl Timeline {
         if !document.selection().regions.is_empty() {
             self.globals.selected = Selected::Nothing;
         }
-        if self.gesture.as_mut().is_some_and(is_gone) {
+        let gone = self.gesture.as_mut().is_some_and(is_gone);
+        if let Some(Dialog::Automation(placement, _)) = &self.dialog
+            && let Some(error) = placement.missing(project)
+        {
+            self.dialog = None;
+            self.complain(error, cx);
+        }
+        if gone {
+            self.cancel_gain(cx);
             if let Some(Gesture::Header(drag)) = self.gesture {
                 self.cancel_header(drag, cx);
             }
@@ -344,6 +416,7 @@ impl Timeline {
             self.show_sample(None, cx);
         }
         self.check_selected_global(cx);
+        self.offer_first_track(cx);
     }
 
     pub fn selected_clip<'a>(&self, cx: &'a Context<Self>) -> Option<&'a Clip> {
@@ -429,6 +502,7 @@ impl Timeline {
                 .end()
                 .max(self.end_of_globals(project))
                 .max(self.reached)
+                .max(if self.punch.is_on { self.punch.end } else { 0 })
                 .max(recording.iter().map(|r| r.end).max().unwrap_or(0)),
             tracks: self.document.read(cx).session().visible_tracks(false).len(),
             between: self.lanes_above(self.document.read(cx).session().visible_tracks(false).len()),
@@ -437,7 +511,7 @@ impl Timeline {
 
     /// Called once per frame, before painting.
     pub fn prepare_frame(&mut self, bounds: Bounds<Pixels>, playhead: f64, cx: &Context<Self>) {
-        self.areas = Areas::split(bounds, self.globals.height());
+        self.areas = Areas::split(bounds, self.globals.height(), self.punch.is_on);
         self.reached = self.reached.max(playhead as Ticks).max(self.cycle.end);
         let extent = self.extent(cx);
         if let Some(bench) = &mut self.bench {
@@ -478,8 +552,7 @@ impl Timeline {
         let extent = self.extent(cx);
         if self.scroll_zooms {
             let x = self.lane_position(event.position).x;
-            let factor = (f64::from(dy) * 0.01).exp();
-            self.viewport.zoom_at(x.into(), factor, extent);
+            self.viewport.zoom_by_way(x.into(), dy, extent);
         } else {
             self.viewport.pan(dx, dy, extent);
             // Otherwise the view would jump back at once.
@@ -550,10 +623,10 @@ impl Timeline {
     /// Fills the view with the selection, or else with everything. Doing it
     /// again brings back the view as it was before.
     pub fn zoom_to_fit(&mut self, cx: &mut Context<Self>) {
-        if let Some((before, after)) = self.fitted.take()
-            && self.viewport == after
+        let extent = self.extent(cx);
+        if self.fitted.take() == Some(self.viewport)
+            && self.former.go_back(&mut self.viewport, extent)
         {
-            self.viewport = before;
             return cx.notify();
         }
         let before = self.viewport;
@@ -581,33 +654,101 @@ impl Timeline {
                 0..self.document.read(cx).session().visible_tracks(false).len(),
             )
         };
-        let extent = self.extent(cx);
         let between = self.lanes_above(rows.start)..self.lanes_above(rows.end);
         self.viewport.fit(time, rows, between, extent);
-        self.fitted = Some((before, self.viewport));
-        // Otherwise the view would go back to the playhead at once.
-        let playhead = self.document.read(cx).playhead();
-        let x = self.viewport.x_of(playhead);
-        if self.playing && !(0.0..extent.width).contains(&x) {
-            self.catch = false;
-        }
+        let has_changed = self.former.keep(before, self.viewport);
+        self.fitted = has_changed.then_some(self.viewport);
+        self.leave_playhead(cx);
         cx.notify();
     }
 
+    /// Fills the view with what the Zoom tool has drawn around. A click brings back the
+    /// view before.
+    fn zoom_to(&mut self, area: Bounds<Pixels>, cx: &mut Context<Self>) {
+        let area = area.intersect(&self.areas.lanes);
+        let is_long = |side: Pixels| side >= widgets::MIN_ZOOM_AREA;
+        let (is_wide, is_high) = (is_long(area.size.width), is_long(area.size.height));
+        let (before, extent) = (self.viewport, self.extent(cx));
+        if !is_wide && !is_high {
+            if self.former.go_back(&mut self.viewport, extent) {
+                self.leave_playhead(cx);
+            }
+            return;
+        }
+        if is_wide {
+            let [start, end] = [area.origin, area.bottom_right()].map(|at| self.tick_under(at));
+            (self.viewport).fit_time(start as Ticks..end.ceil() as Ticks, extent);
+        }
+        // Its lowest pixel is still inside.
+        let bottom = area.bottom() - self.areas.lanes.top() - px(1.0);
+        let top = f32::from(area.top() - self.areas.lanes.top());
+        if is_high
+            && let Some((first, last)) = self.row_at(top).zip(self.row_at(bottom.into()))
+            && first < extent.tracks
+        {
+            let last = last.min(extent.tracks - 1);
+            let begin = self.lane_below(first, top);
+            let end = self.lane_below(last, bottom.into());
+            // What begins in the lanes below a track does not mean the track itself.
+            let rows = first + usize::from(!begin.is_empty())..last + 1;
+            let between = self.lanes_above(first) + begin.start..self.lanes_above(last) + end.end;
+            (self.viewport).fit_rows(rows, between, extent, TRACK_HEIGHT);
+        }
+        self.former.keep(before, self.viewport);
+        self.leave_playhead(cx);
+    }
+
+    /// Otherwise the view would go back to the playhead at once.
+    pub fn leave_playhead(&mut self, cx: &Context<Self>) {
+        let playhead = self.document.read(cx).playhead();
+        if self.playing && self.viewport.turns_at(playhead, self.extent(cx)) {
+            self.catch = false;
+        }
+    }
+
+    fn wants_zoom(&self, event: &MouseDownEvent) -> bool {
+        widgets::wants_zoom(event) && self.areas.lanes.contains(&event.position)
+    }
+
     pub fn pressed(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.press_for_menu(event, window, cx) || event.button != MouseButton::Left {
+        let position = event.position;
+        let zooms = self.wants_zoom(event) && self.gesture.is_none();
+        let is_meant = zooms || self.bends_with_keys(event, cx);
+        if !is_meant
+            && (self.press_for_menu(event, window, cx) || event.button != MouseButton::Left)
+        {
             return;
         }
         self.focus.focus(window, cx);
         self.hover = None;
         self.document.update(cx, Workspace::dismiss_notice);
-        let position = event.position;
-        let tick = self.tick_under(position);
-        if self.areas.cycle.contains(&position) {
-            self.press_cycle(event, cx);
+        let strip = self.areas.strip_at(position);
+        let toggle = Modifiers {
+            alt: true,
+            platform: true,
+            ..Modifiers::default()
+        };
+        if zooms {
+            self.gesture = Some(Gesture::Zoom {
+                pressed: position,
+                now: position,
+            });
+        } else if event.modifiers == toggle
+            && (strip.is_some() || self.areas.seek.contains(&position))
+        {
+            self.toggle_autopunch(cx);
+        } else if let Some(strip) = strip {
+            self.press_range(strip, event, cx);
         } else if self.areas.seek.contains(&position) {
-            let at = self.snapped(tick, event.modifiers, cx);
-            self.gesture = Some(Gesture::Playhead { at });
+            let at = self.snapped_tick_under(position, event.modifiers, cx);
+            self.gesture = Some(if event.modifiers == Modifiers::alt() {
+                Gesture::RulerZoom {
+                    pressed: position,
+                    view: self.viewport,
+                }
+            } else {
+                Gesture::Playhead { at }
+            });
             self.seek(at, cx);
         } else if self.areas.globals.contains(&position) {
             self.press_global(event, cx);
@@ -616,7 +757,7 @@ impl Timeline {
         } else if self.areas.lanes.contains(&position) {
             self.press_lane(event, window, cx);
         } else if position.x < self.areas.lanes.left() && !self.press_global_header(position, cx) {
-            self.press_tools(position, cx);
+            self.press_tools(position, window, cx);
         }
         cx.notify();
     }
@@ -631,7 +772,8 @@ impl Timeline {
         cx: &mut Context<Self>,
     ) -> bool {
         let at = event.position;
-        if !widgets::wants_menu(event) || self.gesture.is_some() || self.dialog.is_some() {
+        let asks = widgets::wants_menu(event) && !self.wants_zoom(event);
+        if !asks || self.gesture.is_some() || self.dialog.is_some() {
             return false;
         }
         let track = self.track_under(at, cx);
@@ -694,11 +836,14 @@ impl Timeline {
         true
     }
 
-    // A release after undo must not write the old preview over the restored curve.
+    // A release after undo must not write the old preview over the restored values.
     pub(crate) fn cancel_before_history(&mut self, cx: &mut Context<Self>) {
+        self.cancel_gain(cx);
         match self.gesture {
             Some(
-                Gesture::Curve(_)
+                Gesture::Gain(_)
+                | Gesture::Curve(_)
+                | Gesture::Listen(_)
                 | Gesture::Header(_)
                 | Gesture::Tempo(_)
                 | Gesture::Box(_)
@@ -715,18 +860,26 @@ impl Timeline {
     }
 
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        self.cancel_gain(cx);
         if let Some(Gesture::Header(drag)) = self.gesture {
             self.cancel_header(drag, cx);
         }
+        if let Some(Gesture::RulerZoom { view, .. }) = self.gesture {
+            self.viewport = view;
+            self.leave_playhead(cx);
+        }
         if matches!(
             self.gesture.take(),
-            Some(Gesture::Region(_) | Gesture::Band(_) | Gesture::Swipe(_))
+            Some(Gesture::Region(_) | Gesture::Gain(_) | Gesture::Band(_) | Gesture::Swipe(_))
         ) {
             let before = std::mem::take(&mut self.before_drag);
             self.select(before.track, before.regions, cx);
         }
         self.show_sample(None, cx);
         self.dialog = None;
+        for form in self.first.iter().chain(&self.waiting) {
+            form.update(cx, |form, _| form.call_off());
+        }
         self.tool = Tool::default();
         self.preview.clear();
         self.document.update(cx, Workspace::dismiss_notice);
@@ -740,7 +893,7 @@ impl Timeline {
         }
         // The scale of the tempo stays as it is while one drags.
         let Some(gesture) = self.gesture.clone() else {
-            let cursor = self.cursor_over(event.position, cx);
+            let cursor = self.cursor_over(event.position, event.modifiers, cx);
             let hover = self
                 .clip_under(event.position, cx)
                 .map(|c| (c.id, event.position));
@@ -751,7 +904,8 @@ impl Timeline {
             }
             return;
         };
-        self.gesture = Some(match gesture {
+        let gesture = match gesture {
+            Gesture::Gain(drag) => Gesture::Gain(self.move_gain(drag, event, cx)),
             Gesture::Region(drag) => {
                 let drag = self.move_region(drag, event, cx);
                 self.show_sample(self.region_sample(drag, cx), cx);
@@ -759,12 +913,13 @@ impl Timeline {
             }
             Gesture::Band(band) => Gesture::Band(self.move_band(band, event.position, cx)),
             Gesture::Header(drag) => Gesture::Header(self.move_header(drag, event.position, cx)),
-            Gesture::Cycle(drag) => Gesture::Cycle(self.move_cycle(drag, event, cx)),
+            Gesture::Range(drag) => return self.move_range(drag, event, cx),
             Gesture::Signature(drag) => Gesture::Signature(self.move_signature(drag, event, cx)),
             Gesture::Chord(drag) => Gesture::Chord(self.move_chord(drag, event, cx)),
             Gesture::Box(drag) => Gesture::Box(self.move_box(drag, event)),
             Gesture::Tempo(drag) => Gesture::Tempo(self.move_tempo(drag, event)),
             Gesture::Swipe(swipe) => Gesture::Swipe(self.move_swipe(swipe, event)),
+            Gesture::Listen(_) => return,
             Gesture::Curve(drag) => Gesture::Curve(self.move_curve(drag, event, cx)),
             Gesture::Playhead { at } => {
                 let to = self.snapped_tick_under(event.position, event.modifiers, cx);
@@ -773,13 +928,61 @@ impl Timeline {
                 }
                 Gesture::Playhead { at: to }
             }
-        });
+            Gesture::Zoom { pressed, .. } => Gesture::Zoom {
+                pressed,
+                now: event.position,
+            },
+            Gesture::RulerZoom { pressed, view } => {
+                let x = self.lane_position(pressed).x.into();
+                let way = (event.position.y - pressed.y).into();
+                self.viewport = view.zoomed_by_drag(x, way, self.extent(cx));
+                Gesture::RulerZoom { pressed, view }
+            }
+        };
+        let tracks = self.tracks_in_hand(&gesture, cx);
+        self.gesture = Some(gesture);
+        // At once, and not when it is let go in its new place.
+        let editor = self.document.read(cx).session().editor();
+        if let Err(error) = editor.check_not_frozen(tracks) {
+            self.cancel_gain(cx);
+            self.gesture = None;
+            self.preview.clear();
+            self.show_sample(None, cx);
+            self.document.update(cx, |w, cx| w.complain(error, cx));
+        }
         cx.notify();
     }
 
-    pub fn cursor_over(&self, position: Point<Pixels>, cx: &Context<Self>) -> Option<CursorStyle> {
-        if self.areas.cycle.contains(&position) {
-            self.cycle_cursor(position)
+    /// The tracks that would play something else if a drag of their regions or of a curve
+    /// ended here. A copy leaves its original as it is.
+    fn tracks_in_hand(&self, gesture: &Gesture, cx: &App) -> Vec<TrackId> {
+        let project = self.document.read(cx).project();
+        let clips = match gesture {
+            Gesture::Region(drag) if drag.copy => vec![],
+            Gesture::Region(drag) if drag.moves_pitch() => vec![drag.id],
+            Gesture::Region(_) => self.preview.iter().map(|clip| clip.id).collect(),
+            Gesture::Gain(drag) => drag.in_hand(),
+            Gesture::Swipe(swipe) if swipe.has_moved() => vec![swipe.clip],
+            Gesture::Curve(drag) => return drag.changed_track(project).into_iter().collect(),
+            _ => vec![],
+        };
+        let clips = clips.into_iter().filter_map(|id| project.clip(id));
+        // Nobody hears a muted one, so it is not in the file.
+        clips.filter(|c| !c.muted).map(|c| c.track).collect()
+    }
+
+    pub fn cursor_over(
+        &self,
+        position: Point<Pixels>,
+        modifiers: Modifiers,
+        cx: &Context<Self>,
+    ) -> Option<CursorStyle> {
+        if widgets::has_zoom_tool(modifiers) && self.areas.lanes.contains(&position) {
+            Some(CursorStyle::Crosshair)
+        } else if modifiers == Modifiers::alt() && self.areas.seek.contains(&position) {
+            Some(CursorStyle::ResizeUpDown)
+        } else if let Some(strip) = self.areas.strip_at(position) {
+            self.range_cursor(strip, position)
         } else if self.areas.globals.contains(&position) {
             self.global_cursor(position, cx)
         } else {
@@ -791,20 +994,30 @@ impl Timeline {
 
     pub fn released(&mut self, cx: &mut Context<Self>) {
         match self.gesture.take() {
+            Some(Gesture::Gain(drag)) => self.release_gain(drag, cx),
             Some(Gesture::Region(drag)) => {
                 self.show_sample(None, cx);
                 self.release_region(drag, cx);
             }
             Some(Gesture::Band(band)) => self.release_band(band, cx),
             Some(Gesture::Header(drag)) => self.release_header(drag, cx),
-            Some(Gesture::Cycle(drag)) => self.release_cycle(drag, cx),
+            Some(Gesture::Range(drag)) => self.release_range(drag, cx),
             Some(Gesture::Signature(drag)) => self.release_signature(drag, cx),
             Some(Gesture::Chord(drag)) => self.release_chord(drag, cx),
             Some(Gesture::Box(drag)) => self.release_box(drag, cx),
             Some(Gesture::Tempo(drag)) => self.release_tempo(drag, cx),
             Some(Gesture::Swipe(swipe)) => self.release_swipe(swipe, cx),
             Some(Gesture::Curve(drag)) => self.release_curve(drag, cx),
-            Some(Gesture::Playhead { .. }) => {}
+            Some(Gesture::Zoom { pressed, now }) => {
+                self.zoom_to(widgets::area_between(pressed, now), cx);
+            }
+            Some(Gesture::RulerZoom { view, .. }) => {
+                // Without a zoom it was a click.
+                if self.viewport != view {
+                    self.leave_playhead(cx);
+                }
+            }
+            Some(Gesture::Playhead { .. } | Gesture::Listen(_)) => {}
             None => return,
         }
         cx.notify();
@@ -865,6 +1078,6 @@ impl Render for Timeline {
             .size_full()
             .track_focus(&self.focus)
             .child(TimelineElement(cx.entity()))
-            .children(self.first_track(cx))
+            .children(self.render_first_track(cx))
     }
 }

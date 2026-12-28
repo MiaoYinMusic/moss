@@ -9,8 +9,6 @@ use std::borrow::Cow;
 
 use gpui::{Keystroke, Modifiers, OperatingSystem};
 
-use super::Command;
-
 /// Mac key, and the key it is on Linux instead of the derived one.
 pub(crate) const EXCEPTIONS: &[(&str, &str)] = &[
     // Ctrl+Alt+B is Regions in Place.
@@ -24,6 +22,11 @@ pub(crate) const EXCEPTIONS: &[(&str, &str)] = &[
     // Ctrl+Alt+Backspace stops the X server, and Ctrl+Alt+Shift+Backspace is
     // Delete All Automation on Selected Track.
     ("ctrl-cmd-backspace", "ctrl-shift-backspace"),
+    // Ctrl+Alt+I is Input Monitoring. Punch Out stays beside Punch In.
+    ("ctrl-alt-cmd-i", "ctrl-alt-shift-i"),
+    ("ctrl-alt-cmd-o", "ctrl-alt-shift-o"),
+    // Alt+Space opens the menu of the window or a search of the desktop.
+    ("alt-space", "ctrl-alt-space"),
 ];
 
 /// The key to bind for the Mac key `mac`, as GPUI writes it.
@@ -36,12 +39,9 @@ pub(crate) fn bound(mac: &str) -> Cow<'_, str> {
     }
     let Keystroke { modifiers, key, .. } = Keystroke::parse_with_os(mac, OperatingSystem::Mac)
         .expect("the keys in the list are valid");
+    let m = in_place_of(modifiers);
     let mut linux = String::new();
-    for (is_down, name) in [
-        (modifiers.platform || modifiers.control, "ctrl-"),
-        (modifiers.control || modifiers.alt, "alt-"),
-        (modifiers.shift, "shift-"),
-    ] {
+    for (is_down, name) in [(m.control, "ctrl-"), (m.alt, "alt-"), (m.shift, "shift-")] {
         if is_down {
             linux.push_str(name);
         }
@@ -69,35 +69,49 @@ fn linux_keystroke(key: &str) -> Keystroke {
     Keystroke::parse_with_os(key, OperatingSystem::Linux).expect("the keys in the list are valid")
 }
 
-impl Command {
-    /// The key as menus write it, such as Ctrl+Shift+Z.
-    pub fn key_hint(&self) -> String {
-        let mut hint = String::new();
-        if self.key.is_empty() {
-            return hint;
-        }
-        let Keystroke { modifiers, key, .. } = linux_keystroke(&bound(self.key));
-        for (is_down, name) in [
-            (modifiers.control, "Ctrl+"),
-            (modifiers.alt, "Alt+"),
-            (modifiers.shift, "Shift+"),
-        ] {
-            if is_down {
-                hint.push_str(name);
-            }
-        }
-        match key.as_str() {
-            "space" => hint.push_str("Space"),
-            "enter" => hint.push_str("Enter"),
-            "backspace" => hint.push_str("Backspace"),
-            "delete" => hint.push_str("Delete"),
-            "left" => hint.push_str("Left"),
-            "right" => hint.push_str("Right"),
-            "up" => hint.push_str("Up"),
-            "down" => hint.push_str("Down"),
-            other => hint.push_str(&other.to_uppercase()),
-        }
-        hint
+/// The Mac key `mac` as menus and tips write the one in its place, such as Ctrl+Shift+Z.
+pub fn written(mac: &str) -> String {
+    let Keystroke { modifiers, key, .. } = linux_keystroke(&bound(mac));
+    let key = match key.as_str() {
+        "space" => t!("Space" as key).to_owned(),
+        "enter" => "Enter".to_owned(),
+        "backspace" => "Backspace".to_owned(),
+        "delete" => "Delete".to_owned(),
+        "left" => t!("Left" as key).to_owned(),
+        "right" => t!("Right" as key).to_owned(),
+        "up" => t!("Up" as key).to_owned(),
+        "down" => t!("Down" as key).to_owned(),
+        "-" => "−".to_owned(),
+        other => other.to_uppercase(),
+    };
+    let mut names = names(modifiers);
+    names.push(&key);
+    names.join("+")
+}
+
+/// Modifier keys of a Mac as tips write those in their place, such as Ctrl+Alt.
+pub fn held(mac: Modifiers) -> String {
+    names(in_place_of(mac)).join("+")
+}
+
+fn names(linux: Modifiers) -> Vec<&'static str> {
+    [
+        (linux.control, "Ctrl"),
+        (linux.alt, "Alt"),
+        (linux.shift, "Shift"),
+    ]
+    .into_iter()
+    .filter_map(|(is_down, name)| is_down.then_some(name))
+    .collect()
+}
+
+/// Command becomes Ctrl, and Control becomes Ctrl+Alt.
+fn in_place_of(mac: Modifiers) -> Modifiers {
+    Modifiers {
+        control: mac.platform || mac.control,
+        alt: mac.control || mac.alt,
+        platform: false,
+        ..mac
     }
 }
 
@@ -146,6 +160,7 @@ mod tests {
             "ctrl-alt-backspace",
             "ctrl-alt-t",
             "ctrl-alt-delete",
+            "alt-space",
         ]
         .map(linux_keystroke);
         let taken: Vec<_> = bindings
@@ -165,7 +180,7 @@ mod tests {
     #[gpui::test]
     fn keys_are_bound_where_a_linux_user_finds_them(cx: &mut TestAppContext) {
         let bindings = bound_keys(cx);
-        let rows: [(&str, Box<dyn Action>, &str); 21] = [
+        let rows: [(&str, Box<dyn Action>, &str); 27] = [
             ("ctrl-only Independent", Box::new(Independent), "ctrl-alt-a"),
             (
                 "ctrl-only BounceRegions",
@@ -201,6 +216,28 @@ mod tests {
                 Box::new(DeleteVisibleAutomation),
                 "ctrl-shift-backspace",
             ),
+            (
+                "exception SetPunchIn",
+                Box::new(SetPunchIn),
+                "ctrl-alt-shift-i",
+            ),
+            (
+                "exception SetPunchOut",
+                Box::new(SetPunchOut),
+                "ctrl-alt-shift-o",
+            ),
+            (
+                "exception PlayProjectAudio",
+                Box::new(PlayProjectAudio),
+                "ctrl-alt-space",
+            ),
+            (
+                "derived ToggleAutopunch",
+                Box::new(ToggleAutopunch),
+                "ctrl-alt-p",
+            ),
+            ("alias ZoomIn", Box::new(ZoomIn), "ctrl-="),
+            ("alias ZoomOut", Box::new(ZoomOut), "ctrl--"),
             ("derived Settings", Box::new(Settings), "ctrl-,"),
             ("alias Settings", Box::new(Settings), "ctrl-，"),
             (
@@ -299,5 +336,9 @@ mod tests {
         assert_eq!(Command::of::<PlayFromSelection>().key_hint(), "Shift+Space");
         assert_eq!(Command::of::<BounceTrack>().key_hint(), "Ctrl+Alt+Shift+B");
         assert_eq!(Command::of::<Share>().key_hint(), "");
+        assert_eq!(written("cmd-enter"), "Ctrl+Enter");
+        assert_eq!(written("shift-g"), "Shift+G");
+        assert_eq!(held(Modifiers::alt()), "Alt");
+        assert_eq!(held(Modifiers::command()), "Ctrl");
     }
 }

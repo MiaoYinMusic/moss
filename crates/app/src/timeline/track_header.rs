@@ -288,7 +288,7 @@ impl Timeline {
             if finished {
                 w.change(cx, |session| turn(session, of, value as f32, true));
             } else if let Err(error) = turn(w.session_mut(), of, value as f32, false) {
-                w.complain(error.to_string(), cx);
+                w.complain(error, cx);
             }
             cx.notify();
         });
@@ -385,7 +385,6 @@ impl Timeline {
     }
 
     pub fn add_track(&mut self, kind: TrackKind, cx: &mut Context<Self>) {
-        self.dialog = None;
         let after = self.document.read(cx).selection().track;
         let id = self
             .document
@@ -455,10 +454,10 @@ impl Timeline {
         });
     }
 
-    pub fn press_tools(&mut self, p: Pt, cx: &mut Context<Self>) {
+    pub fn press_tools(&mut self, p: Pt, window: &mut Window, cx: &mut Context<Self>) {
         let [new, duplicate, automation, globals] = tool_buttons(self);
         if new.contains(&p) {
-            self.new_tracks(cx);
+            self.new_tracks(window, cx);
         } else if duplicate.contains(&p) {
             self.duplicate_track(cx);
         } else if automation.contains(&p) {
@@ -721,6 +720,16 @@ pub fn tools(t: &Timeline, p: &mut Painter) {
     }
 }
 
+/// What stands for a track of this kind.
+pub fn icon_of(kind: TrackKind) -> Icon {
+    match kind {
+        TrackKind::Instrument => Icon::Keys,
+        TrackKind::Audio => Icon::Wave,
+        TrackKind::Folder => Icon::Folder,
+        TrackKind::Bus | TrackKind::Output => Icon::Mixer,
+    }
+}
+
 pub fn paint_header(
     t: &Timeline,
     index: usize,
@@ -815,12 +824,7 @@ pub fn paint_header(
     }
     let tile = layout.tile;
     let width = f32::from(tile.size.width);
-    let icon = match track.kind {
-        TrackKind::Instrument => Icon::Keys,
-        TrackKind::Audio => Icon::Wave,
-        TrackKind::Folder => Icon::Folder,
-        TrackKind::Bus | TrackKind::Output => Icon::Mixer,
-    };
+    let icon = icon_of(track.kind);
     let quiet = muted || state.silenced_by_solo;
     let back = if quiet { theme::control_hover() } else { color };
     p.rounded(tile, width * 0.25, back);
@@ -836,7 +840,8 @@ pub fn paint_header(
         p.rounded(b, 4., theme::control());
         let mode = track
             .flex
-            .map_or("Flex Off", crate::audio_editor::mode_name);
+            .map_or(n!("Flex Off"), crate::audio_editor::mode_name)
+            .look_up();
         p.label(
             format!("{mode}  ▾"),
             b.origin + point(px(5.), px(2.)),
@@ -963,7 +968,9 @@ fn paint_lane_header(
     };
     p.rounded(rect(b.origin, 6., 6.5, 6., 6.), 3., colour);
     let (name, effect) = t.automation.name_of(of);
-    let value = session.value_of(of).map(|value| session.text_of(of, value));
+    let value = session
+        .value_of(of)
+        .map(|value| automation::control_text(session, of, value));
     // There is seldom room for all of it. The name of the effect comes last.
     let parts = [Some(name), value.as_deref(), effect];
     let text = parts.into_iter().flatten().collect::<Vec<_>>().join("  ");
@@ -992,8 +999,11 @@ fn paint_lane_header(
             has_curves,
         );
         p.rounded(b, 4., back);
-        let width = text.len() as f32 * 6.;
-        let at = point(b.center().x - px(width / 2.), b.top() + px(2.5));
+        let width = match text.is_ascii() {
+            true => px(text.len() as f32 * 6.),
+            false => p.label_width(text),
+        };
+        let at = point(b.center().x - width / 2., b.top() + px(2.5));
         p.label(text, at, visible(b), colour);
     }
     for (b, icon) in [(header.add, Icon::Plus), (header.remove, Icon::Close)] {
@@ -1006,13 +1016,23 @@ fn paint_lane_header(
 
 /// How the mode of a track is written: a warning where something can be changed.
 pub fn mode(mode: AutomationMode, is_ignored: bool, has_curves: bool) -> (&'static str, Hsla) {
+    let colour = match mode {
+        _ if is_ignored => return (t!("Off"), theme::text_dim()),
+        AutomationMode::Read if has_curves => theme::accent(),
+        AutomationMode::Read => theme::text_dim(),
+        AutomationMode::Touch | AutomationMode::Latch => theme::cycle(),
+        AutomationMode::Write => theme::alarm(),
+    };
+    (mode_name(mode), colour)
+}
+
+/// As in Logic Pro, these stay English.
+pub fn mode_name(mode: AutomationMode) -> &'static str {
     match mode {
-        _ if is_ignored => ("Off", theme::text_dim()),
-        AutomationMode::Read if has_curves => ("Read", theme::accent()),
-        AutomationMode::Read => ("Read", theme::text_dim()),
-        AutomationMode::Touch => ("Touch", theme::cycle()),
-        AutomationMode::Latch => ("Latch", theme::cycle()),
-        AutomationMode::Write => ("Write", theme::alarm()),
+        AutomationMode::Read => "Read",
+        AutomationMode::Touch => "Touch",
+        AutomationMode::Latch => "Latch",
+        AutomationMode::Write => "Write",
     }
 }
 

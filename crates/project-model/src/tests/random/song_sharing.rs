@@ -151,7 +151,7 @@ impl Session {
                         } else {
                             DragMode::XFade
                         };
-                        e.drag_regions(
+                        e.drag_regions_with_automation(
                             &[ClipTarget {
                                 clip: c,
                                 track,
@@ -160,6 +160,7 @@ impl Session {
                             n < 50,
                             false,
                             mode,
+                            &|_, _| None,
                         )?;
                     }
                 }

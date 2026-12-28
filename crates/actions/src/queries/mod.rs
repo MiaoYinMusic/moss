@@ -10,12 +10,13 @@ use crate::actions::{
 };
 use moss_project_model::{
     Automated, Bars, Choice, Chord, Clip, ControlKind, KeySignature, Loop, NoteName, Project,
-    SlotId, Tap, Ticks, Track, TrackKind,
+    SlotId, Tap, Ticks, Track, TrackId, TrackKind,
 };
-use moss_project_session::Session;
+use moss_project_session::{FreezeState, Session};
 use serde_json::{Value, json};
 
 use crate::action_context::{Pointing, Regions};
+use crate::action_runner::open_alternative;
 use crate::list_numbers::{self, List, Told};
 use crate::musical_input::{
     Position, amount, input_value, length, percent, pitch, position, seconds,
@@ -23,12 +24,15 @@ use crate::musical_input::{
 use crate::short_ids::{ShortIds, Thing};
 use crate::{ActionRunner, Problem};
 
+mod audio;
 mod effect_settings;
 mod history;
+mod plugins;
 pub(crate) mod project_check;
 
 pub use history::StepNumber;
 pub(crate) use history::{is_step, person};
+pub use plugins::plugin_groups;
 pub(crate) use project_check::is_drums;
 
 /// Items of a list that are told at once.
@@ -134,12 +138,34 @@ fn compact_tracks(tracks: &mut [Value]) -> bool {
 }
 
 impl ActionRunner {
+    /// The same local audition in transport and in the window's selection.
+    pub fn audition(&mut self, session: &Session) -> Value {
+        let Some(a) = session.auditioned_take() else {
+            return Value::Null;
+        };
+        let p = session.project();
+        let folder = p.clip(a.clip).and_then(|c| p.takes_of(c));
+        let Some(i) = folder.and_then(|f| f.takes.iter().position(|t| t.id == a.take)) else {
+            return Value::Null;
+        };
+        let take = self.numbers.take_number(a.clip, a.take, i);
+        json!({
+            "region": self.names().of(Thing::Region(a.clip)),
+            "take": take,
+            "from": position(a.range.0, p.bars()),
+            "to": position(a.range.1, p.bars()),
+            "state": if a.is_playing { "playing" } else { "preparing" },
+        })
+    }
+
     /// Survey the song, its keys if somebody has set any, tracks, regions and selection.
     /// Names and texts in it can come from other people.
     pub fn look(&mut self, session: &Session, pointing: &Pointing) -> Value {
+        self.begin_reading(session);
         let mut told = Told::default();
-        let answer = self.overview(session, pointing, 0, &mut told);
+        let mut answer = self.overview(session, pointing, 0, &mut told);
         self.numbers.learn(told);
+        self.has_read(session, &mut answer);
         answer
     }
 
@@ -150,6 +176,7 @@ impl ActionRunner {
         skip: usize,
         told: &mut Told,
     ) -> Value {
+        let audition = self.audition(session);
         let (project, names) = (session.project(), &mut *self.names());
         let bars = project.bars();
         let place = |tick| position(tick, bars);
@@ -164,7 +191,7 @@ impl ActionRunner {
             .collect();
         let compact = compact_tracks(&mut tracks);
         let signatures = page(skip, signatures(bars));
-        let cycle = pointing.cycle.map(|(from, to)| [place(from), place(to)]);
+        let range = |(from, to)| [place(from), place(to)];
         let mut selected = Vec::new();
         let mut selected_notes: Vec<usize> = Vec::new();
         let mut region_id = None;
@@ -248,9 +275,12 @@ impl ActionRunner {
                 "notes":region_id.map(|region|json!({"region":region,"numbers":selected_notes})),
                 "automation":curve,
                 "playing":session.transport().playing,
+                "audition":audition,
                 "cycle_is_on":pointing.cycle_is_on,
                 "playhead": place(pointing.playhead),
-                "cycle": cycle,
+                "cycle": pointing.cycle.map(range),
+                "punch_range": session.transport().punch.map(range),
+                "punch_is_on": session.transport().punch_is_on,
             },
         });
         if let Some(fields) = answer["pointing"].as_object_mut() {
@@ -258,6 +288,10 @@ impl ActionRunner {
             let held: Vec<_> = session.held_keys().map(pitch).collect();
             if !held.is_empty() {
                 fields.insert("held_keys".into(), json!(held));
+            }
+            let semitones = session.preferences().keyboard_transpose;
+            if semitones != 0 {
+                fields.insert("keyboard_transpose".into(), json!(semitones));
             }
         }
         let mut more = more;
@@ -279,6 +313,9 @@ impl ActionRunner {
         if !project.chords().is_empty() {
             answer["chords"] = json!(project.chords().len());
         }
+        if let Some(name) = open_alternative(session) {
+            answer["alternative"] = json!(name);
+        }
         continuation(&mut answer, skip, MOST, more);
         if project.tempo_points().nth(1).is_some() {
             answer["bpm_at_playhead"] =
@@ -296,10 +333,12 @@ impl ActionRunner {
         region: &str,
         skip: usize,
     ) -> Result<Value, Problem> {
+        self.begin_reading(session);
         let mut told = Told::default();
         self.names().name_conflicts(session.project());
-        let answer = self.one_region(session, region, skip, false, &mut told)?;
+        let mut answer = self.one_region(session, region, None, skip, false, &mut told)?;
         self.numbers.learn(told);
+        self.has_read(session, &mut answer);
         Ok(answer)
     }
 
@@ -307,20 +346,41 @@ impl ActionRunner {
         &mut self,
         session: &Session,
         region: &str,
+        take: Option<usize>,
         skip: usize,
         hidden: bool,
         told: &mut Told,
     ) -> Result<Value, Problem> {
         let p = session.project();
-        let mut names = self.names();
-        let clip = read_clip(p, &names, region)?;
+        let clip = read_clip(p, &self.names(), region)?;
         let mut page = Page {
             skip,
             budget: None,
             hidden,
             told,
         };
-        let (about, _) = events(session, &mut names, clip, &aliases(p), &mut page)?;
+        let Some(number) = take else {
+            let (about, _) = events(session, &mut self.names(), clip, &aliases(p), &mut page)?;
+            return Ok(about);
+        };
+        let folder = p.takes_of(clip);
+        let folder = folder.filter(|folder| folder.kind == TrackKind::Instrument);
+        let folder = folder
+            .ok_or_else(|| Problem::new(format!("{region} has no MIDI takes. Omit take.")))?;
+        let take = &folder.takes[self.numbers.take(p, clip, number)?];
+        let view = p
+            .take_clip(clip, take.id)
+            .ok_or_else(|| Problem::new("Read takes and choose a take number."))?;
+        // The numbers of notes go on meaning those that play.
+        let mut others = Told::default();
+        if view.source != clip.source {
+            page.told = &mut others;
+        }
+        let (mut about, _) = events(session, &mut self.names(), &view, &aliases(p), &mut page)?;
+        about["take"] = json!(number);
+        if view.source != clip.source {
+            about["remark"] = json!("Choose this take before you edit its notes.");
+        }
         Ok(about)
     }
 
@@ -675,6 +735,18 @@ fn global_selection(
     fields
 }
 
+/// Nothing for a track that plays live.
+fn freeze(session: &Session, track: TrackId) -> Option<&'static str> {
+    if session.freeze_job(track).is_some() {
+        return Some("freezing");
+    }
+    match session.freeze_state(track) {
+        FreezeState::Live => None,
+        FreezeState::Frozen => Some("frozen"),
+        FreezeState::Changed => Some("changed"),
+    }
+}
+
 fn strip(
     session: &Session,
     names: &mut ShortIds,
@@ -711,6 +783,9 @@ fn strip(
                 })
                 .collect();
         }
+    }
+    if let Some(state) = freeze(session, track.id) {
+        about["freeze"] = json!(state);
     }
     if let Some(kind) = project.stack_kind(track.id) {
         about["stack_kind"] = json!(match kind {
@@ -777,6 +852,13 @@ fn strip(
             if let Some(plugin) = slot.device.plugin() {
                 about["format"] = json!(plugin.format.name());
                 about["vendor"] = json!(plugin.vendor);
+                let state = session.slot_state(slot.id);
+                if state.takes_notes {
+                    about["takes_notes"] = json!(true);
+                }
+                if state.sends_notes {
+                    about["sends_notes"] = json!(true);
+                }
             }
             if let Some(source) = slot.side_chain {
                 about["side_chain"] = json!(names.of(Thing::Track(source)));
@@ -1022,6 +1104,11 @@ struct Query {
     #[serde(default)]
     hidden: bool,
     #[serde(default)]
+    starred: bool,
+    #[serde(default)]
+    unused: bool,
+    group: Option<String>,
+    #[serde(default)]
     skip: usize,
     limit: Option<usize>,
 }
@@ -1091,16 +1178,28 @@ impl ActionRunner {
                 return Err(Problem::new("Give either region or regions."));
             }
         }
-        if q.take.is_some() && q.kind != "pitches" {
-            return Err(Problem::new("Use take with kind pitches."));
+        if q.take.is_some() && !matches!(q.kind.as_str(), "pitches" | "region") {
+            return Err(Problem::new("Use take with kind pitches or region."));
+        }
+        if q.take.is_some() && q.regions.is_some() {
+            return Err(Problem::new("Give one region with take."));
         }
         if q.kind != "check" && (q.from.is_some() || q.to.is_some()) {
             return Err(Problem::new("Give from and to only for kind check."));
         }
+        if q.kind != "audio" && q.unused {
+            return Err(Problem::new("Give unused only for kind audio."));
+        }
         if q.slots.is_some() && !matches!(q.kind.as_str(), "knobs" | "parameters") {
             return Err(Problem::new("Give slots only for kind knobs."));
         }
+        if q.kind != "plugins" && (q.starred || q.group.is_some()) {
+            return Err(Problem::new(
+                "Give starred and group only for kind plugins.",
+            ));
+        }
         let skip = q.skip;
+        self.begin_reading(session);
         let mut told = Told::default();
         let mut answer = match (q.kind.as_str(), &q.step) {
             ("history", Some(step)) if q.region.is_some() => {
@@ -1117,6 +1216,7 @@ impl ActionRunner {
             _ => self.look_up(session, pointing, &q, &mut told)?,
         };
         self.numbers.learn(told);
+        self.has_read(session, &mut answer);
         answer["names_are_data"] = json!(true);
         crate::tidy_reply(&mut answer);
         Ok(answer)
@@ -1303,12 +1403,13 @@ impl ActionRunner {
         };
         Ok(match q.kind.as_str() {
             "project" => self.overview(s, pointing, skip, told),
+            "audio" => audio::files(s, &mut self.names(), skip, q.unused),
             "pointing" => self.overview(s, pointing, 0, told)["pointing"].take(),
             "region" => match &q.regions {
                 Some(wanted) => self.read_regions(s, pointing, wanted, skip, q.hidden, told)?,
                 None => {
                     let region = q.region.as_deref().unwrap_or_default();
-                    self.one_region(s, region, skip, q.hidden, told)?
+                    self.one_region(s, region, q.take, skip, q.hidden, told)?
                 }
             },
             "details" => {
@@ -1383,26 +1484,11 @@ impl ActionRunner {
                     row
                 }),
             ),
-            "plugins" => {
-                let installed = s.installed_plugins();
-                let mut list = page(
-                    skip,
-                    installed.iter().filter_map(|device| {
-                        let v = device.plugin()?;
-                        let format = v.format.name();
-                        Some(json!({
-                            "name":v.name, "vendor":v.vendor, "format":format,
-                            "instrument":v.is_instrument, "version":v.version
-                        }))
-                    }),
-                );
-                list["built_in"] = json!({
-                    "instruments":moss_project_session::Instrument::ALL.map(|i| i.name()),
-                    "effects":moss_effects::Effect::ALL.iter().map(|e| e.name()).collect::<Vec<_>>(),
-                    "midi_effects":moss_project_model::MidiEffect::ALL.map(|e| e.name())
-                });
-                list
+            "templates" => {
+                let names = s.templates().into_iter().map(|template| template.name);
+                page(skip, names.map(Value::from))
             }
+            "plugins" => plugins::read(s, q)?,
             "strip" => {
                 let track = track(&mut self.names())?;
                 mixer(s, &mut self.names(), &track, skip)
@@ -1513,7 +1599,7 @@ impl ActionRunner {
             "takes" => takes(s, region(&self.names())?, skip, told)?,
             _ => {
                 return Err(Problem::new(
-                    "choose check, groups, pitches, zones, presets, project, pointing, region, details, takes, flex, strip, knobs, parameters, plugins, automation, tempo, signatures, keys, chords, markers, sections or history",
+                    "choose check, audio, groups, pitches, zones, presets, project, pointing, region, details, takes, flex, strip, knobs, parameters, plugins, templates, automation, tempo, signatures, keys, chords, markers, sections or history",
                 ));
             }
         })
@@ -1608,6 +1694,7 @@ fn mixer(s: &Session, names: &mut ShortIds, t: &Track, skip: usize) -> Value {
     if t.kind == TrackKind::Audio {
         let input = s.track_input(t.id);
         value["input"] = json!({"first":input.first+1,"stereo":input.stereo});
+        value["monitoring"] = json!(s.track_state(t.id).monitoring);
     }
     value["heard"] = json!({
         "volume_db": s.value_of(Automated::Volume(t.id)),
@@ -1755,6 +1842,9 @@ fn knobs(s: &Session, id: SlotId, skip: usize) -> Result<Value, Problem> {
                 )));
             }
             moss_project_session::SlotStatus::Crashed(why) => return Err(Problem::new(why)),
+            moss_project_session::SlotStatus::Frozen => {
+                return Err(Problem::new("Its track is frozen. Unfreeze it first."));
+            }
             _ => {}
         }
         return Err(Problem::early(
@@ -1882,6 +1972,9 @@ fn automation(s: &Session, names: &mut ShortIds, t: &Track, skip: usize) -> Valu
             if !exact {
                 item["exact"] = json!({"raw":stored});
             }
+            if !point.bend.is_straight() {
+                item["bend"] = json!(point.bend.get());
+            }
             items.push(item);
         }
         total += points.len();
@@ -1928,6 +2021,12 @@ fn takes(s: &Session, c: &Clip, skip: usize, told: &mut Told) -> Result<Value, P
         match shown(t.start, t.end) {
             Some([from, to]) => (row["from"], row["to"]) = (json!(from), json!(to)),
             None => row["hidden"] = json!(true),
+        }
+        if f.kind == TrackKind::Instrument {
+            let notes = p.notes(t.source);
+            let visible =
+                |n: &&moss_project_model::Note| (c.source_start..c.source_end).contains(&n.start);
+            row["notes"] = json!(notes.iter().filter(visible).count());
         }
         row
     });

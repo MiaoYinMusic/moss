@@ -3,12 +3,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::automation::Stretch;
+use super::midi_takes::NoteCopies;
 use super::{keys_between, title};
 use crate::project::arrangement::length_of;
 use crate::project::value::Birth;
 use crate::{
-    Automated, ChangeKind, Clip, ClipId, CompId, Curve, EditError, Editor, Field, Loop, MAX_TIME,
-    MarkerId, Motion, ObjectId, Placement, Point, SongSectionId, SourceId, Ticks, TrackKind, Value,
+    Automated, ChangeKind, Clip, ClipId, CompId, EditError, Editor, Field, Loop, MAX_TIME,
+    MarkerId, ObjectId, Placement, Point, SongSectionId, Ticks, TrackKind, Value,
 };
 
 const MISSING_MARKER: EditError =
@@ -106,7 +108,8 @@ impl Editor {
     }
 
     pub fn move_markers(&mut self, ids: &[MarkerId], by: Ticks) -> Result<(), EditError> {
-        self.edit(ChangeKind::Edit, &title("Move", ids.len(), "Marker"), |e| {
+        let label = title(ids.len(), "Move Marker", "Move {n} Markers");
+        self.edit(ChangeKind::Edit, &label, |e| {
             for &id in ids {
                 let tick = marker_tick(e.marker_time(id)?.saturating_add(by))?;
                 if by != 0 {
@@ -120,7 +123,7 @@ impl Editor {
     pub fn delete_markers(&mut self, ids: &[MarkerId]) -> Result<(), EditError> {
         self.edit(
             ChangeKind::Edit,
-            &title("Delete", ids.len(), "Marker"),
+            &title(ids.len(), "Delete Marker", "Delete {n} Markers"),
             |e| {
                 for &id in ids {
                     e.marker_time(id)?;
@@ -361,100 +364,92 @@ impl Editor {
         ids: &[SongSectionId],
         action: Action,
     ) -> Result<Vec<SongSectionId>, EditError> {
-        let (verb, before) = match action {
-            Action::Move(before) => ("Move", before),
-            Action::Copy(before) => ("Copy", before),
-            Action::Clear => ("Clear", None),
-            Action::Remove => ("Remove", None),
+        let (one, many, before) = match action {
+            Action::Move(before) => ("Move Section", "Move {n} Sections", before),
+            Action::Copy(before) => ("Copy Section", "Copy {n} Sections", before),
+            Action::Clear => ("Clear Section", "Clear {n} Sections", None),
+            Action::Remove => ("Remove Section", "Remove {n} Sections", None),
         };
         let selected: BTreeSet<_> = ids.iter().copied().collect();
-        self.edit(
-            ChangeKind::Edit,
-            &title(verb, selected.len(), "Section"),
-            |e| {
-                let sections = e.project.song_sections().to_vec();
-                let place = before
-                    .map(|id| e.section_index(id))
-                    .transpose()?
-                    .unwrap_or(sections.len());
-                let picked: Vec<_> = sections
-                    .iter()
-                    .filter(|s| selected.contains(&s.id))
-                    .collect();
-                if picked.len() != selected.len() {
-                    return Err(MISSING_SECTION);
-                }
-                if picked.is_empty() {
-                    return Ok(Vec::new());
-                }
-                let copying = matches!(action, Action::Copy(_));
-                let clearing = matches!(action, Action::Clear);
-                let mut copies = Vec::new();
-                let mut order = Vec::new();
-                let mut blocks = Vec::new();
-                let mut removed = Vec::new();
-                let mut at = 0;
-                let mut insertion = 0;
-                for i in 0..=sections.len() {
-                    if i == place && matches!(action, Action::Move(_) | Action::Copy(_)) {
-                        insertion = order.len();
-                        for s in &picked {
-                            let id = if copying {
-                                let id = e.new_section(&e.written_name(s.id.0), s.length);
-                                e.put(id, Field::COLOUR, s.colour.map(i64::from));
-                                copies.push(id);
-                                id
-                            } else {
-                                s.id
-                            };
-                            order.push(id);
-                            Block::push(&mut blocks, s.start, s.start + s.length, at, copying);
-                            at += s.length;
-                        }
+        self.edit(ChangeKind::Edit, &title(selected.len(), one, many), |e| {
+            let sections = e.project.song_sections().to_vec();
+            let place = before
+                .map(|id| e.section_index(id))
+                .transpose()?
+                .unwrap_or(sections.len());
+            let picked: Vec<_> = sections
+                .iter()
+                .filter(|s| selected.contains(&s.id))
+                .collect();
+            if picked.len() != selected.len() {
+                return Err(MISSING_SECTION);
+            }
+            if picked.is_empty() {
+                return Ok(Vec::new());
+            }
+            let copying = matches!(action, Action::Copy(_));
+            let clearing = matches!(action, Action::Clear);
+            let mut copies = Vec::new();
+            let mut order = Vec::new();
+            let mut blocks = Vec::new();
+            let mut removed = Vec::new();
+            let mut at = 0;
+            let mut insertion = 0;
+            for i in 0..=sections.len() {
+                if i == place && matches!(action, Action::Move(_) | Action::Copy(_)) {
+                    insertion = order.len();
+                    for s in &picked {
+                        let id = if copying {
+                            let id = e.new_section(&e.written_name(s.id.0), s.length);
+                            e.put(id, Field::COLOUR, s.colour.map(i64::from));
+                            copies.push(id);
+                            id
+                        } else {
+                            s.id
+                        };
+                        order.push(id);
+                        Block::push(&mut blocks, s.start, s.start + s.length, at, copying);
+                        at += s.length;
                     }
-                    let Some(s) = sections.get(i) else { break };
-                    if selected.contains(&s.id) && !copying {
-                        if clearing {
-                            at += s.length;
-                        }
-                        if matches!(action, Action::Remove) {
-                            e.put(s.id, Field::DELETED, true);
-                            Block::push(&mut removed, s.start, s.start + s.length, s.start, false);
-                        }
-                        continue;
+                }
+                let Some(s) = sections.get(i) else { break };
+                if selected.contains(&s.id) && !copying {
+                    if clearing {
+                        at += s.length;
                     }
-                    order.push(s.id);
-                    Block::push(&mut blocks, s.start, s.start + s.length, at, false);
-                    at += s.length;
-                }
-                within_song(at)?;
-                if matches!(action, Action::Move(_) | Action::Copy(_)) {
-                    if order.iter().copied().eq(sections.iter().map(|s| s.id)) {
-                        return Ok(copies);
+                    if matches!(action, Action::Remove) {
+                        e.put(s.id, Field::DELETED, true);
+                        Block::push(&mut removed, s.start, s.start + s.length, s.start, false);
                     }
-                    e.order_sections(&order, insertion, picked.len());
+                    continue;
                 }
-                let end = sections.last().map_or(0, |s| s.start + s.length);
-                Block::push(&mut blocks, end, MAX_TIME + 1, at, false);
-                if !clearing {
-                    e.arrange_markers(&blocks, &removed)?;
-                    e.arrange_signatures(
-                        &blocks,
-                        e.project.bars().signatures().collect(),
-                        Self::put_signature,
-                    )?;
-                    e.arrange_signatures(
-                        &blocks,
-                        e.project.keys().chosen().collect(),
-                        Self::put_key,
-                    )?;
-                    e.arrange_chords(&blocks)?;
-                    e.arrange_curves(&blocks, &removed)?;
+                order.push(s.id);
+                Block::push(&mut blocks, s.start, s.start + s.length, at, false);
+                at += s.length;
+            }
+            within_song(at)?;
+            if matches!(action, Action::Move(_) | Action::Copy(_)) {
+                if order.iter().copied().eq(sections.iter().map(|s| s.id)) {
+                    return Ok(copies);
                 }
-                e.arrange_regions(&blocks)?;
-                Ok(copies)
-            },
-        )
+                e.order_sections(&order, insertion, picked.len());
+            }
+            let end = sections.last().map_or(0, |s| s.start + s.length);
+            Block::push(&mut blocks, end, MAX_TIME + 1, at, false);
+            if !clearing {
+                e.arrange_markers(&blocks, &removed)?;
+                e.arrange_signatures(
+                    &blocks,
+                    e.project.bars().signatures().collect(),
+                    Self::put_signature,
+                )?;
+                e.arrange_signatures(&blocks, e.project.keys().chosen().collect(), Self::put_key)?;
+                e.arrange_chords(&blocks)?;
+                e.arrange_curves(&blocks, &removed)?;
+            }
+            e.arrange_regions(&blocks)?;
+            Ok(copies)
+        })
     }
 
     fn arrange_markers(&mut self, blocks: &[Block], removed: &[Block]) -> Result<(), EditError> {
@@ -545,43 +540,30 @@ impl Editor {
         let lanes = self.project.points.clone();
         self.arrange_tempo(blocks)?;
         for (of, lane) in lanes {
-            for b in removed {
-                for p in b.points(&lane.list) {
-                    self.put(p.id, Field::DELETED, true);
-                }
-            }
             if of == Automated::Tempo {
+                for b in removed {
+                    for p in b.points(&lane.list) {
+                        self.put(p.id, Field::DELETED, true);
+                    }
+                }
                 continue;
             }
-            let mut edges = Vec::new();
+            let mut stretches = Vec::new();
             for b in blocks {
-                let inside = b.points(&lane.list);
-                border_points(&mut edges, *b, inside, &lane.curve);
-                for p in inside {
-                    self.translate_point(of, p, *b)?;
+                if let Some(last) = b.points(&lane.list).last() {
+                    within_song(last.tick + b.by)?;
                 }
+                stretches.push(Stretch {
+                    lane: lane.clone(),
+                    from: b.from,
+                    to: b.to,
+                    by: b.by,
+                    copy: b.copy,
+                });
             }
-            for edge in needed_edges(edges, of.motion()) {
-                self.put_point(of, edge.tick, edge.value)?;
-            }
+            self.write_stretches(of, &stretches)?;
         }
         Ok(())
-    }
-
-    fn translate_point(
-        &mut self,
-        of: Automated,
-        point: &Point,
-        b: Block,
-    ) -> Result<crate::PointId, EditError> {
-        let tick = within_song(point.tick + b.by)?;
-        if b.copy {
-            return self.put_point(of, tick, point.value);
-        }
-        if b.by != 0 {
-            self.put(point.id, Field::START, tick);
-        }
-        Ok(point.id)
     }
 
     fn arrange_tempo(&mut self, blocks: &[Block]) -> Result<(), EditError> {
@@ -680,73 +662,9 @@ impl Editor {
     }
 }
 
-/// Only the first and last real points of each block can be neighbours of
-/// a new point. Keep those as anchors when simplifying the joins.
-#[derive(Clone, Copy)]
-struct Edge {
-    tick: Ticks,
-    value: f64,
-    added: bool,
-}
-
-fn border_points(edges: &mut Vec<Edge>, b: Block, points: &[Point], curve: &Curve) {
-    let mut push = |tick, value, added| {
-        edges.push(Edge {
-            tick: tick + b.by,
-            value,
-            added,
-        })
-    };
-    if points.first().is_none_or(|p| p.tick != b.from) {
-        push(b.from, curve.at(b.from as f64), true);
-    }
-    if let Some(p) = points.first() {
-        push(p.tick, p.value, false);
-    }
-    if points.len() > 1
-        && let Some(p) = points.last()
-    {
-        push(p.tick, p.value, false);
-    }
-    if curve.motion() != Motion::Step
-        && b.to <= MAX_TIME
-        && b.to - 1 > b.from
-        && points.last().is_none_or(|p| p.tick != b.to - 1)
-    {
-        push(b.to - 1, curve.at((b.to - 1) as f64), true);
-    }
-}
-
-fn needed_edges(edges: Vec<Edge>, motion: Motion) -> impl Iterator<Item = Edge> {
-    let mut kept: Vec<Edge> = Vec::new();
-    for next in edges {
-        while let Some(mid) = kept.last().filter(|m| m.added) {
-            let expected = if kept.len() == 1 {
-                next.value
-            } else {
-                let prev = kept[kept.len() - 2];
-                let share = (mid.tick - prev.tick) as f64 / (next.tick - prev.tick) as f64;
-                motion.between(prev.value, next.value, share)
-            };
-            if (mid.value - expected).abs() > 1e-9 {
-                break;
-            }
-            kept.pop();
-        }
-        kept.push(next);
-    }
-    if let [.., prev, last] = kept.as_slice()
-        && last.added
-        && prev.value == last.value
-    {
-        kept.pop();
-    }
-    kept.into_iter().filter(|p| p.added)
-}
-
 #[derive(Default)]
 struct Copies {
-    sources: BTreeMap<SourceId, SourceId>,
+    notes: NoteCopies,
     comps: BTreeMap<CompId, CompId>,
 }
 
@@ -976,13 +894,12 @@ impl Editor {
         let id = ClipId(self.new_id());
         self.put(id, Field::BIRTH, Birth::Clip);
         if independent && clip.kind == TrackKind::Instrument {
-            let source = self.copy_of_source(clip.source, &mut copies.sources)?;
-            self.put(id, Field::SOURCE, Value::Object(source.0));
             self.copy_values(
                 clip.id.0,
                 id.0,
                 &[Field::BIRTH, Field::PLACEMENT, Field::SOURCE],
             );
+            self.own_notes(clip, id, &mut copies.notes)?;
         } else {
             self.copy_values(clip.id.0, id.0, &[Field::BIRTH, Field::PLACEMENT]);
             if independent {

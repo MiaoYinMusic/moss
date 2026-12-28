@@ -3,8 +3,6 @@
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::io::{self, Read};
-use std::os::fd::OwnedFd;
-use std::os::unix::net::UnixStream;
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
@@ -23,8 +21,8 @@ use objc2_app_kit::{NSApplication, NSRunningApplication};
 use super::executable;
 use super::protocol::{self, Reply, ReplyLength, Request};
 use super::remote::{RemoteProcessor, Timing, TimingCounters};
-use super::shared_memory::{QUIT, SharedMemory};
-use super::{CLOSING_TIME, KeyPress, VARIABLE};
+use super::shared_memory::{QUIT, SENDS_NOTES, SharedMemory, TAKES_NOTES};
+use super::{CLOSING_TIME, KeyPress, Socket, VARIABLE};
 use crate::parameters::normalized;
 use crate::state::State;
 use crate::{AudioConfig, Format, MAX_PARAMETERS, ParameterInfo, PluginInfo, TimedEdit};
@@ -42,6 +40,8 @@ const LOOK_INTERVAL: Duration = Duration::from_millis(100);
 pub enum PluginError {
     /// No process could be started for the plugin.
     NotStarted(String),
+    /// Moss kept the plugin from running. It is not the plugin's fault. Contains why.
+    NotAllowed(String),
     /// The plugin is running, but refused. Contains why.
     Refused(String),
     /// The process has ended. Contains how.
@@ -52,7 +52,7 @@ impl fmt::Display for PluginError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             PluginError::NotStarted(why) => write!(f, "cannot start a plugin process: {why}"),
-            PluginError::Refused(why) => f.write_str(why),
+            PluginError::NotAllowed(why) | PluginError::Refused(why) => f.write_str(why),
             PluginError::Ended(how) => write!(f, "the plugin {how}"),
         }
     }
@@ -99,7 +99,8 @@ impl PluginProcess {
 
     /// Loads a separate instance for a bounce. Use its processor on a render
     /// thread only. It waits up to 20 seconds per block regardless of the
-    /// callback deadline. Discard the render if `timing().late` is nonzero.
+    /// callback deadline. Discard the render if `timing().late` or
+    /// `timing().refused` is nonzero.
     pub async fn load_offline(
         info: &PluginInfo,
         config: AudioConfig,
@@ -136,8 +137,12 @@ impl PluginProcess {
     ) -> Result<(Self, Box<dyn AudioProcessor>), PluginError> {
         #[cfg(target_os = "linux")]
         unavailable()?;
-        let link = Link::start(info.id.format, outputs, stderr)
-            .map_err(|error| PluginError::NotStarted(error.to_string()))?;
+        let link = Link::start(info.id.format, outputs, stderr).map_err(|error| {
+            match crate::file_limit_message(&error) {
+                Some(why) => PluginError::NotAllowed(why.into()),
+                None => PluginError::NotStarted(error.to_string()),
+            }
+        })?;
         let link = Arc::new(link);
         link.process
             .shared
@@ -172,6 +177,22 @@ impl PluginProcess {
             .has_side_chain
             .load(Ordering::Acquire)
             != 0
+    }
+
+    /// Whether it has an input for notes. As an effect it then hears those of the
+    /// track.
+    pub fn takes_notes(&self) -> bool {
+        self.has_note_port(TAKES_NOTES)
+    }
+
+    /// Whether it has an output for notes, which the effects behind it hear.
+    pub fn sends_notes(&self) -> bool {
+        self.has_note_port(SENDS_NOTES)
+    }
+
+    fn has_note_port(&self, port: u32) -> bool {
+        let ports = &self.link.process.shared.note_ports;
+        ports.load(Ordering::Acquire) & port != 0
     }
 
     pub fn info(&self) -> &PluginInfo {
@@ -555,7 +576,7 @@ fn unavailable() -> Result<(), PluginError> {
 /// The connection to a plugin process. Dropping it closes the process.
 pub struct Link {
     pub process: Arc<Process>,
-    socket: UnixStream,
+    socket: Socket,
     /// Drained by a thread, because writing blocks while the plugin hangs.
     requests: mpsc::Sender<Option<Request>>,
 }
@@ -573,14 +594,15 @@ impl Link {
                 "main() must call run_child_if_requested() first",
             ));
         }
-        let (socket, theirs) = UnixStream::pair()?;
+        let (socket, theirs) = super::socket_pair()?;
         socket.set_read_timeout(Some(LOOK_INTERVAL))?;
         let mut writer = socket.try_clone()?;
         let reader = socket.try_clone()?;
         let (shared, memory) = SharedMemory::with_outputs(outputs)?;
         // Taking the place of stdin and stdout is the one way to pass on
         // descriptors that the standard library offers.
-        let child = executable::command()?
+        let mut command = executable::command()?;
+        command
             // A child can register process-local Audio Units before entering main's event loop.
             .env(
                 VARIABLE,
@@ -589,10 +611,10 @@ impl Link {
                     Format::Vst3 | Format::Clap => "1",
                 },
             )
-            .stdin(OwnedFd::from(theirs))
+            .stdin(super::as_stdio(theirs))
             .stdout(memory)
-            .stderr(stderr.unwrap_or_else(std::process::Stdio::inherit))
-            .spawn()?;
+            .stderr(stderr.unwrap_or_else(std::process::Stdio::inherit));
+        let child = super::spawn(command)?;
         let process = Arc::new(Process::new(shared, child));
 
         let (requests, outgoing) = mpsc::channel::<Option<Request>>();
@@ -700,7 +722,7 @@ impl Process {
     }
 
     /// Passes on replies until the process is gone.
-    fn supervise(&self, socket: UnixStream) {
+    fn supervise(&self, socket: Socket) {
         let mut replies = Replies {
             socket,
             process: self,
@@ -765,7 +787,7 @@ impl Drop for Process {
 /// process, which keeps everything that was open.
 struct Replies<'a> {
     /// Has a read timeout of [`LOOK_INTERVAL`].
-    socket: UnixStream,
+    socket: Socket,
     process: &'a Process,
     drain_until: Option<Instant>,
 }
@@ -794,12 +816,17 @@ impl Read for Replies<'_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
+    use moss_audio_engine::{NoteEvent, NoteKind};
+
     use super::*;
+    use crate::process::shared_memory::ReceivedBlock;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
 
     // No supervisor. The test supplies replies and decides when the child exits.
     fn process() -> Process {
@@ -877,27 +904,218 @@ mod tests {
         drop(processor);
     }
 
+    const TRANSPORT: moss_audio_engine::Transport = moss_audio_engine::Transport {
+        playing: true,
+        bpm: 120.0,
+        position_beats: 0.0,
+        time_signature: (4, 4),
+        bar_start_beats: 0.0,
+        bar: 0,
+        position_samples: 0,
+        continuous_samples: 0,
+        loop_beats: None,
+    };
+
+    fn key(offset: u32, key: u8, on: bool) -> NoteEvent {
+        let kind = match on {
+            true => NoteKind::On { velocity: 1.0 },
+            false => NoteKind::Off,
+        };
+        NoteEvent { offset, key, kind }
+    }
+
+    fn offline_effect() -> (PluginProcess, RemoteProcessor) {
+        let plugin = plugin();
+        let shared = &plugin.link.process.shared;
+        shared
+            .note_ports
+            .store(TAKES_NOTES | SENDS_NOTES, Ordering::Relaxed);
+        let processor = RemoteProcessor::new(plugin.link.clone(), Some(OFFLINE_TIMEOUT));
+        assert!(processor.takes_notes() && processor.sends_notes());
+        (plugin, processor)
+    }
+
+    /// The effect answers after the callback has run out of time.
+    fn render(
+        plugin: &PluginProcess,
+        processor: &mut RemoteProcessor,
+        notes: &[NoteEvent],
+        sent: &[NoteEvent],
+        refused: bool,
+    ) -> [f32; 32] {
+        let (mut left, mut right) = ([0.; 32], [0.; 32]);
+        let deadline = Instant::now();
+        assert!(processor.begin(&TRANSPORT, notes, deadline, &left, &right));
+        assert!(!processor.finish(deadline, &mut left, &mut right));
+        let shared = &plugin.link.process.shared;
+        assert!(shared.serve(Duration::ZERO, |mut block| {
+            assert_eq!(block.notes, notes);
+            for event in sent {
+                block.left[event.offset as usize] = 0.5;
+                block.right[event.offset as usize] = 0.5;
+            }
+            block.sent.write(sent);
+            shared.refused.store(refused.into(), Ordering::Relaxed);
+        }));
+        assert!(processor.finish(Instant::now(), &mut left, &mut right));
+        assert_eq!(left, right);
+        assert_eq!(plugin.timing().late, 0);
+        left
+    }
+
+    #[test]
+    fn a_render_waits_for_the_sound_and_notes_of_an_effect() {
+        let (plugin, mut processor) = offline_effect();
+        let notes = [key(3, 60, true), key(23, 60, false)];
+        let sent = [key(5, 72, true), key(25, 72, false)];
+        let sound = render(&plugin, &mut processor, &notes, &sent, false);
+        let mut expected = [0.; 32];
+        expected[5] = 0.5;
+        expected[25] = 0.5;
+        assert_eq!(sound, expected);
+        assert_eq!(processor.sent_notes(), sent);
+        assert_eq!(plugin.timing().refused, 0);
+    }
+
+    #[test]
+    fn a_refused_block_still_ends_a_held_note() {
+        let (plugin, mut processor) = offline_effect();
+        let start = [key(3, 60, true)];
+        render(&plugin, &mut processor, &start, &start, false);
+        assert_eq!(processor.sent_notes(), start);
+        let end = [key(19, 60, false)];
+        let sent = [end[0], key(20, 61, true)];
+        let sound = render(&plugin, &mut processor, &end, &sent, true);
+        assert_eq!(sound, [0.; 32]);
+        assert_eq!(processor.sent_notes(), sent);
+        assert_eq!(plugin.timing().refused, 1);
+        // Reading the refused block again would strike the second key twice.
+        let release = [key(7, 61, false)];
+        render(&plugin, &mut processor, &[], &release, false);
+        assert_eq!(processor.sent_notes(), release);
+    }
+
+    #[test]
+    fn a_refused_first_note_counts_even_without_sound() {
+        for on in [true, false] {
+            let (plugin, mut processor) = offline_effect();
+            render(&plugin, &mut processor, &[key(9, 60, on)], &[], true);
+            assert_eq!(plugin.timing().refused, 1);
+        }
+    }
+
+    /// Plugins may refuse blocks until they are ready, which is what the time before a
+    /// render is for.
+    #[test]
+    fn a_refused_block_counts_from_the_first_sound_on() {
+        let plugin = plugin();
+        let wait = Duration::from_secs(30);
+        let mut processor = RemoteProcessor::new(plugin.link.clone(), Some(wait));
+        // `None` refuses the block.
+        let mut play = |input: f32, answer: Option<f32>| {
+            let shared = &plugin.link.process.shared;
+            thread::scope(|scope| {
+                scope.spawn(|| {
+                    let answer = |block: ReceivedBlock| {
+                        block.left.fill(answer.unwrap_or(1.0));
+                        shared
+                            .refused
+                            .store(answer.is_none().into(), Ordering::Relaxed);
+                    };
+                    while !shared.serve(wait, answer) {}
+                });
+                let (mut left, mut right) = ([input], [input]);
+                processor.process(&TRANSPORT, &[], Instant::now(), &mut left, &mut right);
+                let timing = plugin.timing();
+                (left, timing.refused, timing.unusable)
+            })
+        };
+        assert_eq!(play(0.0, None), ([0.0], 0, 0));
+        assert_eq!(play(0.0, Some(1.0)), ([1.0], 0, 0));
+        assert_eq!(play(0.0, None), ([0.0], 1, 0));
+        assert_eq!(play(0.5, None), ([0.0], 2, 0));
+        assert_eq!(play(0.5, Some(1.0)), ([1.0], 2, 0));
+        // The engine makes silence of these.
+        for (count, value) in (1..).zip([f32::INFINITY, f32::NAN, -2e6]) {
+            assert_eq!(play(0.5, Some(value)).2, count);
+        }
+        assert_eq!(play(0.5, Some(-1.0)), ([-1.0], 2, 3));
+    }
+
+    /// Hands over a block that nobody waits for, or only takes note of one.
+    fn play(processor: &mut RemoteProcessor) -> Vec<NoteEvent> {
+        let mut sound = [[1.0; 512]; 2];
+        let [left, right] = &mut sound;
+        let deadline = Instant::now() + Duration::from_millis(1);
+        processor.process(&TRANSPORT, &[], deadline, left, right);
+        processor.sent_notes().to_vec()
+    }
+
+    /// Does what the plugin does with a block.
+    fn serve(plugin: &PluginProcess, sent: &[NoteEvent]) {
+        let shared = &plugin.link.process.shared;
+        assert!(shared.serve(Duration::ZERO, |mut block| block.sent.write(sent)));
+    }
+
+    #[test]
+    fn notes_of_late_blocks_and_ends_of_a_silent_or_dead_plugin_are_told() {
+        let plugin = plugin();
+        let process = &plugin.link.process;
+        let mut processor = RemoteProcessor::new(plugin.link.clone(), None);
+        assert!(!processor.takes_notes() && !processor.sends_notes());
+        process
+            .shared
+            .note_ports
+            .store(SENDS_NOTES, Ordering::Relaxed);
+        assert!(!plugin.takes_notes() && plugin.sends_notes());
+        assert!(!processor.takes_notes() && processor.sends_notes());
+
+        assert_eq!(play(&mut processor), []);
+        assert_eq!(play(&mut processor), [], "still busy");
+        serve(&plugin, &[key(3, 60, true), key(500, 61, true)]);
+        assert_eq!(play(&mut processor), [key(0, 60, true), key(0, 61, true)]);
+        serve(&plugin, &[key(9, 60, false)]);
+        // The same block is told once.
+        assert_eq!(play(&mut processor), [key(0, 60, false)]);
+
+        // The other key is down for a second at most.
+        let mut told = Vec::new();
+        for _ in 0..100 {
+            told.extend(play(&mut processor));
+        }
+        assert_eq!(told, [key(0, 61, false)]);
+        serve(&plugin, &[key(0, 61, false), key(0, 62, true)]);
+        assert_eq!(play(&mut processor), [key(0, 62, true)]);
+
+        process.ended.set("crashed".into()).unwrap();
+        assert_eq!(play(&mut processor), [key(0, 62, false)]);
+        assert_eq!(play(&mut processor), []);
+    }
+
+    #[test]
+    fn a_plugin_that_was_switched_off_tells_nothing_old() {
+        let plugin = plugin();
+        let mut processor = RemoteProcessor::new(plugin.link.clone(), None);
+        play(&mut processor);
+        serve(&plugin, &[key(0, 60, true)]);
+        play(&mut processor);
+        serve(&plugin, &[key(0, 64, true)]);
+        processor.silence();
+        assert_eq!(play(&mut processor), []);
+        serve(&plugin, &[key(0, 60, false), key(0, 60, true)]);
+        assert_eq!(play(&mut processor), [key(0, 60, true)]);
+    }
+
     #[test]
     fn offline_timeout_and_busy_blocks_each_count_once() {
         let plugin = plugin();
         let timeout = Duration::from_secs(1);
         let mut processor = RemoteProcessor::new(plugin.link.clone(), Some(timeout));
-        let transport = moss_audio_engine::Transport {
-            playing: true,
-            bpm: 120.0,
-            position_beats: 0.0,
-            time_signature: (4, 4),
-            bar_start_beats: 0.0,
-            bar: 0,
-            position_samples: 0,
-            continuous_samples: 0,
-            loop_beats: None,
-        };
         let start = Instant::now();
         // The dummy child never acknowledges the first block.
         for count in 1..=2 {
             let (mut left, mut right) = ([1.0], [2.0]);
-            processor.process(&transport, &[], start, &mut left, &mut right);
+            processor.process(&TRANSPORT, &[], start, &mut left, &mut right);
             assert_eq!((left, right), ([0.0], [0.0]));
             assert_eq!(plugin.timing().late, count);
             assert_eq!(plugin.timing().blocks, 0);

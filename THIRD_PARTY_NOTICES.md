@@ -88,7 +88,7 @@ DEALINGS IN THE SOFTWARE.
 
 ## Rust dependencies
 
-These 503 crates are dependencies of the default macOS build of `moss`
+These 504 crates are dependencies of the default macOS build of `moss`
 for `aarch64-apple-darwin`, including build dependencies and procedural macros.
 Identical texts appear once. “Standard texts” marks packages that omit their
 licence files. Those entries use the terms declared in Cargo metadata, with
@@ -513,28 +513,29 @@ derived from Tailscale under the BSD 3-Clause licence (LICENSE-BSD3).
 | [`sync_wrapper 1.0.3`](https://crates.io/crates/sync_wrapper/1.0.3) | Apache-2.0 | [LICENSE](#text-88) |
 | [`synstructure 0.13.2`](https://crates.io/crates/synstructure/0.13.2) | MIT | [LICENSE](#text-261) |
 | [`synstructure 0.14.0`](https://crates.io/crates/synstructure/0.14.0) | MIT | [LICENSE](#text-261) |
-| [`system-configuration 0.8.0`](https://crates.io/crates/system-configuration/0.8.0) | MIT OR Apache-2.0 | [LICENSE-APACHE](#text-7), [LICENSE-MIT](#text-262) |
-| [`system-configuration-sys 0.6.0`](https://crates.io/crates/system-configuration-sys/0.6.0) | MIT OR Apache-2.0 | [LICENSE-APACHE](#text-7), [LICENSE-MIT](#text-262) |
+| [`sys-locale 0.3.2`](https://crates.io/crates/sys-locale/0.3.2) | MIT OR Apache-2.0 | [LICENSE-APACHE](#text-4), [LICENSE-MIT](#text-262) |
+| [`system-configuration 0.8.0`](https://crates.io/crates/system-configuration/0.8.0) | MIT OR Apache-2.0 | [LICENSE-APACHE](#text-7), [LICENSE-MIT](#text-263) |
+| [`system-configuration-sys 0.6.0`](https://crates.io/crates/system-configuration-sys/0.6.0) | MIT OR Apache-2.0 | [LICENSE-APACHE](#text-7), [LICENSE-MIT](#text-263) |
 | [`taffy 0.16.1`](https://crates.io/crates/taffy/0.16.1) | MIT | Standard texts, [MIT](#text-3), Authors — Alice Cecile, Johnathan Kelley, Nico Burns |
-| [`tempfile 3.27.0`](https://crates.io/crates/tempfile/3.27.0) | MIT OR Apache-2.0 | [LICENSE-APACHE](#text-7), [LICENSE-MIT](#text-263) |
+| [`tempfile 3.27.0`](https://crates.io/crates/tempfile/3.27.0) | MIT OR Apache-2.0 | [LICENSE-APACHE](#text-7), [LICENSE-MIT](#text-264) |
 | [`thiserror 2.0.21`](https://crates.io/crates/thiserror/2.0.21) | MIT OR Apache-2.0 | [LICENSE-APACHE](#text-21), [LICENSE-MIT](#text-3) |
 | [`thiserror-impl 2.0.21`](https://crates.io/crates/thiserror-impl/2.0.21) | MIT OR Apache-2.0 | [LICENSE-APACHE](#text-21), [LICENSE-MIT](#text-3) |
 | [`thread_local 1.1.10`](https://crates.io/crates/thread_local/1.1.10) | MIT OR Apache-2.0 | [LICENSE-APACHE](#text-7), [LICENSE-MIT](#text-146) |
-| [`tiff 0.11.3`](https://crates.io/crates/tiff/0.11.3) | MIT | [LICENSE](#text-264) |
-| [`time 0.3.55`](https://crates.io/crates/time/0.3.55) | MIT OR Apache-2.0 | [LICENSE-Apache](#text-88), [LICENSE-MIT](#text-265) |
-| [`time-core 0.1.9`](https://crates.io/crates/time-core/0.1.9) | MIT OR Apache-2.0 | [LICENSE-Apache](#text-88), [LICENSE-MIT](#text-265) |
-| [`time-macros 0.2.32`](https://crates.io/crates/time-macros/0.2.32) | MIT OR Apache-2.0 | [LICENSE-Apache](#text-88), [LICENSE-MIT](#text-265) |
-| [`tiny-skia 0.12.0`](https://crates.io/crates/tiny-skia/0.12.0) | BSD-3-Clause | [LICENSE](#text-266) |
-| [`tiny-skia-path 0.12.0`](https://crates.io/crates/tiny-skia-path/0.12.0) | BSD-3-Clause | [LICENSE](#text-266) |
+| [`tiff 0.11.3`](https://crates.io/crates/tiff/0.11.3) | MIT | [LICENSE](#text-265) |
+| [`time 0.3.55`](https://crates.io/crates/time/0.3.55) | MIT OR Apache-2.0 | [LICENSE-Apache](#text-88), [LICENSE-MIT](#text-266) |
+| [`time-core 0.1.9`](https://crates.io/crates/time-core/0.1.9) | MIT OR Apache-2.0 | [LICENSE-Apache](#text-88), [LICENSE-MIT](#text-266) |
+| [`time-macros 0.2.32`](https://crates.io/crates/time-macros/0.2.32) | MIT OR Apache-2.0 | [LICENSE-Apache](#text-88), [LICENSE-MIT](#text-266) |
+| [`tiny-skia 0.12.0`](https://crates.io/crates/tiny-skia/0.12.0) | BSD-3-Clause | [LICENSE](#text-267) |
+| [`tiny-skia-path 0.12.0`](https://crates.io/crates/tiny-skia-path/0.12.0) | BSD-3-Clause | [LICENSE](#text-267) |
 | [`tinystr 0.8.5`](https://crates.io/crates/tinystr/0.8.5) | Unicode-3.0 | [LICENSE](#text-128) |
 | [`tinyvec 1.13.3`](https://crates.io/crates/tinyvec/1.13.3) | Zlib OR Apache-2.0 OR MIT | [LICENSE-APACHE.md](#text-4), [LICENSE-MIT.md](#text-63), [LICENSE-ZLIB.md](#text-42) |
-| [`tokio 1.54.2`](https://crates.io/crates/tokio/1.54.2) | MIT | [LICENSE](#text-267) |
-| [`tokio-macros 2.7.2`](https://crates.io/crates/tokio-macros/2.7.2) | MIT | [LICENSE](#text-268) |
-| [`tokio-rustls 0.26.6`](https://crates.io/crates/tokio-rustls/0.26.6) | MIT OR Apache-2.0 | [LICENSE-APACHE](#text-269), [LICENSE-MIT](#text-270) |
+| [`tokio 1.54.2`](https://crates.io/crates/tokio/1.54.2) | MIT | [LICENSE](#text-268) |
+| [`tokio-macros 2.7.2`](https://crates.io/crates/tokio-macros/2.7.2) | MIT | [LICENSE](#text-269) |
+| [`tokio-rustls 0.26.6`](https://crates.io/crates/tokio-rustls/0.26.6) | MIT OR Apache-2.0 | [LICENSE-APACHE](#text-270), [LICENSE-MIT](#text-271) |
 | [`tokio-rustls-acme 0.11.0`](https://crates.io/crates/tokio-rustls-acme/0.11.0) | Apache-2.0 OR MIT | [LICENSE-APACHE](#text-7), [LICENSE-MIT](#text-3) |
-| [`tokio-stream 0.1.19`](https://crates.io/crates/tokio-stream/0.1.19) | MIT | [LICENSE](#text-267) |
-| [`tokio-util 0.7.20`](https://crates.io/crates/tokio-util/0.7.20) | MIT | [LICENSE](#text-267) |
-| [`tokio-websockets 0.13.4`](https://crates.io/crates/tokio-websockets/0.13.4) | MIT | [LICENSE](#text-271) |
+| [`tokio-stream 0.1.19`](https://crates.io/crates/tokio-stream/0.1.19) | MIT | [LICENSE](#text-268) |
+| [`tokio-util 0.7.20`](https://crates.io/crates/tokio-util/0.7.20) | MIT | [LICENSE](#text-268) |
+| [`tokio-websockets 0.13.4`](https://crates.io/crates/tokio-websockets/0.13.4) | MIT | [LICENSE](#text-272) |
 | [`toml 0.8.23`](https://crates.io/crates/toml/0.8.23) | MIT OR Apache-2.0 | [LICENSE-APACHE](#text-20), [LICENSE-MIT](#text-19) |
 | [`toml 1.2.3+spec-1.1.0`](https://crates.io/crates/toml/1.2.3+spec-1.1.0) | MIT OR Apache-2.0 | [LICENSE-APACHE](#text-18), [LICENSE-MIT](#text-19) |
 | [`toml_datetime 0.6.11`](https://crates.io/crates/toml_datetime/0.6.11) | MIT OR Apache-2.0 | [LICENSE-APACHE](#text-20), [LICENSE-MIT](#text-19) |
@@ -544,52 +545,52 @@ derived from Tailscale under the BSD 3-Clause licence (LICENSE-BSD3).
 | [`toml_parser 1.1.7+spec-1.1.0`](https://crates.io/crates/toml_parser/1.1.7+spec-1.1.0) | MIT OR Apache-2.0 | [LICENSE-APACHE](#text-18), [LICENSE-MIT](#text-19) |
 | [`toml_write 0.1.2`](https://crates.io/crates/toml_write/0.1.2) | MIT OR Apache-2.0 | [LICENSE-APACHE](#text-20), [LICENSE-MIT](#text-19) |
 | [`toml_writer 1.2.0+spec-1.1.0`](https://crates.io/crates/toml_writer/1.2.0+spec-1.1.0) | MIT OR Apache-2.0 | [LICENSE-APACHE](#text-18), [LICENSE-MIT](#text-19) |
-| [`tower 0.5.3`](https://crates.io/crates/tower/0.5.3) | MIT | [LICENSE](#text-272) |
-| [`tower-http 0.6.11`](https://crates.io/crates/tower-http/0.6.11) | MIT | [LICENSE](#text-273) |
-| [`tower-layer 0.3.3`](https://crates.io/crates/tower-layer/0.3.3) | MIT | [LICENSE](#text-272) |
-| [`tower-service 0.3.3`](https://crates.io/crates/tower-service/0.3.3) | MIT | [LICENSE](#text-272) |
-| [`tracing 0.1.44`](https://crates.io/crates/tracing/0.1.44) | MIT | [LICENSE](#text-274) |
-| [`tracing-attributes 0.1.32`](https://crates.io/crates/tracing-attributes/0.1.32) | MIT | [LICENSE](#text-274) |
-| [`tracing-core 0.1.37`](https://crates.io/crates/tracing-core/0.1.37) | MIT | [LICENSE](#text-274), [LICENSE](#text-252) |
-| [`tracing-log 0.2.0`](https://crates.io/crates/tracing-log/0.2.0) | MIT | [LICENSE](#text-274) |
-| [`tracing-subscriber 0.3.24`](https://crates.io/crates/tracing-subscriber/0.3.24) | MIT | [LICENSE](#text-274) |
-| [`try-lock 0.2.5`](https://crates.io/crates/try-lock/0.2.5) | MIT | [LICENSE](#text-275) |
+| [`tower 0.5.3`](https://crates.io/crates/tower/0.5.3) | MIT | [LICENSE](#text-273) |
+| [`tower-http 0.6.11`](https://crates.io/crates/tower-http/0.6.11) | MIT | [LICENSE](#text-274) |
+| [`tower-layer 0.3.3`](https://crates.io/crates/tower-layer/0.3.3) | MIT | [LICENSE](#text-273) |
+| [`tower-service 0.3.3`](https://crates.io/crates/tower-service/0.3.3) | MIT | [LICENSE](#text-273) |
+| [`tracing 0.1.44`](https://crates.io/crates/tracing/0.1.44) | MIT | [LICENSE](#text-275) |
+| [`tracing-attributes 0.1.32`](https://crates.io/crates/tracing-attributes/0.1.32) | MIT | [LICENSE](#text-275) |
+| [`tracing-core 0.1.37`](https://crates.io/crates/tracing-core/0.1.37) | MIT | [LICENSE](#text-275), [LICENSE](#text-252) |
+| [`tracing-log 0.2.0`](https://crates.io/crates/tracing-log/0.2.0) | MIT | [LICENSE](#text-275) |
+| [`tracing-subscriber 0.3.24`](https://crates.io/crates/tracing-subscriber/0.3.24) | MIT | [LICENSE](#text-275) |
+| [`try-lock 0.2.5`](https://crates.io/crates/try-lock/0.2.5) | MIT | [LICENSE](#text-276) |
 | [`ttf-parser 0.25.1`](https://crates.io/crates/ttf-parser/0.25.1) | MIT OR Apache-2.0 | [LICENSE-APACHE](#text-7), [LICENSE-MIT](#text-260) |
-| [`typenum 1.20.1`](https://crates.io/crates/typenum/1.20.1) | MIT OR Apache-2.0 | [LICENSE](#text-276), [LICENSE-APACHE](#text-277), [LICENSE-MIT](#text-278) |
-| [`ulid 3.0.0`](https://crates.io/crates/ulid/3.0.0) | MIT | [LICENSE](#text-279) |
-| [`unicode-bidi 0.3.18`](https://crates.io/crates/unicode-bidi/0.3.18) | MIT OR Apache-2.0 | [AUTHORS](#text-280), [COPYRIGHT](#text-281), [LICENSE-APACHE](#text-7), [LICENSE-MIT](#text-110) |
-| [`unicode-ident 1.0.27`](https://crates.io/crates/unicode-ident/1.0.27) | (MIT OR Apache-2.0) AND Unicode-3.0 | [LICENSE-APACHE](#text-21), [LICENSE-MIT](#text-3), [LICENSE-UNICODE](#text-282) |
-| [`unicode-script 0.5.9`](https://crates.io/crates/unicode-script/0.5.9) | MIT OR Apache-2.0 | [LICENSE-APACHE](#text-283), [LICENSE-MIT](#text-284) |
-| [`unicode-segmentation 1.14.0`](https://crates.io/crates/unicode-segmentation/1.14.0) | MIT OR Apache-2.0 | [COPYRIGHT](#text-285), [LICENSE-APACHE](#text-7), [LICENSE-MIT](#text-110) |
+| [`typenum 1.20.1`](https://crates.io/crates/typenum/1.20.1) | MIT OR Apache-2.0 | [LICENSE](#text-277), [LICENSE-APACHE](#text-278), [LICENSE-MIT](#text-279) |
+| [`ulid 3.0.0`](https://crates.io/crates/ulid/3.0.0) | MIT | [LICENSE](#text-280) |
+| [`unicode-bidi 0.3.18`](https://crates.io/crates/unicode-bidi/0.3.18) | MIT OR Apache-2.0 | [AUTHORS](#text-281), [COPYRIGHT](#text-282), [LICENSE-APACHE](#text-7), [LICENSE-MIT](#text-110) |
+| [`unicode-ident 1.0.27`](https://crates.io/crates/unicode-ident/1.0.27) | (MIT OR Apache-2.0) AND Unicode-3.0 | [LICENSE-APACHE](#text-21), [LICENSE-MIT](#text-3), [LICENSE-UNICODE](#text-283) |
+| [`unicode-script 0.5.9`](https://crates.io/crates/unicode-script/0.5.9) | MIT OR Apache-2.0 | [LICENSE-APACHE](#text-284), [LICENSE-MIT](#text-285) |
+| [`unicode-segmentation 1.14.0`](https://crates.io/crates/unicode-segmentation/1.14.0) | MIT OR Apache-2.0 | [COPYRIGHT](#text-286), [LICENSE-APACHE](#text-7), [LICENSE-MIT](#text-110) |
 | [`unicode-vo 0.1.0`](https://crates.io/crates/unicode-vo/0.1.0) | MIT/Apache-2.0 | [LICENSE-APACHE](#text-7), [LICENSE-MIT](#text-245) |
-| [`unicode-xid 0.2.6`](https://crates.io/crates/unicode-xid/0.2.6) | MIT OR Apache-2.0 | [COPYRIGHT](#text-285), [LICENSE-APACHE](#text-7), [LICENSE-MIT](#text-110) |
-| [`universal-hash 0.6.1`](https://crates.io/crates/universal-hash/0.6.1) | MIT OR Apache-2.0 | [LICENSE-APACHE](#text-11), [LICENSE-MIT](#text-286) |
-| [`untrusted 0.9.0`](https://crates.io/crates/untrusted/0.9.0) | ISC | [LICENSE.txt](#text-287) |
+| [`unicode-xid 0.2.6`](https://crates.io/crates/unicode-xid/0.2.6) | MIT OR Apache-2.0 | [COPYRIGHT](#text-286), [LICENSE-APACHE](#text-7), [LICENSE-MIT](#text-110) |
+| [`universal-hash 0.6.1`](https://crates.io/crates/universal-hash/0.6.1) | MIT OR Apache-2.0 | [LICENSE-APACHE](#text-11), [LICENSE-MIT](#text-287) |
+| [`untrusted 0.9.0`](https://crates.io/crates/untrusted/0.9.0) | ISC | [LICENSE.txt](#text-288) |
 | [`url 2.5.9`](https://crates.io/crates/url/2.5.9) | MIT OR Apache-2.0 | [LICENSE-APACHE](#text-7), [LICENSE-MIT](#text-69) |
 | [`usvg 0.49.0`](https://crates.io/crates/usvg/0.49.0) | Apache-2.0 OR MIT | [LICENSE-APACHE](#text-88), [LICENSE-MIT](#text-212) |
-| [`utf8_iter 1.1.0`](https://crates.io/crates/utf8_iter/1.1.0) | Apache-2.0 OR MIT | [COPYRIGHT](#text-288), [LICENSE-APACHE](#text-4), [LICENSE-MIT](#text-289) |
-| [`utf8parse 0.2.2`](https://crates.io/crates/utf8parse/0.2.2) | Apache-2.0 OR MIT | [LICENSE-APACHE](#text-21), [LICENSE-MIT](#text-290) |
-| [`utf_types 1.0.0`](https://crates.io/crates/utf_types/1.0.0) | Apache-2.0 OR MIT | [COPYRIGHT](#text-291), [LICENSE-APACHE](#text-4), [LICENSE-MIT](#text-289) |
-| [`uuid 1.29.3`](https://crates.io/crates/uuid/1.29.3) | Apache-2.0 OR MIT | [LICENSE-APACHE](#text-7), [LICENSE-MIT](#text-292) |
-| [`version_check 0.9.5`](https://crates.io/crates/version_check/0.9.5) | MIT/Apache-2.0 | [LICENSE-APACHE](#text-7), [LICENSE-MIT](#text-293) |
+| [`utf8_iter 1.1.0`](https://crates.io/crates/utf8_iter/1.1.0) | Apache-2.0 OR MIT | [COPYRIGHT](#text-289), [LICENSE-APACHE](#text-4), [LICENSE-MIT](#text-290) |
+| [`utf8parse 0.2.2`](https://crates.io/crates/utf8parse/0.2.2) | Apache-2.0 OR MIT | [LICENSE-APACHE](#text-21), [LICENSE-MIT](#text-291) |
+| [`utf_types 1.0.0`](https://crates.io/crates/utf_types/1.0.0) | Apache-2.0 OR MIT | [COPYRIGHT](#text-292), [LICENSE-APACHE](#text-4), [LICENSE-MIT](#text-290) |
+| [`uuid 1.29.3`](https://crates.io/crates/uuid/1.29.3) | Apache-2.0 OR MIT | [LICENSE-APACHE](#text-7), [LICENSE-MIT](#text-293) |
+| [`version_check 0.9.5`](https://crates.io/crates/version_check/0.9.5) | MIT/Apache-2.0 | [LICENSE-APACHE](#text-7), [LICENSE-MIT](#text-294) |
 | [`vst3 0.3.0`](https://crates.io/crates/vst3/0.3.0) | MIT OR Apache-2.0 | [LICENSE-APACHE](#text-88), [LICENSE-MIT](#text-3) |
 | [`waker-fn 1.2.0`](https://crates.io/crates/waker-fn/1.2.0) | Apache-2.0 OR MIT | [LICENSE-APACHE](#text-7), [LICENSE-MIT](#text-3) |
 | [`walkdir 2.5.1`](https://crates.io/crates/walkdir/2.5.1) | Unlicense/MIT | [COPYING](#text-15), [LICENSE-MIT](#text-16), [UNLICENSE](#text-17) |
-| [`want 0.3.2`](https://crates.io/crates/want/0.3.2) | MIT | [LICENSE](#text-294) |
-| [`web-time 1.1.0`](https://crates.io/crates/web-time/1.1.0) | MIT OR Apache-2.0 | [LICENSE-APACHE](#text-295), [LICENSE-MIT](#text-296) |
-| [`webpki-roots 1.0.12`](https://crates.io/crates/webpki-roots/1.0.12) | CDLA-Permissive-2.0 | [LICENSE](#text-297) |
-| [`weezl 0.1.12`](https://crates.io/crates/weezl/0.1.12) | MIT OR Apache-2.0 | [LICENSE-APACHE](#text-7), [LICENSE-MIT](#text-298) |
-| [`winnow 0.7.15`](https://crates.io/crates/winnow/0.7.15) | MIT | [LICENSE-MIT](#text-299) |
-| [`winnow 1.0.5`](https://crates.io/crates/winnow/1.0.5) | MIT | [LICENSE-MIT](#text-299) |
+| [`want 0.3.2`](https://crates.io/crates/want/0.3.2) | MIT | [LICENSE](#text-295) |
+| [`web-time 1.1.0`](https://crates.io/crates/web-time/1.1.0) | MIT OR Apache-2.0 | [LICENSE-APACHE](#text-296), [LICENSE-MIT](#text-297) |
+| [`webpki-roots 1.0.12`](https://crates.io/crates/webpki-roots/1.0.12) | CDLA-Permissive-2.0 | [LICENSE](#text-298) |
+| [`weezl 0.1.12`](https://crates.io/crates/weezl/0.1.12) | MIT OR Apache-2.0 | [LICENSE-APACHE](#text-7), [LICENSE-MIT](#text-299) |
+| [`winnow 0.7.15`](https://crates.io/crates/winnow/0.7.15) | MIT | [LICENSE-MIT](#text-300) |
+| [`winnow 1.0.5`](https://crates.io/crates/winnow/1.0.5) | MIT | [LICENSE-MIT](#text-300) |
 | [`writeable 0.6.4`](https://crates.io/crates/writeable/0.6.4) | Unicode-3.0 | [LICENSE](#text-128) |
 | [`x509-parser 0.18.1`](https://crates.io/crates/x509-parser/0.18.1) | MIT OR Apache-2.0 | [LICENSE-APACHE](#text-7), [LICENSE-MIT](#text-25) |
-| [`xmlwriter 0.1.0`](https://crates.io/crates/xmlwriter/0.1.0) | MIT | [LICENSE](#text-300) |
-| [`yasna 0.6.0`](https://crates.io/crates/yasna/0.6.0) | MIT OR Apache-2.0 | [LICENSE-APACHE](#text-7), [LICENSE-MIT](#text-301) |
+| [`xmlwriter 0.1.0`](https://crates.io/crates/xmlwriter/0.1.0) | MIT | [LICENSE](#text-301) |
+| [`yasna 0.6.0`](https://crates.io/crates/yasna/0.6.0) | MIT OR Apache-2.0 | [LICENSE-APACHE](#text-7), [LICENSE-MIT](#text-302) |
 | [`yoke 0.8.4`](https://crates.io/crates/yoke/0.8.4) | Unicode-3.0 | [LICENSE](#text-128) |
 | [`yoke-derive 0.8.4`](https://crates.io/crates/yoke-derive/0.8.4) | Unicode-3.0 | [LICENSE](#text-128) |
 | [`zed-font-kit 0.3.0`](https://crates.io/crates/zed-font-kit/0.3.0) | MIT OR Apache-2.0 | [LICENSE-APACHE](#text-7), [LICENSE-MIT](#text-3) |
-| [`zerocopy 0.8.66`](https://crates.io/crates/zerocopy/0.8.66) | BSD-2-Clause OR Apache-2.0 OR MIT | [LICENSE-APACHE](#text-302), [LICENSE-BSD](#text-303), [LICENSE-MIT](#text-304) |
-| [`zerocopy-derive 0.8.66`](https://crates.io/crates/zerocopy-derive/0.8.66) | BSD-2-Clause OR Apache-2.0 OR MIT | [LICENSE-APACHE](#text-302), [LICENSE-BSD](#text-303), [LICENSE-MIT](#text-304) |
+| [`zerocopy 0.8.66`](https://crates.io/crates/zerocopy/0.8.66) | BSD-2-Clause OR Apache-2.0 OR MIT | [LICENSE-APACHE](#text-303), [LICENSE-BSD](#text-304), [LICENSE-MIT](#text-305) |
+| [`zerocopy-derive 0.8.66`](https://crates.io/crates/zerocopy-derive/0.8.66) | BSD-2-Clause OR Apache-2.0 OR MIT | [LICENSE-APACHE](#text-303), [LICENSE-BSD](#text-304), [LICENSE-MIT](#text-305) |
 | [`zerofrom 0.1.8`](https://crates.io/crates/zerofrom/0.1.8) | Unicode-3.0 | [LICENSE](#text-128) |
 | [`zerofrom-derive 0.1.8`](https://crates.io/crates/zerofrom-derive/0.1.8) | Unicode-3.0 | [LICENSE](#text-128) |
 | [`zeroize 1.9.2`](https://crates.io/crates/zeroize/1.9.2) | Apache-2.0 OR MIT | [LICENSE-APACHE](#text-4), [LICENSE-MIT](#text-140) |
@@ -598,9 +599,9 @@ derived from Tailscale under the BSD 3-Clause licence (LICENSE-BSD3).
 | [`zerovec 0.11.9`](https://crates.io/crates/zerovec/0.11.9) | Unicode-3.0 | [LICENSE](#text-128) |
 | [`zerovec-derive 0.11.7`](https://crates.io/crates/zerovec-derive/0.11.7) | Unicode-3.0 | [LICENSE](#text-128) |
 | [`zmij 1.0.23`](https://crates.io/crates/zmij/1.0.23) | MIT | [LICENSE-MIT](#text-3) |
-| [`zune-core 0.5.4`](https://crates.io/crates/zune-core/0.5.4) | MIT OR Apache-2.0 OR Zlib | [LICENSE-APACHE](#text-4), [LICENSE-MIT](#text-305), [LICENSE-ZLIB](#text-306) |
-| [`zune-inflate 0.2.54`](https://crates.io/crates/zune-inflate/0.2.54) | MIT OR Apache-2.0 OR Zlib | Standard texts, [Source notices](#text-307), [MIT](#text-3), [Apache-2.0](#text-4), [Zlib](#text-78) |
-| [`zune-jpeg 0.5.15`](https://crates.io/crates/zune-jpeg/0.5.15) | MIT OR Apache-2.0 OR Zlib | [LICENSE-APACHE](#text-4), [LICENSE-MIT](#text-305), [LICENSE-ZLIB](#text-306) |
+| [`zune-core 0.5.4`](https://crates.io/crates/zune-core/0.5.4) | MIT OR Apache-2.0 OR Zlib | [LICENSE-APACHE](#text-4), [LICENSE-MIT](#text-306), [LICENSE-ZLIB](#text-307) |
+| [`zune-inflate 0.2.54`](https://crates.io/crates/zune-inflate/0.2.54) | MIT OR Apache-2.0 OR Zlib | Standard texts, [Source notices](#text-308), [MIT](#text-3), [Apache-2.0](#text-4), [Zlib](#text-78) |
+| [`zune-jpeg 0.5.15`](https://crates.io/crates/zune-jpeg/0.5.15) | MIT OR Apache-2.0 OR Zlib | [LICENSE-APACHE](#text-4), [LICENSE-MIT](#text-306), [LICENSE-ZLIB](#text-307) |
 
 ### Text 1
 
@@ -15676,37 +15677,33 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 ### Text 262
 
 ````text
-Copyright (c) 2024 Mullvad VPN AB
+MIT License
 
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
+Copyright (c) 2021 1Password
 
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ````
 
 ### Text 263
 
 ````text
-Copyright (c) 2015 Steven Allen
+Copyright (c) 2024 Mullvad VPN AB
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -15736,6 +15733,36 @@ DEALINGS IN THE SOFTWARE.
 ### Text 264
 
 ````text
+Copyright (c) 2015 Steven Allen
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+````
+
+### Text 265
+
+````text
 MIT License
 
 Copyright (c) 2018 PistonDevelopers
@@ -15759,7 +15786,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ````
 
-### Text 265
+### Text 266
 
 ````text
 Copyright (c) Jacob Pratt et al.
@@ -15783,7 +15810,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ````
 
-### Text 266
+### Text 267
 
 ````text
 Copyright (c) 2011 Google Inc. All rights reserved.
@@ -15818,7 +15845,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ````
 
-### Text 267
+### Text 268
 
 ````text
 MIT License
@@ -15844,7 +15871,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ````
 
-### Text 268
+### Text 269
 
 ````text
 MIT License
@@ -15871,7 +15898,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ````
 
-### Text 269
+### Text 270
 
 ````text
                               Apache License
@@ -16077,7 +16104,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ````
 
-### Text 270
+### Text 271
 
 ````text
 Copyright (c) 2017 quininer kel
@@ -16107,7 +16134,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ````
 
-### Text 271
+### Text 272
 
 ````text
 Copyright (c) 2021 Jens Reidel
@@ -16131,7 +16158,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ````
 
-### Text 272
+### Text 273
 
 ````text
 Copyright (c) 2019 Tower Contributors
@@ -16161,7 +16188,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ````
 
-### Text 273
+### Text 274
 
 ````text
 Copyright (c) 2019-2021 Tower Contributors
@@ -16191,7 +16218,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ````
 
-### Text 274
+### Text 275
 
 ````text
 Copyright (c) 2019 Tokio Contributors
@@ -16221,7 +16248,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ````
 
-### Text 275
+### Text 276
 
 ````text
 Copyright (c) 2018-2023 Sean McArthur
@@ -16246,13 +16273,13 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ````
 
-### Text 276
+### Text 277
 
 ````text
 MIT OR Apache-2.0
 ````
 
-### Text 277
+### Text 278
 
 ````text
                               Apache License
@@ -16458,7 +16485,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ````
 
-### Text 278
+### Text 279
 
 ````text
 The MIT License (MIT)
@@ -16484,7 +16511,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ````
 
-### Text 279
+### Text 280
 
 ````text
 MIT License
@@ -16510,7 +16537,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ````
 
-### Text 280
+### Text 281
 
 ````text
 This software was written by the following people:
@@ -16519,7 +16546,7 @@ Matt Brubeck <mbrubeck@limpet.net>
 Behnam Esfahbod <behnam@zwnj.org>
 ````
 
-### Text 281
+### Text 282
 
 ````text
 This project is copyright 2015, The Servo Project Developers (given in the
@@ -16532,7 +16559,7 @@ carrying such notice may not be copied, modified, or distributed except
 according to those terms.
 ````
 
-### Text 282
+### Text 283
 
 ````text
 UNICODE LICENSE V3
@@ -16576,7 +16603,7 @@ dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 ````
 
-### Text 283
+### Text 284
 
 ````text
                               Apache License
@@ -16782,7 +16809,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ````
 
-### Text 284
+### Text 285
 
 ````text
 MIT License
@@ -16814,7 +16841,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ````
 
-### Text 285
+### Text 286
 
 ````text
 Licensed under the Apache License, Version 2.0
@@ -16826,7 +16853,7 @@ notice may not be copied, modified, or distributed except
 according to those terms.
 ````
 
-### Text 286
+### Text 287
 
 ````text
 Copyright (c) 2019-2025 RustCrypto Developers
@@ -16856,7 +16883,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ````
 
-### Text 287
+### Text 288
 
 ````text
 // Copyright 2015-2016 Brian Smith.
@@ -16874,7 +16901,7 @@ DEALINGS IN THE SOFTWARE.
 // OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ````
 
-### Text 288
+### Text 289
 
 ````text
 Copyright Mozilla Foundation
@@ -16921,40 +16948,10 @@ licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
 <LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
 ````
 
-### Text 289
-
-````text
-Copyright Mozilla Foundation
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-````
-
 ### Text 290
 
 ````text
-Copyright (c) 2016 Joe Wilm
+Copyright Mozilla Foundation
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -16984,6 +16981,36 @@ DEALINGS IN THE SOFTWARE.
 ### Text 291
 
 ````text
+Copyright (c) 2016 Joe Wilm
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+````
+
+### Text 292
+
+````text
 Copyright Mozilla Foundation
 
 Licensed under the Apache License (Version 2.0), or the MIT license,
@@ -17006,7 +17033,7 @@ Test code is dedicated to the Public Domain when so designated (see
 the individual files for PD/CC0-dedicated sections).
 ````
 
-### Text 292
+### Text 293
 
 ````text
 Copyright (c) 2014 The Rust Project Developers
@@ -17037,7 +17064,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ````
 
-### Text 293
+### Text 294
 
 ````text
 The MIT License (MIT)
@@ -17061,7 +17088,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ````
 
-### Text 294
+### Text 295
 
 ````text
 Copyright (c) 2018-2019 Sean McArthur
@@ -17085,7 +17112,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ````
 
-### Text 295
+### Text 296
 
 ````text
                                  Apache License
@@ -17291,7 +17318,7 @@ THE SOFTWARE.
    limitations under the License.
 ````
 
-### Text 296
+### Text 297
 
 ````text
 MIT License
@@ -17317,7 +17344,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ````
 
-### Text 297
+### Text 298
 
 ````text
 # Community Data License Agreement - Permissive - Version 2.0
@@ -17383,7 +17410,7 @@ of Data, including for example machine learning models and models'
 insights.
 ````
 
-### Text 298
+### Text 299
 
 ````text
 The MIT License (MIT)
@@ -17409,7 +17436,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ````
 
-### Text 299
+### Text 300
 
 ````text
 Permission is hereby granted, free of charge, to any person obtaining
@@ -17432,7 +17459,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ````
 
-### Text 300
+### Text 301
 
 ````text
 The MIT License (MIT)
@@ -17458,7 +17485,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ````
 
-### Text 301
+### Text 302
 
 ````text
 Copyright (c) 2016 Masaki Hara
@@ -17470,7 +17497,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ````
 
-### Text 302
+### Text 303
 
 ````text
                                  Apache License
@@ -17676,7 +17703,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
    limitations under the License.
 ````
 
-### Text 303
+### Text 304
 
 ````text
 Copyright 2019 The Fuchsia Authors.
@@ -17705,7 +17732,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ````
 
-### Text 304
+### Text 305
 
 ````text
 Copyright 2023 The Fuchsia Authors
@@ -17735,7 +17762,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ````
 
-### Text 305
+### Text 306
 
 ````text
 MIT License
@@ -17761,7 +17788,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ````
 
-### Text 306
+### Text 307
 
 ````text
 zlib License
@@ -17785,7 +17812,7 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 ````
 
-### Text 307
+### Text 308
 
 ````text
 Copyright (c) 2023.

@@ -1,18 +1,22 @@
 //! What the parts of a session share, and the small public types.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::ops::RangeInclusive;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use moss_audio_engine::{Engine, TrackKey};
 use moss_media_files::Store;
 use moss_plugin_host::KeyPress;
 use moss_project_model::{
-    Automated, Dirty, Editor, FileHash, InputChannels, PersonId, Project, SlotId, Ticks, TrackId,
-    TrackKind,
+    Automated, ClipId, Dirty, EditError, Editor, FileHash, InputChannels, OverlappingAudio,
+    OverlappingMidi, PersonId, Project, SlotId, Ticks, TrackId, TrackKind,
 };
 
 use crate::{AutomationMode, Keyboards, PluginHost, Profile, SessionError, Transport};
+
+/// Where a project keeps recordings until they are complete.
+pub(crate) const UNFINISHED: &str = "unfinished";
 
 /// What a session needs that lives longer than one project.
 pub struct Setup {
@@ -61,10 +65,28 @@ pub struct Preferences {
     pub recording_delay: i32,
     /// Recorded notes snap to this grid. `None` keeps them as they were played.
     pub input_quantize: Option<Ticks>,
+    /// What recorded audio does where regions are already. A recording keeps to what was
+    /// chosen when it began.
+    pub overlapping_audio: OverlappingAudio,
+    /// The same for recorded notes.
+    pub overlapping_midi: OverlappingMidi,
+    /// Semitones between a key that is played and what sounds and is recorded, in
+    /// [`KEYBOARD_TRANSPOSE`]. See [`transposed`].
+    pub keyboard_transpose: i8,
+}
+
+/// What [`Preferences::keyboard_transpose`] can be.
+pub const KEYBOARD_TRANSPOSE: RangeInclusive<i8> = -24..=24;
+
+/// What sounds when `key` is played on a keyboard. `None` if there is no such note.
+pub fn transposed(key: u8, semitones: i8) -> Option<u8> {
+    key.checked_add_signed(semitones).filter(|key| *key < 128)
 }
 
 impl Preferences {
-    pub(crate) fn check_voice_volumes(&mut self) {
+    pub(crate) fn check_ranges(&mut self) {
+        let (least, most) = KEYBOARD_TRANSPOSE.into_inner();
+        self.keyboard_transpose = self.keyboard_transpose.clamp(least, most);
         self.voice_volumes.retain(|_, db| {
             if db.is_nan() || *db == 0.0 {
                 return false;
@@ -91,6 +113,9 @@ impl Default for Preferences {
             metronome_while_recording: true,
             recording_delay: 0,
             input_quantize: None,
+            overlapping_audio: OverlappingAudio::default(),
+            overlapping_midi: OverlappingMidi::default(),
+            keyboard_transpose: 0,
         }
     }
 }
@@ -103,10 +128,14 @@ pub struct Changed {
     pub project: Dirty,
     /// Playing, recording, cycle, metronome.
     pub transport: bool,
-    /// The selected track, solo, arm, the master volume.
+    /// The selected track, solo, arm, the master volume, and which tracks are frozen.
     pub tracks: bool,
+    /// The region gains being previewed have changed or the preview has ended.
+    pub region_gains: bool,
     /// The growing region has grown, has begun or is gone.
     pub recording: bool,
+    /// What has just got into the project from a recording that was stopped.
+    pub recorded: FinishedRecording,
     /// The set of keys held on local keyboards.
     pub held_keys: bool,
     /// Their peaks or their state.
@@ -119,14 +148,85 @@ pub struct Changed {
     pub jobs: bool,
     /// The connection, the people, or who leads when listening together.
     pub sharing: bool,
+    /// Whose press on Play Together has just brought me in. Never my own.
+    pub brought_in: Option<PersonId>,
     /// The output or the input, after a device was lost or came back.
     pub devices: bool,
-    /// Sentences for the user, about things that nobody asked for just now.
-    pub notices: Vec<String>,
+    /// For the user, about things that nobody asked for just now.
+    pub notices: Vec<Notice>,
     /// Keys that plugin windows have passed on. Carry out only allowed commands.
     pub keys: Vec<KeyPress>,
     /// Cmd-Q in a plugin window.
     pub wants_to_quit: bool,
+}
+
+/// Something to tell the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notice {
+    /// A whole sentence, or several.
+    pub text: String,
+    pub offer: Option<Offer>,
+}
+
+/// What a notice offers to do about it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Offer {
+    /// See [`Session::monitor_anyway`](crate::Session::monitor_anyway).
+    MonitorAnyway,
+    /// These tracks are frozen, and that is in the way.
+    Unfreeze(Vec<TrackId>),
+    /// All tracks that have changed since they were frozen.
+    FreezeAgain,
+}
+
+impl Notice {
+    pub fn offering(text: impl Into<String>, offer: Offer) -> Self {
+        Self {
+            text: text.into(),
+            offer: Some(offer),
+        }
+    }
+}
+
+impl From<SessionError> for Notice {
+    fn from(error: SessionError) -> Self {
+        let frozen = match &error {
+            SessionError::Edit(EditError::Frozen(tracks)) => Some(tracks),
+            _ => None,
+        };
+        Self {
+            text: error.to_string(),
+            offer: frozen.map(|tracks| Offer::Unfreeze(tracks.iter().map(|it| it.0).collect())),
+        }
+    }
+}
+
+impl From<EditError> for Notice {
+    fn from(error: EditError) -> Self {
+        SessionError::from(error).into()
+    }
+}
+
+macro_rules! from {
+    ($($text:ty),*) => { $(
+        impl From<$text> for Notice {
+            fn from(text: $text) -> Self {
+                Self { text: text.into(), offer: None }
+            }
+        }
+    )* };
+}
+
+from!(String, &String, &str);
+
+/// A recording that has just got into the project, unless it was thrown away or undone
+/// meanwhile, or comes from an earlier session.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FinishedRecording {
+    /// All that took part, also those on which nobody has played.
+    pub tracks: Vec<TrackId>,
+    /// Those that have it now, new ones and those that were there.
+    pub regions: Vec<ClipId>,
 }
 
 impl Changed {
@@ -181,6 +281,8 @@ pub enum JobKind {
     /// Turning notes into a file for the others.
     Rendering,
     Bouncing,
+    /// A track into the file that it plays from then on.
+    Freezing,
     Sending,
     Receiving,
 }
@@ -189,20 +291,37 @@ pub enum JobKind {
 pub(crate) struct Core {
     pub editor: Editor,
     pub engine: Engine,
+    pub preview: crate::sounds::Preview,
     /// There is no device, and no test may open one.
     pub is_offline: bool,
     /// The files of the project. Clone it for a thread.
     pub store: Store,
+    /// Where they are if the project is not on disk.
+    pub temporary: Option<PathBuf>,
     pub profile: Rc<Profile>,
     pub plugins: Rc<dyn PluginHost>,
     pub keyboards: Rc<Keyboards>,
     pub preferences: Preferences,
     pub note_rides: BTreeMap<TrackId, crate::sounds::RecordedAutomation>,
+    /// Tracks that are not frozen any more, but play their file until their plug-ins run.
+    /// The editor knows the frozen ones.
+    pub thawing: BTreeSet<TrackId>,
     pub transport: Transport,
+    pub audition: Option<crate::take_audition::TakeAudition>,
+    /// The tracks that play another take for it.
+    pub audition_tracks: BTreeSet<TrackId>,
+    /// When takes were heard from rest. Plug-in moves can arrive late, even after the
+    /// next one has begun.
+    pub private: Vec<std::ops::Range<u64>>,
     pub mix: Mix,
     /// Goes up whenever the playhead starts, stops or goes somewhere else by a
     /// command. At the end of the cycle it does not.
     pub jumps: u64,
+    /// Goes up whenever a playback begins somewhere by a command. A correction
+    /// that keeps a shared playback in step is none, other than for `jumps`.
+    pub starts: u64,
+    /// A key already down at Play begins here, even if the first tick comes late.
+    pub started_at: Ticks,
     /// Parts say here what is different; the next `tick` returns it.
     pub changed: Changed,
 }
@@ -218,9 +337,11 @@ pub(crate) struct Mix {
     pub armed_instruments: BTreeSet<TrackId>,
     /// Armed audio tracks. No two record from the same input.
     pub armed: BTreeSet<TrackId>,
-    /// The audio tracks that are being recorded. Their old regions are silent, as in
-    /// Logic, so that nobody sings along with themselves.
+    /// The audio tracks that are being recorded. Their old regions are silent
+    /// while the input takes their place.
     pub recorded: BTreeSet<TrackId>,
+    /// Only while recording, also when recording instruments alone.
+    pub punch: Option<(Ticks, Ticks)>,
     pub listening: BTreeSet<TrackId>,
     /// What the user has chosen. Ask [`Core::input_of`].
     pub inputs: BTreeMap<TrackId, InputChannels>,
@@ -321,10 +442,10 @@ impl Mix {
 impl Core {
     /// Tells the user something that they have not asked for. Once, if it is true of
     /// several tracks.
-    pub fn notice(&mut self, text: impl Into<String>) {
-        let text = text.into();
-        if !self.changed.notices.contains(&text) {
-            self.changed.notices.push(text);
+    pub fn notice(&mut self, notice: impl Into<Notice>) {
+        let notice = notice.into();
+        if !self.changed.notices.contains(&notice) {
+            self.changed.notices.push(notice);
         }
     }
 
@@ -332,7 +453,19 @@ impl Core {
     /// project is opened was interrupted.
     pub fn unfinished_folder(&self) -> Option<PathBuf> {
         let folder = self.editor.folder()?;
-        Some(folder.path().join("unfinished"))
+        Some(folder.path().join(UNFINISHED))
+    }
+
+    /// Where the project is, also one that nobody has saved yet.
+    pub fn place(&self) -> Option<&Path> {
+        let folder = self.editor.folder().map(|folder| folder.path());
+        folder.or(self.temporary.as_deref())
+    }
+
+    /// For the files of the tracks that are frozen in this alternative.
+    pub fn freeze_folder(&self) -> Option<PathBuf> {
+        let alternative = self.editor.alternative();
+        Some(crate::sounds::freeze::folder_in(self.place()?, alternative))
     }
 
     /// What an audio track records from.
@@ -352,6 +485,21 @@ impl Core {
         let inputs = self.mix.inputs.clone();
         let saved = folder.update_local(|local| local.inputs = inputs);
         saved.map_err(|error| SessionError::Io("The input could not be remembered. Check that the project folder is writable and try again", error))
+    }
+
+    /// Whether none of these tracks still plays the file from when it was frozen.
+    pub fn check_thawed(
+        &self,
+        tracks: impl IntoIterator<Item = TrackId>,
+    ) -> Result<(), SessionError> {
+        let mut tracks = tracks.into_iter().filter(|id| self.thawing.contains(id));
+        match tracks.next().and_then(|id| self.editor.project().track(id)) {
+            None => Ok(()),
+            Some(track) => Err(SessionError::Say(format!(
+                "“{}” is still being unfrozen. Try again in a moment.",
+                track.name
+            ))),
+        }
     }
 
     pub fn track_kind(&self, track: TrackId) -> Option<TrackKind> {

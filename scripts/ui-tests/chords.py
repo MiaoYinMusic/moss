@@ -5,9 +5,9 @@ scripts/ui-tests/run-two-windows.sh target/chords scripts/ui-tests/chords.py
 
 BEAT = 15_360
 BAR = 3 * BEAT
-# At 1600 x 960 and the opening zoom, a quarter note is 30 pixels wide.
+# At 1600 x 988 and the opening zoom, a quarter note is 30 pixels wide.
 LEFT, WIDTH = 475.5, 90
-BUTTON, TOGGLE, SECTIONS, TIME, CHORDS = 456, 110, 140, 249, 291
+BUTTON, TOGGLE, SECTIONS, TIME, CHORDS = 456, 138, 168, 277, 319
 VERSE = '"Verse"'
 CHORUS = '"Chorus" colour #5288d8'
 
@@ -51,7 +51,7 @@ def visible(player):
 
 
 print("1  Anna writes eight bars in G. Ben sees each chord.")
-both("size 1600,960", "wait-idle")
+both("size 1600,988", "wait-idle")
 anna.do("key cmd-,", "wait-idle", "window settings", "click #text-field", "key cmd-a",
         "type Anna", "key enter", "key cmd-w", "window main", f"click {BUTTON},{TOGGLE}", "wait-idle")
 visible(anna)

@@ -3,33 +3,48 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
+mod follow;
 mod regions;
+mod stretches;
+
 use super::{finite, title};
 use crate::change::MixEdit;
 use crate::project::value::Birth;
 use crate::{
-    Automated, ChangeId, ChangeKind, Curve, EditError, Editor, Field, MAX_TIME, PersonId, Point,
-    PointId, Ticks, TrackId,
+    Automated, Bend, ChangeId, ChangeKind, Curve, EditError, Editor, Field, MAX_TIME, Motion,
+    PersonId, Point, PointId, Ticks, TrackId,
 };
+pub use follow::{RegionAutomation, Standing};
 use regions::RegionLane;
+pub(super) use stretches::Stretch;
 
 /// Two values that are as near as this are the same for a curve.
 const SAME: f64 = 1e-9;
 
-/// The local history position when a gesture began. A partner's clock may
-/// be behind ours, so comparing timestamps would miss late arrivals.
+/// The newest change that was here when a gesture began. A partner's clock may
+/// be behind ours, so comparing timestamps would miss late arrivals. The log
+/// keeps the order of arrival, so this still holds after a restart.
 #[derive(Clone, Copy, Debug)]
-pub struct AutomationPass(usize);
+pub struct AutomationPass(pub Option<ChangeId>);
 
 impl AutomationPass {
-    fn concurrent(self, editor: &Editor, point: PointId) -> Option<ChangeId> {
+    /// Where the history goes on after it. If it is gone, nobody knows what was
+    /// here, so what others have written stays.
+    fn start(self, editor: &Editor) -> usize {
+        let place = self.0.and_then(|id| editor.history.place(id));
+        place.map_or(0, |place| place + 1)
+    }
+
+    fn concurrent(start: usize, editor: &Editor, point: PointId) -> Option<ChangeId> {
         // A partner can move or restore a point we created. Check every
         // current field, using its last write including Undo and Redo.
+        // A ride also bends the line that it cuts, whose point is not its own.
         let record = editor.document.record(point.0)?;
         record
             .entries()
+            .filter(|(field, _)| *field != Field::LINE_BEND)
             .filter_map(|(_, entry)| {
-                let change = editor.history.arrived_since(entry.stamp, self.0)?;
+                let change = editor.history.arrived_since(entry.stamp, start)?;
                 (change.author.person != editor.me()).then_some(change.id)
             })
             .max()
@@ -44,16 +59,16 @@ impl AutomationPass {
         range: &Range<Ticks>,
         points: impl Iterator<Item = Point> + Clone,
     ) -> Vec<Point> {
+        let start = self.start(editor);
         let overlapping: BTreeSet<_> = points
             .clone()
             .filter(|p| range.contains(&p.tick))
-            .filter_map(|p| self.concurrent(editor, p.id))
+            .filter_map(|p| Self::concurrent(start, editor, p.id))
             .collect();
         points
             .filter(|p| {
                 overlapping.is_empty()
-                    || self
-                        .concurrent(editor, p.id)
+                    || Self::concurrent(start, editor, p.id)
                         .is_none_or(|id| !overlapping.contains(&id))
             })
             .collect()
@@ -91,38 +106,94 @@ fn cut_count(range: &Range<Ticks>, ticks: impl Iterator<Item = Ticks>) -> usize 
 impl Editor {
     /// Keep this until the last pass of a continuous gesture.
     pub fn begin_automation(&self) -> AutomationPass {
-        AutomationPass(self.history.steps.len())
+        AutomationPass(self.history.steps.last().map(|step| step.change.id))
     }
 
-    /// Adds points to a curve, as times and values.
+    /// Adds points to a curve, as times and values. A bent line that they cut goes on
+    /// behind each of them.
     pub fn add_points(
         &mut self,
         of: Automated,
         points: &[(Ticks, f64)],
     ) -> Result<Vec<PointId>, EditError> {
-        let label = title("Add", points.len(), of.point());
+        let points: Vec<_> = points.iter().map(|&(t, value)| (t, value, None)).collect();
+        self.insert_points(of, &points)
+    }
+
+    /// Like [`Self::add_points`] for a course, which has its own lines from its first to
+    /// its last point.
+    pub fn add_course(
+        &mut self,
+        of: Automated,
+        points: &[(Ticks, f64, Bend)],
+    ) -> Result<Vec<PointId>, EditError> {
+        let last = points.iter().map(|p| p.0).max();
+        let own = |(tick, value, bend)| (tick, value, (Some(tick) != last).then_some(bend));
+        let points: Vec<_> = points.iter().copied().map(own).collect();
+        self.insert_points(of, &points)
+    }
+
+    fn insert_points(
+        &mut self,
+        of: Automated,
+        points: &[(Ticks, f64, Option<Bend>)],
+    ) -> Result<Vec<PointId>, EditError> {
+        let label = match of {
+            Automated::Tempo => title(points.len(), "Add Tempo Point", "Add {n} Tempo Points"),
+            _ => title(
+                points.len(),
+                "Add Automation Point",
+                "Add {n} Automation Points",
+            ),
+        };
         self.edit(ChangeKind::Edit, &label, |editor| {
             // A pasted course is like one that was drawn.
-            let ticks = points.iter().map(|(tick, _)| *tick);
+            let ticks = points.iter().map(|p| p.0);
             if let Some((first, last)) = ticks.clone().min().zip(ticks.max())
                 && first < last
             {
                 editor.note_mix(MixEdit::Ride(of, first..last.saturating_add(1)));
             }
             if let Some(lane) = editor.check_automated(of)? {
-                return points
-                    .iter()
-                    .map(|&(tick, value)| lane.add(editor, tick, value))
-                    .collect();
+                return lane.insert(editor, points);
             }
-            let points = points.iter();
+            let ticks = points.iter().map(|p| (p.0, p.2));
+            let bends = editor.cut_lines(&editor.project.points(of), of.motion(), ticks);
+            let points = points.iter().zip(bends);
             points
-                .map(|(tick, value)| editor.put_point(of, *tick, *value))
+                .map(|(p, bend)| editor.put_line(of, p.0, p.1, bend))
                 .collect()
         })
     }
 
-    /// Gives points the times and values that they have in `points`, and nothing
+    /// Cuts the lines of a curve at the times of new points. Returns the bends for these:
+    /// their own, or else that of what is behind the cut.
+    fn cut_lines(
+        &mut self,
+        list: &[Point],
+        motion: Motion,
+        new: impl Iterator<Item = (Ticks, Option<Bend>)> + Clone,
+    ) -> Vec<Bend> {
+        let curve = Curve::of(motion, list);
+        let ticks: BTreeSet<_> = new.clone().map(|(tick, _)| tick).collect();
+        let next = |tick: Ticks| {
+            let mut later = ticks.range(tick.saturating_add(1)..);
+            later.next().copied().unwrap_or(MAX_TIME)
+        };
+        for (i, point) in list.iter().enumerate() {
+            // The last one gets a line only now, which nobody has bent.
+            let end = list.get(i + 1).map(|next| next.tick);
+            let has_line = end.or(ticks.last().copied()) > Some(point.tick);
+            if let Some(curve) = curve.as_ref().filter(|_| has_line) {
+                self.bend_line(point, curve.bend_after(i, point.tick, next(point.tick)));
+            }
+        }
+        let rest = |tick| curve.as_ref().map(|c| c.bend_at(tick, next(tick)));
+        new.map(|(tick, own)| own.or_else(|| rest(tick)).unwrap_or_default())
+            .collect()
+    }
+
+    /// Gives points the times, values and bends that they have in `points`, and nothing
     /// else. Those that somebody else has just deleted are left out.
     pub fn change_points(
         &mut self,
@@ -138,11 +209,19 @@ impl Editor {
         })
     }
 
-    /// Moves points to the times and values in `points`, as people drag them.
+    /// Moves points to the times and values in `points`, as people drag them. They keep
+    /// the bends that they have there.
     /// Other points that the group passes on its way are deleted. Those between
     /// the moved ones stay.
     pub fn move_points(&mut self, of: Automated, points: &[Point]) -> Result<(), EditError> {
-        let label = title("Move", points.len(), of.point());
+        let label = match of {
+            Automated::Tempo => title(points.len(), "Move Tempo Point", "Move {n} Tempo Points"),
+            _ => title(
+                points.len(),
+                "Move Automation Point",
+                "Move {n} Automation Points",
+            ),
+        };
         self.edit(ChangeKind::Edit, &label, |editor| {
             if let Some(lane) = editor.check_automated(of)? {
                 return lane.change(editor, points, true, &label);
@@ -162,7 +241,14 @@ impl Editor {
     }
 
     pub fn delete_points(&mut self, of: Automated, ids: &[PointId]) -> Result<(), EditError> {
-        let label = title("Delete", ids.len(), of.point());
+        let label = match of {
+            Automated::Tempo => title(ids.len(), "Delete Tempo Point", "Delete {n} Tempo Points"),
+            _ => title(
+                ids.len(),
+                "Delete Automation Point",
+                "Delete {n} Automation Points",
+            ),
+        };
         self.edit(ChangeKind::Edit, &label, |editor| {
             if let Some(lane) = editor.check_automated(of)? {
                 return lane.delete(editor, ids);
@@ -225,15 +311,18 @@ impl Editor {
         })
     }
 
-    /// Keep the final value up to the next point strictly after the write.
-    pub fn write_automation_holding(
+    /// Like [`Self::write_automation`], with bent lines. If it holds, the final value stays
+    /// up to the next point strictly after the write.
+    pub fn write_lines(
         &mut self,
         of: Automated,
         range: Range<Ticks>,
-        points: &[(Ticks, f64)],
+        points: &[(Ticks, f64, Bend)],
         fixed: f64,
+        holds: bool,
     ) -> Result<(), EditError> {
-        self.write_course(self.begin_automation(), of, range, points, fixed, End::Hold)
+        let end = if holds { End::Hold } else { End::Return };
+        self.write_course(self.begin_automation(), of, range, points, fixed, end)
             .map(drop)
     }
 
@@ -261,7 +350,7 @@ impl Editor {
         points: &[(Ticks, f64)],
         fixed: f64,
     ) -> Result<(), EditError> {
-        self.write_course(pass, of, range, points, fixed, End::Return)
+        self.write_course(pass, of, range, &straight(points), fixed, End::Return)
             .map(drop)
     }
 
@@ -315,7 +404,8 @@ impl Editor {
             return Ok(None);
         };
         let end = last.0.saturating_add(return_time.max(1));
-        self.write_course(pass, of, first.0..end, points, fixed, End::Ride(last.0))
+        let ride = End::Ride(last.0);
+        self.write_course(pass, of, first.0..end, &straight(points), fixed, ride)
     }
 
     fn write_course(
@@ -323,7 +413,7 @@ impl Editor {
         pass: AutomationPass,
         of: Automated,
         range: Range<Ticks>,
-        points: &[(Ticks, f64)],
+        points: &[(Ticks, f64, Bend)],
         fixed: f64,
         end: End,
     ) -> Result<Option<PersonId>, EditError> {
@@ -337,12 +427,13 @@ impl Editor {
             }
             let fixed = of.limit(finite(fixed)?);
             let mut new: Vec<_> = points.to_vec();
-            new.sort_by_key(|(tick, _)| *tick);
-            for (tick, value) in &mut new {
+            new.sort_by_key(|p| p.0);
+            for (tick, value, bend) in &mut new {
                 if !range.contains(tick) {
                     return Err(EditError::OutOfRange("a point lies outside of the range"));
                 }
                 *value = of.limit(finite(*value)?);
+                check_bend(of.motion(), *bend)?;
             }
             editor.note_mix(MixEdit::Ride(of, range.clone()));
             if let Some(lane) = lane {
@@ -356,8 +447,9 @@ impl Editor {
             }
             let list = editor.project.points(of);
             let list = pass.before_write(editor, &range, list.iter().copied());
-            let old = Curve::new(of.motion(), list.iter().map(|p| (p.tick, p.value)));
+            let old = Curve::of(of.motion(), &list);
             let was = |tick: Ticks| old.as_ref().map_or(fixed, |curve| curve.at(tick as f64));
+            let bend = |from, to| (old.as_ref()).map_or(Bend::STRAIGHT, |c| c.bend_at(from, to));
             let (before, after) = (range.start - 1, range.end);
             let ends = [(before, was(before)), (after, was(after))];
             let is_there = |tick| list.iter().any(|point| point.tick == tick);
@@ -365,7 +457,7 @@ impl Editor {
             let has_later = list.iter().any(|point| point.tick > range.end);
             // The incoming side of a jump at the start belongs to what comes before,
             // unless the new course begins with a jump of its own.
-            let jumps = new.get(1).is_some_and(|(tick, _)| *tick == range.start);
+            let jumps = new.get(1).is_some_and(|p| p.0 == range.start);
             let incoming = list
                 .windows(2)
                 .find(|pair| pair.iter().all(|p| p.tick == range.start))
@@ -374,17 +466,25 @@ impl Editor {
             for point in list.iter().filter(|p| range.contains(&p.tick)) {
                 if Some(point.id) != incoming {
                     editor.put(point.id, Field::DELETED, true);
+                } else {
+                    // It had no line of its own, and gets one if the new course begins later.
+                    editor.bend_line(point, Bend::STRAIGHT);
                 }
             }
             let [(before, left), (after, right)] = ends;
-            let first = new.first().map_or(right, |(_, value)| *value);
+            // The line that is cut goes on behind the range.
+            let rest = bend(after, MAX_TIME);
+            if let Some(point) = list.iter().rfind(|p| p.tick <= before) {
+                editor.bend_line(point, bend(point.tick, before));
+            }
+            let first = new.first().map_or(right, |p| p.1);
             if before >= 0
                 && !is_there(before)
                 && (new.is_empty() || has_earlier || differs(left, first))
             {
                 editor.put_point(of, before, left)?;
             }
-            let last = new.last().map_or(left, |(_, value)| *value);
+            let last = new.last().map_or(left, |p| p.1);
             if matches!(end, End::Hold) {
                 for p in list.iter().filter(|p| p.tick == after) {
                     editor.put(p.id, Field::DELETED, true);
@@ -398,25 +498,30 @@ impl Editor {
             } else {
                 // Even one tick of interpolation can let several samples through
                 // before a silent range ends. Put both sides of a fader jump at
-                // the boundary. Only the outgoing side belongs to the next range.
-                let fader = matches!(end, End::Return) && of.motion() == crate::Motion::Fader;
+                // the boundary.
+                let returns = matches!(end, End::Return);
+                let fader = returns && of.motion() == crate::Motion::Fader;
                 let jump = fader && new.last().is_some_and(|p| p.0 == after - 1) && last != right;
-                let boundary = list.iter().filter(|p| p.tick == after);
-                if jump || fader && boundary.clone().count() > 1 {
+                let mut boundary: Vec<_> = list.iter().filter(|p| p.tick == after).collect();
+                if jump {
                     for point in boundary {
                         editor.put(point.id, Field::DELETED, true);
                     }
-                    if jump {
-                        editor.put_point(of, after, last)?;
+                    editor.put_point(of, after, last)?;
+                    editor.put_line(of, after, right, rest)?;
+                } else if returns && boundary.len() > 1 {
+                    // Only the outgoing side of a jump belongs to the next range.
+                    boundary.pop();
+                    for point in boundary {
+                        editor.put(point.id, Field::DELETED, true);
                     }
-                    editor.put_point(of, after, right)?;
                 } else if !is_there(after) && (new.is_empty() || has_later || differs(right, last))
                 {
-                    editor.put_point(of, after, right)?;
+                    editor.put_line(of, after, right, rest)?;
                 }
             }
-            for (tick, value) in new {
-                editor.put_point(of, tick, value)?;
+            for (tick, value, bend) in new {
+                editor.put_line(of, tick, value, bend)?;
             }
             Ok(None)
         })
@@ -444,14 +549,12 @@ impl Editor {
                     continue;
                 }
                 let points = editor.project.points(*of);
-                let course: Vec<_> = points.iter().map(|p| (p.tick, p.value)).collect();
-                let mut kept = of.thinned(&course, tolerance).into_iter().peekable();
-                // In order, so each point is either the next one to keep or goes.
-                let goes = points.iter().filter(|point| {
-                    let place = (point.tick, point.value);
-                    kept.next_if(|next| *next == place).is_none()
-                });
-                let mut goes: BTreeSet<_> = goes.map(|point| point.id).collect();
+                let mut goes = BTreeSet::new();
+                // A bent line keeps both of its ends.
+                for points in points.chunk_by(|a, _| a.bend.is_straight()) {
+                    let course: Vec<_> = points.iter().map(|p| (p.tick, p.value)).collect();
+                    goes.extend(left_out(points, of.thinned(&course, tolerance)));
+                }
                 if *of == Automated::Tempo {
                     for end in editor.project.ends_of_tempo_ramps() {
                         goes.remove(&end);
@@ -523,16 +626,37 @@ impl Editor {
         tick: Ticks,
         value: f64,
     ) -> Result<PointId, EditError> {
+        self.put_line(of, tick, value, Bend::STRAIGHT)
+    }
+
+    /// A point with the bend of the line to the next one.
+    pub(super) fn put_line(
+        &mut self,
+        of: Automated,
+        tick: Ticks,
+        value: f64,
+        bend: Bend,
+    ) -> Result<PointId, EditError> {
         check_tick(tick)?;
+        check_bend(of.motion(), bend)?;
         let value = of.limit(finite(value)?);
         let id = PointId(self.new_id());
         self.put(id, Field::BIRTH, Birth::Point { of, tick, value });
+        self.put(id, Field::LINE_BEND, bend);
         Ok(id)
+    }
+
+    /// What is no bend stays as it is until the line gets one.
+    pub(super) fn bend_line(&mut self, point: &Point, bend: Bend) {
+        if bend != point.bend {
+            self.put(point.id, Field::LINE_BEND, bend);
+        }
     }
 
     fn put_points(&mut self, of: Automated, points: &[Point]) -> Result<(), EditError> {
         for point in points {
             check_tick(point.tick)?;
+            check_bend(of.motion(), point.bend)?;
             let value = of.limit(finite(point.value)?);
             let Some(old) = crate::project::mixing::point(point.id, of, &self.document) else {
                 continue;
@@ -543,6 +667,7 @@ impl Editor {
             if value != old.value {
                 self.put(point.id, Field::AMOUNT, value);
             }
+            self.bend_line(&old, point.bend);
         }
         Ok(())
     }
@@ -556,24 +681,30 @@ impl Editor {
     /// Copies a curve, for a copy of what it moves.
     pub(super) fn copy_points(&mut self, from: Automated, to: Automated) -> Result<(), EditError> {
         for point in self.project.points(from).iter() {
-            self.put_point(to, point.tick, point.value)?;
+            self.put_line(to, point.tick, point.value, point.bend)?;
         }
         Ok(())
     }
 }
 
-impl Automated {
-    /// What one of its points is called in the history.
-    fn point(self) -> &'static str {
-        match self {
-            Self::Tempo => "Tempo Point",
-            _ => "Automation Point",
-        }
-    }
+fn straight(points: &[(Ticks, f64)]) -> Vec<(Ticks, f64, Bend)> {
+    let points = points.iter();
+    points
+        .map(|&(t, value)| (t, value, Bend::STRAIGHT))
+        .collect()
 }
 
 fn differs(a: f64, b: f64) -> bool {
     (a - b).abs() > SAME
+}
+
+pub(super) fn check_bend(motion: Motion, bend: Bend) -> Result<(), EditError> {
+    match motion == Motion::Step && !bend.is_straight() {
+        true => Err(EditError::WrongKind(
+            "this curve switches at its points and has no lines. Leave out the bend",
+        )),
+        false => Ok(()),
+    }
 }
 
 fn check_tick(tick: Ticks) -> Result<(), EditError> {
@@ -583,6 +714,23 @@ fn check_tick(tick: Ticks) -> Result<(), EditError> {
             "a point must lie between the start of the project and its longest time",
         )),
     }
+}
+
+/// The points that go when only the places `kept` of a row of straight lines stay. Of equal
+/// points the first stays, but at the end of the row the one that begins a bent line.
+pub(super) fn left_out(row: &[Point], mut kept: Vec<(Ticks, f64)>) -> Vec<PointId> {
+    let place = |point: &Point| (point.tick, point.value);
+    let is_kept = |end: &Point| !end.bend.is_straight() && kept.last() == Some(&place(end));
+    let mut points = row;
+    if let Some((_, others)) = row.split_last().filter(|(end, _)| is_kept(end)) {
+        points = others;
+        kept.pop();
+    }
+    let mut kept = kept.into_iter().peekable();
+    let gone = points
+        .iter()
+        .filter(|point| kept.next_if(|next| *next == place(point)).is_none());
+    gone.map(|point| point.id).collect()
 }
 
 pub(super) fn passed_points(list: &[Point], moved: &[Point]) -> BTreeSet<PointId> {

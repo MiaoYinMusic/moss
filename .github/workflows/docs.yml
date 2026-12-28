@@ -1,4 +1,5 @@
-# Both languages have the same documents and headings, and every link leads somewhere.
+# Both languages have the same documents and headings, and every link leads somewhere. Each marked
+# text of the window is in every language file.
 name: Documents
 
 on:
@@ -18,3 +19,4 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 scripts/check-docs.py --self-test && python3 scripts/check-docs.py
+      - run: python3 scripts/check-words.py --self-test && python3 scripts/check-words.py

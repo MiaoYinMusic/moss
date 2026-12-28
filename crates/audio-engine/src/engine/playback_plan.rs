@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use moss_project_model::{Bars, Curve, TempoMap, Ticks};
+use moss_project_model::{Bars, Choice, Curve, TempoMap, Ticks};
 
 use crate::processor::NoteKind;
 use crate::renderer::automation::{Timeline, TrackState};
@@ -70,6 +70,16 @@ impl PlanTrack {
     }
 }
 
+/// What is chosen for a region, and where it plays with its repetitions.
+#[derive(Clone, Copy, Debug)]
+pub struct PlanTake {
+    pub choice: Choice,
+    /// Whether its notes are in the plan. Otherwise it plays from a file.
+    pub is_live: bool,
+    pub start: Ticks,
+    pub end: Ticks,
+}
+
 #[derive(Clone, Debug)]
 pub struct PlanTrack {
     pub remotes: Arc<[RemoteFader]>,
@@ -80,6 +90,8 @@ pub struct PlanTrack {
     /// Its sounds run to their own end, however long a note is. Started late,
     /// one would be out of time, so playback from the middle leaves it out.
     pub is_one_shot: bool,
+    /// The chosen takes and comps of its regions.
+    pub performance: Arc<[PlanTake]>,
     /// The volume fader, as a factor.
     pub gain: f32,
     /// From -1.0, left, to 1.0, right.
@@ -99,6 +111,9 @@ pub struct PlanTrack {
     /// each place once. Places outside 1..=MAX_SLOTS are ignored, and only the
     /// first entry for a place counts.
     pub prints: Vec<PlanPrints>,
+    /// From the left tick up to the right, replace clips and prints with
+    /// the automatically monitored input (silence if there is none).
+    pub punch: Option<(Ticks, Ticks)>,
     /// The track that its signal goes into, before the effects there. `None`: it
     /// is heard.
     ///
@@ -186,6 +201,7 @@ impl Default for PlanTrack {
             key: 0,
             is_instrument: false,
             is_one_shot: false,
+            performance: [].into(),
             gain: 1.0,
             pan: 0.0,
             muted: false,
@@ -194,6 +210,7 @@ impl Default for PlanTrack {
             controls: [].into(),
             clips: [].into(),
             prints: Vec::new(),
+            punch: None,
             output: None,
             output_is_off: false,
             sends: [].into(),
@@ -294,6 +311,12 @@ impl Fade {
         self.cross != moss_project_model::FadeType::Out && self.frames > 0
     }
 
+    /// Whether the middle of a crossing lies at this edge. If it lies behind another cut,
+    /// only the rest of it is heard.
+    pub(crate) fn crosses_here(self) -> bool {
+        self.crossing() && !self.is_seam && self.beyond <= self.frames.div_ceil(2)
+    }
+
     pub fn over(frames: u32) -> Self {
         Self {
             frames,
@@ -383,6 +406,16 @@ pub(crate) struct Facts {
     pub cross_margin: i64,
 }
 
+pub(crate) fn cross_margin(clips: &[PlanClip]) -> i64 {
+    clips
+        .iter()
+        .flat_map(|c| [c.fade_in, c.fade_out])
+        .filter(|f| f.crossing())
+        .map(|f| i64::from(f.frames.div_ceil(2)))
+        .max()
+        .unwrap_or(0)
+}
+
 impl Facts {
     fn of(track: &PlanTrack) -> Self {
         let mut used = [false; CONTROLS];
@@ -392,14 +425,7 @@ impl Facts {
         let lengths = track.clips.iter().map(|clip| clip.end - clip.start);
         Self {
             controls_used: used.iter().filter(|used| **used).count(),
-            cross_margin: track
-                .clips
-                .iter()
-                .flat_map(|c| [c.fade_in, c.fade_out])
-                .filter(|f| f.crossing())
-                .map(|f| i64::from(f.frames.div_ceil(2)))
-                .max()
-                .unwrap_or(0),
+            cross_margin: cross_margin(&track.clips),
             longest_clip: lengths.max().unwrap_or(0),
         }
     }

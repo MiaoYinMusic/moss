@@ -253,6 +253,45 @@ fn a_call_goes_on_at_another_output() {
 }
 
 #[test]
+fn seeking_to_the_same_tick_separates_what_was_heard() {
+    let mut engine = Engine::offline(Plan::default(), RATE);
+    engine.play();
+    engine.advance(millis(100));
+    let mut times = Vec::new();
+    for _ in 0..2 {
+        times.push(engine.host_time());
+        engine.advance(millis(32));
+        engine.seek(engine.playhead().round() as Ticks);
+        engine.advance(millis(20));
+    }
+    times.push(engine.host_time());
+    let heard: Vec<_> = (times.into_iter())
+        .map(|time| engine.heard_at(time).unwrap())
+        .collect();
+    assert!(heard.iter().all(|heard| heard.playing));
+    assert!(heard.is_sorted_by(|a, b| a.seeks < b.seeks));
+    assert_eq!(heard[2].seeks, engine.seeks());
+}
+
+#[test]
+fn a_seek_goes_on_in_the_pass_that_is_heard_but_a_start_after_a_stop_does_not() {
+    let mut engine = Engine::offline(Plan::default(), RATE);
+    engine.set_loop(Some((0, BEAT)));
+    engine.play();
+    // Two beats per second.
+    engine.advance(millis(1_250));
+    engine.seek(0);
+    assert_eq!(engine.playhead_and_pass(), (0., 2));
+    engine.stop();
+    engine.seek(0);
+    engine.play();
+    // Nothing of it is rendered yet, and the third pass is still heard.
+    assert_eq!(engine.playhead_and_pass(), (0., 0));
+    engine.advance(millis(750));
+    assert_eq!(engine.playhead_and_pass().1, 1);
+}
+
+#[test]
 fn the_playhead_shows_the_count_in_and_then_the_destination_of_a_seek() {
     let mut engine = Engine::offline(Plan::default(), RATE);
     let beats = |engine: &Engine| engine.playhead() / BEAT as f64;
@@ -298,6 +337,18 @@ fn muting_silences_the_speakers_but_not_the_meters() {
 }
 
 /// Opens the real output, muted. Run it with
+/// Windows tells the latency of an output only once it plays.
+#[test]
+fn the_latency_that_the_callback_measures_is_that_of_the_output() {
+    let mut engine = Engine::offline(song(&[1]), 48_000.0);
+    // Micros, and what is known then.
+    for (measured, known) in [(0, 0), (3_000, 3_000), (32_000, 32_000), (32_900, 32_000)] {
+        engine.shared.heard_after.store(measured * 1_000, Relaxed);
+        assert!(engine.poll().is_empty());
+        assert_eq!(engine.output().latency, Duration::from_micros(known));
+    }
+}
+
 /// `cargo test -p moss-audio-engine -- --ignored --nocapture real_output`.
 #[test]
 #[ignore = "needs a sound card"]

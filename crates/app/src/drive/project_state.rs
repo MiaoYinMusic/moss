@@ -4,8 +4,8 @@
 use std::fmt::Write;
 
 use gpui::App;
-use moss_project_model::{Automated, MIN_VOLUME_DB, Project, Track, TrackId};
-use moss_project_session::{AutomationMode, Session, SharingStatus};
+use moss_project_model::{Automated, MIN_VOLUME_DB, Project, Track, TrackId, TrackKind};
+use moss_project_session::{AutomationMode, CallStatus, Session, SharingStatus, SlotStatus};
 
 use crate::application;
 use crate::project_window::workspace::Workspace;
@@ -35,7 +35,7 @@ pub fn read(cx: &mut App) -> String {
         );
         let _ = writeln!(out, "dropouts {}", shell.meters.underruns);
         for (track, _) in shell.timeline.read(cx).global_rows() {
-            let _ = writeln!(out, "global {}", track.name());
+            let _ = writeln!(out, "global {}", track.name().0);
         }
         if shell.timeline.read(cx).files.is_some() {
             let _ = window.update(cx, |shell, window, cx| {
@@ -61,6 +61,10 @@ pub fn read(cx: &mut App) -> String {
 fn write_all(out: &mut String, w: &Workspace, include_invite: bool) -> std::fmt::Result {
     let (session, project) = (w.session(), w.project());
     writeln!(out, "project {:?}", project.name())?;
+    let editor = session.editor();
+    if editor.alternatives().len() > 1 {
+        writeln!(out, "alternative {}", editor.alternative_name())?;
+    }
     let signatures = project.bars().signatures();
     let signatures: Vec<_> = signatures
         .map(|(tick, signature)| format!("{signature}@{tick}"))
@@ -163,7 +167,13 @@ fn write_track(
     for of in project.automated(track.id) {
         let points = project.points(of);
         let points = points.iter();
-        let points = points.map(|it| format!("{} {}", it.tick, session.text_of(of, it.value)));
+        let points = points.map(|it| {
+            let bend = match it.bend.is_straight() {
+                true => String::new(),
+                false => format!(" bend {:+.0} %", it.bend.get() * 100.0),
+            };
+            format!("{} {}{bend}", it.tick, session.text_of(of, it.value))
+        });
         let points: Vec<_> = points.collect();
         let name = session.name_of(of).unwrap_or_default();
         writeln!(out, "  curve {name:?} {}", points.join(", "))?;
@@ -223,7 +233,12 @@ fn write_track(
         } else {
             ""
         };
-        writeln!(out, "    here {:?}{window}", state.status)?;
+        // On a busy Mac the sound of a plug-in that is ready can be late. No story waits for that.
+        let (status, late) = match state.status {
+            SlotStatus::Late => (SlotStatus::Ready, ", late"),
+            status => (status, ""),
+        };
+        writeln!(out, "    here {status:?}{window}{late}")?;
     }
     let mut clips: Vec<_> = project.clips_on(track.id).collect();
     clips.sort_by_key(|clip| (clip.start, clip.id));
@@ -308,7 +323,13 @@ fn write_track(
             writeln!(out, "    plays {:?}", folder.name_of(chosen.choice))?;
             for take in &folder.takes {
                 let (name, start, end) = (&take.name, take.start, take.end);
-                writeln!(out, "    take {name:?} {start}..{end}")?;
+                match folder.kind {
+                    TrackKind::Instrument => {
+                        let count = project.notes(take.source).len();
+                        writeln!(out, "    take {name:?} with {count} notes")?;
+                    }
+                    _ => writeln!(out, "    take {name:?} {start}..{end}")?,
+                }
             }
             for section in project.sections(clip) {
                 let take = section.take.and_then(|id| folder.take(id));
@@ -339,6 +360,16 @@ fn write_transport(out: &mut String, w: &Workspace) -> std::fmt::Result {
         transport.metronome,
         session.master_volume(),
     )?;
+    if let Some(range) = transport.punch {
+        writeln!(out, "punch {range:?} on {}", transport.punch_is_on)?;
+    }
+    if let Some(a) = session.auditioned_take()
+        && let Some(clip) = project.clip(a.clip)
+        && let Some(take) = project.takes_of(clip).and_then(|f| f.take(a.take))
+    {
+        let state = if a.is_playing { "playing" } else { "preparing" };
+        writeln!(out, "audition {:?} {state} at {}", take.name, a.range.0)?;
+    }
     let name = |id| project.track(id).map(|track: &Track| track.name.as_str());
     for track in project.strips_in_order() {
         let local = session.track_state(track.id);
@@ -393,7 +424,8 @@ fn write_people(out: &mut String, session: &Session, include_invite: bool) -> st
         (follow.leader).and_then(|id| Some(session.project().person(id)?.name.as_str()))
     )?;
     let call = session.call();
-    if call.status != moss_project_session::CallStatus::NotShared {
+    // On one Mac only, there is no call to show.
+    if !matches!(call.status, CallStatus::NotShared | CallStatus::OnlyHere) {
         let microphone = if call.microphone { "on" } else { "off" };
         writeln!(out, "call {:?} microphone {microphone}", call.status)?;
     }

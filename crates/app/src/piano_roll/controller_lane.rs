@@ -8,7 +8,8 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use moss_project_model::{Control, ControlId, ControlKind, NewControl, passed_controls};
+use moss_project_model::{Control, ControlId, ControlKind, Hold, NewControl, passed_controls};
+use moss_ui_kit::words::Text;
 
 use super::controllers::{self, PEDAL};
 use super::pedal::{self, Edge, Press};
@@ -39,7 +40,7 @@ pub enum ControlEdit {
     /// See [`Editor::draw_controls`](moss_project_model::Editor::draw_controls).
     Draw {
         range: Range<Ticks>,
-        steps: Vec<(Ticks, f64)>,
+        steps: Vec<(Ticks, f64, Hold)>,
     },
     /// `up` lets go of a pedal that was pressed before the region began.
     Delete {
@@ -61,9 +62,11 @@ impl ControlEdit {
     ) -> Vec<Control> {
         let new = |tick, amount| Control {
             id: ControlId::from_raw(0),
+            hold: Default::default(),
             tick,
             kind,
             amount,
+            bend: Default::default(),
         };
         let mut all = list.to_vec();
         match self {
@@ -318,11 +321,12 @@ impl PianoRoll {
 
     pub(super) fn emit_controls(
         &self,
-        verb: &'static str,
+        verb: Text,
         kind: ControlKind,
         edit: ControlEdit,
         cx: &mut Context<Self>,
     ) {
+        let verb = verb.0;
         cx.emit(RollEvent::Controls { verb, kind, edit });
     }
 
@@ -560,9 +564,11 @@ impl PianoRoll {
                 };
                 let from = Control {
                     id: ControlId::from_raw(0),
+                    hold: Default::default(),
                     tick,
                     kind,
                     amount: amount?,
+                    bend: Default::default(),
                 };
                 self.strip.selected.clear();
                 return Some(StripDrag::New { from, now: from });
@@ -683,10 +689,7 @@ impl PianoRoll {
             }
             StripDrag::Band { before } => {
                 let mut selected = before.clone();
-                let band = Rect::from_corners(
-                    point(pressed.x.min(to.x), pressed.y.min(to.y)),
-                    point(pressed.x.max(to.x), pressed.y.max(to.y)),
-                );
+                let band = widgets::area_between(pressed, to);
                 let is_inside = |c: &&Control| {
                     let at = point(self.strip_x(c.tick), self.strip_y(kind, c.amount));
                     band.dilate(px(2.0)).contains(&at)
@@ -777,12 +780,7 @@ impl PianoRoll {
     // ---- what becomes of it ----------------------------------------------
 
     /// What the strip does if the button is released now.
-    fn edit_of(&self, kind: ControlKind, drag: &StripDrag) -> Option<(&'static str, ControlEdit)> {
-        let new = |c: &Control| NewControl {
-            tick: c.tick,
-            kind,
-            amount: c.amount,
-        };
+    fn edit_of(&self, kind: ControlKind, drag: &StripDrag) -> Option<(Text, ControlEdit)> {
         Some(match drag {
             StripDrag::Events { later: 0, up, .. } if *up == 0.0 => return None,
             StripDrag::Events {
@@ -802,26 +800,31 @@ impl PianoRoll {
                 });
                 let moved: Vec<_> = moved.collect();
                 match (copy, *up == 0.0) {
-                    (true, _) => ("Copy", ControlEdit::Add(moved.iter().map(new).collect())),
-                    (false, true) => ("Move", ControlEdit::Place(moved)),
-                    (false, false) => ("Change", ControlEdit::Place(moved)),
+                    (true, _) => (
+                        n!("Copy"),
+                        ControlEdit::Add(moved.iter().map(NewControl::from).collect()),
+                    ),
+                    (false, true) => (n!("Move"), ControlEdit::Place(moved)),
+                    (false, false) => (n!("Change"), ControlEdit::Place(moved)),
                 }
             }
-            StripDrag::New { now, .. } => ("Add", ControlEdit::Add(vec![new(now)])),
+            StripDrag::New { now, .. } => {
+                (n!("Add"), ControlEdit::Add(vec![NewControl::from(now)]))
+            }
             StripDrag::Course(course) => {
                 let range = *course.first_key_value()?.0..course.last_key_value()?.1.0;
                 let steps = course
                     .iter()
-                    .map(|(at, (_, value))| (*at, f64::from(*value)));
+                    .map(|(at, (_, value))| (*at, f64::from(*value), Default::default()));
                 let steps = steps.collect();
-                ("Draw", ControlEdit::Draw { range, steps })
+                (n!("Draw"), ControlEdit::Draw { range, steps })
             }
             StripDrag::Presses { later: 0, .. } => return None,
             StripDrag::Presses {
                 later, copy: true, ..
             } => {
                 let copied = self.copied_presses(self.strip.moving_presses());
-                ("Copy", course_of(&copied, *later, self.region().end)?)
+                (n!("Copy"), course_of(&copied, *later, self.region().end)?)
             }
             StripDrag::Presses { later, .. } => {
                 let events = self.strip.moving_presses().flat_map(|press| &press.events);
@@ -829,21 +832,21 @@ impl PianoRoll {
                     tick: c.tick + later,
                     ..*c
                 });
-                ("Move", ControlEdit::Place(moved.collect()))
+                (n!("Move"), ControlEdit::Place(moved.collect()))
             }
             StripDrag::Edge { press, edge, to } => match edge {
                 Edge::Start if *to == press.start => return None,
                 Edge::End if *to == press.end => return None,
                 Edge::End if press.up.is_none() => (
-                    "Change",
+                    n!("Change"),
                     ControlEdit::Draw {
                         range: *to..self.region().end,
-                        steps: vec![(*to, 0.0)],
+                        steps: vec![(*to, 0.0, Default::default())],
                     },
                 ),
-                _ => ("Change", ControlEdit::Place(press.resized(*edge, *to))),
+                _ => (n!("Change"), ControlEdit::Place(press.resized(*edge, *to))),
             },
-            StripDrag::Hold { now, .. } => ("Add", hold(now.clone())),
+            StripDrag::Hold { now, .. } => (n!("Add"), hold(now.clone())),
             StripDrag::Band { .. } => return None,
         })
     }
@@ -883,7 +886,7 @@ impl PianoRoll {
                 if kind == PEDAL && !has_moved && !g.shift_click && self.editable() =>
             {
                 if let Some(range) = self.tapped(g.pressed, Modifiers::default()) {
-                    self.emit_controls("Add", kind, hold(range), cx);
+                    self.emit_controls(n!("Add"), kind, hold(range), cx);
                 }
                 return;
             }
@@ -939,7 +942,7 @@ impl PianoRoll {
                 let now = roll.strip.events.iter().find(|c| c.id == event.id);
                 if let Some(now) = now.filter(|c| c.amount != amount && c.kind == kind) {
                     let edit = ControlEdit::Place(vec![Control { amount, ..*now }]);
-                    roll.emit_controls("Change", kind, edit, cx);
+                    roll.emit_controls(n!("Change"), kind, edit, cx);
                 }
                 true
             },
@@ -969,10 +972,10 @@ impl PianoRoll {
             (true, false, false, "c") if is_idle && has_selection => self.copy_controls(kind, cx),
             (true, false, false, "x") if can_edit => {
                 self.copy_controls(kind, cx);
-                self.delete_controls(kind, "Cut", cx);
+                self.delete_controls(kind, n!("Cut"), cx);
             }
             (false, false, false, "backspace" | "delete") if can_edit => {
-                self.delete_controls(kind, "Delete", cx);
+                self.delete_controls(kind, n!("Delete"), cx);
             }
             (false, false, false, "left" | "right") if is_idle => {
                 self.neighbor_control(kind, key == "right");
@@ -1017,7 +1020,7 @@ impl PianoRoll {
         });
         if by != 0 && !events.is_empty() {
             let edit = ControlEdit::Place(moved.collect());
-            self.emit_controls("Move", kind, edit, cx);
+            self.emit_controls(n!("Move"), kind, edit, cx);
         }
     }
 
@@ -1037,28 +1040,23 @@ impl PianoRoll {
         });
         if by != 0 {
             let edit = ControlEdit::Place(raised.collect());
-            self.emit_controls("Change", kind, edit, cx);
+            self.emit_controls(n!("Change"), kind, edit, cx);
         }
     }
 
-    pub(super) fn delete_controls(
-        &self,
-        kind: ControlKind,
-        verb: &'static str,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn delete_controls(&self, kind: ControlKind, verb: Text, cx: &mut Context<Self>) {
         self.emit_deletion(kind, verb, self.strip.selected.clone(), cx);
     }
 
     pub(super) fn delete_all_controls(&self, kind: ControlKind, cx: &mut Context<Self>) {
         let ids = self.strip.events.iter().map(|c| c.id).collect();
-        self.emit_deletion(kind, "Delete All", ids, cx);
+        self.emit_deletion(kind, n!("Delete All"), ids, cx);
     }
 
     fn emit_deletion(
         &self,
         kind: ControlKind,
-        verb: &'static str,
+        verb: Text,
         mut ids: BTreeSet<ControlId>,
         cx: &mut Context<Self>,
     ) {
@@ -1084,7 +1082,7 @@ impl PianoRoll {
 
     pub(super) fn thin_out_controls(&self, kind: ControlKind, cx: &mut Context<Self>) {
         let edit = ControlEdit::ThinOut(self.region());
-        self.emit_controls("Thin Out", kind, edit, cx);
+        self.emit_controls(n!("Thin Out"), kind, edit, cx);
     }
 
     fn neighbor_control(&mut self, kind: ControlKind, next: bool) {
@@ -1117,14 +1115,10 @@ impl PianoRoll {
     fn copied_presses<'a>(&self, presses: impl Iterator<Item = &'a Press>) -> Vec<NewControl> {
         let mut copied = Vec::new();
         for press in presses {
-            let up = (press.end, 0.0);
-            let events = press.events.iter().map(|c| (c.tick, c.amount));
-            let events = events.chain(press.up.is_none().then_some(up));
-            copied.extend(events.map(|(tick, amount)| NewControl {
-                tick,
-                kind: PEDAL,
-                amount,
-            }));
+            copied.extend(press.events.iter().map(NewControl::from));
+            if press.up.is_none() {
+                copied.push(NewControl::new(press.end, PEDAL, 0.0));
+            }
         }
         copied
     }
@@ -1132,15 +1126,12 @@ impl PianoRoll {
     pub(super) fn copy_controls(&mut self, kind: ControlKind, cx: &mut Context<Self>) {
         let mut copied = match kind {
             PEDAL => self.copied_presses(self.strip.moving_presses()),
-            _ => {
-                let events = self.strip.selected_events().into_iter();
-                let new = |c: Control| NewControl {
-                    tick: c.tick,
-                    kind,
-                    amount: c.amount,
-                };
-                events.map(new).collect()
-            }
+            _ => self
+                .strip
+                .selected_events()
+                .iter()
+                .map(NewControl::from)
+                .collect(),
         };
         let Some(first) = copied.first().map(|c| c.tick) else {
             return;
@@ -1180,6 +1171,8 @@ impl PianoRoll {
                     true => c.amount,
                     false => controllers::at_height(kind, controllers::height(from, c.amount)),
                 },
+                hold: c.hold,
+                bend: Default::default(),
             });
             // The region does not grow for events that nobody hears after it.
             let pasted = pasted
@@ -1188,14 +1181,14 @@ impl PianoRoll {
             Some(ControlEdit::Add(pasted.map(|(_, c)| c).collect()))
         };
         if let Some(edit) = edit {
-            self.emit_controls("Paste", kind, edit, cx);
+            self.emit_controls(n!("Paste"), kind, edit, cx);
         }
     }
 }
 
 /// Holds the pedal down for this time.
 fn hold(range: Range<Ticks>) -> ControlEdit {
-    let steps = vec![(range.start, 1.0)];
+    let steps = vec![(range.start, 1.0, Default::default())];
     ControlEdit::Draw { range, steps }
 }
 
@@ -1205,7 +1198,9 @@ fn course_of(copied: &[NewControl], later: Ticks, end: Ticks) -> Option<ControlE
     let (first, last) = copied.first().zip(copied.last())?;
     let start = first.tick + later;
     let range = start..(last.tick + later).min(end).max(start + 1);
-    let steps = copied.iter().map(|c| (c.tick + later, f64::from(c.amount)));
-    let steps = steps.filter(|(tick, _)| range.contains(tick)).collect();
+    let steps = copied
+        .iter()
+        .map(|c| (c.tick + later, f64::from(c.amount), c.hold));
+    let steps = steps.filter(|(tick, ..)| range.contains(tick)).collect();
     Some(ControlEdit::Draw { range, steps })
 }

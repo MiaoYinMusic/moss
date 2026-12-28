@@ -9,8 +9,8 @@ use crate::change_table::Entry;
 use crate::history::Step;
 use crate::project::value::Birth;
 use crate::{
-    Change, ChangeId, ChangeKind, Clip, ClipId, Control, EditError, Editor, Field, NewControl,
-    NewNote, Note, ObjectId, SourceId, Ticks, Value,
+    Bend, Change, ChangeId, ChangeKind, Clip, ClipId, Control, EditError, Editor, Field,
+    NewControl, NewNote, Note, ObjectId, SourceId, Ticks, Value,
 };
 
 /// The label of a change that cuts regions in two and does nothing else.
@@ -254,6 +254,8 @@ impl Editor {
             let is_undo = matches!(step.change.kind, ChangeKind::Undo(_) | ChangeKind::Redo(_));
             self.is_in_force(&step.change) && !is_undo && !self.looked.going.contains_key(at)
         });
+        let current = undone.remaining(&steps[place]);
+        let change = &current.change;
         let mut work = BTreeMap::<_, (&Value, Option<Entry>)>::new();
         for write in &change.writes {
             let entry = self.document.entry(write.object, write.field);
@@ -262,6 +264,7 @@ impl Editor {
             }
         }
         for (_, step) in &others {
+            let step = undone.remaining(step);
             for write in &step.change.writes {
                 let key = (write.object, write.field);
                 if undone.includes(step.change.id, key) {
@@ -351,8 +354,21 @@ impl Editor {
         }
         self.edit(ChangeKind::Automatic, KEEP_EDIT, |editor| {
             let objects: BTreeSet<_> = lost.iter().map(|((object, _), _)| *object).collect();
-            for ((object, field), entry) in lost {
+            for (key @ (object, field), entry) in lost {
                 editor.put_from(object, field, entry.value, Some(entry.origin));
+                if !super::can_hide(field) {
+                    continue;
+                }
+                // The last step of mine that has given it counts. An undo or a redo can have
+                // chosen the same value again.
+                let value = editor.document.value(object, field);
+                let wrote = |w: &Write| (w.object, w.field) == key && &w.value == value;
+                let mine = |s: &&Step| editor.is_by_me(s) && s.change.writes.iter().any(wrote);
+                if let Some(step) = editor.history.steps.iter().rev().find(mine) {
+                    let change = &step.change;
+                    let first = change.repeats().get(&key).copied().unwrap_or(change.id);
+                    editor.note_repeated(object, field, first);
+                }
             }
             for object in objects {
                 let edge = |field| match editor.document.value(object, field) {
@@ -679,9 +695,10 @@ impl Editor {
         let gone = gone.filter_map(|w| self.project.clip(ClipId(w.object)));
         let mut gone: Vec<_> = gone.cloned().collect();
         gone.sort_by_key(|clip| (clip.start, clip.id));
-        let copies = join.writes.iter().filter_map(|write| {
+        let sources = join.writes.iter().filter(|w| w.field == Field::SOURCE);
+        let copies = sources.filter_map(|write| {
             let region = write.object;
-            let source = source_in(join, region).filter(|_| write.field == Field::SOURCE)?;
+            let source = source_in(join, region)?;
             let to = join.writes.iter().find_map(|w| match &w.value {
                 Value::Placement(to) if w.object == region => Some(to),
                 _ => None,
@@ -724,19 +741,11 @@ impl Editor {
 
     fn music_in(&self, source: SourceId) -> Music {
         let notes = self.project.notes(source);
-        let notes = notes.iter().map(|note| NewNote {
-            start: note.start,
-            length: note.length,
-            key: note.key,
-            velocity: note.velocity,
-        });
         let controls = self.project.controls(source);
-        let controls = controls.iter().map(|control| NewControl {
-            tick: control.tick,
-            kind: control.kind,
-            amount: control.amount,
-        });
-        (notes.collect(), controls.collect())
+        (
+            notes.iter().map(NewNote::from).collect(),
+            controls.iter().map(NewControl::from).collect(),
+        )
     }
 
     /// Replaces those copies that would be others. Returns how many it has written.
@@ -744,8 +753,9 @@ impl Editor {
         let source = copies.source;
         let notes = |music: &Music| music.0.clone().into_iter();
         let (gone, new) = difference(notes(&copies.old), notes(&copies.new));
-        let key = |c: &NewControl| (c.tick, c.kind, c.amount.to_bits());
-        let controls = |music: &Music| music.1.iter().map(key).collect::<Vec<_>>().into_iter();
+        let key = |c: &NewControl| (c.tick, c.kind, c.amount.to_bits(), c.hold);
+        let bent = |c: &NewControl| (key(c), c.bend.get().to_bits());
+        let controls = |music: &Music| music.1.iter().map(bent).collect::<Vec<_>>().into_iter();
         let (gone_controls, new_controls) =
             difference(controls(&copies.old), controls(&copies.new));
         let mut count = gone.len() + new.len() + gone_controls.len() + new_controls.len();
@@ -756,8 +766,10 @@ impl Editor {
         // the region in the same edit.
 
         let made = copied_in(join, source);
+        // An older Moss copies events without their bends.
+        let events = |music: &Music| music.1.iter().map(key).collect::<Vec<_>>().into_iter();
         let is_copied = difference(notes(&made), notes(&copies.copied)).1.is_empty()
-            && difference(controls(&made), controls(&copies.copied))
+            && difference(events(&made), events(&copies.copied))
                 .1
                 .is_empty();
         if !is_copied {
@@ -769,33 +781,31 @@ impl Editor {
             EditError::Impossible("somebody has changed the note there as well");
         let mut there = self.project.notes(source).to_vec();
         for old in gone {
-            let is_it = |note: &Note| {
-                (note.start, note.length, note.key, note.velocity)
-                    == (old.start, old.length, old.key, old.velocity)
-            };
+            let is_it = |note: &Note| NewNote::from(note) == old;
             let at = there.iter().position(is_it).ok_or(CHANGED)?;
             self.put(there.swap_remove(at).id, Field::DELETED, true);
         }
         // It can have got there before, if several have joined the same.
-        let key = |start, length, key, velocity| (start, length, key, velocity);
-        let known = there.iter();
-        let known = known.map(|n| key(n.start, n.length, n.key, n.velocity));
-        let mut known: HashSet<_> = known.collect();
+        let mut known: HashSet<_> = there.iter().map(NewNote::from).collect();
         for note in &new {
-            match known.insert(key(note.start, note.length, note.key, note.velocity)) {
+            match known.insert(*note) {
                 true => drop(self.put_note(source, note)?),
                 false => count -= 1,
             }
         }
         let mut there = self.project.controls(source).to_vec();
-        for old in gone_controls {
-            let is_it = |c: &Control| (c.tick, c.kind, c.amount.to_bits()) == old;
+        for (old, _) in gone_controls {
+            let is_it = |c: &Control| key(&c.into()) == old;
             let at = there.iter().position(is_it).ok_or(CHANGED)?;
             self.put(there.swap_remove(at).id, Field::DELETED, true);
         }
-        for (tick, kind, amount) in new_controls {
-            let amount = f32::from_bits(amount);
-            self.put_control(source, &NewControl { tick, kind, amount })?;
+        for ((tick, kind, amount, hold), bend) in new_controls {
+            let control = NewControl {
+                hold,
+                bend: Bend::new(f64::from_bits(bend)).unwrap_or_default(),
+                ..NewControl::new(tick, kind, f32::from_bits(amount))
+            };
+            self.put_control(source, &control)?;
         }
         Ok(count)
     }
@@ -813,6 +823,16 @@ pub(super) fn source_in(change: &Change, region: ObjectId) -> Option<SourceId> {
 
 /// The notes and controller events that a change has made in a source.
 fn copied_in(change: &Change, source: SourceId) -> Music {
+    let mut holds = HashMap::<_, crate::Hold>::new();
+    for w in &change.writes {
+        if let Value::Object(id) = w.value {
+            match w.field {
+                Field::HOLD_FROM => holds.entry(w.object).or_default().from = Some(id),
+                Field::HOLD_TO => holds.entry(w.object).or_default().to = Some(id),
+                _ => {}
+            }
+        }
+    }
     let mut music = Music::default();
     for write in &change.writes {
         match write.value {
@@ -828,6 +848,7 @@ fn copied_in(change: &Change, source: SourceId) -> Music {
                     length,
                     key,
                     velocity,
+                    hold: holds.get(&write.object).copied().unwrap_or_default(),
                 });
             }
             Value::Birth(Birth::Control {
@@ -836,7 +857,9 @@ fn copied_in(change: &Change, source: SourceId) -> Music {
                 kind,
                 amount,
             }) if of == source => {
-                music.1.push(NewControl { tick, kind, amount });
+                let hold = holds.get(&write.object).copied().unwrap_or_default();
+                let control = NewControl::new(tick, kind, amount);
+                music.1.push(NewControl { hold, ..control });
             }
             _ => {}
         }

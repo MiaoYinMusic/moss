@@ -4,11 +4,13 @@
 //! it, because all computers must merge in the same way.
 
 mod arrangement;
+mod audio_files;
 mod automation;
 mod chords;
 mod clips;
 mod flex;
 mod midi_effects;
+mod midi_takes;
 mod multitrack_takes;
 mod notes;
 mod pitch;
@@ -21,14 +23,16 @@ mod tempo;
 mod timing;
 mod tracks;
 
-pub use automation::AutomationPass;
+pub use audio_files::FilePlace;
+pub use automation::{AutomationPass, RegionAutomation, Standing};
 pub use clips::{ClipTarget, NewRecording};
 pub use flex::NO_CUT;
+pub use midi_takes::{NewMidiTake, NoteCopies, OverlappingMidi, SavedMidiTake, begins_behind};
 pub use multitrack_takes::{Apart, OutOfStep, Step};
 pub use notes::{NewControl, NewNote, QuantizeOptions, passed_controls};
 pub use routing::MAX_SENDS;
 pub use song::NewVersion;
-pub use takes::{NewTake, NewTakes, Stroke};
+pub use takes::{NewTake, NewTakes, OverlappingAudio, Stroke};
 pub use timing::{Moves, Retimed, Retiming};
 
 use crate::project::value::Birth;
@@ -269,11 +273,11 @@ fn finite(value: f64) -> Result<f64, EditError> {
     }
 }
 
-/// "Move Region", "Move 3 Regions"
-fn title(verb: &str, count: usize, thing: &str) -> String {
+/// "Move Region", "Move 3 Regions". Both stand in the code, as the window translates the label.
+fn title(count: usize, one: &str, many: &str) -> String {
     match count {
-        1 => format!("{verb} {thing}"),
-        _ => format!("{verb} {count} {thing}s"),
+        1 => one.to_owned(),
+        _ => many.replace("{n}", &count.to_string()),
     }
 }
 
@@ -298,6 +302,15 @@ fn keys_between(before: Option<i64>, after: Option<i64>, count: usize) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_label_says_how_many() {
+        let label = |count| title(count, "Move Region", "Move {n} Regions");
+        assert_eq!(
+            [0, 1, 12].map(label),
+            ["Move 0 Regions", "Move Region", "Move 12 Regions"]
+        );
+    }
 
     #[test]
     fn sort_keys_lie_between_their_neighbours() {

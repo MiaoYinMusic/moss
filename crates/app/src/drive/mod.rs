@@ -1,5 +1,6 @@
 //! The script runs on GPUI's foreground executor. Both platforms use the same
 //! window construction, input dispatch, layout and readback.
+pub(super) mod marks;
 pub(super) mod plugins;
 pub(super) mod project_state;
 
@@ -11,14 +12,15 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use gpui::{
     AnyWindowHandle, App, AsyncApp, Global, HeadlessAppContext, InputEvent, KeyDownEvent,
     KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, OperatingSystem, Pixels, Point, QuitMode, ScrollDelta,
-    ScrollEvent, Task, TouchPhase, Window, point, px,
+    MouseMoveEvent, MouseUpEvent, OperatingSystem, OwnedMenu, OwnedMenuItem, Pixels, Point,
+    QuitMode, ScrollDelta, ScrollEvent, Task, TouchPhase, Window, point, px,
 };
 
 use moss_audio_engine::{host_time, host_time_from_nanos, now_nanos};
@@ -26,12 +28,17 @@ use moss_project_session::{OfflineInput, Session};
 
 use crate::application::{self, OpenRequests, Parts};
 use crate::drive::plugins::WithoutWindows;
-use crate::{Args, widgets};
+use crate::{Args, settings, widgets};
 
 const FRAME: Duration = Duration::from_millis(16);
 /// How long a command waits for a window, for example while a project opens.
 const WINDOW_LIMIT: Duration = Duration::from_secs(15);
+/// How long it looks for what a command should click.
+const TARGET_LIMIT: Duration = Duration::from_secs(3);
 type Position = Point<Pixels>;
+/// With `--language settings`, Moss starts in the language that its profile names. It takes the
+/// computer for an English one.
+pub const AS_SET: &str = "settings";
 
 #[derive(Default)]
 pub struct Options {
@@ -89,15 +96,29 @@ impl Global for Hidden {}
 
 /// Waits for the next answer of the script. `None` if a person sits here.
 pub fn panel_answer(cx: &App) -> Option<Task<String>> {
+    panel_answer_if(cx, |_| true)
+}
+
+pub fn panel_answer_if(cx: &App, accepts: impl Fn(&str) -> bool + 'static) -> Option<Task<String>> {
     let answers = cx.try_global::<Answers>()?.clone();
     Some(cx.spawn(async move |cx| {
         loop {
-            if let Some(answer) = answers.0.borrow_mut().pop_front() {
-                return answer;
+            {
+                let mut queue = answers.0.borrow_mut();
+                if let Some(index) = queue.iter().position(|name| accepts(name)) {
+                    return queue.remove(index).unwrap();
+                }
             }
             cx.background_executor().timer(FRAME).await;
         }
     }))
+}
+
+pub fn choose(name: &str, cx: &mut App) {
+    cx.default_global::<Answers>()
+        .0
+        .borrow_mut()
+        .push_back(name.to_owned());
 }
 
 /// As many as many audio interfaces have.
@@ -243,7 +264,11 @@ pub fn run(options: Options, args: Args) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    marks::start(args.language.as_deref());
     let folder = args.profile.clone().unwrap_or_else(settings_folder);
+    if args.language.as_deref() == Some(AS_SET) {
+        settings::start_language(vec!["en".into()], Some(&folder));
+    }
     let (mut parts, notice) = match Parts::open(&args, &folder) {
         Ok(parts) => parts,
         Err(error) => {
@@ -251,8 +276,9 @@ pub fn run(options: Options, args: Args) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    // Not among the projects of the user.
+    // Not among the projects of the user, and not in their Trash.
     parts.store.projects = folder.join("Projects");
+    parts.store.trash = Some(folder.join("Trash"));
     let hidden = options.hidden;
     if hidden {
         parts.plugins = Rc::new(WithoutWindows(parts.plugins));
@@ -266,8 +292,10 @@ pub fn run(options: Options, args: Args) -> ExitCode {
     let open = move |cx: &mut App| open(script, args, parts, notice, cx);
     if hidden {
         let mut cx = HeadlessAppContext::with_platform(
-            gpui_platform::current_platform(true).text_system(),
-            std::sync::Arc::new(()),
+            Arc::new(marks::Watched(
+                gpui_platform::current_platform(true).text_system(),
+            )),
+            Arc::new(()),
             gpui_platform::current_headless_renderer,
         );
         cx.update(open);
@@ -276,7 +304,9 @@ pub fn run(options: Options, args: Args) -> ExitCode {
         loop {
             cx.run_until_parked();
             if let Some(code) = outcome.get() {
-                return code;
+                cx.update(|cx| marks::look_around(cx));
+                drop(cx);
+                return marks::report(&folder, code);
             }
             // TestPlatform has a manual clock and no display link.
             std::thread::sleep(Duration::from_millis(4));
@@ -293,6 +323,7 @@ pub fn run(options: Options, args: Args) -> ExitCode {
                         window.draw(cx).clear(cx);
                     });
                 }
+                cx.update(|cx| marks::note_names(cx));
             }
         }
     }
@@ -306,6 +337,8 @@ fn open(script: Script, args: Args, mut parts: Parts, notice: Option<String>, cx
     cx.set_global(Ending(script.outcome.clone()));
     if script.options.hidden {
         parts.output = moss_project_session::Output::Offline;
+        // The name of its audio device.
+        marks::never_translated("Offline");
         cx.set_global(Hidden);
     }
     // While this is there, no plugins are looked for that the script has not named.
@@ -358,6 +391,7 @@ enum Action<'a> {
     Windows,
     Window(&'a str),
     Key(&'a str, Keystroke),
+    Menu(&'a str),
     Type(&'a str),
     PasteFile(&'a str),
     Mouse(&'a str, Target<'a>, Modifiers),
@@ -374,8 +408,10 @@ enum Action<'a> {
     Idle,
     Save(&'a str, &'a str),
     Choose(&'a str),
+    Offer(crate::updates::Version, &'a str),
     Microphone(Option<f32>),
     Size(Position),
+    FullScreen,
     Quit,
 }
 
@@ -474,6 +510,12 @@ fn parse(mut line: &str) -> Result<Action<'_>> {
     let verb = word(&mut line)?;
     let action = match verb {
         "windows" => Action::Windows,
+        "offer" => {
+            let version =
+                crate::updates::Version::parse(word(&mut line)?).context("Supply a version.")?;
+            ensure!(!line.is_empty(), "Supply a release notes file.");
+            return Ok(Action::Offer(version, line));
+        }
         "drag-file" => {
             let at = target(&mut line)?;
             ensure!(!line.is_empty(), "Supply a path for drag-file.");
@@ -481,11 +523,12 @@ fn parse(mut line: &str) -> Result<Action<'_>> {
         }
         "drop-file" => Action::DropFile,
         "exit-file" => Action::ExitFile,
-        "window" | "type" | "paste-file" | "choose" | "shot" | "text" | "state" | "project"
-        | "clock" => {
+        "window" | "menu" | "type" | "paste-file" | "choose" | "shot" | "text" | "state"
+        | "project" | "clock" => {
             ensure!(!line.is_empty(), "Supply an argument for {verb}.");
             return Ok(match verb {
                 "window" => Action::Window(line),
+                "menu" => Action::Menu(line),
                 "type" => Action::Type(line),
                 "paste-file" => Action::PasteFile(line),
                 "choose" => Action::Choose(line),
@@ -521,6 +564,7 @@ fn parse(mut line: &str) -> Result<Action<'_>> {
         }
         "pinch" => Action::Pinch(target(&mut line)?, number(word(&mut line)?)?.into()),
         "size" => Action::Size(pair(word(&mut line)?)?),
+        "full-screen" => Action::FullScreen,
         "microphone" => Action::Microphone(match word(&mut line)? {
             "off" => None,
             pitch => Some(pitch.parse()?),
@@ -573,7 +617,10 @@ fn parse(mut line: &str) -> Result<Action<'_>> {
 
 impl Script {
     async fn play(&mut self, cx: &mut AsyncApp) -> Result<()> {
-        let mut driver = Driver::default();
+        let mut driver = Driver {
+            script: self.options.path.clone(),
+            ..Default::default()
+        };
         let mut pending = Vec::new();
         let mut n = 0;
         loop {
@@ -627,8 +674,33 @@ impl Script {
     }
 }
 
+/// A story asks for at least so many, or with 0 for none at all.
+fn is_enough(found: usize, count: usize) -> bool {
+    found >= count && (count > 0 || found == 0)
+}
+
 async fn pause(duration: Duration, cx: &AsyncApp) {
     cx.background_executor().timer(duration).await;
+}
+
+/// `path` names the menus from left to right, as in `File > Open Recent > Song`.
+fn menu_action(menus: Vec<OwnedMenu>, path: &str) -> Option<Box<dyn gpui::Action>> {
+    let mut rows: Vec<_> = menus.into_iter().map(OwnedMenuItem::Submenu).collect();
+    for wanted in path.split(" > ") {
+        let row = rows.into_iter().find(|row| match row {
+            OwnedMenuItem::Submenu(menu) => marks::clean(&menu.name) == wanted,
+            OwnedMenuItem::Action { name, .. } => marks::clean(name) == wanted,
+            _ => false,
+        });
+        rows = match row? {
+            OwnedMenuItem::Submenu(menu) => menu.items,
+            OwnedMenuItem::Action {
+                action, disabled, ..
+            } => return (!disabled).then_some(action),
+            _ => return None,
+        };
+    }
+    None
 }
 
 fn windows(cx: &mut AsyncApp) -> Result<Vec<(AnyWindowHandle, String)>> {
@@ -638,9 +710,12 @@ fn windows(cx: &mut AsyncApp) -> Result<Vec<(AnyWindowHandle, String)>> {
         .into_iter()
         .map(|handle| {
             let title = handle.update(cx, |_, w, _| w.window_title())?;
+            marks::shown(&title);
+            let title = marks::clean(&title);
             let alias = match handle.root_entity_type_name().rsplit("::").next() {
                 Some("ProjectWindow") => "main",
                 Some("SettingsWindow") => "Settings",
+                Some("NotesWindow") => "Notes",
                 Some("StartWindow") => "Start",
                 _ => "",
             };
@@ -671,6 +746,7 @@ fn draw(window: &mut Window, cx: &mut App) -> Vec<widgets::Control> {
         }
     });
     note_fields(window, cx, &mut controls);
+    marks::clean_controls(&mut controls);
     controls
 }
 
@@ -686,6 +762,10 @@ impl Target<'_> {
         };
         Some(control?.bounds.center() + *offset)
     }
+}
+
+fn state(cx: &mut App) -> String {
+    marks::clean(&project_state::read(cx))
 }
 
 fn dump(controls: &[widgets::Control]) -> String {
@@ -708,6 +788,7 @@ fn dump(controls: &[widgets::Control]) -> String {
 }
 
 struct Driver {
+    script: PathBuf,
     /// `None` before the first one is there.
     window: Option<AnyWindowHandle>,
     pointer: Position,
@@ -717,6 +798,7 @@ struct Driver {
 impl Default for Driver {
     fn default() -> Self {
         Self {
+            script: PathBuf::new(),
             window: None,
             pointer: point(px(8.), px(8.)),
             pressed: false,
@@ -776,6 +858,8 @@ impl Driver {
     }
 
     async fn execute(&mut self, action: Action<'_>, cx: &mut AsyncApp) -> Result<String> {
+        // It can close the song before the next picture.
+        cx.update(|cx| marks::note_names(cx));
         match action {
             Action::Windows => {
                 return Ok(windows(cx)?
@@ -789,14 +873,21 @@ impl Driver {
             Action::State(count, text, timeout) => {
                 let start = Instant::now();
                 loop {
-                    let found = cx.update(project_state::read).matches(text).count();
-                    if found >= count {
+                    let now = cx.update(state);
+                    let found = now.matches(text).count();
+                    if is_enough(found, count) {
                         break;
                     }
-                    ensure!(
-                        start.elapsed() < timeout,
-                        "State contains {text:?} {found} times instead of {count}."
-                    );
+                    if start.elapsed() >= timeout {
+                        // It stays there, so without the invitation.
+                        let public = now.lines().filter(|line| !line.starts_with("invite "));
+                        let public = public.collect::<Vec<_>>().join("\n");
+                        let _ = fs::write("last-state.txt", public);
+                        bail!(
+                            "State contains {text:?} {found} times instead of {count}. \
+                             See last-state.txt."
+                        );
+                    }
                     pause(FRAME, cx).await;
                 }
             }
@@ -821,7 +912,7 @@ impl Driver {
                 self.wait_for(id, text, visible, timeout, cx).await?
             }
             Action::Save(kind, path) => match kind {
-                "state" => fs::write(path, cx.update(project_state::read))?,
+                "state" => fs::write(path, cx.update(state))?,
                 // The human-readable state rounds numbers and omits identities. The
                 // ordered maps in Project also let scripts diff the entire shared model.
                 "project" => {
@@ -849,7 +940,9 @@ impl Driver {
                 })??,
             },
             Action::Key(verb, stroke) => self.press(verb, stroke, cx).await?,
+            Action::Menu(path) => self.choose_in_menu(path, cx).await?,
             Action::Type(text) => {
+                marks::never_translated(text);
                 self.frame(cx)?;
                 self.update(cx, |w, cx| type_text(w, cx, text))??;
             }
@@ -872,9 +965,20 @@ impl Driver {
                     w.bounds_changed(cx);
                 })?;
             }
+            Action::FullScreen => {
+                ensure!(
+                    !cx.update(|cx| cx.has_global::<Hidden>()),
+                    "A hidden window has no full screen."
+                );
+                self.update(cx, |w, _| w.toggle_fullscreen())?;
+            }
+            Action::Offer(version, path) => {
+                let notes = fs::read_to_string(self.script.with_file_name(path))?;
+                marks::never_translated(&notes);
+                cx.update(|cx| crate::updates::show_offer(version, &notes, cx));
+            }
             Action::Choose(answer) => {
-                let answers = cx.update(|cx| cx.global::<Answers>().clone());
-                answers.0.borrow_mut().push_back(answer.to_owned());
+                cx.update(|cx| choose(answer, cx));
             }
             Action::Microphone(pitch) => {
                 cx.update(|cx| cx.global::<Device>().pitch.set(pitch));
@@ -966,6 +1070,25 @@ impl Driver {
         self.window = Some(window);
         self.pressed = false;
         self.update(cx, |w, _| w.activate_window())
+    }
+
+    /// In the menu bar at the top of the screen, which scripts cannot see.
+    async fn choose_in_menu(&self, path: &str, cx: &mut AsyncApp) -> Result<()> {
+        let start = Instant::now();
+        loop {
+            self.frame(cx)?;
+            let action = cx.update(|cx| menu_action(cx.get_menus()?, path));
+            if let Some(action) = action
+                && self.update(cx, |w, cx| w.is_action_available(&*action, cx))?
+            {
+                return self.update(cx, |w, cx| w.dispatch_action(action, cx));
+            }
+            ensure!(
+                start.elapsed() < TARGET_LIMIT,
+                "The menu bar has no {path:?}, or it is grey now."
+            );
+            pause(FRAME, cx).await;
+        }
     }
 
     async fn wait_idle(&self, cx: &mut AsyncApp) -> Result<()> {
@@ -1071,7 +1194,7 @@ impl Driver {
             };
             let waited = start.elapsed();
             ensure!(
-                waited < Duration::from_secs(3),
+                waited < TARGET_LIMIT,
                 "Target {target:?} not found after {:.2} s. Check text output or use x,y.",
                 waited.as_secs_f64()
             );
@@ -1121,10 +1244,9 @@ impl Driver {
         let steps = (duration.as_millis().div_ceil(16) as u32).max(4);
         for i in 1..=steps {
             let t = i as f32 / steps as f32;
+            // Also when it is late, the sound goes on between two steps.
             let delay = duration.mul_f32(t).saturating_sub(start.elapsed());
-            if !delay.is_zero() {
-                pause(delay, cx).await;
-            }
+            pause(delay.max(Duration::from_millis(5)), cx).await;
             self.move_to(from + (to - from) * t, mods, cx)?;
         }
         self.button(to, MouseButton::Left, false, 1, mods, cx)?;
@@ -1327,6 +1449,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn zero_means_that_nothing_is_left() {
+        assert!(is_enough(0, 0));
+        assert!(!is_enough(1, 0));
+        assert!(is_enough(2, 1));
+        assert!(!is_enough(1, 2));
+    }
+
+    #[test]
     fn late_wakes_keep_every_sample_in_order_and_in_one_region() {
         use crate::presenters::support::Rig;
         use moss_media_files::{Sound, Store};
@@ -1394,6 +1524,81 @@ mod tests {
     }
 
     #[gpui::test]
+    fn whats_new_leaves_other_panel_answers_in_order(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            for name in ["Mix.wav", "Restart Now", "OK", "Save"] {
+                choose(name, cx);
+            }
+            crate::updates::whats_new(cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.windows().is_empty());
+        cx.update(|cx| {
+            let answers = cx.global::<Answers>().0.borrow();
+            assert_eq!(*answers, ["Mix.wav", "Restart Now", "Save"]);
+        });
+    }
+
+    #[gpui::test]
+    fn the_release_notes_story_finds_and_answers_the_offer(cx: &mut gpui::TestAppContext) {
+        let cx = start_window(cx);
+        let finished = Rc::new(Cell::new(false));
+        let done = finished.clone();
+        cx.update(|_, cx| {
+            cx.set_global(Answers::default());
+            cx.spawn(async move |cx| {
+                let mut driver = Driver {
+                    script: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                        .join("../../scripts/ui-tests/release-notes.txt"),
+                    ..Default::default()
+                };
+                let story = fs::read_to_string(&driver.script).unwrap();
+                for line in story.lines() {
+                    driver.follow_windows(cx).await.unwrap();
+                    let action = parse(line).unwrap();
+                    // TestAppContext has no renderer for pictures.
+                    if !matches!(action, Action::Save("shot", _)) {
+                        driver.execute(action, cx).await.unwrap();
+                    }
+                }
+                assert_eq!(windows(cx).unwrap().len(), 1);
+                done.set(true);
+            })
+            .detach();
+        });
+        for _ in 0..12 {
+            cx.run_until_parked();
+            cx.executor().advance_clock(FRAME);
+        }
+        assert!(finished.get());
+    }
+
+    /// On a busy Mac all steps would otherwise be at the same moment of the song.
+    #[gpui::test]
+    fn a_late_drag_still_takes_one_step_after_the_other(cx: &mut gpui::TestAppContext) {
+        let cx = start_window(cx);
+        let finished = Rc::new(Cell::new(false));
+        let done = finished.clone();
+        cx.update(|_, cx| {
+            cx.spawn(async move |cx| {
+                let mut driver = Driver::default();
+                driver.follow_windows(cx).await.unwrap();
+                let action = parse("drag 300,560 340,560 0").unwrap();
+                driver.execute(action, cx).await.unwrap();
+                done.set(true);
+            })
+            .detach();
+        });
+        for _ in 0..4 {
+            cx.run_until_parked();
+            assert!(!finished.get());
+            cx.executor().advance_clock(Duration::from_millis(5));
+        }
+        cx.run_until_parked();
+        assert!(finished.get());
+    }
+
+    #[gpui::test]
     fn dropping_a_file_releases_the_drag_modifiers(cx: &mut gpui::TestAppContext) {
         let cx = start_window(cx);
         cx.update(|_, cx| {
@@ -1419,8 +1624,6 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let cx = start_window(cx);
-        let tab = cx.debug_bounds("new-project").unwrap();
-        cx.simulate_click(tab.center(), Modifiers::default());
         let step = Rc::new(Cell::new(0));
         let done = step.clone();
         cx.update(|_, cx| {
@@ -1510,6 +1713,25 @@ mod tests {
     }
 
     #[test]
+    fn finds_a_row_of_the_menu_bar_by_its_path() {
+        let menus = crate::commands::app_menus(&[], &[], &[], None, Default::default());
+        let menus: Vec<_> = menus.into_iter().map(|menu| menu.owned()).collect();
+        let find = |path| menu_action(menus.clone(), path);
+        let action = find("File > Save as Template…").unwrap();
+        assert!(action.partial_eq(&crate::commands::SaveAsTemplate));
+        assert!(find("File > Import > Audio File…").is_some());
+        for path in [
+            "Save as Template…",
+            "File",
+            "File > New from Template",
+            "File > New from Template > No Templates",
+            "Edit > Save as Template…",
+        ] {
+            assert!(find(path).is_none(), "{path}");
+        }
+    }
+
+    #[test]
     fn rejects_mistakes_before_dispatch() {
         for line in [
             "wait NaN",
@@ -1526,6 +1748,7 @@ mod tests {
             "key cmd-z more",
             "type",
             "paste-file",
+            "menu",
             "window",
             "wait-gone unquoted",
             "quit x",
@@ -1551,7 +1774,6 @@ mod tests {
 
     #[test]
     fn hidden_script_plays_moves_undoes_and_types_in_settings() {
-        use std::sync::Arc;
         // The real Mac text system must be created on the main thread.
         let mut cx = HeadlessAppContext::with_platform(
             Arc::new(gpui::NoopTextSystem::new()),
@@ -1586,6 +1808,7 @@ mod tests {
             store: crate::presenters::projects::ProjectStore {
                 profile: folder.clone(),
                 projects: folder.join("Projects"),
+                trash: None,
             },
         };
         cx.update(|cx| open(script, args, parts, None, cx));
@@ -1615,14 +1838,14 @@ key space
 key cmd-m
 state {dir}/before
 project {dir}/original
-drag 521,250 581,418 0
+drag 521,278 581,446 0
 state {dir}/moved
 project {dir}/edited
 shot {dir}/main.png
 key cmd-z
 state {dir}/after
-pinch 500,250 0.25
-click 634,118
+pinch 500,278 0.25
+click 634,146
 clock {dir}/zoom
 key cmd-,
 wait-idle

@@ -8,9 +8,12 @@ use std::rc::Rc;
 use moss_audio_engine::AudioProcessor;
 use moss_media_files::{Format, write_wav};
 use moss_plugin_host::{AudioConfig, Health, KeyPress, Timing};
-use moss_project_model::{Device, NewNote, SourceId, TICKS_PER_QUARTER, Ticks, TrackKind};
+use moss_project_model::{
+    Device, NewNote, SourceId, TICKS_PER_QUARTER, Ticks, TrackKind, project_file,
+};
 
 use super::*;
+use crate::links::symlink;
 use crate::state::{file_hash, media_hash};
 use crate::support::{FakePlugins, LIMIT, Rig, TICK, difference, effect, instrument, peak};
 use crate::{BounceRange, JobKind, SAMPLE_RATE, Session, SlotStatus};
@@ -49,6 +52,7 @@ impl Stage {
             is_shared: self.is_shared,
             sharing: &session.sharing,
             online: &self.online,
+            is_recording: false,
         };
         let news = session.sounds.tick(&mut session.core, &around);
         drop(session.core.engine.poll());
@@ -85,6 +89,7 @@ impl Stage {
 
     fn add_note(&mut self, source: SourceId, key: u8) {
         let note = NewNote {
+            hold: Default::default(),
             start: 0,
             length: TICKS_PER_QUARTER,
             key,
@@ -401,7 +406,7 @@ fn a_track_is_rendered_again_only_once_for_each_wish() {
         assert_eq!(versions(&stage.rig), count);
         let notices = std::mem::take(&mut stage.rig.core.changed.notices);
         assert_eq!(notices.len(), wishes.len(), "{notices:?}");
-        assert!(notices.iter().all(|it| it.contains("is rendered")));
+        assert!(notices.iter().all(|it| it.text.contains("is rendered")));
         assert!(stage.rig.jobs().is_empty());
     }
 }
@@ -453,6 +458,7 @@ fn the_effects_of_a_file_are_heard_once() {
     let clip = rig.edit(|editor| editor.add_midi_clip(track, 0, BAR, ""));
     let source = rig.project().clip(clip.unwrap()).unwrap().source;
     let note = NewNote {
+        hold: Default::default(),
         start: 0,
         length: BAR / 2,
         key: 60,
@@ -898,7 +904,8 @@ fn a_plugin_that_cannot_save_says_so_once() {
     while start.elapsed() < Duration::from_millis(4_500) {
         stage.tick(&[]);
         let notices = std::mem::take(&mut stage.rig.core.changed.notices);
-        seen.borrow_mut().extend(notices);
+        seen.borrow_mut()
+            .extend(notices.into_iter().map(|it| it.text));
         thread::sleep(Duration::from_millis(5));
     }
     let seen = seen.into_inner();
@@ -910,7 +917,7 @@ fn a_plugin_that_cannot_save_says_so_once() {
     stage.until("it is saved after all", |session| {
         session.project().slot(slot).unwrap().state.is_some()
     });
-    assert_eq!(stage.rig.core.changed.notices, Vec::<String>::new());
+    assert_eq!(stage.rig.core.changed.notices, []);
     let jobs = stage.rig.jobs();
     assert!(jobs.iter().all(|job| job.kind != JobKind::Bouncing));
 }
@@ -943,7 +950,6 @@ fn imports_go_on_after_the_project_was_closed() {
     );
     // A remounted disk can have a different device number. Only the inode
     // and creation time of the log stay the same.
-    use std::os::unix::fs::MetadataExt;
     let log = rig.song().join("changes.log").metadata().unwrap();
     let birth = log
         .created()
@@ -951,7 +957,8 @@ fn imports_go_on_after_the_project_was_closed() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let list = format!("{}-{birth}.txt", log.ino());
+    let (_, number) = project_file::id_at(&rig.song().join("changes.log")).unwrap();
+    let list = format!("{number}-{birth}.txt");
     assert!(rig.profile.folder().join("imports").join(list).is_file());
     std::fs::remove_file(rig.folder().join("Three.wav")).unwrap();
     rig.open();
@@ -1012,7 +1019,6 @@ fn a_project_import_list_is_ignored_with_one_notice() {
 
 #[test]
 fn a_queue_saved_with_a_former_device_number_still_resumes() {
-    use std::os::unix::fs::MetadataExt;
     let mut rig = Rig::new("Anna");
     let path = rig.folder().join("One.wav");
     write_wav(&path, &[0.5; 4800], SAMPLE_RATE, 2, Format::Float32).unwrap();
@@ -1025,7 +1031,8 @@ fn a_queue_saved_with_a_former_device_number_still_resumes() {
         .as_nanos();
     let folder = rig.profile.folder().join("imports");
     std::fs::create_dir_all(&folder).unwrap();
-    let old = folder.join(format!("{}-{}-{birth}.txt", log.dev() ^ 1, log.ino()));
+    let (disk, number) = project_file::id_at(&rig.song().join("changes.log")).unwrap();
+    let old = folder.join(format!("{}-{number}-{birth}.txt", disk ^ 1));
     std::fs::write(&old, format!("0 0 {}\n", path.display())).unwrap();
     rig.open();
     assert!(rig.jobs().iter().any(|job| job.kind == JobKind::Importing));
@@ -1057,20 +1064,24 @@ fn an_import_queue_belongs_only_to_its_local_copy() {
 #[test]
 fn opening_never_moves_recordings_through_linked_folders() {
     use std::fs;
-    use std::os::unix::fs::symlink;
     let mut rig = Rig::new("Anna");
     let outside = rig.folder().join("private");
     fs::create_dir(&outside).unwrap();
     let path = outside.join("voice.caf");
     fs::write(&path, "untouched").unwrap();
     let unfinished = rig.song().join("unfinished");
-    symlink(&outside, &unfinished).unwrap();
+    if !symlink(&outside, &unfinished) {
+        return;
+    }
     rig.open();
     assert_eq!(fs::read(&path).unwrap(), b"untouched");
-    fs::remove_file(&unfinished).unwrap();
+    match cfg!(windows) {
+        true => fs::remove_dir(&unfinished).unwrap(),
+        false => fs::remove_file(&unfinished).unwrap(),
+    }
     fs::create_dir(&unfinished).unwrap();
     fs::write(unfinished.join("voice.caf"), "damaged").unwrap();
-    symlink(&outside, unfinished.join("discarded")).unwrap();
+    symlink(&outside, &unfinished.join("discarded"));
     rig.open();
     assert_eq!(fs::read(&path).unwrap(), b"untouched");
 }
@@ -1336,9 +1347,9 @@ fn a_copy_that_hangs_or_never_rests_does_not_keep_a_new_build_out() {
     assert_eq!(crashes, ["It did not respond."]);
 }
 
-// ---- Linux, without decoder or plug-ins --------------------------------------------
+// ---- Linux and Windows, without decoder or plug-ins --------------------------------------------
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 mod linux {
     use std::path::Path;
 
@@ -1348,6 +1359,8 @@ mod linux {
     use super::*;
     use crate::support::TempFolder;
     use crate::{FileState, PluginHost};
+
+    const SYSTEM: &str = if cfg!(windows) { "Windows" } else { "Linux" };
 
     #[test]
     fn export_names_that_differ_only_in_case_share_a_key() {
@@ -1388,7 +1401,9 @@ mod linux {
         assert_eq!(rig.file_state(file), FileState::Damaged);
         assert_eq!(
             rig.notices(),
-            ["“Take” is silent. Audio files can't be read on Linux yet."]
+            [format!(
+                "“Take” is silent. Audio files can't be read on {SYSTEM} yet."
+            )]
         );
     }
 

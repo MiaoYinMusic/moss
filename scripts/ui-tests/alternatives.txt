@@ -1,0 +1,177 @@
+# scripts/ui-tests/run-one-window.sh target/alternatives scripts/ui-tests/alternatives.txt --demo --clips 0
+window main
+size 1440,928
+wait-idle
+choose Low Tide.moss
+key cmd-shift-s
+wait-state "Low Tide"
+menu File > Project Alternatives > New Alternative…
+wait-for #alternative-create
+wait-idle
+shot new.png
+key cmd-a
+type Slow
+key enter
+wait-gone #alternative-create
+wait-state "alternative Slow"
+# Only Slow gets this tempo.
+double 621,53
+key cmd-a
+type 84
+key enter
+wait-state "tempo 84 "
+wait-idle
+shot slow.png
+# Playback goes on.
+key space
+wait-state "playing true"
+wait 1
+menu File > Project Alternatives > Main
+wait-state "alternative Main"
+wait-state "tempo 120 "
+wait-state "playing true"
+wait 0.1
+shot main.png
+key space
+wait-state "playing false"
+# Undo is about the song that is open.
+key cmd-z
+wait-idle
+wait-state "tempo 120 "
+menu File > Project Alternatives > Slow
+wait-state "tempo 84 "
+key cmd-z
+wait-state "tempo 120 "
+key cmd-shift-z
+wait-state "tempo 84 "
+# A second one, and the list.
+menu File > Project Alternatives > New Alternative…
+wait-for #alternative-create
+wait-idle
+shot second.png
+key enter
+wait-gone #alternative-create
+wait-state "alternative Alternative 1"
+menu File > Project Alternatives > Edit Alternatives…
+wait-for #alternatives-done
+wait-idle
+shot list.png
+click #alternative-rename-1
+key cmd-a
+type Slower
+shot rename.png
+key enter
+wait-idle
+click #alternative-delete-1
+wait-for #alternatives-deleted
+click #alternatives-deleted
+wait-for #alternative-restore-1 "Restore"
+wait-idle
+shot deleted.png
+click #alternative-restore-1
+wait-gone #alternatives-deleted
+click #alternatives-done
+wait-gone #alternatives-done
+# The card comes when the pointer rests on a tab, and says what is different.
+move #alternative-tab-1
+wait-for #alternative-card "Slower"
+wait-for #alternative-difference "36 BPM slower than Main"
+wait-idle
+shot card.png
+move 700,500
+wait-gone #alternative-card
+# The same in the tabs.
+click #alternative-tab-0
+wait-state "alternative Main"
+wait-state "tempo 120 "
+click #alternative-tab-2
+wait-state "alternative Alternative 1"
+click #alternative-menu
+wait-for "Edit Alternatives…"
+wait-idle
+shot tab-menu.png
+click "Rename"
+wait-for #text-field
+key cmd-a
+type Loud
+wait-idle
+shot tab-rename.png
+key enter
+wait-for #alternative-tab-2 "Loud"
+wait-state "alternative Loud"
+right #alternative-tab-1
+click "Rename"
+wait-for #text-field
+key cmd-a
+type Fast
+key escape
+wait-for #alternative-tab-1 "Slower"
+click #add-alternative
+wait-for #alternative-create
+key enter
+wait-state "alternative Alternative 1"
+right #alternative-tab-2
+click "Delete"
+wait-gone "Loud"
+# Those that do not fit are in a menu at the end.
+click #add-alternative
+wait-for #alternative-create
+key enter
+wait-state "alternative Alternative 2"
+click #add-alternative
+wait-for #alternative-create
+key enter
+wait-state "alternative Alternative 3"
+click #add-alternative
+wait-for #alternative-create
+key enter
+wait-state "alternative Alternative 4"
+click #add-alternative
+wait-for #alternative-create
+key enter
+wait-state "alternative Alternative 5"
+click #add-alternative
+wait-for #alternative-create
+key enter
+wait-state "alternative Alternative 6"
+click #add-alternative
+wait-for #alternative-create
+key enter
+wait-state "alternative Alternative 7"
+click #add-alternative
+wait-for #alternative-create
+key enter
+wait-state "alternative Alternative 8"
+click #add-alternative
+wait-for #alternative-create
+key enter
+wait-state "alternative Alternative 9"
+click #add-alternative
+wait-for #alternative-create
+key enter
+wait-state "alternative Alternative 10"
+size 1120,508
+wait-idle
+shot tabs-narrow.png
+click #menu-more-alternatives
+wait-idle
+shot tabs-more.png
+click "Alternative 9"
+wait-state "alternative Alternative 9"
+wait-for #alternative-menu
+click #alternative-tab-1
+wait-state "alternative Slower"
+wait-state "tempo 84 "
+size 1440,928
+# It opens as it was left.
+key cmd-w
+window start
+wait-idle
+shot start.png
+key cmd-enter
+window main
+wait-state "alternative Slower"
+wait-state "tempo 84 "
+wait-idle
+shot again.png
+quit

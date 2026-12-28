@@ -1,5 +1,6 @@
 //! Looping a region at its edge, and pasting regions one after the other.
 
+use gpui::{App, Window};
 use moss_project_model::{Clip, Loop};
 
 use super::*;
@@ -43,6 +44,103 @@ fn starts(r: &mut Rig) -> Vec<Ticks> {
 
 fn looped(r: &mut Rig, id: ClipId) -> (Loop, Ticks) {
     r.project(|p| p.clip(id).map(|c| (c.looped, c.repeats_until)).unwrap())
+}
+
+/// How the menu of these regions names what ⌘J does.
+fn join_entry(r: &mut Rig, ids: &[ClipId]) -> String {
+    r.document
+        .update(r.cx, |w, cx| w.select(None, ids.to_vec(), cx));
+    let labels = r.labels(Popup::Region);
+    let mut joins = labels.into_iter().filter(|label| label.starts_with("Join"));
+    let label = joins.next().unwrap();
+    assert_eq!(joins.next(), None);
+    label
+}
+
+fn can_join(r: &mut Rig) -> bool {
+    r.frames();
+    r.cx.update(|window, cx| window.is_action_available(&crate::commands::Join, cx))
+}
+
+fn set_loop(r: &mut Rig, id: ClipId, looped: Loop) {
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| e.loop_clips(&[id], looped)).unwrap();
+    });
+}
+
+const LOOPS: &str = "Join Loops into One Region";
+
+#[gpui::test]
+fn the_menu_joins_the_loops_of_notes(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let id = beat(&mut r, BAR);
+    let next = r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| e.add_midi_clip(TRACK, 5 * BAR, BAR, "Next"))
+            .unwrap()
+    });
+    assert_eq!(join_entry(&mut r, &[id]), "Join Regions");
+    set_loop(&mut r, id, Loop::UntilNext);
+    assert_eq!(join_entry(&mut r, &[id]), LOOPS);
+    // Loop is on, but ends before anything repeats.
+    set_loop(&mut r, next, Loop::Until(6 * BAR));
+    assert_eq!(join_entry(&mut r, &[next]), "Join Regions");
+    set_loop(&mut r, next, Loop::Until(7 * BAR));
+    assert_eq!(join_entry(&mut r, &[id, next]), "Join Regions", "one track");
+    let elsewhere = r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| {
+            let track = e.add_track(TrackKind::Instrument, "Other", None)?;
+            e.add_midi_clip(track, 0, BAR, "Elsewhere")
+        })
+        .unwrap()
+    });
+    assert_eq!(join_entry(&mut r, &[id, elsewhere]), "Join Regions");
+    set_loop(&mut r, elsewhere, Loop::Until(2 * BAR));
+    assert_eq!(join_entry(&mut r, &[id, elsewhere]), "Join Regions");
+    assert!(r.labels(Popup::Edit).iter().any(|l| l == "Join Regions"));
+
+    let at = r.at(BAR * 3 / 2, 0);
+    r.right_click(at);
+    r.click_widget("Join Regions");
+    let [joined, _] = r.selected()[..] else {
+        panic!("{:?}", r.selected())
+    };
+    assert_eq!(looped(&mut r, joined), (Loop::Off, 5 * BAR));
+    assert_eq!(starts(&mut r), [BAR, 5 * BAR]);
+    r.press("cmd-z", false);
+    assert_eq!(looped(&mut r, id), (Loop::UntilNext, 5 * BAR));
+
+    // The key does the same, and nothing for a region that stands alone.
+    join_entry(&mut r, &[id]);
+    r.frames();
+    r.press("cmd-j", false);
+    let joined = r.selected()[0];
+    assert_eq!(looped(&mut r, joined), (Loop::Off, 5 * BAR));
+    assert!(!can_join(&mut r));
+}
+
+#[gpui::test]
+fn the_menu_joins_the_loops_of_a_recording(cx: &mut TestAppContext) {
+    let (mut r, drums) = audio::drums(cx);
+    let (track, start) = r.clip(drums);
+    assert_eq!(join_entry(&mut r, &[drums]), "Join Regions");
+    let end = r.project(|p| p.clip(drums).unwrap().end()) + BAR;
+    set_loop(&mut r, drums, Loop::Until(end));
+    assert_eq!(join_entry(&mut r, &[drums]), LOOPS);
+    assert!(can_join(&mut r));
+    let packs = |window: &mut Window, cx: &mut App| {
+        window.is_action_available(&crate::commands::PackTakes, cx)
+    };
+    assert!(!r.cx.update(packs), "a take folder needs two");
+    let at = r.at(start + BAR / 4, 0);
+    r.right_click(at);
+    r.click_widget(LOOPS);
+    takes::finish_join(&mut r);
+    let [joined] = r.selected()[..] else {
+        panic!("{:?}", r.selected())
+    };
+    assert_ne!(joined, drums);
+    assert_eq!(r.clip(joined), (track, start));
+    assert_eq!(looped(&mut r, joined), (Loop::Off, end));
 }
 
 #[gpui::test]
@@ -189,7 +287,13 @@ fn pasting_again_continues_after_what_was_pasted(cx: &mut TestAppContext) {
     r.press("cmd-z", false);
     assert_eq!(r.playhead(), (2 * BAR) as f64);
     r.press("cmd-shift-z", false);
-    // The playhead still says where, also inside of what was pasted.
+    // Inside of a copy, the next one goes behind it.
+    let strip = r.in_seek_strip(11 * BAR / 2);
+    r.click(strip);
+    r.press("cmd-v", false);
+    assert_eq!(starts(&mut r).last(), Some(&(6 * BAR)));
+    r.press("cmd-z", false);
+    // Elsewhere, the playhead still says where.
     let strip = r.in_seek_strip(8 * BAR);
     r.click(strip);
     r.press("cmd-v", false);
@@ -345,4 +449,57 @@ fn the_first_copy_is_not_pasted_onto_the_original(cx: &mut TestAppContext) {
     r.press("cmd-v", false);
     let pasted = r.selected()[0];
     assert_eq!(r.clip(pasted), (track, BAR));
+}
+
+#[gpui::test]
+fn a_box_drawn_from_an_empty_track_does_not_put_the_original_there(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let id = beat(&mut r, BAR);
+    let track = r.document.update(r.cx, |w, cx| {
+        let track = w.edit(cx, |e| {
+            e.add_track(TrackKind::Instrument, "Shaker", Some(TRACK))
+        });
+        track.unwrap()
+    });
+    r.cx.run_until_parked();
+    let (from, to) = (r.at(BAR / 2, 1), r.at(3 * BAR / 2, 0));
+    r.drag(from, to);
+    assert_eq!((r.selected(), r.selected_track()), (vec![id], track));
+    r.press("cmd-c", false);
+    let strip = r.in_seek_strip(BAR);
+    r.click(strip);
+    for start in [BAR, 2 * BAR] {
+        r.press("cmd-v", false);
+        let pasted = r.selected()[0];
+        assert_eq!(r.clip(pasted), (track, start));
+    }
+}
+
+#[gpui::test]
+fn copies_for_several_tracks_do_not_cover_an_original_below(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    beat(&mut r, BAR);
+    let [middle, _] = r.document.update(r.cx, |w, cx| {
+        let tracks = w.edit(cx, |e| {
+            let last = e.add_track(TrackKind::Instrument, "Shaker", Some(TRACK))?;
+            let middle = e.add_track(TrackKind::Instrument, "Bells", Some(TRACK))?;
+            for track in [middle, last] {
+                e.add_midi_clip(track, 3 * BAR, BAR, "Fill")?;
+            }
+            Ok([middle, last])
+        });
+        tracks.unwrap()
+    });
+    r.cx.run_until_parked();
+    let (from, to) = (r.at(5 * BAR / 2, 0), r.at(7 * BAR / 2, 2));
+    r.drag(from, to);
+    assert_eq!((r.selected().len(), r.selected_track()), (2, TRACK));
+    r.press("cmd-c", false);
+    // The upper copy has room on the first track. The lower one would cover the
+    // original in the middle.
+    let strip = r.in_seek_strip(3 * BAR);
+    r.click(strip);
+    r.press("cmd-v", false);
+    let places: Vec<_> = r.selected().iter().map(|&id| r.clip(id)).collect();
+    assert_eq!(places, [(TRACK, 4 * BAR), (middle, 4 * BAR)]);
 }

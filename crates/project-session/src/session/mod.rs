@@ -1,5 +1,7 @@
 //! The open project: its life, its edits, and the order in which the parts work.
 
+pub(crate) mod alternatives;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -9,7 +11,7 @@ use std::time::Duration;
 use moss_audio_engine::{Engine, EngineOptions, Meters, OutputInfo, Plan};
 use moss_media_files::Store;
 use moss_project_model::{
-    ClipId, Device, Dirty, EditConflict, EditError, Editor, Field, FileHash, HistoryEntry,
+    Clip, ClipId, Device, Dirty, EditConflict, EditError, Editor, Field, FileHash, HistoryEntry,
     InputChannels, Outcome, Project, SlotId, TICKS_PER_WHOLE, Ticks, TrackId, TrackKind, UndoScope,
 };
 
@@ -17,10 +19,12 @@ use crate::automation::Automation;
 use crate::playback_plan::{Need, Overlay, Planner};
 use crate::recording::Recording;
 use crate::sharing::Sharing;
-use crate::sounds::{Analysis, News, Sounds, Surroundings};
-use crate::state::{Changed, Core, Mix, Output, Preferences, Setup, TrackState, key_of};
+use crate::sounds::{Analysis, News, Sounds, Surroundings, freeze};
+use crate::state::{
+    Changed, Core, FinishedRecording, Mix, Output, Preferences, Setup, TrackState, key_of,
+};
 use crate::voice_chat::Call;
-use crate::{SAMPLE_RATE, SessionError, Transport};
+use crate::{FavoritesFile, SAMPLE_RATE, SessionError, Transport};
 
 type AddedSends = (TrackId, Vec<(TrackId, moss_project_model::SendId)>);
 
@@ -48,13 +52,14 @@ pub struct Session {
     pub(crate) planner: Planner,
     /// See [`Planner::needs`], and the playhead for which it was computed.
     needs: (Vec<Need>, Ticks),
-    overlay: Option<BTreeMap<TrackId, Overlay>>,
+    pub(crate) overlay: Option<BTreeMap<TrackId, Overlay>>,
+    /// Regions that are dragged louder or quieter. See
+    /// [`hold_region_gains`](Self::hold_region_gains).
+    pub(crate) held_gains: BTreeMap<ClipId, f64>,
     /// Edits that `sounds` has not seen: it makes some itself.
     unseen: Dirty,
     /// What the plan does not contain yet. Grows during a recording.
     unplanned: (Dirty, News),
-    /// Where the files of a project are that is not on disk.
-    temporary: Option<PathBuf>,
     last_agent_task: u64,
     agent_seen: Option<u64>,
     /// What agents have not been told yet. See [`Session::take_crossings`].
@@ -68,6 +73,12 @@ pub struct Session {
     hidden_strips: BTreeSet<TrackId>,
     is_closed: bool,
 }
+
+pub(crate) const DISK_FULL: &str = "The disk is full, so the last recording is not in the \
+     project yet. Free some disk space, or save the project on another disk.";
+
+pub(crate) const STILL_WRITING: &str =
+    "The last recording is still being written. Try again in a moment.";
 
 /// How many edits of one agent that others have crossed the window tells one by one.
 const SHOWN_CROSSINGS: usize = 3;
@@ -92,6 +103,27 @@ pub(crate) fn job_edit<R>(
     let result = editor.group_within(moss_sharing::MAX_CHANGE, &by.label, edit);
     editor.set_agent(None);
     result
+}
+
+/// What New Track makes. A folder has nothing to set up, and a bus no instrument.
+#[derive(Clone, Debug)]
+pub enum TrackSetup {
+    Instrument(Option<Device>),
+    Audio,
+    Bus,
+}
+
+#[derive(Clone, Debug)]
+pub struct TracksToAdd {
+    pub setup: TrackSetup,
+    /// Several get a number behind it. Without one they are named as usual.
+    pub name: String,
+    pub count: u16,
+    pub colour: Option<u32>,
+    /// `None` where a new track goes by itself.
+    pub output: Option<TrackId>,
+    /// The first one goes below this track, the others follow.
+    pub after: Option<TrackId>,
 }
 
 impl Session {
@@ -160,8 +192,8 @@ impl Session {
                         let count = of_agents.entry(agent.name.clone()).or_default();
                         *count += 1;
                         if *count <= SHOWN_CROSSINGS {
-                            let text = format!("For {}: {}", agent.name, crossing.text);
-                            self.core.notice(text);
+                            let (agent, why) = (&agent.name, &crossing.text);
+                            self.core.notice(format!("For {agent}: {why}"));
                         }
                     }
                     self.crossings.push(crossing);
@@ -210,13 +242,10 @@ impl Session {
     ) -> Result<(Editor, Option<String>), SessionError> {
         // Editor::open creates the media directory if it seems to be missing.
         check_media_folder(&path.join("files"))?;
-        let (mut editor, repaired) = Editor::open(path, me.clone())?;
+        let opened = Editor::open(path, me)?;
         crate::sounds::remove_old_measurements(path);
-        // The folder remembers its person. The name and the colour may be new.
-        if editor.me() == me.id && editor.project().person(me.id) != Some(&me) {
-            editor.introduce(&me)?;
-        }
-        Ok((editor, repaired))
+        freeze::tidy_up(path, &opened.0);
+        Ok(opened)
     }
 
     /// A project that is not on disk, such as the demo. Its files are in a
@@ -226,8 +255,15 @@ impl Session {
     }
 
     fn new(mut editor: Editor, mut setup: Setup) -> Result<Self, SessionError> {
-        setup.preferences.check_voice_volumes();
+        setup.preferences.check_ranges();
         editor.set_combined_undo_limit(moss_sharing::MAX_CHANGE);
+        // Before the first edit. All later ones are dated after it.
+        crate::sharing::recall_clock(&mut editor, &setup.profile);
+        // The folder remembers its person. The name and the colour may be new.
+        let me = setup.profile.me().clone();
+        if editor.me() == me.id && editor.project().person(me.id) != Some(&me) {
+            editor.introduce(&me)?;
+        }
         let temporary = editor.folder().is_none().then(temporary_folder);
         let store = open_store(&editor, temporary.as_deref())?;
         let is_offline = setup.output == Output::Offline;
@@ -256,20 +292,28 @@ impl Session {
             core: Core {
                 editor,
                 engine,
+                preview: Default::default(),
                 is_offline,
                 store,
+                temporary,
                 profile: setup.profile,
                 plugins: setup.plugins,
                 keyboards: setup.keyboards,
                 preferences: setup.preferences,
                 note_rides: Default::default(),
+                thawing: Default::default(),
                 transport: Transport::default(),
+                audition: None,
+                audition_tracks: Default::default(),
+                private: Vec::new(),
                 mix: Mix {
                     is_new: true,
                     inputs,
                     ..Mix::default()
                 },
                 jumps: 0,
+                starts: 0,
+                started_at: 0,
                 changed: Changed::default(),
             },
             automation: Automation::default(),
@@ -280,9 +324,9 @@ impl Session {
             planner: Planner::default(),
             needs: Default::default(),
             overlay: None,
+            held_gains: BTreeMap::new(),
             unseen: everything,
             unplanned: Default::default(),
-            temporary,
             last_agent_task: 0,
             agent_seen: None,
             crossings: Vec::new(),
@@ -309,22 +353,40 @@ impl Session {
         self.save_as_it_is(path)
     }
 
+    /// Nothing that somebody plays may be missing in a copy.
+    pub(crate) fn check_recordings(&self) -> Result<(), SessionError> {
+        if self.core.transport.recording {
+            return Err(SessionError::say("Stop recording first."));
+        }
+        // One that the disk refuses lands in the copy.
+        if self.recording.is_being_written() {
+            return Err(SessionError::say(STILL_WRITING));
+        }
+        if self.recording.is_recovering() {
+            return Err(SessionError::say(
+                "A recording is being recovered. Try again in a moment.",
+            ));
+        }
+        Ok(())
+    }
+
     fn check_incoming(&self) -> Result<(), SessionError> {
-        let waits_for = match self.files_on_their_way() {
+        Err(SessionError::Say(match self.files_on_their_way() {
             0 => return Ok(()),
-            1 => "One file of this project has".to_owned(),
-            count => format!("{count} files of this project have"),
-        };
-        Err(SessionError::Say(format!(
-            "{waits_for} not arrived from the others yet, and would be missing in the copy. \
-             Wait until everything is here, and save the copy then."
-        )))
+            1 => "One file of this project has not arrived from the others yet, and would be \
+                  missing in the copy. Wait until everything is here, and save the copy then."
+                .to_owned(),
+            count => format!(
+                "{count} files of this project have not arrived from the others yet, and would \
+                 be missing in the copy. Wait until everything is here, and save the copy then."
+            ),
+        }))
     }
 
     /// How many recordings, renders and settings of a shared project are not on this
     /// computer yet. Reads the folder: do not ask in every frame.
     pub fn files_on_their_way(&self) -> usize {
-        self.sharing.count_missing(&self.core)
+        self.sharing.missing(&self.core).len()
     }
 
     /// Like [`save_as`](Self::save_as), also if files have not arrived: their
@@ -349,27 +411,24 @@ impl Session {
         if !allow_missing {
             self.check_incoming()?;
         }
-        if self.core.transport.recording {
-            return Err(SessionError::say("Stop recording first."));
-        }
-        // One that the disk refuses lands in the copy.
-        if self.recording.is_being_written() {
-            return Err(SessionError::say(
-                "The last recording is still being written. Try again in a moment.",
-            ));
-        }
-        if self.recording.is_recovering() {
-            return Err(SessionError::say(
-                "A recording is being recovered. Try again in a moment.",
-            ));
-        }
+        self.check_recordings()?;
         // The model copies the whole tree, including files outside the store index.
         if let Some(folder) = self.core.editor.folder() {
             check_media_tree(&folder.files())?;
         }
+        self.stop_file();
+        let before = self.core.place().map(Path::to_owned);
         self.core.editor.save_as(path)?;
         let store = open_store(&self.core.editor, None)?;
-        if let Some(temporary) = self.temporary.take() {
+        if let Some(from) = before
+            && let Err(error) = freeze::copy_all(&from, path, &self.core.editor)
+        {
+            self.core.notice(format!(
+                "Some tracks are not frozen in the copy, because their files could not be \
+                 copied: {error}."
+            ));
+        }
+        if let Some(temporary) = self.core.temporary.take() {
             // The editor knows only the files of a folder of its own.
             for file in self.core.store.list()? {
                 if let Some(path) = self.core.store.path(&file) {
@@ -384,7 +443,7 @@ impl Session {
         if let Err(error) = self.core.remember_inputs() {
             self.core.notice(error.to_string());
         }
-        self.sounds.store_changed(&self.core);
+        self.sounds.store_changed(&mut self.core);
         self.call.close(&mut self.core, &mut self.recording);
         self.sharing.follow(&mut self.core, false);
         self.sharing.close(None);
@@ -412,17 +471,20 @@ impl Session {
             return Ok(());
         }
         // Nobody is heard any more while the rest takes its time.
+        self.stop_file();
         self.call.close(&mut self.core, &mut self.recording);
         self.sounds.end_note_rides(&mut self.core);
         self.recording.close(&mut self.core);
-        self.automation.close(&mut self.core);
+        if let Err(error) = self.automation.close(&mut self.core) {
+            self.core.notice(error.to_string());
+        }
         self.core.engine.stop();
         let mut lost = self.recording.lost();
         lost.extend(self.close_sounds());
         let changes = self.core.editor.take_outgoing();
         self.sharing.send(&mut self.core, changes, &[]);
         self.sharing.close(Some(&mut self.core));
-        if let Some(temporary) = self.temporary.take() {
+        if let Some(temporary) = self.core.temporary.take() {
             remove_temporary(&temporary);
         }
         if let Some(folder) = self.core.editor.folder_mut() {
@@ -502,6 +564,34 @@ impl Session {
         self.core.editor.project()
     }
 
+    /// What to show and play during a drag. An empty map lets go without an edit.
+    pub fn hold_region_gains(&mut self, gains: BTreeMap<ClipId, f64>) {
+        if self.held_gains == gains {
+            return;
+        }
+        let project = self.core.editor.project();
+        let clips = self.held_gains.keys().chain(gains.keys());
+        let mut tracks: BTreeSet<_> = clips
+            .filter_map(|&id| Some(project.clip(id)?.track))
+            .collect();
+        if gains.is_empty() {
+            // Meanwhile, an edit can have planned them without a print that fits again.
+            project.add_listeners(&mut tracks);
+        }
+        // Not as an edit, which would compute the takes that wait to land again.
+        let news = &mut self.unplanned.1.tracks;
+        tracks.retain(|id| !news.contains(id));
+        news.extend(tracks);
+        self.held_gains = gains;
+        self.core.changed.region_gains = true;
+    }
+
+    /// The gain in a hand, or else the one in the project.
+    pub fn region_gain(&self, clip: &Clip) -> f64 {
+        let held = self.held_gains.get(&clip.id);
+        held.copied().unwrap_or(clip.gain_db)
+    }
+
     /// Carries out one gesture. It is on disk when this returns, and is heard and
     /// sent with the next tick. Do not undo or receive changes in here.
     pub fn edit<R>(
@@ -547,6 +637,10 @@ impl Session {
             return Ok("Record".into());
         }
         let (label, reasons) = self.core.editor.undo_with_reasons(scope)?;
+        if label == "Record" {
+            // It may have been stopped just now, and nobody was told of it yet.
+            self.core.changed.recorded = FinishedRecording::default();
+        }
         for why in reasons {
             self.core.notice(format!("Undo {label}: {why}"));
         }
@@ -763,10 +857,15 @@ impl Session {
         ids: &[TrackId],
         kind: moss_project_model::StackKind,
         name: &str,
+        colour: Option<u32>,
     ) -> Result<TrackId, EditError> {
         self.edit(|e| {
             e.group_within(moss_sharing::MAX_CHANGE, "Create Track Stack", |e| {
-                e.create_track_stack(ids, kind, name)
+                let id = e.create_track_stack(ids, kind, name)?;
+                if colour.is_some() {
+                    e.set_track_colour(id, colour)?;
+                }
+                Ok(id)
             })
         })
     }
@@ -891,6 +990,48 @@ impl Session {
         })
     }
 
+    /// The New Track dialog: tracks below each other with all their settings, as one step.
+    pub fn add_tracks(&mut self, new: &TracksToAdd) -> Result<Vec<TrackId>, EditError> {
+        let (kind, one, several) = match new.setup {
+            TrackSetup::Instrument(_) => (
+                TrackKind::Instrument,
+                "New Software Instrument Track",
+                "New Software Instrument Tracks",
+            ),
+            TrackSetup::Audio => (TrackKind::Audio, "New Audio Track", "New Audio Tracks"),
+            TrackSetup::Bus => (TrackKind::Bus, "New Bus", "New Buses"),
+        };
+        let label = if new.count == 1 { one } else { several };
+        self.edit(|e| {
+            e.group_within(moss_sharing::MAX_CHANGE, label, |e| {
+                let mut added: Vec<TrackId> = Vec::new();
+                for _ in 0..new.count {
+                    let name = match new.name.trim() {
+                        name if name.is_empty() || new.count == 1 => name.to_owned(),
+                        name => e.unused_name(name),
+                    };
+                    let after = added.last().copied().or(new.after);
+                    let id = e.add_track(kind, &name, after)?;
+                    if new.colour.is_some() {
+                        e.set_track_colour(id, new.colour)?;
+                    }
+                    if let TrackSetup::Instrument(Some(device)) = &new.setup {
+                        e.add_slot(id, device.clone(), None, None)?;
+                    }
+                    // Otherwise only the mixer would show it.
+                    if e.project().track(id).is_some_and(|t| !t.is_shown) {
+                        e.show_in_tracks(&[id], true)?;
+                    }
+                    if let Some(output) = new.output {
+                        e.set_output(&[id], output)?;
+                    }
+                    added.push(id);
+                }
+                Ok(added)
+            })
+        })
+    }
+
     /// Copy settings together below the last original, in the supplied order.
     pub fn duplicate_tracks(&mut self, tracks: &[TrackId]) -> Result<Vec<TrackId>, EditError> {
         let tracks: Vec<_> = tracks
@@ -967,6 +1108,16 @@ impl Session {
         tracks: &[TrackId],
         input: InputChannels,
     ) -> Result<(), SessionError> {
+        self.set_track_inputs_of(self.input_channels(), tracks, input)
+    }
+
+    /// The same for who knows already how many `channels` the device has.
+    pub fn set_track_inputs_of(
+        &mut self,
+        channels: u16,
+        tracks: &[TrackId],
+        input: InputChannels,
+    ) -> Result<(), SessionError> {
         let ids = self.audio_tracks(tracks);
         if ids.is_empty() {
             return Err(SessionError::say(
@@ -976,7 +1127,7 @@ impl Session {
         if ids.iter().any(|t| self.core.mix.recorded.contains(t)) {
             return Err(SessionError::say("Stop recording before changing inputs."));
         }
-        let room = self.input_channels().saturating_sub(input.first) / input.count();
+        let room = input.room(channels);
         if ids.len() > usize::from(room) {
             return Err(SessionError::say(
                 "There are too few inputs. Choose a lower input or select fewer audio tracks.",
@@ -990,8 +1141,9 @@ impl Session {
             let channels = InputChannels { first, ..input };
             if self.track_input(id) != channels {
                 changed.push(id);
-                self.core.mix.inputs.insert(id, channels);
             }
+            // Also if it is the same as in Settings, which can change.
+            self.core.mix.inputs.insert(id, channels);
             if self.core.mix.armed.contains(&id) {
                 assigned.push(channels);
             }
@@ -1046,6 +1198,10 @@ impl Session {
             return Err(SessionError::say(
                 "Select an audio track to monitor its input.",
             ));
+        }
+        if on {
+            // Before the first of them is on.
+            (self.core.editor).check_not_frozen(audio.iter().copied())?;
         }
         for track in audio {
             self.set_monitoring(track, on)?;
@@ -1402,15 +1558,22 @@ impl Session {
         &self.core.preferences
     }
 
+    /// The stars and groups of plug-ins on this Mac. No project has them.
+    pub fn plugin_favorites(&self) -> &FavoritesFile {
+        self.core.profile.plugin_favorites()
+    }
+
     /// Uses other settings at once. If a device cannot be opened, the old ones stay.
     pub fn set_preferences(&mut self, mut new: Preferences) -> Result<(), SessionError> {
-        new.check_voice_volumes();
+        new.check_ranges();
         self.recording.check_preferences(&self.core, &new)?;
         let old = self.core.preferences.clone();
         if (&new.output, new.buffer_frames) != (&old.output, old.buffer_frames)
             && !self.core.is_offline
         {
             let output = new.output.clone();
+            // An error can leave nothing that plays, and the window says why.
+            self.core.changed.devices = true;
             self.core.engine.set_output(output, new.buffer_frames)?;
         }
         self.core.preferences = new;
@@ -1418,6 +1581,7 @@ impl Session {
         if result.is_err() {
             self.core.preferences = old;
         }
+        self.set_keyboard_transpose(self.core.preferences.keyboard_transpose);
         self.core.update_metronome();
         if !self.core.preferences.hears_call {
             self.call.close(&mut self.core, &mut self.recording);
@@ -1462,9 +1626,14 @@ impl Session {
         self.recording.hear(core);
         self.sharing.receive(core);
         self.settle_crossings();
+        if self.core.transport.playing && self.core.is_heard_alone() {
+            // The room plays. Its first automation must not land where one listened alone.
+            self.end_audition();
+        }
         let core = &mut self.core;
-        let arrived = self.sharing.take_arrived();
+        let mut arrived = self.sharing.take_arrived();
         self.recording.tick(core, &mut self.sounds);
+        arrived.append(&mut self.recording.written);
         self.call.tick(core, &self.sharing, &mut self.recording);
         self.automation.tick(core);
 
@@ -1495,8 +1664,10 @@ impl Session {
             is_shared: self.sharing.is_shared(),
             sharing: &self.sharing,
             online: &online,
+            is_recording: core.transport.recording || self.recording.is_being_written(),
         };
         let news = self.sounds.tick(core, &around);
+        self.recording.write_down(core, &mut self.sounds);
         self.turn_waiting_parameters();
         let core = &mut self.core;
         self.unseen = core.editor.take_dirty();
@@ -1517,12 +1688,15 @@ impl Session {
         let changed = core.tidy_up(&dirty);
         if self.recording.tidy_monitors(core) || changed {
             self.recording.track_changed(core);
-        } else if !dirty.tracks.is_empty() {
+        } else if !(dirty.tracks.is_empty() && news.tracks.is_empty()) {
             self.recording.update_keyboard(core);
         }
         add(&mut self.unplanned.0, &dirty);
         self.unplanned.1.files.extend(&news.files);
         self.unplanned.1.tracks.extend(news.tracks);
+        let (edits, pending) = &self.unplanned;
+        let changed = !edits.is_empty() || !pending.files.is_empty() || !pending.tracks.is_empty();
+        self.check_audition(changed || !self.core.changed.files.is_empty());
         self.update_plan();
 
         // The plugins that come back close here, on the main thread.
@@ -1537,31 +1711,59 @@ impl Session {
         changed
     }
 
+    /// The next block can play the capture before tick collects its edits.
+    pub(crate) fn plan_capture(&mut self, regions: &[ClipId]) {
+        let project = self.core.editor.project();
+        self.unplanned.1.tracks.extend(
+            regions
+                .iter()
+                .filter_map(|&id| project.clip(id).map(|clip| clip.track)),
+        );
+        self.update_plan();
+    }
+
     /// Tells the engine what to play, if that is different now.
     ///
     /// During a recording, nothing that others do may change what is heard.
-    fn update_plan(&mut self) {
+    pub(crate) fn update_plan(&mut self) {
         let is_held = self.core.transport.recording;
         let overlay = self.recording.take_overlay();
-        let (dirty, news) = &self.unplanned;
+        let (dirty, news) = &mut self.unplanned;
+        self.recording
+            .preview_takes(&mut self.core.editor, !dirty.is_empty(), &mut news.tracks);
         let has_news = !(dirty.is_empty() && news.files.is_empty() && news.tracks.is_empty());
         if !self.core.mix.is_new && overlay.is_none() && (is_held || !has_news) {
             return;
         }
         if let Some(overlay) = overlay {
+            // A take can already have landed before tick collects its edits.
+            if !is_held && let Some(before) = &self.overlay {
+                news.tracks.extend(
+                    before
+                        .iter()
+                        .filter_map(|(&id, pass)| pass.silences.map(|_| id)),
+                );
+            }
             self.overlay = (!overlay.is_empty()).then_some(overlay);
         }
         if !is_held {
             self.planner.forget(dirty, &news.files, &news.tracks);
             self.unplanned = Default::default();
         }
-        let project = self.core.editor.project();
+        let project = self.recording.project_for_playback(&self.core.editor);
+        let held = (!is_held && !self.held_gains.is_empty())
+            .then(|| project.with_clip_gains(&self.held_gains));
+        let project = held.as_ref().unwrap_or(project);
         let (mix, overlay) = (&self.core.mix, self.overlay.as_ref());
         let plan = (self.planner).plan(project, &self.sounds, mix, overlay, is_held);
         self.core.engine.set_plan(plan);
+        self.update_needs();
+        self.core.mix.is_new = false;
+    }
+
+    pub(crate) fn update_needs(&mut self) {
         let playhead = self.core.engine.playhead() as Ticks;
         self.needs = (self.planner.needs(playhead), playhead);
-        self.core.mix.is_new = false;
     }
 
     /// Plays on for at least this long, in blocks of 256 frames, and returns what is
@@ -1806,10 +2008,10 @@ mod group_tests {
                 .unwrap()
         });
         let f = s
-            .create_track_stack(&[a, b], moss_project_model::StackKind::Folder, "")
+            .create_track_stack(&[a, b], moss_project_model::StackKind::Folder, "", None)
             .unwrap();
         let bus = s
-            .create_track_stack(&[f], moss_project_model::StackKind::Summing, "")
+            .create_track_stack(&[f], moss_project_model::StackKind::Summing, "", None)
             .unwrap();
         s.solo_tracks(&[f], true);
         assert!(!s.track_state(a).silenced_by_solo);

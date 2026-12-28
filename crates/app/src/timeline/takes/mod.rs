@@ -4,25 +4,29 @@
 pub(crate) mod paint;
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 use gpui::{
     App, Bounds, Context, CursorStyle, MouseDownEvent, MouseMoveEvent, Pixels, Point, Window,
     point, px, size,
 };
 use moss_project_model::{
-    Choice, Clip, ClipId, Loop, Project, Section, Stroke, TakeFolder, TakeId, Ticks,
+    Choice, Clip, ClipId, Loop, Project, Section, Stroke, TakeFolder, TakeId, Ticks, TrackKind,
 };
 
 use crate::menus::{OpenMenu, Popup};
 use crate::project_window::track_dialogs::Dialog;
+use crate::timeline::automation::LANE_HEIGHT;
 use crate::timeline::paint::{clip_inset, clip_title_bottom};
-use crate::timeline::{Gesture, Timeline, Tool, passed_threshold};
+use crate::timeline::{Gesture, OpenEditor, Timeline, Tool, passed_threshold};
 use crate::widgets;
 
 type Pt = Point<Pixels>;
 
 /// The lane of a take. It does not grow with the tracks, so that many of them fit.
 pub const TAKE_HEIGHT: f32 = 40.0;
+/// For the name of a take, above its waveform.
+const NAME_HEIGHT: f32 = 13.0;
 /// So close to an edge, it is the edge that is dragged, and other edges attract it.
 const REACH: f32 = 6.0;
 /// Of the buttons in the title of a take folder.
@@ -55,6 +59,16 @@ impl Default for Takes {
     }
 }
 
+fn speaker(visible: Bounds<Pixels>, top: Pixels) -> Option<Bounds<Pixels>> {
+    let width = px(18.0);
+    (visible.size.width >= width + px(6.0)).then(|| {
+        Bounds::new(
+            point(visible.left() + px(2.0), top),
+            size(width, px(NAME_HEIGHT + 3.0)),
+        )
+    })
+}
+
 /// The buttons in the title of a take folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
@@ -64,8 +78,9 @@ pub enum Button {
     QuickSwipe,
 }
 
-/// Where the buttons are in a title that is visible between two edges.
-pub fn buttons(title: Bounds<Pixels>) -> Vec<(Button, Bounds<Pixels>)> {
+/// Where the buttons are in a title that is visible between two edges. Takes of notes play as
+/// a whole, so they have no Quick Swipe.
+pub fn buttons(title: Bounds<Pixels>, kind: TrackKind) -> Vec<(Button, Bounds<Pixels>)> {
     if title.size.width < px(BUTTON + 3.0) {
         return Vec::new();
     }
@@ -75,7 +90,9 @@ pub fn buttons(title: Bounds<Pixels>) -> Vec<(Button, Bounds<Pixels>)> {
         // What is right of them changes the length of the loop.
         let right = title.right() - px(9.0);
         found.push((Button::Menu, at(right - px(BUTTON))));
-        found.push((Button::QuickSwipe, at(right - px(2.0 * BUTTON + 2.0))));
+        if kind == TrackKind::Audio {
+            found.push((Button::QuickSwipe, at(right - px(2.0 * BUTTON + 2.0))));
+        }
     }
     found
 }
@@ -86,6 +103,8 @@ pub struct Swipe {
     pub clip: ClipId,
     take: TakeId,
     choice: Choice,
+    /// Takes of notes play as a whole, wherever the pointer goes.
+    is_whole: bool,
     timeline: (Ticks, Ticks),
     source: (Ticks, Ticks),
     pressed: Pt,
@@ -100,9 +119,14 @@ pub struct Swipe {
 }
 
 impl Swipe {
+    pub fn has_moved(&self) -> bool {
+        self.has_moved
+    }
+
     pub fn whole_take(&self, quick_swipe: bool) -> Option<Choice> {
         let single = matches!(self.choice, Choice::Take(id) if id != self.take);
-        (!self.has_moved && (!quick_swipe || single)).then_some(Choice::Take(self.take))
+        let is_whole = self.is_whole || (!self.has_moved && (!quick_swipe || single));
+        is_whole.then_some(Choice::Take(self.take))
     }
 
     /// Undo or another person's edit can remove the part while we hold it.
@@ -131,6 +155,7 @@ impl Swipe {
 
     pub fn cursor(self) -> CursorStyle {
         match self.kind {
+            _ if self.is_whole => CursorStyle::PointingHand,
             Kind::Choose => CursorStyle::IBeam,
             Kind::Edge { .. } => CursorStyle::ResizeLeftRight,
             Kind::Part { .. } => CursorStyle::ClosedHand,
@@ -157,6 +182,7 @@ enum Kind {
 pub struct TakeUnder {
     pub clip: ClipId,
     pub take: TakeId,
+    pub speaker: bool,
 }
 
 /// `clip` as if it were an ordinary region that plays only this section of it.
@@ -242,6 +268,22 @@ impl Timeline {
         self.lanes_above(row + 1) - self.lanes_above(row)
     }
 
+    /// The lane at `y` below a track, from the top of the first one. Empty on the track itself.
+    pub fn lane_below(&self, row: usize, y: f32) -> Range<f32> {
+        let y = y - self.y_of_row(row) - self.viewport.track_height();
+        if y < 0.0 {
+            return 0.0..0.0;
+        }
+        let takes = self.takes_height(row);
+        let (first, height) = match y < takes {
+            true => (0.0, TAKE_HEIGHT),
+            false => (takes, LANE_HEIGHT),
+        };
+        let top = first + ((y - first) / height).floor() * height;
+        let all = self.lanes_below(row);
+        top.min(all)..(top + height).min(all)
+    }
+
     /// Where a track begins, from the top of the lanes.
     pub fn y_of_row(&self, row: usize) -> f32 {
         self.viewport.y_of_track(row) + self.lanes_above(row)
@@ -284,8 +326,11 @@ impl Timeline {
     }
 
     pub fn show_takes(&mut self, clips: &[ClipId], show: bool, cx: &mut Context<Self>) {
-        if !show && matches!(self.gesture, Some(Gesture::Swipe(s)) if clips.contains(&s.clip)) {
-            self.cancel_swipe(cx);
+        if !show
+            && let Some(Gesture::Swipe(Swipe { clip, .. }) | Gesture::Listen(clip)) = self.gesture
+            && clips.contains(&clip)
+        {
+            self.gesture = None;
         }
         for clip in clips {
             match show {
@@ -345,7 +390,7 @@ impl Timeline {
                 return;
             }
             w.edit(cx, |e| {
-                e.group("Select Take", |e| {
+                e.group(n!("Select Take").0, |e| {
                     for (clip, choice) in choose {
                         e.choose_take(clip, choice)?;
                     }
@@ -363,7 +408,7 @@ impl Timeline {
         let clips = self.selected_folders(cx);
         self.document.update(cx, |w, cx| {
             w.edit(cx, |e| {
-                e.group("New Comp", |e| {
+                e.group(n!("New Comp").0, |e| {
                     clips
                         .iter()
                         .try_for_each(|clip| e.new_comp(*clip).map(drop))
@@ -390,8 +435,8 @@ impl Timeline {
         cx: &mut Context<Self>,
     ) {
         let title = match choice {
-            Choice::Take(_) => "Rename Take",
-            Choice::Comp(_) => "Rename Comp",
+            Choice::Take(_) => t!("Rename Take"),
+            Choice::Comp(_) => t!("Rename Comp"),
         };
         let field = widgets::Editor::open(
             folder.name_of(choice).to_owned(),
@@ -432,7 +477,7 @@ impl Timeline {
     pub fn unpack_takes(&mut self, to_new_tracks: bool, cx: &mut Context<Self>) {
         let folders = self.selected_folders(cx);
         self.select_result(cx, |e, _| {
-            e.group("Unpack Take Folder", |e| {
+            e.group(n!("Unpack Take Folder").0, |e| {
                 let mut regions = Vec::new();
                 for folder in folders {
                     regions.extend(e.unpack_takes(folder, to_new_tracks)?);
@@ -479,7 +524,7 @@ impl Timeline {
                 lane.top() + px(clip_title_bottom(lane.size.height.into())),
             ),
         );
-        let mut buttons = buttons(title).into_iter();
+        let mut buttons = buttons(title, clip.kind).into_iter();
         let found = buttons.find(|(_, bounds)| bounds.contains(&p));
         found.map(|(button, _)| (clip.id, button))
     }
@@ -505,12 +550,17 @@ impl Timeline {
             let folder = w.project().takes_of(clip)?;
             Some((clip, folder.takes.iter().rev().nth(index)?))
         })?;
-        if !(clip.edge_at(take.start)..clip.edge_at(take.end)).contains(&tick) {
+        let lane = self.take_bounds(clip, row, index);
+        let is_shown = take.start < clip.source_end && take.end > clip.source_start;
+        let speaker = speaker(lane.intersect(&self.areas.lanes), lane.top())
+            .is_some_and(|button| is_shown && button.contains(&p));
+        if !speaker && !(clip.edge_at(take.start)..clip.edge_at(take.end)).contains(&tick) {
             return None;
         }
         Some(TakeUnder {
             clip: clip.id,
             take: take.id,
+            speaker,
         })
     }
 
@@ -543,14 +593,18 @@ impl Timeline {
     }
 
     pub fn take_cursor(&self, p: Pt, cx: &Context<Self>) -> Option<CursorStyle> {
-        if self.tool == Tool::Scissors {
+        let under = self.take_under(p, cx);
+        if under.is_some_and(|it| it.speaker) {
+            return Some(CursorStyle::PointingHand);
+        }
+        if matches!(self.tool, Tool::Scissors | Tool::Gain) {
             return None;
         }
         if self.take_button(p, cx).is_some() {
             return Some(CursorStyle::PointingHand);
         }
-        let under = self.take_under(p, cx)?;
-        if !self.takes.quick_swipe {
+        let under = under?;
+        if !self.takes.quick_swipe || self.has_whole_takes(under.clip, cx) {
             return Some(CursorStyle::PointingHand);
         }
         Some(match self.swipe_kind(p, under, cx) {
@@ -560,11 +614,21 @@ impl Timeline {
         })
     }
 
+    fn has_whole_takes(&self, clip: ClipId, cx: &Context<Self>) -> bool {
+        let clip = self.document.read(cx).project().clip(clip);
+        clip.is_some_and(|clip| clip.kind == TrackKind::Instrument)
+    }
+
     /// Whether this press was about takes.
-    pub fn press_takes(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
+    pub fn press_takes(
+        &mut self,
+        event: &MouseDownEvent,
+        under: Option<TakeUnder>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let p = event.position;
-        if self.tool == Tool::Scissors {
-            return self.take_under(p, cx).is_some();
+        if matches!(self.tool, Tool::Scissors | Tool::Gain) {
+            return under.is_some();
         }
         if let Some((clip, button)) = self.take_button(p, cx) {
             let w = self.document.read(cx);
@@ -582,16 +646,21 @@ impl Timeline {
             }
             return true;
         }
-        let Some(under) = self.take_under(p, cx) else {
+        let Some(under) = under else {
             return false;
         };
         let w = self.document.read(cx);
-        self.before_drag = w.selection().clone();
         if !w.is_selected(under.clip) {
             let track = w.project().clip(under.clip).map(|clip| clip.track);
             self.select(track, w.with_partners([under.clip]), cx);
         }
-        let kind = match self.takes.quick_swipe {
+        let is_whole = self.has_whole_takes(under.clip, cx);
+        if is_whole && event.click_count == 2 {
+            // The first click has chosen it.
+            cx.emit(OpenEditor(under.clip));
+            return true;
+        }
+        let kind = match self.takes.quick_swipe && !is_whole {
             true => self.swipe_kind(p, under, cx),
             false => Kind::Choose,
         };
@@ -606,6 +675,7 @@ impl Timeline {
             clip: under.clip,
             take: under.take,
             choice: chosen.choice,
+            is_whole,
             timeline: (clip.start, clip.end()),
             source: (clip.source_start, clip.source_end),
             pressed: p,

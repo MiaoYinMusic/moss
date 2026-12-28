@@ -1,5 +1,7 @@
 //! Which function of the window carries out which command.
 
+use std::collections::BTreeMap;
+
 use gpui::prelude::*;
 use gpui::{Action, App, Context, Div, Focusable, InteractiveElement, Window};
 use moss_project_model::{TrackKind, UndoScope};
@@ -41,14 +43,34 @@ impl ProjectWindow {
         root.on_action(in_shell::<PlayOrStop>(cx, Self::play_or_stop))
             .on_action(in_shell::<PlayFromSelection>(cx, Self::play_from_selection))
             .on_action(in_shell::<Record>(cx, Self::record))
+            .on_action(in_shell::<CaptureRecording>(cx, Self::capture_recording))
             .when(
                 self.document.read(cx).session().transport().recording,
                 |root| root.on_action(in_shell::<DiscardRecording>(cx, Self::discard_recording)),
             )
+            .on_action(cx.listener(|s, action: &SetOverlappingAudio, window, cx| {
+                s.close_menus(window, cx);
+                s.set_overlapping_audio(action.overlapping, cx);
+            }))
+            .on_action(cx.listener(|s, action: &SetOverlappingMidi, window, cx| {
+                s.close_menus(window, cx);
+                s.set_overlapping_midi(action.overlapping, cx);
+            }))
             .on_action(in_shell::<ToggleAutoInputMonitoring>(
                 cx,
                 Self::toggle_auto_input,
             ))
+            .on_action(in_shell::<KeyboardTransposeUp>(cx, |this, cx| {
+                this.transpose_keyboard(1, cx);
+            }))
+            .on_action(in_shell::<KeyboardTransposeDown>(cx, |this, cx| {
+                this.transpose_keyboard(-1, cx);
+            }))
+            .when(self.keyboard_transpose(cx) != 0, |root| {
+                root.on_action(in_shell::<ResetKeyboardTranspose>(cx, |this, cx| {
+                    this.set_keyboard_transpose(0, cx);
+                }))
+            })
             .on_action(in_shell::<ToggleCountIn>(cx, Self::toggle_count_in))
             .on_action(in_shell::<ToggleMetronome>(cx, Self::toggle_metronome))
             .on_action(in_shell::<GoToEndOfLastRegion>(
@@ -62,6 +84,16 @@ impl ProjectWindow {
             .on_action(in_timeline::<Rewind>(cx, Timeline::go_to_previous_bar))
             .on_action(in_timeline::<Forward>(cx, Timeline::go_to_next_bar))
             .on_action(in_timeline::<ToggleCycle>(cx, Timeline::toggle_cycle))
+            .on_action(in_timeline::<ToggleAutopunch>(
+                cx,
+                Timeline::toggle_autopunch,
+            ))
+            .on_action(in_timeline::<SetPunchIn>(cx, |t, cx| {
+                t.set_punch_locator(true, cx);
+            }))
+            .on_action(in_timeline::<SetPunchOut>(cx, |t, cx| {
+                t.set_punch_locator(false, cx);
+            }))
             .when(
                 !self.document.read(cx).selection().regions.is_empty()
                     || self.timeline.read(cx).globals.has_boxes_selected(),
@@ -124,7 +156,11 @@ impl ProjectWindow {
             .on_action(in_shell::<Save>(cx, Self::save))
             .on_action(in_window::<SaveAs>(cx, Self::save_as))
             .on_action(in_shell::<ImportAudio>(cx, Self::choose_audio))
-            .on_action(in_window::<Bounce>(cx, Self::open_bounce))
+            // That dialog would cover these, and they would have the keyboard.
+            .when(self.share_dialog.is_none(), |root| {
+                root.on_action(in_window::<SaveAsTemplate>(cx, Self::save_as_template))
+                    .on_action(in_window::<Bounce>(cx, Self::open_bounce))
+            })
             .on_action(in_window::<Share>(cx, Self::open_share))
             .on_action(in_shell::<ToggleInspector>(cx, Self::toggle_inspector))
             .on_action(in_window::<ToggleMixer>(cx, |this, window, cx| {
@@ -136,14 +172,19 @@ impl ProjectWindow {
             .on_action(in_window::<ToggleEditor>(cx, |this, window, cx| {
                 this.toggle_lower(Lower::Editor, window, cx);
             }))
-            .on_action(in_shell::<ToggleUndoHistory>(cx, |this, cx| {
-                this.toggle_side(Side::History, cx);
+            .on_action(in_window::<ToggleUndoHistory>(cx, |this, window, cx| {
+                this.toggle_side(Side::History, window, cx);
             }))
-            .on_action(in_shell::<TogglePeople>(cx, |this, cx| {
-                this.toggle_side(Side::People, cx);
+            .on_action(in_window::<ToggleProjectAudio>(cx, |this, window, cx| {
+                this.toggle_side(Side::Audio, window, cx);
             }))
-            .on_action(in_shell::<ToggleMessages>(cx, |this, cx| {
-                this.toggle_side(Side::Messages, cx);
+            .on_action(in_window::<SearchProjectAudio>(cx, Self::search_audio))
+            .on_action(in_shell::<PlayProjectAudio>(cx, Self::play_audio))
+            .on_action(in_window::<TogglePeople>(cx, |this, window, cx| {
+                this.toggle_side(Side::People, window, cx);
+            }))
+            .on_action(in_window::<ToggleMessages>(cx, |this, window, cx| {
+                this.toggle_side(Side::Messages, window, cx);
             }))
             .on_action(in_window::<ToggleMusicalTyping>(cx, Self::toggle_typing))
             .on_action(in_shell::<TogglePluginWindows>(
@@ -193,8 +234,9 @@ impl ProjectWindow {
         let w = self.document.read(cx);
         let session = w.session();
         let editor = session.editor();
-        let can_undo =
-            !session.recording().is_empty() || editor.undo_label(UndoScope::Edits).is_some();
+        let can_undo = session.transport().recording
+            || !session.recording().is_empty()
+            || editor.undo_label(UndoScope::Edits).is_some();
         let can_redo =
             session.can_redo_recording() || editor.redo_label(UndoScope::Edits).is_some();
         let root = root
@@ -226,8 +268,8 @@ impl ProjectWindow {
                 || !t.globals.copied.is_empty()
                 || !(t.clipboard.is_empty() && t.automation.copied.is_empty())
                     && w.selection().track.is_some());
-        let can_copy = t.automation.has_selection() || t.globals.can_copy();
-        let can_delete = !ids.is_empty() || can_copy || t.globals.has_selection();
+        let can_copy = !ids.is_empty() || t.automation.has_selection() || t.globals.can_copy();
+        let can_delete = can_copy || t.globals.has_selection();
         let root = root
             .when(can_paste, |root| {
                 root.on_action(in_timeline::<Paste>(cx, |t, cx| t.paste(cx)))
@@ -239,8 +281,8 @@ impl ProjectWindow {
                 ))
             })
             .when(can_copy, |root| {
-                root.on_action(in_shell::<Cut>(cx, |s, cx| s.copy_regions(true, cx)))
-                    .on_action(in_shell::<Copy>(cx, |s, cx| s.copy_regions(false, cx)))
+                root.on_action(in_timeline::<Cut>(cx, |t, cx| t.copy(true, cx)))
+                    .on_action(in_timeline::<Copy>(cx, |t, cx| t.copy(false, cx)))
             });
         // The frame of a section, and not what is in it.
         let splits_section = t.can_split_section(cx);
@@ -273,20 +315,19 @@ impl ProjectWindow {
         let project = w.project();
         let has_markers = audio && ids.iter().any(|id| audio::has_markers(project, *id));
         let is_flexed = audio && ids.iter().any(|id| audio::is_flexed(project, *id));
-        let mut selected = w.selected_regions();
-        let can_join = ids.len() >= 2
-            && selected
-                .next()
-                .is_some_and(|first| selected.all(|c| c.track == first.track));
+        let mut tracks: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for clip in w.selected_regions() {
+            tracks.entry(clip.track).or_default().push(clip);
+        }
+        let can_join = !tracks.is_empty()
+            && (tracks.values()).all(|clips| clips.len() > 1 || clips[0].repeats());
+        let can_pack = audio && tracks.len() == 1 && tracks.values().all(|clips| clips.len() > 1);
         let has_takes = w.selected_regions().any(|clip| clip.chosen.is_some());
+        let has_audio_takes = w.has_audio_takes();
         let with_takes = |root: Div| {
             root.on_action(in_timeline::<ToggleTakes>(cx, |t, cx| t.toggle_takes(cx)))
                 .on_action(in_timeline::<PreviousTake>(cx, |t, cx| t.step_take(-1, cx)))
                 .on_action(in_timeline::<NextTake>(cx, |t, cx| t.step_take(1, cx)))
-                .on_action(in_timeline::<ToggleQuickSwipe>(cx, |t, cx| {
-                    t.toggle_quick_swipe(cx);
-                }))
-                .on_action(in_timeline::<NewComp>(cx, |t, cx| t.new_comp(cx)))
                 .on_action(in_window::<RenameTake>(cx, |this, window, cx| {
                     (this.timeline).update(cx, |t, cx| t.rename_chosen_take(window, cx));
                 }))
@@ -296,19 +337,24 @@ impl ProjectWindow {
                     }
                 }))
                 .on_action(in_timeline::<FlattenTakes>(cx, |t, cx| t.flatten_takes(cx)))
+                .on_action(in_timeline::<FlattenAndMerge>(cx, |t, cx| t.join(true, cx)))
                 .on_action(in_timeline::<UnpackTakes>(cx, |t, cx| {
                     t.unpack_takes(false, cx);
                 }))
-                .on_action(in_timeline::<UnpackTakesToTracks>(cx, |t, cx| {
-                    t.unpack_takes(true, cx);
-                }))
         };
-        root.on_action(in_shell::<Cut>(cx, |s, cx| s.copy_regions(true, cx)))
-            .on_action(in_shell::<Copy>(cx, |s, cx| s.copy_regions(false, cx)))
-            .when(can_join, |root| {
-                root.on_action(in_timeline::<Join>(cx, |t, cx| t.join(cx)))
-            })
-            .on_action(in_timeline::<Repeat>(cx, |t, cx| t.repeat(cx)))
+        let with_audio_takes = |root: Div| {
+            root.on_action(in_timeline::<ToggleQuickSwipe>(cx, |t, cx| {
+                t.toggle_quick_swipe(cx);
+            }))
+            .on_action(in_timeline::<NewComp>(cx, |t, cx| t.new_comp(cx)))
+            .on_action(in_timeline::<UnpackTakesToTracks>(cx, |t, cx| {
+                t.unpack_takes(true, cx);
+            }))
+        };
+        let root = root.when(can_join, |root| {
+            root.on_action(in_timeline::<Join>(cx, |t, cx| t.join(false, cx)))
+        });
+        root.on_action(in_timeline::<Repeat>(cx, |t, cx| t.repeat(cx)))
             .on_action(in_timeline::<MuteRegions>(cx, |t, cx| t.mute_regions(cx)))
             .on_action(in_timeline::<LoopRegions>(cx, |t, cx| t.loop_regions(cx)))
             .when(ids.iter().any(|id| w.is_alias(*id)), |root| {
@@ -333,16 +379,23 @@ impl ProjectWindow {
             .when(is_flexed, |root| {
                 root.on_action(in_shell::<ResetFlex>(cx, Self::reset_flex))
             })
-            .when(audio && can_join, |root| {
+            .when(can_pack, |root| {
                 root.on_action(in_timeline::<PackTakes>(cx, |t, cx| t.pack_takes(cx)))
             })
             .when(has_takes, with_takes)
+            .when(has_audio_takes, with_audio_takes)
             .when(midi, |root| {
                 root.on_action(in_shell::<TransposeUp>(cx, |this, cx| {
                     this.transpose(1, cx);
                 }))
                 .on_action(in_shell::<TransposeDown>(cx, |this, cx| {
                     this.transpose(-1, cx);
+                }))
+                .on_action(in_shell::<TransposeOctaveUp>(cx, |this, cx| {
+                    this.transpose(12, cx);
+                }))
+                .on_action(in_shell::<TransposeOctaveDown>(cx, |this, cx| {
+                    this.transpose(-12, cx);
                 }))
             })
             .on_action(in_timeline::<NudgeLeft>(cx, |t, cx| t.nudge(-1, cx)))
@@ -351,16 +404,6 @@ impl ProjectWindow {
                 this.timeline
                     .update(cx, |t, cx| t.rename_regions(window, cx));
             }))
-    }
-
-    fn copy_regions(&mut self, cut: bool, cx: &mut Context<Self>) {
-        let t = self.timeline.read(cx);
-        let can_copy = t.automation.has_selection() || t.globals.can_copy();
-        if can_copy || !self.document.read(cx).selection().regions.is_empty() {
-            self.timeline.update(cx, |t, cx| t.copy(cut, cx));
-            self.roll
-                .update(cx, crate::piano_roll::PianoRoll::clear_clipboard);
-        }
     }
 
     /// Makes the instruments mine that keep me from changing the selected regions.
@@ -380,7 +423,9 @@ impl ProjectWindow {
                     cx.notify();
                 });
             }))
-            .on_action(in_timeline::<NewTracks>(cx, |t, cx| t.new_tracks(cx)))
+            .on_action(in_window::<NewTracks>(cx, |shell, window, cx| {
+                (shell.timeline).update(cx, |t, cx| t.new_tracks(window, cx));
+            }))
             .on_action(in_timeline::<NewInstrument>(cx, |t, cx| {
                 t.add_track(TrackKind::Instrument, cx);
             }))
@@ -393,6 +438,23 @@ impl ProjectWindow {
         });
         let selected = w.session().selected_tracks();
         let audio_ids = w.session().audio_tracks(&selected);
+        let session = w.session();
+        let root = root
+            .when(!session.can_freeze(&selected).is_empty(), |root| {
+                root.on_action(in_shell::<FreezeTrack>(cx, |this, cx| {
+                    this.document.update(cx, Workspace::freeze_selected);
+                }))
+            })
+            .when(!session.can_unfreeze(&selected).is_empty(), |root| {
+                root.on_action(in_shell::<UnfreezeTrack>(cx, |this, cx| {
+                    this.document.update(cx, Workspace::unfreeze_selected);
+                }))
+            })
+            .when(!session.changed_since_freeze().is_empty(), |root| {
+                root.on_action(in_shell::<FreezeChangedTracks>(cx, |this, cx| {
+                    this.document.update(cx, Workspace::freeze_changed);
+                }))
+            });
         let root = root.when(audio::flex_track(w).is_some(), |root| {
             root.on_action(in_shell::<ToggleFlex>(cx, Self::toggle_flex))
         });
@@ -443,53 +505,55 @@ impl ProjectWindow {
             return root.on_action(in_timeline::<MuteTrack>(cx, |t, cx| t.mute_track(cx)));
         }
         let target = w.stack_target();
-        root.on_action(in_timeline::<CreateTrackStack>(cx, Timeline::stack_dialog))
-            .on_action(in_timeline::<CreateFolderStack>(cx, |t, cx| {
-                t.create_stack(moss_project_model::StackKind::Folder, cx)
+        root.on_action(in_window::<CreateTrackStack>(cx, |this, window, cx| {
+            (this.timeline).update(cx, |t, cx| t.stack_dialog(window, cx));
+        }))
+        .on_action(in_timeline::<CreateFolderStack>(cx, |t, cx| {
+            t.stack_selected_tracks(moss_project_model::StackKind::Folder, cx);
+        }))
+        .on_action(in_timeline::<CreateSummingStack>(cx, |t, cx| {
+            t.stack_selected_tracks(moss_project_model::StackKind::Summing, cx);
+        }))
+        .when(target.is_some(), |root| {
+            root.on_action(in_timeline::<FlattenTrackStack>(cx, |t, cx| {
+                t.change_stack(false, cx)
             }))
-            .on_action(in_timeline::<CreateSummingStack>(cx, |t, cx| {
-                t.create_stack(moss_project_model::StackKind::Summing, cx)
-            }))
-            .when(target.is_some(), |root| {
-                root.on_action(in_timeline::<FlattenTrackStack>(cx, |t, cx| {
-                    t.change_stack(false, cx)
+        })
+        .when(
+            target.is_some_and(|id| {
+                w.project().stack_kind(id) == Some(moss_project_model::StackKind::Folder)
+            }),
+            |root| {
+                root.on_action(in_timeline::<ConvertFolderStack>(cx, |t, cx| {
+                    t.change_stack(true, cx)
                 }))
-            })
-            .when(
-                target.is_some_and(|id| {
-                    w.project().stack_kind(id) == Some(moss_project_model::StackKind::Folder)
-                }),
-                |root| {
-                    root.on_action(in_timeline::<ConvertFolderStack>(cx, |t, cx| {
-                        t.change_stack(true, cx)
-                    }))
-                },
-            )
-            .on_action(in_timeline::<DuplicateTrack>(cx, |t, cx| {
-                t.duplicate_track(cx);
-            }))
-            .on_action(in_timeline::<DeleteTrack>(cx, |t, cx| t.ask_delete(cx)))
-            .on_action(in_window::<RenameTrack>(cx, |this, window, cx| {
-                this.timeline
-                    .update(cx, |t, cx| t.rename_selected_track(window, cx));
-            }))
-            .on_action(in_timeline::<RenderTrack>(cx, |t, cx| t.render_track(cx)))
-            .on_action(in_timeline::<PreviousTrack>(cx, |t, cx| {
-                t.step_track(-1, cx);
-            }))
-            .on_action(in_timeline::<NextTrack>(cx, |t, cx| t.step_track(1, cx)))
-            .on_action(in_timeline::<MuteTrack>(cx, |t, cx| t.mute_track(cx)))
-            .on_action(in_timeline::<SoloTrack>(cx, |t, cx| t.solo_track(cx)))
-            .when(!audio_ids.is_empty(), |root| {
-                root.on_action(in_timeline::<MonitorTrack>(cx, |t, cx| t.monitor_track(cx)))
-            })
-            .when(
-                selected.iter().any(|&id| {
-                    w.project().track(id).is_some_and(|t| t.kind.has_clips())
-                        || w.project().stack_kind(id).is_some()
-                }),
-                |root| root.on_action(in_timeline::<ArmTrack>(cx, |t, cx| t.arm_track(cx))),
-            )
+            },
+        )
+        .on_action(in_timeline::<DuplicateTrack>(cx, |t, cx| {
+            t.duplicate_track(cx);
+        }))
+        .on_action(in_timeline::<DeleteTrack>(cx, |t, cx| t.ask_delete(cx)))
+        .on_action(in_window::<RenameTrack>(cx, |this, window, cx| {
+            this.timeline
+                .update(cx, |t, cx| t.rename_selected_track(window, cx));
+        }))
+        .on_action(in_timeline::<RenderTrack>(cx, |t, cx| t.render_track(cx)))
+        .on_action(in_timeline::<PreviousTrack>(cx, |t, cx| {
+            t.step_track(-1, cx);
+        }))
+        .on_action(in_timeline::<NextTrack>(cx, |t, cx| t.step_track(1, cx)))
+        .on_action(in_timeline::<MuteTrack>(cx, |t, cx| t.mute_track(cx)))
+        .on_action(in_timeline::<SoloTrack>(cx, |t, cx| t.solo_track(cx)))
+        .when(!audio_ids.is_empty(), |root| {
+            root.on_action(in_timeline::<MonitorTrack>(cx, |t, cx| t.monitor_track(cx)))
+        })
+        .when(
+            selected.iter().any(|&id| {
+                w.project().track(id).is_some_and(|t| t.kind.has_clips())
+                    || w.project().stack_kind(id).is_some()
+            }),
+            |root| root.on_action(in_timeline::<ArmTrack>(cx, |t, cx| t.arm_track(cx))),
+        )
     }
 }
 
@@ -498,15 +562,18 @@ fn in_shell<A: Action>(
     cx: &Context<ProjectWindow>,
     run: fn(&mut ProjectWindow, &mut Context<ProjectWindow>),
 ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
-    cx.listener(move |shell, _: &A, _, cx| run(shell, cx))
+    in_window(cx, move |shell, _, cx| run(shell, cx))
 }
 
 /// The same, for a method that needs the window, for example to move the focus.
 fn in_window<A: Action>(
     cx: &Context<ProjectWindow>,
-    run: fn(&mut ProjectWindow, &mut Window, &mut Context<ProjectWindow>),
+    run: impl Fn(&mut ProjectWindow, &mut Window, &mut Context<ProjectWindow>) + 'static,
 ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
-    cx.listener(move |shell, _: &A, window, cx| run(shell, window, cx))
+    cx.listener(move |shell, _: &A, window, cx| {
+        shell.close_menus(window, cx);
+        run(shell, window, cx);
+    })
 }
 
 /// A listener that carries out an action with a method of [`Timeline`].
@@ -514,5 +581,5 @@ fn in_timeline<A: Action>(
     cx: &Context<ProjectWindow>,
     run: fn(&mut Timeline, &mut Context<Timeline>),
 ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
-    cx.listener(move |shell, _: &A, _, cx| shell.timeline.update(cx, run))
+    in_window(cx, move |shell, _, cx| shell.timeline.update(cx, run))
 }

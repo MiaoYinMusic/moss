@@ -45,7 +45,7 @@ fn editing_keeps_whole_graphemes_and_selection_direction(cx: &mut TestAppContext
 fn words_and_ends(cx: &mut TestAppContext) {
     let (field, cx) = field(cx, "Big blue sky");
     // Ctrl+A selects all on Linux, as everywhere there.
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_os = "linux"))]
     cx.simulate_keystrokes("ctrl-a alt-right shift-alt-right");
     #[cfg(target_os = "linux")]
     cx.simulate_keystrokes("home alt-right shift-alt-right");

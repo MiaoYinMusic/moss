@@ -23,7 +23,7 @@ Dragging a section boundary changes only the lengths on either side. Dragging th
 
 Delete first clears regions in the selected sections, including muted regions and loop repetitions. It leaves section outlines, markers, tempo, time signatures and track automation in place. Delete removes the time span only when the section already contains no regions.
 
-Moving, copying or removing a section splits regions and chords that cross its boundaries. A loop cut mid-pass finishes that pass first. Ramps keep the part already played. Moss adds track automation points on both sides of each join. You can edit copied notes and comps independently.
+Moving, copying or removing a section splits regions and chords that cross its boundaries. A loop cut mid-pass finishes that pass first. Ramps keep the part already played. Moss adds track automation points at a join where they are needed. If the value jumps there, both points have the same time. You can edit copied notes and comps independently.
 
 Tempo, time signatures, key signatures and markers travel with sections too. Each operation takes one undo. Anything your collaborator adds at the same time stays at its original position.
 

@@ -3,7 +3,10 @@
 use super::*;
 use std::f64::consts::TAU;
 use std::process::Command;
-use std::time::Instant;
+
+#[cfg(windows)]
+#[path = "../../test-support/links.rs"]
+mod links;
 
 const RATE: f64 = 48_000.0;
 
@@ -57,6 +60,28 @@ fn shared_types() {
     check::<Hash>();
     check::<Recorder>();
     check::<MediaError>();
+}
+
+#[test]
+fn file_facts_describe_the_original_wav() {
+    let tmp = Temp::new();
+    let path = tmp.path("take.bin");
+    for (sample_rate, channels, format, bits) in [
+        (44_100., 1, Format::Pcm24, 24),
+        (96_000., 2, Format::Float32, 32),
+    ] {
+        write_wav(&path, &[0.25; 960], sample_rate, channels, format).unwrap();
+        assert_eq!(
+            file_facts(&path).unwrap(),
+            FileFacts {
+                kind: "WAV",
+                sample_rate,
+                bits: Some(bits),
+                channels: channels as u32,
+                bytes: path.metadata().unwrap().len(),
+            }
+        );
+    }
 }
 
 #[test]
@@ -116,6 +141,7 @@ fn recording_is_complete_before_and_after_finish() {
         &(4 + samples.len() as i64 * 4).to_be_bytes()
     );
     let finished = load(&path);
+    assert_eq!(file_facts(&path).unwrap().kind, "CAF");
     assert_eq!(finished.samples.as_ref(), samples);
     assert_eq!(peaks, *finished.peaks);
     assert!(Recorder::create(&path, RATE, 2).is_err());
@@ -326,6 +352,14 @@ fn afconvert_round_trips() {
     for (container, codec, name) in formats {
         let target = tmp.path(name);
         convert(&path, &target, container, codec);
+        let facts = file_facts(&target).unwrap();
+        let kind = match container {
+            "m4af" => "M4A",
+            "flac" => "FLAC",
+            _ => "AIFF",
+        };
+        assert_eq!(facts.kind, kind);
+        assert_eq!(facts.bits.is_some(), matches!(codec, "BEI24" | "LEI16"));
         let decoded = load(&target);
         if codec == "aac" {
             assert!(decoded.samples.len().abs_diff(samples.len()) <= 4096);
@@ -420,6 +454,17 @@ fn store_hashes_exact_bytes_deduplicates_and_detects_corruption() {
 }
 
 #[test]
+fn an_existing_store_is_opened_without_making_one() {
+    let tmp = Temp::new();
+    let folder = tmp.path("store");
+    assert!(Store::existing(&folder).is_none());
+    assert!(!folder.exists());
+    let store = Store::open(&folder).unwrap();
+    let hash = store.put_bytes(b"abc", "wav").unwrap();
+    assert!(Store::existing(&folder).unwrap().path(&hash).is_some());
+}
+
+#[test]
 fn concurrent_publication_ignores_interrupted_copies() {
     const CHILD: &str = "MOSS_TEST_SHARED_FOLDER";
     let bytes = vec![37; 512 * 1024 + 3];
@@ -479,6 +524,46 @@ fn adding_good_bytes_repairs_corrupt_store_entries() {
             assert_eq!(store.path(&hash).unwrap(), path);
         }
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_sound_gets_its_place_although_somebody_holds_that_for_a_moment() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let tmp = Temp::new();
+    let store = Store::open(tmp.path("store")).unwrap();
+    let hash = store.put_bytes(b"abc", "caf").unwrap();
+    let path = store.path(&hash).unwrap();
+    fs::write(&path, b"bad").unwrap();
+    // As some virus scanners do it: others may read the file, and nobody may replace it.
+    let holder = File::options()
+        .read(true)
+        .share_mode(1)
+        .open(&path)
+        .unwrap();
+    let holder = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        drop(holder);
+    });
+    let added = store.put_bytes(b"abc", "caf");
+    holder.join().unwrap();
+    assert_eq!(added.unwrap(), hash);
+    assert!(store.verify(&hash).unwrap());
+}
+
+/// On Windows a file locks the folder, and is deleted when it is closed.
+#[cfg(windows)]
+#[test]
+fn the_lock_never_deletes_what_a_link_leads_to() {
+    let tmp = Temp::new();
+    let store = Store::open(tmp.path("store")).unwrap();
+    let mine = tmp.path("mine");
+    fs::write(&mine, b"mine").unwrap();
+    if !links::symlink(&mine, &tmp.path("store").join(".moss-lock")) {
+        return;
+    }
+    store.put_bytes(b"abc", "caf").unwrap();
+    assert_eq!(fs::read(&mine).unwrap(), b"mine");
 }
 
 #[test]

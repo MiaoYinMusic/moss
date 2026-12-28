@@ -54,6 +54,8 @@ pub(super) struct Renders {
     failures: HashMap<RecipeHash, u32>,
     /// Tracks whose plug-ins have rendered silence, as the user knows.
     silent: BTreeSet<TrackId>,
+    /// Those with a gap in a render, as the user knows.
+    with_gap: BTreeSet<TrackId>,
     waiting_for_keys: BTreeSet<String>,
     /// Settings of others that are needed and not here yet.
     missing: BTreeMap<FileHash, RecipeHash>,
@@ -466,14 +468,15 @@ impl Renders {
             }
             Err(Problem::Failed(why)) => return self.fail(render.work, &why, core),
         };
+        self.made.push(written.file);
+        self.made.extend(written.outputs.iter().map(|(_, f)| *f));
         // The last write can finish in the same tick as a new setting.
         if !render.work.is_current(core.editor.project()) {
             self.look_at = Some(Instant::now());
             return;
         }
         self.mention_silence(&render, &written, core);
-        self.made.push(written.file);
-        self.made.extend(written.outputs.iter().map(|(_, f)| *f));
+        self.mention_gap(&render, core);
         let recipe = render.work.job.recipe();
         let published = match render.work.job {
             Work::Notes(job) => (core.editor)
@@ -540,6 +543,21 @@ impl Renders {
                  for Others."
             );
             core.notice(notice);
+        }
+    }
+
+    /// The others can hear a gap. That is said once for each track, too.
+    fn mention_gap(&mut self, render: &Render, core: &mut Core) {
+        let Some(gap) = render.ensemble.gap() else {
+            return;
+        };
+        let is_asked = self.is_asked(&render.work);
+        if self.with_gap.insert(render.work.job.track()) || is_asked {
+            let name = &render.work.name;
+            core.notice(format!(
+                "{gap} when “{name}” was rendered, so others can hear a gap there. Choose Track > \
+                 Render Track for Others to try again."
+            ));
         }
     }
 
@@ -855,7 +873,8 @@ impl Render {
                             let why = "One of its audio files is damaged.";
                             return Err(Problem::Failed(why.to_owned()));
                         }
-                        _ => return Err(Problem::Missing(need.file)),
+                        crate::FileState::Missing => return Err(Problem::Missing(need.file)),
+                        _ => return Ok(None),
                     }
                 }
                 let found = PrintPlan::new(core.editor.project(), sounds, job);
@@ -949,6 +968,7 @@ fn plan(project: &Project, job: &RenderJob) -> Option<Plan> {
             );
         } else {
             controls.push(moss_project_model::PlayControl {
+                hold: Default::default(),
                 tick: from,
                 kind,
                 amount: value as f32,
@@ -1056,7 +1076,7 @@ pub(super) fn silence_nonsense(samples: &mut [f32]) -> f32 {
 mod tests {
     use super::*;
     use crate::support::Rig;
-    use moss_project_model::{Automated, ControlKind, NewControl, TICKS_PER_WHOLE as BAR};
+    use moss_project_model::{Automated, Bend, ControlKind, NewControl, TICKS_PER_WHOLE as BAR};
 
     #[test]
     fn a_knob_waits_then_starts_the_nearest_regions_together() {
@@ -1069,6 +1089,7 @@ mod tests {
                 e.add_notes(
                     source,
                     &[moss_project_model::NewNote {
+                        hold: Default::default(),
                         start: 0,
                         length: BAR,
                         key: 48 + bar as u8,
@@ -1134,11 +1155,7 @@ mod tests {
         let knob = Automated::Parameter(slot, 7);
         rig.edit(|e| e.add_points(knob, &[(1, 0.25), (BAR / 2, 0.75)]))
             .unwrap();
-        let cc = |number| NewControl {
-            tick: 0,
-            kind: ControlKind::Controller(number),
-            amount: 0.5,
-        };
+        let cc = |number| NewControl::new(0, ControlKind::Controller(number), 0.5);
         rig.edit(|e| e.add_controls(source, &[cc(11), cc(64)]))
             .unwrap();
         let project = rig.project();
@@ -1148,7 +1165,7 @@ mod tests {
         assert_eq!(strip.automation.parameters.len(), 1);
         let param = &strip.automation.parameters[0];
         assert_eq!((param.slot, param.parameter), (0, 7));
-        assert_eq!(param.curve.points(), &[(0, 0.75)]);
+        assert_eq!(param.curve.points(), &[(0, 0.75, Bend::STRAIGHT)]);
         assert_eq!(strip.controls.len(), 1);
         assert_eq!(strip.controls[0].tick, 0);
         assert_eq!(

@@ -8,14 +8,14 @@ use std::thread;
 use crate::SessionError;
 
 /// Dropping it asks the work to stop, and throws its result away.
-pub(super) struct Task<T> {
+pub(crate) struct Task<T> {
     result: mpsc::Receiver<Result<T, SessionError>>,
     signals: Arc<Signals>,
 }
 
 /// Between the work and the main thread.
 #[derive(Default)]
-pub(super) struct Signals {
+pub(crate) struct Signals {
     /// The bits of an `f32`.
     progress: AtomicU32,
     is_cancelled: AtomicBool,

@@ -13,17 +13,33 @@ use std::cell::UnsafeCell;
 use std::io;
 use std::mem::offset_of;
 use std::ops::Deref;
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use super::KeyQueue;
+use crate::sent_notes::{decode, encode};
 use crate::vst3::processor::BLOCK_EVENTS;
-use moss_audio_engine::{MAX_BLOCK, NoteEvent, Transport};
+use moss_audio_engine::{MAX_BLOCK, MAX_EVENTS, NoteEvent, Transport};
 
 /// An arbitrary nonzero word could be damage from a crash.
 pub const QUIT: u32 = u32::from_le_bytes(*b"QUIT");
+
+/// The bits of [`Shared::note_ports`].
+pub const TAKES_NOTES: u32 = 1;
+pub const SENDS_NOTES: u32 = 2;
+/// It has a note output, but none for sound.
+pub const ONLY_MAKES_NOTES: u32 = 4;
+
+/// For a plugin with an input or an output for notes, and with one for sound.
+pub fn note_ports(takes_notes: bool, sends_notes: bool, has_sound: bool) -> u32 {
+    let bit = |has_port, bit| if has_port { bit } else { 0 };
+    bit(takes_notes, TAKES_NOTES)
+        | bit(sends_notes, SENDS_NOTES)
+        | bit(sends_notes && !has_sound, ONLY_MAKES_NOTES)
+}
 
 /// Keeps the counters of the two sides in different cache lines.
 #[repr(align(128))]
@@ -45,6 +61,7 @@ pub struct Shared {
     outputs: AtomicU32,
     pub side_chain: AtomicU32,
     pub has_side_chain: AtomicU32,
+    pub note_ports: AtomicU32,
 
     // What the plugin process tells about itself.
     /// How long the plugin took for the newest block.
@@ -52,6 +69,8 @@ pub struct Shared {
     pub latency: AtomicU32,
     pub tail: AtomicU32,
     pub silence: std::sync::atomic::AtomicBool,
+    /// Not zero if the plugin has refused the newest block of a render.
+    pub refused: AtomicU32,
     pub keys: KeyQueue,
     pub edits: crate::parameters::gestures::EditQueue,
     pub parameter_revision: AtomicU32,
@@ -78,6 +97,10 @@ struct Block {
     right: [f32; MAX_BLOCK],
     detector: [[f32; MAX_BLOCK]; 2],
     keyed: bool,
+    /// More than there is room for if the plugin has sent more.
+    sent_count: u32,
+    /// See [`encode`].
+    sent: [u64; MAX_EVENTS],
 }
 
 // The total size alone can stay the same, because it is rounded up.
@@ -91,6 +114,22 @@ pub struct ReceivedBlock<'a> {
     pub left: &'a mut [f32],
     pub right: &'a mut [f32],
     pub detector: Option<[&'a [f32]; 2]>,
+    pub sent: Sent<'a>,
+}
+
+/// Room for what the plugin sends from its note output.
+pub struct Sent<'a> {
+    count: &'a mut u32,
+    words: &'a mut [u64; MAX_EVENTS],
+}
+
+impl Sent<'_> {
+    pub fn write(&mut self, events: &[NoteEvent]) {
+        *self.count = events.len() as u32;
+        for (word, event) in self.words.iter_mut().zip(events) {
+            *word = encode(event);
+        }
+    }
 }
 
 impl SharedMemory {
@@ -195,6 +234,27 @@ impl SharedMemory {
         }
         true
     }
+
+    /// What the plugin has sent during the newest block, and whether that is all.
+    /// Only while it [`is_idle`](Self::is_idle).
+    pub fn sent_notes(&self) -> (impl Iterator<Item = NoteEvent>, bool) {
+        let block = self.block.get();
+        // SAFETY: as in `send`. Every bit pattern is a valid number, and `decode`
+        // believes none of them.
+        let read = move |i: usize| unsafe {
+            debug_assert!(i < MAX_EVENTS);
+            (&raw const (*block).sent).cast::<u64>().add(i).read()
+        };
+        // SAFETY: as above.
+        let (count, frames) = unsafe {
+            (
+                (&raw const (*block).sent_count).read() as usize,
+                (&raw const (*block).frames).read().min(MAX_BLOCK),
+            )
+        };
+        let events = (0..count.min(MAX_EVENTS)).filter_map(move |i| decode(read(i), frames));
+        (events, count <= MAX_EVENTS)
+    }
 }
 
 impl Shared {
@@ -238,7 +298,12 @@ impl Shared {
         // program, has filled it with valid values.
         let block = unsafe { &mut *self.block.get() };
         let started = Instant::now();
+        block.sent_count = 0;
         process(ReceivedBlock {
+            sent: Sent {
+                count: &mut block.sent_count,
+                words: &mut block.sent,
+            },
             detector: block
                 .keyed
                 .then(|| block.detector.each_ref().map(|c| &c[..block.frames])),
@@ -322,6 +387,15 @@ fn wake(counter: &AtomicU32) {
     }
 }
 
+/// Only tests in one process get here until plug-ins run on Windows. Looking again is enough.
+#[cfg(windows)]
+fn wait(_: &AtomicU32, _: u32, timeout: Duration) {
+    std::thread::sleep(timeout.min(Duration::from_micros(100)));
+}
+
+#[cfg(windows)]
+fn wake(_: &AtomicU32) {}
+
 type Pair = [[f32; MAX_BLOCK]; 2];
 
 fn bytes(mask: u16) -> usize {
@@ -389,6 +463,10 @@ impl SharedMemory {
     /// Tests in one process need no named object or file descriptor.
     #[cfg(test)]
     pub fn for_test() -> Self {
+        #[cfg(windows)]
+        // SAFETY: `Shared` is not empty, and zero is how a new mapping starts.
+        let address = unsafe { std::alloc::alloc_zeroed(std::alloc::Layout::new::<Shared>()) };
+        #[cfg(unix)]
         // SAFETY: like a new shared mapping, anonymous memory starts at zero.
         let address = unsafe {
             libc::mmap(
@@ -400,6 +478,7 @@ impl SharedMemory {
                 0,
             )
         };
+        #[cfg(unix)]
         assert_ne!(address, libc::MAP_FAILED);
         Self {
             mask: 0,
@@ -410,10 +489,17 @@ impl SharedMemory {
 
     /// Creates new memory. The descriptor is for the plugin process. Nothing
     /// else can open it, and it disappears with the last process that uses it.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn create() -> io::Result<(Self, OwnedFd)> {
         Self::with_outputs(0)
     }
+
+    #[cfg(windows)]
+    pub fn with_outputs(_: u16) -> io::Result<(Self, std::process::Stdio)> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    #[cfg(unix)]
     pub fn with_outputs(mask: u16) -> io::Result<(Self, OwnedFd)> {
         let mask = mask & !1;
         static CREATED: AtomicU32 = AtomicU32::new(0);
@@ -442,6 +528,7 @@ impl SharedMemory {
     }
 
     /// Opens the memory that the app created.
+    #[cfg(unix)]
     pub fn open(descriptor: &OwnedFd) -> io::Result<Self> {
         // SAFETY: all-zero is valid for this plain C struct, and the pointer is
         // to a local. The size has to be known before anything is read.
@@ -473,6 +560,7 @@ impl SharedMemory {
     }
 
     /// The descriptor must refer to at least `bytes(mask)` bytes.
+    #[cfg(unix)]
     fn map(descriptor: &OwnedFd, mask: u16) -> io::Result<Self> {
         // SAFETY: creates a new mapping and touches no existing memory.
         let address = unsafe {
@@ -512,12 +600,21 @@ impl Deref for SharedMemory {
 
 impl Drop for SharedMemory {
     fn drop(&mut self) {
+        #[cfg(all(test, windows))]
+        // SAFETY: `for_test` has made it like this, and nothing borrows it any more.
+        unsafe {
+            let layout = std::alloc::Layout::new::<Shared>();
+            std::alloc::dealloc(self.address.as_ptr().cast(), layout);
+        }
+        #[cfg(unix)]
         // SAFETY: nothing borrows the mapping any more.
-        unsafe { libc::munmap(self.address.as_ptr().cast(), bytes(self.mask)) };
+        unsafe {
+            libc::munmap(self.address.as_ptr().cast(), bytes(self.mask))
+        };
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::thread;
 
@@ -547,6 +644,14 @@ mod tests {
     fn pair() -> (SharedMemory, SharedMemory) {
         let (app, descriptor) = SharedMemory::create().unwrap();
         (app, SharedMemory::open(&descriptor).unwrap())
+    }
+
+    #[test]
+    fn another_child_cannot_inherit_the_memory_descriptor() {
+        let (_mapping, descriptor) = SharedMemory::create().unwrap();
+        // SAFETY: the descriptor stays open through the query.
+        let flags = unsafe { libc::fcntl(descriptor.as_raw_fd(), libc::F_GETFD) };
+        assert_eq!(flags, libc::FD_CLOEXEC);
     }
 
     fn soon() -> Instant {
@@ -624,6 +729,28 @@ mod tests {
         assert_eq!((left, right), ([3.0; 7], [4.0; 7]));
         assert!(app.is_idle());
         assert!(server.join().unwrap());
+    }
+
+    #[test]
+    fn sent_notes_come_back_and_too_many_are_told() {
+        let (app, plugin) = pair();
+        let run = |sent: &[NoteEvent]| {
+            let none = std::iter::empty();
+            assert!(app.send(&TRANSPORT, none, soon(), &[0.0; 7], &[0.0; 7], None));
+            assert!(plugin.serve(Duration::ZERO, |mut block| block.sent.write(sent)));
+            let (events, is_complete) = app.sent_notes();
+            (events.collect::<Vec<_>>(), is_complete)
+        };
+        let beyond = NoteEvent { offset: 7, ..NOTE };
+        assert_eq!(run(&[NOTE, beyond, NOTE]), (vec![NOTE, NOTE], true));
+        assert_eq!(run(&[]), (vec![], true));
+        let full = [NOTE; MAX_EVENTS + 1];
+        assert_eq!(run(&full[1..]), (full[1..].to_vec(), true));
+        assert_eq!(run(&full), (full[1..].to_vec(), false));
+        // A block in which the plugin does not say anything has none.
+        assert!(app.send(&TRANSPORT, std::iter::empty(), soon(), &[0.0], &[0.0], None));
+        assert!(plugin.serve(Duration::ZERO, |_| {}));
+        assert_eq!(app.sent_notes().0.count(), 0);
     }
 
     #[test]

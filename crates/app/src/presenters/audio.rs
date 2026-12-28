@@ -7,19 +7,20 @@ use moss_project_model::{
     Clip, ClipId, EditError, Editor, FlexMode, Project, Take, Ticks, TrackId, TrackKind,
 };
 use moss_project_session::{Analysis, Changed, FileState, Session, SessionError};
+use moss_ui_kit::words::Text;
 
 use crate::audio_editor::{AudioContent, AudioEditor, AudioEvent, AudioRegion};
 use crate::project_window::workspace::Workspace;
 use crate::timeline::paint::colors;
 use crate::timeline::takes::piece;
 
-const STILL_LISTENING: &str =
-    "Moss is still looking for the hits in this recording. Try again in a moment.";
-const NOT_HERE: &str = concat!(
+const STILL_LISTENING: Text =
+    n!("Moss is still looking for the hits in this recording. Try again in a moment.");
+const NOT_HERE: Text = n!(concat!(
     "The sound file of this recording is not on this ",
-    moss_project_session::computer!(),
+    computer!(),
     " yet, so Moss cannot look for the hits in it."
-);
+));
 
 /// Where a region can be cut.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,7 +75,8 @@ impl Audio {
         let selected = &w.selection().regions;
         let is_same = self.track == track && self.selected == *selected;
         // Of nothing, nothing can change.
-        let is_quiet = changed.project.is_empty() && changed.files.is_empty();
+        let is_quiet =
+            changed.project.is_empty() && changed.files.is_empty() && !changed.region_gains;
         if !is_same || (track.is_some() && !is_quiet) {
             self.refresh(w, editor, cx);
         }
@@ -104,7 +106,8 @@ impl Audio {
 fn content(w: &Workspace, track: TrackId) -> Option<AudioContent> {
     let (project, session) = (w.project(), w.session());
     let track = project.track(track)?;
-    let region = |clip: Clip, take: Option<&Take>, period| {
+    let region = |mut clip: Clip, take: Option<&Take>, period| {
+        clip.gain_db = session.region_gain(&clip);
         let recording = project.recording(clip.source)?.clone();
         let mut name = match clip.name.is_empty() {
             true => track.name.clone(),
@@ -221,8 +224,10 @@ fn analysis(session: &Session, clip: &Clip) -> Option<Arc<Analysis>> {
 fn is_listening(session: &Session, clip: &Clip) -> bool {
     let recording = session.project().recording(clip.source);
     let state = recording.map(|recording| session.file_state(recording.file));
-    matches!(state, Some(FileState::Ready | FileState::Loading(_)))
-        && analysis(session, clip).is_none()
+    matches!(
+        state,
+        Some(FileState::Ready | FileState::OnDisk | FileState::Loading(_))
+    ) && analysis(session, clip).is_none()
 }
 
 /// This track, with the others that are selected together with it.
@@ -271,8 +276,8 @@ fn suggested(
     // The others would hear a guess, too.
     match clips.iter().any(|clip| is_listening(session, clip)) {
         _ if clips.is_empty() => Ok(FlexMode::Polyphonic),
-        true => Err(SessionError::Say(STILL_LISTENING.into())),
-        false => Err(SessionError::Say(NOT_HERE.into())),
+        true => Err(SessionError::Say(STILL_LISTENING.0.into())),
+        false => Err(SessionError::Say(NOT_HERE.0.into())),
     }
 }
 
@@ -288,14 +293,14 @@ fn struck(session: &Session, clips: &[ClipId]) -> Result<Vec<(Clip, Arc<Analysis
     let clips = clips.iter().filter_map(|id| project.clip(*id));
     let audio: Vec<_> = (clips.filter(|clip| clip.kind == TrackKind::Audio)).collect();
     if audio.iter().any(|clip| is_listening(session, clip)) {
-        return Err(SessionError::Say(STILL_LISTENING.into()));
+        return Err(SessionError::Say(STILL_LISTENING.0.into()));
     }
     let known = audio.iter();
     let known: Vec<_> = known
         .filter_map(|clip| Some(((*clip).clone(), analysis(session, clip)?)))
         .collect();
     match known.is_empty() && !audio.is_empty() {
-        true => Err(SessionError::Edit(EditError::Impossible(NOT_HERE))),
+        true => Err(SessionError::Edit(EditError::Impossible(NOT_HERE.0))),
         false => Ok(known),
     }
 }
@@ -331,7 +336,7 @@ pub fn slice(
     };
     let mut pieces = Vec::new();
     session.edit(|e| {
-        e.group("Slice Regions", |e| {
+        e.group(n!("Slice Regions").0, |e| {
             at_least_one(&struck, |(clip, frames)| {
                 pieces.extend(e.slice_clip(*clip, frames)?);
                 Ok(())

@@ -438,6 +438,7 @@ impl Editor {
                         let high = set.iter().map(|s| s.1.root).max().unwrap();
                         (high + 1..=127)
                             .chain(36..high)
+                            .chain(0..36)
                             .find(|key| free(key) && !taken(key))
                             .ok_or(EditError::SliceLimit(set.len()))?
                     } else {

@@ -1,0 +1,258 @@
+//! What each alternative looks like, for its card and for the list. The songs are read from the
+//! disk in the background, one after the other, so none of them has to be opened for it.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::{
+    AppContext as _, Bounds, Context, Entity, Hsla, Pixels, Task, Window, fill, point, px, size,
+};
+use moss_media_files::Peaks;
+use moss_project_model::{AllSongs, ChangeId, FileHash, Project, TrackId};
+use moss_project_session::{Changed, JobKind};
+
+use super::workspace::Workspace;
+use crate::song_picture::{Picture, Scale, Wave, paint_regions, wave_of};
+use crate::widgets::theme;
+
+pub struct Known {
+    pub picture: Picture,
+    /// Of the first lanes of the picture.
+    pub waves: Vec<Wave>,
+    /// The last change in it.
+    as_of: ChangeId,
+    /// Files that were not in memory. Their regions have no wave.
+    missing: Vec<FileHash>,
+}
+
+impl Known {
+    fn of(project: &Project, as_of: ChangeId, peaks: &AllPeaks) -> Self {
+        let picture = Picture::of(project, None);
+        let mut missing = Vec::new();
+        let mut find = |file| {
+            let peaks = peaks.get(&file).cloned();
+            if peaks.is_none() {
+                missing.push(file);
+            }
+            peaks
+        };
+        let lanes = 0..picture.lanes.len();
+        let waves = lanes.map_while(|lane| wave_of(project, lane, &mut find));
+        Self {
+            waves: waves.collect(),
+            picture,
+            as_of,
+            missing,
+        }
+    }
+
+    /// Each lane in the row of its track, and `lines` behind them from top to bottom.
+    pub fn paint(
+        &self,
+        place: Bounds<Pixels>,
+        rows: &[TrackId],
+        scale: &Scale,
+        lines: impl Iterator<Item = Pixels>,
+        window: &mut Window,
+    ) {
+        /// Of a song with few tracks.
+        const HIGHEST: f32 = 16.0;
+        let height = f32::from(place.size.height) / rows.len().max(1) as f32;
+        let height = height.min(HIGHEST);
+        // In one layer, so that GPUI does not look for what lies over each of them.
+        window.paint_layer(|window| {
+            window.paint_quad(fill(place, theme::lcd()).corner_radii(px(3.0)));
+            for x in lines {
+                paint_line(x, place, theme::grid_bar(), window);
+            }
+            for (i, lane) in self.picture.lanes.iter().enumerate() {
+                if let Some(row) = rows.iter().position(|track| *track == lane.track) {
+                    let top = window.pixel_snap(place.top() + px(height * row as f32));
+                    let gap = (height / 4.0).min(1.0);
+                    paint_regions(lane, self.waves.get(i), (top, height), gap, scale, window);
+                }
+            }
+        });
+    }
+}
+
+/// From top to bottom.
+pub fn paint_line(x: Pixels, place: Bounds<Pixels>, color: Hsla, window: &mut Window) {
+    let top = point(window.pixel_snap(x), place.top());
+    window.paint_quad(fill(
+        Bounds::new(top, size(px(1.0), place.size.height)),
+        color,
+    ));
+}
+
+/// One row for each track that any of them has, so that it is at the same height in all.
+pub fn rows_of<'a>(pictures: impl Iterator<Item = &'a Picture>) -> Vec<TrackId> {
+    let mut rows: Vec<TrackId> = Vec::new();
+    for picture in pictures {
+        let mut next = 0;
+        for lane in &picture.lanes {
+            let row = rows.iter().position(|track| *track == lane.track);
+            next = 1 + row.unwrap_or_else(|| {
+                rows.insert(next, lane.track);
+                next
+            });
+        }
+    }
+    rows
+}
+
+type AllPeaks = HashMap<FileHash, Arc<Peaks>>;
+
+pub struct AlternativePictures {
+    document: Entity<Workspace>,
+    known: HashMap<ChangeId, Rc<Known>>,
+    /// Which one was open when the project was read last.
+    open: Option<ChangeId>,
+    /// Whether the song or its files have changed since then.
+    is_old: bool,
+    /// Somebody looks at them.
+    is_wanted: bool,
+    /// It ends where this is dropped.
+    reading: Option<Task<Option<()>>>,
+}
+
+impl AlternativePictures {
+    pub fn new(document: Entity<Workspace>) -> Self {
+        Self {
+            document,
+            known: HashMap::new(),
+            open: None,
+            is_old: true,
+            is_wanted: false,
+            reading: None,
+        }
+    }
+
+    /// Nothing if it is not read yet, or if this Moss cannot read it.
+    pub fn get(&self, id: ChangeId) -> Option<&Rc<Known>> {
+        self.known.get(&id)
+    }
+
+    /// The one that is open changes all the time, and is only read again for somebody who looks.
+    pub fn want(&mut self) {
+        self.is_wanted = true;
+    }
+
+    /// Reads all once after the project is opened, and then the one that was left.
+    pub fn tick(&mut self, changed: &Changed, cx: &mut Context<Self>) {
+        self.is_old |= !changed.project.is_empty() || !changed.files.is_empty();
+        let is_reading = self.reading.as_ref().is_some_and(|it| !it.is_ready());
+        if self.is_old && !is_reading && (self.is_wanted || self.is_due(cx)) {
+            self.read(cx);
+        }
+    }
+
+    fn is_due(&self, cx: &Context<Self>) -> bool {
+        let w = self.document.read(cx);
+        let editor = w.session().editor();
+        let was_left = self.open != Some(editor.alternative()) && editor.alternatives().len() > 1;
+        let mut missing = self.known.values().flat_map(|it| &it.missing);
+        let mut has_come = || missing.any(|file| w.peaks(*file).is_some());
+        // Each file that comes could be in all of them.
+        let is_loading = || {
+            let jobs = w.session().jobs();
+            jobs.iter().any(|job| job.kind == JobKind::Loading)
+        };
+        (was_left || has_come()) && !is_loading()
+    }
+
+    fn read(&mut self, cx: &mut Context<Self>) {
+        let w = self.document.read(cx);
+        let editor = w.session().editor();
+        let Some(folder) = editor.folder() else {
+            return;
+        };
+        let (path, peaks) = (folder.path().to_owned(), w.all_peaks());
+        self.open = Some(editor.alternative());
+        self.is_old = false;
+        self.is_wanted = false;
+        let known = self.known.iter().map(|(id, it)| {
+            let has_come = it.missing.iter().any(|file| peaks.contains_key(file));
+            (*id, (!has_come).then_some(it.as_of))
+        });
+        let known: HashMap<_, _> = known.collect();
+        self.reading = Some(cx.spawn(async move |this, cx| {
+            let reader = cx.background_spawn(async move { Reader::open(&path, &known, peaks) });
+            let mut reader = reader.await?;
+            loop {
+                // At the end it is dropped there, too. A large song needs time for that.
+                let next = cx.background_spawn(async move { Some((reader.next()?, reader)) });
+                let ((id, known), it) = next.await?;
+                reader = it;
+                let show = |this: &mut Self, cx: &mut Context<Self>| {
+                    this.known.remove(&id);
+                    this.known.extend(known.map(|it| (id, Rc::new(it))));
+                    cx.notify();
+                };
+                this.update(cx, show).ok()?;
+            }
+        }));
+    }
+}
+
+struct Reader {
+    songs: AllSongs,
+    /// With the last change of each. The first one comes last.
+    rest: Vec<(ChangeId, ChangeId)>,
+    peaks: AllPeaks,
+}
+
+impl Reader {
+    /// `known` has the last change of those that need no new picture.
+    fn open(
+        path: &Path,
+        known: &HashMap<ChangeId, Option<ChangeId>>,
+        peaks: AllPeaks,
+    ) -> Option<Self> {
+        let songs = AllSongs::read(path).ok()?;
+        let mut rest: Vec<_> = songs.last_changes().collect();
+        rest.retain(|(id, last)| known.get(id) != Some(&Some(*last)));
+        rest.reverse();
+        Some(Self { songs, rest, peaks })
+    }
+
+    /// Without a picture if this Moss cannot read the song.
+    fn next(&mut self) -> Option<(ChangeId, Option<Known>)> {
+        let (id, last) = self.rest.pop()?;
+        let song = self.songs.song(id);
+        Some((id, song.map(|it| Known::of(&it, last, &self.peaks))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use moss_project_model::{Editor, Person, PersonId, TrackKind};
+
+    #[test]
+    fn a_track_has_the_same_row_in_all_pictures() {
+        let person = Person {
+            id: PersonId::from_raw(1),
+            name: "Ann".into(),
+            colour: None,
+        };
+        let mut e = Editor::in_memory(person);
+        let tracks = [(); 4].map(|()| e.add_track(TrackKind::Audio, "", None).unwrap());
+        let picture = |e: &Editor| Picture::of(e.project(), None);
+        let all = picture(&e);
+        e.delete_tracks(&[tracks[1]]).unwrap();
+        let without = picture(&e);
+        let more = e.add_track(TrackKind::Audio, "", Some(tracks[0])).unwrap();
+        let other = picture(&e);
+
+        assert_eq!(rows_of([&all, &without].into_iter()), tracks);
+        assert_eq!(
+            rows_of([&without].into_iter()),
+            [0, 2, 3].map(|i| tracks[i])
+        );
+        let [a, b, c, d] = tracks;
+        assert_eq!(rows_of([&all, &other].into_iter()), [a, more, b, c, d]);
+    }
+}

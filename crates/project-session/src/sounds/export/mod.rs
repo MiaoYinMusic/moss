@@ -4,6 +4,7 @@
 pub(super) mod bounce;
 pub(super) mod bounce_in_place;
 pub(super) mod bounce_plan;
+pub(super) mod join;
 pub(super) mod levels;
 pub(super) mod offline_plugins;
 pub(super) mod true_peak;
@@ -13,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use moss_media_files::Format;
-use moss_project_model::{ClipId, FileHash, MAX_TIME, Project, Ticks, TrackId};
+use moss_project_model::{ClipId, FileHash, MAX_TIME, Project, Ticks, TrackId, file_name};
 use serde::{Deserialize, Serialize};
 
 use crate::{BounceRange, Session, SessionError};
@@ -33,6 +34,7 @@ pub struct BounceResult {
     pub track_remarks: Vec<(TrackId, String)>,
 }
 
+/// To a true peak of 0 dBTP. Overload protection only turns down what is above it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Normalize {
     #[default]
@@ -132,6 +134,12 @@ impl Default for InPlaceOptions {
     }
 }
 
+impl InPlaceOptions {
+    fn changes_sources(&self) -> bool {
+        self.source != SourceAction::Leave || self.destination == Destination::Replace
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum BounceSource {
     Tracks(Vec<TrackId>),
@@ -221,7 +229,7 @@ impl Piece {
     }
 
     fn check_replacement(&self, p: &Project, options: &InPlaceOptions) -> Result<(), SessionError> {
-        if options.source == SourceAction::Leave && options.destination != Destination::Replace {
+        if !options.changes_sources() {
             return Ok(());
         }
         if let Some(name) = self.outside_route(p) {
@@ -287,6 +295,7 @@ pub(super) enum Purpose {
         ClipId,
         Option<crate::AgentEdit>,
     ),
+    Freeze(super::freeze::Freeze),
 }
 
 pub(super) struct Placement {
@@ -598,6 +607,12 @@ impl Session {
     ) -> Result<JobId, SessionError> {
         let tracks = matches!(source, BounceSource::Tracks(_));
         let (mut pieces, skipped_muted) = source.pieces(self.project(), options.files, true)?;
+        if options.changes_sources() {
+            let tracks = pieces.iter().flat_map(|piece| &piece.tracks).copied();
+            let tracks: Vec<_> = tracks.collect();
+            let tracks = self.project().with_subtracks(&tracks);
+            self.core.editor.check_not_frozen(tracks)?;
+        }
         for (index, piece) in pieces.iter_mut().enumerate() {
             piece.check_replacement(self.project(), &options)?;
             piece.name = match options.name.trim() {
@@ -860,8 +875,8 @@ pub(super) fn file_key(path: &Path) -> PathBuf {
 }
 
 /// Names that differ only in case count as one, as on a Mac, so that a project
-/// exports the same file names on both.
-#[cfg(target_os = "linux")]
+/// exports the same file names everywhere.
+#[cfg(not(target_os = "macos"))]
 pub(super) fn file_key(path: &Path) -> PathBuf {
     match path.file_name().and_then(|n| n.to_str()) {
         Some(name) => path.with_file_name(name.to_lowercase()),
@@ -870,10 +885,7 @@ pub(super) fn file_key(path: &Path) -> PathBuf {
 }
 
 fn safe_name(name: &str) -> String {
-    let name = name.replace(
-        |c: char| matches!(c, ':' | '/' | '\\') || c.is_control(),
-        "-",
-    );
+    let name = file_name::cleaned(name, '-').replace('\\', "-");
     let name = name.trim().trim_matches('.').trim();
     // Leave space for a sequence number and extension, also for UTF-8 names.
     let end = name.floor_char_boundary(name.len().min(230));

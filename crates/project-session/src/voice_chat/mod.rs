@@ -45,6 +45,11 @@ const HOLD: Duration = Duration::from_millis(300);
 pub const MOST_VOLUME_DB: f32 = 12.0;
 
 const NOT_SHARED: &str = "Share this project first. Then everybody in it can talk.";
+const ONLY_HERE: &str = concat!(
+    "This project is shared on this ",
+    crate::computer!(),
+    " only. Calls need a project that is shared through a server."
+);
 const TOO_OLD: &str =
     "This sharing server is too old for calls. Ask its owner to update it and start it again.";
 const FULL: &str = "Too many people are in calls on this sharing server. Try again later.";
@@ -59,7 +64,6 @@ const OFF_WITHOUT_INPUT: &str = "Your microphone is off because its input has ch
 const CANNOT_SEND: &str =
     "Moss could not send your voice. Switch your microphone off and on to try again.";
 const FAILED: &str = "Moss could not start the call. Close the project and open it again.";
-#[cfg(target_os = "linux")]
 const UNAVAILABLE: &str = "Voice calls are not available on Linux yet.";
 
 /// Whether people can talk here.
@@ -67,24 +71,28 @@ const UNAVAILABLE: &str = "Voice calls are not available on Linux yet.";
 pub enum CallStatus {
     #[default]
     NotShared,
+    /// Shared on this Mac only. Its people sit beside each other, so nobody joins a call.
+    OnlyHere,
     Connecting,
     Ready,
     /// This Mac has left the call, see [`Session::set_hears_call`].
     Left,
     ServerTooOld,
     Full,
+    /// Linux has no codec for voices yet, so Moss joins no call there. In one, the others would
+    /// think that this person hears them.
+    Unavailable,
 }
 
 impl CallStatus {
     /// Why nobody can talk, as a sentence, unless it only takes a moment.
     pub fn problem(self) -> Option<&'static str> {
         match self {
-            // Calls are left here for want of a codec, not by choice.
-            #[cfg(target_os = "linux")]
-            Self::Left if codec_problem().is_some() => Some(UNAVAILABLE),
             Self::NotShared => Some(NOT_SHARED),
+            Self::OnlyHere => Some(ONLY_HERE),
             Self::ServerTooOld => Some(TOO_OLD),
             Self::Full => Some(FULL),
+            Self::Unavailable => Some(UNAVAILABLE),
             Self::Connecting | Self::Ready | Self::Left => None,
         }
     }
@@ -167,9 +175,8 @@ impl Call {
             core.notice(FAILED);
         }
         let takes_part = core.preferences.hears_call && !self.has_failed;
-        #[cfg(target_os = "linux")]
-        let takes_part = takes_part && codec_problem().is_none();
-        let client = sharing.calls_through().filter(|_| takes_part);
+        let takes_part = takes_part && !lacks_codec(core);
+        let client = sharing.calls_through(core).filter(|_| takes_part);
         let number = client.map(|(number, _)| number);
         if self.line.as_ref().map(|line| line.client) == number {
             return;
@@ -263,10 +270,6 @@ impl Call {
         if !sharing.is_shared() {
             return Err(SessionError::say(NOT_SHARED));
         }
-        #[cfg(target_os = "linux")]
-        if let Some(problem) = codec_problem() {
-            return Err(SessionError::say(problem.to_string()));
-        }
         self.follow(core, sharing, recording);
         if self.has_failed {
             return Err(SessionError::say(FAILED));
@@ -277,6 +280,10 @@ impl Call {
         let Some(line) = &self.line else {
             return Err(SessionError::say(FAILED));
         };
+        // Nobody would hear a real microphone without the codec. A test has none.
+        if !cfg!(target_os = "macos") && !core.is_offline {
+            Encoder::new().map_err(|error| SessionError::Say(error.to_string()))?;
+        }
         let channels = channels(core);
         recording.set_talking(core, Some(channels))?;
         let mut mic = lock(&line.shared.microphone);
@@ -316,13 +323,13 @@ impl Call {
     }
 
     fn status(&self, core: &Core, sharing: &Sharing) -> CallStatus {
-        #[cfg(target_os = "linux")]
-        if sharing.is_shared() && !self.has_failed && codec_problem().is_some() {
-            return CallStatus::Left;
-        }
         let Some(line) = &self.line else {
             return if !sharing.is_shared() || self.has_failed {
                 CallStatus::NotShared
+            } else if sharing.is_only_here(core) {
+                CallStatus::OnlyHere
+            } else if lacks_codec(core) {
+                CallStatus::Unavailable
             } else if core.preferences.hears_call {
                 CallStatus::Connecting
             } else {
@@ -371,10 +378,9 @@ fn gains(volumes: &BTreeMap<PersonId, f32>) -> BTreeMap<PersonId, f32> {
     volumes.iter().map(|(id, db)| (*id, gain(*db))).collect()
 }
 
-/// Without a codec, nothing that is said can be sent or heard.
-#[cfg(target_os = "linux")]
-fn codec_problem() -> Option<moss_voice_chat::CodecError> {
-    Encoder::new().err().or_else(|| RemoteVoice::new().err())
+/// Whether nothing that is said can be sent or heard. A test without a sound card needs no codec.
+fn lacks_codec(core: &Core) -> bool {
+    cfg!(target_os = "linux") && !core.is_offline && Encoder::new().is_err()
 }
 
 fn channels(core: &Core) -> InputChannels {
@@ -386,7 +392,6 @@ fn channels(core: &Core) -> InputChannels {
 struct Microphone {
     input: Option<VoiceIn>,
     without_input: Option<Instant>,
-    without_line: Option<Instant>,
     /// None when switched off.
     looked: Option<(Instant, SystemTime)>,
     reason: Option<&'static str>,
@@ -413,14 +418,12 @@ impl Microphone {
         let (at, then) = self.looked?;
         let (now, date) = (Instant::now(), SystemTime::now());
         self.looked = Some((now, date));
+        let (state, gap) = voice.state_and_gap();
         // Instant stands still while the Mac sleeps.
         self.reason =
             if date.duration_since(then).unwrap_or_default() > now.duration_since(at) + SLEPT {
                 Some(OFF_AFTER_SLEEP)
-            } else if self
-                .without_line
-                .is_some_and(|since| now.duration_since(since) > LINE_GAP)
-            {
+            } else if gap > LINE_GAP {
                 Some(OFF_AFTER_GAP)
             } else if self
                 .without_input
@@ -428,15 +431,8 @@ impl Microphone {
             {
                 Some(OFF_WITHOUT_INPUT)
             } else {
-                match voice.state() {
-                    VoiceState::On => {
-                        self.without_line = None;
-                        None
-                    }
-                    VoiceState::Connecting => {
-                        self.without_line.get_or_insert(now);
-                        None
-                    }
+                match state {
+                    VoiceState::On | VoiceState::Connecting => None,
                     VoiceState::ServerTooOld => Some(TOO_OLD),
                     VoiceState::Full => Some(FULL),
                 }

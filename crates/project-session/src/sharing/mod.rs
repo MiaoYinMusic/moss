@@ -28,22 +28,27 @@ mod upload_receipts;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
-use moss_project_model::{Change, ChangeError, ChangeId, FileHash, PersonId, Ticks, TrackId};
+use moss_project_model::{
+    Change, ChangeError, ChangeId, Editor, FileHash, PersonId, Ticks, TrackId,
+};
 use moss_sharing::{Address, Client, ClientConfig, Event, Invite, MAX_CHANGE};
 
 pub use controls::{
-    FollowState, PersonState, PreparedJoin, ShareTarget, SharedCopy, SharingState, SharingStatus,
+    FollowState, Others, PersonState, PreparedJoin, Sent, ShareTarget, SharedCopy, SharingState,
+    SharingStatus,
 };
 
 use crate::plugin_ownership::Belongings;
+use crate::session::alternatives::CANNOT_BE_SHARED;
 use crate::state::{Core, media_hash};
-use crate::{FileState, Job, SessionError};
+use crate::{FileState, Job, Profile, SessionError};
 use file_transfers::Files;
 use local_server::{Closed, LocalServer};
 use presence::People;
-use shared_playback::SharedPlayback;
+pub(crate) use shared_playback::lead;
+use shared_playback::{AfterRecording, SharedPlayback};
 
 /// After an error that has ended the client.
 const RETRY: Duration = Duration::from_secs(5);
@@ -83,14 +88,18 @@ const NO_SERVER: &str = "Choose a server in Settings → Sharing first.";
 
 const OTHER_SERVER: &str = "Another choice has been made in Settings → Sharing.";
 
+fn check_alternatives(editor: &Editor) -> Result<(), SessionError> {
+    match editor.alternatives().len() {
+        1 => Ok(()),
+        _ => Err(SessionError::say(CANNOT_BE_SHARED)),
+    }
+}
+
 const LOCAL_START_FAILED: &str = concat!(
     "Moss could not start sharing on this ",
     crate::computer!(),
     ". Try again."
 );
-
-const UNREACHABLE: &str = "The copy of Moss that shares this project does not answer. You can \
-    go on working. Moss tries again by itself, and then everybody gets what is new.";
 
 #[derive(Default)]
 pub(crate) struct Sharing {
@@ -280,6 +289,12 @@ impl Sharing {
     /// Makes a new client. It gets everything that is waiting.
     fn connect(&mut self, core: &mut Core) {
         self.disconnect(core);
+        // Moss 0.2.10 does not see them, and can have shared the song.
+        if let Err(error) = check_alternatives(&core.editor) {
+            self.state.status = SharingStatus::Refused(error.to_string());
+            self.state.invite = self.invite.as_ref().map(ToString::to_string);
+            return;
+        }
         self.state.status = match self.try_connect(core) {
             Ok(()) => SharingStatus::Connecting,
             Err(error) => {
@@ -294,7 +309,7 @@ impl Sharing {
             return Ok(());
         };
         if matches!(invite.address, Address::Local(_))
-            && local_server::is_host_of(&core.profile, &invite.project)
+            && local_server::is_host_of(core.profile.folder(), &invite.project)
         {
             let host = LocalServer::start(&core.profile)?;
             if Address::Local(host.address()) != invite.address {
@@ -374,10 +389,20 @@ impl Sharing {
     }
 
     /// The client for the call, with a number that tells it from the ones before. Not for a
-    /// project that the server has not accepted yet.
-    pub fn calls_through(&self) -> Option<(u64, &Client)> {
+    /// project that the server has not accepted yet, and never for one on this Mac only.
+    pub fn calls_through(&self, core: &Core) -> Option<(u64, &Client)> {
         let client = self.client.as_ref().filter(|_| self.creating.is_none())?;
-        Some((self.client_number, client))
+        (!self.is_only_here(core)).then_some((self.client_number, client))
+    }
+
+    /// Shared by a copy of Moss on this Mac, this one or another. Its people sit beside each
+    /// other, so it has no call.
+    pub fn is_only_here(&self, core: &Core) -> bool {
+        let Some(invite) = &self.invite else {
+            return false;
+        };
+        // Whatever the settings say, the server is inside this copy.
+        self.host.is_some() || is_only_here(core, invite)
     }
 
     fn is_connected(&self) -> bool {
@@ -411,18 +436,35 @@ impl Sharing {
             _ => Vec::new(),
         };
         self.hear(core, events);
-        if let Some(client) = connected(&self.client, &self.state) {
-            let now = SystemTime::now().duration_since(UNIX_EPOCH);
-            let now = now.map_or(0, |now| now.as_micros() as i64);
-            let correction = client.server_time_us().saturating_sub(now) / 1_000;
-            core.editor.set_clock_correction(correction);
-        }
+        self.set_clock(core);
         self.files.collect(core);
         if !core.transport.recording {
             self.come_back(core);
         }
         let is_connected = self.is_connected();
         self.room.tick(core, self.client.as_ref(), is_connected);
+    }
+
+    /// Dates edits by the client's last measurement, which follows changes to the clock.
+    /// Until the first measurement, only the saved correction is available.
+    fn set_clock(&self, core: &mut Core) {
+        let Some(invite) = self.invite.as_ref().or(self.former.as_ref()) else {
+            return;
+        };
+        let client = self.client.as_ref();
+        let measured = client.and_then(Client::clock_correction);
+        // Without a round trip, the answer has waited behind something large. And a server in
+        // a copy of Moss on this Mac has the same clock.
+        if let Some(correction) = measured
+            && client.and_then(Client::rtt_us).is_some()
+            && !self.is_only_here(core)
+        {
+            core.profile.remember_clock(&invite.address, correction);
+        }
+        let correction = measured.or_else(|| core.profile.clock_correction(&invite.address));
+        if let Some(correction) = correction {
+            core.editor.set_clock_correction(correction.now());
+        }
     }
 
     /// What has come in one tick.
@@ -611,7 +653,9 @@ impl Sharing {
                         "The sharing server disconnected. You can go on working. Moss will try again automatically. {reason}"
                     )
                 } else {
-                    format!("{UNREACHABLE} ({reason})")
+                    format!(
+                        "The copy of Moss that shares this project does not answer. You can go on working. Moss tries again by itself, and then everybody gets what is new. ({reason})"
+                    )
                 };
                 self.state.status = SharingStatus::Offline(why);
                 core.changed.sharing = true;
@@ -638,8 +682,8 @@ impl Sharing {
                     );
                 }
                 core.changed.sharing = true;
-                if self.people.is_called() {
-                    self.answer_call(core);
+                if let Some(person) = self.people.called_by() {
+                    self.answer_call(core, person);
                 }
             }
             Event::Room(command) => {
@@ -698,6 +742,8 @@ impl Sharing {
                 }
             };
             self.give_up(core, SharingStatus::Refused(why.into()));
+        } else if let Err(error) = check_alternatives(&core.editor) {
+            self.give_up(core, SharingStatus::Refused(error.to_string()));
         }
     }
 
@@ -843,6 +889,7 @@ impl Sharing {
             }
             return Ok(());
         }
+        check_alternatives(&core.editor)?;
         let Some(folder) = core.editor.folder() else {
             return Err(SessionError::say(
                 "Save the project first. Then it can be shared.",
@@ -909,6 +956,7 @@ impl Sharing {
                 "."
             )));
         }
+        check_alternatives(&core.editor)?;
         self.move_soon(core, listed, without)
     }
 
@@ -1154,8 +1202,13 @@ impl Sharing {
             && start.elapsed() < FAREWELL
         {
             for event in client.poll() {
-                if let Event::Acknowledged { id, .. } = event {
-                    self.unsent.remove(&ChangeId::from_bytes(id));
+                if let Event::Acknowledged { id, number } = event {
+                    let id = ChangeId::from_bytes(id);
+                    self.unsent.remove(&id);
+                    if let Some(core) = original.as_deref_mut() {
+                        // If the disk refuses it, the server says it again the next time.
+                        let _ = core.editor.acknowledged(id, number);
+                    }
                 } else if let Event::Listed(name) = event {
                     if self.listing_wish == Some(name.is_some()) && !client.unlisting_pending() {
                         self.listing_wish = None;
@@ -1183,10 +1236,10 @@ impl Sharing {
 
     /// Files that the project needs and the store does not have, if there is somebody
     /// who can send them.
-    pub fn count_missing(&self, core: &Core) -> usize {
+    pub fn missing(&self, core: &Core) -> BTreeSet<FileHash> {
         match self.is_shared() {
-            true => missing_files(core, None).len(),
-            false => 0,
+            true => missing_files(core, None),
+            false => BTreeSet::new(),
         }
     }
 
@@ -1215,6 +1268,14 @@ impl Sharing {
         self.invite.is_some()
     }
 
+    /// Also while a question is open, whether to go to its server.
+    pub fn is_shared_or_will_be(&self, core: &Core) -> bool {
+        let folder = core.editor.folder();
+        self.is_shared()
+            || self.pending.is_some()
+            || folder.is_some_and(|folder| folder.local().invite.is_some())
+    }
+
     /// Whether what others did is probably all here. What Moss writes by itself
     /// is newer than any of it, and must not win against a person.
     pub fn is_quiet(&self) -> bool {
@@ -1234,9 +1295,10 @@ impl Sharing {
     }
 
     /// A file that is on its way.
-    pub fn progress(&self, file: FileHash) -> Option<FileState> {
+    pub fn progress(&self, file: FileHash, is_missed: bool) -> Option<FileState> {
         connected(&self.client, &self.state)?;
-        self.files.progress(file, self.people.online().is_empty())
+        let is_alone = self.people.online().is_empty();
+        self.files.progress(file, is_missed, is_alone)
     }
 
     /// Sending and receiving.
@@ -1252,7 +1314,15 @@ impl Sharing {
     /// I have pressed the button.
     pub fn follow(&mut self, core: &mut Core, on: bool) {
         if core.transport.recording {
-            self.room.comes_back = on;
+            self.room.after_recording = match on {
+                true => AfterRecording::ComesBack,
+                false => AfterRecording::StaysOut,
+            };
+            if !on {
+                // If somebody brings me in later, it was not this press.
+                self.people.call(false);
+            }
+            core.changed.sharing = true;
             return;
         }
         if on != self.room.is_following() {
@@ -1262,11 +1332,14 @@ impl Sharing {
     }
 
     /// Somebody else has pressed it. Whoever plays or records alone is not disturbed.
-    fn answer_call(&mut self, core: &mut Core) {
+    fn answer_call(&mut self, core: &mut Core, person: PersonId) {
         if core.transport.recording {
-            self.room.comes_back = true;
-        } else if !core.transport.playing {
+            if self.room.after_recording == AfterRecording::StaysOut {
+                self.room.after_recording = AfterRecording::BroughtInBy(person);
+            }
+        } else if !core.transport.playing && !self.room.is_following() {
             self.enter_room(core, true);
+            core.changed.brought_in = Some(person);
         }
     }
 
@@ -1277,8 +1350,13 @@ impl Sharing {
     }
 
     pub fn follow_state(&self) -> FollowState {
+        let is_following = self.room.is_following();
+        // The last command stays when everybody who played is gone.
+        let others_play = self.people.somebody_follows() && self.room.plays_without_me();
         FollowState {
-            is_following: self.room.is_following(),
+            is_following,
+            comes_back: self.room.after_recording != AfterRecording::StaysOut,
+            waits: is_following && others_play,
             leader: self.room.leader(),
         }
     }
@@ -1311,24 +1389,46 @@ impl Sharing {
     pub fn leave_for_recording(&mut self, core: &mut Core) {
         let was_following = self.room.is_following();
         self.room.leave(core);
-        self.room.comes_back = was_following;
+        if was_following {
+            self.room.after_recording = AfterRecording::ComesBack;
+        }
     }
 
     /// The recording has ended, or did not begin.
     pub fn come_back(&mut self, core: &mut Core) {
-        if std::mem::take(&mut self.room.comes_back) {
-            match core.transport.playing {
-                true => self.enter_room(core, true),
-                // Who has just pressed stop does not want to hear something else now.
-                false => self.room.wait(core),
-            }
+        let after = std::mem::take(&mut self.room.after_recording);
+        if after == AfterRecording::StaysOut {
+            return;
+        }
+        match core.transport.playing {
+            true => self.enter_room(core, true),
+            // Who has just pressed stop does not want to hear something else now.
+            false => self.room.wait(core),
+        }
+        if let AfterRecording::BroughtInBy(person) = after {
+            core.changed.brought_in = Some(person);
         }
     }
 }
 
+/// Applies the saved correction before the first edit if the start time still matches.
+pub(crate) fn recall_clock(editor: &mut Editor, profile: &Profile) {
+    let invite = editor.folder().and_then(invite::last_known);
+    let correction = invite.and_then(|invite| profile.clock_correction(&invite.address));
+    if let Some(correction) = correction {
+        editor.set_clock_correction(correction.now());
+    }
+}
+
+/// A moss:// invitation is for the server inside a copy of Moss on this Mac, unless a
+/// server in the settings has its address. A server on 127.0.0.1 can be added with its key.
+fn is_only_here(core: &Core, invite: &Invite) -> bool {
+    matches!(invite.address, Address::Local(_)) && !core.profile.has_server(&invite.address)
+}
+
 fn is_from_here(core: &Core, invite: &Invite) -> bool {
     matches!(invite.address, Address::Local(_))
-        && local_server::is_host_of(&core.profile, &invite.project)
+        && local_server::is_host_of(core.profile.folder(), &invite.project)
 }
 
 /// Closes the project on this Mac, if everything that the others have sent is in this copy.

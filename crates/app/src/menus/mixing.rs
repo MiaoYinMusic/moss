@@ -4,21 +4,22 @@ use moss_project_model::{Automated, SendId, SlotId, Tap};
 use moss_project_session::AutomationMode;
 
 use super::*;
+use crate::settings::MoveAutomation;
+use crate::settings_window;
+use crate::timeline::automation::control_name;
+use crate::timeline::track_header::mode_name;
 use crate::widgets::text_field::TextFieldEvent;
-
-// Nothing carries it out, so that its line is dimmed.
-gpui::actions!(daw, [MoreToFind]);
 
 /// More knobs than this, and one can search them.
 const MANY: usize = 30;
 /// The most that are listed at once.
 const LISTED: usize = 200;
 
-const MODES: [(AutomationMode, &str); 4] = [
-    (AutomationMode::Read, "Read"),
-    (AutomationMode::Touch, "Touch"),
-    (AutomationMode::Latch, "Latch"),
-    (AutomationMode::Write, "Write"),
+pub(super) const MODES: [AutomationMode; 4] = [
+    AutomationMode::Read,
+    AutomationMode::Touch,
+    AutomationMode::Latch,
+    AutomationMode::Write,
 ];
 
 /// One that opens another menu in its place.
@@ -65,11 +66,11 @@ impl ProjectWindow {
                 });
             })
         });
-        let new = choice("New Bus", false, move |shell, cx| {
+        let new = choice(t!("New Bus"), false, move |shell, cx| {
             shell.document.update(cx, |w, cx| {
                 w.edit(cx, |e| match id {
                     None => e.add_send_to_new_bus(track, "").map(drop),
-                    Some(id) => e.group("Change Send", |e| {
+                    Some(id) => e.group(n!("Change Send").0, |e| {
                         let bus = e.add_track(TrackKind::Bus, "", None)?;
                         e.set_send_target(id, bus)
                     }),
@@ -82,9 +83,9 @@ impl ProjectWindow {
         };
         let id = send.id;
         let taps = [
-            (Tap::PostPan, "Post Pan"),
-            (Tap::PostFader, "Post Fader"),
-            (Tap::PreFader, "Pre Fader"),
+            (Tap::PostPan, t!("Post Pan")),
+            (Tap::PostFader, t!("Post Fader")),
+            (Tap::PreFader, t!("Pre Fader")),
         ];
         menu.push(
             taps.map(|(tap, label)| {
@@ -94,14 +95,14 @@ impl ProjectWindow {
             })
             .into(),
         );
-        let bypass = choice("Bypass", send.bypassed, move |shell, cx| {
+        let bypass = choice(t!("Bypass"), send.bypassed, move |shell, cx| {
             let event = StripEvent::BypassSend {
                 send: id.raw(),
                 bypassed: !send.bypassed,
             };
             shell.strip_event(&event, cx);
         });
-        let remove = choice("No Send", false, move |shell, cx| {
+        let remove = choice(t!("No Send"), false, move |shell, cx| {
             (shell.document).update(cx, |w, cx| w.edit(cx, |e| e.remove_send(id)));
         });
         menu.push(vec![bypass, remove]);
@@ -129,7 +130,7 @@ impl ProjectWindow {
                     && !project.would_cycle(t.id, current.track)
             })
             .map(|t| item(Some(t.id), t.name.clone()));
-        vec![vec![item(None, "None".into())], choices.collect()]
+        vec![vec![item(None, t!("None").into())], choices.collect()]
     }
 
     pub(super) fn output_items(&self, track: TrackId, cx: &Context<Self>) -> Vec<Vec<Item>> {
@@ -143,14 +144,14 @@ impl ProjectWindow {
         let main = project.track(TrackId::OUTPUT);
         let main = main.map(|main| item(TrackId::OUTPUT, main.name.clone()));
         let buses = self.buses_for(track, cx).into_iter();
-        let new = choice("New Bus", false, move |shell, cx| {
+        let new = choice(t!("New Bus"), false, move |shell, cx| {
             shell.document.update(cx, |w, cx| {
                 w.edit(cx, |e| e.group_into_bus(&[track], ""));
             });
         });
         vec![
             main.into_iter()
-                .chain([choice("No Output", now.is_none(), move |shell, cx| {
+                .chain([choice(t!("No Output"), now.is_none(), move |shell, cx| {
                     shell
                         .document
                         .update(cx, |w, cx| w.edit(cx, |e| e.set_output(&[track], None)));
@@ -168,16 +169,16 @@ impl ProjectWindow {
         let is_off = (project.track(track)).is_some_and(|track| track.ignores_automation);
         let now = w.session().automation_mode(track);
         let label = match project.people().len() > 1 {
-            true => "Off for Everybody",
-            false => "Off",
+            true => t!("Off for Everybody"),
+            false => t!("Off"),
         };
         let off = choice(label, is_off, move |shell, cx| {
             shell.document.update(cx, |w, cx| {
                 w.edit(cx, |e| e.ignore_automation(&[track], !is_off));
             });
         });
-        let modes = MODES.map(|(mode, label)| {
-            choice(label, !is_off && mode == now, move |shell, cx| {
+        let modes = MODES.map(|mode| {
+            choice(mode_name(mode), !is_off && mode == now, move |shell, cx| {
                 shell.document.update(cx, |w, cx| {
                     if is_off {
                         w.edit(cx, |e| e.ignore_automation(&[track], false));
@@ -223,8 +224,8 @@ impl ProjectWindow {
             let Some(slot) = group.slot else {
                 let item = |(of, name): (Automated, String)| {
                     let name = match of {
-                        Automated::Level(_) => format!("Send to {name}"),
-                        _ => name,
+                        Automated::Level(_) => t!("Send to {name}", name),
+                        _ => control_name(w.project(), of, name),
                     };
                     self.show_item((track, lane), of, name, cx)
                 };
@@ -253,20 +254,24 @@ impl ProjectWindow {
         let (slot, id) = session.last_touched()?;
         let of = Automated::Parameter(slot, id);
         let name = (session.project().track_of(of) == Some(track)).then(|| session.name_of(of))?;
-        Some(self.show_item((track, lane), of, format!("Last Touched: {}", name?), cx))
+        let label = t!("Last Touched: {name}", name = name?);
+        Some(self.show_item((track, lane), of, label, cx))
     }
 
     /// Opens a list that is too long to look through, with a field to type into.
     fn search(&mut self, popup: Popup, window: &mut Window, cx: &mut Context<Self>) {
         let back = window.focused(cx);
-        let field = cx.new(|cx| TextField::new("Search Parameters", cx));
+        let field = cx.new(|cx| TextField::new(t!("Search Parameters"), cx));
         field.focus_handle(cx).focus(window, cx);
         cx.subscribe_in(
             &field,
             window,
             move |shell, _, event, window, cx| match event {
                 TextFieldEvent::Cancelled => shell.close_popup(window, cx),
-                TextFieldEvent::Changed => cx.notify(),
+                TextFieldEvent::Changed => {
+                    shell.popup_keys.reset();
+                    cx.notify();
+                }
                 TextFieldEvent::Confirmed => {
                     let first = shell.popup_items(popup, window, cx).into_iter().flatten();
                     if let Some(item) = { first }.next() {
@@ -289,30 +294,33 @@ impl ProjectWindow {
         slot: SlotId,
         cx: &Context<Self>,
     ) -> Vec<Vec<Item>> {
-        let groups = self.document.read(cx).session().movables(track);
+        let w = self.document.read(cx);
+        let project = w.project();
+        let groups = w.session().movables(track);
         let group = groups.into_iter().find(|group| group.slot == Some(slot));
         let items = group.into_iter().flat_map(|group| group.items);
-        let item = |(of, name)| self.show_item((track, lane), of, name, cx);
+        let item = |(of, name)| {
+            let name = control_name(project, of, name);
+            self.show_item((track, lane), of, name, cx)
+        };
         let Some(Search { field, .. }) = &self.parameter_search else {
             return vec![items.map(item).collect()];
         };
         let query = field.read(cx).text().to_lowercase();
-        let is_found = |name: &str| {
+        // Also by the English name.
+        let is_found = |(of, name): &(Automated, String)| {
+            let shown = control_name(project, *of, name.clone()).to_lowercase();
             let name = name.to_lowercase();
-            query.split_whitespace().all(|part| name.contains(part))
+            (query.split_whitespace()).all(|part| shown.contains(part) || name.contains(part))
         };
-        let project = self.document.read(cx).project();
-        let found = items.filter(|(_, name)| is_found(name));
+        let found = items.filter(is_found);
         let (with, without): (Vec<_>, Vec<_>) =
             found.partition(|(of, _)| project.curve(*of).is_some());
         let more = without.len().saturating_sub(LISTED);
         let mut others: Vec<_> = without.into_iter().take(LISTED).map(item).collect();
         if more > 0 {
-            let label = format!("{more} more. Type a part of the name");
-            others.push(Item {
-                action: Some(|| Box::new(MoreToFind)),
-                ..choice(label, false, |_, _| {})
-            });
+            let label = t!("{more} more. Type a part of the name", more);
+            others.push(dimmed(label));
         }
         vec![with.into_iter().map(item).collect(), others]
     }
@@ -331,7 +339,7 @@ impl ProjectWindow {
         let (name, _) = t.automation.name_of(of);
         let has_curve = project.curve(of).is_some();
         let is_off = (project.track(track)).is_some_and(|track| track.ignores_automation);
-        let add = choice("Create Automation Point", false, move |shell, cx| {
+        let add = choice(t!("Create Automation Point"), false, move |shell, cx| {
             shell.document.update(cx, |w, cx| {
                 let curve = w.project().curve(of).map(|curve| curve.at(at as f64));
                 let value = curve.or_else(|| w.session().value_of(of));
@@ -341,18 +349,18 @@ impl ProjectWindow {
             });
         });
         let delete = choice(
-            format!("Delete {name} Automation"),
+            t!("Delete {name} Automation", name),
             false,
             move |shell, cx| {
                 (shell.timeline).update(cx, |t, cx| t.delete_curves(&[of], cx));
             },
         );
-        let off = choice("Automation Off", is_off, move |shell, cx| {
+        let off = choice(t!("Automation Off"), is_off, move |shell, cx| {
             shell.document.update(cx, |w, cx| {
                 w.edit(cx, |e| e.ignore_automation(&[track], !is_off));
             });
         });
-        vec![
+        let mut groups = vec![
             vec![
                 command::<Cut>(false),
                 command::<Copy>(false),
@@ -373,7 +381,28 @@ impl ProjectWindow {
                 ])
                 .collect(),
             vec![off, command::<ToggleAutomation>(t.automation.is_shown)],
-        ]
+        ];
+        if let Some(t) = project.track(track)
+            && t.kind.has_clips()
+            && of != Automated::Tempo
+            && !(t.kind == TrackKind::Instrument && matches!(of, Automated::Parameter(..)))
+        {
+            let current = settings_window::move_automation(cx);
+            let choices = MoveAutomation::ALL.map(|it| {
+                choice(it.label().look_up(), it == current, move |shell, cx| {
+                    shell
+                        .timeline
+                        .update(cx, |t, cx| t.set_move_automation(it, cx));
+                })
+            });
+            groups.push(
+                [heading(t!("Move Track Automation with Regions"))]
+                    .into_iter()
+                    .chain(choices)
+                    .collect(),
+            );
+        }
+        groups
     }
 
     /// The menu of a knob in the panel of one of Moss's own effects, or of a fader.
@@ -382,10 +411,10 @@ impl ProjectWindow {
         let Some(track) = w.project().track_of(of) else {
             return Vec::new();
         };
-        let show = choice("Show Automation", false, move |shell, cx| {
+        let show = choice(t!("Show Automation"), false, move |shell, cx| {
             shell.show_automation(track, of, cx);
         });
-        let delete = choice("Delete Automation", false, move |shell, cx| {
+        let delete = choice(t!("Delete Automation"), false, move |shell, cx| {
             (shell.timeline).update(cx, |t, cx| t.delete_curves(&[of], cx));
         });
         let has_curve = w.project().curve(of).is_some();

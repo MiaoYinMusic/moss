@@ -2,6 +2,11 @@
 //!
 //! Moss, a digital audio workstation for macOS on which people work together.
 
+#[macro_use(computer)]
+extern crate moss_project_session;
+#[macro_use(n, t)]
+extern crate moss_ui_kit;
+
 pub(crate) mod agents;
 #[cfg(target_os = "linux")]
 #[path = "menus/app_menu_linux.rs"]
@@ -15,9 +20,14 @@ mod commands;
 #[cfg(feature = "drive")]
 mod drive;
 pub mod effect_panel;
+mod favorites;
 mod file_dialogs;
 mod issue_report;
+#[cfg(test)]
+#[path = "../../test-support/links.rs"]
+mod links;
 #[cfg_attr(target_os = "linux", path = "macos_linux.rs")]
+#[cfg_attr(windows, path = "macos_windows.rs")]
 mod macos;
 mod menus;
 pub mod mixer;
@@ -32,6 +42,7 @@ mod settings;
 // Keep the private fields of Settings out of the window.
 #[path = "settings/window.rs"]
 mod settings_window;
+mod song_picture;
 pub mod start_window;
 pub mod timeline;
 #[cfg(test)]
@@ -68,6 +79,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    moss_plugin_host::raise_file_limit();
     let args = std::env::args_os().skip(1);
     #[cfg(feature = "drive")]
     let (args, drive) = match drive::options(args) {
@@ -84,6 +96,17 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    #[cfg(feature = "drive")]
+    if let Some(code) = &args.language
+        && code != drive::AS_SET
+    {
+        use moss_ui_kit::words;
+        words::follow(vec![code.clone()]);
+        if !words::start(code) {
+            eprintln!("There is no language {code}.");
+            return ExitCode::FAILURE;
+        }
+    }
     #[cfg(feature = "drive")]
     if let Some(script) = drive {
         return drive::run(script, args);
@@ -106,8 +129,15 @@ fn main() -> ExitCode {
         if show == "controls" {
             return widgets::capture_controls(&args);
         }
-        if show.starts_with("tracks") {
-            return match timeline::capture::capture(&show, &args) {
+        let pictures = match &show {
+            show if show.starts_with("tracks") => Some(timeline::capture::capture(show, &args)),
+            show if show.starts_with("audio") => {
+                Some(project_window::audio_panel::example::capture(show, &args))
+            }
+            _ => None,
+        };
+        if let Some(result) = pictures {
+            return match result {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
                     eprintln!("Capture failed. {error}");
@@ -141,9 +171,20 @@ fn main() -> ExitCode {
         eprintln!("{problem}");
         return ExitCode::FAILURE;
     }
-    let parts = args
-        .profile_folder()
-        .and_then(|folder| Parts::open(&args, &folder));
+    let folder = args.profile_folder();
+    #[cfg(feature = "drive")]
+    let is_told = args
+        .language
+        .as_deref()
+        .is_some_and(|code| code != drive::AS_SET);
+    #[cfg(not(feature = "drive"))]
+    let is_told = false;
+    // Whatever ends before this line speaks English, and so does a driven Moss: no story may depend
+    // on the computer.
+    if !is_told {
+        settings::start_language(settings::of_computer(), folder.as_deref().ok());
+    }
+    let parts = folder.and_then(|folder| Parts::open(&args, &folder));
     let (parts, notice) = match parts {
         Ok(parts) => parts,
         Err(error) => {

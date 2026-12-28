@@ -4,12 +4,15 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use moss_project_model::{Clip, Editor, FileHash, Project, Ticks, TrackKind, ZoneId};
+use moss_project_model::{Clip, Editor, FileHash, Project, TakeId, Ticks, TrackKind, ZoneId};
 
 use super::{FileState, Sounds};
-use crate::playback_plan::{Material, awaited};
+use crate::playback_plan::{Material, RegionSound, awaited, region_sound};
 use crate::sharing::Sharing;
-use crate::{Instrument, Session};
+use crate::{Instrument, Session, SessionError};
+
+/// Nobody knows whether those who are online have the file.
+const IF_NOTHING_COMES: &str = "If it stays at 0%, ask somebody who has the file to come online.";
 
 #[derive(Debug)]
 pub struct UnavailableAudio {
@@ -19,6 +22,25 @@ pub struct UnavailableAudio {
     /// rendered.
     pub kind: &'static str,
     pub state: FileState,
+}
+
+impl FileState {
+    pub fn percent(self) -> Option<u8> {
+        match self {
+            FileState::Downloading(f) | FileState::Loading(f) => Some((100. * f).round() as u8),
+            _ => None,
+        }
+    }
+
+    pub fn state_name(self) -> &'static str {
+        match self {
+            FileState::Downloading(_) => "downloading",
+            FileState::OnDisk | FileState::Loading(_) => "loading",
+            FileState::Damaged => "damaged",
+            FileState::Missing => "missing",
+            FileState::Ready => "ready",
+        }
+    }
 }
 
 impl UnavailableAudio {
@@ -56,20 +78,11 @@ impl UnavailableAudio {
     }
 
     pub fn percent(&self) -> Option<u8> {
-        match self.state {
-            FileState::Downloading(f) | FileState::Loading(f) => Some((100. * f).round() as u8),
-            _ => None,
-        }
+        self.state.percent()
     }
 
     pub fn state_name(&self) -> &'static str {
-        match self.state {
-            FileState::Downloading(_) => "downloading",
-            FileState::Loading(_) => "loading",
-            FileState::Damaged => "damaged",
-            FileState::Missing => "missing",
-            FileState::Ready => "ready",
-        }
+        self.state.state_name()
     }
 
     pub fn message_with_total(&self, count: usize) -> String {
@@ -84,19 +97,21 @@ impl UnavailableAudio {
     pub fn message(&self) -> String {
         let (first, rest) = self.kind.split_at(1);
         let what = format!("{}{rest} “{}”", first.to_uppercase(), self.name);
-        let state = self.state_name();
+        let percent = self.percent().unwrap_or_default();
         match self.state {
-            // Nobody knows whether those who are online have it.
-            FileState::Downloading(0.) => format!(
-                "{what} is {state} (0%). Wait and try again. If it stays at 0%, ask somebody who has the file to come online."
-            ),
-            FileState::Downloading(_) | FileState::Loading(_) => format!(
-                "{what} is {state} ({}%). Wait and try again.",
-                self.percent().unwrap_or_default()
-            ),
-            FileState::Damaged => format!("{what} is {state}. Restore it from a good copy."),
+            FileState::Downloading(done) => {
+                let text = format!("{what} is downloading ({percent}%). Wait and try again.");
+                match done {
+                    0. => format!("{text} {IF_NOTHING_COMES}"),
+                    _ => text,
+                }
+            }
+            FileState::OnDisk | FileState::Loading(_) => {
+                format!("{what} is loading ({percent}%). Wait and try again.")
+            }
+            FileState::Damaged => format!("{what} is damaged. Restore it from a good copy."),
             FileState::Missing => format!(
-                "{what} is {state} here, and nobody online can send it now. Ask somebody who has the file to come online together with this {computer}, or put the file back.",
+                "{what} is missing here, and nobody online can send it now. Ask somebody who has the file to come online together with this {computer}, or put the file back.",
                 computer = crate::computer!()
             ),
             FileState::Ready => {
@@ -122,9 +137,52 @@ impl Session {
 }
 
 impl Sounds {
+    pub fn check_take(
+        &self,
+        project: &Project,
+        clip: &Clip,
+        take: TakeId,
+    ) -> Result<(), SessionError> {
+        let Some(take) = project.takes_of(clip).and_then(|f| f.take(take)) else {
+            return Err(SessionError::say("This take is gone. Choose another take."));
+        };
+        let name = &take.name;
+        match region_sound(project, self, clip, None) {
+            RegionSound::NoSound => {
+                return Err(SessionError::say(concat!(
+                    "Nothing on this ",
+                    crate::computer!(),
+                    " can play this take."
+                )));
+            }
+            RegionSound::UpToDate if clip.kind == TrackKind::Audio => return Ok(()),
+            _ => {}
+        }
+        for file in unavailable(project, self, clip, clip.start..clip.repeats_until).keys() {
+            match self.file_state(*file) {
+                FileState::Ready | FileState::OnDisk | FileState::Loading(_) => continue,
+                FileState::Missing | FileState::Downloading(_) => {
+                    return Err(SessionError::say(format!(
+                        "“{name}” is not on this {computer} yet. Try again when its file has arrived.",
+                        computer = crate::computer!()
+                    )));
+                }
+                FileState::Damaged => {
+                    return Err(SessionError::say(format!(
+                        "The file for “{name}” is damaged. Restore it from a good copy."
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn with_progress(&self, sharing: &Sharing, file: FileHash) -> FileState {
         match self.file_state(file) {
-            FileState::Missing => sharing.progress(file).unwrap_or_default(),
+            FileState::Missing => {
+                let is_missed = self.files.missing().any(|missing| missing == file);
+                sharing.progress(file, is_missed).unwrap_or_default()
+            }
             other => other,
         }
     }
@@ -153,11 +211,12 @@ pub(super) fn unavailable(
     if clip.start >= range.end || clip.repeats_until <= range.start {
         return files;
     }
-    let absent = |file| match sounds.file_state(file) {
-        FileState::Ready => false,
-        // Not in memory, and a render reads it from the disk.
-        FileState::Missing => !sounds.is_here(file),
-        _ => true,
+    // One that is only on the disk is not missing: what plays it reads it first.
+    let absent = |file| {
+        !matches!(
+            sounds.file_state(file),
+            FileState::Ready | FileState::OnDisk
+        )
     };
     if clip.kind == TrackKind::Audio {
         if clip.chosen.is_none() {

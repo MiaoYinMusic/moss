@@ -6,10 +6,10 @@ use std::fs::{self, File, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use moss_project_model::{Person, PersonId};
+use moss_project_model::{Person, PersonId, project_file};
 
-use crate::SessionError;
-use moss_sharing::{Address, ServerLink, TlsOptions};
+use crate::{FavoritesFile, SessionError};
+use moss_sharing::{Address, ClockCorrection, ServerLink, TlsOptions};
 
 const MAX_SERVERS: usize = 16;
 
@@ -111,6 +111,7 @@ pub struct Profile {
     data: RefCell<Data>,
     server_save_failed: Cell<bool>,
     tls: RefCell<moss_sharing::TlsOptions>,
+    plugin_favorites: FavoritesFile,
     /// Released by the system even if Moss crashes.
     _lock: File,
 }
@@ -123,6 +124,8 @@ struct Data {
     chosen: Option<usize>,
     server_incomplete: bool,
     connections: BTreeMap<(u128, String), bool>,
+    /// By the address of the server.
+    clocks: BTreeMap<String, ClockCorrection>,
     /// Lines of a newer version of Moss.
     unknown: Vec<String>,
 }
@@ -171,6 +174,7 @@ impl Profile {
             tls: RefCell::default(),
             server_save_failed: Cell::new(false),
             data: RefCell::new(parsed.unwrap_or_else(Data::new)),
+            plugin_favorites: FavoritesFile::open(folder),
             _lock: lock,
         };
         if is_new {
@@ -181,6 +185,10 @@ impl Profile {
 
     pub fn folder(&self) -> &Path {
         &self.folder
+    }
+
+    pub fn plugin_favorites(&self) -> &FavoritesFile {
+        &self.plugin_favorites
     }
 
     /// Who works here. The id never changes; it is in all shared projects.
@@ -209,6 +217,12 @@ impl Profile {
     pub(crate) fn has_server_key(&self) -> bool {
         let data = self.data.borrow();
         !self.server_unsaved() && data.chosen.is_some_and(|i| data.servers[i].key.is_some())
+    }
+
+    /// Whether one of the servers in the settings has this address.
+    pub(crate) fn has_server(&self, address: &Address) -> bool {
+        let data = self.data.borrow();
+        data.servers.iter().any(|server| server.address == *address)
     }
 
     pub fn chosen_server(&self) -> Option<SavedServer> {
@@ -339,14 +353,16 @@ impl Profile {
     }
 
     pub(crate) fn connection(&self, invite: &moss_sharing::Invite) -> Option<bool> {
-        if matches!(invite.address, moss_sharing::Address::Local(_)) {
+        self.connection_to(&invite.address, invite.project)
+    }
+
+    /// Whether this project may connect to that server. `None` if nobody was asked yet.
+    pub fn connection_to(&self, server: &Address, project: moss_sharing::Id) -> Option<bool> {
+        if matches!(server, Address::Local(_)) {
             return Some(true);
         }
-        self.data
-            .borrow()
-            .connections
-            .get(&connection_id(invite))
-            .copied()
+        let id = connection_id(server, project);
+        self.data.borrow().connections.get(&id).copied()
     }
 
     pub(crate) fn remember_connection(
@@ -356,10 +372,30 @@ impl Profile {
     ) -> Result<(), SessionError> {
         if matches!(invite.address, moss_sharing::Address::Tls { .. }) {
             self.change(|data| {
-                data.connections.insert(connection_id(invite), allow);
+                let id = connection_id(&invite.address, invite.project);
+                data.connections.insert(id, allow);
             })?;
         }
         Ok(())
+    }
+
+    /// From the last connection to that server, for edits without one.
+    pub(crate) fn clock_correction(&self, server: &Address) -> Option<ClockCorrection> {
+        self.data.borrow().clocks.get(&server_id(server)).copied()
+    }
+
+    /// Call it as often as you like. It only writes what makes a difference.
+    pub(crate) fn remember_clock(&self, server: &Address, correction: ClockCorrection) {
+        let known = self.clock_correction(server);
+        let change = (correction.now()).saturating_sub(known.map_or(0, |known| known.now()));
+        if change.saturating_abs() < ClockCorrection::TOLERANCE_MS {
+            return;
+        }
+        let mut data = self.data.borrow_mut();
+        data.clocks.insert(server_id(server), correction);
+        // Nobody can do anything about an error here. The next change of the profile brings it
+        // to the disk, too.
+        let _ = self.save(&data);
     }
 
     /// Only for this launch. Trust anchors and name overrides never travel
@@ -374,7 +410,7 @@ impl Profile {
 
     /// Where the server inside Moss keeps the projects that are shared from here.
     pub(crate) fn server_folder(&self) -> PathBuf {
-        self.folder.join("server")
+        server_folder(&self.folder)
     }
 
     /// The port that the server had the last time. Invitations contain it, so it
@@ -404,31 +440,32 @@ impl Profile {
         // lock makes this the only writer.
         let new = self.folder.join("profile.new");
         let write = || {
-            use std::os::unix::fs::OpenOptionsExt;
             // A previous launch could have left a public file or a link here.
             match fs::remove_file(&new) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error),
             }
-            let mut file = File::options()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&new)?;
+            let mut file = project_file::create_new(&new)?;
             file.write_all(data.encode().as_bytes())?;
             file.sync_all()?;
-            fs::rename(&new, self.folder.join(FILE))
+            project_file::replace(&new, &self.folder.join(FILE))
         };
         write().map_err(|error| SessionError::Io("The profile could not be saved", error))
     }
 }
 
-fn connection_id(invite: &moss_sharing::Invite) -> (u128, String) {
-    (
-        u128::from_be_bytes(invite.project),
-        invite.address.to_string().to_ascii_lowercase(),
-    )
+/// The same of a profile that is only known by its folder.
+pub(crate) fn server_folder(profile: &Path) -> PathBuf {
+    profile.join("server")
+}
+
+fn connection_id(server: &Address, project: moss_sharing::Id) -> (u128, String) {
+    (u128::from_be_bytes(project), server_id(server))
+}
+
+fn server_id(address: &Address) -> String {
+    address.to_string().to_ascii_lowercase()
 }
 
 impl Data {
@@ -444,6 +481,7 @@ impl Data {
             chosen: None,
             server_incomplete: false,
             connections: BTreeMap::new(),
+            clocks: BTreeMap::new(),
             unknown: Vec::new(),
         }
     }
@@ -486,6 +524,10 @@ impl Data {
         for ((project, server), allow) in &self.connections {
             lines.push(format!("server.connect = {project:032x} {server} {allow}"));
         }
+        for (server, clock) in &self.clocks {
+            let (by, started) = (clock.milliseconds, clock.started_ms);
+            lines.push(format!("server.clock = {server} {by} {started}"));
+        }
         lines.extend_from_slice(&self.unknown);
         lines.join("\n") + "\n"
     }
@@ -522,6 +564,20 @@ impl Data {
                     let project = u128::from_str_radix(project, 16).ok()?;
                     data.connections
                         .insert((project, server.into()), allow.parse().ok()?);
+                }
+                "server.clock" => {
+                    // Not worth a new profile if it is damaged.
+                    let mut parts = value.split(' ');
+                    if let Some(server) = parts.next()
+                        && let Some(Ok(milliseconds)) = parts.next().map(str::parse)
+                        && let Some(Ok(started_ms)) = parts.next().map(str::parse)
+                    {
+                        let clock = ClockCorrection {
+                            milliseconds,
+                            started_ms,
+                        };
+                        data.clocks.insert(server.into(), clock);
+                    }
                 }
                 "server.port" => data.server_port = Some(value.parse().ok()?),
                 _ => data.unknown.push(line.into()),
@@ -600,6 +656,7 @@ mod tests {
         assert!(!profile.server_unsaved());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_leftover_profile_cannot_make_a_key_public() {
         use std::os::unix::fs::PermissionsExt;
@@ -640,6 +697,61 @@ mod tests {
         assert_eq!(profile.connection(&first), None);
         first.address = "other.moss.test:8443".parse().unwrap();
         assert_eq!(profile.connection(&first), None);
+    }
+
+    #[test]
+    fn the_clock_of_a_server_survives_restart_and_is_written_only_when_it_matters() {
+        let folder = TempFolder::new("clock");
+        let path = folder.path().join(FILE);
+        let (profile, _) = Profile::open(folder.path()).unwrap();
+        let server: Address = "Relay.moss.test:8443".parse().unwrap();
+        let other: Address = "relay.moss.test:9443".parse().unwrap();
+        // A clock that is right leaves no trace.
+        profile.remember_clock(&server, ClockCorrection::new(400));
+        assert_eq!(profile.clock_correction(&server), None);
+        let fast = ClockCorrection::new(-180_000);
+        profile.remember_clock(&server, fast);
+        profile.remember_clock(&server, ClockCorrection::new(-180_400));
+        assert_eq!(profile.clock_correction(&server), Some(fast));
+        drop(profile);
+
+        let (profile, repaired) = Profile::open(folder.path()).unwrap();
+        assert_eq!(repaired, None);
+        assert_eq!(profile.clock_correction(&server), Some(fast));
+        assert_eq!(profile.clock_correction(&other), None);
+        // The clock went forward ten minutes while Moss was running.
+        let old = ClockCorrection {
+            started_ms: fast.started_ms - 600_000,
+            ..fast
+        };
+        profile.data.borrow_mut().clocks = BTreeMap::from([(server_id(&server), old)]);
+        profile.save(&profile.data.borrow()).unwrap();
+        drop(profile);
+
+        let (profile, _) = Profile::open(folder.path()).unwrap();
+        assert_eq!(profile.clock_correction(&server).unwrap().now(), 0);
+        let moved = ClockCorrection::new(old.milliseconds - 600_000);
+        profile.remember_clock(&server, moved);
+        drop(profile);
+
+        let (profile, _) = Profile::open(folder.path()).unwrap();
+        assert_eq!(profile.clock_correction(&server), Some(moved));
+        assert_eq!(moved.now(), -780_000);
+        // The same correction counts again when somebody has set the clock since.
+        profile.data.borrow_mut().clocks = BTreeMap::from([(server_id(&server), old)]);
+        profile.remember_clock(&server, fast);
+        assert_eq!(profile.clock_correction(&server), Some(fast));
+        // The clock is right now.
+        let right = ClockCorrection::new(0);
+        profile.remember_clock(&server, right);
+        assert_eq!(profile.clock_correction(&server), Some(right));
+        drop(profile);
+
+        let text = fs::read_to_string(&path).unwrap() + "server.clock = a.test:1 soon\n";
+        fs::write(&path, text).unwrap();
+        let (profile, repaired) = Profile::open(folder.path()).unwrap();
+        assert_eq!(repaired, None);
+        assert_eq!(profile.clock_correction(&server), Some(right));
     }
 
     #[test]

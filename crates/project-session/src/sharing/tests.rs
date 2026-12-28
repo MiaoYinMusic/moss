@@ -3,14 +3,14 @@
 //! What cannot be brought about from outside. `tests/sharing.rs` has the rest.
 
 use std::fs;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use moss_project_model::{Agent, Change, Loop, TICKS_PER_QUARTER, TrackKind, UndoScope};
-use moss_sharing::Event;
+use moss_project_model::{Agent, Change, Editor, Loop, TICKS_PER_QUARTER, TrackKind, UndoScope};
+use moss_sharing::{ClockCorrection, Event};
 
-use super::SharingStatus;
+use super::{Others, Sent, SharingStatus};
 use crate::Session;
-use crate::support::Rig;
+use crate::support::{Rig, until};
 
 fn shared() -> Rig {
     let mut rig = Rig::new("Anna");
@@ -36,6 +36,248 @@ fn on_server() -> (Rig, moss_sharing::Server, moss_sharing::test_relay::Relay) {
     (rig, server, relay)
 }
 
+/// Moss 0.2.10 does not see the alternatives of a song, and can have shared it.
+#[test]
+fn a_song_with_alternatives_does_not_connect() {
+    let mut rig = shared();
+    let invite = rig.sharing.invite.clone().unwrap();
+    rig.stop_sharing().unwrap();
+    rig.new_alternative("Slow").unwrap();
+    let folder = rig.core.editor.folder_mut().unwrap();
+    super::invite::remember(folder, &invite).unwrap();
+    rig.open();
+    let refused = |rig: &Rig| match &rig.sharing().status {
+        SharingStatus::Refused(why) => why.contains("has alternatives"),
+        _ => false,
+    };
+    assert!(refused(&rig));
+    // With it, the dialog offers a way out.
+    assert_eq!(rig.sharing().invite, Some(invite.to_string()));
+    rig.begin_share().unwrap();
+    assert!(refused(&rig) && rig.sharing.client.is_none());
+    let why = rig.move_to_server(true, 0).unwrap_err().to_string();
+    assert!(why.contains("has alternatives"), "{why}");
+    assert!(
+        rig.open_alternative(moss_project_model::ChangeId::MAIN)
+            .is_err()
+    );
+    rig.stop_sharing().unwrap();
+    rig.open_alternative(moss_project_model::ChangeId::MAIN)
+        .unwrap();
+}
+
+/// It would be shared with them a moment later.
+#[test]
+fn a_song_that_is_about_to_be_shared_gets_no_alternatives() {
+    let mut rig = Rig::new("Anna");
+    rig.begin_share().unwrap();
+    assert!(rig.sharing().invite.is_none(), "it still begins");
+    assert!(rig.new_alternative("Slow").is_err());
+
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    let (mut rig, _server, _relay) = on_server();
+    let invite = rig.sharing.invite.clone().unwrap();
+    rig.profile.remember_connection(&invite, false).unwrap();
+    rig.open();
+    // Moss may not go to its server, but others still work on it.
+    assert!(!rig.sharing.is_shared() && rig.pending_connection().is_none());
+    assert!(rig.new_alternative("Slow").is_err());
+    rig.stop_sharing().unwrap();
+    // Moss asks first whether it may go to that server.
+    rig.begin_share().unwrap();
+    assert!(!rig.sharing.is_shared() && rig.pending_connection().is_some());
+    assert!(rig.new_alternative("Slow").is_err());
+    rig.answer_connection(false).unwrap();
+    rig.new_alternative("Slow").unwrap();
+}
+
+#[test]
+fn whoever_joins_a_song_with_alternatives_learns_that_they_cannot_be_shared() {
+    let mut a = shared();
+    let mut b = Rig::without_project("Ben");
+    b.join(&a.sharing().invite.clone().unwrap());
+    // As Moss 0.2.10 sends it: it passes on what it does not know. This one would give up as
+    // soon as anything arrives, so it goes out before Anna looks.
+    a.core.editor.new_alternative("Slow").unwrap();
+    let session: &mut Session = &mut a;
+    session.sharing.catch_up(&mut session.core);
+    let refused = |rig: &Rig| match &rig.sharing().status {
+        SharingStatus::Refused(why) => why.contains("has alternatives"),
+        _ => false,
+    };
+    until([&mut b], "Ben is told", |rigs| refused(rigs[0]));
+    // Anna gets back what she has sent.
+    until([&mut a], "Anna is told", |rigs| refused(rigs[0]));
+    assert!(b.sharing.client.is_none());
+    b.open();
+    assert!(matches!(b.sharing().status, SharingStatus::Refused(_)));
+    b.stop_sharing().unwrap();
+}
+
+/// Otherwise the folder says that nobody else has these changes.
+#[test]
+fn what_the_server_confirms_at_the_end_is_written_down() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    let (mut rig, _server, _relay) = on_server();
+    // A slow computer may miss the last moment, but not each time.
+    let is_written = (0..20).any(|_| {
+        rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+            .unwrap();
+        rig.close();
+        let me = rig.profile.me().clone();
+        let (editor, _) = moss_project_model::Editor::open(&rig.song(), me).unwrap();
+        let unsent = editor.unsent().count();
+        drop(editor);
+        rig.open();
+        rig.until("caught up", |s| {
+            s.sharing().status == SharingStatus::Connected && s.sharing().unsent == 0
+        });
+        unsent == 0
+    });
+    assert!(is_written);
+}
+
+#[test]
+fn a_closed_copy_says_whether_the_others_have_all_of_it() {
+    let others = |rig: &Rig| Session::others(&rig.song(), rig.profile.folder());
+    let sent = |rig: &Rig| others(rig).map(|it| it.sent);
+    let voice = |rig: &mut Rig| {
+        rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+            .unwrap();
+    };
+    let mut alone = Rig::new("Sam");
+    voice(&mut alone);
+    alone.close();
+    assert_eq!(others(&alone), None);
+
+    // Nobody writes down what the others have fetched from the server on this Mac.
+    let mut here = shared();
+    let invite = here.sharing().invite.clone().unwrap();
+    here.close();
+    let mut expected = Others {
+        sent: Sent::Unknown,
+        is_alone: true,
+        is_host: true,
+    };
+    assert_eq!(others(&here), Some(expected));
+    here.open();
+    let mut ben = Rig::without_project("Ben");
+    ben.join(&invite);
+    crate::support::until([&mut here, &mut ben], "both know Ben", |[here, ben]| {
+        here.project().people().len() == 2 && ben.sharing().unsent == 0
+    });
+    ben.close();
+    here.close();
+    expected.is_alone = false;
+    assert_eq!(others(&here), Some(expected));
+    // That server is not his.
+    expected.is_host = false;
+    expected.sent = Sent::All;
+    assert_eq!(others(&ben), Some(expected));
+
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    let (mut rig, server, _relay) = on_server();
+    rig.core.store.put_bytes(b"voice", "wav").unwrap();
+    voice(&mut rig);
+    rig.until("sent", |s| {
+        s.sharing().unsent == 0 && s.sharing().uploads == Some(0)
+    });
+    rig.close();
+    // The receipts are written by a thread of their own.
+    let is_all = |rig: &Rig| sent(rig) == Some(Sent::All);
+    assert!(crate::support::attempts().any(|()| is_all(&rig)));
+    let known = others(&rig).unwrap();
+    assert!(known.is_alone && !known.is_host);
+
+    let unfinished = rig.song().join("unfinished");
+    fs::create_dir_all(&unfinished).unwrap();
+    fs::write(unfinished.join("take.caf"), b"cut off").unwrap();
+    assert_eq!(sent(&rig), Some(Sent::NotAll));
+    fs::remove_file(unfinished.join("take.caf")).unwrap();
+    assert!(is_all(&rig));
+    fs::remove_dir(&unfinished).unwrap();
+    fs::write(&unfinished, b"no folder").unwrap();
+    assert_eq!(sent(&rig), Some(Sent::Unknown));
+    fs::remove_file(&unfinished).unwrap();
+    assert!(is_all(&rig));
+    let file = rig
+        .song()
+        .join("files")
+        .join(format!("{}.wav", "7".repeat(64)));
+    fs::write(&file, b"by hand").unwrap();
+    assert_eq!(sent(&rig), Some(Sent::NotAll));
+    fs::remove_file(&file).unwrap();
+    assert!(is_all(&rig));
+
+    drop(server);
+    rig.open();
+    voice(&mut rig);
+    rig.close();
+    assert_eq!(sent(&rig), Some(Sent::NotAll));
+    // It is gone from the server, but the others still have their copies.
+    rig.open();
+    rig.stop_sharing().unwrap();
+    rig.close();
+    assert_eq!(sent(&rig), Some(Sent::NotAll));
+}
+
+/// Another version of Moss has made them in a shared song, and sent them. Nobody else gets to
+/// see them, and this copy can be the only one with all of it.
+#[test]
+fn the_others_do_not_have_the_alternatives_of_a_closed_copy() {
+    let mut here = shared();
+    let mut ben = Rig::without_project("Ben");
+    ben.join(&here.sharing().invite.clone().unwrap());
+    until([&mut here, &mut ben], "both know Ben", |[here, ben]| {
+        here.project().people().len() == 2 && ben.sharing().unsent == 0
+    });
+    ben.close();
+    let sent = || Session::others(&ben.song(), ben.profile.folder()).map(|it| it.sent);
+    assert_eq!(sent(), Some(Sent::All));
+
+    let (mut editor, _) = Editor::open(&ben.song(), ben.profile.me().clone()).unwrap();
+    editor.new_alternative("Slow").unwrap();
+    let unsent: Vec<_> = editor.unsent().map(|change| change.id).collect();
+    for (number, id) in (editor.seen() + 1..).zip(unsent) {
+        editor.acknowledged(id, number).unwrap();
+    }
+    assert_eq!(editor.unsent().count(), 0);
+    drop(editor);
+    assert_eq!(sent(), Some(Sent::NotAll));
+}
+
+/// Another version of Moss has shared Main, while another alternative was the last one here. So
+/// the others are only in Main.
+#[test]
+fn whoever_has_joined_main_counts_in_a_closed_copy_with_alternatives() {
+    let mut here = shared();
+    let invite = here.sharing.invite.clone().unwrap();
+    here.stop_sharing().unwrap();
+    here.new_alternative("Slow").unwrap();
+    let folder = here.core.editor.folder_mut().unwrap();
+    super::invite::remember(folder, &invite).unwrap();
+    here.close();
+    let is_alone = || {
+        let others = Session::others(&here.song(), here.profile.folder());
+        others.unwrap().is_alone
+    };
+    assert!(is_alone());
+
+    let mut ben = Editor::in_memory(Rig::without_project("Ben").profile.me().clone());
+    let (mut editor, _) = Editor::open(&here.song(), here.profile.me().clone()).unwrap();
+    let next = editor.seen() + 1;
+    editor.receive((next..).zip(ben.take_outgoing())).unwrap();
+    assert_eq!(editor.alternative_name(), "Slow");
+    drop(editor);
+    assert!(!is_alone());
+}
+
 #[test]
 fn the_dialog_learns_how_the_server_is_reached() {
     if !moss_sharing::test_relay::available() {
@@ -48,6 +290,60 @@ fn the_dialog_learns_how_the_server_is_reached() {
     });
     drop(server);
     rig.until("no route", |s| s.sharing().route.is_none());
+}
+
+/// The correction is for the clock as it was. After somebody has put that right, it would
+/// make every edit wrong.
+#[test]
+fn a_clock_that_somebody_has_set_is_not_corrected_until_the_server_answers() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    let (mut rig, _server, relay) = on_server();
+    let address = relay.address();
+    let measured = rig.sharing.client.as_ref().unwrap().clock_correction();
+    assert!(measured.unwrap().now().abs() < ClockCorrection::TOLERANCE_MS);
+    assert_eq!(rig.profile.clock_correction(&address), None);
+    rig.close();
+
+    let nobody = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut away = relay.options();
+    away.resolve.as_mut().unwrap().1 = nobody.local_addr().unwrap();
+    drop(nobody);
+    // What Moss has written down before it quit, and then by how much an edit is ahead.
+    let ahead = |rig: &mut Rig, started_ms: i64| {
+        let path = rig.profile.folder().join("profile.txt");
+        let text = fs::read_to_string(&path).unwrap();
+        let clock = format!("server.clock = {address} 300000 {started_ms}");
+        fs::write(&path, format!("{text}{clock}\n")).unwrap();
+        rig.restart();
+        rig.profile.set_tls_options(away.clone());
+        rig.open();
+        rig.until("offline", |s| {
+            matches!(s.sharing().status, SharingStatus::Offline(_))
+        });
+        rig.edit(|editor| editor.add_track(TrackKind::Audio, "Later", None))
+            .unwrap();
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let edit = rig.history().last().unwrap().unix_ms;
+        rig.close();
+        edit as i64 - now.as_millis() as i64
+    };
+    // The Mac was five minutes slow. Setting its clock has moved its start along.
+    let start = ClockCorrection::new(0).started_ms;
+    let by = ahead(&mut rig, start - 300_000);
+    assert!(by.abs() < 1_000, "{by} ms");
+    let by = ahead(&mut rig, start);
+    assert!((by - 300_000).abs() < 1_000, "{by} ms");
+
+    // The server answers again, and says that the clock is right.
+    rig.profile.set_tls_options(relay.options());
+    rig.open();
+    let profile = rig.profile.clone();
+    rig.until("a new measurement", |_| {
+        let known = profile.clock_correction(&relay.address()).unwrap();
+        known.now().abs() < ClockCorrection::TOLERANCE_MS
+    });
 }
 
 #[test]
@@ -249,7 +545,11 @@ fn a_busy_window_cannot_create_after_slow_connection_setup() {
     // Either way, no byte of a creation request may arrive.
     match socket.read(&mut [0; 1]) {
         Ok(0) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+            ) => {}
         other => panic!("expected the connection to close before creation, got {other:?}"),
     }
     s.tick();
@@ -505,17 +805,22 @@ fn a_server_that_cannot_start_is_tried_again() {
 
 #[test]
 fn leaving_replaces_a_link_without_disclosing_the_invite() {
-    use std::os::unix::fs::{PermissionsExt, symlink};
     let mut rig = shared();
     let private = rig.folder().join("private");
     fs::write(&private, "unchanged").unwrap();
     let former = rig.song().join("former-invitation");
-    symlink(&private, &former).unwrap();
+    if !crate::links::symlink(&private, &former) {
+        return;
+    }
     rig.stop_sharing().unwrap();
     assert_eq!(fs::read(&private).unwrap(), b"unchanged");
     let meta = former.symlink_metadata().unwrap();
     assert!(meta.is_file());
-    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    #[cfg(unix)]
+    assert_eq!(
+        std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o777,
+        0o600
+    );
 }
 
 #[test]
@@ -851,9 +1156,14 @@ fn this_mac_has_no_session_list() {
 #[test]
 fn listing_names_come_from_the_folder_and_fit_between_characters() {
     let rig = Rig::without_project("Ben");
+    // Windows allows one control character in a name, and no colon.
+    let (whole, control, clean) = match cfg!(windows) {
+        true => ("  A\u{7f}B🎻  ", "\u{7f}", "AB🎻"),
+        false => ("  A:\nB🎻  ", "\t", "A:B🎻"),
+    };
     for (name, expected) in [
-        ("  A:\nB🎻  ".to_owned(), "A:B🎻".to_owned()),
-        ("\t".to_owned(), "Untitled".to_owned()),
+        (whole.to_owned(), clean.to_owned()),
+        (control.to_owned(), "Untitled".to_owned()),
         ("a".repeat(200), "a".repeat(128)),
         (
             format!("a{}", "🎸".repeat(40)),
@@ -904,8 +1214,10 @@ fn old_loops_are_left_alone_until_the_work_of_others_is_here() {
     rig.tick();
     assert!(is_open(&rig));
     rig.sharing.state.status = SharingStatus::Connected;
-    rig.tick();
-    assert!(!is_open(&rig));
+    // An answer of the server can come now, and it is quiet only later.
+    rig.until("the edge is closed", |s| {
+        !s.project().clip(id).unwrap().is_open_ended
+    });
 }
 
 /// Moss stops after the project has left this Mac, and before the new invitation is saved.
@@ -960,7 +1272,7 @@ fn the_place_that_the_project_has_left_is_closed_at_the_next_start() {
         other.sharing().invite.clone().unwrap().parse().unwrap()
     };
     super::invite::keep_former(rig.core.editor.folder().unwrap(), &local).unwrap();
-    let place = super::local_server::folder_of(&rig.profile, &local.project);
+    let place = super::local_server::folder_of(rig.profile.folder(), &local.project);
     assert!(place.join("key").exists());
     let invite = rig.sharing().invite.clone();
     rig.open();
@@ -1080,7 +1392,7 @@ fn what_a_server_says_after_it_has_failed_does_not_end_the_sharing_on_this_mac()
         .unwrap();
     // It is damaged, so it never arrives. She goes without it.
     let project = rig.sharing.invite.as_ref().unwrap().project;
-    let place = super::local_server::folder_of(&rig.profile, &project);
+    let place = super::local_server::folder_of(rig.profile.folder(), &project);
     fs::write(place.join("ab".repeat(32)), "not this").unwrap();
     rig.move_to_server(false, 1).unwrap();
     let session: &mut Session = &mut rig;

@@ -7,7 +7,9 @@ use std::time::SystemTime;
 
 use moss_audio_engine::OfflineInput;
 use moss_media_files::Peaks;
-use moss_project_model::{Field, InputChannels, NewNote, Ticks, TrackId, TrackKind};
+use moss_project_model::{
+    Field, InputChannels, NewNote, OverlappingAudio, OverlappingMidi, Ticks, TrackId, TrackKind,
+};
 
 use crate::{Session, SessionError};
 
@@ -47,6 +49,10 @@ pub struct RecordingPreview {
     pub frames: u64,
     /// Counts the passes of the cycle, from 0.
     pub pass: u32,
+    /// Whether each pass becomes a take. Notes can go together instead.
+    pub makes_takes: bool,
+    /// Whether it becomes a region of its own, whatever lies underneath. Only for audio.
+    pub new_region: bool,
     /// The pass before this one, which will be a take of its own. Only for audio.
     pub previous: Option<PreviousPass>,
 }
@@ -132,6 +138,8 @@ impl Session {
             .filter(|&id| self.can_arm(id))
             .collect();
         let Some(lead) = ids.get(&lead).or_else(|| ids.first()).copied() else {
+            let editor = &self.core.editor;
+            editor.check_not_frozen(self.project().with_subtracks(&members))?;
             return Err(SessionError::say(
                 "Choose an audio track or an instrument of your own to record.",
             ));
@@ -184,6 +192,9 @@ impl Session {
     }
 
     pub(crate) fn arm_linked(&mut self, track: TrackId, on: bool, priority: &[TrackId]) {
+        if on {
+            self.say_if_frozen(track);
+        }
         let mut tracks = self.linked(track, Field::GROUP_RECORD_ENABLE);
         // A group must not send the keyboard to a track without an instrument.
         // Whoever has selected such a track means it.
@@ -209,6 +220,7 @@ impl Session {
             return;
         }
         if !self.can_arm(track) {
+            self.say_if_frozen(track);
             return;
         }
         self.core.mix.armed_instruments.clear();
@@ -218,10 +230,17 @@ impl Session {
         self.recording.track_changed(&mut self.core);
     }
 
+    fn say_if_frozen(&mut self, track: TrackId) {
+        if let Err(error) = self.core.editor.check_not_frozen([track]) {
+            self.core.notice(error);
+        }
+    }
+
     pub(crate) fn can_arm(&self, track: TrackId) -> bool {
         self.core
             .track_kind(track)
             .is_some_and(TrackKind::has_clips)
+            && !self.core.editor.is_frozen(track)
             && self
                 .project()
                 .instrument(track)
@@ -289,9 +308,15 @@ impl Session {
         self.core.input_of(track)
     }
 
+    /// Finds the name of the input device and how many channels it has, without opening
+    /// it. macOS can take 200 ms to list all devices, so this is for the background.
+    pub fn find_input_device(&self) -> impl FnOnce() -> Option<(String, u16)> + Send + use<> {
+        self.recording.find_input_device(&self.core)
+    }
+
     /// How many channels the input device has, and 0 if there is none. Does not open it.
     pub fn input_channels(&self) -> u16 {
-        self.recording.input_channels(&self.core)
+        self.find_input_device()().map_or(0, |(_, channels)| channels)
     }
 
     /// Is kept with the project, and only on this computer: the others have other
@@ -327,21 +352,47 @@ impl Session {
         (0..128).filter(move |key| held & (1 << key) != 0)
     }
 
-    /// Plays the live instruments from the keyboard of the computer. Every key that
-    /// goes down must come up, also when the window loses the focus.
+    /// Moves what MIDI keyboards play by semitones, for keys that go down from now on.
+    /// Changes [`Preferences::keyboard_transpose`](crate::Preferences::keyboard_transpose),
+    /// and is no step in the history.
+    pub fn set_keyboard_transpose(&mut self, semitones: i8) {
+        self.core.preferences.keyboard_transpose = semitones;
+        self.core.preferences.check_ranges();
+        let semitones = self.core.preferences.keyboard_transpose;
+        self.core.keyboards.set_transpose(semitones);
+        self.core.changed.devices = true;
+    }
+
+    /// Plays the live instruments from the keyboard of the computer, or from keys on the
+    /// screen. These are the notes that sound, whatever the keyboard transpose is. Every
+    /// key that goes down must come up, also when the window loses the focus.
     pub fn play_live(&mut self, event: LiveEvent) {
         self.recording.play_live(&mut self.core, event);
     }
 
     /// Notes that are clicked in an editor sound on `track`, whatever is armed or
     /// selected, until this is called with `None`. Returns `false` while notes are
-    /// recorded: do not play any then, because they would get into the recording.
+    /// recorded: do not play any then, because they would get into the recording. Also for
+    /// a frozen track, which does not hear them.
     pub fn audition(&mut self, track: Option<TrackId>) -> bool {
         self.recording.audition(&mut self.core, track)
     }
 
-    /// The regions that are being recorded, one on each track. They are there from the
-    /// count-in until the real ones are in the project.
+    /// What the next recording does where regions of audio are already, on all of its
+    /// tracks. See [`Preferences::overlapping_audio`](crate::Preferences::overlapping_audio).
+    pub fn set_overlapping_audio(&mut self, overlapping: OverlappingAudio) {
+        self.core.preferences.overlapping_audio = overlapping;
+        self.core.changed.transport = true;
+    }
+
+    /// The same for notes, see [`Preferences::overlapping_midi`](crate::Preferences::overlapping_midi).
+    pub fn set_overlapping_midi(&mut self, overlapping: OverlappingMidi) {
+        self.core.preferences.overlapping_midi = overlapping;
+        self.core.changed.transport = true;
+    }
+
+    /// The regions that are being recorded, until the real ones are in the project.
+    /// With Autopunch they appear when playback reaches the range.
     pub fn recording(&self) -> &[RecordingPreview] {
         self.recording.previews()
     }

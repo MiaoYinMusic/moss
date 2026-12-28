@@ -15,7 +15,7 @@ use crate::project_window::layout::Lower;
 const HITS: [usize; 7] = [12_000, 24_000, 38_000, 48_000, 60_000, 72_000, 84_000];
 
 /// A project with nothing but two seconds of drums at 120 BPM.
-fn drums(cx: &mut TestAppContext) -> (Rig<'_>, ClipId) {
+pub(super) fn drums(cx: &mut TestAppContext) -> (Rig<'_>, ClipId) {
     let parts = support::Rig::without_project("drums");
     let path = parts.folder().join("Beat.wav");
     let mut noise = 1_u32;
@@ -78,7 +78,7 @@ fn flex_pitch_keeps_snap_in_reach_at_minimum_width(cx: &mut TestAppContext) {
     rig.click_widget("audio-mode");
     rig.click_widget("flex-Flex Pitch");
     assert_eq!(rig.flex_mode(), Some(FlexMode::Pitch));
-    rig.cx.simulate_resize(size(px(1120.), px(480.)));
+    rig.cx.simulate_resize(MIN_WINDOW);
     for side in [false, true] {
         if side {
             rig.click_widget("side-people");
@@ -273,6 +273,7 @@ fn mixed(cx: &mut TestAppContext) -> (Rig<'_>, ClipId, ClipId) {
             let notes = e.add_midi_clip(synth, 0, TICKS_PER_WHOLE, "")?;
             let source = e.project().clip(notes).unwrap().source;
             let note = NewNote {
+                hold: Default::default(),
                 start: 500,
                 length: 7_000,
                 key: 60,

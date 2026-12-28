@@ -32,7 +32,7 @@ The public server option in Settings shows **Coming soon**. Choose your own serv
 
 ## Server links and listings
 
-A `moss+server://` link includes the server key. People who join the server can see listed projects and online members and open projects directly. New shares appear in the list by default. You can switch to invitation only. **A pending request to list a project expires on disconnect. Moss does not retry it. A listing the server has saved persists. Moss retries removal until the server confirms it.** When in doubt, Moss leaves the project off the list.
+A `moss+server://` link includes the server key. People who join the server can see listed projects and online members and open projects directly. New shares appear in the list by default. You can switch to invitation only. **A pending request to list a project expires on disconnect. Moss does not retry it. A listing the server has saved persists. Moss retries removal until the server confirms it.** When in doubt, Moss leaves the project off the list. While the start window is in front, it asks for this list every ten seconds. On **Join** it asks all saved servers. Otherwise it asks only those of recent projects that connect when they open (`StartWindow::asks`). The request names neither a person nor a project.
 
 Projects on the server’s disk are unencrypted. See [Host a sharing server](../guide/sharing-server-linux.md) for deployment and permissions.
 
@@ -53,6 +53,12 @@ Each Mac merges documents and renders audio locally.
 
 **Offline editing works.** Each computer has the full document and the audio it has used. Edits queue while offline and merge automatically on reconnect. A project starts as a local folder. Uploads start only when you share it.
 
+**Offline edits keep the server’s time.** Edits carry timestamps corrected to the server’s clock, because the later one wins. Each computer keeps the last correction for each server in its settings folder. The project never contains it. Moss applies it from the first edit after opening a project offline and measures again on reconnect.
+
+A saved correction only fits the clock it was measured with. If someone puts a fast clock right, the old correction would make it slow. So it counts until someone sets the clock or restarts the computer, both of which change the start time the system reports. After that, Moss uses the computer’s own time until the server answers, as if nothing had been saved.
+
+If Moss has measured the server’s time since it opened, it knows how far the clock moved. It adjusts the correction by the same amount in the opposite direction.
+
 ### File transfers
 
 - A file’s SHA-256 content hash is its name. Moss uploads small chunks and resumes with only the missing chunks after a disconnect.
@@ -68,7 +74,7 @@ The server forwards room state outside the document. The last command wins.
 ```
 
 - A local server allows 300 ms of lead time. A remote server allows twice the round-trip time plus 100 ms, with a minimum of 400 ms and a maximum of 2 seconds. Until the first measurement, Moss assumes a round trip of 400 ms. Each computer derives the playback position from server time and its own output latency.
-- Audio device clocks drift apart. If the error stays above 10 ms for more than 200 ms, Moss seeks immediately for errors over 250 ms. Otherwise it schedules the correction for the point where the cycle jumps back, or for the next bar line if there is none.
+- Audio device clocks drift apart. If the error stays above 10 ms for more than 200 ms, Moss seeks immediately for errors over 250 ms. Otherwise it schedules the correction for the point where the cycle jumps back, or for the next bar line if there is none. After Stop, it corrects nothing until the room has answered the last command, also if you press Play again meanwhile.
 
 `PlaybackCommand` carries a start beat, server time and BPM. Recipients advance from that beat using **their own tempo map**. `bpm` gives the tempo at that beat. A mismatch means the two sides have yet to receive the same edit. Moss waits for sync and resends the command if necessary. Cycle playback wraps using the received range and locally elapsed seconds.
 
@@ -81,6 +87,7 @@ AudioInput ─► VoiceIn ─► Gate ─► Encoder ─► VoiceConnection::say
 ```
 
 - `Call` in `Session` tracks the `Sharing` client on each tick. A client change ends the call and rejoins with the microphone off. The `moss call` thread keeps sending and receiving even if the window stalls. On sleep, prolonged disconnection or input removal, the thread stops sending first. The window explains why later.
+- A project shared on this Mac only has no call. There `Sharing::calls_through` gives `Call` no client, on either side, and the status is `CallStatus::OnlyHere`. A `moss://` invitation counts as this Mac only, unless its address is a server in Settings → Sharing, like the loopback server of the stories. For the copy of Moss that runs the server, it always counts.
 - Voice uses its own connection. It requests one with the reserved `wire::VOICE` value in `Hello.seen`. Older servers reject this under their existing rules. Only that exact reply means the server is too old.
 - Packet numbers advance with the speaker’s clock even during silence. The listener uses them to estimate each packet’s delay and decide how long to wait.
 - `VoiceOut` enters the output after metering and limiting. It stays out of mixes, renders and measurements. `VoiceIn` has its own recording input slot, leaving all 64 recording slots available.

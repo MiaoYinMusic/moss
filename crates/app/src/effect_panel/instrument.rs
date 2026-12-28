@@ -8,6 +8,7 @@ use moss_project_model::{Zone, ZoneId};
 use moss_project_session::{FileState, PADS, SAMPLE_RATE};
 use waveform::Trim;
 use widgets::parameters::button;
+use widgets::{MenuLine, Menus};
 
 #[derive(Default)]
 pub(super) struct Selection {
@@ -18,6 +19,7 @@ pub(super) struct Selection {
     playing: Option<u8>,
     preset: Option<usize>,
     menu: bool,
+    menu_keys: widgets::MenuKeys,
     trim: Option<Trim>,
     held: Option<ZoneId>,
     wave: waveform::Wave,
@@ -37,6 +39,11 @@ fn named(control: Div, name: String, text: impl Into<gpui::SharedString>) -> gpu
         .aria_label(text)
 }
 
+/// Two chords have the names of scales.
+fn preset_name(name: &'static str) -> &'static str {
+    widgets::words::text("preset", name)
+}
+
 fn captioned(title: &'static str, value: String) -> Div {
     centered()
         .flex_col()
@@ -50,23 +57,60 @@ fn captioned(title: &'static str, value: String) -> Div {
         .child(value)
 }
 
+impl Menus for Panel {
+    fn menu_lines(&self, _: &App) -> Vec<MenuLine<Self>> {
+        let names = self.selection.menu.then(|| self.presets());
+        let names = names.into_iter().flatten().enumerate();
+        names
+            .map(|(index, name)| {
+                MenuLine::new(
+                    name,
+                    preset_name(name),
+                    false,
+                    move |p: &mut Self, _, cx| {
+                        p.choose_preset(index, cx);
+                    },
+                )
+            })
+            .collect()
+    }
+
+    fn menu_keys(&self) -> &widgets::MenuKeys {
+        &self.selection.menu_keys
+    }
+
+    fn close_menu(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.selection.menu = false;
+        self.selection.menu_keys.reset();
+        cx.notify();
+    }
+}
+
 impl Panel {
-    pub(super) fn preset_button(&self, cx: &Context<Self>) -> Option<gpui::Stateful<Div>> {
-        let names = match self.data.effect {
+    fn presets(&self) -> Vec<&'static str> {
+        match self.data.effect {
             Face::Instrument(i) => i.presets(),
             Face::Midi(fx) => fx.presets(),
-            _ => return None,
-        };
+            _ => Vec::new(),
+        }
+    }
+
+    fn choose_preset(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.selection.menu = false;
+        self.selection.menu_keys.reset();
+        self.selection.preset = Some(index);
+        cx.emit(PanelEvent::Preset(self.data.slot, index));
+        cx.notify();
+    }
+
+    pub(super) fn preset_button(&self, cx: &Context<Self>) -> Option<gpui::Stateful<Div>> {
+        let names = self.presets();
         if names.is_empty() {
             return None;
         }
 
-        let name = self
-            .selection
-            .preset
-            .and_then(|i| names.get(i))
-            .copied()
-            .unwrap_or("Presets");
+        let chosen = self.selection.preset.and_then(|i| names.get(i));
+        let name = chosen.map_or(t!("Presets"), |name| preset_name(name));
         Some(
             widgets::findable(
                 button(format!("{name}   ▾"), self.selection.menu).relative(),
@@ -88,15 +132,8 @@ impl Panel {
         )
     }
     pub(super) fn preset_menu(&self, cx: &Context<Self>) -> Option<Div> {
-        let names = match self.data.effect {
-            Face::Instrument(i) => i.presets(),
-            Face::Midi(fx) => fx.presets(),
-            _ => return None,
-        };
-        if names.is_empty() {
-            return None;
-        }
-        if !self.selection.menu {
+        let names = self.presets();
+        if names.is_empty() || !self.selection.menu {
             return None;
         }
 
@@ -114,12 +151,10 @@ impl Panel {
             .shadow_lg()
             .p(px(4.))
             .occlude()
-            .on_mouse_down_out(cx.listener(|p, _, _, cx| {
-                p.selection.menu = false;
-                cx.notify();
-            }))
+            .on_mouse_down_out(cx.listener(|p, _, window, cx| p.close_menu(window, cx)))
             .children(names.into_iter().enumerate().map(|(i, name)| {
-                widgets::findable(div().relative(), format!("preset-{i}"), name)
+                let name = preset_name(name);
+                let row = widgets::findable(div().relative(), format!("preset-{i}"), name)
                     .w_full()
                     .h(px(26.))
                     .pl(px(10.))
@@ -134,13 +169,9 @@ impl Panel {
                     .child(name)
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |p, _, _, cx| {
-                            p.selection.menu = false;
-                            p.selection.preset = Some(i);
-                            cx.emit(PanelEvent::Preset(p.data.slot, i));
-                            cx.notify();
-                        }),
-                    )
+                        cx.listener(move |p, _, _, cx| p.choose_preset(i, cx)),
+                    );
+                self.selection.menu_keys.line(i, row)
             })),
         )
     }
@@ -152,17 +183,17 @@ impl Panel {
                 let rows = [
                     (
                         43.,
-                        "Oscillators",
+                        t!("Oscillators"),
                         [2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023],
                     ),
                     (
                         154.,
-                        "Filter",
+                        t!("Filter"),
                         [2000, 2001, 2002, 2003, 2004, 2031, 2005, 2014],
                     ),
                     (
                         405.,
-                        "Modulation",
+                        t!("Modulation"),
                         [2024, 2025, 2026, 2027, 2028, 2015, 2029, 2030],
                     ),
                 ];
@@ -174,6 +205,7 @@ impl Panel {
             Instrument::Drums => {
                 let mut body = body;
                 for (i, (key, name)) in PADS.into_iter().enumerate() {
+                    let name = widgets::words::text("", name);
                     let pad = widgets::findable(
                         button(name, self.selection.pad == i).relative(),
                         format!("pad-{key}"),
@@ -293,13 +325,21 @@ impl Panel {
         for (x, title, ids, knobs) in [
             (
                 10.,
-                if sampler { "Filter" } else { "Filter Envelope" },
+                if sampler {
+                    t!("Filter")
+                } else {
+                    t!("Filter Envelope")
+                },
                 [2010, 2011, 2012, 2013],
                 &[2001, 2002, 2003, 2004][..],
             ),
             (
                 453.,
-                if sampler { "Amp" } else { "Amp Envelope" },
+                if sampler {
+                    t!("Amp")
+                } else {
+                    t!("Amp Envelope")
+                },
                 [2006, 2007, 2008, 2009],
                 &[2014, 2005, 2015][..],
             ),
@@ -341,7 +381,7 @@ impl Panel {
                     .items_center()
                     .justify_center()
                     .text_size(px(14.))
-                    .child("Drop an audio file or region here to load a sample"),
+                    .child(t!("Drop an audio file or region here to load a sample")),
             );
         };
         let id = view.id;
@@ -358,12 +398,11 @@ impl Panel {
                     .items_center()
                     .gap(px(12.))
                     .child(div().min_w_0().truncate().child(view.name.clone()))
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_color(theme::text_dim())
-                            .child(format!("{} of {}", current + 1, zones.len())),
-                    ),
+                    .child(div().flex_none().text_color(theme::text_dim()).child(t!(
+                        "{current} of {all}",
+                        current = current + 1,
+                        all = zones.len()
+                    ))),
             )
             .child(self.waveform(view, z, cx));
         let first = current / 10 * 10;
@@ -375,13 +414,13 @@ impl Panel {
                     && s.zone.keys.0 <= other.zone.keys.1
             });
             let name = format!("{}{}", key_name(key), if shared { "  +" } else { "" });
-            let tip = format!(
-                "{} · {} – {}{}",
-                s.name,
-                key_name(s.zone.keys.0),
-                key_name(s.zone.keys.1),
-                if shared { " · Shared keys" } else { "" }
-            );
+            let (low, high) = (key_name(s.zone.keys.0), key_name(s.zone.keys.1));
+            let tip = format!("{} · {low} – {high}", s.name);
+            let tip = if shared {
+                t!("{keys} · Shared keys", keys = tip)
+            } else {
+                tip
+            };
             let zone = s.id;
             body = body.child(
                 area(45. + (i - first) as f32 * 81., 327., 76., 36.).child(
@@ -403,7 +442,7 @@ impl Panel {
                             .child(if s.state == FileState::Ready {
                                 s.name.clone()
                             } else {
-                                "Waiting".into()
+                                t!("Waiting").into()
                             }),
                     )
                     .debug_selector(move || format!("zone-{i}"))
@@ -439,9 +478,9 @@ impl Panel {
         }
         let mut strip = area(10., 371., 878., 54.).rounded(px(6.)).bg(theme::card());
         for (x, width, group) in [
-            (6., 138., "Keys"),
-            (156., 92., "Velocity"),
-            (260., 234., "Sound"),
+            (6., 138., t!("Keys")),
+            (156., 92., t!("Velocity")),
+            (260., 234., t!("Sound")),
         ] {
             strip = strip.child(
                 area(x, 2., width, 15.)
@@ -455,23 +494,35 @@ impl Panel {
             strip = strip.child(area(x, 6., 1., 42.).bg(theme::divider()));
         }
         let fields = [
-            (6., 46., "Root", key_name(z.root)),
-            (52., 46., "Low", key_name(z.keys.0)),
-            (98., 46., "High", key_name(z.keys.1)),
-            (156., 46., "Low", z.velocities.0.to_string()),
-            (202., 46., "High", z.velocities.1.to_string()),
-            (260., 70., "Gain", format!("{:.1} dB", z.gain_db)),
-            (330., 52., "Pan", format!("{:.2}", z.pan)),
-            (382., 64., "Fine", format!("{:.0} ct", z.cents)),
-            (446., 48., "Choke", z.choke.to_string()),
+            (6., 46., t!("Root"), key_name(z.root)),
+            (52., 46., t!("Low"), key_name(z.keys.0)),
+            (98., 46., t!("High"), key_name(z.keys.1)),
+            (156., 46., t!("Low"), z.velocities.0.to_string()),
+            (202., 46., t!("High"), z.velocities.1.to_string()),
+            (
+                260.,
+                70.,
+                t!("Gain"),
+                t!("{db} dB", db = format_args!("{:.1}", z.gain_db)),
+            ),
+            (330., 52., t!("Pan"), format!("{:.2}", z.pan)),
+            (
+                382.,
+                64.,
+                t!("Fine"),
+                t!("{cents} ct", cents = format_args!("{:.0}", z.cents)),
+            ),
+            (446., 48., t!("Choke"), z.choke.to_string()),
         ];
         for (i, (x, width, title, value)) in fields.into_iter().enumerate() {
-            let group = match i {
-                1 | 2 => "Key ",
-                3 | 4 => "Velocity ",
-                _ => "",
+            let said = match i {
+                1 => t!("Key Low"),
+                2 => t!("Key High"),
+                3 => t!("Velocity Low"),
+                4 => t!("Velocity High"),
+                _ => title,
             };
-            let label = format!("{group}{title} {value}");
+            let label = format!("{said} {value}");
             let field = named(captioned(title, value), format!("zone-field-{i}"), label)
                 .role(gpui::Role::Slider)
                 .cursor(CursorStyle::ResizeUpDown)
@@ -484,16 +535,17 @@ impl Panel {
                 );
             strip = strip.child(area(x, 17., width, 35.).child(field));
         }
-        for (x, width, label, on) in [
-            (509., 51., "Loop", z.sustain.is_some()),
-            (564., 64., "Reverse", z.reverse),
+        for (is_loop, x, width, name, on) in [
+            (true, 509., 51., n!("Loop"), z.sustain.is_some()),
+            (false, 564., 64., n!("Reverse"), z.reverse),
         ] {
+            let label = name.look_up();
             strip = strip.child(area(x, 14., width, 26.).child(
-                named(button(label, on), format!("sampler-{label}"), label).on_mouse_down(
+                named(button(label, on), format!("sampler-{}", name.0), label).on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |_, _, _, cx| {
                         let mut next = z;
-                        if label == "Loop" {
+                        if is_loop {
                             next.sustain = z.sustain.is_none().then_some((z.start, z.end));
                             next.crossfade = 0;
                         } else {
@@ -504,30 +556,35 @@ impl Panel {
                 ),
             ));
         }
+        // From the right, as wide as in English or as their words need.
+        let tool = |width, button| div().flex_basis(px(width)).h_full().child(button);
+        let mut tools = area(638., 15., 236., 24.).flex().justify_end().gap(px(4.));
         if slicing {
             let armed = self.selection.learn == Some(id);
-            let learn = if armed { "Play a key…" } else { "Learn Key" };
-            strip = strip.child(
-                area(638., 15., 78., 24.).child(
-                    named(
-                        button(learn, armed).text_size(px(11.)),
-                        "slice-learn".into(),
-                        learn,
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |p, _, _, cx| {
-                            p.selection.learn = (!armed).then_some(id);
-                            cx.notify();
-                        }),
-                    ),
-                ),
+            let learn = if armed {
+                t!("Play a key…")
+            } else {
+                t!("Learn Key")
+            };
+            let learn = named(
+                button(learn, armed).text_size(px(11.)),
+                "slice-learn".into(),
+                learn,
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |p, _, _, cx| {
+                    p.selection.learn = (!armed).then_some(id);
+                    cx.notify();
+                }),
             );
+            tools = tools.child(tool(78., learn));
         }
+        let (map, remove) = (n!("Map from C1"), n!("Remove"));
         let map = named(
-            button("Map from C1", false).text_size(px(11.)),
-            "sampler-Map from C1".into(),
-            "Map from C1",
+            button(map.look_up(), false).text_size(px(11.)),
+            format!("sampler-{}", map.0),
+            map.look_up(),
         )
         .on_mouse_down(
             MouseButton::Left,
@@ -538,20 +595,16 @@ impl Panel {
                 .text_size(px(11.))
                 .text_color(theme::text_dim())
                 .cursor_pointer()
-                .child("Remove"),
-            "sampler-Remove".into(),
-            "Remove",
+                .child(remove.look_up()),
+            format!("sampler-{}", remove.0),
+            remove.look_up(),
         )
         .hover(|s| s.text_color(theme::alarm()))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |_, _, _, cx| cx.emit(PanelEvent::Remove(id))),
         );
-        body.child(
-            strip
-                .child(area(720., 15., 88., 24.).child(map))
-                .child(area(812., 15., 62., 24.).child(remove)),
-        )
+        body.child(strip.child(tools.child(tool(88., map)).child(tool(62., remove))))
     }
 
     pub(super) fn sample_tracker(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {

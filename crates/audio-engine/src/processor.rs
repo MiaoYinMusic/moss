@@ -12,6 +12,13 @@ pub const MAX_EVENTS: usize = 768;
 /// the engine can make up for.
 pub const MAX_LATENCY: usize = (1 << 16) - MAX_BLOCK;
 
+/// Whether the engine plays this sample of a processor. In place of any other there is
+/// silence. Even a finite one can overflow in a feedback loop. Leaves 120 dB of headroom
+/// for effects that expect a hot input.
+pub fn is_usable(sample: f32) -> bool {
+    sample.abs() <= 1_000_000.0
+}
+
 /// A plugin, seen from the audio thread.
 ///
 /// The engine upholds this lifecycle, which plugin formats depend on:
@@ -66,7 +73,8 @@ pub trait AudioProcessor: Send {
     ///
     /// `left` and `right` have equal lengths, at most [`MAX_BLOCK`] and never
     /// zero. They hold the track's signal so far: an effect transforms it, an
-    /// instrument overwrites it. `notes` is sorted by offset.
+    /// instrument overwrites it. `notes` is sorted by offset. An effect finds only its
+    /// parameters there, unless it [`takes_notes`](Self::takes_notes).
     ///
     /// Runs on the audio thread: no allocation, locks or logging. A processor
     /// that has to wait for something must give up at `deadline`, or audio drops
@@ -107,6 +115,35 @@ pub trait AudioProcessor: Send {
     /// worked on.
     fn finish(&mut self, _until: Instant, _left: &mut [f32], _right: &mut [f32]) -> bool {
         true
+    }
+
+    /// Whether it hears the notes of the track as an effect. An instrument always
+    /// does. Asked before every block.
+    fn takes_notes(&self) -> bool {
+        false
+    }
+
+    /// Whether it has a note output. The effects behind it then hear what it sends in
+    /// place of the notes before it. Many plugins have an output that they never use, so
+    /// this begins with its first note after a start or a jump, unless it
+    /// [`only_makes_notes`](Self::only_makes_notes).
+    fn sends_notes(&self) -> bool {
+        false
+    }
+
+    /// Whether it has a note output and no sound of its own. Then it is there for its
+    /// notes, also as long as it sends none.
+    fn only_makes_notes(&self) -> bool {
+        false
+    }
+
+    /// The notes and controllers that it sent in the last block, sorted by offset, at
+    /// most [`MAX_EVENTS`]. The offset is a frame of its sound, so of what went in
+    /// [`latency`](Self::latency) frames before.
+    ///
+    /// Every key that it presses is released later, even if the plugin crashes.
+    fn sent_notes(&self) -> &[NoteEvent] {
+        &[]
     }
 
     /// How many samples later than its input the output is. Asked before every

@@ -9,43 +9,63 @@ use moss_plugin_host::{PluginInfo, PluginLibrary};
 use moss_project_model::Device;
 use moss_project_session::{SessionError, SystemPlugins};
 
+use crate::favorites;
 use crate::mixer::plugin_menu::{PluginCatalog, PluginChoice};
 use crate::settings::plugins_tab;
 
 pub struct Library {
     pub catalog: Entity<Rc<PluginCatalog>>,
-    _scan: Option<Subscription>,
+    _subscriptions: [Option<Subscription>; 2],
 }
 
 impl Library {
-    /// After plugins_tab::install, before opening the first project.
+    /// After favorites::install and plugins_tab::install, before opening the first project.
     pub fn new(system: Rc<SystemPlugins>, cx: &mut App) -> Self {
         if cx.has_global::<crate::agents::plugins::Home>() {
-            cx.global_mut::<crate::agents::plugins::Home>().system = Rc::downgrade(&system);
+            let home = cx.global_mut::<crate::agents::plugins::Home>();
+            home.system = Rc::downgrade(&system);
+            system.check_before_load(home.guard());
         }
         let source = plugins_tab::library(cx);
-        let catalog = cx.new(|cx| {
-            source
-                .as_ref()
-                .map_or_else(Rc::default, |lib| catalog_of(lib.read(cx), &system))
+        let catalog = match &source {
+            Some(library) => catalog_of(library, &system, cx),
+            None => PluginCatalog {
+                favorites: favorites::current(cx),
+                ..PluginCatalog::default()
+            },
+        };
+        let catalog = cx.new(|_| Rc::new(catalog));
+        let target = catalog.clone();
+        let scan = source.map(|library| {
+            cx.observe(&library, move |library, cx| {
+                let next = catalog_of(&library, &system, cx);
+                show(&target, next, cx);
+            })
         });
         let target = catalog.clone();
-        let scan = source.map(|lib| {
-            cx.observe(&lib, move |lib, cx| {
-                let next = catalog_of(lib.read(cx), &system);
-                target.update(cx, |current, cx| {
-                    if *current != next {
-                        *current = next;
-                        cx.notify();
-                    }
-                });
+        let stars = favorites::shared(cx).map(|shared| {
+            cx.observe(&shared, move |shared, cx| {
+                let next = PluginCatalog {
+                    favorites: shared.read(cx).clone(),
+                    ..PluginCatalog::clone(target.read(cx))
+                };
+                show(&target, next, cx);
             })
         });
         Self {
             catalog,
-            _scan: scan,
+            _subscriptions: [scan, stars],
         }
     }
+}
+
+fn show(catalog: &Entity<Rc<PluginCatalog>>, next: PluginCatalog, cx: &mut App) {
+    catalog.update(cx, |current, cx| {
+        if **current != next {
+            *current = Rc::new(next);
+            cx.notify();
+        }
+    });
 }
 
 fn key(info: &PluginInfo) -> String {
@@ -63,7 +83,7 @@ fn choice(info: &PluginInfo) -> PluginChoice {
                 "" | "Fx" | "Instrument" | "Mono" | "Stereo" | "Surround"
             )
         })
-        .unwrap_or("Other");
+        .unwrap_or(n!("Other").0);
     PluginChoice {
         key: key(info),
         name: info.name.clone(),
@@ -96,43 +116,61 @@ fn choices(plugins: &[PluginInfo]) -> Vec<PluginChoice> {
         .collect()
 }
 
-fn catalog_of(source: &PluginLibrary, system: &SystemPlugins) -> Rc<PluginCatalog> {
+fn catalog_of(source: &Entity<PluginLibrary>, system: &SystemPlugins, cx: &App) -> PluginCatalog {
+    let source = source.read(cx);
     let plugins = source.plugins();
     let progress = source.progress();
     let mut catalog = PluginCatalog {
         recent: source.recent().iter().map(key).collect(),
         scanning: (!progress.paused && progress.done < progress.total)
             .then_some((progress.done, progress.total)),
+        favorites: favorites::current(cx),
         ..PluginCatalog::default()
     };
     catalog.choices.extend(choices(&plugins));
     system.refresh(plugins);
     system.set_builds(&source.profile);
-    Rc::new(catalog)
+    catalog
 }
 
-/// A menu can stay open while someone switches off a bundle. Resolve the
-/// class again, and only count a choice that the project accepted.
 pub(super) fn choose(
     choice: &PluginChoice,
     cx: &mut App,
     insert: impl FnOnce(Device) -> Result<(), SessionError>,
-) -> Result<(), String> {
-    let unavailable =
-        || "This plug-in is unavailable. Check Plug-ins in Settings and try again.".to_owned();
-    let library = plugins_tab::library(cx).ok_or_else(unavailable)?;
-    let id: PluginId = choice.key.parse().map_err(|()| unavailable())?;
-    let info = library
-        .read(cx)
-        .find(id)
-        .filter(|p| p.is_instrument() == choice.instrument)
-        .ok_or_else(unavailable)?;
-    insert(SystemPlugins::describe(info)).map_err(|e| e.to_string())?;
+) -> Result<(), SessionError> {
+    insert(installed(choice, cx)?)?;
+    Ok(count_use(choice, cx)?)
+}
+
+/// A menu can stay open while someone switches off a bundle. Resolves the class again.
+pub fn installed(choice: &PluginChoice, cx: &App) -> Result<Device, String> {
+    let find = || {
+        let id: PluginId = choice.key.parse().ok()?;
+        let library = plugins_tab::library(cx)?;
+        let info = library.read(cx).find(id)?;
+        (info.is_instrument() == choice.instrument).then(|| SystemPlugins::describe(info))
+    };
+    find().ok_or_else(|| {
+        n!("This plug-in is unavailable. Check Plug-ins in Settings and try again.")
+            .0
+            .to_owned()
+    })
+}
+
+/// Only for a choice that the project has accepted.
+pub fn count_use(choice: &PluginChoice, cx: &mut App) -> Result<(), String> {
+    let Some((library, id)) = plugins_tab::library(cx).zip(choice.key.parse::<PluginId>().ok())
+    else {
+        return Ok(());
+    };
     library.update(cx, |lib, cx| {
         let result = lib.used(id);
         cx.notify();
         result.map_err(|e| {
-            format!("The plug-in was inserted. Check permissions for the recent plug-ins list. {e}")
+            n!(
+                "The plug-in was inserted. Check permissions for the recent plug-ins list. {error}",
+                error = e
+            )
         })
     })
 }

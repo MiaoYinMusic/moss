@@ -36,6 +36,9 @@ pub(crate) struct Shared {
     pub underruns: AtomicU64,
     /// From the hardware timestamp of a frame until it is heard.
     pub latency_after_timestamp: AtomicU64,
+    /// From a callback until its first frame is heard, in nanoseconds. Only Windows tells it
+    /// here, and 0 means that it has not yet.
+    pub heard_after: AtomicU64,
     pub plugin_latency: AtomicU32,
     pub live_delay: AtomicU64,
     pub device_changed: AtomicBool,
@@ -64,6 +67,7 @@ impl Shared {
     fn reset_for_new_stream(&self) {
         self.failed.store(false, Relaxed);
         self.device_changed.store(false, Relaxed);
+        self.heard_after.store(0, Relaxed);
     }
 
     /// The audio callback. `at_hardware` is when the first frame gets there, in
@@ -177,8 +181,18 @@ pub(crate) fn open(
             let _guard = AudioThreadGuard::enter();
             // Despite its name, `callback` is when the first frame reaches the
             // hardware. cpal's `playback` counts the buffer twice.
-            let at_hardware = info.timestamp().callback.as_nanos() as u64;
+            // On Windows it is the time of the call, and `playback` is right.
+            let timestamp = info.timestamp();
+            let at_hardware = match cfg!(windows) {
+                true => timestamp.playback,
+                false => timestamp.callback,
+            };
+            let at_hardware = at_hardware.as_nanos() as u64;
             let now = now_nanos();
+            if cfg!(windows) {
+                let after = at_hardware.saturating_sub(now);
+                on_audio.heard_after.store(after, Relaxed);
+            }
             // What is left as it is, is silent.
             renderer.borrow(|renderer| match &mut converter {
                 None => {
@@ -242,7 +256,7 @@ fn lost_output(shared: &Shared) {
     shared.failed.store(true, Relaxed);
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "linux"))]
 fn lost_output(_shared: &Shared) {}
 
 #[cfg(test)]

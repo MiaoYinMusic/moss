@@ -107,6 +107,12 @@ impl ObjectId {
         }
     }
 
+    /// The same region can have different notes on two computers.
+    pub(crate) fn original_notes(folder: Self, source: Self) -> Self {
+        let parts = [folder.session, folder.number, source.session, source.number];
+        Self::derived(Self::ORIGINAL_TAKES, parts)
+    }
+
     pub(crate) fn is_original_take(self) -> bool {
         self.session == Self::ORIGINAL_TAKES
     }
@@ -257,7 +263,7 @@ impl PersonId {
 /// Identity of a [`Change`](crate::Change), and at the same time the moment at
 /// which it was made. Where two changes wrote the same value, the greater one
 /// wins: the later time, then the greater session number.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ChangeId {
     /// Milliseconds since 1970 in the upper 48 bits, below them a counter.
     pub(crate) time: u64,
@@ -276,7 +282,8 @@ impl ChangeId {
     const BEHIND: u64 = 1 << 32;
 
     /// An id for what takes this change back. It wins over this change, and whatever
-    /// wins over this change wins over it. `nth` counts those that are there already.
+    /// wins over this change wins over it. `nth` is greater than that of those that are there
+    /// already, or 0 for the first one.
     /// `session` is that of the author, who may do it twice, with a restored backup.
     pub(crate) fn behind(self, nth: u64, session: u64) -> Option<Self> {
         let by = (nth + 1) << 20 | session & 0xf_ffff;
@@ -285,8 +292,14 @@ impl ChangeId {
     }
 
     pub(crate) fn is_behind(self, other: Self) -> bool {
+        self.nth_behind(other).is_some()
+    }
+
+    /// Which one of those this is, see [`Self::behind`].
+    pub(crate) fn nth_behind(self, other: Self) -> Option<u64> {
         let by = self.session.wrapping_sub(other.session);
-        self.time == other.time && (1..Self::BEHIND).contains(&by)
+        let is_behind = self.time == other.time && (1..Self::BEHIND).contains(&by);
+        is_behind.then(|| (by >> 20).saturating_sub(1))
     }
 
     /// When it was made, in milliseconds since 1970, by a clock that the server
@@ -383,6 +396,28 @@ mod tests {
         assert_eq!("12".parse::<FileHash>(), Err(ParseHashError));
         assert_eq!("g".repeat(64).parse::<FileHash>(), Err(ParseHashError));
         assert_eq!("é".repeat(32).parse::<FileHash>(), Err(ParseHashError));
+    }
+
+    #[test]
+    fn the_ids_of_folders_and_their_original_takes_stay_the_same() {
+        let clip = ObjectId {
+            session: 1,
+            number: 2,
+        };
+        let since = ChangeId {
+            time: 3,
+            session: 4,
+        };
+        let source = ObjectId {
+            session: 5,
+            number: 6,
+        };
+        let folder = ObjectId::folder_of(clip, since);
+        let audio = ObjectId::original_take(folder);
+        let notes = ObjectId::original_notes(folder, source);
+        assert_eq!(folder.raw(), 0xffff_ffff_ffff_fffe_898f_7e1c_e696_4921);
+        assert_eq!(audio.raw(), 0xffff_ffff_ffff_fffd_898f_7e1c_e696_4921);
+        assert_eq!(notes.raw(), 0xffff_ffff_ffff_fffd_7376_af69_c8ac_d6df);
     }
 
     #[test]

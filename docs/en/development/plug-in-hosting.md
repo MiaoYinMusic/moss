@@ -8,7 +8,11 @@
   Audio thread  RemoteProcessor ─ shared RAM ► Audio thread  Processor
 ```
 
-Moss starts the same executable again with the environment variable `MOSS_PLUGIN_PROCESS`. That is why `moss_plugin_host::run_child_if_requested()` must be the first call in `main()`.
+Moss starts the same executable again with the environment variable `MOSS_PLUGIN_PROCESS`. That is why `moss_plugin_host::run_child_if_requested()` must be the first call in `main()`. On a Mac, plug-in and scan children also get `-AppleLanguages (en)`. Otherwise Apple’s Audio Units would name their parameters in the language of the Mac, and these names go into the shared song.
+
+Before opening a project, Moss tries to raise its own soft open-file limit to 2,048. Each instance keeps three descriptors in the app for one socket and its read and write copies. Even 300 live instances and 300 more for a bounce leave 248 descriptors for recordings, saves and other work. CPU, memory and process limits can reduce the number of plug-ins that run well.
+
+Moss keeps a higher limit, respects the hard limit and on macOS checks `kern.maxfilesperproc`. If the change fails, startup continues. Scan and plug-in children restore the original limit before loading code because older plug-ins may walk the whole range or use `select` with a fixed-size set. Each instance gets its socket and shared memory through standard input and output. The other instances’ descriptors close on exec. On macOS, Moss keeps scans and loads from starting a child while the standard library sets this flag on a new socket pair. The standalone `moss-server` hosts no plug-ins and keeps its own launch limits.
 
 If the executable changes while the app runs, for example after a rebuild, Moss refuses to load more plug-ins and asks you to reopen the app. The two versions might misread each other’s data.
 
@@ -17,7 +21,7 @@ If the executable changes while the app runs, for example after a rebuild, Moss 
 - **The deadline** falls at 75% of the callback duration. If no result arrives by then, the block plays silence. Later blocks skip the wait while the plug-in stays busy. Moss tracks key presses and releases during the gap and catches up when the plug-in is free. Notes cannot stick. Long notes start late.
 
   Only short notes that start and end inside the gap disappear. Instruments and effects share one deadline. If the instrument uses all the time, the effect gets no block and produces no sound. Only the instrument counts as late. The effect runs normally on the next block. Before passing instrument output to effects, Moss replaces NaNs, infinities and samples with an absolute value over one million with zero. Otherwise an effect with feedback could stay corrupted indefinitely.
-- **Hangs.** The main thread of the plug-in process updates a heartbeat every 10 ms. If the heartbeat or audio stalls for 3 seconds, the slot tooltip says “Crashed. It does not respond. Wait, or start it again with its last settings.” Choose Restart to restart the instance. The warning clears automatically if the plug-in recovers.
+- **Hangs.** The main thread of the plug-in process updates a heartbeat every 10 ms. If the heartbeat or audio stalls for 3 seconds, the slot tooltip says “It does not respond. Wait, or start it again with its last settings.” Choose Restart to restart the instance. The warning clears automatically if the plug-in recovers.
 - **Crashes.** The app detects a closed socket. It also checks the process itself while reading replies, every 100 ms when no data arrives. A forked process might still hold a copy of the socket, so the app reads for at most another 100 ms after detecting that the original process exited.
 
   The slot retains the plug-in, shows the reason and offers a restart with the last autosaved settings. If those settings caused the crash, reload the plug-in from the list. A failed restart leaves its reason in the slot where other messages cannot obscure it.
@@ -42,6 +46,10 @@ The plug-in process owns the editor window and has no Dock icon. Cmd-Q in the wi
 
 At load time the child process chooses an implementation by the format in `PluginInfo::id`. It then uses `Hosted` and `HostedProcessor` for requests and audio. All three formats share the same memory transport, watchdog and offline rendering path.
 
+A plug-in can refuse a block, which then stays silent. A file must not contain such a hole, so Moss discards the render and a notice names the plug-in. Renders for collaborators get a second try first. Refusals before the first note or sound do no harm if the plug-in has not completed a block yet. In playback too, the next block tells the plug-in once more which keys are up and where the pedal, the other controllers and the parameters are. It does not press a key again, because the plug-in may have heard it. An Audio Unit can also report that it cannot render right now because it is changing its own state. Offline rendering then retries the same block every millisecond, for up to 20 seconds. Notes that the unit sends in an attempt that it gives up do not count. Notes that it sends as soon as it is handed its input do, because it is handed that only once. So the effects after it hear each note once. The file is spoiled if that time runs out, so later blocks are not retried.
+
+A plug-in can also return values that are no sound: infinity, NaN or numbers far too large. The engine plays silence in their place. Some plug-ins do that only during rests, where nothing is missing. So Moss keeps the render, and once such values add up to about 3 ms, a notice names the plug-in and the length of the gap. Automatic renders say it once per track. Live playback silences such values too.
+
 ### Audio Units
 
 macOS registers Audio Units. At startup and on registration changes the main process reads only descriptions, names and versions. Each instance runs in a separate Moss child process. For AUv3 the system also loads the unit asynchronously out of process. The child’s main thread sets the floating-point format, maximum block size, input and transport callbacks and, for offline work, OfflineRender. It then initializes the unit.
@@ -50,7 +58,7 @@ The audio thread calls AudioUnitRender with a continuous sample clock. Callbacks
 
 The main thread listens for gestures and changes to parameter lists, presets, tails and latency. It releases the instance only after the audio thread returns the processor.
 
-Moss supports AUv2 and AUv3 instruments, effects and MIDI-controlled effects. An `aumf` effect can receive the same notes as the instrument on its channel strip. The inventory excludes AU MIDI processors.
+Moss supports AUv2 and AUv3 instruments, effects and MIDI-controlled effects (`aumf`). The inventory excludes AU MIDI processors.
 
 ### Component startup and shutdown
 
@@ -72,6 +80,18 @@ A plug-in can request a restart after latency, port or parameter list changes. A
 Offline rendering waits for restart so the file has no gaps. An idle `flush` delivers pending parameters so newly set values can go straight into saved state. Unused ports receive silence. Moss ignores or reports malformed replies about ports, parameters, events and state.
 
 Moss caps infinite tails at 30 seconds so a bounce can finish.
+
+### Notes between devices
+
+An effect with an event or note input hears the notes and controllers of its channel strip. For Audio Units that means `aumf`. What a plug-in sends from its own output replaces them for the devices after it, as with MIDI effects in Logic Pro. An effect without a note output passes them on. A note effect without audio outputs lets the sound pass, and it still hears the sound if it has an audio input.
+
+Many instruments and effects declare a note output that they never use. The devices after a plug-in with an audio output therefore keep hearing the notes before it until it sends its first note. This starts over on play, stop, seek and each cycle pass, unless somebody holds a live key, so playback matches an export. If the plug-in sends its first note later than the note that triggers it, as an arpeggiator can, the devices after it hear that first trigger too. A plug-in with a note output and no audio output exists only for its notes. The devices after it never hear the notes before it.
+
+- **Interface.** `AudioProcessor` in `audio-engine` has `takes_notes`, `sends_notes`, `only_makes_notes` and `sent_notes`. `Hosted::note_ports` reports the ports of each format to the app through shared memory. Playback, export and renders for others share this path.
+- **Timing.** `renderer/note_path.rs` holds notes back by the latency of the processors in between, so they arrive with their sound. A changing latency neither loses nor repeats a note.
+- **What passes.** Note on, note off, controllers, pitch bend and channel pressure from the first output, on one channel. Moss ignores pressure and expression for single notes, program changes and system exclusive data. A block has room for about 600 events from a plug-in. If there are more, Moss ends all its notes.
+- **No hanging notes.** `NoteOutput` in `sent_notes.rs` keeps track of the keys that devices after the plug-in believe are down. Events from a late block arrive with the next one. Moss releases the keys, pedal and pitch bend after a crash, after a second without a result and when a CLAP restarts. When you bypass, replace or remove a device, the effects that heard it release their keys. Stopping, seeking and cycling reset all of them.
+- **Renders for others.** Effects in a later [segment](rendering.md#how-moss-produces-sound) work on a file. Moss adds the notes of the track if the instrument has the same owner and no effect of another person comes between them. Otherwise the effect hears no notes, and its owner does not hear them either. If a note effect in the first segment changes the notes, effects in later segments still get those of the track in the render. Recipes did not change, so a file from Moss 0.2.8 or older stays current even though its VST3 and CLAP effects heard no notes. Render Track for Others makes a new one. The owner’s bounce does not depend on it: with an effect that hears notes on the track, the instrument always plays live.
 
 ### Installation and replacement
 

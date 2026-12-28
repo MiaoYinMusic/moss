@@ -17,14 +17,17 @@
 //! replicas can never disagree because of rounding. A clip shows a part of a
 //! [`Source`], in time of the source; see [`Clip`].
 
+mod alternatives;
 mod change;
 mod conflicts;
 pub mod demo;
 mod edit;
 mod editor;
+pub mod file_name;
 mod history;
 mod midi_effects;
 mod project_folder;
+mod template;
 pub use midi_effects::{
     MAX_MIDI_FX, MidiChain, MidiEffect, MidiInput, MidiKnob, MidiPlayer, MidiScore, chord_start,
 };
@@ -39,24 +42,29 @@ pub use project::sampler_zones::{
     slice_set,
 };
 
+pub use alternatives::{AllSongs, Alternative};
 pub use change::{Agent, Author, Change, ChangeError, ChangeKind, NEWEST_FORMAT};
 pub use change_table::Document;
 pub use conflicts::{EditConflict, Outcome};
 pub use edit::{
-    Apart, AutomationPass, ClipTarget, MAX_SENDS, Moves, NO_CUT, NewControl, NewNote, NewRecording,
-    NewTake, NewTakes, NewVersion, OutOfStep, PITCH_VERSION, PitchEdit, PitchNote, PitchScale,
-    PitchTarget, QuantizeOptions, Retimed, Retiming, Step, Stroke, passed_controls,
+    Apart, AutomationPass, ClipTarget, FilePlace, MAX_SENDS, Moves, NO_CUT, NewControl,
+    NewMidiTake, NewNote, NewRecording, NewTake, NewTakes, NewVersion, NoteCopies, OutOfStep,
+    OverlappingAudio, OverlappingMidi, PITCH_VERSION, PitchEdit, PitchNote, PitchScale,
+    PitchTarget, QuantizeOptions, RegionAutomation, Retimed, Retiming, SavedMidiTake, Standing,
+    Step, Stroke, begins_behind, passed_controls,
 };
-pub use editor::{Clock, EditError, Editor};
-pub use history::{HistoryEntry, HistoryObject, HistoryWrites, LeftOut, UndoScope};
+pub use editor::{Clock, EditError, Editor, ReadAlternative};
+pub use history::{HistoryEntry, HistoryObject, HistoryWrites, LeftOut, StepAction, UndoScope};
+pub use playback::freeze_key::{FreezeKey, LONGEST_TAIL_SECONDS};
 pub use playback::instrument_renders::{Fit, RenderJob};
 pub use playback::track_renders::{
     NewPrint, Passage, PassageSound, Print, PrintJob, PrintRecipe, Printed, Segment,
 };
 pub use playback::{AudioSpan, Performance, PlayControl, PlayNote};
 pub use project::arrangement::{Marker, SongSection};
+pub use project::audio_files::AudioFile;
 pub use project::automation_curve::{
-    Curve, Motion, fader_decibels, fader_position, gain_of, thinned,
+    Bend, Curve, Motion, fader_decibels, fader_position, gain_of, thinned,
 };
 pub use project::flex::{FlexMap, FlexMode, FlexPoint, RegionPitch, SAME_HIT, flex_room};
 pub use project::id::{
@@ -72,11 +80,12 @@ pub use project::value::{
     TrackKind, Value,
 };
 pub use project::{
-    Clip, Control, Dirty, DragMode, FadeType, MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_VOLUME_DB,
+    Clip, Control, Dirty, DragMode, FadeType, Hold, MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_VOLUME_DB,
     MIN_VOLUME_DB, Note, Person, Project, Recording, RenderFingerprint, Slot, Source, SourceKind,
     TempoPoint, Track, Version,
 };
-pub use project_folder::{FolderError, InputChannels, Local, ProjectFolder};
+pub use project_folder::{FolderError, Glance, InputChannels, Local, ProjectFolder};
+pub use template::{Snapshot, bring_back};
 pub use time::bars::{Bar, Bars, Beat};
 pub use time::chord::{Chord, ChordKind, ChordSpan, Extension, Extensions};
 pub use time::groove::{Anchors, Groove, GrooveStep, Onset, SwingGrid};

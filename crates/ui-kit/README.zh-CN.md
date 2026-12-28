@@ -4,6 +4,8 @@
 
 Moss 的窗口共用[按钮、菜单等控件](src/lib.rs)，也共用图标、颜色和绘图工具。[文本框](src/text_field/mod.rs)处理选区、输入法和撤销。启用 `drive` 后，脚本可以按名称找到控件。
 
+界面上的文字都用 [`t!`](src/words/mod.rs) 来写，例如 `t!("Save")`，显示时会换成窗口所用的语言。各种语言的文件在 [`languages`](languages) 里，其中若有错误，构建就会中止。
+
 ## 新建面板
 
 从[铃声面板](examples/bell.rs)开始。列出参数表，为面板建一个 [Parameters](src/parameters/mod.rs)，再传入当前值和有自动化曲线的参数 ID。用行和卡片排好旋钮、开关、选项、选项卡和数值框。包络卡片按起音、衰减、延音、释放的顺序接收四个 ID。 包络图和数值行共占固定的 419 × 102 像素。无窗口示例要启用 GPUI 的 `test-support`。

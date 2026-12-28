@@ -71,6 +71,8 @@ pub struct Engine {
     /// The number of seeks requested so far, and where the last one goes.
     seeks: u64,
     sought: Ticks,
+    /// What belongs to an earlier seek than this was heard before the last stop.
+    stopped_before: u64,
 }
 
 struct KnownTrack {
@@ -251,6 +253,7 @@ impl Engine {
             last_playhead: Cell::new(0.0),
             seeks: 0,
             sought: 0,
+            stopped_before: 0,
         };
         engine.set_plan(plan);
         engine
@@ -399,6 +402,7 @@ impl Engine {
 
     /// Stops where it is, and lets go of all keys, also of those played live.
     pub fn stop(&mut self) {
+        self.stopped_before = self.seeks + 1;
         self.send(Message::Stop(self.shared.live.next()));
     }
 
@@ -406,6 +410,11 @@ impl Engine {
         self.sought = tick.clamp(0, MAX_TIME);
         self.seeks += 1;
         self.send(Message::Seek(self.sought));
+    }
+
+    /// The number of seeks requested so far. See [`Heard::seeks`].
+    pub fn seeks(&self) -> u64 {
+        self.seeks
     }
 
     /// Plays from `from`, after `count_in` bars in which only the metronome is
@@ -566,6 +575,13 @@ impl Engine {
         self.send(Message::Bypass(track, slot, bypassed));
     }
 
+    /// The processor in a slot has got other settings, so what its curves say has to be sent
+    /// again, also where they are flat.
+    pub fn send_curves_again(&mut self, track: TrackKey, slot: usize) {
+        self.know_track(track);
+        self.send(Message::Curves(track, slot));
+    }
+
     // ---- playing live -----------------------------------------------------
 
     /// Routes new strikes to every listed instrument. Releases follow the
@@ -721,6 +737,12 @@ impl Engine {
             output::follow_default(stream, &mut self.output, &self.shared);
             self.send(Message::ResetInput);
         }
+        let heard_after = Duration::from_nanos(self.shared.heard_after.load(Relaxed));
+        // It is never quite the same twice, and nobody needs to know that.
+        let is_new = heard_after.abs_diff(self.output.latency) > Duration::from_millis(1);
+        if is_new && !heard_after.is_zero() {
+            self.output.latency = heard_after;
+        }
         let mut retired = Vec::new();
         while let Ok(garbage) = self.garbage.pop() {
             retired.extend(garbage.into_processors());
@@ -747,15 +769,30 @@ impl Engine {
     /// destination, until that is heard, so that two quick steps add up. Negative
     /// during a count-in before the first bar.
     pub fn playhead(&self) -> f64 {
+        self.playhead_and_pass().0
+    }
+
+    /// The playhead and its cycle pass, read together even at a jump.
+    pub fn playhead_and_pass(&self) -> (f64, u32) {
         let now = self.now();
-        if let Some(anchor) = self.shared.playhead.anchor_at(now)
-            && anchor.run.seeks == self.seeks
-        {
-            self.last_playhead.set(anchor.heard_at(now).tick);
-        } else if self.seeks > 0 {
+        let mut pass = 0;
+        if let Some(anchor) = self.shared.playhead.anchor_at(now) {
+            let heard = anchor.heard_at(now);
+            let is_here = heard.seeks == self.seeks;
+            // A seek goes on in the same pass. A new start counts from 0, also while what
+            // was played before the stop is still heard.
+            if heard.playing && (is_here || heard.seeks >= self.stopped_before) {
+                pass = heard.pass;
+            }
+            if is_here {
+                self.last_playhead.set(heard.tick);
+                return (heard.tick, pass);
+            }
+        }
+        if self.seeks > 0 {
             self.last_playhead.set(self.sought as f64);
         }
-        self.last_playhead.get()
+        (self.last_playhead.get(), pass)
     }
 
     /// What was heard at a moment in the past few seconds, see

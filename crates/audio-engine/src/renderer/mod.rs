@@ -33,6 +33,7 @@ pub(super) mod live_input;
 pub(super) mod metronome;
 pub(super) mod midi_performance;
 pub(super) mod mixer;
+pub(super) mod note_path;
 pub(super) mod routing;
 pub(super) mod track;
 
@@ -67,6 +68,7 @@ pub(crate) enum Message {
     Instrument(TrackKey, u64, Option<Box<dyn AudioProcessor>>),
     Insert(TrackKey, usize, Option<Box<dyn AudioProcessor>>),
     Bypass(TrackKey, usize, bool),
+    Curves(TrackKey, usize),
     Preview(Option<Box<dyn AudioProcessor>>),
     Play,
     Stop(u64),
@@ -496,9 +498,17 @@ impl Renderer {
                         track.set_bypass(slot, bypassed);
                     }
                 }
+                Message::Curves(key, slot) => {
+                    if let Some(track) = self.track(key) {
+                        track.send_curves_again(slot);
+                    }
+                }
                 Message::Preview(new) => self.replace_preview(new),
                 Message::Play => {
                     if self.state == State::Stopped {
+                        for track in &mut self.tracks {
+                            track.begin_to_play();
+                        }
                         self.state = State::Playing;
                         self.run.pass = 0;
                         self.start_run();
@@ -597,7 +607,7 @@ impl Renderer {
             .listen(self.destinations.current(track.key));
         track.place = self.plan.place_of(track.key);
         if track.place.is_some() {
-            track.follow(&self.nothing, &mut self.plan);
+            track.follow(&self.nothing, &mut self.plan, self.notes_from);
         }
         // A bounce adds tracks in key order. Keep that order here too:
         // floating-point sums on a bus must not depend on who edited first.
@@ -608,6 +618,8 @@ impl Renderer {
     fn replace_plan(&mut self, mut new: Box<Compiled>) {
         new.timeline.inherit(&mut self.plan.timeline);
         let is_new_tempo = self.plan.plan.tempo != new.plan.tempo;
+        let position = self.position();
+        let from = position.max(self.notes_from);
         for track in &mut self.tracks {
             let old = (track.place).map_or(&self.nothing, |place| &self.plan.plan.tracks[place]);
             let previous = track.place;
@@ -621,7 +633,7 @@ impl Renderer {
             {
                 track.performance.bypass(player);
             }
-            track.follow(old, &mut new);
+            track.follow(old, &mut new, from);
             if track.place.is_none() && previous.is_some_and(|p| self.plan.graph.nodes[p].has_input)
             {
                 // A removed bus has lost its sources too.
@@ -653,7 +665,6 @@ impl Renderer {
                 );
             }
         }
-        let position = self.position();
         self.master.glide([new.plan.master_gain; 2]);
         let old = std::mem::replace(&mut self.plan, new);
         // Even equal maps can have different owners. Release the old reference
@@ -754,12 +765,37 @@ impl Renderer {
         let final_mix = self.tracks.len();
         self.inputs[..=final_mix].fill(Inputs::default());
         for (index, track) in self.tracks.iter_mut().enumerate() {
-            track.monitor.on = enabled
-                && !track.is_leaving
-                && track
-                    .monitor
-                    .selection
-                    .is_some_and(|s| !s.stopped_only || self.state != State::Playing);
+            let selected = track
+                .monitor
+                .selection
+                .filter(|_| enabled && !track.is_leaving);
+            track.monitor.on =
+                selected.is_some_and(|s| !s.stopped_only || self.state != State::Playing);
+            if selected.is_some()
+                && !track.monitor.on
+                && let Some((left, right)) =
+                    track.place.and_then(|p| self.plan.plan.tracks[p].punch)
+            {
+                // The reader runs from the beginning, so that nothing is missing at the left
+                // end. The strip is live only near the range, on either side of a jump. What
+                // is heard is decided frame by frame.
+                listening = true;
+                let near = (2 * frames + track.input_time()) as f64;
+                // A frame can span different numbers of ticks on either side of a jump.
+                let here = self.frame as f64;
+                let (early, late) = (here - near, here + near);
+                let frame = |tick| self.stretch.frames(tick as f64);
+                let [left, right] = [left, right].map(frame);
+                let touches = |from, to| from < right && to > left;
+                track.monitor.on = touches(early, late)
+                    || self.looping.is_some_and(|(start, end)| {
+                        let [start, end] = [start, end].map(frame);
+                        let length = end - start;
+                        // After a jump the position can be a fraction of a frame early.
+                        late >= end && touches(start, late - length)
+                            || early < start && start <= here + 1. && touches(early + length, end)
+                    });
+            }
             if !track.monitor.on && self.state == State::Playing && self.frame == 0 {
                 // The regions begin here too, and must keep their first attack.
                 track.monitor.release_regions();
@@ -1110,7 +1146,7 @@ impl Renderer {
         let (stretch, frame) = (&self.stretch, self.frame as i64);
         self.plan
             .timeline
-            .push(self.frame, frames, |at| match self.state {
+            .push(self.frame, frames, playing, |at| match self.state {
                 State::Playing => stretch.tick_at(at).max(self.automation_from),
                 State::CountIn(start) => start as f64,
                 State::Stopped => stretch.tick_at(self.frame),
@@ -1133,7 +1169,13 @@ impl Renderer {
                     Some(p) => (&self.plan.plan.tracks[p], self.plan.facts[p]),
                     None => (&self.nothing, Facts::default()),
                 };
-                let mix = track.prepare_input(plan, facts, &block, self.input.as_deref());
+                let mix = track.prepare_input(
+                    plan,
+                    facts,
+                    &block,
+                    self.input.as_deref(),
+                    &self.plan.timeline,
+                );
                 self.inputs[i].mix(before, after, mix, &self.plan, &self.nothing, frames);
                 let state = match track.place {
                     Some(p) => &mut self.plan.states[p],

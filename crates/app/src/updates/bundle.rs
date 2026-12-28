@@ -1,7 +1,6 @@
 //! The Moss.app that this process was started from.
 
-use std::ffi::{CString, OsString};
-use std::os::unix::ffi::OsStrExt;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::{env, fs, io, process};
@@ -25,19 +24,24 @@ impl Bundle {
         (program == app.join(super::PROGRAM)).then(|| Self(app.to_owned()))
     }
 
-    /// Why this app cannot be replaced, if so.
+    /// macOS runs what a browser has downloaded from a read-only copy, until the Finder has moved
+    /// it. That copy can be gone when Moss has quit.
+    pub fn is_translocated(&self) -> bool {
+        let mut parts = self.0.components();
+        parts.any(|part| part.as_os_str() == "AppTranslocation")
+    }
+
+    /// Why this app cannot be replaced, if so. In English, like all problems here. The window
+    /// translates them.
     pub fn obstacle(&self) -> Option<String> {
-        // macOS runs what a browser has downloaded from a read-only copy, until
-        // the Finder has moved it.
-        if self
-            .0
-            .components()
-            .any(|c| c.as_os_str() == "AppTranslocation")
-        {
+        if self.is_translocated() {
             return Some(
-                "Quit Moss, move it to the Applications folder in the Finder and open it there. \
-                 Where it is now, it cannot be updated."
-                    .into(),
+                n!(
+                    "Quit Moss, move it to the Applications folder in the Finder and open it \
+                     there. Where it is now, it cannot be updated."
+                )
+                .0
+                .into(),
             );
         }
         let folder = self.0.parent()?;
@@ -46,10 +50,10 @@ impl Bundle {
             .into_iter()
             .any(|path| !is_writable(path))
             .then(|| {
-                format!(
-                    "Moss cannot be updated, because you may not change {}. Move Moss to a \
+                n!(
+                    "Moss cannot be updated, because you may not change {folder}. Move Moss to a \
                      folder that belongs to you.",
-                    folder.display()
+                    folder = folder.display()
                 )
             })
     }
@@ -58,7 +62,7 @@ impl Bundle {
     /// There is no moment without either.
     pub fn swap_with(&self, new: &Path) -> io::Result<()> {
         match swap(new, &self.0) {
-            Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {}
+            Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {}
             result => return result,
         }
         // Only apps on the same disk can change places.
@@ -69,7 +73,9 @@ impl Bundle {
         let copied = Command::new("/usr/bin/ditto").args([new, &near]).status()?;
         let result = match copied.success() {
             true => swap(&near, &self.0),
-            false => Err(io::Error::other("The new version could not be copied")),
+            false => Err(io::Error::other(
+                n!("The new version could not be copied").0,
+            )),
         };
         let _ = fs::remove_dir_all(near);
         result
@@ -89,23 +95,30 @@ impl Bundle {
     }
 }
 
+/// Only an app of macOS is a [`Bundle`].
+#[cfg(windows)]
+fn is_writable(_: &Path) -> bool {
+    false
+}
+
+#[cfg(unix)]
 fn is_writable(path: &Path) -> bool {
-    let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) else {
         return false;
     };
     // SAFETY: `path` ends in a zero and lives until the call returns.
     unsafe { libc::access(path.as_ptr(), libc::W_OK) == 0 }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 fn swap(_a: &Path, _b: &Path) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
 #[cfg(target_os = "macos")]
 fn swap(a: &Path, b: &Path) -> io::Result<()> {
-    let a = CString::new(a.as_os_str().as_bytes())?;
-    let b = CString::new(b.as_os_str().as_bytes())?;
+    let a = std::ffi::CString::new(a.as_os_str().as_encoded_bytes())?;
+    let b = std::ffi::CString::new(b.as_os_str().as_encoded_bytes())?;
     // SAFETY: both end in a zero and live until the call returns.
     let result = unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) };
     match result {

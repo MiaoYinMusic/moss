@@ -17,7 +17,7 @@ use objc2_core_audio_types::{
 };
 use objc2_core_foundation::CFURL;
 
-use crate::{MediaError, Peaks, check_rate};
+use crate::{FileFacts, MediaError, Peaks, check_rate};
 
 const CHUNK: usize = 16_384;
 const TRUNCATED: MediaError =
@@ -68,6 +68,36 @@ impl Sound {
     }
 }
 
+pub fn file_facts(path: &Path) -> Result<FileFacts, MediaError> {
+    let file = Handle::open(path)?;
+    let format = file.format()?;
+    // The codec alone cannot tell WAV, AIFF and CAF apart.
+    let kind = match &file.header[..4] {
+        b"RIFF" | b"RF64" | b"BW64" => "WAV",
+        b"FORM" => "AIFF",
+        b"caff" => "CAF",
+        b"fLaC" => "FLAC",
+        b".snd" => "AU",
+        _ if &file.header[4..] == b"ftyp" => "M4A",
+        _ => match &format.mFormatID.to_be_bytes() {
+            b".mp3" => "MP3",
+            b".mp2" => "MP2",
+            b"flac" => "FLAC",
+            b"alac" => "ALAC",
+            b"aac " | b"aach" | b"aacp" => "AAC",
+            b"lpcm" => "PCM",
+            _ => "Audio",
+        },
+    };
+    Ok(FileFacts {
+        kind,
+        sample_rate: format.mSampleRate,
+        bits: (format.mFormatID == kAudioFormatLinearPCM).then_some(format.mBitsPerChannel),
+        channels: format.mChannelsPerFrame,
+        bytes: file.bytes,
+    })
+}
+
 /// Only native-rate PCM has an exact frame count before conversion.
 pub fn preview_frames(path: &Path, rate: f64) -> Result<Option<usize>, MediaError> {
     let file = Handle::open(path)?;
@@ -110,13 +140,17 @@ pub fn read_chunks(
     })
 }
 
-struct Handle(ExtAudioFileRef);
+struct Handle {
+    raw: ExtAudioFileRef,
+    header: [u8; 8],
+    bytes: u64,
+}
 
 impl Drop for Handle {
     fn drop(&mut self) {
         // SAFETY: the handle is uniquely owned and disposed exactly once.
         unsafe {
-            ExtAudioFileDispose(self.0);
+            ExtAudioFileDispose(self.raw);
         }
     }
 }
@@ -157,7 +191,7 @@ fn pcm_format(rate: f64, channels: u32) -> AudioStreamBasicDescription {
 
 impl Handle {
     fn open(path: &Path) -> Result<Self, MediaError> {
-        check_container(path)?;
+        let (header, bytes) = check_container(path)?;
         let url =
             CFURL::from_file_path(path).ok_or(MediaError::Invalid("Invalid audio file path."))?;
         let mut raw = null_mut();
@@ -170,7 +204,7 @@ impl Handle {
         if raw.is_null() {
             return Err(INVALID);
         }
-        Ok(Self(raw))
+        Ok(Self { raw, header, bytes })
     }
 
     fn format(&self) -> Result<AudioStreamBasicDescription, MediaError> {
@@ -179,7 +213,7 @@ impl Handle {
         // SAFETY: FileDataFormat writes one AudioStreamBasicDescription.
         let status = unsafe {
             ExtAudioFileGetProperty(
-                self.0,
+                self.raw,
                 kExtAudioFileProperty_FileDataFormat,
                 NonNull::from(&mut size),
                 NonNull::from(&mut format).cast(),
@@ -206,7 +240,7 @@ impl Handle {
         // SAFETY: FileLengthFrames writes one signed 64-bit frame count.
         let status = unsafe {
             ExtAudioFileGetProperty(
-                self.0,
+                self.raw,
                 kExtAudioFileProperty_FileLengthFrames,
                 NonNull::from(&mut size),
                 NonNull::from(&mut length).cast(),
@@ -226,7 +260,7 @@ impl Handle {
         // SAFETY: ClientDataFormat copies this fully initialized description.
         let status = unsafe {
             ExtAudioFileSetProperty(
-                self.0,
+                self.raw,
                 kExtAudioFileProperty_ClientDataFormat,
                 size_of_val(&client) as u32,
                 NonNull::from(&client).cast(),
@@ -252,7 +286,11 @@ impl Handle {
         // SAFETY: the interleaved client has one buffer with room for
         // capacity frames. All pointers stay valid through this synchronous read.
         let status = unsafe {
-            ExtAudioFileRead(self.0, NonNull::from(&mut frames), NonNull::from(&mut list))
+            ExtAudioFileRead(
+                self.raw,
+                NonNull::from(&mut frames),
+                NonNull::from(&mut list),
+            )
         };
         check(
             status,
@@ -331,7 +369,7 @@ impl Decoder {
 
 // AudioToolbox can silently shorten its frame count to match EOF. Check the
 // declared lengths first, while allowing streaming CAF and RF64 sentinels.
-fn check_container(path: &Path) -> Result<(), MediaError> {
+fn check_container(path: &Path) -> Result<([u8; 8], u64), MediaError> {
     let file = File::open(path)?;
     let meta = file.metadata()?;
     if !meta.is_file() {
@@ -396,7 +434,7 @@ fn check_container(path: &Path) -> Result<(), MediaError> {
         }
         _ => {}
     }
-    Ok(())
+    Ok((header, size))
 }
 
 /// Bytes by which totals are wrong in files that are fine otherwise.

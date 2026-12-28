@@ -2,8 +2,9 @@
 
 use gpui::Modifiers;
 use moss_project_model::{
-    Bars, MAX_TIME, TICKS_PER_SHOWN_TICK, TICKS_PER_WHOLE, Ticks, TimeSignature,
+    Bar, Bars, MAX_TIME, TICKS_PER_SHOWN_TICK, TICKS_PER_WHOLE, Ticks, TimeSignature,
 };
+use moss_ui_kit::words::Text;
 use serde::{Deserialize, Serialize};
 
 /// Lines never get closer than this, in logical pixels.
@@ -21,12 +22,12 @@ pub enum Snap {
 impl Snap {
     pub const ALL: [Self; 4] = [Self::Smart, Self::Bar, Self::Beat, Self::Division];
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> Text {
         match self {
-            Self::Smart => "Smart",
-            Self::Bar => "Bar",
-            Self::Beat => "Beat",
-            Self::Division => "Division",
+            Self::Smart => n!("Smart"),
+            Self::Bar => n!("Bar"),
+            Self::Beat => n!("Beat"),
+            Self::Division => n!("Division"),
         }
     }
 }
@@ -188,6 +189,20 @@ pub fn bars_between(signature: TimeSignature, min_px: f64, ticks_per_px: f64) ->
         every *= 2;
     }
     every
+}
+
+/// Bars whose lines are at least `min_px` apart, until `end`.
+pub fn bars_apart(
+    bars: &Bars,
+    end: Ticks,
+    min_px: f64,
+    ticks_per_px: f64,
+) -> impl Iterator<Item = Bar> {
+    let next = move |bar: &Bar| {
+        let every = bars_between(bar.signature, min_px, ticks_per_px);
+        Some(bars.get((bar.index / every + 1) * every))
+    };
+    std::iter::successors(Some(bars.get(0)), next).take_while(move |bar| bar.start < end)
 }
 
 #[cfg(test)]

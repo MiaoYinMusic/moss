@@ -11,8 +11,11 @@
 #
 #   xcrun notarytool store-credentials moss-notary --team-id 4SXK77MBVA
 #
-# NOTES.md is a file outside of the repository that says what is new, in a few
-# lines. Moss shows it after the update.
+# Keep NOTES.md outside the repository. GitHub displays it as Markdown.
+# Moss shows the full formatted notes in a scrollable window. It understands
+# headings (# through ### or a line in bold), paragraphs, bullets (-, *, +),
+# numbered items (1.), one level of nesting, fenced code blocks, bold, italics,
+# inline code and HTTP or HTTPS links. It hides HTML tags and comments.
 set -euo pipefail
 export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
 repository=MiaoYinMusic/moss
@@ -97,6 +100,9 @@ said=$("$check/Moss.app/Contents/MacOS/moss" --version | head -1)
 for name in moss moss-server; do
     [ "$(lipo -archs "$check/Moss.app/Contents/MacOS/$name")" = arm64 ] || stop "$name is not for Apple silicon."
 done
+
+source scripts/symbols.sh
+keep_symbols "$version" "$commit" "$check/Moss.app"
 
 gh release create "v$version" "$zip" -R "$repository" --target "$commit" \
     --title "Moss $version" --notes-file "$notes" ${draft[@]+"${draft[@]}"}

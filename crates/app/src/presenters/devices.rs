@@ -7,10 +7,10 @@ use gpui::{App, Entity, WeakEntity};
 use moss_project_model::InputChannels;
 use moss_project_session::{InputId, InputInfo, Keyboards, Preferences, Profile};
 
-use crate::macos::MicrophoneAccess;
+use crate::macos::{self, MicrophoneAccess};
 use crate::project_window::workspace::Workspace;
 pub use crate::settings::{AudioSettings, Settings};
-use crate::settings_window::{DeviceInfo, Devices, SystemDevices};
+use crate::settings_window::{DeviceInfo, Devices};
 use crate::widgets::theme;
 
 impl Settings {
@@ -22,6 +22,9 @@ impl Settings {
             metronome_while_recording: self.metronome_while_recording,
             recording_delay: self.recording_delay,
             input_quantize: self.input_quantize,
+            overlapping_audio: self.overlapping_audio,
+            overlapping_midi: self.overlapping_midi,
+            keyboard_transpose: self.keyboard_transpose,
             hears_call: self.hears_call,
             call_input: self.call_input,
             voice_volumes: self.voice_volumes.clone(),
@@ -47,10 +50,14 @@ impl Settings {
         self.recording_delay = preferences.recording_delay;
         self.input_quantize = preferences.input_quantize;
         self.call_input = preferences.call_input;
-        self.set_listening(preferences);
+        self.set_live(preferences);
     }
 
-    pub fn set_listening(&mut self, preferences: &Preferences) {
+    /// What the project's window and agents change in the session itself.
+    pub fn set_live(&mut self, preferences: &Preferences) {
+        self.overlapping_audio = preferences.overlapping_audio;
+        self.overlapping_midi = preferences.overlapping_midi;
+        self.keyboard_transpose = preferences.keyboard_transpose;
         self.hears_call = preferences.hears_call;
         self.voice_volumes.clone_from(&preferences.voice_volumes);
     }
@@ -163,9 +170,9 @@ impl Devices for SessionDevices {
             .map_err(|e| e.to_string())
     }
 
-    fn read_listening(&self, settings: &mut Settings, cx: &App) {
+    fn read_live(&self, settings: &mut Settings, cx: &App) {
         if let Some(project) = self.project(cx) {
-            settings.set_listening(project.read(cx).session().preferences());
+            settings.set_live(project.read(cx).session().preferences());
         }
     }
 
@@ -203,7 +210,7 @@ impl Devices for SessionDevices {
             Some(project) => project
                 .update(cx, |w, _| w.session_mut().test_input(on))
                 .map_err(|e| e.to_string()),
-            None if on => Err("Open a project to test the microphone.".into()),
+            None if on => Err(t!("Open a project to test the microphone.").into()),
             None => Ok(()),
         }
     }
@@ -216,7 +223,7 @@ impl Devices for SessionDevices {
     }
 
     fn microphone(&self) -> MicrophoneAccess {
-        SystemDevices { midi: None }.microphone()
+        macos::microphone()
     }
 
     fn midi_inputs(&self) -> Vec<InputInfo> {
@@ -259,6 +266,9 @@ mod tests {
             count_in_bars: 2,
             metronome_while_recording: false,
             input_quantize: Some(moss_project_model::TICKS_PER_QUARTER / 4),
+            overlapping_audio: moss_project_model::OverlappingAudio::NewRegion,
+            overlapping_midi: moss_project_model::OverlappingMidi::TakeFolder,
+            keyboard_transpose: 7,
             call_input: Some(InputChannels {
                 first: 3,
                 stereo: false,

@@ -252,6 +252,7 @@ fn track_notes(
         let off = time.tick(note.end)?.max(on + 1);
         end = end.max(off);
         notes.push(NewNote {
+            hold: Default::default(),
             start: on - start,
             length: off - on,
             key: note.key,
@@ -384,7 +385,8 @@ fn conductor(
     }
     let (changes, unsupported) = file_signatures(song, time)?;
     if unsupported > 0 {
-        skipped.push(format!("unsupported time signatures ({unsupported})"));
+        let what = "unsupported time signatures";
+        skipped.push(format!("{what} ({unsupported})"));
     }
     replace_signatures(
         editor,
@@ -403,7 +405,8 @@ fn conductor(
         }
     }
     if unsupported > 0 {
-        skipped.push(format!("unsupported key signatures ({unsupported})"));
+        let what = "unsupported key signatures";
+        skipped.push(format!("{what} ({unsupported})"));
     }
     replace_signatures(
         editor,
@@ -464,11 +467,7 @@ fn import_track(editor: &mut Editor, track: &Track, time: FileTime) -> Result<Cl
         };
         // The track end already includes the last control. A message
         // exactly on a bar line must not add a silent bar to every loop.
-        controls.push(NewControl {
-            tick: tick - start,
-            kind,
-            amount,
-        });
+        controls.push(NewControl::new(tick - start, kind, amount));
     }
     let end = track_end(bars, end)?;
     let id = editor.add_track(TrackKind::Instrument, &track.name, None)?;
@@ -483,7 +482,7 @@ fn import_track(editor: &mut Editor, track: &Track, time: FileTime) -> Result<Cl
     Ok(clip)
 }
 
-fn export(project: &Project, ids: &[ClipId]) -> Result<Song, EditError> {
+pub(crate) fn export(project: &Project, ids: &[ClipId]) -> Result<Song, EditError> {
     let mut groups = BTreeMap::<_, Vec<&Clip>>::new();
     let mut first = MAX_TIME;
     let mut end = 0;
@@ -586,7 +585,7 @@ fn control(event: PlayControl) -> Option<Control> {
 mod tests {
     use super::*;
     use crate::SharingStatus;
-    use crate::support::{Rig, until};
+    use crate::support::{Rig, texts, until};
     use moss_project_model::{Clock, Loop, Person, PersonId, UndoScope};
 
     const Q: Ticks = TICKS_PER_QUARTER;
@@ -668,7 +667,7 @@ mod tests {
             assert_eq!((note.start, note.end(), note.velocity), (2194, Q, 93));
             assert_eq!(after.controls(clip.source).len(), 5);
         }
-        assert!(!r.tick().notices.join(" ").contains("tempo events"));
+        assert!(!texts(&r.tick()).join(" ").contains("tempo events"));
         assert_eq!(after.tempo().bpm_at(Q as f64).get(), 120.);
         assert_eq!(after.tempo().bpm_at((2 * Q) as f64).get(), 150.);
         assert_eq!(r.undo(UndoScope::Edits).unwrap(), "Import MIDI File");
@@ -692,7 +691,7 @@ mod tests {
         assert_eq!(r.project().bpm().get(), 130.0);
         assert_eq!(r.project().bars(), after.bars());
         assert_eq!(r.project().keys(), after.keys());
-        let notice = r.tick().notices.join(" ");
+        let notice = texts(&r.tick()).join(" ");
         assert!(notice.contains("song.mid"));
         assert!(notice.contains("tempo events (3)") && notice.contains("time signatures (2)"));
         assert!(notice.contains("key signatures (2)"));
@@ -714,8 +713,7 @@ mod tests {
         assert_eq!(r.project().keys().iter().len(), 1);
         assert_eq!(r.project().keys().at(0).to_string(), "Bb");
         assert!(
-            r.tick()
-                .notices
+            texts(&r.tick())
                 .join(" ")
                 .contains("unsupported key signatures (1)")
         );
@@ -760,8 +758,7 @@ mod tests {
         r.import_midi_file(&path, 0).unwrap();
         assert_eq!(r.project().keys(), &old);
         assert!(
-            r.tick()
-                .notices
+            texts(&r.tick())
                 .join(" ")
                 .contains("unsupported key signatures (2)")
         );
@@ -836,7 +833,7 @@ mod tests {
             let found: Vec<_> = r.project().tempo().changes().collect();
             let found: Vec<_> = found.iter().map(|(at, bpm)| (*at, bpm.get())).collect();
             assert_eq!(found, changes);
-            let notice = r.tick().notices.join(" ");
+            let notice = texts(&r.tick()).join(" ");
             assert!(!notice.contains("tempo events"), "{notice}");
         }
     }
@@ -909,7 +906,7 @@ mod tests {
             [0, Q, 2 * Q].map(|t| tempo.bpm_at(t as f64).get()),
             [100., 20., 400.]
         );
-        assert!(r.tick().notices.join(" ").contains("20 to 400 BPM (2)"));
+        assert!(texts(&r.tick()).join(" ").contains("20 to 400 BPM (2)"));
     }
 
     #[test]
@@ -1004,6 +1001,55 @@ mod tests {
     }
 
     #[test]
+    fn a_punch_later_in_the_region_keeps_both_attacks_in_the_midi_file() {
+        use moss_project_model::NewMidiTake;
+        let mut e = Editor::in_memory(Person {
+            id: PersonId::generate(),
+            name: "A".into(),
+            colour: None,
+        });
+        let t = e.add_track(TrackKind::Instrument, "", None).unwrap();
+        let a = e.add_midi_clip(t, 0, 8 * Q, "").unwrap();
+        let b = e.add_midi_clip(t, 4 * Q, 8 * Q, "").unwrap();
+        let note = |start, length, key| NewNote {
+            hold: Default::default(),
+            start,
+            length,
+            key,
+            velocity: 100,
+        };
+        e.add_notes(e.project().clip(a).unwrap().source, &[note(0, 5 * Q, 60)])
+            .unwrap();
+        e.add_notes(e.project().clip(b).unwrap().source, &[note(0, Q, 60)])
+            .unwrap();
+        e.trim_right(&[(a, 4 * Q)]).unwrap();
+
+        let attacks = |e: &Editor| {
+            let song = export(e.project(), &[a, b]).unwrap();
+            song.tracks[0]
+                .notes
+                .iter()
+                .filter(|n| n.key == 60)
+                .map(|n| (n.start, n.end))
+                .collect::<Vec<_>>()
+        };
+        let before = attacks(&e);
+        e.record_midi_takes(
+            t,
+            Some(b),
+            &[NewMidiTake {
+                start: 6 * Q,
+                end: 7 * Q,
+                notes: vec![note(6 * Q, Q, 70)],
+                ..Default::default()
+            }],
+            Some(0),
+        )
+        .unwrap();
+        assert_eq!(attacks(&e), before);
+    }
+
+    #[test]
     fn selection_plays_trimmed_transposed_repeats_with_controller_state() {
         let mut r = Rig::new("Mo");
         let (track, _) = r.add_instrument("Keys");
@@ -1014,16 +1060,8 @@ mod tests {
                 e.add_controls(
                     source,
                     &[
-                        NewControl {
-                            tick: 1,
-                            kind: ControlKind::Controller(11),
-                            amount: 1.0,
-                        },
-                        NewControl {
-                            tick: 1,
-                            kind: ControlKind::Controller(64),
-                            amount: 1.0,
-                        },
+                        NewControl::new(1, ControlKind::Controller(11), 1.0),
+                        NewControl::new(1, ControlKind::Controller(64), 1.0),
                     ],
                 )?;
                 e.set_signature(4 * Q, TimeSignature::new(3, 4))?;
@@ -1037,6 +1075,7 @@ mod tests {
                 let notes = e.add_notes(
                     source,
                     &[NewNote {
+                        hold: Default::default(),
                         start: 0,
                         length: 3 * Q,
                         key: 60,
@@ -1047,12 +1086,9 @@ mod tests {
                 e.add_controls(
                     source,
                     &[
+                        NewControl::new(0, ControlKind::Controller(7), 0.5),
                         NewControl {
-                            tick: 0,
-                            kind: ControlKind::Controller(7),
-                            amount: 0.5,
-                        },
-                        NewControl {
+                            hold: Default::default(),
                             tick: Q,
                             kind: ControlKind::Parameter {
                                 plugin: moss_project_model::PluginKey::Vst3([1; 16]),
@@ -1060,6 +1096,7 @@ mod tests {
                                 parameter: 1,
                             },
                             amount: 1.0,
+                            bend: Default::default(),
                         },
                     ],
                 )?;
@@ -1070,7 +1107,7 @@ mod tests {
             .unwrap();
         let path = r.folder().join("selected.mid");
         r.export_midi_file_with_notice(&[clip], &path).unwrap();
-        assert!(r.tick().notices.join(" ").contains("parameter automation"));
+        assert!(texts(&r.tick()).join(" ").contains("parameter automation"));
         let song = midi_file::read(&path).unwrap();
         assert_eq!(song.division, 960);
         assert_eq!(song.signatures, [(0, 3, 2), (2880, 5, 3)]);

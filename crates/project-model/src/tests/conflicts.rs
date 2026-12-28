@@ -1,13 +1,15 @@
 //! Two or three people do the same, or what cannot be put together, before they have seen
 //! each other's work. See docs/en/development/project-model.md, “When two people edit at once”.
 
+mod nothing_is_lost;
+
 use super::project_folder::Scratch;
 use super::*;
 use crate::demo::SplitMix64;
 use crate::{
-    Agent, Automated, Bpm, Chord, ClipTarget, ControlKind, EditConflict, EditError, HistoryEntry,
-    KeySignature, Loop, NewControl, NewTake, NewTakes, NoteId, Outcome, SongSectionId, Stroke,
-    TimeSignature, UndoScope,
+    Agent, Automated, Bend, Bpm, Chord, ClipTarget, ControlKind, EditConflict, EditError,
+    HistoryEntry, KeySignature, Loop, NewControl, NewTake, NewTakes, NoteId, Outcome,
+    SongSectionId, Stroke, TimeSignature, UndoScope,
 };
 
 /// Runs a test with the changes of the first or of the last person winning, and with the
@@ -554,6 +556,76 @@ fn two_comps_at_once_are_the_same_on_all_locked_microphones() {
             assert!(first.iter().any(|part| part.2 == 1), "{first:?}");
             assert_eq!(comp_of(e, clips[1]), first);
             assert_eq!(comp_of(e, clips[2]), first);
+        }
+    });
+}
+
+#[test]
+fn a_merged_comp_and_a_new_choice_do_not_mix() {
+    for paint in [false, true] {
+        every_way(2, |band, way| {
+            let clip = microphones(&mut band.editors[0])[0];
+            let e = &mut band.editors[0];
+            let track = e.project().clip(clip).unwrap().track;
+            let folder = e.project().takes_of(e.project().clip(clip).unwrap());
+            let take = folder.unwrap().takes[0].id;
+            let part = |start| Stroke {
+                start,
+                end: start + BEAT,
+                take: Some(take),
+            };
+            e.comp(clip, &[part(BAR)]).unwrap();
+            way.part(band);
+            let new = NewRecording {
+                file: hash(9),
+                frames: 192_001,
+                beat_zero: 0,
+                bpm: None,
+                follow_tempo: false,
+            };
+            band.editors[0]
+                .replace_with_recording(&[clip], new, 2 * BAR, "Comp")
+                .unwrap();
+            let e = &mut band.editors[1];
+            if paint {
+                e.comp(clip, &[part(BEAT)]).unwrap();
+            } else {
+                e.choose_take(clip, crate::Choice::Take(take)).unwrap();
+            }
+            let winner = &band.editors[way.order[0]];
+            let expected = heard(winner, track);
+            way.settle(band);
+            for e in &band.editors {
+                assert_eq!(heard(e, track), expected);
+            }
+        });
+    }
+}
+
+#[test]
+fn of_two_joins_into_a_new_recording_the_first_one_stays() {
+    every_way(2, |band, way| {
+        let clip = microphones(&mut band.editors[0])[0];
+        let e = &mut band.editors[0];
+        let track = e.project().clip(clip).unwrap().track;
+        let right = e.split_clips(&[clip], BAR).unwrap()[0];
+        way.part(band);
+        for (i, e) in band.editors.iter_mut().enumerate() {
+            let new = NewRecording {
+                file: hash(9 + i as u8),
+                frames: 192_001,
+                beat_zero: 0,
+                bpm: None,
+                follow_tempo: false,
+            };
+            e.replace_with_recording(&[clip, right], new, 2 * BAR, "Voice")
+                .unwrap();
+        }
+        let expected = heard(&band.editors[way.order[0]], track);
+        way.settle(band);
+        for e in &band.editors {
+            assert_eq!(heard(e, track), expected);
+            assert_eq!(e.project().clips_on(track).count(), 1);
         }
     });
 }
@@ -1695,11 +1767,7 @@ fn edits_of_notes_are_in_the_region_that_somebody_else_has_joined() {
             let song = song(&mut band.editors[0]);
             let e = &mut band.editors[0];
             let source = e.project().clip(song.clips[1]).unwrap().source;
-            let bend = |tick, amount| NewControl {
-                tick,
-                kind: ControlKind::PitchBend,
-                amount,
-            };
+            let bend = |tick, amount| NewControl::new(tick, ControlKind::PitchBend, amount);
             e.add_controls(source, &[bend(0, 0.5), bend(BAR, 0.0)])
                 .unwrap();
             way.part(band);
@@ -2012,6 +2080,112 @@ fn edits_that_cannot_be_made_again_are_lost_and_their_author_is_told() {
                 "{text}"
             );
             assert_eq!(heard(&band.editors[0], song.track), expected);
+        });
+    }
+}
+
+/// The loop of a region of its own, which plays its two bars two and a half times.
+fn looped_song(band: &mut Band) -> (TrackId, ClipId) {
+    let song = song(&mut band.editors[0]);
+    let clip = song.clips[3];
+    let end = 3 * PART + 6 * BAR;
+    band.editors[0]
+        .loop_clips(&[clip], Loop::Until(end))
+        .unwrap();
+    (song.track, clip)
+}
+
+#[test]
+fn an_edit_of_notes_in_a_loop_that_somebody_else_joins_is_in_every_repetition() {
+    for case in 0..5 {
+        every_way(2, |band, way| {
+            let (track, clip) = looped_song(band);
+            way.part(band);
+            let [anna, ben] = band.editors.as_mut_slice() else {
+                unreachable!()
+            };
+            let source = anna.project().clip(clip).unwrap().source;
+            let first = anna.project().notes(source)[0].id;
+            match case {
+                0 => drop(anna.add_notes(source, &[note(BEAT, BEAT, 99)]).unwrap()),
+                // Over the end of the pass.
+                1 => drop(anna.add_notes(source, &[note(BAR, 2 * BAR, 99)]).unwrap()),
+                2 => anna.delete_notes(source, &[first]).unwrap(),
+                3 => anna.set_velocity(source, &[first], 5).unwrap(),
+                _ => {
+                    let bend = NewControl::new(BEAT, ControlKind::PitchBend, 0.5);
+                    drop(anna.add_controls(source, &[bend]).unwrap());
+                }
+            }
+            let expected = anna.project().performance(track);
+            assert_ne!(expected, ben.project().performance(track));
+            ben.join_clips(&[clip]).unwrap();
+            let told = way.settle(band);
+            assert!(told.iter().all(Vec::is_empty), "case {case}: {told:?}");
+            let heard = band.editors[0].project().performance(track);
+            assert_eq!(heard, expected, "case {case}");
+            assert_eq!(regions(&band.editors[0]).len(), 4);
+        });
+    }
+}
+
+#[test]
+fn who_changes_a_loop_that_somebody_else_joins_is_told() {
+    for looped in [Loop::Off, Loop::UntilNext, Loop::Until(5 * PART)] {
+        every_way(2, |band, way| {
+            let (track, clip) = looped_song(band);
+            way.part(band);
+            let before = heard(&band.editors[0], track);
+            band.editors[0].loop_clips(&[clip], looped).unwrap();
+            band.editors[1].join_clips(&[clip]).unwrap();
+            let told = way.settle(band);
+            assert_eq!(heard(&band.editors[0], track), before);
+            assert!(told[1].is_empty(), "{told:?}");
+            assert_eq!(outcomes(&told[0]), [Outcome::Lost], "{told:?}");
+            assert!(told[0][0].text.contains("Join Regions"), "{told:?}");
+        });
+    }
+}
+
+#[test]
+fn a_loop_that_both_have_joined_is_one_region() {
+    every_way(2, |band, way| {
+        let (track, clip) = looped_song(band);
+        way.part(band);
+        let before = heard(&band.editors[0], track);
+        for e in &mut band.editors {
+            e.join_clips(&[clip]).unwrap();
+        }
+        let told = way.settle(band);
+        assert!(told.iter().all(Vec::is_empty), "{told:?}");
+        assert_eq!(regions(&band.editors[0]).len(), 4);
+        assert_eq!(heard(&band.editors[0], track), before);
+    });
+}
+
+/// Anna has also moved the end of the loop or of its passes.
+#[test]
+fn of_two_joins_of_a_loop_with_other_ends_the_first_one_stands() {
+    for is_longer in [true, false] {
+        every_way(2, |band, way| {
+            let (track, clip) = looped_song(band);
+            way.part(band);
+            let anna = &mut band.editors[0];
+            match is_longer {
+                true => anna.loop_clips(&[clip], Loop::Until(3 * PART + 8 * BAR)),
+                false => anna.trim_right(&[(clip, 3 * PART + 2 * BAR)]),
+            }
+            .unwrap();
+            for e in &mut band.editors {
+                e.join_clips(&[clip]).unwrap();
+            }
+            let (first, last) = (way.order[0], way.order[1]);
+            let expected = heard(&band.editors[first], track);
+            let told = way.settle(band);
+            assert_eq!(heard(&band.editors[0], track), expected);
+            assert!(told[first].is_empty(), "{told:?}");
+            let outcomes = outcomes(&told[last]);
+            assert!(outcomes.contains(&Outcome::TakenBack), "{told:?}");
         });
     }
 }
@@ -3493,13 +3667,20 @@ fn a_later_split_by_an_older_moss_is_reported_to_the_joiner() {
 #[test]
 fn overlapping_rides_stand_or_go_as_one_write() {
     // Anna writes bars 2 to 4. The point behind her ride is where one at 4 begins.
-    for start in [2, 3, 4, 6] {
+    for (start, is_bent) in [2, 3, 4, 6].map(|bar| [(bar, false), (bar, true)]).concat() {
         every_way(2, |band, way| {
             let e = &mut band.editors[0];
             let track = e.audio_track();
             let bus = e.add_track(TrackKind::Bus, "Room", None).unwrap();
             let send = e.add_send(track, bus).unwrap();
             let lanes = [Automated::Volume(track), Automated::Level(send)];
+            // Both rides cut one line then, and both bend what is left of it.
+            let line = [(0, -40., 0.75), (10 * BAR, 0., 0.)];
+            let line = line.map(|(tick, db, bend)| (tick, db, Bend::new(bend).unwrap()));
+            for of in lanes.into_iter().filter(|_| is_bent) {
+                e.add_course(of, &line).unwrap();
+            }
+            let before = lanes.map(|of| e.project().points(of));
             way.part(band);
             for (i, e) in band.editors.iter_mut().enumerate() {
                 let a = [2, start][i] * BAR;
@@ -3545,9 +3726,129 @@ fn overlapping_rides_stand_or_go_as_one_write() {
                 }
             }
             band.editors[winner].undo(UndoScope::Edits).unwrap();
-            assert!(band.editors[winner].project().points(lanes[0]).is_empty());
+            let project = band.editors[winner].project();
+            assert_eq!(lanes.map(|of| project.points(of)), before);
         });
     }
+}
+
+/// A region from bar 1 to 5 with a ride under it, and where both go: to bar 7.
+fn region_with_a_ride(e: &mut Editor) -> (ClipTarget, Automated) {
+    let (track, clip) = region(e, 0);
+    e.move_clips(&[ClipTarget {
+        clip,
+        track,
+        start: BAR,
+    }])
+    .unwrap();
+    let of = Automated::Volume(track);
+    let end = e.span(clip).1;
+    e.add_points(of, &[(BAR, -12.), (BAR + BEAT, -3.), (end, -12.)])
+        .unwrap();
+    let start = 7 * BAR;
+    (ClipTarget { clip, track, start }, of)
+}
+
+fn move_with_automation(e: &mut Editor, target: ClipTarget) {
+    let mode = crate::DragMode::Overlap;
+    e.drag_regions_with_automation(&[target], false, false, mode, &|_, _| None)
+        .unwrap();
+}
+
+#[test]
+fn a_ride_at_the_same_place_crosses_a_move_with_automation_whole() {
+    // Under the old place, under the new one, and at neither.
+    for (bar, fits) in [(1, false), (7, false), (13, true)] {
+        every_way(2, |band, way| {
+            let (target, of) = region_with_a_ride(&mut band.editors[0]);
+            let from = band.editors[0].span(target.clip).0;
+            way.part(band);
+            move_with_automation(&mut band.editors[0], target);
+            band.editors[1]
+                .write_automation(
+                    of,
+                    bar * BAR..bar * BAR + BEAT,
+                    &[(bar * BAR, -30.), (bar * BAR + BEAT - 1, -30.)],
+                    0.,
+                )
+                .unwrap();
+            let winner = way.order[0];
+            let expected = band.editors[winner].project().points(of);
+            let told = way.settle(band);
+            assert!(told[winner].is_empty(), "{told:?}");
+            if fits {
+                assert!(told[1 - winner].is_empty(), "{told:?}");
+            } else {
+                assert_eq!(told[1 - winner][0].outcome, Outcome::TakenBack);
+            }
+            for e in &band.editors {
+                let moved = fits || winner == 0;
+                let start = if moved { target.start } else { from };
+                assert_eq!(e.span(target.clip).0, start);
+                if fits {
+                    let curve = e.project().curve(of).unwrap();
+                    assert_eq!(curve.at((7 * BAR + BEAT) as f64), -3.);
+                    assert_eq!(curve.at((13 * BAR) as f64), -30.);
+                } else {
+                    assert_eq!(e.project().points(of), expected);
+                }
+            }
+        });
+    }
+}
+
+#[test]
+fn two_moves_over_a_straight_line_leave_one_ride_with_the_region() {
+    every_way(2, |band, way| {
+        let e = &mut band.editors[0];
+        let track = e.synth_track("Keys");
+        let clip = e.add_midi_clip(track, 10, 10, "").unwrap();
+        let of = Automated::Pan(track);
+        e.add_points(of, &[(0, -1.), (15, 0.), (30, 1.), (80, 1.)])
+            .unwrap();
+        way.part(band);
+        let starts = [40, 60];
+        for (e, start) in band.editors.iter_mut().zip(starts) {
+            move_with_automation(e, ClipTarget { clip, track, start });
+        }
+        let winner = way.order[0];
+        let told = way.settle(band);
+        for e in &band.editors {
+            assert_eq!(e.span(clip).0, starts[winner]);
+            let curve = e.project().curve(of).unwrap();
+            assert_eq!(curve.at((starts[winner] + 5) as f64), 0.);
+            assert_eq!(curve.at((starts[1 - winner] + 5) as f64), 1.);
+        }
+        assert!(told[winner].is_empty(), "{told:?}");
+        assert_eq!(outcomes(&told[1 - winner]), [Outcome::TakenBack]);
+    });
+}
+
+#[test]
+fn a_value_changed_under_a_region_goes_along_with_its_move() {
+    every_way(2, |band, way| {
+        let (target, of) = region_with_a_ride(&mut band.editors[0]);
+        let point = band.editors[0].project().points(of)[1];
+        way.part(band);
+        move_with_automation(&mut band.editors[0], target);
+        band.editors[1]
+            .change_points(
+                of,
+                &[crate::Point {
+                    value: -6.,
+                    ..point
+                }],
+                "Change Point",
+            )
+            .unwrap();
+        let told = way.settle(band);
+        assert!(told.iter().all(Vec::is_empty), "{told:?}");
+        for e in &band.editors {
+            let points = e.project().points(of);
+            let moved = points.iter().find(|p| p.id == point.id).unwrap();
+            assert_eq!((moved.tick, moved.value), (point.tick + 6 * BAR, -6.));
+        }
+    });
 }
 
 #[test]
@@ -3556,7 +3857,8 @@ fn what_is_held_cut_cleared_or_pasted_crosses_a_ride_like_another_one() {
     let writes: [(Ticks, Write); 4] = [
         // It is heard up to the next point, which is at bar 7.
         (6, |e, of| {
-            e.write_automation_holding(of, 3 * BAR..5 * BAR, &[(3 * BAR, -12.)], -7.)
+            let point = (3 * BAR, -12., Bend::STRAIGHT);
+            e.write_lines(of, 3 * BAR..5 * BAR, &[point], -7., true)
         }),
         (3, |e, of| {
             e.delete_automation_range(of, BAR..4 * BAR, -7.).map(drop)

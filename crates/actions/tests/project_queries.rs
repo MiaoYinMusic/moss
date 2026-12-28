@@ -4,6 +4,7 @@
 mod support;
 use moss_actions::{ActionRunner, Outcome, Pointing, Request};
 use moss_project_model::Automated;
+use moss_project_session::computer;
 use serde_json::{Value, json};
 use support::Rig;
 
@@ -376,65 +377,37 @@ fn look_and_read_explain_slots_that_need_a_newer_moss() {
     }
 }
 
-fn local_action_descriptions() -> Vec<(&'static str, String)> {
-    ["solo_tracks", "arm_tracks", "set_track_inputs"]
-        .into_iter()
-        .map(|name| (name, moss_actions::find(name)[0].about().to_owned()))
-        .collect()
-}
-
-#[cfg(target_os = "linux")]
+/// Agents read these, on a Mac word for word as before.
 #[test]
-fn local_actions_describe_this_computer() {
-    let described = local_action_descriptions();
-
+fn local_actions_name_this_computer() {
+    let about = |name| moss_actions::find(name)[0].about();
     assert_eq!(
-        described,
-        [
-            (
-                "solo_tracks",
-                "Solo tracks on this computer only. Send alone. Omit tracks with on:false to clear all solos.\nA single-track measure ignores solo. Measuring the mix follows solo."
-                    .to_owned()
-            ),
-            (
-                "arm_tracks",
-                "Arm or disarm tracks on this computer. Send alone. Does not start recording.".to_owned()
-            ),
-            (
-                "set_track_inputs",
-                "Assign consecutive audio inputs in track order on this computer. Send alone."
-                    .to_owned()
-            ),
-        ]
+        about("solo_tracks"),
+        concat!(
+            "Solo tracks on this ",
+            computer!(),
+            " only. Send alone. Omit tracks with on:false to clear all solos.\n\
+             A single-track measure ignores solo. Measuring the mix follows solo."
+        )
+    );
+    assert_eq!(
+        about("arm_tracks"),
+        concat!(
+            "Arm or disarm tracks on this ",
+            computer!(),
+            ". Send alone or at the end of a request. Does not start\nrecording."
+        )
+    );
+    assert_eq!(
+        about("set_track_inputs"),
+        concat!(
+            "Assign consecutive audio inputs in track order on this ",
+            computer!(),
+            ". Send alone or at the end of\na request."
+        )
     );
 }
 
-#[cfg(target_os = "macos")]
-#[test]
-fn local_actions_describe_this_mac() {
-    let described = local_action_descriptions();
-
-    assert_eq!(
-        described,
-        [
-            (
-                "solo_tracks",
-                "Solo tracks on this Mac only. Send alone. Omit tracks with on:false to clear all solos.\nA single-track measure ignores solo. Measuring the mix follows solo."
-                    .to_owned()
-            ),
-            (
-                "arm_tracks",
-                "Arm or disarm tracks on this Mac. Send alone. Does not start recording.".to_owned()
-            ),
-            (
-                "set_track_inputs",
-                "Assign consecutive audio inputs in track order on this Mac. Send alone.".to_owned()
-            ),
-        ]
-    );
-}
-
-#[cfg(target_os = "linux")]
 #[test]
 fn knobs_of_a_plug_in_that_is_not_installed_name_this_computer() {
     let (mut d, mut s) = (ActionRunner::new("Reader"), Rig::new("Anna"));
@@ -454,5 +427,30 @@ fn knobs_of_a_plug_in_that_is_not_installed_name_this_computer() {
 
     let gain = &found["items"][0];
     assert_eq!(gain["name"], "Fake Gain", "{found}");
-    assert_eq!(gain["unknown"], "It is not installed on this computer.");
+    let expected = concat!("It is not installed on this ", computer!(), ".");
+    assert_eq!(gain["unknown"], expected);
+}
+
+#[test]
+fn a_strip_tells_which_plugins_take_and_send_notes() {
+    let (mut d, mut s) = start();
+    let track = s.project().tracks_in_order()[0].id;
+    let mut slots = Vec::new();
+    for ports in [[false, false], [true, false], [true, true]] {
+        s.plugins.note_ports.set(ports);
+        slots.push(s.insert_plugin(track, support::effect(), None).unwrap());
+        s.until("it runs", |s| {
+            slots
+                .iter()
+                .all(|slot| s.slot_state(*slot).status == moss_project_session::SlotStatus::Ready)
+        });
+    }
+    let strip = read(&mut d, &mut s, json!({"kind":"strip","track":"Keys"}));
+    let told: Vec<_> = { strip["plug_ins"].as_array().unwrap().iter() }
+        .map(|slot| (slot.get("takes_notes"), slot.get("sends_notes")))
+        .collect();
+    let yes = Some(&Value::Bool(true));
+    // The first one is the EQ of Moss.
+    let wanted = [(None, None), (None, None), (yes, None), (yes, yes)];
+    assert_eq!(told, wanted);
 }

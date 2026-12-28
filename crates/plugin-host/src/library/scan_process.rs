@@ -6,9 +6,6 @@
 //! the child itself.
 
 use std::io::{self, Read, Write};
-use std::os::fd::OwnedFd;
-use std::os::unix::net::UnixStream;
-use std::os::unix::process::parent_id;
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -26,10 +23,15 @@ const LAUNCHD: u32 = 1;
 /// Chatter without a line break is discarded beyond this many bytes.
 const MAX_LINE: usize = 1 << 20;
 
+#[cfg(windows)]
+pub fn exit_with_parent() {}
+
 /// In the child: ends this process soon after the parent is gone. Call it before
 /// loading a plugin. If the app quits or crashes during a scan, nobody is left
 /// to enforce the timeout, and a plugin that hangs would stay behind for good.
+#[cfg(unix)]
 pub fn exit_with_parent() {
+    use std::os::unix::process::parent_id;
     unsafe extern "C" {
         fn _exit(status: i32) -> !;
     }
@@ -77,15 +79,13 @@ pub fn run_with_stderr(
     // A socket pair rather than a pipe, because it supports read timeouts.
     // Waiting for end-of-file would not do: a helper process started by a plugin
     // can keep the other end open forever.
-    let (mut reader, writer) = UnixStream::pair()?;
+    let (mut reader, writer) = crate::process::socket_pair()?;
     reader.set_read_timeout(Some(POLL_INTERVAL))?;
-    let mut child = command
+    command
         .stdin(Stdio::null())
-        .stdout(OwnedFd::from(writer))
-        .stderr(stderr)
-        .spawn()?;
-    // `command` still owns our copy of the child's end.
-    drop(command);
+        .stdout(crate::process::as_stdio(writer))
+        .stderr(stderr);
+    let mut child = crate::process::spawn(command)?;
 
     let deadline = Instant::now() + timeout;
     let mut lines = LineReader::default();

@@ -21,6 +21,7 @@ fn chain(stages: Vec<Stage>) -> MidiChain {
 }
 fn note(start: Ticks, end: Ticks, key: u8, velocity: u8) -> PlayNote {
     PlayNote {
+        hold: Default::default(),
         start,
         end,
         key,
@@ -96,6 +97,7 @@ fn chord_then_arp_obeys_pedal_bar_lines_and_order() {
     let mut m = music(vec![note(0, 100, 60, 100)]);
     m.controls = [(0, 1.), (Q, 0.)]
         .map(|(tick, amount)| PlayControl {
+            hold: Default::default(),
             tick,
             amount,
             kind: ControlKind::Controller(64),

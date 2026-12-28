@@ -10,28 +10,37 @@ use gpui::{
     Stateful, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px,
     relative, size,
 };
-use moss_midi_input::{InputId, InputInfo, Message, MidiInput};
+use moss_midi_input::{InputId, InputInfo, Message};
 use moss_project_model::InputChannels;
 use moss_project_session::SavedServer;
+use moss_ui_kit::words::{self, Text};
 
-const LINK_HINT: &str = "Copy Link is for people you trust. Anyone with the link can open the \
-    listed projects of that server and share new ones on it.";
+const LINK_HINT: Text = n!(
+    "Copy Link is for people you trust. Anyone with the link can open the listed projects of that \
+     server and share new ones on it."
+);
 /// Short, and for everybody. It leads to the long one for a Linux server.
 const SERVER_GUIDE: &str = "docs/en/guide/sharing-server.md";
 const LINUX_GUIDE: &str = "docs/en/guide/linux.md";
 const REALTIME_SECTION: &str = "real-time-audio-priority";
-const REALTIME_NOTE: &str = "Moss did not get real-time priority for audio in this project, so \
-    sound may drop out when the computer is busy.";
+const REALTIME_NOTE: Text = n!(
+    "Moss did not get real-time priority for audio in this project, so sound may drop out when \
+     the computer is busy."
+);
 
+use crate::commands::{Command, ToggleMusicalTyping};
 use crate::macos::{self, MicrophoneAccess};
+use crate::musical_typing;
 use crate::piano_roll::key_name;
 use crate::settings::plugins_tab::PluginsTab;
-use crate::settings::{AudioSettings, BUFFER_SIZES, COLORS, DELAYS, Settings};
+use crate::settings::{
+    AudioSettings, BUFFER_SIZES, COLORS, DELAYS, MoveAutomation, Settings, input_name,
+};
 use crate::widgets::icons::{Icon, icon};
 use crate::widgets::text_field::{TextField, TextFieldEvent};
-use crate::{widgets, widgets::theme};
+use crate::{application, updates, widgets, widgets::theme};
 
-const WIDTH: f32 = 640.0;
+const WIDTH: f32 = 720.0;
 /// Two rows. More inputs than that are reached by scrolling.
 const INPUT_METERS: f32 = 72.0;
 
@@ -52,7 +61,7 @@ pub trait Devices {
         None
     }
 
-    fn read_listening(&self, _settings: &mut Settings, _: &App) {}
+    fn read_live(&self, _settings: &mut Settings, _: &App) {}
 
     fn apply_settings(&self, _settings: &Settings, _: &mut App) -> Result<(), String> {
         Ok(())
@@ -84,57 +93,6 @@ pub trait Devices {
     fn set_midi_disabled(&self, ids: &[InputId]);
 }
 
-pub struct SystemDevices {
-    pub midi: Option<Rc<MidiInput>>,
-}
-
-impl Devices for SystemDevices {
-    // Connect the engine here when it can switch devices while playing.
-    fn outputs(&self) -> Vec<DeviceInfo> {
-        Vec::new()
-    }
-
-    fn inputs(&self) -> Vec<DeviceInfo> {
-        Vec::new()
-    }
-
-    fn output_latency_ms(&self, _: &App) -> Option<f64> {
-        None
-    }
-
-    fn apply_audio(&self, _: &AudioSettings, _: &mut App) -> Result<(), String> {
-        Err("Audio device switching is unavailable in this build.".into())
-    }
-
-    fn test_input(&self, on: bool, _: &mut App) -> Result<(), String> {
-        if on {
-            Err("Input testing is unavailable in this build.".into())
-        } else {
-            Ok(())
-        }
-    }
-
-    fn input_levels(&self, _: &App) -> Vec<f32> {
-        Vec::new()
-    }
-
-    fn microphone(&self) -> MicrophoneAccess {
-        macos::microphone()
-    }
-
-    fn midi_inputs(&self) -> Vec<InputInfo> {
-        self.midi
-            .as_ref()
-            .map_or_else(Vec::new, |midi| midi.inputs())
-    }
-
-    fn set_midi_disabled(&self, ids: &[InputId]) {
-        if let Some(midi) = &self.midi {
-            midi.set_disabled(ids);
-        }
-    }
-}
-
 struct Preferences {
     folder: Option<PathBuf>,
     current: Entity<Settings>,
@@ -153,16 +111,21 @@ pub fn install(folder: PathBuf, devices: Rc<dyn Devices>, cx: &mut App) -> Entit
         Err(e) => (
             Settings::default(),
             None,
-            Some(format!(
-                "Cannot read settings. Check permissions on {} and restart Moss. {e}",
-                folder.display()
+            Some(t!(
+                "Cannot read settings. Check permissions on {folder} and restart Moss. {error}",
+                folder = folder.display(),
+                error = e
             )),
         ),
     };
     devices.set_midi_disabled(&disabled_ids(&settings));
     let message = match devices.apply_settings(&settings, cx) {
         Ok(()) => message,
-        Err(error) => Some(format!("{} {error}", message.unwrap_or_default())),
+        Err(error) => Some(format!(
+            "{} {}",
+            message.unwrap_or_default(),
+            words::say(&error)
+        )),
     };
     let current = cx.new(|_| settings);
     cx.set_global(Preferences {
@@ -175,13 +138,20 @@ pub fn install(folder: PathBuf, devices: Rc<dyn Devices>, cx: &mut App) -> Entit
     current
 }
 
-/// Applies a change at once and keeps it. Also for commands outside of this window.
+pub(crate) fn move_automation(cx: &App) -> MoveAutomation {
+    cx.try_global::<Preferences>()
+        .map(|prefs| prefs.current.read(cx).move_automation)
+        .unwrap_or_default()
+}
+
+/// Applies a change at once and keeps it. Also for commands outside of this window. The error is
+/// in English, for [`say`](words::say).
 pub fn change_settings(cx: &mut App, change: impl FnOnce(&mut Settings)) -> Result<(), String> {
     let prefs = cx.global::<Preferences>();
     let (devices, current) = (prefs.devices.clone(), prefs.current.clone());
     let mut next = current.read(cx).clone();
-    // The last click in People may be newer than the last tick.
-    devices.read_listening(&mut next, cx);
+    // The last click in People, or an agent, may be newer than the last tick.
+    devices.read_live(&mut next, cx);
     change(&mut next);
     devices.apply_settings(&next, cx)?;
     current.update(cx, |settings, cx| {
@@ -191,33 +161,41 @@ pub fn change_settings(cx: &mut App, change: impl FnOnce(&mut Settings)) -> Resu
     save_settings(cx)
 }
 
+/// Whether the New Track window shows its Details.
+pub fn shows_new_track_details(cx: &App) -> bool {
+    let prefs = cx.try_global::<Preferences>();
+    prefs.is_some_and(|prefs| prefs.current.read(cx).new_track_details)
+}
+
+/// The error is in English, too.
 pub fn save_settings(cx: &App) -> Result<(), String> {
     let prefs = cx.global::<Preferences>();
     let Some(folder) = &prefs.folder else {
         return Ok(());
     };
     prefs.current.read(cx).save(folder).map_err(|e| {
-        format!(
-            "Cannot save settings. Check permissions on {}. {e}",
-            folder.display()
+        n!(
+            "Cannot save settings. Check permissions on {folder}. {error}",
+            folder = folder.display(),
+            error = e
         )
     })
 }
 
-/// What is chosen for calls in the project's window. Returns whether it is new, and then
-/// [`save_settings`] has to follow.
-pub fn keep_call_settings(cx: &mut App, preferences: &moss_project_session::Preferences) -> bool {
+/// What is chosen for calls in the project's window, and for recordings and the keyboard
+/// transpose by an agent. Returns whether it is new, and then [`save_settings`] has to follow.
+pub fn keep_live_settings(cx: &mut App, preferences: &moss_project_session::Preferences) -> bool {
     let Some(current) = cx.try_global::<Preferences>().map(|it| it.current.clone()) else {
         return false;
     };
-    let settings = current.read(cx);
-    if (settings.hears_call, &settings.voice_volumes)
-        == (preferences.hears_call, &preferences.voice_volumes)
-    {
+    let mut next = current.read(cx).clone();
+    next.set_live(preferences);
+    if next == *current.read(cx) {
         return false;
     }
-    current.update(cx, |settings, _| {
-        settings.set_listening(preferences);
+    current.update(cx, |settings, cx| {
+        *settings = next;
+        cx.notify();
     });
     true
 }
@@ -270,7 +248,7 @@ fn open_tab(cx: &mut App, tab: Option<Tab>) {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, bounds, cx))),
         window_min_size: Some(bounds),
         titlebar: Some(TitlebarOptions {
-            title: Some("Settings".into()),
+            title: Some(t!("Settings").into()),
             ..Default::default()
         }),
         ..Default::default()
@@ -300,6 +278,7 @@ enum Tab {
     General,
     Audio,
     Midi,
+    Automation,
     Plugins,
     Agents,
     Sharing,
@@ -308,9 +287,10 @@ enum Tab {
 impl Tab {
     fn height(self) -> f32 {
         match self {
-            Self::General => 344.0,
+            Self::General => 432.0,
+            Self::Automation => 130.0,
             Self::Audio => 600.0,
-            Self::Midi => 328.0,
+            Self::Midi => 416.0,
             Self::Plugins => 504.0,
             Self::Agents => 464.,
             Self::Sharing => 472.,
@@ -368,6 +348,7 @@ impl SettingsWindow {
         .detach();
         let prefs = cx.global::<Preferences>();
         let current = prefs.current.clone();
+        cx.observe(&current, |_, _, cx| cx.notify()).detach();
         let name = current.read(cx).name.clone();
         let delay = current.read(cx).recording_delay.to_string();
         let name = cx.new(|cx| TextField::with_value(name, cx));
@@ -375,12 +356,12 @@ impl SettingsWindow {
         let profile = devices.profile();
         let unsaved = profile.is_some_and(|p| p.server_unsaved());
         let address = cx.new(|cx| {
-            let mut field = TextField::new("Server link or host:port", cx);
+            let mut field = TextField::new(t!("Server link or host:port"), cx);
             field.set_sensitive(true);
             field
         });
         let key = cx.new(|cx| {
-            let mut field = TextField::new("Optional", cx);
+            let mut field = TextField::new(t!("Optional"), cx);
             field.set_masked(true);
             field
         });
@@ -424,12 +405,10 @@ impl SettingsWindow {
             key,
             check: None,
             server_message: unsaved.then(|| {
-                concat!(
-                    "Settings not saved. Enter a server address or select This ",
-                    moss_project_session::computer!(Title),
-                    " only."
+                t!(
+                    "Settings not saved. Enter a server address or select This {computer} only.",
+                    computer = computer!(Title)
                 )
-                .into()
             }),
             plugins: cx.new(PluginsTab::new),
             tab: Tab::General,
@@ -451,7 +430,7 @@ impl SettingsWindow {
     }
 
     fn change(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Settings)) {
-        self.message = change_settings(cx, change).err();
+        self.message = (change_settings(cx, change).err()).map(|error| words::say(&error));
         cx.notify();
     }
 
@@ -504,7 +483,8 @@ impl SettingsWindow {
                 self.refresh(true, cx);
             }
             Err(error) => {
-                self.message = Some(format!("Kept the previous audio settings. {error}"));
+                let error = words::say(&error);
+                self.message = Some(t!("Kept the previous audio settings. {error}", error));
                 cx.notify();
             }
         }
@@ -535,7 +515,7 @@ impl SettingsWindow {
                 self.levels.clear();
                 self.message = None;
             }
-            Err(error) => self.message = Some(error),
+            Err(error) => self.message = Some(words::say(&error)),
         }
         self.access = self.devices.microphone();
         // The permission dialog may have completed during test_input.
@@ -570,7 +550,7 @@ impl SettingsWindow {
 
     fn refresh(&mut self, slow: bool, cx: &mut Context<Self>) {
         match self.tab {
-            Tab::General | Tab::Plugins | Tab::Sharing => {}
+            Tab::General | Tab::Automation | Tab::Plugins | Tab::Sharing => {}
             Tab::Agents => {
                 if slow {
                     cx.notify();
@@ -605,6 +585,7 @@ impl SettingsWindow {
         let latency = self.devices.output_latency_ms(cx);
         let roundtrip = self.devices.roundtrip_ms(cx);
         let problem = self.devices.output_problem(cx);
+        let problem = problem.map(|problem| words::say(&problem));
         let realtime_denied = self.devices.realtime_denied(cx);
         let access = self.devices.microphone();
         if outputs != self.outputs
@@ -676,28 +657,35 @@ impl SettingsWindow {
 
 /// A message of a keyboard, for somebody who looks whether it arrives.
 fn describe(message: Message) -> String {
-    let pedal = |name: &str, value: u8| {
-        let place = if value >= 64 { "down" } else { "up" };
-        format!("{name} {place} ({value})")
-    };
     match message {
-        Message::NoteOn { key, velocity } => format!("Note {} ({velocity})", key_name(key)),
-        Message::NoteOff { key, .. } => format!("Note {} up", key_name(key)),
-        Message::PolyPressure { key, pressure } => {
-            format!("Pressure on {} ({pressure})", key_name(key))
+        Message::NoteOn { key, velocity } => {
+            t!("Note {key} ({velocity})", key = key_name(key), velocity)
         }
-        Message::Control { controller, value } => match controller {
-            1 => format!("Modulation ({value})"),
-            7 => format!("Volume ({value})"),
-            11 => format!("Expression ({value})"),
-            64 => pedal("Sustain pedal", value),
-            66 => pedal("Sostenuto pedal", value),
-            67 => pedal("Soft pedal", value),
-            _ => format!("Controller {controller} ({value})"),
+        Message::NoteOff { key, .. } => t!("Note {key} up", key = key_name(key)),
+        Message::PolyPressure { key, pressure } => {
+            t!(
+                "Pressure on {key} ({pressure})",
+                key = key_name(key),
+                pressure
+            )
+        }
+        Message::Control { controller, value } => match (controller, value >= 64) {
+            (1, _) => t!("Modulation ({value})", value),
+            (7, _) => t!("Volume ({value})", value),
+            (11, _) => t!("Expression ({value})", value),
+            (64, true) => t!("Sustain pedal down ({value})", value),
+            (64, false) => t!("Sustain pedal up ({value})", value),
+            (66, true) => t!("Sostenuto pedal down ({value})", value),
+            (66, false) => t!("Sostenuto pedal up ({value})", value),
+            (67, true) => t!("Soft pedal down ({value})", value),
+            (67, false) => t!("Soft pedal up ({value})", value),
+            _ => t!("Controller {controller} ({value})", controller, value),
         },
-        Message::ProgramChange(number) => format!("Program {}", u16::from(number) + 1),
-        Message::ChannelPressure(value) => format!("Pressure ({value})"),
-        Message::PitchBend(value) => format!("Pitch bend ({value:+})"),
+        Message::ProgramChange(number) => {
+            t!("Program {number}", number = u16::from(number) + 1)
+        }
+        Message::ChannelPressure(value) => t!("Pressure ({value})", value),
+        Message::PitchBend(value) => t!("Pitch bend ({value})", value = format!("{value:+}")),
     }
 }
 
@@ -750,19 +738,19 @@ fn realtime_note() -> Stateful<Div> {
         .child(icon(Icon::Help, 14.0, theme::accent()))
         .child(widgets::text(
             "realtime-guide",
-            "How to allow real-time audio",
+            t!("How to allow real-time audio"),
         ))
-        .tooltip(widgets::tip("Opens the guide on GitHub"))
+        .tooltip(widgets::tip(t!("Opens the guide on GitHub")))
         .on_click(|_, _, cx| cx.open_url(&realtime_guide()));
     div()
         .id("realtime-note")
         .role(gpui::Role::Note)
-        .aria_label(REALTIME_NOTE)
+        .aria_label(REALTIME_NOTE.look_up())
         .flex()
         .flex_col()
         .items_start()
         .gap_1()
-        .child(hint(REALTIME_NOTE))
+        .child(hint(REALTIME_NOTE.look_up()))
         .child(guide)
 }
 
@@ -770,11 +758,18 @@ fn realtime_guide() -> String {
     format!("{}#{REALTIME_SECTION}", crate::updates::page(LINUX_GUIDE))
 }
 
+/// Elsewhere `midi_problem` says that there are none yet.
+const HAS_MIDI_INPUTS: bool = cfg!(target_os = "macos");
+
 fn no_midi_hint() -> String {
-    format!(
-        "Connect a MIDI keyboard and turn it on, or use your computer keyboard ({}).",
-        crate::commands::Command::of::<crate::commands::ToggleMusicalTyping>().key_hint()
-    )
+    let key = Command::of::<ToggleMusicalTyping>().key_hint();
+    match HAS_MIDI_INPUTS {
+        true => t!(
+            "Connect a MIDI keyboard and turn it on, or use your computer keyboard ({key}).",
+            key
+        ),
+        false => t!("Use your computer keyboard ({key}).", key),
+    }
 }
 
 impl SettingsWindow {
@@ -799,28 +794,67 @@ impl SettingsWindow {
                 .on_click(cx.listener(move |this, _, _, cx| this.change(cx, |s| s.color = Some(i))))
         });
         let updates = widgets::checkbox("updates", self.current.read(cx).update_by_itself)
-            .child("Update Moss automatically")
+            .child(t!("Update Moss automatically"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.change(cx, |s| s.update_by_itself = !s.update_by_itself);
             }));
-        section("My Info")
+        section(t!("My Info"))
             .child(
-                row("Name")
+                row(t!("Name" as my_info))
                     .mt_2()
                     .child(div().w(px(272.0)).child(self.name.clone())),
             )
-            .child(row("Color").child(div().flex().gap_2().children(colors)))
-            .child(row("").child(hint(
+            .child(row(t!("Color")).child(div().flex().gap_2().children(colors)))
+            .child(row("").child(hint(t!(
                 "Only people you share a project with see your name and color. \
-                 If you choose none, you get one that nobody else has.",
-            )))
-            .child(div().h_4())
-            .child(section("Updates"))
-            .child(row("").child(updates))
-            .child(row("").child(hint(format!(
-                "This is Moss {}. It changes to a new version when you quit.",
-                crate::updates::Version::current()
+                 If you choose none, you get one that nobody else has."
             ))))
+            .child(div().h_4())
+            .child(section(t!("Language")))
+            .child(self.language(cx))
+            .child(div().h_4())
+            .child(section(t!("Updates")))
+            .child(row("").child(updates))
+            .child(row("").child(hint(t!(
+                "This is Moss {version}. It changes to a new version when you quit.",
+                version = updates::Version::current()
+            ))))
+    }
+
+    /// The names of the languages stay as they are, so that everybody finds the way back.
+    fn language(&self, cx: &Context<Self>) -> Div {
+        let choice = self.current.read(cx).language.as_deref();
+        let next = words::chosen(choice);
+        let languages: Vec<_> = words::languages().collect();
+        let of_system = languages.iter().find(|(code, _)| *code == words::system());
+        let system = of_system.map(|(_, name)| t!("System ({language})", language = name));
+        let mut choices = vec![(None, system.unwrap_or_default())];
+        choices.extend((languages.iter()).map(|(code, name)| (Some(*code), (*name).to_owned())));
+        // Another Moss may know the code. This one goes with the computer then.
+        let selected = choice.filter(|it| *it == next).map(|_| next);
+        let menu = self.menu("language", choices, &selected, cx, |this, code, cx| {
+            let before = this.current.read(cx).language.clone();
+            this.change(cx, |s| s.language = code.map(str::to_owned));
+            // The next Moss reads the file, so without it there is nothing to promise.
+            if this.message.is_some() || cx.global::<Preferences>().folder.is_none() {
+                this.current.update(cx, |s, _| s.language = before);
+            }
+        });
+        let row = row("").child(div().w(px(272.0)).child(menu));
+        if next == words::running() {
+            return row;
+        }
+        match updates::can_restart(cx) {
+            true => row.child(
+                widgets::button("restart", t!("Restart"))
+                    .on_click(|_, _, cx| cx.defer(application::restart)),
+            ),
+            false => row.child(
+                widgets::text("language-later", t!("Counts from the next start of Moss."))
+                    .text_xs()
+                    .text_color(theme::text_dim()),
+            ),
+        }
     }
 
     fn menu<T: PartialEq + Clone + 'static>(
@@ -836,6 +870,7 @@ impl SettingsWindow {
             choices,
             selected,
             self.popup == Some(id),
+            None,
             cx.listener(move |this, choice: &Option<T>, window, cx| {
                 this.focus.focus(window, cx);
                 this.popup = if this.popup.is_some() { None } else { Some(id) };
@@ -850,14 +885,14 @@ impl SettingsWindow {
     fn device_row(&self, output: bool, cx: &Context<Self>) -> Div {
         let audio = &self.current.read(cx).audio;
         let (label, id, devices, selected) = if output {
-            ("Output Device", "output", &self.outputs, &audio.output)
+            (t!("Output Device"), "output", &self.outputs, &audio.output)
         } else {
-            ("Input Device", "input", &self.inputs, &audio.input)
+            (t!("Input Device"), "input", &self.inputs, &audio.input)
         };
         let default = devices.iter().find(|d| d.is_default);
         let system = default.map_or_else(
-            || "System Setting".into(),
-            |d| format!("System Setting ({})", d.name),
+            || t!("System Setting").into(),
+            |d| t!("System Setting ({name})", name = d.name),
         );
         let mut choices = vec![(None, system)];
         choices.extend(devices.iter().map(|d| (Some(d.id.clone()), d.name.clone())));
@@ -902,19 +937,19 @@ impl SettingsWindow {
                     .flex_col()
                     .items_start()
                     .gap_1()
-                    .child(hint(
-                        "Allow Moss in System Settings → Privacy & Security → Microphone.",
-                    ))
+                    .child(hint(t!(
+                        "Allow Moss in System Settings → Privacy & Security → Microphone."
+                    )))
                     .child(
-                        widgets::button("privacy", "Open System Settings…")
+                        widgets::button("privacy", t!("Open System Settings…"))
                             .on_click(|_, _, cx| cx.open_url(PRIVACY)),
                     ),
             );
         }
         let label = if self.testing {
-            "Stop Test"
+            t!("Stop Test")
         } else {
-            "Test Input"
+            t!("Test Input")
         };
         row("")
             .child(
@@ -990,7 +1025,7 @@ impl SettingsWindow {
 
     fn audio(&self, cx: &Context<Self>) -> Div {
         let settings = self.current.read(cx);
-        let sizes = BUFFER_SIZES.map(|n| (n, format!("{n} Samples"))).into();
+        let sizes = BUFFER_SIZES.map(|n| (n, t!("{n} Samples", n))).into();
         let buffer = self.menu(
             "buffer",
             sizes,
@@ -1006,7 +1041,7 @@ impl SettingsWindow {
         let inputs = single.into_iter().chain(pairs);
         let input = self.menu(
             "default-input",
-            inputs.map(|input| (input, input.to_string())).collect(),
+            inputs.map(|input| (input, input_name(input))).collect(),
             &settings.audio.default_input(),
             cx,
             |this, input, cx| {
@@ -1017,8 +1052,8 @@ impl SettingsWindow {
             },
         );
         let (single, pairs) = InputChannels::choices(self.input_channels(cx));
-        let mut calls = vec![(None, "Default Input".to_owned())];
-        calls.extend((single.into_iter().chain(pairs)).map(|it| (Some(it), it.to_string())));
+        let mut calls = vec![(None, t!("Default Input").to_owned())];
+        calls.extend((single.into_iter().chain(pairs)).map(|it| (Some(it), input_name(it))));
         let call_input = self.menu(
             "call-input",
             calls,
@@ -1026,7 +1061,7 @@ impl SettingsWindow {
             cx,
             |this, input, cx| this.change(cx, |s| s.call_input = input),
         );
-        let mut grids = vec![(None, "Off".into())];
+        let mut grids = vec![(None, t!("Off").into())];
         for n in [4, 8, 16, 32] {
             grids.push((
                 Some(moss_project_model::TICKS_PER_WHOLE / n),
@@ -1040,32 +1075,37 @@ impl SettingsWindow {
             cx,
             |this, grid, cx| this.change(cx, |s| s.input_quantize = grid),
         );
-        let bars = vec![(0, "Off".into()), (1, "1 Bar".into()), (2, "2 Bars".into())];
+        let bars = [0, 1, 2].map(|bars| match bars {
+            0 => (bars, t!("Off").into()),
+            _ => (bars, t!(bars, "{n} Bar" | "{n} Bars")),
+        });
         let count_in = self.menu(
             "count-in",
-            bars,
+            bars.into(),
             &settings.count_in_bars,
             cx,
             |this, n, cx| this.change(cx, |s| s.count_in_bars = n),
         );
         let monitoring = widgets::checkbox("software-monitoring", settings.software_monitoring)
-            .child("Software Monitoring")
+            .child(t!("Software Monitoring"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.change(cx, |s| s.software_monitoring = !s.software_monitoring);
             }));
         let trip = self.roundtrip.zip(self.latency).map(|(ms, output)| {
-            row("").child(hint(format!(
-                "Roundtrip {ms:.1} ms ({output:.1} ms output)"
+            row("").child(hint(t!(
+                "Roundtrip {total} ms ({output} ms output)",
+                total = format!("{ms:.1}"),
+                output = format!("{output:.1}")
             )))
         });
         let click = widgets::checkbox("metronome", settings.metronome_while_recording)
-            .child("Metronome while recording")
+            .child(t!("Metronome while recording"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.change(cx, |s| {
                     s.metronome_while_recording = !s.metronome_while_recording;
                 })
             }));
-        let delay = row("Recording Delay")
+        let delay = row(t!("Recording Delay"))
             .child(
                 div()
                     .w(px(88.0))
@@ -1083,30 +1123,30 @@ impl SettingsWindow {
                     }))
                     .child(self.delay.clone()),
             )
-            .child(hint("samples"))
+            .child(hint(t!("samples")))
             .when(self.delay.read(cx).is_wrong, |row| {
-                row.child(hint("Enter −5000 to 5000.").text_color(theme::alarm()))
+                row.child(hint(t!("Enter −5000 to 5000.")).text_color(theme::alarm()))
             });
         div()
             .flex()
             .flex_col()
             .gap_4()
             .child(
-                section("Devices")
+                section(t!("Devices"))
                     .child(self.device_row(true, cx))
                     .child(self.device_row(false, cx))
                     .child(self.input_test(cx))
                     .child(
-                        row("Default Input")
+                        row(t!("Default Input"))
                             .child(div().w(px(150.)).child(input))
-                            .child(hint("Tracks choose their own in the channel strip.")),
+                            .child(hint(t!("Tracks choose their own in the channel strip."))),
                     )
                     .child(
-                        row("Call Input")
+                        row(t!("Call Input"))
                             .child(div().w(px(150.)).child(call_input))
-                            .child(hint("Your voice, in shared projects.")),
+                            .child(hint(t!("Your voice, in shared projects."))),
                     )
-                    .child(row("I/O Buffer Size").child(div().w(px(150.0)).child(buffer)))
+                    .child(row(t!("I/O Buffer Size")).child(div().w(px(150.0)).child(buffer)))
                     .children(trip)
                     .child(row("").child(monitoring))
                     .when(self.realtime_denied, |section| {
@@ -1114,11 +1154,36 @@ impl SettingsWindow {
                     }),
             )
             .child(
-                section("Recording")
-                    .child(row("Count-in").child(div().w(px(150.0)).child(count_in)))
-                    .child(row("MIDI Quantize").child(div().w(px(150.)).child(quantize)))
+                section(t!("Recording"))
+                    .child(row(t!("Count-in")).child(div().w(px(150.0)).child(count_in)))
+                    .child(row(t!("MIDI Quantize")).child(div().w(px(150.)).child(quantize)))
                     .child(row("").child(click))
                     .child(delay),
+            )
+    }
+
+    fn automation(&self, cx: &Context<Self>) -> Div {
+        let selected = self.current.read(cx).move_automation;
+        let choices = MoveAutomation::ALL.map(|it| (it, it.label().look_up().to_owned()));
+        let menu = self.menu(
+            "move-automation",
+            choices.into(),
+            &selected,
+            cx,
+            |this, it, cx| this.change(cx, |s| s.move_automation = it),
+        );
+        div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .child(t!("Move track automation with regions"))
+            .child(
+                div()
+                    .id("automation-choice")
+                    .debug_selector(|| format!("move-automation-{}", selected.label().0))
+                    .w(px(150.))
+                    .child(menu),
             )
     }
 
@@ -1135,7 +1200,7 @@ impl SettingsWindow {
             let name = input.name.clone();
             let lit = input.online && self.flashes.contains_key(&id);
             let state = match input.last_message {
-                _ if !input.online => "Offline".into(),
+                _ if !input.online => t!("Offline").into(),
                 Some(message) => describe(message),
                 None => input.manufacturer.clone(),
             };
@@ -1157,28 +1222,44 @@ impl SettingsWindow {
                 );
             list = list.child(line);
             if let Some(error) = input.error {
-                list = list.child(hint(error.to_string()).text_color(theme::cycle()));
+                list = list.child(hint(words::say(&error.to_string())).text_color(theme::cycle()));
             }
         }
-        section("Inputs")
+        let transpose = musical_typing::transpose_control(
+            self.current.read(cx).keyboard_transpose,
+            cx.listener(|this, semitones: &i8, _, cx| {
+                this.change(cx, |s| s.keyboard_transpose = *semitones);
+            }),
+        );
+        let keyboard = section(t!("Keyboard"))
+            .child(row(t!("Keyboard Transpose")).child(transpose))
+            .child(row("").child(hint(t!(
+                "Moves what you play on MIDI keyboards and with Musical Typing. You hear and \
+                 record the new notes."
+            ))));
+        let inputs = section(t!("Inputs"))
             .children(
                 self.devices
                     .midi_problem()
-                    .map(|s| hint(s.to_owned()).text_color(theme::cycle())),
+                    .map(|s| hint(words::say(s)).text_color(theme::cycle())),
             )
             .child(list)
             .when(!self.midi.iter().any(|input| input.online), |section| {
-                section.child(
-                    div()
-                        .py_4()
-                        .debug_selector(|| "no-midi".into())
-                        .child(no_midi_hint()),
-                )
+                let none = div().py_4().debug_selector(|| "no-midi".into());
+                section.child(none.child(no_midi_hint()))
             })
-            .child(hint(
-                "New keyboards are used automatically. Press a key or a pedal to see whether it \
-                 arrives here.",
-            ))
+            .when(HAS_MIDI_INPUTS, |section| {
+                section.child(hint(t!(
+                    "New keyboards are used automatically. Press a key or a pedal to see whether \
+                     it arrives here."
+                )))
+            });
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(keyboard)
+            .child(inputs)
     }
 }
 
@@ -1186,12 +1267,13 @@ impl Render for SettingsWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tabs = widgets::tabs(
             &[
-                (Tab::General, "General"),
-                (Tab::Audio, "Audio"),
-                (Tab::Midi, "MIDI"),
-                (Tab::Plugins, "Plug-ins"),
-                (Tab::Agents, "Agents"),
-                (Tab::Sharing, "Sharing"),
+                (Tab::General, n!("General").0),
+                (Tab::Audio, n!("Audio").0),
+                (Tab::Midi, n!("MIDI").0),
+                (Tab::Automation, n!("Automation").0),
+                (Tab::Plugins, n!("Plug-ins").0),
+                (Tab::Agents, n!("Agents").0),
+                (Tab::Sharing, n!("Sharing").0),
             ],
             self.tab,
             cx.listener(|this, tab, window, cx| this.select(*tab, window, cx)),
@@ -1200,6 +1282,7 @@ impl Render for SettingsWindow {
             Tab::General => self.general(cx),
             Tab::Audio => self.audio(cx),
             Tab::Midi => self.midi(cx),
+            Tab::Automation => self.automation(cx),
             Tab::Plugins => div().child(self.plugins.clone()),
             Tab::Agents => self.agents(cx),
             Tab::Sharing => self.sharing(cx),
@@ -1219,6 +1302,14 @@ impl Render for SettingsWindow {
             .on_action(|_: &crate::commands::Settings, window, _| window.activate_window())
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
+                if key.key == "escape" && this.tab == Tab::Plugins {
+                    if this.plugins.read(cx).has_menu() {
+                        return;
+                    }
+                    if this.plugins.update(cx, |tab, cx| tab.close_list(cx)) {
+                        return cx.stop_propagation();
+                    }
+                }
                 if key.key == "escape" || (key.modifiers.secondary(cx) && key.key == "w") {
                     this.close(window, cx);
                     cx.stop_propagation();
@@ -1228,6 +1319,7 @@ impl Render for SettingsWindow {
             .flex()
             .flex_col()
             .bg(theme::panel())
+            .font(widgets::font())
             .text_size(px(13.0))
             .text_color(theme::text())
             .child(
@@ -1247,9 +1339,17 @@ impl Render for SettingsWindow {
                     .overflow_y_scroll()
                     .px_6()
                     .py_4()
-                    .child(contents)
-                    .children(notice.map(|s| hint(s.clone()).mt_3().text_color(theme::cycle()))),
+                    .child(contents),
             )
+            // Below what scrolls, so that nobody has to look for it.
+            .children(notice.map(|s| {
+                let problem = widgets::text("settings-problem", s.clone());
+                let problem = problem.flex_none().px_6().py_3().border_t_1();
+                problem
+                    .border_color(theme::border())
+                    .text_xs()
+                    .text_color(theme::cycle())
+            }))
     }
 }
 
@@ -1407,6 +1507,7 @@ pub fn capture(args: &crate::args::Args, tab: &str) -> std::process::ExitCode {
         "agents" => Tab::Agents,
         _ if tab.starts_with("sharing") => Tab::Sharing,
         "midi" => Tab::Midi,
+        "automation" => Tab::Automation,
         _ => Tab::Audio,
     };
     let mut cx = gpui::HeadlessAppContext::with_platform(
@@ -1490,13 +1591,17 @@ impl SettingsWindow {
                 let is_chosen = profile.server_address() == address;
                 self.reset_server_form(cx);
                 self.server_message = Some(match is_chosen {
-                    true => format!(
-                        "Added {address}. To share a project, click Share in the project window."
+                    true => t!(
+                        "Added {address}. To share a project, click Share in the project window.",
+                        address
                     ),
-                    false => format!("Added {address}. To use it, choose it above."),
+                    false => t!("Added {address}. To use it, choose it above.", address),
                 });
             }
-            Err(error) => self.server_message = Some(format!("Settings not saved. {error}")),
+            Err(error) => {
+                let error = words::say(&error.to_string());
+                self.server_message = Some(t!("Settings not saved. {error}", error));
+            }
         }
         cx.notify();
     }
@@ -1518,7 +1623,7 @@ impl SettingsWindow {
         match result {
             Ok(server) => self.check_server(server, true, cx),
             Err(error) => {
-                self.server_message = Some(error.to_string());
+                self.server_message = Some(words::say(&error.to_string()));
                 cx.notify();
             }
         }
@@ -1530,7 +1635,7 @@ impl SettingsWindow {
         };
         let tls = profile.tls_options();
         self.failed = None;
-        self.server_message = Some(format!("Checking {}…", server.address()));
+        self.server_message = Some(t!("Checking {address}…", address = server.address()));
         self.check = Some(cx.spawn(async move |this, cx| {
             let (server, result) = cx
                 .background_spawn(async move {
@@ -1542,14 +1647,14 @@ impl SettingsWindow {
                 this.check = None;
                 match result {
                     Ok(()) => {
-                        let message = format!("Connected to {}.", server.address());
+                        let message = t!("Connected to {address}.", address = server.address());
                         if add {
                             return this.save_server(server, cx);
                         }
                         this.server_message = Some(message);
                     }
                     Err(error) => {
-                        this.server_message = Some(error.to_string());
+                        this.server_message = Some(words::say(&error.to_string()));
                         if add {
                             this.failed = Some(server);
                         }
@@ -1569,7 +1674,7 @@ impl SettingsWindow {
             .trim()
             .starts_with("moss+server://");
         let mut form = div().flex().flex_col().gap_2().py_1().child(
-            row("Link or Address").child(
+            row(t!("Link or Address")).child(
                 div()
                     .debug_selector(|| "server-address".into())
                     .w(px(344.))
@@ -1579,33 +1684,33 @@ impl SettingsWindow {
         if !link {
             form = form
                 .child(
-                    row("Key")
+                    row(t!("Key" as server_key))
                         .child(
                             widgets::findable(div().relative(), "server-key", "")
                                 .debug_selector(|| "server-key".into())
                                 .w(px(344.))
                                 .child(self.key.clone()),
                         )
-                        .child(
-                            widgets::button("paste-server-key", "Paste").on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    if let Some(text) =
-                                        cx.read_from_clipboard().and_then(|item| item.text())
-                                    {
-                                        this.key.update(cx, |field, cx| {
-                                            field.set_value(text.trim().to_owned(), true, cx)
-                                        });
-                                    }
-                                },
-                            )),
-                        ),
+                        .child(widgets::button("paste-server-key", t!("Paste")).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(text) =
+                                    cx.read_from_clipboard().and_then(|item| item.text())
+                                {
+                                    this.key.update(cx, |field, cx| {
+                                        field.set_value(text.trim().to_owned(), true, cx)
+                                    });
+                                }
+                            }),
+                        )),
                 )
-                .child(row("").child(hint("Leave the key empty if the server doesn’t need one.")));
+                .child(row("").child(hint(t!(
+                    "Leave the key empty if the server doesn’t need one."
+                ))));
         }
         form.child(
             row("")
                 .child(
-                    widgets::button("cancel-server", "Cancel").on_click(cx.listener(
+                    widgets::button("cancel-server", t!("Cancel")).on_click(cx.listener(
                         |this, _, window, cx| {
                             this.focus.focus(window, cx);
                             this.reset_server_form(cx);
@@ -1614,20 +1719,18 @@ impl SettingsWindow {
                 )
                 .when(self.check.is_none(), |row| {
                     row.child(
-                        widgets::primary("check-server", "Check & Add")
+                        widgets::primary("check-server", t!("Check & Add"))
                             .on_click(cx.listener(|this, _, _, cx| this.check_draft(cx))),
                     )
                 })
                 .when(self.failed.is_some(), |row| {
-                    row.child(
-                        widgets::button("add-anyway", "Add Anyway").on_click(cx.listener(
-                            |this, _, _, cx| {
-                                if let Some(server) = this.failed.clone() {
-                                    this.save_server(server, cx);
-                                }
-                            },
-                        )),
-                    )
+                    row.child(widgets::button("add-anyway", t!("Add Anyway")).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            if let Some(server) = this.failed.clone() {
+                                this.save_server(server, cx);
+                            }
+                        }),
+                    ))
                 }),
         )
     }
@@ -1646,28 +1749,28 @@ impl SettingsWindow {
                     .truncate(),
             )
             .children(server.link().map(|link| {
-                widgets::button(format!("copy-link-{i}"), "Copy Link")
-                    .tooltip(widgets::tip(LINK_HINT))
+                widgets::button(format!("copy-link-{i}"), t!("Copy Link"))
+                    .tooltip(widgets::tip(LINK_HINT.look_up()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(link.to_string()));
-                        this.server_message = Some("Server link copied.".into());
+                        this.server_message = Some(t!("Server link copied.").into());
                         cx.notify();
                     }))
             }))
             .child(
-                widgets::button(format!("check-server-{i}"), "Check").on_click(cx.listener(
+                widgets::button(format!("check-server-{i}"), t!("Check")).on_click(cx.listener(
                     move |this, _, _, cx| {
                         this.check_server(check.clone(), false, cx);
                     },
                 )),
             )
             .child(
-                widgets::button(format!("remove-server-{i}"), "Remove").on_click(cx.listener(
+                widgets::button(format!("remove-server-{i}"), t!("Remove")).on_click(cx.listener(
                     move |this, _, _, cx| {
                         if let Some(profile) = this.devices.profile() {
                             this.check = None;
-                            this.server_message =
-                                profile.remove_server(&address).err().map(|e| e.to_string());
+                            this.server_message = (profile.remove_server(&address).err())
+                                .map(|error| words::say(&error.to_string()));
                             cx.notify();
                         }
                     },
@@ -1677,11 +1780,11 @@ impl SettingsWindow {
 
     fn sharing(&self, cx: &Context<Self>) -> Div {
         let Some(profile) = self.devices.profile() else {
-            return hint("Open a Moss profile to change sharing settings.");
+            return hint(t!("Open a Moss profile to change sharing settings."));
         };
         let servers = profile.servers();
-        let only_here = concat!("This ", moss_project_session::computer!(Title), " only");
-        let mut choices = vec![(String::new(), only_here.to_owned())];
+        let only_here = t!("This {computer} only", computer = computer!(Title));
+        let mut choices = vec![(String::new(), only_here)];
         choices.extend(servers.iter().map(|s| {
             let address = s.address().to_string();
             (address.clone(), address)
@@ -1695,8 +1798,8 @@ impl SettingsWindow {
                 cx,
                 |this, address, cx| {
                     if let Some(profile) = this.devices.profile() {
-                        this.server_message =
-                            profile.choose_server(&address).err().map(|e| e.to_string());
+                        this.server_message = (profile.choose_server(&address).err())
+                            .map(|error| words::say(&error.to_string()));
                         cx.notify();
                     }
                 },
@@ -1710,14 +1813,14 @@ impl SettingsWindow {
                         .flex()
                         .items_center()
                         .gap_3()
-                        .child("Share projects through")
+                        .child(t!("Share projects through"))
                         .child(div().w(px(332.)).child(menu)),
                 )
-                .child(hint(concat!(
+                .child(hint(t!(
                     "A project that is on a server stays there, even if you remove the server \
-                     here. One that is shared on this ",
-                    moss_project_session::computer!(),
-                    " can move: click Share in its window."
+                     here. One that is shared on this {computer} can move: click Share in its \
+                     window.",
+                    computer = computer!()
                 )))
         });
         let keyed = servers.iter().any(|s| s.link().is_some());
@@ -1737,23 +1840,23 @@ impl SettingsWindow {
             .child(icon(Icon::Help, 14.0, theme::accent()))
             .child(widgets::text(
                 "server-guide",
-                "How to set up a sharing server",
+                t!("How to set up a sharing server"),
             ))
-            .tooltip(widgets::tip("Opens the guide on GitHub"))
+            .tooltip(widgets::tip(t!("Opens the guide on GitHub")))
             .on_click(|_, _, cx| cx.open_url(&crate::updates::page(SERVER_GUIDE)));
         let own =
-            section_with("Your Servers", Some(guide))
+            section_with(t!("Your Servers"), Some(guide))
                 .when(!self.adding, |page| {
-                    page.child(hint(
+                    page.child(hint(t!(
                         "A sharing server keeps a copy of the projects that you share, so that \
-                     people on other computers can work on them with you.",
-                    ))
+                         people on other computers can work on them with you."
+                    )))
                 })
                 .when(is_empty && !self.adding, |page| {
-                    page.child(hint(concat!(
-                        "You can run one on a computer that stays on, also on this ",
-                        moss_project_session::computer!(),
-                        ". Or add the link of a server that somebody has sent you."
+                    page.child(hint(t!(
+                        "You can run one on a computer that stays on, also on this {computer}. Or \
+                         add the link of a server that somebody has sent you.",
+                        computer = computer!()
                     )))
                 })
                 .when(self.adding, |page| page.child(self.server_form(cx)))
@@ -1763,11 +1866,13 @@ impl SettingsWindow {
                         .map(|message| hint(message).text_color(theme::text())),
                 )
                 .children(rows)
-                .when(keyed && !self.adding, |page| page.child(hint(LINK_HINT)))
+                .when(keyed && !self.adding, |page| {
+                    page.child(hint(LINK_HINT.look_up()))
+                })
                 .when(!self.adding, |page| {
                     let add = match is_empty {
-                        true => widgets::primary("add-server", "Add Server…"),
-                        false => widgets::button("add-server", "Add Server…"),
+                        true => widgets::primary("add-server", t!("Add Server…")),
+                        false => widgets::button("add-server", t!("Add Server…")),
                     };
                     page.child(div().flex().child(add.on_click(cx.listener(
                         |this, _, window, cx| {
@@ -1778,14 +1883,14 @@ impl SettingsWindow {
                         },
                     ))))
                 });
-        let moss = section("Moss Server").child(
+        let moss = section(t!("Moss Server")).child(
             div()
                 .flex()
                 .items_center()
                 .justify_between()
                 .text_color(theme::text_dim())
-                .child("Share without a server of your own.")
-                .child(hint("Coming soon")),
+                .child(t!("Share without a server of your own."))
+                .child(hint(t!("Coming soon"))),
         );
         div()
             .flex()
@@ -1803,34 +1908,33 @@ impl SettingsWindow {
             .cloned()
             .unwrap_or_default();
         let toggle = widgets::checkbox("allow-agents", on)
-            .child(concat!(
-                "Let agents on this ",
-                moss_project_session::computer!(),
-                " work in Moss"
+            .child(t!(
+                "Let agents on this {computer} work in Moss",
+                computer = computer!()
             ))
             .on_click(cx.listener(|this, _, _, cx| this.change(cx, |s| s.agents = !s.agents)));
-        let mut page = section("Project Access")
+        let mut page = section(t!("Project Access"))
             .child(toggle)
-            .child(hint(
-                "Moss asks once per client name in this project. Undo agent edits in History.",
-            ))
+            .child(hint(t!(
+                "Moss asks once per client name in this project. Undo agent edits in History."
+            )))
             .when(status.declined_plugins, |page| {
                 page.child(
                     widgets::button(
                         "retry-plugins",
-                        "Allow declined plug-in requests to ask again",
+                        t!("Allow declined plug-in requests to ask again"),
                     )
                     .on_click(|_, _, cx| {
                         if let Some(w) = crate::application::project(cx).cloned() {
-                            w.update(cx, |w, _| w.agents.plugins.retry())
+                            w.update(cx, |w, cx| w.agents.plugins.retry(cx))
                         }
                     }),
                 )
             })
-            .child(section("Connect a Client").mt_3())
-            .child(hint(
-                "Run one command in Terminal, then restart the client.",
-            ));
+            .child(section(t!("Connect a Client")).mt_3())
+            .child(hint(t!(
+                "Run one command in Terminal, then restart the client."
+            )));
         if let Ok(path) = std::env::current_exe() {
             let profile = cx
                 .global::<Preferences>()
@@ -1860,28 +1964,28 @@ impl SettingsWindow {
                                 .child(command.clone()),
                         )
                         .child(
-                            widgets::button(format!("copy-{id}"), "Copy")
+                            widgets::button(format!("copy-{id}"), t!("Copy"))
                                 .tooltip(widgets::tip(command.clone()))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                                         command.clone(),
                                     ));
                                     this.message =
-                                        Some(format!("Copied the command for {client}."));
+                                        Some(t!("Copied the command for {client}.", client));
                                     cx.notify();
                                 })),
                         ),
                 );
             }
         } else {
-            page = page.child(hint("Reopen Moss to find its path."));
+            page = page.child(hint(t!("Reopen Moss to find its path.")));
         }
-        page = page.child(section("Connected Now").mt_3());
+        page = page.child(section(t!("Connected Now")).mt_3());
         if let Some(reason) = status.problem {
             page = page.child(hint(reason));
         }
         if status.connected.is_empty() {
-            page = page.child(hint("No agents connected."));
+            page = page.child(hint(t!("No agents connected.")));
         }
         for (id, name) in status.connected {
             page = page.child(
@@ -1891,7 +1995,7 @@ impl SettingsWindow {
                     .justify_between()
                     .child(widgets::text("agent-name", name))
                     .child(
-                        widgets::button(format!("disconnect-{id}"), "Disconnect").on_click(
+                        widgets::button(format!("disconnect-{id}"), t!("Disconnect")).on_click(
                             cx.listener(move |_, _, _, cx| {
                                 crate::agents::access(cx, id, false);
                                 cx.notify();
@@ -1908,7 +2012,7 @@ impl SettingsWindow {
 mod tests {
     use super::fixtures::{Fake, keyboard};
     use super::*;
-    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
@@ -1923,10 +2027,7 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn the_no_midi_hint_names_the_linux_key() {
-        assert_eq!(
-            no_midi_hint(),
-            "Connect a MIDI keyboard and turn it on, or use your computer keyboard (Ctrl+K)."
-        );
+        assert_eq!(no_midi_hint(), "Use your computer keyboard (Ctrl+K).");
     }
 
     #[gpui::test]
@@ -1944,20 +2045,38 @@ mod tests {
     struct Rig<'a> {
         view: Entity<SettingsWindow>,
         devices: Rc<Fake>,
-        folder: PathBuf,
+        folder: TempFolder,
         cx: &'a mut VisualTestContext,
     }
 
-    fn setup(cx: &mut TestAppContext) -> (Rc<Fake>, PathBuf) {
+    /// Goes when the test ends, also when it fails.
+    struct TempFolder(PathBuf);
+
+    impl std::ops::Deref for TempFolder {
+        type Target = PathBuf;
+
+        fn deref(&self) -> &PathBuf {
+            &self.0
+        }
+    }
+
+    impl Drop for TempFolder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn setup(cx: &mut TestAppContext) -> (Rc<Fake>, TempFolder) {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let folder = std::env::temp_dir().join(format!(
             "moss-settings-ui-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
+        // An earlier process with the same number may have left one behind.
+        let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir(&folder).unwrap();
-        let cleanup = folder.clone();
-        cx.on_quit(move || std::fs::remove_dir_all(cleanup).unwrap());
+        let folder = TempFolder(folder);
         let devices = Rc::new(Fake {
             profile: Some(moss_project_session::Profile::open(&folder).unwrap().0),
             ..Default::default()
@@ -1993,6 +2112,40 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing {id}"));
             self.cx
                 .simulate_click(bounds.center(), Modifiers::default());
+        }
+
+        fn right_click(&mut self, id: &'static str) {
+            let at = self.cx.debug_bounds(id).unwrap().center();
+            let none = Modifiers::default();
+            self.cx.simulate_mouse_down(at, MouseButton::Right, none);
+            self.cx.simulate_mouse_up(at, MouseButton::Right, none);
+        }
+
+        fn shows(&mut self, id: &'static str) -> bool {
+            self.cx.debug_bounds(id).is_some()
+        }
+
+        /// What the table of plug-ins shows.
+        fn choose(&mut self, choice: &'static str) {
+            self.click("shown-plugins");
+            self.click(choice);
+        }
+
+        /// How many plug-ins the table shows.
+        fn status(&mut self) -> String {
+            self.cx.read(|cx| {
+                let library = crate::settings::plugins_tab::library(cx).unwrap();
+                let tab = self.view.read(cx).plugins.read(cx);
+                tab.status(library.read(cx))
+            })
+        }
+
+        /// The names of the marked plug-ins.
+        fn marked(&mut self) -> Vec<String> {
+            self.cx.read(|cx| {
+                let marked = self.view.read(cx).plugins.read(cx).marked();
+                marked.into_iter().map(str::to_owned).collect()
+            })
         }
 
         fn tick(&mut self) {
@@ -2038,6 +2191,88 @@ mod tests {
         assert_eq!(profile.server_address(), "original.test:8443");
         assert!(profile.server_key().is_empty());
         assert_eq!(profile.servers().len(), 1);
+    }
+
+    /// Tests speak English, on every computer.
+    #[gpui::test]
+    fn another_language_waits_for_the_next_start(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.click("General");
+        assert!(!rig.shows("restart") && !rig.shows("language-later"));
+        // Nobody can open this Moss again, as for one on Linux or without its app.
+        for (choice, code, is_later) in [
+            ("language-2", Some("zh-Hans"), true),
+            ("language-1", Some("en"), false),
+            ("language-2", Some("zh-Hans"), true),
+            ("language-0", None, false),
+        ] {
+            rig.click("language");
+            rig.click(choice);
+            assert_eq!(rig.saved().language.as_deref(), code);
+            assert_eq!(rig.shows("language-later"), is_later, "{choice}");
+            assert!(!rig.shows("restart"));
+        }
+        rig.cx.update(|_, cx| updates::tests::let_restart(cx));
+        rig.click("language");
+        rig.click("language-2");
+        assert!(rig.shows("restart") && !rig.shows("language-later"));
+    }
+
+    #[gpui::test]
+    fn a_language_that_is_not_saved_promises_nothing(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.click("General");
+        let size = size(px(WIDTH), px(Tab::General.height()));
+        rig.cx.simulate_resize(size);
+        let file = rig.folder.join("settings.txt");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        rig.click("language");
+        rig.click("language-2");
+        assert_eq!(
+            rig.cx
+                .read(|cx| rig.view.read(cx).current.read(cx).language.clone()),
+            None
+        );
+        assert!(!rig.shows("language-later"));
+        let problem = rig.cx.debug_bounds("settings-problem").unwrap();
+        assert!(problem.bottom() <= size.height, "{problem:?}");
+        std::fs::remove_dir(&file).unwrap();
+        rig.click("language");
+        rig.click("language-2");
+        assert_eq!(rig.saved().language.as_deref(), Some("zh-Hans"));
+        assert!(rig.shows("language-later") && !rig.shows("settings-problem"));
+    }
+
+    #[gpui::test]
+    fn a_language_promises_nothing_when_the_settings_could_not_be_read(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.click("General");
+        // As after a start that could not read them. Then nothing is saved.
+        rig.cx
+            .update(|_, cx| cx.global_mut::<Preferences>().folder = None);
+        rig.click("language");
+        rig.click("language-2");
+        let chosen = rig
+            .cx
+            .read(|cx| rig.view.read(cx).current.read(cx).language.clone());
+        assert_eq!(chosen, None);
+        assert!(!rig.shows("language-later"));
+    }
+
+    #[gpui::test]
+    fn the_language_of_another_moss_stays_until_there_is_a_choice(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.click("General");
+        let change = |cx: &mut App| change_settings(cx, |s| s.language = Some("tlh".into()));
+        rig.cx.update(|_, cx| change(cx)).unwrap();
+        rig.cx.run_until_parked();
+        assert!(!rig.shows("language-later"));
+        rig.click("updates");
+        assert_eq!(rig.saved().language.as_deref(), Some("tlh"));
+        rig.click("language");
+        rig.click("language-1");
+        assert_eq!(rig.saved().language.as_deref(), Some("en"));
     }
 
     #[gpui::test]
@@ -2273,6 +2508,154 @@ mod tests {
         settle(&mut rig);
     }
 
+    /// The tab with the plug-ins, among them two in one bundle, and the key of Air Chorus.
+    fn with_favorites(
+        cx: &mut TestAppContext,
+    ) -> (Rig<'_>, Rc<moss_project_session::Profile>, String) {
+        let (devices, folder) = setup(cx);
+        let kit = folder.join("Kit.vst3/Contents/Resources");
+        std::fs::create_dir_all(&kit).unwrap();
+        let classes = [(90, "Kit Echo"), (91, "Kit Hall")].map(|(number, name)| {
+            format!(
+                "{{CID: '{number:032x}', Category: 'Audio Module Class', Name: '{name}', \
+                 Vendor: 'Sundial', Version: '1', 'Sub Categories': ['Fx']}}"
+            )
+        });
+        let json = format!("{{Classes: [{}]}}", classes.join(","));
+        std::fs::write(kit.join("moduleinfo.json"), json).unwrap();
+        let library = crate::settings::plugins_tab::preview::fixture(&folder, false).unwrap();
+        let chorus = library.find(2_u128.to_be_bytes()).unwrap().id.to_string();
+        let own = folder.join("favorites");
+        std::fs::create_dir(&own).unwrap();
+        let profile = Rc::new(moss_project_session::Profile::open(&own).unwrap().0);
+        cx.update(|cx| {
+            crate::favorites::install(profile.clone(), cx);
+            crate::settings::plugins_tab::share(library, cx);
+        });
+        let (view, cx) = cx.add_window_view(SettingsWindow::new);
+        cx.simulate_resize(size(px(WIDTH), px(Tab::Plugins.height())));
+        let mut rig = Rig {
+            view,
+            devices,
+            folder,
+            cx,
+        };
+        rig.click("Plug-ins");
+        (rig, profile, chorus)
+    }
+
+    #[gpui::test]
+    fn plugins_are_starred_and_grouped(cx: &mut TestAppContext) {
+        let (mut rig, profile, chorus) = with_favorites(cx);
+        rig.click("star-Air Chorus");
+        assert!(profile.plugin_favorites().current().is_starred(&chorus));
+        // Those that come with Moss have a list of their own.
+        rig.choose("shown-plugins-1");
+        rig.click("star-EQ");
+        let gone = "clap:00000000000000000000000000000000";
+        let star = |_: &mut Window, cx: &mut App| crate::favorites::toggle_star(gone, cx);
+        rig.cx.update(star).unwrap();
+        rig.choose("shown-plugins-2");
+        assert_eq!(rig.status(), "3 plug-ins, 1 not available");
+        assert!(rig.shows("plugin-1") && !rig.shows("plugin-2"));
+
+        // A new group is shown at once, and a second one can go before it.
+        for name in ["Vocals", "Drums"] {
+            rig.click("edit-plugin-groups");
+            rig.click("new-plugin-group");
+            rig.cx.simulate_input(name);
+            rig.cx.simulate_keystrokes("enter");
+        }
+        assert_eq!(rig.status(), "0 plug-ins");
+        assert!(rig.shows("empty-plugins"));
+        rig.click("edit-plugin-groups");
+        rig.click("plugin-group-up");
+        let names = |profile: &moss_project_session::Profile| {
+            let favorites = profile.plugin_favorites().current();
+            let names = favorites
+                .groups()
+                .iter()
+                .map(|group| group.name().to_owned());
+            names.collect::<Vec<_>>()
+        };
+        assert_eq!(names(&profile), ["Drums", "Vocals"]);
+        rig.click("edit-plugin-groups");
+        rig.click("rename-plugin-group");
+        rig.cx
+            .simulate_keystrokes(&crate::commands::pressed("cmd-a"));
+        rig.cx.simulate_input("Kit");
+        rig.cx.simulate_keystrokes("enter");
+        assert_eq!(names(&profile), ["Kit", "Vocals"]);
+
+        rig.choose("shown-plugins-1");
+        rig.right_click("star-EQ");
+        rig.click("in-group-0");
+        rig.choose("shown-plugins-3");
+        assert_eq!(rig.status(), "1 plug-in");
+        // Escape closes one thing after the other, and the window last.
+        rig.click("edit-plugin-groups");
+        rig.cx.simulate_keystrokes("escape");
+        assert!(!rig.shows("new-plugin-group"));
+        rig.click("shown-plugins");
+        rig.cx.simulate_keystrokes("escape");
+        assert!(!rig.shows("shown-plugins-0") && rig.shows("plugin-0"));
+        rig.click("edit-plugin-groups");
+        rig.click("delete-plugin-group");
+        assert_eq!(names(&profile), ["Vocals"]);
+        // The table goes back to the installed ones, whose scan waits for an answer.
+        assert_eq!(rig.status(), "Paused   17 of 18 bundles");
+    }
+
+    #[gpui::test]
+    fn the_menu_and_the_star_of_a_plugin_are_for_that_one(cx: &mut TestAppContext) {
+        let (mut rig, profile, chorus) = with_favorites(cx);
+        rig.click("text-field");
+        rig.cx.simulate_input("kit");
+        rig.right_click("star-Kit Echo");
+        // The switch and the scan are for the whole bundle, but the menu is not.
+        assert_eq!(rig.marked(), ["Kit Echo"]);
+        rig.cx.simulate_keystrokes("escape");
+        assert!(!rig.shows("favorite") && rig.shows("plugin-1"));
+        rig.click("plugin-0");
+        assert_eq!(rig.marked(), ["Kit Echo", "Kit Hall"]);
+        rig.right_click("star-Kit Echo");
+        rig.cx.simulate_keystrokes("down enter");
+        assert_eq!(profile.plugin_favorites().current().starred().len(), 1);
+        rig.click("text-field");
+        rig.cx
+            .simulate_keystrokes(&crate::commands::pressed("cmd-a backspace"));
+
+        // Among the favorites a second click takes the first one back.
+        rig.click("star-Air Chorus");
+        rig.choose("shown-plugins-2");
+        let star = rig.cx.debug_bounds("star-Air Chorus").unwrap().center();
+        for (is_on, status) in [(false, "1 plug-in"), (true, "2 plug-ins")] {
+            rig.cx.simulate_click(star, Modifiers::default());
+            assert_eq!(rig.status(), status);
+            let favorites = profile.plugin_favorites().current();
+            assert_eq!(favorites.is_starred(&chorus), is_on);
+        }
+        rig.click("star-Air Chorus");
+        rig.choose("shown-plugins-2");
+        assert!(rig.shows("star-Kit Echo") && !rig.shows("star-Air Chorus"));
+
+        // The shown group is still known after a change of upper and lower case.
+        for name in ["Drums", "vocals"] {
+            rig.click("edit-plugin-groups");
+            rig.click("new-plugin-group");
+            rig.cx.simulate_input(name);
+            rig.cx.simulate_keystrokes("enter");
+        }
+        let rename = |_: &mut Window, cx: &mut App| {
+            crate::favorites::change(cx, |favorites| favorites.rename_group("vocals", "Vocals"))
+        };
+        rig.cx.update(rename).unwrap();
+        rig.click("edit-plugin-groups");
+        rig.click("plugin-group-up");
+        let favorites = profile.plugin_favorites().current();
+        assert_eq!(favorites.groups()[0].name(), "Vocals");
+    }
+
     #[gpui::test]
     fn the_call_input_goes_only_with_its_device(cx: &mut TestAppContext) {
         let mut rig = Rig::new(cx);
@@ -2328,6 +2711,10 @@ mod tests {
             assert!(view.delay.read(cx).is_wrong);
             assert_eq!(*view.current.read(cx), saved);
         });
+        rig.click("Automation");
+        rig.click("move-automation");
+        rig.click("move-automation-1");
+        assert_eq!(rig.saved().move_automation, MoveAutomation::Always);
         rig.cx.simulate_keystrokes("escape");
         assert!(rig.cx.windows().is_empty());
     }
@@ -2398,12 +2785,12 @@ mod tests {
         for _ in 0..10 {
             rig.tick();
         }
-        assert_eq!(rig.labelled(REALTIME_NOTE), 0);
+        assert_eq!(rig.labelled(REALTIME_NOTE.look_up()), 0);
         rig.devices.realtime_denied.set(true);
         for _ in 0..10 {
             rig.tick();
         }
-        assert_eq!(rig.labelled(REALTIME_NOTE), 1);
+        assert_eq!(rig.labelled(REALTIME_NOTE.look_up()), 1);
         rig.click("realtime-guide");
         assert_eq!(
             rig.cx.opened_url().unwrap(),
@@ -2413,7 +2800,7 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         assert!(root.join(LINUX_GUIDE).is_file());
         rig.click("General");
-        assert_eq!(rig.labelled(REALTIME_NOTE), 0);
+        assert_eq!(rig.labelled(REALTIME_NOTE.look_up()), 0);
     }
 
     #[gpui::test]
@@ -2442,6 +2829,26 @@ mod tests {
         let (key, velocity) = (60, 90);
         assert_eq!(describe(Message::NoteOn { key, velocity }), "Note C3 (90)");
         assert_eq!(describe(Message::PitchBend(-8192)), "Pitch bend (-8192)");
+    }
+
+    #[gpui::test]
+    fn the_keyboard_transpose_is_set_without_a_project(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.click("MIDI");
+        for (button, semitones) in [
+            ("transpose-up", 1),
+            ("transpose-up", 2),
+            ("transpose-down", 1),
+            ("transpose-down", 0),
+            ("transpose-down", -1),
+        ] {
+            rig.click(button);
+            assert_eq!(rig.saved().keyboard_transpose, semitones);
+            assert_eq!(
+                rig.saved().preferences().keyboard_transpose,
+                rig.saved().keyboard_transpose
+            );
+        }
     }
 
     #[gpui::test]

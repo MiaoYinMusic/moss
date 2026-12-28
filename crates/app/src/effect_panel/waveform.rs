@@ -296,9 +296,9 @@ impl Panel {
 
     fn time_field(&self, view: &ZoneView, z: Zone, i: usize, cx: &Context<Self>) -> Div {
         let (title, n) = [
-            ("Start", z.start),
-            ("End", z.end),
-            ("Length", z.end - z.start),
+            (t!("Start"), z.start),
+            (t!("End"), z.end),
+            (t!("Length"), z.end - z.start),
         ][i];
         let id = view.id;
         let field = 60000 + i as u16;
@@ -478,18 +478,20 @@ impl Panel {
                     .items_center()
                     .justify_center()
                     .gap(px(7.))
-                    .child(div().text_color(theme::text_dim()).child("Fade"))
-                    .child(format!(
-                        "{:.0} ms",
-                        z.crossfade as f64 / SAMPLE_RATE * 1000.
+                    .child(div().text_color(theme::text_dim()).child(t!("Fade")))
+                    .child(t!(
+                        "{length} ms",
+                        length = format_args!("{:.0}", z.crossfade as f64 / SAMPLE_RATE * 1000.)
                     )),
             );
         }
-        let cut = "Cut into slices";
+        let cut = t!("Cut into slices");
         // Slices that are there, and the Slice mode, show the tools anyway.
         let optional = self.value(2040, cx) != 2. && self.pieces(id).len() < 2;
         display = display.children(optional.then(|| {
-            area(878. - CUT_WIDTH - 2., 0., CUT_WIDTH, 18.)
+            (div().absolute().top_0().right(px(2.)))
+                .min_w(px(CUT_WIDTH))
+                .h(px(18.))
                 .text_size(px(11.))
                 .child(
                     named(button(cut, !set.is_empty()), "sampler-Slice".into(), cut).on_mouse_down(
@@ -505,8 +507,8 @@ impl Panel {
             root = root.child(self.time_field(view, z, i, cx));
         }
         for (i, (key, text, shape)) in [
-            ("sample-height", "Fit height", Icon::ZoomVertical),
-            ("sample-zoom", "Range / All", Icon::ZoomHorizontal),
+            ("sample-height", t!("Fit height"), Icon::ZoomVertical),
+            ("sample-zoom", t!("Range / All"), Icon::ZoomHorizontal),
         ]
         .into_iter()
         .enumerate()
@@ -624,11 +626,15 @@ impl Panel {
                 cx.notify();
             }));
         if view.samples.is_none() && view.peaks.is_none() {
+            let percent = |v| format!("{:.0}", 100. * v);
             let status = match view.state {
-                FileState::Downloading(v) => format!("Receiving sample   {:.0}%", 100. * v),
-                FileState::Loading(v) => format!("Loading sample   {:.0}%", 100. * v),
-                FileState::Damaged => "Unreadable sample · Load another file".into(),
-                _ => "Waiting for sample · This zone is silent".into(),
+                FileState::Downloading(v) => {
+                    t!("Receiving sample   {percent}%", percent = percent(v))
+                }
+                FileState::OnDisk => t!("Loading sample   {percent}%", percent = 0),
+                FileState::Loading(v) => t!("Loading sample   {percent}%", percent = percent(v)),
+                FileState::Damaged => t!("Unreadable sample · Load another file").into(),
+                _ => t!("Waiting for sample · This zone is silent").into(),
             };
             display = display.child(area(100., 70., 678., 22.).text_center().child(status));
         }
@@ -644,12 +650,15 @@ impl Panel {
         cx: &Context<Self>,
     ) -> Div {
         let below = 18. + v.height;
-        let mut markers = vec![(z.start, "Start", "▶", below), (z.end, "End", "◀", below)];
+        let mut markers = vec![
+            (z.start, t!("Start"), "▶", below),
+            (z.end, t!("End"), "◀", below),
+        ];
         if let Some((a, b)) = z.sustain {
             markers.extend([
-                (a, "Loop In", "▶", below + 19.),
-                (b, "Loop Out", "◀", below + 19.),
-                (b - z.crossfade, "Fade", "F", below + 38.),
+                (a, t!("Loop In"), "▶", below + 19.),
+                (b, t!("Loop Out"), "◀", below + 19.),
+                (b - z.crossfade, t!("Fade"), "F", below + 38.),
             ]);
         }
         for (handle, &(at, title, glyph, y)) in markers.iter().enumerate() {

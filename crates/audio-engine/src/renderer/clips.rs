@@ -6,7 +6,7 @@
 
 use moss_project_model::{SAMPLE_RATE, TempoMap, Ticks};
 
-use crate::engine::playback_plan::{Fade, PlanClip};
+use crate::engine::playback_plan::{Fade, PlanClip, cross_margin};
 use crate::renderer::mixer::ramp;
 
 /// Tolerance for comparing times, in frames. Positions are rounded numbers;
@@ -72,6 +72,8 @@ pub(crate) struct Fades {
     pub seam: i64,
     pub jump: i64,
     pub margin: i64,
+    /// A cut on the first frame keeps its full level.
+    pub open_start: bool,
 }
 
 impl Fades {
@@ -81,6 +83,7 @@ impl Fades {
             seam: (SEAM_SECONDS * sample_rate) as i64,
             margin: 0,
             jump: (JUMP_SECONDS * sample_rate) as i64,
+            open_start: false,
         }
     }
 
@@ -124,7 +127,7 @@ impl<'a> Placed<'a> {
         } else {
             (first, length - first)
         };
-        let pre = if clip.fade_in.crossing() && !clip.fade_in.is_seam {
+        let pre = if clip.fade_in.crosses_here() {
             i64::from((clip.fade_in.frames / 2).saturating_sub(clip.fade_in.hidden))
         } else {
             0
@@ -133,7 +136,7 @@ impl<'a> Placed<'a> {
         let runs_out = start.saturating_add(tail as i64);
         let silent_from = if end <= start {
             start
-        } else if clip.fade_out.crossing() && !clip.fade_out.is_seam {
+        } else if clip.fade_out.crosses_here() {
             let half = i64::from(clip.fade_out.frames.div_ceil(2));
             let heard = half - i64::from(clip.fade_out.hidden) + fades.cut;
             runs_out.min(end.saturating_add(heard.clamp(0, half)))
@@ -145,7 +148,11 @@ impl<'a> Placed<'a> {
         Self {
             clip,
             fades,
-            mix_in: fades.at(clip.fade_in),
+            mix_in: if fades.open_start && start == 0 && !clip.fade_in.is_seam {
+                0
+            } else {
+                fades.at(clip.fade_in)
+            },
             mix_out: fades.at(clip.fade_out),
             start,
             end,
@@ -203,7 +210,7 @@ impl<'a> Placed<'a> {
             self.clip.first_frame > 0
         };
         self.clip.fade_in.is_seam
-            || (cut && self.clip.fade_in.is_cut() && !self.clip.fade_in.crossing())
+            || (cut && self.clip.fade_in.is_cut() && !self.clip.fade_in.crosses_here())
     }
 
     fn fade_at(&self, frame: i64) -> f32 {
@@ -233,7 +240,7 @@ impl<'a> Placed<'a> {
             let into = frame - self.start + i64::from(fade_in.beyond);
             gain *= crossing(into, i64::from(fade_in.frames), fade_in, true);
         }
-        if frame >= self.end && (fade_out.is_seam || !fade_out.crossing()) {
+        if frame >= self.end && !fade_out.crosses_here() {
             gain *= crossing(
                 frame - self.end + 1,
                 self.mix_out + 1,
@@ -261,7 +268,7 @@ impl<'a> Placed<'a> {
     /// channels that begin with `from`.
     fn add(&self, from: i64, until: i64, left: &mut [f32], right: &mut [f32]) {
         let steady = self.faded_in().clamp(from, until);
-        let fading = self.fades_out_from().clamp(steady, until);
+        let fading = self.fades_out_from().min(self.end).clamp(steady, until);
         for (range, is_steady) in [
             (from..steady, false),
             (steady..fading, true),
@@ -346,6 +353,42 @@ pub(crate) fn add_clips(
     add_started_clips(clips, stretch, i64::MAX, from, fades, left, right);
 }
 
+/// A jump takes the sound that was playing with it. Don't open the gate
+/// again in that tail if the cycle ended at the right locator.
+pub(crate) fn punch_out(
+    (start, end): (Ticks, Ticks),
+    stretch: &Stretch,
+    from: u64,
+    cut: i64,
+    jump: Option<u64>,
+    left: &mut [f32],
+    right: &mut [f32],
+) {
+    let start = stretch.frame_of(start as f64);
+    let end = stretch.frame_of(end as f64);
+    let first = jump.map_or(from as i64, |at| at as i64 - 1);
+    if end <= 0
+        || end <= start
+        || first >= end.saturating_add(cut)
+        || start >= first + left.len() as i64
+    {
+        return;
+    }
+    for (i, (l, r)) in left.iter_mut().zip(right).enumerate() {
+        let frame = first + if jump.is_some() { 0 } else { i as i64 };
+        // Starting inside the range, there is nothing to fade out.
+        let down = if start <= 0 {
+            1.
+        } else {
+            ramp(frame - start, cut).max(0.)
+        };
+        let up = ramp(frame - end, cut).max(0.);
+        let gain = 1. - down + up;
+        *l *= gain;
+        *r *= gain;
+    }
+}
+
 /// Like [`add_clips`], but without the clips that start at frame `before` or later.
 pub(crate) fn add_started_clips(
     clips: &[PlanClip],
@@ -397,8 +440,9 @@ pub(crate) fn add_started_clips(
 }
 
 impl PlanClip {
-    /// Visit one region on a worker, before its gain and fades. Comp seams are
-    /// part of the sound. Do not add the click protection at transport cuts.
+    /// Visit one region on a worker, before its gain and fades. Comp seams and the
+    /// cuts between the passes of a loop are part of the sound. The two ends of the
+    /// region keep their full level, because another piece may continue it there.
     pub fn visit_region(
         clips: &[Self],
         tempo: &TempoMap,
@@ -411,12 +455,14 @@ impl PlanClip {
             rate: SAMPLE_RATE,
         };
         let mut fades = Fades::new(SAMPLE_RATE);
-        fades.cut = 0;
+        fades.open_start = true;
+        fades.margin = cross_margin(clips);
+        let margin = fades.seam.max(fades.margin);
         let length = stretch.frame_of(range.end as f64).max(0) as u64;
         let mut first = 0;
         for from in (0..length).step_by(1024) {
             while first < clips.len()
-                && stretch.frame_of(clips[first].end as f64) + fades.seam < from as i64
+                && stretch.frame_of(clips[first].end as f64) < from as i64 - margin
             {
                 first += 1;
             }
@@ -448,6 +494,7 @@ mod tests {
         seam: 40,
         margin: 0,
         jump: 20,
+        open_start: false,
     };
     /// One tick for each frame.
     static STRETCH: std::sync::LazyLock<Stretch> = std::sync::LazyLock::new(|| Stretch {
@@ -489,6 +536,70 @@ mod tests {
             assert!(out[100..1_100].iter().all(|s| *s == 1.0));
             assert!(out[1_100..].iter().all(|s| *s == 0.0));
         }
+    }
+
+    #[test]
+    fn visiting_a_region_keeps_both_sides_of_a_long_crossing() {
+        let stretch = Stretch {
+            origin: 0.,
+            tempo: moss_project_model::Bpm::new(187.5).unwrap().into(),
+            rate: SAMPLE_RATE,
+        };
+        let mut pair = [clip(0, 5000, 0), clip(5000, 10000, 2400)];
+        pair[0].samples = [1., 0.].repeat(7400).into();
+        pair[1].samples = [0., 1.].repeat(7400).into();
+        let fade = Fade {
+            cross: moss_project_model::FadeType::X,
+            beyond: 2400,
+            ..Fade::over(4800)
+        };
+        pair[0].fade_out = fade;
+        pair[1].fade_in = fade;
+        let mut fades = Fades::new(SAMPLE_RATE);
+        fades.margin = 2400;
+        fades.open_start = true;
+        let (mut left, mut right) = (vec![0.; 10000], vec![0.; 10000]);
+        add_clips(&pair, &stretch, 0, fades, &mut left, &mut right);
+        let mut at = 0;
+        PlanClip::visit_region(&pair, &stretch.tempo, 0..10000, |l, r| {
+            assert_eq!(l, &left[at..at + l.len()]);
+            assert_eq!(r, &right[at..at + r.len()]);
+            at += l.len();
+            true
+        });
+        assert_eq!(at, left.len());
+        assert!(left[6000] > 0. && right[6000] > 0.);
+    }
+
+    /// Half of a split region has only the rest of a crossing that began in the other half.
+    #[test]
+    fn a_crossing_behind_another_cut_does_not_reach_over_it() {
+        let rest = Fade {
+            cross: moss_project_model::FadeType::X,
+            beyond: 180,
+            ..Fade::over(200)
+        };
+        let mut half = clip(100, 500, 200);
+        (half.fade_in, half.fade_out) = (rest, rest);
+        let out = play(&[half], &STRETCH, 600, 512);
+        assert!(out[..100].iter().all(|s| *s == 0.));
+        assert!((out[100] - 0.9 / 11.).abs() < 1e-6);
+        assert!((out[110] - 0.95).abs() < 1e-6);
+        assert!((out[500] - 0.9 * 10. / 11.).abs() < 1e-6);
+        assert!(out[510..].iter().all(|s| *s == 0.));
+    }
+
+    #[test]
+    fn a_cut_shortly_before_a_fade_dies_away_at_once() {
+        let mut half = clip(100, 500, 200);
+        half.fade_out = Fade {
+            beyond: 205,
+            ..Fade::over(200)
+        };
+        let out = play(&[half], &STRETCH, 600, 512);
+        assert!((out[499] - 1.).abs() < 1e-6);
+        assert!((out[502] - 8. / 11.).abs() < 1e-6, "{}", out[502]);
+        assert!(out[510..].iter().all(|s| *s == 0.));
     }
 
     #[test]

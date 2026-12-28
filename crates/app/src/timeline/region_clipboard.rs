@@ -1,15 +1,20 @@
 //! Copy captures the sound and window at the time of the command. The
 //! original region may no longer exist when the user pastes.
 
-use crate::project_window::workspace::Workspace;
 use moss_project_model::{
     Clip, ClipId, ClipTarget, CompPart, Control, EditError, Editor, FlexMap, Loop, NewControl,
-    NewNote, NewRecording, Note, PitchNote, Project, Recording, TakeId, Ticks, TrackId,
+    NewNote, NewRecording, Note, NoteCopies, PitchNote, Project, Recording, RegionAutomation,
+    SavedMidiTake, TakeId, Ticks, TrackId,
 };
 use std::sync::Arc;
 
 #[derive(Default)]
-pub struct Clipboard(Vec<Saved>);
+pub struct Clipboard {
+    saved: Vec<Saved>,
+    pub automation: RegionAutomation,
+    /// Cut has already settled the question for every paste.
+    pub cut: bool,
+}
 
 struct Saved {
     clip: Clip,
@@ -23,6 +28,8 @@ struct Saved {
     /// What it played if it had takes.
     takes: Vec<CompPart>,
     take_edits: Vec<TakeEdits>,
+    /// All its takes if they are of notes.
+    midi_takes: Vec<SavedMidiTake>,
 }
 
 #[derive(PartialEq)]
@@ -54,19 +61,16 @@ fn played(project: &Project, clip: &Clip) -> Vec<CompPart> {
 
 impl Clipboard {
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.saved.is_empty()
     }
 
-    pub fn copy(workspace: &Workspace) -> Self {
-        Self::regions(workspace.project(), workspace.selected_regions())
-    }
-
-    fn regions<'a>(project: &Project, clips: impl Iterator<Item = &'a Clip>) -> Self {
+    pub fn regions<'a>(project: &Project, clips: impl Iterator<Item = &'a Clip>) -> Self {
         // Folding a stack changes its row, never the distance between sources.
         let tracks = project.tracks_in_order();
         // What is pasted later lies on top of what starts together with it.
         let mut clips: Vec<_> = clips.collect();
         clips.sort_by_key(|clip| clip.height());
+        let ids: Vec<_> = clips.iter().map(|c| c.id).collect();
         let saved = clips
             .into_iter()
             .filter_map(|clip| {
@@ -81,37 +85,32 @@ impl Clipboard {
                     length: project.source(clip.source)?.end,
                     takes: played(project, clip),
                     take_edits: take_edits(project, clip),
+                    midi_takes: project.saved_midi_takes(clip),
                 })
             })
             .collect();
-        Self(saved)
+        Self {
+            saved,
+            automation: project.region_automation(&ids),
+            cut: false,
+        }
     }
 
-    pub fn paste(
+    pub fn targets(
         &self,
-        editor: &mut Editor,
+        project: &Project,
         track: TrackId,
         at: Ticks,
-    ) -> Result<Vec<ClipId>, EditError> {
-        let Some(first) = self.0.iter().map(|s| s.clip.start).min() else {
+    ) -> Result<Vec<ClipTarget>, EditError> {
+        let Some(first) = self.saved.iter().map(|s| s.clip.start).min() else {
             return Ok(vec![]);
         };
-        let rows: Vec<_> = self.0.iter().map(|s| (s.clip.track, s.row)).collect();
-        let destinations =
-            moss_project_session::Session::paste_tracks(editor.project(), track, &rows)?;
+        let rows: Vec<_> = self.saved.iter().map(|s| (s.clip.track, s.row)).collect();
+        let destinations = moss_project_session::Session::paste_tracks(project, track, &rows)?;
         let mut targets = Vec::new();
-        for (saved, destination) in self.0.iter().zip(destinations) {
-            // A pasted folder shares its takes. Rewriting one here would
-            // also undo edits in every other region using that folder.
-            if saved.clip.chosen.is_some()
-                && take_edits(editor.project(), &saved.clip) != saved.take_edits
-            {
-                return Err(EditError::Impossible(
-                    "the takes changed or are missing here. Copy the folder again or flatten it before copying",
-                ));
-            }
+        for (saved, destination) in self.saved.iter().zip(destinations) {
             let destination = destination.ok_or(EditError::Impossible(
-                "Select a track with enough tracks below it to paste these regions.",
+                n!("Select a track with enough tracks below it to paste these regions.").0,
             ))?;
             targets.push(ClipTarget {
                 clip: saved.clip.id,
@@ -119,15 +118,51 @@ impl Clipboard {
                 start: at + saved.clip.start - first,
             });
         }
-        // The model preserves shared sources and borrowed instruments.
-        if self.0.iter().all(|saved| saved.unchanged(editor.project())) {
-            return editor.copy_clips(&targets, false);
+        Ok(targets)
+    }
+
+    #[cfg(test)]
+    fn paste(
+        &self,
+        editor: &mut Editor,
+        track: TrackId,
+        at: Ticks,
+    ) -> Result<Vec<ClipId>, EditError> {
+        let targets = self.targets(editor.project(), track, at)?;
+        self.paste_at(editor, &targets)
+    }
+
+    pub fn paste_at(
+        &self,
+        editor: &mut Editor,
+        targets: &[ClipTarget],
+    ) -> Result<Vec<ClipId>, EditError> {
+        for saved in &self.saved {
+            // A pasted folder of audio shares its takes. Rewriting one here would
+            // also undo edits in every other region using that folder.
+            if saved.recording.is_some()
+                && saved.clip.chosen.is_some()
+                && take_edits(editor.project(), &saved.clip) != saved.take_edits
+            {
+                return Err(EditError::Impossible(
+                    n!("the takes changed or are missing here. Copy the folder again or flatten it before copying").0,
+                ));
+            }
         }
-        editor.group("Paste Regions", |editor| {
-            self.0
+        // The model preserves shared sources and borrowed instruments.
+        if self
+            .saved
+            .iter()
+            .all(|saved| saved.unchanged(editor.project()))
+        {
+            return editor.copy_clips(targets, false);
+        }
+        editor.group(n!("Paste Regions").0, |editor| {
+            let mut copies = NoteCopies::default();
+            self.saved
                 .iter()
                 .zip(targets)
-                .map(|(saved, target)| saved.restore(editor, target))
+                .map(|(saved, &target)| saved.restore(editor, target, &mut copies))
                 .collect()
         })
     }
@@ -142,12 +177,20 @@ impl Saved {
             && project.notes(self.clip.source) == self.notes
             && project.controls(self.clip.source) == self.controls
             && played(project, &self.clip) == self.takes
+            && project.saved_midi_takes(&self.clip) == self.midi_takes
     }
 
-    fn restore(&self, editor: &mut Editor, target: ClipTarget) -> Result<ClipId, EditError> {
+    fn restore(
+        &self,
+        editor: &mut Editor,
+        target: ClipTarget,
+        copies: &mut NoteCopies,
+    ) -> Result<ClipId, EditError> {
         let c = &self.clip;
         let track = target.track;
-        let id = if c.chosen.is_some() {
+        let id = if !self.midi_takes.is_empty() {
+            editor.paste_midi_takes(c, &self.midi_takes, copies, track, target.start)?
+        } else if c.chosen.is_some() {
             editor.paste_takes(c, &self.takes, track, target.start)?
         } else if let Some(r) = &self.recording {
             let recording = NewRecording {
@@ -188,26 +231,9 @@ impl Saved {
                 .clip(id)
                 .ok_or(EditError::NoSuchClip(id))?
                 .source;
-            let notes: Vec<_> = self
-                .notes
-                .iter()
-                .map(|n| NewNote {
-                    start: n.start,
-                    length: n.length,
-                    key: n.key,
-                    velocity: n.velocity,
-                })
-                .collect();
+            let notes: Vec<_> = self.notes.iter().map(NewNote::from).collect();
             editor.add_notes(source, &notes)?;
-            let controls: Vec<_> = self
-                .controls
-                .iter()
-                .map(|n| NewControl {
-                    tick: n.tick,
-                    kind: n.kind,
-                    amount: n.amount,
-                })
-                .collect();
+            let controls: Vec<_> = self.controls.iter().map(NewControl::from).collect();
             editor.add_controls(source, &controls)?;
             // Make room on the left before restoring an extended MIDI window.
             let offset = (-c.source_start).max(0);
@@ -458,6 +484,127 @@ mod tests {
         e.shift_pitch(pasted, &[note], 100).unwrap();
         assert!(
             matches!(saved.paste(&mut e, BASS, 0), Err(EditError::Impossible(message)) if message.contains("take"))
+        );
+    }
+
+    #[test]
+    fn pasted_halves_of_a_midi_folder_can_be_joined_after_a_cut() {
+        use moss_project_model::{NewMidiTake, TICKS_PER_WHOLE as BAR, TrackKind};
+        for cut in [false, true] {
+            let mut e = demo::editor(2, 7);
+            let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+            let takes = [60, 62].map(|key| NewMidiTake {
+                start: 0,
+                end: 2 * BAR,
+                notes: [0, BAR]
+                    .map(|start| NewNote {
+                        hold: Default::default(),
+                        start,
+                        length: BAR / 4,
+                        key,
+                        velocity: 90,
+                    })
+                    .to_vec(),
+                controls: Vec::new(),
+                ..Default::default()
+            });
+            let left = e.record_midi_takes(track, None, &takes, Some(1)).unwrap();
+            let right = e.split_clips(&[left], BAR).unwrap()[0];
+            let alias = e
+                .copy_clips(
+                    &[ClipTarget {
+                        clip: left,
+                        track,
+                        start: 2 * BAR,
+                    }],
+                    true,
+                )
+                .unwrap()[0];
+            let clipboard = Clipboard::regions(e.project(), e.project().clips_on(track));
+            if cut {
+                e.delete_clips(&[left, right, alias]).unwrap();
+            }
+            let mut last = None;
+            for at in [3 * BAR, 6 * BAR] {
+                let ids = clipboard.paste(&mut e, track, at).unwrap();
+                assert_eq!(ids.len(), 3);
+                let choice = |id| e.project().clip(id).unwrap().chosen.unwrap();
+                assert_eq!(choice(ids[0]), choice(ids[1]));
+                assert_eq!(choice(ids[0]), choice(ids[2]));
+                assert_ne!(last, Some(choice(ids[0]).folder));
+                last = Some(choice(ids[0]).folder);
+                assert_eq!(e.join_clips(&ids[..2]).unwrap(), ids[0]);
+            }
+        }
+    }
+
+    #[test]
+    fn cutting_and_pasting_flattened_takes_keeps_one_key_and_pedal() {
+        use moss_project_model::{ControlKind, NewMidiTake, TICKS_PER_QUARTER as Q, TrackKind};
+        let mut e = demo::editor(2, 7);
+        let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+        let edge = e.new_id();
+        let hold = |start| moss_project_model::Hold {
+            from: (start > 0).then_some(edge),
+            to: (start == 0).then_some(edge),
+        };
+        let clips = [0, 4 * Q].map(|start| {
+            let clip = e.add_midi_clip(track, start, 4 * Q, "").unwrap();
+            let at = start.max(Q);
+            let down = NewControl {
+                tick: at,
+                kind: ControlKind::Controller(64),
+                amount: 1.,
+                hold: hold(start),
+                bend: Default::default(),
+            };
+            let mut take = NewMidiTake {
+                start,
+                end: start + 4 * Q,
+                notes: vec![NewNote {
+                    start: at,
+                    length: 5 * Q - at,
+                    key: 60,
+                    velocity: 127,
+                    hold: hold(start),
+                }],
+                controls: vec![down],
+                ..Default::default()
+            };
+            if start > 0 {
+                take.controls.push(NewControl {
+                    tick: 6 * Q,
+                    amount: 0.,
+                    hold: Default::default(),
+                    ..down
+                });
+            }
+            e.record_midi_takes(track, Some(clip), &[take], Some(0))
+                .unwrap()
+        });
+        e.flatten_takes(&clips).unwrap();
+        let clipboard = Clipboard::regions(e.project(), e.project().clips_on(track));
+        e.delete_clips(&clips).unwrap();
+        clipboard.paste(&mut e, track, 12 * Q).unwrap();
+        let music = e.project().performance(track);
+        assert_eq!(music.notes.len(), 1);
+        let n = music.notes[0];
+        assert_eq!(
+            (n.start, n.end, n.key, n.hold),
+            (13 * Q, 17 * Q, 60, Default::default())
+        );
+        let pedal: Vec<_> = music
+            .controls
+            .iter()
+            .map(|c| (c.tick, c.amount, c.hold))
+            .collect();
+        assert_eq!(
+            pedal,
+            [
+                (13 * Q, 1., hold(0)),
+                (16 * Q, 1., hold(4 * Q)),
+                (18 * Q, 0., Default::default())
+            ]
         );
     }
 }

@@ -91,14 +91,16 @@ impl Settings {
                     self.bpm.unwrap_or(view.tempo.0),
                 ),
                 Way::Hits => SliceBy::Transients(
-                    view.analysis.as_deref().ok_or("No hits yet")?,
+                    view.analysis.as_deref().ok_or(t!("No hits yet"))?,
                     self.sensitivity,
                 ),
             }
         };
         by.borders(start, end, capacity).map_err(|e| match e {
-            moss_project_model::EditError::SliceLimit(n) => format!("Only {n} fit through G8"),
-            _ => e.to_string(),
+            moss_project_model::EditError::SliceLimit(n) => {
+                t!("Only {count} fit through G8", count = n)
+            }
+            _ => widgets::words::say(&e.to_string()),
         })
     }
 
@@ -173,6 +175,20 @@ impl Panel {
             self.selection.wave.slices.waiting = None;
             self.selection.wave.slices.notice.clear();
         }
+        let drag = self.selection.wave.slices.drag.as_ref();
+        if drag.is_some_and(|d| !self.slicing(d.id, cx)) {
+            self.selection.wave.slices.drag = None;
+        }
+    }
+
+    /// Neither the next key nor the hits that come are for a sample any more.
+    pub(in crate::effect_panel) fn stop_waiting(&mut self, cx: &mut Context<Self>) {
+        self.selection.learn = None;
+        let slices = &mut self.selection.wave.slices;
+        if slices.waiting.take().is_some() {
+            slices.notice.clear();
+        }
+        cx.notify();
     }
 
     pub(in crate::effect_panel::instrument) fn toggle_slices(&mut self, id: ZoneId) {
@@ -239,12 +255,12 @@ impl Panel {
             cx.emit(PanelEvent::Slice(id, SliceEdit::Key(settings.key)));
         } else if field != Some(First) && settings.way == Way::Hits && view.analysis.is_none() {
             state.waiting = Some(id);
-            state.notice = "Waiting for hits…".into();
+            state.notice = t!("Waiting for hits…").into();
         } else if field.is_some() || settings.way != Way::Manual {
             match settings.cuts(&set, view, field == Some(First)) {
                 Ok((frames, limited)) => {
                     if limited {
-                        state.notice = "Kept strongest hits".into()
+                        state.notice = t!("Kept strongest hits").into()
                     }
                     let count = frames.len() + 1;
                     let others = others(&self.data.zones, &set);
@@ -253,7 +269,7 @@ impl Panel {
                         // A person who turns First Key may want to layer samples.
                         Some(key) if field != Some(First) => settings.first = key,
                         Some(key) if key == settings.first => {}
-                        _ => state.notice = "Shares keys with others".into(),
+                        _ => state.notice = t!("Shares keys with others").into(),
                     }
                     cx.emit(PanelEvent::Slice(
                         id,
@@ -455,7 +471,6 @@ impl Panel {
         let state = &self.selection.wave.slices;
         let settings = self.settings(set, view);
         let right = PAD + WIDTH as f32;
-        let single = set.len() == 1;
         let previewing = state
             .drag
             .as_ref()
@@ -528,7 +543,7 @@ impl Panel {
             }
             display = display.child(
                 area(x - 3., 18., 7., HEIGHT).child(
-                    named(div(), format!("slice-line-{index}"), "Border")
+                    named(div(), format!("slice-line-{index}"), t!("Border"))
                         .cursor(CursorStyle::ResizeLeftRight)
                         .child(area(3., 0., 1., HEIGHT).bg(theme::text()))
                         .on_mouse_down(
@@ -560,31 +575,32 @@ impl Panel {
         }
 
         let row = |x, width| area(x, 160., width, 29.).text_size(px(11.));
-        for (x, width, way, label) in [
-            (5., 75., Way::Hits, "Transients"),
-            (83., 49., Way::Beats, "Beats"),
-            (135., 48., Way::Equal, "Equal"),
-            (186., 59., Way::Manual, "By hand"),
-        ] {
-            display = display.child(
-                row(x, width).child(
-                    named(
-                        button(label, settings.way == way),
-                        format!("slice-{label}"),
-                        label,
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |p, _, _, cx| {
-                            p.apply_settings(id, Settings { way, ..settings }, None, cx);
-                        }),
-                    ),
-                ),
+        let ways = [
+            (75., Way::Hits, n!("Transients")),
+            (49., Way::Beats, n!("Beats")),
+            (48., Way::Equal, n!("Equal")),
+            (59., Way::Manual, n!("By hand")),
+        ];
+        // A long word takes the room that the others leave.
+        let ways = ways.map(|(width, way, name)| {
+            let label = name.look_up();
+            let button = named(
+                button(label, settings.way == way),
+                format!("slice-{}", name.0),
+                label,
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |p, _, _, cx| {
+                    p.apply_settings(id, Settings { way, ..settings }, None, cx);
+                }),
             );
-        }
+            div().flex_basis(px(width)).h_full().child(button)
+        });
+        display = display.child(row(5., 240.).flex().gap(px(3.)).children(ways));
         let mut fields = vec![
-            (444., 101., First, "First Key", key_name(settings.first)),
-            (648., 80., Key, "Key", key_name(settings.key)),
+            (444., 101., First, n!("First Key"), key_name(settings.first)),
+            (648., 80., Key, n!("Key"), key_name(settings.key)),
         ];
         match settings.way {
             Way::Manual => {
@@ -592,15 +608,15 @@ impl Panel {
                     row(253., 185.)
                         .flex()
                         .items_center()
-                        .child("Click waveform to split"),
+                        .child(t!("Click waveform to split")),
                 )
             }
-            Way::Equal => fields.push((249., 190., Count, "Parts", settings.count.to_string())),
+            Way::Equal => fields.push((249., 190., Count, n!("Parts"), settings.count.to_string())),
             Way::Hits => fields.push((
                 249.,
                 190.,
                 Sensitivity,
-                "Sensitivity",
+                n!("Sensitivity"),
                 settings.sensitivity.to_string(),
             )),
             Way::Beats => {
@@ -627,11 +643,11 @@ impl Panel {
                     ),
                 );
                 let source = if settings.bpm.is_some() {
-                    "BPM"
+                    n!("BPM")
                 } else if view.tempo.1 {
-                    "File BPM"
+                    n!("File BPM")
                 } else {
-                    "Project BPM"
+                    n!("Project BPM")
                 };
                 fields.push((
                     307.,
@@ -645,10 +661,10 @@ impl Panel {
         let custom =
             set.len() > 1 && slice_mapping(set, settings.mapping).is_none() && state.drag.is_none();
         let mapping = match settings.mapping {
-            _ if custom => "Custom",
-            SliceMapping::Chromatic => "Chromatic",
-            SliceMapping::White => "White",
-            SliceMapping::Black => "Black",
+            _ if custom => t!("Custom"),
+            SliceMapping::Chromatic => t!("Chromatic"),
+            SliceMapping::White => t!("White" as piano),
+            SliceMapping::Black => t!("Black" as piano),
         };
         display = display.child(
             row(549., 95.).child(
@@ -689,7 +705,7 @@ impl Panel {
                 display = display.child(row(x, width).child(editor));
                 continue;
             }
-            let mut control = button(format!("{title}  {text}"), false)
+            let mut control = button(format!("{}  {text}", title.look_up()), false)
                 .relative()
                 .size_full()
                 .cursor(CursorStyle::ResizeUpDown);
@@ -703,7 +719,7 @@ impl Panel {
             }
             let bpm = view.tempo.0;
             display = display.child(row(x, width).child(
-                named(control, format!("slice-{title}"), text.clone()).on_mouse_down(
+                named(control, format!("slice-{}", title.0), text.clone()).on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |p, e: &MouseDownEvent, w, cx| {
                         if e.click_count == 2 {
@@ -742,11 +758,7 @@ impl Panel {
                 ),
             ));
         }
-        let count = if single {
-            "1 slice".to_owned()
-        } else {
-            format!("{} slices", set.len())
-        };
+        let count = t!(set.len(), "{n} slice" | "{n} slices");
         display.child(
             row(733., 142.)
                 .line_height(px(14.))
@@ -757,6 +769,7 @@ impl Panel {
                 .child(count)
                 .when(!state.notice.is_empty(), |d| {
                     let text = state.notice.split(". ").next().unwrap_or_default();
+                    let text = text.split_inclusive('。').next().unwrap_or_default();
                     d.child(
                         div()
                             .id("slice-notice")

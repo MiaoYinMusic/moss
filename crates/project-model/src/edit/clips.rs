@@ -2,13 +2,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::midi_takes::NoteCopies;
 use super::{Made, check_kind, check_range, finite, title};
 use crate::conflicts::SPLIT;
+use crate::playback::heard::{Heard, can_replace, same_sound};
+use crate::project::takes::SEAM_MS;
 use crate::project::value::{Birth, RecordingBirth};
 use crate::{
-    Bpm, ChangeKind, Clip, ClipId, EditError, Editor, Field, FileHash, Loop, MAX_CLIP_GAIN_DB,
-    MAX_FADE_MS, MAX_TIME, NewControl, NewNote, NoteId, ObjectId, Placement, SourceId, SourceKind,
-    TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, Ticks, TrackId, TrackKind, Value, VersionId,
+    AudioSpan, Automated, Bend, Bpm, ChangeKind, Clip, ClipId, EditError, Editor, FadeType, Field,
+    FileHash, Loop, MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_TIME, NewControl, NewNote, NoteId, ObjectId,
+    Placement, SourceId, SourceKind, Standing, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, Ticks,
+    TrackId, TrackKind, Value, VersionId,
 };
 
 /// Where a clip should go.
@@ -37,11 +41,14 @@ pub struct NewRecording {
     pub follow_tempo: bool,
 }
 
+const SELECT_TO_JOIN: &str =
+    "Select at least two regions on each track, or one that repeats with Loop.";
+
 /// No edit makes a clip shorter. Merging can.
 pub(super) const SHORTEST: Ticks = TICKS_PER_SHOWN_TICK;
 
 /// Whoever plays a note this much before a region means its beginning.
-const A_LITTLE: Ticks = TICKS_PER_QUARTER / 4;
+pub(crate) const A_LITTLE: Ticks = TICKS_PER_QUARTER / 4;
 
 impl Editor {
     /// Adds an empty region. Its source begins on the bar line at or before
@@ -219,7 +226,8 @@ impl Editor {
     /// Adds what was played between `start` and `end`, in time of the project.
     /// The region `into` grows to fit unless it loops. Without one, a new
     /// region from bar line to bar line is made. What was played
-    /// before the source of `into` begins gets a new region, too.
+    /// before the source of `into` begins gets a new region, too. Returns the regions
+    /// that have it.
     pub fn record_midi(
         &mut self,
         track: TrackId,
@@ -228,12 +236,15 @@ impl Editor {
         end: Ticks,
         notes: &[NewNote],
         controls: &[NewControl],
-    ) -> Result<ClipId, EditError> {
+    ) -> Result<Vec<ClipId>, EditError> {
         self.edit(ChangeKind::Edit, "Record", |editor| {
             let Some(into) = into else {
                 let clip = editor.new_bars((track, track), start, end)?;
-                return editor.fill_clip(clip, end, notes, controls);
+                return Ok(vec![
+                    editor.fill_clip(clip, end, notes, controls, SHORTEST)?,
+                ]);
             };
+            let mut clips = Vec::new();
             let clip = editor.find_clip(into)?;
             let zero = clip.to_timeline(0);
             let is_early = |note: &NewNote| zero > 0 && note.start < zero - A_LITTLE;
@@ -243,14 +254,18 @@ impl Editor {
                     .filter(|control| control.tick < zero)
                     .collect();
                 let before = editor.new_bars((clip.track, clip.sound_from), first, zero)?;
-                editor.fill_clip(before, zero, &early, &controls)?;
+                clips.push(editor.fill_clip(before, zero, &early, &controls, SHORTEST)?);
             }
-            editor.fill_clip(into, end, &notes, controls)
+            editor.fill_clip(into, end, &notes, controls, SHORTEST)?;
+            if !(notes.is_empty() && controls.is_empty()) {
+                clips.push(into);
+            }
+            Ok(clips)
         })
     }
 
     /// A new region over all bars between two times.
-    fn new_bars(
+    pub(super) fn new_bars(
         &mut self,
         tracks: (TrackId, TrackId),
         start: Ticks,
@@ -265,13 +280,34 @@ impl Editor {
     }
 
     /// Adds notes and controllers with times of the project, up to `end`.
-    fn fill_clip(
+    pub(super) fn fill_clip(
         &mut self,
         clip: ClipId,
         end: Ticks,
         notes: &[NewNote],
         controls: &[NewControl],
+        shortest: Ticks,
     ) -> Result<ClipId, EditError> {
+        let first = notes.iter().map(|note| note.start);
+        let first = first.chain(controls.iter().map(|control| control.tick));
+        let clip = self.fit_edges(clip, first.min(), end)?;
+        let (notes, controls) = in_source_time(&clip, notes, controls, shortest);
+        for note in &notes {
+            self.put_note(clip.source, note)?;
+        }
+        for control in &controls {
+            self.put_control(clip.source, control)?;
+        }
+        Ok(clip.id)
+    }
+
+    /// Pulls out the edges of a region for what is recorded from `first` to `end`.
+    pub(super) fn fit_edges(
+        &mut self,
+        clip: ClipId,
+        first: Option<Ticks>,
+        end: Ticks,
+    ) -> Result<Clip, EditError> {
         let mut clip = self.find_clip(clip)?;
         check_kind(self.find_track(clip.track)?, TrackKind::Instrument)?;
         self.check_notes(clip.source)?;
@@ -283,9 +319,7 @@ impl Editor {
                 false => self.put(clip.id, Field::RIGHT, end),
             }
         }
-        let first = notes.iter().map(|note| note.start);
-        let first = first.chain(controls.iter().map(|control| control.tick));
-        if let Some(first) = first.min()
+        if let Some(first) = first
             && clip.looped == Loop::Off
             && first < clip.start
             && clip.source_start > 0
@@ -294,39 +328,7 @@ impl Editor {
             self.settle();
             clip = self.find_clip(clip.id)?;
         }
-        for note in notes {
-            // Somebody who plays a little before the beginning means it.
-            let start = clip.to_source(note.start).max(0);
-            let end = clip.to_source(note.start.saturating_add(note.length));
-            let length = (end - start).max(SHORTEST);
-            let note = NewNote {
-                start,
-                length,
-                ..*note
-            };
-            self.put_note(clip.source, &note)?;
-        }
-        // Of what was set before the beginning, only the last one counts.
-        let (early, controls): (Vec<_>, Vec<_>) = (controls.iter().copied())
-            .map(|control| NewControl {
-                tick: clip.to_source(control.tick),
-                ..control
-            })
-            .partition(|control| control.tick < 0);
-        let mut last = BTreeMap::new();
-        for control in early {
-            let last = last.entry(control.kind).or_insert(control);
-            if control.tick >= last.tick {
-                *last = control;
-            }
-        }
-        for control in last.into_values() {
-            self.put_control(clip.source, &NewControl { tick: 0, ..control })?;
-        }
-        for control in controls {
-            self.put_control(clip.source, &control)?;
-        }
-        Ok(clip.id)
+        Ok(clip)
     }
 
     /// Adds a recording, with its beat zero at `at` on the timeline. What lies
@@ -364,18 +366,7 @@ impl Editor {
                     "audio cannot lie outside of the project",
                 ));
             }
-            // With a pickup in another tempo, this is the one before all changes.
-            let bpm = tempo.first();
-            let source = SourceId(editor.new_id());
-            let birth = Birth::Recording(Box::new(RecordingBirth {
-                file: recording.file,
-                frames: recording.frames,
-                beat_zero: recording.beat_zero,
-                bpm: bpm.get(),
-                author: editor.me,
-            }));
-            editor.put(source, Field::BIRTH, birth);
-            editor.put_tempo(source, tempo);
+            let source = editor.recording_source(&recording, tempo);
             let placement = Placement {
                 track,
                 sound_from: track,
@@ -397,12 +388,26 @@ impl Editor {
         })
     }
 
+    fn recording_source(&mut self, recording: &NewRecording, tempo: &crate::TempoMap) -> SourceId {
+        let source = SourceId(self.new_id());
+        let birth = RecordingBirth {
+            file: recording.file,
+            frames: recording.frames,
+            beat_zero: recording.beat_zero,
+            bpm: tempo.first().get(),
+            author: self.me,
+        };
+        self.put(source, Field::BIRTH, Birth::Recording(Box::new(birth)));
+        self.put_tempo(source, tempo);
+        source
+    }
+
     // ---- moving and copying ----------------------------------------------
 
     /// Moves regions, also to other tracks. Notes take the sound of the new
     /// track when it has one, see [`Self::sound_after`].
     pub fn move_clips(&mut self, targets: &[ClipTarget]) -> Result<(), EditError> {
-        let label = title("Move", targets.len(), "Region");
+        let label = title(targets.len(), "Move Region", "Move {n} Regions");
         self.edit(ChangeKind::Edit, &label, |editor| {
             let mut targets = targets.to_vec();
             for target in &targets {
@@ -445,14 +450,20 @@ impl Editor {
             return Ok(());
         }
         self.settle();
-        let played: BTreeSet<_> = self
-            .project
-            .clips()
-            .filter(|c| self.plays_for_others(c.sound_from) == from_others)
-            .map(|c| c.source)
-            .collect();
+        // Regions with the same takes can play different ones, and choose others.
+        let folder = |c: &Clip| c.chosen.map(|chosen| chosen.folder);
+        let (mut played, mut folders) = (BTreeSet::new(), BTreeSet::new());
+        for c in self.project.clips() {
+            if self.plays_for_others(c.sound_from) == from_others {
+                played.extend(self.project.sources_of(c));
+                folders.extend(folder(c));
+            }
+        }
         let shared: Vec<_> = { self.find_clips(clips)?.into_iter() }
-            .filter(|clip| played.contains(&clip.source))
+            .filter(|c| {
+                self.project.sources_of(c).any(|s| played.contains(&s))
+                    || folder(c).is_some_and(|f| folders.contains(&f))
+            })
             .collect();
         self.detach(&shared)
     }
@@ -466,7 +477,41 @@ impl Editor {
         alias: bool,
         mode: crate::DragMode,
     ) -> Result<Vec<ClipId>, EditError> {
-        self.group(if copy { "Copy Regions" } else { "Move Regions" }, |e| {
+        self.drop_at(targets, copy, alias, mode, None)
+            .map(|(ids, _)| ids)
+    }
+
+    /// Like [`Self::drag_regions`], taking the track automation along before
+    /// the overlap preference cuts any regions.
+    pub fn drag_regions_with_automation(
+        &mut self,
+        targets: &[ClipTarget],
+        copy: bool,
+        alias: bool,
+        mode: crate::DragMode,
+        standing: &Standing,
+    ) -> Result<(Vec<ClipId>, Vec<Automated>), EditError> {
+        self.drop_at(targets, copy, alias, mode, Some(standing))
+    }
+
+    fn drop_at(
+        &mut self,
+        targets: &[ClipTarget],
+        copy: bool,
+        alias: bool,
+        mode: crate::DragMode,
+        standing: Option<&Standing>,
+    ) -> Result<(Vec<ClipId>, Vec<Automated>), EditError> {
+        let label = match copy {
+            true => title(targets.len(), "Copy Region", "Copy {n} Regions"),
+            false => title(targets.len(), "Move Region", "Move {n} Regions"),
+        };
+        self.group(&label, |e| {
+            e.settle();
+            let saved = standing.map(|standing| {
+                let clips = targets.iter().map(|t| t.clip).collect::<Vec<_>>();
+                (e.project.region_automation(&clips), standing)
+            });
             // Moving the incoming region can break a crossing before the
             // outgoing region is cut. Remember what actually played.
             let crossings = if mode == crate::DragMode::Overlap {
@@ -481,8 +526,18 @@ impl Editor {
                 e.move_clips(targets)?;
                 targets.iter().map(|t| t.clip).collect()
             };
+            let skipped = if let Some((saved, standing)) = saved {
+                let placed = targets
+                    .iter()
+                    .zip(&ids)
+                    .map(|(t, &id)| (t.clip, id))
+                    .collect::<Vec<_>>();
+                e.carry_automation(&saved, &placed, !copy, standing)?
+            } else {
+                Vec::new()
+            };
             e.drop_regions(&ids, &BTreeSet::new(), mode, &crossings)?;
-            Ok(ids)
+            Ok((ids, skipped))
         })
     }
 
@@ -710,11 +765,17 @@ impl Editor {
         targets: &[ClipTarget],
         alias: bool,
     ) -> Result<Vec<ClipId>, EditError> {
-        let verb = if alias { "Make Alias of" } else { "Copy" };
-        let label = title(verb, targets.len(), "Region");
+        let label = match alias {
+            true => title(
+                targets.len(),
+                "Make Alias of Region",
+                "Make Alias of {n} Regions",
+            ),
+            false => title(targets.len(), "Copy Region", "Copy {n} Regions"),
+        };
         self.edit(ChangeKind::Edit, &label, |editor| {
             // Two halves of one source stay halves of one source.
-            let mut sources = BTreeMap::new();
+            let mut notes = NoteCopies::default();
             let mut comps = BTreeMap::new();
             let mut copies = Vec::new();
             let spots = editor.spots(targets, false)?;
@@ -736,7 +797,7 @@ impl Editor {
                     || clip.chosen.is_none()
                         && editor.find_track(target.track)?.flex == Some(crate::FlexMode::Pitch);
                 let source = if !alias && melody {
-                    editor.copy_of_source(clip.source, &mut sources)?
+                    editor.copy_of_source(clip.source, &mut notes.sources)?
                 } else {
                     clip.source
                 };
@@ -745,7 +806,9 @@ impl Editor {
                 editor.put(copy, Field::SOURCE, Value::Object(source.0));
                 let skipped = [Field::BIRTH, Field::SOURCE, Field::PLACEMENT];
                 editor.copy_values(clip.id.0, copy.0, &skipped);
-                if !alias {
+                if !alias && clip.kind == TrackKind::Instrument {
+                    editor.own_notes(&clip, copy, &mut notes)?;
+                } else if !alias {
                     editor.own_comp(&clip, copy, &mut comps);
                 }
                 let sound = match alias && target.track == clip.track {
@@ -780,23 +843,9 @@ impl Editor {
         };
         self.put(copy, Field::BIRTH, birth);
         self.copy_values(source.0, copy.0, &[Field::BIRTH]);
-        for note in self.project.notes(source).iter() {
-            let note = NewNote {
-                start: note.start,
-                length: note.length,
-                key: note.key,
-                velocity: note.velocity,
-            };
-            self.put_note(copy, &note)?;
-        }
-        for control in self.project.controls(source).iter() {
-            let control = NewControl {
-                tick: control.tick,
-                kind: control.kind,
-                amount: control.amount,
-            };
-            self.put_control(copy, &control)?;
-        }
+        let notes = self.project.notes(source);
+        let controls = self.project.controls(source);
+        self.copy_events(copy, &notes, &controls)?;
         copies.insert(source, copy);
         Ok(copy)
     }
@@ -811,19 +860,18 @@ impl Editor {
     }
 
     fn detach(&mut self, clips: &[Clip]) -> Result<(), EditError> {
-        let mut sources = BTreeMap::new();
+        let mut copies = NoteCopies::default();
         for clip in clips {
             if clip.kind == TrackKind::Instrument {
-                let source = self.copy_of_source(clip.source, &mut sources)?;
                 self.keep_loop_edge(clip, clip.id, clip.looped);
-                self.put(clip.id, Field::SOURCE, Value::Object(source.0));
+                self.own_notes(clip, clip.id, &mut copies)?;
             }
         }
         Ok(())
     }
 
     pub fn delete_clips(&mut self, clips: &[ClipId]) -> Result<(), EditError> {
-        let label = title("Delete", clips.len(), "Region");
+        let label = title(clips.len(), "Delete Region", "Delete {n} Regions");
         self.group(&label, |editor| {
             let gone = editor.find_clips(clips)?;
             editor.change_clips(&label, clips, |_| (Field::DELETED, true.into()))?;
@@ -837,7 +885,7 @@ impl Editor {
     /// Moves the left edges to these times of the timeline, as far as there is
     /// sound. The content stays where it is.
     pub fn trim_left(&mut self, edges: &[(ClipId, Ticks)]) -> Result<(), EditError> {
-        let label = title("Trim", edges.len(), "Region");
+        let label = title(edges.len(), "Trim Region", "Trim {n} Regions");
         self.edit(ChangeKind::Edit, &label, |editor| {
             for (id, tick) in edges {
                 let clip = editor.find_clip(*id)?;
@@ -909,7 +957,7 @@ impl Editor {
     /// Moves the right edges to these times of the timeline, as far as there is
     /// sound.
     pub fn trim_right(&mut self, edges: &[(ClipId, Ticks)]) -> Result<(), EditError> {
-        let label = title("Trim", edges.len(), "Region");
+        let label = title(edges.len(), "Trim Region", "Trim {n} Regions");
         self.edit(ChangeKind::Edit, &label, |editor| {
             for (id, tick) in edges {
                 let clip = editor.find_clip(*id)?;
@@ -1030,107 +1078,84 @@ impl Editor {
         right
     }
 
-    /// Makes one region of several on the same track. Notes that were cut off at
-    /// an edge stay cut off, and loops become real notes.
+    /// At least two on one track, in the order of time, or one that repeats.
+    fn clips_to_join(&self, ids: &[ClipId]) -> Result<Vec<Clip>, EditError> {
+        let mut clips = self.find_clips(ids)?;
+        clips.sort_by_key(|c| (c.start, c.id));
+        clips.dedup_by_key(|c| c.id);
+        let first = match clips.as_slice() {
+            [first, _, ..] => first,
+            [one] if one.repeats() => one,
+            _ => return Err(EditError::Impossible(SELECT_TO_JOIN)),
+        };
+        if clips.iter().any(|c| c.track != first.track) {
+            return Err(EditError::Impossible(
+                "only regions on the same track can be joined",
+            ));
+        }
+        if clips.iter().any(|c| c.muted != first.muted) {
+            return Err(EditError::Impossible(UNMUTE));
+        }
+        Ok(clips)
+    }
+
+    /// Whether [`Self::join_clips`] can do it, or a new recording is needed. Nothing is
+    /// changed.
+    pub fn joins_at_once(&mut self, clips: &[ClipId]) -> Result<bool, EditError> {
+        if self.clips_to_join(clips)?[0].kind == TrackKind::Instrument {
+            return Ok(true);
+        }
+        match self.preview(|e| e.join_clips(clips).map(drop)) {
+            Ok(_) => Ok(true),
+            Err(EditError::NeedsRecording) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Makes an edit of these regions, which are on one track, if nobody hears it.
+    fn unheard<R>(
+        &mut self,
+        clips: &[Clip],
+        edit: impl FnOnce(&mut Self) -> Result<R, EditError>,
+    ) -> Result<R, EditError> {
+        let (track, muted) = (clips[0].track, clips[0].muted);
+        // Muted ones are compared as they would be heard.
+        let is_there = |c: &Clip| match muted {
+            true => clips.iter().any(|it| it.id == c.id),
+            false => !c.muted,
+        };
+        let before = self.project.heard(track, is_there, |_| true);
+        let result = edit(self)?;
+        self.settle();
+        if same_sound(&before, &self.project.heard(track, is_there, |_| true)) {
+            return Ok(result);
+        }
+        Err(needs_recording(muted))
+    }
+
+    /// Makes one region of several on the same track, or of one with its repetitions. Notes
+    /// that were cut off at an edge stay cut off, and loops become real notes. Audio needs a
+    /// new recording if one could hear the difference.
     pub fn join_clips(&mut self, clips: &[ClipId]) -> Result<ClipId, EditError> {
         self.edit(ChangeKind::Edit, "Join Regions", |editor| {
-            let mut clips = editor.find_clips(clips)?;
-            clips.sort_by_key(|clip| (clip.start, clip.id));
-            clips.dedup_by_key(|clip| clip.id);
-            let [first, others @ ..] = clips.as_slice() else {
-                return Err(EditError::Impossible("select at least two regions to join"));
-            };
-            let Some(last) = others.last() else {
-                return Err(EditError::Impossible("select at least two regions to join"));
-            };
-            if others.iter().any(|clip| clip.track != first.track) {
-                return Err(EditError::Impossible(
-                    "only regions on the same track can be joined",
-                ));
-            }
-            if others.iter().any(|c| c.muted != first.muted) {
-                return Err(EditError::Impossible(
-                    "Unmute the muted regions or leave them out before joining.",
-                ));
-            }
-            if first.kind == TrackKind::Audio
-                && others
-                    .iter()
-                    .any(|c| (c.transpose, c.fine_tune) != (first.transpose, first.fine_tune))
-            {
-                return Err(EditError::Impossible(
-                    "match Transpose and Fine Tune before joining, or use Bounce in Place",
-                ));
-            }
-            let continues = |pair: &[Clip]| {
-                (pair[0].source, pair[0].chosen) == (pair[1].source, pair[1].chosen)
-                    && pair[0].sound_from == pair[1].sound_from
-                    && pair[0].looped == Loop::Off
-                    && pair[0].follow_tempo == pair[1].follow_tempo
-                    && pair[0].reverse == pair[1].reverse
-                    && pair[0].stretch == pair[1].stretch
-                    && pair[0].gain_db == pair[1].gain_db
-                    && (if pair[0].reversed {
-                        pair[0].source_start == pair[1].source_end
-                    } else {
-                        pair[0].source_end == pair[1].source_start
-                    })
-                    && pair[0].end() == pair[1].start
-            };
-            if clips.windows(2).all(continues) && last.looped == Loop::Off {
-                // They were split before.
-                if first.reversed {
-                    editor.put(first.id, Field::LEFT, last.source_start);
-                } else {
-                    editor.put(
-                        first.id,
-                        Field::RIGHT,
-                        written_value(editor, last.id, Field::RIGHT),
-                    );
-                }
-                for field in [
-                    Field::FADE_OUT,
-                    Field::FADE_OUT_CURVE,
-                    Field::FADE_TYPE,
-                    Field::COMP_SEAM,
-                    Field::CROSS_LENGTH,
-                    Field::FADE_OUT_AFTER,
-                ] {
-                    editor.put(first.id, field, written_value(editor, last.id, field));
-                }
-                for clip in others {
-                    editor.put(clip.id, Field::DELETED, true);
-                }
-                return Ok(first.id);
+            let clips = editor.clips_to_join(clips)?;
+            let (first, others) = (&clips[0], &clips[1..]);
+            let mut pairs = clips.windows(2);
+            if !others.is_empty() && pairs.all(|pair| continues(&pair[0], &pair[1])) {
+                return editor.unheard(&clips, |e| Ok(e.reunite(&clips)));
             }
             if first.kind == TrackKind::Audio {
-                let why = if clips.iter().any(|c| c.looped != Loop::Off) {
-                    "Turn off looping before joining these recordings."
-                } else if others.iter().any(|c| c.gain_db != first.gain_db) {
-                    "Match the region gains before joining, or use Bounce in Place."
-                } else if clips.windows(2).any(|p| p[0].end() < p[1].start) {
-                    "Close the gap between the regions before joining."
-                } else if clips.windows(2).any(|p| p[0].end() > p[1].start) {
-                    "Remove the overlap between the regions before joining."
-                } else if others
-                    .iter()
-                    .any(|c| (c.source, c.chosen) != (first.source, first.chosen))
-                {
-                    let file = |c: &Clip| editor.project.recording(c.source).map(|r| r.file);
-                    if others.iter().all(|c| file(c) == file(first)) {
-                        "These parts of the same file now have separate recordings for Flex or pitch edits. Undo those edits before joining, or use Bounce in Place."
-                    } else {
-                        "Choose parts of the same recording or use Bounce in Place."
-                    }
-                } else if others.iter().any(|c| {
-                    (c.follow_tempo, c.reverse, c.stretch)
-                        != (first.follow_tempo, first.reverse, first.stretch)
-                }) {
-                    "Match Follow Tempo, Reverse and Stretch before joining."
-                } else {
-                    "Choose consecutive parts of the source recording or use Bounce in Place."
-                };
-                return Err(EditError::Impossible(why));
+                return Err(needs_recording(first.muted));
+            }
+            if clips.iter().any(|clip| clip.chosen.is_some()) {
+                return Err(EditError::Impossible(
+                    "Flatten the take folders before joining these regions.",
+                ));
+            }
+            if clips.iter().any(|clip| clip.pinned.is_some()) {
+                return Err(EditError::Impossible(
+                    "A region is pinned to a version. Set its Version to Automatic before joining.",
+                ));
             }
             if others
                 .iter()
@@ -1141,71 +1166,246 @@ impl Editor {
                 ));
             }
 
-            let end = clips.iter().map(|clip| clip.repeats_until).max();
-            let end = end.unwrap_or(last.end());
-            let bar = editor.project.bars().at(first.start);
-            let source = SourceId(editor.new_id());
-            let birth = Birth::Midi {
-                copied_from: Some(first.source),
-                signature: (bar.signature.beats(), bar.signature.unit()),
+            editor.join_midi_clips(&clips)
+        })
+    }
+
+    /// Puts what was split before together again.
+    fn reunite(&mut self, clips: &[Clip]) -> ClipId {
+        let (first, last) = (&clips[0], &clips[clips.len() - 1]);
+        if first.reversed {
+            self.put(first.id, Field::LEFT, last.source_start);
+        } else {
+            self.put(
+                first.id,
+                Field::RIGHT,
+                written_value(self, last.id, Field::RIGHT),
+            );
+        }
+        for field in [
+            Field::FADE_OUT,
+            Field::FADE_OUT_CURVE,
+            Field::FADE_TYPE,
+            Field::COMP_SEAM,
+            Field::CROSS_LENGTH,
+            Field::FADE_OUT_AFTER,
+        ] {
+            self.put(first.id, field, written_value(self, last.id, field));
+        }
+        for clip in &clips[1..] {
+            self.put(clip.id, Field::DELETED, true);
+        }
+        first.id
+    }
+
+    /// Makes one region of a take folder that plays one take from its beginning to its
+    /// end. A comp needs a new recording.
+    pub fn merge_takes(&mut self, clip: ClipId) -> Result<ClipId, EditError> {
+        self.edit(ChangeKind::Edit, "Flatten and Merge", |editor| {
+            let old = editor.find_clip(clip)?;
+            editor.unheard(std::slice::from_ref(&old), |e| {
+                let parts = e.flatten_takes(&[clip]);
+                parts.map_err(|error| match error {
+                    EditError::Impossible(_) if old.kind == TrackKind::Audio => {
+                        needs_recording(old.muted)
+                    }
+                    error => error,
+                })?;
+                e.rename_clips(&[clip], &old.name)
+            })?;
+            let new = editor.find_clip(clip)?;
+            // Of several parts, this is the first one.
+            if (new.start, new.length) != (old.start, old.length) {
+                return Err(needs_recording(old.muted));
+            }
+            Ok(clip)
+        })
+    }
+
+    /// Puts one region in the place of these. `recording` has what
+    /// [`sound_to_join`](crate::Project::sound_to_join) gives for them. It fails if one
+    /// could hear a difference.
+    pub fn replace_with_recording(
+        &mut self,
+        clips: &[ClipId],
+        recording: NewRecording,
+        end: Ticks,
+        name: &str,
+    ) -> Result<ClipId, EditError> {
+        self.group("Join Regions", |e| {
+            let ids: BTreeSet<_> = clips.iter().copied().collect();
+            let old = ids.iter().map(|&id| e.find_clip(id));
+            let old = old.collect::<Result<Vec<_>, _>>()?;
+            let Some(first) = old.iter().min_by_key(|c| (c.start, c.id)) else {
+                return Err(EditError::Impossible("Select audio regions to join."));
             };
-            let (notes, controls) = editor.copies_of(&clips, bar.start);
-            editor.put(source, Field::BIRTH, birth);
-            editor.put(source, Field::LENGTH, end - bar.start);
-            for note in &notes {
-                editor.put_note(source, note)?;
+            let (track, start) = (first.track, first.start);
+            if first.kind != TrackKind::Audio || old.iter().any(|c| c.track != track) {
+                return Err(EditError::Impossible("Select regions on one audio track."));
             }
-            for control in &controls {
-                editor.put_control(source, control)?;
+            if recording.frames == 0 {
+                return Err(EditError::OutOfRange("the recording is empty"));
             }
-            // If somebody else joins the same regions, only one of the sources is shown.
-            // The clips are already in timeline order. After moving a
-            // section, joining B to A makes different music than A to B, and so do other
-            // distances between them.
-            let parents: Vec<_> = clips.iter().map(|clip| clip.id.0).collect();
-            let places = clips.iter().flat_map(|c| [c.start, c.placement().zero()]);
-            let places = places.map(|at| (at - first.start) as u64);
-            let place = places.fold(0, |all: u64, it| all.wrapping_mul(0x0100_0000_01b3) ^ it);
-            let joined = ClipId(editor.bear_once(Made::Joined, &parents, place, Birth::Clip));
-            editor.put(joined, Field::SOURCE, Value::Object(source.0));
-            let kept = [Field::NAME, Field::COLOUR, Field::MUTED, Field::GAIN];
-            for field in kept {
-                let value = written_value(editor, first.id, field);
-                editor.put(joined, field, value);
+            check_range(start, end.saturating_sub(start))?;
+            let before = (e.project).heard(track, |c| !c.muted, |c| ids.contains(&c.id));
+            // It would hide a part of the new region, and the file has nothing there.
+            if (before.iter()).any(|h| !h.is_selected && h.span.start < end && h.span.end > start) {
+                return Err(EditError::Impossible(AMONG));
             }
-            editor.put(joined, Field::LEFT, first.start - bar.start);
-            let placement = Placement {
-                source_tick: 0,
-                at: bar.start,
-                ..first.placement()
-            };
-            editor.put(joined, Field::PLACEMENT, placement);
-            for clip in &clips {
-                editor.put(clip.id, Field::DELETED, true);
+            let joined = e.joined_recording(first, &recording, end, name);
+            e.put(
+                joined,
+                Field::FOLLOW_TEMPO,
+                old.iter().any(|c| c.follow_tempo),
+            );
+            if let Some(last) = before.iter().find(|h| h.is_selected && h.span.end == end) {
+                let goes_on = |h: &Heard| h.span.start == end && h.span.seam_before;
+                if last.span.seam_after && !before.iter().any(goes_on) {
+                    return Err(EditError::Impossible(ON_SEAM));
+                }
+                e.keep_join_edge(joined, &last.span);
+            }
+            for clip in &old {
+                e.note_bounce_source(clip.id);
+                if clip.chosen.is_some() {
+                    // What Flatten writes, so that a choice made meanwhile is a conflict.
+                    e.put(clip.id, Field::TAKE, Value::Unset);
+                }
+                e.put(clip.id, Field::DELETED, true);
+            }
+            e.drop_copied_comps(&old);
+            e.settle();
+            let shown = e.find_clip(joined)?;
+            if (shown.start, shown.end()) != (start, end) {
+                return Err(EditError::Impossible(
+                    "The recording does not fit. Check the region ends.",
+                ));
+            }
+            let after = e.project.heard(track, |c| !c.muted, |c| c.id == joined);
+            let [(gone, rest), (new, others)] =
+                [&before, &after].map(|all| all.iter().partition::<Vec<_>, _>(|h| h.is_selected));
+            if !same_sound(rest, others) || !can_replace(&new, &gone) {
+                return Err(EditError::Impossible(NEXT));
             }
             Ok(joined)
         })
     }
 
+    fn joined_recording(
+        &mut self,
+        first: &Clip,
+        recording: &NewRecording,
+        end: Ticks,
+        name: &str,
+    ) -> ClipId {
+        let tempo = self.project.tempo().from(first.start, MAX_TIME);
+        let source = self.recording_source(recording, &tempo);
+        let placement = Placement {
+            track: first.track,
+            sound_from: first.track,
+            source_tick: 0,
+            at: first.start,
+            layer: first.layer,
+        };
+        let id = self.new_clip(source, placement, name);
+        for field in [Field::COLOUR, Field::LAYER_OFFSET] {
+            self.put(id, field, written_value(self, first.id, field));
+        }
+        self.put(id, Field::LEFT, 0_i64);
+        self.put(id, Field::RIGHT, end - first.start);
+        id
+    }
+
+    fn keep_join_edge(&mut self, id: ClipId, span: &AudioSpan) {
+        if span.seam_after {
+            self.put(id, Field::COMP_SEAM, true);
+            self.put(id, Field::FADE_TYPE, FadeType::X as i64);
+            self.put(id, Field::FADE_OUT, SEAM_MS);
+        } else if span.cross_out != FadeType::Out {
+            self.put(id, Field::FADE_OUT, span.fade_out_ms);
+            self.put(id, Field::FADE_OUT_CURVE, i64::from(span.fade_out_curve));
+            self.put(id, Field::FADE_TYPE, span.cross_out as i64);
+        }
+    }
+
+    /// Joins the notes of regions in timeline order.
+    pub(crate) fn join_midi_clips(&mut self, clips: &[Clip]) -> Result<ClipId, EditError> {
+        let first = &clips[0];
+        let end = clips.iter().map(|clip| clip.repeats_until).max();
+        let end = end.unwrap_or(first.end());
+        let bar = self.project.bars().at(first.start);
+        let source = SourceId(self.new_id());
+        let birth = Birth::Midi {
+            copied_from: Some(first.source),
+            signature: (bar.signature.beats(), bar.signature.unit()),
+        };
+        let (notes, controls) = self.copies_of(clips, bar.start);
+        self.put(source, Field::BIRTH, birth);
+        self.put(source, Field::LENGTH, end - bar.start);
+        for note in &notes {
+            self.put_note(source, note)?;
+        }
+        for control in &controls {
+            self.put_control(source, control)?;
+        }
+        // If somebody else joins the same regions, only one of the sources is shown.
+        // The clips are already in timeline order. After moving a
+        // section, joining B to A makes different music than A to B, and so do other
+        // distances between them.
+        let parents: Vec<_> = clips.iter().map(|clip| clip.id.0).collect();
+        let places = clips.iter().flat_map(|c| [c.start, c.placement().zero()]);
+        let mut places: Vec<_> = places.collect();
+        if let [one] = clips {
+            // Other ends make other music. Several regions must keep the numbers that they
+            // have in older versions.
+            places.extend([one.end(), one.repeats_until]);
+        }
+        let places = places.iter().map(|at| (at - first.start) as u64);
+        let place = places.fold(0, |all: u64, it| all.wrapping_mul(0x0100_0000_01b3) ^ it);
+        let joined = ClipId(self.bear_once(Made::Joined, &parents, place, Birth::Clip));
+        self.put(joined, Field::SOURCE, Value::Object(source.0));
+        let kept = [Field::NAME, Field::COLOUR, Field::MUTED, Field::GAIN];
+        for field in kept {
+            let value = written_value(self, first.id, field);
+            self.put(joined, field, value);
+        }
+        self.put(joined, Field::LEFT, first.start - bar.start);
+        let placement = Placement {
+            source_tick: 0,
+            at: bar.start,
+            ..first.placement()
+        };
+        self.put(joined, Field::PLACEMENT, placement);
+        for clip in clips {
+            self.put(clip.id, Field::DELETED, true);
+        }
+        Ok(joined)
+    }
+
     /// The notes and the controller events of regions, for a source that starts at `from`.
     pub(crate) fn copies_of(&self, clips: &[Clip], from: Ticks) -> (Vec<NewNote>, Vec<NewControl>) {
-        let played = self.project.performance_of(clips);
+        let played = self.project.music_to_join(clips, &mut Vec::new());
         let notes = played.notes.iter().map(|note| NewNote {
             start: note.start - from,
             length: note.end - note.start,
             key: note.key,
             velocity: note.velocity,
+            hold: note.hold,
         });
-        let control = |tick, kind, amount| NewControl {
+        let control = |tick, kind, amount, hold, bend| NewControl {
+            hold,
             tick: tick - from,
             kind,
             amount,
+            bend,
         };
         let controls = played.controls.iter();
-        let controls = controls.map(|event| control(event.tick, event.kind, event.amount));
+        let controls = controls.map(|e| control(e.tick, e.kind, e.amount, e.hold, Bend::STRAIGHT));
         let parameters = played.parameters.iter().flat_map(|(kind, curve)| {
             let points = curve.points().iter();
-            points.map(|(tick, value)| control(*tick, *kind, *value as f32))
+            points.map(|(tick, value, bend)| {
+                control(*tick, *kind, *value as f32, Default::default(), *bend)
+            })
         });
         (notes.collect(), controls.chain(parameters).collect())
     }
@@ -1255,17 +1455,28 @@ impl Editor {
     }
 
     pub fn mute_clips(&mut self, clips: &[ClipId], muted: bool) -> Result<(), EditError> {
-        let verb = if muted { "Mute" } else { "Unmute" };
-        let label = title(verb, clips.len(), "Region");
+        let label = match muted {
+            true => title(clips.len(), "Mute Region", "Mute {n} Regions"),
+            false => title(clips.len(), "Unmute Region", "Unmute {n} Regions"),
+        };
         self.change_clips(&label, clips, |_| (Field::MUTED, muted.into()))
     }
 
     /// Up to [`MAX_CLIP_GAIN_DB`] in both directions. It is applied to audio,
     /// and to the versions of notes; a live instrument cannot follow it.
     pub fn set_clip_gain(&mut self, clips: &[ClipId], decibels: f64) -> Result<(), EditError> {
-        let decibels = finite(decibels)?.clamp(-MAX_CLIP_GAIN_DB, MAX_CLIP_GAIN_DB);
-        self.change_clips("Change Region Gain", clips, |_| {
-            (Field::GAIN, decibels.into())
+        self.set_clip_gains(&clips.iter().map(|&id| (id, decibels)).collect())
+    }
+
+    /// Each region has its own gain.
+    pub fn set_clip_gains(&mut self, gains: &BTreeMap<ClipId, f64>) -> Result<(), EditError> {
+        for &db in gains.values() {
+            finite(db)?;
+        }
+        let clips: Vec<_> = gains.keys().copied().collect();
+        self.change_clips("Change Region Gain", &clips, |c| {
+            let db = gains[&c.id].clamp(-MAX_CLIP_GAIN_DB, MAX_CLIP_GAIN_DB);
+            (Field::GAIN, db.into())
         })
     }
 
@@ -1464,40 +1675,63 @@ impl Editor {
         let length = scale(c.length).max(1);
         let at = if left { c.end() - length } else { c.start };
         check_range(at, length)?;
-        // Undo on another computer can bring an alias or its track back.
-        let shared = self
-            .document
-            .objects()
-            .any(|(id, record)| id != c.id.0 && record.object(Field::SOURCE) == Some(c.source.0));
-        let source = if shared {
-            let source = self.copy_of_source(c.source, &mut BTreeMap::new())?;
-            self.put(c.id, Field::SOURCE, Value::Object(source.0));
+        let mut sources = self.sources_to_stretch(c);
+        if self.shares_notes(c, &sources) {
+            self.own_notes(c, c.id, &mut NoteCopies::default())?;
             self.settle();
-            source
-        } else {
-            c.source
-        };
+            sources = self.sources_to_stretch(&self.find_clip(c.id)?);
+        }
         let start = scale(c.source_start);
         let position = |tick| start + scale(tick - c.source_start);
-        for note in self.project.notes(source).iter() {
-            let tick = position(note.start).max(0);
-            let length = (position(note.end()) - tick).max(1);
-            check_range(tick, length)?;
-            self.put(note.id, Field::START, tick);
-            self.put(note.id, Field::LENGTH, length);
+        // The other takes stay in step with the one that is heard.
+        let c = &self.find_clip(c.id)?;
+        if let Some(chosen) = c.chosen {
+            self.require_one_change(
+                "These takes are too large to stretch together. Flatten the take folder first.",
+            );
+            let takes = self.project.takes_of_notes(chosen.folder, &self.document);
+            let ranges = takes.filter_map(|(id, source)| {
+                let notes = self.project.notes(source);
+                // An undone recording left nothing to stretch, if nobody has drawn into it since.
+                if self.is_deleted(source.0)
+                    && notes.is_empty()
+                    && self.project.controls(source).is_empty()
+                {
+                    sources.remove(&source);
+                    return None;
+                }
+                let r = self.document.record(id.0)?;
+                let (a, b) = (r.integer(Field::LEFT)?, r.integer(Field::RIGHT)?);
+                let left = position(a);
+                let played = notes.iter().any(|n| (a..b).contains(&n.start));
+                Some((id, left, position(b).max(left + Ticks::from(played))))
+            });
+            for (id, left, right) in ranges.collect::<Vec<_>>() {
+                self.put(id, Field::LEFT, left);
+                self.put(id, Field::RIGHT, right);
+            }
         }
-        for control in self.project.controls(source).iter() {
+        for source in sources {
+            for note in self.project.notes(source).iter() {
+                let tick = position(note.start).max(0);
+                let length = (position(note.end()) - tick).max(1);
+                check_range(tick, length)?;
+                self.put(note.id, Field::START, tick);
+                self.put(note.id, Field::LENGTH, length);
+            }
+            for control in self.project.controls(source).iter() {
+                self.put(
+                    control.id,
+                    Field::START,
+                    position(control.tick).clamp(0, MAX_TIME),
+                );
+            }
             self.put(
-                control.id,
-                Field::START,
-                position(control.tick).clamp(0, MAX_TIME),
+                source,
+                Field::LENGTH,
+                position(self.find_source(source)?.end).max(1),
             );
         }
-        self.put(
-            source,
-            Field::LENGTH,
-            position(self.find_source(source)?.end).max(1),
-        );
         self.put(c.id, Field::LEFT, start);
         self.put(c.id, Field::RIGHT, start + length);
         self.put(
@@ -1535,7 +1769,7 @@ impl Editor {
     }
 
     pub fn rename_clips(&mut self, clips: &[ClipId], name: &str) -> Result<(), EditError> {
-        let label = title("Rename", clips.len(), "Region");
+        let label = title(clips.len(), "Rename Region", "Rename {n} Regions");
         self.change_clips(&label, clips, |_| (Field::NAME, name.into()))
     }
 
@@ -1596,11 +1830,83 @@ impl Editor {
         note.check()?;
         let id = NoteId(self.new_id());
         self.put(id, Field::BIRTH, note.birth(source));
+        self.put_hold(id.0, note.hold);
         Ok(id)
     }
+}
+
+/// Notes and controllers with times of the project, as they go into the source of a region.
+pub(super) fn in_source_time(
+    clip: &Clip,
+    notes: &[NewNote],
+    controls: &[NewControl],
+    shortest: Ticks,
+) -> (Vec<NewNote>, Vec<NewControl>) {
+    let notes = notes.iter().map(|note| {
+        // Somebody who plays a little before the beginning means it.
+        let start = clip.to_source(note.start).max(0);
+        let end = clip.to_source(note.start.saturating_add(note.length));
+        let length = (end - start).max(shortest);
+        NewNote {
+            start,
+            length,
+            ..*note
+        }
+    });
+    // Of what was set before the beginning, only the last one counts.
+    let (early, controls): (Vec<_>, Vec<_>) = controls
+        .iter()
+        .map(|c| NewControl {
+            tick: clip.to_source(c.tick),
+            ..*c
+        })
+        .partition(|c| c.tick < 0);
+    let mut last = BTreeMap::new();
+    for control in early {
+        let was = last.entry(control.kind).or_insert(control);
+        if control.tick >= was.tick {
+            *was = control;
+        }
+    }
+    let last = last.into_values().map(|c| NewControl { tick: 0, ..c });
+    (notes.collect(), last.chain(controls).collect())
 }
 
 /// The value as it is written, which the project may show differently.
 fn written_value(editor: &Editor, clip: ClipId, field: Field) -> Value {
     editor.document.value(ObjectId::from(clip), field).clone()
+}
+
+const AMONG: &str = "Another region lies among these. Select it too, or move it away.";
+const NEXT: &str = "Another region would sound different. Select it too, or move it away.";
+/// The take before a seam goes on longer behind it than a region does behind its end.
+const ON_SEAM: &str = "The loop ends where the comp changes takes. \
+    Move the end of the loop a little, then try again.";
+const UNMUTE: &str = "Unmute the muted regions or leave them out before joining.";
+
+/// Nobody could hear what is in it if the regions are muted.
+fn needs_recording(muted: bool) -> EditError {
+    match muted {
+        true => EditError::Impossible(UNMUTE),
+        false => EditError::NeedsRecording,
+    }
+}
+
+/// Whether they were one region before somebody split it.
+fn continues(a: &Clip, b: &Clip) -> bool {
+    (a.source, a.chosen) == (b.source, b.chosen)
+        && (a.sound_from, a.pinned) == (b.sound_from, b.pinned)
+        && a.looped == Loop::Off
+        && b.looped == Loop::Off
+        && a.follow_tempo == b.follow_tempo
+        && a.reverse == b.reverse
+        && a.stretch == b.stretch
+        && a.gain_db == b.gain_db
+        && (a.kind != TrackKind::Audio || (a.transpose, a.fine_tune) == (b.transpose, b.fine_tune))
+        && (if a.reversed {
+            a.source_start == b.source_end
+        } else {
+            a.source_end == b.source_start
+        })
+        && a.end() == b.start
 }

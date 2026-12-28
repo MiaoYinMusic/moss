@@ -1,12 +1,16 @@
 //! Profile data and project folders. File panel and chooser glue is below.
+use std::collections::HashSet;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use moss_project_model::{Editor, Person};
-use moss_project_session::{InterruptedRecording, Session, SessionError, Setup};
+use moss_project_model::{Editor, FolderError, Person, ProjectFolder, file_name, project_file};
+use moss_project_session::{
+    InterruptedRecording, Others, Session, SessionError, Setup, SharedCopy, Template,
+};
+use moss_ui_kit::words;
 use serde::{Deserialize, Serialize};
 
 use crate::file_dialogs::{self, Wanted};
@@ -18,6 +22,17 @@ pub struct ProjectStore {
     pub profile: PathBuf,
     /// Where new projects go unless the user chooses another folder.
     pub projects: PathBuf,
+    /// A folder that a test or a script has instead of the Trash of this Mac.
+    pub trash: Option<PathBuf>,
+}
+
+/// Where this is, whatever links lead there, written as everybody writes it. Windows alone would
+/// put `\\?\` before it.
+pub fn real_path(path: &Path) -> std::io::Result<PathBuf> {
+    let path = path.canonicalize()?;
+    #[cfg(windows)]
+    let path = dunce::simplified(&path).to_owned();
+    Ok(path)
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -54,12 +69,7 @@ impl Entry {
 
     fn recent(self) -> Recent {
         let missing = !self.path.join("changes.log").is_file();
-        let name = self
-            .path
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
+        let name = name_of(&self.path);
         let when = UNIX_EPOCH
             .checked_add(Duration::from_secs(self.opened))
             .map(|time| {
@@ -68,6 +78,7 @@ impl Entry {
             })
             .unwrap_or_default();
         Recent {
+            id: ProjectFolder::local_id_at(&self.path).ok(),
             shared: if missing {
                 None
             } else {
@@ -89,6 +100,7 @@ impl ProjectStore {
         Self {
             profile,
             projects: home.join("Music/Moss"),
+            trash: None,
         }
     }
 
@@ -98,16 +110,17 @@ impl ProjectStore {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(List::default()),
             Err(e) => {
-                return Err(format!(
-                    "Moss couldn’t read {}. Check the folder permissions. {e}",
-                    path.display()
+                return Err(t!(
+                    "Moss couldn’t read {path}. Check the folder permissions. {error}",
+                    path = path.display(),
+                    error = e
                 ));
             }
         };
         postcard::from_bytes(&bytes).map_err(|_| {
-            format!(
-                "The recent projects list is damaged. Move {} aside to start a new list.",
-                path.display()
+            t!(
+                "The recent projects list is damaged. Move {path} aside to start a new list.",
+                path = path.display()
             )
         })
     }
@@ -118,34 +131,81 @@ impl ProjectStore {
         static WRITER: Mutex<()> = Mutex::new(());
         let _guard = WRITER
             .lock()
-            .map_err(|_| "Reopen Moss to update recent projects.")?;
+            .map_err(|_| t!("Reopen Moss to update recent projects."))?;
         let mut list = self.list()?;
         change(&mut list);
-        let bytes = postcard::to_stdvec(&list).map_err(
-            |_| "Moss couldn’t remember this folder. Choose a folder with a Unicode name.",
-        )?;
+        // If a new name differs only in upper and lower case, both lead to the same folder.
+        let mut places = HashSet::new();
+        let place = |path: &Path| path.canonicalize().unwrap_or(path.to_owned());
+        list.entries.retain(|it| places.insert(place(&it.path)));
+        list.entries.truncate(20);
+        let bytes = postcard::to_stdvec(&list).map_err(|_| {
+            t!("Moss couldn’t remember this folder. Choose a folder with a Unicode name.")
+        })?;
         let temp = self.profile.join("recent-v1.tmp");
         fs::write(&temp, bytes)
-            .and_then(|()| fs::rename(&temp, self.profile.join("recent-v1")))
+            .and_then(|()| project_file::replace(&temp, &self.profile.join("recent-v1")))
             .map_err(|e| {
-                format!(
-                    "Moss couldn’t save recent projects. Check permissions on {}. {e}",
-                    self.profile.display()
+                t!(
+                    "Moss couldn’t save recent projects. Check permissions on {path}. {error}",
+                    path = self.profile.display(),
+                    error = e
                 )
             })
     }
 
     fn remember(&self, mut entry: Entry) -> Result<(), String> {
-        entry.path = entry.path.canonicalize().unwrap_or(entry.path);
+        entry.path = real_path(&entry.path).unwrap_or(entry.path);
         self.update(|list| {
             list.entries.retain(|e| e.path != entry.path);
             list.entries.insert(0, entry);
-            list.entries.truncate(20);
         })
     }
 
     pub fn forget(&self, path: &Path) -> Result<(), String> {
         self.update(|list| list.entries.retain(|e| e.path != path))
+    }
+
+    /// What to say of the others before a project goes to the Trash, if it was shared. Fails if
+    /// it cannot go there.
+    pub fn before_trash(&self, path: &Path, id: Option<&str>) -> Result<Option<Others>, String> {
+        let _closed = Self::keep_closed(path, id)?;
+        Ok(Session::others(path, &self.profile))
+    }
+
+    /// Nobody can open the project before this is dropped. Fails if it is open, or not the one
+    /// that had this id in the list.
+    fn keep_closed(path: &Path, id: Option<&str>) -> Result<fs::File, String> {
+        let name = short(&name_of(path));
+        if ProjectFolder::local_id_at(path).ok().as_deref() != id {
+            return Err(t!(
+                "“{name}” has been moved or replaced. Moss has left everything as it is.",
+                name
+            ));
+        }
+        let closed = ProjectFolder::check(path).and_then(|()| ProjectFolder::keep_closed(path));
+        closed.map_err(|error| match error {
+            FolderError::NotAProject(_) => t!(
+                "“{name}” is damaged or not a Moss project. Moss has left the folder as it is.",
+                name
+            ),
+            FolderError::InUse(_) => t!("“{name}” is open. Close it and try again.", name),
+            other => sentence(other),
+        })
+    }
+
+    /// Whatever goes wrong, the folder stays where it is. Call it on the main thread.
+    fn move_to_trash(&self, path: &Path) -> Result<(), String> {
+        let moved = match &self.trash {
+            None => crate::macos::trash(path),
+            Some(trash) => fs::create_dir_all(trash)
+                .and_then(|()| fs::rename(path, trash.join(path.file_name().unwrap_or_default())))
+                .map_err(|error| error.to_string()),
+        };
+        moved.map_err(|error| {
+            let (name, error) = (short(&name_of(path)), words::say(&error));
+            t!("“{name}” is still where it was. {error}", name, error)
+        })
     }
 
     pub fn set_reopen_last(&self, on: bool) -> Result<(), String> {
@@ -159,14 +219,32 @@ impl ProjectStore {
             Some(folder) => StartData::in_folder(recents, folder),
             None => StartData::in_folder(recents, self.projects.clone()),
         }
-        .map_err(|e| format!("Choose another project folder. {e}"))?;
+        .map_err(|e| t!("Choose another project folder. {error}", error = e))?;
+        data.is_first = !self.profile.join("recent-v1").exists();
         data.reopen_last = list.reopen_last;
+        data.copies = self.copies(&data.recents);
+        data.templates = Template::all(&self.profile);
         Ok(data)
+    }
+
+    /// The shared projects of the usual folder that are not among `recents`.
+    fn copies(&self, recents: &[Recent]) -> Vec<(PathBuf, SharedCopy)> {
+        // As in the list.
+        let folder = real_path(&self.projects);
+        let entries = folder.and_then(fs::read_dir).into_iter().flatten();
+        let paths = entries.filter_map(|entry| Some(entry.ok()?.path()));
+        let others = paths.filter(|path| {
+            let is_project = path.extension().is_some_and(|it| it == "moss")
+                && path.join("changes.log").is_file();
+            is_project && recents.iter().all(|it| it.path != *path)
+        });
+        let copies = others.filter_map(|path| Some((Session::shared_project(&path)?, path)));
+        copies.map(|(copy, path)| (path, copy)).collect()
     }
 
     /// Leave room for a suffix and .moss, even for names from other clients.
     pub fn copy_name(folder: &Path, title: &str) -> Result<String, String> {
-        let clean = title.replace(|c: char| c.is_control() || matches!(c, '/' | ':'), " ");
+        let clean = file_name::cleaned(title, ' ');
         let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
         let clean = clean.trim_end_matches(".moss").trim_matches([' ', '.']);
         let clean = clean[..clean.floor_char_boundary(220)].trim_end();
@@ -180,7 +258,7 @@ impl ProjectStore {
                     name = format!("{base} {number}");
                 }
                 Err(e) if e.kind() == ErrorKind::NotFound => return Ok(name),
-                Err(e) => return Err(format!("Choose another project folder. {e}")),
+                Err(e) => return Err(t!("Choose another project folder. {error}", error = e)),
             }
         }
     }
@@ -188,25 +266,31 @@ impl ProjectStore {
     pub fn destination(folder: &Path, name: &str) -> Result<PathBuf, String> {
         let name = name.trim();
         let name = name.strip_suffix(".moss").unwrap_or(name).trim();
-        if matches!(name, "" | "." | "..")
-            || name.contains(['/', ':'])
-            || name.chars().any(char::is_control)
-        {
-            return Err("Enter a project name without a slash or colon.".into());
+        if matches!(name, "" | "." | "..") {
+            return Err(t!("Enter a name.").into());
+        }
+        if let Some(why) = file_name::problem(name) {
+            return Err(words::say(why));
         }
         let path = folder.join(format!("{name}.moss"));
-        fs::create_dir_all(folder).map_err(|e| format!("Choose a writable project folder. {e}"))?;
+        fs::create_dir_all(folder)
+            .map_err(|e| t!("Choose a writable project folder. {error}", error = e))?;
         // Include broken symlinks. The model's create_dir is the final,
         // atomic check in case a second window picked the same name.
         match fs::symlink_metadata(&path) {
-            Ok(_) => Err(format!(
-                "{} already exists. Choose another name.",
-                path.display()
-            )),
+            Ok(_) => {
+                // The whole of it is in the field.
+                let name = short(name);
+                Err(t!(
+                    "“{name}” already exists here. Choose another name.",
+                    name
+                ))
+            }
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(path),
-            Err(e) => Err(format!(
-                "Moss couldn’t check {}. Choose another folder. {e}",
-                path.display()
+            Err(e) => Err(t!(
+                "Moss couldn’t check {path}. Choose another folder. {error}",
+                path = path.display(),
+                error = e
             )),
         }
     }
@@ -214,7 +298,7 @@ impl ProjectStore {
     /// Load and lock the editor on a worker before Session::with_editor.
     pub fn open(path: &Path, me: Person) -> Result<(Editor, Option<String>), String> {
         if path.extension().is_none_or(|ext| ext != "moss") || !path.is_dir() {
-            return Err("Choose a project folder ending in .moss.".into());
+            return Err(t!("Choose a project folder ending in .moss.").into());
         }
         Session::prepare_open(path, me).map_err(sentence)
     }
@@ -229,8 +313,22 @@ impl ProjectStore {
     }
 }
 
+pub fn name_of(project: &Path) -> String {
+    let name = project.file_stem().unwrap_or_default();
+    name.to_string_lossy().into_owned()
+}
+
+/// A message in the start window has three lines, and what matters is often at its end.
+pub fn short(name: &str) -> String {
+    match name.char_indices().nth(40) {
+        Some((end, _)) => format!("{}…", name[..end].trim_end()),
+        None => name.to_owned(),
+    }
+}
+
+/// In the language of the window, like all errors here.
 fn sentence(e: impl Into<SessionError>) -> String {
-    e.into().to_string()
+    words::say(&e.into().to_string())
 }
 
 use gpui::{App, Entity, Task, Window, prelude::*};
@@ -338,9 +436,54 @@ pub fn start_event(
                     .await
                     .map(|()| Outcome::ReopenLast(on));
             }
+            StartEvent::RenameTemplate { template, name } => {
+                return cx
+                    .background_spawn(async move {
+                        template.rename(&name).map_err(sentence)?;
+                        store.start_data(folder)
+                    })
+                    .await
+                    .map(Outcome::Updated);
+            }
+            StartEvent::TrashTemplate(template) => {
+                let _closed = template.keep_closed().map_err(sentence)?;
+                store.move_to_trash(&template.path)?;
+                return cx
+                    .background_spawn(async move { store.start_data(folder) })
+                    .await
+                    .map(Outcome::Updated);
+            }
+            StartEvent::TrashProject { path, id } => {
+                // Much can have happened since the question.
+                let _closed = ProjectStore::keep_closed(&path, id.as_deref())?;
+                store.move_to_trash(&path)?;
+                return cx
+                    .background_spawn(async move {
+                        store.forget(&path).map_err(|error| {
+                            let name = short(&name_of(&path));
+                            t!("“{name}” is in the Trash. {error}", name, error)
+                        })?;
+                        store.start_data(folder)
+                    })
+                    .await
+                    .map(Outcome::Updated);
+            }
             StartEvent::New { folder, name } => {
                 let editor = cx
                     .background_spawn(async move { ProjectStore::create(&folder, &name, me) })
+                    .await?;
+                Session::with_editor(editor, setup)
+            }
+            StartEvent::FromTemplate {
+                template,
+                folder,
+                name,
+            } => {
+                let editor = cx
+                    .background_spawn(async move {
+                        let path = ProjectStore::destination(&folder, &name)?;
+                        template.begin(&path, me).map_err(sentence)
+                    })
                     .await?;
                 Session::with_editor(editor, setup)
             }
@@ -384,7 +527,7 @@ pub fn start_event(
                 folder,
                 name,
             } => {
-                check_invite(&invite)?;
+                check_invite(&invite).map_err(words::say)?;
                 let tls = setup.profile.tls_options();
                 let editor = cx
                     .background_spawn(async move {
@@ -426,8 +569,8 @@ pub fn save_as_panel(session: &Session, cx: &App) -> Task<Result<Option<PathBuf>
             let name = p
                 .file_name()
                 .and_then(|n| n.to_str())
-                .ok_or("Enter a project name.")?;
-            ProjectStore::destination(p.parent().ok_or("Choose a project folder.")?, name)
+                .ok_or(t!("Enter a project name."))?;
+            ProjectStore::destination(p.parent().ok_or(t!("Choose a project folder."))?, name)
         })
         .transpose()
     })
@@ -448,13 +591,13 @@ pub enum Recovery {
 }
 
 impl Recovery {
-    pub fn apply(self, session: &mut Session) -> Result<(), String> {
+    /// An error is in English, as the notice looks it up.
+    pub fn apply(self, session: &mut Session) -> Result<(), SessionError> {
         match self {
             Self::Recover(path) => session.recover_recording(&path),
             Self::Discard(path) => session.discard_recording(&path),
             Self::Later => Ok(()),
         }
-        .map_err(sentence)
     }
 }
 
@@ -480,12 +623,15 @@ fn offer_recording(
     cx: &mut App,
 ) -> Task<Recovery> {
     let (day, time) = local_time(take.when);
-    let message = format!("Moss stopped while recording “{}”.", take.track);
-    let detail = format!(
-        "{day} at {time} · {:.1} seconds. Recover this recording where it started?",
-        take.seconds
+    let track = &take.track;
+    let message = t!("Moss stopped while recording “{track}”.", track);
+    let detail = t!(
+        "{day} at {time} · {seconds} seconds. Recover this recording where it started?",
+        day,
+        time,
+        seconds = format_args!("{:.1}", take.seconds)
     );
-    let buttons = &["Recover", "Later", "Discard"];
+    let buttons = &[n!("Recover"), n!("Later"), n!("Discard")];
     let answer = file_dialogs::ask(&message, Some(&detail), buttons, window, cx);
     let path = take.path.clone();
     cx.spawn(async move |_| match answer.await {
@@ -505,6 +651,7 @@ mod tests {
         ProjectStore {
             profile: rig.profile.folder().to_owned(),
             projects: rig.folder().to_owned(),
+            trash: Some(rig.folder().join("Trash")),
         }
     }
 
@@ -517,7 +664,11 @@ mod tests {
     async fn choose_a_folder_create_reopen_and_refuse_a_second_window(cx: &mut TestAppContext) {
         let rig = Rig::without_project("Jo");
         let store = store(&rig);
+        assert!(store.start_data(None).unwrap().is_first);
+        // From now on there is something to reopen.
+        store.set_reopen_last(false).unwrap();
         let data = store.start_data(Some(rig.folder().to_owned())).unwrap();
+        assert!(!data.is_first);
         let (view, cx) = cx.add_window_view(|window, cx| StartWindow::new(data, false, window, cx));
         let mut events = cx.events(&view);
         cx.simulate_resize(size(px(610.), px(510.)));
@@ -599,7 +750,7 @@ mod tests {
         assert!(data.recents[1].missing && !data.recents[0].missing);
         let (view, cx) = cx.add_window_view(|window, cx| StartWindow::new(data, true, window, cx));
         let mut events = cx.events(&view);
-        cx.simulate_resize(size(px(640.), px(500.)));
+        cx.simulate_resize(size(px(976.), px(640.)));
         click(cx, "forget-1");
         let task = cx.update(|_, cx| {
             start_event(&store, &events.try_recv().unwrap(), None, rig.setup(), cx)
@@ -619,12 +770,48 @@ mod tests {
         for bad in ["../x", "", ":", "..", ".moss", "Song", "Song.moss"] {
             assert!(ProjectStore::destination(rig.folder(), bad).is_err());
         }
+        // The message has three short lines in the start window, and the advice is at its end.
+        let long = "Rehearsal Recording from the Old Theatre, second evening with everybody";
+        fs::create_dir(rig.folder().join(format!("{long}.moss"))).unwrap();
+        let why = ProjectStore::destination(rig.folder(), long).unwrap_err();
+        assert!(why.starts_with("“Rehearsal Recording") && why.ends_with("Choose another name."));
+        assert!(why.chars().count() < 90, "{why}");
         assert!(ProjectStore::open(rig.folder(), rig.profile.me().clone()).is_err());
         let path = store.profile.join("recent-v1");
         fs::write(&path, b"bad data").unwrap();
         assert!(store.set_reopen_last(true).is_err());
         assert_eq!(fs::read(path).unwrap(), b"bad data");
         assert!(rig.song().join("changes.log").is_file());
+    }
+
+    #[test]
+    fn a_shared_project_is_known_without_the_list() {
+        let mut rig = Rig::new("Sam");
+        rig.share().unwrap();
+        rig.close();
+        let store = store(&rig);
+        let paths =
+            |data: &StartData| -> Vec<_> { data.copies.iter().map(|it| it.0.clone()).collect() };
+        let song = real_path(&rig.song()).unwrap();
+        // Nobody writes a path like this.
+        assert!(!song.to_string_lossy().starts_with(r"\\?\"));
+        let data = store.start_data(None).unwrap();
+        assert_eq!(paths(&data), [song.as_path()]);
+        assert!(!data.copies[0].1.left);
+        let entry = Entry {
+            path: song.clone(),
+            opened: 0,
+            shared_with: Vec::new(),
+        };
+        store.remember(entry).unwrap();
+        let data = store.start_data(None).unwrap();
+        assert_eq!(data.recents.len(), 1);
+        assert!(data.copies.is_empty());
+
+        // Nobody can open what is left of it, so it must not stand in the way of a new copy.
+        store.forget(&song).unwrap();
+        fs::remove_file(song.join("changes.log")).unwrap();
+        assert!(store.start_data(None).unwrap().copies.is_empty());
     }
 
     #[gpui::test]
@@ -705,7 +892,6 @@ mod tests {
 
     #[test]
     fn copy_names_are_safe_free_and_fit_in_one_component() {
-        use std::os::unix::fs::symlink;
         let rig = Rig::without_project("folder");
         let name = |text: &str| ProjectStore::copy_name(rig.folder(), text).unwrap();
         assert_eq!(name("../A:/\t🎹\n B.moss"), "A 🎹 B");
@@ -713,8 +899,10 @@ mod tests {
         assert_eq!(name(&"a".repeat(200)), "a".repeat(200));
         assert_eq!(name(&"🥁".repeat(200)), "🥁".repeat(55));
         std::fs::create_dir(rig.song()).unwrap();
-        symlink("absent", rig.folder().join("Song 2.moss")).unwrap();
-        assert_eq!(name("Song"), "Song 3");
-        assert_eq!(name("Song.moss.moss"), "Song 3");
+        assert_eq!(name("Song.moss.moss"), "Song 2");
+        // A link that leads nowhere is there, too.
+        if crate::links::symlink(Path::new("absent"), &rig.folder().join("Song 2.moss")) {
+            assert_eq!(name("Song"), "Song 3");
+        }
     }
 }

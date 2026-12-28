@@ -20,6 +20,7 @@ use crate::main_thread::MainThreadDrop;
 use crate::parameters::edits::Edit;
 use crate::parameters::gestures::{EditQueue, ParameterEdit, TimedEdit};
 use crate::parameters::{self, Catalog};
+use crate::process::note_ports;
 use crate::state::State;
 use crate::vst3::Instance;
 use crate::vst3::editor::Editor;
@@ -243,6 +244,10 @@ impl crate::hosted::Hosted for Plugin {
     }
     fn has_side_chain(&self) -> bool {
         self.has_side_chain
+    }
+    fn note_ports(&self) -> u32 {
+        let it = &self.instance;
+        note_ports(it.takes_notes(), it.sends_notes(), !it.only_makes_notes())
     }
     fn output_names(&self) -> &[String] {
         &self.output_names

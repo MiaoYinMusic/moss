@@ -3,17 +3,23 @@
 pub mod editor_paint;
 mod envelope;
 pub mod icons;
+mod menu_keys;
 pub mod parameters;
 pub mod text_field;
 pub mod theme;
+pub mod words;
+
+use std::sync::OnceLock;
 
 use gpui::{
-    AnyView, App, Bounds, Canvas, CursorStyle, Div, Focusable, FontFeatures, FontWeight,
-    HitboxBehavior, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    SharedString, Stateful, Svg, Window, canvas, div, fill, point, prelude::*, px, size,
+    AnyView, App, Bounds, Canvas, CursorStyle, Div, Focusable, Font, FontFallbacks, FontFeatures,
+    FontWeight, HitboxBehavior, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, SharedString, Stateful, Svg, Window, canvas, div, fill, point, prelude::*, px,
+    size,
 };
 
 use crate::icons::{Icon, icon};
+pub use crate::menu_keys::{MenuKey, MenuKeys};
 
 // GPUI only exposes its selector table to VisualTestContext. Collect a
 // fresh list during the requested draw so closed menus leave no targets.
@@ -142,7 +148,7 @@ impl<E: Styled> Floating for E {}
 
 /// A small round button that closes something.
 pub fn close(id: &'static str) -> Stateful<Div> {
-    icon_button(id, "Close", Icon::Close, false)
+    icon_button(id, crate::t!("Close"), Icon::Close, false)
         .w(px(22.0))
         .rounded_full()
 }
@@ -352,7 +358,7 @@ pub fn menu_row(
         .hover(|s| s.bg(theme::accent_soft()))
         .cursor_pointer()
         .child(check(checked))
-        .child(label.clone());
+        .child(div().min_w_0().truncate().child(label.clone()));
     findable(row, id, label)
 }
 
@@ -658,26 +664,28 @@ pub fn tabs<T: Copy + Eq + 'static>(
         .gap_1()
         .children(items.iter().map(|&(value, label)| {
             let choose = choose.clone();
-            toggle(label, label, value == selected)
+            toggle(label, words::text("", label), value == selected)
                 .min_w(px(92.0))
                 .on_click(move |_, window, cx| choose(&value, window, cx))
         }))
 }
 
 /// None toggles the list. A selection returns its value, even for duplicate labels.
+/// With `keys` the list also shows what the arrow keys have marked.
 pub fn popup<T: PartialEq + 'static>(
     id: &'static str,
     choices: Vec<(T, String)>,
     selected: &T,
     open: bool,
+    keys: Option<&MenuKeys>,
     choose: impl Fn(&Option<T>, &mut Window, &mut App) + 'static,
 ) -> Div {
     let choose = std::rc::Rc::new(choose);
     let toggle_list = choose.clone();
-    let label = choices
-        .iter()
-        .find(|(v, _)| v == selected)
-        .map_or_else(|| "Unavailable".to_owned(), |(_, label)| label.clone());
+    let label = choices.iter().find(|(v, _)| v == selected).map_or_else(
+        || crate::t!("Unavailable").to_owned(),
+        |(_, label)| label.clone(),
+    );
     let button = toggle(id, "", open);
     #[cfg(feature = "drive")]
     let button = button.child(mark(id.into(), label.clone().into()));
@@ -692,6 +700,19 @@ pub fn popup<T: PartialEq + 'static>(
     if !open {
         return root;
     }
+    root.children(popup_list(id, px(332.0), choices, selected, keys, choose))
+}
+
+/// The open list of a [`popup`], and what notices a press beside it.
+pub fn popup_list<T: PartialEq + 'static>(
+    id: &'static str,
+    width: Pixels,
+    choices: Vec<(T, String)>,
+    selected: &T,
+    keys: Option<&MenuKeys>,
+    choose: std::rc::Rc<impl Fn(&Option<T>, &mut Window, &mut App) + 'static>,
+) -> [gpui::Deferred; 2] {
+    const ROW: f32 = 26.0;
     let close = choose.clone();
     let backdrop = gpui::anchored().position(point(px(0.0), px(0.0))).child(
         div()
@@ -704,11 +725,15 @@ pub fn popup<T: PartialEq + 'static>(
     );
     let list = div()
         .id(SharedString::from(format!("{id}-choices")))
+        .debug_selector(|| format!("{id}-choices"))
         .occlude()
         .py_1()
-        .w(px(332.0))
-        .max_h(px(196.0))
+        .w(width)
+        // The border, the space above and seven rows and a half, so that one sees where
+        // there are more.
+        .max_h(px(2.0 + 4.0 + 7.5 * ROW))
         .overflow_y_scroll()
+        .when_some(keys, |list, keys| list.track_scroll(&keys.scroll))
         .flex()
         .flex_col()
         .floating()
@@ -723,10 +748,11 @@ pub fn popup<T: PartialEq + 'static>(
                     let row = div();
                     #[cfg(feature = "drive")]
                     let row = row.child(mark(format!("{id}-{index}").into(), label.clone().into()));
-                    row.id((id, index))
+                    let row = row
+                        .id((id, index))
                         .debug_selector(|| format!("{id}-{index}"))
                         .flex_none()
-                        .h(px(26.0))
+                        .h(px(ROW))
                         .px_2()
                         .flex()
                         .items_center()
@@ -735,11 +761,17 @@ pub fn popup<T: PartialEq + 'static>(
                         .hover(|s| s.bg(theme::accent_soft()))
                         .child(check(checked))
                         .child(div().flex_1().truncate().child(label))
-                        .on_click(move |_, window, cx| choose(&choice, window, cx))
+                        .on_click(move |_, window, cx| choose(&choice, window, cx));
+                    match keys {
+                        Some(keys) => keys.line(index, row),
+                        None => row,
+                    }
                 }),
         );
-    root.child(gpui::deferred(backdrop).priority(1))
-        .child(gpui::deferred(gpui::anchored().snap_to_window().child(list)).priority(2))
+    [
+        gpui::deferred(backdrop).priority(1),
+        gpui::deferred(gpui::anchored().snap_to_window().child(list)).priority(2),
+    ]
 }
 
 /// Keeps a temporary text field alive until Return, Escape or loss of focus.
@@ -812,9 +844,64 @@ pub fn wants_menu(event: &MouseDownEvent) -> bool {
     }
 }
 
+/// The rectangle that a drag from `a` to `b` draws.
+pub fn area_between(a: Point<Pixels>, b: Point<Pixels>) -> Bounds<Pixels> {
+    Bounds::from_corners(a.min(&b), a.max(&b))
+}
+
+/// Such a rectangle as one sees it, also if it is flat. The edge can be seen over bright notes
+/// and waveforms.
+pub fn drawn_area(mut area: Bounds<Pixels>) -> gpui::PaintQuad {
+    area.size = area.size.max(&size(px(1.0), px(1.0)));
+    gpui::fill(area, theme::text().opacity(0.16))
+        .border_widths(px(1.0))
+        .border_color(theme::text().opacity(0.5))
+}
+
+/// The Zoom tool is there while ⌃⌥ are held, as in Logic.
+pub fn has_zoom_tool(modifiers: gpui::Modifiers) -> bool {
+    let keys = gpui::Modifiers {
+        control: true,
+        alt: true,
+        ..Default::default()
+    };
+    modifiers == keys
+}
+
+/// Whether a press is one of the Zoom tool. Ask before [`wants_menu`].
+pub fn wants_zoom(event: &MouseDownEvent) -> bool {
+    match event.button {
+        MouseButton::Left => has_zoom_tool(event.modifiers),
+        // On the Mac GPUI makes a press with ⌃ one of the right button, without the ⌃. So
+        // the right button itself has this tool with ⌥, too.
+        MouseButton::Right => event.modifiers == gpui::Modifiers::alt(),
+        _ => false,
+    }
+}
+
+/// With the Zoom tool, an area with a side shorter than this does not zoom in that
+/// direction. If both sides are, it was a click.
+pub const MIN_ZOOM_AREA: Pixels = px(10.0);
+
 /// A menu above scrolling content. An outside press just dismisses it.
 pub fn popup_at(
     at: Point<Pixels>,
+    menu: impl IntoElement,
+    dismiss: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    popup_in(gpui::anchored().position(at), menu, dismiss)
+}
+
+/// The same where the element is laid out, which can move while the menu is open.
+pub fn popup_here(
+    menu: impl IntoElement,
+    dismiss: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    popup_in(gpui::anchored(), menu, dismiss)
+}
+
+fn popup_in(
+    place: gpui::Anchored,
     menu: impl IntoElement,
     dismiss: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
@@ -825,7 +912,23 @@ pub fn popup_at(
     div()
         .absolute()
         .child(deferred(backdrop).priority(1))
-        .child(deferred(anchored().position(at).snap_to_window().child(menu)).priority(2))
+        .child(deferred(place.snap_to_window().child(menu)).priority(2))
+}
+
+/// The font of every window, and of whatever GPUI draws outside of its window's outermost element,
+/// such as a tip. With Japanese in the list of a Mac, macOS takes some letters of a Chinese word
+/// from a Japanese font, so a language names its own.
+pub fn font() -> Font {
+    static FONT: OnceLock<Font> = OnceLock::new();
+    let with_fallbacks = || {
+        let names = words::fonts().iter().map(|name| (*name).to_owned());
+        let is_needed = cfg!(target_os = "macos") && names.len() > 0;
+        Font {
+            fallbacks: is_needed.then(|| FontFallbacks::from_fonts(names.collect())),
+            ..Font::default()
+        }
+    };
+    FONT.get_or_init(with_fallbacks).clone()
 }
 
 pub struct Tip(pub String);
@@ -833,8 +936,9 @@ pub struct Tip(pub String);
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
         // GPUI puts a tip right at the pointer, where it covers the next button.
-        div().pt(px(20.0)).child(
+        div().font(font()).pt(px(20.0)).child(
             div()
+                .debug_selector(|| self.0.clone())
                 .px_2()
                 .py_1()
                 .max_w(px(340.))
@@ -844,5 +948,55 @@ impl Render for Tip {
                 .rounded_md()
                 .child(self.0.clone()),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn control_and_option_mean_the_zoom_tool_also_as_gpui_sends_them_on_the_mac() {
+        use gpui::Modifiers;
+        let press = |button, keys: &'static str| MouseDownEvent {
+            button,
+            modifiers: gpui::Keystroke::parse(keys).unwrap().modifiers,
+            ..Default::default()
+        };
+        for (button, keys, zooms) in [
+            (MouseButton::Left, "ctrl-alt-x", true),
+            (MouseButton::Right, "alt-x", true),
+            // These bend a line, open a menu, copy or switch Autopunch.
+            (MouseButton::Right, "alt-shift-x", false),
+            (MouseButton::Right, "shift-x", false),
+            (MouseButton::Right, "x", false),
+            (MouseButton::Left, "ctrl-x", false),
+            (MouseButton::Left, "alt-x", false),
+            (MouseButton::Left, "alt-cmd-x", false),
+            (MouseButton::Middle, "ctrl-alt-x", false),
+        ] {
+            assert_eq!(wants_zoom(&press(button, keys)), zooms, "{button:?} {keys}");
+        }
+        assert!(!has_zoom_tool(Modifiers::alt()));
+    }
+
+    struct Menu;
+
+    impl Render for Menu {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let row = menu_row("row", "A line that is much wider than its button", false);
+            let button = div().relative().size(px(22.0));
+            div()
+                .pl(px(600.0))
+                .child(button.child(menu_below([row], |_, _, _| {})))
+        }
+    }
+
+    #[gpui::test]
+    fn a_menu_is_as_wide_as_its_lines(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Menu);
+        cx.simulate_resize(size(px(800.0), px(200.0)));
+        let row = cx.debug_bounds("row").unwrap();
+        assert!(row.size.width > px(250.0), "{row:?}");
     }
 }

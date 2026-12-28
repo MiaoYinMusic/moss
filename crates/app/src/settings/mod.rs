@@ -11,13 +11,30 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use moss_midi_input::InputId;
-use moss_project_model::{InputChannels, PersonId};
-use moss_project_session::MOST_VOLUME_DB;
+use moss_project_model::{
+    InputChannels, OverlappingAudio, OverlappingMidi, PersonId, project_file,
+};
+use moss_project_session::{KEYBOARD_TRANSPOSE, MOST_VOLUME_DB};
+use moss_ui_kit::words::{self, Text};
 
 pub const BUFFER_SIZES: [u32; 6] = [32, 64, 128, 256, 512, 1024];
 pub const COLORS: usize = crate::widgets::theme::TRACK_COLOURS;
 pub const DELAYS: std::ops::RangeInclusive<i32> = -5000..=5000;
 const FILE: &str = "settings.txt";
+
+/// Its `Display` is for the history and for agents.
+pub fn input_name(input: InputChannels) -> String {
+    let number = u32::from(input.first) + 1;
+    match input.stereo {
+        false => t!("Input {number}", number),
+        true => t!("Input {number}–{next}", number, next = number + 1),
+    }
+}
+
+/// For several tracks. Each takes the next input.
+pub fn inputs_from(input: InputChannels) -> String {
+    t!("{input} and following", input = input_name(input))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AudioSettings {
@@ -41,6 +58,34 @@ impl Default for AudioSettings {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MoveAutomation {
+    Never,
+    Always,
+    #[default]
+    Ask,
+}
+
+impl MoveAutomation {
+    pub const ALL: [Self; 3] = [Self::Never, Self::Always, Self::Ask];
+
+    pub fn label(self) -> Text {
+        match self {
+            Self::Never => n!("Never"),
+            Self::Always => n!("Always"),
+            Self::Ask => n!("Ask"),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Never => "never",
+            Self::Always => "always",
+            Self::Ask => "ask",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub audio: AudioSettings,
@@ -48,10 +93,15 @@ pub struct Settings {
     pub auto_input_monitoring: bool,
     pub count_in_bars: u8,
     pub input_quantize: Option<moss_project_model::Ticks>,
+    pub overlapping_audio: OverlappingAudio,
+    pub overlapping_midi: OverlappingMidi,
+    pub move_automation: MoveAutomation,
     pub metronome_while_recording: bool,
     /// Samples, signed.
     pub recording_delay: i32,
     pub disabled_midi: BTreeMap<InputId, String>,
+    /// Semitones, for MIDI keyboards and Musical Typing.
+    pub keyboard_transpose: i8,
     pub hears_call: bool,
     /// None is the same as the input of recordings.
     pub call_input: Option<InputChannels>,
@@ -60,8 +110,13 @@ pub struct Settings {
     pub name: String,
     /// Without one, everybody in a project gets a different colour.
     pub color: Option<usize>,
+    /// The code of a language, also one that only another Moss knows. None is that of the
+    /// computer.
+    pub language: Option<String>,
     pub agents: bool,
     pub update_by_itself: bool,
+    /// Whether the New Track window shows its Details.
+    pub new_track_details: bool,
     unknown: Vec<String>,
 }
 
@@ -73,24 +128,31 @@ impl Default for Settings {
             auto_input_monitoring: true,
             count_in_bars: 1,
             input_quantize: None,
+            overlapping_audio: OverlappingAudio::default(),
+            overlapping_midi: OverlappingMidi::default(),
+            move_automation: MoveAutomation::default(),
             metronome_while_recording: true,
             recording_delay: 0,
             disabled_midi: BTreeMap::new(),
+            keyboard_transpose: 0,
             hears_call: true,
             call_input: None,
             voice_volumes: BTreeMap::new(),
             name: first_name(),
             color: None,
+            language: None,
             agents: false,
             update_by_itself: true,
+            new_track_details: false,
             unknown: Vec::new(),
         }
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 fn first_name() -> String {
-    std::env::var("USER").unwrap_or_else(|_| "Musician".into())
+    let variable = if cfg!(windows) { "USERNAME" } else { "USER" };
+    std::env::var(variable).unwrap_or_else(|_| "Musician".into())
 }
 
 #[cfg(target_os = "macos")]
@@ -125,6 +187,37 @@ fn first_name() -> String {
     std::env::var("USER").unwrap_or_else(|_| "Musician".into())
 }
 
+/// The languages of the computer, for [`start_language`].
+pub fn of_computer() -> Vec<String> {
+    // Without a locale, gettext does not look at LANGUAGE, but sys-locale does.
+    if cfg!(target_os = "linux") && has_no_locale(|name| std::env::var(name).ok()) {
+        return Vec::new();
+    }
+    sys_locale::get_locales()
+        .filter(|it| !it.is_empty())
+        .collect()
+}
+
+/// It is C then, as for `LC_ALL=C moss`.
+fn has_no_locale(var: impl Fn(&str) -> Option<String>) -> bool {
+    let set = [var("LC_ALL"), var("LC_MESSAGES"), var("LANG")];
+    let mut set = set.into_iter().flatten().filter(|it| !it.is_empty());
+    let locale = set.next().unwrap_or_default();
+    matches!(locale.split('.').next(), Some("" | "C" | "POSIX"))
+}
+
+/// Before Moss reads the rest of the settings, as that can already have to say something.
+pub fn start_language(computer: Vec<String>, folder: Option<&Path>) {
+    words::follow(computer);
+    words::start(words::chosen(folder.and_then(language).as_deref()));
+}
+
+/// It repairs nothing.
+fn language(folder: &Path) -> Option<String> {
+    let text = fs::read_to_string(folder.join(FILE)).ok()?;
+    Settings::parse(&text)?.language
+}
+
 impl Settings {
     /// A missing file is normal. Return a message if we recovered a broken one.
     pub fn load(folder: &Path) -> io::Result<(Self, Option<String>)> {
@@ -152,9 +245,9 @@ impl Settings {
         settings.save(folder)?;
         Ok((
             settings,
-            Some(format!(
-                "Moss restored the defaults. The damaged settings are in {}.",
-                backup.display()
+            Some(t!(
+                "Moss restored the defaults. The damaged settings are in {file}.",
+                file = backup.display()
             )),
         ))
     }
@@ -163,7 +256,7 @@ impl Settings {
         if !self.valid() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Invalid settings",
+                n!("Invalid settings").0,
             ));
         }
         fs::create_dir_all(folder)?;
@@ -172,7 +265,7 @@ impl Settings {
         let mut file = File::create_new(&tmp)?;
         file.write_all(self.encode().as_bytes())
             .and_then(|_| file.sync_all())
-            .and_then(|_| fs::rename(&tmp, folder.join(FILE)))
+            .and_then(|_| project_file::replace(&tmp, &folder.join(FILE)))
             .inspect_err(|_| {
                 let _ = fs::remove_file(tmp);
             })
@@ -208,14 +301,29 @@ impl Settings {
                 self.auto_input_monitoring
             ),
             format!("recording.count_in_bars = {}", self.count_in_bars),
+            format!(
+                "recording.overlapping_audio = {}",
+                self.overlapping_audio.name()
+            ),
+            format!(
+                "recording.overlapping_midi = {}",
+                self.overlapping_midi.name()
+            ),
             format!("recording.metronome = {}", self.metronome_while_recording),
             format!("recording.delay = {}", self.recording_delay),
+            format!(
+                "automation.move_with_regions = {}",
+                self.move_automation.name()
+            ),
+            format!("midi.keyboard_transpose = {}", self.keyboard_transpose),
             format!("call.hear = {}", self.hears_call),
             format!("me.name = {}", quote(&self.name)),
             format!("agents.enabled = {}", self.agents),
             format!("updates.automatic = {}", self.update_by_itself),
+            format!("new_track.details = {}", self.new_track_details),
         ];
         lines.extend(self.color.map(|color| format!("me.color = {color}")));
+        lines.extend((self.language.iter()).map(|code| format!("language = {code}")));
         if let Some(input) = self.call_input {
             let kind = if input.stereo { "stereo" } else { "mono" };
             lines.push(format!("call.input = {} {kind}", input.first));
@@ -267,11 +375,31 @@ impl Settings {
                 "recording.metronome" => settings.metronome_while_recording = value.parse().ok()?,
                 "recording.delay" => settings.recording_delay = value.parse().ok()?,
                 // A later version may write these in another way. That is no damage.
+                "recording.overlapping_audio" => {
+                    settings.overlapping_audio = OverlappingAudio::named(value).unwrap_or_default();
+                }
+                "recording.overlapping_midi" => {
+                    settings.overlapping_midi = OverlappingMidi::named(value).unwrap_or_default();
+                }
+                "automation.move_with_regions" => {
+                    settings.move_automation = MoveAutomation::ALL
+                        .into_iter()
+                        .find(|it| it.name() == value)
+                        .unwrap_or_default();
+                }
+                "midi.keyboard_transpose" => {
+                    let semitones = value.parse().ok();
+                    settings.keyboard_transpose = semitones
+                        .filter(|it| KEYBOARD_TRANSPOSE.contains(it))
+                        .unwrap_or(0);
+                }
                 "call.hear" => settings.hears_call = value.parse().unwrap_or(true),
                 "call.input" => settings.call_input = input_channels(value),
                 "me.name" => settings.name = unquote(value)?,
+                "language" => settings.language = Some(value.to_owned()),
                 "agents.enabled" => settings.agents = value.parse().ok()?,
                 "updates.automatic" => settings.update_by_itself = value.parse().ok()?,
+                "new_track.details" => settings.new_track_details = value.parse().unwrap_or(false),
                 "me.color" => settings.color = Some(value.parse().ok()?),
                 _ => {
                     if let Some(id) = key.strip_prefix("midi.disabled.") {
@@ -352,9 +480,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn damaged_call_values_do_not_select_a_channel_or_boost_a_voice() {
+    fn damaged_values_do_not_select_a_channel_boost_a_voice_or_shift_the_keyboard() {
         let settings = Settings::parse(
             "call.input = 7 future
+midi.keyboard_transpose = 25
 call.volume.1 = inf
 call.volume.2 = NaN
 call.volume.3 = -inf
@@ -362,6 +491,7 @@ call.hear = false",
         )
         .unwrap();
         assert_eq!(settings.call_input, None);
+        assert_eq!(settings.keyboard_transpose, 0);
         assert!(!settings.hears_call);
         assert_eq!(settings.voice_volumes.len(), 1);
         assert_eq!(
@@ -369,6 +499,38 @@ call.hear = false",
             f32::NEG_INFINITY
         );
         assert_eq!(Settings::parse(&settings.encode()), Some(settings));
+    }
+
+    #[test]
+    fn a_way_to_record_that_only_a_later_version_knows_is_no_damage() {
+        let settings = Settings::parse("recording.overlapping_audio = tracks").unwrap();
+        assert_eq!(settings.overlapping_audio, OverlappingAudio::TakeFolder);
+        let settings = Settings::parse("recording.overlapping_midi = tracks").unwrap();
+        assert_eq!(settings.overlapping_midi, OverlappingMidi::Merge);
+    }
+
+    #[test]
+    fn moving_automation_asks_until_a_choice_is_known() {
+        for text in [
+            "recording.count_in_bars = 1",
+            "automation.move_with_regions = future",
+        ] {
+            let settings = Settings::parse(text).unwrap();
+            assert_eq!(settings.move_automation, MoveAutomation::Ask);
+            assert_eq!(Settings::parse(&settings.encode()), Some(settings));
+        }
+        for (name, choice) in [
+            ("never", MoveAutomation::Never),
+            ("always", MoveAutomation::Always),
+            ("ask", MoveAutomation::Ask),
+        ] {
+            let line = format!("automation.move_with_regions = {name}");
+            let settings = Settings::parse(&line).unwrap();
+            assert_eq!(settings.move_automation, choice);
+            let saved = settings.encode();
+            assert!(saved.lines().any(|it| it == line));
+            assert_eq!(Settings::parse(&saved), Some(settings));
+        }
     }
 
     #[test]
@@ -405,9 +567,16 @@ call.hear = false",
         settings.audio.input = Some("in = 3".into());
         settings.audio.buffer_frames = 32;
         settings.count_in_bars = 0;
+        assert_eq!(settings.overlapping_audio, OverlappingAudio::TakeFolder);
+        settings.overlapping_audio = OverlappingAudio::NewRegion;
+        assert_eq!(settings.overlapping_midi, OverlappingMidi::Merge);
+        settings.overlapping_midi = OverlappingMidi::TakeFolder;
         settings.metronome_while_recording = false;
         settings.recording_delay = -5000;
         settings.disabled_midi.insert(-31, "Keys = \"A\"".into());
+        settings.keyboard_transpose = -24;
+        assert!(!settings.new_track_details);
+        settings.new_track_details = true;
         settings.name = " 冬\\天\r\n ".into();
         settings.color = Some(7);
         settings.update_by_itself = false;
@@ -432,6 +601,48 @@ call.hear = false",
             io::ErrorKind::InvalidInput
         );
         assert_eq!(Settings::load(&dir).unwrap().0, loaded);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn without_a_locale_linux_speaks_english() {
+        for (set, is_none) in [
+            (&[][..], true),
+            (&[("LANGUAGE", "zh_CN:zh")], true),
+            (&[("LANG", "C")], true),
+            (&[("LANG", "C.UTF-8")], true),
+            (&[("LC_ALL", "POSIX"), ("LANG", "zh_CN.UTF-8")], true),
+            (&[("LC_ALL", ""), ("LANG", "zh_CN.UTF-8")], false),
+            (&[("LC_MESSAGES", "zh_CN.UTF-8"), ("LANG", "C")], false),
+            (&[("LANG", "en_US.UTF-8"), ("LANGUAGE", "zh_CN")], false),
+        ] {
+            let value = |name: &str| {
+                let found = set.iter().find(|(it, _)| *it == name);
+                found.map(|(_, value)| (*value).to_owned())
+            };
+            assert_eq!(has_no_locale(value), is_none, "{set:?}");
+        }
+    }
+
+    #[test]
+    fn the_language_is_kept_also_if_only_another_moss_knows_it() {
+        let dir = std::env::temp_dir().join(format!("moss-settings-{}", unique_suffix()));
+        assert_eq!(language(&dir), None);
+        let old = include_str!("../../../project-session/tests/fixtures/0.2.1/settings.txt");
+        assert_eq!(Settings::parse(old).unwrap().language, None);
+        for code in ["zh-Hans", "en", "tlh", "a = b", ""] {
+            let line = format!("language = {code}");
+            let settings = Settings::parse(&line).unwrap();
+            assert_eq!(settings.language.as_deref(), Some(code));
+            settings.save(&dir).unwrap();
+            let saved = fs::read_to_string(dir.join(FILE)).unwrap();
+            assert!(saved.lines().any(|it| it == line), "{saved}");
+            assert_eq!(language(&dir).as_deref(), Some(code));
+        }
+        // Moss restores the defaults then.
+        fs::write(dir.join(FILE), "language = zh-Hans\nbroken").unwrap();
+        assert_eq!(language(&dir), None);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::remove_dir_all(dir).unwrap();
     }
 

@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use gpui::{ContentMask, Div, MouseDownEvent, Stateful, div, fill};
+use gpui::{ContentMask, Div, MouseDownEvent, div, fill};
 
 use super::controller_lane::{MARGIN, Menu, Under};
 use super::controllers::{self, PEDAL};
@@ -11,8 +11,8 @@ use super::pedal::{Edge, Press};
 use super::*;
 use crate::commands;
 use crate::musical_time::Position;
-use crate::widgets::Floating;
 use crate::widgets::editor_paint::{label, rect};
+use crate::widgets::{Floating, MenuLine, Menus};
 use crate::{widgets, widgets::theme};
 
 const DOT: f32 = 7.0;
@@ -85,7 +85,7 @@ impl PianoRoll {
             return None;
         }
         const ID: &str = "roll-strip";
-        let name = self.strip.kind.map_or("Velocity".into(), controllers::name);
+        let name = (self.strip.kind).map_or(t!("Velocity").into(), controllers::shown_name);
         let button = div()
             .id(ID)
             .debug_selector(|| ID.to_owned())
@@ -105,9 +105,9 @@ impl PianoRoll {
                 button.bg(theme::control_hover())
             })
             .hover(|style| style.bg(theme::control_hover()))
-            .child(div().min_w_0().child(name.clone()))
+            .child(div().min_w_0().line_clamp(2).child(name.clone()))
             .child(div().flex_none().child(widgets::chevron()))
-            .tooltip(widgets::tip("Choose velocity or a controller"))
+            .tooltip(widgets::tip(t!("Choose velocity or a controller")))
             // It is no press in the strip.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|r, _, window, cx| {
@@ -153,56 +153,60 @@ impl PianoRoll {
     }
 
     pub(super) fn strip_menu(&self, cx: &Context<Self>) -> Option<Div> {
-        let (at, rows) = match self.strip.menu.as_ref()? {
-            Menu::Kinds => {
-                let corner = point(self.areas.keys.left(), self.areas.strip.top());
-                let mut rows = self.rows_of_kinds(cx);
-                let commands = self.rows_for_all(cx);
-                if !commands.is_empty() {
-                    rows.push(div().my_1().h(px(1.0)).bg(theme::divider()).id("roll-line"));
-                }
-                rows.extend(commands);
-                (corner + point(px(6.0), px(0.0)), rows)
-            }
-            Menu::Commands(at) => (*at, self.rows_for_selection(cx)),
-        };
+        let menu = self.strip.menu.as_ref()?;
+        let mut rows = self.menu_rows(cx);
         if rows.is_empty() {
             return None;
         }
+        let at = match menu {
+            Menu::Kinds => {
+                let commands = self.lines_for_all().len();
+                if commands > 0 {
+                    let line = div().my_1().h(px(1.0)).bg(theme::divider());
+                    rows.insert(rows.len() - commands, line.id("roll-line"));
+                }
+                let corner = point(self.areas.keys.left(), self.areas.strip.top());
+                corner + point(px(6.0), px(0.0))
+            }
+            Menu::Commands(at) => *at,
+        };
         let list = div()
             .min_w(px(150.0))
             .p_1()
             .floating()
             .occlude()
             .children(rows);
-        let close = cx.listener(|r, _: &MouseDownEvent, _, cx| {
-            r.strip.menu = None;
-            cx.notify();
-        });
+        let close = cx.listener(|r, _: &MouseDownEvent, _, cx| r.cancel(cx));
         Some(widgets::popup_at(at, list, close))
     }
 
-    fn rows_of_kinds(&self, cx: &Context<Self>) -> Vec<Stateful<Div>> {
+    pub(super) fn strip_lines(&self, menu: &Menu) -> Vec<MenuLine<Self>> {
+        match menu {
+            Menu::Kinds => {
+                let mut lines = self.lines_of_kinds();
+                lines.extend(self.lines_for_all());
+                lines
+            }
+            Menu::Commands(_) => self.lines_for_selection(),
+        }
+    }
+
+    fn lines_of_kinds(&self) -> Vec<MenuLine<Self>> {
         let used = self.kinds_in_region();
-        let row = |kind: Option<ControlKind>| {
-            let name = kind.map_or("Velocity".into(), controllers::name);
+        let line = |kind: Option<ControlKind>| {
+            let english = kind.map_or(n!("Velocity").0.into(), controllers::name);
+            let name = kind.map_or(t!("Velocity").into(), controllers::shown_name);
             let is_used = match kind {
                 Some(kind) => used.contains(&kind),
                 None => !self.notes.sorted.is_empty(),
             };
-            widgets::menu_row(
-                format!("roll-show-{}", name.to_lowercase().replace(' ', "-")),
-                name,
-                self.strip.kind == kind,
-            )
-            .when(is_used, |row| {
-                let dot = div().size(px(5.0)).rounded_full().bg(theme::accent());
-                row.child(div().flex_1()).child(dot)
-            })
-            .on_click(cx.listener(move |r, _, _, cx| {
+            let id = format!("roll-show-{}", english.to_lowercase().replace(' ', "-"));
+            let is_shown = self.strip.kind == kind;
+            let mut line = MenuLine::new(id, name, is_shown, move |r: &mut Self, _, cx| {
                 r.show_in_strip(kind, cx);
-                cx.notify();
-            }))
+            });
+            line.end = is_used.then(|| div().size(px(5.0)).rounded_full().bg(theme::accent()));
+            line
         };
         let shown = self.strip.kind.iter().copied();
         let others: BTreeSet<_> = (used.iter().copied().chain(shown))
@@ -211,12 +215,12 @@ impl PianoRoll {
         let kinds = controllers::COMMON.into_iter().chain(others);
         std::iter::once(None)
             .chain(kinds.map(Some))
-            .map(row)
+            .map(line)
             .collect()
     }
 
     /// What can be done with all events of this kind.
-    fn rows_for_all(&self, cx: &Context<Self>) -> Vec<Stateful<Div>> {
+    fn lines_for_all(&self) -> Vec<MenuLine<Self>> {
         let Some(kind) = self.strip.kind else {
             return Vec::new();
         };
@@ -225,49 +229,49 @@ impl PianoRoll {
         if is_empty || !self.editable() {
             return Vec::new();
         }
-        let name = controllers::name(kind);
-        let delete = format!("Delete All {name}");
-        let thin = format!("Thin Out {name}");
+        let controller = controllers::shown_name(kind);
+        let delete = t!("Delete All {controller}", controller);
+        let thin = t!("Thin Out {controller}", controller);
         vec![
-            command(cx, "roll-delete-all", delete, move |r, cx| {
+            command("roll-delete-all", delete, move |r, cx| {
                 r.delete_all_controls(kind, cx);
             }),
-            command(cx, "roll-thin-out", thin, move |r, cx| {
+            command("roll-thin-out", thin, move |r, cx| {
                 r.thin_out_controls(kind, cx);
             }),
         ]
     }
 
-    fn rows_for_selection(&self, cx: &Context<Self>) -> Vec<Stateful<Div>> {
+    fn lines_for_selection(&self) -> Vec<MenuLine<Self>> {
         let Some(kind) = self.strip.kind else {
             return Vec::new();
         };
         let has_selection = !self.strip.selected.is_empty();
         let can_edit = has_selection && self.editable();
-        let mut rows = Vec::new();
+        let mut lines = Vec::new();
         if can_edit {
-            rows.push(command(cx, "roll-cut", "Cut".into(), move |r, cx| {
+            lines.push(command("roll-cut", t!("Cut").into(), move |r, cx| {
                 r.copy_controls(kind, cx);
-                r.delete_controls(kind, "Cut", cx);
+                r.delete_controls(kind, n!("Cut"), cx);
             }));
         }
         if has_selection {
-            rows.push(command(cx, "roll-copy", "Copy".into(), move |r, cx| {
+            lines.push(command("roll-copy", t!("Copy").into(), move |r, cx| {
                 r.copy_controls(kind, cx);
             }));
         }
         if self.can_paste_controls() {
-            rows.push(command(cx, "roll-paste", "Paste".into(), |r, cx| {
+            lines.push(command("roll-paste", t!("Paste").into(), |r, cx| {
                 r.paste_controls(cx);
             }));
         }
         if can_edit {
-            rows.push(command(cx, "roll-delete", "Delete".into(), move |r, cx| {
-                r.delete_controls(kind, "Delete", cx);
+            lines.push(command("roll-delete", t!("Delete").into(), move |r, cx| {
+                r.delete_controls(kind, n!("Delete"), cx);
             }));
         }
-        rows.extend(self.rows_for_all(cx));
-        rows
+        lines.extend(self.lines_for_all());
+        lines
     }
 
     pub(super) fn value_field(&self) -> Option<Div> {
@@ -327,14 +331,16 @@ impl PianoRoll {
     /// What is written next to the pointer during a drag.
     pub(super) fn strip_tag(&self, drag: &StripDrag, c: &RollContent) -> Option<String> {
         let kind = self.strip.kind?;
-        let name = controllers::name(kind);
+        let name = controllers::shown_name(kind);
         let position = |tick| Position::of(tick + c.offset, &c.bars, self.grid.division_length());
         let value = |amount| controllers::text(kind, amount);
         let hold = |range: Range<Ticks>| {
             let length = (range.end - range.start) / TICKS_PER_SHOWN_TICK;
-            format!(
-                "{name}    {}    Length {length} ticks",
-                position(range.start)
+            t!(
+                "{controller}    {position}    Length {length} ticks",
+                controller = name,
+                position = position(range.start),
+                length
             )
         };
         Some(match drag {
@@ -534,16 +540,14 @@ impl PianoRoll {
     }
 }
 
-/// A row that does something and closes the menu.
+/// A line that does something and closes the menu.
 fn command(
-    cx: &Context<PianoRoll>,
     id: &'static str,
     label: String,
     run: impl Fn(&mut PianoRoll, &mut Context<PianoRoll>) + 'static,
-) -> Stateful<Div> {
-    widgets::menu_row(id, label, false).on_click(cx.listener(move |r, _, _, cx| {
+) -> MenuLine<PianoRoll> {
+    MenuLine::new(id, label, false, move |r: &mut PianoRoll, _, cx| {
         r.strip.menu = None;
         run(r, cx);
-        cx.notify();
-    }))
+    })
 }

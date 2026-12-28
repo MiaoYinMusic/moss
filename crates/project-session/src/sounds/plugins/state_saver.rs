@@ -314,6 +314,16 @@ impl PluginStateSaver {
         is_first.then_some(Err(why))
     }
 
+    /// The project could not write down the last settings, so they are asked for again.
+    /// Returns whether this is the first failure.
+    pub fn not_saved(&mut self, now: Instant) -> bool {
+        self.known = None;
+        self.was_open = true;
+        self.schedule.saved = self.schedule.saved.wrapping_sub(1);
+        self.schedule.failed(now);
+        !std::mem::replace(&mut self.has_complained, true)
+    }
+
     /// Whether nothing is under way, so that the settings can be asked for.
     pub fn is_idle(&self) -> bool {
         matches!(self.step, Step::Idle) && !self.waits_for_first() && self.author.is_none()
@@ -321,6 +331,12 @@ impl PluginStateSaver {
 
     pub fn is_saved(&self, plugin: &dyn LoadedPlugin) -> bool {
         self.schedule.saved == plugin.changes()
+    }
+
+    /// Somebody has turned something since the last time that it was saved. Plug-ins also
+    /// report changes of their own.
+    pub fn is_touched(&self, plugin: &dyn LoadedPlugin) -> bool {
+        (self.was_open || plugin.is_editor_open()) && !self.is_saved(plugin)
     }
 
     pub fn has_failed(&self) -> bool {

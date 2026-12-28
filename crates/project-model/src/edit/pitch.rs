@@ -832,6 +832,7 @@ impl Editor {
                 let cents = n.cents() + i32::from(clip.transpose) * 100 + i32::from(clip.fine_tune);
                 let level = f64::from(n.level.saturating_add(n.gain)) / 10.;
                 written.push(NewNote {
+                    hold: Default::default(),
                     // The last frame can round to the first tick outside the region.
                     start: a.min(b).min(region.source_end - 1),
                     length: (a - b).abs().max(1),

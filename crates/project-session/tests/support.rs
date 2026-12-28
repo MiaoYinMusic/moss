@@ -12,13 +12,14 @@ use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
 use moss_plugin_host::{ParameterEdit, ParameterInfo, TimedEdit};
 use moss_project_model::{Plugin, SlotId, TrackId, TrackKind};
 use moss_project_session::{
-    AudioConfig, Changed, Health, KeyPress, Keyboards, LoadedPlugin, Output, PluginError,
+    AudioConfig, Changed, Health, KeyPress, Keyboards, LoadedPlugin, Offer, Output, PluginError,
     PluginHost, Preferences, Profile, Reply, SAMPLE_RATE, Session, Setup,
 };
 
@@ -37,6 +38,11 @@ impl TempFolder {
         Self(path)
     }
 
+    /// Of another process, which was killed and cannot do this any more.
+    pub fn take_over(path: PathBuf) -> Self {
+        Self(path)
+    }
+
     pub fn path(&self) -> &Path {
         &self.0
     }
@@ -44,7 +50,14 @@ impl TempFolder {
 
 impl Drop for TempFolder {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        // A thread of Moss may still be about to delete its own files there.
+        for _ in 0..100 {
+            match std::fs::remove_dir_all(&self.0) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {}
+                _ => return,
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
@@ -68,6 +81,9 @@ pub struct Rig {
     /// Frames that the engine is behind the clock. Negative if it is ahead: it only
     /// renders whole blocks.
     behind: f64,
+    /// The sharing server of the test that this person uses, see `support/server.rs`. It
+    /// runs as long as somebody uses it.
+    pub server: Option<Rc<dyn std::any::Any>>,
     // Last, so that it goes when nothing uses it any more.
     folder: TempFolder,
 }
@@ -88,11 +104,24 @@ impl Rig {
         rig
     }
 
+    /// With a song that is on no disk yet.
+    pub fn untitled(name: &str) -> Self {
+        let mut rig = Self::without_project(name);
+        let editor = moss_project_model::Editor::in_memory(rig.profile.me().clone());
+        rig.session = Some(Session::with_editor(editor, rig.setup()).unwrap());
+        rig
+    }
+
     /// For example to join somebody.
     pub fn without_project(name: &str) -> Self {
-        let folder = TempFolder::new(name);
+        let rig = Self::left_by_another(TempFolder::new(name));
+        rig.profile.set_me(name, Some(0x33_66_99)).unwrap();
+        rig
+    }
+
+    /// With the profile and the song of a process that was killed.
+    pub fn left_by_another(folder: TempFolder) -> Self {
         let (profile, _) = Profile::open(&folder.path().join("profile")).unwrap();
-        profile.set_me(name, Some(0x33_66_99)).unwrap();
         Self {
             session: None,
             plugins: Rc::default(),
@@ -101,6 +130,7 @@ impl Rig {
             profile: Rc::new(profile),
             changes: Vec::new(),
             behind: 0.0,
+            server: None,
             folder,
         }
     }
@@ -131,12 +161,27 @@ impl Rig {
         self.session.take().unwrap().close().unwrap();
     }
 
+    /// Starts Moss again: it knows only what is on disk. The project must be closed.
+    pub fn restart(&mut self) {
+        let folder = self.profile.folder().to_owned();
+        let nobody = Profile::open(&self.folder().join("nobody")).unwrap().0;
+        assert!(Rc::strong_count(&self.profile) == 1, "Moss still runs");
+        self.profile = Rc::new(nobody);
+        let (profile, repaired) = Profile::open(&folder).unwrap();
+        assert_eq!(repaired, None);
+        self.profile = Rc::new(profile);
+    }
+
     /// Opens `Song.moss`, after closing it if it is open.
     pub fn open(&mut self) {
+        self.open_song(&self.song());
+    }
+
+    pub fn open_song(&mut self, song: &Path) {
         if let Some(session) = self.session.take() {
             session.close().unwrap();
         }
-        let (session, repaired) = Session::open(&self.song(), self.setup()).unwrap();
+        let (session, repaired) = Session::open(song, self.setup()).unwrap();
         assert_eq!(repaired, None);
         self.session = Some(session);
     }
@@ -181,8 +226,13 @@ impl Rig {
     }
 
     pub fn notices(&self) -> Vec<String> {
+        self.changes.iter().flat_map(texts).collect()
+    }
+
+    /// What the notices offer to do.
+    pub fn offers(&self) -> Vec<Offer> {
         let notices = self.changes.iter().flat_map(|changed| &changed.notices);
-        notices.cloned().collect()
+        notices.filter_map(|notice| notice.offer.clone()).collect()
     }
 
     /// A new instrument track that plays the fake instrument. It may still be
@@ -218,6 +268,11 @@ impl std::ops::DerefMut for Rig {
 /// How long a test waits for something that should come soon.
 pub const LIMIT: Duration = Duration::from_secs(60);
 
+/// The sentences for the user.
+pub fn texts(changed: &Changed) -> Vec<String> {
+    changed.notices.iter().map(|it| it.text.clone()).collect()
+}
+
 /// For jobs which need more than a session tick to poll.
 pub fn attempts() -> impl Iterator<Item = ()> {
     let start = Instant::now();
@@ -251,10 +306,20 @@ pub fn until<const N: usize>(
 ) {
     let start = Instant::now();
     let mut last = start;
-    loop {
-        for rig in &mut rigs {
-            rig.tick();
+    // A tick can take long while the disk is busy. No sound card waits for that.
+    let mut play_on = |rigs: &mut [&mut Rig; N]| {
+        let now = Instant::now();
+        for rig in rigs {
+            rig.let_pass(now - last);
         }
+        last = now;
+    };
+    loop {
+        for i in 0..N {
+            play_on(&mut rigs);
+            rigs[i].tick();
+        }
+        play_on(&mut rigs);
         if done(&mut rigs) {
             return;
         }
@@ -263,11 +328,6 @@ pub fn until<const N: usize>(
             panic!("waited for too long: {what}. Notices: {notices:?}");
         }
         std::thread::sleep(Duration::from_millis(2));
-        let now = Instant::now();
-        for rig in &mut rigs {
-            rig.let_pass(now - last);
-        }
-        last = now;
     }
 }
 
@@ -308,10 +368,22 @@ pub struct FakePlugins {
     pub outputs: RefCell<Vec<String>>,
     /// The next ones do not start.
     pub is_broken: Cell<bool>,
+    /// Moss does not let the next ones start.
+    pub is_kept_out: Cell<bool>,
     /// As Repro-5: the next ones start with another sound each, also offline.
     pub starts_at_random: Cell<bool>,
     /// The next ones are not there before this is false again.
     pub is_slow: Rc<Cell<bool>>,
+    /// Whether the next ones say that they take notes, and that they send some.
+    pub note_ports: Cell<[bool; 2]>,
+    /// The next ones play every note for ever.
+    pub are_endless: Cell<bool>,
+    /// The next ones do this when they are asked for their settings.
+    pub saving: Cell<Saving>,
+    /// What the next ones say about their blocks.
+    pub timing: Cell<moss_plugin_host::Timing>,
+    /// The next instruments that render wait in a block as long as this is true.
+    pub holds_renders: Arc<AtomicBool>,
 }
 
 impl FakePlugins {
@@ -387,6 +459,10 @@ impl PluginHost for FakePlugins {
             let error = PluginError::NotStarted("it is broken".into());
             return Box::pin(future::ready(Err(error)));
         }
+        if self.is_kept_out.get() {
+            let error = PluginError::NotAllowed("it changed".into());
+            return Box::pin(future::ready(Err(error)));
+        }
         let plugin = plugin.plugin().unwrap();
         self.loads.set(self.loads.get() + 1);
         let settings = Arc::new(Settings::default());
@@ -411,21 +487,33 @@ impl PluginHost for FakePlugins {
             slow: Cell::default(),
             late_snapshot: Cell::default(),
             refuse: Cell::default(),
+            keeps_settings: Cell::default(),
+            meanwhile: Cell::default(),
+            loads_late: RefCell::default(),
+            delay_load: Cell::default(),
+            refuse_load: Cell::default(),
             sets: RefCell::default(),
+            saving: self.saving.clone(),
+            timing: self.timing.get(),
+            note_ports: self.note_ports.get(),
         });
         if !offline {
             self.started.borrow_mut().push(Rc::downgrade(&fake));
         }
         let processor: Box<dyn AudioProcessor> = match plugin.is_instrument {
-            true => Box::new(FakeOrgan::new(settings, config.sample_rate)),
+            true => Box::new(FakeOrgan {
+                is_endless: self.are_endless.get(),
+                holds: offline.then(|| self.holds_renders.clone()),
+                ..FakeOrgan::new(settings, config.sample_rate)
+            }),
             false => Box::new(FakeGain(settings, None)),
         };
         let loaded: Box<dyn LoadedPlugin> = Box::new(Loaded(fake));
         let mut started = Some((loaded, processor));
         let is_slow = self.is_slow.clone();
         Box::pin(future::poll_fn(move |_| match is_slow.get() {
-            true => std::task::Poll::Pending,
-            false => std::task::Poll::Ready(Ok(started.take().expect("it is asked once"))),
+            true => Poll::Pending,
+            false => Poll::Ready(Ok(started.take().expect("it is asked once"))),
         }))
     }
 }
@@ -447,7 +535,28 @@ pub struct FakePlugin {
     pub slow: Cell<bool>,
     pub late_snapshot: Cell<bool>,
     pub refuse: Cell<bool>,
+    /// It does not answer when it is asked for its settings, or gets some.
+    pub keeps_settings: Cell<bool>,
+    /// This happens when it has just read its settings, but not told them.
+    pub meanwhile: Cell<Option<Box<dyn FnOnce()>>>,
+    /// It takes settings only in [`finish_loading`](Self::finish_loading), also those that
+    /// nobody waits for any more.
+    pub delay_load: Cell<bool>,
+    loads_late: RefCell<Vec<(u8, u8)>>,
+    pub refuse_load: Cell<bool>,
     pub sets: RefCell<Vec<(u32, f64)>>,
+    pub saving: Cell<Saving>,
+    timing: moss_plugin_host::Timing,
+    note_ports: [bool; 2],
+}
+
+/// What becomes of the question for the settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Saving {
+    #[default]
+    Works,
+    Refused,
+    NoAnswer,
 }
 
 #[derive(Default)]
@@ -458,11 +567,27 @@ struct Settings {
     has_crashed: AtomicBool,
 }
 
+impl Settings {
+    /// This is no change that has to be saved.
+    fn load(&self, knob: u8, other: u8) {
+        self.knob.store(knob, Relaxed);
+        self.other.store(other, Relaxed);
+    }
+}
+
 impl FakePlugin {
     /// As if the user had turned the only knob, from 0 to 255.
     pub fn turn_knob(&self, value: u8) {
         self.settings.knob.store(value, Relaxed);
         self.settings.changes.fetch_add(1, Relaxed);
+    }
+
+    #[allow(dead_code)]
+    pub fn finish_loading(&self) {
+        self.delay_load.set(false);
+        for (knob, other) in self.loads_late.take() {
+            self.settings.load(knob, other);
+        }
     }
 
     pub fn gesture(&self, host_nanos: u64, edit: ParameterEdit) {
@@ -520,6 +645,12 @@ impl LoadedPlugin for Loaded {
     fn output_names(&self) -> &[String] {
         &self.0.outputs
     }
+    fn takes_notes(&self) -> bool {
+        self.0.note_ports[0]
+    }
+    fn sends_notes(&self) -> bool {
+        self.0.note_ports[1]
+    }
     fn take_edits(&self) -> Vec<TimedEdit> {
         self.0.edits.take()
     }
@@ -532,10 +663,10 @@ impl LoadedPlugin for Loaded {
         let revision = fake.revision.get();
         Box::pin(future::poll_fn(move |_| {
             if fake.delay_list.get() {
-                return std::task::Poll::Pending;
+                return Poll::Pending;
             }
             if let Some(list) = fake.catalog.borrow().as_ref() {
-                return std::task::Poll::Ready(Ok(list.clone()));
+                return Poll::Ready(Ok(list.clone()));
             }
             std::task::Poll::Ready(Ok(vec![ParameterInfo {
                 id: 7,
@@ -569,12 +700,10 @@ impl LoadedPlugin for Loaded {
         let mut pending = fake.slow.get();
         Box::pin(future::poll_fn(move |_| {
             if std::mem::take(&mut pending) || fake.delay_set.get() {
-                return std::task::Poll::Pending;
+                return Poll::Pending;
             }
             if fake.refuse.get() {
-                return std::task::Poll::Ready(Err(PluginError::Refused(
-                    "Choose another value.".into(),
-                )));
+                return Poll::Ready(Err(PluginError::Refused("Choose another value.".into())));
             }
             fake.sets.borrow_mut().push((id, value));
             let value = (value * 255.0).round() as u8;
@@ -599,6 +728,21 @@ impl LoadedPlugin for Loaded {
 
     /// The knob, between two bytes that say whose settings they are.
     fn save_state(&self) -> Reply<Vec<u8>> {
+        match self.0.saving.get() {
+            Saving::Works => {}
+            Saving::Refused => return self.reply(Err("it is busy")),
+            Saving::NoAnswer => {
+                let plugin = self.0.clone();
+                return Box::pin(async move {
+                    future::poll_fn(|_| match plugin.saving.get() {
+                        Saving::NoAnswer => Poll::Pending,
+                        _ => Poll::Ready(()),
+                    })
+                    .await;
+                    Loaded(plugin.clone()).save_state().await
+                });
+            }
+        }
         if self.0.late_snapshot.replace(false) {
             let plugin = self.0.clone();
             return Box::pin(async move { Loaded(plugin).save_state().await });
@@ -610,6 +754,23 @@ impl LoadedPlugin for Loaded {
         }
         bytes.push(id);
         let reply = self.reply(Ok(bytes));
+        if let Some(happens) = self.0.meanwhile.take() {
+            return Box::pin(async move {
+                happens();
+                reply.await
+            });
+        }
+        if self.0.keeps_settings.get() {
+            let plugin = self.0.clone();
+            return Box::pin(async move {
+                future::poll_fn(|_| match plugin.keeps_settings.get() {
+                    true => std::task::Poll::Pending,
+                    false => std::task::Poll::Ready(()),
+                })
+                .await;
+                reply.await
+            });
+        }
         if !self.0.slow.get() {
             return reply;
         }
@@ -637,10 +798,19 @@ impl LoadedPlugin for Loaded {
         if (a, b) != (id, id) {
             return self.reply(Err("the settings are of another plugin"));
         }
-        // Loading is no change that has to be saved.
-        self.0.settings.knob.store(knob, Relaxed);
-        self.0.settings.other.store(other, Relaxed);
-        self.reply(Ok(()))
+        if self.0.refuse_load.get() {
+            return self.reply(Err("it has no sample"));
+        }
+        if !self.0.delay_load.get() {
+            self.0.settings.load(knob, other);
+            return self.reply(Ok(()));
+        }
+        self.0.loads_late.borrow_mut().push((knob, other));
+        let plugin = self.0.clone();
+        Box::pin(future::poll_fn(move |_| match plugin.delay_load.get() {
+            true => std::task::Poll::Pending,
+            false => std::task::Poll::Ready(Ok(())),
+        }))
     }
 
     fn open_editor(&self) -> Reply<()> {
@@ -670,7 +840,7 @@ impl LoadedPlugin for Loaded {
     }
 
     fn timing(&self) -> moss_plugin_host::Timing {
-        moss_plugin_host::Timing::default()
+        self.0.timing
     }
 }
 
@@ -683,6 +853,8 @@ struct FakeOrgan {
     keys: [Tone; 128],
     sustain: bool,
     bend: f64,
+    is_endless: bool,
+    holds: Option<Arc<AtomicBool>>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -707,6 +879,8 @@ impl FakeOrgan {
             output: [0.; moss_audio_engine::MAX_BLOCK],
             sustain: false,
             bend: 0.0,
+            is_endless: false,
+            holds: None,
         }
     }
 
@@ -719,6 +893,7 @@ impl FakeOrgan {
                 // Every note begins in the same way.
                 tone.phase = 0.0;
             }
+            NoteKind::Off if self.is_endless => {}
             NoteKind::Off => {
                 tone.is_down = false;
                 tone.is_held = self.sustain;
@@ -732,7 +907,11 @@ impl FakeOrgan {
                     tone.is_held = tone.is_down || (tone.is_held && self.sustain);
                 }
             }
-            NoteKind::Parameter { id: 7, value } => self
+            NoteKind::Parameter { id: 7, value }
+            | NoteKind::Control {
+                controller: 74,
+                value,
+            } => self
                 .settings
                 .knob
                 .store((value * 255.0).round() as u8, Relaxed),
@@ -770,6 +949,9 @@ impl AudioProcessor for FakeOrgan {
         }
     }
     fn reset(&mut self) {
+        if self.is_endless {
+            return;
+        }
         for tone in &mut self.keys {
             (tone.is_down, tone.is_held) = (false, false);
         }
@@ -784,6 +966,9 @@ impl AudioProcessor for FakeOrgan {
         left: &mut [f32],
         right: &mut [f32],
     ) {
+        while self.holds.as_ref().is_some_and(|holds| holds.load(Relaxed)) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         let is_dead = self.settings.has_crashed.load(Relaxed);
         let mut notes = notes.iter().peekable();
         for frame in 0..left.len() {

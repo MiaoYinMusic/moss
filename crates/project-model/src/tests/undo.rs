@@ -199,7 +199,7 @@ fn notes_stay_for_an_alias_on_a_track_that_may_come_back() {
     let track = anna.add_track(TrackKind::Instrument, "", None).unwrap();
     let other = anna.add_track(TrackKind::Instrument, "", None).unwrap();
     let notes = [note(0, BEAT, 60)];
-    let clip = anna.record_midi(track, None, 0, BAR, &notes, &[]).unwrap();
+    let clip = anna.record_midi(track, None, 0, BAR, &notes, &[]).unwrap()[0];
     band.sync_all();
     let ben = &mut band.editors[1];
     ben.copy_clips(&[to(clip, other, 0)], true).unwrap();
@@ -830,6 +830,176 @@ fn printed_notes_stay_with_the_effect_that_was_switched_off() {
 }
 
 #[test]
+fn a_moved_region_stays_with_its_edited_ride_but_the_other_track_goes_back() {
+    use crate::HistoryObject::{Region, Track};
+    let mut e = editor(0);
+    let [a, b] = ["Keys", "Bass"].map(|name| e.synth_track(name));
+    let [first, second] = [a, b].map(|track| {
+        e.add_points(Automated::Pan(track), &[(10, 0.), (15, 1.), (20, 0.)])
+            .unwrap();
+        e.add_midi_clip(track, 10, 10, "").unwrap()
+    });
+    let original = e.project().points(Automated::Pan(b));
+    let targets = [to(first, a, 30), to(second, b, 30)];
+    let (ids, _) = as_agent(&mut e, |e| {
+        let mode = crate::DragMode::Overlap;
+        e.drag_regions_with_automation(&targets, false, false, mode, &|_, _| None)
+            .unwrap()
+    });
+    let pan = Automated::Pan(a);
+    let points = e.project().points(pan);
+    let mut peak = *points.iter().find(|p| p.tick == 35).unwrap();
+    peak.value = 0.5;
+    e.change_points(pan, &[peak], "Change Point").unwrap();
+    let edited = e.project().points(pan);
+
+    let left = undo_partly(&mut e, &ids).unwrap();
+    assert_eq!(e.span(first), (30, 40));
+    assert_eq!(e.project().points(pan), edited);
+    assert_eq!(e.span(second), (10, 20));
+    assert_eq!(e.project().points(Automated::Pan(b)), original);
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].0, [Region(first), Track(a)].into());
+    assert!(left[0].1.contains("automation"), "{left:?}");
+}
+
+/// A region at 10 with a peak in the pan under it, which an agent moves to 30.
+fn region_with_a_peak(e: &mut Editor) -> (ClipTarget, Automated) {
+    let track = e.synth_track("Keys");
+    let pan = Automated::Pan(track);
+    e.add_points(pan, &[(10, 0.), (15, 1.), (20, 0.)]).unwrap();
+    let clip = e.add_midi_clip(track, 10, 10, "").unwrap();
+    (to(clip, track, 30), pan)
+}
+
+fn change_peak(e: &mut Editor, pan: Automated, tick: Ticks) {
+    let points = e.project().points(pan);
+    let mut peak = *points.iter().find(|p| p.tick == tick).unwrap();
+    peak.value = 0.5;
+    e.change_points(pan, &[peak], "Change Point").unwrap();
+}
+
+#[test]
+fn a_ride_written_elsewhere_in_the_same_request_does_not_hold_a_region() {
+    let mut e = editor(0);
+    let (target, pan) = region_with_a_peak(&mut e);
+    let (ids, _) = as_agent(&mut e, |e| {
+        e.group("Two things", |e| {
+            e.begin_action("move_regions");
+            e.move_clips(&[target])?;
+            e.begin_action("write_automation");
+            e.write_automation(pan, 100..110, &[(100, 1.), (109, 1.)], 0.)
+        })
+        .unwrap();
+    });
+    change_peak(&mut e, pan, 100);
+    let left = undo_partly(&mut e, &ids).unwrap();
+    assert_eq!(e.span(target.clip), (10, 20));
+    assert_eq!(e.project().curve(pan).unwrap().at(100.), 0.5);
+    assert_eq!(left.len(), 1);
+}
+
+#[test]
+fn a_region_stays_with_its_ride_after_another_action_was_undone() {
+    let mut e = editor(0);
+    let (target, pan) = region_with_a_peak(&mut e);
+    let (ids, _) = as_agent(&mut e, |e| {
+        e.group("Two things", |e| {
+            e.begin_action("move_regions");
+            let mode = crate::DragMode::Overlap;
+            e.drag_regions_with_automation(&[target], false, false, mode, &|_, _| None)?;
+            e.begin_action("add_marker");
+            e.add_marker(0, "Start")
+        })
+        .unwrap();
+    });
+    e.undo_agent_actions(&ids, agent(2), &[1], &[2], |_| Ok(()))
+        .unwrap();
+    assert!(e.project().markers().is_empty());
+    change_peak(&mut e, pan, 35);
+    let edited = e.project().points(pan);
+    assert!(undo_partly(&mut e, &ids).is_err());
+    assert_eq!(e.span(target.clip), (30, 40));
+    assert_eq!(e.project().points(pan), edited);
+}
+
+#[test]
+fn a_region_that_moved_twice_stays_with_the_ride_of_the_second_time() {
+    let mut e = editor(0);
+    let (target, _) = region_with_a_peak(&mut e);
+    let [b, c] = ["Bass", "Pad"].map(|name| e.synth_track(name));
+    let pan = Automated::Pan(b);
+    e.add_points(pan, &[(10, 0.), (15, 1.), (20, 0.)]).unwrap();
+    let (ids, _) = as_agent(&mut e, |e| {
+        e.group("Two moves", |e| {
+            e.begin_action("move_regions");
+            e.move_clips(&[to(target.clip, b, 10)])?;
+            e.begin_action("move_regions");
+            let second = [to(target.clip, c, 30)];
+            let mode = crate::DragMode::Overlap;
+            e.drag_regions_with_automation(&second, false, false, mode, &|_, _| None)
+        })
+        .unwrap();
+    });
+    change_peak(&mut e, Automated::Pan(c), 35);
+    let after = e.project().clone();
+    assert!(undo_partly(&mut e, &ids).is_err());
+    assert_eq!(e.project(), &after);
+}
+
+#[test]
+fn a_region_stays_with_its_ride_after_undo_and_redo() {
+    let mut e = editor(0);
+    let (target, pan) = region_with_a_peak(&mut e);
+    // With these no point comes or goes, which alone would hold everything back.
+    e.add_points(pan, &[(0, 0.), (40, 0.)]).unwrap();
+    let (ids, _) = as_agent(&mut e, |e| {
+        let mode = crate::DragMode::Overlap;
+        e.drag_regions_with_automation(&[target], false, false, mode, &|_, _| None)
+            .unwrap()
+    });
+    let last = |e: &Editor| e.history().last().unwrap().id;
+    e.undo_agent_changes(&ids, agent(2), 1).unwrap();
+    let undo = last(&e);
+    e.undo_agent_changes(&[undo], agent(3), 2).unwrap();
+    let redo = last(&e);
+    change_peak(&mut e, pan, 35);
+    let after = e.project().clone();
+    let result = e.undo_agent_partly(&[redo], agent(4), 3, |_| Ok(()));
+    assert!(result.is_err());
+    assert_eq!(e.project(), &after);
+}
+
+#[test]
+fn a_new_ride_stays_with_its_region_after_undo_and_redo() {
+    let mut e = editor(0);
+    let (target, _) = region_with_a_peak(&mut e);
+    let [b, c] = ["Bass", "Pad"].map(|name| e.synth_track(name));
+    let name = e.project().track(c).unwrap().name.clone();
+    let (ids, _) = as_agent(&mut e, |e| {
+        e.group("Two things", |e| {
+            e.rename_track(c, "Strings")?;
+            let mode = crate::DragMode::Overlap;
+            let there = [to(target.clip, b, 30)];
+            e.drag_regions_with_automation(&there, false, false, mode, &|_, _| None)
+        })
+        .unwrap();
+    });
+    let last = |e: &Editor| e.history().last().unwrap().id;
+    e.undo_agent_changes(&ids, agent(2), 1).unwrap();
+    let undo = last(&e);
+    e.undo_agent_changes(&[undo], agent(3), 2).unwrap();
+    let redo = last(&e);
+    e.move_clips(&[to(target.clip, b, 31)]).unwrap();
+    let points = e.project().points.clone();
+    e.undo_agent_partly(&[redo], agent(4), 3, |_| Ok(()))
+        .unwrap();
+    assert_eq!(e.project().track(c).unwrap().name, name);
+    assert_eq!(e.span(target.clip), (31, 41));
+    assert_eq!(e.project().points, points);
+}
+
+#[test]
 fn moved_sections_go_back_with_all_that_is_in_them_or_not_at_all() {
     let mut anna = editor(0);
     let track = anna.synth_track("Kontakt");
@@ -1185,6 +1355,64 @@ fn undo_after_a_redo_does_not_follow_the_section_twice() {
         undo(e).unwrap();
         assert_eq!(e.project().markers()[0].tick, BAR + BEAT);
         redo(e).unwrap();
+    }
+}
+
+/// An agent adds a section at the end and something else. Nobody has copied a section there, so
+/// nothing moves, also if the two are undone together and redone. `in_part` is the undo of one
+/// action, which looks at the others in a copy of the history.
+#[test]
+fn a_section_that_is_added_beside_other_music_moves_nothing() {
+    for n in 0..12 {
+        let (together, in_part, taken_back) = (n % 2 == 0, n / 2 % 2 == 0, n / 4);
+        let mut e = editor(0);
+        let track = e.add_track(TrackKind::Instrument, "", None).unwrap();
+        e.add_song_section("A", 8 * BAR).unwrap();
+        let region = e.add_midi_clip(track, 10 * BAR, BAR, "R").unwrap();
+        let last = |e: &Editor| e.history().last().unwrap().id;
+        e.set_agent(Some(agent(9)));
+        let delete = |e: &mut Editor| {
+            e.begin_action("delete");
+            e.delete_clips(&[region])?;
+            e.begin_action("add_marker");
+            e.add_marker(0, "Start").map(drop)
+        };
+        e.group("Delete", delete).unwrap();
+        let deletion = [last(&e)];
+
+        let section = |e: &mut Editor| e.add_song_section("B", 4 * BAR).map(drop);
+        let marker = |e: &mut Editor| e.add_marker(BAR, "Here").map(drop);
+        let mut ids = Vec::new();
+        e.set_agent(Some(agent(1)));
+        if together {
+            let both = |e: &mut Editor| {
+                e.begin_action("add_section");
+                section(e)?;
+                e.begin_action("add_marker");
+                marker(e)
+            };
+            e.group("Both", both).unwrap();
+        } else {
+            section(&mut e).unwrap();
+            ids.push(last(&e));
+            marker(&mut e).unwrap();
+        }
+        ids.push(last(&e));
+        e.set_agent(None);
+        for task in 1..=taken_back {
+            e.undo_agent_changes(&ids, agent(task + 1), task).unwrap();
+            ids = vec![last(&e)];
+        }
+
+        let ok = |_: &_| Ok(());
+        let told = match in_part {
+            true => e.undo_agent_actions(&deletion, agent(10), &[9], &[1], ok),
+            false => e.undo_agent_changes_checked(&deletion, agent(10), &[9], ok),
+        };
+        check(&e);
+        let at = e.project().clip(region).unwrap().start / BAR;
+        let case = format!("{together} {in_part} {taken_back} {told:?}");
+        assert_eq!((at, told.unwrap().len()), (10, 0), "{case}");
     }
 }
 

@@ -1,15 +1,28 @@
 //! Drives the real window with synthetic input. There is no audio device and no
 //! real plugin involved.
 
+mod alternative_pictures;
+mod alternatives;
 mod audio;
 mod automation;
 mod calls;
+mod favorites;
 mod fields;
 mod file_drag;
+mod freeze;
+mod gain;
 mod global_tracks;
 mod loops;
+mod menus;
+mod new_track;
+mod project_audio;
+mod ruler_zoom;
+mod stack_dialog;
 mod stacks;
 mod takes;
+mod title_row;
+mod together;
+pub(crate) mod zoom;
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -23,22 +36,25 @@ use moss_project_model::{
     ClipId, ClipTarget, Project, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, TICKS_PER_WHOLE, Ticks,
     TimeSignature, TrackId, TrackKind, demo,
 };
-use moss_project_session::{Job, JobKind, Session, Transport};
+use moss_project_session::{Job, JobKind, Session, SharingStatus, Transport};
 
+use crate::application::{MIN_WINDOW, WINDOW};
 use crate::commands::{TogglePianoRoll, bind_keys, listen};
 use crate::menus::Popup;
 use crate::presenters::devices::SessionDevices;
 use crate::presenters::library::Library;
 use crate::presenters::support;
+use crate::presenters::together::{Me, Together};
 use crate::project_window::ProjectWindow;
 use crate::project_window::control_bar_input::Subject;
-use crate::project_window::layout::{SIDE_WIDTH, Side};
+use crate::project_window::layout::{BELOW_TITLE_ROW, SIDE_WIDTH, Side};
 use crate::project_window::workspace::{Command, Workspace};
 use crate::settings_window::{self, SettingsWindow};
 use crate::timeline::Timeline;
 use crate::timeline::global_tracks::GlobalTrack;
 use crate::timeline::grid::Snap;
 use crate::timeline::paint::clip_title_bottom;
+use crate::timeline::viewport::Viewport;
 
 struct Rig<'a> {
     document: Entity<Workspace>,
@@ -47,6 +63,8 @@ struct Rig<'a> {
     cx: &'a mut VisualTestContext,
     /// The profile, the keyboards and the fake plugins.
     parts: support::Rig,
+    /// The menus follow it as long as it is there.
+    _library: Library,
 }
 
 impl<'a> Rig<'a> {
@@ -58,6 +76,23 @@ impl<'a> Rig<'a> {
 
     fn with(session: Session, parts: support::Rig, cx: &'a mut TestAppContext) -> Self {
         Self::with_window(session, parts, None, cx)
+    }
+
+    /// The window of a person whose project is closed.
+    fn open(parts: support::Rig, cx: &'a mut TestAppContext) -> Self {
+        let (session, _) = Session::open(&parts.song(), parts.setup()).unwrap();
+        Self::with(session, parts, cx)
+    }
+
+    fn with_punch(range: (Ticks, Ticks), cx: &'a mut TestAppContext) -> Self {
+        let parts = support::Rig::without_project("window");
+        let session = Session::with_editor(demo::editor(40, 7), parts.setup()).unwrap();
+        let saved = crate::project_window::layout::SavedWindow {
+            punch: Some(range),
+            punch_is_on: true,
+            ..Default::default()
+        };
+        Self::with_window(session, parts, Some(saved), cx)
     }
 
     fn with_window(
@@ -73,18 +108,20 @@ impl<'a> Rig<'a> {
             let devices = SessionDevices::new(parts.profile.clone(), parts.keyboards.clone());
             devices.attach(&document);
             settings_window::install(parts.folder().into(), Rc::new(devices), cx);
+            crate::favorites::install(parts.profile.clone(), cx);
             Library::new(Rc::default(), cx)
         });
         let (shell, cx) = cx.add_window_view(|window, cx| {
             ProjectWindow::new(document.clone(), &library, saved, None, window, cx)
         });
-        cx.simulate_resize(size(px(1440.0), px(860.0)));
+        cx.simulate_resize(WINDOW);
         Self {
             document,
             timeline: cx.read(|cx| shell.read(cx).timeline.clone()),
             shell,
             cx,
             parts,
+            _library: library,
         }
     }
 
@@ -167,6 +204,15 @@ impl<'a> Rig<'a> {
     fn click_widget(&mut self, selector: &'static str) {
         let position = self.center(selector);
         self.click(position);
+    }
+
+    fn click_and_draw(&mut self, selector: &'static str) {
+        self.click_widget(selector);
+        self.frames();
+    }
+
+    fn is_shown(&mut self, selector: &'static str) -> bool {
+        self.cx.debug_bounds(selector).is_some()
     }
 
     /// What is there gets selected, and its menu opens once that is drawn.
@@ -271,13 +317,18 @@ impl<'a> Rig<'a> {
         (start, end, transport.cycle_is_on)
     }
 
-    /// Window position of a time in the upper half of the ruler.
+    /// Window position of a time at the top of the ruler.
     fn in_cycle_strip(&mut self, tick: Ticks) -> Point<Pixels> {
         let x = self.at(tick, 0).x;
         let y = self
             .cx
             .read(|cx| self.timeline.read(cx).areas.cycle.center().y);
         point(x, y)
+    }
+
+    fn in_punch_strip(&mut self, tick: Ticks) -> Point<Pixels> {
+        let x = self.at(tick, 0).x;
+        point(x, self.timeline(|t| t.areas.punch.center().y))
     }
 
     /// Starts typing in a text field: the tempo in the LCD.
@@ -293,6 +344,10 @@ impl<'a> Rig<'a> {
             let entry = self.shell.read(cx).entry.as_ref().unwrap();
             entry.field.read(cx).text().to_owned()
         })
+    }
+
+    fn view(&mut self) -> Viewport {
+        self.timeline(|t| t.viewport)
     }
 
     fn tick_at(&mut self, position: Point<Pixels>) -> f64 {
@@ -416,6 +471,10 @@ fn shortcuts_type_into_a_text_field_instead(cx: &mut TestAppContext) {
     let moved = rig.clip(DRUMS);
 
     rig.edit_tempo();
+    rig.cx.simulate_keystrokes(&crate::commands::pressed(
+        "ctrl-alt-cmd-p ctrl-alt-cmd-i ctrl-alt-cmd-o",
+    ));
+    assert_eq!(rig.transport().punch, None);
     rig.cx.simulate_input("o c");
     assert!(!rig.is_playing() && !rig.is_cycling());
     rig.cx.simulate_keystrokes("backspace backspace");
@@ -540,6 +599,195 @@ fn dragging_in_the_cycle_strip_makes_a_range_that_a_click_keeps(cx: &mut TestApp
         (5 * BAR) as f64,
         "starts at the left locator"
     );
+}
+
+#[gpui::test]
+fn autopunch_shares_the_ruler_without_moving_the_tracks(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let before = r.timeline(|t| t.areas);
+    assert_eq!(before.cycle.size.height, px(16.));
+    assert_eq!(before.seek.size.height, px(22.));
+    let here = r.in_seek_strip(BAR + BAR / 4);
+    r.click(here);
+    r.click_widget("autopunch");
+    let range = Some((2 * BAR, 3 * BAR));
+    assert_eq!(r.transport().active_punch(), range);
+    let on = r.timeline(|t| t.areas);
+    assert_eq!(on.cycle.size.height, px(12.));
+    assert_eq!(on.punch.size.height, px(10.));
+    assert_eq!(on.seek.size.height, px(16.));
+    assert_eq!(on.lanes, before.lanes);
+
+    let toggle = Modifiers {
+        alt: true,
+        platform: true,
+        ..Modifiers::default()
+    };
+    for (at, on) in [
+        (r.in_punch_strip(2 * BAR), false),
+        (r.in_cycle_strip(BAR), true),
+        (r.in_seek_strip(0), false),
+    ] {
+        r.cx.simulate_click(at, toggle);
+        assert_eq!(r.transport().punch_is_on, on);
+    }
+    assert_eq!(r.transport().punch, range);
+    assert_eq!(r.cycle(), (0, 4 * BAR, false));
+    assert_eq!(r.playhead(), (BAR + BAR / 4) as f64);
+    assert_eq!(r.timeline(|t| t.areas.seek), before.seek);
+    r.press("ctrl-alt-cmd-p", false);
+    assert_eq!(r.transport().active_punch(), range);
+}
+
+#[gpui::test]
+fn punch_locators_use_the_playhead_and_carry_the_other_end_past_it(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let at = 2 * BAR + 123 * T;
+    r.document.update(r.cx, |w, _| w.session_mut().seek(at - 1));
+    r.press("ctrl-alt-cmd-i", false);
+    assert_eq!(r.transport().active_punch(), Some((at, at + BAR)));
+    r.press("ctrl-alt-cmd-p", false);
+    assert!(!r.transport().punch_is_on);
+    r.press("ctrl-alt-cmd-o", false);
+    assert_eq!(r.transport().active_punch(), Some((at - BAR, at)));
+    let end = r.in_seek_strip(4 * BAR);
+    r.click(end);
+    r.press("ctrl-alt-cmd-o", false);
+    assert_eq!(r.transport().active_punch(), Some((at - BAR, 4 * BAR)));
+    r.press("ctrl-alt-cmd-i", false);
+    assert_eq!(r.transport().active_punch(), Some((4 * BAR, 9 * BAR - at)));
+    // The song has no room for the whole length on the left of the playhead.
+    let end = r.in_seek_strip(BAR / 2);
+    r.click(end);
+    r.press("ctrl-alt-cmd-o", false);
+    assert_eq!(r.transport().active_punch(), Some((0, BAR / 2)));
+}
+
+#[gpui::test]
+fn drawing_moving_and_resizing_a_punch_leaves_the_cycle_alone(cx: &mut TestAppContext) {
+    let mut r = Rig::with_punch((BAR, 2 * BAR), cx);
+    assert_eq!(r.transport().active_punch(), Some((BAR, 2 * BAR)));
+    let a = r.in_punch_strip(3 * BAR + 120 * T);
+    let b = r.in_punch_strip(5 * BAR);
+    r.drag(a, b);
+    assert_eq!(r.transport().active_punch(), Some((3 * BAR, 5 * BAR)));
+    let middle = r.in_punch_strip(4 * BAR);
+    r.click(middle);
+    assert_eq!(r.transport().active_punch(), Some((3 * BAR, 5 * BAR)));
+    r.drag(middle, b);
+    assert_eq!(r.transport().active_punch(), Some((4 * BAR, 6 * BAR)));
+    r.drag(middle + point(px(2.), px(0.)), a);
+    assert_eq!(r.transport().active_punch(), Some((3 * BAR, 6 * BAR)));
+    let right = r.in_punch_strip(6 * BAR) - point(px(2.), px(0.));
+    let end = 5 * BAR + 123 * T;
+    let to = r.in_punch_strip(end);
+    let fine = Modifiers {
+        control: true,
+        shift: true,
+        ..Modifiers::default()
+    };
+    r.drag_moves(right, to, fine);
+    r.cx.simulate_mouse_up(to, MouseButton::Left, fine);
+    assert_eq!(r.transport().active_punch(), Some((3 * BAR, end)));
+    let to = r.in_punch_strip(2 * BAR);
+    r.cx.simulate_click(to, Modifiers::shift());
+    assert_eq!(r.transport().active_punch(), Some((2 * BAR, end)));
+    assert_eq!(r.cycle(), (0, 4 * BAR, false));
+}
+
+#[gpui::test]
+fn a_bad_saved_punch_is_ignored_and_the_ruler_follows_the_session(cx: &mut TestAppContext) {
+    let mut r = Rig::with_punch((0, T - 1), cx);
+    assert_eq!(r.transport().punch, None);
+    assert!(!r.transport().punch_is_on);
+    assert!(
+        r.document
+            .read_with(r.cx, |w, _| w.notices.banner().is_none())
+    );
+    let range = Some((BAR, 3 * BAR));
+    r.document.update(r.cx, |w, _| {
+        w.session_mut().set_punch(range, true).unwrap();
+    });
+    r.tick();
+    r.frames();
+    assert_eq!(r.timeline(|t| t.areas.punch.size.height), px(10.));
+    let (a, b) = (r.in_punch_strip(2 * BAR), r.in_punch_strip(4 * BAR));
+    r.drag_moves(a, b, Modifiers::default());
+    r.document.update(r.cx, |w, _| {
+        w.session_mut().set_punch(None, false).unwrap();
+    });
+    r.tick();
+    r.frames();
+    r.cx.simulate_mouse_up(b, MouseButton::Left, Modifiers::default());
+    assert_eq!(r.transport().punch, range);
+    assert_eq!(r.timeline(|t| t.areas.punch.size.height), px(0.));
+}
+
+#[gpui::test]
+fn only_a_visible_punch_extends_the_timeline(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let end = r.timeline.update(r.cx, |t, cx| t.extent(cx).end);
+    for on in [false, true, false] {
+        r.document.update(r.cx, |w, _| {
+            w.session_mut()
+                .set_punch(Some((end, end + BAR)), on)
+                .unwrap();
+        });
+        r.tick();
+        r.frames();
+        let shown = r.timeline.update(r.cx, |t, cx| t.extent(cx).end);
+        assert_eq!(shown, if on { end + BAR } else { end });
+    }
+}
+
+#[gpui::test]
+fn undo_cancels_a_recording_waiting_for_punch_in(cx: &mut TestAppContext) {
+    let mut r = Rig::with_punch((BAR, 2 * BAR), cx);
+    r.document.update(r.cx, |w, cx| {
+        w.session_mut().use_offline_input(1);
+        w.select_track(TrackId::from_raw(2), cx);
+    });
+    r.press("r", false);
+    r.tick();
+    r.frames();
+    assert!(r.transport().recording);
+    r.document.read_with(r.cx, |w, _| {
+        let session = w.session();
+        assert!(session.recording().is_empty());
+        let edits = moss_project_model::UndoScope::Edits;
+        assert!(session.editor().undo_label(edits).is_none());
+    });
+    r.press("cmd-z", false);
+    assert!(!r.transport().recording);
+}
+
+#[gpui::test]
+fn a_punch_drag_while_recording_is_refused_once(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.document.update(r.cx, |w, cx| {
+        w.session_mut().use_offline_input(1);
+        w.select_track(TrackId::from_raw(2), cx);
+    });
+    r.press("ctrl-alt-cmd-p", false);
+    r.press("r", false);
+    assert!(r.transport().recording);
+    let (a, b) = (r.in_punch_strip(3 * BAR), r.in_punch_strip(4 * BAR));
+    r.drag_moves(a, b, Modifiers::default());
+    let notice = |r: &Rig| {
+        r.cx.read(|cx| r.document.read(cx).notices.banner().cloned())
+    };
+    let refused = notice(&r).unwrap();
+    assert_eq!(
+        refused.text.as_ref(),
+        "Stop recording first, and then change Autopunch."
+    );
+    r.document.update(r.cx, Workspace::dismiss_notice);
+    r.cx.simulate_mouse_move(a, MouseButton::Left, Modifiers::default());
+    r.cx.simulate_mouse_up(a, MouseButton::Left, Modifiers::default());
+    assert!(notice(&r).is_none());
+    assert_eq!(r.transport().active_punch(), Some((BAR, 2 * BAR)));
+    assert!(r.transport().recording);
+    r.press("cmd-.", false);
 }
 
 #[gpui::test]
@@ -697,6 +945,23 @@ fn dragging_each_cycle_edge_resizes_and_dragging_the_middle_keeps_its_length(
     let to = rig.in_cycle_strip(5 * BAR);
     rig.drag(middle, to);
     assert_eq!(rig.cycle(), (3 * BAR, 8 * BAR, true));
+}
+
+#[gpui::test]
+fn moving_a_cycle_keeps_a_length_changed_during_the_drag(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.press("c", false);
+    let middle = r.in_cycle_strip(2 * BAR);
+    let to = r.in_cycle_strip(3 * BAR);
+    let none = Modifiers::default();
+    r.cx.simulate_mouse_down(middle, MouseButton::Left, none);
+    r.document.update(r.cx, |w, _| {
+        w.session_mut().set_cycle(Some((0, 5 * BAR)), true);
+    });
+    r.tick();
+    r.cx.simulate_mouse_move(to, MouseButton::Left, none);
+    r.cx.simulate_mouse_up(to, MouseButton::Left, none);
+    assert_eq!(r.cycle(), (BAR, 6 * BAR, true));
 }
 
 #[gpui::test]
@@ -1289,7 +1554,7 @@ fn track_order_with_a_bus_compact_headers_and_scrolling(cx: &mut TestAppContext)
     assert_eq!(r.tracks().len(), row);
     r.press("x", false);
     r.tick();
-    let strip = |i: f32| point(px(280. + 112. * i), px(841.));
+    let strip = |i: f32| point(px(280. + 112. * i), px(841. + BELOW_TITLE_ROW));
     r.click(strip(1.));
     r.cx.simulate_click(strip(2.), shift);
     assert_eq!(
@@ -1977,6 +2242,7 @@ fn tracks_are_inserted_below_the_selection_and_delete_asks_only_for_content(
     let mut r = Rig::new(cx);
     r.press("alt-cmd-n", false);
     r.click_widget("new-instrument");
+    r.click_widget("create-track");
     let instrument = r.selected_track();
     assert_eq!(r.project(|p| p.tracks_in_order()[1].id), instrument);
     let blank = r.at(2 * BAR, 1);
@@ -2435,6 +2701,7 @@ fn empty_project_offers_both_kinds_and_keeps_the_choice_until_created(cx: &mut T
         .unwrap();
     assert!(r.cx.debug_bounds("new-instrument").is_some());
     r.click_widget("new-audio");
+    r.click_widget("create-track");
     assert_eq!(
         r.project(|p| p.tracks_in_order()[0].kind),
         moss_project_model::TrackKind::Audio
@@ -2445,6 +2712,7 @@ fn empty_project_offers_both_kinds_and_keeps_the_choice_until_created(cx: &mut T
     assert_eq!(r.project(|p| p.clips().len()), 0);
     r.press("cmd-backspace", false);
     r.click_widget("new-instrument");
+    r.click_widget("create-track");
     assert_eq!(
         r.project(|p| p.tracks_in_order()[0].kind),
         moss_project_model::TrackKind::Instrument
@@ -2546,6 +2814,8 @@ fn a_recording_preview_can_extend_past_the_song_without_an_edit(cx: &mut TestApp
             first_frame: 0,
             frames: 48_000,
             pass: 0,
+            makes_takes: false,
+            new_region: false,
             previous: None,
         });
         cx.notify();
@@ -2630,28 +2900,6 @@ fn the_settings_open_once_and_playback_goes_on(cx: &mut TestAppContext) {
     assert!(r.is_playing());
 }
 
-/// It is there as soon as the project is shared, without opening a panel.
-#[gpui::test]
-fn play_together_is_beside_share(cx: &mut TestAppContext) {
-    let mut rig = Rig::new(cx);
-    assert!(rig.cx.debug_bounds("play-together").is_none());
-    let document = rig.document.clone();
-    let path = rig.parts.folder().join("Song.moss");
-    document.update(rig.cx, |w, cx| {
-        w.with_session(cx, |session| {
-            session.save_as(&path).unwrap();
-            session.share().unwrap();
-        });
-    });
-    rig.tick();
-    let is_following =
-        |rig: &mut Rig| document.read_with(rig.cx, |w, _| w.session().follow_state().is_following);
-    rig.click_widget("play-together");
-    assert!(is_following(&mut rig));
-    rig.click_widget("play-together");
-    assert!(!is_following(&mut rig));
-}
-
 /// No two of these lie on each other, and all are within `width`.
 fn lie_apart(rig: &mut Rig, width: f32, selectors: &[&'static str]) {
     let bounds: Vec<_> = (selectors.iter())
@@ -2674,7 +2922,7 @@ fn lie_apart(rig: &mut Rig, width: f32, selectors: &[&'static str]) {
     }
 }
 
-const CONTROL_BAR: [&str; 14] = [
+const CONTROL_BAR: [&str; 16] = [
     "inspector",
     "mixer-toggle",
     "editor-toggle",
@@ -2682,19 +2930,24 @@ const CONTROL_BAR: [&str; 14] = [
     "play",
     "record",
     "cycle",
+    "autopunch",
     "lcd",
     "count-in",
     "metronome",
     "show-share",
+    "side-audio",
     "side-people",
     "side-history",
     "side-messages",
 ];
 
-/// Shows `people` in the share button, and what the engine might say.
-fn pretend(rig: &mut Rig, people: &[&str], job: Option<JobKind>, has_dropouts: bool) {
+/// As if these others were online in a shared project, and what the engine might say.
+fn pretend(rig: &mut Rig, others: &[&str], job: Option<JobKind>, has_dropouts: bool) {
     rig.shell.clone().update(rig.cx, |shell, cx| {
-        shell.people.pretend_online(people);
+        if shell.people.together().is_some() {
+            let together = Together::pretend(Me::Alone, others, 0);
+            shell.people.pretend(together);
+        }
         shell.has_dropouts = has_dropouts;
         shell.meters.underruns = 128;
         let name = "A song with a long name".to_owned();
@@ -2710,23 +2963,27 @@ fn pretend(rig: &mut Rig, people: &[&str], job: Option<JobKind>, has_dropouts: b
 }
 
 #[gpui::test]
+fn the_control_bar_keeps_its_spacing_when_autopunch_fits(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    for (width, gap) in [(1535., 6.), (1536., 10.)] {
+        r.cx.simulate_resize(size(px(width), WINDOW.height));
+        r.frames();
+        // Four pixels from the edge of the capsule to the first button.
+        assert_eq!(r.cx.debug_bounds("inspector").unwrap().left(), px(gap + 4.));
+    }
+}
+
+#[gpui::test]
 fn a_narrow_window_has_a_place_for_what_is_urgent(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
-    let path = rig.parts.folder().join("Song.moss");
-    rig.document.clone().update(rig.cx, |w, cx| {
-        w.with_session(cx, |session| {
-            session.save_as(&path).unwrap();
-            session.share().unwrap();
-        });
-    });
-    rig.tick();
+    together::share(&mut rig);
     calls::check_bar(&mut rig, false);
 }
 
 #[gpui::test]
 fn what_takes_time_is_a_ring_that_says_more_when_asked(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
-    rig.cx.simulate_resize(size(px(1120.0), px(860.0)));
+    rig.cx.simulate_resize(size(px(1120.0), WINDOW.height));
     // The demo looks for its sounds first.
     let started = std::time::Instant::now();
     for is_idle in [false, true] {
@@ -2759,7 +3016,7 @@ fn what_takes_time_is_a_ring_that_says_more_when_asked(cx: &mut TestAppContext) 
 #[gpui::test]
 fn the_toolbar_fits_between_the_panels(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
-    rig.cx.simulate_resize(size(px(1120.0), px(480.0)));
+    rig.cx.simulate_resize(MIN_WINDOW);
     rig.shell.clone().update(rig.cx, |shell, cx| {
         shell.layout.inspector = true;
         shell.layout.show_side(Side::People);
@@ -2775,23 +3032,51 @@ fn the_toolbar_fits_between_the_panels(cx: &mut TestAppContext) {
         Popup::View.id(),
         "catch",
         "tool-scissors",
+        "tool-gain",
         Popup::Drag.id(),
         Popup::Snap.id(),
         "zoom-vertical",
         "zoom-horizontal",
     ];
     lie_apart(&mut rig, middle, &all);
+    (rig.document).update(rig.cx, |w, _| w.session_mut().set_keyboard_transpose(-24));
+    rig.tick();
+    rig.frames();
+    lie_apart(
+        &mut rig,
+        middle,
+        &[&all[..], &[Popup::Transpose.id()]].concat(),
+    );
+
+    // The long labels come only where there is room for them, also with one more button.
+    (rig.timeline.clone()).update(rig.cx, |timeline, _| {
+        timeline.drag_mode = moss_project_model::DragMode::NoOverlap;
+    });
+    for semitones in [0, -11] {
+        (rig.document).update(rig.cx, |w, _| {
+            w.session_mut().set_keyboard_transpose(semitones);
+        });
+        rig.tick();
+        for width in (1120..1480).step_by(8) {
+            rig.cx
+                .simulate_resize(size(px(width as f32), MIN_WINDOW.height));
+            rig.frames();
+            lie_apart(&mut rig, width as f32 - SIDE_WIDTH, &all);
+        }
+    }
 }
 
 /// The tracks have almost no room here.
 #[gpui::test]
 fn a_dialog_about_tracks_can_be_closed_in_a_low_window(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
-    rig.cx.simulate_resize(size(px(1120.0), px(480.0)));
+    rig.cx.simulate_resize(MIN_WINDOW);
     rig.click_widget("mixer-toggle");
     rig.frames();
     let timeline = rig.timeline.clone();
-    timeline.update(rig.cx, |timeline, cx| timeline.new_tracks(cx));
+    rig.cx.update(|window, cx| {
+        timeline.update(cx, |timeline, cx| timeline.new_tracks(window, cx));
+    });
     rig.frames();
     rig.click_widget("cancel-track");
     assert!(rig.timeline(|timeline| timeline.dialog.is_none()));
@@ -2858,6 +3143,7 @@ fn panels_open_with_their_keys_and_come_back_with_the_project(cx: &mut TestAppCo
     r.press("i", false);
     r.press("alt-cmd-ctrl-z", false);
     r.press("c", false);
+    r.click_widget("autopunch");
     assert!(r.cx.debug_bounds("side").is_some());
     let edge = r.center("splitter");
     r.drag(edge, edge - point(px(0.), px(60.)));
@@ -2871,7 +3157,9 @@ fn panels_open_with_their_keys_and_come_back_with_the_project(cx: &mut TestAppCo
     );
     let saved = r.cx.read(|cx| {
         let session = r.document.read(cx).session();
-        crate::project_window::layout::SavedWindow::read(session.window_state()).unwrap()
+        crate::project_window::layout::SavedWindow::read(session.window_state())
+            .unwrap()
+            .with_extra(session.window_extra())
     });
     assert_eq!(saved.layout, layout);
     assert_ne!(
@@ -2880,6 +3168,38 @@ fn panels_open_with_their_keys_and_come_back_with_the_project(cx: &mut TestAppCo
         "dragging the edge changes the height"
     );
     assert!(saved.cycle_is_on);
+    assert_eq!(saved.punch, Some((BAR, 2 * BAR)));
+    assert!(saved.punch_is_on);
+}
+
+#[gpui::test]
+fn a_song_opens_at_its_playhead_and_a_new_one_at_the_first_bar(cx: &mut TestAppContext) {
+    use crate::project_window::layout::SavedWindow;
+    // A template takes over the window of its song, but what begins from it has no regions yet.
+    for (regions, bar) in [(1, 9), (0, 1)] {
+        let parts = support::Rig::without_project("window");
+        let mut session = Session::create(&parts.song(), parts.setup()).unwrap();
+        let keys = |e: &mut moss_project_model::Editor| {
+            let track = e.add_track(TrackKind::Instrument, "Keys", None)?;
+            (0..regions).try_for_each(|_| e.add_midi_clip(track, 0, BAR, "").map(|_| ()))
+        };
+        session.edit(keys).unwrap();
+        let r = Rig::with(session, parts, cx);
+        r.document
+            .update(r.cx, |w, _| w.session_mut().seek(8 * BAR));
+        let (shell, document) = (r.shell.clone(), r.document.clone());
+        r.cx.update(|window, cx| shell.update(cx, |shell, cx| shell.put_away(window, cx)));
+        document.update(r.cx, |w, _| w.close()).unwrap();
+        let Rig { parts, .. } = r;
+
+        let (session, _) = Session::open(&parts.song(), parts.setup()).unwrap();
+        let saved = SavedWindow::read(session.window_state()).unwrap();
+        let saved = saved.with_extra(session.window_extra());
+        assert_eq!(saved.playhead, 8 * BAR);
+        let r = Rig::with_window(session, parts, Some(saved), cx);
+        let playhead = r.cx.read(|cx| r.document.read(cx).playhead());
+        assert_eq!(playhead, ((bar - 1) * BAR) as f64);
+    }
 }
 
 #[gpui::test]
@@ -2979,6 +3299,106 @@ fn musical_typing_lights_the_roll_until_closed_or_the_window_loses_focus(cx: &mu
 }
 
 #[gpui::test]
+fn the_keyboard_transpose_is_seen_in_the_window_and_kept_on_this_mac(cx: &mut TestAppContext) {
+    use crate::commands::{KeyboardTransposeDown, KeyboardTransposeUp};
+    let mut r = Rig::new(cx);
+    let body = r.at(BAR / 4, 0);
+    r.double_click(body);
+    r.press("cmd-k", false);
+    r.tick();
+    let before = r.project(|p| p.clone());
+    let steps = |r: &mut Rig| {
+        r.cx.read(|cx| r.document.read(cx).session().history().len())
+    };
+    let history = steps(&mut r);
+    let saved = |r: &Rig| {
+        let (settings, _) = crate::settings::Settings::load(r.parts.folder()).unwrap();
+        settings.keyboard_transpose
+    };
+    let held = |r: &mut Rig, key| {
+        r.cx.read(|cx| r.shell.read(cx).roll.read(cx).key_is_held(key))
+    };
+    let chip = Popup::Transpose.id();
+    assert!(r.cx.debug_bounds(chip).is_none());
+
+    // A finger is down while it changes, from the menu bar and in the panel.
+    r.press("a", false);
+    r.cx.dispatch_action(KeyboardTransposeUp);
+    r.click_widget("transpose-up");
+    r.tick();
+    assert!(r.cx.debug_bounds(chip).is_some());
+    assert_eq!(saved(&r), 2);
+    assert!(held(&mut r, 60));
+    r.cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: Keystroke::parse("a").unwrap(),
+    });
+    r.tick();
+    assert!(!held(&mut r, 60));
+    r.press("a", false);
+    let send = |r: &mut Rig, message| {
+        r.parts.keyboards.inject(moss_project_session::MidiEvent {
+            source: 1,
+            host_time: 1,
+            channel: 0,
+            message,
+        });
+        r.tick();
+    };
+    let (key, velocity) = (64, 90);
+    send(&mut r, moss_midi_input::Message::NoteOn { key, velocity });
+    assert!(held(&mut r, 62) && held(&mut r, 66));
+    assert!(!held(&mut r, 60) && !held(&mut r, 64));
+    send(&mut r, moss_midi_input::Message::NoteOff { key, velocity });
+
+    r.click_widget(chip);
+    r.click_widget("Reset Keyboard Transpose");
+    r.tick();
+    assert!(r.cx.debug_bounds(chip).is_none());
+    assert_eq!(saved(&r), 0);
+    assert!(held(&mut r, 62), "until the finger goes up");
+    r.press("cmd-k", false);
+    r.tick();
+    assert!(!held(&mut r, 62));
+
+    // An agent has only the session.
+    (r.document).update(r.cx, |w, _| w.session_mut().set_keyboard_transpose(-5));
+    r.tick();
+    r.press("cmd-k", false);
+    r.press("a", false);
+    r.tick();
+    assert!(held(&mut r, 55));
+    r.click_widget(chip);
+    (r.document).update(r.cx, |w, _| w.session_mut().set_keyboard_transpose(0));
+    r.tick();
+    assert_eq!(r.shell(|shell| shell.open_popup), None);
+    r.cx.dispatch_action(KeyboardTransposeDown);
+    assert_eq!(saved(&r), -1);
+    (r.document).update(r.cx, |w, _| w.session_mut().set_keyboard_transpose(-7));
+    let shell = r.shell.clone();
+    r.cx.update(|window, cx| shell.update(cx, |shell, cx| shell.put_away(window, cx)));
+    assert_eq!(saved(&r), -7);
+    assert_eq!(steps(&mut r), history);
+    assert!(r.project(|p| *p == before));
+}
+
+#[gpui::test]
+fn the_list_of_alternatives_keeps_its_letters_from_musical_typing(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let body = r.at(BAR / 4, 0);
+    r.double_click(body);
+    r.press("cmd-k", false);
+    let held = |r: &mut Rig| {
+        r.press("a", false);
+        r.tick();
+        r.cx.read(|cx| r.shell.read(cx).roll.read(cx).key_is_held(60))
+    };
+    r.cx.dispatch_action(crate::commands::EditAlternatives);
+    assert!(!held(&mut r));
+    r.press("escape", false);
+    assert!(held(&mut r));
+}
+
+#[gpui::test]
 fn musical_typing_takes_its_keys_from_the_commands(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let track = r.selected_track();
@@ -2988,6 +3408,85 @@ fn musical_typing_takes_its_keys_from_the_commands(cx: &mut TestAppContext) {
     r.press("cmd-k", false);
     r.press("s", false);
     assert!(r.state(track).soloed);
+}
+
+#[gpui::test]
+fn musical_typing_follows_the_bottom_middle_until_it_is_dragged(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.press("cmd-k", false);
+    let panel = |r: &mut Rig| r.cx.debug_bounds("musical-typing").unwrap();
+    let none = Modifiers::default();
+    for (width, height, x, y, w, h) in [
+        (1440., 860., 410., 634., 620., 194.),
+        (410., 328., 8., 70., 394., 226.),
+        (320., 320., 8., 30., 304., 258.),
+        (1001., 700., 190.5, 474., 620., 194.),
+    ] {
+        r.cx.simulate_resize(size(px(width), px(height)));
+        let expected = gpui::Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+        assert_eq!(panel(&mut r), expected);
+        let at = expected.origin + point(px(100.), px(20.));
+        r.click(at);
+        r.cx.simulate_mouse_down(at, MouseButton::Left, none);
+        r.cx.simulate_mouse_move(at, MouseButton::Left, none);
+        r.cx.simulate_mouse_up(at, MouseButton::Left, none);
+        assert_eq!(panel(&mut r), expected);
+    }
+    let before = panel(&mut r);
+    let at = before.origin + point(px(100.), px(20.));
+    let by = point(px(1.), px(-1.));
+    r.drag(at, at + by);
+    assert_eq!(panel(&mut r), before + by);
+}
+
+#[gpui::test]
+fn moving_musical_typing_leaves_the_tracks_and_piano_roll_alone(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let body = r.at(BAR / 4, 0);
+    r.double_click(body);
+    r.tick();
+    r.press("cmd-a", false);
+    r.press("cmd-k", false);
+    let tracks = r.timeline(|t| t.focus.clone());
+    r.cx.update(|window, cx| tracks.focus(window, cx));
+    let state = |r: &Rig| {
+        r.cx.read(|cx| {
+            let w = r.document.read(cx);
+            let roll = r.shell.read(cx).roll.read(cx);
+            (
+                w.selection().clone(),
+                roll.selection().to_vec(),
+                w.playhead(),
+                w.session().history().len(),
+            )
+        })
+    };
+    let before = state(&r);
+    assert!(!before.1.is_empty());
+    let project = r.project(Clone::clone);
+    let panel = |r: &mut Rig| r.cx.debug_bounds("musical-typing").unwrap();
+    let start = panel(&mut r);
+    let at = start.origin + point(px(100.), px(20.));
+    let by = point(px(80.), px(-410.));
+    r.drag(at, at + by);
+    assert_eq!(panel(&mut r), start + by);
+    assert!(r.cx.update(|window, _| tracks.is_focused(window)));
+    let none = Modifiers::default();
+    r.drag_moves(at + by, point(px(-20.), px(-20.)), none);
+    // Not over the title bar.
+    assert_eq!(panel(&mut r).origin, point(px(0.), px(BELOW_TITLE_ROW)));
+    let edge = point(px(1500.), px(900.));
+    r.cx.simulate_mouse_move(edge, MouseButton::Left, none);
+    let moved = panel(&mut r);
+    assert_eq!(moved.bottom_right(), point(px(1440.), WINDOW.height));
+    r.press("cmd-k", false);
+    assert!(r.cx.debug_bounds("musical-typing").is_none());
+    r.press("cmd-k", false);
+    r.cx.simulate_mouse_move(body, MouseButton::Left, none);
+    r.cx.simulate_mouse_up(body, MouseButton::Left, none);
+    assert_eq!(panel(&mut r), moved);
+    assert!(r.project(|p| *p == project));
+    assert!(state(&r) == before);
 }
 
 #[gpui::test]
@@ -3079,6 +3578,187 @@ fn menus_in_the_roll_cannot_cut_the_region(cx: &mut TestAppContext) {
     r.click_widget("menu-edit");
     r.click_widget("Cut");
     assert_eq!(r.selected(), [MIDI]);
+}
+
+#[gpui::test]
+fn octaves_move_regions_and_notes_in_one_step_each(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let (source, start) = r.project(|p| {
+        let clip = p.clip(MIDI).unwrap();
+        (clip.source, clip.source_start)
+    });
+    let keys =
+        |r: &mut Rig| -> Vec<u8> { r.project(|p| p.notes(source).iter().map(|n| n.key).collect()) };
+    let up = |keys: &[u8], by: u8| -> Vec<u8> { keys.iter().map(|k| k + by).collect() };
+    let steps =
+        |r: &mut Rig| (r.cx).read(|cx| r.document.read(cx).session().editor().history().len());
+    let below_semitones = |r: &mut Rig, popup: Popup| {
+        let shell = r.shell.clone();
+        let labels =
+            (r.cx).update(|window, cx| shell.update(cx, |s, cx| s.labels(popup, window, cx)));
+        let at = labels.iter().position(|l| l == "Transpose −1 Semitone");
+        labels[at.unwrap() + 1..][..2].to_vec()
+    };
+    let octaves = ["Transpose +1 Octave", "Transpose −1 Octave"];
+    let before = keys(&mut r);
+
+    // The selected region in the Tracks area.
+    let at = r.at(BAR / 4, 0);
+    r.click(at);
+    assert_eq!(r.selected(), [MIDI]);
+    assert_eq!(below_semitones(&mut r, Popup::Region), octaves);
+    assert_eq!(below_semitones(&mut r, Popup::Functions), octaves);
+    let first = steps(&mut r);
+    r.press("alt-shift-up", false);
+    assert_eq!(keys(&mut r), up(&before, 12));
+    assert_eq!(steps(&mut r), first + 1);
+    r.press("alt-shift-down", false);
+    assert_eq!(keys(&mut r), before);
+    r.press("cmd-z", false);
+    assert_eq!(keys(&mut r), up(&before, 12), "one step");
+    r.press("cmd-z", false);
+    assert_eq!(keys(&mut r), before);
+
+    // C8 has no octave above it. The region stays, without a step, as for a
+    // semitone above the top key.
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| {
+            let note = moss_project_model::NewNote {
+                hold: Default::default(),
+                start,
+                length: 100,
+                key: 120,
+                velocity: 90,
+            };
+            e.add_notes(source, &[note])
+        })
+        .unwrap();
+    });
+    let high = keys(&mut r);
+    let first = steps(&mut r);
+    r.press("alt-shift-up", false);
+    assert_eq!((keys(&mut r), steps(&mut r)), (high.clone(), first));
+    r.press("alt-up", false);
+    assert_eq!((keys(&mut r), steps(&mut r)), (up(&high, 1), first + 1));
+    r.press("cmd-z", false);
+    r.press("cmd-z", false);
+    assert_eq!(keys(&mut r), before);
+
+    // The menus of the Piano Roll, for the selected note.
+    r.double_click(at);
+    r.tick();
+    r.press("right", false);
+    let note = |r: &mut Rig| {
+        let selected =
+            r.cx.read(|cx| r.shell.read(cx).roll.read(cx).selection().to_vec());
+        let [id] = selected.as_slice() else {
+            panic!("{selected:?}")
+        };
+        r.project(|p| {
+            p.notes(source)
+                .iter()
+                .find(|n| n.id.raw() == *id)
+                .unwrap()
+                .key
+        })
+    };
+    let key = note(&mut r);
+    assert_eq!(below_semitones(&mut r, Popup::Notes), octaves);
+    assert_eq!(below_semitones(&mut r, Popup::Functions), octaves);
+    r.click_widget("menu-functions");
+    r.click_widget("Transpose +1 Octave");
+    assert_eq!(note(&mut r), key + 12);
+    r.press("alt-shift-down", false);
+    assert_eq!(note(&mut r), key);
+    r.press("cmd-z", false);
+    assert_eq!(note(&mut r), key + 12);
+    r.click_widget("menu-functions");
+    r.click_widget("Transpose −1 Octave");
+    assert_eq!(note(&mut r), key);
+}
+
+#[gpui::test]
+fn a_transposition_without_room_says_what_stayed(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let (track, _) = r.clip(MIDI);
+    // Two halves of one source: C3 in bar 1, and C8 in bar 2, which has no octave above it.
+    let (left, right) = r.document.update(r.cx, |w, cx| {
+        let halves = w.edit(cx, |e| {
+            let ids: Vec<_> = e.project().clips_on(track).map(|c| c.id).collect();
+            e.delete_clips(&ids)?;
+            let left = e.add_midi_clip(track, 0, 2 * BAR, "Verse")?;
+            let source = e.project().clip(left).unwrap().source;
+            let notes = [(0, 60), (BAR, 120)].map(|(start, key)| moss_project_model::NewNote {
+                hold: Default::default(),
+                start,
+                length: BAR / 4,
+                key,
+                velocity: 90,
+            });
+            e.add_notes(source, &notes)?;
+            Ok((left, e.split_clips(&[left], BAR)?[0]))
+        });
+        halves.unwrap()
+    });
+    r.tick();
+    let source = r.project(|p| p.clip(left).unwrap().source);
+    let keys =
+        |r: &mut Rig| -> Vec<u8> { r.project(|p| p.notes(source).iter().map(|n| n.key).collect()) };
+    let steps =
+        |r: &mut Rig| (r.cx).read(|cx| r.document.read(cx).session().editor().history().len());
+    // What the banner says, which goes away with the next edit that works.
+    let said = |r: &mut Rig| {
+        let notice = (r.cx).read(|cx| r.document.read(cx).notices.banner().cloned());
+        notice.map(|n| n.text.to_string())
+    };
+    let select = |r: &mut Rig, regions: &[ClipId]| {
+        (r.document).update(r.cx, |w, cx| w.select(Some(track), regions.to_vec(), cx));
+        r.tick();
+    };
+    let right_stayed = "“Verse” at bar 2 did not move, because a note would leave C−2 to G8. \
+                        Transpose by less.";
+
+    // The left half has room. The right one shows other notes, and does not hold it back.
+    select(&mut r, &[left, right]);
+    let first = steps(&mut r);
+    r.press("alt-shift-up", false);
+    assert_eq!((keys(&mut r), steps(&mut r)), (vec![72, 120], first + 1));
+    assert_eq!(said(&mut r).as_deref(), Some(right_stayed));
+    r.press("alt-shift-down", false);
+    assert_eq!((keys(&mut r), said(&mut r)), (vec![60, 108], None));
+    r.press("cmd-z", false);
+    r.press("cmd-z", false);
+    assert_eq!(keys(&mut r), [60, 120]);
+
+    // Nothing moves, by key and by a number in the inspector.
+    select(&mut r, &[right]);
+    let first = steps(&mut r);
+    r.press("alt-shift-up", false);
+    assert_eq!(said(&mut r).as_deref(), Some(right_stayed));
+    r.click_widget("dismiss-notice");
+    let field = r.center("Transpose");
+    r.double_click(field);
+    r.frames();
+    r.cx.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
+    r.enter_text("10");
+    assert_eq!(said(&mut r).as_deref(), Some(right_stayed));
+    assert_eq!((keys(&mut r), steps(&mut r)), (vec![60, 120], first));
+
+    // The Piano Roll says it, too.
+    r.click_widget("dismiss-notice");
+    let at = r.at(BAR + BAR / 2, 0);
+    r.double_click(at);
+    r.tick();
+    r.press("cmd-a", false);
+    r.press("alt-shift-up", false);
+    assert_eq!(
+        said(&mut r).as_deref(),
+        Some(
+            "Nothing moved, because a note would leave C−2 to G8. Transpose by less or leave \
+             that note out."
+        )
+    );
+    assert_eq!((keys(&mut r), steps(&mut r)), (vec![60, 120], first));
 }
 
 #[gpui::test]
@@ -3402,6 +4082,7 @@ fn replace_selects_the_new_track_before_refresh(cx: &mut TestAppContext) {
             e.add_notes(
                 source,
                 &[moss_project_model::NewNote {
+                    hold: Default::default(),
                     start: 0,
                     length: 1000,
                     key: 60,

@@ -11,15 +11,16 @@ use std::sync::Arc;
 use crate::change_table::Record;
 use crate::project::flex::FlexMarker;
 use crate::project::mixing::{Group, MainOutput, send};
-use crate::project::takes::folder_of;
+use crate::project::takes::{folder_of, source_of_take};
 use crate::project::value::{Birth, Placement, VersionBirth};
 use crate::project::{Events, MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_VOLUME_DB, MIN_VOLUME_DB};
 use crate::{
-    Automated, Bpm, Choice, ChordId, ChordSpan, Clip, ClipId, CompId, Control, ControlId,
-    ControlKind, Device, Dirty, Document, Field, FlexId, FlexMap, FlexMode, Loop, MAX_TIME, Note,
-    NoteId, ObjectId, Person, PersonId, PointId, PrintId, Project, Recording, RenderFingerprint,
-    SendId, Slot, SlotId, Source, SourceId, SourceKind, TICKS_PER_QUARTER, TakeFolderId, TakeId,
-    Ticks, TimeSignature, Track, TrackId, TrackKind, Value, Version, VersionId,
+    Automated, Bend, Bpm, Choice, ChordId, ChordSpan, Clip, ClipId, CompId, Control, ControlId,
+    ControlKind, Device, Dirty, Document, Field, FlexId, FlexMap, FlexMode, Hold, Loop, MAX_TIME,
+    Motion, Note, NoteId, ObjectId, Person, PersonId, PointId, PrintId, Project, Recording,
+    RenderFingerprint, SendId, Slot, SlotId, Source, SourceId, SourceKind, TICKS_PER_QUARTER,
+    TakeFolderId, TakeId, Ticks, TimeSignature, Track, TrackId, TrackKind, Value, Version,
+    VersionId,
 };
 
 /// What a clip shows if two people have trimmed it to nothing.
@@ -359,9 +360,8 @@ impl Project {
 
         if !sources.is_empty() {
             let is_affected = |take: &TakeId| {
-                let record = document.record(take.0);
-                let source = record.and_then(|record| record.object(Field::SOURCE));
-                source.is_some_and(|source| sources.contains(&SourceId(source)))
+                let source = document.record(take.0).and_then(source_of_take);
+                source.is_some_and(|source| sources.contains(&source))
             };
             let members = self.members.iter();
             let affected = members.filter(|(_, members)| members.takes.iter().any(is_affected));
@@ -445,10 +445,16 @@ impl Project {
             }
         }
         // A changed source can invalidate a print on another strip.
+        self.add_listeners(&mut dirty.tracks);
+        dirty
+    }
+
+    /// Adds the strips that hear one of these, also through a side chain.
+    pub fn add_listeners(&self, tracks: &mut BTreeSet<TrackId>) {
         if self.slots.values().any(|s| s.side_chain.is_some())
             || self.tracks.values().any(|t| t.input.is_some())
         {
-            let mut pending = dirty.tracks.clone();
+            let mut pending = tracks.clone();
             while let Some(from) = pending.pop_first() {
                 let next = self
                     .slots
@@ -459,13 +465,12 @@ impl Project {
                     .chain(self.track(from).and_then(|t| t.output))
                     .chain(self.sends(from).iter().map(|s| s.to));
                 for id in next {
-                    if dirty.tracks.insert(id) {
+                    if tracks.insert(id) {
                         pending.insert(id);
                     }
                 }
             }
         }
-        dirty
     }
 
     fn refresh_signatures(&mut self, tick: Ticks, record: &Record, dirty: &mut Dirty) {
@@ -549,11 +554,7 @@ impl Project {
                     author: birth.author,
                 };
                 let start = recording.tick_of(0.);
-                let end = if recording.tempo.constant().is_some() {
-                    crate::time::tempo::recording_end(start, recording.frames, recording.bpm)
-                } else {
-                    recording.tick_of(recording.frames as f64)
-                };
+                let end = (recording.tempo).recording_end(recording.frames, recording.beat_zero);
                 let kind = SourceKind::Recording(recording);
                 (kind, start.ceil() as Ticks, end.floor() as Ticks)
             }
@@ -574,6 +575,13 @@ impl Project {
                 continue;
             };
             let clip = self.describe_clip(*id, record, document);
+            self.with_deleted.remove(id);
+            if let Some(folder) = clip
+                .as_ref()
+                .and_then(|c| self.including_deleted(c, document))
+            {
+                self.with_deleted.insert(*id, folder);
+            }
             if clip.is_some() || record.is_deleted() {
                 self.hidden.remove(id);
             } else {
@@ -610,8 +618,10 @@ impl Project {
         };
         self.track(placement.track)
             .filter(|track| track.kind.has_clips())?;
-        let take = record.object(Field::TAKE);
-        let takes = take.and_then(|take| self.chosen(take, document));
+        let chosen = self.chosen(record, document);
+        let takes = chosen
+            .and_then(|it| Some((it, self.take_folder(it.folder)?)))
+            .filter(|(_, folder)| folder.kind == TrackKind::Audio);
         let source = match takes {
             Some((chosen, folder)) => {
                 let first = match chosen.choice {
@@ -658,9 +668,10 @@ impl Project {
         let reversed = reverse
             && takes.is_none()
             && FlexMode::allows_reverse(self.track(placement.track)?.flex);
-        let (whole_start, whole_end) = takes.map_or((source.start, source.end), |(_, folder)| {
-            (folder.start, folder.end)
-        });
+        let (whole_start, whole_end) = match takes {
+            Some((_, folder)) => (folder.start, folder.end),
+            _ => (source.start, source.end),
+        };
 
         let pinned = record.object(Field::VERSION).map(VersionId);
         let open_end = match pinned.and_then(|id| self.version(id)) {
@@ -759,7 +770,7 @@ impl Project {
             length,
             kind,
             source: source.id,
-            chosen: takes.map(|(chosen, _)| chosen),
+            chosen,
             source_start: from,
             source_end: to,
             is_open_ended: right.is_none(),
@@ -967,6 +978,13 @@ fn slot(id: SlotId, record: &Record) -> Option<Slot> {
     })
 }
 
+fn hold(record: &Record) -> Hold {
+    Hold {
+        from: record.object(Field::HOLD_FROM),
+        to: record.object(Field::HOLD_TO),
+    }
+}
+
 fn note(id: NoteId, document: &Document) -> Option<Note> {
     let record = document.record(id.0)?;
     let Some(Birth::Note {
@@ -986,12 +1004,15 @@ fn note(id: NoteId, document: &Document) -> Option<Note> {
     let start = record.integer(Field::START).unwrap_or(*start);
     let start = start.clamp(0, MAX_TIME - 1);
     let length = record.integer(Field::LENGTH).unwrap_or(*length);
+    let hold = hold(record);
+    let least = i64::from(hold.from.is_none());
     Some(Note {
         id,
+        hold,
         start,
         length: length.clamp(1, MAX_TIME - start),
         key: small(Field::KEY, *key).clamp(0, 127) as u8,
-        velocity: small(Field::VELOCITY, *velocity).clamp(1, 127) as u8,
+        velocity: small(Field::VELOCITY, *velocity).clamp(least, 127) as u8,
     })
 }
 
@@ -1007,9 +1028,14 @@ pub(crate) fn control(id: ControlId, document: &Document) -> Option<Control> {
     let amount = record.number(Field::AMOUNT).map_or(*amount, |n| n as f32);
     (!record.is_deleted()).then(|| Control {
         id,
+        hold: hold(record),
         tick: tick.clamp(0, MAX_TIME),
         kind: *kind,
         amount: kind.limit(amount),
+        bend: match kind.motion() {
+            Motion::Step => Bend::STRAIGHT,
+            _ => record.bend(),
+        },
     })
 }
 

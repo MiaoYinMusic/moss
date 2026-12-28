@@ -154,11 +154,7 @@ fn nothing_is_cut_where_notes_go_on_or_end() {
         .unwrap();
     render(&mut e, 2);
     assert_eq!((fit(&e, left), rings(&e, left)), (Fit::Exact, true));
-    let pedal = crate::NewControl {
-        tick: BEAT,
-        kind: crate::ControlKind::Controller(64),
-        amount: 1.0,
-    };
+    let pedal = crate::NewControl::new(BEAT, crate::ControlKind::Controller(64), 1.0);
     e.add_controls(source, &[pedal]).unwrap();
     assert_eq!(wanted(&e), [source_part, None]);
 }

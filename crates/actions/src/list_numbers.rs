@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use moss_project_model::{Clip, ClipId, FileHash, Note, ObjectId, Project, SAME_HIT};
+use moss_project_model::{Clip, ClipId, FileHash, Note, ObjectId, Project, SAME_HIT, TakeId};
 
 use crate::Problem;
 use crate::action_context::{ActionContext, transients};
@@ -139,6 +139,24 @@ pub(crate) struct ListNumbers {
 }
 
 impl ListNumbers {
+    /// A take heard here may have been started by somebody else.
+    pub fn take_number(&mut self, clip: ClipId, take: TakeId, place: usize) -> usize {
+        let row = Row::Id(take.into());
+        let mut number = place + 1;
+        if let Some(known) = self.lists.get(&(clip, List::Take)) {
+            if let Some((&n, _)) = known.rows.iter().find(|&(_, r)| *r == row) {
+                return n;
+            }
+            while known.rows.contains_key(&number) {
+                number += 1;
+            }
+        }
+        let mut told = Told::default();
+        told.some(clip, List::Take, [(number, row)]);
+        self.learn(told);
+        number
+    }
+
     /// Read a take by the same identity an edit would use, including after a deletion.
     pub fn take(&self, p: &Project, c: &Clip, n: usize) -> Result<usize, Problem> {
         let rows = takes(p, c);
@@ -148,7 +166,8 @@ impl ListNumbers {
             rows.iter().position(|r| r == row)
         } else if self.previous.contains(&key) {
             return Err(Problem::new(
-                "These numbers belonged to an earlier connection. Please read takes again.",
+                "These numbers belong to an earlier connection or another alternative. Please \
+                 read takes again.",
             ));
         } else if known
             .is_some_and(|l| l.has_gaps || l.rows.iter().any(|(&i, r)| rows.get(i - 1) != Some(r)))
@@ -169,8 +188,14 @@ impl ListNumbers {
         }
     }
 
+    /// Another alternative is open. What had a number has to be read again.
+    pub fn forget(&mut self) {
+        *self = Self::starting(Some(&self.keys().collect()));
+    }
+
+    /// Also those that have to be read again.
     pub fn keys(&self) -> impl Iterator<Item = Key> + '_ {
-        self.lists.keys().copied()
+        self.lists.keys().chain(&self.previous).copied()
     }
 
     /// Only for what was really answered.
@@ -307,7 +332,7 @@ impl ActionContext<'_> {
                 Some(row) => *row,
                 None if self.known.previous.contains(&key) => {
                     return Err(Problem::new(format!(
-                        "These numbers belonged to an earlier connection. Please read the region again. {again}"
+                        "These numbers belong to an earlier connection or another alternative. Please read the region again. {again}"
                     )));
                 }
                 None if !stands => {

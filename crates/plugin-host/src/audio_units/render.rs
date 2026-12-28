@@ -5,7 +5,8 @@ use objc2_audio_toolbox::*;
 use objc2_core_audio_types::*;
 use std::ptr::NonNull;
 use std::sync::Arc;
-use std::time::Instant;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use super::{
     Instance,
@@ -96,6 +97,10 @@ pub(crate) struct Processor {
     instance: Arc<MainThreadDrop<Instance>>,
     channels: u32,
     midi: bool,
+    /// Whether there is time to wait for a unit that is busy with itself.
+    waits: bool,
+    /// The last block, or a part of it.
+    refused: bool,
     ranges: Ranges,
     updates: rtrb::Consumer<Ranges>,
     retired: rtrb::Producer<Ranges>,
@@ -114,6 +119,7 @@ impl Processor {
         instance: Arc<MainThreadDrop<Instance>>,
         channels: u32,
         midi: bool,
+        offline: bool,
         ranges: Ranges,
         updates: rtrb::Consumer<Ranges>,
         retired: rtrb::Producer<Ranges>,
@@ -122,6 +128,8 @@ impl Processor {
             instance,
             channels,
             midi,
+            waits: offline,
+            refused: false,
             ranges,
             updates,
             retired,
@@ -268,9 +276,56 @@ fn channel_messages_use_midi_byte_ranges() {
     );
 }
 
-impl crate::hosted::HostedProcessor for Processor {}
+/// Renders again as long as the unit is changing something of its own, which it can
+/// tell. A file has the time for that. But one that is not done with it by the deadline
+/// has spoiled the file, and does not hold up the rest of it.
+fn until_free(waits: &mut bool, deadline: Instant, mut render: impl FnMut() -> i32) -> i32 {
+    loop {
+        let status = render();
+        if !*waits || status != kAudioUnitErr_CannotDoInCurrentContext {
+            return status;
+        }
+        if Instant::now() >= deadline {
+            *waits = false;
+            return status;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn a_unit_that_stays_busy_holds_up_one_block_only() {
+    const BUSY: i32 = kAudioUnitErr_CannotDoInCurrentContext;
+    let soon = || Instant::now() + Duration::from_millis(50);
+    let mut waits = true;
+    let mut answers = [BUSY, BUSY, 0].into_iter();
+    let later = Instant::now() + Duration::from_secs(30);
+    assert_eq!(until_free(&mut waits, later, || answers.next().unwrap()), 0);
+    let deadline = soon();
+    assert_eq!(until_free(&mut waits, deadline, || BUSY), BUSY);
+    assert!(Instant::now() >= deadline);
+    let mut count = 0;
+    let mut render = || {
+        count += 1;
+        BUSY
+    };
+    assert_eq!(until_free(&mut waits, later, &mut render), BUSY);
+    assert_eq!(count, 1);
+}
+
+impl crate::hosted::HostedProcessor for Processor {
+    fn has_refused(&self) -> bool {
+        self.refused
+    }
+}
 
 impl AudioProcessor for Processor {
+    fn sent_notes(&self) -> &[NoteEvent] {
+        // SAFETY: only this thread uses the block. The next render, which writes there,
+        // needs `self` exclusively.
+        unsafe { (*self.instance.block.get()).sent.as_slice() }
+    }
+
     fn silence(&mut self) {
         // SAFETY: between renders on the one audio thread.
         unsafe { AudioUnitReset(self.instance.unit, GLOBAL, 0) };
@@ -280,11 +335,14 @@ impl AudioProcessor for Processor {
         &mut self,
         t: &Transport,
         notes: &[NoteEvent],
-        _: Instant,
+        deadline: Instant,
         left: &mut [f32],
         right: &mut [f32],
     ) {
+        self.refused = false;
         self.events(notes, left.len() as u32);
+        // SAFETY: only this thread uses the block, and nothing renders now.
+        unsafe { (*self.instance.block.get()).sent.clear() };
         // Some units apply even a scheduled immediate event at frame zero.
         // Split at each point, continuing concurrent ramps across boundaries.
         let mut start = 0;
@@ -299,15 +357,23 @@ impl AudioProcessor for Processor {
                 .get(index)
                 .map_or(left.len() as u32, |p| p.offset);
             let range = start as usize..end as usize;
-            self.schedule(start, end, notes);
-            self.render(*t, start, &mut left[range.clone()], &mut right[range]);
+            let (left, right) = (&mut left[range.clone()], &mut right[range]);
+            self.render(*t, start, notes, deadline, left, right);
             start = end;
         }
     }
 }
 
 impl Processor {
-    fn render(&mut self, mut t: Transport, offset: u32, left: &mut [f32], right: &mut [f32]) {
+    fn render(
+        &mut self,
+        mut t: Transport,
+        offset: u32,
+        notes: &[NoteEvent],
+        deadline: Instant,
+        left: &mut [f32],
+        right: &mut [f32],
+    ) {
         let frames = left.len();
         // SAFETY: only this thread writes the block. End the mutable borrow
         // before calling the AU, which may pull input from the same storage.
@@ -330,6 +396,7 @@ impl Processor {
         });
         block.transport = Some(t);
         block.frames = frames;
+        block.start = offset;
         block.sample = self.sample as f64;
         if self.channels == 1 {
             for ((sample, l), r) in block.input[0].iter_mut().zip(&*left).zip(&*right) {
@@ -339,33 +406,45 @@ impl Processor {
             block.input[0][..frames].copy_from_slice(left);
             block.input[1][..frames].copy_from_slice(right);
         }
+        // Some units send notes at once when they get theirs, so the block has to be ready.
+        self.schedule(offset, offset + frames as u32, notes);
 
-        let mut list = Buffers {
-            count: self.channels,
-            buffers: [left.as_mut_ptr(), right.as_mut_ptr()].map(|p| AudioBuffer {
-                mData: p.cast(),
-                mNumberChannels: 1,
-                mDataByteSize: (frames * 4) as u32,
-            }),
-        };
         // SAFETY: timestamp consists of numeric fields, unused fields are zero.
         let mut stamp: AudioTimeStamp = unsafe { std::mem::zeroed() };
         stamp.mFlags = AudioTimeStampFlags::SampleTimeValid;
         stamp.mSampleTime = self.sample as f64;
         self.sample += frames as i64;
         let mut flags = AudioUnitRenderActionFlags::empty();
-        // SAFETY: initialized unit, increasing sample times and writable,
-        // non-overlapping buffers for all negotiated output channels.
-        let status = unsafe {
-            AudioUnitRender(
-                self.instance.unit,
-                &mut flags,
-                NonNull::from(&mut stamp),
-                0,
-                frames as u32,
-                NonNull::from(&mut list).cast(),
-            )
-        };
+        // What it has sent so far stays, because it gets its notes only once.
+        // SAFETY: only this thread uses the block, and nothing renders now.
+        unsafe { (*self.instance.block.get()).sent.keep() };
+        let status = until_free(&mut self.waits, deadline, || {
+            // It may have sent notes before it said that it is busy. It sends them again.
+            // SAFETY: as above.
+            unsafe { (*self.instance.block.get()).sent.back_to_kept() };
+            let mut list = Buffers {
+                count: self.channels,
+                buffers: [left.as_mut_ptr(), right.as_mut_ptr()].map(|p| AudioBuffer {
+                    mData: p.cast(),
+                    mNumberChannels: 1,
+                    mDataByteSize: (frames * 4) as u32,
+                }),
+            };
+            flags = AudioUnitRenderActionFlags::empty();
+            // SAFETY: initialized unit, increasing sample times and writable,
+            // non-overlapping buffers for all negotiated output channels.
+            unsafe {
+                AudioUnitRender(
+                    self.instance.unit,
+                    &mut flags,
+                    NonNull::from(&mut stamp),
+                    0,
+                    frames as u32,
+                    NonNull::from(&mut list).cast(),
+                )
+            }
+        });
+        self.refused |= status != 0;
         if status != 0
             || flags.contains(AudioUnitRenderActionFlags::UnitRenderAction_OutputIsSilence)
         {

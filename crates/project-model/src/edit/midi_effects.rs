@@ -1,10 +1,13 @@
 //! Configure and apply MIDI effects.
 
 use crate::{
-    Clip, ClipId, Device, EditError, Editor, Field, Loop, MAX_MIDI_FX, MidiEffect, NewNote, SlotId,
-    TrackId, TrackKind,
+    Clip, ClipId, Device, EditError, Editor, Field, Hold, Loop, MAX_MIDI_FX, MidiChain, MidiEffect,
+    NewNote, Performance, PlayNote, SlotId, Ticks, TrackId, TrackKind,
 };
 use std::collections::{BTreeMap, BTreeSet};
+
+type Placement = (Clip, Vec<ClipId>);
+const JOIN: EditError = EditError::Impossible("join the regions to fit the generated notes");
 
 impl Editor {
     pub(super) fn check_midi_track(&self, track: TrackId) -> Result<(), EditError> {
@@ -106,17 +109,19 @@ impl Editor {
                 // Muted placements must neither feed an audible arpeggio
                 // nor receive notes that were audible before the edit.
                 clips.sort_by_key(|c| (c.muted, c.source, c.start - c.source_start, c.start));
-                let arp = e
-                    .project
-                    .midi_chain(track)
-                    .is_some_and(|chain| chain.has_arp());
+                let chain = e.project.midi_chain(track).unwrap();
+                let live = { e.project.clips_on(track) }
+                    .filter(|c| !c.muted && c.sound_from == track && c.pinned.is_none());
+                let joined = e.project.performance_of(live).joined;
                 for clips in clips.chunk_by(|a, b| a.muted == b.muted) {
                     let mut windows = placements(clips);
-                    // Only an arpeggiator needs the whole chord. Other effects
-                    // transform the notes of each placement independently.
                     windows.sort_by_key(|(c, _)| (c.start, c.id));
-                    for group in windows.chunk_by(|_, _| arp) {
-                        e.bake_windows(track, group, arp)?;
+                    if chain.has_arp() {
+                        e.bake_windows(&chain, windows, &joined)?;
+                    } else {
+                        for group in e.held_groups(windows) {
+                            e.bake_windows(&chain, group, &joined)?;
+                        }
                     }
                 }
                 for slot in e.project.midi_slots(track).to_vec() {
@@ -129,40 +134,102 @@ impl Editor {
         })
     }
 
+    // Follow held keys and pedals across a cut, keeping stacked layers apart.
+    fn held_groups(&self, windows: Vec<Placement>) -> Vec<Vec<Placement>> {
+        let mut groups: Vec<Vec<Placement>> = Vec::new();
+        let mut ending = BTreeMap::<_, BTreeSet<usize>>::new();
+        for window in windows {
+            let c = &window.0;
+            let candidates = ending.entry(c.start).or_default();
+            let group = candidates.iter().copied().find(|&i| {
+                let last = &groups[i].last().unwrap().0;
+                self.project
+                    .performance_of([last, c])
+                    .joined
+                    .contains(&c.start)
+            });
+            let i = group.unwrap_or_else(|| {
+                groups.push(Vec::new());
+                groups.len() - 1
+            });
+            candidates.remove(&i);
+            ending.entry(c.repeats_until).or_default().insert(i);
+            groups[i].push(window);
+        }
+        groups
+    }
+
+    /// `joined` are the edges of the track over which something held goes on.
     fn bake_windows(
         &mut self,
-        track: TrackId,
-        windows: &[(Clip, Vec<ClipId>)],
-        arp: bool,
+        chain: &MidiChain,
+        windows: Vec<Placement>,
+        joined: &BTreeSet<Ticks>,
     ) -> Result<(), EditError> {
-        let clips = windows.iter().map(|(c, _)| c);
-        let mut music = self.project.performance_of(clips.clone());
-        self.project.process_midi(track, &mut music, clips);
-        let mut parts = vec![Vec::new(); windows.len()];
+        let (clips, ids): (Vec<_>, Vec<_>) = windows.into_iter().unzip();
+        let mut pairs = Vec::new();
+        let music = self.project.music_to_join(&clips, &mut pairs);
+        let cut = joined.difference(&music.joined);
+        let cut: BTreeSet<_> = cut.filter(|_| !clips[0].muted).copied().collect();
+        let mut rests = BTreeMap::new();
+        for (head, rest) in pairs {
+            // As in `one_per_key`, the latest strike goes on to the furthest end.
+            let last = rests
+                .entry((rest.start, rest.key))
+                .or_insert((head.start, rest));
+            if (head.start, rest.end) > (last.0, last.1.end) {
+                *last = (head.start, rest);
+            }
+        }
+        let mut parts = vec![Vec::new(); clips.len()];
         let mut first = 0;
-        for n in music.notes {
-            while first < windows.len() && windows[first].0.repeats_until <= n.start {
+        for (n, input) in mapped_notes(chain, music, &clips, &cut)? {
+            while first < clips.len() && clips[first].repeats_until <= n.start {
                 first += 1;
             }
             // A generated step needs one home for its entire gate.
-            let (i, (clip, _)) = windows
+            let (i, _) = clips
                 .iter()
                 .enumerate()
                 .skip(first)
-                .take_while(|(_, (c, _))| c.start <= n.start)
-                .filter(|(_, (c, _))| c.repeats_until >= n.end)
-                .max_by_key(|(_, (c, _))| c.repeats_until)
-                .ok_or(EditError::Impossible(
-                    "join the regions to fit the generated notes",
-                ))?;
-            parts[i].push(NewNote {
-                start: n.start - clip.start + clip.source_start,
-                length: n.end - n.start,
-                key: n.key,
-                velocity: n.velocity,
-            });
+                .take_while(|(_, c)| c.start <= n.start)
+                .filter(|(_, c)| !chain.has_arp() || c.repeats_until >= n.end)
+                .max_by_key(|(_, c)| c.repeats_until)
+                .ok_or(JOIN)?;
+            let mut from = input
+                .filter(|w| w.start == n.start)
+                .and_then(|w| w.hold.from);
+            let mut velocity = n.velocity;
+            for (i, clip) in clips.iter().enumerate().skip(i) {
+                let start = n.start.max(clip.start);
+                let end = n.end.min(clip.repeats_until);
+                let (to, next_velocity) = if end == n.end {
+                    (input.filter(|w| w.end == end).and_then(|w| w.hold.to), 0)
+                } else if let Some(w) = input.filter(|w| w.start < end && end < w.end) {
+                    let (_, rest) = rests.get(&(end, w.key)).ok_or(JOIN)?;
+                    (
+                        rest.hold.from,
+                        if rest.velocity == 0 { 0 } else { n.velocity },
+                    )
+                } else {
+                    // Only an echo or delay crossed here. It has no attack of its own behind the cut.
+                    (Some(self.new_id()), 0)
+                };
+                parts[i].push(NewNote {
+                    start: start - clip.start + clip.source_start,
+                    length: end - start,
+                    key: n.key,
+                    velocity,
+                    hold: Hold { from, to },
+                });
+                if end == n.end {
+                    break;
+                }
+                from = to;
+                velocity = next_velocity;
+            }
         }
-        for ((clip, ids), notes) in windows.iter().zip(parts) {
+        for ((clip, ids), notes) in clips.iter().zip(ids).zip(parts) {
             if self
                 .project
                 .clips()
@@ -170,10 +237,10 @@ impl Editor {
                 .count()
                 > ids.len()
             {
-                self.make_independent(ids)?;
+                self.make_independent(&ids)?;
             }
             self.write_midi_notes(clip, notes)?;
-            if arp {
+            if chain.has_arp() {
                 self.remove_midi_pedal(clip)?;
             }
         }
@@ -199,11 +266,7 @@ impl Editor {
         if carried.is_some_and(|c| c.amount != 0.) {
             self.add_controls(
                 source,
-                &[crate::NewControl {
-                    tick: clip.source_start,
-                    kind,
-                    amount: 0.,
-                }],
+                &[crate::NewControl::new(clip.source_start, kind, 0.)],
             )?;
         }
         Ok(())
@@ -225,11 +288,19 @@ impl Editor {
         {
             for (start, end) in [(n.start, c.source_start), (c.source_end, n.end())] {
                 if start < end {
+                    let mut hold = n.hold;
+                    if start != n.start {
+                        // Keep a hidden release silent without tying it to the old attack.
+                        hold.from = (n.velocity == 0).then(|| self.new_id());
+                    }
+                    if end != n.end() {
+                        hold.to = None;
+                    }
                     notes.push(NewNote {
                         start,
                         length: end - start,
-                        key: n.key,
-                        velocity: n.velocity,
+                        hold,
+                        ..NewNote::from(n)
                     });
                 }
             }
@@ -243,10 +314,92 @@ impl Editor {
     }
 }
 
+// What these regions play through the effects, each note with the strike that it
+// comes from. Over the edges in `cut`, something held goes on, maybe between two other regions.
+fn mapped_notes(
+    chain: &MidiChain,
+    mut music: Performance,
+    clips: &[Clip],
+    cut: &BTreeSet<Ticks>,
+) -> Result<Vec<(PlayNote, Option<PlayNote>)>, EditError> {
+    let held = |id: Option<_>, tick| id.is_some() && cut.contains(&tick);
+    let (mut notes, mut controls) = (music.notes.iter(), music.controls.iter());
+    if chain.has_arp()
+        && (notes.any(|n| held(n.hold.from, n.start) || held(n.hold.to, n.end))
+            || controls.any(|c| held(c.hold.from.or(c.hold.to), c.tick)))
+    {
+        return Err(JOIN);
+    }
+    let ends = music.midi_ends(clips);
+    let input = music.notes.clone();
+    music.notes.retain(|n| n.velocity != 0);
+    chain.clone().process(&mut music, ends.iter().copied());
+    // No step of an arpeggio is the key that is held.
+    if chain.has_arp() || clips.len() == 1 && input.iter().all(|n| n.hold == Hold::default()) {
+        return Ok(music.notes.into_iter().map(|n| (n, None)).collect());
+    }
+    let alone = input.into_iter().map(|w| {
+        let velocity = w.velocity.max(1);
+        let mut one = Performance {
+            notes: vec![PlayNote { velocity, ..w }],
+            ..Default::default()
+        };
+        chain.clone().process(&mut one, ends.iter().copied());
+        (w, one.notes)
+    });
+    let alone: Vec<_> = alone.collect();
+    // The last strike on a pitch wins.
+    let strikes = alone.iter().filter(|(w, _)| w.velocity != 0);
+    let strikes = strikes.flat_map(|(w, own)| own.iter().map(|n| ((n.start, n.key), *w)));
+    let mut strikes: BTreeMap<_, _> = strikes.collect();
+    let mut notes: Vec<_> = { music.notes.into_iter() }
+        .map(|n| (n, strikes.remove(&(n.start, n.key))))
+        .collect();
+    let mut silent = Vec::new();
+    for (w, own) in alone {
+        let comes = held(w.hold.from, w.start);
+        let goes = held(w.hold.to, w.end);
+        let is_cut = comes || goes;
+        // Its part in the other region would get other notes, or strike them again.
+        if is_cut && !chain.is_steady() {
+            return Err(JOIN);
+        }
+        for mut n in own {
+            let is_it = |(o, by): &(PlayNote, Option<PlayNote>)| {
+                (o.start, o.key, *by) == (n.start, n.key, Some(w)) && (!goes || o.end == n.end)
+            };
+            if w.velocity != 0 {
+                // With two keys on one pitch, nobody knows here which one goes on there.
+                if is_cut && !notes.iter().any(is_it) {
+                    return Err(JOIN);
+                }
+            } else if n.start == w.start {
+                // It lengthens a strike outside of these regions, up to the next one here.
+                let next = |(s, _): &&(PlayNote, Option<PlayNote>)| {
+                    s.key == n.key && s.start < n.end && n.start < s.end
+                };
+                if let Some((s, by)) = notes.iter().find(next) {
+                    if comes && s.start == n.start && by.is_some_and(|w| w.hold.from.is_some()) {
+                        return Err(JOIN);
+                    }
+                    n.end = s.start;
+                }
+                if n.start < n.end {
+                    n.velocity = 0;
+                    silent.push((n, Some(w)));
+                }
+            }
+        }
+    }
+    notes.append(&mut silent);
+    notes.sort_by_key(|(n, _)| (n.start, n.key));
+    Ok(notes)
+}
+
 // Playback joins contiguous views of the same source at the same offset.
 // Keep those views on one source when detaching them from other aliases.
-fn placements(clips: &[Clip]) -> Vec<(Clip, Vec<ClipId>)> {
-    let mut result: Vec<(Clip, Vec<ClipId>)> = Vec::new();
+fn placements(clips: &[Clip]) -> Vec<Placement> {
+    let mut result: Vec<Placement> = Vec::new();
     for c in clips {
         if let Some((last, ids)) = result.last_mut()
             && c.source == last.source
@@ -267,7 +420,7 @@ fn placements(clips: &[Clip]) -> Vec<(Clip, Vec<ClipId>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{TICKS_PER_QUARTER as BEAT, Ticks};
+    use crate::TICKS_PER_QUARTER as BEAT;
 
     fn pad() -> (Editor, TrackId, ClipId) {
         let mut e = crate::demo::editor(0, 7);
@@ -277,6 +430,7 @@ mod tests {
         e.add_notes(
             source,
             &[NewNote {
+                hold: Default::default(),
                 start: 0,
                 length: 4 * BEAT,
                 key: 60,
@@ -289,6 +443,466 @@ mod tests {
             .unwrap();
         e.turn_knobs(slot, &[(3020, Some(12.))]).unwrap();
         (e, track, clip)
+    }
+
+    fn held_key(velocity: u8) -> (Editor, TrackId, [ClipId; 2]) {
+        let mut e = crate::demo::editor(0, 7);
+        let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+        let edge = Some(e.new_id());
+        let head = NewNote {
+            start: BEAT - 1000,
+            length: 1000,
+            key: 60,
+            velocity: 88,
+            hold: Hold {
+                from: None,
+                to: edge,
+            },
+        };
+        let rest = NewNote {
+            start: BEAT,
+            length: if velocity == 0 { 500 } else { 4000 },
+            velocity,
+            hold: Hold {
+                from: edge,
+                to: None,
+            },
+            ..head
+        };
+        let ids = [(0, head), (BEAT, rest)].map(|(start, note)| {
+            let id = e.add_midi_clip(track, start, BEAT, "").unwrap();
+            let take = crate::NewMidiTake {
+                start,
+                end: start + BEAT,
+                notes: vec![note],
+                ..Default::default()
+            };
+            e.record_midi_takes(track, Some(id), &[take], Some(0))
+                .unwrap()
+        });
+        (e, track, ids)
+    }
+
+    fn heard(e: &Editor, t: TrackId) -> Vec<(Ticks, Ticks, u8, u8)> {
+        e.project()
+            .performance(t)
+            .notes
+            .iter()
+            .map(|n| (n.start, n.end, n.key, n.velocity))
+            .collect()
+    }
+
+    #[test]
+    fn applying_a_transposer_keeps_one_strike_and_the_late_release_in_the_chosen_takes() {
+        let results = [88, 0].map(|velocity| {
+            let (mut e, t, ids) = held_key(velocity);
+            let slot = e
+                .insert_midi_effect(t, MidiEffect::Transposer, None)
+                .unwrap();
+            e.turn_knobs(slot, &[(3020, Some(12.))]).unwrap();
+            let before = heard(&e, t);
+            e.apply_midi_effects(&ids).unwrap();
+            (before, heard(&e, t))
+        });
+        assert_eq!(
+            results.each_ref().map(|r| &r.1),
+            results.each_ref().map(|r| &r.0)
+        );
+    }
+
+    #[test]
+    fn applying_to_either_side_keeps_the_original_key_connected_to_its_neighbour() {
+        for velocity in [88, 0] {
+            for side in 0..2 {
+                for effect in [
+                    MidiEffect::Velocity,
+                    MidiEffect::Chord,
+                    MidiEffect::Transposer,
+                ] {
+                    let (mut e, t, ids) = held_key(velocity);
+                    let slot = e.insert_midi_effect(t, effect, None).unwrap();
+                    match effect {
+                        MidiEffect::Velocity => e.turn_knobs(slot, &[(3031, Some(50.))]).unwrap(),
+                        MidiEffect::Transposer => e.turn_knobs(slot, &[(3020, Some(12.))]).unwrap(),
+                        _ => (),
+                    }
+                    let before = heard(&e, t);
+                    e.apply_midi_effects(&[ids[side]]).unwrap();
+                    if effect == MidiEffect::Transposer {
+                        e.bypass_slot(slot, false).unwrap();
+                        e.apply_midi_effects(&[ids[1 - side]]).unwrap();
+                        assert_eq!(heard(&e, t), before);
+                    } else {
+                        let original = |notes: &[(Ticks, Ticks, u8, u8)]| {
+                            notes
+                                .iter()
+                                .filter(|n| n.2 == 60)
+                                .map(|n| (n.0, n.1))
+                                .collect::<Vec<_>>()
+                        };
+                        assert_eq!(
+                            original(&heard(&e, t)),
+                            original(&before),
+                            "{effect:?}, side {side}, velocity {velocity}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn refused(e: &mut Editor, ids: &[ClipId]) {
+        let before = e.project().clone();
+        e.take_outgoing();
+        let result = e.apply_midi_effects(ids);
+        assert!(matches!(
+            result,
+            Err(EditError::Impossible(
+                "join the regions to fit the generated notes"
+            ))
+        ));
+        assert!(e.take_outgoing().is_empty());
+        assert!(*e.project() == before);
+    }
+
+    #[test]
+    fn steps_echoes_and_chance_are_refused_for_half_a_held_key_unless_one_side_is_muted() {
+        for effect in [
+            MidiEffect::Arpeggiator,
+            MidiEffect::NoteRepeater,
+            MidiEffect::Randomizer,
+        ] {
+            for side in 0..2 {
+                let (mut e, t, ids) = held_key(88);
+                e.insert_midi_effect(t, effect, None).unwrap();
+                refused(&mut e, &[ids[side]]);
+                e.mute_clips(&[ids[0]], true).unwrap();
+                e.apply_midi_effects(&[ids[side]]).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn an_arpeggiator_needs_both_sides_only_if_the_chosen_regions_hold_a_key_or_pedal() {
+        let (mut e, t, ids) = held_key(88);
+        let top = e.add_midi_clip(t, BEAT, BEAT, "").unwrap();
+        let source = e.project().clip(top).unwrap().source;
+        let note = NewNote {
+            start: BEAT,
+            length: BEAT,
+            key: 72,
+            velocity: 90,
+            hold: Hold::default(),
+        };
+        e.add_notes(source, &[note]).unwrap();
+        e.insert_midi_effect(t, MidiEffect::Arpeggiator, None)
+            .unwrap();
+        for id in ids {
+            refused(&mut e, &[id]);
+        }
+        let notes =
+            |e: &Editor| ids.map(|id| e.project().notes(e.project().clip(id).unwrap().source));
+        let before = notes(&e);
+        e.apply_midi_effects(&[top]).unwrap();
+        assert!(e.project().notes(source).len() > 1);
+        assert_eq!(notes(&e), before);
+
+        let mut e = crate::demo::editor(0, 7);
+        let t = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+        let edge = Some(e.new_id());
+        let ids = [0, BEAT].map(|tick| {
+            let id = e.add_midi_clip(t, tick, BEAT, "").unwrap();
+            let source = e.project().clip(id).unwrap().source;
+            let mut pedal = crate::NewControl::new(tick, crate::ControlKind::Controller(64), 1.);
+            if tick == 0 {
+                pedal.hold.to = edge;
+            } else {
+                pedal.hold.from = edge;
+            }
+            e.add_controls(source, &[pedal]).unwrap();
+            id
+        });
+        e.insert_midi_effect(t, MidiEffect::Arpeggiator, None)
+            .unwrap();
+        for id in ids {
+            refused(&mut e, &[id]);
+        }
+    }
+
+    #[test]
+    fn applying_to_a_held_key_leaves_an_alias_alone_and_undo_restores_the_original_notes() {
+        let (mut e, track, [a, b]) = held_key(0);
+        let target = crate::ClipTarget {
+            clip: a,
+            track,
+            start: 4 * BEAT,
+        };
+        let alias = e.copy_clips(&[target], true).unwrap()[0];
+        let notes = |e: &Editor, id| e.project().notes(e.project().clip(id).unwrap().source);
+        let original = [a, b].map(|id| notes(&e, id));
+        e.insert_midi_effect(track, MidiEffect::Chord, None)
+            .unwrap();
+        let before = heard(&e, track);
+        e.apply_midi_effects(&[a, b]).unwrap();
+        assert_eq!(notes(&e, alias), original[0]);
+        assert_eq!(&heard(&e, track)[..3], &before[..3]);
+        e.undo(crate::UndoScope::Edits).unwrap();
+        assert_eq!(heard(&e, track), before);
+        assert_eq!([a, b].map(|id| notes(&e, id)), original);
+    }
+
+    #[test]
+    fn applying_to_two_or_three_trimmed_regions_maps_each_held_key_only_at_its_strike() {
+        let mut seed = 12345u64;
+        let mut dice = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n) as Ticks
+        };
+        for round in 0..180 {
+            let effect = MidiEffect::ALL[round % MidiEffect::ALL.len()];
+            let mut e = crate::demo::editor(0, 7);
+            let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+            let mut ids = Vec::new();
+            let mut from = [None; 2];
+            let last = 1 + dice(2);
+            let mut at = 5 * BEAT;
+            for i in 0..=last {
+                let length = BEAT + dice(BEAT as u64);
+                let clip = e.add_midi_clip(track, 0, length + BEAT, "").unwrap();
+                let source = e.project().clip(clip).unwrap().source;
+                let notes = [61, 62].map(|key| {
+                    let start = if i == 0 { dice(4) * BEAT / 8 } else { 0 };
+                    let end = if i == last {
+                        1 + dice(length as u64)
+                    } else {
+                        length
+                    };
+                    let to = (i < last).then(|| e.new_id());
+                    let velocity = if i == last && dice(2) == 0 {
+                        0
+                    } else {
+                        60 + dice(40) as u8
+                    };
+                    let from = std::mem::replace(&mut from[key as usize - 61], to);
+                    NewNote {
+                        start: start + BEAT,
+                        length: end - start,
+                        key,
+                        velocity,
+                        hold: Hold { from, to },
+                    }
+                });
+                e.add_notes(source, &notes).unwrap();
+                e.trim_left(&[(clip, BEAT)]).unwrap();
+                e.move_clips(&[crate::ClipTarget {
+                    clip,
+                    track,
+                    start: at,
+                }])
+                .unwrap();
+                ids.push(clip);
+                at += length;
+            }
+            let slot = e.insert_midi_effect(track, effect, None).unwrap();
+            match effect {
+                MidiEffect::Transposer => {
+                    e.turn_knobs(slot, &[(3021, Some(1.))]).unwrap();
+                    if dice(2) == 0 {
+                        e.add_points(
+                            crate::Automated::Knob(slot, 3020),
+                            &[(5 * BEAT, 0.5), (6 * BEAT, 0.75)],
+                        )
+                        .unwrap();
+                    }
+                }
+                MidiEffect::Randomizer => e
+                    .turn_knobs(slot, &[(3050, Some(5.)), (3052, Some(480.))])
+                    .unwrap(),
+                MidiEffect::NoteRepeater => e.turn_knobs(slot, &[(3043, Some(3.))]).unwrap(),
+                _ => (),
+            }
+            let before = heard(&e, track);
+            e.take_outgoing();
+            if let Err(err) = e.apply_midi_effects(&ids) {
+                assert_eq!(effect, MidiEffect::Arpeggiator, "{err:?}");
+                assert!(matches!(
+                    err,
+                    EditError::Impossible("join the regions to fit the generated notes")
+                ));
+                assert!(e.take_outgoing().is_empty());
+            }
+            assert_eq!(heard(&e, track), before, "round {round}, {effect:?}");
+        }
+    }
+
+    #[test]
+    fn applying_inside_a_trim_keeps_only_the_original_outer_ends_on_hidden_notes() {
+        let (mut e, t, a) = pad();
+        let source = e.project().clip(a).unwrap().source;
+        let hold = Hold {
+            from: Some(e.new_id()),
+            to: Some(e.new_id()),
+        };
+        let original = NewNote {
+            key: 62,
+            hold,
+            ..NewNote::from(&e.project().notes(source)[0])
+        };
+        e.add_notes(
+            source,
+            &[
+                original,
+                NewNote {
+                    key: 63,
+                    velocity: 0,
+                    ..original
+                },
+            ],
+        )
+        .unwrap();
+        e.trim_left(&[(a, BEAT)]).unwrap();
+        e.trim_right(&[(a, 3 * BEAT)]).unwrap();
+        e.apply_midi_effects(&[a]).unwrap();
+        let notes = e.project().notes(source);
+        let hidden: Vec<_> = notes
+            .iter()
+            .filter(|n| n.key == 62)
+            .map(|n| n.hold)
+            .collect();
+        assert_eq!(
+            hidden,
+            [Hold { to: None, ..hold }, Hold { from: None, ..hold }]
+        );
+        assert!(
+            notes
+                .iter()
+                .all(|n| n.velocity > 0 || n.hold.from.is_some())
+        );
+        assert_eq!(heard(&e, t).len(), 2);
+    }
+
+    #[test]
+    fn a_pedal_keeps_the_echoes_going_but_only_their_starts_sound_on_their_own() {
+        let mut e = crate::demo::editor(0, 7);
+        let t = e.add_track(TrackKind::Instrument, "Pad", None).unwrap();
+        let edge = Some(e.new_id());
+        let [a, b] = [0, BEAT].map(|tick| {
+            let id = e.add_midi_clip(t, tick, BEAT, "").unwrap();
+            let source = e.project().clip(id).unwrap().source;
+            let mut pedal = crate::NewControl::new(tick, crate::ControlKind::Controller(64), 1.);
+            if tick == 0 {
+                pedal.hold.to = edge;
+                e.add_notes(
+                    source,
+                    &[NewNote {
+                        start: BEAT / 4,
+                        length: BEAT / 2,
+                        key: 60,
+                        velocity: 90,
+                        hold: Default::default(),
+                    }],
+                )
+                .unwrap();
+            } else {
+                pedal.hold.from = edge;
+            }
+            e.add_controls(source, &[pedal]).unwrap();
+            id
+        });
+        e.insert_midi_effect(t, MidiEffect::NoteRepeater, None)
+            .unwrap();
+        let before = heard(&e, t);
+        e.apply_midi_effects(&[a, b]).unwrap();
+        assert_eq!(heard(&e, t), before);
+        let notes = e.project().notes(e.project().clip(b).unwrap().source);
+        assert_eq!(notes[0].velocity, 0);
+        assert_ne!(notes[0].hold.from, edge);
+        e.mute_clips(&[a], true).unwrap();
+        assert_eq!(heard(&e, t), before[2..]);
+    }
+
+    #[test]
+    fn of_two_held_keys_on_one_pitch_the_later_one_goes_on_and_one_region_alone_is_refused() {
+        let (mut e, t, [a, b]) = held_key(88);
+        let edge = Some(e.new_id());
+        for id in [a, b] {
+            let source = e.project().clip(id).unwrap().source;
+            let mut note = NewNote::from(&e.project().notes(source)[0]);
+            note.key = 61;
+            if id == a {
+                note.hold.to = edge;
+            } else {
+                note.hold.from = edge;
+                note.velocity = 0;
+            }
+            e.add_notes(source, &[note]).unwrap();
+        }
+        let slot = e
+            .insert_midi_effect(t, MidiEffect::Transposer, None)
+            .unwrap();
+        e.turn_knobs(slot, &[(3020, Some(1.)), (3021, Some(1.))])
+            .unwrap();
+        refused(&mut e, &[a]);
+        refused(&mut e, &[b]);
+        let before = heard(&e, t);
+        e.apply_midi_effects(&[a, b]).unwrap();
+        let notes = e.project().notes(e.project().clip(b).unwrap().source);
+        assert_eq!(notes[0].hold.from, edge);
+        assert_eq!(notes[0].velocity, 0);
+        assert_eq!(heard(&e, t), before);
+    }
+
+    #[test]
+    fn only_the_matching_release_at_a_trim_can_supply_the_hold_of_a_chord() {
+        let (mut e, t, [a, b]) = held_key(88);
+        let source = e.project().clip(b).unwrap().source;
+        let rest = NewNote::from(&e.project().notes(source)[0]);
+        let mut other = NewNote {
+            start: rest.start - 1,
+            velocity: 0,
+            ..rest
+        };
+        other.hold.from = Some(e.new_id());
+        e.add_notes(source, &[other]).unwrap();
+        e.insert_midi_effect(t, MidiEffect::Chord, None).unwrap();
+        let before = heard(&e, t);
+        e.apply_midi_effects(&[a, b]).unwrap();
+        assert_eq!(heard(&e, t), before);
+        let notes = e.project().notes(source);
+        let shown = notes.iter().filter(|n| n.start == rest.start);
+        assert_eq!(
+            shown.map(|n| (n.hold.from, n.velocity)).collect::<Vec<_>>(),
+            [(rest.hold.from, 88); 3]
+        );
+    }
+
+    #[test]
+    fn a_retrigger_before_the_edge_keeps_the_second_keys_release_when_both_were_held() {
+        let (mut e, t, [a, b]) = held_key(88);
+        let other = Some(e.new_id());
+        for id in [a, b] {
+            let source = e.project().clip(id).unwrap().source;
+            let mut n = NewNote::from(&e.project().notes(source)[0]);
+            if id == a {
+                n.start -= 1000;
+                n.length += 1000;
+                n.hold.to = other;
+            } else {
+                n.velocity = 0;
+                n.hold.from = other;
+            }
+            e.add_notes(source, &[n]).unwrap();
+        }
+        let source = e.project().clip(b).unwrap().source;
+        let rest = e.project().notes(source)[0];
+        e.insert_midi_effect(t, MidiEffect::Velocity, None).unwrap();
+        let before = heard(&e, t);
+        e.apply_midi_effects(&[a, b]).unwrap();
+        assert_eq!(heard(&e, t), before);
+        let saved = e.project().notes(source)[0];
+        assert_eq!((saved.hold, saved.velocity), (rest.hold, rest.velocity));
     }
 
     #[test]
@@ -309,6 +923,7 @@ mod tests {
         e.add_notes(
             source,
             &[NewNote {
+                hold: Default::default(),
                 start: BEAT,
                 length: BEAT,
                 key: 64,
@@ -347,6 +962,7 @@ mod tests {
                     .map(|_| {
                         let start = dice(8) * BEAT / 2 % length;
                         NewNote {
+                            hold: Default::default(),
                             start,
                             length: ((1 + dice(6)) * BEAT / 2).min(length - start),
                             key: 60 + dice(6) as u8,

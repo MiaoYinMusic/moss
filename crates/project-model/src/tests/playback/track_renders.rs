@@ -3,7 +3,7 @@
 use crate::tests::*;
 use crate::{
     Automated, Bpm, BuiltIn, ClipTarget, Fit, Loop, NewPrint, NewTake, NewTakes, Passage,
-    PassageSound, PrintId, PrintJob, Printed, SAMPLE_RATE, SlotId,
+    PassageSound, PrintId, PrintJob, Printed, SAMPLE_RATE, SlotId, Tap,
 };
 
 const ANYTHING: fn(&Device) -> bool = |_| true;
@@ -25,19 +25,23 @@ fn jobs(editor: &Editor) -> Vec<PrintJob> {
 fn print(editor: &mut Editor, file: u8) -> usize {
     let jobs = jobs(editor);
     for job in &jobs {
-        let bpm = editor.project().bpm();
-        let length = (job.passage.end - job.passage.start) as f64;
-        let new = NewPrint {
-            job: job.clone(),
-            file: hash(file),
-            gain: 1.0,
-            bpm,
-            frames: (length * bpm.samples_per_tick(SAMPLE_RATE) + SAMPLE_RATE) as u64,
-        };
-        editor.publish_print(&new).unwrap();
+        publish(editor, job, file);
     }
     check(editor);
     jobs.len()
+}
+
+fn publish(editor: &mut Editor, job: &PrintJob, file: u8) {
+    let bpm = editor.project().bpm();
+    let length = (job.passage.end - job.passage.start) as f64;
+    let new = NewPrint {
+        job: job.clone(),
+        file: hash(file),
+        gain: 1.0,
+        bpm,
+        frames: (length * bpm.samples_per_tick(SAMPLE_RATE) + SAMPLE_RATE) as u64,
+    };
+    editor.publish_print(&new).unwrap();
 }
 
 /// The numbers of the files that the passages of a track play behind its last
@@ -290,6 +294,23 @@ fn a_moving_knob_belongs_to_its_place_in_the_song() {
     assert_eq!(exact(ben, track), [0], "it begins to fall after the region");
 }
 
+/// Automation that goes along with a region jumps where the region ends.
+#[test]
+fn a_print_knows_the_value_before_a_jump_at_its_end() {
+    let (mut band, track, clip, slot) = duet();
+    let ben = &mut band.editors[1];
+    let end = ben.span(clip).1;
+    let drive = Automated::Parameter(slot, 7);
+    ben.add_points(drive, &[(BAR, 0.2), (end, 0.8), (end, 0.1)])
+        .unwrap();
+    print(ben, 100);
+    assert_eq!(exact(ben, track), [100]);
+    let mut rise = ben.project().points(drive)[1];
+    rise.value = 0.5;
+    ben.change_points(drive, &[rise], "Change Point").unwrap();
+    assert_eq!(exact(ben, track), [0]);
+}
+
 #[test]
 fn a_comp_is_printed_in_one_go() {
     let (mut band, track, ..) = duet();
@@ -435,6 +456,45 @@ fn constant_tempo_keeps_existing_render_and_print_keys() {
             "f244199a2baa6748014c929faaaf5fc3a0e6bcde29ff4c6c54beee456bf11d65"
         ]
     );
+}
+
+/// The detector hears a bus, with one track that plays into it and two that send to it.
+#[test]
+fn a_side_chain_keeps_existing_print_keys() {
+    let mut e = editor(0);
+    let [ducked, kick, snare, hat] = [1, 2, 3, 4].map(|file| {
+        let track = e.audio_track();
+        e.add_recording(track, two_bars(file), 0, 0, "").unwrap();
+        track
+    });
+    let gate = e
+        .add_slot(ducked, plugin("Gate", false), None, None)
+        .unwrap();
+    let drums = e.add_track(TrackKind::Bus, "Drums", None).unwrap();
+    e.set_side_chain(&[gate], Some(drums)).unwrap();
+    e.set_output(&[kick], drums).unwrap();
+    for (track, tap, level) in [(snare, Tap::PostPan, -6.0), (hat, Tap::PreFader, -9.0)] {
+        let send = e.add_send(track, drums).unwrap();
+        e.set_send_tap(send, tap).unwrap();
+        e.set_send_level(send, level).unwrap();
+    }
+    let eq = Device::BuiltIn(crate::BuiltIn {
+        effect: 1,
+        name: "Channel EQ".to_owned(),
+    });
+    e.add_slot(drums, eq, None, None).unwrap();
+    let band = e
+        .create_track_stack(&[kick, snare], crate::StackKind::Folder, "Band")
+        .unwrap();
+    e.set_volume(band, -2.0).unwrap();
+    e.set_volume(kick, -3.0).unwrap();
+    e.set_pan(snare, 0.5).unwrap();
+    let mute = [(0, 1.0), (BEAT, 0.0)];
+    e.add_points(Automated::Mute(hat), &mute).unwrap();
+    let p = e.project();
+    let recipe = p.print_recipe(&p.passages(ducked)[0], &p.segments(ducked)[0]);
+    let kept = "8e6edb5d159d559c65eeb7f09fcbaafe0ff6c2a956436c4bea8505096f9cc039";
+    assert_eq!(FileHash(recipe.unwrap()).to_string(), kept);
 }
 
 #[test]
@@ -973,7 +1033,7 @@ fn the_first_split_keeps_the_old_key_and_uses_the_next_free_key() {
             [48, 61],
         ),
         ((48, 48), vec![(49, 60)], Chromatic, [48, 61]),
-        ((48, 48), vec![(49, 127), (0, 6)], White, [48, 7]),
+        ((48, 48), vec![(36, 47), (49, 127), (0, 6)], White, [48, 7]),
         ((127, 127), vec![], Chromatic, [127, 0]),
         ((48, 48), vec![(48, 49)], Chromatic, [48, 49]),
         ((0, 127), vec![], Chromatic, [36, 37]),
@@ -1006,6 +1066,12 @@ fn the_first_split_keeps_the_old_key_and_uses_the_next_free_key() {
         let set = a.edit_slices(id, Insert(24000, map)).unwrap();
         assert_eq!(set[0].0, id);
         assert_eq!([set[0].1.keys, set[1].1.keys], keys.map(|k| (k, k)));
+        // The next cut finds a free key below C1 too.
+        if keys == [48, 7] {
+            let set = a.edit_slices(id, Insert(12000, map)).unwrap();
+            let keys: Vec<_> = set.iter().map(|s| s.1.root).collect();
+            assert_eq!(keys, [48, 8, 7]);
+        }
     }
 }
 
@@ -1043,4 +1109,58 @@ fn two_people_who_cut_one_sample_at_once_can_take_one_cut_back() {
         zones(&band, 0),
         [(0, 24000, (36, 36)), (24000, 48000, (37, 37))]
     );
+}
+
+/// A recording through an effect that hears a bus. The fader of a track that goes there moves
+/// where logarithms count, and the ones of a Mac round both ends of the passage to another
+/// digit.
+fn ducked() -> (Editor, TrackId, ClipId) {
+    let mut e = editor(0);
+    let [(voice, clip), (kick, _)] = [1, 2].map(|file| {
+        let track = e.audio_track();
+        let clip = e.add_recording(track, two_bars(file), BAR, 0, "").unwrap();
+        (track, clip)
+    });
+    let gate = e
+        .add_slot(voice, plugin("Gate", false), None, None)
+        .unwrap();
+    let drums = e.add_track(TrackKind::Bus, "", None).unwrap();
+    e.set_output(&[kick], drums).unwrap();
+    e.set_side_chain(&[gate], Some(drums)).unwrap();
+    let line = [(0, -43.9), (4 * BAR, -57.4)];
+    e.add_points(Automated::Volume(kick), &line).unwrap();
+    (e, voice, clip)
+}
+
+#[test]
+fn a_moving_fader_gives_the_same_recipe_on_every_computer() {
+    let (mut e, voice, clip) = ducked();
+    let [job] = &mut jobs(&e)[..] else {
+        panic!("one passage")
+    };
+    let hash = |text: &str| text.parse::<FileHash>().unwrap().0;
+    let recipes = [job.recipe, job.effects[0].1];
+    assert_eq!(
+        recipes,
+        [
+            "0a6b9b8d52a7230f2851f81feb22d0bff2537aa3d04cd8b7c2ef32bea90b368d",
+            "b9affddd403a9b8d5eb92bfb120771c1c869a2fd8684821087af3bda509d5f3d"
+        ]
+        .map(hash)
+    );
+
+    // By the real 0.2.11 on a Mac. What it has printed is still right there.
+    [job.recipe, job.effects[0].1] = [
+        "eef23bb8fc6c4e5ac7886ed216817d814c0fd16d0f9d0b075cd5da86ce3b4813",
+        "55be5cdc16d67475b1399f2ea51cdb603cdd053068b686b8f919f475531be343",
+    ]
+    .map(hash);
+    assert!(recipes[0] != job.recipe && recipes[1] != job.effects[0].1);
+    publish(&mut e, job, 7);
+    let is_mac = cfg!(target_os = "macos");
+    assert_eq!(exact(&e, voice), [if is_mac { 7 } else { 0 }]);
+    assert_eq!(jobs(&e).is_empty(), is_mac);
+    e.set_clip_gain(&[clip], -6.0).unwrap();
+    assert_eq!(exact(&e, voice), [0]);
+    assert_eq!(older(&e, voice).is_some(), is_mac);
 }

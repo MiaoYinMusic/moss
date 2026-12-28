@@ -68,7 +68,7 @@ def introduce(player):
 
 
 def create(player, name):
-    player.do("window start", "click #new-project", "click #text-field", "key cmd-a",
+    player.do("window start", "click #text-field", "key cmd-a",
               "type " + name, "click #choose-project")
     player.until(f'project "{name}"')
     player.do("window main")
@@ -158,12 +158,12 @@ def first_visit(folder, address):
     print("2  Ben joins the server with no project and opens Anna's song")
     introduce(ben)
     ben.do("key cmd-w", "window start", "click #join-invite", "click #text-field",
-           f"paste-file {folder}/link", "click #choose-project", f'wait-for "{SONG}"')
+           f"paste-file {folder}/link", "click #continue-link", f'wait-for "{SONG}"')
     assert controls(ben, "session") == [SONG]
     assert controls(ben, "session-people") == ["Anna"]
     assert not controls(ben, "session-local")
     picture(ben, "join")
-    ben.do(f'double "{SONG}"', 'wait-for "Back"', "click #choose-project")
+    ben.do(f'double "{SONG}"', "wait-for #back-to-invite", "click #choose-project")
     ben.until(CONNECTED)
     ben.do("window main")
     check_song()
@@ -234,7 +234,7 @@ def return_visit(folder, address):
     add_track(ben, "Solo")
     assert '"Solo" Audio' not in anna.state()
     join_page(ben, [SONG, SECOND])
-    assert "On this Mac · Left" in controls(ben, "session-local")
+    assert "On this Mac · You left" in controls(ben, "session-local")
     ben.do(f'click "{SONG}"', 'wait-for "Rejoining will send"')
     assert controls(ben, "choose-project") == ["Rejoin"]
     picture(ben, "rejoin")
@@ -278,7 +278,7 @@ def return_visit(folder, address):
     picture(anna, "moved")
     anna.do("click #share-close")
     join_page(ben, [SONG, SECOND, THIRD])
-    ben.do(f'double "{THIRD}"', 'wait-for "Back"', "click #choose-project")
+    ben.do(f'double "{THIRD}"', "wait-for #back-to-invite", "click #choose-project")
     ben.until(CONNECTED)
     ben.do("window main")
     edit(ben, "Harp")

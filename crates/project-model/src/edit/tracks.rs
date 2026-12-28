@@ -29,7 +29,7 @@ impl Editor {
         };
         self.edit(ChangeKind::Edit, label, |editor| {
             let name = match name.trim() {
-                "" => editor.unused_name(kind),
+                "" => editor.automatic_name(kind),
                 name => name.to_owned(),
             };
             let below = match after {
@@ -46,13 +46,18 @@ impl Editor {
         })
     }
 
-    fn unused_name(&self, kind: TrackKind) -> String {
-        let word = match kind {
+    /// What a new track is called if nobody gives it a name.
+    pub fn automatic_name(&self, kind: TrackKind) -> String {
+        self.unused_name(match kind {
             TrackKind::Folder => "Folder",
             TrackKind::Audio => "Audio",
             TrackKind::Instrument => "Inst",
             TrackKind::Bus | TrackKind::Output => "Bus",
-        };
+        })
+    }
+
+    /// `word` with the lowest number that no track has yet.
+    pub fn unused_name(&self, word: &str) -> String {
         let tracks = self.project.strips_in_order();
         let mut names = (1..).map(|number| format!("{word} {number}"));
         names
@@ -165,7 +170,7 @@ impl Editor {
     }
 
     fn delete_named_tracks(&mut self, tracks: &[TrackId], count: usize) -> Result<(), EditError> {
-        let label = title("Delete", count, "Track");
+        let label = title(count, "Delete Track", "Delete {n} Tracks");
         self.edit(ChangeKind::Edit, &label, |editor| {
             for track in tracks {
                 if editor.find_track(*track)?.kind == TrackKind::Output {
@@ -333,7 +338,10 @@ impl Editor {
     }
 
     pub fn mute_tracks(&mut self, tracks: &[TrackId], muted: bool) -> Result<(), EditError> {
-        let label = title(if muted { "Mute" } else { "Unmute" }, tracks.len(), "Track");
+        let label = match muted {
+            true => title(tracks.len(), "Mute Track", "Mute {n} Tracks"),
+            false => title(tracks.len(), "Unmute Track", "Unmute {n} Tracks"),
+        };
         self.edit(ChangeKind::Mixer, &label, |editor| {
             for track in tracks {
                 editor.find_track(*track)?;

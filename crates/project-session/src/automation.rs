@@ -5,11 +5,13 @@
 //! hundred. While something plays, a track in one of the writing modes keeps the
 //! whole ride as points.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use moss_project_model::{
-    Automated, AutomationPass, ClipId, EditError, Editor, Field, MAX_TIME, MIN_VOLUME_DB, Motion,
-    PointId, Project, SlotId, TempoMap, Ticks, TrackId, TrackKind,
+    Automated, AutomationPass, ClipId, ClipTarget, EditError, Editor, Field, MAX_TIME,
+    MIN_VOLUME_DB, Motion, PointId, Project, RegionAutomation, SlotId, TempoMap, Ticks, TrackId,
+    TrackKind,
 };
 
 use moss_plugin_host::ParameterInfo;
@@ -60,6 +62,7 @@ struct Ride {
 }
 
 /// A ride over a part of the song, without a jump.
+#[derive(Clone)]
 pub(crate) struct Pass {
     pub(crate) began: AutomationPass,
     pub(crate) start: Ticks,
@@ -177,9 +180,12 @@ impl Automation {
             if *mode != AutomationMode::Write {
                 continue;
             }
+            // The curves of its inserts are in its file.
+            let is_frozen = core.editor.is_frozen(*track);
             for of in project.automated(*track) {
                 // Plug-in gestures use the host clock in sounds::rides.
                 if matches!(of, Automated::Parameter(..))
+                    || is_frozen && matches!(of, Automated::Knob(..))
                     || project.heard_curve(of).is_none()
                     || self.rides.contains_key(&of)
                 {
@@ -246,10 +252,22 @@ impl Automation {
         write(core, finished);
     }
 
-    /// Writes everything, because the project closes.
-    pub fn close(&mut self, core: &mut Core) {
-        self.finish(core, |_, _| true);
+    /// Writes everything, because the song closes. If the disk has no room, all rides go on.
+    pub fn close(&mut self, core: &mut Core) -> Result<(), SessionError> {
+        let finished = self.rides.iter().filter_map(|(of, ride)| {
+            let pass = ride.pass.clone()?;
+            let last = pass.last();
+            Some((*of, pass, End::At(last)))
+        });
+        match commit(core, finished.collect(), Vec::new(), None) {
+            Err(error @ EditError::Disk(_)) => return Err(error.into()),
+            // Another try would not help, as with a knob that only somebody else can write.
+            Err(error) => core.notice(SessionError::from(error).to_string()),
+            Ok(()) => {}
+        }
         self.rides.clear();
+        self.gestures.clear();
+        Ok(())
     }
 
     fn hold(&mut self, core: &mut Core, lead: Automated, of: Automated, value: f64, is_held: bool) {
@@ -307,7 +325,7 @@ impl Automation {
 }
 
 /// 10 ms at a usual tempo.
-const TINY: Ticks = 200;
+pub(crate) const TINY: Ticks = 200;
 /// A hand that moves does not rest for this long.
 const STILL: Ticks = 10 * TINY;
 
@@ -321,7 +339,7 @@ fn write(core: &mut Core, finished: Vec<(Automated, Pass, End)>) {
         return;
     }
     if let Err(error) = commit(core, finished, Vec::new(), None) {
-        core.notice(SessionError::from(error).to_string());
+        core.notice(error);
     }
 }
 
@@ -342,7 +360,7 @@ fn commit(
         }
         if project.heard_curve(of).is_none() {
             fixed.push((of, value));
-        } else if core.mix.writes(project, of) {
+        } else if core.mix.writes(project, of) && !core.playing_from_rest() {
             points.push((of, value));
         }
     }
@@ -526,6 +544,27 @@ fn decibels(value: f64) -> String {
 }
 
 impl Session {
+    /// Whether track automation would change, and where controls getting their
+    /// first curve stand. Even if nothing changes, the edit needs these values
+    /// to tell a matching value from a missing control.
+    pub fn automation_along(
+        &self,
+        saved: &RegionAutomation,
+        targets: &[ClipTarget],
+        leaves: bool,
+    ) -> (bool, BTreeMap<Automated, f64>) {
+        let values = RefCell::new(BTreeMap::new());
+        let changes = saved.goes_along(self.editor(), targets, leaves, &|project, of| {
+            let value = match of {
+                Automated::Parameter(slot, id) => self.cached_parameter(slot, id),
+                _ => standing_at(project, of),
+            }?;
+            values.borrow_mut().insert(of, value);
+            Some(value)
+        });
+        (changes, values.into_inner())
+    }
+
     /// Everything on a strip that can have a curve, with names.
     pub fn movables(&self, track: TrackId) -> Vec<Movable> {
         movables(self, track)
@@ -762,7 +801,7 @@ impl Session {
         if (is_there(self.project(), of) || matches!(of, Automated::Parameter(..)))
             && let Err(error) = self.move_faders(of, value, true, false)
         {
-            self.core.notice(error.to_string());
+            self.core.notice(error);
         }
     }
 
@@ -820,7 +859,7 @@ impl Session {
     /// Lets go as if nobody had touched it. What it has written stays.
     pub fn cancel_hold(&mut self, of: Automated) {
         if let Err(error) = self.end_move(of, true) {
-            self.core.notice(error.to_string());
+            self.core.notice(error);
         }
     }
 

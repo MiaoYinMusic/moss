@@ -40,7 +40,7 @@ Since 0.2.5, releases carry a Developer ID signature and Apple notarization. On 
 
 macOS can block unnotarized versions (0.2.4 and earlier) on first launch. If you trust the download, confirm **Open Anyway** in **System Settings → Privacy & Security**.
 
-**Automatic updates require the [GitHub CLI](https://cli.github.com) (`gh`) and a GitHub login.** Run `brew install gh` and `gh auth login` in Terminal. With automatic updates on, Moss checks hourly, downloads and verifies updates, then installs them on quit. Choose **Moss → Check for Updates…** to check now. You can turn off automatic updates in **Settings → General**.
+With automatic updates on, Moss checks GitHub hourly, downloads and verifies updates, then installs them on quit. You need no GitHub account. Versions 0.2.8 and earlier update themselves only with the [GitHub CLI](https://cli.github.com) (`gh`) and a login. Without it, download the latest version once. Choose **Moss → Check for Updates…** to check now. You can turn off automatic updates in **Settings → General**.
 
 ### Build it yourself
 
@@ -74,16 +74,26 @@ target/release/moss
 - Moss lists registered Audio Units without loading them and scans installed VST3 and CLAP plug-ins. **Some plug-ins may open license windows.** Moss caches results and checks for new or changed plug-ins on later launches. To retry a failed scan, select the plug-in in **Settings → Plug-ins** and click **Scan Again**.
 - **Open Moss.app for microphone access.** Launching the executable directly can prevent the macOS permission prompt. Expect another prompt after upgrading from 0.2.4 or earlier, and possibly after each local build. If you denied access, enable Moss in **System Settings → Privacy & Security → Microphone**.
 
+### Language
+
+Moss speaks English and Simplified Chinese. It follows your computer: if the first of its preferred languages is Chinese, simplified or traditional, Moss starts in Simplified Chinese, otherwise in English. To choose for yourself, open **Settings → General**, pick a language under **Language** and click **Restart**. If there is no such button, your choice counts from the next start.
+
+Some texts are English in both languages:
+
+- **Names in a song**, such as Audio 1 and Stereo Out. They belong to the project, so everyone who works on it reads the same.
+- **Names of effects and instruments**, such as Compressor and Sampler. Two people whose windows speak different languages still mean the same thing. A few terms of Logic Pro stay, too, such as Track Stack and Flex Time.
+- **Answers to agents and output on the command line.** An agent finds the same words whichever language your window has.
+
 ### Record a part
 
-Choose **New Project**, give it a name and click **Create**.
+In the start window, type a name under **New Project** and click **Create**.
 
-- **For keys**, press `⌥⌘S` to add a software instrument track. If the inspector is hidden, press `I`. Click **Instrument** on the channel strip. Choose **Synth**, **Drums**, **Sampler** or an Audio Unit, VST3 or CLAP instrument. The menu adds the format to duplicate names. Play a MIDI keyboard or press `⌘K` to use the computer keyboard.
+- **For keys**, press `⌥⌘S` to add a software instrument track. If the inspector is hidden, press `I`. Click **Instrument** on the channel strip. Choose **Synth**, **Drums**, **Sampler** or an Audio Unit, VST3 or CLAP instrument. The menu adds the format to duplicate names. Play a MIDI keyboard or press `⌘K` to use the computer keyboard. If you played along without pressing `R`, press `⇧R` to keep the part.
 - **For vocals**, press `⌥⌘A` to add an audio track. Pick your interface in **Settings → Audio** and an input in the top slot of the channel strip. Press `⌃R` to enable recording on the selected track. Arm several tracks with different inputs to record together. Press `⌃I` or click **I** on the track header or strip to hear yourself through the effects during playback. Wear headphones to avoid feedback. By default, armed tracks also monitor while stopped or recording.
 
 Press `R` to record and Space to stop and keep the performance. Moss saves edits as you go. `⌘S` marks a point in History.
 
-**To record several takes**, drag a cycle range in the upper half of the ruler and record. Each pass becomes a take. After the first pass, Moss omits an unfinished last pass shorter than one bar. When you stop, the region expands with the newest take on top. Drag across the best parts to combine them. The arrow in the region title lists all takes.
+**To record several takes**, drag a cycle range in the upper half of the ruler and record. Each pass becomes a take. After the first pass, Moss omits an unfinished last pass shorter than one bar. When you stop, the region expands with the newest take on top. Drag across the best parts to combine them. The arrow in the region title lists all takes. Recording over existing audio adds a take too. To put recordings in separate regions, right-click the Record button and choose **New Region**. The same menu can keep each cycle pass of a MIDI recording as a take. By default MIDI passes merge.
 
 ### Try two copies on one Mac
 
@@ -100,7 +110,7 @@ To share across Macs, [set up a sharing server](docs/en/guide/sharing-server.md)
    ```
 
 3. In the second start window, choose **Join**, paste the invitation and click **Continue**. Name the local copy and click **Join**.
-4. Move a region in the second window and watch it move in the first. To listen together, click **Play together** at the top right. Either person can now press Space to start playback for both.
+4. Move a region in the second window and watch it move in the first. To listen together, click **Together** at the top right. Either person can now press Space to start playback for both.
 
 The second copy uses **Second** as your default name. Change its name in **Settings → General**.
 
@@ -129,7 +139,7 @@ Issues are public. Omit invitations (`moss://…` or `moss+tls://…`) and serve
 
 ### Share an arrangement
 
-Work on the verse while your collaborator records a chorus. Listen independently or use **Play together** to follow the same playhead and cycle range. `⌘Z` undoes your own edits. Moss skips the undo if it would overwrite the other person's work.
+Work on the verse while your collaborator records a chorus. Listen on your own or click **Together** to follow the same playhead and cycle range. `⌘Z` undoes your own edits. Moss skips the undo if it would overwrite the other person's work.
 
 ![Two copies of Moss showing the same arrangement in a shared project](docs/images/together.png)
 
@@ -191,7 +201,7 @@ To duck a bass line, open **Compressor** on Bass and choose the kick under **Sid
 
 </details>
 
-![Mixer channel strips with plug-in slots, pan controls and volume faders](docs/images/mixer.png)
+![Mixer channel strips with plug-in slots, pan controls and volume faders below tracks with volume automation](docs/images/mixer.png)
 
 ## Working together
 
@@ -228,7 +238,7 @@ If you have the same instrument plug-in, right-click the track and choose the co
 
 ### Talk while you work
 
-In a project shared through a server, click the microphone beside **Play together**. Anyone listening in the open project can hear you. The call microphone starts off. It switches off when you close the project, when Moss detects sleep, after more than 10 seconds offline or after more than 2 seconds without microphone input from the device. Agents can switch it off but cannot turn it on.
+In a project shared through a server, click the microphone beside **Alone** and **Together**. Anyone listening in the open project can hear you. The call microphone starts off. It switches off when you close the project, when Moss detects sleep, after more than 10 seconds offline or after more than 2 seconds without microphone input from the device. Agents can switch it off but cannot turn it on.
 
 - **Wear headphones.** Otherwise your microphone can pick up the song and send other people’s voices back to them.
 - A green ring in **People** shows who’s speaking. Adjust each person’s volume there, mute someone or turn off **Hear the call**.
@@ -236,7 +246,7 @@ In a project shared through a server, click the microphone beside **Play togethe
 - Recordings, meters and bounces exclude calls. The server forwards calls without storing them. Its operator could still listen in, just as they could access other project data.
 - Calls use **Default Input** in **Settings → Audio**. Choose **Call Input** below it to use another input on that device.
 
-Both clients and the server must support calls. For release builds, use a version after 0.2.6. If Moss reports an old server, [update it](docs/en/guide/sharing-server.md#good-to-know).
+Both clients and the server must support calls. For release builds, use 0.2.7 or later. If Moss reports an old server, [update it](docs/en/guide/sharing-server.md#good-to-know).
 
 ## Status and roadmap
 
@@ -310,7 +320,11 @@ Update both languages together. Run `scripts/test-all.sh docs` to check paired f
 
 After changing dependencies, run `python3 scripts/notices.py` to refresh [the third-party notices](THIRD_PARTY_NOTICES.md).
 
-To release, bump `version` in `Cargo.toml`, commit and push. Write release notes outside the repository. Run `scripts/release.sh NOTES.md` with the path to that file. The script builds, signs, submits to Apple for notarization, verifies and publishes Moss. It requires a Developer ID certificate and a saved notary service password. See the script header for setup. **Since 0.2.5, Moss accepts only updates signed by the same team.** Versions through 0.2.4 skip the team check, so anyone with release access can replace those installations.
+To release, bump `version` in `Cargo.toml`, commit and push. Write release notes outside the repository. GitHub displays them as Markdown. Moss shows the full notes in a scrollable window. It formats headings (`#` through `###` or a line in bold), paragraphs, bulleted lists (`-`, `*`, `+`), numbered lists (`1.`), one level of nested items, fenced code blocks, bold, italics, inline code and HTTP or HTTPS links. Moss hides HTML tags and comments.
+
+Run `scripts/release.sh NOTES.md` with the path to that file. The script builds, signs, submits to Apple for notarization, verifies and publishes Moss. It requires a Developer ID certificate and a saved notary service password. See the script header for setup. **Since 0.2.5, Moss accepts only updates signed by the same team.** Versions through 0.2.4 skip the team check, so anyone with release access can replace those installations.
+
+Before publishing, the release script saves both dSYMs and their UUIDs in `~/Library/Application Support/Moss Releases/<version>-<short commit>/`. They may contain local paths and stay private on the build Mac. Run `scripts/symbolicate.sh REPORT` there to see source lines for Moss and moss-server in a macOS `.ips` or text crash report. Set `MOSS_SYMBOLS_DIR` for both scripts to use another directory outside the repository.
 
 </details>
 

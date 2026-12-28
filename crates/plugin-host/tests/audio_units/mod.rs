@@ -105,7 +105,14 @@ pub(super) fn apple(_: &Plugins) {
     }
 }
 
-fn fixture_unit(code: [u8; 4]) -> PluginInfo {
+/// Whatever the Mac speaks, as the names of parameters go into the shared song.
+pub(super) fn plugins_speak_english(_: &Plugins) {
+    let rig = load(&fixture_unit(*b"lang"), false);
+    let list = wait_for(rig.process.parameters(), LONG).unwrap().unwrap();
+    assert_eq!(list[0].title, "en");
+}
+
+pub(super) fn fixture_unit(code: [u8; 4]) -> PluginInfo {
     PluginInfo {
         id: moss_plugin_host::PluginId::audio_unit(component::id(code)),
         clap_id: String::new(),
@@ -199,6 +206,49 @@ pub(super) fn fixture(_: &Plugins) {
         rig.processor.reset();
         assert_eq!(rig.block(Instant::now() + LONG, &[]).0, [0.; FRAMES]);
     }
+    // A file can wait for a unit that is busy with itself. Playback cannot.
+    for (code, offline, refused) in [
+        (*b"busy", true, 0),
+        (*b"busy", false, 0),
+        (*b"late", true, 1),
+    ] {
+        let mut rig = load(&fixture_unit(code), offline);
+        rig.input = 0.5;
+        let blocks = [0; 4].map(|_| rig.block(Instant::now() + LONG, &[]).0);
+        let waits = &code == b"busy" && offline;
+        let third = if waits { 0.5 } else { 0. };
+        let expected = [0.5, 0.5, third, 0.5].map(|level| [level; FRAMES]);
+        assert!(blocks == expected, "{}", code.escape_ascii());
+        assert_eq!(rig.process.timing().refused, refused);
+    }
+    for code in [*b"boct", *b"fwrd"] {
+        busy_octave(code);
+    }
+    let mut octave = load(&fixture_unit(*b"octv"), false);
+    assert!(octave.process.takes_notes() && octave.process.sends_notes());
+    assert!(!octave.processor.only_makes_notes());
+    // The point divides the block, and the notes keep their place in it.
+    let notes = [
+        super::at(7, note(60, true)),
+        point(100, LEVEL, 0.5),
+        control(100, 64, 1.),
+        super::at(200, note(60, false)),
+    ];
+    octave.input = 0.5;
+    let (left, _) = octave.block(Instant::now() + LONG, &notes);
+    assert_eq!((left[99], left[100]), (0.5, 0.5));
+    let sent = [
+        super::at(7, note(72, true)),
+        control(100, 64, 1.),
+        super::at(200, note(72, false)),
+    ];
+    assert_eq!(octave.processor.sent_notes(), sent);
+    octave.block(Instant::now() + LONG, &[]);
+    assert_eq!(octave.processor.sent_notes(), []);
+    let mut plain = load(&fixture_unit(*b"gain"), false);
+    assert!(!plain.process.takes_notes() && !plain.process.sends_notes());
+    plain.block(Instant::now() + LONG, &[note(60, true)]);
+    assert_eq!(plain.processor.sent_notes(), []);
     let mut crashed = load(&fixture_unit(*b"exit"), false);
     assert_eq!(
         crashed.play_within(Duration::from_millis(100), &[]).0,
@@ -212,4 +262,66 @@ pub(super) fn fixture(_: &Plugins) {
     hung.wait_for_health(|h| *h == Health::NotResponding);
     hung.process.kill();
     hung.wait_for_health(|h| matches!(h, Health::Ended(_)));
+}
+
+pub(super) fn a_wrapped_view_fills_its_window(_: &Plugins) {
+    let rig = load(&fixture_unit(*b"view"), false);
+    wait_for(rig.process.open_editor(), LONG).unwrap().unwrap();
+    let shown = || {
+        let text = wait_for(rig.process.text_of(component::LEVEL, 0.), LONG);
+        text.unwrap().unwrap()
+    };
+    assert_eq!(
+        shown(),
+        "1014 x 804 at 0, 0 of 1014 x 804 in 1014 x 804, told 1014 x 804"
+    );
+    wait_for(rig.process.set_parameter(component::LEVEL, 0.5), LONG)
+        .unwrap()
+        .unwrap();
+    wait_until("the window follows", || shown().contains("of 700 x 500"));
+    assert_eq!(
+        shown(),
+        "700 x 500 at 0, 0 of 700 x 500 in 700 x 500, told 700 x 500"
+    );
+}
+
+fn busy_octave(code: [u8; 4]) {
+    for offline in [true, false] {
+        for split in [false, true] {
+            let mut rig = load(&fixture_unit(code), offline);
+            assert!(rig.process.takes_notes() && rig.process.sends_notes());
+            rig.input = 0.5;
+            rig.block(Instant::now() + LONG, &[note(60, true)]);
+            assert_eq!(rig.processor.sent_notes(), [note(72, true)]);
+            rig.block(Instant::now() + LONG, &[]);
+            assert_eq!(rig.processor.sent_notes(), []);
+
+            let mut notes = vec![at(7, note(62, true)), at(40, note(62, false))];
+            if split {
+                notes.push(point(100, component::LEVEL, 0.5));
+            }
+            notes.extend([
+                at(100, note(64, true)),
+                at(150, note(60, false)),
+                at(200, note(64, false)),
+            ]);
+            let sound = rig.block(Instant::now() + LONG, &notes);
+            let expected = [if offline { 0.5 } else { 0. }; FRAMES];
+            assert_eq!(sound, (expected, expected));
+            assert_eq!(
+                rig.processor.sent_notes(),
+                [
+                    at(7, note(74, true)),
+                    at(40, note(74, false)),
+                    at(100, note(76, true)),
+                    at(150, note(72, false)),
+                    at(200, note(76, false)),
+                ]
+            );
+            assert_eq!(rig.block(Instant::now() + LONG, &[]).0, [0.5; FRAMES]);
+            assert_eq!(rig.processor.sent_notes(), []);
+            let timing = rig.process.timing();
+            assert_eq!((timing.refused, timing.late), (0, 0));
+        }
+    }
 }

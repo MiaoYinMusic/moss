@@ -13,6 +13,13 @@ use crate::project_window::is_midi;
 
 type Pt = Point<Pixels>;
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct MovingFile {
+    pub file: moss_project_model::FileHash,
+    pub name: String,
+    pub frames: u64,
+}
+
 pub struct FileDrag {
     pub position: Pt,
     pub files: Vec<File>,
@@ -89,6 +96,38 @@ impl Timeline {
             audio: self.snapped(tick, mods, cx).max(0),
             midi: midi_start(tick.max(0.), w.project().bars()),
         }
+    }
+
+    pub fn accepts_file(&self, position: Pt, cx: &Context<Self>) -> bool {
+        self.areas.lanes.contains(&position)
+            && !self
+                .panels
+                .as_ref()
+                .is_some_and(|p| p.read(cx).covers(position))
+    }
+
+    pub fn drag_audio(&mut self, file: &MovingFile, position: Pt, cx: &mut Context<Self>) {
+        if let Some(drag) = &mut self.files {
+            drag.position = position;
+        } else {
+            let w = self.document.read(cx);
+            let peaks = w.peaks(file.file).or_else(|| {
+                w.session()
+                    .file_overview(file.file)
+                    .map(|o| o.peaks.clone())
+            });
+            self.files = Some(FileDrag {
+                position,
+                files: vec![File {
+                    path: PathBuf::new(),
+                    name: file.name.clone(),
+                    data: Data::Audio(file.frames as usize, peaks),
+                }],
+                _alive: Arc::new(()),
+                samples: true,
+            });
+        }
+        self.show_files(cx);
     }
 
     pub fn drag_files(&mut self, paths: &ExternalPaths, position: Pt, cx: &mut Context<Self>) {
@@ -249,9 +288,11 @@ impl Region<'_> {
                 )
             },
         );
-        format!(
-            "{}   Position  {position}    Length  {length}",
-            self.file.name
+        t!(
+            "{name}   Position  {position}    Length  {length}",
+            name = self.file.name,
+            position,
+            length
         )
     }
 }
@@ -286,18 +327,18 @@ impl Timeline {
                 .files
                 .iter()
                 .find(|f| matches!(f.data, Data::Invalid))
-                .map(|f| format!("Cannot import {}", f.name)),
+                .map(|f| t!("Cannot import {file}", file = f.name)),
         };
         if self.areas.headers.contains(&pos) {
             if drag.samples && drag.files.iter().any(|f| !matches!(f.data, Data::Invalid)) {
                 plan.header = match self.sample_target(pos, cx)? {
-                    SampleTarget::New => Some((next, "New Sampler track")),
+                    SampleTarget::New => Some((next, t!("New Sampler track"))),
                     SampleTarget::Track(id) => {
                         let row = self.row_of(id, cx)?;
                         match project.instrument(id).map(|s| &s.device) {
-                            None => Some((row, "Create Sampler")),
+                            None => Some((row, t!("Create Sampler"))),
                             Some(moss_project_model::Device::Instrument { number: 2, .. }) => {
-                                Some((row, "Add to Sampler"))
+                                Some((row, t!("Add to Sampler")))
                             }
                             _ => None,
                         }
@@ -323,8 +364,9 @@ impl Timeline {
                     } else {
                         let Some(ends) = song.place(midi, empty, &mut plan.bars, &mut plan.tempo)
                         else {
-                            plan.error
-                                .get_or_insert_with(|| format!("Cannot import {}", file.name));
+                            plan.error.get_or_insert_with(|| {
+                                t!("Cannot import {file}", file = file.name)
+                            });
                             continue;
                         };
                         Some(ends)

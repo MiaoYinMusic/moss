@@ -8,6 +8,7 @@ use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::clock_correction::ClockCorrection;
 use crate::connection::{Connection, Opening, Resolver};
 use crate::storage_limits;
 use crate::transfers::{Job, Transfers};
@@ -314,6 +315,7 @@ pub(crate) struct Shared {
     can_list: AtomicBool,
     listing: Mutex<Option<ListingWish>>,
     offset: AtomicI64,
+    correction: Mutex<Option<ClockCorrection>>,
     rtt: AtomicI64,
     in_room: AtomicBool,
     // The last voice frame in either direction, in the time of wire::now().
@@ -647,6 +649,13 @@ impl Client {
         }
         now().saturating_add(self.shared.offset.load(Ordering::Relaxed))
     }
+
+    /// The last measurement, adjusted if somebody has set the clock since, even offline.
+    /// None until the first usable answer.
+    pub fn clock_correction(&self) -> Option<ClockCorrection> {
+        let measured = *self.shared.correction.lock().expect("clock");
+        measured.map(ClockCorrection::adjusted)
+    }
 }
 
 impl Drop for Client {
@@ -664,7 +673,8 @@ impl Drop for Client {
 #[derive(Default)]
 struct Clock {
     remote: bool,
-    outstanding: VecDeque<i64>,
+    // When they went out, and how far the clock of this computer was ahead of that.
+    outstanding: VecDeque<(i64, i64)>,
     probe: Option<i64>,
     short_supported: bool,
     hold_until: Option<Instant>,
@@ -675,7 +685,7 @@ struct Clock {
 impl Clock {
     fn ping(&mut self, probe: bool, busy: bool) -> io::Result<Request> {
         let t0 = now();
-        track_ping(&mut self.outstanding, t0)?;
+        track_ping(&mut self.outstanding, (t0, wire::ahead()))?;
         if busy {
             self.busy_through = t0;
         }
@@ -704,9 +714,10 @@ impl Clock {
             t0 = sent;
         }
         // A long history frame can delay or coalesce pongs.
-        let Some(index) = self.outstanding.iter().position(|&t| t == t0) else {
+        let Some(index) = self.outstanding.iter().position(|&(t, _)| t == t0) else {
             return false;
         };
+        let (_, was_ahead) = self.outstanding[index];
         self.outstanding.drain(..=index);
         // The server read the ping somewhere between send and receipt.
         // Sleep can invalidate even the fastest previous sample.
@@ -739,6 +750,14 @@ impl Clock {
             if self.hold_until.is_none_or(|until| at >= until + 2 * PING) {
                 self.hold_until = Some(at + 2 * PING);
             }
+        }
+        // If the computer has slept since the ping, `now` does not know for how long. Without
+        // a network, no other answer would put that right.
+        let ahead = wire::ahead();
+        if (ahead - was_ahead).abs() < 1_000 * ClockCorrection::TOLERANCE_MS {
+            let offset = shared.offset.load(Ordering::Relaxed);
+            let correction = ClockCorrection::new(offset.saturating_sub(ahead) / 1_000);
+            *shared.correction.lock().expect("clock") = Some(correction);
         }
         true
     }
@@ -791,7 +810,7 @@ pub(crate) fn next_delay(delay: Duration) -> Duration {
 pub(crate) const BACKOFF: Duration = Duration::from_millis(200);
 const PING: Duration = Duration::from_secs(1);
 
-fn track_ping(outstanding: &mut VecDeque<i64>, t0: i64) -> io::Result<()> {
+fn track_ping<T>(outstanding: &mut VecDeque<T>, ping: T) -> io::Result<()> {
     // At one ping per second this allows a maximum change in both
     // directions at 256 kbit/s. Only a matching pong retires a ping.
     if outstanding.len() >= 300 {
@@ -800,7 +819,7 @@ fn track_ping(outstanding: &mut VecDeque<i64>, t0: i64) -> io::Result<()> {
             "The sharing server stopped answering. Check the connection.",
         ));
     }
-    outstanding.push_back(t0);
+    outstanding.push_back(ping);
     Ok(())
 }
 
@@ -1276,6 +1295,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_client_follows_a_clock_set_between_answers() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = Client::join(crate::tests::config(listener.local_addr().unwrap(), 1));
+        let start = ClockCorrection::new(0).started_ms;
+        for set_by in [600_000, -600_000, 300, -300] {
+            let measured = ClockCorrection {
+                milliseconds: 42,
+                started_ms: start - set_by,
+            };
+            *client.shared.correction.lock().unwrap() = Some(measured);
+            let moved = client.clock_correction().unwrap();
+            let shift = moved.started_ms - measured.started_ms;
+            assert!(
+                (shift - set_by).abs() < 100,
+                "expected {set_by} ms, got {shift} ms"
+            );
+            assert_eq!(moved.now(), 42 - shift);
+        }
+    }
+
+    #[test]
     fn heartbeat_continues_during_an_ordinary_chunk_write() {
         use crate::{CHUNK_SIZE, tests};
         use std::net::TcpListener;
@@ -1447,12 +1487,34 @@ mod tests {
         let shared = Shared::default();
         clock.sample(100, 101, 102);
         let t0 = 200;
-        clock.outstanding.push_back(t0);
+        clock.outstanding.push_back((t0, wire::ahead()));
         clock.busy_through = t0;
         let hours = 8 * 3600 * 1_000_000_i64;
         let time = t0 + 50_000 + hours;
         assert!(clock.pong(t0, time, t0 + 100_000, &mut Transfers::default(), &shared));
         assert_eq!(shared.offset.load(Ordering::Relaxed), hours);
+    }
+
+    #[test]
+    fn an_answer_from_before_a_sleep_does_not_correct_the_clock() {
+        let mut clock = Clock::default();
+        let shared = Shared::default();
+        let correction = || *shared.correction.lock().unwrap();
+        let mut answer = |was_ahead: i64, late: i64| {
+            let t0 = now();
+            clock.outstanding.push_back((t0, was_ahead));
+            assert!(clock.pong(t0, t0 - late, t0, &mut Transfers::default(), &shared));
+        };
+        assert_eq!(correction(), None);
+        let minutes = 5 * 60 * 1_000_000;
+        answer(wire::ahead(), minutes);
+        let measured = correction().unwrap();
+        assert!((measured.now() + 300_000).abs() < 100, "{measured:?}");
+        // It was asked eight hours ago, and `now` has stood still since.
+        answer(wire::ahead() - 8 * 3600 * 1_000_000, 2 * minutes);
+        assert_eq!(correction(), Some(measured));
+        answer(wire::ahead(), 2 * minutes);
+        assert!((correction().unwrap().now() + 600_000).abs() < 100);
     }
 
     #[test]

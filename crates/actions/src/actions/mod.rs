@@ -78,6 +78,10 @@ fn schema_of<A: JsonSchema>() -> Value {
     if let Some(object) = schema.as_object_mut() {
         object.remove("$schema");
         object.remove("title");
+        // Even an action without parameters lists the fields it accepts.
+        object
+            .entry("properties")
+            .or_insert_with(|| serde_json::json!({}));
     }
     schema
 }
@@ -230,7 +234,7 @@ fn related(action: &str) -> &'static str {
             "side chain sidechain duck ducking preset load midi threshold ratio bypass knob wet dry cutoff attack"
         }
         "write_automation" => {
-            "automate midi knobs synth fade rise swell ride quieter louder chorus ramp"
+            "automate midi knobs synth fade rise swell ride quieter louder chorus ramp curve bend"
         }
         "thin_automation" => "simplify smooth redundant",
         "align" => "tighten lock sync kick bass drum together",
@@ -259,13 +263,13 @@ fn related(action: &str) -> &'static str {
         "change_speed" => "twice faster slower half double time",
         "write_controller" => "bend sustain pedal modulation wheel",
         "split_regions" => "cut scissors divide",
-        "join_regions" => "glue merge combine",
+        "join_regions" => "glue merge combine bounce consolidate one file new recording",
         "set_region" => {
             "transpose audio fine tune cents fade gain loop colour mute rename curve curves reverse stretch crossfades"
         }
         "move_regions" => "nudge shift slide earlier later",
         "slice_at_hits" => "chop transient slice",
-        "flatten_takes" => "commit comp",
+        "flatten_takes" => "commit comp merge bounce consolidate one file new recording",
         "set_signature" => "meter waltz",
         "set_key" => "signature tonality transpose major minor scale 调号 调性",
         "write_chords" => "harmony progression 和弦",
@@ -276,7 +280,10 @@ fn related(action: &str) -> &'static str {
         "copy_sections" => "repeat chorus verse",
         "measure" => "level loudness spectrum peak frequency",
         "export" => "stem wav mixdown",
+        "save_template" => "reuse starting point new project",
         "bounce_in_place" => "print render audio",
+        "freeze_track" => "cpu processor load relieve plug-in",
+        "unfreeze_track" => "thaw edit frozen",
         _ => "",
     }
 }

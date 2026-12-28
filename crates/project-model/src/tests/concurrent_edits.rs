@@ -205,6 +205,9 @@ fn an_instrument_belongs_to_whoever_added_it() {
     let refused = [
         ben.add_notes(source, &[note(0, 1, 1)]).map(drop),
         ben.move_notes(source, &[first], 1, 0),
+        // Also without room for it, the reason is whose notes they are.
+        ben.transpose_notes(source, &[first], 127),
+        ben.transpose_regions(&[clip], 127).map(drop),
         ben.delete_notes(source, &[first]),
         ben.add_midi_clip(track, 0, BAR, "").map(drop),
         ben.record_midi(track, Some(clip), 0, BAR, &[], &[])

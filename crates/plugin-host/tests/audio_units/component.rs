@@ -7,11 +7,15 @@
 use objc2::rc::Retained;
 use objc2_audio_toolbox::*;
 use objc2_core_audio_types::*;
-use objc2_core_foundation::CFString;
-use objc2_foundation::NSDictionary;
+use objc2_core_foundation::{CFRetained, CFString};
+use objc2_foundation::{NSArray, NSDictionary, NSLocale, NSString};
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+// Named, because an example includes this file from another folder.
+#[path = "view.rs"]
+mod view;
 
 pub const LEVEL: u32 = 0x9000_0001;
 const GAIN: u32 = u32::from_be_bytes(*b"gain");
@@ -20,7 +24,36 @@ const CRASH: u32 = u32::from_be_bytes(*b"exit");
 const HANG: u32 = u32::from_be_bytes(*b"hang");
 const MONO: u32 = u32::from_be_bytes(*b"mono");
 const MUSIC: u32 = u32::from_be_bytes(*b"midi");
-const MODES: [u32; 6] = [GAIN, TONE, CRASH, HANG, MONO, MUSIC];
+/// Is busy with itself for a moment in the third block.
+const BUSY: u32 = u32::from_be_bytes(*b"busy");
+/// Does not get done with the third block.
+const LATE: u32 = u32::from_be_bytes(*b"late");
+/// Sends the notes that it hears an octave higher.
+const OCTAVE: u32 = u32::from_be_bytes(*b"octv");
+/// Like OCTAVE, but busy in the third block, after it has sent its notes.
+const BUSY_OCTAVE: u32 = u32::from_be_bytes(*b"boct");
+/// Like BUSY_OCTAVE, but sends each note as soon as it gets it.
+const FORWARD: u32 = u32::from_be_bytes(*b"fwrd");
+/// Has a view, and tells its size as the text of the parameter. Setting the
+/// parameter makes the view ask for another size.
+const VIEW: u32 = u32::from_be_bytes(*b"view");
+/// Names its parameter after the first language that macOS gives to the process.
+const LANGUAGE: u32 = u32::from_be_bytes(*b"lang");
+const MODES: [u32; 13] = [
+    GAIN,
+    TONE,
+    CRASH,
+    HANG,
+    MONO,
+    MUSIC,
+    BUSY,
+    LATE,
+    OCTAVE,
+    BUSY_OCTAVE,
+    FORWARD,
+    VIEW,
+    LANGUAGE,
+];
 
 pub fn id(code: [u8; 4]) -> [u8; 16] {
     let mode = u32::from_be_bytes(code);
@@ -28,7 +61,7 @@ pub fn id(code: [u8; 4]) -> [u8; 16] {
     let mut id = *b"aufxgainMssT\0\0\0\0";
     id[..4].copy_from_slice(match mode {
         TONE => b"aumu",
-        MUSIC => b"aumf",
+        MUSIC | OCTAVE | BUSY_OCTAVE | FORWARD => b"aumf",
         _ => b"aufx",
     });
     id[4..8].copy_from_slice(&code);
@@ -69,7 +102,10 @@ struct TestUnit {
     gain: AtomicU32,
     input: Option<AURenderCallbackStruct>,
     host: Option<HostCallbackInfo>,
+    output: Option<MidiOutput>,
     offline: bool,
+    busy: Option<std::ops::Range<f64>>,
+    refusals: u32,
     max: u32,
     sample: f64,
     keys: [f32; 128],
@@ -77,6 +113,15 @@ struct TestUnit {
     count: usize,
     events: [Event; 64],
     changes: usize,
+}
+
+/// `AUMIDIOutputCallbackStruct`, without the bindings of Core MIDI.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct MidiOutput {
+    call:
+        unsafe extern "C-unwind" fn(*mut c_void, *const AudioTimeStamp, u32, *const c_void) -> i32,
+    data: *mut c_void,
 }
 
 #[repr(C)]
@@ -111,7 +156,10 @@ unsafe extern "C-unwind" fn factory(
         gain: AtomicU32::new(1f32.to_bits()),
         input: None,
         host: None,
+        output: None,
         offline: false,
+        busy: None,
+        refusals: 0,
         max: 0,
         sample: 0.,
         keys: [0.; 128],
@@ -189,20 +237,22 @@ unsafe extern "C" fn remove(
 }
 
 unsafe extern "C" fn info(
-    _: Unit,
+    unit: Unit,
     property: u32,
     _: u32,
     _: u32,
     size: *mut u32,
     writable: *mut u8,
 ) -> i32 {
-    if property != kAudioUnitProperty_ParameterList {
-        return -10879;
-    }
-    // SAFETY: optional writable property metadata.
+    // SAFETY: the live instance, and optional writable property metadata.
     unsafe {
+        let bytes = match property {
+            kAudioUnitProperty_ParameterList => 4,
+            kAudioUnitProperty_CocoaUI if (*unit).mode == VIEW => 16,
+            _ => return -10879,
+        };
         if !size.is_null() {
-            *size = 4
+            *size = bytes
         }
         if !writable.is_null() {
             *writable = 0
@@ -235,7 +285,13 @@ unsafe extern "C" fn get(
                     | AudioUnitParameterOptions::Flag_CanRamp;
                 p.maxValue = 2.;
                 p.defaultValue = 1.;
-                p.name[..4].copy_from_slice(&b"Gain".map(|v| v as i8));
+                let name = match (*unit).mode {
+                    LANGUAGE => NSLocale::preferredLanguages().objectAtIndex(0).to_string(),
+                    _ => "Gain".to_owned(),
+                };
+                for (to, from) in p.name.iter_mut().zip(name.bytes()) {
+                    *to = from as i8;
+                }
                 out.cast::<AudioUnitParameterInfo>().write(p);
             }
             kAudioUnitProperty_Latency => {
@@ -244,6 +300,24 @@ unsafe extern "C" fn get(
                     .write(if gain > 1. { 96. } else { 48. } / 48000.);
             }
             kAudioUnitProperty_TailTime => out.cast::<f64>().write(0.025),
+            kAudioUnitProperty_MIDIOutputCallbackInfo
+                if matches!((*unit).mode, OCTAVE | BUSY_OCTAVE | FORWARD) =>
+            {
+                let names = NSArray::from_retained_slice(&[NSString::from_str("Octave")]);
+                out.cast::<*mut NSArray<NSString>>()
+                    .write(Retained::into_raw(names));
+            }
+            kAudioUnitProperty_CocoaUI if (*unit).mode == VIEW => {
+                let (bundle, class) = view::factory();
+                out.cast::<[*mut c_void; 2]>().write([
+                    Retained::into_raw(bundle).cast(),
+                    Retained::into_raw(class).cast(),
+                ]);
+            }
+            kAudioUnitProperty_ParameterStringFromValue if (*unit).mode == VIEW => {
+                let text = CFRetained::into_raw(CFString::from_str(&view::shown()));
+                (*out.cast::<AudioUnitParameterStringFromValue>()).outString = text.as_ptr();
+            }
             kAudioUnitProperty_ClassInfo => out
                 .cast::<*mut NSDictionary>()
                 .write(Retained::into_raw(NSDictionary::new())),
@@ -276,6 +350,7 @@ unsafe extern "C" fn set(
             kAudioUnitProperty_OfflineRender => (*unit).offline = *data.cast::<u32>() != 0,
             kAudioUnitProperty_SetRenderCallback => (*unit).input = Some(*data.cast()),
             kAudioUnitProperty_HostCallbacks => (*unit).host = Some(*data.cast()),
+            kAudioUnitProperty_MIDIOutputCallback => (*unit).output = Some(*data.cast()),
             kAudioUnitProperty_ClassInfo => return -50,
             _ => return -10879,
         }
@@ -305,6 +380,9 @@ unsafe extern "C" fn write(unit: Unit, _: u32, _: u32, _: u32, value: f32, _: u3
     // SAFETY: the live instance shares only this atomic with the UI.
     unsafe {
         (*unit).gain.store(value.to_bits(), Relaxed);
+        if (*unit).mode == VIEW {
+            view::ask();
+        }
         // A special control value simulates a gesture originating in the unit.
         if value == 0.75
             && let (Some(callback), data) = (*unit).list_change
@@ -353,6 +431,30 @@ unsafe extern "C" fn schedule(unit: Unit, events: *const Event, count: u32) -> i
     };
     0
 }
+
+impl MidiOutput {
+    unsafe fn send(self, stamp: *const AudioTimeStamp, notes: &[(u32, u32, u32, u32)]) {
+        // SAFETY: the host keeps the callback alive, and there are at most 64 notes.
+        unsafe {
+            // One `MIDIPacketList` with a packet for each note: the time, the number of
+            // bytes, and the bytes, padded to 16.
+            let mut list = [0u8; 4 + 64 * 16];
+            list[..4].copy_from_slice(&(notes.len() as u32).to_ne_bytes());
+            let packets = list[4..].as_chunks_mut::<16>().0.iter_mut();
+            for (packet, &(at, status, key, velocity)) in packets.zip(notes) {
+                packet[..8].copy_from_slice(&u64::from(at).to_ne_bytes());
+                packet[8..10].copy_from_slice(&3u16.to_ne_bytes());
+                let is_note = matches!(status, 0x80 | 0x90);
+                let key = key + if is_note { 12 } else { 0 };
+                packet[10..13].copy_from_slice(&[status, key, velocity].map(|v| v as u8));
+            }
+            (self.call)(self.data, stamp, 0, list.as_ptr().cast());
+            // The host has no use for a second output.
+            (self.call)(self.data, stamp, 1, list.as_ptr().cast());
+        }
+    }
+}
+
 unsafe extern "C" fn midi(unit: Unit, status: u32, a: u32, b: u32, offset: u32) -> i32 {
     // SAFETY: MIDI and render run serially on the audio thread.
     unsafe {
@@ -362,6 +464,11 @@ unsafe extern "C" fn midi(unit: Unit, status: u32, a: u32, b: u32, offset: u32) 
         }
         (*unit).notes[i] = (offset, status, a, b);
         (*unit).count += 1;
+        if (*unit).mode == FORWARD
+            && let Some(output) = (*unit).output
+        {
+            output.send(ptr::null(), &[(*unit).notes[i]]);
+        }
     }
     0
 }
@@ -396,6 +503,41 @@ unsafe extern "C" fn render(
         {
             return -50;
         }
+        let notes = &(&(*unit).notes)[..(*unit).count];
+        if mode != FORWARD
+            && let Some(output) = (*unit).output
+        {
+            output.send(stamp.as_ptr(), notes);
+        }
+        // Count from the first key so the lead-in does not use up the busy block.
+        if (*unit).busy.is_none()
+            && (matches!(mode, BUSY | LATE)
+                || (matches!(mode, BUSY_OCTAVE | FORWARD) && notes.iter().any(|n| n.1 == 0x90)))
+        {
+            let start = (*unit).sample + 2. * f64::from(frames);
+            (*unit).busy = Some(start..start + f64::from(frames));
+        }
+        if (*unit)
+            .busy
+            .as_ref()
+            .is_some_and(|range| range.contains(&(*unit).sample))
+            && (*unit).refusals < 3
+        {
+            (*unit).refusals += 1;
+            if mode != LATE && (*unit).offline {
+                // Keep the scheduled notes for the next try.
+                return kAudioUnitErr_CannotDoInCurrentContext;
+            }
+            // The host goes on without this slice.
+            (*unit).sample += frames as f64;
+            (*unit).count = 0;
+            (*unit).changes = 0;
+            return match mode {
+                LATE => kAudioUnitErr_RenderTimeout,
+                _ => kAudioUnitErr_CannotDoInCurrentContext,
+            };
+        }
+        (*unit).refusals = 0;
         (*unit).sample += frames as f64;
         if let Some(cb) = (*unit).input {
             let status = cb.inputProc.unwrap()(

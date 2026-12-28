@@ -49,7 +49,7 @@ impl Panel {
             .px(px(8.))
             .border_b_1()
             .border_color(theme::outline())
-            .child(widgets::findable(power, "effect-power", "Bypass"))
+            .child(widgets::findable(power, "effect-power", t!("Bypass")))
             .child(
                 div()
                     .flex_1()
@@ -80,7 +80,7 @@ impl Panel {
                     Face::Fx(Effect::Compressor | Effect::Gate)
                 ),
                 |header| {
-                    let name = self.data.side_chain.as_deref().unwrap_or("None");
+                    let name = self.data.side_chain.as_deref().unwrap_or(t!("None"));
                     let menu = div()
                         .id("side-chain")
                         .truncate()
@@ -91,7 +91,7 @@ impl Panel {
                         .cursor_pointer()
                         .bg(theme::card())
                         .hover(|s| s.bg(theme::control_hover()))
-                        .child(format!("Side Chain   {name}  ▾"))
+                        .child(format!("{}   {name}  ▾", t!("Side Chain")))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |_, event: &gpui::MouseDownEvent, _, cx| {
@@ -102,10 +102,10 @@ impl Panel {
                                 });
                             }),
                         );
-                    header.child(widgets::findable(menu, "side-chain", "Side Chain"))
+                    header.child(widgets::findable(menu, "side-chain", t!("Side Chain")))
                 },
             )
-            .child(widgets::findable(close, "effect-close", "Close"))
+            .child(widgets::findable(close, "effect-close", t!("Close")))
     }
 }
 
@@ -124,7 +124,7 @@ impl Render for Panel {
             .read(cx)
             .panel(body, extent)
             .children(preview.map(|v| v.wave(self.data.zones.is_empty())));
-        if height > w.viewport_size().height {
+        if height > room(w) {
             let content = div().relative().w_full().h(height - px(TITLE)).child(
                 div()
                     .absolute()

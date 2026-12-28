@@ -25,9 +25,10 @@ pub(super) fn refusal(reason: &str) -> String {
         _ if reason.starts_with("Cannot join") => "This invitation is not valid, or not any \
             more. Ask for a new one."
             .into(),
-        _ if reason.starts_with("The server is missing") => "The server has lost a part of this \
-            project, but this copy is complete. Choose Save As, and share the new copy with \
-            everybody."
+        _ if reason.starts_with("The server is missing") => "The server is missing part of this \
+            project's history. Stop using the old invitation. Compare everyone's copies for \
+            missing edits and recordings that haven't arrived. In a verified copy, choose \
+            File → Save As… and share the new project. Send a new invitation."
             .into(),
         _ => reason.to_owned(),
     }
@@ -56,18 +57,15 @@ pub(super) fn prepare_join(
     // The folder may have changed while the server answered.
     let mut editor = if rejoin {
         super::SharedCopy::check(path, invite, true)?;
-        open_copy(path, me.clone(), invite, false)?
+        open_copy(path, me, invite, false)?
     } else {
         match Editor::create(path, me.clone()) {
-            Err(FolderError::AlreadyExists(_)) => open_copy(path, me.clone(), invite, true)?,
+            Err(FolderError::AlreadyExists(_)) => open_copy(path, me, invite, true)?,
             made => made?,
         }
     };
     if let Some(folder) = editor.folder_mut() {
         remember(folder, invite)?;
-    }
-    if editor.me() == me.id && editor.project().person(me.id) != Some(&me) {
-        editor.introduce(&me)?;
     }
     Ok(editor)
 }
@@ -99,6 +97,12 @@ fn open_copy(
     }) {
         return Err(FolderError::AlreadyExists(path.to_owned()).into());
     }
+    if editor.alternatives().len() > 1 {
+        return Err(SessionError::say(
+            "Your copy of this song has alternatives, and Moss cannot share those yet. Move it \
+             to another folder and join again, to get a new copy.",
+        ));
+    }
     Ok(editor)
 }
 
@@ -126,13 +130,13 @@ pub(super) fn keep_former(folder: &ProjectFolder, invite: &Invite) -> Result<(),
         .map_err(|error| SessionError::Io(NOT_SAVED, error))
 }
 
-/// After this, not even a power failure brings back the invitation from before. Without it,
-/// that can happen after the server there has been told, perhaps on another disk.
+/// After this, not even a power failure brings back the invitation from before. Without it, and
+/// on Windows, that can happen after the server there has been told, perhaps on another disk.
 pub(super) fn flush(folder: &ProjectFolder) -> std::io::Result<()> {
     for path in [former(folder), folder.path().join("local")] {
-        project_file::open(&path)?.sync_all()?;
+        project_file::sync(&path)?;
     }
-    std::fs::File::open(folder.path())?.sync_all()
+    project_file::sync_folder(folder.path())
 }
 
 /// The server that the project has left for the one where it is now, if that has not been
@@ -163,6 +167,17 @@ fn former(folder: &ProjectFolder) -> PathBuf {
 /// The same header and Local record as ProjectFolder. Ignore unknown formats
 /// and never put the invitation secret into the recent projects list.
 pub(super) fn shared_project(path: &Path) -> Option<super::SharedCopy> {
+    let (local, invite) = of_folder(path)?;
+    Some(super::SharedCopy {
+        server: invite.address.to_string().to_ascii_lowercase(),
+        project: invite.project,
+        person: local.person,
+        left: local.invite.is_none(),
+    })
+}
+
+/// As [`last_known`], for a project that is not open.
+pub(super) fn of_folder(path: &Path) -> Option<(moss_project_model::Local, Invite)> {
     use std::io::Read;
     let mut bytes = Vec::new();
     project_file::open(&path.join("local"))
@@ -172,9 +187,8 @@ pub(super) fn shared_project(path: &Path) -> Option<super::SharedCopy> {
         .ok()?;
     let bytes = bytes.strip_prefix(b"MOSSLOC\x01")?;
     let (local, _) = postcard::take_from_bytes::<moss_project_model::Local>(bytes).ok()?;
-    let left = local.invite.is_none();
-    let text = match local.invite {
-        Some(text) => text,
+    let invite = match &local.invite {
+        Some(text) => read(text).ok()?,
         None => {
             let mut text = String::new();
             project_file::open(&path.join(FORMER))
@@ -182,13 +196,8 @@ pub(super) fn shared_project(path: &Path) -> Option<super::SharedCopy> {
                 .take(1024)
                 .read_to_string(&mut text)
                 .ok()?;
-            text
+            read(&text).ok()?
         }
     };
-    let invite = read(&text).ok()?;
-    Some(super::SharedCopy {
-        server: invite.address.to_string().to_ascii_lowercase(),
-        project: invite.project,
-        left,
-    })
+    Some((local, invite))
 }

@@ -2,15 +2,43 @@
 
 [中文](../../zh/features/instruments-and-routing.md)
 
-New software instrument tracks start empty. Click an empty Instrument or Audio FX slot to search. On an occupied slot, click the left side to switch the plug-in on or off, the middle to open its window or the right side to replace or remove it. The menu lists Moss’s own plug-ins first, then recent choices, categories and manufacturers. Type to search all of them. Audio Units, VST3 or CLAP appears only when the same name has several formats. Scan or disable plug-ins in Settings → Plug-ins.
+New software instrument tracks start empty unless you choose an instrument in [New Track](mixing.md#add-tracks). Click an empty Instrument or Audio FX slot to search. On an occupied slot, click the left side to switch the plug-in on or off, the middle to open its window or the right side to replace or remove it. The menu lists your [favorites and groups](#favorites-and-plug-in-groups) first, then Moss’s own plug-ins, recent choices, categories and manufacturers. Type to search all of them. Audio Units, VST3 or CLAP appears only when the same name has several formats. Scan or disable plug-ins in Settings → Plug-ins.
 
-Different formats of the same plug-in cannot share settings. Take Over requires the same format. MIDI-controlled Audio Units effects can receive notes from the instrument track.
+Different formats of the same plug-in cannot share settings. Take Over requires the same format.
+
+## Favorites and plug-in groups
+
+**Star the plug-ins you use often and sort them into groups of your own.** Both appear at the top of the slot menu.
+
+- Click the star at the right end of a plug-in, or press ⌘D to star the highlighted one. If that one is scrolled out of sight, ⌘D only shows it. The rows stay where they are, so a second click takes the star back. The next time you open the menu, the plug-in is under Favorites. In search results it comes first.
+- Right-click a plug-in to choose its groups or make a new one, such as Vocals. A plug-in can be in several groups. Each group has a row that opens like a category.
+- Right-click a group to rename, move or delete it. It moves past the next group that the menu shows. Deleting a group keeps its plug-ins and their stars.
+- The menu shows only what fits the slot. A group with nothing for this slot has no row.
+- The VST3, Audio Units and CLAP versions of a plug-in each have a star and groups of their own.
+- Settings → Plug-ins has the same stars and shortcut menus. Choose Moss, Favorites or a group beside the search field to see what is in it. Groups… also makes, renames, moves and deletes groups.
+- Favorites and groups belong to this Mac and work in all projects. They never reach the people you share with and have no undo step.
+- A plug-in that isn’t installed at the moment keeps its star and groups. Settings counts it as not available, like one that hasn’t been scanned.
+
+Moss keeps them in `plug-in-favorites.txt` in the profile. If the file is damaged, Moss tells you, leaves it alone and works without favorites. Move the file aside to start a new list.
 
 ## Play from a keyboard
 
 **One keyboard can play several instrument tracks at once.** A MIDI keyboard, Musical Typing and the keys on the left of the Piano Roll all play the instrument tracks with R on. Selecting another track with R off leaves that track silent. If no instrument tracks have R on, the keyboard plays the selected instrument track. Held keys and pedals release on their original tracks.
 
 Keys you hold on a MIDI keyboard or in Musical Typing light up on the left of the Piano Roll.
+
+### Play in another key
+
+**Keyboard Transpose moves what you play by up to 24 semitones.** At +2 you play in C and hear D. It works for every MIDI keyboard and for Musical Typing, on top of its octave keys.
+
+- Set it with − and + in the Musical Typing panel (⌘K), in Settings → MIDI or in the Record menu. Double-click the value to return to 0.
+- While it is not 0, a yellow button above the tracks shows it, such as +2 C→D. Click it to change or reset the value.
+- You record what you hear. The Piano Roll lights D and Learn Key in the Sampler takes D.
+- A key you hold keeps its note until you release it, even if you change the value meanwhile. Notes beyond the range of MIDI stay silent.
+- Regions, keys you click in the Piano Roll, drum pads you click, pedals, wheels and knobs stay as they are.
+- The value belongs to this Mac. It applies to all projects, survives a restart, never reaches the people you share with and has no undo step.
+
+The [Transposer](#midi-effects) MIDI effect does something else. It changes the sound of one track, including its regions, for everyone in the project. The region keeps the notes you pressed.
 
 ## Built-in instruments
 
@@ -61,7 +89,7 @@ Only Moss’s built-in MIDI effects can go before an instrument, up to eight of 
 | Note Repeater | Create echoes with controls for repeat count, interval and successive velocity and pitch changes |
 | Randomizer | Randomize pitch, velocity and timing with a seed |
 
-Apply MIDI Effects to Region writes the result as ordinary notes for further editing and bypasses the effects. The arpeggiator uses the sustain pedal to hold the input chord. When applying it, Moss removes pedal events inside the region so they won’t sustain every step.
+Apply MIDI Effects to Region writes the result as ordinary notes for further editing and bypasses the effects. If you held a key or the pedal from one recorded region into the next, select both. The arpeggiator uses the sustain pedal to hold the input chord. When applying it, Moss removes pedal events inside the region so they won’t sustain every step.
 
 Without an active arpeggiator, pedal events stay. Other controllers always stay. One undo restores notes, pedal events and effects. Turn loops into independent regions first. You can apply effects to overlapping regions together.
 
@@ -70,6 +98,16 @@ Without an active arpeggiator, pedal events stay. Other controllers always stay.
 A key plays only once per tick at the last velocity. Region notes and live keys form one arpeggio. A key held by both counts once. Live playing and region playback each have independent key releases and pedal events. The end of a region clears only its notes.
 
 With Latch on, release all keys and lift the pedal on one side. The next key replaces only that side’s latched chord, regardless of what the other side holds. Live keys, pedal state and latched chords survive jumps, cycle returns and knob changes. Switching tracks releases only live keys. Stopping playback releases everything.
+
+### Notes for third-party effects
+
+On an instrument track, an Audio FX plug-in with a note input hears the track’s notes, pedal and wheels after MIDI effects. Use it for a vocoder that plays the notes or a filter that opens with each key. This works for VST3, CLAP and MIDI-controlled Audio Units. Notes arrive together with the sound they belong to, even if plug-ins before the effect add latency.
+
+If a VST3, CLAP or Audio Units plug-in sends notes, the effects after it hear those notes in place of the track’s. This lets a third-party MIDI effect in an Audio FX slot drive a vocoder in a later slot. It leaves the instrument unchanged because the instrument comes first. To change what the instrument plays, use the built-in MIDI effects above.
+
+Many plug-ins have a note output but never use it. The effects after them keep hearing the track and switch over at the first note that the plug-in sends. Every start of playback begins with the track again. After a plug-in without any audio output, such as a CLAP note effect, effects hear only what it sends.
+
+An effect hears notes only on the Mac that plays the instrument live. After somebody else’s instrument, which comes as a file, it hears none.
 
 ## Side chains
 

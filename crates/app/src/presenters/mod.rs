@@ -10,7 +10,11 @@ pub mod mixing;
 pub mod notes;
 pub mod people;
 pub mod projects;
+pub mod together;
 
 #[cfg(test)]
 #[path = "../../../project-session/tests/support.rs"]
 pub(crate) mod support;
+#[cfg(test)]
+#[path = "../../../project-session/tests/support/server.rs"]
+pub(crate) mod test_server;

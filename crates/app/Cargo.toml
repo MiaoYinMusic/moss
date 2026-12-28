@@ -38,6 +38,10 @@ postcard.workspace = true
 gpui.workspace = true
 libc.workspace = true
 sha2.workspace = true
+sys-locale.workspace = true
+# Only for updates.
+reqwest.workspace = true
+rustls.workspace = true
 gpui_platform.workspace = true
 # To find the window of macOS behind one of GPUI, which uses the same version.
 raw-window-handle = "0.6"
@@ -48,6 +52,12 @@ image = { version = "0.25", optional = true, default-features = false }
 [dev-dependencies]
 moss-sharing = { workspace = true, features = ["test-relay"] }
 gpui = { workspace = true, features = ["test-support"] }
+
+[target.'cfg(windows)'.dependencies]
+# GPUI uses the same version.
+dunce = "1.0"
+uds_windows.workspace = true
+windows-sys.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { workspace = true, features = ["wayland", "x11"] }

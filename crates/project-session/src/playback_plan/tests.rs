@@ -12,6 +12,8 @@ use moss_project_model::{
 use super::*;
 use crate::support::{self, Rig};
 
+mod printed;
+
 const BAR: Ticks = 4 * TICKS_PER_QUARTER;
 /// At 120 BPM.
 const FRAMES_PER_BAR: u64 = 96_000;
@@ -24,6 +26,7 @@ struct Fake {
     here: HashSet<FileHash>,
     places: HashMap<SlotId, usize>,
     in_hand: HashSet<SlotId>,
+    note_effects: HashSet<TrackId>,
     asked: Cell<usize>,
 }
 
@@ -72,6 +75,10 @@ impl Material for Fake {
     fn is_in_hand(&self, slot: SlotId) -> bool {
         self.in_hand.contains(&slot)
     }
+
+    fn has_note_effect(&self, track: TrackId) -> bool {
+        self.note_effects.contains(&track)
+    }
 }
 
 fn editor() -> Editor {
@@ -105,6 +112,7 @@ fn notes(editor: &mut Editor) -> (TrackId, Clip) {
     let clip = editor.add_midi_clip(track, BAR, 2 * BAR, "").unwrap();
     let clip = editor.project().clip(clip).unwrap().clone();
     let note = NewNote {
+        hold: Default::default(),
         start: BAR,
         length: BAR / 4,
         key: 60,
@@ -141,6 +149,7 @@ fn publish_as(editor: &mut Editor, track: TrackId, clip: &Clip, file: FileHash) 
 
 fn add_note(editor: &mut Editor, clip: &Clip, key: u8) {
     let note = NewNote {
+        hold: Default::default(),
         start: 0,
         length: BAR,
         key,
@@ -187,6 +196,138 @@ fn notes_play_live_or_from_their_file() {
     assert!(played.tracks[0].clips.is_empty());
     let note = played.tracks[0].notes[0];
     assert_eq!((note.start, note.velocity), (2 * BAR, 1.0));
+}
+
+fn add_take_and_get_first(editor: &mut Editor, clip: &Clip) -> moss_project_model::Choice {
+    let take = NewMidiTake {
+        start: BAR,
+        end: 3 * BAR,
+        notes: vec![NewNote {
+            start: BAR,
+            length: BAR,
+            key: 62,
+            velocity: 100,
+            hold: Default::default(),
+        }],
+        ..Default::default()
+    };
+    editor
+        .record_midi_takes(clip.track, Some(clip.id), &[take], Some(0))
+        .unwrap();
+    let project = editor.project();
+    let folder = project.takes_of(project.clip(clip.id).unwrap()).unwrap();
+    moss_project_model::Choice::Take(folder.takes[0].id)
+}
+
+#[test]
+fn choosing_a_take_changes_the_performance_but_moving_the_region_does_not() {
+    let mut editor = editor();
+    let (track, clip) = notes(&mut editor);
+    let choices = |e: &Editor| live_track(e.project(), track, None).performance;
+    assert!(choices(&editor).is_empty());
+    let first = add_take_and_get_first(&mut editor, &clip);
+    let second = choices(&editor)[0];
+    assert_eq!((second.start, second.end), (BAR, 3 * BAR));
+    editor.choose_take(clip.id, first).unwrap();
+    let chosen = choices(&editor)[0];
+    assert_eq!(chosen.choice, first);
+    assert_ne!(chosen.choice, second.choice);
+    editor
+        .move_clips(&[ClipTarget {
+            clip: clip.id,
+            track,
+            start: 4 * BAR,
+        }])
+        .unwrap();
+    let moved = choices(&editor)[0];
+    assert_eq!((moved.choice, moved.is_live), (chosen.choice, true));
+    assert_eq!((moved.start, moved.end), (4 * BAR, 6 * BAR));
+    // From a file, it is still the take that plays.
+    let source = editor.project().clip(clip.id).unwrap().clone();
+    publish(&mut editor, track, &source);
+    let version = editor.project().versions_of(source.source).next();
+    let version = version.unwrap().id;
+    editor.pin_version(clip.id, Some(version)).unwrap();
+    let pinned = choices(&editor)[0];
+    assert_eq!((pinned.choice, pinned.is_live), (first, false));
+    editor.mute_clips(&[clip.id], true).unwrap();
+    assert!(choices(&editor).is_empty());
+}
+
+#[test]
+fn an_audition_follows_the_comp_curve_from_the_first_plan_through_edits() {
+    let mut e = editor();
+    let (track, clip) = notes(&mut e);
+    let first = add_take_and_get_first(&mut e, &clip);
+    let slot = e.project().instrument(track).unwrap().id;
+    let knob = Automated::Parameter(slot, 7);
+    let mut fake = Fake::default();
+    fake.live.insert(track);
+    fake.places.insert(slot, 0);
+    let mut planner = Planner::default();
+    e.add_points(knob, &[(BAR, 0.2)]).unwrap();
+    e.take_dirty();
+    let (tried, dirty) = e.preview(|e| e.choose_take(clip.id, first)).unwrap();
+    assert!(tried.curve(knob).is_none());
+    planner.try_take(&tried, &dirty, &fake);
+    planner.hearing_take = true;
+
+    let parameters = |planner: &mut Planner, e: &Editor| {
+        let played = plan(planner, e, &fake);
+        let heard = strip(&played, track);
+        assert_eq!(heard.notes[0].key, 60);
+        heard.automation.parameters.clone()
+    };
+    let expected = |e: &Editor| PlanParameter {
+        slot: 0,
+        parameter: 7,
+        curve: e.project().curve(knob).unwrap().clone(),
+    };
+    assert_eq!(parameters(&mut planner, &e).as_ref(), &[expected(&e)]);
+    e.add_points(knob, &[(2 * BAR, 0.8)]).unwrap();
+    planner.forget(&e.take_dirty(), &[], &[]);
+    assert_eq!(parameters(&mut planner, &e).as_ref(), &[expected(&e)]);
+    e.ignore_automation(&[track], true).unwrap();
+    planner.forget(&e.take_dirty(), &[], &[]);
+    assert!(parameters(&mut planner, &e).is_empty());
+}
+
+#[test]
+fn a_track_borrowing_the_instrument_keeps_its_own_curve_during_an_audition() {
+    let mut e = editor();
+    let (track, clip) = notes(&mut e);
+    let slot = e.project().instrument(track).unwrap().id;
+    let (other, _) = notes(&mut e);
+    let target = ClipTarget {
+        clip: clip.id,
+        track: other,
+        start: 4 * BAR,
+    };
+    e.hand_over_slot(slot, PersonId::from_raw(2)).unwrap();
+    e.copy_clips(&[target], true).unwrap();
+    e.take_over_slots(&[slot]).unwrap();
+    let own = e.project().instrument(other).unwrap().id;
+    assert_eq!(e.project().borrowed_instruments(other), [track]);
+    let first = add_take_and_get_first(&mut e, &clip);
+    let knob = Automated::Parameter(own, 7);
+    e.add_points(knob, &[(BAR, 0.3)]).unwrap();
+    let mut fake = Fake::default();
+    fake.live.extend([track, other]);
+    fake.places.insert(own, 0);
+    let mut planner = Planner::default();
+    plan(&mut planner, &e, &fake);
+    e.take_dirty();
+    let (tried, dirty) = e.preview(|e| e.choose_take(clip.id, first)).unwrap();
+    planner.try_take(&tried, &dirty, &fake);
+    planner.hearing_take = true;
+    assert!(planner.instead.contains_key(&other));
+
+    e.add_points(knob, &[(2 * BAR, 0.7)]).unwrap();
+    planner.forget(&e.take_dirty(), &[], &[]);
+    let played = plan(&mut planner, &e, &fake);
+    assert_eq!(strip(&played, track).notes[0].key, 60);
+    let parameters = &strip(&played, other).automation.parameters;
+    assert_eq!(&parameters[0].curve, e.project().curve(knob).unwrap());
 }
 
 #[test]
@@ -276,6 +417,74 @@ fn the_old_file_plays_until_the_new_one_is_here() {
     let found = heard(&material, &[files[2]]);
     let new = vec![files[2]];
     assert_eq!(found, (new.clone(), new, RegionSound::UpToDate));
+}
+
+#[test]
+fn listening_to_a_take_downloads_nothing() {
+    let mut editor = editor();
+    let (track, clip) = notes(&mut editor);
+    let file = publish(&mut editor, track, &clip);
+    let mut material = Fake::default();
+    let mut planner = Planner::default();
+    let mut dirty = Dirty::default();
+    dirty.tracks.insert(track);
+    planner.try_take(editor.project(), &dirty, &material);
+    assert!(planner.needs(0).is_empty());
+    material.here.insert(file);
+    planner.try_take(editor.project(), &dirty, &material);
+    assert_eq!(planner.needs(0).len(), 1);
+}
+
+#[test]
+fn trying_a_take_reuses_the_other_track_and_brings_back_the_original_plan() {
+    // Give each track both live notes and a pinned file, so neither Arc is empty.
+    let mut e = editor();
+    let mut material = Fake::default();
+    let mut track = |number| {
+        let (track, clip) = notes(&mut e);
+        let sound = publish_as(&mut e, track, &clip, file(number));
+        let version = e.project().versions_of(clip.source).next().unwrap().id;
+        e.pin_version(clip.id, Some(version)).unwrap();
+        material.add(sound, 100 + 3 * FRAMES_PER_BAR);
+        material.live.insert(track);
+        let pass = |key| NewMidiTake {
+            start: 0,
+            end: BAR,
+            notes: vec![NewNote {
+                start: 0,
+                length: BAR / 2,
+                key,
+                velocity: 100,
+                hold: Default::default(),
+            }],
+            ..Default::default()
+        };
+        let id = e
+            .record_midi_takes(track, None, &[pass(60), pass(62)], Some(1))
+            .unwrap();
+        (track, id)
+    };
+    let (voice, id) = track(1);
+    let (other, _) = track(2);
+    let mut planner = Planner::default();
+    let before = plan(&mut planner, &e, &material);
+    let folder = e.project().takes_of(e.project().clip(id).unwrap()).unwrap();
+    let first = moss_project_model::Choice::Take(folder.takes[0].id);
+    let (project, dirty) = e.preview(|e| e.choose_take(id, first)).unwrap();
+    planner.try_take(&project, &dirty, &material);
+    planner.hearing_take = true;
+    let during = plan(&mut planner, &e, &material);
+    assert_eq!(strip(&before, voice).notes[0].key, 62);
+    assert_eq!(strip(&during, voice).notes[0].key, 60);
+    planner.end_audition();
+    let after = plan(&mut planner, &e, &material);
+    for (id, plan) in [(other, &during), (other, &after), (voice, &after)] {
+        let old = strip(&before, id);
+        let new = strip(plan, id);
+        assert!(!old.clips.is_empty() && !old.notes.is_empty());
+        assert!(Arc::ptr_eq(&old.clips, &new.clips));
+        assert!(Arc::ptr_eq(&old.notes, &new.notes));
+    }
 }
 
 /// The last pass of a loop stops in the middle of a note, and has its own file.
@@ -447,6 +656,7 @@ fn during_a_recording_others_change_nothing_that_is_heard() {
     let overlay = Overlay {
         notes: [played].into(),
         controls: [].into(),
+        silences: None,
     };
     let mut soloed = Mix {
         soloed: [TrackId::from_raw(9)].into(),
@@ -1075,4 +1285,218 @@ fn a_tempo_change_after_the_music_keeps_the_live_instrument() {
     assert_eq!(clips, [late.start]);
     let notes: Vec<_> = played.tracks[0].notes.iter().map(|n| n.start).collect();
     assert_eq!(notes, [2 * BAR]);
+
+    // An effect behind it that hears notes would not get those of a file.
+    material.note_effects.insert(track);
+    let played = plan(&mut Planner::for_bounce(), &e, &material);
+    assert!(played.tracks[0].clips.is_empty());
+    assert_eq!(played.tracks[0].notes.len(), 2);
+}
+
+#[test]
+fn a_print_has_the_notes_if_its_owner_hears_them_with_the_effect() {
+    // With and without a detector, the clock of the print is another one.
+    for has_side_chain in [false, true] {
+        let mut e = editor();
+        let (track, clip) = notes(&mut e);
+        let instrument = e.project().instrument(track).unwrap().id;
+        // A knob that moves, or the detector, keeps the effect out of the first file.
+        let eq = crate::effects::device_of(moss_effects::Effect::Eq);
+        let eq = e.add_slot(track, eq, None, None).unwrap();
+        let effect = Device::Plugin(support::effect());
+        let effect = e.add_slot(track, effect, None, None).unwrap();
+        if has_side_chain {
+            let voice = e.add_track(TrackKind::Audio, "", None).unwrap();
+            e.set_side_chain(&[effect], Some(voice)).unwrap();
+        } else {
+            e.add_points(Automated::Knob(eq, 201), &[(0, 0.5)]).unwrap();
+        }
+        let file = publish(&mut e, track, &clip);
+        let material = Fake::default().with_file(file, 100 + 3 * FRAMES_PER_BAR);
+        let print = |e: &Editor| {
+            let jobs = (e.project()).print_jobs(e.me(), |_| true, |_| true, |_, _| false);
+            let [job] = &jobs[..] else {
+                panic!("one print, not {}", jobs.len())
+            };
+            let print = PrintPlan::new(e.project(), &material, job).unwrap();
+            let strips = print.plan.tracks.iter();
+            let mut strips = strips.filter(|strip| strip.key == key_of(track));
+            strips.next().unwrap().clone()
+        };
+        let mine = print(&e);
+        assert_eq!(mine.clips.len(), 1);
+        // The region starts in the second bar, and its note one bar later.
+        let bar = if has_side_chain { 2 * BAR } else { BAR };
+        let starts: Vec<_> = mine.notes.iter().map(|note| note.start).collect();
+        assert!(mine.is_instrument);
+        assert_eq!(starts, [bar]);
+
+        let ben = Person {
+            id: PersonId::from_raw(2),
+            name: "Ben".into(),
+            colour: None,
+        };
+        e.introduce(&ben).unwrap();
+        e.hand_over_slot(instrument, ben.id).unwrap();
+        // Now I hear a file of it myself.
+        let theirs = print(&e);
+        assert_eq!(theirs.clips.len(), 1);
+        assert!(!theirs.is_instrument && theirs.notes.is_empty());
+    }
+}
+
+#[test]
+fn a_punch_keeps_the_whole_file_at_every_place_it_enters_the_mix() {
+    let mut e = editor();
+    let voice = recording(&mut e, 0, file(1));
+    let (keys, _) = notes(&mut e);
+    let slot = e.project().instrument(keys).unwrap().id;
+    e.set_output_names(slot, &["Main".into(), "Room".into()])
+        .unwrap();
+    let room = e.add_output_bus(keys).unwrap();
+    let mut material = Fake::default().with_file(file(1), FRAMES_PER_BAR);
+    material.places.insert(slot, 1);
+    let mut planner = Planner::default();
+    plan(&mut planner, &e, &material);
+    // Give each entry the same region, spanning both ends of the punch.
+    let clips = planner.tracks[&voice].clips[0].1.clone();
+    for id in [voice, keys] {
+        let track = planner.tracks.get_mut(&id).unwrap();
+        track.clips = vec![(vec![], clips.clone()), (vec![slot], clips.clone())];
+    }
+    let outputs = &mut planner.tracks.get_mut(&keys).unwrap().outputs;
+    outputs.insert(1, clips.clone());
+
+    let range = Some((BAR / 4, BAR / 2));
+    let mut play = |punch, silences| {
+        let mix = Mix {
+            recorded: [voice].into(),
+            punch,
+            ..Mix::default()
+        };
+        let take = Overlay {
+            silences,
+            ..Overlay::default()
+        };
+        let overlay = [(keys, take)].into();
+        planner.plan(e.project(), &material, &mix, Some(&overlay), true)
+    };
+    for silences in [range, None] {
+        let plan = play(range, silences);
+        for id in [voice, keys, room] {
+            let track = strip(&plan, id);
+            assert!(!track.muted);
+            assert_eq!(track.punch, if id == voice { range } else { silences });
+            assert!(Arc::ptr_eq(&track.clips, &clips));
+            if id != room {
+                assert!(Arc::ptr_eq(&track.prints[0].clips, &clips));
+            }
+        }
+        assert_eq!(strip(&plan, TrackId::OUTPUT).punch, None);
+    }
+    let plain = play(None, range);
+    let voice = strip(&plain, voice);
+    assert!(voice.muted && voice.clips.is_empty() && voice.prints.is_empty());
+    assert!(plain.tracks.iter().all(|t| t.punch.is_none()));
+    assert_eq!(strip(&plain, keys).prints[0].clips[0].end, BAR / 4);
+    assert_eq!(strip(&plain, room).clips[0].end, BAR / 4);
+}
+
+#[test]
+fn a_punch_in_the_middle_of_notes_sounds_like_the_finished_take() {
+    use std::time::Duration;
+
+    let mut rig = Rig::new("Keys");
+    let (track, _) = rig.add_instrument("Keys");
+    rig.select_track(Some(track));
+    rig.set_overlapping_midi(moss_project_model::OverlappingMidi::TakeFolder);
+    let (left, right) = (BAR / 4, BAR / 2);
+    let old = [(0, 60), (left - BAR / 32, 61), (left, 62), (right, 63)];
+    let notes = old.map(|(start, key)| NewNote {
+        hold: Default::default(),
+        start,
+        length: BAR / 2,
+        key,
+        velocity: 100,
+    });
+    let bend = |at, value| NewControl::new(at, ControlKind::PitchBend, value);
+    rig.edit(|e| {
+        let clip = e.add_midi_clip(track, 0, BAR, "")?;
+        let source = e.project().clip(clip).unwrap().source;
+        e.add_notes(source, &notes)?;
+        e.add_controls(
+            source,
+            &[bend(0, 0.5), bend(left, 0.75), bend(right + 1, 0.)],
+        )
+    })
+    .unwrap();
+    rig.set_punch(Some((left, right)), true).unwrap();
+    rig.until("the instrument", |s| s.sounds.plays_live(track));
+
+    let plan = |s: &crate::Session| {
+        let mut plan = Planner::default().plan(
+            s.project(),
+            &s.sounds,
+            &s.core.mix,
+            s.overlay.as_ref(),
+            false,
+        );
+        plan.tracks.remove(0)
+    };
+    rig.record().unwrap();
+    let before = plan(&rig);
+    rig.play_for(Duration::from_millis(2750));
+    rig.play_live(crate::LiveEvent::NoteOn {
+        key: 64,
+        velocity: 100,
+    });
+    rig.play_for(Duration::from_millis(500));
+    rig.stop();
+
+    let after = plan(&rig);
+    assert!(after.notes.iter().map(|n| n.key).eq([60, 61, 64, 63]));
+    let outside = after
+        .notes
+        .iter()
+        .filter(|n| n.start < left || n.start >= right);
+    assert!(before.notes.iter().eq(outside));
+    assert_eq!(before.controls, after.controls);
+}
+
+#[test]
+fn a_new_take_silences_the_files_of_the_ones_before_it() {
+    // The regions of a track can also come from files, for effects that do not run here.
+    let clip = |start, end| PlanClip {
+        start,
+        end,
+        samples: Arc::from([]),
+        reversed: false,
+        first_frame: 7,
+        gain: 1.0,
+        fade_in: Fade::over(5),
+        fade_out: Fade::over(5),
+    };
+    let clips: Arc<[PlanClip]> =
+        [clip(0, 40), clip(10, 200), clip(100, 120), clip(300, 400)].into();
+    let mut overlay = Overlay {
+        silences: Some((100, 300)),
+        ..Overlay::default()
+    };
+    let left = overlay.outside(&clips);
+    let left = left.iter().map(|c| (c.start, c.end, c.fade_out.frames));
+    assert!(left.eq([(0, 40, 5), (10, 100, 0), (300, 400, 5)]));
+    overlay.silences = None;
+    assert!(Arc::ptr_eq(&overlay.outside(&clips), &clips));
+}
+
+pub(crate) fn live_track(
+    project: &Project,
+    track: TrackId,
+    overlay: Option<&BTreeMap<TrackId, Overlay>>,
+) -> PlanTrack {
+    let mut material = Fake::default();
+    material.live.insert(track);
+    let mut planner = Planner::default();
+    let mut plan = planner.plan(project, &material, &Mix::default(), overlay, false);
+    plan.tracks.remove(0)
 }

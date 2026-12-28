@@ -104,6 +104,7 @@ pub(crate) struct Main {
     latency: Cell<u32>,
     tail: Cell<u32>,
     side_chain: Cell<bool>,
+    note_ports: Cell<u32>,
     names: Vec<String>,
     edits: RefCell<rtrb::Producer<(u32, f64)>>,
     stopped: RefCell<rtrb::Consumer<Layout>>,
@@ -186,6 +187,7 @@ fn create(
         latency: Cell::default(),
         tail: Cell::default(),
         side_chain: Cell::default(),
+        note_ports: Cell::default(),
         names: vec![],
         edits: RefCell::new(edits),
         stopped: RefCell::new(stopped),
@@ -255,6 +257,7 @@ impl Main {
         }
         self.requests().active.store(true, Release);
         self.side_chain.set(layout.side_chain());
+        self.note_ports.set(layout.note_ports());
         self.read_timing();
         Ok(layout)
     }
@@ -362,6 +365,9 @@ impl Hosted for Main {
     }
     fn has_side_chain(&self) -> bool {
         self.side_chain.get()
+    }
+    fn note_ports(&self) -> u32 {
+        self.note_ports.get()
     }
     fn output_names(&self) -> &[String] {
         &self.names

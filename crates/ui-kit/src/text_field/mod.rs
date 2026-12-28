@@ -4,7 +4,7 @@
 use std::{ops::Range, time::Duration};
 
 use gpui::{
-    App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementInputHandler,
+    App, Bounds, BoxShadow, ClipboardItem, ContentMask, Context, CursorStyle, ElementInputHandler,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, Global, KeyBinding, KeyDownEvent,
     Modifiers, MouseButton, MouseDownEvent, Pixels, Point, Render, ShapedLine, SharedString, Task,
     TextAlign, TextStyle, UTF16Selection, Window, actions, canvas, div, fill, point, prelude::*,
@@ -39,7 +39,7 @@ fn install_commands(cx: &mut App) {
     // actual editor. Bindings run before even a dialog's capture_key_down.
     let field = Some("EditingText");
     let composing = Some("Composing");
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_os = "linux"))]
     cx.bind_keys([
         KeyBinding::new("cmd-x", Cut, field),
         KeyBinding::new("cmd-c", Copy, field),
@@ -167,8 +167,11 @@ pub struct TextField {
     /// The text was refused.
     pub is_wrong: bool,
     masked: bool,
+    /// Whoever shows it draws the box around it, and chooses the size and colour of the text.
+    is_bare: bool,
     /// Keep readable text, such as an invitation, out of diagnostic dumps.
     sensitive: bool,
+    tall: Option<f32>,
 }
 
 #[derive(Clone)]
@@ -204,7 +207,9 @@ impl TextField {
             caret_visible: true,
             is_wrong: false,
             masked: false,
+            is_bare: false,
             sensitive: false,
+            tall: None,
         }
     }
 
@@ -216,6 +221,16 @@ impl TextField {
         }
     }
 
+    /// Without a box of its own. It is as high as what it is in.
+    pub fn bare(mut self) -> Self {
+        self.is_bare = true;
+        self
+    }
+
+    pub fn set_placeholder(&mut self, text: impl Into<SharedString>) {
+        self.placeholder = text.into();
+    }
+
     pub fn set_masked(&mut self, masked: bool) {
         self.masked = masked;
     }
@@ -224,8 +239,18 @@ impl TextField {
         self.sensitive = sensitive;
     }
 
+    /// For a field that a window is about, and not one among many settings.
+    pub fn set_tall(&mut self, height: f32) {
+        self.tall = Some(height);
+    }
+
     pub fn is_sensitive(&self) -> bool {
         self.masked || self.sensitive
+    }
+
+    /// The input method is still at work, and the keys are for it.
+    pub fn is_composing(&self) -> bool {
+        self.marked.is_some()
     }
 
     pub fn text(&self) -> &str {
@@ -612,14 +637,19 @@ impl Layout {
 impl TextField {
     fn layout(&self, bounds: Bounds<Pixels>, mut style: TextStyle, window: &Window) -> Layout {
         let focused = self.focus.is_focused(window);
+        if !self.is_bare {
+            style.color = theme::text();
+        }
         let text = if self.text().is_empty() {
-            style.color = theme::text_dim();
+            style.color = match self.is_bare {
+                true => gpui::rgb(0xafb3b5).into(),
+                false => theme::text_dim(),
+            };
             self.placeholder.clone()
         } else if self.masked {
             // Keep byte offsets identical for selection and scrolling.
             "*".repeat(self.text().len()).into()
         } else {
-            style.color = theme::text();
             self.text().to_owned().into()
         };
         let size = style.font_size.to_pixels(window.rem_size());
@@ -739,15 +769,27 @@ impl Render for TextField {
             .cursor(CursorStyle::IBeam)
             .w_full()
             .min_w_0()
-            .h(px(26.))
-            .px_2()
+            .h_full()
             .flex()
             .items_center()
             .overflow_hidden()
-            .rounded_md()
-            .bg(theme::window())
-            .border_1()
-            .border_color(border)
+            .when(!self.is_bare, |field| {
+                field
+                    .h(px(26.))
+                    .px_2()
+                    .rounded_md()
+                    .bg(theme::window())
+                    .border_1()
+                    .border_color(border)
+            })
+            .when_some(self.tall, |div, height| {
+                let glow = BoxShadow::new(px(0.), px(0.), border.opacity(0.15));
+                div.h(px(height))
+                    .px(px(10.))
+                    .rounded(px(7.))
+                    .bg(theme::lcd())
+                    .when(focused, |div| div.shadow(vec![glow.spread_radius(px(2.))]))
+            })
             .on_action(|_: &ConsumeKey, _, _| {})
             .on_action(
                 cx.listener(|this, _: &EndComposition, window, cx| this.unmark_text(window, cx)),

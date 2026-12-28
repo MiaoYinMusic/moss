@@ -66,8 +66,14 @@ impl Editor {
     pub fn can_undo_partly(&mut self, ids: &[ChangeId], agent: crate::Agent, task: u64) -> bool {
         self.set_agent(Some(agent));
         let by = UndoBy::Agent(&[task]);
-        let rest = (self.selected(ids, by))
-            .and_then(|(ids, label)| self.what_stays(&ids, &label, by, Some(TRIALS)));
+        let rest = (self.selected(ids, by)).and_then(|(ids, label)| match self.apart(&ids) {
+            Some(apart) => {
+                let ids = self.there(&apart, &ids);
+                let mut copy = self.taken_apart(&apart);
+                copy.what_stays(&ids, &label, by, Some(TRIALS))
+            }
+            None => self.what_stays(&ids, &label, by, Some(TRIALS)),
+        });
         self.set_agent(None);
         rest.is_ok()
     }
@@ -78,6 +84,11 @@ impl Editor {
         by: UndoBy,
         check: impl FnOnce(&Project) -> Result<(), EditError>,
     ) -> Result<LeftOut, EditError> {
+        if let Some(apart) = self.apart(ids) {
+            let there = self.there(&apart, ids);
+            let undo = |copy: &mut Self| copy.undo_partly(&there, by, unchecked);
+            return self.undo_apart(&apart, undo, check);
+        }
         let (ids, label) = self.selected(ids, by)?;
         let (keep, mut left) = self.what_stays(&ids, &label, by, None)?;
         let label = match left.is_empty() {
@@ -156,6 +167,60 @@ impl Editor {
         }
     }
 
+    /// A region cannot go back without the rides that it took along. Each action of a
+    /// request is looked at alone: another one may have written automation on that track.
+    fn rides_with_regions(&self, step: &Step) -> Vec<(ObjectId, Automated)> {
+        let change = &step.change;
+        let rides: HashSet<_> = change
+            .mix_edits()
+            .filter_map(|edit| match edit {
+                crate::change::MixEdit::Ride(of, _) => Some(of),
+                _ => None,
+            })
+            .collect();
+        if rides.is_empty() {
+            return Vec::new();
+        }
+        let track_of = |value: &Value| match value {
+            Value::Placement(placement) => Some(placement.track),
+            _ => None,
+        };
+        let before = change.writes.iter().zip(&step.before);
+        let mut was_on: HashMap<_, _> = before
+            .filter_map(|(w, before)| Some((w.object, track_of(&before.as_ref()?.value)?)))
+            .collect();
+        let actions = change.actions();
+        let mut parts: Vec<Vec<_>> = { actions.iter() }
+            .map(|action| action.writes(change).collect())
+            .collect();
+        if parts.is_empty() {
+            parts.push(change.writes.iter().collect());
+        }
+        let mut found = Vec::new();
+        for part in parts {
+            let mut moved = BTreeMap::<_, BTreeSet<_>>::new();
+            for w in &part {
+                if let Some(Birth::Point { of, .. }) = self.birth(w.object)
+                    && rides.contains(of)
+                    && let Some(track) = self.project.track_of(*of)
+                {
+                    moved.entry(track).or_default().insert(*of);
+                }
+            }
+            for w in part {
+                let Some(track) = track_of(&w.value) else {
+                    continue;
+                };
+                for track in [Some(track), was_on.insert(w.object, track)] {
+                    let rides = track.and_then(|track| moved.get(&track));
+                    let rides = rides.into_iter().flatten();
+                    found.extend(rides.map(|of| (w.object, *of)));
+                }
+            }
+        }
+        found
+    }
+
     /// The objects that some changes wrote to, by what would be cut in half if only one
     /// of them was undone.
     fn parts_of(&self, ids: &[ChangeId]) -> Vec<Vec<(ObjectId, Field)>> {
@@ -230,6 +295,19 @@ impl Editor {
                 }
             }
         }
+        for step in &steps {
+            // A redo does not know the rides of the steps that it does again.
+            let again = match step.change.kind {
+                ChangeKind::Redo(undo) => self.history.undone_by(undo),
+                _ => &[],
+            };
+            let again = again.iter().filter_map(|id| self.history.step(*id));
+            for step in again.chain([*step]) {
+                for (region, ride) in self.rides_with_regions(step) {
+                    links.join(Object(region), Curve(ride));
+                }
+            }
+        }
 
         // Both halves of a split play one source, also if one of them got its own since.
         // A flattened folder becomes regions that play its takes.
@@ -251,8 +329,8 @@ impl Editor {
                     .map(|members| &members.takes);
                 for take in takes.into_iter().flatten() {
                     let record = self.document.record(take.0);
-                    if let Some(source) = record.and_then(|r| r.object(Field::SOURCE)) {
-                        links.join(Object(folder.0), Object(source));
+                    if let Some(source) = record.and_then(source_of_take) {
+                        links.join(Object(folder.0), Object(source.0));
                     }
                 }
             }

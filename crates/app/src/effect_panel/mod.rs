@@ -84,16 +84,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use gpui::{
-    App, Bounds, Context, CursorStyle, Div, Entity, EventEmitter, Hsla, MouseButton,
+    App, Bounds, Context, CursorStyle, Div, Entity, EventEmitter, Hsla, KeyDownEvent, MouseButton,
     MouseDownEvent, Pixels, Point, Size, StyleRefinement, Window, canvas, div, point, prelude::*,
     px, size,
 };
 use moss_effects::{Effect, Meters, Parameter};
 
+use crate::project_window::layout::BELOW_TITLE_ROW;
 use crate::{widgets, widgets::theme};
 use paint::Monitor;
 use spectrum::Spectrum;
 use widgets::parameters::{Edit, Parameters, area, centered};
+use widgets::{Menus, inside};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PanelData {
@@ -113,6 +115,7 @@ pub struct PanelData {
 #[derive(Clone, Debug, PartialEq)]
 pub enum PanelEvent {
     DropSamples(gpui::ExternalPaths),
+    DropFile(crate::timeline::files::MovingFile),
     Preset(u128, usize),
     Chord(u128, u8, Vec<u8>),
     Play(u128, u8, bool),
@@ -267,6 +270,39 @@ impl Panels {
         self.get(slot).is_some()
     }
 
+    /// Whether the presets of a panel are open, or the list of a parameter.
+    pub fn has_menu(&self, cx: &App) -> bool {
+        let mut panels = self.stack.iter().map(|f| f.panel.read(cx));
+        panels.any(|p| p.has_menu(cx) || p.parameters.read(cx).has_menu())
+    }
+
+    /// Returns false if none is. Then the key is for somebody else.
+    pub fn menu_key(&self, event: &KeyDownEvent, window: &mut Window, cx: &mut App) -> bool {
+        let mut panels = self.stack.iter().rev().map(|f| &f.panel);
+        panels.any(|panel| {
+            panel.update(cx, |p, cx| {
+                p.menu_key(event, window, cx)
+                    || p.parameters.update(cx, |p, cx| p.menu_key(event, cx))
+            })
+        })
+    }
+
+    /// The same samples can be in the other song.
+    pub fn song_changed(&self, cx: &mut App) {
+        for f in &self.stack {
+            f.panel.update(cx, |p, cx| p.stop_waiting(cx));
+        }
+    }
+
+    pub fn close_menus(&self, window: &mut Window, cx: &mut App) {
+        for f in &self.stack {
+            f.panel.update(cx, |p, cx| {
+                p.close_menu(window, cx);
+                p.parameters.update(cx, |p, cx| p.close_menu(cx));
+            });
+        }
+    }
+
     /// In stacking order, with the front panel last.
     pub fn slots(&self) -> Vec<u128> {
         self.stack.iter().map(|f| f.slot).collect()
@@ -363,14 +399,12 @@ fn dimensions(effect: Face) -> Size<Pixels> {
     size(px(w), px(h))
 }
 
-fn inside(at: Pos, panel: Size<Pixels>, window: Size<Pixels>) -> Pos {
-    point(
-        at.x.min(window.width - panel.width).max(px(0.)),
-        at.y.min(window.height - panel.height).max(px(0.)),
-    )
-}
-
 const TITLE: f32 = 34.;
+
+/// Below the title of the window. A panel that is higher scrolls.
+fn room(window: &Window) -> Pixels {
+    window.viewport_size().height - px(BELOW_TITLE_ROW)
+}
 
 impl Render for Panels {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -392,7 +426,7 @@ impl Render for Panels {
                 .left(at.x)
                 .top(at.y)
                 .w(extent.width)
-                .h(extent.height.min(viewport.height))
+                .h(extent.height.min(room(window)))
                 .id(format!("effect-{slot}"))
                 .debug_selector(move || format!("effect-{slot}"))
                 .rounded(px(10.))
@@ -417,15 +451,21 @@ impl Render for Panels {
                 .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
                 .on_scroll(|_, _, cx| cx.stop_propagation());
             let frame = frame.when(f.effect == Face::Instrument(Instrument::Sampler), |frame| {
-                frame.on_drop(cx.listener(|_, files: &gpui::ExternalPaths, _, cx| {
-                    cx.emit(PanelEvent::DropSamples(files.clone()))
-                }))
+                frame
+                    .on_drop(cx.listener(|_, files: &gpui::ExternalPaths, _, cx| {
+                        cx.emit(PanelEvent::DropSamples(files.clone()))
+                    }))
+                    .on_drop(
+                        cx.listener(|_, file: &crate::timeline::files::MovingFile, _, cx| {
+                            cx.emit(PanelEvent::DropFile(file.clone()))
+                        }),
+                    )
             });
             // Keep live displays in a sibling cache unless they must scroll with the controls.
             let full = StyleRefinement::default().size_full();
             layer = layer.child(
                 frame
-                    .when(extent.height <= viewport.height, |d| {
+                    .when(extent.height <= room(window), |d| {
                         d.child(f.panel.read(cx).displays())
                     })
                     .child(f.panel.clone().cached(full)),

@@ -7,27 +7,30 @@ use crate::{
     short_ids::Thing,
 };
 use moss_project_model::{ClipId, SlotId, TrackId, TrackKind};
-use moss_project_session::{AgentEdit, FileImport, GainMethod, GainProcess, GainTarget};
+use moss_project_session::{AgentEdit, FileImport, GainMethod, GainProcess, GainTarget, Joined};
 use moss_project_session::{
     BounceRange, BounceSource, ExportOptions, FilesPerBounce, Format, InPlaceOptions, JobId, Late,
-    Session, SourceAction,
+    SavingTemplate, Session, SessionError, SourceAction, Template,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+mod freezing;
 mod measure;
 mod meter;
+use freezing::Freezing;
 use measure::Measure;
 
 pub(crate) const ACTIONS: &[Action] = &[
+    action::<Capture>("capture_midi", "Regions", "{}"),
     action::<Slice>("slice_region", "Sampler", r#"{"region":"r3","at":"hits"}"#),
     action::<Normalize>(
         "normalize_regions",
         "Regions",
-        r#"{"regions":"r3","peak_dbfs":-3}"#,
+        r#"{"regions":"r3","true_peak_dbtp":-3}"#,
     ),
     action::<Audio>(
         "import_audio",
@@ -45,15 +48,23 @@ pub(crate) const ACTIONS: &[Action] = &[
         r#"{"regions":"r3","name":"Printed"}"#,
     ),
     action::<Export>("export", "Files", r#"{"from":"1","to":"2"}"#),
+    action::<SaveTemplate>("save_template", "Files", r#"{"name":"Rock"}"#),
     action::<Measure>("measure", "Files", r#"{"from":"1","to":"2"}"#),
 ];
 pub(crate) enum Local {
     Solo { on: bool, linked: bool },
     Arm { on: bool, linked: bool },
     Inputs(moss_project_model::InputChannels),
+    Monitor(bool),
 }
 
 impl Local {
+    /// These prepare a recording. They can also be the end of a request, because a failure
+    /// leaves the edits before them as they are.
+    pub fn may_follow_edits(&self) -> bool {
+        !matches!(self, Self::Solo { .. })
+    }
+
     pub fn apply(
         self,
         s: &mut Session,
@@ -84,13 +95,14 @@ impl Local {
                 result
             }
             Self::Inputs(input) => s.set_track_inputs(tracks, input),
+            Self::Monitor(on) => s.monitor_tracks(tracks, on),
         }
         .map_err(|e| {
             let ids = tracks
                 .iter()
                 .map(|&id| names.of(Thing::Track(id)))
                 .collect::<Vec<_>>();
-            Problem::new(format!("{} — {e}", ids.join(", ")))
+            refused(e, &format!("{} — ", ids.join(", ")))
         })?;
         let after = armed(s);
         report["tracks"] = tracks
@@ -105,6 +117,7 @@ impl Local {
                     let input = s.track_input(id);
                     state["first"] = json!(input.first + 1);
                     state["stereo"] = json!(input.stereo);
+                    state["monitoring"] = json!(s.track_state(id).monitoring);
                 }
                 state
             })
@@ -126,10 +139,30 @@ pub(crate) enum Work {
     Levels(ClipId, std::ops::Range<i64>),
     Parameters(SlotId, Vec<(u32, f64)>),
     TakeOver(Vec<SlotId>),
+    Capture,
+    Freeze(Vec<TrackId>),
+    Unfreeze(Vec<TrackId>),
     Local(Vec<TrackId>, Local),
+    Join { ids: Vec<ClipId>, flatten: bool },
     Place(BounceSource, InPlaceOptions, bool),
     Export(Option<BounceSource>, BounceRange, bool),
     Measure(Box<measure::Plan>),
+    Template(String, bool),
+}
+
+/// Capture as Recording. Keep what the person played on a MIDI keyboard or with
+/// Musical Typing during the latest playback, even after stopping. Starting playback
+/// or moving the playhead during playback clears the previous performance. Returns
+/// the region IDs in regions. Fails if nothing new was played. Send alone.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Capture {}
+
+impl Act for Capture {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
+        *s.work = Some(Work::Capture);
+        Ok(json!({}))
+    }
 }
 
 /// Import audio at a song position. Give path with an optional track, or paths
@@ -257,23 +290,25 @@ enum Group {
     PerTrack,
     Individually,
 }
-/// Replace region gains by peak in dBFS or integrated loudness in LUFS.
+/// Replace region gains by true peak in dBTP or integrated loudness in LUFS.
 /// Choose one target. The default group "all" gives every region the same gain,
 /// replacing the previous balance. Send alone and poll job.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Normalize {
     regions: Regions,
-    peak_dbfs: Option<f64>,
+    true_peak_dbtp: Option<f64>,
     loudness_lufs: Option<f64>,
     group: Option<Group>,
 }
 impl Act for Normalize {
     fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
-        let (method, level) = match (self.peak_dbfs, self.loudness_lufs) {
+        let (method, level) = match (self.true_peak_dbtp, self.loudness_lufs) {
             (Some(v), None) => (GainMethod::Peak, v),
             (None, Some(v)) => (GainMethod::Loudness, v),
-            _ => return Err(Problem::new("Give either peak_dbfs or loudness_lufs.")),
+            _ => {
+                return Err(Problem::new("Give either true_peak_dbtp or loudness_lufs."));
+            }
         };
         let process = match self.group.unwrap_or(Group::All) {
             Group::All => GainProcess::AllEqually,
@@ -434,6 +469,56 @@ impl Act for Export {
     }
 }
 
+/// Save the project as it is now as a template, which a person can begin new projects with.
+/// It has no history. The project does not change. Send alone and poll job.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SaveTemplate {
+    /// Shown in File > New from Template. Not a path.
+    name: String,
+    /// Replace a template of this name. Default false. Nobody can undo that.
+    #[serde(default)]
+    replace: bool,
+}
+impl Act for SaveTemplate {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
+        // Only the session knows where they are.
+        let name = Template::named(Path::new(""), &self.name)?.name;
+        *s.work = Some(Work::Template(name, self.replace));
+        Ok(json!({"queued":true}))
+    }
+}
+
+/// What the session says about the targets that `prefix` names.
+fn refused(error: SessionError, prefix: &str) -> Problem {
+    let why = Problem::from(error);
+    Problem {
+        text: format!("{prefix}{}", why.text),
+        ..why
+    }
+}
+
+fn save_template(s: &mut Session, name: &str, replace: bool) -> Result<SavingTemplate, Problem> {
+    let mut template = s.template(name)?;
+    if let Some(old) = template.existing() {
+        if !replace {
+            return Err(Problem::new(format!(
+                r#"There is already a template named “{}”. Choose another name, or ask the person and set "replace":true."#,
+                old.name
+            )));
+        }
+        template = old;
+    }
+    let copy = s.copy_for(&template)?;
+    match copy.missing() {
+        0 => Ok(SavingTemplate::start(copy, replace)),
+        files => Err(Problem::new(format!(
+            "Files of the others have not arrived yet ({files}). \
+             Wait until everything is here, and save the template then."
+        ))),
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Jobs {
     next: u64,
@@ -441,12 +526,16 @@ pub(crate) struct Jobs {
     microphone_denied: Option<&'static str>,
     finished: std::collections::VecDeque<(u64, Value)>,
     pending: BTreeMap<u64, Pending>,
+    /// Who has saved which templates, for the window.
+    templates: Vec<(String, String)>,
 }
 enum Pending {
+    Template(SavingTemplate),
     Plugin(std::rc::Rc<std::cell::RefCell<Value>>),
     Sample(Box<FileImport>, SlotId, u64),
     Import(Box<FileImport>, u64, Option<TrackId>),
     Cancelled,
+    Freezing(Freezing),
     Levels(JobId, Option<u64>, String),
     Rendering(
         JobId,
@@ -646,7 +735,9 @@ impl Jobs {
         report: &mut Value,
     ) -> Result<Option<u64>, Problem> {
         let owner = (s.editor().me(), by.agent.name.clone());
-        if self.pending.len() >= 32 && !matches!(work, Work::Local(..) | Work::Parameters(..)) {
+        if self.pending.len() >= 32
+            && !matches!(work, Work::Local(..) | Work::Parameters(..) | Work::Capture)
+        {
             return Err(Problem::new(
                 "Wait for a job to finish before starting another.",
             ));
@@ -655,7 +746,9 @@ impl Jobs {
         let mut place = None;
         let targets = match &work {
             Work::Slice(id, ..) | Work::Levels(id, _) => vec![Thing::Region(*id)],
-            Work::Normalize(ids, _) => ids.iter().copied().map(Thing::Region).collect(),
+            Work::Normalize(ids, _) | Work::Join { ids, .. } => {
+                ids.iter().copied().map(Thing::Region).collect()
+            }
             Work::Place(src, ..) | Work::Export(Some(src), ..) => match src {
                 BounceSource::Tracks(ids) => ids.iter().copied().map(Thing::Track).collect(),
                 BounceSource::Regions(ids) => ids.iter().copied().map(Thing::Region).collect(),
@@ -720,34 +813,31 @@ impl Jobs {
         };
         let job = match work {
             Work::Local(tracks, action) => {
-                if let Local::Arm { on: true, linked } = action
-                    && let Some(reason) = self.microphone_denied
-                {
-                    let inputs = s
-                        .recording_inputs(&tracks, tracks[0], linked)
-                        .map_err(|e| Problem::new(e.to_string()))?;
-                    if !inputs.is_empty() {
-                        return Err(Problem::new(format!(
-                            "{} — {reason}",
-                            inputs
-                                .into_iter()
-                                .map(|id| names.of(Thing::Track(id)))
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        )));
-                    }
-                }
-                action.apply(s, &tracks, names, report)?;
+                self.prepare(s, &tracks, action, names, report)?;
                 return Ok(None);
             }
             Work::Parameters(id, values) => {
-                s.set_plugin_parameters_for(id, &values, by)
-                    .map_err(|e| Problem::new(e.to_string()))?;
+                s.set_plugin_parameters_for(id, &values, by)?;
                 return Ok(None);
             }
             Work::TakeOver(slots) => {
-                s.take_over_plugins_for(&slots, Some(by))
-                    .map_err(|e| Problem::new(e.to_string()))?;
+                s.take_over_plugins_for(&slots, Some(by))?;
+                return Ok(None);
+            }
+            Work::Freeze(tracks) => {
+                let freezing = Freezing::start(s, &tracks, names)?;
+                return Ok(self.queue(owner, Pending::Freezing(freezing)));
+            }
+            Work::Unfreeze(tracks) => {
+                freezing::unfreeze(s, &tracks, names, report)?;
+                return Ok(None);
+            }
+            Work::Capture => {
+                let regions = s.capture_midi_for(Some(by))?;
+                report["regions"] = regions
+                    .into_iter()
+                    .map(|id| names.of(Thing::Region(id)))
+                    .collect();
                 return Ok(None);
             }
             Work::Slice(clip, at, _) => {
@@ -771,8 +861,32 @@ impl Jobs {
             Work::Normalize(ids, target) => {
                 let id = s
                     .normalize_regions_for(&ids, target, Some(by))
-                    .map_err(|e| Problem::new(format!("{prefix}{e}")))?;
+                    .map_err(|e| refused(e, &prefix))?;
                 return Ok(self.queue(owner, Pending::Levels(id, Some(step), prefix)));
+            }
+            Work::Join { ids, flatten } => {
+                let joined = if flatten {
+                    s.flatten_and_merge(&ids, Some(by))
+                } else {
+                    s.join_regions(&ids, Some(by))
+                };
+                match joined {
+                    Ok(Joined::Now(regions)) => {
+                        if let Some(fields) = report.as_object_mut() {
+                            fields.remove("queued");
+                        }
+                        report["regions"] = regions
+                            .into_iter()
+                            .map(|id| json!(names.of(Thing::Region(id))))
+                            .collect();
+                        return Ok(None);
+                    }
+                    Ok(Joined::Later(id)) => {
+                        place = Some(step);
+                        Ok(id)
+                    }
+                    Err(e) => Err(e),
+                }
             }
             Work::Place(src, options, _) => {
                 place = Some(step);
@@ -795,6 +909,10 @@ impl Jobs {
                 }
                 result
             }
+            Work::Template(name, replace) => {
+                let saving = save_template(s, &name, replace)?;
+                return Ok(self.queue(owner, Pending::Template(saving)));
+            }
             Work::Measure(mut plan) => {
                 if plan.tracks.contains(&TrackId::OUTPUT) && solo() {
                     plan.remarks
@@ -806,7 +924,7 @@ impl Jobs {
                 })
             }
         }
-        .map_err(|e| Problem::new(format!("{prefix}{e}")))?;
+        .map_err(|e| refused(e, &prefix))?;
         if let Some(late) = late {
             s.set_late(job, late);
         }
@@ -815,6 +933,31 @@ impl Jobs {
             Pending::Rendering(job, measurements, place, prefix, notes),
         ))
     }
+
+    /// Sets only what belongs to this Mac.
+    pub fn prepare(
+        &self,
+        s: &mut Session,
+        tracks: &[TrackId],
+        action: Local,
+        names: &mut crate::short_ids::ShortIds,
+        report: &mut Value,
+    ) -> Result<(), Problem> {
+        if let Some(reason) = self.microphone_denied {
+            let inputs = match action {
+                Local::Arm { on: true, linked } => s.recording_inputs(tracks, tracks[0], linked)?,
+                Local::Monitor(true) => tracks.to_vec(),
+                _ => Vec::new(),
+            };
+            if !inputs.is_empty() {
+                let ids = (inputs.into_iter()).map(|id| names.of(Thing::Track(id)));
+                let ids = ids.collect::<Vec<_>>().join(", ");
+                return Err(Problem::new(format!("{ids} — {reason}")));
+            }
+        }
+        action.apply(s, tracks, names, report)
+    }
+
     fn queue(
         &mut self,
         owner: (moss_project_model::PersonId, String),
@@ -908,6 +1051,11 @@ impl crate::SharedRunnerState {
         }
     }
 
+    /// The agents and the templates that they have saved since the last call.
+    pub fn take_saved_templates(&self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.jobs.borrow_mut().templates)
+    }
+
     pub fn cancel_jobs(&self, s: &mut Session, agent: Option<&str>) {
         let mut jobs = self.jobs.borrow_mut();
         let pending: Vec<_> = jobs
@@ -975,6 +1123,26 @@ impl Jobs {
                 Ok(reply)
             }
             Pending::Cancelled => Ok(done(Err("Cancelled".into()))),
+            Pending::Freezing(mut freezing) => {
+                let Some(result) = freezing.poll(s, names) else {
+                    let progress = freezing.progress(s);
+                    self.pending.insert(number, Pending::Freezing(freezing));
+                    return Ok(running(progress));
+                };
+                Ok(done(result))
+            }
+            Pending::Template(saving) => {
+                let Some(result) = saving.poll() else {
+                    self.pending.insert(number, Pending::Template(saving));
+                    return Ok(running(None));
+                };
+                let saved = result.map(|template| {
+                    let agent = self.owners[&number].1.clone();
+                    self.templates.push((agent, template.name.clone()));
+                    json!({"template":template.name})
+                });
+                Ok(done(saved.map_err(|e| e.to_string())))
+            }
             Pending::Sample(task, slot, step) => {
                 let Some(result) = task.poll_zone(s, slot) else {
                     let progress = task.progress();
@@ -1065,12 +1233,17 @@ impl Jobs {
                 )))
             }
             Pending::Rendering(id, measurements, step, prefix, notes) => {
-                if let Some((_, job)) = s.bounce_jobs().find(|(other, _)| *other == id) {
+                let progress = s
+                    .bounce_jobs()
+                    .find(|(other, _)| *other == id)
+                    .map(|(_, job)| job.fraction)
+                    .or_else(|| s.join_progress(id).map(Some));
+                if let Some(fraction) = progress {
                     self.pending.insert(
                         number,
                         Pending::Rendering(id, measurements, step, prefix, notes),
                     );
-                    return Ok(running(job.fraction));
+                    return Ok(running(fraction));
                 }
                 let result = s.take_finished_job(id).ok_or_else(|| {
                     Problem::new("the session result has already been collected. Poll Desk before take_finished")
@@ -1131,7 +1304,9 @@ impl Jobs {
                 self.pending.insert(number, Pending::Cancelled);
                 true
             }
-            Some(Pending::Cancelled) => false,
+            // It is there in a moment.
+            Some(Pending::Cancelled | Pending::Template(_)) => false,
+            Some(Pending::Freezing(freezing)) => freezing.cancel(s),
             Some(Pending::Levels(id, ..) | Pending::Rendering(id, ..)) => s.cancel(*id),
             None => false,
         }

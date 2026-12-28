@@ -22,7 +22,7 @@ We call these scripts stories. A story’s name is its filename without the exte
 
 Find logs in `target/test-all/name.log` and screenshots and bounces in `target/test-all/name/`. Rerunning a check clears its previous output. If you set `CARGO_TARGET_DIR`, the runner uses that directory in place of `target`.
 
-For repeatable runs, the runner ignores `MOSS_*` variables left over from manual tests except `MOSS_DRIVE_TIMEOUT` (seconds per story, default 300). It builds a release binary before running stories. If the build fails, it skips the stories.
+For repeatable runs, the runner ignores `MOSS_*` variables left over from manual tests except `MOSS_DRIVE_TIMEOUT` (seconds per story, default 300) and `MOSS_DRIVE_LANGUAGE` ([below](#texts-in-other-languages)). It builds a release binary before running stories. If the build fails, it skips the stories.
 
 Interrupting the runner stops the current check too. Each check and build has a one-hour limit. Inspect screenshots and any state the story does not check.
 
@@ -41,7 +41,7 @@ The script file must exist but can be empty. The launcher builds in release mode
 
 Both launchers time out after 300 seconds by default. They allow up to 30 more seconds for cleanup, kill any remaining child processes and return 124. Set `MOSS_DRIVE_TIMEOUT=600` to change the limit. Set `MOSS_DRIVE_BUILD=0` to skip rebuilding, for example when starting two copies together. `run-one-window.sh` also takes `MOSS_DRIVE_VISIBLE=1` and `MOSS_DRIVE_STRICT=0`.
 
-You can also run `target/release/moss --mute --drive a.txt --drive-hidden --drive-strict` directly. Omit `--drive-hidden` for a real window.
+You can also run `target/release/moss --mute --drive a.txt --drive-hidden --drive-strict` directly. Omit `--drive-hidden` for a real window. A driven Moss speaks English, whatever the computer and its profile say. `--language zh-Hans` starts it in Chinese, and `--language settings` in the language that its profile names. `--language test` puts invisible marks around each text that was looked up, and `--language long` makes these texts 40% longer. Released versions of Moss do not have this option.
 
 Direct runs use a temporary profile unless you set `--profile` or `MOSS_DRIVE_SETTINGS`. New projects default to `Projects/` inside that profile, leaving `~/Music` alone.
 
@@ -54,6 +54,21 @@ Scripted Moss never opens the microphone. Its 8 inputs record silence until `mic
 Hidden mode uses no audio device. Moss renders offline in step with the clock. If the computer stalls, Moss catches up block by block, sound and microphone together, so a slow computer does not split a recording. With `MOSS_DRIVE_VISIBLE=1` Moss plays through the real device and a stall can interrupt the recording.
 
 Hidden mode creates no plug-in windows. `state` still reports `window open`. With `MOSS_TEST_HIDDEN_EDITOR=1`, Audio Units do create their editor, but it stays offscreen.
+
+## Texts in other languages
+
+```sh
+MOSS_DRIVE_LANGUAGE=test scripts/test-all.sh stories
+```
+
+Both launchers start Moss with this `--language`. With `test`, stories run as in English, because the driver takes the marks off before a script sees a text, an ID, a menu or a window title. When a hidden Moss quits, it does two things:
+
+- It fails if marks have reached a place that must stay English. These are IDs, text fields, the project, names proposed for new files, answers to agents and all files in the output directory. `stderr.log` names each place and text.
+- It lists every text that the window showed without marks in `unmarked.txt`, also English values inside a marked sentence. Names of files, plug-ins and people belong there. Anything else has not been marked in the code or has no translation yet. The list alone does not fail a story. But if one of its texts has a translation, the look-up was forgotten. Then the story fails, and `stderr.log` names the text. Names in the song do not count, even if their track was deleted later, nor does what the story types. Labels of a single letter, such as M and S, are not listed.
+
+With `long`, look at the screenshots for texts that are cut off. This run checks nothing else.
+
+To add a text or a language, see [Languages of the window](../../../crates/ui-kit/languages/README.md).
 
 ## Example
 
@@ -88,20 +103,21 @@ quit
 Use UTF-8 and end each command with a newline. Moss skips blank lines and comments starting with `#`. You can write one line, wait for a reply and **append to the same file**. Moss waits at end of file. It flushes standard output after each reply, either `ok number original-command` or `failed number original-command: reason`. For `type`, the reply shows `type [private]` instead of the text. Numbers start at 1. Strict mode exits with status 1 on the first failure. Otherwise the script continues.
 
 - `windows` lists windows on one line. `window 2` selects by list number. You can also use part of a title, `main`, `settings` or `start`. `window` waits up to 15 seconds for a match. When the current window closes, for example when opening a project from the start window, Moss switches to the new one automatically. It waits up to 15 seconds if none is available.
-- `choose path-or-button` answers the next macOS file dialog or prompt. Put it before or after the command that triggers the dialog. Scripts cannot see these dialogs.
-- `size 1120,620` resizes the content area.
+- `choose path-or-button` answers the next macOS file dialog or prompt. Put it before or after the command that triggers the dialog. Scripts cannot see these dialogs. `stderr.log` has the text of each question.
+- `menu File > New from Template > Rock` chooses a row of the menu bar at the top of the screen, which scripts cannot see. Write each name as it stands there. It fails if the row is gray.
+- `size 1120,620` resizes the content area. `full-screen` goes to full screen and back, only in a visible window.
 - `key cmd-t`, `keydown a` and `keyup a` use GPUI key names. Click a text field first, then use `type some text` to insert the whole string through the input method interface. Use `paste-file file` to paste a file’s contents without showing them in the script or reply. This works only in hidden mode.
 - `drag-file 700,200 loop.wav` holds a file over a place, as a drag from Finder does. `drop-file` lets go of it there, and `exit-file` takes it out of the window again.
 - `pinch target 0.25` zooms in like a trackpad gesture. A negative number zooms out.
 - `project file` writes the complete project model, including what `state` rounds or leaves out.
 - Give `click`, `double`, `right`, `move`, `down` and `up` a target. Use `drag start end [modifiers] [milliseconds]` for a drag (default 160 ms). `scroll target dx dy` uses logical pixels. Modifiers include `cmd-shift`, `alt` and `ctrl`.
 - Targets include coordinates from the window’s top left (`162,250`), IDs (`#play`) and text (`"General"` in Settings). IDs and text target the center. Add an offset as in `#play+3,-2`. `text file` lists registered controls, text, left, top, width and height. Use coordinates for unregistered areas such as the custom timeline. Divide Retina screenshot coordinates by the scale factor. If an ID or text isn’t there yet, Moss looks again on every frame for up to 3 seconds before the command fails.
-- `wait 0.5` waits half a second. `wait-for` and `wait-gone` wait until a control appears or disappears. Give them `"text"`, `#id` or `#id "text"`, then the limit in seconds (default 5). The text only has to be part of the control’s text. With `0` they check once. `wait-state "text" [seconds]` waits until the output of `state` contains the text (default 15 seconds). `wait-state 3 "text"` waits until it occurs three times. `wait-recorded` waits up to 15 seconds for recording, finishing and recovery to end. Check the expected takes or regions separately. `wait-idle` waits up to 5 seconds for keys to finish processing and for windows and controls to match across two successive frames. Check background jobs separately.
+- `wait 0.5` waits half a second. `wait-for` and `wait-gone` wait until a control appears or disappears. Give them `"text"`, `#id` or `#id "text"`, then the limit in seconds (default 5). The text only has to be part of the control’s text. With `0` they check once. `wait-state "text" [seconds]` waits until the output of `state` contains the text (default 15 seconds). `wait-state 3 "text"` waits until it occurs at least three times, and `wait-state 0 "text"` until it is gone. `wait-recorded` waits up to 15 seconds for recording, finishing and recovery to end. Check the expected takes or regions separately. `wait-idle` waits up to 5 seconds for keys to finish processing and for windows and controls to match across two successive frames. Check background jobs separately.
 - `shot file.png` includes the pointer. `state file` writes the current project one line at a time in a fixed format. First come the project name, tempo and time signatures, keys, chords, tempo points, markers, arrangement sections, tracks (buses and main output last), routing, sends, automation curves, plug-ins, built-in effect controls, regions, notes and controllers such as pitch bend and pedal. The `transport` line starts local state. This includes automation modes other than Read (`mode`), selections, audio devices, sharing status, calls (`call` and `caller`), people online, work in progress and recent messages. Only `MOSS_DRIVE_INCLUDE_INVITE=1` includes the invitation. The two-window runner removes it after reading.
 
   For two copies of the same project, only fields marked `here` can differ in the first part.
 - `clock file` writes local monotonic time in nanoseconds, the playhead position in ticks and playback status. `quit` exits directly. Use `key cmd-q` to see any prompts before quitting.
-- To check a narrow panel on its own, run `target/release/moss --mute --show controls --capture controls.png 0`.
+- To check a narrow panel on its own, run `target/release/moss --mute --show controls --capture controls.png 0`. `--show audio` draws Project Audio with an invented file in every state, such as on its way or missing. `audio-open`, `audio-unused` and `audio-small` draw it expanded, filtered and in the smallest window with long names.
 
 ## Two people
 
@@ -113,7 +129,7 @@ scripts/ui-tests/run-two-windows.sh target/mix scripts/ui-tests/mixing.py
 
 The runner builds Moss in release mode and starts two hidden, muted copies. For `regions.py` it also builds the `track_renders` test binary unless you set `MOSS_REGION_OWNER` to its path. Except for `server.py`, which sets up its own connections, the first player (`anna`) saves a copy of the empty demo project and shares it. The second (`ben`) joins locally. Each run creates a new folder inside the output directory and prints its path on the first line. The `anna/` and `ben/` subdirectories each hold settings, commands, logs, screenshots and bounces. Both processes exit on completion or error.
 
-In a story, use `anna.do("key x")` to operate one window, `ben.state()` to read the other player’s local state and `together(first_command, second_command)` to act at the same time. After each step, call `agree()` to wait for matching projects. It ignores `here` and local state from `transport` onward, including `solo`. After 45 seconds it reports any remaining differences.
+In a story, use `anna.do("key x")` to operate one window, `ben.state()` to read the other player’s local state and `together(first_command, second_command)` to act at the same time. After each step, call `agree()` to wait for matching projects. It ignores `here` and local state from `transport` onward, including `solo`. After 45 seconds it reports any remaining differences. If a window does not answer a command for 45 seconds, the runner on a Mac prints what each of its threads was doing.
 
 `expect(text)` also checks that both projects contain the text. After import or recording, `player.files(2)` waits for at least two `file` entries and for every listed file to arrive on that computer. `player.sounds()` waits for all regions to sound up to date.
 
@@ -186,11 +202,17 @@ A computer can stall for half a second at any moment, above all the virtual Macs
 
 ## On GitHub
 
-`.github/workflows/tests.yml` runs `scripts/test-all.sh` for every pull request and every change on `main`, in four parts on four Macs and in one part on Linux. It also packages `Moss.app` with `scripts/bundle.sh` and builds the Linux program. Changes that touch only documents skip these parts, except changes to `README.md`, because the Linux part takes its package list from there. `docs.yml` checks the documents each time.
+Three workflows in `.github/workflows` run `scripts/test-all.sh`. Changes that touch only documents skip them, and `docs.yml` checks the documents and the texts of the window each time.
 
-Open the failed part in the pull request to see the same `PASS` and `FAIL` lines. Its logs and screenshots are under **Artifacts** on the page of the run for 7 days. The workflows have no keys and may only read, because anybody can open a pull request.
+- `tests.yml` tests every pull request and every change on `main` on Linux, where the stories run with `MOSS_DRIVE_LANGUAGE=test`. It also builds the Linux program. It does not skip changes to `README.md`, because it takes its package list from there.
+- `windows.yml` tests the same changes on Windows, in three parts on three machines. There, the tests of the crates have the names `app`, `songs`, `sharing` and `sound`, and there are no stories yet. It leaves out what `scripts/linux-skips.txt` and `scripts/windows-skips.txt` name, and the summary of each part lists these tests.
+- `mac.yml` tests the pull requests of contributors on macOS, in four parts on four Macs, and packages `Moss.app` with `scripts/bundle.sh`. If GitHub has no Mac, a part is cancelled after up to an hour, which says nothing about the change.
 
-The first run after a change to `Cargo.lock` takes about 40 minutes. Later runs use what `main` has built.
+The maintainer’s own pull requests do not wait for GitHub’s Macs. A Mac mini runs the same checks for them, and the stories in a virtual Mac. The pull request shows the result as **Mac mini**. The maintainer starts each of these runs. The Mac mini takes no work from GitHub, because in a public repository anybody could then run code on it.
+
+If a part on GitHub fails, open it in the pull request to see the same `PASS` and `FAIL` lines. Its logs and screenshots are under **Artifacts** on the page of the run for 7 days. For **Mac mini**, the pull request names only the failed checks and stories, and the maintainer has the logs. The workflows have no keys and may only read, because anybody can open a pull request.
+
+The first run after a change to `Cargo.lock` takes about 40 minutes. Later runs use what `main` has built. On macOS, `main` builds only after a change to `Cargo.lock`, `rust-toolchain.toml` or `mac.yml`, or when a maintainer starts `mac.yml` by hand on the **Actions** page.
 
 ## Arranging through MCP
 
@@ -221,9 +243,9 @@ Write one event per line in time order. Give milliseconds from the start, the st
 
 ## Maintaining both languages
 
-Update both editions together. `scripts/test-all.sh docs` runs `python3 scripts/check-docs.py --self-test` followed by `python3 scripts/check-docs.py`.
+Update both editions together. `scripts/test-all.sh docs` runs `python3 scripts/check-docs.py --self-test` followed by `python3 scripts/check-docs.py`. Then it does the same with `scripts/check-words.py`, which looks for texts of the window that are not marked or not translated.
 
-The checker compares files, heading levels, code block languages, table row counts, list item counts and image counts. It checks relative links, anchors, cross-language links, English body text, the action list and document paths in source code. It also checks for paired bold markers within paragraphs and blank lines before headings and code blocks.
+`check-docs.py` compares files, heading levels, code block languages, table row counts, list item counts and image counts. It checks relative links, anchors, cross-language links, English body text, the action list and document paths in source code. It also checks for paired bold markers within paragraphs and blank lines before headings and code blocks.
 
 ## Stories and screenshots
 
@@ -232,24 +254,40 @@ Run one story with `scripts/test-all.sh story-name`. For two-player stories, loo
 | Story | What it checks | Screenshots to inspect |
 | --- | --- | --- |
 | `agent` | MCP message length and errors, default off, denial, approval, cancellation, undo across connections with the same name, arranging, measurement, two bounces and disconnection | anna/agents.png, question.png, connected.png, working.png, clients.png |
+| `alternatives` | Make two alternatives, change over while the song plays, undo in each, rename, delete and restore in the list. Rest on a tab to see its card. Do the same with the tabs, also in a narrow window. Open the song as it was left | new.png, slow.png, main.png, second.png, list.png, rename.png, deleted.png, card.png, tab-menu.png, tab-rename.png, tabs-narrow.png, tabs-more.png, start.png, again.png |
 | `arrangement` | A records and picks takes. B draws a tempo ramp, sets markers and moves sections. Compare exports | ramp.png, moved.png |
+| `audition-takes` | Hold the speaker of a take, from rest and while the song plays. Compare before.txt with after.txt. Try a muted track and a take of notes | from-rest.png, released.png, while-playing.png, comp-again.png, muted.png, notes.png |
 | `au` | Search, the hidden editor and playback of DLSMusicDevice, and reopening its project | search.png, playing.png, reopened.png |
+| `automation-bend` | Bend a fade in and a fade out, with the dot and with ⌃⇧. Add a point on a bent line, move it, copy a bent line and make one straight. The story checks the points and bends itself. Compare low and high tracks | dots.png, bending.png, bent.png, cut.png, copied.png, low.png, high.png |
+| `automation-regions` | Drag, paste and repeat a region with a volume curve under it. Answer the question, have the answer remembered, and move to a track without the send. The story checks the points that go along and the places of the regions itself | question.png, moved.png, pasted.png, remember.png, repeated.png, menu.png, left-behind.png, settings.png |
+| `autopunch` | Punch into a tone with the pretended microphone, stop before the range, start behind it, record held keys, capture what was played before the range and reopen the song. In punched.wav, only seconds 2 to 6 have the new tone | strip.png, inside.png, punched.png, nothing.png, refused.png, notes.png, captured.png, reopened.png |
 | `chain` | Import synthetic kick and bass. Compare bounces with No Output, side-chain compression, solo and Gate | menu.png, compressor.png, solo.png, gate.png |
 | `chords` | Write chords together and check positions after moving sections | chords.png |
 | `everything` | Arrange, correct pitch, choose takes, mix and export with built-in instruments only. Compare wide and narrow windows | arp-1440.png, pitch-1120.png, comp-1120.png, mixer-1440.png, export-1120.png |
 | `export` | Compare track files, edit during a bounce and check that the sound stays the same afterward | dialog.png, bounced.png |
 | `flexpitch` | Synthesize a monophonic melody. Edit pitch and gain together. Test undo, six handles, moves, trims, split and join, correction, MIDI conversion and whole-region transposition. Compare sample by sample | Both editor.png files for selection and handles, anna/menu.png for the context menu, anna/tracks.png for taller tracks and the region inspector |
+| `freeze` | Freeze a track from the menu, refuse a drag, unfreeze from the message, move the region, and freeze again after an undo | frozen.png, menu.png, refused.png, plug-in.png, moved.png, changed.png, again.png |
 | `groups` | A selects a range, creates and renames a group and adds a member while B drags a fader. Check linked region selection and ⇧G, then compare synthetic tones sample by sample | settings.png, membership.png, drag.png, suspended.png |
 | `instruments` | A imports MIDI, opens all three instruments and drags a region to a track header. B edits a filter and adds notes. Both shared.wav files contain sound and match sample by sample | anna/Synth.png, anna/Drums.png, anna/Sampler.png, ben/notes.png |
+| `join` | Record takes, make a comp, flatten and join it, then use Flatten and Merge. Each result is one region “Vocals” with a new file, and Undo returns the parts. Project Audio lists the new file as used and the takes under Unused, and Undo swaps them. At the end, loop the region and join its repetitions from its menu | menu.png, flat.png, joined.png, merged.png, files.png, unused.png, files-small.png, undone.png, looped.png, loops-joined.png |
+| `language-setting` | A chooses Chinese in the settings, starts again, then goes back to English in the same way. The row says that the choice waits for the next start, and the shared project, written out by Moss, stays the same | anna/chosen.png, chinese.png, song-chinese.png, chosen-back.png, ben/row.png |
+| `languages` | A’s window is in Chinese, B’s in English. Both edit in turn, undo and redo, and edit without a connection. Both projects are the same, and each window has the history in its own language. A’s refused undo is explained in Chinese | Both history.png |
 | `loops` | Drag a region edge to loop it while the collaborator pastes repeatedly | handle.png, looped.png, pasted.png |
 | `midifx` | A inserts an arpeggiator and selects a preset. B changes rate and adds notes. Start inside a chord, check middle.txt and compare bounces sample by sample. After applying effects, check timing, length, key and velocity of 16 notes, compare shared.wav and written.wav, then undo | anna/Arpeggiator.png, Chord.png, mixer.png, chain.png, inspector.png, ben/notes.png |
 | `mixing` | Buses, sends, effects, solo and automation curves | eq.png, reverb.png, solo.png, curve.png |
 | `monitor` | Simulate input and check monitoring in the track header, strip and settings | header.png, strip.png, settings.png |
+| `new-track` | Several tracks with a searched instrument, undo, microphones on one computer only, an output that somebody else deletes, both at the cards of an empty song, a dropped file and an agent that prepares a recording | anna/search.png, details.png, microphones.png, no-output.png, empty.png, file.png |
+| `play-together` | Each chooses Together and brings in the other one, and both choose it at the same moment. Space plays for both while the bubble or the help is open. The help changes when somebody leaves. The story checks itself who listens together | ben/alone.png, together.png, invited.png, help-alone.png, anna/brought-in.png, help-together.png, narrow-brought-in.png, narrow-help.png, people.png |
 | `plugins` | Build the guide’s CLAP example, approve, check, insert, replace, reject a bad build and compare exports | agents.png, question.png, plugins.png |
 | `prints` | Only A has the effect. Compare playback and bounces before and after B receives the new sound | older.png, printed.png |
+| `project-audio` | Record cycle passes, count uses, preview an unused file, add and undo, search, expand and drag it into the song | empty.png, files.png, takes.png, copies.png, unused.png, playing.png, added.png, undone.png, search.png, open.png, dragged.png, small.png |
+| `project-menu` | Right-click a project in the start window and its picture, ask before the Trash, move one there and remove a shared one from the list | menu.png, picture.png, forgotten.png |
 | `regions` | Crossfades, curves, reverse, stretch and normalization | cross.png, curve.png, reverse.png, stretch.png, normalize.png |
 | `server` | Local server key validation, joining, calls, muting, reconnection and migration | settings-sharing.png, join.png, call.png, silenced.png, rejoin.png, moved.png |
 | `song` | Only A has the instrument. Import MIDI and check pitch bend, pedal and simultaneous instrument and vocal recording | imported.png, bend.png, playing.png, watching.png |
+| `stack-dialog` | Both cards of Create Track Stack, letters in the name, a name and a color undone in one step, eleven tracks while Musical Typing is open, and Stereo Out among the selected tracks | summing.png, folder.png, named.png, created.png, many.png, refused.png |
 | `stacks` | Creation, nesting, collapse, expansion, mixer and agent actions | dialog.png, nested.png, closed.png, expanded.png, mixer.png, agent.png |
 | `takes` | Recording, take menu, folder overlap, final pass waveform and punch-in | during.png, menu.png, overlap.png, loop.png, punched.png |
+| `templates` | Save a song as a template, replace it, begin projects from the start window, rename it there and ask before the Trash | dialog.png, begun.png, start.png, menu.png, rename.png |
 | `tracks` | Multiple selection, moves, linked faders, routing, record enable and export | selected.png, moved.png, faders.png, routed.png, armed.png, export.png |
+| `zoom` | Zoom with ⌘+ and ⌘−, by dragging in the ruler, and with the Zoom tool in the Tracks area and the Piano Roll, and go back. The story checks the views itself by what a click hits | hint.png, ruler.png, drag.png, zoomed.png, notes-drag.png, notes.png |

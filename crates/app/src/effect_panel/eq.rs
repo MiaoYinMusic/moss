@@ -182,9 +182,9 @@ impl Panel {
         let params = self.parameters.read(cx);
         let mut body = div().absolute().inset_0().child(self.curves.plot());
         for (x, name) in [
-            (17., "Band"),
-            (196., "Frequency"),
-            (339., "Gain / Slope"),
+            (17., t!("Band")),
+            (196., t!("Frequency")),
+            (339., t!("Gain / Slope")),
             (492., "Q"),
         ] {
             body = body.child(
@@ -197,6 +197,7 @@ impl Panel {
         for (i, base) in BANDS.into_iter().enumerate() {
             let on = self.value(base, cx) != 0.;
             let name = Effect::Eq.parameter(base).map_or("", |p| p.group);
+            let name = widgets::words::text("", name);
             let tint = theme::track(i).wave;
             let button = area(11. + 90. * i as f32, 40., 87., 23.)
                 .flex()

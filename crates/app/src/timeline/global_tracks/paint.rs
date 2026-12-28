@@ -54,7 +54,7 @@ pub fn headers(t: &Timeline, p: &mut Painter, cx: &Context<Timeline>) {
             _ => (row.size.height - px(16.0)) / 2.0,
         };
         let origin = row.origin + point(px(14.0), top);
-        p.label(track.name(), origin, row, theme::text_dim());
+        p.label(track.name().look_up(), origin, row, theme::text_dim());
         if let (GlobalTrack::Tempo, Some(lane)) = (track, t.tempo_lane(cx)) {
             for bpm in [lane.low, lane.high] {
                 let text = format!("{bpm:.0}");

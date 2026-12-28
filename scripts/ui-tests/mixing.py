@@ -41,8 +41,8 @@ def compare_bounces():
 
 
 print("Record a 330 Hz tone on Drums")
-both("size 1600,960")
-both("click 303,243")
+both("size 1600,988")
+both("click 303,271")
 anna.do("microphone 330", "key r")
 anna.until("recording true")
 anna.do("wait 7.6", "key space", "wait-recorded", "microphone off", "key enter")
@@ -70,7 +70,7 @@ expect(damping)
 ben.do("drag #knob-11 #knob-11+0,32")
 wet = 'knob "" "Wet" 80 %'
 assert damping in strip(expect(wet), "Bus 1")
-ben.do("move 350,400", "shot reverb.png")
+ben.do("move 350,428", "shot reverb.png")
 both("click #effect-close")
 
 print("2  Turn two EQ bands together")
@@ -81,17 +81,17 @@ together("drag #knob-302 #knob-302+0,-10 500", "drag #knob-402 #knob-402+0,15 50
 bands = ['knob "Band 3" "Gain" 3 dB', 'knob "Band 4" "Gain" −4.5 dB']
 eq = strip(agree(), "Drums")
 assert all(band in eq for band in bands), eq
-anna.do("move 350,400", "shot eq.png")
+anna.do("move 350,428", "shot eq.png")
 both("click #effect-close")
 
 print("3  Ben rides the fader in Touch")
 both("key a")
-menu(ben, "435,277", "Touch")
+menu(ben, "435,305", "Touch")
 ben.do("key enter", "key space")
 ben.until("transport playing true")
 assert 'mode "Drums" Touch' in ben.state()
 assert 'transport playing false' in anna.state()
-ben.do("wait 0.2", "drag 425,252 396,252 750", "wait 0.45", "key space")
+ben.do("wait 0.2", "drag 425,280 396,280 750", "wait 0.45", "key space")
 ride = points(expect('curve "Volume"'))
 assert len(ride) >= 3 and len({p.split(" ", 1)[1] for p in ride}) >= 3, ride
 assert 'mode "Drums"' not in anna.state()
@@ -100,7 +100,7 @@ assert 'mode "Drums" Touch' in ben.state()
 print("4  Add three pairs of points to the same curve")
 # Bar two starts at x=595. A beat is 30 px or 15360 ticks.
 added = []
-for i, (ay, by) in enumerate([(260, 275), (262, 268), (257, 268)]):
+for i, (ay, by) in enumerate([(288, 303), (290, 296), (285, 296)]):
     x = 625 + i * 60
     together(f"double {x},{ay}", f"double {x + 30},{by}")
     curve = points(agree())
@@ -112,7 +112,7 @@ for i, (ay, by) in enumerate([(260, 275), (262, 268), (257, 268)]):
 anna.do("shot curve.png")
 
 print("5  Delete the bus while the send is held, then undo")
-anna.do("right 1176,942", 'wait-for "Delete Track"')
+anna.do("right 1176,970", 'wait-for "Delete Track"')
 x, y = map(int, ben.slot(1, "send-level").split(","))
 ben.do("down #send-level", f"move {x},{y}")
 anna.do('click "Delete Track"')
@@ -189,19 +189,19 @@ assert all(gain in strip(project, "Drums") for gain in bands + [anna_gain, ben_g
 print(f"Drums to {winner}, outputs of buses 2 and 3 {routes(project)}")
 
 print("9  Automation Off is shared, Solo is personal")
-menu(anna, "435,277", "Off for Everybody")
+menu(anna, "435,305", "Off for Everybody")
 off = expect("  automation off")
 assert "  automation off" in strip(off, "Drums") and points(off) == ride + added
 both("text off.txt")
 for player in (anna, ben):
     controls = (player.folder / "off.txt").read_text(encoding="utf8")
     assert re.search(r'^#automation-slot +"Off" +344 ', controls, re.M), player.name
-ben.do("click 303,229", "key s")
+ben.do("click 303,257", "key s")
 assert agree() == off
 assert 'solo "Drums"' in ben.state() and 'solo "' not in anna.state()
 ben.do("shot solo.png", "key s")
 assert 'solo "' not in ben.state() and agree() == off
-menu(anna, "435,277", "Read", "Off for Everybody")
+menu(anna, "435,305", "Read", "Off for Everybody")
 assert agree() == project
 
 print("10  Bounce the whole song on both sides")

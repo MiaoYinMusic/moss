@@ -6,6 +6,12 @@ Group related edits in [one request](actions.md#one-request). Where an action re
 
 ## Write regions
 
+Give `add_audio` a `recording` from [read audio](reading.md#project-audio) and a song position `at`. For example, replace the ID in `{"do":"add_audio","recording":"0123456789ab","at":"5","track":"t2"}`. Moss plays the whole file from the first frame at its original speed, even for a take or a trimmed sample.
+
+- Omit `track` for a new audio track at the bottom. If the given track is an audio track with room, Moss uses it. Otherwise it creates one directly below, in the same stack. Muted regions and loop repeats take up space. Edges can touch.
+- The reply gives `region`, `track`, `new_track` (true or false), `start` and `end`. One Undo also removes the new track.
+- To fetch someone else’s unused file, use `add_audio` itself. If the length is known, Moss adds the region while the file is on its way. Otherwise Moss asks for the file and reads its length. If asked to try again, check `read audio` first. Moss does not add a file while you record, and refuses one that is damaged or that nobody has. Send edits that need analysis in a separate request after adding the file.
+
 - `add_region` creates a MIDI region of the given `length`. Notes can extend past the end. Moss keeps their full lengths but cuts playback at the right edge. In this case the right edge stays fixed and the region must last at least 1 tick. The reply lists notes that extend past the end in `past_end`, numbered from 1 in `read region` order.
 - If no notes extend past the end, Moss omits `past_end`. The region can still grow when you append notes. Use `add_notes` to add notes to an existing region.
 - Note positions use song time by default. With `relative:true`, position `1` means the region start. Moss counts bars along the song’s bar lines, keeps the region start’s offset from the bar line, then counts beats in the destination bar’s time signature. For a length, copy interval or drum `step` in `bars`, Moss counts whole bars along the actual bar lines and uses the bar it reaches for any fraction.
@@ -30,13 +36,13 @@ This example repeats the first bar for a total of four bars. Drum steps default 
 | `change_notes` | Move selected notes together by a signed length `by`, keeping their spacing. Omit `start` when using `by` |
 | `stretch_midi` | Stretch notes and controllers together in `regions`. Give the target `length` or the `ratio` of new length to old. `left:true` fixes the right edge. Each entry in `changes` gives the new range and says whether the region now has independent content |
 
-- Choose one velocity edit for `change_notes`. Set all velocities with `velocity`, scale by a percentage with `scale_velocity` or add an integer from −126 to 126 with `add_velocity`. For example, `"add_velocity":-10` lowers every velocity by 10. Differences stay intact until individual values reach 1 or 127.
+- Choose one velocity edit for `change_notes`. Set all velocities with `velocity`, scale by a percentage with `scale_velocity` or add an integer from −126 to 126 with `add_velocity`. For example, `"add_velocity":-10` lowers every velocity by 10. Differences stay intact until individual values reach 1 or 127. Both leave a [note with velocity 0](reading.md) as it is.
 - The `choose` filter can match just some regions in `split_notes`, `join_notes`, `remove_overlaps`, `change_notes`, `delete_notes`, `transpose`, `legato`, `change_speed`, `quantize`, `swing`, `align`, `apply_groove` and `humanize`.
 - `without_match` lists region IDs with no matches. Moss omits it if all regions match. The filter fails only if no notes match in any region. Naming a region someone else has locked still fails. For `pitch` in `choose`, give one pitch or the lowest and highest pitches.
 - Use `numbers` to include only those numbers or `except` to exclude them. Both require a single region. For note or controller edits, `linked_regions` lists regions that change because they share content. This includes aliases in `without_match` or `left_out`.
 - When regions grow automatically, `grew` gives new end positions by ID. Moss counts shared notes once across selected aliases. `split_notes` uses cut points from every alias. If different edges on regions sharing notes would give conflicting results for `legato` or `change_speed`, use `make_independent` first.
 - Stop recording before editing notes in existing regions.
-- Use `transpose` with `semitones` to shift MIDI notes by semitones. For a whole recording, use `transpose` in `set_region`. Use `steps` and `scale` to move MIDI or Flex Pitch notes by scale degrees. For example, `{"do":"transpose","regions":"r5","steps":2,"scale":"C major"}` moves E to G and F to A. F♯ stays a semitone above the transposed F and becomes A♯.
+- Use `transpose` with `semitones` to shift MIDI notes by semitones. `12` or `-12` is an octave. Moss refuses a region if one of its chosen notes would leave keys 0 to 127. For regions given by name or as `selected`, the whole request then fails. With `all`, a track or a range, the other regions move, and `left_out` lists the refused ones. An alias with room still moves the notes that it shares with a region in `left_out`. For a whole recording, use `transpose` in `set_region`. Use `steps` and `scale` to move MIDI or Flex Pitch notes by scale degrees. For example, `{"do":"transpose","regions":"r5","steps":2,"scale":"C major"}` moves E to G and F to A. F♯ stays a semitone above the transposed F and becomes A♯.
 - Scales follow `correct_pitch`. Both actions also accept `set_key` notation such as `Am`, `Bb` and `F#m`. Moss preserves vibrato and cent offsets from the nearest key. `notes_moved` counts moved notes. `outside_scale` lists notes originally outside the scale. `unisons` lists pairs of different notes that now sound on the same key at the same time. Each list holds up to 50 rows. `more_outside_scale` and `more_unisons` count the rest.
 - Each drum key plays a different drum. With `all` or a range alone, Moss skips drums and lists them in `left_out`. Name the region or track to transpose drums. `changed_drums` lists the ones that changed. Use `take` only for recordings.
 - `write_controller` and `delete_controller` accept a controller number or a name from the reply, such as `pressure`, `controller 74` or `pitch bend`.
@@ -51,17 +57,24 @@ In `move_regions`, `"by":"-1 bar"` counts back one bar and keeps the offset from
 | --- | --- |
 | `move_regions` | Set `track` to the destination of the top row. Row spacing stays intact. The default `overlap:"layer"` stacks regions. `trim` cuts away covered material underneath. `crossfade` also crossfades adjoining recordings. If trimming would affect a region whose notes someone else has locked, the request fails. Results include `tracks` and `at`. Trims also report `trimmed`, `deleted` and `split_off`. Moss omits regions whose only change is a new loop count caused by a change to the next region. `at` gives the requested position. The crossfade starts at the midpoint of the overlap. `trimmed` lists every shortened region. Regions moved together keep their stacking order |
 | `copy_regions` | Use `track` and `overlap` as for a move. You can also specify the enclosing track stack to copy each region to its original track. Give `to` to place copies over existing regions. For multiple copies, each later copy overlaps the previous one according to `overlap`, as in separate requests |
+| `move_regions` and `copy_regions` | Set `"automation":true` to move or copy the track automation under the regions, replacing the matching curves at the destination. The default (`false`) leaves track automation in place. Instrument parameter curves always travel with the regions. `left_out` lists any curves that couldn’t go along and explains why |
 
+- Send `{"do":"capture_midi"}` alone to keep what the person played on a MIDI keyboard or with Musical Typing during the latest playback. You can do this after stopping. Starting playback or moving the playhead during playback clears the previous performance. `regions` lists the IDs of new or updated regions. Pass `step` to `undo` to take them back together. In the history this step is always called Record. The request fails if nothing new was played.
 - `set_region` stores `gain_db` on MIDI regions. A live instrument can’t apply this gain. The reply lists affected regions in `gain_not_heard.regions`. Use `volume_db` in `set_strip` for the whole track or `velocity` in `change_notes` for the notes.
 - Set `loop_until` in `set_region` to a position, `"next"` or `"off"`. For a position, Moss checks the next start on the same track only when the action runs. Only `"next"` follows later changes.
 - If the position goes past the next start, `loop_until` in the reply gives the earlier stop by region ID. With no room, a named region gives an error. A bulk selection lists it in `left_out`. To change duration, set `stretch_percent` or `follow_tempo` in one `set_region` action and set the loop in another.
 - Turning on a MIDI loop fixes the length of each pass. Turning it off keeps that length. Note and controller edits leave it unchanged. Use `trim_region` to move the edges.
 - With `to`, `copy_regions` starts there. Otherwise, Moss searches after the originals at intervals of `every` until the whole group fits on its destination tracks. Repeat the request or set `times` from 1 to 500. The default is 1.
 - The default interval spans the whole selection. A region that loops to the next region counts as one pass. Each round sorts copies by original start time. Each `at` entry corresponds to one entry in `regions`. The name in `as` refers to the first copy.
-- `join_regions` can’t mix muted and unmuted regions. `duplicate_part` preserves the link between split halves. When you copy part of a recording, ordinary fades keep only the portion in range. Try to include the entire crossfade when copying one.
+- Give `join_regions` at least two regions per track, or one that repeats with Loop. All passes of that one become a region with the loop off. Each track gets one region in the same undo step. Include any region that plays between them or move it away. Unmute muted regions or leave them out.
+- MIDI and unchanged consecutive parts of one recording join at once. You can use `as` for a single result. A broad selection can leave out a track, such as one with a single looped region. Check `left_out` for the reason.
+- A MIDI note or pedal held over from the other half of a split starts again at the split, unless both halves join. The Note Repeater and an Arpeggiator with Latch no longer stop at the end of each loop pass.
+- If any track needs a new recording, send `join_regions` alone without `as`. Send MIDI separately. All tracks in the job change together or none do. Read `result.regions` from the [job](actions.md#background-jobs).
+- The new recording sounds the same. It includes region gains, fades, crossfades, gaps, Flex and pitch edits, Transpose, Reverse, Stretch and every loop pass. Moss records before track processing. Plug-ins, fader, sends and automation still apply during playback. Follow Tempo is on if any source region had it on. Moss keeps the old files. Undo to edit individual parts and fades again.
+- `duplicate_part` preserves the link between split halves. When you copy part of a recording, ordinary fades keep only the portion in range. Try to include the entire crossfade when copying one.
 - If you include the seam and only part of each side, the mix stays the same inside the range. Neither recording extends beyond it. Moss 0.2.3 shortens the fade to the remaining length when it opens the project. If you include only one side and omit the seam, the other recording stays behind. Fades apply only to recordings. Editing one end leaves the other unchanged.
 - After `split_regions` or `slice_at_hits` splits a loop, only the last piece keeps looping. The reply maps original IDs to looping region IDs in `repeats`. To split every pass, turn off looping, make the passes with `copy_regions` and then split them.
-- For audio regions, `set_region` also accepts `transpose` (−24 to 24 semitones), `fine_tune` (−100 to 100 cents), `fade_in_curve` and `fade_out_curve` (−99 to 99), `fade_type` (`out`, `crossfade`, `equal_power` or `s_curve`), `reverse` and `stretch_percent` (25 to 400). Put a crossfade on the earlier region and set its length with `fade_out_ms`. Splitting inside a fade or copying both sides of a seam with `duplicate_part` keeps the original fade progress and length. Moss 0.2.3 shortens it to the remaining length.
+- For audio regions, `set_region` also accepts `gain_db` (−30 to 30 dB), `transpose` (−24 to 24 semitones), `fine_tune` (−100 to 100 cents), `fade_in_curve` and `fade_out_curve` (−99 to 99), `fade_type` (`out`, `crossfade`, `equal_power` or `s_curve`), `reverse` and `stretch_percent` (25 to 400). Put a crossfade on the earlier region and set its length with `fade_out_ms`. Splitting inside a fade or copying both sides of a seam with `duplicate_part` keeps the original fade progress and length. Moss 0.2.3 shortens it to the remaining length.
 - `read details` distinguishes the reverse switch from actual playback direction, `reversed`. With Slicing or Polyphonic Flex on, reversed regions play forward. `set_strip` lists them in `plays_forward`.
 - To play a region backward, move it to a track with Flex off or bounce it first with `bounce_in_place`.
 
@@ -73,10 +86,14 @@ In `move_regions`, `"by":"-1 bar"` counts back one bar and keeps the offset from
 | `unpack_takes` | Unpack `regions`. The current performance stays on the original track. Other takes start muted. Use `new_tracks:true` for a separate track per alternative. Each region uses the name of its take. Entries in `regions` and `tracks` correspond one to one |
 | `edit_take` | Give `region` and a `take` or `comp` number from `read takes`. Set `name` to rename it or use an empty string to restore the original name. When `delete:true` deletes a take, `changed_comps` lists the comps that used it. Reread numbers after deletion. Shared folders change together. Only the person who recorded a take can delete it |
 
+- MIDI regions can have takes too. `read takes` gives the number of `notes` in each. Use `choose_take`, `edit_take`, `flatten_takes` or `unpack_takes` without `new_tracks`. MIDI takes play as a whole. `comp` and `pack_takes` are for audio. `read region` with `take` shows the notes of another take without choosing it. Choose the take before you edit its notes.
+- To let the person hear a take without choosing it, use [`audition_take` in `transport`](mcp.md#local-transport).
 - `read takes` lists only what the region exposes. You can pass those parts straight back to `comp`. A completely hidden take has `hidden:true` and keeps its number.
 - `choose_take` and `comp` apply together across Quantize Locked recordings of the same pass. `moved_with` lists regions that follow. If a microphone lacks the matching take from that pass, the action fails without changing anything.
-- Each take in `comp` must cover its entire specified range. With `new:true`, Moss first saves what you hear as a new comp, then applies `parts`. Omit `parts` to save a copy alone. The result gives the region ID and comp number. If a looping comp has gaps or multiple parts, turn off looping before `flatten_takes`.
-- After `flatten_takes`, the transition still lasts 10 ms from the seam. Moss 0.2.3 plays a centered crossfade. If flattening conflicts with choosing a take or editing the comp, the server keeps the whole step it receives first. Moss takes back the later step and any subsequent steps that build on the same comp. The author receives `taken_back` in `yours`.
+- Each take in `comp` must cover its entire specified range. With `new:true`, Moss first saves what you hear as a new comp, then applies `parts`. Omit `parts` to save a copy alone. The result gives the region ID and comp number.
+- By default `flatten_takes` makes one region per part. If a looping comp has gaps or multiple parts, turn off looping first. The transition still lasts 10 ms from the seam. Moss 0.2.3 plays a centered crossfade.
+- For **Flatten and Merge**, send `{"do":"flatten_takes","regions":"r4","merge":true}` alone. Each folder becomes one region with the folder’s name. A comp makes a new recording. Read `result.regions` from the job. If every folder plays a whole take, Moss needs no new files and returns `done[0].regions` at once. Undo to edit the takes again.
+- If flattening conflicts with choosing a take or editing the comp, the server keeps the whole step it receives first. Moss takes back the later step and any subsequent steps that build on the same comp. The author receives `taken_back` in `yours`.
 - The same rule applies when flattening one half of a split conflicts with rejoining the halves using `join_regions`. `moved_with` also includes other regions that follow on a track you named.
 
 ## Automation
@@ -84,7 +101,8 @@ In `move_regions`, `"by":"-1 bar"` counts back one bar and keeps the offset from
 - Give `write_automation` one of `points`, `line` or `hold`. Use dB for volume and sends, and −100 to 100 for pan. Built-in audio effects, MIDI effects and instruments use each knob’s own units.
 - Use `read knobs` for names, ranges and units. Curves and `knobs` in `add_effect` and `set_effect` use the same names, such as `Kick Level` in Drums. Plug-in parameters use 0 to 1.
 - If every choice looks numeric, use text for both knobs and automation. Examples include `"+1"` for Octave B and `"2"` for Unison. The `value` and `fixed` fields in `read knobs` are zero-based indices. Write the choice text back.
-- You can write back `value` from `read automation` and `returns_to`. Straight lines follow the control’s travel. Add points to draw a curve. If a knob reading or pan percentage can’t reproduce a position exactly, copy the point’s `exact` in place of `value`.
+- You can write back `value` from `read automation` and `returns_to`. If a knob reading or pan percentage can’t reproduce a position exactly, copy the point’s `exact` in place of `value`.
+- Lines are straight in the control’s travel. To bend the line to the next point, add a third entry from −1 to 1, as in `["5", -60, 0.5]`. Above 0 it moves most at its beginning, below 0 most at its end. `read automation` gives `bend` for each point whose line is bent. Mute switches at its points and takes no bend.
 - Two values at one position make a jump. Mute fades out over 4 ms starting at the point. Volume reaches silence at −96 dB. A point written at `to` lands 1/16 tick before it. At `to`, Moss resumes the old curve by default. With `keep_last:true` it holds the last value until the next existing point. If the value at `to` differs from the last one, `returns_to` gives its `at` and `value`.
 - Deleting a range excludes `to` and preserves the curve outside it. If only equal boundary points remain from this deletion or the original write, Moss sets the fader or knob to that fixed value and removes the curve.
 - Give `delete_automation` only a `target` to delete a whole curve. Other curves keep running. `points_on_curve` counts remaining points. For `thin_automation`, `tolerance` is a percentage of full travel from 0 to 100.
@@ -95,7 +113,7 @@ In `move_regions`, `"by":"-1 bar"` counts back one bar and keeps the offset from
 | What to change | Actions and arguments |
 | --- | --- |
 | Instrument | Give `add_track` both `kind:"instrument"` and `instrument`. On an existing track use `add_effect`. Built-in instruments are Synth, Drums and Sampler. Moss loads `preset` first, then applies `knobs`. For Drums, use drum names in `add_notes.drums`. The fifth entry in each note you read also gives the drum name |
-| Track stack | Give `create_track_stack` a list of `tracks`, a `kind` (`folder` or `summing`) and an optional `name`. Use `flatten_track_stack` to unpack a stack or `convert_folder_stack` to turn a Folder Stack into a Summing Stack. Both take the main track as `track`. In `move_tracks`, set `stack` to the destination stack or `null` for the top level. Duplicating or deleting a main track includes all subtracks. The `tracks` field in the `delete_track` reply lists every deleted track |
+| Track stack | Give `create_track_stack` a list of `tracks`, a `kind` (`folder` or `summing`) and, if you like, a `name` and a `colour` (`#RRGGBB`). Use `flatten_track_stack` to unpack a stack or `convert_folder_stack` to turn a Folder Stack into a Summing Stack. Both take the main track as `track`. In `move_tracks`, set `stack` to the destination stack or `null` for the top level. Duplicating or deleting a main track includes all subtracks. The `tracks` field in the `delete_track` reply lists every deleted track |
 
 - Give `set_strip`, `set_output`, `add_send`, `add_effect`, `delete_track` and `duplicate_track` either `track` or `tracks`.
 - Lists follow the supplied order. They must contain at least one entry and no duplicates. If any named track is unsuitable, the whole request fails. Singular results and `as` refer to the first item. The plural fields `tracks`, `sends` and `slots` give all IDs.
@@ -117,10 +135,34 @@ In `move_regions`, `"by":"-1 bar"` counts back one bar and keeps the offset from
 - Sends link by position regardless of destination bus. `add_send` adds a send to every named channel strip. On other linked strips, it adds one only if the same position is the next free slot.
 - Give `set_send` a `send` or `sends`. Or give `send` and `tracks` to change sends at the same position on those tracks. You can change level, bus, tap position and bypass. `remove_send` takes one `send` and also removes the linked sends at the same position. The default is `take_along:true`. Use `alone:true` or `take_along:false` to ignore groups.
 - `moved_with` lists other tracks that actually followed the change. `left_out` explains which levels automation controls.
-- Send `set_track_inputs` and `arm_tracks` separately. They change only this Mac and have no shared history or undo number. Both take `tracks`. In `set_track_inputs`, `first` starts at 1. Moss assigns consecutive inputs in track order, two channels per track with `stereo:true`.
-- Give `arm_tracks` an `on` value. You can turn off linking here too. If tracks compete for an input, the first one you name gets it. If saving inputs fails, both input assignments and record enable states stay unchanged.
-- If macOS has denied microphone access, a request that would enable a hardware audio input fails in full. This includes tracks that follow through groups and track stacks. The result and `read strip` show actual record enable states and audio inputs. `moved_with` also identifies tracks that lost record enable. These two actions only prepare for recording.
-- Send `solo_tracks` separately too. It applies only to this Mac. Give `tracks` and `on`. Groups follow by default. Use `alone:true` to change only the named tracks. Send just `on:false` to clear all solos. The `tracks` and `moved_with` fields list named and linked tracks respectively that actually changed, with their `soloed` states.
+- `set_track_inputs`, `monitor_tracks` and `arm_tracks` prepare tracks for a recording. They change only this Mac and have no shared history or undo number. All three take `tracks`. In `set_track_inputs`, `first` starts at 1. Moss assigns consecutive inputs in track order, two channels per track with `stereo:true`. `monitor_tracks` is the I button of audio tracks, which lets the person hear the input. Give it and `arm_tracks` an `on` value. You can turn off linking in `arm_tracks` too.
+- Send these three alone or at the end of a request, after all edits. So one request makes new tracks that are ready for a recording:
+
+```json
+{"label":"Two microphones","actions":[
+  {"do":"add_track","kind":"audio","name":"Left","as":"left"},
+  {"do":"add_track","kind":"audio","name":"Right","as":"right"},
+  {"do":"set_track_inputs","tracks":["left","right"],"first":1},
+  {"do":"monitor_tracks","tracks":["left","right"],"on":true},
+  {"do":"arm_tracks","tracks":["left","right"],"on":true}
+]}
+```
+
+- If one of the three fails at the end of a request, the edits stay and keep their `step`. Its entry in `done` has an `error`, and Moss skips the ones after it. Send only those again, with a fresh ID. If you sent it alone, the request fails.
+- If tracks compete for an input, `arm_tracks` gives it to the first one you name. If saving inputs fails, both input assignments and record enable states stay unchanged.
+- If macOS has denied microphone access, `monitor_tracks` cannot turn on, and neither can `arm_tracks` if that would enable a hardware audio input. This includes tracks that follow through groups and track stacks. The result and `read strip` show the actual inputs, monitoring and record enable states. `moved_with` also identifies tracks that lost record enable. These actions only prepare for recording.
+- Always send `solo_tracks` alone. It applies only to this Mac. Give `tracks` and `on`. Groups follow by default. Use `alone:true` to change only the named tracks. Send just `on:false` to clear all solos. The `tracks` and `moved_with` fields list named and linked tracks respectively that actually changed, with their `soloed` states.
+
+## Freeze tracks
+
+```json
+{"label":"Freeze the band","actions":[{"do":"freeze_track","tracks":["Bass","Keys"]}]}
+```
+
+- A [frozen track](../features/mixing.md#freeze-tracks) plays a file of its sound in front of the fader, on this Mac only. Give `track` or `tracks`. With the main track of a stack, Moss freezes the tracks in it. Send `freeze_track` alone and [check the job](mcp.md#check-or-cancel-a-job). `result.tracks` lists the frozen tracks, and `remarks` says why others stay live. There is no `step`, because the song does not change.
+- An edit of the regions, notes, plug-ins or plug-in automation of a frozen track fails as a whole. The error names the tracks, and `frozen` lists their IDs. Send `unfreeze_track` alone, then the edit again. It answers at once with `tracks`, and with `remarks` for those that stay frozen. If the person froze the track, say that you unfroze it, or freeze it again when you are done.
+- `set_strip` for volume, pan and mute, the sends and their automation work as before.
+- A frozen track plays live again when others, an undo, a new tempo or an edit of a track that its side chain hears change its sound. Moss does not refuse such an edit. `read project` then shows `"freeze":"changed"`. Use `freeze_track` to freeze the track again.
 
 ## Groups
 
@@ -133,7 +175,7 @@ For `add_group` and `set_group`, give the full membership in `tracks` and only t
 - To move an effect, leave space at the destination. When you reorder or remove effects on one track, remaining curves follow their instances. Moss refuses to move a plug-in with parameter curves between tracks if either is an instrument track. `replace_effect` keeps the side chain for Compressor, Gate and third-party effects. For a built-in effect without a side chain, `lost_side_chains` lists the old connections.
 - In `set_effect`, set `side_chain` to a track or bus ID, or to `null` to disconnect it. `set_strip` accepts `output:"No Output"`. Output pair 1 of a multi-output instrument stays on the original strip. Give `add_output_bus` or `remove_output_bus` a `pair` or `all:true`. If a bus you want to remove has subtracks, unpack it first. Otherwise the request removes nothing.
 - Use the same effect actions for MIDI effects. Their positions count separately from 1. For example, send `{"do":"add_effect","track":"Bass","effect":"Arpeggiator","knobs":{"Rate":"1/16","Swing":"60%"}}`. Give `set_midi_chord` the Chord `slot`, an input note name in `key` and up to six note names in `notes`.
-- `apply_midi_effects` writes notes into the specified `regions` and bypasses the track’s MIDI effects. Moss processes muted and audible regions separately. Notes in overlapping regions stay with their original regions. A sustained note across a split remains one note. The arpeggiator processes chord notes together.
+- `apply_midi_effects` writes notes into the specified `regions` and bypasses the track’s MIDI effects. Moss processes muted and audible regions separately. Notes in overlapping regions stay with their original regions. A sustained note across a split remains one note, and so does a key held over the edge of two recorded regions. If you name only one of those, steps, echoes and random notes are refused. Name both, also if only the pedal was held there. Otherwise echoes end at the edge. The arpeggiator processes chord notes together.
 
 ### Other people’s plug-ins
 
@@ -247,7 +289,14 @@ When `set_signature` changes meter mid-bar, the reply includes `shortened_bar` (
 - `loudness_lufs` gives integrated loudness using the same meter as region measurements. It’s `null` for less than 400 ms of audio or a level below the gate.
 - `tracks` measures several tracks in list order. Set `each` to a length such as `"1 bar"` or `"1 beat"`, or to `"section"`. Moss measures only the part within range. For `"hit"`, select one audio region or audio track. Each measurement runs from one transient to the next, up to 250 ms. With `tracks` or `each` you get `columns` and `rows`. Each row gives `track`, `from`, `to`, `peak_dbfs`, `rms_dbfs`, `loudness_lufs` and `bands_dbfs` in that order.
 - Each row lists six bands from low to high according to `band_edges_hz`. Transients add `seconds` from the song start and `strength`. Loudness filtering continues across intervals on the same track. The limit is 500 rows per request. Split longer measurements by track or time.
-- Give `normalize_regions` either `peak_dbfs` or `loudness_lufs`. Set `group` to `all`, `per_track` or `individually`. Normalization replaces existing region gain. The default `all` applies the same gain to every region. The reply gives final `gain_db` by region ID and lists limited and skipped regions separately. Skipped regions keep their original gain.
+- Give `normalize_regions` either `true_peak_dbtp` or `loudness_lufs`. Set `group` to `all`, `per_track` or `individually`. Normalization replaces existing region gain. The default `all` applies the same gain to every region. The reply gives final `gain_db` by region ID and lists limited and skipped regions separately. Skipped regions keep their original gain.
+
+### Templates
+
+- `save_template` keeps the project as it is now as a [template](../guide/key-commands.md#templates). Give only a `name`, never a path. The project does not change, and `result.template` gives the name. Read `{"kind":"templates"}` for the names that exist.
+- If a template of this name exists, Moss refuses. Ask the person before you set `"replace":true`. Nobody can undo that.
+- Moss also refuses during a recording, while files of the others are on their way, and if the template is open as a project.
+- Agents cannot begin a project from a template, because they work only in the open project. A person does that in **File → New from Template**.
 
 ### Import
 

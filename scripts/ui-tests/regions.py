@@ -32,19 +32,19 @@ def bounce(name, **options):
     return left
 
 
-together("size 1600,960", "size 1600,960")
+together("size 1600,988", "size 1600,988")
 make_tone(anna.folder / "Tone.wav")
-anna.do("click 303,243", "choose Tone.wav", "key cmd-shift-i")
+anna.do("click 303,271", "choose Tone.wav", "key cmd-shift-i")
 for player in (anna, ben):
     player.files()
 
 print("1  Anna copies into the tail and crosses the overlap")
-anna.do("click #menu-drag", 'click "X-Fade"', "drag 590,261 750,261 alt", "shot cross.png")
+anna.do("click #menu-drag", 'click "X-Fade"', "drag 590,289 750,289 alt", "shot cross.png")
 expect("EqP 1500.0/0")
 before = bounce("cross.wav")
 
 print("14  One file per region keeps both sides of the crossing")
-anna.do("click 560,260", "click 765,260 shift", "key ctrl-b",
+anna.do("click 560,288", "click 765,288 shift", "key ctrl-b",
         'wait-for "Per Region"', 'click "Per Region"', "click #audio-ok")
 anna.until('_bip" Audio')
 project = expect('_bip" Audio')
@@ -59,29 +59,29 @@ anna.do("key cmd-z")
 assert "_bip" not in agree()
 
 print("2  Ben normalizes the first region")
-ben.do("click 560,260", "key ctrl-alt-g", "shot normalize.png", "click #audio-ok")
+ben.do("click 560,288", "key ctrl-alt-g", "shot normalize.png", "click #audio-ok")
 ben.until("gain 10.")
 expect("gain 10.")
 normalized = bounce("gain.wav")
 assert max(normalized) > 2 * max(before)
 
 print("3  Anna reverses the first region")
-anna.do("click 560,260", "click #region-more", "click #region-reverse", "shot reverse.png")
+anna.do("click 560,288", "click #region-more", "click #region-reverse", "shot reverse.png")
 expect(" reverse")
 backwards = bounce("reverse.wav")
 assert max(backwards[:4800]) > 2 * max(normalized[:4800])
 
 print("4  Ben stretches the copy with Option at its right edge")
-ben.do("click 765,260", "drag 861,284 963,284 alt", "shot stretch.png")
+ben.do("click 765,288", "drag 861,312 963,312 alt", "shot stretch.png")
 expect("stretch 1.")
 longer = bounce("stretch.wav")
 assert len(longer) > len(backwards)
 
 # Check the independent controls too. The right half of the cross belongs to
 # the first region. Setting Stretch to 100 restores the copy's source window.
-anna.do("drag 689,264 689,252", "shot curve.png")
+anna.do("drag 689,292 689,280", "shot curve.png")
 expect("EqP 1500.0/-24")
-anna.do("click 689,264 ctrl", 'wait-for "Remove Fade"', 'click "Remove Fade"')
+anna.do("click 689,292 ctrl", 'wait-for "Remove Fade"', 'click "Remove Fade"')
 assert "EqP 1500." not in agree()
 ben.do("double #Stretch", "wait-idle", "key cmd-a", "type 100", "key enter")
 assert "stretch 1." not in agree()
@@ -102,7 +102,7 @@ def reversed_window(state):
 
 
 original = reversed_window(ben.state())
-together("drag 560,260 1072,260", "drag 666,284 636,284")
+together("drag 560,288 1072,288", "drag 666,312 636,312")
 moved = reversed_window(anna.state())
 trimmed = reversed_window(ben.state())
 assert moved[0] > original[0] and moved[1:] == original[1:]

@@ -12,11 +12,14 @@ use std::rc::Rc;
 
 use gpui::{
     Action, App, KeyBinding, KeyBindingContextPredicate, Keystroke, Menu, MenuItem, Modifiers,
-    actions,
+    OperatingSystem, actions,
 };
-use moss_project_session::KeyPress;
+use moss_project_model::{Alternative, ChangeId, OverlappingAudio, OverlappingMidi};
+use moss_project_session::{KeyPress, Template};
 pub use moss_ui_kit::text_field::{Copy, Cut, DeleteSelection, Paste, Redo, SelectAll, Undo};
+use moss_ui_kit::words::{self, Text};
 
+use crate::project_window::shown_name;
 use crate::start_window::StartEvent;
 use crate::updates::{self, Version};
 use crate::{application, issue_report};
@@ -34,15 +37,25 @@ actions!(
         ToggleCycle,
         SetRoundedLocators,
         SetLocators,
+        ToggleAutopunch,
+        SetPunchIn,
+        SetPunchOut,
         ToggleMetronome,
         ToggleCountIn,
         Record,
+        CaptureRecording,
         DiscardRecording,
         New,
         Open,
+        JoinProject,
         CloseProject,
         Save,
         SaveAs,
+        SaveAsTemplate,
+        NewAlternative,
+        EditAlternatives,
+        NoTemplates,
+        ShowTemplates,
         Share,
         ImportAudio,
         ImportMidi,
@@ -81,6 +94,9 @@ actions!(
         CycleNextMarker,
         ToggleInspector,
         ToggleMixer,
+        ToggleProjectAudio,
+        SearchProjectAudio,
+        PlayProjectAudio,
         TogglePeople,
         ToggleCallMicrophone,
         ToggleMessages,
@@ -110,11 +126,14 @@ actions!(
         RenameTake,
         DeleteTake,
         FlattenTakes,
+        FlattenAndMerge,
         PackTakes,
         UnpackTakes,
         UnpackTakesToTracks,
         TransposeUp,
         TransposeDown,
+        TransposeOctaveUp,
+        TransposeOctaveDown,
         NudgeLeft,
         NudgeRight,
         PreviousRegion,
@@ -133,6 +152,9 @@ actions!(
         DeleteTrack,
         RenameTrack,
         RenderTrack,
+        FreezeTrack,
+        UnfreezeTrack,
+        FreezeChangedTracks,
         TakeOver,
         PreviousTrack,
         NextTrack,
@@ -143,6 +165,9 @@ actions!(
         ArmTrack,
         MonitorTrack,
         ToggleAutoInputMonitoring,
+        KeyboardTransposeUp,
+        KeyboardTransposeDown,
+        ResetKeyboardTranspose,
         ToggleAutomation,
         ToggleAutomationLanes,
         PointAtBorders,
@@ -153,6 +178,7 @@ actions!(
         ThinAutomation,
         Settings,
         CheckForUpdates,
+        WhatsNew,
         ReportProblem,
         Quit
     ]
@@ -165,14 +191,72 @@ pub struct OpenRecent {
     pub path: PathBuf,
 }
 
+/// File > New from Template.
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = daw, no_json)]
+pub struct NewFromTemplate {
+    pub template: Template,
+}
+
+/// File > Project Alternatives.
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = daw, no_json)]
+pub struct OpenAlternative {
+    pub id: ChangeId,
+}
+
+const SHOW_TEMPLATES: Text = if cfg!(target_os = "macos") {
+    n!("Show Templates in Finder")
+} else if cfg!(windows) {
+    n!("Show Templates in File Explorer")
+} else {
+    n!("Show Templates in Files")
+};
+
+/// What the setting is called here and at the Record button.
+pub const OVERLAPPING_AUDIO: Text = n!("Overlapping Audio Recordings");
+
+/// Record > Overlapping Audio Recordings.
+#[derive(Clone, Copy, Debug, PartialEq, Action)]
+#[action(namespace = daw, no_json)]
+pub struct SetOverlappingAudio {
+    pub overlapping: OverlappingAudio,
+}
+
+pub const OVERLAPPING_MIDI: Text = n!("Overlapping MIDI Recordings");
+
+/// Record > Overlapping MIDI Recordings.
+#[derive(Clone, Copy, Debug, PartialEq, Action)]
+#[action(namespace = daw, no_json)]
+pub struct SetOverlappingMidi {
+    pub overlapping: OverlappingMidi,
+}
+
+/// What is checked in the Record menu.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Overlapping {
+    pub audio: OverlappingAudio,
+    pub midi: OverlappingMidi,
+}
+
+impl Overlapping {
+    pub fn of(settings: &crate::settings::Settings) -> Self {
+        Self {
+            audio: settings.overlapping_audio,
+            midi: settings.overlapping_midi,
+        }
+    }
+}
+
 pub struct Command {
     /// Apple's name for it, so that it is found where a Logic user looks.
-    pub label: &'static str,
+    label: &'static str,
     /// As GPUI writes it. Empty if Logic has no such command.
     key: &'static str,
     pub action: fn() -> Box<dyn Action>,
 }
 
+/// Marks the label, as `n!` does.
 const fn command<A: Action + Default>(label: &'static str, key: &'static str) -> Command {
     Command {
         label,
@@ -192,15 +276,23 @@ pub const COMMANDS: &[Command] = &[
     command::<ToggleCycle>("Cycle Mode", "c"),
     command::<SetRoundedLocators>("Set Rounded Locators by Selection and Enable Cycle", "u"),
     command::<SetLocators>("Set Locators by Selection and Enable Cycle", "cmd-u"),
+    command::<ToggleAutopunch>("Autopunch Mode", "ctrl-alt-cmd-p"),
+    command::<SetPunchIn>("Set Punch In Locator by Playhead", "ctrl-alt-cmd-i"),
+    command::<SetPunchOut>("Set Punch Out Locator by Playhead", "ctrl-alt-cmd-o"),
     command::<ToggleMetronome>("Metronome Click", "k"),
     command::<ToggleCountIn>("Count-in", "shift-k"),
     command::<Record>("Record", "r"),
+    command::<CaptureRecording>("Capture as Recording", "shift-r"),
     command::<DiscardRecording>("Discard Recording", "cmd-."),
     command::<New>("New…", "cmd-n"),
     command::<Open>("Open…", "cmd-o"),
+    command::<JoinProject>("Join Project…", ""),
     command::<CloseProject>("Close Project", "cmd-w"),
     command::<Save>("Save", "cmd-s"),
     command::<SaveAs>("Save As…", "cmd-shift-s"),
+    command::<SaveAsTemplate>("Save as Template…", ""),
+    command::<NewAlternative>("New Alternative…", ""),
+    command::<EditAlternatives>("Edit Alternatives…", ""),
     command::<Share>("Share…", ""),
     command::<ImportAudio>("Import Audio File…", "cmd-shift-i"),
     command::<ImportMidi>("MIDI File…", "cmd-i"),
@@ -244,6 +336,9 @@ pub const COMMANDS: &[Command] = &[
     command::<ToggleEditor>("Show/Hide Editor", "e"),
     command::<ToggleInspector>("Show/Hide Inspector", "i"),
     command::<ToggleMixer>("Show/Hide Mixer", "x"),
+    command::<ToggleProjectAudio>("Show/Hide Project Audio", "f"),
+    command::<SearchProjectAudio>("Search Project Audio", "cmd-f"),
+    command::<PlayProjectAudio>("Play or Stop Selected Audio File", "alt-space"),
     command::<TogglePeople>("People", ""),
     command::<ToggleCallMicrophone>("Microphone On/Off in Call", ""),
     command::<ToggleMessages>("Messages", ""),
@@ -275,11 +370,14 @@ pub const COMMANDS: &[Command] = &[
     command::<RenameTake>("Rename Take or Comp…", ""),
     command::<DeleteTake>("Delete Take or Comp", ""),
     command::<FlattenTakes>("Flatten Take Folder", ""),
+    command::<FlattenAndMerge>("Flatten and Merge", ""),
     command::<PackTakes>("Pack Take Folder", "ctrl-cmd-f"),
     command::<UnpackTakes>("Unpack Take Folder", "ctrl-cmd-u"),
     command::<UnpackTakesToTracks>("Unpack Take Folder to New Tracks", "ctrl-shift-cmd-u"),
     command::<TransposeUp>("Transpose +1 Semitone", "alt-up"),
     command::<TransposeDown>("Transpose −1 Semitone", "alt-down"),
+    command::<TransposeOctaveUp>("Transpose +1 Octave", "alt-shift-up"),
+    command::<TransposeOctaveDown>("Transpose −1 Octave", "alt-shift-down"),
     command::<NudgeLeft>("Nudge Region Position Left", "alt-left"),
     command::<NudgeRight>("Nudge Region Position Right", "alt-right"),
     command::<PreviousRegion>("Select Previous Region", "left"),
@@ -298,6 +396,9 @@ pub const COMMANDS: &[Command] = &[
     command::<DeleteTrack>("Delete Track", "cmd-backspace"),
     command::<RenameTrack>("Rename Track…", "shift-enter"),
     command::<RenderTrack>("Render Track for Others", ""),
+    command::<FreezeTrack>("Freeze Track", ""),
+    command::<UnfreezeTrack>("Unfreeze Track", ""),
+    command::<FreezeChangedTracks>("Freeze Changed Tracks", ""),
     command::<TakeOver>("Take Over Instrument", ""),
     command::<PreviousTrack>("Select Previous Track", "up"),
     command::<NextTrack>("Select Next Track", "down"),
@@ -307,6 +408,9 @@ pub const COMMANDS: &[Command] = &[
     command::<SoloTrack>("Toggle Channel Strip Solo", "s"),
     command::<MonitorTrack>("Input Monitoring", "ctrl-i"),
     command::<ToggleAutoInputMonitoring>("Auto Input Monitoring", ""),
+    command::<KeyboardTransposeUp>("Keyboard Transpose +1 Semitone", ""),
+    command::<KeyboardTransposeDown>("Keyboard Transpose −1 Semitone", ""),
+    command::<ResetKeyboardTranspose>("Reset Keyboard Transpose", ""),
     command::<ArmTrack>("Toggle Track Record Enable", "ctrl-r"),
     command::<ToggleAutomation>("Show/Hide Automation", "a"),
     command::<ToggleAutomationLanes>("Show/Hide Automation Lanes", ""),
@@ -327,12 +431,13 @@ pub const COMMANDS: &[Command] = &[
     command::<Redo>("Redo", "cmd-shift-z"),
     command::<Settings>("Settings…", "cmd-,"),
     command::<CheckForUpdates>("Check for Updates…", ""),
+    command::<WhatsNew>("What's New in Moss", ""),
     command::<ReportProblem>("Report a Problem…", ""),
     command::<Quit>("Quit Moss", "cmd-q"),
 ];
 
 /// The key to bind for the Mac key `mac`.
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn bound(mac: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Borrowed(mac)
 }
@@ -349,10 +454,10 @@ pub(crate) fn pressed(mac: &str) -> String {
 /// The keystroke a test presses for the Mac key `mac`, as [`pressed`] has it.
 #[cfg(test)]
 pub(crate) fn pressed_keystroke(mac: &str) -> Keystroke {
-    let os = if cfg!(target_os = "macos") {
-        gpui::OperatingSystem::Mac
+    let os = if cfg!(target_os = "linux") {
+        OperatingSystem::Linux
     } else {
-        gpui::OperatingSystem::Linux
+        OperatingSystem::Mac
     };
     Keystroke::parse_with_os(&bound(mac), os).expect("a valid key")
 }
@@ -360,7 +465,7 @@ pub(crate) fn pressed_keystroke(mac: &str) -> Keystroke {
 /// What a command is called, and its key.
 pub fn hint<A: Action + Default>() -> String {
     let command = Command::of::<A>();
-    format!("{}   {}", command.label, command.key_hint())
+    format!("{}   {}", command.label(), command.key_hint())
         .trim_end()
         .to_owned()
 }
@@ -373,6 +478,11 @@ impl Command {
             .iter()
             .find(|command| (command.action)().partial_eq(&action))
             .expect("every action is in the list")
+    }
+
+    /// In the language of the window.
+    pub fn label(&self) -> &'static str {
+        words::text("", self.label)
     }
 
     pub fn regions_only(&self) -> bool {
@@ -399,6 +509,8 @@ impl Command {
                 | "q"
                 | "alt-up"
                 | "alt-down"
+                | "alt-shift-up"
+                | "alt-shift-down"
                 | "alt-left"
                 | "alt-right"
         )
@@ -409,46 +521,60 @@ impl Command {
             .then(|| Keystroke::parse(self.key).expect("the keys in the list are valid"))
     }
 
-    /// Whether the key types a character, so that it must not be a key binding.
+    /// Whether the key types a character or is Return, so that it must not be a key binding.
     /// Those also fire when a held key repeats.
     fn is_plain(&self) -> bool {
         let Some(Keystroke { modifiers, key, .. }) = self.keystroke() else {
             return false;
         };
         !(modifiers.platform || modifiers.control || modifiers.alt)
-            && (key == "space" || key.chars().count() == 1)
+            && (matches!(key.as_str(), "space" | "enter") || key.chars().count() == 1)
     }
 
     /// The key as menus write it, such as ⇧⌘Z.
-    #[cfg(target_os = "macos")]
     pub fn key_hint(&self) -> String {
-        let mut hint = String::new();
-        let Some(Keystroke { modifiers, key, .. }) = self.keystroke() else {
-            return hint;
-        };
-        for (is_down, symbol) in [
-            (modifiers.control, '⌃'),
-            (modifiers.alt, '⌥'),
-            (modifiers.shift, '⇧'),
-            (modifiers.platform, '⌘'),
-        ] {
-            if is_down {
-                hint.push(symbol);
-            }
+        match self.key {
+            "" => String::new(),
+            key => written(key),
         }
-        match key.as_str() {
-            "space" => hint.push_str("Space"),
-            "enter" => hint.push('↩'),
-            "backspace" => hint.push('⌫'),
-            "left" => hint.push('←'),
-            "right" => hint.push('→'),
-            "up" => hint.push('↑'),
-            "down" => hint.push('↓'),
-            other => hint.push_str(&other.to_uppercase()),
-        }
-        hint
     }
 }
+
+/// The Mac key `mac` as menus and tips write it, such as ⇧⌘Z.
+#[cfg(not(target_os = "linux"))]
+pub fn written(mac: &str) -> String {
+    let Keystroke { modifiers, key, .. } =
+        Keystroke::parse_with_os(mac, OperatingSystem::Mac).expect("a valid key");
+    let mut text = held(modifiers);
+    match key.as_str() {
+        "space" => text.push_str(t!("Space" as key)),
+        "enter" => text.push('↩'),
+        "backspace" => text.push('⌫'),
+        "left" => text.push('←'),
+        "right" => text.push('→'),
+        "up" => text.push('↑'),
+        "down" => text.push('↓'),
+        "-" => text.push('−'),
+        other => text.push_str(&other.to_uppercase()),
+    }
+    text
+}
+
+/// Modifier keys of a Mac as tips write them, such as ⌃⌥.
+#[cfg(not(target_os = "linux"))]
+pub fn held(mac: Modifiers) -> String {
+    let signs = [
+        (mac.control, '⌃'),
+        (mac.alt, '⌥'),
+        (mac.shift, '⇧'),
+        (mac.platform, '⌘'),
+    ];
+    (signs.into_iter())
+        .filter_map(|(is_down, sign)| is_down.then_some(sign))
+        .collect()
+}
+#[cfg(target_os = "linux")]
+pub use keys_linux::{held, written};
 
 /// The command of a key that types a character.
 pub fn plain_command(keystroke: &Keystroke) -> Option<&'static Command> {
@@ -471,7 +597,7 @@ pub fn plain_command(keystroke: &Keystroke) -> Option<&'static Command> {
 /// The command of a key that a plugin did not want. Only those that one needs
 /// while turning knobs: a plugin may well pass on keys that it has used.
 pub fn from_plugin_window(press: &KeyPress) -> Option<&'static Command> {
-    const ALLOWED: [&str; 11] = [
+    const ALLOWED: [&str; 12] = [
         "space",
         "shift-space",
         "enter",
@@ -480,6 +606,7 @@ pub fn from_plugin_window(press: &KeyPress) -> Option<&'static Command> {
         "c",
         "k",
         "r",
+        "shift-r",
         "v",
         "cmd-s",
         "cmd-.",
@@ -526,11 +653,18 @@ pub fn listen(cx: &mut App) {
     // A key comes through its window, which cannot be closed before it is done.
     cx.on_action(|_: &New, cx| cx.defer(|cx| application::show_start(None, cx)));
     cx.on_action(|_: &Open, cx| cx.defer(|cx| application::perform(StartEvent::OpenPanel, cx)));
+    cx.on_action(|_: &JoinProject, cx| cx.defer(application::join_with_invite));
     cx.on_action(|action: &OpenRecent, cx| {
         let path = action.path.clone();
         cx.defer(|cx| application::perform(StartEvent::Open { path }, cx));
     });
+    cx.on_action(|action: &NewFromTemplate, cx| {
+        let template = action.template.clone();
+        cx.defer(|cx| application::new_from_template(template, cx));
+    });
+    cx.on_action(|_: &ShowTemplates, cx| application::show_templates(cx));
     cx.on_action(|_: &CheckForUpdates, cx| cx.defer(updates::check));
+    cx.on_action(|_: &WhatsNew, cx| cx.defer(updates::whats_new));
     cx.on_action(|_: &ReportProblem, cx| issue_report::open(cx));
     cx.on_action(|_: &Quit, cx| cx.defer(application::quit));
 }
@@ -538,7 +672,10 @@ pub fn listen(cx: &mut App) {
 pub fn bind_keys(cx: &mut App) {
     let predicate = |text| Rc::new(KeyBindingContextPredicate::parse(text).expect("valid"));
     let in_window = predicate("Daw && !TextField");
-    let tracks = predicate("Daw && !TextField && !PianoRoll");
+    let tracks = predicate("Daw && !TextField && !PianoRoll && !AudioList");
+    let outside_the_list = predicate("Daw && !TextField && !AudioList");
+    // In an empty song these keys are for the cards of New Track.
+    let neighbours = predicate("Daw && !TextField && !PianoRoll && !AudioList && !FirstTrack");
     // Only tells the menus which key to show: nothing has this context.
     let in_menus = predicate("MenuHint");
     let bindings: Vec<_> = COMMANDS
@@ -548,7 +685,9 @@ pub fn bind_keys(cx: &mut App) {
             let context = match command.key {
                 "cmd-q" | "cmd-," | "cmd-n" | "cmd-o" | "cmd-m" => None,
                 _ if command.is_plain() => Some(in_menus.clone()),
+                "left" | "right" | "down" => Some(neighbours.clone()),
                 _ if command.regions_only() => Some(tracks.clone()),
+                key if key.ends_with("backspace") => Some(outside_the_list.clone()),
                 _ => Some(in_window.clone()),
             };
             KeyBinding::load(
@@ -575,25 +714,40 @@ pub fn bind_keys(cx: &mut App) {
         .expect("the keys in the list are valid")
     };
     cx.bind_keys([
+        alias("cmd-f", Box::new(SearchProjectAudio), "AudioSearch"),
         alias("cmd-。", Box::new(DiscardRecording), "Daw && !TextField"),
         alias("cmd-，", Box::new(Settings), "!TextField"),
+        // As in most Mac apps. "+" often needs ⇧, and without it the key is "=".
+        alias("cmd-=", Box::new(ZoomIn), "Daw && !TextField"),
+        alias("cmd-+", Box::new(ZoomIn), "Daw && !TextField"),
+        alias("cmd--", Box::new(ZoomOut), "Daw && !TextField"),
         alias(
             "delete",
             Box::new(DeleteSelection),
             "Daw && !TextField && !PianoRoll",
         ),
-        alias("cmd-delete", Box::new(DeleteTrack), "Daw && !TextField"),
+        alias(
+            "cmd-delete",
+            Box::new(DeleteTrack),
+            "Daw && !TextField && !AudioList",
+        ),
     ]);
 }
 
 fn item<A: Action + Default>() -> MenuItem {
-    MenuItem::action(Command::of::<A>().label, A::default())
+    MenuItem::action(Command::of::<A>().label(), A::default())
 }
 
 /// The menu bar at the top of the screen, with the same menus as in Logic Pro.
-/// `recent` are the projects of File > Open Recent.
-/// `update` is the version that is ready to be installed.
-pub fn app_menus(recent: &[PathBuf], update: Option<Version>) -> Vec<Menu> {
+/// `recent` are the projects of File > Open Recent, and `templates` those of New from Template.
+/// Of the alternatives of the open project, one is open. `update` is the version that is ready to be installed.
+pub fn app_menus(
+    recent: &[PathBuf],
+    templates: &[Template],
+    alternatives: &[(bool, Alternative)],
+    update: Option<Version>,
+    overlapping: Overlapping,
+) -> Vec<Menu> {
     let line = MenuItem::separator;
     let name = |path: &Path| {
         let name = path.file_stem().unwrap_or_default();
@@ -603,49 +757,83 @@ pub fn app_menus(recent: &[PathBuf], update: Option<Version>) -> Vec<Menu> {
         let path = path.clone();
         MenuItem::action(name(&path), OpenRecent { path })
     });
+    let mut from_template: Vec<_> = (templates.iter())
+        .map(|template| {
+            let template = template.clone();
+            MenuItem::action(template.name.clone(), NewFromTemplate { template })
+        })
+        .collect();
+    if templates.is_empty() {
+        // Nothing listens to it, so macOS shows it in grey.
+        from_template.push(MenuItem::action(t!("No Templates"), NoTemplates).disabled(true));
+    }
+    from_template.extend([
+        line(),
+        MenuItem::action(SHOW_TEMPLATES.look_up(), ShowTemplates),
+    ]);
+    let mut project_alternatives: Vec<_> = (alternatives.iter())
+        .filter(|(_, it)| !it.is_gone)
+        .map(|(is_open, it)| {
+            MenuItem::action(shown_name(it), OpenAlternative { id: it.id })
+                .checked(*is_open)
+                .disabled(it.needs_update)
+        })
+        .collect();
+    if !project_alternatives.is_empty() {
+        project_alternatives.push(line());
+    }
+    project_alternatives.extend([item::<NewAlternative>(), item::<EditAlternatives>()]);
     let update = match update {
-        Some(version) => MenuItem::action(format!("Update to Moss {version}…"), CheckForUpdates),
+        Some(version) => {
+            MenuItem::action(t!("Update to Moss {version}…", version), CheckForUpdates)
+        }
         None => item::<CheckForUpdates>(),
     };
     vec![
         Menu::new("Moss").items([
             update,
+            item::<WhatsNew>(),
             item::<ReportProblem>(),
             line(),
             item::<Settings>(),
             line(),
             item::<Quit>(),
         ]),
-        Menu::new("File").items([
+        Menu::new(t!("File")).items([
             item::<New>(),
+            MenuItem::submenu(Menu::new(t!("New from Template")).items(from_template)),
             item::<Open>(),
-            MenuItem::submenu(Menu::new("Open Recent").items(recent)),
+            item::<JoinProject>(),
+            MenuItem::submenu(Menu::new(t!("Open Recent")).items(recent)),
             item::<CloseProject>(),
             line(),
             item::<Save>(),
             item::<SaveAs>(),
+            item::<SaveAsTemplate>(),
+            line(),
+            MenuItem::submenu(Menu::new(t!("Project Alternatives")).items(project_alternatives)),
             line(),
             item::<Share>(),
             item::<ToggleCallMicrophone>(),
             line(),
-            MenuItem::submenu(Menu::new("Import").items([
-                MenuItem::action("Audio File…", ImportAudio),
+            MenuItem::submenu(Menu::new(t!("Import")).items([
+                MenuItem::action(t!("Audio File…"), ImportAudio),
                 item::<ImportMidi>(),
             ])),
-            MenuItem::submenu(Menu::new("Export").items([
+            MenuItem::submenu(Menu::new(t!("Export")).items([
                 item::<ExportTrack>(),
                 item::<ExportAllTracks>(),
                 item::<ExportRegions>(),
                 line(),
                 item::<ExportMidi>(),
             ])),
-            MenuItem::submenu(Menu::new("Bounce").items([
+            MenuItem::submenu(Menu::new(t!("Bounce")).items([
                 item::<Bounce>(),
                 item::<BounceRegions>(),
                 item::<BounceTrack>(),
             ])),
         ]),
-        Menu::new("Edit").items([
+        Menu::new(t!("Edit")).items([
             item::<Undo>(),
             item::<Redo>(),
             item::<ToggleUndoHistory>(),
@@ -668,7 +856,7 @@ pub fn app_menus(recent: &[PathBuf], update: Option<Version>) -> Vec<Menu> {
             item::<PreviousRegion>(),
             item::<NextRegion>(),
         ]),
-        Menu::new("Track").items([
+        Menu::new(t!("Track")).items([
             item::<NewTracks>(),
             item::<NewInstrument>(),
             item::<NewAudio>(),
@@ -683,6 +871,10 @@ pub fn app_menus(recent: &[PathBuf], update: Option<Version>) -> Vec<Menu> {
             item::<RenameTrack>(),
             item::<DeleteTrack>(),
             line(),
+            item::<FreezeTrack>(),
+            item::<UnfreezeTrack>(),
+            item::<FreezeChangedTracks>(),
+            line(),
             item::<RenderTrack>(),
             item::<TakeOver>(),
             line(),
@@ -691,7 +883,7 @@ pub fn app_menus(recent: &[PathBuf], update: Option<Version>) -> Vec<Menu> {
             item::<ExtendUp>(),
             item::<ExtendDown>(),
         ]),
-        Menu::new("Navigate").items([
+        Menu::new(t!("Navigate")).items([
             item::<PlayOrStop>(),
             item::<PlayFromSelection>(),
             line(),
@@ -704,6 +896,10 @@ pub fn app_menus(recent: &[PathBuf], update: Option<Version>) -> Vec<Menu> {
             item::<ToggleCycle>(),
             item::<SetRoundedLocators>(),
             item::<SetLocators>(),
+            line(),
+            item::<ToggleAutopunch>(),
+            item::<SetPunchIn>(),
+            item::<SetPunchOut>(),
             line(),
             item::<CreateChord>(),
             item::<CreateMarker>(),
@@ -718,18 +914,42 @@ pub fn app_menus(recent: &[PathBuf], update: Option<Version>) -> Vec<Menu> {
             item::<CyclePreviousMarker>(),
             item::<CycleNextMarker>(),
         ]),
-        Menu::new("Record").items([
+        Menu::new(t!("Record")).items([
             item::<Record>(),
+            item::<CaptureRecording>(),
             item::<DiscardRecording>(),
+            line(),
+            MenuItem::submenu(Menu::new(OVERLAPPING_AUDIO.look_up()).items(
+                OverlappingAudio::ALL.map(|choice| {
+                    let action = SetOverlappingAudio {
+                        overlapping: choice,
+                    };
+                    MenuItem::action(words::text("", choice.label()), action)
+                        .checked(choice == overlapping.audio)
+                }),
+            )),
+            MenuItem::submenu(Menu::new(OVERLAPPING_MIDI.look_up()).items(
+                OverlappingMidi::ALL.map(|choice| {
+                    let action = SetOverlappingMidi {
+                        overlapping: choice,
+                    };
+                    MenuItem::action(words::text("", choice.label()), action)
+                        .checked(choice == overlapping.midi)
+                }),
+            )),
             line(),
             item::<ArmTrack>(),
             item::<MonitorTrack>(),
             item::<ToggleAutoInputMonitoring>(),
             line(),
+            item::<KeyboardTransposeUp>(),
+            item::<KeyboardTransposeDown>(),
+            item::<ResetKeyboardTranspose>(),
+            line(),
             item::<ToggleMetronome>(),
             item::<ToggleCountIn>(),
         ]),
-        Menu::new("Mix").items([
+        Menu::new(t!("Mix")).items([
             item::<MuteTrack>(),
             item::<SoloTrack>(),
             line(),
@@ -739,17 +959,19 @@ pub fn app_menus(recent: &[PathBuf], update: Option<Version>) -> Vec<Menu> {
             item::<ToggleAutomationLanes>(),
             item::<PointAtBorders>(),
             item::<PointsAtBorders>(),
-            MenuItem::submenu(Menu::new("Delete Automation").items([
+            MenuItem::submenu(Menu::new(t!("Delete Automation")).items([
                 item::<DeleteVisibleAutomation>(),
                 item::<DeleteTrackAutomation>(),
                 item::<ThinAutomation>(),
                 item::<DeleteAllAutomation>(),
             ])),
         ]),
-        Menu::new("Functions").items([
+        Menu::new(t!("Functions")).items([
             item::<Quantize>(),
             item::<TransposeUp>(),
             item::<TransposeDown>(),
+            item::<TransposeOctaveUp>(),
+            item::<TransposeOctaveDown>(),
             line(),
             item::<ToggleFlex>(),
             item::<SliceAtTransients>(),
@@ -757,7 +979,7 @@ pub fn app_menus(recent: &[PathBuf], update: Option<Version>) -> Vec<Menu> {
             item::<NormalizeGain>(),
             item::<ResetFlex>(),
             line(),
-            MenuItem::submenu(Menu::new("Takes").items([
+            MenuItem::submenu(Menu::new(t!("Takes")).items([
                 item::<ToggleTakes>(),
                 item::<PreviousTake>(),
                 item::<NextTake>(),
@@ -769,6 +991,7 @@ pub fn app_menus(recent: &[PathBuf], update: Option<Version>) -> Vec<Menu> {
                 line(),
                 item::<PackTakes>(),
                 item::<FlattenTakes>(),
+                item::<FlattenAndMerge>(),
                 item::<UnpackTakes>(),
                 item::<UnpackTakesToTracks>(),
             ])),
@@ -776,10 +999,13 @@ pub fn app_menus(recent: &[PathBuf], update: Option<Version>) -> Vec<Menu> {
             item::<MuteRegions>(),
             item::<LoopRegions>(),
         ]),
-        Menu::new("View").items([
+        Menu::new(t!("View")).items([
             item::<ToggleInspector>(),
             item::<TogglePianoRoll>(),
             item::<ToggleEditor>(),
+            item::<ToggleProjectAudio>(),
+            item::<SearchProjectAudio>(),
+            item::<PlayProjectAudio>(),
             item::<TogglePeople>(),
             item::<ToggleMessages>(),
             line(),
@@ -800,7 +1026,7 @@ pub fn app_menus(recent: &[PathBuf], update: Option<Version>) -> Vec<Menu> {
             item::<ZoomVerticalIn>(),
             item::<ZoomVerticalOut>(),
         ]),
-        Menu::new("Window").items([
+        Menu::new(t!("Window")).items([
             item::<ToggleMusicalTyping>(),
             item::<TogglePluginWindows>(),
             line(),
@@ -813,14 +1039,74 @@ pub fn app_menus(recent: &[PathBuf], update: Option<Version>) -> Vec<Menu> {
 mod tests {
     use std::collections::HashSet;
 
-    use gpui::OperatingSystem;
-
     use super::*;
 
     #[test]
-    #[cfg(target_os = "macos")]
+    fn whats_new_follows_the_update_command_even_when_a_release_is_ready() {
+        for ready in [None, Some(Version::current())] {
+            let moss = &app_menus(&[], &[], &[], ready, Default::default())[0];
+            assert_eq!(moss.name, "Moss");
+            assert!(
+                matches!(&moss.items[0], MenuItem::Action { action, .. } if action.partial_eq(&CheckForUpdates))
+            );
+            assert!(
+                matches!(&moss.items[1], MenuItem::Action { name, action, .. }
+                if name.as_ref() == "What's New in Moss" && action.partial_eq(&WhatsNew))
+            );
+        }
+    }
+
+    #[test]
+    fn the_menu_has_the_alternatives_in_their_order_and_none_that_is_deleted() {
+        let one = |name: &str, is_gone, needs_update| {
+            let id = match name {
+                "Main" => ChangeId::MAIN,
+                _ => ChangeId::from_bytes([1; 16]),
+            };
+            Alternative {
+                id,
+                name: name.to_owned(),
+                is_gone,
+                needs_update,
+            }
+        };
+        let all = [
+            (false, one("Main", false, false)),
+            (true, one("Slow", false, false)),
+            (false, one("No Drums", true, false)),
+            (false, one("Bright", false, true)),
+        ];
+        let menus = app_menus(&[], &[], &all, None, Default::default());
+        let file = menus.into_iter().find(|menu| menu.name == "File").unwrap();
+        let menu = file.items.into_iter().find_map(|item| match item {
+            MenuItem::Submenu(menu) if menu.name == "Project Alternatives" => Some(menu),
+            _ => None,
+        });
+        let rows = menu.unwrap().items.into_iter().map(|item| match item {
+            MenuItem::Action {
+                name,
+                checked,
+                disabled,
+                ..
+            } => format!("{name} {checked} {disabled}"),
+            _ => "line".into(),
+        });
+        let expected = [
+            "Main false false",
+            "Slow true false",
+            // Only a newer Moss can open it.
+            "Bright false true",
+            "line",
+            "New Alternative… false false",
+            "Edit Alternatives… false false",
+        ];
+        assert_eq!(rows.collect::<Vec<_>>(), expected);
+    }
+
+    #[test]
+    #[cfg(not(target_os = "linux"))]
     fn midi_file_menus_and_shortcuts() {
-        let file = app_menus(&[], None)
+        let file = app_menus(&[], &[], &[], None, Default::default())
             .into_iter()
             .find(|m| m.name == "File")
             .unwrap();
@@ -855,11 +1141,14 @@ mod tests {
             "Selected Tracks in Place…",
             &BounceTrack
         ));
-        assert_eq!(Command::of::<ExportTrack>().key_hint(), "⌘E");
-        assert_eq!(Command::of::<ExportAllTracks>().key_hint(), "⇧⌘E");
-        assert_eq!(Command::of::<BounceRegions>().key_hint(), "⌃B");
-        assert_eq!(Command::of::<BounceTrack>().key_hint(), "⌃⌘B");
-        assert_eq!(Command::of::<ExportMidi>().key_hint(), "⌥⌘E");
+        #[cfg(not(target_os = "linux"))]
+        {
+            assert_eq!(Command::of::<ExportTrack>().key_hint(), "⌘E");
+            assert_eq!(Command::of::<ExportAllTracks>().key_hint(), "⇧⌘E");
+            assert_eq!(Command::of::<BounceRegions>().key_hint(), "⌃B");
+            assert_eq!(Command::of::<BounceTrack>().key_hint(), "⌃⌘B");
+            assert_eq!(Command::of::<ExportMidi>().key_hint(), "⌥⌘E");
+        }
     }
 
     #[test]
@@ -891,6 +1180,8 @@ mod tests {
         assert_eq!(label(" ", 1 << 17), Some("Play from Selection"));
         assert_eq!(label("\r", 0), Some("Go to Beginning"));
         assert_eq!(label("V", 0), Some("Show/Hide All Plug-in Windows"));
+        assert_eq!(label("r", 0), Some("Record"));
+        assert_eq!(label("R", 1 << 17), Some("Capture as Recording"));
         assert_eq!(label("s", command), Some("Save"));
         // These would change the project behind the back of the user.
         assert_eq!(label("s", 0), None);
@@ -925,14 +1216,52 @@ mod tests {
         assert_eq!(label("space"), Some("Play or Stop"));
         assert_eq!(label("shift-space"), Some("Play from Selection"));
         assert_eq!(label("shift-c"), None);
-        // These are key bindings.
-        assert_eq!(label("enter"), None);
+        assert_eq!(label("enter"), Some("Go to Beginning"));
+        // This is a key binding.
         assert_eq!(label("backspace"), None);
     }
 
     #[test]
-    #[cfg(target_os = "macos")]
+    fn octaves_follow_the_semitones_in_the_functions_menu() {
+        let functions = app_menus(&[], &[], &[], None, Default::default())
+            .into_iter()
+            .find(|m| m.name == "Functions")
+            .unwrap();
+        let names: Vec<_> = (functions.items.iter())
+            .filter_map(|item| match item {
+                MenuItem::Action { name, .. } => Some(name.to_string()),
+                _ => None,
+            })
+            .collect();
+        let at = names.iter().position(|n| n == "Transpose +1 Semitone");
+        assert_eq!(
+            names[at.unwrap()..][..4],
+            [
+                "Transpose +1 Semitone",
+                "Transpose −1 Semitone",
+                "Transpose +1 Octave",
+                "Transpose −1 Octave"
+            ]
+        );
+        #[cfg(not(target_os = "linux"))]
+        {
+            assert_eq!(Command::of::<TransposeOctaveUp>().key_hint(), "⌥⇧↑");
+            assert_eq!(Command::of::<TransposeOctaveDown>().key_hint(), "⌥⇧↓");
+        }
+        // As with the semitones, the Piano Roll reads these keys itself.
+        for command in [
+            Command::of::<TransposeDown>(),
+            Command::of::<TransposeOctaveUp>(),
+            Command::of::<TransposeOctaveDown>(),
+        ] {
+            assert!(command.regions_only(), "{}", command.label);
+        }
+    }
+
+    #[test]
+    #[cfg(not(target_os = "linux"))]
     fn hints_look_like_those_in_menus() {
+        assert_eq!(hint::<ToggleAutopunch>(), "Autopunch Mode   ⌃⌥⌘P");
         assert_eq!(Command::of::<Redo>().key_hint(), "⇧⌘Z");
         assert_eq!(Command::of::<GoToEndOfLastRegion>().key_hint(), "⌥↩");
         assert_eq!(Command::of::<ZoomVerticalIn>().key_hint(), "⌘↓");

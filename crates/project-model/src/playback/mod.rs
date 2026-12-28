@@ -1,6 +1,8 @@
 //! What is heard when: the notes and the audio of a track, with regions, loops
 //! and overlaps worked out.
 
+pub(super) mod freeze_key;
+pub(crate) mod heard;
 pub(super) mod instrument_renders;
 pub(super) mod track_renders;
 
@@ -9,8 +11,8 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::sync::Arc;
 
 use crate::{
-    Clip, ClipId, ControlKind, Curve, FileHash, FlexMap, FlexMode, Motion, Project, SAMPLE_RATE,
-    Section, SourceId, TakeId, Ticks, TrackId, TrackKind,
+    Bend, Clip, ClipId, ControlKind, Curve, FileHash, FlexMap, FlexMode, Hold, Motion, Project,
+    SAMPLE_RATE, Section, SourceId, TakeId, Ticks, TrackId, TrackKind,
 };
 
 /// A note in time of the project.
@@ -20,6 +22,7 @@ pub struct PlayNote {
     pub end: Ticks,
     pub key: u8,
     pub velocity: u8,
+    pub hold: Hold,
 }
 
 /// A controller event in time of the project.
@@ -28,6 +31,7 @@ pub struct PlayControl {
     pub tick: Ticks,
     pub kind: ControlKind,
     pub amount: f32,
+    pub hold: Hold,
 }
 
 /// What an instrument has to play.
@@ -40,6 +44,20 @@ pub struct Performance {
     pub controls: Vec<PlayControl>,
     /// Plug-in parameters in project time. Keys include the plug-in format.
     pub parameters: BTreeMap<ControlKind, Curve>,
+    /// Edges of regions over which something held goes on.
+    pub joined: BTreeSet<Ticks>,
+}
+
+impl Performance {
+    /// Close the gate at each pass end, except where the same source continues over a split,
+    /// another region is still playing or something held goes on in the next one.
+    pub fn midi_ends<'a>(&self, clips: impl IntoIterator<Item = &'a Clip>) -> Vec<Ticks> {
+        let mut windows = Project::windows(clips);
+        windows.sort_by_key(|w| w.from);
+        let mut ends = Project::window_ends(&windows);
+        ends.retain(|end| !self.joined.contains(end));
+        ends
+    }
 }
 
 /// A stretch of a file on an audio track. Those of one track never overlap.
@@ -191,14 +209,6 @@ impl Project {
         music
     }
 
-    /// Close the gate at each pass end, except where the same source
-    /// continues over a split or another region is still playing.
-    pub fn midi_ends<'a>(clips: impl IntoIterator<Item = &'a Clip>) -> Vec<Ticks> {
-        let mut windows = Self::windows(clips);
-        windows.sort_by_key(|w| w.from);
-        Self::window_ends(&windows)
-    }
-
     fn window_ends(windows: &[Window]) -> Vec<Ticks> {
         let mut ends = Vec::<Ticks>::new();
         for w in windows {
@@ -220,7 +230,7 @@ impl Project {
         clips: impl IntoIterator<Item = &'a Clip>,
     ) {
         if let Some(chain) = self.midi_chain(track) {
-            chain.process(music, Self::midi_ends(clips));
+            chain.process(music, music.midi_ends(clips));
         }
     }
 
@@ -233,12 +243,13 @@ impl Project {
         let zero = pass - clip.source_start;
         if clip.muted || clip.pinned.is_some() {
             let to = (pass + clip.length).min(clip.repeats_until);
-            let mut music = self.performance_in(&[Window {
+            let window = Window {
                 source: clip.source,
                 zero,
                 from: pass,
                 to,
-            }]);
+            };
+            let mut music = self.performance_in(&[window], false, None);
             chain.process(&mut music, [to]);
             return Some(music.notes);
         }
@@ -292,7 +303,7 @@ impl Project {
         chain: &crate::MidiChain,
         mut windows: Vec<Window>,
     ) -> BTreeMap<(SourceId, Ticks, Ticks), Vec<PlayNote>> {
-        let mut music = self.performance_in(&windows);
+        let mut music = self.performance_in(&windows, false, None);
         windows.sort_by_key(|w| w.from);
         #[cfg(test)]
         MIDI_PART_RUNS.set(MIDI_PART_RUNS.get() + 1);
@@ -332,24 +343,95 @@ impl Project {
 
     /// What an instrument plays for these regions together.
     pub fn performance_of<'a>(&self, clips: impl IntoIterator<Item = &'a Clip>) -> Performance {
-        self.performance_in(&Self::windows(clips))
+        self.performance_in(&Self::windows(clips), true, None)
     }
 
-    fn performance_in(&self, windows: &[Window]) -> Performance {
+    /// The same for a join, with the silent ends of keys whose attack stays outside of it.
+    /// `pairs` gets the parts that became one sound, each with the one before it.
+    pub(crate) fn music_to_join(
+        &self,
+        clips: &[Clip],
+        pairs: &mut Vec<(PlayNote, PlayNote)>,
+    ) -> Performance {
+        self.performance_in(&Self::windows(clips), true, Some(pairs))
+    }
+
+    /// `join` makes one sound of the parts of what somebody held over an edge, see [`Hold`].
+    /// `keep` leaves those in that make no sound of their own, and gets the pairs.
+    fn performance_in(
+        &self,
+        windows: &[Window],
+        join: bool,
+        mut keep: Option<&mut Vec<(PlayNote, PlayNote)>>,
+    ) -> Performance {
         let mut performance = Performance {
             parameters: self.play_parameters(windows),
             ..Performance::default()
         };
         let mut releases = Vec::new();
+        let mut attacks = BTreeMap::<_, Vec<_>>::new();
+        let (notes, controls) = (&mut performance.notes, &mut performance.controls);
         for &window in windows {
-            self.play_notes(window, &mut performance.notes);
-            self.play_controls(window, &mut performance.controls, &mut releases);
+            let first = notes.len();
+            self.play_notes(window, notes);
+            self.play_controls(window, controls, &mut releases);
+            if join {
+                let new = notes.iter().enumerate().skip(first);
+                for (i, n) in new.filter(|(_, n)| n.hold != Hold::default()) {
+                    let place = (n.start, n.key, n.hold.from);
+                    attacks.entry(place).or_default().push(i);
+                }
+            }
         }
-        performance.notes = one_per_key(performance.notes);
+        // Back to front, so a note can go on through any number of short regions.
+        let mut continued = BTreeSet::new();
+        for &i in attacks.values().rev().flatten() {
+            let n = notes[i];
+            let Some(to) = n.hold.to else { continue };
+            if let Some(next) = attacks.get(&(n.end, n.key, Some(to))) {
+                performance.joined.insert(n.end);
+                for &j in next {
+                    if notes[j].end > notes[i].end {
+                        if let Some(pairs) = &mut keep {
+                            pairs.push((n, notes[j]));
+                        }
+                        notes[i].end = notes[j].end;
+                        notes[i].hold.to = notes[j].hold.to;
+                    }
+                    continued.insert(j);
+                }
+            }
+        }
+        // Two regions on top of each other can both go on there, so it is only taken out now.
+        for i in continued {
+            notes[i].end = notes[i].start;
+        }
+        notes.retain(|n| n.start < n.end);
+        let mut silent: Vec<_> = notes.extract_if(.., |n| n.velocity == 0).collect();
+        *notes = one_per_key(std::mem::take(notes));
+        if keep.is_some() && !silent.is_empty() {
+            // They must neither cut a note that sounds nor make it go on from another one.
+            let overlap =
+                |s: &PlayNote, n: &PlayNote| n.key == s.key && n.start < s.end && s.start < n.end;
+            silent.retain(|s| !notes.iter().any(|n| overlap(s, n)));
+            notes.append(&mut silent);
+            notes.sort_by_key(|n| (n.start, n.key));
+        }
+        let pedals = controls.iter().filter(|_| join);
+        let pedals = pedals.filter_map(|c| Some((c.tick, c.kind, c.hold.from?)));
+        let pedals: BTreeSet<_> = pedals.collect();
+        releases.retain(|up| {
+            let to = up.hold.to.map(|to| (up.tick, up.kind, to));
+            let goes_on = to.is_some_and(|to| pedals.contains(&to));
+            if goes_on {
+                performance.joined.insert(up.tick);
+            }
+            !goes_on
+        });
         // The pedal of one region goes up before that of the next goes down.
-        releases.append(&mut performance.controls);
-        releases.sort_by_key(|control| control.tick);
-        performance.controls = releases;
+        releases.append(controls);
+        *controls = releases;
+        controls.sort_by_key(|control| control.tick);
         performance
     }
 
@@ -539,7 +621,10 @@ impl Project {
     pub fn parameter_curve(&self, source: SourceId, kind: ControlKind) -> Option<Curve> {
         let controls = self.controls(source);
         let lane = controls.iter().filter(|c| c.kind == kind);
-        Curve::new(kind.motion(), lane.map(|c| (c.tick, f64::from(c.amount))))
+        Curve::bent(
+            kind.motion(),
+            lane.map(|c| (c.tick, f64::from(c.amount), c.bend)),
+        )
     }
 
     fn play_parameters(&self, windows: &[Window]) -> BTreeMap<ControlKind, Curve> {
@@ -553,11 +638,11 @@ impl Project {
                     source
                         .entry(c.kind)
                         .or_default()
-                        .push((c.tick, f64::from(c.amount)));
+                        .push((c.tick, f64::from(c.amount), c.bend));
                 }
             }
             for (kind, points) in source {
-                if let Some(curve) = Curve::new(Motion::Straight, points) {
+                if let Some(curve) = Curve::bent(Motion::Straight, points) {
                     let lane = lanes.entry(kind).or_default();
                     lane.extend(group.iter().map(|w| (*w, curve.clone())));
                 }
@@ -574,7 +659,7 @@ impl Project {
     pub fn notes_held_into(&self, clip: &Clip) -> Vec<crate::Note> {
         (self.notes(clip.source).iter())
             .take_while(|n| n.start < clip.source_start)
-            .filter(|n| n.end() > clip.source_start)
+            .filter(|n| n.velocity > 0 && n.end() > clip.source_start)
             .copied()
             .collect()
     }
@@ -591,6 +676,7 @@ impl Project {
             let (start, end) = (start.max(window.from), (start + note.length).min(window.to));
             if start < end {
                 played.push(PlayNote {
+                    hold: note.hold,
                     start,
                     end,
                     key: note.key,
@@ -600,6 +686,8 @@ impl Project {
         }
     }
 
+    /// `releases` gets what the source lets go of at the end of the window, or where it was
+    /// cut off before a join. Another region can go on with it there.
     fn play_controls(
         &self,
         window: Window,
@@ -609,37 +697,52 @@ impl Project {
         let Some(events) = self.events.get(&window.source) else {
             return;
         };
-        let play = |tick, kind, amount| PlayControl { tick, kind, amount };
+        let event = |tick, c: &crate::Control| PlayControl {
+            tick,
+            kind: c.kind,
+            amount: c.amount,
+            hold: c.hold,
+        };
+        let mut last = BTreeMap::new();
+        let mut play = |tick, c: &crate::Control| {
+            let control = event(tick, c);
+            let before: Option<PlayControl> = last.insert(c.kind, control);
+            // It must not come before a press of its own source at the same tick.
+            let is_first = before.is_none_or(|b| b.tick != tick || b.amount == 0.);
+            match c.amount == 0. && c.hold.to.is_some() && is_first {
+                true => releases.push(control),
+                false => played.push(control),
+            }
+        };
         let controls = events.controls.as_slice();
         let first = controls.partition_point(|c| window.zero + c.tick < window.from);
         let end = controls.partition_point(|c| window.zero + c.tick < window.to);
-        let mut last = BTreeMap::new();
+        let mut before = BTreeMap::new();
         for control in controls[..first]
             .iter()
             .filter(|c| c.kind.motion() == Motion::Step)
         {
-            last.insert(control.kind, control);
+            before.insert(control.kind, control.tick);
         }
         // Replay the last tick of each lane in source order. RPN selection
         // and deselection can both occur on that tick, around Data Entry.
         for c in &controls[..first] {
-            if last.get(&c.kind).is_some_and(|event| event.tick == c.tick) {
-                played.push(play(window.from, c.kind, c.amount));
+            if before.get(&c.kind) == Some(&c.tick) {
+                play(window.from, c);
             }
         }
         for control in controls[first..end]
             .iter()
             .filter(|c| c.kind.motion() == Motion::Step)
         {
-            last.insert(control.kind, control);
-            played.push(play(
-                window.zero + control.tick,
-                control.kind,
-                control.amount,
-            ));
+            play(window.zero + control.tick, control);
         }
-        let held = (last.into_iter()).filter(|(kind, c)| kind.is_held() && c.amount != 0.0);
-        releases.extend(held.map(|(kind, _)| play(window.to, kind, 0.0)));
+        let held = (last.into_values()).filter(|c| c.kind.is_held() && c.amount != 0.0);
+        releases.extend(held.map(|c| PlayControl {
+            amount: 0.0,
+            tick: window.to,
+            ..c
+        }));
     }
 
     /// What an audio track plays. Only one region sounds at a time: the one that
@@ -657,23 +760,8 @@ impl Project {
         if !incoming && !outgoing {
             return range;
         }
-        let Some(recording) = self.recording(s.source) else {
+        let Some((head, tail)) = self.material(s) else {
             return range;
-        };
-        let output = |frame: u64| {
-            let frame = frame as f64;
-            (s.flex
-                .as_ref()
-                .map_or(frame, |(_, m)| m.output_frame(frame))
-                / s.speed)
-                .round()
-        };
-        let first = output(s.start_frame());
-        let length = output(recording.frames);
-        let (head, tail) = if s.reversed {
-            (length - first, first)
-        } else {
-            (first, length - first)
         };
         if incoming {
             let frames = (s.fade_in_frames() / 2).min(s.handle_frames(true));
@@ -687,6 +775,26 @@ impl Project {
             range.1 += self.tempo.after_frames(s.end, frames).ceil() as Ticks;
         }
         range
+    }
+
+    /// How many frames of its file it could play before its left edge, and from there on.
+    fn material(&self, s: &AudioSpan) -> Option<(f64, f64)> {
+        let recording = self.recording(s.source)?;
+        let output = |frame: u64| {
+            let frame = frame as f64;
+            (s.flex
+                .as_ref()
+                .map_or(frame, |(_, m)| m.output_frame(frame))
+                / s.speed)
+                .round()
+        };
+        let first = output(s.start_frame());
+        let length = output(recording.frames);
+        Some(if s.reversed {
+            (length - first, first)
+        } else {
+            (first, length - first)
+        })
     }
 
     /// Raw material for metering, independent of mute, overlap and neighbours.
@@ -717,12 +825,17 @@ impl Project {
         track: TrackId,
         is_there: impl Fn(&Clip) -> bool,
     ) -> Vec<AudioSpan> {
-        self.spans(track, is_there, |_| true)
+        self.solve(
+            self.clips_on(track),
+            |c| !c.muted && is_there(c),
+            |_| true,
+            |_| {},
+        )
     }
 
     /// Only the parts of the selected regions that can be heard in the song.
     pub fn heard_spans(&self, track: TrackId, selected: impl Fn(&Clip) -> bool) -> Vec<AudioSpan> {
-        self.spans(track, |_| true, selected)
+        self.solve(self.clips_on(track), |c| !c.muted, selected, |_| {})
     }
 
     /// Render just the selected contributions, retaining their share of each
@@ -788,14 +901,17 @@ impl Project {
         result
     }
 
-    fn spans(
+    /// Works out one track, whose regions the caller may already have. `window` gets each
+    /// part of a region that is heard, before those that play on without a seam become one.
+    pub(crate) fn solve<'a>(
         &self,
-        track: TrackId,
+        clips: impl Iterator<Item = &'a Clip>,
         is_there: impl Fn(&Clip) -> bool,
         selected: impl Fn(&Clip) -> bool,
+        mut window: impl FnMut(&AudioSpan),
     ) -> Vec<AudioSpan> {
-        let clips: Vec<_> = (self.clips_on(track))
-            .filter(|clip| !clip.muted && clip.kind == TrackKind::Audio && is_there(clip))
+        let clips: Vec<_> = clips
+            .filter(|clip| clip.kind == TrackKind::Audio && is_there(clip))
             .map(|clip| (clip, self.sections(clip)))
             .collect();
         let mut passes: Vec<_> = clips
@@ -848,6 +964,7 @@ impl Project {
             if until > now && selected(clip) {
                 let parts = sections.iter();
                 for span in parts.filter_map(|s| self.audio_span(clip, s, from, (now, until))) {
+                    window(&span);
                     if let (Some(last), Some(id)) = (spans.last_mut(), lasts.last_mut())
                         && last.adjoins(&span, self.crosses(last, &span))
                     {
@@ -1374,22 +1491,19 @@ fn parameter_lane(lane: &mut [(Window, Curve)]) -> Option<Curve> {
         if end < from {
             continue;
         }
-        let at = |tick: Ticks| curve.at((tick - zero) as f64);
-        points.push((from, at(from)));
-        if end > from {
-            let all = curve.points();
-            let first = all.partition_point(|p| p.0 + zero <= from);
-            let last = all.partition_point(|p| p.0 + zero < end);
-            points.extend(all[first..last].iter().map(|(t, v)| (t + zero, *v)));
-            points.push((end, at(end)));
-        }
+        let mut part = curve.cut(from - zero, end - zero);
+        // Of several events at its end, a region has only ever played the last.
+        part.retain(|p| p.0 + zero < end);
+        points.extend(part.iter().map(|&(t, v, bend)| (t + zero, v, bend)));
+        let last = curve.at((end - zero) as f64);
+        points.push((end, last, Bend::STRAIGHT));
         if let Some(start) = next
             && start - 1 > end
         {
-            points.push((start - 1, at(end)));
+            points.push((start - 1, last, Bend::STRAIGHT));
         }
     }
-    Curve::new(Motion::Straight, points)
+    Curve::bent(Motion::Straight, points)
 }
 
 /// An instrument has one of each key. If regions on top of each other ask for
@@ -1403,7 +1517,14 @@ fn one_per_key(mut notes: Vec<PlayNote>) -> Vec<PlayNote> {
         if let Some(index) = *last {
             let before = &mut played[index];
             if before.start == note.start {
-                before.end = before.end.max(note.end);
+                if before.hold.from != note.hold.from {
+                    before.hold.from = None;
+                }
+                // Shorter notes come first.
+                if before.end < note.end || note.hold.to.is_some() {
+                    before.hold.to = note.hold.to;
+                }
+                before.end = note.end;
                 before.velocity = before.velocity.max(note.velocity);
                 continue;
             }

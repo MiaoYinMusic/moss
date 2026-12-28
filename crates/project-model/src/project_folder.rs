@@ -6,10 +6,12 @@
 //!   files/        recordings, renders and plug-in settings, named by content
 //!   local         what concerns only this copy: who works here, the window
 //!   local-extra   input channels and window options added after 0.2.1
+//!   freeze/       the sound of frozen tracks, also only for this copy, with a folder for each
+//!                 alternative besides Main
 //!   lock          held while the project is open
 //! ```
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -19,10 +21,11 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::alternatives::Alternatives;
 use crate::project_file;
-use crate::{Change, ChangeError, ChangeId, EditError, PersonId, TrackId};
+use crate::{Change, ChangeError, ChangeId, Document, EditError, PersonId, Project, TrackId};
 
-const LOG: &str = "changes.log";
+pub(crate) const LOG: &str = "changes.log";
 const FILES: &str = "files";
 const LOCAL: &str = "local";
 const EXTRA: &str = "local-extra";
@@ -58,6 +61,12 @@ impl InputChannels {
     /// 1 or 2.
     pub fn count(self) -> u16 {
         1 + u16::from(self.stereo)
+    }
+
+    /// How many tracks a device with so many channels can serve side by side, from this
+    /// input on.
+    pub fn room(self, channels: u16) -> u16 {
+        channels.saturating_sub(self.first) / self.count()
     }
 
     /// Everything that a device with so many channels offers: first each channel by
@@ -98,10 +107,47 @@ pub struct Local {
     pub inputs: BTreeMap<TrackId, InputChannels>,
 }
 
+/// The part of [`Local`] that a copy of the project gets, too.
+#[derive(Clone, Default)]
+pub(crate) struct Settings {
+    window: Vec<u8>,
+    window_extra: Vec<u8>,
+    pub inputs: BTreeMap<TrackId, InputChannels>,
+}
+
+impl Local {
+    fn new(person: PersonId) -> Self {
+        Self {
+            person,
+            sessions: 0,
+            window: Vec::new(),
+            window_extra: Vec::new(),
+            invite: None,
+            inputs: BTreeMap::new(),
+        }
+    }
+
+    pub(crate) fn settings(&self) -> Settings {
+        Settings {
+            window: self.window.clone(),
+            window_extra: self.window_extra.clone(),
+            inputs: self.inputs.clone(),
+        }
+    }
+
+    pub(crate) fn set_settings(&mut self, settings: Settings) {
+        self.window = settings.window;
+        self.window_extra = settings.window_extra;
+        self.inputs = settings.inputs;
+    }
+}
+
 #[derive(Debug)]
 pub enum FolderError {
     AlreadyExists(PathBuf),
     NotAProject(PathBuf),
+    /// Only of a folder that is read without repairing it.
+    Damaged(PathBuf),
     /// By another copy of Moss, or by another window.
     InUse(PathBuf),
     TooNew,
@@ -109,16 +155,24 @@ pub enum FolderError {
 }
 
 impl fmt::Display for FolderError {
+    /// Only an error of the system names the whole path. For the others, whoever reads it knows
+    /// which folder it is.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = |path: &Path| {
+            let name = path.file_name().unwrap_or(path.as_os_str());
+            let name = name.to_string_lossy();
+            name.strip_suffix(".moss").unwrap_or(&name).to_owned()
+        };
         match self {
             Self::AlreadyExists(path) => {
-                write!(f, "{} exists already; choose another name", path.display())
+                write!(f, "“{}” exists already; choose another name", name(path))
             }
-            Self::NotAProject(path) => write!(f, "{} is not a Moss project", path.display()),
+            Self::NotAProject(path) => write!(f, "“{}” is not a Moss project", name(path)),
+            Self::Damaged(path) => write!(f, "“{}” is damaged", name(path)),
             Self::InUse(path) => write!(
                 f,
-                "{} is open in another copy of Moss; close it there first",
-                path.display()
+                "“{}” is open in another copy of Moss; close it there first",
+                name(path)
             ),
             Self::TooNew => ChangeError::TooNew.fmt(f),
             Self::Io(path, error) => write!(f, "cannot use {}: {error}", path.display()),
@@ -151,9 +205,69 @@ pub(crate) enum Logged {
     Number(ChangeId, u64),
     /// Local bookkeeping. Older versions skip these records.
     Here(u64),
-    Told(ChangeId),
+    /// In this alternative, everything through this change has been looked at.
+    Told(ChangeId, ChangeId),
     /// The project has left its server. The numbers so far mean nothing any more.
     Left,
+    /// This alternative was open from here on. Versions up to 0.2.11 skip this, too, and work
+    /// on in Main.
+    Open(ChangeId),
+}
+
+/// A project as it is in its folder, which nobody has to open.
+pub struct Glance {
+    pub project: Project,
+    /// Not there if it cannot be read.
+    pub local: Option<Local>,
+    /// The end cannot be read. The project is what comes before it, as when it is opened.
+    pub is_damaged: bool,
+    /// Also if somebody has deleted all of them.
+    pub has_alternatives: bool,
+}
+
+impl Glance {
+    fn of(contents: Contents) -> Self {
+        Self {
+            project: Project::of(&contents.document()),
+            has_alternatives: contents.has_alternatives(),
+            local: contents.local,
+            is_damaged: contents.is_damaged,
+        }
+    }
+}
+
+/// The alternative that was open last.
+pub(crate) fn last_open(log: &[Logged]) -> ChangeId {
+    let mut log = log.iter().rev();
+    let last = log.find_map(|logged| match logged {
+        Logged::Open(id) => Some(*id),
+        _ => None,
+    });
+    last.unwrap_or(ChangeId::MAIN)
+}
+
+/// What can be read in a project folder.
+pub(crate) struct Contents {
+    /// Of all alternatives.
+    pub changes: Vec<Change>,
+    open: ChangeId,
+    pub local: Option<Local>,
+    pub is_damaged: bool,
+}
+
+impl Contents {
+    /// The song as it opens: the alternative that was open last, or Main if that is not possible.
+    pub fn document(&self) -> Document {
+        let song = |id| Alternatives::song(id, self.changes.iter());
+        let song = song(self.open).or_else(|_| song(ChangeId::MAIN));
+        song.expect("Main is always there")
+    }
+
+    fn has_alternatives(&self) -> bool {
+        let mut all = Alternatives::default();
+        self.changes.iter().for_each(|change| all.read_list(change));
+        !all.is_empty()
+    }
 }
 
 pub(crate) struct Opened {
@@ -183,14 +297,7 @@ impl ProjectFolder {
             log,
             session: None,
             log_length: LOG_HEADER.len() as u64,
-            local: Local {
-                person,
-                sessions: 0,
-                window: Vec::new(),
-                window_extra: Vec::new(),
-                invite: None,
-                inputs: BTreeMap::new(),
-            },
+            local: Local::new(person),
             _lock: lock,
         };
         folder
@@ -207,12 +314,9 @@ impl ProjectFolder {
             return Err(FolderError::NotAProject(path.to_owned()));
         }
         let lock = lock(path)?;
-        project_file::check_file(&log_path).map_err(error)?;
-        let mut log = project_file::options()
-            .read(true)
-            .write(true)
-            .open(&log_path)
-            .map_err(error)?;
+        let mut options = project_file::options();
+        options.read(true).write(true);
+        let mut log = project_file::existing(&log_path, &options).map_err(error)?;
         let mut bytes = Vec::new();
         log.read_to_end(&mut bytes).map_err(error)?;
         if !bytes.starts_with(LOG_HEADER) {
@@ -227,8 +331,9 @@ impl ProjectFolder {
             project_file::write(&kept, &bytes[length..]).map_err(error)?;
             log.set_len(length as u64).map_err(error)?;
             repaired = Some(format!(
-                "The end of the project was damaged, {} bytes. Moss opened what comes before it \
-                 and put the rest into {}",
+                "The end of the project was damaged, {} bytes. The latest changes may be missing, \
+                 so check the song. Moss opened what comes before the damage and put the rest into \
+                 {}",
                 bytes.len() - length,
                 kept.display()
             ));
@@ -236,21 +341,8 @@ impl ProjectFolder {
         log.seek(SeekFrom::Start(length as u64)).map_err(error)?;
         project_file::directory(&path.join(FILES)).map_err(error)?;
 
-        // Nothing in there is worth refusing to open the project.
-        let mut local = read_local(&path.join(LOCAL)).unwrap_or(Local {
-            person,
-            sessions: 0,
-            window: Vec::new(),
-            window_extra: Vec::new(),
-            invite: None,
-            inputs: BTreeMap::new(),
-        });
-        if let Ok(bytes) = project_file::read(&path.join(EXTRA))
-            && let Some(data) = bytes.strip_prefix(EXTRA_HEADER)
-            && let Ok(extra) = postcard::from_bytes(data)
-        {
-            (local.inputs, local.window_extra) = extra;
-        } else if !local.inputs.is_empty() {
+        let mut local = read_local(path).unwrap_or(Local::new(person));
+        if !read_extra(path, &mut local) && !local.inputs.is_empty() {
             // Earlier builds appended these to local. Move them before rewriting it.
             local.write_extra(path).map_err(error)?;
         }
@@ -272,22 +364,125 @@ impl ProjectFolder {
         Ok((folder, opened))
     }
 
+    /// Everything in the log that can be read, and whether that is all of it.
+    fn records(path: &Path) -> Result<(Vec<Logged>, bool), FolderError> {
+        let log_path = path.join(LOG);
+        if !log_path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+            return Err(FolderError::NotAProject(path.to_owned()));
+        }
+        let bytes = project_file::read(&log_path);
+        let bytes = bytes.map_err(|error| FolderError::Io(path.to_owned(), error))?;
+        if !bytes.starts_with(LOG_HEADER) {
+            return Err(FolderError::NotAProject(path.to_owned()));
+        }
+        let (records, length) = read_log(&bytes)?;
+        Ok((records, length == bytes.len()))
+    }
+
+    pub(crate) fn read(path: &Path) -> Result<Contents, FolderError> {
+        let (records, is_whole) = Self::records(path)?;
+        let mut local = read_local(path);
+        if let Some(local) = &mut local {
+            read_extra(path, local);
+        }
+        let open = last_open(&records);
+        let changes = records.into_iter().filter_map(|record| match record {
+            Logged::Change(change) => Some(change),
+            _ => None,
+        });
+        Ok(Contents {
+            changes: changes.collect(),
+            open,
+            local,
+            is_damaged: !is_whole,
+        })
+    }
+
+    /// Whether a server has confirmed every change, without opening the project. `None` if it
+    /// was never on one. Fails if the part of the log that would say so cannot be read.
+    pub fn is_confirmed(path: &Path) -> Result<Option<bool>, FolderError> {
+        let (records, is_whole) = Self::records(path)?;
+        let (mut changes, mut confirmed) = (BTreeSet::new(), BTreeSet::new());
+        let mut was_shared = false;
+        for record in records {
+            match record {
+                Logged::Change(change) => drop(changes.insert(change.id)),
+                Logged::Number(id, _) => {
+                    was_shared = true;
+                    confirmed.insert(id);
+                }
+                // The next server has none of them yet.
+                Logged::Left => confirmed.clear(),
+                _ => {}
+            }
+        }
+        if was_shared && !changes.is_subset(&confirmed) {
+            return Ok(Some(false));
+        }
+        match is_whole {
+            true => Ok(was_shared.then_some(true)),
+            false => Err(FolderError::Damaged(path.to_owned())),
+        }
+    }
+
+    /// Fails if this folder is no project, or only a link to one. Writes nothing.
+    pub fn check(path: &Path) -> Result<(), FolderError> {
+        let error = |error| FolderError::Io(path.to_owned(), error);
+        let log = path.join(LOG);
+        let is_real = |it: &Path, is: fn(&fs::Metadata) -> bool| {
+            it.symlink_metadata().is_ok_and(|meta| is(&meta))
+        };
+        if !is_real(path, fs::Metadata::is_dir) || !is_real(&log, fs::Metadata::is_file) {
+            return Err(FolderError::NotAProject(path.to_owned()));
+        }
+        let mut header = Vec::new();
+        let log = project_file::open(&log).map_err(error)?;
+        let length = LOG_HEADER.len() as u64;
+        log.take(length).read_to_end(&mut header).map_err(error)?;
+        match header == LOG_HEADER {
+            true => Ok(()),
+            false => Err(FolderError::NotAProject(path.to_owned())),
+        }
+    }
+
+    /// The project in this folder, even while somebody has it open. Nothing is written there,
+    /// not even to repair it.
+    pub fn glance(path: &Path) -> Result<Glance, FolderError> {
+        Self::read(path).map(Glance::of)
+    }
+
+    /// The same for Main, whatever was open last. The others can only have joined that one.
+    pub fn glance_at_main(path: &Path) -> Result<Glance, FolderError> {
+        let mut contents = Self::read(path)?;
+        contents.open = ChangeId::MAIN;
+        Ok(Glance::of(contents))
+    }
+
+    /// Nobody can open the project before this is dropped. Fails if somebody has it open.
+    pub fn keep_closed(path: &Path) -> Result<File, FolderError> {
+        lock(path)
+    }
+
+    /// Deletes a project that nobody has open.
+    pub(crate) fn remove(path: &Path) {
+        if let Ok(_lock) = lock(path) {
+            remove_folder(path);
+        }
+    }
+
     /// A new folder with the same files, these changes, and no invitation.
     pub(crate) fn copy_to<'a>(
         &self,
         path: &Path,
         changes: impl Iterator<Item = &'a Change>,
+        open: ChangeId,
     ) -> Result<Self, FolderError> {
         let mut copy = Self::create(path, self.local.person)?;
-        let change = |local: &mut Local| {
-            local.window.clone_from(&self.local.window);
-            local.window_extra.clone_from(&self.local.window_extra);
-            local.inputs.clone_from(&self.local.inputs);
-        };
+        let change = |local: &mut Local| local.set_settings(self.local.settings());
         let copied = copy_files(&self.files(), &copy.files())
             .and_then(|()| copy.update_local(change))
             .map_err(|error| FolderError::Io(path.to_owned(), error))
-            .and_then(|()| copy.with_changes(changes));
+            .and_then(|()| copy.with_changes(changes, open));
         if copied.is_err() {
             // Half a copy is of no use, and it would be in the way of the next
             // attempt. There was nothing here before.
@@ -298,13 +493,17 @@ impl ProjectFolder {
 
     pub(crate) fn with_changes<'a>(
         mut self,
-        changes: impl Iterator<Item = &'a Change>,
+        mut changes: impl Iterator<Item = &'a Change>,
+        open: ChangeId,
     ) -> Result<Self, FolderError> {
-        for change in changes {
-            let written = self.append(change, false);
-            written.map_err(|error| FolderError::Io(self.path.clone(), error))?;
+        let mut written = changes.try_for_each(|change| self.append(change, false));
+        if open != ChangeId::MAIN {
+            written = written.and_then(|()| self.append_open(open));
         }
-        Ok(self)
+        match written {
+            Ok(()) => Ok(self),
+            Err(error) => Err(FolderError::Io(self.path.clone(), error)),
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -314,14 +513,14 @@ impl ProjectFolder {
     /// The opened log keeps its inode and birth time across a rename or
     /// remount. The device number can change when the disk comes back.
     pub fn local_id(&self) -> io::Result<String> {
-        use std::os::unix::fs::MetadataExt;
-        let meta = self.log.metadata()?;
-        let birth = meta
-            .created()?
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_nanos();
-        Ok(format!("{}-{birth}", meta.ino()))
+        local_id(&self.log.metadata()?, project_file::id_of(&self.log)?)
+    }
+
+    /// The same of a project that nobody has to open, to tell it from another one that takes
+    /// its place.
+    pub fn local_id_at(path: &Path) -> io::Result<String> {
+        let log = path.join(LOG);
+        local_id(&log.symlink_metadata()?, project_file::id_at(&log)?)
     }
 
     /// Where recordings, renders and plug-in settings belong. `moss-media-files` looks
@@ -355,14 +554,12 @@ impl ProjectFolder {
         Ok(())
     }
 
+    /// Windows writes into a folder that is marked as read-only. It marks one that has an icon
+    /// of its own.
     pub(crate) fn is_read_only(&self) -> bool {
-        self.log
-            .metadata()
-            .is_ok_and(|m| m.permissions().readonly())
-            || self
-                .path
-                .metadata()
-                .is_ok_and(|m| m.permissions().readonly())
+        let is_marked =
+            |meta: io::Result<fs::Metadata>| meta.is_ok_and(|m| m.permissions().readonly());
+        is_marked(self.log.metadata()) || cfg!(unix) && is_marked(self.path.metadata())
     }
 
     pub(crate) fn append(&mut self, change: &Change, local: bool) -> io::Result<()> {
@@ -376,8 +573,14 @@ impl ProjectFolder {
         self.append_record(0, &change.to_bytes())
     }
 
-    pub(crate) fn told(&mut self, through: ChangeId) -> io::Result<()> {
-        self.append_record(3, &through.to_bytes())
+    /// Record 3 is about Main. Versions up to 0.2.11 believe it, so what was told elsewhere has
+    /// a record of its own.
+    pub(crate) fn told(&mut self, alternative: ChangeId, through: ChangeId) -> io::Result<()> {
+        let through = through.to_bytes();
+        match alternative {
+            ChangeId::MAIN => self.append_record(3, &through),
+            _ => self.append_record(6, &[alternative.to_bytes(), through].concat()),
+        }
     }
 
     /// The numbers so far are those of a server that the project has left.
@@ -385,10 +588,46 @@ impl ProjectFolder {
         self.append_record(4, &[])
     }
 
+    pub(crate) fn append_open(&mut self, alternative: ChangeId) -> io::Result<()> {
+        self.append_record(5, &alternative.to_bytes())
+    }
+
+    /// Grows with everything that is written.
+    pub(crate) fn log_length(&self) -> u64 {
+        self.log_length
+    }
+
+    /// The log again as it is now.
+    pub(crate) fn read_again(&self) -> io::Result<Vec<Logged>> {
+        let mut bytes = vec![0; self.log_length as usize];
+        let mut log = &self.log;
+        log.seek(SeekFrom::Start(0))?;
+        let read = log.read_exact(&mut bytes);
+        // The next record goes there.
+        log.seek(SeekFrom::Start(self.log_length))?;
+        read?;
+        match read_log(&bytes) {
+            Ok((log, length)) if length == bytes.len() && bytes.starts_with(LOG_HEADER) => Ok(log),
+            _ => Err(io::Error::other(
+                "the project has been damaged since it was opened",
+            )),
+        }
+    }
+
     pub(crate) fn append_number(&mut self, id: ChangeId, number: u64) -> io::Result<()> {
         let mut bytes = id.to_bytes().to_vec();
         bytes.extend(number.to_le_bytes());
         self.append_record(1, &bytes)
+    }
+
+    /// Whether there is room for some more edits. A crash in here leaves zeros at the end, and
+    /// those are no record.
+    pub(crate) fn check_log(&mut self) -> io::Result<()> {
+        let result = self.log.write_all(&[0; 16 * 1024]);
+        // The next record begins at the same place, even if the zeros stay.
+        self.log.seek(SeekFrom::Start(self.log_length))?;
+        self.log.set_len(self.log_length)?;
+        result
     }
 
     fn append_record(&mut self, kind: u8, payload: &[u8]) -> io::Result<()> {
@@ -413,6 +652,12 @@ impl ProjectFolder {
         Ok(())
     }
 
+    /// A change that this Moss could not have written.
+    #[cfg(test)]
+    pub(crate) fn append_raw(&mut self, change: &[u8]) {
+        self.append_record(0, change).unwrap();
+    }
+
     /// Makes all writes to the log fail, as on a full disk.
     #[cfg(test)]
     pub(crate) fn break_log(&mut self) {
@@ -426,30 +671,51 @@ impl ProjectFolder {
     }
 }
 
+fn local_id(log: &fs::Metadata, (_, number): project_file::FileId) -> io::Result<String> {
+    let birth = log
+        .created()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(io::Error::other)?
+        .as_nanos();
+    Ok(format!("{number}-{birth}"))
+}
+
+/// The large files go first, and the log after them: by that, others know what a crash has
+/// left of this.
+pub(crate) fn remove_folder(path: &Path) {
+    let files = path.join(FILES);
+    if fs::remove_dir_all(&files).is_ok() || !files.exists() {
+        fs::remove_dir_all(path).ok();
+    }
+}
+
 fn lock(path: &Path) -> Result<File, FolderError> {
     let error = |error| FolderError::Io(path.to_owned(), error);
     let lock = path.join(LOCK);
-    match project_file::check_file(&lock) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(error(e)),
-        _ => {}
-    }
-    let file = project_file::options()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(lock)
-        .map_err(error)?;
     // Who closes a project and opens it again may still find it locked for a moment:
     // a program that is just being started has copies of all open files.
     let until = Instant::now() + Duration::from_millis(100);
     loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(file),
-            Err(TryLockError::WouldBlock) if Instant::now() < until => {
+        match project_file::check_file(&lock) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(error(e)),
+            _ => {}
+        }
+        let file = project_file::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock)
+            .map_err(error)?;
+        let is_late = Instant::now() >= until;
+        match project_file::try_lock(&file) {
+            // A template can be replaced as a whole meanwhile. Then this is the lock of the
+            // old one, and the next try takes that of the new one.
+            Ok(()) if is_late || project_file::is_at(&file, &lock) => return Ok(file),
+            Ok(()) | Err(TryLockError::WouldBlock) if !is_late => {
                 std::thread::sleep(Duration::from_millis(2));
             }
-            Err(TryLockError::WouldBlock) => return Err(FolderError::InUse(path.to_owned())),
             Err(TryLockError::Error(io)) => return Err(error(io)),
+            _ => return Err(FolderError::InUse(path.to_owned())),
         }
     }
 }
@@ -458,7 +724,12 @@ fn copy_files(from: &Path, to: &Path) -> io::Result<()> {
     project_file::check_directory(from)?;
     for file in fs::read_dir(from)? {
         let file = file?;
-        let to = to.join(file.file_name());
+        let name = file.file_name();
+        // Somebody is just writing it, or it is the lock of the media folder on Windows.
+        if name.as_encoded_bytes().starts_with(b".moss-") {
+            continue;
+        }
+        let to = to.join(name);
         if file.file_type()?.is_dir() {
             fs::create_dir(&to)?;
             copy_files(&file.path(), &to)?;
@@ -477,7 +748,7 @@ fn unused_name(path: &Path) -> PathBuf {
 }
 
 /// Everything that can be read, and where the first damage is.
-fn read_log(bytes: &[u8]) -> Result<(Vec<Logged>, usize), FolderError> {
+pub(crate) fn read_log(bytes: &[u8]) -> Result<(Vec<Logged>, usize), FolderError> {
     let mut records = Vec::new();
     let mut at = LOG_HEADER.len();
     while let Some(record) = bytes.get(at..).and_then(read_record) {
@@ -503,10 +774,23 @@ fn read_log(bytes: &[u8]) -> Result<(Vec<Logged>, usize), FolderError> {
             }
             [3, id @ ..] if id.len() == 16 => {
                 if let Ok(bytes) = id.try_into() {
-                    records.push(Logged::Told(ChangeId::from_bytes(bytes)));
+                    let through = ChangeId::from_bytes(bytes);
+                    records.push(Logged::Told(ChangeId::MAIN, through));
                 }
             }
             [4] => records.push(Logged::Left),
+            [5, id @ ..] if id.len() == 16 => {
+                if let Ok(bytes) = id.try_into() {
+                    records.push(Logged::Open(ChangeId::from_bytes(bytes)));
+                }
+            }
+            [6, ids @ ..] if ids.len() == 32 => {
+                if let ([alternative, through], []) = ids.as_chunks::<16>() {
+                    let [alternative, through] =
+                        [alternative, through].map(|id| ChangeId::from_bytes(*id));
+                    records.push(Logged::Told(alternative, through));
+                }
+            }
             // A kind of record that a newer version has added. It stays.
             _ => {}
         }
@@ -545,10 +829,22 @@ fn write_local(folder: &Path, name: &str, header: &[u8], value: &impl Serialize)
     project_file::write(&folder.join(name), bytes)
 }
 
-fn read_local(path: &Path) -> Option<Local> {
-    let bytes = project_file::read(path).ok()?;
+/// Nothing in there is worth refusing to open the project.
+fn read_local(folder: &Path) -> Option<Local> {
+    let bytes = project_file::read(&folder.join(LOCAL)).ok()?;
     let bytes = bytes.strip_prefix(LOCAL_HEADER)?;
     let (mut local, rest) = postcard::take_from_bytes::<Local>(bytes).ok()?;
     local.inputs = postcard::from_bytes(rest).unwrap_or_default();
     Some(local)
+}
+
+fn read_extra(folder: &Path, local: &mut Local) -> bool {
+    let bytes = project_file::read(&folder.join(EXTRA)).unwrap_or_default();
+    let data = bytes.strip_prefix(EXTRA_HEADER);
+    let extra = data.and_then(|data| postcard::from_bytes(data).ok());
+    let is_there = extra.is_some();
+    if let Some(extra) = extra {
+        (local.inputs, local.window_extra) = extra;
+    }
+    is_there
 }

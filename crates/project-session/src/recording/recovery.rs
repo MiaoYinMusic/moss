@@ -5,12 +5,13 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use moss_project_model::{Bpm, Project, project_file};
+use moss_project_model::{Bpm, Editor, project_file};
 
 use super::audio_take::note_of;
 use super::controls::InterruptedRecording;
 use super::notes;
 use super::take_placement::Facts;
+use crate::state::UNFINISHED;
 
 /// Where files go that nobody wants.
 const DISCARDED: &str = "discarded";
@@ -72,11 +73,15 @@ pub(super) fn has_notes(path: &Path) -> bool {
 }
 
 /// `None` if it cannot be read or has no music.
-pub(super) fn look_at(path: &Path, project: &Project) -> Option<InterruptedRecording> {
+pub(super) fn look_at(path: &Path, editor: &Editor) -> Option<InterruptedRecording> {
+    let project = editor.project();
     let bpm = project.bpm();
     let (seconds, track) = match has_notes(path) {
         true => {
-            let take = notes::read(path, project.bars()).ok()?;
+            let take = notes::read(path, editor).ok()?;
+            if take.is_empty() && take.rides.is_none() {
+                return None;
+            }
             (take.seconds(project.tempo()), take.track_name)
         }
         false => {
@@ -93,8 +98,23 @@ pub(super) fn look_at(path: &Path, project: &Project) -> Option<InterruptedRecor
     })
 }
 
+fn is_recording(path: &Path) -> bool {
+    has_notes(path) || path.extension().is_some_and(|it| it == AUDIO)
+}
+
+/// Whether a crash has left one in this project, which nobody has to open. `None` if the disk
+/// does not say.
+pub(crate) fn is_left_in(project: &Path) -> Option<bool> {
+    let files = match fs::read_dir(project.join(UNFINISHED)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(false),
+        files => files.ok()?,
+    };
+    let files: Result<Vec<_>, _> = files.collect();
+    Some(files.ok()?.iter().any(|file| is_recording(&file.path())))
+}
+
 /// Looks for files that were never completed. Those without any music are put away.
-pub(super) fn find(folder: &Path, project: &Project) -> Vec<InterruptedRecording> {
+pub(super) fn find(folder: &Path, editor: &Editor) -> Vec<InterruptedRecording> {
     // Usually there is no such folder, because nothing was recorded yet.
     if project_file::check_directory(folder).is_err() {
         return Vec::new();
@@ -104,9 +124,9 @@ pub(super) fn find(folder: &Path, project: &Project) -> Vec<InterruptedRecording
         .filter(|entry| entry.file_type().is_ok_and(|ty| ty.is_file()))
         .map(|entry| entry.path());
     let mut found: Vec<_> = files
-        .filter(|path| has_notes(path) || path.extension().is_some_and(|it| it == AUDIO))
+        .filter(|path| is_recording(path))
         .filter_map(|path| {
-            let recording = look_at(&path, project);
+            let recording = look_at(&path, editor);
             if recording.is_none() {
                 // If this fails, it is looked at again the next time.
                 let _ = discard(&path);

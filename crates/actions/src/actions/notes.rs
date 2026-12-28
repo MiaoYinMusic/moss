@@ -111,13 +111,13 @@ impl Act for AddRegion {
             .and_then(|slot| s.editor.slot_locked_by(slot.id))
         {
             let name = s.editor.name_of(owner);
+            let text = format!(
+                "This instrument belongs to {name}. Add the region on an instrument track of your own, or use take_over if this {computer} has the plug-in.",
+                computer = moss_project_session::computer!()
+            );
             return Err(Problem {
-                text: format!(
-                    "This instrument belongs to {name}. Add the region on an instrument track of your own, or use take_over if this {computer} has the plug-in.",
-                    computer = moss_project_session::computer!()
-                ),
                 owner: Some(name),
-                is_early: false,
+                ..Problem::new(text)
             });
         }
         let start = self.at.read(s.bars())?;
@@ -240,6 +240,7 @@ impl Phrase {
                         return Err(Problem::new("choose a note inside the source time limits"));
                     }
                     notes.push(NewNote {
+                        hold: Default::default(),
                         start,
                         length,
                         key,

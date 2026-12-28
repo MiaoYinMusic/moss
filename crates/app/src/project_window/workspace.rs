@@ -8,13 +8,16 @@ use std::sync::Arc;
 use gpui::{App, Context, EventEmitter, Hsla, SharedString, rgb};
 use moss_media_files::Peaks;
 use moss_project_model::{
-    Bpm, ChangeId, Clip, ClipId, EditError, Editor, FileHash, PersonId, PointId, Project, Slot,
-    SlotId, SourceId, Ticks, TimeSignature, TrackId, TrackKind, UndoScope,
+    Bpm, ChangeId, Clip, ClipId, EditError, Editor, FileHash, InputChannels, PersonId, PointId,
+    Project, Slot, SlotId, SourceId, Ticks, TimeSignature, TrackId, TrackKind, UndoScope,
 };
-use moss_project_session::{Changed, RecordingPreview, RegionSound, Session, SessionError};
+use moss_project_session::{
+    Changed, FileState, FinishedRecording, Notice, Offer, RecordingPreview, RegionSound, Session,
+    SessionError,
+};
 
 use crate::macos::{self, MicrophoneAccess};
-use crate::presenters::people::call_problem;
+use crate::presenters::people::{call_problem, labels_in};
 use crate::project_window::notifications::Notices;
 use crate::widgets::theme;
 
@@ -29,6 +32,20 @@ pub struct TrackState {
     pub soloed: bool,
     pub armed: bool,
     pub silenced: bool,
+}
+
+/// What new tracks get on this computer only.
+pub struct RecordingSetup {
+    /// Of the first track. The next ones follow it.
+    pub input: InputChannels,
+    /// So many tracks get an input of their own. The others follow the one in Settings.
+    pub with_input: usize,
+    /// Of the input device.
+    pub channels: u16,
+    /// So many of the first tracks let their input through.
+    pub monitored: usize,
+    /// So many are ready to record.
+    pub armed: usize,
 }
 
 /// Something in the project is different.
@@ -59,8 +76,8 @@ pub struct Workspace {
     /// The first click of a double click has already collapsed the selection.
     before_name_click: Option<(TrackId, Vec<TrackId>)>,
     pub notices: Notices,
-    /// My step that undo has just refused.
-    blocked_undo: Option<ChangeId>,
+    /// My step that undo has just refused, and the alternative.
+    blocked_undo: Option<(ChangeId, ChangeId)>,
     lanes: HashMap<TrackId, Vec<Entry>>,
     locked: HashMap<SourceId, PersonId>,
     aliases: HashSet<ClipId>,
@@ -68,7 +85,6 @@ pub struct Workspace {
     /// How regions sound. Filled while they are painted, because an answer reads
     /// all notes of a region.
     sounds: RefCell<HashMap<ClipId, Option<RegionSound>>>,
-    take: Option<Take>,
     // The preview can start on a bar line or wrap around the cycle.
     before_recording: Ticks,
     /// The audio track that the key R has armed, not the user. It is armed for as
@@ -79,14 +95,9 @@ pub struct Workspace {
     /// For pictures and tests without a microphone.
     #[cfg(any(test, feature = "capture"))]
     pub example_recording: Option<RecordingPreview>,
-}
-
-/// What is being recorded.
-struct Take {
-    tracks: Vec<TrackId>,
-    range: (Ticks, Ticks),
-    /// All that were there when it began.
-    regions: HashSet<ClipId>,
+    /// The state of a file, and whether somebody else may have it.
+    #[cfg(any(test, feature = "capture"))]
+    pub example_files: HashMap<FileHash, (FileState, bool)>,
 }
 
 /// Sorted by start. The running end also finds regions that began off screen.
@@ -112,9 +123,9 @@ impl SoundMark {
     /// In front of the name of the region.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Waiting => "Waiting for sound · ",
-            Self::Older => "Older sound · ",
-            Self::WithoutEffects => "Without effects · ",
+            Self::Waiting => t!("Waiting for sound · "),
+            Self::Older => t!("Older sound · "),
+            Self::WithoutEffects => t!("Without effects · "),
         }
     }
 }
@@ -157,12 +168,13 @@ impl Workspace {
             aliases: HashSet::new(),
             people: HashMap::new(),
             sounds: RefCell::default(),
-            take: None,
             before_recording: 0,
             armed_by_key: None,
             demo_peaks: HashMap::new(),
             #[cfg(any(test, feature = "capture"))]
             example_recording: None,
+            #[cfg(any(test, feature = "capture"))]
+            example_files: HashMap::new(),
         };
         this.refresh();
         this
@@ -226,19 +238,35 @@ impl Workspace {
         if let Some(session) = self.session.as_mut() {
             self.agents.collect(session);
         }
-        // Follow a replacement before refresh falls back to the first track.
+        for (agent, name) in self.agents.take_saved_templates() {
+            self.notices.tell(n!(
+                "{agent} saved the template “{name}”.",
+                agent = agent,
+                name = name
+            ));
+            crate::application::look_for_templates(cx);
+            cx.notify();
+        }
+        // Refresh drops the old regions and falls back to the first track after a replacement.
         if changed.jobs {
             // The session reports normalization limits and failures as notices.
             drop(self.session_mut().take_levels());
             for (_, result) in self.session_mut().take_finished() {
-                if let Ok(result) = result
+                let (Ok(result), Some(selected)) = (result, self.selection.track) else {
+                    continue;
+                };
+                if self.project().track(selected).is_none()
                     && let Some(&track) = result.tracks.first()
-                    && self
-                        .selection
-                        .track
-                        .is_some_and(|id| self.project().track(id).is_none())
                 {
                     self.select(Some(track), result.regions, cx);
+                } else if !self.selection.regions.is_empty()
+                    && self
+                        .selected_regions()
+                        .all(|c| result.regions.contains(&c.id))
+                    && (result.tracks.iter())
+                        .any(|&t| [t, self.session().visible_parent(t, false)].contains(&selected))
+                {
+                    self.select(Some(selected), result.regions, cx);
                 }
             }
         }
@@ -249,15 +277,13 @@ impl Workspace {
         } else if !changed.files.is_empty() || !changed.slots.is_empty() {
             self.sounds.get_mut().clear();
         }
-        if changed.recording {
-            self.follow_recording(cx);
-        }
+        self.select_recorded(&changed.recorded, cx);
         if changed.tracks {
             // The mixer selects tracks too.
             self.selection.track = self.session().selected_track();
         }
         for notice in &changed.notices {
-            self.notices.tell(notice.clone());
+            self.notify(notice.clone(), false);
         }
         let shows = !project.is_empty()
             || !changed.files.is_empty()
@@ -274,50 +300,23 @@ impl Workspace {
 
     /// As in Logic, a take is selected when it is done, so that it can be quantized
     /// or opened at once.
-    fn follow_recording(&mut self, cx: &mut Context<Self>) {
-        let recording = self.session().recording();
-        if let [first, ..] = recording {
-            let range = (first.start, first.end);
-            let tracks = recording.iter().map(|it| it.track).collect();
-            match &mut self.take {
-                Some(take) if take.tracks == tracks => take.range = range,
-                _ => {
-                    let regions = self.project().clips().map(|clip| clip.id).collect();
-                    self.take = Some(Take {
-                        tracks,
-                        range,
-                        regions,
-                    });
-                }
-            }
-            return;
-        }
-        let Some(take) = self.take.take() else {
+    fn select_recorded(&mut self, recorded: &FinishedRecording, cx: &mut Context<Self>) {
+        let project = self.project();
+        let clips = (recorded.regions.iter()).filter_map(|id| project.clip(*id));
+        let clips: Vec<_> = clips.collect();
+        let Some(first) = clips.first() else {
             return;
         };
-        let (start, end) = take.range;
-        let clips = (take.tracks.iter()).flat_map(|track| self.project().clips_on(*track));
-        let on_tracks: Vec<_> = clips
-            .filter(|clip| !clip.muted && clip.start < end && clip.end() > start)
-            .map(|clip| clip.id)
-            .collect();
-        let is_new = |id: &ClipId| !take.regions.contains(id);
-        let new: Vec<_> = on_tracks.iter().copied().filter(is_new).collect();
-        // Notes also go into a region that is there already.
-        let regions = if new.is_empty() { on_tracks } else { new };
-        if !regions.is_empty() {
-            let has_takes = |id: &ClipId| {
-                let clip = self.project().clip(*id);
-                clip.is_some_and(|clip| clip.chosen.is_some())
-            };
-            let with_takes = regions.iter().copied().filter(has_takes).collect();
-            cx.emit(Recorded(with_takes));
-            let selected = self.selection.track.filter(|id| take.tracks.contains(id));
-            let track = selected
-                .or(take.tracks.first().copied())
-                .map(|t| self.session().visible_parent(t, false));
-            self.select(track, regions, cx);
-        }
+        let with_takes = clips.iter().filter(|clip| clip.chosen.is_some());
+        let with_takes = with_takes.map(|clip| clip.id).collect();
+        // Whoever has an instrument selected goes on playing it, also if only the voice was
+        // recorded this time.
+        let shown = |id| self.session().visible_parent(id, false);
+        let took_part = |id: &TrackId| recorded.tracks.iter().any(|t| t == id || shown(*t) == *id);
+        let selected = self.selection.track.filter(took_part);
+        let track = selected.unwrap_or_else(|| shown(first.track));
+        cx.emit(Recorded(with_takes));
+        self.select(Some(track), recorded.regions.clone(), cx);
     }
 
     pub fn project(&self) -> &Project {
@@ -511,6 +510,32 @@ impl Workspace {
         self.session().peaks(file).or_else(demo)
     }
 
+    pub fn all_peaks(&self) -> HashMap<FileHash, Arc<Peaks>> {
+        let demo = self.demo_peaks.iter();
+        let demo = demo.map(|(file, peaks)| (*file, peaks.clone()));
+        demo.chain(self.session().all_peaks()).collect()
+    }
+
+    /// The recordings of the demo are never missing.
+    pub fn file_state(&self, file: FileHash) -> FileState {
+        #[cfg(any(test, feature = "capture"))]
+        if let Some(&(state, _)) = self.example_files.get(&file) {
+            return state;
+        }
+        match self.demo_peaks.contains_key(&file) {
+            true => FileState::Ready,
+            false => self.session().file_state(file),
+        }
+    }
+
+    pub fn is_with_others(&self, file: FileHash) -> bool {
+        #[cfg(any(test, feature = "capture"))]
+        if let Some(&(_, with_others)) = self.example_files.get(&file) {
+            return with_others;
+        }
+        self.session().is_with_others(file)
+    }
+
     /// The audible position, in ticks.
     pub fn playhead(&self) -> f64 {
         self.session().playhead()
@@ -599,6 +624,7 @@ impl Workspace {
     /// The record button and the key R.
     pub fn record(&mut self, cx: &mut Context<Self>) {
         if !self.session().transport().recording {
+            self.session_mut().end_audition();
             self.before_recording = self.playhead() as Ticks;
         }
         let selected = (self.selection.track).and_then(|id| self.project().track(id));
@@ -611,7 +637,7 @@ impl Workspace {
             })
         {
             self.complain(
-                "Select an audio or software instrument track to record.",
+                n!("Select an audio or software instrument track to record.").0,
                 cx,
             );
             return;
@@ -697,7 +723,7 @@ impl Workspace {
             }
             let result = this.with_session(cx, |session| session.set_microphone(true));
             if let Err(error) = result {
-                this.complain(error.to_string(), cx);
+                this.complain(error, cx);
             }
         }
     }
@@ -707,12 +733,12 @@ impl Workspace {
             .session()
             .audio_tracks(&self.session().selected_strips(track));
         let Some(lead) = tracks.iter().find(|&&t| t == track).or(tracks.first()) else {
-            return self.complain("Select an audio track to monitor its input.", cx);
+            return self.complain(n!("Select an audio track to monitor its input.").0, cx);
         };
         let on = !self.session().track_state(*lead).monitoring;
         let toggle = move |this: &mut Self, cx: &mut Context<Self>| {
             if let Err(error) = this.with_session(cx, |s| s.monitor_tracks(&tracks, on)) {
-                this.complain(error.to_string(), cx);
+                this.complain(error, cx);
             }
         };
         if on {
@@ -747,7 +773,7 @@ impl Workspace {
         });
         let Some(&lead) = tracks.iter().find(|&&t| t == track).or(tracks.first()) else {
             return self.complain(
-                "Choose an audio track or an instrument of your own to record, or use Take Over.",
+                n!("Choose an audio track or an instrument of your own to record, or use Take Over.").0,
                 cx,
             );
         };
@@ -770,7 +796,7 @@ impl Workspace {
                 .session_mut()
                 .arm_for_recording(&tracks, lead, on, exclusive)
             {
-                return this.complain(error.to_string(), cx);
+                return this.complain(error, cx);
             }
             // Now it is the choice of the user, also to record both together.
             this.armed_by_key = this
@@ -781,6 +807,52 @@ impl Workspace {
         match on && audio {
             true => self.with_microphone(cx, arm),
             false => arm(self, cx),
+        }
+    }
+
+    /// The new tracks stay if something of this fails.
+    pub fn set_up_tracks(
+        &mut self,
+        tracks: Vec<TrackId>,
+        setup: RecordingSetup,
+        cx: &mut Context<Self>,
+    ) {
+        let RecordingSetup {
+            input,
+            with_input,
+            channels,
+            monitored,
+            armed,
+        } = setup;
+        if with_input > 0 {
+            let own = &tracks[..with_input];
+            let result = self.with_session(cx, |s| s.set_track_inputs_of(channels, own, input));
+            if let Err(error) = result {
+                // On the input in Settings they would take it from another track.
+                return self.complain(error, cx);
+            }
+        }
+        if monitored == 0 && armed == 0 {
+            return;
+        }
+        let needs_microphone = !self.session().audio_tracks(&tracks).is_empty();
+        let listen = move |this: &mut Self, cx: &mut Context<Self>| {
+            let result = this.with_session(cx, |s| {
+                if monitored > 0 {
+                    s.monitor_tracks(&tracks[..monitored], true)?;
+                }
+                if armed > 0 {
+                    s.arm_for_recording(&tracks[..armed], tracks[0], true, false)?;
+                }
+                Ok::<_, SessionError>(())
+            });
+            if let Err(error) = result {
+                this.complain(error, cx);
+            }
+        };
+        match needs_microphone {
+            true => self.with_microphone(cx, listen),
+            false => listen(self, cx),
         }
     }
 
@@ -805,7 +877,10 @@ impl Workspace {
         let refused = self.blocked_undo.take();
         let mut blocked = None;
         self.change(cx, |session| {
-            let next = |session: &Session| session.editor().next_undo(SCOPE);
+            let next = |session: &Session| {
+                let editor = session.editor();
+                Some((editor.alternative(), editor.next_undo(SCOPE)?))
+            };
             let is_blocked =
                 |result: &Result<_, _>| matches!(result, Err(EditError::UndoBlocked { .. }));
             let mut result = session.undo(SCOPE);
@@ -821,8 +896,9 @@ impl Workspace {
             }
             result.map_err(|error| match blocked {
                 Some(_) => SessionError::Say(format!(
-                    "{} Undo again to leave it as it is and undo your step before it.",
-                    SessionError::from(error)
+                    "{} {}",
+                    SessionError::from(error),
+                    n!("Undo again to leave it as it is and undo your step before it.").0
                 )),
                 None => error.into(),
             })
@@ -844,19 +920,74 @@ impl Workspace {
     }
 
     /// Like [`change`](Self::change), for what also needs the views.
-    pub fn bridge<R>(
+    pub fn bridge<R, E: Into<SessionError>>(
         &mut self,
         cx: &mut Context<Self>,
-        gesture: impl FnOnce(&mut Session, &mut App) -> Result<R, String>,
+        gesture: impl FnOnce(&mut Session, &mut App) -> Result<R, E>,
     ) -> Option<R> {
         let result = gesture(self.session_mut(), cx);
-        self.change(cx, |_| result.map_err(SessionError::Say))
+        self.change(cx, |_| result)
+    }
+
+    /// Whether there is still something to do about it.
+    pub fn is_open(&self, offer: &Offer) -> bool {
+        let session = self.session();
+        match offer {
+            Offer::MonitorAnyway => session.monitoring_blocked(),
+            Offer::Unfreeze(tracks) => tracks.iter().any(|id| session.editor().is_frozen(*id)),
+            Offer::FreezeAgain => !session.changed_since_freeze().is_empty(),
+        }
+    }
+
+    /// The button takes all that have changed, not only those of the newest message.
+    pub fn offer_label(&self, offer: &Offer) -> SharedString {
+        match offer {
+            Offer::MonitorAnyway => t!("Monitor Anyway").into(),
+            Offer::Unfreeze(_) => t!("Unfreeze").into(),
+            Offer::FreezeAgain => freeze_again(self.session().changed_since_freeze().len()),
+        }
+    }
+
+    pub fn accept(&mut self, offer: &Offer, cx: &mut Context<Self>) {
+        self.dismiss_notice(cx);
+        match offer {
+            Offer::MonitorAnyway => self.session_mut().monitor_anyway(),
+            Offer::Unfreeze(tracks) => {
+                self.change(cx, |session| session.unfreeze_tracks(tracks));
+            }
+            Offer::FreezeAgain => self.freeze_changed(cx),
+        }
+    }
+
+    pub fn freeze_selected(&mut self, cx: &mut Context<Self>) {
+        self.change(cx, |session| {
+            session.freeze_tracks(&session.selected_tracks())
+        });
+    }
+
+    pub fn unfreeze_selected(&mut self, cx: &mut Context<Self>) {
+        self.change(cx, |session| {
+            session.unfreeze_tracks(&session.selected_tracks())
+        });
+    }
+
+    pub fn freeze_changed(&mut self, cx: &mut Context<Self>) {
+        self.change(cx, |session| {
+            session.freeze_tracks(&session.changed_since_freeze())
+        });
     }
 
     /// Why something did not work.
-    pub fn complain(&mut self, problem: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.notices.complain(problem);
+    pub fn complain(&mut self, problem: impl Into<Notice>, cx: &mut Context<Self>) {
+        self.notify(problem.into(), true);
         cx.notify();
+    }
+
+    fn notify(&mut self, notice: Notice, is_problem: bool) {
+        let session = self.session.as_ref();
+        let labels = session.map(|session| labels_in(session, &notice.text));
+        self.notices
+            .add(notice, is_problem, &labels.unwrap_or_default());
     }
 
     /// Anything that may change the project or fail. The error is shown.
@@ -865,6 +996,17 @@ impl Workspace {
         cx: &mut Context<Self>,
         gesture: impl FnOnce(&mut Session) -> Result<R, E>,
     ) -> Option<R> {
+        self.attempt(cx, gesture)
+            .map_err(|error| self.notify(Notice::from(error.into()), true))
+            .ok()
+    }
+
+    /// Like [`change`](Self::change), for a dialog that shows the error itself.
+    pub fn attempt<R, E>(
+        &mut self,
+        cx: &mut Context<Self>,
+        gesture: impl FnOnce(&mut Session) -> Result<R, E>,
+    ) -> Result<R, E> {
         self.notices.dismiss();
         let result = gesture(self.session_mut());
         // The next tick reports the same change, but the views may be drawn before.
@@ -872,8 +1014,6 @@ impl Workspace {
         cx.emit(ProjectChanged);
         cx.notify();
         result
-            .map_err(|error| self.notices.complain(error.into().to_string()))
-            .ok()
     }
 
     /// Computes again what is looked up in every frame.
@@ -900,7 +1040,7 @@ impl Workspace {
         self.people = (project.people())
             .map(|p| (p.id, person_colour(project, p.id, p.colour)))
             .collect();
-        let mut sources = HashMap::new();
+        let mut shared = HashMap::new();
         for c in project.clips() {
             self.lanes.entry(c.track).or_default().push(Entry {
                 id: c.id,
@@ -918,14 +1058,18 @@ impl Workspace {
             if c.kind != TrackKind::Instrument {
                 continue;
             }
-            // Split halves share a source too, but show disjoint windows.
-            let others = sources.entry(c.source).or_insert_with(Vec::<&Clip>::new);
-            for other in others.iter() {
-                if other.source_start < c.source_end && other.source_end > c.source_start {
-                    self.aliases.extend([c.id, other.id]);
+            // Split halves share a source too, but show disjoint windows. Takes are shared
+            // even if each region plays another one.
+            let folder = c.chosen.map(|chosen| chosen.folder.raw());
+            for of in [Some(c.source.raw()), folder].into_iter().flatten() {
+                let others = shared.entry(of).or_insert_with(Vec::<&Clip>::new);
+                for other in others.iter() {
+                    if other.source_start < c.source_end && other.source_end > c.source_start {
+                        self.aliases.extend([c.id, other.id]);
+                    }
                 }
+                others.push(c);
             }
-            others.push(c);
         }
         for lane in self.lanes.values_mut() {
             lane.sort_by_key(|entry| entry.start);
@@ -962,22 +1106,23 @@ impl Workspace {
     /// What the mark means, in a sentence.
     pub fn sound_hint(&self, clip: &Clip) -> Option<String> {
         Some(match self.sound_mark(clip)? {
-            SoundMark::Waiting => concat!(
-                "Its sound file is not on this ",
-                moss_project_session::computer!(),
-                " yet. It arrives by itself."
-            )
-            .to_owned(),
+            SoundMark::Waiting => t!(
+                "Its sound file is not on this {computer} yet. It arrives by itself.",
+                computer = computer!()
+            ),
             SoundMark::Older => {
-                "You hear it as it was before the last changes. The new sound follows.".to_owned()
+                t!("You hear it as it was before the last changes. The new sound follows.")
+                    .to_owned()
             }
             SoundMark::WithoutEffects => {
                 let project = self.project();
                 let missing = self.session().missing_effects(clip.id).iter();
                 let missing = missing.filter_map(|slot| project.slot(*slot));
                 let names = missing.map(|slot| format!("“{}”", slot.device.name()));
-                let names = names.collect::<Vec<_>>().join(" and ");
-                format!("You hear it without {names} until its owner’s Mac has sent the sound.")
+                t!(
+                    "You hear it without {names} until its owner’s Mac has sent the sound.",
+                    names = names.collect::<Vec<_>>().join(t!(" and " as list))
+                )
             }
         })
     }
@@ -1029,6 +1174,12 @@ impl Workspace {
     }
 
     /// Whether a change of its notes changes another region as well.
+    /// Whether a selected take folder can have comps. Takes of notes play as a whole.
+    pub fn has_audio_takes(&self) -> bool {
+        let mut folders = self.selected_regions().filter(|clip| clip.chosen.is_some());
+        folders.any(|clip| clip.kind == TrackKind::Audio)
+    }
+
     pub fn is_alias(&self, id: ClipId) -> bool {
         self.aliases.contains(&id)
     }
@@ -1064,21 +1215,35 @@ impl Workspace {
     }
 }
 
+/// What a menu and a button call it for so many tracks.
+pub fn freeze_again(tracks: usize) -> SharedString {
+    match tracks {
+        0 | 1 => t!("Freeze Again").into(),
+        n => t!(n, "Freeze {n} Track Again" | "Freeze {n} Tracks Again").into(),
+    }
+}
+
 /// The colour a person has chosen, or else one that nobody else has. It is the
 /// same on every computer.
 pub fn person_colour(project: &Project, id: PersonId, chosen: Option<u32>) -> Hsla {
     if let Some(colour) = chosen {
         return rgb(colour).into();
     }
+    let people: Vec<_> = project.people().map(|p| (p.id, p.colour)).collect();
+    free_colour(&people, id)
+}
+
+/// Of one of the `people` who has chosen none. They are in the order of their ids.
+pub fn free_colour(people: &[(PersonId, Option<u32>)], id: PersonId) -> Hsla {
     const COLOURS: usize = theme::TRACK_COLOURS;
     let wish = |id: PersonId| id.raw() as usize % COLOURS;
-    let is_chosen = |i| project.people().any(|p| p.colour == Some(theme::person(i)));
+    let is_chosen = |i| people.iter().any(|p| p.1 == Some(theme::person(i)));
     let mut taken: [bool; COLOURS] = std::array::from_fn(is_chosen);
-    for person in project.people().filter(|p| p.colour.is_none()) {
-        let wish = wish(person.id);
+    for (person, _) in people.iter().filter(|p| p.1.is_none()) {
+        let wish = wish(*person);
         let free = (wish..wish + COLOURS).find(|i| !taken[i % COLOURS]);
         let index = free.unwrap_or(wish) % COLOURS;
-        if person.id == id {
+        if *person == id {
             return theme::track(index).wave;
         }
         taken[index] = true;
@@ -1130,10 +1295,6 @@ fn sampler_banner_names_the_missing_recording(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
-#[cfg_attr(
-    target_os = "linux",
-    ignore = "voice calls are not available on Linux yet"
-)]
 fn late_permission_does_not_rejoin_a_call(cx: &mut gpui::TestAppContext) {
     use gpui::AppContext;
     let [_anna, mut ben] = crate::presenters::people::in_a_call();
@@ -1252,5 +1413,37 @@ fn a_blocked_step_is_in_the_way_of_undo_only_once(cx: &mut gpui::TestAppContext)
         assert_eq!(names(w), ["Organ", "Lead"]);
         w.redo(cx);
         assert_eq!(names(w), ["Organ", "Solo"]);
+    });
+}
+
+/// Somebody was told about the step in one alternative. Undo in another one asks again.
+#[cfg(test)]
+#[gpui::test]
+fn a_blocked_step_is_in_the_way_of_undo_in_each_alternative(cx: &mut gpui::TestAppContext) {
+    use crate::presenters::support::Rig;
+    use gpui::AppContext;
+    let rig = Rig::without_project("Anna");
+    let session = Session::create(&rig.song(), rig.setup()).unwrap();
+    let document = cx.new(|_| Workspace::new(session));
+    document.update(cx, |w, cx| {
+        w.edit(cx, |e| {
+            let keys = e.add_track(TrackKind::Instrument, "Keys", None)?;
+            e.add_track(TrackKind::Instrument, "Lead", None)?;
+            e.rename_track(keys, "Piano")?;
+            e.set_agent(Some(moss_project_model::Agent {
+                task: 1,
+                name: "Helper".into(),
+            }));
+            e.rename_track(keys, "Organ")?;
+            e.set_agent(None);
+            Ok(())
+        })
+        .unwrap();
+        w.undo(cx);
+        w.session_mut().new_alternative("Slow").unwrap();
+        w.undo(cx);
+        assert_eq!(w.project().tracks_in_order().len(), 2);
+        w.undo(cx);
+        assert_eq!(w.project().tracks_in_order().len(), 1);
     });
 }

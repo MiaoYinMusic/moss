@@ -683,29 +683,23 @@ fn pitch_edits_stay_in_their_recording_and_midi_follows_the_markers() {
 }
 
 #[test]
-fn join_and_pack_refuse_different_region_pitches() {
-    for pack in [false, true] {
-        for fine in [false, true] {
-            let (mut b, c, _) = voices();
-            let e = &mut b.editors[0];
-            let right = e.split_clips(&[c], BAR).unwrap()[0];
-            if fine {
-                e.set_region_fine_tune(&[right], -15).unwrap();
-            } else {
-                e.set_region_transpose(&[right], 5).unwrap();
-            }
-            let ids = [c, right];
-            let result = if pack {
-                e.pack_takes(&ids)
-            } else {
-                e.join_clips(&ids)
-            };
-            assert!(
-                matches!(result,Err(EditError::Impossible(message)) if message.contains(if fine {"Fine Tune"} else {"Transpose"})),
-                "{pack} {fine} {result:?}"
-            );
-            assert!(e.project().clip(right).is_some());
+fn different_region_pitches_need_a_recording_to_join_and_cannot_be_packed() {
+    for fine in [false, true] {
+        let (mut b, c, _) = voices();
+        let e = &mut b.editors[0];
+        let right = e.split_clips(&[c], BAR).unwrap()[0];
+        if fine {
+            e.set_region_fine_tune(&[right], -15).unwrap();
+        } else {
+            e.set_region_transpose(&[right], 5).unwrap();
         }
+        let ids = [c, right];
+        assert!(!e.joins_at_once(&ids).unwrap());
+        assert!(e.join_clips(&ids).is_err());
+        let result = e.pack_takes(&ids);
+        let why = if fine { "Fine Tune" } else { "Transpose" };
+        assert!(matches!(result, Err(EditError::Impossible(message)) if message.contains(why)));
+        assert!(e.project().clip(right).is_some());
     }
 }
 

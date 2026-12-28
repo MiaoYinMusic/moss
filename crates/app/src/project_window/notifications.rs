@@ -5,6 +5,8 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant, SystemTime};
 
 use gpui::SharedString;
+use moss_project_session::Offer;
+use moss_ui_kit::words;
 
 /// Long enough to read two sentences.
 const PROBLEM_SHOWN_FOR: Duration = Duration::from_secs(9);
@@ -12,6 +14,9 @@ const PROBLEM_SHOWN_FOR: Duration = Duration::from_secs(9);
 const NEWS_SHOWN_FOR: Duration = Duration::from_secs(4);
 /// What the session says may be news or a problem, but problems need more words.
 const READING_A_LETTER: Duration = Duration::from_millis(60);
+/// From here on a character is a word or half of one, as in Chinese.
+const FIRST_WIDE: char = '\u{2e80}';
+const LETTERS_IN_A_WIDE_ONE: u32 = 3;
 const KEPT: usize = 200;
 
 #[derive(Clone, Debug)]
@@ -19,7 +24,19 @@ pub struct Notice {
     pub text: SharedString,
     /// Something went wrong, or was refused.
     pub is_problem: bool,
+    pub offer: Option<Offer>,
     pub at: SystemTime,
+}
+
+impl Notice {
+    /// To draw it. Chinese has no space between two names in quotes, so a line could only end
+    /// inside of a name.
+    pub fn with_breaks(&self) -> SharedString {
+        match self.text.contains("、“") {
+            true => self.text.replace("、“", "、\u{200b}“").into(),
+            false => self.text.clone(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -34,25 +51,41 @@ pub struct Notices {
 
 impl Notices {
     /// Something that happened by itself.
-    pub fn tell(&mut self, text: impl Into<SharedString>) {
-        self.add(text.into(), false);
+    pub fn tell(&mut self, notice: impl Into<moss_project_session::Notice>) {
+        self.add(notice.into(), false, &[]);
     }
 
     /// Why something did not work, and what to do.
-    pub fn complain(&mut self, text: impl Into<SharedString>) {
-        self.add(text.into(), true);
+    pub fn complain(&mut self, notice: impl Into<moss_project_session::Notice>) {
+        self.add(notice.into(), true, &[]);
     }
 
-    fn add(&mut self, text: SharedString, is_problem: bool) {
+    /// `labels` are what agents called their changes, see [`words::say_except`].
+    pub fn add(
+        &mut self,
+        notice: moss_project_session::Notice,
+        is_problem: bool,
+        labels: &[String],
+    ) {
+        let moss_project_session::Notice { text, offer } = notice;
         let shown_for = match is_problem {
             true => PROBLEM_SHOWN_FOR,
             false => NEWS_SHOWN_FOR,
         };
-        let reading = READING_A_LETTER * text.chars().count() as u32;
+        let text = words::say_except(&text, labels);
+        let letters = (text.chars()).map(|c| {
+            if c < FIRST_WIDE {
+                1
+            } else {
+                LETTERS_IN_A_WIDE_ONE
+            }
+        });
+        let reading = READING_A_LETTER * letters.sum();
         self.until = Some(Instant::now() + shown_for.max(reading));
         let notice = Notice {
-            text,
+            text: text.into(),
             is_problem,
+            offer,
             at: SystemTime::now(),
         };
         // Pressing a key again and again must not fill the list.
@@ -70,6 +103,14 @@ impl Notices {
 
     pub fn banner(&self) -> Option<&Notice> {
         self.until.and_then(|_| self.all.back())
+    }
+
+    /// Another alternative is open. What a button does about frozen tracks would be done there.
+    pub fn song_changed(&mut self) {
+        for notice in &mut self.all {
+            let is_about_song = |it: &mut Offer| !matches!(it, Offer::MonitorAnyway);
+            notice.offer.take_if(is_about_song);
+        }
     }
 
     pub fn dismiss(&mut self) -> bool {
@@ -99,6 +140,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_line_can_end_between_two_names_in_quotes() {
+        let mut notices = Notices::default();
+        notices.tell("“Kit”、“Bass”和“Keys”已冻结。");
+        let drawn = notices.banner().unwrap().with_breaks();
+        assert_eq!(drawn.as_ref(), "“Kit”、\u{200b}“Bass”和“Keys”已冻结。");
+        notices.tell("“Kit”, “Bass” and “Keys” are frozen.");
+        let notice = notices.banner().unwrap();
+        assert_eq!(notice.with_breaks(), notice.text);
+    }
+
+    #[test]
     fn a_banner_goes_away_but_stays_in_the_list() {
         let mut notices = Notices::default();
         assert!(notices.banner().is_none());
@@ -126,6 +178,7 @@ mod tests {
         };
         assert!(shown_for("Jo has joined.".into()) <= NEWS_SHOWN_FOR);
         assert!(shown_for("a".repeat(160)) > Duration::from_secs(9));
+        assert!(shown_for("好".repeat(60)) > Duration::from_secs(9));
     }
 
     #[test]

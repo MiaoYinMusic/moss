@@ -2,10 +2,12 @@
 //! in `build_project.rs`.
 
 pub(super) mod arrangement;
+pub(super) mod audio_files;
 pub(super) mod automation_curve;
 pub(super) mod build_project;
 pub(super) mod flex;
 pub(super) mod id;
+pub(super) mod logarithms;
 pub(super) mod mixing;
 pub(super) mod sampler_zones;
 pub(super) mod stacks;
@@ -20,7 +22,7 @@ use crate::project::flex::FlexMarker;
 use crate::project::mixing::{MainOutput, Points};
 use crate::project::takes::Members;
 use crate::{
-    Automated, Bars, Bpm, BusSend, ChangeId, Chosen, ClipId, CompId, ControlId, ControlKind,
+    Automated, Bars, Bend, Bpm, BusSend, ChangeId, Chosen, ClipId, CompId, ControlId, ControlKind,
     Device, FileHash, FlexMap, FlexMode, Loop, NoteId, ObjectId, PersonId, Placement, PointId,
     SendId, SlotId, SourceId, TakeFolder, TakeFolderId, Ticks, TimeSignature, TrackId, TrackKind,
     VersionId,
@@ -144,15 +146,26 @@ pub struct Recording {
     pub author: PersonId,
 }
 
+/// Parts of the same key or controller are one sound where they touch if
+/// `to` and `from` name the same edge. Recording takes and applying MIDI
+/// effects can make these IDs. Copies keep them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Hold {
+    pub from: Option<ObjectId>,
+    pub to: Option<ObjectId>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Note {
     pub id: NoteId,
+    pub hold: Hold,
     /// In time of the source.
     pub start: Ticks,
     pub length: Ticks,
     /// MIDI key number, 0..=127.
     pub key: u8,
-    /// MIDI velocity, 1..=127.
+    /// MIDI velocity, 1..=127. At 0 it makes no sound of its own and only lengthens the one
+    /// that it goes on from: a key was let go a little behind the edge.
     pub velocity: u8,
 }
 
@@ -166,11 +179,14 @@ impl Note {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Control {
     pub id: ControlId,
+    pub hold: Hold,
     /// In time of the source.
     pub tick: Ticks,
     pub kind: ControlKind,
     /// See [`ControlKind`] for its range.
     pub amount: f32,
+    /// Of the line to the next event of this kind. Only plug-in parameters have lines.
+    pub bend: Bend,
 }
 
 /// What a source contains, sorted by time.
@@ -298,6 +314,11 @@ impl Clip {
 
     pub fn end(&self) -> Ticks {
         self.start + self.length
+    }
+
+    /// Whether it loops and has room for that. The last repeat can be cut off.
+    pub fn repeats(&self) -> bool {
+        self.repeats_until > self.end()
     }
 
     /// Whether nobody has edited it. A new tempo alone changes the length of what
@@ -571,6 +592,8 @@ pub struct Project {
     pub(crate) flexes: BTreeMap<SourceId, FlexMap>,
     /// Those with at least one take.
     pub(crate) take_folders: BTreeMap<TakeFolderId, TakeFolder>,
+    /// The same for regions that play a take of notes which has been deleted: with that one.
+    pub(crate) with_deleted: BTreeMap<ClipId, TakeFolder>,
     /// Also of folders that have not arrived yet, and what is deleted.
     pub(crate) members: BTreeMap<TakeFolderId, Members>,
     /// What has been chosen for each comp, one thing over the other.
@@ -796,6 +819,17 @@ impl Project {
 
     pub fn clip(&self, id: ClipId) -> Option<&Clip> {
         self.clips.get(&id)
+    }
+
+    /// A copy for playback while region gains are being dragged, before the edit.
+    pub fn with_clip_gains(&self, gains: &BTreeMap<ClipId, f64>) -> Project {
+        let mut project = self.clone();
+        for (&id, &gain) in gains {
+            if let Some(clip) = project.clips.get_mut(&id) {
+                clip.gain_db = gain.clamp(-MAX_CLIP_GAIN_DB, MAX_CLIP_GAIN_DB);
+            }
+        }
+        project
     }
 
     /// All clips, in id order.

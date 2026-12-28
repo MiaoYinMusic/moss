@@ -112,7 +112,7 @@ impl Notes {
                 .person(id)
                 .map(|p| p.name.as_str())
                 .filter(|name| !name.is_empty())
-                .unwrap_or("another musician")
+                .unwrap_or(t!("another musician"))
                 .to_owned()
         });
         let limit = right_limit(project, clip);
@@ -141,6 +141,7 @@ impl Notes {
             notes
                 .iter()
                 .map(|n| RollNote {
+                    hold: n.hold,
                     id: n.id.raw(),
                     start: n.start,
                     length: n.length,
@@ -185,7 +186,7 @@ impl Notes {
         event: &RollEvent,
         roll: &Entity<PianoRoll>,
         cx: &mut App,
-    ) -> Result<(), String> {
+    ) -> Result<(), SessionError> {
         if !matches!(
             event,
             RollEvent::Close | RollEvent::PreviewOn { .. } | RollEvent::PreviewOff { .. }
@@ -227,7 +228,7 @@ impl Notes {
                     .and_then(|(id, source)| {
                         session.project().clip(id).filter(|c| c.source == source)
                     })
-                    .ok_or("Select a MIDI region to edit its notes.")?
+                    .ok_or(n!("Select a MIDI region to edit its notes.").0)?
                     .clone();
                 if let RollEvent::Controls {
                     verb,
@@ -236,16 +237,13 @@ impl Notes {
                 } = *event
                 {
                     let selection = session
-                        .edit(|editor| controllers::edit(editor, &clip, verb, kind, edit))
-                        .map_err(|e| SessionError::from(e).to_string())?;
+                        .edit(|editor| controllers::edit(editor, &clip, verb, kind, edit))?;
                     self.refresh(session, session.project().clip(clip.id), roll, cx);
                     roll.update(cx, |r, cx| r.select_controls(&selection, cx));
                     return Ok(());
                 }
                 let head = in_first_pass(&clip, session.playhead()).round() as Ticks;
-                let selection = session
-                    .edit(|editor| edit(editor, &clip, head, event))
-                    .map_err(|e| SessionError::from(e).to_string())?;
+                let selection = session.edit(|editor| edit(editor, &clip, head, event))?;
                 if matches!(event, RollEvent::Cut { .. }) {
                     roll.update(cx, PianoRoll::copy_selection);
                 }
@@ -308,6 +306,7 @@ fn recording_notes(clip: &Clip, take: Option<&RecordingPreview>) -> Vec<RollNote
             let at = in_first_pass(clip, n.start as f64) as i64;
             let start = clip.to_source(at);
             (start >= 0).then(|| RollNote {
+                hold: n.hold,
                 id: 0,
                 start,
                 length: (clip.to_source(at.saturating_add(n.length)) - start).max(1),
@@ -393,7 +392,7 @@ fn place(
                     .any(|c| c.id != id && c.start < alias.end() && c.repeats_until > old_end))
         {
             return Err(EditError::Impossible(
-                "Move the notes earlier or make room after the linked MIDI region.",
+                n!("Move the notes earlier or make room after the linked MIDI region.").0,
             ));
         }
     }
@@ -416,25 +415,25 @@ fn edit(
     event: &RollEvent,
 ) -> Result<Vec<u128>, EditError> {
     let label = match event {
-        RollEvent::Add { .. } => "Add Note",
-        RollEvent::Move { .. } => "Move Notes",
-        RollEvent::Copy { .. } => "Copy Notes",
-        RollEvent::Cut { .. } => "Cut Notes",
-        RollEvent::Paste { .. } => "Paste Notes",
-        RollEvent::Repeat { .. } => "Repeat Notes",
-        RollEvent::MoveToPlayhead { .. } => "Move Notes to Playhead",
-        RollEvent::Split { .. } => "Split Notes",
-        RollEvent::Join { .. } => "Join Notes",
-        RollEvent::ForceLegato { .. } => "Force Legato",
-        RollEvent::RemoveOverlaps { .. } => "Remove Overlaps",
-        RollEvent::Resize { .. } => "Resize Notes",
-        RollEvent::Delete { .. } => "Delete Notes",
-        RollEvent::SetVelocity { .. } => "Change Velocity",
-        RollEvent::Quantize { .. } => "Quantize Notes",
-        RollEvent::Transpose { .. } => "Transpose Notes",
-        _ => return Err(EditError::Impossible("Select notes to edit.")),
+        RollEvent::Add { .. } => n!("Add Note"),
+        RollEvent::Move { .. } => n!("Move Notes"),
+        RollEvent::Copy { .. } => n!("Copy Notes"),
+        RollEvent::Cut { .. } => n!("Cut Notes"),
+        RollEvent::Paste { .. } => n!("Paste Notes"),
+        RollEvent::Repeat { .. } => n!("Repeat Notes"),
+        RollEvent::MoveToPlayhead { .. } => n!("Move Notes to Playhead"),
+        RollEvent::Split { .. } => n!("Split Notes"),
+        RollEvent::Join { .. } => n!("Join Notes"),
+        RollEvent::ForceLegato { .. } => n!("Force Legato"),
+        RollEvent::RemoveOverlaps { .. } => n!("Remove Overlaps"),
+        RollEvent::Resize { .. } => n!("Resize Notes"),
+        RollEvent::Delete { .. } => n!("Delete Notes"),
+        RollEvent::SetVelocity { .. } => n!("Change Velocity"),
+        RollEvent::Quantize { .. } => n!("Quantize Notes"),
+        RollEvent::Transpose { .. } => n!("Transpose Notes"),
+        _ => return Err(EditError::Impossible(n!("Select notes to edit.").0)),
     };
-    editor.group(label, |e| {
+    editor.group(label.0, |e| {
         let ids = apply_event(e, clip, head, event)?;
         // Drawing and dragging use source positions directly. A start
         // dropped beyond the pass asks for more room, just like a paste.
@@ -481,6 +480,7 @@ fn apply_event(
             velocity,
         } => {
             let note = NewNote {
+                hold: Default::default(),
                 start,
                 length,
                 key,
@@ -493,9 +493,8 @@ fn apply_event(
                 .iter()
                 .map(|n| NewNote {
                     start: n.start.saturating_add(*ticks),
-                    length: n.length,
                     key: n.key.saturating_add_signed(*keys),
-                    velocity: n.velocity,
+                    ..NewNote::from(n)
                 })
                 .collect();
             return editor.add_notes(source, &copies).map(raw);
@@ -534,9 +533,7 @@ fn apply_event(
                         .iter()
                         .map(|n| NewNote {
                             start: n.start + by,
-                            length: n.length,
-                            key: n.key,
-                            velocity: n.velocity,
+                            ..NewNote::from(n)
                         })
                         .collect();
                     e.add_notes(source, &notes)
@@ -569,15 +566,11 @@ fn apply_event(
             let legato = matches!(event, RollEvent::ForceLegato { .. });
             let mut notes = selected(editor, source, ids);
             Note::connect(&mut notes, legato, None);
-            editor.change_notes(
-                source,
-                &notes,
-                if legato {
-                    "Force Legato"
-                } else {
-                    "Remove Overlaps"
-                },
-            )?;
+            let label = match legato {
+                true => n!("Force Legato"),
+                false => n!("Remove Overlaps"),
+            };
+            editor.change_notes(source, &notes, label.0)?;
             ids
         }
         RollEvent::SetVelocity { values } => {
@@ -593,7 +586,7 @@ fn apply_event(
                     })
                 })
                 .collect();
-            editor.change_notes(source, &notes, "Change Velocity")?;
+            editor.change_notes(source, &notes, n!("Change Velocity").0)?;
             return Ok(values.into_keys().collect());
         }
         RollEvent::Move { ids, ticks, keys } => {
@@ -601,7 +594,7 @@ fn apply_event(
             ids
         }
         RollEvent::Transpose { ids, semitones } => {
-            editor.move_notes(source, &model_ids(ids), 0, (*semitones).into())?;
+            editor.transpose_notes(source, &model_ids(ids), (*semitones).into())?;
             ids
         }
         RollEvent::Resize { ids, left, ticks } => {
@@ -614,7 +607,7 @@ fn apply_event(
                     note.length = note.length.saturating_add(*ticks);
                 }
             }
-            editor.change_notes(source, &notes, "Resize Notes")?;
+            editor.change_notes(source, &notes, n!("Resize Notes").0)?;
             ids
         }
         RollEvent::Quantize { ids, grid, options } => {
@@ -625,7 +618,7 @@ fn apply_event(
             editor.delete_notes(source, &model_ids(ids))?;
             return Ok(Vec::new());
         }
-        _ => return Err(EditError::Impossible("select notes to edit")),
+        _ => return Err(EditError::Impossible(n!("select notes to edit").0)),
     };
     Ok(keep.clone())
 }
@@ -842,6 +835,7 @@ mod tests {
             .add_notes(
                 source,
                 &[NewNote {
+                    hold: Default::default(),
                     start: Q,
                     length: Q,
                     key: 36,
@@ -880,7 +874,8 @@ mod tests {
                     cx,
                 )
             })
-            .unwrap_err();
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("Anna") && error.contains("instrument"));
         assert_eq!(rig.history().len(), before);
     }
@@ -1046,6 +1041,7 @@ mod tests {
 
     fn note(start: Ticks, length: Ticks, key: u8, velocity: u8) -> NewNote {
         NewNote {
+            hold: Default::default(),
             start,
             length,
             key,
@@ -1124,7 +1120,8 @@ mod tests {
         for event in [paste, cut, RollEvent::GoTo(0)] {
             let error = cx
                 .update(|_, cx| bridge.roll_event(&mut rig, &event, &view, cx))
-                .unwrap_err();
+                .unwrap_err()
+                .to_string();
             assert!(error.contains("Stop recording"));
             assert!(rig.transport().recording);
             assert_eq!(rig.history().len(), before);
@@ -1198,12 +1195,14 @@ mod tests {
         let mut rig = Rig::new("Jo");
         let id = keys(&mut rig);
         let source = rig.project().clip(id).unwrap().source;
+        let mut first = note(0, Q + 1, 61, 95);
+        first.hold.to = Some(moss_project_model::ObjectId::from_raw(42));
         let ids = apply(
             &mut rig,
             id,
             4 * Q + 17,
             RollEvent::Paste {
-                notes: Arc::from([note(0, Q + 1, 61, 95), note(Q / 2, Q / 4, 60, 70)]),
+                notes: Arc::from([first, note(Q / 2, Q / 4, 60, 70)]),
             },
         );
         let copies = apply(
@@ -1219,6 +1218,7 @@ mod tests {
         assert_eq!(repeated[2].start, 17 + 3 * Q / 2);
         assert_eq!(repeated[3].start, 17 + 2 * Q);
         assert_eq!(repeated[2].velocity, 95);
+        assert_eq!(repeated[2].hold, first.hold);
         assert_eq!(copies, [repeated[2].id.raw(), repeated[3].id.raw()]);
         let moved = apply(
             &mut rig,
@@ -1249,6 +1249,7 @@ mod tests {
             },
         );
         assert_eq!(rig.project().notes(source).len(), 4);
+        assert_eq!(rig.project().notes(source)[2].hold, first.hold);
         assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Copy Notes");
         assert_eq!(rig.project().notes(source), originals);
     }
@@ -1336,6 +1337,7 @@ mod tests {
             start: 5 * Q,
             end: 7 * Q,
             notes: vec![NewNote {
+                hold: Default::default(),
                 start: 6 * Q,
                 length: Q,
                 key: 62,
@@ -1345,6 +1347,8 @@ mod tests {
             first_frame: 0,
             frames: 0,
             pass: 0,
+            makes_takes: false,
+            new_region: false,
             previous: None,
         };
         assert_eq!(recording_notes(clip, Some(&take))[0].start, 2 * Q);

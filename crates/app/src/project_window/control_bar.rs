@@ -5,25 +5,26 @@
 use std::time::Duration;
 
 use gpui::{
-    App, Context, Div, FontWeight, Hsla, MouseButton, MouseDownEvent, Pixels, SharedString,
-    Stateful, Window, div, prelude::*, px,
+    App, ClickEvent, Context, Div, FontWeight, Hsla, MouseButton, MouseDownEvent, Pixels,
+    SharedString, Stateful, Window, div, prelude::*, px,
 };
-use moss_project_model::{Bars, Bpm, MAX_TIME, Ticks, TimeSignature};
+use moss_project_model::{Bars, Bpm, MAX_TIME, OverlappingAudio, Ticks, TimeSignature};
 use serde::{Deserialize, Serialize};
 
 use crate::commands::{
-    Forward, PlayOrStop, Record, Rewind, ToggleCountIn, ToggleCycle, ToggleEditor, ToggleInspector,
-    ToggleMessages, ToggleMetronome, ToggleMixer, TogglePeople, ToggleUndoHistory, hint,
+    Command, Forward, PlayOrStop, Record, Rewind, ToggleAutopunch, ToggleCountIn, ToggleCycle,
+    ToggleEditor, ToggleInspector, ToggleMessages, ToggleMetronome, ToggleMixer, TogglePeople,
+    ToggleProjectAudio, ToggleUndoHistory, hint,
 };
-use crate::menus::Popup;
+use crate::menus::{OpenMenu, Popup};
 use crate::mixer::channel_strip::{db_text, decibels, fraction};
 use crate::musical_time::{Position, time_text};
-use crate::presenters::people::{MICROPHONE, TOGETHER};
-use crate::project_window::ProjectWindow;
+use crate::presenters::together::{self, Capsule, Shows, Together};
 use crate::project_window::control_bar_input::Subject;
 use crate::project_window::job_progress;
 use crate::project_window::layout::{CONTROL_BAR_HEIGHT, Lower, Side};
 use crate::project_window::workspace::{self, Workspace};
+use crate::project_window::{ProjectWindow, together_popup};
 use crate::widgets::icons::Icon;
 use crate::{widgets, widgets::theme};
 
@@ -31,25 +32,32 @@ use crate::{widgets, widgets::theme};
 const PIXELS_PER_STEP: f32 = 5.0;
 
 /// What must always be there, for people who are alone.
-const NEEDED: f32 = 1012.0;
-/// What each face in the share button needs. It shows three at most, and then how
-/// many more there are.
-const FACE: f32 = 20.0;
-/// What the share button gives back without its word.
-const WORD: f32 = 64.0;
+const NEEDED: f32 = 1009.0;
+/// The same without the Share button, in a project that is shared, and with the ring.
+const WITH_OTHERS: f32 = 941.0;
 const SKIP: f32 = 2.0 * (widgets::BAR_BUTTON + 1.0);
 const VOLUME: f32 = 136.0;
 const KEY: f32 = 62.0;
 const LOAD: f32 = 46.0;
 const STATUS: f32 = 150.0;
+const DIVISION: f32 = 59.0;
+/// The tempo, the signature and the division.
+const PROJECT: f32 = 126.0 + DIVISION;
+const DROPOUTS: f32 = 55.0;
+/// What narrower gaps give back.
+const TIGHT: f32 = 8.0 * 3.0;
+/// A button for a side panel, if room is short.
+const NARROW: f32 = 26.0;
+const PANELS: f32 = Side::ALL.len() as f32 * (widgets::BAR_BUTTON - NARROW);
 
 /// What there is room for, beyond what must be there.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Room {
-    /// On the share button.
-    word: bool,
+    people: Shows,
     /// It is also in the toolbar over the tracks.
     division: bool,
+    /// Narrower gaps.
+    tight: bool,
     /// Rewind and forward.
     skip: bool,
     volume: bool,
@@ -58,6 +66,10 @@ struct Room {
     load: bool,
     /// What must be said in words.
     status: bool,
+    /// Wide buttons for the side panels.
+    panels: bool,
+    /// The Autopunch button fits without narrower gaps.
+    wide: bool,
 }
 
 /// How the display makes place for something more important.
@@ -72,31 +84,66 @@ struct Lcd {
 }
 
 impl Room {
-    /// What is used most gets its place first.
-    fn of(width: f32, faces: usize, together: f32) -> Self {
-        // With nobody online the invitation icon still takes a place.
-        let share = if together > 0.0 {
-            16.0 + FACE * faces.clamp(1, 4) as f32
-        } else {
-            0.0
-        };
-        let mut left = width - NEEDED - share - together;
-        let (word, division) = (left >= 0.0, left >= -WORD);
+    /// What is used most gets its place first. `people` is there in a shared project.
+    fn of(width: f32, people: Option<&Capsule>, is_urgent: bool, has_dropouts: bool) -> Self {
+        let needed = people.map_or(NEEDED, |it| WITH_OTHERS + it.width(Shows::All));
+        let mut left = width - needed;
         let mut take = |wanted: f32| {
             let fits = left >= wanted;
             left -= if fits { wanted } else { 0.0 };
             fits
         };
-        Self {
-            word,
-            division,
+        let room = Self {
+            people: Shows::All,
+            division: true,
+            tight: false,
             skip: take(SKIP),
             volume: take(VOLUME),
-            load: take(LOAD),
+            // With others there is no room to spare for the longer word Dropouts.
+            load: take(if people.is_some() { DROPOUTS } else { LOAD }),
             key: take(KEY),
             // It takes the place of the ring.
             status: take(STATUS - job_progress::RING),
+            panels: take(PANELS),
+            wide: take(widgets::BAR_BUTTON + 1.0),
+        };
+        let Some(people) = people else { return room };
+
+        let mut place = left + people.width(Shows::All);
+        let mut division = DIVISION;
+        if is_urgent && room.needs_lcd() {
+            place += PROJECT - (STATUS - job_progress::RING);
+            place -= if has_dropouts { DROPOUTS } else { 0.0 };
+            division = 0.0;
         }
+        // Each step gives up one thing more.
+        let steps = [
+            (Shows::All, true, false),
+            (Shows::ShareFaces, true, false),
+            (Shows::ShareFaces, false, false),
+            (Shows::ShareFaces, false, true),
+            (Shows::ShareIcon, false, true),
+            (Shows::Number, false, true),
+            (Shows::Halves, false, true),
+        ];
+        let fits = |&(shows, has_division, tight): &(Shows, bool, bool)| {
+            let division = if has_division { 0.0 } else { division };
+            let gaps = if tight { TIGHT } else { 0.0 };
+            people.width(shows) <= place + division + gaps
+        };
+        let (people, division, tight) = steps.into_iter().find(fits).unwrap_or(steps[6]);
+        Self {
+            people,
+            division,
+            tight,
+            ..room
+        }
+    }
+
+    /// Without the volume, what is urgent takes the place of what the LCD says about the
+    /// project.
+    fn needs_lcd(&self) -> bool {
+        !self.status && !self.volume
     }
 }
 
@@ -121,10 +168,10 @@ impl Display {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::BeatsAndProject => "Beats & Project",
-            Self::BeatsAndTime => "Beats & Time",
-            Self::Beats => "Beats",
-            Self::Time => "Time",
+            Self::BeatsAndProject => t!("Beats & Project"),
+            Self::BeatsAndTime => t!("Beats & Time"),
+            Self::Beats => t!("Beats"),
+            Self::Time => t!("Time"),
         }
     }
 }
@@ -163,24 +210,16 @@ impl ProjectWindow {
         let session = self.document.read(cx).session();
         let transport = session.transport().clone();
         let counts_in = session.preferences().count_in_bars > 0;
-        let has_audio = session.output_problem().is_none();
+        let has_audio = self.output_problem.is_none();
         let width = window.viewport_size().width.as_f32();
-        let is_together = session.follow_state().is_following;
-        let together = self.people.together_button(session);
         let microphone = self.people.microphone_button(session);
-        // What people need to work together, beside the share button.
-        let wanted = if together.is_some() { TOGETHER } else { 0.0 }
-            + if microphone.is_some() {
-                MICROPHONE
-            } else {
-                0.0
-            };
-        let room = Room::of(width, self.people.online(), wanted);
         // These must be seen in every window: why there is no sound, and the only
         // job that was asked for and can be cancelled. They take the place of the
         // master volume, which is also in the inspector.
         // Everything else that takes time is only a ring, which says more when asked.
         let is_urgent = !has_audio || self.jobs.bounce().is_some();
+        let people = self.people.capsule(microphone.is_some());
+        let room = Room::of(width, people.as_ref(), is_urgent, self.has_dropouts);
         let status = is_urgent.then(|| self.render_status(cx)).flatten();
         let ring = (!is_urgent).then(|| job_progress::ring(&self.jobs, cx));
         let needs_place = is_urgent && !room.status;
@@ -188,13 +227,13 @@ impl ProjectWindow {
         let lcd = Lcd {
             key: room.key,
             load: room.load || self.has_dropouts,
-            only_first: needs_place && !room.volume || self.has_dropouts && !room.division,
+            only_first: is_urgent && room.needs_lcd() || self.has_dropouts && !room.division,
             no_division: !room.division || self.has_dropouts && !room.load,
         };
         let volume = has_volume.then(|| self.render_volume(window, cx));
         let click = widgets::capsule()
             .child(
-                widgets::bar_button("count-in", "Count-in", counts_in.then(theme::click))
+                widgets::bar_button("count-in", t!("Count-in"), counts_in.then(theme::click))
                     .text_size(px(11.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("1234")
@@ -204,27 +243,34 @@ impl ProjectWindow {
             .child(
                 bar_icon(
                     "metronome",
-                    "Click",
+                    t!("Click"),
                     Icon::Metronome,
                     transport.metronome.then(theme::click),
                 )
                 .tooltip(widgets::tip(hint::<ToggleMetronome>()))
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_metronome(cx))),
             );
-        // Leave the faces in People while the job needs this space.
-        let compact = needs_place && !room.word;
-        let gap = px(if compact { 5.0 } else { 10.0 });
+        let gap = px(match (room.tight, room.wide) {
+            (true, _) => 3.0,
+            (_, true) => 10.0,
+            _ => 6.0,
+        });
         let share = self
             .people
-            .share_button(room.word, compact)
-            .on_click(cx.listener(|this, _, window, cx| this.open_share(window, cx)));
-        let together = together.map(|button| {
-            button.on_click(cx.listener(move |this, _, _, cx| {
-                this.document.update(cx, |w, cx| {
-                    w.with_session(cx, |session| session.follow(!is_together));
-                });
-            }))
-        });
+            .share_button(people.as_ref(), room.people)
+            .on_click(cx.listener(|this, _, window, cx| this.open_share(window, cx)))
+            .children(self.people.agent_popup(match self.shows_bubble() {
+                true => together_popup::BELOW_BUBBLE,
+                false => 130.0,
+            }));
+        let halves = (self.people.together()).map(|it| self.render_halves(it, room.people, cx));
+        let help = match room.people {
+            Shows::Halves => {
+                self.together_popup.take_if(|it| it.is_help());
+                None
+            }
+            _ => self.render_together_help(cx),
+        };
         let microphone = microphone.map(|button| {
             button.on_click(cx.listener(|this, _, _, cx| {
                 (this.document).update(cx, Workspace::toggle_call_microphone);
@@ -275,12 +321,32 @@ impl ProjectWindow {
                     .children(volume)
                     .child(
                         widgets::capsule()
+                            .gap(px(together::GAP))
                             .children(microphone)
-                            .children(together)
+                            .children(halves)
+                            .children(help)
                             .child(share),
                     )
-                    .child(self.render_panels(cx)),
+                    .child(self.render_panels(room.panels, cx)),
             )
+    }
+
+    /// Whether I play alone or together with the others.
+    fn render_halves(&self, together: &Together, shows: Shows, cx: &Context<Self>) -> Div {
+        let halves = [false, true].map(|on| {
+            let tip = together::tip(cx.entity(), on, |window| window.people.together());
+            let choose = cx.listener(move |this, _, _, cx| this.play_together(on, cx));
+            (together.half(on, shows, choose))
+                // The bubble hangs where the tooltip would be.
+                .when(!self.shows_bubble(), |half| half.tooltip(tip))
+                .children(on.then(|| self.render_bubble(cx)).flatten())
+        });
+        div()
+            .flex_none()
+            .flex()
+            .rounded_full()
+            .bg(theme::panel())
+            .children(halves)
     }
 
     /// What can be seen of the project, left of it and below it.
@@ -291,7 +357,7 @@ impl ProjectWindow {
             .child(
                 bar_icon(
                     "inspector",
-                    "Inspector",
+                    t!("Inspector"),
                     Icon::Inspector,
                     lit(self.layout.inspector),
                 )
@@ -301,7 +367,7 @@ impl ProjectWindow {
             .child(
                 bar_icon(
                     "mixer-toggle",
-                    "Mixer",
+                    t!("Mixer"),
                     Icon::Mixer,
                     lit(lower == Some(Lower::Mixer)),
                 )
@@ -313,7 +379,7 @@ impl ProjectWindow {
             .child(
                 bar_icon(
                     "editor-toggle",
-                    "Editor",
+                    t!("Editor"),
                     Icon::PianoRoll,
                     lit(lower == Some(Lower::Editor)),
                 )
@@ -324,17 +390,18 @@ impl ProjectWindow {
             )
     }
 
-    /// The people, what they did, and what Moss has to say.
-    fn render_panels(&self, cx: &Context<Self>) -> Div {
+    fn render_panels(&self, wide: bool, cx: &Context<Self>) -> Div {
         let unread = self.document.read(cx).notices.unread() > 0;
         widgets::capsule().children(Side::ALL.map(|side| {
             let (id, shape, tip) = match side {
+                Side::Audio => ("side-audio", Icon::Wave, hint::<ToggleProjectAudio>()),
                 Side::People => ("side-people", Icon::People, hint::<TogglePeople>()),
                 Side::History => ("side-history", Icon::History, hint::<ToggleUndoHistory>()),
                 Side::Messages => ("side-messages", Icon::Messages, hint::<ToggleMessages>()),
             };
             let is_on = self.layout.side == Some(side);
             bar_icon(id, side.label(), shape, is_on.then(theme::lit))
+                .when(!wide, |button| button.w(px(NARROW)))
                 .relative()
                 .when(side == Side::Messages && unread && !is_on, |button| {
                     button.child(
@@ -351,17 +418,21 @@ impl ProjectWindow {
                     )
                 })
                 .tooltip(widgets::tip(tip))
-                .on_click(cx.listener(move |this, _, _, cx| this.toggle_side(side, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.toggle_side(side, window, cx);
+                }))
         }))
     }
 
     fn render_transport(&self, has_skip: bool, cx: &Context<Self>) -> Div {
-        let transport = self.document.read(cx).session().transport().clone();
+        let session = self.document.read(cx).session();
+        let transport = session.transport().clone();
+        let overlapping = session.preferences().overlapping_audio;
         widgets::capsule()
             .when(has_skip, |buttons| {
                 buttons
                     .child(
-                        bar_icon("rewind", "Rewind", Icon::Rewind, None)
+                        bar_icon("rewind", t!("Rewind"), Icon::Rewind, None)
                             .tooltip(widgets::tip(hint::<Rewind>()))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.timeline
@@ -369,7 +440,7 @@ impl ProjectWindow {
                             })),
                     )
                     .child(
-                        bar_icon("forward", "Forward", Icon::Forward, None)
+                        bar_icon("forward", t!("Forward"), Icon::Forward, None)
                             .tooltip(widgets::tip(hint::<Forward>()))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.timeline
@@ -378,14 +449,14 @@ impl ProjectWindow {
                     )
             })
             .child(
-                bar_icon("stop", "Stop", Icon::Stop, None)
-                    .tooltip(widgets::tip("Stop. Again, Go to Beginning"))
+                bar_icon("stop", t!("Stop"), Icon::Stop, None)
+                    .tooltip(widgets::tip(t!("Stop. Again, Go to Beginning")))
                     .on_click(cx.listener(|this, _, _, cx| this.press_stop(cx))),
             )
             .child(
                 bar_icon(
                     "play",
-                    "Play",
+                    t!("Play"),
                     Icon::Play,
                     transport.playing.then(theme::accent),
                 )
@@ -395,18 +466,35 @@ impl ProjectWindow {
             .child(
                 widgets::bar_icon(
                     "record",
-                    "Record",
-                    Icon::Record,
+                    t!("Record"),
+                    match overlapping {
+                        OverlappingAudio::TakeFolder => Icon::Record,
+                        OverlappingAudio::NewRegion => Icon::RecordNewRegion,
+                    },
                     theme::alarm(),
                     transport.recording.then(theme::alarm),
                 )
-                .tooltip(widgets::tip(hint::<Record>()))
-                .on_click(cx.listener(|this, _, _, cx| this.record(cx))),
+                // It would stay in front of the menu.
+                .when(self.open_popup != Some(Popup::Record), |button| {
+                    button.tooltip(widgets::tip(record_hint(overlapping)))
+                })
+                .on_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    if widgets::wants_menu(event) {
+                        let (popup, at) = (Popup::Record, event.position);
+                        this.open_menu(&OpenMenu { popup, at }, window, cx);
+                    }
+                }))
+                .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                    // With Control, it was for the menu.
+                    if !event.modifiers().control {
+                        this.record(cx);
+                    }
+                })),
             )
             .child(
                 bar_icon(
                     "cycle",
-                    "Cycle",
+                    t!("Cycle"),
                     Icon::Cycle,
                     transport.cycle_is_on.then(theme::cycle),
                 )
@@ -414,6 +502,19 @@ impl ProjectWindow {
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.timeline
                         .update(cx, |timeline, cx| timeline.toggle_cycle(cx));
+                })),
+            )
+            .child(
+                bar_icon(
+                    "autopunch",
+                    t!("Autopunch"),
+                    Icon::Autopunch,
+                    transport.punch_is_on.then(theme::alarm),
+                )
+                .tooltip(widgets::tip(hint::<ToggleAutopunch>()))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.timeline
+                        .update(cx, |timeline, cx| timeline.toggle_autopunch(cx));
                 })),
             )
     }
@@ -461,9 +562,9 @@ impl ProjectWindow {
                     .text_color(theme::text_dim())
                     .child(text),
             )
-            .tooltip(widgets::tip(concat!(
-                "Master volume, only on this ",
-                moss_project_session::computer!()
+            .tooltip(widgets::tip(t!(
+                "Master volume, only on this {computer}",
+                computer = computer!()
             )))
             .into_any_element()
             .map(|volume| div().flex_none().child(volume))
@@ -478,15 +579,15 @@ impl ProjectWindow {
             .line_height(px(14.0))
             .text_color(theme::text_dim());
         let session = self.document.read(cx).session();
-        if let Some(problem) = session.output_problem() {
-            let problem = div().line_clamp(3).child(problem.to_owned());
+        if let Some(problem) = &self.output_problem {
+            let problem = div().line_clamp(3).child(problem.clone());
             return Some(small.text_color(theme::alarm()).child(problem));
         }
         let job = self.jobs.bounce()?;
         let id = session.bounce_jobs().next().map(|(id, _)| id);
         // A release on the next job must not finish the previous button's click.
         let cancel = div().id(format!("cancel-{id:?}")).child(
-            widgets::button("cancel-bounce", "Cancel").on_click(cx.listener(
+            widgets::button("cancel-bounce", t!("Cancel")).on_click(cx.listener(
                 move |this, event: &gpui::ClickEvent, _, cx| {
                     if event.click_count() > 1 {
                         return;
@@ -523,7 +624,7 @@ impl ProjectWindow {
     fn render_lcd(
         &mut self,
         room: Lcd,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let display = self.layout.display;
@@ -531,6 +632,11 @@ impl ProjectWindow {
         let shows_time =
             display == Display::Time || display == Display::BeatsAndTime && !room.only_first;
         let shows_project = display == Display::BeatsAndProject && !room.only_first;
+        let shows_division = shows_project && !room.no_division;
+        if !shows_division && self.open_popup == Some(Popup::Division) {
+            // The menu goes with its button. Unseen, it would still take the keys.
+            self.close_popup(window, cx);
+        }
         let mut parts = Vec::new();
         parts.extend(shows_beats.then(|| self.render_beats(cx)));
         parts.extend(shows_time.then(|| self.render_time(cx)));
@@ -538,7 +644,7 @@ impl ProjectWindow {
             parts.push(self.render_tempo(cx));
             parts.push(self.render_signature(cx));
             parts.extend(room.key.then(|| self.render_key(cx)));
-            parts.extend((!room.no_division).then(|| self.render_division(window, cx)));
+            parts.extend(shows_division.then(|| self.render_division(window, cx)));
         }
         parts.extend(room.load.then(|| self.render_load(cx)));
         let choose = div()
@@ -551,7 +657,7 @@ impl ProjectWindow {
             .justify_center()
             .cursor_pointer()
             .hover(|style| style.bg(theme::divider()))
-            .tooltip(widgets::tip("What the display shows"))
+            .tooltip(widgets::tip(t!("What the display shows")))
             .child(widgets::chevron());
         div()
             .debug_selector(|| "lcd".to_owned())
@@ -578,7 +684,7 @@ impl ProjectWindow {
             .child(
                 self.popup_on(
                     Popup::Display,
-                    widgets::findable(choose.relative(), Popup::Display.id(), "Display"),
+                    widgets::findable(choose.relative(), Popup::Display.id(), t!("Display")),
                     window,
                     cx,
                 )
@@ -608,28 +714,28 @@ impl ProjectWindow {
         let numbers = [
             (
                 "lcd-bar",
-                "Bar",
+                t!("Bar"),
                 big(position.bar.to_string(), 3),
                 48.0,
                 Number::Bar,
             ),
             (
                 "lcd-beat",
-                "Beat",
+                t!("Beat"),
                 big(position.beat.to_string(), 0),
                 28.0,
                 Number::Beat,
             ),
             (
                 "lcd-division",
-                "Div",
+                t!("Div"),
                 small(position.division.to_string(), 0),
                 26.0,
                 Number::Division,
             ),
             (
                 "lcd-tick",
-                "Tick",
+                t!("Tick"),
                 small(position.tick.to_string(), 3),
                 34.0,
                 Number::Tick,
@@ -653,10 +759,10 @@ impl ProjectWindow {
         let text = time_text(self.status.playhead, tempo);
         let parts: Vec<_> = text.split([':', '.']).map(str::to_owned).collect();
         let numbers = [
-            ("lcd-hours", "Hr", Number::Hours),
-            ("lcd-minutes", "Min", Number::Minutes),
-            ("lcd-seconds", "Sec", Number::Seconds),
-            ("lcd-millis", "Ms", Number::Millis),
+            ("lcd-hours", t!("Hr"), Number::Hours),
+            ("lcd-minutes", t!("Min"), Number::Minutes),
+            ("lcd-seconds", t!("Sec"), Number::Seconds),
+            ("lcd-millis", t!("Ms"), Number::Millis),
         ];
         div()
             .flex()
@@ -681,7 +787,7 @@ impl ProjectWindow {
         div().child(
             self.lcd_number("lcd-tempo", tempo, Number::Tempo, cx)
                 .w(px(56.0))
-                .child(caption("Tempo")),
+                .child(caption(t!("Tempo"))),
         )
     }
 
@@ -711,7 +817,7 @@ impl ProjectWindow {
                     .child(small_digits("/"))
                     .child(part("lcd-unit", signature.unit(), Number::SignatureUnit)),
             )
-            .child(caption("Time"))
+            .child(caption(t!("Time" as music)))
     }
 
     fn render_key(&self, cx: &mut Context<Self>) -> Div {
@@ -722,8 +828,10 @@ impl ProjectWindow {
             .keys()
             .at(self.status.playhead as Ticks);
         let tonic = key.tonic().to_string().replace('#', "♯").replace('b', "♭");
-        let mode = if key.is_minor() { "min" } else { "maj" };
-        let text = format!("{tonic}{mode}");
+        let text = match key.is_minor() {
+            true => t!("{tonic}min", tonic),
+            false => t!("{tonic}maj", tonic),
+        };
         let button = div()
             .id("lcd-key")
             .debug_selector(|| "lcd-key".to_owned())
@@ -733,9 +841,9 @@ impl ProjectWindow {
             .flex_col()
             .items_center()
             .cursor_pointer()
-            .tooltip(widgets::tip("Change the key at the playhead"))
+            .tooltip(widgets::tip(t!("Change the key at the playhead")))
             .child(small_digits(text.clone()))
-            .child(caption("Key"))
+            .child(caption(t!("Key" as music)))
             .on_click(cx.listener(|this, _, window, cx| {
                 let w = this.document.read(cx);
                 let at = w.playhead() as Ticks;
@@ -766,9 +874,9 @@ impl ProjectWindow {
             .flex_col()
             .items_center()
             .cursor_pointer()
-            .tooltip(widgets::tip("The length of a division"))
+            .tooltip(widgets::tip(t!("The length of a division")))
             .child(small_digits(text.clone()))
-            .child(caption("Division"));
+            .child(caption(t!("Division")));
         self.popup_on(
             Popup::Division,
             widgets::findable(button, id, text),
@@ -783,20 +891,20 @@ impl ProjectWindow {
         let session = self.document.read(cx).session();
         let percent = self.status.cpu_percent;
         let output = session.output();
-        let about = match session.output_problem() {
-            Some(problem) => problem.to_owned(),
-            None => format!(
-                "{}\n{:.1} kHz, {} frames, {:.0} ms\n{} dropouts",
-                output.device,
-                output.sample_rate / 1e3,
-                output.buffer_frames,
-                output.latency.as_secs_f64() * 1e3,
-                self.meters.underruns
+        let about = match &self.output_problem {
+            Some(problem) => problem.to_string(),
+            None => t!(
+                "{device}\n{khz} kHz, {frames} frames, {ms} ms\n{dropouts} dropouts",
+                device = output.device,
+                khz = format_args!("{:.1}", output.sample_rate / 1e3),
+                frames = output.buffer_frames,
+                ms = format_args!("{:.0}", output.latency.as_secs_f64() * 1e3),
+                dropouts = self.meters.underruns
             ),
         };
         let (number, name, is_much) = match self.has_dropouts {
-            true => (self.meters.underruns.to_string(), "Dropouts", true),
-            false => (format!("{percent}%"), "CPU", percent >= 80),
+            true => (self.meters.underruns.to_string(), t!("Dropouts"), true),
+            false => (format!("{percent}%"), t!("CPU"), percent >= 80),
         };
         div().child(
             div()
@@ -1026,6 +1134,14 @@ fn beats_away(from: Ticks, steps: i64, bars: &Bars) -> Ticks {
     (start + offset).min(end - 1)
 }
 
+/// What a click on the button does now.
+fn record_hint(overlapping: OverlappingAudio) -> String {
+    let command = Command::of::<Record>();
+    let way = moss_ui_kit::words::text("", overlapping.label());
+    let label = t!("{command}: {way}", command = command.label(), way);
+    format!("{label}   {}", command.key_hint())
+}
+
 fn bar_icon(
     id: &'static str,
     label: &'static str,
@@ -1088,6 +1204,7 @@ fn caption(text: &'static str) -> Div {
     div()
         .text_size(px(9.0))
         .line_height(px(11.0))
+        .whitespace_nowrap()
         .text_color(theme::text_dim())
         .child(text)
 }
@@ -1097,40 +1214,72 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_record_button_says_what_it_does_and_its_key() {
+        let hints = OverlappingAudio::ALL.map(record_hint);
+        assert_eq!(hints, ["Record: Take Folder   R", "Record: New Region   R"]);
+    }
+
+    #[test]
     fn a_narrow_window_keeps_what_is_used_most() {
         let all = Room {
-            word: true,
+            people: Shows::All,
             division: true,
+            tight: false,
             skip: true,
             volume: true,
             key: true,
             load: true,
             status: true,
+            panels: true,
+            wide: true,
         };
-        assert_eq!(Room::of(1600.0, 0, 0.0), all);
-        assert!(Room::of(1440.0, 0, 0.0).key);
-        let shared = Room::of(1440.0, 2, TOGETHER);
-        assert_eq!(
-            shared,
-            Room {
-                key: false,
-                status: false,
-                ..all
+        let alone = |width| Room::of(width, None, false, false);
+        assert_eq!(alone(1600.0), all);
+        assert!(alone(1440.0).key);
+        let narrow = alone(1120.0);
+        assert!(narrow.skip && !narrow.volume && narrow.people == Shows::All);
+
+        let with = |others, has_microphone| {
+            let people = Capsule {
+                others,
+                has_microphone,
+                has_agent: false,
+            };
+            move |width, is_urgent, has_dropouts| {
+                Room::of(width, Some(&people), is_urgent, has_dropouts)
             }
-        );
-        // The volume is also in the inspector, and the microphone is nowhere else.
-        let in_call = Room::of(1440.0, 2, TOGETHER + MICROPHONE);
-        assert!(in_call.skip && !in_call.key && !in_call.status);
-        let narrow = Room::of(1120.0, 0, 0.0);
-        assert!(narrow.skip && !narrow.volume);
-        let one_more = Room::of(1120.0, 2, TOGETHER + MICROPHONE);
-        assert_eq!(one_more, Room::default());
-        assert_eq!(
-            Room::of(1120.0, 2, TOGETHER),
-            Room {
-                division: true,
-                ..one_more
-            }
-        );
+        };
+        let shared = Room {
+            key: false,
+            status: false,
+            panels: false,
+            wide: false,
+            ..all
+        };
+        assert_eq!(with(1, false)(1440.0, false, false), shared);
+        // The load gives way to more people, and the microphone is nowhere else.
+        for (others, has_microphone) in [(4, false), (2, true)] {
+            let room = with(others, has_microphone)(1440.0, false, false);
+            assert_eq!(
+                room,
+                Room {
+                    load: false,
+                    ..shared
+                }
+            );
+        }
+        // In the smallest window.
+        let shows = |others, has_microphone, is_urgent, has_dropouts| {
+            let room = with(others, has_microphone)(1120.0, is_urgent, has_dropouts);
+            assert!(!room.skip && !room.volume && !room.division);
+            (room.people, room.tight)
+        };
+        assert_eq!(shows(1, false, false, false), (Shows::ShareFaces, false));
+        assert_eq!(shows(1, true, false, false), (Shows::ShareFaces, true));
+        assert_eq!(shows(3, false, false, false), (Shows::ShareIcon, true));
+        assert_eq!(shows(2, true, false, false), (Shows::Number, true));
+        assert_eq!(shows(1, true, true, false), (Shows::ShareFaces, true));
+        assert_eq!(shows(6, true, true, false), (Shows::Number, true));
+        assert_eq!(shows(6, true, true, true), (Shows::Halves, true));
     }
 }

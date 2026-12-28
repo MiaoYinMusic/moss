@@ -1,8 +1,8 @@
 //! Plain values and gestures shared by parameter panels.
-use crate::{self as widgets, theme};
+use crate::{self as widgets, MenuKey, MenuKeys, theme, words};
 use gpui::{
-    App, Context, Div, EventEmitter, FocusHandle, Focusable, MouseButton, MouseMoveEvent, Pixels,
-    Point, Window, canvas, div, prelude::*, px,
+    App, Context, Div, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton,
+    MouseMoveEvent, Pixels, Point, Window, canvas, div, prelude::*, px,
 };
 use moss_sound_kit::{Kind, Parameter};
 use std::collections::{BTreeMap, BTreeSet};
@@ -45,19 +45,63 @@ impl Drag {
     }
 }
 
+/// The open list of a parameter with a few choices.
+struct Choices {
+    id: u16,
+    keys: MenuKeys,
+}
+
 pub struct Parameters {
     catalog: &'static [Parameter],
     values: Values,
     automated: BTreeSet<u16>,
     edit: Option<Editing>,
     drag: Option<Drag>,
-    choices: Option<u16>,
+    choices: Option<Choices>,
     watching: bool,
     choice_position: Option<ChoicePosition>,
     view: gpui::WeakEntity<Self>,
 }
 
 impl EventEmitter<Edit> for Parameters {}
+
+/// The name of a parameter of Moss in the language of the window. A plug-in of another maker
+/// can have the same one, but keeps its own words.
+pub fn name_of(p: &Parameter) -> &'static str {
+    match p.kind {
+        // The keys of a song, or how much stronger notes get.
+        Kind::Range { .. } if p.name == "Scale" => crate::t!("Scale" as amount),
+        // The menu of the Mixer, or how much of an effect one hears.
+        Kind::Range { .. } if p.name == "Mix" => crate::t!("Mix" as amount),
+        // An automation mode, or that the Arpeggiator holds its notes.
+        Kind::Switch if p.name == "Latch" => crate::t!("Latch" as arpeggiator),
+        _ => words::text("", p.name),
+    }
+}
+
+/// The same for a value.
+pub fn value_of(p: &Parameter, value: f64) -> String {
+    match p.kind {
+        Kind::Range { .. } => p.text(value),
+        Kind::Choice(items) => words::text("", items[p.clamp(value) as usize]).into(),
+        Kind::Switch if p.clamp(value) == 0. => crate::t!("Off").into(),
+        Kind::Switch => crate::t!("On").into(),
+    }
+}
+
+/// What somebody types for a value, in English or as `value_of` says it.
+fn typed(p: &Parameter, text: &str) -> Option<f64> {
+    let shown = || match p.kind {
+        Kind::Choice(items) => items.iter().position(|item| words::text("", item) == text),
+        _ => None,
+    };
+    p.parse(text).or_else(|| Some(shown()? as f64))
+}
+
+/// A long list of choices stands in columns.
+fn columns(items: usize) -> usize {
+    if items > 7 { 3 } else { 1 }
+}
 
 fn unknown(id: u16) -> ! {
     panic!("unknown parameter {id}")
@@ -217,12 +261,56 @@ impl Parameters {
             && d.turns.is_empty()
             && matches!(self.parameter(d.id).kind, Kind::Choice(_))
         {
-            self.choices = Some(d.id);
+            self.open_choices(d.id);
         }
         if let Some(edit) = self.finish() {
             cx.emit(edit);
         }
         cx.notify();
+    }
+
+    fn open_choices(&mut self, id: u16) {
+        let keys = MenuKeys::at(self.value(id) as usize);
+        self.choices = Some(Choices { id, keys });
+    }
+
+    fn choose(&mut self, id: u16, item: usize, cx: &mut Context<Self>) {
+        self.choices = None;
+        self.turn(vec![(id, item as f64)], true, cx);
+    }
+
+    /// Whether the list of a choice is open. It does not take the focus, so the owner
+    /// has to give it the keys.
+    pub fn has_menu(&self) -> bool {
+        self.choices.is_some()
+    }
+
+    pub fn close_menu(&mut self, cx: &mut Context<Self>) {
+        self.choices = None;
+        cx.notify();
+    }
+
+    /// Returns false if no list is open. Otherwise nobody else may get the key.
+    pub fn menu_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let Some(Choices { id, keys }) = &self.choices else {
+            return false;
+        };
+        let id = *id;
+        let count = self.items(id).len();
+        match keys.press_in_columns(event, &vec![true; count], columns(count)) {
+            Some(MenuKey::Choose(item)) => self.choose(id, item, cx),
+            Some(MenuKey::Close) => self.close_menu(cx),
+            None => cx.notify(),
+        }
+        true
+    }
+
+    /// What a choice offers, and nothing for the other kinds.
+    fn items(&self, id: u16) -> &'static [&'static str] {
+        match self.parameter(id).kind {
+            Kind::Choice(items) => items,
+            _ => &[],
+        }
     }
 
     /// Deliver the returned edit before the change that hides these controls.
@@ -242,9 +330,7 @@ impl Parameters {
             return None;
         }
         let e = self.edit.take()?;
-        let value = self
-            .parameter(id)
-            .parse(e.editor.field.read(cx).text().trim());
+        let value = typed(self.parameter(id), e.editor.field.read(cx).text().trim());
         cx.notify();
         let value = value?;
         self.put(id, value);

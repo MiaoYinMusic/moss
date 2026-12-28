@@ -18,7 +18,7 @@ Choose a server in Settings → Sharing. Follow the [invitation steps](../guide/
 - Anyone can bypass or remove effects after an instrument. MIDI effects before it follow the instrument. If it has an owner, only that person can edit, bypass or remove them.
 - The owner of the instrument a region uses can edit its notes. Built-in instruments have no owner, so everyone can edit their notes.
 - If several instruments share a source, you need permission to edit notes on all of them. Otherwise, select the region on your own instrument and press ⌃A to make an independent copy first.
-- Everyone can edit other material, including recordings, comps, region positions and track volume. Only the person who recorded a take can delete it.
+- Everyone can edit other material, including recordings, comps, region positions and track volume. Only the person who recorded a take can delete it. This holds for MIDI takes too. Choosing a MIDI take changes notes, so the owner of the instrument does that.
 - Members with the same plug-in installed can choose Take Over. History records the change so work can continue after the original owner leaves.
 
 Taking over an instrument also transfers the same owner’s effects that follow it, up to the first active third-party effect owned by someone else. Built-in and bypassed effects do not break the group. One ⌘Z returns them all. The previous owner gets a message naming the new owner, track and plug-in and explaining how to take it back.
@@ -29,7 +29,7 @@ If you try to **write MIDI on someone else’s instrument track**, Moss blocks t
 
 Move a region to a track with an instrument and that instrument plays it. If shared notes would have different owners, the moved region gets an independent copy. On an empty track, the borrowed instrument keeps playing. The inspector shows the instrument in use.
 
-Solo, headphone volume, audio device and record enable affect only your computer.
+Solo, take auditions, headphone volume, audio device and record enable affect only your computer.
 
 ## While you wait for a new sound
 
@@ -66,15 +66,23 @@ Moss saves as you work. Press ⌘S to mark a point in History or ⇧⌘S to save
 
 ## Listen together
 
-Click Play together to join a shared room. One person controls playback, stop, cycle and jumps. Everyone else follows. Press play to take control or stop following at any time to listen alone. Each computer plays its own audio. Only playback commands travel over the network for this feature.
+A shared project has two halves in the control bar, **Alone** and **Together**. The one that is lit is what happens now or, while you record, what comes afterwards. With Alone, you listen on your own. With Together, anyone who has chosen it can play, stop, jump or set the cycle, and does so for everyone else there. Each computer plays its own audio. Only playback commands travel over the network for this feature, which is called Play Together. Playback starts a moment later, so everyone starts at the same time.
 
-When one person turns on Play together, idle collaborators join automatically, including people who open the project later. Anyone already listening independently keeps playing. Their button shows Join followed by a name. Anyone recording joins afterward.
+When somebody chooses Together, idle collaborators join automatically, including people who open the project later. Anyone already listening alone keeps playing. Anyone recording joins afterward. If somebody else has brought you in, a bubble below Together says who turned on Play Together and what Space does now. Its Play Alone button takes you out again.
 
-Others join automatically only when someone clicks Play together to start a room. If you leave, you stay out until someone turns it on again. You can edit during playback. Move a region and hear it on the next pass.
+You can choose Together at the same moment as your collaborator, or one after the other: a click on the half that is lit changes nothing, so you both end up together. Others join automatically only when someone chooses Together. If you choose Alone, you stay out until somebody chooses Together again.
+
+While you record, you always listen on your own. What you choose meanwhile counts after the recording, and choosing Together then brings nobody else in. If you stop while the others are already playing, you join them at the next start.
+
+The faces in Together are the other people who are online. Those who play together are bright, and the others are dimmed. A green ring around some of them means that they play together without you. Three dots mean that nobody else is here yet. In a narrow window, a number can stand for the faces. People has the same two halves.
+
+Click the question mark beside them to see who plays together now and what the two halves mean. Space still plays while this help is open. Press Esc or click anywhere else to close it.
+
+You can edit during playback. Move a region and hear it on the next pass.
 
 ## Calls
 
-Calls need a project shared through a server. If you choose **This Mac only**, the microphone button stays hidden. Put on headphones. Click the microphone to the left of Play together or choose File → Microphone On/Off in Call. A crossed-out gray microphone means off, green means on and yellow means still connecting. Calls have no key command. Use the buttons on the right of the control bar to open People, History or Messages. A dot marks unread messages.
+Calls need a project shared through a server. A project shared with **This Mac only** has no call: neither copy of Moss joins one, and neither shows the microphone button. Put on headphones. Click the microphone to the left of Alone or choose File → Microphone On/Off in Call. A crossed-out gray microphone means off, green means on and yellow means still connecting. Calls have no key command. Use the buttons on the right of the control bar to open Project Audio, People, History or Messages. A dot marks unread messages.
 
 A green ring in People shows who is speaking. Adjust each person’s volume here or turn off Hear the call. Master volume leaves calls alone. Call audio stays out of recordings, meters and bounce files. Uploads and downloads give speech priority.
 
@@ -90,7 +98,11 @@ An agent can see who is speaking, adjust other people’s volume on this Mac and
 
 While B records, others see that B is recording. Moss writes files locally first. Regions and waveforms appear as soon as recording stops. Audio uploads in the background. A colored dot before another person’s take name identifies the person who recorded it.
 
+Everyone in a shared project receives the audio the song plays. Moss also uploads recordings that no region and no Sampler uses, but the others only receive one when they select it in Project Audio. Until then the row says **With** and the name of the person who made it. If the server doesn’t have the file, the row says Missing.
+
 If both people record over the same region at once, both takes go into one folder. You hear the take that finished last. Neither person can undo the folder with ⌘Z. Each can delete their own take.
+
+**[MIDI takes](../guide/key-commands.md#midi-takes) need a Moss newer than 0.2.9 on every Mac.** Moss tells you when somebody in the song has an older version. As soon as anybody records MIDI takes, an older Moss stops syncing this song and asks for an update. It can go on with its own copy until then, and that work is merged after the update. Merge, the default, works with older versions.
 
 If both swipe for the first time together, each gets a comp. You hear the later one and can choose the other from the menu. If a comp already exists, Moss combines the edits. At the same position, the later edit wins.
 

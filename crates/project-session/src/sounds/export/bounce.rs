@@ -6,18 +6,22 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use moss_audio_engine::{FRAME_EPSILON, LONGEST_TAIL_SECONDS, Plan, Rendered, render_offline};
+use moss_audio_engine::{FRAME_EPSILON, Plan, Rendered, SILENCE, Tail, render_offline_with};
 use moss_media_files::{Format, write_wav};
-use moss_project_model::{NewRecording, Ticks, project_file};
+use moss_project_model::{
+    FreezeKey, LONGEST_TAIL_SECONDS, NewRecording, Ticks, TrackId, project_file,
+};
 
 use super::bounce_in_place;
 use super::bounce_plan::{Report, Snapshot};
 use super::offline_plugins::{Ensemble, Problem};
+use super::true_peak::TruePeak;
 use super::{BounceResult, JobId, Late, Normalize, Purpose, Request, file_key};
 use crate::playback_plan::Need;
 use crate::sharing::Sharing;
 use crate::sounds::Sounds;
 use crate::sounds::background_task::Task;
+use crate::sounds::freeze;
 use crate::sounds::shared_renders::silence_nonsense;
 use crate::sounds::temporary_file::TemporaryFile;
 use crate::state::{Core, file_hash};
@@ -74,6 +78,8 @@ enum Step {
     Preparing(Plan, Ensemble, Ticks),
     Rendering(Ensemble, Task<Rendered>),
     Writing(Task<Written>),
+    /// Only for a freeze. The file is complete. Does it still sound like the track?
+    Checking,
 }
 
 pub(in crate::sounds) struct Written {
@@ -81,7 +87,25 @@ pub(in crate::sounds) struct Written {
     pub recording: Option<NewRecording>,
     pub peak: f32,
     hits: Vec<u64>,
+    /// Only for a freeze, which plays it at once.
+    samples: Option<Arc<[f32]>>,
     _folder: Option<Arc<PrivateFolder>>,
+}
+
+/// Made if it is not there.
+fn freeze_folder(core: &Core) -> Result<PathBuf, SessionError> {
+    let folder = core
+        .freeze_folder()
+        .ok_or_else(|| SessionError::say("Save the project first."))?;
+    freeze::make(&folder)
+        .map_err(|e| SessionError::Io("Moss cannot write into the folder of the project", e))?;
+    Ok(folder)
+}
+
+fn not_written(error: SessionError) -> SessionError {
+    SessionError::Say(format!(
+        "{error} Check the free space on the disk, then freeze the track again."
+    ))
 }
 
 const REMINDER: &str = "MOSSBOUNCE1\n";
@@ -128,14 +152,14 @@ pub(in crate::sounds) fn report_interrupted(core: &mut Core) {
         let Some(name) = text.strip_prefix(REMINDER) else {
             continue;
         };
-        let name = if name.trim().is_empty() {
-            "the project"
-        } else {
-            name
-        };
-        core.notice(format!(
-            "Rendering “{name}” was interrupted. Check the result before starting it again."
-        ));
+        core.notice(match name.trim().is_empty() {
+            true => "Rendering “the project” was interrupted. Check the result before starting it \
+                     again."
+                .to_owned(),
+            false => format!(
+                "Rendering “{name}” was interrupted. Check the result before starting it again."
+            ),
+        });
         let _ = fs::remove_file(path);
     }
 }
@@ -210,9 +234,12 @@ impl Bouncing {
     /// to the original store. Restart from the same snapshot in the new one.
     pub fn store_changed(&mut self, core: &Core) {
         self.reminder = reminder(core, &self.request);
+        if let Purpose::Freeze(freeze) = &mut self.request.purpose {
+            freeze.start_again();
+        }
         if matches!(
             self.request.purpose,
-            Purpose::Place(..) | Purpose::Sample(..)
+            Purpose::Place(..) | Purpose::Sample(..) | Purpose::Freeze(_)
         ) {
             self.done = 0;
             self.written.clear();
@@ -224,6 +251,32 @@ impl Bouncing {
     /// Pick up the last requested state even while another export is running.
     pub fn settled(&mut self, core: &Core) {
         self.snapshot.settle(core);
+    }
+
+    /// The track that gets a file, if this is a freeze.
+    pub fn freezes(&self) -> Option<TrackId> {
+        match &self.request.purpose {
+            Purpose::Freeze(freeze) => Some(freeze.track),
+            _ => None,
+        }
+    }
+
+    /// What a finished freeze has made of its track.
+    pub fn take_frozen(&mut self) -> Option<(TrackId, FreezeKey, Arc<[f32]>)> {
+        let Purpose::Freeze(freeze) = &self.request.purpose else {
+            return None;
+        };
+        Some((freeze.track, freeze.key?, self.written.pop()?.samples?))
+    }
+
+    /// The track whose plug-ins have to tell their settings now.
+    pub fn asks_for_settings(&mut self, is_recording: bool) -> Option<TrackId> {
+        match &mut self.request.purpose {
+            Purpose::Freeze(freeze) if matches!(self.step, Step::Settling | Step::Checking) => {
+                freeze.asks(is_recording).then_some(freeze.track)
+            }
+            _ => None,
+        }
     }
 
     pub fn late(&mut self) -> &mut Late {
@@ -242,7 +295,7 @@ impl Bouncing {
     pub fn job(&self) -> Job {
         let fraction = match &self.step {
             Step::Rendering(_, task) => Some(0.95 * task.progress()),
-            Step::Writing(_) => Some(0.95),
+            Step::Writing(_) | Step::Checking => Some(0.95),
             _ if self.done > 0 || self.stem_samples.is_some() => Some(0.0),
             _ => None,
         };
@@ -251,7 +304,10 @@ impl Bouncing {
         let reference = self.is_measuring_the_end();
         let measured = usize::from(self.stem_samples.is_some());
         Job {
-            kind: JobKind::Bouncing,
+            kind: match self.freezes() {
+                Some(_) => JobKind::Freezing,
+                None => JobKind::Bouncing,
+            },
             name: pieces[done + usize::from(reference)].name.clone(),
             fraction: fraction
                 .map(|f| ((done + measured) as f32 + f) / (pieces.len() + measured) as f32),
@@ -289,14 +345,14 @@ impl Bouncing {
                     Purpose::Measure(_) => return Some(Ok(std::mem::take(&mut self.result))),
                     Purpose::Mix => self.report(self.written[0].peak),
                     Purpose::Export => {
-                        let count = self.done;
-                        let what = if count == 1 {
-                            let name = self.result.files[0].file_name().unwrap_or_default();
-                            format!("“{}”", name.to_string_lossy())
-                        } else {
-                            format!("{count} audio files")
-                        };
-                        let mut remarks = self.result.remarks.clone();
+                        let mut remarks = vec![match self.done {
+                            1 => {
+                                let name = self.result.files[0].file_name().unwrap_or_default();
+                                format!("Exported “{}”.", name.to_string_lossy())
+                            }
+                            count => format!("Exported {count} audio files."),
+                        }];
+                        remarks.extend_from_slice(&self.result.remarks);
                         for &(id, blocked, reason) in &self.result.absent {
                             let name = |id| {
                                 self.snapshot
@@ -310,16 +366,15 @@ impl Bouncing {
                                 name(blocked)
                             ));
                         }
-                        format!("Exported {what}. {}", remarks.join(" "))
+                        remarks.join(" ")
                     }
-                    Purpose::Sample(..) => {
-                        format!("Loaded into Sampler. {}", self.result.remarks.join(" "))
-                    }
-                    Purpose::Place(..) => {
-                        format!("Bounced in place. {}", self.result.remarks.join(" "))
-                    }
+                    Purpose::Sample(..) => self.with_remarks("Loaded into Sampler."),
+                    Purpose::Place(..) => self.with_remarks("Bounced in place."),
+                    Purpose::Freeze(_) => self.result.remarks.join(" "),
                 };
-                core.notice(text.trim_end());
+                if !text.is_empty() {
+                    core.notice(text);
+                }
                 Some(Ok(std::mem::take(&mut self.result)))
             }
             Err(error) => {
@@ -346,8 +401,12 @@ impl Bouncing {
             let name = &self.request.pieces[0].name;
             return format!("“{name}” was not converted. {error}");
         }
+        if matches!(self.request.purpose, Purpose::Freeze(_)) {
+            let name = &self.request.pieces[0].name;
+            return format!("“{name}” was not frozen. {error}");
+        }
         let export = matches!(self.request.purpose, Purpose::Export);
-        let mut text = match self.request.pieces.get(self.done) {
+        let text = match self.request.pieces.get(self.done) {
             Some(piece) if matches!(self.request.purpose, Purpose::Measure(_)) => {
                 return format!("“{}” was not measured. {error}", piece.name);
             }
@@ -356,14 +415,15 @@ impl Bouncing {
             None if export => "The export could not be finished.".into(),
             None => "The bounce could not be finished.".into(),
         };
-        if self.request.pieces.len() > 1 {
-            text += match self.request.purpose {
-                Purpose::Export if self.result.files.is_empty() => " No files were exported.",
-                Purpose::Export => " Some files remain in the folder.",
-                _ => " Nothing was changed.",
-            };
+        if self.request.pieces.len() == 1 {
+            return format!("{text} {error}");
         }
-        format!("{text} {error}")
+        let left = match self.request.purpose {
+            Purpose::Export if self.result.files.is_empty() => "No files were exported.",
+            Purpose::Export => "Some files remain in the folder.",
+            _ => "Nothing was changed.",
+        };
+        format!("{text} {left} {error}")
     }
 
     fn go_on(
@@ -372,12 +432,35 @@ impl Bouncing {
         sounds: &Sounds,
         sharing: &Sharing,
     ) -> Result<bool, SessionError> {
+        if matches!(self.step, Step::Settling | Step::Checking)
+            && let Purpose::Freeze(freeze) = &mut self.request.purpose
+        {
+            if !freeze.is_settled(core, sounds)? {
+                return Ok(false);
+            }
+            if let Step::Checking = self.step {
+                freeze.check(core)?;
+                return self.advance(core, sounds);
+            }
+            self.request.pieces = vec![freeze.begin(core)?];
+            // The one from the order has older settings.
+            self.snapshot = Snapshot::new(core, sounds, false, false);
+            // It is to be a new one. Another frozen track steers this one with its file.
+            self.snapshot.frozen.remove(&freeze.track);
+            self.snapshot.late = Late::Refuse("");
+        }
         let piece = &self.request.pieces[self.done];
         let options = self.request.render;
         self.step = match &mut self.step {
+            Step::Checking => return Ok(false),
             Step::Settling => {
-                if !sounds.slots.is_settled() && self.since.elapsed() < PATIENCE {
-                    return Ok(false);
+                if !matches!(self.request.purpose, Purpose::Freeze(_)) {
+                    let is_ready = sounds.slots.is_settled()
+                        && !sounds.frozen.is_reading(core.editor.project());
+                    if !is_ready && self.since.elapsed() < PATIENCE {
+                        return Ok(false);
+                    }
+                    self.snapshot.take_files(sounds);
                 }
                 self.snapshot.settle(core);
                 self.snapshot.skip_unavailable(core, sounds);
@@ -404,7 +487,10 @@ impl Bouncing {
                     &mut remarks,
                     !measuring && self.request.pieces.len() > 1,
                     Report {
-                        sample: matches!(self.request.purpose, Purpose::Sample(..)),
+                        needs_files: matches!(
+                            self.request.purpose,
+                            Purpose::Sample(..) | Purpose::Freeze(_)
+                        ),
                         measured: measuring.then_some(&mut self.result.track_remarks),
                         editor: &core.editor,
                         sharing,
@@ -412,6 +498,11 @@ impl Bouncing {
                 )?;
                 if self.request.is_reference(piece) {
                     remarks.clear();
+                }
+                if let Purpose::Freeze(freeze) = &self.request.purpose
+                    && let Some(why) = self.snapshot.lacks(freeze.track, &remarks)
+                {
+                    return Err(SessionError::Say(why));
                 }
                 if measuring {
                     let track = piece
@@ -434,7 +525,7 @@ impl Bouncing {
                     Err(Problem::Failed(why)) => return Err(SessionError::Say(why)),
                     Err(Problem::Missing(_)) => {
                         return Err(SessionError::say(
-                            "The settings of a plug-in have not arrived yet. Wait a moment and bounce again.",
+                            "The settings of a plug-in have not arrived yet. Wait a moment and try again.",
                         ));
                     }
                 }
@@ -462,12 +553,17 @@ impl Bouncing {
                 // The frame in which the engine starts a region at this tick.
                 let lead = tempo.frames_between(piece.lead.start, piece.range.0);
                 let lead = (lead + FRAME_EPSILON).floor() as usize;
+                let tail = match self.request.purpose {
+                    Purpose::Freeze(_) => Tail::Playing {
+                        may_return: piece.lead.plays_on_to.is_some(),
+                    },
+                    _ => Tail::Stopped,
+                };
                 let task = Task::start(move |signals| {
                     let share = if meter.is_some() { 0.8 } else { 1.0 };
+                    let go_on = |progress| signals.report(share * progress);
                     let mut rendered =
-                        render_offline(&plan, processors, range, SAMPLE_RATE, |progress| {
-                            signals.report(share * progress)
-                        });
+                        render_offline_with(&plan, processors, range, tail, SAMPLE_RATE, go_on);
                     if !rendered.is_cancelled {
                         if let Some(meter) = meter {
                             rendered.samples.truncate(2 * rendered.tail_start);
@@ -492,12 +588,30 @@ impl Bouncing {
                     return Ok(false);
                 };
                 if let Some(problem) = ensemble.problem(core, &sounds.slots) {
-                    return Err(SessionError::Say(format!("{problem} Try again.")));
+                    return Err(SessionError::Say(format!(
+                        "{problem} Try again. If that does not help, bypass the plug-in."
+                    )));
+                }
+                if let Some(gap) = ensemble.gap() {
+                    if let Purpose::Freeze(_) = self.request.purpose {
+                        return Err(SessionError::Say(format!(
+                            "{gap}. Try again. If that does not help, bypass the plug-in."
+                        )));
+                    }
+                    let remark = format!("{gap}, so there can be a gap in it.");
+                    // Several files can go through the same plug-in.
+                    if !self.result.remarks.contains(&remark) {
+                        self.result.remarks.push(remark);
+                    }
                 }
                 if matches!(self.request.purpose, Purpose::Measure(_)) {
                     return self.advance(core, sounds);
                 }
-                let path = piece.path.clone();
+                let mut path = piece.path.clone();
+                if matches!(self.request.purpose, Purpose::Freeze(_)) {
+                    let folder = freeze_folder(core)?;
+                    path = Some(folder.join("unnamed"));
+                }
                 let format = self.request.format;
                 let store = core.store.clone();
                 let bpm = self.snapshot.project.tempo().bpm_at(piece.range.0 as f64);
@@ -506,6 +620,18 @@ impl Bouncing {
                     Purpose::Sample(_, Some(crate::sounds::SliceAt::Hits), ..)
                 );
                 let mut samples = rendered.samples;
+                let is_freeze = matches!(self.request.purpose, Purpose::Freeze(_));
+                if !is_freeze && !self.snapshot.frozen.is_empty() {
+                    // The file of a frozen track has all that rings on, also if the mix
+                    // fades out. The plug-ins would have ended with the last sound.
+                    let tempo = self.snapshot.project.tempo();
+                    let (start, end) = piece.range;
+                    let length = tempo.frames_between(start, end).round() as usize;
+                    if let Some(tail) = samples.get(2 * length..) {
+                        let length = length + frames_above(SILENCE, tail);
+                        samples.truncate(2 * length);
+                    }
+                }
                 if self.request.is_reference(piece) {
                     self.stem_samples = Some(samples.len());
                     self.begin_stems(sounds);
@@ -513,8 +639,7 @@ impl Bouncing {
                 }
                 if let Some(length) = self.stem_samples {
                     // A muted strip, or a fade on Stereo Out, can end the mix earlier.
-                    let heard = samples.iter().rposition(|s| s.abs() > STEM_END);
-                    let heard = heard.map_or(0, |sample| (sample / 2 + 1) * 2);
+                    let heard = 2 * frames_above(STEM_END, &samples);
                     samples.resize(length.max(heard), 0.);
                 } else if !options.include_tail {
                     samples.truncate(2 * rendered.tail_start);
@@ -557,12 +682,16 @@ impl Bouncing {
                         file,
                         recording,
                         peak,
+                        samples: is_freeze.then(|| samples.into()),
                     })
                 }))
             }
             Step::Writing(task) => {
-                let Some(written) = task.poll().transpose()? else {
-                    return Ok(false);
+                let is_freeze = matches!(self.request.purpose, Purpose::Freeze(_));
+                let written = match task.poll() {
+                    None => return Ok(false),
+                    Some(Err(error)) if is_freeze => return Err(not_written(error)),
+                    Some(written) => written?,
                 };
                 if matches!(self.request.purpose, Purpose::Export)
                     && let [track] = piece.tracks.as_slice()
@@ -588,7 +717,10 @@ impl Bouncing {
                     ));
                 }
                 self.written.push(written);
-                return self.advance(core, sounds);
+                if !is_freeze {
+                    return self.advance(core, sounds);
+                }
+                Step::Checking
             }
         };
         Ok(false)
@@ -635,6 +767,14 @@ impl Bouncing {
                 &w.hits,
                 &mut self.result,
             );
+        }
+        if let Purpose::Freeze(freeze) = &self.request.purpose {
+            let complete = self.written[0].file.path();
+            let path = freeze
+                .publish(&freeze_folder(core)?, complete)
+                .map_err(|e| not_written(SessionError::Io("The file could not be saved", e)))?;
+            self.result.files.push(path);
+            return Ok(());
         }
         if let Purpose::Place(placement) = &self.request.purpose {
             return bounce_in_place::place(
@@ -704,21 +844,32 @@ impl Bouncing {
         let mut report = format!("Bounced to “{}”.", self.request.pieces[0].name);
         if peak > 1.0 {
             let over = 20.0 * peak.log10();
-            report += &format!(" It is too loud: {over:.1} dB over 0 dB.");
-            report += match self.request.format {
+            let loud = format!("It is too loud: {over:.1} dB over 0 dB.");
+            let peaks = match self.request.format {
                 Format::Pcm24 => {
-                    " The peaks are cut off. Turn Stereo Out down by that much, and bounce again."
+                    "The peaks are cut off. Turn Stereo Out down by that much, and bounce again."
                 }
                 // Nothing is lost, but nobody can play it like that.
-                Format::Float32 => " The file keeps the peaks, but most players cut them off.",
+                Format::Float32 => "The file keeps the peaks, but most players cut them off.",
             };
+            report = format!("{report} {loud} {peaks}");
         }
-        for remark in &self.result.remarks {
-            report += " ";
-            report += remark;
-        }
-        report
+        self.with_remarks(&report)
     }
+
+    fn with_remarks(&self, text: &str) -> String {
+        let remarks = self.result.remarks.iter().map(String::as_str);
+        std::iter::once(text)
+            .chain(remarks)
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+/// How many frames there are up to the last one that is louder than this.
+fn frames_above(level: f32, samples: &[f32]) -> usize {
+    let last = samples.iter().rposition(|sample| sample.abs() > level);
+    last.map_or(0, |sample| sample / 2 + 1)
 }
 
 struct Published {
@@ -727,26 +878,28 @@ struct Published {
 }
 
 fn file_id(path: &Path) -> Option<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt;
-    let info = path.symlink_metadata().ok()?;
-    Some((info.dev(), info.ino()))
+    project_file::id_at(path).ok()
 }
 
+/// 0 dBTP, less what rounding the samples to 24 bits can add between them.
+const FULL_SCALE: f64 = 1. - 2e-7;
+
+/// Returns the highest sample of the result. Above 1.0 the file clips.
 fn normalize(samples: &mut [f32], mode: Normalize) -> f32 {
     let peak = silence_nonsense(samples);
-    let adjust = match mode {
-        Normalize::Off => false,
-        Normalize::OverloadProtection => peak > 1.0,
-        Normalize::On => peak > 0.0,
-    };
-    if adjust {
-        for sample in samples {
-            *sample /= peak;
-        }
-        1.0
-    } else {
-        peak
+    if mode == Normalize::Off || peak == 0.0 {
+        return peak;
     }
+    let true_peak = TruePeak::of(samples);
+    if mode == Normalize::OverloadProtection && true_peak <= 1.0 {
+        return peak;
+    }
+    let gain = FULL_SCALE / true_peak;
+    let turn = |sample: f32| (f64::from(sample) * gain) as f32;
+    for sample in samples {
+        *sample = turn(*sample);
+    }
+    turn(peak)
 }
 
 #[cfg(test)]
@@ -785,6 +938,35 @@ mod tests {
     }
 
     #[test]
+    fn a_plug_in_that_never_tells_its_settings_ends_a_freeze() {
+        use crate::support::Saving;
+        let mut rig = crate::support::Rig::new("Anna");
+        let (track, slot) = rig.add_instrument("Keys");
+        rig.edit(|e| e.add_midi_clip(track, 0, 1000, "Notes"))
+            .unwrap();
+        rig.until("the instrument runs", |s| {
+            s.sounds.slots.is_settled() && s.project().slot(slot).unwrap().state.is_some()
+        });
+        rig.plugin().saving.set(Saving::NoAnswer);
+        rig.plugin().turn_knob(99);
+        let id = rig.freeze_track(track).unwrap();
+        for _ in 0..100 {
+            rig.tick();
+            rig.let_pass(crate::support::TICK);
+        }
+        let job = rig.sounds.bouncing.front_mut().unwrap();
+        assert!(matches!(job.step, Step::Settling));
+        let Purpose::Freeze(freeze) = &mut job.request.purpose else {
+            panic!("this is another job");
+        };
+        *freeze.asked.as_mut().unwrap() -= PATIENCE;
+        rig.until("the freeze has ended", |s| s.bounce_jobs().next().is_none());
+        let why = rig.take_finished_job(id).unwrap().unwrap_err();
+        assert!(why.contains("settings of “Fake Organ”"), "{why}");
+        assert!(!rig.song().join("freeze").exists());
+    }
+
+    #[test]
     fn a_late_link_failure_rolls_back_earlier_files() {
         let mut rig = crate::support::Rig::new("Anna");
         let (track, _) = rig.add_instrument("Keys");
@@ -804,6 +986,7 @@ mod tests {
             let file = TemporaryFile::beside(&folder.join("test")).unwrap();
             job.written.push(Written {
                 hits: vec![],
+                samples: None,
                 _folder: None,
                 file,
                 recording: None,
@@ -817,16 +1000,17 @@ mod tests {
 
     #[test]
     fn overload_protection_only_turns_down_and_silence_stays_silent() {
+        let full = FULL_SCALE as f32;
         let mut quiet = [-0.5, 0.25];
         normalize(&mut quiet, Normalize::OverloadProtection);
         assert_eq!(quiet, [-0.5, 0.25]);
-        normalize(&mut quiet, Normalize::On);
-        assert_eq!(quiet, [-1., 0.5]);
+        assert_eq!(normalize(&mut quiet, Normalize::On), full);
+        assert_eq!(quiet, [-full, full / 2.]);
         let mut loud = [-2., 0.25];
-        normalize(&mut loud, Normalize::Off);
+        assert_eq!(normalize(&mut loud, Normalize::Off), 2.);
         assert_eq!(loud, [-2., 0.25]);
         normalize(&mut loud, Normalize::OverloadProtection);
-        assert_eq!(loud, [-1., 0.125]);
+        assert_eq!(loud, [-full, full / 8.]);
         let mut silence = [0., f32::NAN];
         normalize(&mut silence, Normalize::On);
         assert_eq!(silence, [0., 0.]);

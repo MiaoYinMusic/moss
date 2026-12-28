@@ -4,14 +4,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{Act, Action, action};
 use crate::{
     Problem,
-    action_context::{ActionContext, Regions, TrackRef},
+    action_context::{ActionContext, Chosen, Regions, TrackRef},
+    jobs::Work,
     list_numbers::List,
     musical_input::{Length, Position, check, colour, position},
     short_ids::Thing,
 };
 use moss_project_model::{
-    Choice, Clip, ClipId, ClipTarget, DragMode, EditError, Editor, Loop, MAX_CLIP_GAIN_DB,
-    MAX_FADE_MS, Stroke, Ticks, TrackKind,
+    Automated, Choice, Clip, ClipId, ClipTarget, DragMode, EditError, Editor, Loop,
+    MAX_CLIP_GAIN_DB, MAX_FADE_MS, Project, Standing, Stroke, Ticks, TrackKind,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -24,6 +25,11 @@ const STRETCH: (f64, f64) = (25., 400.);
 const TRANSPOSE: (f64, f64) = (-24., 24.);
 const TUNE: (f64, f64) = (-100., 100.);
 pub(super) const ACTIONS: &[Action] = &[
+    action::<AddAudio>(
+        "add_audio",
+        GROUP,
+        r#"{"recording":"0123456789ab","at":"5"}"#,
+    ),
     action::<Move>("move_regions", GROUP, r#"{"regions":"r1","by":"1 beat"}"#),
     action::<Copy>(
         "copy_regions",
@@ -64,6 +70,59 @@ pub(super) const ACTIONS: &[Action] = &[
     action::<Slice>("slice_at_hits", GROUP, r#"{"regions":"r3"}"#),
     action::<Reset>("reset_flex", GROUP, r#"{"regions":"r3"}"#),
 ];
+
+/// Add a whole project audio file from read audio. This also fetches an unused
+/// recording from others. Send edits that need its sound in a later request.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AddAudio {
+    /// Recording ID from read audio, details or zones.
+    recording: String,
+    at: Position,
+    /// Use this audio track if there is room, else a new one below it. Omit for a new track.
+    track: Option<TrackRef>,
+}
+
+impl Act for AddAudio {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
+        let start = self.at.read(s.bars())?;
+        let track = self.track.as_ref().map(|t| s.track(t)).transpose()?;
+        let file = s
+            .editor
+            .audio_files()
+            .into_iter()
+            .find(|row| super::sampler::recording_id(row.file) == self.recording)
+            .ok_or_else(|| Problem::new("Choose a recording from read audio."))?
+            .file;
+        use moss_project_session::FileState;
+        let state = (s.hits)(file).err();
+        if state == Some(FileState::Damaged) {
+            return Err(Problem::new("Replace the damaged audio file."));
+        }
+        if s.lost_files.contains(&file) {
+            return Err(Problem::new("Nobody here has this file. Import it again."));
+        }
+        let frames = (s.frames)(file).or_else(|| s.project().recording_frames(file));
+        let Some(frames) = frames else {
+            *s.request_overview = Some(file);
+            return Err(match state {
+                Some(FileState::Missing | FileState::Downloading(_)) => Problem::new(
+                    "The file is not here yet. Check read audio and try again when it arrives.",
+                ),
+                _ => Problem::early("Moss is reading the length of the audio file."),
+            });
+        };
+        let place = s.editor.free_place(frames, track.map(|t| t.id), start);
+        let id = s.editor.add_audio_file(file, frames, place)?;
+        let clip = s.project().clip(id).ok_or(EditError::NoSuchClip(id))?;
+        let (track, end) = (clip.track, clip.end());
+        Ok(json!({
+            "region":s.name_of(Thing::Region(id)), "track":s.name_of(Thing::Track(track)),
+            "new_track":place.track.is_none(),
+            "start":position(start, s.bars()), "end":position(end, s.bars())
+        }))
+    }
+}
 
 /// Keep all settings of one region together even when only that region fails.
 pub(super) fn each(
@@ -119,6 +178,10 @@ struct Move {
     /// Layer by default. Trim cuts away covered regions. Crossfade also fades adjoining recordings.
     #[serde(default)]
     overlap: Overlap,
+    /// Take the track automation under the regions along (volume, pan, mute, sends, knobs, plug-in
+    /// parameters). It replaces what is at the new place. Instrument parameter curves always go along.
+    #[serde(default)]
+    automation: bool,
 }
 impl Move {
     fn targets(
@@ -202,10 +265,19 @@ impl Move {
 impl Act for Move {
     fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let mode = self.overlap.mode();
+        let automation = self.automation;
         let (_, targets) = self.targets(s, false)?;
-        drop_regions(s, &targets, mode, |e| match targets.is_empty() {
-            true => Ok(()),
-            false => e.drag_regions(&targets, false, false, mode).map(drop),
+        drop_regions(s, &targets, mode, |e, standing| {
+            if targets.is_empty() {
+                return Ok(Vec::new());
+            }
+            if automation {
+                return e
+                    .drag_regions_with_automation(&targets, false, false, mode, standing)
+                    .map(|(_, skipped)| skipped);
+            }
+            e.drag_regions(&targets, false, false, mode)?;
+            Ok(Vec::new())
         })
     }
 }
@@ -222,6 +294,10 @@ struct Copy {
     /// Layer by default. Trim cuts away covered regions. Crossfade also fades adjoining recordings.
     #[serde(default)]
     overlap: Overlap,
+    /// Take the track automation under the regions along (volume, pan, mute, sends, knobs, plug-in
+    /// parameters). It replaces what is at the new place. Instrument parameter curves always go along.
+    #[serde(default)]
+    automation: bool,
     /// Number of copies per region. Defaults to one.
     #[schemars(range(min = COPIES.0, max = COPIES.1))]
     times: Option<u16>,
@@ -241,6 +317,7 @@ impl Act for Copy {
             by: None,
             track: self.track,
             overlap: self.overlap,
+            automation: self.automation,
         }
         .targets(s, true)?;
         let n = self.times.unwrap_or(1);
@@ -262,6 +339,10 @@ impl Act for Copy {
             Some(steps) => steps(i),
             None => span.saturating_mul(i),
         };
+        let saved = self.automation.then(|| {
+            let ids: Vec<_> = originals.iter().map(|t| t.clip).collect();
+            s.project().region_automation(&ids)
+        });
         let mut copies = Vec::new();
         let mut rounds = Vec::new();
         let mut multiple = 0;
@@ -312,7 +393,21 @@ impl Act for Copy {
         // Make all repeats before cutting anything. A copy can cover its own
         // original, and later repeats still need the whole performance.
         let mode = self.overlap.mode();
-        drop_regions(s, &copies, mode, |e| e.drop_rounds(&rounds, mode))
+        drop_regions(s, &copies, mode, |e, standing| {
+            let skipped = if let Some(saved) = saved {
+                let pairs: Vec<_> = originals
+                    .iter()
+                    .cycle()
+                    .zip(&copies)
+                    .map(|(from, to)| (from.clip, to.clip))
+                    .collect();
+                e.carry_automation(&saved, &pairs, false, standing)?
+            } else {
+                Vec::new()
+            };
+            e.drop_rounds(&rounds, mode)?;
+            Ok(skipped)
+        })
     }
 }
 
@@ -322,7 +417,7 @@ fn drop_regions(
     s: &mut ActionContext,
     targets: &[ClipTarget],
     mode: DragMode,
-    put: impl FnOnce(&mut Editor) -> Result<(), EditError>,
+    put: impl FnOnce(&mut Editor, &Standing) -> Result<Vec<Automated>, EditError>,
 ) -> Result<Value, Problem> {
     let mut result = json!({});
     let old = (mode != DragMode::Overlap).then(|| s.project().clone());
@@ -337,12 +432,20 @@ fn drop_regions(
         .filter(|c| c.kind == TrackKind::Instrument && is_under(c))
         .filter_map(|c| Some((c.id, s.editor.notes_locked_by(c.source)?)))
         .collect();
-    put(s.editor).map_err(|e| {
+    let values = &s.catalog.values;
+    let standing = |project: &Project, of| match of {
+        Automated::Parameter(slot, id) => values.get(&(slot, id)).copied(),
+        _ => moss_project_session::standing_at(project, of),
+    };
+    let skipped = put(s.editor, &standing).map_err(|e| {
         Problem::new(format!(
             "{}: {e}. Choose a free position or overlap layer.",
             s.region_names(&ids).join(", ")
         ))
     })?;
+    for of in skipped {
+        leave_out_automation(s, of);
+    }
     if let Some(old) = old {
         let mut trimmed = vec![];
         let mut deleted = vec![];
@@ -411,6 +514,35 @@ fn drop_regions(
     Ok(result)
 }
 
+/// The regions have moved, but this curve has nowhere to go.
+fn leave_out_automation(s: &mut ActionContext, of: Automated) {
+    let (control, thing) = match of {
+        Automated::Volume(id) => ("volume".into(), Thing::Track(id)),
+        Automated::Pan(id) => ("pan".into(), Thing::Track(id)),
+        Automated::Mute(id) => ("mute".into(), Thing::Track(id)),
+        Automated::Level(id) => ("level".into(), Thing::Send(id)),
+        Automated::Knob(id, knob) => {
+            let slot = s.project().slot(id);
+            let knob = slot.and_then(|slot| moss_project_session::built_in_parameter(slot, knob));
+            (
+                knob.map_or("a knob".into(), super::effects::title),
+                Thing::Slot(id),
+            )
+        }
+        Automated::Parameter(id, key) => {
+            let list = s.catalog.parameters.get(&id);
+            let info = list.and_then(|list| list.iter().find(|p| p.id == key));
+            let name = info.map_or(format!("parameter {key}"), super::effects::param_name);
+            (name, Thing::Slot(id))
+        }
+        Automated::Tempo => return,
+    };
+    let reason = "The new track has no such control, its value there is not known, or it belongs to somebody else.";
+    let curve = format!("{control} of {}", s.name_of(thing));
+    s.left_out
+        .push(json!({"automation": curve, "reason": reason}));
+}
+
 /// Who plays these regions, where that is an instrument of somebody else.
 fn played_by_others(s: &ActionContext, ids: &[ClipId]) -> Vec<Value> {
     let clips = ids.iter().filter_map(|id| s.project().clip(*id));
@@ -459,10 +591,7 @@ fn first_multiple(minimum: Ticks, distance: impl Fn(i64) -> Ticks) -> i64 {
 }
 
 /// How far the whole group has to move to clear the current overlaps.
-fn occupied(
-    project: &moss_project_model::Project,
-    targets: &[ClipTarget],
-) -> Result<Ticks, Problem> {
+fn occupied(project: &Project, targets: &[ClipTarget]) -> Result<Ticks, Problem> {
     let mut skip = 0;
     for t in targets {
         let c = project.clip(t.clip).ok_or(EditError::NoSuchClip(t.clip))?;
@@ -633,11 +762,16 @@ impl Act for Split {
     }
 }
 
-/// Join MIDI regions on one track, or reunite audio regions split earlier.
+/// Join at least two regions, or one looped region, per track in one step. MIDI and
+/// unchanged consecutive parts of one recording join at once. For other audio, send
+/// this action alone without "as" and read regions from the job. The new recording
+/// sounds the same. It includes all loops, gains, fades, crossfades, Flex and pitch
+/// edits. Undo to change them individually.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Join {
     regions: Regions,
+    /// Name a single region that joins at once for later actions in this request.
     r#as: Option<String>,
 }
 impl Act for Join {
@@ -647,39 +781,81 @@ impl Act for Join {
         for c in &chosen.clips {
             groups.entry(c.track).or_insert_with(Vec::new).push(c);
         }
-        if groups.len() > 1 && (chosen.is_named || self.r#as.is_some()) {
+        // Among others, a recording that repeats would need a job, and MIDI then does not join.
+        if !chosen.is_named && groups.len() > 1 {
+            let is_loop = |group: &[&Clip]| matches!(group, [one] if one.repeats());
+            for (_, group) in groups.extract_if(.., |_, group| is_loop(group)) {
+                let why = "name this region to join its repetitions";
+                s.leave_out(&chosen, group[0], why.into())?;
+            }
+        }
+        let group_ids = |group: &[&Clip]| group.iter().map(|c| c.id).collect::<Vec<_>>();
+        let at_once: Vec<_> = groups
+            .values()
+            .map(|group| s.editor.joins_at_once(&group_ids(group)))
+            .collect();
+        if at_once.iter().any(|it| matches!(it, Ok(false))) {
+            if self.r#as.is_some() {
+                return Err(Problem::new(
+                    "Joining makes a new recording. Leave out “as” and read regions from the job.",
+                ));
+            }
+            let mut ids = Vec::new();
+            for (group, at_once) in groups.values().zip(at_once) {
+                match at_once {
+                    Ok(_) => ids.extend(group_ids(group)),
+                    Err(error) => leave_out_track(s, &chosen, group, error)?,
+                }
+            }
+            *s.work = Some(Work::Join {
+                ids,
+                flatten: false,
+            });
+            return Ok(json!({"queued":true}));
+        }
+        if groups.len() > 1 && self.r#as.is_some() {
             return Err(Problem::new(
-                "choose regions on one track to make one joined region",
+                "Choose regions on one track or leave out “as”.",
             ));
         }
         let mut joined = Vec::new();
         for group in groups.values() {
-            let ids: Vec<_> = group.iter().map(|c| c.id).collect();
+            let ids = group_ids(group);
             match s.editor.join_clips(&ids) {
                 Ok(id) => joined.push(s.made(Thing::Region(id), self.r#as.as_deref())?),
-                Err(error) => {
-                    let muted: Vec<_> = group.iter().filter(|c| c.muted).map(|c| c.id).collect();
-                    let why = if !muted.is_empty() && muted.len() < ids.len() {
-                        format!(
-                            "unmute {} or leave them out before joining",
-                            s.region_names(&muted).join(", ")
-                        )
-                    } else if chosen.is_named {
-                        return Err(Problem::new(format!(
-                            "{}: {error}",
-                            s.region_names(&ids).join(", ")
-                        )));
-                    } else {
-                        error.to_string()
-                    };
-                    for c in group {
-                        s.leave_out(&chosen, c, why.clone())?;
-                    }
-                }
+                Err(error) => leave_out_track(s, &chosen, group, error)?,
             }
         }
         Ok(json!({"region":joined.first().filter(|_| joined.len()==1),"regions":joined}))
     }
+}
+
+/// These regions of one track do not join.
+fn leave_out_track(
+    s: &mut ActionContext,
+    chosen: &Chosen,
+    group: &[&Clip],
+    error: EditError,
+) -> Result<(), Problem> {
+    let ids: Vec<_> = group.iter().map(|c| c.id).collect();
+    let muted: Vec<_> = group.iter().filter(|c| c.muted).map(|c| c.id).collect();
+    let why = if !muted.is_empty() && muted.len() < ids.len() {
+        format!(
+            "unmute {} or leave them out before joining",
+            s.region_names(&muted).join(", ")
+        )
+    } else if chosen.is_named {
+        return Err(Problem::new(format!(
+            "{}: {error}",
+            s.region_names(&ids).join(", ")
+        )));
+    } else {
+        error.to_string()
+    };
+    for c in group {
+        s.leave_out(chosen, c, why.clone())?;
+    }
+    Ok(())
 }
 
 /// Trim one or both region edges to song positions without moving the contents.
@@ -1039,7 +1215,7 @@ fn folder() -> Problem {
     Problem::new("Choose a take folder or use pack_takes first.")
 }
 
-/// Comp a performance from parts of takes. Later choices cover earlier ones.
+/// Comp a performance from parts of audio takes. Later choices cover earlier ones.
 /// Quantize Locked microphones that recorded it together get the same parts.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1064,6 +1240,11 @@ impl Act for Comp {
         };
         if c.chosen.is_none() {
             return Err(invalid());
+        }
+        if c.kind != TrackKind::Audio {
+            return Err(Problem::new(format!(
+                "{id}: MIDI takes cannot be put together. Use choose_take."
+            )));
         }
         let numbers = self.parts.iter().filter_map(|part| part.2);
         let mut places = s.numbered(&c, List::Take, numbers)?.into_iter();
@@ -1157,14 +1338,35 @@ impl Act for Comp {
     }
 }
 
-/// Flatten take folders into ordinary audio regions playing the current choice.
+/// Flatten the current choice into one region per part. With merge:true, send this
+/// action alone. Each comp becomes one new recording. Read regions from the job.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Flatten {
     regions: Regions,
+    /// Make one region per folder with its name. A whole take needs no new file.
+    /// Undo to edit the takes again.
+    #[serde(default)]
+    merge: bool,
 }
 impl Act for Flatten {
     fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
+        if self.merge {
+            let chosen = s.regions(&self.regions)?;
+            let (folders, others): (Vec<_>, Vec<_>) =
+                chosen.clips.iter().partition(|c| c.chosen.is_some());
+            for c in others {
+                s.leave_out(&chosen, c, folder().text)?;
+            }
+            if folders.is_empty() {
+                return Ok(json!({"regions":[]}));
+            }
+            *s.work = Some(Work::Join {
+                ids: folders.iter().map(|c| c.id).collect(),
+                flatten: true,
+            });
+            return Ok(json!({"queued":true}));
+        }
         each(s, &self.regions, |s, c| {
             if c.chosen.is_none() {
                 return Err(folder());

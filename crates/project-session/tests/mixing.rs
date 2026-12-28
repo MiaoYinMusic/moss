@@ -7,11 +7,14 @@ use std::time::Duration;
 
 use moss_media_files::{Sound, Store, write_wav};
 use moss_project_model::{
-    Automated, FileHash, MIN_VOLUME_DB, NewRecording, TICKS_PER_QUARTER as BEAT, Tap, Ticks,
-    TrackId, TrackKind, UndoScope, gain_of,
+    Automated, Bend, FileHash, MIN_VOLUME_DB, NewNote, NewRecording, Point,
+    TICKS_PER_QUARTER as BEAT, Tap, Ticks, TrackId, TrackKind, UndoScope, fader_decibels,
+    fader_position, gain_of,
 };
-use moss_project_session::{AutomationMode, BounceRange, Effect, FileState, Format, SharingStatus};
-use support::{Rig, TICK, peak, until};
+use moss_project_session::{
+    AutomationMode, BounceRange, Effect, ExportOptions, FileState, Format, SharingStatus,
+};
+use support::{Rig, TICK, difference, peak, until};
 
 const BAR: Ticks = 4 * BEAT;
 /// At 120 bpm.
@@ -357,6 +360,109 @@ fn a_bounce_has_the_whole_mix_but_not_how_loud_it_is_played_here() {
     let level = |frame: usize| sound[2 * frame] / LEVEL;
     assert!((level(48_000) - gain_of(-6.0)).abs() < 0.01);
     assert!((level(150_000) - gain_of(-26.0)).abs() < 0.01);
+}
+
+/// A fader, a knob of Moss and a plug-in parameter in a region: after half of the time a bent
+/// line has made 72.5 % of its way, whatever plays it.
+#[test]
+fn a_bent_line_is_the_same_played_bounced_exported_and_opened_again() {
+    for kind in 0..3 {
+        let mut rig = Rig::new("Anna");
+        let (track, of, [from, to]) = match kind {
+            0 => {
+                let track = steady(&mut rig, "Voice");
+                (track, Automated::Volume(track), [-20.0, 0.0])
+            }
+            1 => {
+                let track = steady(&mut rig, "Voice");
+                let gain = rig.insert_effect(track, Effect::Gain, None).unwrap();
+                // Not too steep, because the effect glides to each new height.
+                (track, Automated::Knob(gain, 0), [0.5, 0.6])
+            }
+            _ => {
+                let (track, _) = rig.add_instrument("Organ");
+                let gain = rig.insert_plugin(track, support::effect(), None).unwrap();
+                rig.edit(|e| {
+                    let clip = e.add_midi_clip(track, 0, 2 * BAR, "")?;
+                    let source = e.project().clip(clip).unwrap().source;
+                    let note = NewNote {
+                        start: 0,
+                        length: 2 * BAR,
+                        key: 60,
+                        velocity: 100,
+                        hold: Default::default(),
+                    };
+                    e.add_notes(source, &[note])
+                })
+                .unwrap();
+                rig.until("the plug-in", |s| s.plugin_parameters(gain).is_some());
+                (track, Automated::Parameter(gain, 7), [1.0, 0.0])
+            }
+        };
+        let bounce = |rig: &mut Rig| {
+            let path = rig.folder().join("Mix.wav");
+            let _ = std::fs::remove_file(&path);
+            rig.bounce(&path, BounceRange::Ticks(0, 2 * BAR), Format::Float32)
+                .unwrap();
+            rig.until("the bounce", |s| s.jobs().is_empty());
+            samples(&path)
+        };
+        rig.edit(|e| e.add_points(of, &[(0, from), (2 * BAR - 1, to)]))
+            .unwrap();
+        let straight = bounce(&mut rig);
+        let point = Point {
+            bend: Bend::new(0.5).unwrap(),
+            ..rig.project().points(of)[0]
+        };
+        rig.edit(|e| e.change_points(of, &[point], "Bend Automation"))
+            .unwrap();
+        let bent = bounce(&mut rig);
+
+        // Both have the same music, so the quotient of the two is that of the gains.
+        let gain = |way: f64| match kind {
+            0 => {
+                let [from, to] = [from, to].map(fader_position);
+                gain_of(fader_decibels(from + (to - from) * way))
+            }
+            1 => {
+                let knob = Effect::Gain.parameter(0).unwrap();
+                gain_of(knob.from_unit(from + (to - from) * way))
+            }
+            _ => way as f32,
+        };
+        let expected = gain(0.725) / gain(0.5);
+        let around = 2 * 95_950..2 * 96_050;
+        let loudest = |sound: &[f32]| peak(&sound[around.clone()]);
+        let found = loudest(&bent) / loudest(&straight);
+        assert!(
+            (found - expected).abs() < 0.01,
+            "{of:?}: {found}, not {expected}"
+        );
+
+        let same = |sound: &[f32], what: &str| {
+            let length = 2 * 192_000;
+            let most = difference(&sound[..length], &bent[..length]);
+            assert!(most < 1e-5, "{of:?} {what}: {most}");
+        };
+        rig.play_from(0);
+        rig.tick();
+        same(&rig.advance(2 * BAR_TIME), "played");
+        rig.stop();
+        let folder = rig.folder().join("Tracks");
+        std::fs::create_dir(&folder).unwrap();
+        let mut options = ExportOptions {
+            format: Format::Float32,
+            ..ExportOptions::default()
+        };
+        options.render.include_volume_pan = true;
+        let job = rig.export_tracks(&[track], &folder, options).unwrap();
+        rig.until("the export", |s| s.bounce_jobs().next().is_none());
+        let files = rig.take_finished_job(job).unwrap().unwrap().files;
+        same(&samples(&files[0]), "exported");
+        rig.open();
+        rig.until("the sound is there again", |s| s.jobs().is_empty());
+        same(&bounce(&mut rig), "opened again");
+    }
 }
 
 // ---- Moss's own effects ---------------------------------------------------------------

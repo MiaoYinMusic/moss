@@ -3,41 +3,48 @@
 use std::rc::Rc;
 
 use gpui::{
-    Action, Context, Div, Entity, FocusHandle, Focusable, MouseButton, Pixels, Point, SharedString,
-    Stateful, Window, anchored, deferred, div, point, prelude::*, px,
+    Action, Context, Div, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent, MouseButton,
+    Pixels, Point, SharedString, Stateful, Window, anchored, deferred, div, point, prelude::*, px,
 };
 use moss_project_model::{
-    Automated, Choice, ClipId, InputChannels, Loop, PointId, SendId, SlotId, TakeId, Ticks,
-    TrackId, TrackKind,
+    Automated, ChangeId, Choice, ClipId, InputChannels, Loop, OverlappingAudio, OverlappingMidi,
+    PointId, SendId, SlotId, TakeId, Ticks, TrackId, TrackKind,
 };
+use moss_project_session::FreezeState;
+use moss_ui_kit::words::{self, Text};
 
 use crate::audio_editor::AudioEvent;
 use crate::commands::*;
 use crate::mixer::channel_strip::StripEvent;
+use crate::musical_typing::transpose_text;
 use crate::project_window::ProjectWindow;
 use crate::project_window::control_bar::Display;
 use crate::project_window::layout::Lower;
+use crate::project_window::workspace::freeze_again;
+use crate::settings::{input_name, inputs_from};
 use crate::timeline::Tool;
 use crate::timeline::global_tracks::GlobalTrack;
 use crate::timeline::grid::{DIVISIONS, Snap};
+use crate::timeline::track_header::mode_name;
 use crate::timeline::viewport::ZoomLevels;
-use crate::widgets::Floating;
 use crate::widgets::icons::{Icon, icon};
 use crate::widgets::text_field::TextField;
+use crate::widgets::{Floating, MenuKey, MenuKeys};
 use crate::{widgets, widgets::theme};
 
+mod alternatives;
 mod global_tracks;
 mod mixing;
 
-const COLOURS: [(&str, Option<u32>); 8] = [
-    ("Default", None),
-    ("Red", Some(0xe66767)),
-    ("Orange", Some(0xe38a43)),
-    ("Yellow", Some(0xd7b44e)),
-    ("Green", Some(0x5ba675)),
-    ("Blue", Some(0x5288d8)),
-    ("Purple", Some(0x9874d9)),
-    ("Pink", Some(0xd467a3)),
+const COLOURS: [(Text, Option<u32>); 8] = [
+    (n!("Default"), None),
+    (n!("Red"), Some(0xe66767)),
+    (n!("Orange"), Some(0xe38a43)),
+    (n!("Yellow"), Some(0xd7b44e)),
+    (n!("Green"), Some(0x5ba675)),
+    (n!("Blue"), Some(0x5288d8)),
+    (n!("Purple"), Some(0x9874d9)),
+    (n!("Pink"), Some(0xd467a3)),
 ];
 
 /// What is typed to find one of many parameters, while their menu is open.
@@ -48,6 +55,8 @@ pub struct Search {
 }
 
 gpui::actions!(daw, [ForceLegato, RemoveOverlaps]);
+// Nobody carries it out, see `dimmed`.
+gpui::actions!(daw, [NotNow]);
 
 /// A menu that is opened by a button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,12 +66,22 @@ pub enum Popup {
     View,
     Snap,
     Drag,
+    /// The keyboard transpose, while there is one.
+    Transpose,
     Fade(ClipId, bool),
     /// The length of a division.
     Division,
     /// What the LCD shows.
     Display,
-    // What the right button opens, at the pointer. Each is about what is selected.
+    /// Below the tab of the open alternative.
+    OpenAlternative,
+    /// The alternatives without a tab.
+    MoreAlternatives,
+    // What the right button opens, at the pointer. Most are about what is selected.
+    /// How the Record button records.
+    Record,
+    /// The tab of an alternative.
+    Alternative(ChangeId),
     /// The selected track.
     Track,
     TrackColour(TrackId),
@@ -152,7 +171,9 @@ impl Popup {
     fn is_at_pointer(self) -> bool {
         matches!(
             self,
-            Self::Track
+            Self::Record
+                | Self::Alternative(_)
+                | Self::Track
                 | Self::TrackColour(_)
                 | Self::GlobalColour
                 | Self::Signatures(_)
@@ -187,10 +208,15 @@ impl Popup {
             Self::Functions => "menu-functions",
             Self::View => "menu-view",
             Self::Drag => "menu-drag",
+            Self::Transpose => "menu-transpose",
             Self::Fade(..) => "menu-fade",
             Self::Snap => "menu-snap",
             Self::Division => "menu-division",
             Self::Display => "menu-display",
+            Self::Record => "menu-record",
+            Self::Alternative(_) => "menu-alternative",
+            Self::OpenAlternative => "menu-open-alternative",
+            Self::MoreAlternatives => "menu-more-alternatives",
             Self::Track => "menu-track",
             Self::GlobalColour => "menu-global-colour",
             Self::Signatures(_) => "menu-signatures",
@@ -225,18 +251,28 @@ struct Item {
     label: SharedString,
     key: String,
     checked: bool,
+    /// Says what the items below it are about, and does nothing.
+    is_heading: bool,
     action: Option<fn() -> Box<dyn Action>>,
     run: Rc<Run>,
+}
+
+impl Item {
+    fn is_enabled(&self, window: &Window, cx: &Context<ProjectWindow>) -> bool {
+        !self.is_heading
+            && (self.action).is_none_or(|make| window.is_action_available(&*make(), cx))
+    }
 }
 
 /// A command from the list, with its key.
 fn command<A: Action + Default>(checked: bool) -> Item {
     let command = Command::of::<A>();
     Item {
-        label: command.label.into(),
+        label: command.label().into(),
         key: command.key_hint(),
         action: Some(command.action),
         checked,
+        is_heading: false,
         run: Rc::new(|_, window, cx| window.dispatch_action(Box::new(A::default()), cx)),
     }
 }
@@ -263,6 +299,7 @@ fn function<A: Action + Default>(label: &'static str) -> Item {
         key: String::new(),
         action: Some(|| Box::new(A::default())),
         checked: false,
+        is_heading: false,
         run: Rc::new(|_, window, cx| window.dispatch_action(Box::new(A::default()), cx)),
     }
 }
@@ -278,7 +315,23 @@ fn choice(
         key: String::new(),
         action: None,
         checked,
+        is_heading: false,
         run: Rc::new(move |shell, _, cx| run(shell, cx)),
+    }
+}
+
+/// One that is there, but cannot be chosen.
+fn dimmed(label: impl Into<SharedString>) -> Item {
+    Item {
+        action: Some(|| Box::new(NotNow)),
+        ..choice(label, false, |_, _| {})
+    }
+}
+
+fn heading(label: &'static str) -> Item {
+    Item {
+        is_heading: true,
+        ..choice(label, false, |_, _| {})
     }
 }
 
@@ -295,15 +348,20 @@ impl ProjectWindow {
         if self.layout.inspector {
             available -= crate::project_window::layout::INSPECTOR_WIDTH;
         }
-        if self.layout.side.is_some() {
-            available -= crate::project_window::layout::SIDE_WIDTH;
+        if let Some(side) = self.layout.side {
+            available -= side.width();
         }
-        let compact = available < 810.;
+        let transpose = self.keyboard_transpose(cx);
+        // One more button, with a text as long as "−11  C→C♯".
+        let compact = available < if transpose == 0 { 840. } else { 950. };
+        let narrow = available < if transpose == 0 { 616. } else { 632. };
+        // The smallest window has 616 beside each panel but Project Audio.
+        let has_vertical = available >= 616. || transpose == 0;
         let drag_label = match drag_mode {
-            _ if compact => "Drag",
-            moss_project_model::DragMode::Overlap => "Drag: Overlap",
-            moss_project_model::DragMode::NoOverlap => "Drag: No Overlap",
-            moss_project_model::DragMode::XFade => "Drag: X-Fade",
+            _ if compact => t!("Drag"),
+            moss_project_model::DragMode::Overlap => t!("Drag: Overlap"),
+            moss_project_model::DragMode::NoOverlap => t!("Drag: No Overlap"),
+            moss_project_model::DragMode::XFade => t!("Drag: X-Fade"),
         };
         let levels = timeline.viewport.zoom_levels();
         let mut slider = |id, value, change: fn(ZoomLevels, f32) -> ZoomLevels| {
@@ -328,6 +386,7 @@ impl ProjectWindow {
         );
         let tool = |id, label, shape, tip, tool| {
             widgets::icon_button(id, label, shape, used == tool)
+                .when(compact, |button| button.w(px(21.)))
                 .tooltip(widgets::tip(tip))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.timeline.update(cx, |timeline, cx| {
@@ -338,45 +397,101 @@ impl ProjectWindow {
         };
         let pointer = tool(
             "tool-pointer",
-            "Pointer",
+            t!("Pointer"),
             Icon::Pointer,
-            "Pointer tool",
+            t!("Pointer tool"),
             Tool::Pointer,
         );
-        let draw = "Pencil tool. Draws automation and adds regions";
-        let pencil = tool("tool-pencil", "Pencil", Icon::Pencil, draw, Tool::Pencil);
-        let cut = "Scissors tool. Click a region to split it there";
+        let draw = t!("Pencil tool. Draws automation and adds regions");
+        let pencil = tool(
+            "tool-pencil",
+            t!("Pencil"),
+            Icon::Pencil,
+            draw,
+            Tool::Pencil,
+        );
+        let cut = t!("Scissors tool. Click a region to split it there");
         let scissors = tool(
             "tool-scissors",
-            "Scissors",
+            t!("Scissors"),
             Icon::Scissors,
             cut,
             Tool::Scissors,
         );
-        let zoom = |shape, slider: Div| {
+        let gain = tool(
+            "tool-gain",
+            t!("Gain"),
+            Icon::Gain,
+            t!("Gain tool. Drag an audio region up or down to change its volume"),
+            Tool::Gain,
+        );
+        let [out, closer, lower, higher] = [
+            Command::of::<ZoomOut>(),
+            Command::of::<ZoomIn>(),
+            Command::of::<ZoomVerticalOut>(),
+            Command::of::<ZoomVerticalIn>(),
+        ]
+        .map(Command::key_hint);
+        let [minus, plus] = ["cmd--", "cmd-+"].map(written);
+        let drag = held(gpui::Modifiers {
+            control: true,
+            alt: true,
+            ..Default::default()
+        });
+        let sideways = t!(
+            "Zoom Horizontal   {out} {closer} or {minus} {plus}. Hold {keys} and drag around an area, or click to go back",
+            out,
+            closer,
+            minus,
+            plus,
+            keys = drag
+        );
+        let upright = t!("Zoom Vertical   {lower} {higher}", lower, higher);
+        let zoom = |id, shape, tip, slider: Div| {
             let sign = icon(shape, 14.0, theme::text_dim());
             div()
-                .min_w(px(17.0 + 24.0))
+                .id(id)
+                .tooltip(widgets::tip(tip))
+                .min_w(px(if narrow { 24. } else { 41. }))
                 .flex()
                 .items_center()
                 .gap(px(3.0))
-                .child(sign)
+                .when(!narrow, |d| d.child(sign))
                 .child(slider.flex_shrink(1.0).min_w(px(24.0)))
         };
+        // Nobody should have to guess why the keyboard plays other notes.
+        let transpose = (transpose != 0).then(|| {
+            let mut text = transpose_text(transpose);
+            if compact {
+                text.truncate(text.find(' ').unwrap_or(text.len()));
+            }
+            let button = widgets::toggle_in(theme::cycle(), Popup::Transpose.id(), text, true)
+                .gap_1()
+                .when(!narrow, |button| button.child(widgets::chevron()))
+                .tooltip(widgets::tip(t!(
+                    "Keyboard Transpose, for MIDI keyboards and Musical Typing"
+                )));
+            self.popup_on(Popup::Transpose, button, window, cx)
+        });
         widgets::toolbar()
             .when(compact, |bar| bar.gap(px(3.)).px(px(3.)))
+            .when(narrow, |bar| bar.gap(px(1.)))
             .child(self.popup_bar(
                 [
-                    (Popup::Edit, "Edit"),
-                    (Popup::Functions, if compact { "Fn" } else { "Functions" }),
-                    (Popup::View, "View"),
+                    (Popup::Edit, t!("Edit")),
+                    (
+                        Popup::Functions,
+                        if compact { t!("Fn") } else { t!("Functions") },
+                    ),
+                    (Popup::View, t!("View")),
                 ],
                 window,
                 cx,
             ))
             .child(
                 widgets::group().child(
-                    widgets::icon_button("catch", "Catch", Icon::Catch, catch)
+                    widgets::icon_button("catch", t!("Catch"), Icon::Catch, catch)
+                        .when(narrow, |d| d.w(px(22.)))
                         .tooltip(widgets::tip(hint::<ToggleCatch>()))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.timeline
@@ -388,14 +503,17 @@ impl ProjectWindow {
                 widgets::group()
                     .child(pointer)
                     .child(pencil)
-                    .child(scissors),
+                    .child(scissors)
+                    .child(gain),
             )
+            .children(transpose)
             .child(div().flex_1())
             .child(widgets::group().child(self.popup_button(Popup::Drag, drag_label, window, cx)))
             .child(
                 widgets::group()
                     .child(
-                        widgets::icon_button("snap", "Snap", Icon::Snap, grid.is_on)
+                        widgets::icon_button("snap", t!("Snap"), Icon::Snap, grid.is_on)
+                            .when(narrow, |d| d.w(px(22.)))
                             .tooltip(widgets::tip(hint::<ToggleSnap>()))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.timeline
@@ -405,16 +523,24 @@ impl ProjectWindow {
                     .child(self.popup_button(
                         Popup::Snap,
                         if compact && grid.snap == Snap::Division {
-                            "Div"
+                            t!("Div")
                         } else {
-                            grid.snap.label()
+                            grid.snap.label().look_up()
                         },
                         window,
                         cx,
                     )),
             )
-            .child(zoom(Icon::ZoomVertical, vertical))
-            .child(zoom(Icon::ZoomHorizontal, horizontal))
+            // With everything open in the smallest window, its keys must do.
+            .when(has_vertical, |bar| {
+                bar.child(zoom("vertical", Icon::ZoomVertical, upright, vertical))
+            })
+            .child(zoom(
+                "horizontal",
+                Icon::ZoomHorizontal,
+                sideways,
+                horizontal,
+            ))
     }
 
     /// The menus of a part of the window, side by side.
@@ -483,13 +609,9 @@ impl ProjectWindow {
     /// only known once the selection has been drawn.
     pub fn open_menu(&mut self, menu: &OpenMenu, window: &mut Window, cx: &mut Context<Self>) {
         let (popup, at) = (menu.popup, menu.at);
-        // This comes before the next frame is drawn, and what it asks for after that.
-        cx.on_next_frame(window, move |_, window, cx| {
-            cx.on_next_frame(window, move |this, _, cx| {
-                this.open_popup = Some(popup);
-                this.popup_at = at;
-                cx.notify();
-            });
+        Self::after_the_next_frame(window, cx, move |this, _, cx| {
+            this.open_popup = Some(popup);
+            this.popup_at = at;
             cx.notify();
         });
     }
@@ -504,7 +626,7 @@ impl ProjectWindow {
         (popup.is_at_pointer()).then(|| self.render_popup(popup, window, cx))
     }
 
-    fn render_popup(
+    pub fn render_popup(
         &self,
         popup: Popup,
         window: &Window,
@@ -512,7 +634,25 @@ impl ProjectWindow {
     ) -> impl IntoElement + use<> {
         let mut sections = self.popup_items(popup, window, cx);
         sections.retain(|items| !items.is_empty());
-        let sections = sections.into_iter().enumerate();
+        // One list, in which a line can be scrolled to. The first line of a
+        // section has the border above it.
+        let rows = sections
+            .into_iter()
+            .enumerate()
+            .flat_map(|(section, items)| {
+                let items = items.into_iter().enumerate();
+                items.map(move |(index, item)| (section > 0 && index == 0, item))
+            });
+        let rows = rows.enumerate().map(|(index, (has_border, item))| {
+            div()
+                .when(has_border, |row| {
+                    row.mt_1()
+                        .pt_1()
+                        .border_t_1()
+                        .border_color(theme::divider())
+                })
+                .child(popup_row(index, item, &self.popup_keys, window, cx))
+        });
         // An interface may have more inputs than fit into a window.
         let most = window.viewport_size().height - px(16.0);
         let list = div()
@@ -520,23 +660,12 @@ impl ProjectWindow {
             .debug_selector(|| format!("{}-list", popup.id()))
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.popup_keys.scroll)
             .py_1()
             .flex()
             .flex_col()
             .text_size(px(13.0))
-            .children(sections.map(|(index, items)| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .when(index > 0, |section| {
-                        section
-                            .mt_1()
-                            .pt_1()
-                            .border_t_1()
-                            .border_color(theme::divider())
-                    })
-                    .children(items.into_iter().map(|item| popup_row(item, window, cx)))
-            }));
+            .children(rows);
         // Covers the window, so that a click next to the menu only closes it.
         let backdrop =
             anchored().position(point(px(0.0), px(0.0))).child(
@@ -585,8 +714,44 @@ impl ProjectWindow {
             .child(deferred(list).priority(2))
     }
 
+    /// Gives a key to the open menu. Returns false if it is for somebody else.
+    pub fn popup_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(popup) = self.open_popup else {
+            return false;
+        };
+        // What is typed goes to the search field, and Return there takes the first
+        // that is found.
+        let search = self.parameter_search.as_ref();
+        if search.is_some_and(|search| search.field.focus_handle(cx).is_focused(window)) {
+            match event.keystroke.key.as_str() {
+                "up" | "down" => {}
+                "enter" if event.is_held || self.popup_keys.has_mark() => {}
+                _ => return false,
+            }
+        }
+        let items = self.popup_items(popup, window, cx).into_iter().flatten();
+        let mut items: Vec<_> = items.collect();
+        let enabled: Vec<_> = items.iter().map(|i| i.is_enabled(window, cx)).collect();
+        match self.popup_keys.press(event, &enabled) {
+            Some(MenuKey::Choose(index)) => {
+                let item = items.swap_remove(index);
+                self.close_popup(window, cx);
+                (item.run)(self, window, cx);
+            }
+            Some(MenuKey::Close) => self.close_popup(window, cx),
+            None => cx.notify(),
+        }
+        true
+    }
+
     pub fn close_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_popup = None;
+        self.popup_keys.reset();
         if let Some(Search {
             back: Some(back), ..
         }) = self.parameter_search.take()
@@ -608,6 +773,12 @@ impl ProjectWindow {
         let grid = timeline.grid;
         let roll = self.roll.focus_handle(cx).is_focused(window);
         match popup {
+            Popup::Alternative(id) => self.alternative_items(id, cx),
+            Popup::OpenAlternative => {
+                let editor = self.document.read(cx).session().editor();
+                self.alternative_items(editor.alternative(), cx)
+            }
+            Popup::MoreAlternatives => vec![self.more_alternatives()],
             Popup::Edit => vec![
                 vec![command::<Undo>(false), command::<Redo>(false)],
                 vec![
@@ -619,10 +790,10 @@ impl ProjectWindow {
                 ],
                 if roll {
                     vec![
-                        renamed::<Split>("Split Notes at Playhead Position"),
-                        renamed::<Join>("Join Notes"),
-                        renamed::<Repeat>("Repeat Notes"),
-                        renamed::<MoveToPlayhead>("Move Notes to Playhead Position"),
+                        renamed::<Split>(t!("Split Notes at Playhead Position")),
+                        renamed::<Join>(t!("Join Notes")),
+                        renamed::<Repeat>(t!("Repeat Notes")),
+                        renamed::<MoveToPlayhead>(t!("Move Notes to Playhead Position")),
                     ]
                 } else {
                     vec![
@@ -638,17 +809,19 @@ impl ProjectWindow {
             Popup::Functions => vec![
                 vec![
                     if roll {
-                        renamed::<Quantize>("Quantize Selected Notes")
+                        renamed::<Quantize>(t!("Quantize Selected Notes"))
                     } else {
                         command::<Quantize>(false)
                     },
                     command::<TransposeUp>(false),
                     command::<TransposeDown>(false),
+                    command::<TransposeOctaveUp>(false),
+                    command::<TransposeOctaveDown>(false),
                 ],
                 if roll {
                     vec![
-                        function::<ForceLegato>("Force Legato"),
-                        function::<RemoveOverlaps>("Remove Overlaps"),
+                        function::<ForceLegato>(t!("Force Legato")),
+                        function::<RemoveOverlaps>(t!("Remove Overlaps")),
                     ]
                 } else {
                     vec![command::<MuteRegions>(false), command::<LoopRegions>(false)]
@@ -703,7 +876,8 @@ impl ProjectWindow {
                         .into_iter()
                         .map(|mode| {
                             choice(
-                                mode.map_or("Flex Off", crate::audio_editor::mode_name),
+                                mode.map_or(n!("Flex Off"), crate::audio_editor::mode_name)
+                                    .look_up(),
                                 active == mode,
                                 move |s, cx| {
                                     s.document.update(cx, |w, cx| {
@@ -726,11 +900,11 @@ impl ProjectWindow {
                 use crate::audio_editor::PitchAction::*;
                 vec![
                     [
-                        ("Set to Perfect Pitch", Perfect),
-                        ("Set to Original Pitch", Original),
-                        ("Set Vibrato to 0", Straight),
-                        ("Reset All", Reset),
-                        ("Create MIDI Track from Flex Pitch Data", Midi),
+                        (t!("Set to Perfect Pitch"), Perfect),
+                        (t!("Set to Original Pitch"), Original),
+                        (t!("Set Vibrato to 0"), Straight),
+                        (t!("Reset All"), Reset),
+                        (t!("Create MIDI Track from Flex Pitch Data"), Midi),
                     ]
                     .into_iter()
                     .map(|(name, action)| {
@@ -742,6 +916,11 @@ impl ProjectWindow {
                     .collect(),
                 ]
             }
+            Popup::Record => vec![
+                vec![command::<CaptureRecording>(false)],
+                self.overlapping_audio_items(cx),
+                self.overlapping_midi_items(cx),
+            ],
             Popup::Track => self.track_items(cx),
             Popup::TrackColour(id) => {
                 let now = self
@@ -754,7 +933,7 @@ impl ProjectWindow {
                     COLOURS
                         .into_iter()
                         .map(|(name, colour)| {
-                            choice(name, now == colour, move |shell, cx| {
+                            choice(name.look_up(), now == colour, move |shell, cx| {
                                 shell.document.update(cx, |w, cx| {
                                     w.change(cx, |s| s.set_track_colour(id, colour));
                                 });
@@ -826,26 +1005,28 @@ impl ProjectWindow {
                     command::<SelectAll>(false),
                 ],
                 vec![
-                    renamed::<Split>("Split Notes at Playhead Position"),
-                    renamed::<Join>("Join Notes"),
-                    renamed::<Repeat>("Repeat Notes"),
-                    renamed::<MoveToPlayhead>("Move Notes to Playhead Position"),
+                    renamed::<Split>(t!("Split Notes at Playhead Position")),
+                    renamed::<Join>(t!("Join Notes")),
+                    renamed::<Repeat>(t!("Repeat Notes")),
+                    renamed::<MoveToPlayhead>(t!("Move Notes to Playhead Position")),
                 ],
                 vec![
-                    renamed::<Quantize>("Quantize Selected Notes"),
+                    renamed::<Quantize>(t!("Quantize Selected Notes")),
                     command::<TransposeUp>(false),
                     command::<TransposeDown>(false),
-                    function::<ForceLegato>("Force Legato"),
-                    function::<RemoveOverlaps>("Remove Overlaps"),
+                    command::<TransposeOctaveUp>(false),
+                    command::<TransposeOctaveDown>(false),
+                    function::<ForceLegato>(t!("Force Legato")),
+                    function::<RemoveOverlaps>(t!("Remove Overlaps")),
                 ],
             ],
             Popup::Drag => {
                 use moss_project_model::DragMode::*;
                 vec![
                     [
-                        ("Overlap", Overlap),
-                        ("No Overlap", NoOverlap),
-                        ("X-Fade", XFade),
+                        (t!("Overlap"), Overlap),
+                        (t!("No Overlap"), NoOverlap),
+                        (t!("X-Fade"), XFade),
                     ]
                     .map(|(label, mode)| {
                         choice(label, timeline.drag_mode == mode, move |shell, cx| {
@@ -855,7 +1036,7 @@ impl ProjectWindow {
                             });
                             shell.document.update(cx, |w, cx| {
                                 if let Err(error) = w.session().set_drag_mode(mode) {
-                                    w.complain(error.to_string(), cx);
+                                    w.complain(error, cx);
                                 }
                             });
                             cx.notify();
@@ -872,22 +1053,27 @@ impl ProjectWindow {
                     .project()
                     .clip(id)
                     .map(|c| c.fade_type);
-                let mut items = vec![vec![choice("Remove Fade", false, move |shell, cx| {
+                let mut items = vec![vec![choice(t!("Remove Fade"), false, move |shell, cx| {
                     shell.document.update(cx, |w, cx| {
                         w.edit(cx, |e| e.set_fade_length(&[id], incoming, 0.));
                     });
                 })]];
                 if !incoming {
                     items.push(
-                        [("Out", Out), ("X", X), ("EqP", EqP), ("X S", XS)]
-                            .map(|(label, kind)| {
-                                choice(label, selected == Some(kind), move |shell, cx| {
-                                    shell.document.update(cx, |w, cx| {
-                                        w.edit(cx, |e| e.set_fade_type(&[id], kind));
-                                    });
-                                })
+                        [
+                            (t!("Out" as fade), Out),
+                            ("X", X),
+                            ("EqP", EqP),
+                            ("X S", XS),
+                        ]
+                        .map(|(label, kind)| {
+                            choice(label, selected == Some(kind), move |shell, cx| {
+                                shell.document.update(cx, |w, cx| {
+                                    w.edit(cx, |e| e.set_fade_type(&[id], kind));
+                                });
                             })
-                            .into(),
+                        })
+                        .into(),
                     );
                 }
                 items
@@ -895,21 +1081,32 @@ impl ProjectWindow {
             Popup::Snap => vec![
                 Snap::ALL
                     .map(|snap| {
-                        choice(snap.label(), grid.snap == snap, move |shell, cx| {
-                            shell.timeline.update(cx, |timeline, cx| {
-                                timeline.grid.snap = snap;
-                                timeline.grid.is_on = true;
-                                cx.notify();
-                            });
-                        })
+                        choice(
+                            snap.label().look_up(),
+                            grid.snap == snap,
+                            move |shell, cx| {
+                                shell.timeline.update(cx, |timeline, cx| {
+                                    timeline.grid.snap = snap;
+                                    timeline.grid.is_on = true;
+                                    cx.notify();
+                                });
+                            },
+                        )
                     })
                     .into(),
+            ],
+            Popup::Transpose => vec![
+                vec![
+                    command::<KeyboardTransposeUp>(false),
+                    command::<KeyboardTransposeDown>(false),
+                ],
+                vec![command::<ResetKeyboardTranspose>(false)],
             ],
             Popup::Division => vec![
                 DIVISIONS
                     .map(|division| {
                         let label = match division % 3 {
-                            0 => format!("/{division} triplet"),
+                            0 => t!("/{division} triplet", division),
                             _ => format!("/{division}"),
                         };
                         choice(label, grid.division == division, move |shell, cx| {
@@ -939,6 +1136,42 @@ impl ProjectWindow {
 // ---- the menus at the pointer ---------------------------------------------------
 
 impl ProjectWindow {
+    fn overlapping_audio_items(&self, cx: &Context<Self>) -> Vec<Item> {
+        let preferences = self.document.read(cx).session().preferences();
+        let now = preferences.overlapping_audio;
+        let choices = OverlappingAudio::ALL.map(|overlapping| {
+            choice(
+                words::text("", overlapping.label()),
+                overlapping == now,
+                move |shell, cx| {
+                    shell.set_overlapping_audio(overlapping, cx);
+                },
+            )
+        });
+        [heading(OVERLAPPING_AUDIO.look_up())]
+            .into_iter()
+            .chain(choices)
+            .collect()
+    }
+
+    fn overlapping_midi_items(&self, cx: &Context<Self>) -> Vec<Item> {
+        let preferences = self.document.read(cx).session().preferences();
+        let now = preferences.overlapping_midi;
+        let choices = OverlappingMidi::ALL.map(|overlapping| {
+            choice(
+                words::text("", overlapping.label()),
+                overlapping == now,
+                move |shell, cx| {
+                    shell.set_overlapping_midi(overlapping, cx);
+                },
+            )
+        });
+        [heading(OVERLAPPING_MIDI.look_up())]
+            .into_iter()
+            .chain(choices)
+            .collect()
+    }
+
     /// Only if something here belongs to somebody else.
     fn take_over_item(&self, cx: &Context<Self>) -> Vec<Item> {
         let w = self.document.read(cx);
@@ -950,12 +1183,34 @@ impl ProjectWindow {
                 let Some((slot, owner)) = slot.and_then(|slot| Some((slot, slot.owner?))) else {
                     return Vec::new();
                 };
-                let owner = editor.name_of(owner);
-                format!("Take Over “{}” from {owner}", slot.device.name())
+                t!(
+                    "Take Over “{name}” from {who}",
+                    name = slot.device.name(),
+                    who = editor.name_of(owner)
+                )
             }
-            several => format!("Take Over {} Instruments", several.len()),
+            several => t!(
+                several.len(),
+                "Take Over {n} Instrument" | "Take Over {n} Instruments"
+            ),
         };
         vec![renamed::<TakeOver>(label)]
+    }
+
+    /// Named after what the selected tracks and those in their stacks do now.
+    fn freeze_item(&self, tracks: &[TrackId], cx: &Context<Self>) -> Option<Item> {
+        let session = self.document.read(cx).session();
+        let live = session.can_freeze(tracks);
+        let has_changed = |id: &TrackId| session.freeze_state(*id) == FreezeState::Changed;
+        Some(match (live.len(), session.can_unfreeze(tracks).len()) {
+            // None can be frozen, or all are on their way.
+            (0, 0) => return None,
+            (0, 1) => command::<UnfreezeTrack>(false),
+            (0, n) => renamed::<UnfreezeTrack>(t!(n, "Unfreeze {n} Track" | "Unfreeze {n} Tracks")),
+            _ if live.iter().all(has_changed) => renamed::<FreezeTrack>(freeze_again(live.len())),
+            (1, _) => command::<FreezeTrack>(false),
+            (n, _) => renamed::<FreezeTrack>(t!(n, "Freeze {n} Track" | "Freeze {n} Tracks")),
+        })
     }
 
     fn track_items(&self, cx: &Context<Self>) -> Vec<Vec<Item>> {
@@ -977,9 +1232,12 @@ impl ProjectWindow {
                     command::<DeleteTrack>(false),
                 ],
                 _ => vec![
-                    renamed::<RenameTrack>(format!("Rename {n} Tracks…")),
-                    renamed::<DuplicateTrack>(format!("Duplicate {n} Tracks")),
-                    renamed::<DeleteTrack>(format!("Delete {n} Tracks")),
+                    renamed::<RenameTrack>(t!(n, "Rename {n} Track…" | "Rename {n} Tracks…")),
+                    renamed::<DuplicateTrack>(t!(
+                        n,
+                        "Duplicate {n} Track" | "Duplicate {n} Tracks"
+                    )),
+                    renamed::<DeleteTrack>(t!(n, "Delete {n} Track" | "Delete {n} Tracks")),
                 ],
             };
             if n > 0 {
@@ -991,15 +1249,16 @@ impl ProjectWindow {
                     items.push(command::<FlattenTrackStack>(false));
                 }
             }
-            items.push(choice("Track Color…", false, move |shell, cx| {
+            items.push(choice(t!("Track Color…"), false, move |shell, cx| {
                 shell.open_popup = Some(Popup::TrackColour(id));
                 cx.notify();
             }));
             items
         };
         let take_over = self.take_over_item(cx);
-        let record = || switch::<ArmTrack>("Record Enable", state.armed);
-        let for_others = || renamed::<RenderTrack>("Render for Others");
+        let record = || switch::<ArmTrack>(t!("Record Enable"), state.armed);
+        let freeze = self.freeze_item(&tracks, cx);
+        let for_others = || renamed::<RenderTrack>(t!("Render for Others"));
         let can_render = tracks.iter().any(|&id| {
             w.project().slots(id).iter().any(|slot| {
                 w.session().editor().slot_locked_by(slot.id).is_none()
@@ -1014,18 +1273,19 @@ impl ProjectWindow {
         });
         if !track.kind.has_clips() {
             let (id, is_shown) = (track.id, track.is_shown);
-            let show = choice("Show in Tracks Area", is_shown, move |shell, cx| {
+            let show = choice(t!("Show in Tracks Area"), is_shown, move |shell, cx| {
                 shell.document.update(cx, |w, cx| {
                     w.edit(cx, |e| e.show_in_tracks(&[id], !is_shown));
                 });
             });
-            let solo = switch::<SoloTrack>("Solo", state.soloed);
+            let solo = switch::<SoloTrack>(t!("Solo"), state.soloed);
             return vec![
                 names(),
-                [switch::<MuteTrack>("Mute", track.muted)]
+                [switch::<MuteTrack>(t!("Mute"), track.muted)]
                     .into_iter()
                     .chain((n > 0).then_some(solo))
                     .chain(can_arm.then(record))
+                    .chain(freeze)
                     .chain(can_render.then(for_others))
                     .collect(),
                 (track.stack.is_none() && w.project().stack_kind(id).is_none())
@@ -1038,9 +1298,10 @@ impl ProjectWindow {
             take_over,
             names(),
             [
-                Some(switch::<MuteTrack>("Mute", track.muted)),
-                Some(switch::<SoloTrack>("Solo", state.soloed)),
+                Some(switch::<MuteTrack>(t!("Mute"), track.muted)),
+                Some(switch::<SoloTrack>(t!("Solo"), state.soloed)),
                 can_arm.then(record),
+                freeze,
             ]
             .into_iter()
             .flatten()
@@ -1081,7 +1342,7 @@ impl ProjectWindow {
         if !send && let Some(main) = project.track(TrackId::OUTPUT) {
             menu.push(vec![
                 item(main.name.clone(), Some(main.id), false),
-                item("No Output".into(), None, false),
+                item(t!("No Output").into(), None, false),
             ]);
         }
         let buses = project
@@ -1093,19 +1354,18 @@ impl ProjectWindow {
                 .map(|t| item(t.name.clone(), Some(t.id), false))
                 .collect(),
         );
-        menu.push(vec![item("New Bus".into(), None, true)]);
+        menu.push(vec![item(t!("New Bus").into(), None, true)]);
         menu
     }
 
     fn track_modes(&self, track: TrackId, cx: &Context<Self>) -> Vec<Vec<Item>> {
-        use moss_project_session::AutomationMode::*;
         let session = self.document.read(cx).session();
         let project = session.project();
         let off = project.track(track).is_some_and(|t| t.ignores_automation);
         let label = if project.people().len() > 1 {
-            "Off for Everybody"
+            t!("Off for Everybody")
         } else {
-            "Off"
+            t!("Off")
         };
         let item = |label: &'static str, mode: Option<moss_project_session::AutomationMode>| {
             let now = (!off).then(|| session.automation_mode(track));
@@ -1129,12 +1389,9 @@ impl ProjectWindow {
         };
         vec![
             vec![item(label, None)],
-            vec![
-                item("Read", Some(Read)),
-                item("Touch", Some(Touch)),
-                item("Latch", Some(Latch)),
-                item("Write", Some(Write)),
-            ],
+            (mixing::MODES)
+                .map(|mode| item(mode_name(mode), Some(mode)))
+                .into(),
         ]
     }
 
@@ -1145,9 +1402,9 @@ impl ProjectWindow {
         let item = |input: InputChannels| {
             let track = track.raw();
             let label = if many {
-                format!("{input} and following")
+                inputs_from(input)
             } else {
-                input.to_string()
+                input_name(input)
             };
             choice(label, input == chosen, move |shell, cx| {
                 if many {
@@ -1171,9 +1428,15 @@ impl ProjectWindow {
         let is_alias = w.selection().regions.iter().any(|id| w.is_alias(*id));
         let is_muted = w.selected_regions().all(|clip| clip.muted);
         let is_looped = (w.selected_regions()).all(|clip| clip.looped != Loop::Off);
+        let mut selected = w.selected_regions();
+        let one = selected.next().filter(|_| selected.next().is_none());
+        let join = match one.is_some_and(|clip| clip.repeats()) {
+            true => renamed::<Join>(t!("Join Loops into One Region")),
+            false => command::<Join>(false),
+        };
         let mut more = vec![
-            switch::<MuteRegions>("Mute", is_muted),
-            switch::<LoopRegions>("Loop", is_looped),
+            switch::<MuteRegions>(t!("Mute"), is_muted),
+            switch::<LoopRegions>(t!("Loop"), is_looped),
         ];
         if is_alias {
             more.push(command::<Independent>(false));
@@ -1189,26 +1452,28 @@ impl ProjectWindow {
                         let id = *clip;
                         w.change(cx, |s| s.slice_region(id, at));
                     } else {
-                        w.complain("Select one audio region to convert.", cx);
+                        w.complain(t!("Select one audio region to convert."), cx);
                     }
                 });
             })
         };
         let inside = match is_midi {
             true => vec![
-                open("Open in Piano Roll"),
+                open(t!("Open in Piano Roll")),
                 command::<Quantize>(false),
                 command::<TransposeUp>(false),
                 command::<TransposeDown>(false),
+                command::<TransposeOctaveUp>(false),
+                command::<TransposeOctaveDown>(false),
             ],
             false => vec![
-                open("Open in Audio Editor"),
+                open(t!("Open in Audio Editor")),
                 convert(
-                    "Convert to New Sampler Track · Hits",
+                    t!("Convert to New Sampler Track · Hits"),
                     moss_project_session::SliceAt::Hits,
                 ),
                 convert(
-                    "Convert to New Sampler Track · Flex Markers",
+                    t!("Convert to New Sampler Track · Flex Markers"),
                     moss_project_session::SliceAt::Flex,
                 ),
                 command::<Quantize>(false),
@@ -1218,16 +1483,22 @@ impl ProjectWindow {
                 command::<ResetFlex>(false),
             ],
         };
+        let has_audio_takes = w.has_audio_takes();
+        let for_audio = |item: Item| has_audio_takes.then_some(item);
         let takes = match w.selected_regions().any(|clip| clip.chosen.is_some()) {
-            true => vec![
-                command::<ToggleTakes>(false),
-                command::<PreviousTake>(false),
-                command::<NextTake>(false),
-                command::<NewComp>(false),
-                command::<FlattenTakes>(false),
-                command::<UnpackTakes>(false),
-                command::<UnpackTakesToTracks>(false),
-            ],
+            true => [
+                Some(command::<ToggleTakes>(false)),
+                Some(command::<PreviousTake>(false)),
+                Some(command::<NextTake>(false)),
+                for_audio(command::<NewComp>(false)),
+                Some(command::<FlattenTakes>(false)),
+                Some(command::<FlattenAndMerge>(false)),
+                Some(command::<UnpackTakes>(false)),
+                for_audio(command::<UnpackTakesToTracks>(false)),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
             false if !is_midi && w.selection().regions.len() > 1 => {
                 vec![command::<PackTakes>(false)]
             }
@@ -1245,7 +1516,7 @@ impl ProjectWindow {
             vec![
                 command::<RenameRegions>(false),
                 command::<Split>(false),
-                command::<Join>(false),
+                join,
                 command::<Repeat>(false),
                 command::<MoveToPlayhead>(false),
             ],
@@ -1282,26 +1553,31 @@ impl ProjectWindow {
                 run: Rc::new(move |shell, window, cx| {
                     (shell.timeline).update(cx, |t, cx| t.rename_take(&folder, meant, window, cx));
                 }),
-                ..choice(format!("Rename “{name}”…"), false, |_, _| {})
+                ..choice(t!("Rename “{name}”…", name), false, |_, _| {})
             }
         };
-        let delete = choice(format!("Delete “{name}”"), false, move |shell, cx| {
+        let delete = choice(t!("Delete “{name}”", name), false, move |shell, cx| {
             (shell.timeline).update(cx, |t, cx| t.delete_take(meant, cx));
         });
         let quick_swipe = self.timeline.read(cx).takes.quick_swipe;
+        // Takes of notes play as a whole, and stay on their track.
+        let is_audio = folder.kind == TrackKind::Audio;
+        let for_audio = |item: Item| is_audio.then_some(item);
+        let new_comp = for_audio(command::<NewComp>(false));
+        let mut back = vec![
+            command::<FlattenTakes>(false),
+            command::<FlattenAndMerge>(false),
+            command::<UnpackTakes>(false),
+        ];
+        back.extend(for_audio(command::<UnpackTakesToTracks>(false)));
+        let mut view = vec![command::<ToggleTakes>(false)];
+        view.extend(for_audio(command::<ToggleQuickSwipe>(quick_swipe)));
         vec![
             comps.map(item).collect(),
             takes.map(item).collect(),
-            vec![command::<NewComp>(false), rename, delete],
-            vec![
-                command::<FlattenTakes>(false),
-                command::<UnpackTakes>(false),
-                command::<UnpackTakesToTracks>(false),
-            ],
-            vec![
-                command::<ToggleTakes>(false),
-                command::<ToggleQuickSwipe>(quick_swipe),
-            ],
+            new_comp.into_iter().chain([rename, delete]).collect(),
+            back,
+            view,
         ]
     }
 
@@ -1314,12 +1590,16 @@ impl ProjectWindow {
             run: Rc::new(move |shell, window, cx| {
                 shell.audio_event(&AudioEvent::DeleteMarker { clip, frame }, window, cx);
             }),
-            ..choice("Delete Flex Marker", false, |_, _| {})
+            ..choice(t!("Delete Flex Marker"), false, |_, _| {})
         });
         let split = hit.map(|(clip, frame)| {
-            choice("Split Region at This Transient", false, move |shell, cx| {
-                shell.split_audio_at(clip, frame, cx);
-            })
+            choice(
+                t!("Split Region at This Transient"),
+                false,
+                move |shell, cx| {
+                    shell.split_audio_at(clip, frame, cx);
+                },
+            )
         });
         vec![
             delete.into_iter().chain(split).collect(),
@@ -1349,7 +1629,7 @@ impl ProjectWindow {
             track.is_some_and(|track| track.kind == TrackKind::Instrument) && take_over.is_empty()
         });
         let region = here.map(|(track, start)| {
-            choice("Create Empty MIDI Region", false, move |shell, cx| {
+            choice(t!("Create Empty MIDI Region"), false, move |shell, cx| {
                 shell
                     .timeline
                     .update(cx, |t, cx| t.add_region(track, start, cx));
@@ -1370,17 +1650,25 @@ impl ProjectWindow {
     }
 }
 
-fn popup_row(item: Item, window: &Window, cx: &Context<ProjectWindow>) -> impl IntoElement + use<> {
+fn popup_row(
+    index: usize,
+    item: Item,
+    keys: &MenuKeys,
+    window: &Window,
+    cx: &Context<ProjectWindow>,
+) -> impl IntoElement + use<> {
+    let enabled = item.is_enabled(window, cx);
     let Item {
         label,
         key,
         checked,
-        action,
+        is_heading,
         run,
+        ..
     } = item;
-    let enabled = action.is_none_or(|make| window.is_action_available(&*make(), cx));
     let row = div()
-        .id(label.clone())
+        // Two lines can have the same name, such as takes or choices in two groups.
+        .id(index)
         .debug_selector(|| label.to_string())
         .relative()
         .h(px(24.0))
@@ -1390,17 +1678,24 @@ fn popup_row(item: Item, window: &Window, cx: &Context<ProjectWindow>) -> impl I
         .gap_2()
         .whitespace_nowrap()
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-        .when(!enabled, |row| row.opacity(0.45))
+        .when(is_heading, |row| {
+            row.text_size(px(11.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme::text_dim())
+        })
+        .when(!enabled && !is_heading, |row| row.opacity(0.45))
         .when(enabled, |row| {
-            row.cursor_pointer()
+            let row = row
+                .cursor_pointer()
                 .hover(|style| style.bg(theme::accent_soft()))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.close_popup(window, cx);
                     run(this, window, cx);
-                }))
+                }));
+            keys.line(index, row)
         });
     widgets::findable(row, "menu-item", label.clone())
-        .child(widgets::check(checked))
+        .when(!is_heading, |row| row.child(widgets::check(checked)))
         .child(div().flex_1().child(label))
         .child(div().pl_4().text_color(theme::text_dim()).child(key))
 }

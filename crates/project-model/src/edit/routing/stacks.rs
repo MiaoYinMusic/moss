@@ -3,8 +3,8 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    Automated, EditError, Editor, Field, MAX_VOLUME_DB, MIN_VOLUME_DB, Motion, StackKind, Ticks,
-    TrackId, TrackKind, Value,
+    Automated, Bend, Curve, EditError, Editor, Field, MAX_VOLUME_DB, MIN_VOLUME_DB, Motion,
+    StackKind, Ticks, TrackId, TrackKind, Value,
 };
 
 impl Editor {
@@ -64,6 +64,15 @@ impl Editor {
         Ok(self.project.track_roots(ids))
     }
 
+    /// What a new stack is called if nobody gives it a name.
+    pub fn automatic_stack_name(&self, kind: StackKind) -> String {
+        match kind {
+            StackKind::Folder => self.automatic_name(TrackKind::Folder),
+            // As a main track it is more than a bus.
+            StackKind::Summing => self.unused_name("Sum"),
+        }
+    }
+
     pub fn create_track_stack(
         &mut self,
         tracks: &[TrackId],
@@ -76,21 +85,15 @@ impl Editor {
                 .first()
                 .ok_or(EditError::Impossible("select tracks to put in a stack"))?;
             let parent = e.find_track(first)?.stack;
-            let id = match kind {
-                StackKind::Folder => e.add_track(TrackKind::Folder, name, None)?,
-                StackKind::Summing => {
-                    let name = if name.trim().is_empty() {
-                        let existing = e.project.strips_in_order();
-                        (1..)
-                            .map(|n| format!("Sum {n}"))
-                            .find(|s| existing.iter().all(|t| t.name != *s))
-                            .expect("more numbers than tracks")
-                    } else {
-                        name.to_owned()
-                    };
-                    e.add_track(TrackKind::Bus, &name, None)?
-                }
+            let name = match name.trim() {
+                "" => e.automatic_stack_name(kind),
+                name => name.to_owned(),
             };
+            let track = match kind {
+                StackKind::Folder => TrackKind::Folder,
+                StackKind::Summing => TrackKind::Bus,
+            };
+            let id = e.add_track(track, &name, None)?;
             e.place_in(id, parent);
             e.order_tracks(&[id], parent, Some(first));
             for &track in &roots {
@@ -108,7 +111,8 @@ impl Editor {
         stack: Option<TrackId>,
         below: Option<TrackId>,
     ) -> Result<(), EditError> {
-        self.group(&crate::edit::title("Move", tracks.len(), "Track"), |e| {
+        let label = crate::edit::title(tracks.len(), "Move Track", "Move {n} Tracks");
+        self.group(&label, |e| {
             let mut roots = e.roots(tracks)?;
             roots.sort_by_key(|id| tracks.iter().position(|t| t == id));
             if let Some(parent) = stack {
@@ -308,17 +312,26 @@ impl Editor {
                     ))
                 }
             };
+            // Where only one of the two moves, its line stays one that people can bend.
+            let bend = |from: Ticks, to: Ticks| {
+                let moves = |curve: &&Curve| curve.at(from as f64) != curve.before(to);
+                let mut moving = remote.into_iter().chain(own).filter(moves);
+                match (moving.next(), moving.next()) {
+                    (Some(curve), None) => curve.bend_at(from, to),
+                    _ => Bend::STRAIGHT,
+                }
+            };
             let mut merged = Vec::new();
             for tick in ticks {
                 let value = at(tick)?;
-                if volume && let Some(&prev) = merged.last() {
-                    refine(&mut merged, prev, (tick, value), &at)?;
+                if volume {
+                    refine(&mut merged, (tick, value), &at, &bend)?;
                 }
-                merged.push((tick, value));
+                merged.push((tick, value, Bend::STRAIGHT));
             }
             self.drop_points(of(id), |_| true);
-            for (tick, value) in merged {
-                self.put_point(of(id), tick, value)?;
+            for (tick, value, bend) in merged {
+                self.put_line(of(id), tick, value, bend)?;
             }
         }
         self.put(id, Field::VOLUME, fixed);
@@ -328,28 +341,33 @@ impl Editor {
 }
 
 // Below -20 dB, straight fader travel isn't straight in decibels. Subdivide
-// where a replacement segment would audibly deviate from the two faders.
+// where the line from the last point would audibly deviate from the two faders.
 fn refine(
-    points: &mut Vec<(Ticks, f64)>,
-    (start, x): (Ticks, f64),
+    points: &mut Vec<(Ticks, f64, Bend)>,
     (end, y): (Ticks, f64),
     at: &impl Fn(Ticks) -> Result<f64, EditError>,
+    bend: &impl Fn(Ticks, Ticks) -> Bend,
 ) -> Result<(), EditError> {
+    let Some(last) = points.last_mut() else {
+        return Ok(());
+    };
+    last.2 = bend(last.0, end);
+    let (start, x, bent) = *last;
     if end - start <= 1 {
         return Ok(());
     }
-    for n in [2, 1, 3] {
-        let tick = start + (end - start) * n / 4;
-        if tick == start || tick == end {
-            continue;
-        }
+    let length = (end - start) as f64;
+    // On its way, because a bent line can go most of it in a moment.
+    for way in [0.5, 0.25, 0.75] {
+        let tick = start + (length * bent.time(way)) as Ticks;
+        let tick = tick.clamp(start + 1, end - 1);
         let db = at(tick)?;
-        let linear = Motion::Fader.between(x, y, (tick - start) as f64 / (end - start) as f64);
-        if (linear - db).abs() > 0.01 {
-            refine(points, (start, x), (tick, db), at)?;
-            points.push((tick, db));
-            refine(points, (tick, db), (end, y), at)?;
-            break;
+        let share = (tick - start) as f64 / length;
+        let line = Motion::Fader.between(x, y, bent.way(share));
+        if (line - db).abs() > 0.01 {
+            refine(points, (tick, db), at, bend)?;
+            points.push((tick, db, Bend::STRAIGHT));
+            return refine(points, (end, y), at, bend);
         }
     }
     Ok(())

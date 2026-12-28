@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use moss_project_model::{Clip, ControlId, ControlKind, EditError, Editor, NewControl};
+use moss_ui_kit::words::Text;
 
 use crate::piano_roll::ControlEdit;
 use crate::piano_roll::controllers::name;
@@ -10,6 +11,26 @@ use crate::piano_roll::controllers::name;
 /// How far apart two values may be that thinning out takes for the same, of the whole
 /// travel. A wheel that trembles by one step does not.
 const REDUNDANT: f64 = 0.01;
+
+const OUTSIDE: Text =
+    n!("this is outside of the region. Move the playhead into it, or choose an earlier place");
+
+/// What the history says about it, such as “Draw Sustain”. The verb comes from the Piano Roll.
+fn label(verb: &str, kind: ControlKind) -> String {
+    let controller = name(kind);
+    match verb {
+        "Add" => n!("Add {controller}" as label, controller = controller),
+        "Copy" => n!("Copy {controller}" as label, controller = controller),
+        "Cut" => n!("Cut {controller}" as label, controller = controller),
+        "Delete" => n!("Delete {controller}" as label, controller = controller),
+        "Delete All" => n!("Delete All {controller}", controller = controller),
+        "Draw" => n!("Draw {controller}" as label, controller = controller),
+        "Move" => n!("Move {controller}" as label, controller = controller),
+        "Paste" => n!("Paste {controller}" as label, controller = controller),
+        "Thin Out" => n!("Thin Out {controller}", controller = controller),
+        _ => n!("Change {controller}" as label, controller = controller),
+    }
+}
 
 /// Returns the events that are selected afterwards.
 pub fn edit(
@@ -20,13 +41,11 @@ pub fn edit(
     edit: &ControlEdit,
 ) -> Result<Vec<ControlId>, EditError> {
     let source = clip.source;
-    let label = format!("{verb} {}", name(kind));
+    let label = label(verb, kind);
     let is_inside = |tick: i64| (clip.source_start..clip.source_end).contains(&tick);
     let check = |tick| match is_inside(tick) {
         true => Ok(()),
-        false => Err(EditError::Impossible(
-            "this is outside of the region. Move the playhead into it, or choose an earlier place",
-        )),
+        false => Err(EditError::Impossible(OUTSIDE.0)),
     };
     editor.group(&label, |editor| match edit {
         ControlEdit::Add(new) => {
@@ -59,8 +78,7 @@ pub fn edit(
         ControlEdit::Delete { ids, up } => {
             editor.delete_controls(source, ids)?;
             if let Some(tick) = *up {
-                let amount = 0.0;
-                editor.add_controls(source, &[NewControl { tick, kind, amount }])?;
+                editor.add_controls(source, &[NewControl::new(tick, kind, 0.0)])?;
             }
             Ok(Vec::new())
         }

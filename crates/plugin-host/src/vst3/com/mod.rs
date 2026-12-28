@@ -12,7 +12,7 @@ mod stream;
 
 use vst3::{Class, ComWrapper, Interface};
 
-pub use events::EventList;
+pub use events::{EventList, SentEvents};
 pub use handler::ComponentHandler;
 pub use host::HostApplication;
 pub use parameters::ParameterChanges;

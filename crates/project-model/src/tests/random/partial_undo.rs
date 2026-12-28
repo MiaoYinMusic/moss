@@ -9,7 +9,7 @@ use crate::project::value::Birth;
 use crate::{Document, Field, HistoryObject, ObjectId, Value};
 
 /// What is there of one object.
-fn state(document: &Document, id: ObjectId) -> BTreeMap<Field, Value> {
+pub(super) fn state(document: &Document, id: ObjectId) -> BTreeMap<Field, Value> {
     // Without the insertion, a later automatic snapshot has no slot to describe.
     let record = document
         .record(id)
@@ -46,7 +46,7 @@ fn music(documents: &[&Document]) -> BTreeMap<ObjectId, HashSet<ObjectId>> {
 
 /// Anything, but more often what makes one thing of several. The sessions begin with a
 /// comp, with two locked microphones or with nothing.
-fn act(s: &mut Session, seed: u64, who: usize) {
+pub(super) fn act(s: &mut Session, seed: u64, who: usize) {
     let often: &[usize] = match seed % 3 {
         _ if seed % 5 == 4 => &[100, 101, 102, 103, 104, 105, 106, 107, 108, 109],
         0 => &[17, 50, 51, 52, 53, 54, 57, 86, 87],

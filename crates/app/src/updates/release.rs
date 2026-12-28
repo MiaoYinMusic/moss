@@ -1,29 +1,31 @@
 //! The releases of Moss on GitHub, and the one that has been downloaded.
 //!
-//! Updates require a signed-in GitHub CLI (`gh`). Moss asks it for release
-//! details and downloads without handling passwords or tokens.
+//! The repository is public, so Moss needs no login. It tells GitHub its version
+//! and nothing else.
 
+use std::error::Error;
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
-use std::{env, fmt, thread};
+use std::{fmt, thread};
 
+use reqwest::StatusCode;
+use reqwest::blocking::{Client, RequestBuilder};
+use reqwest::header::ACCEPT;
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 pub const REPOSITORY: &str = "MiaoYinMusic/moss";
+/// No setting and no variable changes this address.
+const API: &str = "https://api.github.com";
+const USER_AGENT: &str = concat!("Moss/", env!("CARGO_PKG_VERSION"));
 
 /// Where a file of the repository can be read, as it is now.
 pub fn page(path: &str) -> String {
     format!("https://github.com/{REPOSITORY}/blob/main/{path}")
 }
-
-/// The tag, the file for this kind of Mac, and the notes. See `scripts/release.sh`.
-const QUERY: &str = r#".tag_name,
-    ([.assets[] | select(.name | test("^Moss-[0-9.]+-arm64\\.zip$"))
-        | "\(.id) \(.digest)"][0] // ""),
-    (.body // "")"#;
 
 /// Who may sign Moss, in the language of `codesign`. An update that somebody else
 /// has signed is not installed, wherever it comes from.
@@ -40,8 +42,22 @@ const UNPACKED: &str = "unpacked";
 const ANSWER: &str = "release";
 const OUTPUT: &str = "output";
 
-const ANSWER_LIMIT: Duration = Duration::from_secs(60);
-const DOWNLOAD_LIMIT: Duration = Duration::from_secs(30 * 60);
+/// What GitHub may take until everything is there.
+pub struct Limit {
+    pub time: Duration,
+    /// In bytes.
+    pub size: u64,
+}
+
+const ANSWER_LIMIT: Limit = Limit {
+    time: Duration::from_secs(60),
+    size: 2 << 20,
+};
+/// Moss 0.2.8 has 25 MiB.
+const DOWNLOAD_LIMIT: Limit = Limit {
+    time: Duration::from_secs(30 * 60),
+    size: 512 << 20,
+};
 /// macOS looks for malware in a new program before it runs for the first time.
 const FIRST_CHECK_LIMIT: Duration = Duration::from_secs(60);
 /// Somebody is waiting for Moss to quit.
@@ -85,19 +101,44 @@ struct ReleaseFile {
     sha256: String,
 }
 
+/// The part of GitHub's answer that Moss needs.
+#[derive(Deserialize)]
+struct Answer {
+    tag_name: String,
+    body: Option<String>,
+    assets: Vec<Asset>,
+}
+
+#[derive(Deserialize)]
+struct Asset {
+    id: u64,
+    name: String,
+    digest: Option<String>,
+}
+
+impl Asset {
+    /// See `scripts/release.sh`.
+    fn is_for_this_mac(&self) -> bool {
+        let name = self.name.strip_prefix("Moss-");
+        let version = name.and_then(|name| name.strip_suffix("-arm64.zip"));
+        version.and_then(Version::parse).is_some()
+    }
+}
+
 impl Release {
-    /// Reads what [`QUERY`] prints.
-    fn parse(text: &str) -> Option<Self> {
-        let (tag, rest) = text.split_once('\n')?;
-        let (file, notes) = rest.split_once('\n')?;
-        let file = file.split_once(' ').and_then(|(id, digest)| {
+    fn parse(json: &[u8]) -> Option<Self> {
+        let answer: Answer = serde_json::from_slice(json).ok()?;
+        let asset = answer.assets.iter().find(|asset| asset.is_for_this_mac());
+        let file = asset.and_then(|asset| {
+            let sha256 = asset.digest.as_ref()?.strip_prefix("sha256:")?;
             Some(ReleaseFile {
-                id: id.parse().ok()?,
-                sha256: digest.strip_prefix("sha256:")?.to_owned(),
+                id: asset.id,
+                sha256: sha256.to_owned(),
             })
         });
+        let notes = answer.body.unwrap_or_default();
         Some(Self {
-            version: Version::parse(tag)?,
+            version: Version::parse(&answer.tag_name)?,
             // Notes that were edited on github.com have the line ends of Windows.
             notes: notes.replace('\r', "").trim().to_owned(),
             file,
@@ -105,6 +146,7 @@ impl Release {
     }
 }
 
+/// In English, for the log and for the next Moss, too.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Problem {
     /// Goes away by itself, such as a broken connection.
@@ -141,26 +183,28 @@ impl Staged {
 pub struct Source {
     /// Only for updates. Other files in it are not touched.
     pub folder: PathBuf,
-    /// Tests have their own `gh`. Otherwise Moss looks for it each time, because
-    /// it may have been installed meanwhile.
-    pub gh: Option<PathBuf>,
     /// [`SIGNER`], except in tests.
     pub signer: &'static str,
+    /// Stands in for GitHub. Only tests are built with it.
+    #[cfg(test)]
+    pub server: Option<super::tests::Server>,
 }
 
 impl Source {
     pub fn newest(&self) -> Result<Release, Problem> {
         self.prepare()?;
-        let path = format!("repos/{REPOSITORY}/releases/latest");
         let answer = self.folder.join(ANSWER);
-        let missing = Problem::Lasting(format!(
-            "GitHub could not find the latest Moss release. Check https://github.com/{REPOSITORY}/releases."
+        let missing = Problem::Lasting(n!(
+            "GitHub could not find the latest Moss release. Check https://github.com/{repository}/releases.",
+            repository = REPOSITORY
         ));
-        self.ask_github(&[&path, "--jq", QUERY], &answer, ANSWER_LIMIT, missing)?;
-        let text = fs::read_to_string(&answer).map_err(failed)?;
+        let json = "application/vnd.github+json";
+        self.ask_github("latest", json, &answer, ANSWER_LIMIT, missing)?;
+        let json = fs::read(&answer).map_err(failed)?;
         let _ = fs::remove_file(answer);
-        Release::parse(&text).ok_or_else(|| {
-            Problem::Lasting("Moss does not understand what GitHub says about its releases.".into())
+        Release::parse(&json).ok_or_else(|| {
+            let text = n!("Moss does not understand what GitHub says about its releases.");
+            Problem::Lasting(text.0.into())
         })
     }
 
@@ -169,8 +213,9 @@ impl Source {
     pub fn fetch(&self, release: &Release) -> Result<Staged, Problem> {
         let version = release.version;
         let Some(file) = &release.file else {
-            return Err(Problem::Lasting(format!(
-                "Moss {version} is out, but without a file for this Mac."
+            return Err(Problem::Lasting(n!(
+                "Moss {version} is out, but without a file for this Mac.",
+                version = version
             )));
         };
         if let Some(staged) = self.staged().filter(|staged| staged.is(release)) {
@@ -179,15 +224,17 @@ impl Source {
         self.prepare()?;
         let (zip, unpacked) = (self.folder.join(ZIP), self.folder.join(UNPACKED));
         remove(&unpacked).map_err(failed)?;
-        let path = format!("repos/{REPOSITORY}/releases/assets/{}", file.id);
-        let header = "Accept: application/octet-stream";
-        let missing = Problem::Passing(format!(
-            "The file of Moss {version} is no longer on GitHub. Try again later."
+        let path = format!("assets/{}", file.id);
+        let missing = Problem::Passing(n!(
+            "The file of Moss {version} is no longer on GitHub. Try again later.",
+            version = version
         ));
-        self.ask_github(&["-H", header, &path], &zip, DOWNLOAD_LIMIT, missing)?;
+        let bytes = "application/octet-stream";
+        self.ask_github(&path, bytes, &zip, DOWNLOAD_LIMIT, missing)?;
         if hash(&zip).map_err(failed)? != file.sha256 {
-            return Err(Problem::Passing(format!(
-                "The download of Moss {version} was damaged. Try again."
+            return Err(Problem::Passing(n!(
+                "The download of Moss {version} was damaged. Try again.",
+                version = version
             )));
         }
         self.run_tool(
@@ -270,39 +317,78 @@ impl Source {
         fs::create_dir_all(&self.folder).map_err(failed)
     }
 
-    /// `missing` is the problem if GitHub does not have it.
-    fn ask_github(
+    /// Writes a page about the releases into the file `answer`. `missing` is the
+    /// problem if GitHub does not have it.
+    pub fn ask_github(
         &self,
-        args: &[&str],
+        page: &str,
+        format: &str,
         answer: &Path,
-        limit: Duration,
+        limit: Limit,
         missing: Problem,
     ) -> Result<(), Problem> {
-        let Some(gh) = self.gh.clone().or_else(find_gh) else {
-            return Err(Problem::Lasting(
-                "Moss gets its updates through the GitHub CLI, and this Mac does not have it. \
-                 In Terminal, type “brew install gh” and then “gh auth login”."
-                    .into(),
-            ));
-        };
-        let mut command = Command::new(&gh);
-        command
-            .args(["api", "--hostname", "github.com"])
-            .args(args)
-            .env("GH_PROMPT_DISABLED", "1")
-            .env("GH_NO_UPDATE_NOTIFIER", "1");
-        let finished = run(&mut command, answer, limit).map_err(|error| match error.kind() {
-            io::ErrorKind::PermissionDenied => Problem::Lasting(format!(
-                "Moss gets its updates through the GitHub CLI, but cannot start {}. {error}",
-                gh.display()
-            )),
-            _ => failed(error),
-        })?;
-        match finished.code {
-            Some(0) => Ok(()),
-            _ if finished.errors.contains("(HTTP 404)") => Err(missing),
-            code => Err(github_problem(code, &finished.errors)),
+        let request = self.request(page).map_err(|error| no_answer(&error))?;
+        let request = request.header(ACCEPT, format).timeout(limit.time);
+        let mut response = request.send().map_err(|error| no_answer(&error))?;
+        let status = response.status();
+        if status == StatusCode::NOT_FOUND {
+            return Err(missing);
         }
+        let left = response.headers().get("x-ratelimit-remaining");
+        if status == StatusCode::TOO_MANY_REQUESTS
+            || status == StatusCode::FORBIDDEN && left.is_some_and(|left| left == "0")
+        {
+            let text = n!(
+                "GitHub has answered too many requests from this network. Try again in an hour."
+            );
+            return Err(Problem::Passing(text.0.into()));
+        }
+        if status != StatusCode::OK {
+            return Err(Problem::Passing(n!(
+                "Moss could not get the new version from GitHub. It answered {status}.",
+                status = status
+            )));
+        }
+        let too_large = || {
+            let text = n!("GitHub sent more than Moss expects. Try again later.");
+            Problem::Passing(text.0.into())
+        };
+        if response
+            .content_length()
+            .is_some_and(|size| size > limit.size)
+        {
+            return Err(too_large());
+        }
+        remove(answer).map_err(failed)?;
+        let mut file = File::create_new(answer).map_err(failed)?;
+        let mut space = limit.size;
+        let mut buffer = vec![0; 1 << 16];
+        loop {
+            let read = response.read(&mut buffer);
+            let read = read.map_err(|error| no_answer(&error))?;
+            if read == 0 {
+                return Ok(());
+            }
+            space = space.checked_sub(read as u64).ok_or_else(too_large)?;
+            file.write_all(&buffer[..read]).map_err(failed)?;
+        }
+    }
+
+    fn request(&self, page: &str) -> reqwest::Result<RequestBuilder> {
+        // Fails if it is there already. Nothing in Moss uses another one.
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = Client::builder()
+            .user_agent(USER_AGENT)
+            // The file is on another server, which must be as safe.
+            .https_only(true)
+            .referer(false);
+        let page = format!("repos/{REPOSITORY}/releases/{page}");
+        #[cfg(test)]
+        if let Some(server) = &self.server {
+            return server.request(client, &page);
+        }
+        Ok(client.build()?.get(format!("{API}/{page}")))
     }
 
     fn check(&self, app: &Path, version: Version, limit: Duration) -> Result<(), Problem> {
@@ -318,9 +404,10 @@ impl Source {
         match finished.code {
             Some(0) => {}
             Some(ANOTHER_SIGNER) => {
-                return Err(Problem::Lasting(format!(
+                return Err(Problem::Lasting(n!(
                     "The file that should be Moss {version} was not signed by the makers of \
-                     Moss, so it is not installed."
+                     Moss, so it is not installed.",
+                    version = version
                 )));
             }
             _ => return Err(unusable(&finished.errors)),
@@ -330,8 +417,9 @@ impl Source {
         let name = format!("Moss {version}");
         match says.lines().next() {
             Some(line) if line == name || line.starts_with(&format!("{name} ")) => Ok(()),
-            _ => Err(Problem::Lasting(format!(
-                "The app that should be {name} is another version."
+            _ => Err(Problem::Lasting(n!(
+                "The app that should be {name} is another version.",
+                name = name
             ))),
         }
     }
@@ -348,39 +436,23 @@ impl Source {
 }
 
 fn failed(error: io::Error) -> Problem {
-    Problem::Passing(format!("Moss could not get the new version. {error}"))
+    let text = n!("Moss could not get the new version.").0;
+    Problem::Passing(format!("{text} {error}"))
 }
 
 fn unusable(errors: &str) -> Problem {
-    Problem::Lasting(format!(
-        "The new version of Moss does not work on this Mac. {errors}"
-    ))
+    let text = n!("The new version of Moss does not work on this Mac.").0;
+    Problem::Lasting(format!("{text} {errors}"))
 }
 
-fn github_problem(code: Option<i32>, errors: &str) -> Problem {
-    /// The exit code of `gh` without a login.
-    const NOT_LOGGED_IN: i32 = 4;
-    if code == Some(NOT_LOGGED_IN) || errors.contains("(HTTP 401)") {
-        return Problem::Lasting(
-            "Moss gets its updates through the GitHub CLI, which is not logged in. \
-             In Terminal, type “gh auth login”."
-                .into(),
-        );
+/// What is at the bottom of it says most: the rest is about requests and streams.
+fn no_answer(error: &dyn Error) -> Problem {
+    let mut cause = error;
+    while let Some(deeper) = cause.source() {
+        cause = deeper;
     }
-    Problem::Passing(format!(
-        "Moss could not get the new version from GitHub. {errors}"
-    ))
-}
-
-/// An app that was opened in the Finder does not know the PATH of the Terminal.
-fn find_gh() -> Option<PathBuf> {
-    let path = env::var_os("PATH").unwrap_or_default();
-    let home = env::home_dir().unwrap_or_default();
-    env::split_paths(&path)
-        .chain(["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"].map(PathBuf::from))
-        .chain([home.join(".local/bin"), home.join("bin")])
-        .map(|folder| folder.join("gh"))
-        .find(|gh| gh.is_file())
+    let text = n!("Moss could not get the new version from GitHub.").0;
+    Problem::Passing(format!("{text} {cause}"))
 }
 
 fn hash(path: &Path) -> io::Result<String> {
@@ -437,7 +509,8 @@ fn run(command: &mut Command, output: &Path, limit: Duration) -> io::Result<Fini
         if Instant::now() >= end {
             child.kill()?;
             child.wait()?;
-            return Err(io::Error::new(io::ErrorKind::TimedOut, "It took too long"));
+            let text = n!("It took too long").0;
+            return Err(io::Error::new(io::ErrorKind::TimedOut, text));
         }
         thread::sleep(Duration::from_millis(50));
     };

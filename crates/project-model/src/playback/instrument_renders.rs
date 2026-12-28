@@ -268,21 +268,26 @@ impl Project {
         let mut controls: Vec<_> = (controls.iter())
             .filter(|c| !ignored || !c.kind.is_parameter())
             .filter(|c| c.tick < to || c.kind.is_parameter())
-            .map(|control| (control.tick, control.kind, control.amount.to_bits()))
+            .map(|c| (c.tick, c.kind, c.amount.to_bits(), c.bend))
             .collect();
         // At a simultaneous parameter edit the last event wins. Keep their
         // source order (by id) without hashing the ids of independent copies.
-        controls.sort_by_key(|&(tick, kind, bits)| {
+        controls.sort_by_key(|&(tick, kind, bits, _)| {
             let order = if kind.is_parameter() { 0 } else { bits };
             (tick, kind, order)
         });
         // Bypassed instances count for addressing but are absent from the
         // render. Include the binding without changing recipes of older songs.
-        let has_parameters = controls.iter().any(|(_, kind, _)| kind.is_parameter())
+        let has_parameters = controls.iter().any(|(_, kind, ..)| kind.is_parameter())
             || initial.keys().any(|kind| kind.is_parameter());
+        // Which of them have a bent line behind them, and how far it is bent.
+        let bends: Vec<_> = (controls.iter().enumerate())
+            .filter(|(_, c)| !c.3.is_straight())
+            .map(|(i, c)| (i, c.3.get()))
+            .collect();
         let ingredients = Ingredients {
             notes,
-            controls,
+            controls: controls.into_iter().map(|c| (c.0, c.1, c.2)).collect(),
             signature: (signature.beats(), signature.unit()),
             plugins: (segment.iter())
                 .map(|slot| match &slot.device {
@@ -372,6 +377,10 @@ impl Project {
             if !initial.is_empty() {
                 hash.update(b"initial values");
                 hash.update(&carried);
+            }
+            if !bends.is_empty() {
+                hash.update(b"bent lines");
+                hash.update(postcard::to_stdvec(&bends).expect("numbers"));
             }
             hash.update(tempo.map_or([0; 8], |bpm| bpm.to_bits().to_le_bytes()));
             if tempo.is_some() {

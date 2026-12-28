@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use moss_project_model::{Agent, ChangeId, ChangeKind, EditError, HistoryEntry, LeftOut, Project};
+use moss_project_model::{
+    Agent, ChangeId, ChangeKind, EditError, HistoryEntry, LeftOut, Project, TrackId,
+};
 use moss_project_session::Session;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -13,6 +15,7 @@ use serde_json::{Value, json};
 
 use crate::action_context::{ActionContext, Pointing};
 use crate::collaborator_changes::with_sharing;
+use crate::jobs::{Jobs, Local, Work};
 use crate::list_numbers::{ListNumbers, Numbering};
 use crate::queries::{StepNumber, is_step, person};
 use crate::short_ids::{ShortIds, Thing};
@@ -35,12 +38,56 @@ const SEARCH: Duration = Duration::from_millis(250);
 pub struct Request {
     /// What the history says, such as "Swing the whole song". In the language of the person.
     pub label: String,
-    /// Carried out in this order, all or none. Each is an object with "do" and the
-    /// parameters of that action. An action that makes something can give it a name with
+    /// Carried out in this order, all or none. Only what prepares a recording on this Mac
+    /// comes after that, see [`Last`]. Each is an object with "do" and the parameters of
+    /// that action. An action that makes something can give it a name with
     /// "as", and later actions of the request can use that name.
     pub actions: Vec<Value>,
     /// Reuse only for a retry with the same label and actions.
     pub id: Option<String>,
+}
+
+/// What prepares a recording on this Mac at the end of a request, by the place in it.
+#[derive(Default)]
+struct Last(Vec<(usize, Vec<TrackId>, Local)>);
+
+impl Last {
+    /// Everything else that is no edit has to come alone.
+    fn take(&mut self, request: &Request, at: usize, work: Option<Work>) -> Result<(), Problem> {
+        let name = |at: usize| request.actions[at]["do"].as_str().unwrap_or_default();
+        let why = match work {
+            Some(Work::Local(tracks, local)) if local.may_follow_edits() => {
+                self.0.push((at, tracks, local));
+                return Ok(());
+            }
+            Some(_) => "send this action alone".to_owned(),
+            None => match self.0.first() {
+                Some((first, ..)) => format!("put this before {}", name(*first)),
+                None => return Ok(()),
+            },
+        };
+        let text = format!("action {}: {}: {why}", at + 1, name(at));
+        Err(Problem::new(text))
+    }
+
+    /// The edits are made by now, so `done` tells what goes wrong. The first failure is
+    /// the end, because the rest builds on it.
+    fn run(self, jobs: &Jobs, session: &mut Session, names: &mut ShortIds, done: &mut Value) {
+        let mut failed = None;
+        for (at, tracks, local) in self.0 {
+            let report = &mut done[at];
+            let result = match failed {
+                Some(number) => Err(Problem::new(format!(
+                    "not done, because action {number} has failed"
+                ))),
+                None => jobs.prepare(session, &tracks, local, names, report),
+            };
+            if let Err(problem) = result {
+                report["error"] = json!(problem.text);
+                failed.get_or_insert(at + 1);
+            }
+        }
+    }
 }
 
 impl Request {
@@ -72,6 +119,18 @@ pub struct Undo {
     /// Keep what later work depends on.
     #[serde(default)]
     pub partly: bool,
+    /// Only these actions of the step, by their place in the request, from 1.
+    pub actions: Option<Vec<usize>>,
+}
+
+/// What of the steps goes.
+#[derive(Clone, Copy)]
+enum Part<'a> {
+    All,
+    /// All that nothing later depends on.
+    Safe,
+    /// These actions of the first step.
+    Actions(&'a [usize]),
 }
 
 impl Undo {
@@ -86,12 +145,15 @@ impl From<u64> for Undo {
             step: Some(StepNumber::Here(step)),
             steps: None,
             partly: false,
+            actions: None,
         }
     }
 }
 
 struct Answer {
     person: moss_project_model::PersonId,
+    /// In another one, the same request is another edit.
+    alternative: ChangeId,
     agent: String,
     request: Request,
     value: Value,
@@ -123,8 +185,16 @@ pub struct ActionRunner {
     pub(crate) steps: BTreeSet<u64>,
     /// What “note 3” means to it.
     pub(crate) numbers: ListNumbers,
-    /// How much of the history it has heard of, see [`Self::others`].
-    pub(crate) told: Option<usize>,
+    /// The alternative that it has read last. It cannot edit another one.
+    alternative: Option<ChangeId>,
+    /// How much of the history of which alternative it has heard of, see [`Self::others`].
+    pub(crate) told: Option<(ChangeId, usize)>,
+}
+
+/// Its name, if the song has several.
+pub(crate) fn open_alternative(session: &Session) -> Option<String> {
+    let editor = session.editor();
+    (editor.alternatives().len() > 1).then(|| editor.alternative_name())
 }
 
 impl Drop for ActionRunner {
@@ -161,12 +231,62 @@ impl ActionRunner {
             answered: VecDeque::new(),
             steps: BTreeSet::new(),
             numbers,
+            alternative: None,
             told: None,
         }
     }
 
+    /// Before an answer that shows the song. Numbers of another alternative mean nothing here.
+    pub(crate) fn begin_reading(&mut self, session: &Session) {
+        let open = session.editor().alternative();
+        if self.alternative.is_some_and(|known| known != open) {
+            self.numbers.forget();
+        }
+    }
+
+    /// The agent has seen the open alternative, so it may edit it. The answer names it if it
+    /// was another one before.
+    pub(crate) fn has_read(&mut self, session: &Session, answer: &mut Value) {
+        let open = session.editor().alternative();
+        if self.alternative.replace(open) != Some(open)
+            && let Some(name) = open_alternative(session)
+        {
+            answer["alternative"] = json!(name);
+        }
+    }
+
+    /// What the agent knows. An edit that it sends now is meant for this alternative.
+    pub fn alternative(&self) -> Option<ChangeId> {
+        self.alternative
+    }
+
+    /// A person can have opened another alternative since the agent has read `known`.
+    pub fn check_alternative(
+        &self,
+        session: &Session,
+        known: Option<ChangeId>,
+    ) -> Result<(), Problem> {
+        let Some(name) = open_alternative(session) else {
+            return Ok(());
+        };
+        if known == Some(session.editor().alternative()) {
+            return Ok(());
+        }
+        Err(Problem::new(format!(
+            "The window shows the alternative “{name}” now, and nothing was changed. Look at it or \
+             read it first, because it can differ from what you know."
+        )))
+    }
+
     pub(crate) fn names(&mut self) -> RefMut<'_, ShortIds> {
         self.shared.names.borrow_mut()
+    }
+
+    /// The ids by which an agent knows these tracks.
+    pub fn ids_of(&mut self, tracks: &[TrackId]) -> Vec<String> {
+        let mut names = self.names();
+        let tracks = tracks.iter().map(|id| Thing::Track(*id));
+        tracks.map(|track| names.of(track)).collect()
     }
 
     // Unconfirmed requests are known only while this project is open.
@@ -215,7 +335,9 @@ impl ActionRunner {
             return Ok(None);
         }
         let person = session.editor().me();
-        let mut here = self.answered.iter().filter(|a| a.person == person);
+        let open = session.editor().alternative();
+        let is_here = |a: &&Rc<Answer>| a.person == person && a.alternative == open;
+        let mut here = self.answered.iter().filter(is_here);
         let saved = match here.find(|a| a.request.id == request.id).cloned() {
             Some(saved) if saved.request != *request => {
                 return Err(Problem::new(
@@ -224,9 +346,8 @@ impl ActionRunner {
             }
             Some(saved) => saved,
             None => {
-                let is_same = |a: &&Rc<Answer>| {
-                    a.person == person && a.agent == self.agent && a.request == *request
-                };
+                let is_same =
+                    |a: &&Rc<Answer>| is_here(a) && a.agent == self.agent && a.request == *request;
                 let shared = self
                     .shared
                     .answered
@@ -275,6 +396,8 @@ impl ActionRunner {
         if let Some(answer) = self.repeated(session, request)? {
             return Ok(Outcome::Done(with_sharing(session, answer)));
         }
+        self.check_alternative(session, self.alternative)?;
+        self.alternative = Some(session.editor().alternative());
         if request.actions.is_empty() || request.actions.len() > MOST_ACTIONS {
             return Err(Problem::new(format!(
                 "a request has 1 to {MOST_ACTIONS} actions, not {}",
@@ -301,6 +424,24 @@ impl ActionRunner {
                 aliases.insert(alias.trim().to_owned(), i + 1);
             }
         }
+        let mut lost_files = BTreeSet::new();
+        if request.actions.iter().any(|a| a["do"] == "add_audio") {
+            if session.transport().recording {
+                return Err(Problem::new("Stop recording before you add an audio file."));
+            }
+            // The edit below cannot ask the session who may have a file.
+            lost_files.extend(
+                session
+                    .editor()
+                    .audio_files()
+                    .iter()
+                    .map(|f| f.file)
+                    .filter(|&file| {
+                        session.file_state(file) == moss_project_session::FileState::Missing
+                            && !session.is_with_others(file)
+                    }),
+            );
+        }
         let by = session.agent_edit(&self.agent, &request.label);
         let step = by.agent.task;
         let mut ambiguous = Vec::new();
@@ -322,7 +463,7 @@ impl ActionRunner {
                         | "delete_automation"
                         | "thin_automation"
                 )
-            )
+            ) || a["automation"] == true
         }) {
             actions::effects::Catalog::read(session)
         } else {
@@ -349,7 +490,9 @@ impl ActionRunner {
                 .collect();
         }
         let mut work = None;
+        let mut last = Last::default();
         let mut request_pitch = None;
+        let mut request_overview = None;
         let mut numbers = Numbering::default();
         // Check the draft, including indirect changes such as quantizing.
         let protected = session
@@ -367,6 +510,7 @@ impl ActionRunner {
                     if number > 0 {
                         names.name_conflicts(editor.project());
                     }
+                    editor.begin_action(action["do"].as_str().unwrap_or_default());
                     let mut stage = ActionContext {
                         catalog: &catalog,
                         work: &mut work,
@@ -378,7 +522,9 @@ impl ActionRunner {
                         hits,
                         pitches,
                         frames,
+                        lost_files: &lost_files,
                         request_pitch: &mut request_pitch,
+                        request_overview: &mut request_overview,
                         aliases: &aliases,
                         new: &mut new,
                         ambiguous: &mut ambiguous,
@@ -386,11 +532,10 @@ impl ActionRunner {
                     };
                     match actions::run(action, &mut stage) {
                         Ok(mut report) => {
-                            if stage.work.is_some() && request.actions.len() != 1 {
-                                problem = Some(Problem::new(format!(
-                                    "action {}: {}: send this action alone",
-                                    number + 1, action["do"].as_str().unwrap_or_default()
-                                )));
+                            if request.actions.len() > 1
+                                && let Err(why) = last.take(request, number, stage.work.take())
+                            {
+                                problem = Some(why);
                                 return Err(EditError::Impossible("separate the requests"));
                             }
                             if !stage.left_out.is_empty() {
@@ -428,6 +573,9 @@ impl ActionRunner {
         if let Some(file) = request_pitch {
             session.pitches(file);
         }
+        if let Some(file) = request_overview {
+            session.request_file_overview(file);
+        }
         match (problem, result) {
             (Some(problem), _) if problem.is_early => Ok(Outcome::NotYet(problem.text)),
             (Some(mut problem), _) => {
@@ -456,10 +604,7 @@ impl ActionRunner {
                 let mut answer = json!({"done":reports,"names_are_data":true});
                 if let Some(work) = work {
                     let parameter = if let crate::jobs::Work::Parameters(slot, _) = work {
-                        if !session
-                            .prepare_parameter_edit(slot)
-                            .map_err(|e| Problem::new(e.to_string()))?
-                        {
+                        if !session.prepare_parameter_edit(slot)? {
                             return Ok(Outcome::NotYet(
                                 "Waiting for the previous plug-in settings to be saved.".into(),
                             ));
@@ -496,11 +641,18 @@ impl ActionRunner {
                     self.shared.live.borrow_mut().insert(step);
                     self.steps.insert(step);
                 }
+                last.run(
+                    &self.shared.jobs.borrow(),
+                    session,
+                    &mut names,
+                    &mut answer["done"],
+                );
                 *self.names() = names;
                 self.numbers.learn(numbers.told);
                 if request.id.is_some() {
                     let saved = Rc::new(Answer {
                         person: session.editor().me(),
+                        alternative: session.editor().alternative(),
                         agent: self.agent.clone(),
                         request: request.clone(),
                         value: answer.clone(),
@@ -520,27 +672,40 @@ impl ActionRunner {
 
     /// Takes back one request by this agent for the current person. Fails if somebody
     /// else has built on it. With `partly` it keeps what they have built on, and the
-    /// answer names that in `left_out`.
+    /// answer names that in `left_out`. With `actions` it takes back only these.
     pub fn undo(
         &mut self,
         session: &mut Session,
         wanted: impl Into<Undo>,
     ) -> Result<Value, Problem> {
+        self.check_alternative(session, self.alternative)?;
         let Undo {
             step,
             steps,
             partly,
+            actions,
         } = wanted.into();
         let list = steps.is_some();
+        let part = match &actions {
+            Some(actions) => Part::Actions(actions),
+            None if partly => Part::Safe,
+            None => Part::All,
+        };
+        let is_whole = matches!(part, Part::All);
         let wanted = match (step, steps) {
             (Some(step), None) => vec![step],
-            (None, Some(steps)) if !steps.is_empty() && !partly => steps,
+            (None, Some(steps)) if !steps.is_empty() && is_whole => steps,
             _ => {
                 return Err(Problem::new(
-                    r#"Give one step or a non-empty list of steps, for example {"step":2} or {"steps":[3,2]}. Use partly only with one step."#,
+                    r#"Give one step or a non-empty list of steps, for example {"step":2} or {"steps":[3,2]}. Use partly or actions only with one step."#,
                 ));
             }
         };
+        if actions.as_ref().is_some_and(|a| a.is_empty() || partly) {
+            return Err(Problem::new(
+                r#"Give the numbers of one or more actions as read history lists them for that step, for example {"step":2,"actions":[3]}, and leave out partly."#,
+            ));
+        }
         let history = session.history();
         let mut tasks = Vec::new();
         let mut entries = Vec::new();
@@ -569,23 +734,29 @@ impl ActionRunner {
         let redo = entries
             .iter()
             .any(|h| matches!(h.kind, ChangeKind::Undo(_)));
-        if redo && (partly || tasks.len() > 1) {
+        if redo && (!is_whole || tasks.len() > 1) {
             return Err(Problem::new(
                 "Give the step of an undo alone to redo it in full.",
             ));
         }
         tasks.sort_unstable_by(|a, b| b.cmp(a));
         let ids: Vec<_> = entries.iter().map(|h| h.id).collect();
+        if actions.is_some() && ids.len() > 1 {
+            return Err(Problem::new(format!(
+                "Step {} has several entries in the history. Undo the whole step.",
+                tasks[0]
+            )));
+        }
         let label = entries.last().map(|h| &h.label);
         self.save_settings(session, &entries)?;
         let by = session.agent_edit(&self.agent, "Undo").agent;
         let receipt = by.task;
-        let left = match self.take_back(session, &ids, by, &tasks, partly, false) {
+        let left = match self.take_back(session, &ids, by, &tasks, part, false) {
             Ok(left) => left,
             Err((problem, _)) if redo => return Err(problem),
             Err(failure) => {
-                let mut problem = self.dependencies(session, &history, &tasks, &ids, failure);
-                if !list && !partly && self.can_undo_partly(session, &ids, tasks[0]) {
+                let mut problem = self.dependencies(session, &history, &tasks, &ids, part, failure);
+                if !list && is_whole && self.can_undo_partly(session, &ids, tasks[0]) {
                     problem
                         .text
                         .push_str(" Use partly:true for the rest of this step.");
@@ -598,6 +769,9 @@ impl ActionRunner {
         let undone = if list { json!(tasks) } else { json!(tasks[0]) };
         let mut answer =
             json!({"step":receipt,"undone":undone,"label":label,"names_are_data":true});
+        if let Some(actions) = &actions {
+            answer["actions"] = json!(actions);
+        }
         let kept = session.editor().kept_edges(&ids);
         if !kept.is_empty() {
             let mut names = self.names();
@@ -612,19 +786,8 @@ impl ActionRunner {
         if !left.is_empty() {
             let mut names = self.names();
             let rows = left.iter().take(LEFT_OUT).map(|(objects, why)| {
-                let objects = objects.iter().map(|&object| Thing::history_object(object));
-                let mut kinds = BTreeSet::new();
-                let mut ids = Vec::new();
-                for (kind, thing) in objects {
-                    match thing {
-                        Some(thing) => ids.push(names.of(thing)),
-                        None => drop(kinds.insert(kind)),
-                    }
-                }
-                let mut row = json!({"ids":ids,"reason":why});
-                if ids.is_empty() {
-                    row["what"] = json!(kinds);
-                }
+                let mut row = names.row_of(objects);
+                row["reason"] = json!(why);
                 row
             });
             answer["left_out"] = rows.collect();
@@ -645,9 +808,15 @@ impl ActionRunner {
         history: &[HistoryEntry],
         tasks: &[u64],
         ids: &[ChangeId],
+        part: Part,
         failure: (Problem, Option<ChangeId>),
     ) -> Problem {
         let start = Instant::now();
+        // All of the later steps has to go, and of this one what was asked for.
+        let part = match part {
+            Part::Safe => Part::All,
+            part => part,
+        };
         let mut is_all = true;
         let (mut problem, mut blocking) = failure;
         let mut reason = problem.clone();
@@ -682,7 +851,7 @@ impl ActionRunner {
             }
             all.push(step);
             ids.extend(entries.iter().map(|h| h.id));
-            match self.take_back(session, &ids, self.trial_of(step), &all, false, true) {
+            match self.take_back(session, &ids, self.trial_of(step), &all, part, true) {
                 Ok(_) => break,
                 Err(next) => (reason, blocking) = next,
             }
@@ -765,11 +934,7 @@ impl ActionRunner {
         });
         let slots = ids.filter_map(|id| session.editor().parameter_slot(*id));
         for slot in slots.collect::<Vec<_>>() {
-            if session.plugin_parameters(slot).is_some()
-                && !session
-                    .prepare_parameter_edit(slot)
-                    .map_err(|e| Problem::new(e.to_string()))?
-            {
+            if session.plugin_parameters(slot).is_some() && !session.prepare_parameter_edit(slot)? {
                 return Err(Problem::new(
                     "Wait for the latest plug-in settings to be saved before undoing.",
                 ));
@@ -791,7 +956,7 @@ impl ActionRunner {
         let ids: Vec<_> = entries.iter().map(|h| h.id).collect();
         let by = self.trial_of(step);
         self.save_settings(session, &entries).is_ok()
-            && (self.take_back(session, &ids, by, &[step], false, true)).is_ok()
+            && (self.take_back(session, &ids, by, &[step], Part::All, true)).is_ok()
     }
 
     fn can_undo_partly(&self, session: &mut Session, ids: &[ChangeId], step: u64) -> bool {
@@ -823,7 +988,7 @@ impl ActionRunner {
         ids: &[ChangeId],
         by: Agent,
         tasks: &[u64],
-        partly: bool,
+        part: Part,
         is_trial: bool,
     ) -> Result<LeftOut, (Problem, Option<ChangeId>)> {
         let step = tasks[0];
@@ -847,9 +1012,10 @@ impl ActionRunner {
                 false => Ok(()),
             }
         };
-        let result = session.edit(|editor| match partly {
-            true => editor.undo_agent_partly(ids, by, step, check),
-            false => editor.undo_agent_changes_checked(ids, by, tasks, check),
+        let result = session.edit(|editor| match part {
+            Part::Safe => editor.undo_agent_partly(ids, by, step, check),
+            Part::All => editor.undo_agent_changes_checked(ids, by, tasks, check),
+            Part::Actions(actions) => editor.undo_agent_actions(ids, by, tasks, actions, check),
         });
         match (result, problem) {
             (Err(_), _) if is_trial && passed => Ok(LeftOut::new()),
