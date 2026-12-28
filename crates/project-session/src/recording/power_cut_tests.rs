@@ -18,7 +18,7 @@ use super::*;
 use crate::state::media_hash;
 use crate::support::{Rig, TICK, TempFolder, wait_for_message};
 use crate::test_server::TestServer;
-use crate::{AutomationMode, ParameterEdit, Session};
+use crate::{AutomationMode, ParameterEdit, Session, SharingStatus};
 
 const BAR: Ticks = 4 * BEAT;
 
@@ -39,6 +39,8 @@ struct DiskState {
     answers: VecDeque<bool>,
     /// How much of each safety copy it was given while the recording ran.
     copies: BTreeMap<PathBuf, u64>,
+    /// The files and folders whose names it was given meanwhile.
+    names: BTreeSet<PathBuf>,
     /// The test is over.
     is_free: bool,
 }
@@ -67,6 +69,16 @@ impl SlowDisk {
     pub fn has(&self, copy: &Path, length: u64) {
         let mut state = self.state.lock().unwrap();
         state.copies.insert(copy.to_owned(), length);
+    }
+
+    pub fn has_names_in(&self, folder: &Path) {
+        let files = fs::read_dir(folder).unwrap();
+        let names = files.map(|file| file.unwrap().path());
+        self.state.lock().unwrap().names.extend(names);
+    }
+
+    fn has_name_of(&self, path: &Path) -> bool {
+        self.state.lock().unwrap().names.contains(path)
     }
 
     fn length_of(&self, copy: &Path) -> u64 {
@@ -872,7 +884,10 @@ fn a_cut_costs_a_recording_only_its_end() {
             player.wait(ticks);
         }
         player.stop();
+        let unfinished = player.rig.song().join("unfinished");
+        assert!(player.disk.has_name_of(&unfinished), "{what:?}");
         for path in files {
+            assert!(player.disk.has_name_of(&path), "{path:?}");
             let synced = player.disk.length_of(&path);
             let file = File::options().write(true).open(path).unwrap();
             file.set_len(synced).unwrap();
@@ -1021,6 +1036,26 @@ fn the_others_get_a_take_from_somebody_who_leaves_right_after_it() {
     }
 }
 
+/// It has everything that waits, but not a take that the disk does not have yet.
+#[test]
+fn a_new_connection_does_not_send_a_take_that_waits_for_the_disk() {
+    let mut player = Player::new(What::Notes, How::Straight);
+    let (_server, mut partner) = share(&mut player);
+    player.rig.record().unwrap();
+    player.perform(2);
+    player.stop();
+    let take = music(player.rig.project());
+    let session = &mut *player.rig;
+    session.sharing.connect(&mut session.core);
+    player.until("it is connected again", |s| {
+        s.sharing().status == SharingStatus::Connected
+    });
+    let before = player.before.clone();
+    stays(&mut player, &mut partner, &before);
+    player.answer(true);
+    send_to(&mut player, &mut partner, &take);
+}
+
 /// The disk was so slow that the others have the take, and then the power went. So it is offered,
 /// and the server sends it back.
 #[test]
@@ -1074,7 +1109,83 @@ fn a_new_song_keeps_its_temporary_files_until_the_disk_has_it() {
         assert_eq!(temporary.exists(), !is_done);
         assert_eq!(rig.notices().len(), notices, "{:?}", rig.notices());
         if !is_done {
-            fs::remove_dir_all(temporary).unwrap();
+            // That is what Moss has asked for.
+            disk.answer(false);
+            assert!(rig.save().is_err());
+            assert!(temporary.exists());
+            disk.answer(true);
+            rig.save().unwrap();
+            assert!(!temporary.exists());
         }
     }
+}
+
+/// The model hears of it, too, as from a real disk.
+fn refuse(player: &mut Player) {
+    player.answer(false);
+    player.rig.editor().folder().unwrap().doubt_the_disk();
+}
+
+/// The system can throw away what the disk has refused. Then nothing can write the end of the
+/// log again, and what comes after it is lost with the next start. But all of it is still open
+/// here, so Moss says how to keep it.
+#[test]
+fn a_song_that_the_disk_has_damaged_can_be_kept_with_save_as() {
+    let mut player = Player::new(What::Notes, How::Straight);
+    player.record();
+    player.stop();
+    refuse(&mut player);
+    assert_eq!(told(&player.rig), [REFUSED]);
+    let log = player.rig.song().join("changes.log");
+    let mut damaged = fs::read(&log).unwrap();
+    damaged[player.on_disk as usize..].fill(0);
+    let mut file = File::options().write(true).open(&log).unwrap();
+    file.write_all(&damaged).unwrap();
+    for _ in 0..2 {
+        // This one is written behind the damage.
+        player.record();
+        player.stop();
+        player.answer(true);
+    }
+    let told = told(&player.rig);
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert!(told[1].contains("Use Save As to keep it"), "{told:?}");
+    assert_eq!(copies(&player.rig).len(), 3);
+    let error = player.rig.save().unwrap_err().to_string();
+    assert!(error.contains("Use Save As to keep it"), "{error}");
+
+    let takes = music(player.rig.project());
+    let copy = player.rig.folder().join("Copy.moss");
+    (0..2).for_each(|_| player.disk.answer(true));
+    player.rig.save_as(&copy).unwrap();
+    player.rig.save().unwrap();
+    assert_eq!(music(player.rig.project()), takes);
+    let old = player.rig.song();
+    player.rig.open_song(&copy);
+    assert_eq!(music(player.rig.project()), takes);
+    assert!(player.rig.interrupted_recordings().is_empty());
+    // Whoever only closes it still finds the takes in the old one.
+    let (old, repaired) = Session::open(&old, player.rig.setup()).unwrap();
+    assert!(repaired.is_some());
+    assert_eq!(music(old.project()), player.before);
+    assert_eq!(old.interrupted_recordings().len(), 3);
+}
+
+/// It asks the disk once more, and then the window can go.
+#[test]
+fn a_song_that_the_disk_has_damaged_still_closes() {
+    let mut player = Player::new(What::Notes, How::Straight);
+    player.record();
+    player.stop();
+    refuse(&mut player);
+    let log = player.rig.song().join("changes.log");
+    let file = File::options().write(true).open(&log).unwrap();
+    file.set_len(player.on_disk).unwrap();
+    player.disk.answer(true);
+    let other = player.rig.folder().join("Other.moss");
+    let other = Session::create(&other, player.rig.setup()).unwrap();
+    let damaged = std::mem::replace(&mut *player.rig, other);
+    assert!(damaged.close().is_err());
+    player.rig.open();
+    assert_eq!(player.rig.interrupted_recordings().len(), 1);
 }

@@ -5,6 +5,7 @@ use std::path::Path;
 
 use super::project_folder::Scratch;
 use super::*;
+use crate::project::id::RecordingId;
 use crate::{ControlKind, EditError, Landed, NewControl, NewMidiTake, UndoScope};
 
 const WHEEL: ControlKind = ControlKind::Controller(1);
@@ -43,6 +44,7 @@ fn a_safety_copy_is_known_by_what_it_has_become() {
             Ok(clip)
         })
         .unwrap();
+    let record = e.last_outgoing().unwrap();
     let audio = Some(Landed {
         file: Some(hash(7)),
     });
@@ -69,6 +71,38 @@ fn a_safety_copy_is_known_by_what_it_has_become() {
     expect(&e, NOTES, audio);
     e.undo(UndoScope::Edits).unwrap();
     expect(&e, None, None);
+    // Go Back to Here on the recording also brings it back.
+    e.go_back_to(record).unwrap();
+    assert!(e.project().clip(clip).is_some());
+    expect(&e, NOTES, audio);
+    let mut e = reopen(e);
+    expect(&e, NOTES, audio);
+    e.undo(UndoScope::Edits).unwrap();
+    expect(&e, None, None);
+}
+
+/// Nobody records so much between two starts. But if somebody did, the next take would only be
+/// like any other edit: it is in the song, and its safety copy could be offered once more.
+#[test]
+fn a_take_lands_even_when_no_number_is_left_for_it() {
+    let mut e = editor(0);
+    let keys = e.synth_track("Serum");
+    e.objects = 0xfff0 << 48;
+    let land =
+        |e: &mut Editor| e.land_as(Some(take("1.notes")), |e| e.add_midi_clip(keys, 0, BAR, ""));
+    while RecordingId::of(take("1.notes"))
+        .sessions(e.objects)
+        .is_some()
+    {
+        e.land(land).unwrap();
+    }
+    let count = e.project().clips().count();
+    let last = e.objects;
+    for more in 1..=2 {
+        e.land(land).unwrap();
+        assert_eq!(e.project().clips().count(), count + more);
+    }
+    assert_eq!(e.objects, last);
 }
 
 #[test]

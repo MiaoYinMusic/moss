@@ -4,7 +4,7 @@
 
 mod support;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use moss_media_files::{Sound, Store};
@@ -3093,6 +3093,41 @@ fn instruments_and_audio_inputs_can_be_armed_independently() {
     rig.select_track(Some(track));
     rig.record().unwrap();
     assert_eq!(rig.recording()[0].track, track);
+}
+
+/// As long as this lives, no file gets its name in this folder of a project.
+#[cfg(unix)]
+fn hold(files: &Path) -> std::fs::File {
+    let folder = std::fs::File::open(files).unwrap();
+    folder.lock().unwrap();
+    folder
+}
+
+#[cfg(windows)]
+fn hold(files: &Path) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut options = std::fs::File::options();
+    options.write(true).create(true).share_mode(0);
+    options.open(files.join(".moss-lock")).unwrap()
+}
+
+/// The disk can need more than a second for the file of a voice.
+#[test]
+fn closing_right_after_stop_waits_for_a_slow_disk() {
+    let mut singer = Singer::new();
+    singer.rig.record().unwrap();
+    singer.listen(BAR_TIME + BEAT_TIME);
+    let files = hold(&singer.rig.song().join("files"));
+    let disk = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(2));
+        drop(files);
+    });
+    singer.rig.stop();
+    singer.rig.close();
+    disk.join().unwrap();
+    singer.rig.open();
+    assert_eq!(singer.clips().len(), 1);
+    assert!(singer.rig.interrupted_recordings().is_empty());
 }
 
 #[test]

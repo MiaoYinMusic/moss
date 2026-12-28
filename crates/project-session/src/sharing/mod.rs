@@ -283,7 +283,7 @@ impl Sharing {
     // ---- the connection -----------------------------------------------------
 
     /// Makes a new client. It gets everything that is waiting.
-    fn connect(&mut self, core: &mut Core) {
+    pub fn connect(&mut self, core: &mut Core) {
         self.disconnect(core);
         // Moss 0.2.10 does not see them, and can have shared the song.
         if let Err(error) = check_alternatives(&core.editor) {
