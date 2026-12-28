@@ -247,7 +247,9 @@ class Player:
         for state in self.states():
             if text in state:
                 return state
-        raise AssertionError(f"{self.name} never showed {text!r}. Check state.txt")
+        # Not the song, but for example why the window is not connected.
+        local = state.partition("\ntransport ")[2]
+        raise AssertionError(f"{self.name} never showed {text!r}, but this:\ntransport {local}")
 
     def files(self, count=1):
         """Wait until the sounds of all regions are here, which are at least so many."""
