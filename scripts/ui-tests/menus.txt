@@ -1,18 +1,19 @@
 # scripts/ui-tests/run-one-window.sh target/menus scripts/ui-tests/menus.txt --demo --clips 8
-# F10 opens the menus that Linux has in the window. A Mac does nothing with it.
+# F10 opens the menus that Linux has in the window. scripts/test-all.sh leaves this out on a Mac.
 window main
 size 1440,900
 wait-idle
 shot closed.png
 key f10
 key right
-wait-idle
+wait-for #menu-item "Save As…"
 shot file.png
 key right
-wait-idle
+wait-for #menu-item "Undo"
+wait-gone #menu-item "Save As…"
 shot edit.png
 key escape
-wait-idle
+wait-gone #menu-item
 # The song has its keys again.
 key space
 wait-state "playing true"
