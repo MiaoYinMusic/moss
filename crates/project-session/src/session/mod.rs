@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use moss_audio_engine::{Engine, EngineOptions, Meters, OutputInfo, Plan};
-use moss_media_files::Store;
+use moss_media_files::{MediaError, Store};
 use moss_project_model::{
     Clip, ClipId, Device, Dirty, EditConflict, EditError, Editor, Field, FileHash, HistoryEntry,
     InputChannels, Outcome, Project, SlotId, TICKS_PER_WHOLE, Ticks, TrackId, TrackKind, UndoScope,
@@ -22,7 +22,8 @@ use crate::recording::Recording;
 use crate::sharing::Sharing;
 use crate::sounds::{Analysis, News, Sounds, Surroundings, freeze};
 use crate::state::{
-    Changed, Core, FinishedRecording, Mix, Output, Preferences, Setup, TrackState, key_of,
+    Changed, Core, FinishedRecording, Mix, Output, Preferences, Setup, TrackState, file_hash,
+    key_of,
 };
 use crate::voice_chat::Call;
 use crate::{FavoritesFile, SAMPLE_RATE, SessionError, Transport};
@@ -405,10 +406,16 @@ impl Session {
         self.save_as_confirmed(path, true)
     }
 
-    /// Waits until the disk has the song, and after its first save also the names of its audio
-    /// files. Then those of before go.
+    /// Waits until the disk has the song. After its first save, that includes the audio files of
+    /// before, with their names. Then those of before go.
     fn flush_song(&mut self) -> Result<(), SessionError> {
         let failed = |error| SessionError::Io("The project could not be saved", error);
+        if let Some(temporary) = self.saved_from.clone() {
+            self.copy_missing(&temporary).map_err(|error| match error {
+                MediaError::Io(error) => failed(error),
+                error => error.into(),
+            })?;
+        }
         let Some(folder) = self.core.editor.folder_mut() else {
             return Ok(());
         };
@@ -421,6 +428,21 @@ impl Session {
         folder.flush().map_err(failed)?;
         if let Some(temporary) = self.saved_from.take() {
             remove_temporary(&temporary);
+        }
+        Ok(())
+    }
+
+    /// The editor knows only the files of a folder of its own.
+    fn copy_missing(&mut self, from: &Path) -> Result<(), MediaError> {
+        let from = Store::open(from)?;
+        for file in from.list()? {
+            if !self.core.store.contains(&file)
+                && let Some(path) = from.path(&file)
+            {
+                self.core.store.put_file(path)?;
+                // What needs it can have looked for it already.
+                self.recording.written.push(file_hash(file));
+            }
         }
         Ok(())
     }
@@ -455,22 +477,15 @@ impl Session {
                  copied: {error}."
             ));
         }
-        if let Some(temporary) = self.core.temporary.take() {
-            // The editor knows only the files of a folder of its own.
-            for file in self.core.store.list()? {
-                if let Some(path) = self.core.store.path(&file) {
-                    store.put_file(path)?;
-                }
-            }
-            self.saved_from = Some(temporary);
-            if self.flush_song().is_err() {
-                self.core.notice(
-                    "The disk did not confirm the new project. Check the disk, and then save the \
-                     project again.",
-                );
-            }
-        }
         self.core.store = store;
+        // The first save can have failed, too.
+        self.saved_from = self.core.temporary.take().or(self.saved_from.take());
+        if self.saved_from.is_some() && self.flush_song().is_err() {
+            self.core.notice(
+                "The disk did not confirm the new project. Check the disk, and then save the \
+                 project again.",
+            );
+        }
         self.recording.project_moved(&self.core);
         // Of a project that was on no disk, they are only here.
         if let Err(error) = self.core.remember_inputs() {
