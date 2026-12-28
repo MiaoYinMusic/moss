@@ -289,6 +289,28 @@ pub static KNOBS: [Parameter; 410] = {
     all
 };
 
+/// Where each knob is in [`KNOBS`], counted by id from the first one.
+static PLACES: [u16; (KNOBS[KNOBS.len() - 1].id - KNOBS[0].id) as usize + 1] = {
+    let mut places = [u16::MAX; _];
+    let mut i = 0;
+    while i < KNOBS.len() {
+        places[(KNOBS[i].id - KNOBS[0].id) as usize] = i as u16;
+        i += 1;
+    }
+    places
+};
+
+/// The value of each knob in its plain unit, for the audio thread.
+pub struct Values(pub [f64; KNOBS.len()]);
+
+impl Values {
+    /// Only for an id that is in [`KNOBS`].
+    #[inline(always)]
+    pub fn of(&self, id: u16) -> f64 {
+        self.0[usize::from(PLACES[usize::from(id - KNOBS[0].id)])]
+    }
+}
+
 /// What can move a knob. There is room for 32.
 pub const SOURCES: [&str; 17] = [
     "Env 1",

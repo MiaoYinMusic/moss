@@ -26,6 +26,7 @@ pub struct Controls(Arc<[Manual]>);
 
 impl Controls {
     pub fn set(&self, id: u16, value: f64) {
+        wave::prepare(id, value);
         if let Some(k) = self.0.iter().find(|k| k.param.id == id) {
             k.set(value);
         }
@@ -118,11 +119,12 @@ fn balance([l, r]: Frame, pan: f64) -> Frame {
 
 fn plain(p: &Parameter, value: f32) -> f64 {
     let t = f64::from(value).clamp(0., 1.);
-    // Time and cutoff laws have midpoint ratios of 32 and 16 respectively.
     if let Kind::Range { min, mid, max, .. } = p.kind
         && mid != (min + max) * 0.5
     {
-        let power = if p.id == 2001 { 8. } else { 10. };
+        // A power of two in all instruments, such as 32 for times and 16 for a cutoff.
+        let ratio = ((max - mid) / (mid - min)).round() as u32;
+        let power = f64::from(2 * ratio.ilog2());
         return p.clamp(min + (max - min) * (octaves(t * power) - 1.) / (octaves(power) - 1.));
     }
     p.from_unit(t)

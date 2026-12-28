@@ -1,7 +1,8 @@
 //! What all parts of a step share.
 
-/// Samples at twice the rate of the song in a step of 32 frames.
-pub const STEP: usize = 64;
+pub const FRAMES: usize = 32;
+/// Samples in a step, at twice the rate of the song.
+pub const STEP: usize = 2 * FRAMES;
 
 pub type Lane = [f32; STEP];
 
