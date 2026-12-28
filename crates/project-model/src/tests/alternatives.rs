@@ -867,6 +867,36 @@ fn cut_off(scratch: &Scratch) -> (Band, TrackId, ClipId) {
     (band, track, region)
 }
 
+/// Another version of Moss has left somebody in “Slow”, where an edit of theirs has crossed one of
+/// the other's. What Moss does about that at the next start is no work of theirs, so the song can
+/// still be shared from Main.
+#[test]
+fn what_moss_settles_in_an_alternative_does_not_come_only_from_here() {
+    let scratch = Scratch::new("alternative-settled-by-moss");
+    let (mut crossed, _, _) = cut_off(&scratch);
+    crossed.sync(1);
+    crossed.sync(0);
+    let slow = crossed.editors[1].new_alternative("Slow").unwrap();
+    crossed.sync_all_in_main();
+    let anna = (crossed.editors.remove(0), slow, Outcome::Recovered);
+
+    let scratch = Scratch::new("alternative-taken-back-by-moss");
+    let (mut crossed, slow) = joined(&scratch);
+    crossed.sync(1);
+    let ben = (crossed.editors.remove(1), slow, Outcome::TakenBack);
+    for (mut e, slow, outcome) in [anna, ben] {
+        e.open_alternative(slow).unwrap();
+        let (mut e, _) = reopen(e, 1);
+        assert_eq!((e.alternative(), e.unsent().count()), (slow, 0));
+        assert_eq!(outcomes(&mut e), [outcome]);
+        assert!(e.unsent().count() > 0);
+        for id in [slow, ChangeId::MAIN] {
+            e.open_alternative(id).unwrap();
+            assert!(!e.has_own_alternatives());
+        }
+    }
+}
+
 /// Does something that nobody else gets, because it is too large.
 fn alone(e: &mut Editor, track: TrackId) {
     let name = "x".repeat(4 * 1024 * 1024);
