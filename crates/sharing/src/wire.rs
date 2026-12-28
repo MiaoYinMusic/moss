@@ -323,7 +323,19 @@ pub fn read<T: DeserializeOwned>(
 ) -> io::Result<T> {
     let deadline = deadline.into();
     let mut length = [0; 4];
-    read_exact(socket, &mut length, deadline.until(0))?;
+    let (first, rest) = length.split_at_mut(1);
+    let until = deadline.until(0);
+    // One read waits for `SILENCE` at most. A server may need longer for a new project.
+    while let Err(e) = read_exact(socket, first, until) {
+        let waited = matches!(
+            e.kind(),
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+        );
+        if !waited || remaining(until).is_err() {
+            return Err(e);
+        }
+    }
+    read_exact(socket, rest, until)?;
     let size = u32::from_be_bytes(length) as usize;
     if size == 0 || size > limit {
         return Err(invalid("Invalid message size."));
