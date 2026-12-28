@@ -53,7 +53,7 @@ pub use edit::{
     PitchTarget, QuantizeOptions, RegionAutomation, Retimed, Retiming, SavedMidiTake, Standing,
     Step, Stroke, begins_behind, passed_controls,
 };
-pub use editor::{Clock, EditError, Editor, ReadAlternative};
+pub use editor::{Clock, EditError, Editor, Landed, ReadAlternative};
 pub use history::{HistoryEntry, HistoryObject, HistoryWrites, LeftOut, StepAction, UndoScope};
 pub use playback::freeze_key::{FreezeKey, LONGEST_TAIL_SECONDS};
 pub use playback::instrument_renders::{Fit, RenderJob};
@@ -84,7 +84,7 @@ pub use project::{
     MIN_VOLUME_DB, Note, Person, Project, Recording, RenderFingerprint, Slot, Source, SourceKind,
     TempoPoint, Track, Version,
 };
-pub use project_folder::{FolderError, Glance, InputChannels, Local, ProjectFolder};
+pub use project_folder::{Flush, FolderError, Glance, InputChannels, Local, ProjectFolder};
 pub use template::{Snapshot, bring_back};
 pub use time::bars::{Bar, Bars, Beat};
 pub use time::chord::{Chord, ChordKind, ChordSpan, Extension, Extensions};

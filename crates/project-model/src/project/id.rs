@@ -1,9 +1,11 @@
 //! Identities. Nothing outside this crate refers to anything by position.
 
 use std::fmt;
+use std::path::Path;
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use ulid::Ulid;
 
 /// Identity of anything in a project.
@@ -136,9 +138,49 @@ impl fmt::Debug for ObjectId {
 }
 
 /// Random bits for a session number. Zero and the largest six numbers have a
-/// meaning of their own.
+/// meaning of their own. It is in the middle half of all numbers: there is room above, see
+/// [`RecordingId::sessions`], and those of 0.2.13, which can be anywhere, are as often greater
+/// as smaller.
 pub(crate) fn random_session() -> u64 {
-    (Ulid::generate().random() as u64).clamp(1, ObjectId::SAME_EDITS - 1)
+    (Ulid::generate().random() as u64 >> 1) + (1 << 62)
+}
+
+/// A recording, by the name of its safety copy. Everything that it creates in a project has
+/// these bits in its session. So whoever finds the copy after a power cut can tell whether the
+/// recording is in the project already: both are in the same record of the log.
+#[derive(Clone, Copy)]
+pub(crate) struct RecordingId(u64);
+
+impl RecordingId {
+    const BITS: u32 = 48;
+    const MASK: u64 = (1 << Self::BITS) - 1;
+
+    pub fn of(safety_copy: &Path) -> Self {
+        let name = safety_copy.file_name().unwrap_or_default();
+        let hash = Sha256::digest(name.as_encoded_bytes());
+        let bits = hash
+            .iter()
+            .take(8)
+            .fold(0, |bits, byte| bits << 8 | u64::from(*byte));
+        Self(bits & Self::MASK)
+    }
+
+    pub fn has_created(self, id: ObjectId) -> bool {
+        id.session & Self::MASK == self.0
+    }
+
+    /// The session of the objects that it creates, and that of those after it. Both are greater
+    /// than `now`, because of two controllers at the same tick the greater id counts. `is_used`
+    /// tells whether the song has objects of a session already: the same recording can come once
+    /// more after an undo. `None` after some 8,000 recordings in one session.
+    pub fn sessions(self, now: u64, is_used: impl Fn(u64) -> bool) -> Option<[u64; 2]> {
+        let session = |count, bits| count << Self::BITS | bits & Self::MASK;
+        // All ones are for the ids that have a meaning of their own.
+        let last = (u64::MAX >> Self::BITS) - 2;
+        let mut counts = (now >> Self::BITS) + 1..=last;
+        let count = counts.find(|count| !is_used(session(*count, self.0)))?;
+        Some([session(count, self.0), session(count + 1, now)])
+    }
 }
 
 macro_rules! entity_id {
@@ -418,6 +460,20 @@ mod tests {
         assert_eq!(folder.raw(), 0xffff_ffff_ffff_fffe_898f_7e1c_e696_4921);
         assert_eq!(audio.raw(), 0xffff_ffff_ffff_fffd_898f_7e1c_e696_4921);
         assert_eq!(notes.raw(), 0xffff_ffff_ffff_fffd_7376_af69_c8ac_d6df);
+    }
+
+    /// Up to 0.2.13, sessions had any number. What is recorded over an old song wins at the same
+    /// tick as often as before.
+    #[test]
+    fn a_new_session_is_in_the_middle_of_the_old_ones_and_has_room() {
+        let middle = 1 << 62..3 << 62;
+        assert!((0..1000).all(|_| middle.contains(&random_session())));
+        let mut session = middle.end - 1;
+        for _ in 0..8_000 {
+            let [own, after] = RecordingId(7).sessions(session, |_| false).unwrap();
+            assert!(session < own && own < after);
+            session = after;
+        }
     }
 
     #[test]
