@@ -361,6 +361,7 @@ fn length_in(song: &Path) -> u64 {
 
 const REFUSED: &str =
     "The disk did not confirm the last recording. Moss tries again. Check the disk.";
+const LOST: &str = "Use Save As to keep it";
 
 /// What Moss has told the person. Where it cannot read audio files yet, it says that of each of
 /// them, which is not about the disk.
@@ -735,7 +736,9 @@ fn a_copy_that_is_found_stays_until_the_log_is_written_again() {
     session.recording.open(&mut session.core);
     player.answer(true);
     assert_eq!(copies(&player.rig).len(), 1);
-    assert_eq!(told(&player.rig), [REFUSED]);
+    let told = told(&player.rig);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains(LOST), "{told:?}");
     put(end);
     player.rig.advance(Duration::from_secs(11));
     player.rig.tick();
@@ -1149,10 +1152,10 @@ fn a_song_that_the_disk_has_damaged_can_be_kept_with_save_as() {
     }
     let told = told(&player.rig);
     assert_eq!(told.len(), 2, "{told:?}");
-    assert!(told[1].contains("Use Save As to keep it"), "{told:?}");
+    assert!(told[1].contains(LOST), "{told:?}");
     assert_eq!(copies(&player.rig).len(), 3);
     let error = player.rig.save().unwrap_err().to_string();
-    assert!(error.contains("Use Save As to keep it"), "{error}");
+    assert!(error.contains(LOST), "{error}");
 
     let takes = music(player.rig.project());
     let copy = player.rig.folder().join("Copy.moss");

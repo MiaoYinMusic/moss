@@ -864,7 +864,10 @@ impl Editor {
     pub fn save(&mut self) -> Result<(), EditError> {
         self.edit(ChangeKind::Save, "Save", |_| Ok(()))?;
         match &mut self.folder {
-            Some(folder) => folder.flush().map_err(EditError::Disk),
+            Some(folder) => folder.flush().map_err(|error| match folder.has_lost() {
+                true => EditError::Unreadable(error),
+                false => EditError::Disk(error),
+            }),
             None => Ok(()),
         }
     }

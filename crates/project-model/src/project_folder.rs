@@ -61,6 +61,8 @@ struct Disk {
     /// How much it was asked for. If that is more, a flush may have failed. Then the system can
     /// have thrown away what it had not written, and the next flush says nothing about that.
     asked: u64,
+    /// What it has not confirmed cannot be read either, so nobody can write it again.
+    has_lost: bool,
     /// Of a new project: the folder and, except on macOS, the one around it, until their names
     /// are on the disk.
     folders: Vec<File>,
@@ -79,6 +81,7 @@ impl Disk {
             log: own,
             confirmed: 0,
             asked: 0,
+            has_lost: false,
             folders: Vec::new(),
         })))
     }
@@ -101,6 +104,7 @@ impl Disk {
 
     /// Writes what the disk has not confirmed once more, at the same place.
     fn write_again(&mut self, until: u64) -> io::Result<()> {
+        self.has_lost = true;
         let mut end = vec![0; until.saturating_sub(self.confirmed) as usize];
         self.log.seek(SeekFrom::Start(self.confirmed))?;
         self.log.read_exact(&mut end)?;
@@ -111,6 +115,7 @@ impl Disk {
         if !rest.is_empty() {
             return Err(io::ErrorKind::InvalidData.into());
         }
+        self.has_lost = false;
         self.log.seek(SeekFrom::Start(self.confirmed))?;
         self.log.write_all(&end)
     }
@@ -773,12 +778,19 @@ impl ProjectFolder {
         self.flush_later().run()
     }
 
-    /// The same for everything until now, on whatever thread runs it.
+    /// The same for everything until now, on whatever thread runs it. Plan the next one when this
+    /// one has ended: an older one knows nothing of what a newer one may have lost.
     pub fn flush_later(&self) -> Flush {
         Flush {
             disk: self.disk.clone(),
             until: self.log_length,
         }
+    }
+
+    /// After a flush that has failed: whether the disk has lost what it refused. Then no other
+    /// flush can help, but the project that is open is still whole.
+    pub fn has_lost(&self) -> bool {
+        lock_disk(&self.disk).has_lost
     }
 
     /// Whoever had the project open before may have asked the disk and been refused. So the

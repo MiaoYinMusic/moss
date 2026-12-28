@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use moss_audio_engine::host_time_from_nanos;
 use moss_media_files::{MediaError, Store};
-use moss_project_model::{ChangeId, FileHash, Flush, project_file};
+use moss_project_model::{ChangeId, EditError, FileHash, Flush, ProjectFolder, project_file};
 
 use super::audio_take;
 use crate::SessionError;
@@ -51,6 +51,8 @@ pub(super) struct SafetyCopies {
     again_at: Option<u64>,
     /// How often the disk has refused since it last did what it was told.
     refusals: u32,
+    /// The person knows that only Save As helps.
+    has_told_loss: bool,
     /// The files of the recording that runs are new, so their names may not be on the disk.
     are_new: bool,
     /// Asks the disk for these files.
@@ -174,6 +176,7 @@ impl SafetyCopies {
         self.landed.clear();
         self.again_at = None;
         self.refusals = 0;
+        self.has_told_loss = false;
     }
 
     /// What the others should not get yet, nor anything after it: if the power goes now, the take
@@ -249,7 +252,11 @@ impl SafetyCopies {
                 // The longest one is eleven hours.
                 let pause = AGAIN_NANOS << self.refusals.min(12);
                 self.again_at = Some(core.engine.host_time() + host_time_from_nanos(pause));
-                if self.refusals == 0 {
+                let has_lost = core.editor.folder().is_some_and(ProjectFolder::has_lost);
+                if has_lost && !std::mem::replace(&mut self.has_told_loss, true) {
+                    let lost = EditError::Unreadable(io::ErrorKind::InvalidData.into());
+                    core.notice(SessionError::from(lost).to_string());
+                } else if self.refusals == 0 {
                     core.notice(
                         "The disk did not confirm the last recording. Moss tries again. Check \
                          the disk.",
