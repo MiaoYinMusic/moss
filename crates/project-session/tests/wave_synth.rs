@@ -103,6 +103,28 @@ fn an_unknown_id_is_told() {
     });
 }
 
+/// Songs can have such numbers from long ago, and these devices have never minded them.
+#[test]
+fn an_unknown_id_of_an_older_device_changes_nothing() {
+    let mut rig = Rig::new("Anna");
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Bass", None))
+        .unwrap();
+    let slot = rig.insert_instrument(track, Instrument::Synth).unwrap();
+    play_notes(&mut rig, track, 0, BAR);
+    until_all_play(&mut rig, track);
+    let before = listen(&mut rig, 1);
+    rig.edit(|e| {
+        e.turn_knobs(slot, &[(302, Some(5.0))])?;
+        e.add_points(Automated::Knob(slot, 305), &[(0, 0.5)])
+            .map(drop)
+    })
+    .unwrap();
+    rig.tick();
+    assert_eq!(rig.slot_state(slot).status, SlotStatus::Ready);
+    assert!(peak(&before) > 0.02 && listen(&mut rig, 1) == before);
+}
+
 #[test]
 fn a_curve_that_is_switched_off_is_not_told() {
     let mut rig = Rig::new("Anna");
