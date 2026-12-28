@@ -413,6 +413,27 @@ fn a_deletion_while_the_question_is_open_explains_why_it_closed(cx: &mut TestApp
     assert_eq!(r.notice_text(), "This track has been deleted.");
 }
 
+/// Enter chooses Cut in the menus of the window, stays down and repeats.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn a_key_for_the_menus_does_not_answer_the_question(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.cx.update(|_, cx| {
+        let menus = crate::commands::app_menus(&[], &[], &[], None, Default::default());
+        cx.set_menus(menus);
+    });
+    r.ride();
+    // Moss, File, Edit: Undo, Undo History, Cut.
+    r.cx.simulate_keystrokes("f10 right right down down enter");
+    assert!(r.asks());
+    r.cx.simulate_keystrokes("enter enter");
+    assert!(r.asks());
+    r.cx.simulate_keystrokes("f10 escape");
+    assert!(r.asks());
+    r.cx.simulate_keystrokes("enter");
+    assert!(!r.asks());
+}
+
 #[gpui::test]
 fn declining_at_cut_leaves_the_ride_out_of_every_paste(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);

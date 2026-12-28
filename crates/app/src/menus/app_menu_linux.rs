@@ -4,6 +4,7 @@
 //! menus that a Mac shows at the top of the screen.
 
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 use gpui::{
     Action, AnchoredPositionMode, AnyElement, App, Bounds, Context, Div, Entity, FocusHandle,
@@ -70,6 +71,8 @@ impl RenderOnce for Above {
 }
 
 const STRIP_KEY: &str = "app-menu-strip";
+/// It opens the menu bar in GNOME and KDE applications.
+const MENU_KEY: &str = "f10";
 
 fn bind_menu_keys(cx: &mut App) {
     struct Bound;
@@ -80,8 +83,7 @@ fn bind_menu_keys(cx: &mut App) {
     cx.set_global(Bound);
     let open = Some(MENU_OPEN);
     cx.bind_keys([
-        // The key that opens the menu bar in GNOME and KDE applications.
-        KeyBinding::new("f10", ToggleMenus, None),
+        KeyBinding::new(MENU_KEY, ToggleMenus, None),
         KeyBinding::new("left", PreviousMenu, open),
         KeyBinding::new("right", NextMenu, open),
         KeyBinding::new("up", PreviousItem, open),
@@ -92,13 +94,65 @@ fn bind_menu_keys(cx: &mut App) {
     cx.intercept_keystrokes(only_menu_keys).detach();
 }
 
+/// What the strip knows of the keys in all windows.
+#[derive(Default)]
+struct Keys {
+    /// The key that has opened or closed a menu, while it stays down, and when it last came. It
+    /// repeats, and what has the keys by then must not get it: Enter is also Go to Beginning.
+    still_down: Option<(String, Instant)>,
+    /// The key that goes down now is for the strip alone.
+    has_taken: bool,
+}
+impl gpui::Global for Keys {}
+
+impl Keys {
+    /// Longer than the wait before the first repeat. A window without a strip does not tell when
+    /// the key comes up, so after this pause it counts as a new press.
+    const PAUSE: Duration = Duration::from_secs(1);
+
+    /// This key opens or closes a menu.
+    fn begin(key: &str, cx: &mut App) {
+        let now = cx.background_executor().now();
+        cx.default_global::<Self>().still_down = Some((key.to_owned(), now));
+    }
+
+    /// Whether this press is a repeat. X11 does not say so itself. Only the last key repeats, so
+    /// another one ends it.
+    fn repeats(&mut self, key: &str, now: Instant) -> bool {
+        let last = self.still_down.take();
+        self.still_down = last
+            .filter(|(last, seen)| last == key && now.duration_since(*seen) < Self::PAUSE)
+            .map(|(last, _)| (last, now));
+        self.still_down.is_some()
+    }
+
+    /// Whether it was this key that came up.
+    fn end(key: &str, cx: &mut App) -> bool {
+        let still_down = &mut cx.default_global::<Self>().still_down;
+        still_down.take_if(|(last, _)| last == key).is_some()
+    }
+}
+
+/// Whether the key that goes down is for the strip alone. GPUI asks the first who listens on the
+/// way to what has the keys even then, so that one has to know.
+pub fn has_taken_key(cx: &App) -> bool {
+    cx.try_global::<Keys>().is_some_and(|keys| keys.has_taken)
+}
+
 /// While a menu is open, a key runs nothing but the menu. The bindings of what
 /// has the keys, such as Undo in a text field or the keys a field takes while
 /// an input method composes, are deeper than those of the menu on the root and
-/// would win, so the key of the menu is run here and goes no further.
+/// would win, so the key of the menu is run here and goes no further. Neither
+/// does the one that has opened or closed a menu, until it comes up.
 fn only_menu_keys(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
     let stack = &event.context_stack;
-    if !stack.iter().any(|context| context.contains(MENU_OPEN)) {
+    let is_open = stack.iter().any(|context| context.contains(MENU_OPEN));
+    let key = &event.keystroke.key;
+    let now = cx.background_executor().now();
+    let keys = cx.default_global::<Keys>();
+    let is_repeat = keys.repeats(key, now);
+    keys.has_taken = is_open || is_repeat;
+    if !keys.has_taken {
         return;
     }
     let keymap = cx.key_bindings();
@@ -106,10 +160,14 @@ fn only_menu_keys(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
         (keymap.borrow()).bindings_for_input(std::slice::from_ref(&event.keystroke), stack);
     let menu_action = bindings
         .iter()
+        .filter(|_| !is_repeat)
         .find(|binding| binding.action().name().starts_with("app_menu::"))
         .map(|binding| binding.action().boxed_clone());
     // The context of the menu is only on the way to what has the keys.
     if let (Some(action), Some(focus)) = (menu_action, window.focused(cx)) {
+        if action.partial_eq(&RunItem) || action.partial_eq(&CloseMenu) {
+            Keys::begin(key, cx);
+        }
         focus.dispatch_action(&*action, window, cx);
     }
     cx.stop_propagation();
@@ -143,12 +201,14 @@ fn on<A: Action>(
     move |_, window, cx| strip.update(cx, |strip, cx| run(strip, window, cx))
 }
 
-/// While a menu is open, a key that comes up goes nowhere else in the window.
-/// [`only_menu_keys`] sees only keys that go down.
+/// While a menu is open, a key that comes up goes nowhere else in the window, and
+/// neither does the one that has closed it. [`only_menu_keys`] sees only keys that
+/// go down.
 fn key_up_stays(strip: &Entity<AppMenu>) -> impl Fn(&KeyUpEvent, &mut Window, &mut App) + 'static {
     let strip = strip.clone();
-    move |_, _, cx| {
-        if strip.read(cx).open.is_some() {
+    move |event, _, cx| {
+        let was_for_menu = Keys::end(&event.keystroke.key, cx);
+        if was_for_menu || strip.read(cx).open.is_some() {
             cx.stop_propagation();
         }
     }
@@ -227,6 +287,7 @@ impl AppMenu {
 
     /// F10: opens the first menu with its first row selected, or closes.
     fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        Keys::begin(MENU_KEY, cx);
         if self.open.is_some() {
             self.close(window, cx);
             return;
@@ -875,6 +936,7 @@ mod tests {
     mod in_windows {
         use std::cell::Cell;
         use std::rc::Rc;
+        use std::time::Duration;
 
         use gpui::{
             ClipboardItem, Entity, EntityInputHandler, Focusable, Modifiers, MouseButton, Pixels,
@@ -1082,7 +1144,10 @@ mod tests {
             let away: Point<Pixels> = point(px(900.0), px(500.0));
             type Close = fn(&mut VisualTestContext, Point<Pixels>);
             let ways: [(&str, Close); 4] = [
-                ("Escape", |cx, _| cx.simulate_keystrokes("escape")),
+                ("Escape", |cx, _| {
+                    cx.simulate_keystrokes("escape");
+                    release(cx, "escape");
+                }),
                 ("a click next to it", |cx, at| {
                     cx.simulate_click(at, Modifiers::default());
                 }),
@@ -1227,6 +1292,72 @@ mod tests {
             let transport =
                 r.cx.read(|cx| r.document.read(cx).session().transport().clone());
             assert!(!transport.playing);
+        }
+
+        /// X11 does not say of a press that it is a repeat.
+        fn repeat(cx: &mut VisualTestContext, key: &'static str) {
+            for _ in 0..5 {
+                cx.executor().advance_clock(Duration::from_millis(500));
+                cx.simulate_keystrokes(key);
+            }
+        }
+
+        fn release(cx: &mut VisualTestContext, key: &'static str) {
+            let keystroke = gpui::Keystroke::parse(key).unwrap();
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        }
+
+        #[gpui::test]
+        fn a_key_that_stays_down_after_a_menu_does_nothing_more(cx: &mut TestAppContext) {
+            let r = project(cx);
+            r.document.update(r.cx, |w, cx| {
+                w.with_session(cx, |session| session.seek(480));
+            });
+            r.cx.simulate_keystrokes("f10");
+            repeat(r.cx, "f10");
+            assert!(is_open(r.cx), "F10 opens the menu once");
+            release(r.cx, "f10");
+
+            // Navigate > Forward, as above. Enter alone is Go to Beginning.
+            r.cx.simulate_keystrokes("right right right right down down down down down down enter");
+            let there = playhead(&r);
+            assert!(there > 480.0);
+            repeat(r.cx, "enter");
+            assert_eq!(playhead(&r), there);
+            release(r.cx, "enter");
+            r.cx.simulate_keystrokes("enter");
+            assert_eq!(playhead(&r), 0.0, "a new press of Enter counts");
+
+            // Its key may come up in a window that has no strip.
+            r.cx.simulate_keystrokes(
+                "f10 right right right right down down down down down down enter",
+            );
+            assert_ne!(playhead(&r), 0.0);
+            r.cx.executor().advance_clock(Duration::from_secs(2));
+            r.cx.simulate_keystrokes("enter");
+            assert_eq!(playhead(&r), 0.0);
+        }
+
+        /// Enter closes the notes, so a held one would close what it has just opened.
+        #[gpui::test]
+        fn a_key_that_stays_down_does_nothing_in_a_window_that_the_menu_opened(
+            cx: &mut TestAppContext,
+        ) {
+            let (_parts, cx) = start(cx);
+            let count = cx.windows().len();
+            // Moss: Check for Updates, What's New.
+            cx.simulate_keystrokes("f10 down enter");
+            cx.run_until_parked();
+            assert_eq!(cx.windows().len(), count + 1);
+            let notes = *cx.windows().last().unwrap();
+            for _ in 0..5 {
+                cx.cx.executor().advance_clock(Duration::from_millis(500));
+                cx.cx.simulate_keystrokes(notes, "enter");
+            }
+            assert_eq!(cx.windows().len(), count + 1);
+            cx.cx.executor().advance_clock(Duration::from_secs(2));
+            cx.cx.simulate_keystrokes(notes, "enter");
+            assert_eq!(cx.windows().len(), count);
         }
 
         #[gpui::test]
