@@ -632,6 +632,7 @@ impl Recording {
                 .insert(track, crate::sounds::RecordedAutomation::new(track));
             self.running.notes.push(take);
         }
+        self.copies.begin();
         self.track_changed(core);
         self.punch_in = punch.map(|_| (entry as f64, first_pass));
         let silences = self.records_midi_takes();

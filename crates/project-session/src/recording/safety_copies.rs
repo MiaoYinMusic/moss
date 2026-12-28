@@ -51,7 +51,9 @@ pub(super) struct SafetyCopies {
     again_at: Option<u64>,
     /// How often the disk has refused since it last did what it was told.
     refusals: u32,
-    /// Asks the disk for the files of the recording that runs.
+    /// The files of the recording that runs are new, so their names may not be on the disk.
+    are_new: bool,
+    /// Asks the disk for these files.
     syncing: Option<Task<()>>,
     /// When to do that again, in host time.
     sync_at: u64,
@@ -73,6 +75,11 @@ impl SafetyCopies {
         self.syncing.is_none() && core.engine.host_time() >= self.sync_at
     }
 
+    /// A recording begins, and its files are there.
+    pub fn begin(&mut self) {
+        self.are_new = true;
+    }
+
     /// The recording has ended, so the next [`sync`](Self::sync) does not wait for its second.
     pub fn hurry(&mut self) {
         self.sync_at = 0;
@@ -82,6 +89,9 @@ impl SafetyCopies {
     /// and a power cut takes that. What the disk says does not matter: these are only copies.
     pub fn sync(&mut self, core: &Core, copies: Vec<PathBuf>) {
         self.sync_at = core.engine.host_time() + host_time_from_nanos(PAUSE_NANOS);
+        // A name is in the folder around it, and the first recording has made that folder.
+        let unfinished = core.unfinished_folder().filter(|_| self.are_new);
+        self.are_new = false;
         #[cfg(test)]
         let disk = self.disk.clone();
         let task = Task::start(move |_| {
@@ -94,6 +104,13 @@ impl SafetyCopies {
                     disk.has(copy, length);
                 }
                 drop(synced);
+            }
+            for folder in unfinished.iter().flat_map(|it| it.ancestors().take(2)) {
+                #[cfg(test)]
+                if let Some(disk) = &disk {
+                    disk.has_names_in(folder);
+                }
+                let _ = project_file::sync_folder(folder);
             }
             Ok(())
         });
