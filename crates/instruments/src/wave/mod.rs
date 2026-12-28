@@ -313,17 +313,24 @@ impl AudioProcessor for Player {
                 *value = turned;
             }
         }
-        let mut notes = notes.iter().peekable();
+        let mut notes = notes;
         let mut at = 0;
         while at < left.len() {
-            while let Some(note) = notes.next_if(|note| note.offset as usize <= at) {
-                self.event(note, transport);
+            let now;
+            (now, notes) = notes.split_at(notes.partition_point(|note| note.offset as usize <= at));
+            // What a curve says counts for the notes of the same frame, and comes behind them.
+            for is_knob in [true, false] {
+                for event in now {
+                    if matches!(event.kind, NoteKind::Parameter { .. }) == is_knob {
+                        self.event(event, transport);
+                    }
+                }
             }
             if self.done == STEP {
                 self.done = 0;
                 self.step();
             }
-            let next = (notes.peek()).map_or(left.len(), |note| note.offset as usize);
+            let next = (notes.first()).map_or(left.len(), |note| note.offset as usize);
             let frames = (next.min(left.len()) - at).min((STEP - self.done) / 2);
             let end = at + frames;
             self.render(&mut left[at..end], &mut right[at..end]);

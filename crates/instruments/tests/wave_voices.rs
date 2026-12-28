@@ -331,6 +331,20 @@ fn a_note_between_two_places_draws_the_same_from_every_start() {
     assert!(before != halfway && halfway == after);
 }
 
+/// The engine puts what a curve says behind the notes of the same frame.
+#[test]
+fn a_curve_that_jumps_with_a_note_reaches_it() {
+    for (id, value) in [(4300, 0.5), (4108, 1.), (4112, 0.5), (4113, 0.)] {
+        for frame in [0, 1000] {
+            let sound = |events: &[NoteEvent]| Player::new(&[]).play(4000, events);
+            let (note, knob) = (on(frame, 60), turn(frame, id, value));
+            let there = sound(&[note, knob]);
+            assert!(there == sound(&[knob, note]), "{id} at {frame}");
+            assert!(there != sound(&[note]), "{id}");
+        }
+    }
+}
+
 /// While the song stands still, notes are counted.
 #[test]
 fn a_stopped_song_draws_too() {
