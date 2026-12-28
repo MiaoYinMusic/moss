@@ -1923,11 +1923,11 @@ fn a_look_writes_little() {
     };
     way.part(&mut band);
     let mut written_after = |who: usize, act: &dyn Fn(&mut Editor)| {
+        let path = scratch.project().join("changes.log");
+        let mut start = std::fs::read(&path).unwrap().len();
         act(&mut band.editors[who]);
         band.sync(who);
         band.sync(0);
-        let path = scratch.project().join("changes.log");
-        let mut start = std::fs::read(&path).unwrap().len();
         assert_eq!(band.editors[0].settle_crossings().unwrap(), []);
         let log = std::fs::read(&path).unwrap();
         let kinds = ends_of_records(&log, start).into_iter().map(|end| {
@@ -1937,14 +1937,15 @@ fn a_look_writes_little() {
         });
         kinds.collect::<Vec<_>>()
     };
-    // The server has got something of hers, and nothing has come from anybody else.
-    let rename = |e: &mut Editor| e.rename_track(keys, "Piano").unwrap();
-    assert_eq!(written_after(0, &rename), []);
+    let split = |e: &mut Editor| drop(e.split_clips(&[region], BEAT).unwrap());
+    // First the edit itself and its number.
+    assert_eq!(written_after(1, &split), [0, 1, 7, 3]);
     // Nobody's Moss takes this back.
     let fader = |e: &mut Editor| e.set_volume(keys, -3.0).unwrap();
-    assert_eq!(written_after(1, &fader), [3]);
-    let split = |e: &mut Editor| drop(e.split_clips(&[region], BEAT).unwrap());
-    assert_eq!(written_after(1, &split), [7, 3]);
+    assert_eq!(written_after(1, &fader), [0, 1, 3]);
+    // The server has got something of hers, and nothing has come from anybody else.
+    let rename = |e: &mut Editor| e.rename_track(keys, "Piano").unwrap();
+    assert_eq!(written_after(0, &rename), [0, 1]);
 }
 
 /// A later version may write more behind the list, or other records. They mean something that this
@@ -2151,9 +2152,11 @@ fn a_note_under_joins_around_a_restart_comes_back_when_their_author_works_on() {
         carla.take_outgoing();
         band.editors[2] = carla;
         way.settle(&mut band);
-        if is_closed {
-            reopen(&mut band, 0, &of_anna);
-            way.settle(&mut band);
+        for _ in 0..2 {
+            if is_closed {
+                reopen(&mut band, 0, &of_anna);
+                way.settle(&mut band);
+            }
         }
         if starts_again {
             band.editors[2] = editor(2);
