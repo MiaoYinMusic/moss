@@ -1,5 +1,5 @@
-//! Local receipts for a relay project. Recheck them in the background in
-//! case the server was restored from a backup. No invitation secrets on disk here.
+//! Local receipts for a project on a server or in somebody else's Moss. Recheck them in the
+//! background in case the server was restored from a backup. No invitation secrets on disk here.
 
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Write};
@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 
 use moss_project_model::{FileHash, project_file};
 use moss_sharing::{Address, Invite};
+
+use super::local_server;
 
 pub(super) type History = HashMap<FileHash, Upload>;
 
@@ -17,12 +19,16 @@ pub(super) enum Upload {
 }
 
 /// Whether the server has confirmed all these files. `None` if nobody writes that down, as for
-/// a project that is shared on this Mac.
+/// a project that is shared from here: it says nothing about the others.
 pub(super) fn has_all(profile: &Path, invite: &Invite, files: &[FileHash]) -> Option<bool> {
     if files.is_empty() {
         return Some(true);
     }
-    let history = Log::for_relay(profile, invite)?.read().ok()?;
+    let history = Log::for_guest(profile, invite)?.read().ok()?;
+    // Without a server, Moss 0.2.13 did not write it down either.
+    if history.is_empty() && matches!(invite.address, Address::Local(_)) {
+        return None;
+    }
     let is_there = |file| history.get(file) == Some(&Upload::Confirmed);
     Some(files.iter().all(is_there))
 }
@@ -33,8 +39,11 @@ pub(super) struct Log {
 }
 
 impl Log {
-    pub fn for_relay(profile: &Path, invite: &Invite) -> Option<Self> {
-        if !matches!(invite.address, Address::Tls { .. }) {
+    /// `None` for whoever shares the project from here, with the server in this Moss.
+    pub fn for_guest(profile: &Path, invite: &Invite) -> Option<Self> {
+        if matches!(invite.address, Address::Local(_))
+            && local_server::is_host_of(profile, &invite.project)
+        {
             return None;
         }
         let project = u128::from_be_bytes(invite.project);
@@ -96,13 +105,13 @@ mod tests {
         let folder = TempFolder::new("receipts");
         let address = "relay.test:8443".parse::<Address>().unwrap();
         let mut invite = Invite::new(address.clone()).unwrap();
-        let log = Log::for_relay(folder.path(), &invite).unwrap();
+        let log = Log::for_guest(folder.path(), &invite).unwrap();
         let hash = FileHash([3; 32]);
         log.record(hash, Some(Upload::Confirmed)).unwrap();
         assert!(log.read().unwrap().contains_key(&hash));
         invite.address = "other.test:8443".parse().unwrap();
         assert!(
-            Log::for_relay(folder.path(), &invite)
+            Log::for_guest(folder.path(), &invite)
                 .unwrap()
                 .read()
                 .unwrap()
@@ -111,7 +120,7 @@ mod tests {
         invite.address = address;
         invite.project[0] ^= 1;
         assert!(
-            Log::for_relay(folder.path(), &invite)
+            Log::for_guest(folder.path(), &invite)
                 .unwrap()
                 .read()
                 .unwrap()

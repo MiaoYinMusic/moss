@@ -331,15 +331,15 @@ impl Session {
     /// Those of them that play live, except what is on its way into a file.
     pub fn can_freeze(&self, tracks: &[TrackId]) -> Vec<TrackId> {
         let mut tracks = self.freeze_targets(tracks);
-        tracks.retain(|id| {
-            self.freeze_state(*id) != FreezeState::Frozen && self.freeze_job(*id).is_none()
-        });
         let project = self.project();
         let is_empty = |id: &TrackId| project.clips_on(*id).all(|clip| clip.muted);
-        // Nobody misses the file of an empty track beside others.
+        // Nobody misses the file of an empty track beside others, whatever those do now.
         if !tracks.iter().all(is_empty) {
             tracks.retain(|id| !is_empty(id));
         }
+        tracks.retain(|id| {
+            self.freeze_state(*id) != FreezeState::Frozen && self.freeze_job(*id).is_none()
+        });
         tracks
     }
 

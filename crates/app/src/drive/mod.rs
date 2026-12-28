@@ -1570,7 +1570,7 @@ mod tests {
                     ..Default::default()
                 };
                 let story = fs::read_to_string(&driver.script).unwrap();
-                for line in story.lines() {
+                for line in story.lines().filter(|it| !it.starts_with('#')) {
                     driver.follow_windows(cx).await.unwrap();
                     let action = parse(line).unwrap();
                     // TestAppContext has no renderer for pictures.
@@ -1583,7 +1583,8 @@ mod tests {
             })
             .detach();
         });
-        for _ in 0..12 {
+        // The drag alone takes 160 milliseconds.
+        for _ in 0..100 {
             cx.run_until_parked();
             cx.executor().advance_clock(FRAME);
         }
