@@ -38,6 +38,10 @@ trait Effect: Send {
     fn run(&mut self, transport: &Transport, done: usize, left: &mut [f32], right: &mut [f32]);
     /// Forgets all that it has heard.
     fn silence(&mut self);
+    /// Whether nothing comes out of it any more before something goes in.
+    fn is_empty(&self) -> bool {
+        false
+    }
     /// See [`moss_audio_engine::AudioProcessor::has_pending_echo`].
     fn has_pending_echo(&self) -> bool {
         false
@@ -271,7 +275,11 @@ impl Link {
             }
         }
         let [left, right] = &mut wet;
-        (self.effect).run(transport, done, &mut left[..n], &mut right[..n]);
+        let (left, right) = (&mut left[..n], &mut right[..n]);
+        let is_silent = left.iter().chain(&*right).all(|x| *x == 0.);
+        if !is_silent || !self.effect.is_empty() {
+            self.effect.run(transport, done, left, right);
+        }
         let [before, after] = &mut self.peaks;
         for (wet, side) in wet.iter().zip(sides) {
             for (i, (wet, x)) in wet.iter().zip(side).enumerate() {
@@ -310,6 +318,26 @@ mod tests {
         continuous_samples: 0,
         loop_beats: None,
     };
+
+    #[test]
+    fn silence_ends_the_work() {
+        let mut effects = Effects::new(48000.);
+        let knobs = [(6104, 100.), (6205, 100.)];
+        let now = Moment {
+            knobs: &Values::with(&knobs),
+            song: None,
+        };
+        for link in &mut effects.links[..3] {
+            for step in 0..12 * 1500 {
+                let loud = if step < 100 { 0.5 } else { 0. };
+                let mut side: [_; FRAMES] = std::array::from_fn(|i| loud * (i % 9) as f32);
+                link.effect.next(&now, step > 0);
+                (link.effect).run(&TRANSPORT, 0, &mut side, &mut [0.; FRAMES]);
+                assert!(!link.effect.is_empty() || step > 100, "{}", link.id);
+            }
+            assert!(link.effect.is_empty(), "{}", link.id);
+        }
+    }
 
     /// But the compressor stays, and what it passes goes away.
     #[test]

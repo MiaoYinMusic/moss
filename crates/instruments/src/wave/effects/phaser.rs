@@ -26,10 +26,6 @@ impl Phaser {
             filters: Default::default(),
         }
     }
-
-    fn is_empty(&self) -> bool {
-        self.filters == [[0.; 6]; 2]
-    }
 }
 
 impl Effect for Phaser {
@@ -92,6 +88,10 @@ impl Effect for Phaser {
 
     fn silence(&mut self) {
         self.filters = Default::default();
+    }
+
+    fn is_empty(&self) -> bool {
+        self.filters == [[0.; 6]; 2]
     }
 }
 

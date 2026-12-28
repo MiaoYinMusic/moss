@@ -32,7 +32,7 @@ pub struct Drive {
     sides: [Side; 2],
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 struct Side {
     /// The low pass.
     top: [[f32; 2]; 2],
@@ -210,6 +210,10 @@ impl Effect for Drive {
 
     fn silence(&mut self) {
         self.sides = Default::default();
+    }
+
+    fn is_empty(&self) -> bool {
+        self.sides == <[Side; 2]>::default()
     }
 }
 

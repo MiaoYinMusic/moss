@@ -3,7 +3,7 @@
 /// One channel of the filter that takes away what lies above the song: two chains of all-pass
 /// filters, which agree on the lower half of the spectrum and cancel each other in the upper.
 /// At 48 kHz it is flat up to 20 kHz, and from 28 kHz on 100 dB are gone.
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub struct Half {
     first: [[f32; 2]; 4],
     second: [[f32; 2]; 4],

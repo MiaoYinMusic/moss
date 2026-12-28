@@ -35,10 +35,6 @@ impl Chorus {
             quiet: usize::MAX,
         }
     }
-
-    fn is_empty(&self) -> bool {
-        self.quiet >= self.line.len()
-    }
 }
 
 /// So long ago, with a cubic through the four frames around it.
@@ -75,9 +71,6 @@ impl Effect for Chorus {
     fn run(&mut self, _: &Transport, done: usize, left: &mut [f32], right: &mut [f32]) {
         for (i, (left, right)) in left.iter_mut().zip(right).enumerate() {
             let frame = [*left, *right];
-            if frame == [0.; 2] && self.is_empty() {
-                continue;
-            }
             let at = 2 * (done + i);
             let far = self.way * f64::from(self.depth.at(at));
             let (feedback, level) = (self.feedback.at(at), self.level.at(at));
@@ -109,6 +102,10 @@ impl Effect for Chorus {
             self.line.fill([0.; 2]);
             self.quiet = usize::MAX;
         }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.quiet >= self.line.len()
     }
 }
 
