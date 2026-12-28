@@ -175,6 +175,39 @@ fn a_song_with_alternatives_of_others_moves_to_a_server() {
     }
 }
 
+/// Ben is still sending it, and nobody else has it. When the server here is closed, it cannot
+/// arrive any more.
+#[test]
+fn a_move_waits_for_a_recording_that_only_an_alternative_plays() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    let (mut a, mut b, _) = together();
+    let (_, take) = make_alternatives(&mut b);
+    let take = moss_media_files::Hash(take.0);
+    let path = b.core.store.path(&take).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    fs::remove_file(path).unwrap();
+    agree([&mut a, &mut b]);
+
+    let server = moss_sharing::Server::start(a.folder().join("relay"), 0).unwrap();
+    let relay = moss_sharing::test_relay::Relay::start(server.address(), false);
+    a.profile.set_tls_options(relay.options());
+    (a.profile.set_server(&relay.address().to_string(), "")).unwrap();
+    assert_eq!(a.files_missing_to_move(), 1);
+    a.move_to_server(true, 0).unwrap();
+    let start = Instant::now();
+    until([&mut a, &mut b], "some time", |_| {
+        start.elapsed() > Duration::from_millis(500)
+    });
+    assert!(a.sharing().moving && a.sharing().is_host);
+    b.core.store.put_bytes(&bytes, "wav").unwrap();
+    b.sharing.files.look_again();
+    until([&mut a, &mut b], "it moves", |[a, _]| !a.sharing().moving);
+    assert_eq!(a.sharing().not_moved, None);
+    assert!(!a.sharing().is_host && a.core.store.contains(&take));
+}
+
 /// Until the old server says the numbers again, they have only the former ones.
 #[test]
 fn alternatives_of_others_do_not_hold_up_the_way_back_after_a_move_that_failed() {

@@ -1,6 +1,6 @@
 //! Several versions of a song beside each other, alone and together.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -1328,6 +1328,24 @@ fn a_file_that_a_closed_alternative_plays_is_used() {
     e.open_alternative(ChangeId::MAIN).unwrap();
     e.delete_alternative(slow).unwrap();
     assert_eq!(used_by(&e), (0, vec![slow]));
+}
+
+#[test]
+fn a_closed_alternative_needs_its_recordings_and_the_settings_of_its_plugins() {
+    let scratch = Scratch::new("alternative-needs");
+    let mut e = create(&scratch.project(), 0);
+    let track = e.audio_track();
+    assert_eq!(e.files_elsewhere(), BTreeSet::new());
+    let slow = e.new_alternative("Slow").unwrap();
+    e.add_recording(track, two_bars(1), 0, 0, "Verse").unwrap();
+    let tape = plugin("Tape", false);
+    e.add_slot(track, tape, None, Some(hash(3))).unwrap();
+    assert_eq!(e.files_elsewhere(), BTreeSet::new(), "it is open");
+    e.open_alternative(ChangeId::MAIN).unwrap();
+    let needed = BTreeSet::from([hash(1), hash(3)]);
+    assert_eq!(e.files_elsewhere(), needed);
+    e.delete_alternative(slow).unwrap();
+    assert_eq!(e.files_elsewhere(), needed, "it can come back");
 }
 
 /// Ben has not heard yet that Anna has deleted a region, and makes an alternative that has it.

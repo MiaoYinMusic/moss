@@ -897,7 +897,7 @@ impl Sharing {
         match invite::last_known(folder) {
             Some(invite) if goes_to_server(core, &invite) => {
                 let is_complete =
-                    core.editor.is_settled() && missing_files(core, Some(&invite)).is_empty();
+                    core.editor.is_settled() && missing_to_move(core, Some(&invite)).is_empty();
                 let closed = match is_complete {
                     true => close_here(core, &invite)?,
                     false => None,
@@ -993,7 +993,7 @@ impl Sharing {
         if server.is_none_or(|server| *server.address() != it.to) {
             return self.stay(core, OTHER_SERVER.into());
         }
-        let missing = missing_files(core, Some(invite));
+        let missing = missing_to_move(core, Some(invite));
         let count = missing.len();
         self.files.fetch_too(missing);
         let reason = match self.waits_for(core, count.saturating_sub(without), is_late) {
@@ -1230,7 +1230,7 @@ impl Sharing {
     /// who can send them.
     pub fn missing(&self, core: &Core) -> BTreeSet<FileHash> {
         match self.is_shared() {
-            true => missing_files(core, None),
+            true => not_here(core, file_transfers::files_of(core.editor.project())),
             false => BTreeSet::new(),
         }
     }
@@ -1241,7 +1241,7 @@ impl Sharing {
         if !self.is_shared() {
             return 0;
         }
-        let mut missing = missing_files(core, None);
+        let mut missing = missing_to_move(core, None);
         missing.extend(self.files.still_wanted());
         missing.len()
     }
@@ -1443,19 +1443,26 @@ fn close_here(core: &Core, invite: &Invite) -> Result<Option<Closed>, SessionErr
     Ok((closed.changes() == seen).then_some(closed))
 }
 
-/// Files that the project needs, and that are not here. With the invitation to this Mac,
-/// also the others that the server here has got: an undo can bring back what they are for.
-fn missing_files(core: &Core, at: Option<&Invite>) -> BTreeSet<FileHash> {
-    let mut files: BTreeSet<_> = file_transfers::files_of(core.editor.project())
-        .into_iter()
-        .collect();
+/// Files that the project needs to go to a server, and that are not here. Those of the other
+/// alternatives are among them: what somebody still sends would never arrive. With the
+/// invitation to this Mac, also the others that the server here has got: an undo can bring back
+/// what they are for.
+fn missing_to_move(core: &Core, at: Option<&Invite>) -> BTreeSet<FileHash> {
+    let mut files = file_transfers::files_of(core.editor.project());
+    files.extend(core.editor.files_elsewhere());
     files.extend(
         at.iter()
             .flat_map(|it| local_server::files_of(&core.profile, &it.project)),
     );
+    not_here(core, files)
+}
+
+fn not_here(core: &Core, files: Vec<FileHash>) -> BTreeSet<FileHash> {
     let here: BTreeSet<_> = core.store.list().unwrap_or_default().into_iter().collect();
-    files.retain(|file| !here.contains(&media_hash(*file)));
-    files
+    let missing = files.into_iter();
+    missing
+        .filter(|file| !here.contains(&media_hash(*file)))
+        .collect()
 }
 
 /// With This Mac chosen, or no server yet, it stays here.
