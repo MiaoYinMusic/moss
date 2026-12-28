@@ -315,4 +315,13 @@ fn an_agent_sets_tables_and_modulations_by_their_names() {
         let refused = set(json!({ "Osc A Table": value })).unwrap_err().text;
         assert!(refused.contains("Glass"), "{refused}");
     }
+
+    let curve = json!({"do":"write_automation","target":{"slot":slot,"knob":"LFO 1 to Filter Cutoff"},
+        "from":"1","to":"2","line":[0, 50]});
+    act(&mut d, &mut s, curve).unwrap();
+    let read = read(&mut d, &mut s, json!({"kind":"knobs","slots":[slot]}));
+    assert_eq!(
+        read["items"][0]["modulations"],
+        json!(["LFO 1 to Filter Cutoff: follows a curve, both directions, via Mod Wheel"])
+    );
 }

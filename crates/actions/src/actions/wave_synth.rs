@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use moss_effects::Parameter;
-use moss_project_model::{Slot, SlotId};
+use moss_project_model::{Automated, Project, Slot, SlotId};
 use moss_project_session::wave_synth::{
     self, LFO_POINTS, LFOS, LfoPoint, Modulation, Part, SOURCES, TARGETS, pair,
 };
@@ -118,7 +118,7 @@ impl Act for Modulate {
             None => old.and_then(|it| it.via),
         };
         wave_synth::assign(s.editor, slot, to, amount, both, via)?;
-        let now = assigned(s, slot, to).map(|it| sentence(&it));
+        let now = assigned(s, slot, to).map(|it| sentence(s.project(), slot, &it));
         Ok(json!({"slot":s.name_of(Thing::Slot(slot)),"modulation":now}))
     }
 }
@@ -165,9 +165,14 @@ fn amount(it: &Modulation) -> &'static Parameter {
     knob.expect("there is an amount for each pair")
 }
 
-fn sentence(it: &Modulation) -> String {
+fn sentence(project: &Project, slot: SlotId, it: &Modulation) -> String {
     let knob = amount(it);
-    let mut text = format!("{}: {}", knob.name, knob.text(it.amount));
+    let is_curve = !project.points(Automated::Knob(slot, knob.id)).is_empty();
+    let amount = match is_curve {
+        true => "follows a curve".to_owned(),
+        false => knob.text(it.amount),
+    };
+    let mut text = format!("{}: {amount}", knob.name);
     if it.both {
         text += ", both directions";
     }
@@ -181,7 +186,9 @@ fn sentence(it: &Modulation) -> String {
 pub(crate) fn describe(s: &Session, slot: &Slot, item: &mut Value) {
     let modulations = wave_synth::modulations(s.project(), slot.id);
     if !modulations.is_empty() {
-        item["modulations"] = modulations.iter().map(sentence).collect();
+        item["modulations"] = (modulations.iter())
+            .map(|it| sentence(s.project(), slot.id, it))
+            .collect();
     }
     let names = slot.macro_names.iter().enumerate();
     let names = names.filter(|(_, name)| !name.is_empty());
