@@ -334,7 +334,7 @@ pub const SOURCES: [&str; 17] = [
 
 /// The knobs that a source can move. There is room for 256.
 #[rustfmt::skip]
-pub const TARGETS: [u16; 80] = [
+pub const TARGETS: [u16; 84] = [
     4000, 4003, 4006,
     4102, 4104, 4107, 4109, 4110, 4111, 4114, 4115, // Osc A
     4132, 4134, 4137, 4139, 4140, 4141, 4144, 4145, // Osc B
@@ -351,6 +351,7 @@ pub const TARGETS: [u16; 80] = [
     6403, 6404, 6405, 6406, 6407, 6408,
     6502, 6503, 6504, 6505, 6506, 6507,
     6602, 6603, 6604, 6605, 6606, 6607,
+    4405, 4505, 4605, 4705, // Where the LFOs begin
 ];
 
 /// The three values of a pair.

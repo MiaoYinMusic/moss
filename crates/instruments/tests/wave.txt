@@ -489,6 +489,10 @@
 77|6605|Compressor Release
 78|6606|Compressor Makeup Gain
 79|6607|Compressor Mix
+80|4405|LFO 1 Phase
+81|4505|LFO 2 Phase
+82|4605|LFO 3 Phase
+83|4705|LFO 4 Phase
 [Sources, each with its way to the first target]
 0|Env 1
 16384|Env 1 to Level||range -100 0 100 Percent|0
