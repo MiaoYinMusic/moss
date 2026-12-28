@@ -236,7 +236,8 @@ pub(super) fn knob(device: &Device, name: &str) -> Result<&'static Parameter, Pr
     let list = moss_project_session::built_in_parameters(device).ok_or_else(|| {
         Problem::new("Choose a built-in instrument or effect, or use parameter for a plug-in.")
     })?;
-    list.iter()
+    let modulations = moss_project_session::modulations(device);
+    (list.iter().chain(modulations))
         .find(|p| title(p).eq_ignore_ascii_case(name))
         .ok_or_else(|| {
             let short = |name: &str| name.to_ascii_lowercase().replace([' ', '-', '_'], "");
@@ -357,6 +358,7 @@ pub(super) fn apply(
         }
         return Ok(vec![]);
     };
+    let modulations = moss_project_session::modulations(device);
     let mut values = if new
         && let Some(e) = device
             .built_in()
@@ -386,9 +388,10 @@ pub(super) fn apply(
     if !values.is_empty() {
         s.editor.turn_knobs(id, &values)?;
     }
-    Ok(parameters
-        .iter()
-        .filter(|p| preset.is_some() || seen.contains_key(&p.id))
+    let is_named = |p: &&Parameter| seen.contains_key(&p.id);
+    Ok((parameters.iter())
+        .filter(|p| preset.is_some() || is_named(p))
+        .chain(modulations.iter().filter(is_named))
         .collect())
 }
 

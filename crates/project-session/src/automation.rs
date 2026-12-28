@@ -16,7 +16,7 @@ use moss_project_model::{
 
 use moss_plugin_host::ParameterInfo;
 
-use crate::effects::{parameters, set, standing_at};
+use crate::effects::{parameter, parameters, set, standing_at};
 use crate::state::Core;
 use crate::{Session, SessionError};
 
@@ -627,11 +627,8 @@ impl Session {
                 .parameter_text(slot, id, value)
                 .unwrap_or_else(|| format!("{:.0}%", 100.0 * value)),
             Automated::Knob(slot, id) => {
-                let parameter = self
-                    .project()
-                    .slot(slot)
-                    .and_then(|s| parameters(&s.device))
-                    .and_then(|list| list.iter().find(|p| p.id == id));
+                let slot = self.project().slot(slot);
+                let parameter = slot.and_then(|slot| parameter(slot, id));
                 parameter.map_or_else(String::new, |it| it.text(it.from_unit(value)))
             }
         }

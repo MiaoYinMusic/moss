@@ -55,7 +55,8 @@ pub(crate) fn is_one_shot(slot: &Slot) -> bool {
     }
 }
 
-/// The named controls of an effect or instrument built into this version of Moss.
+/// The named controls of an effect or instrument built into this version of Moss. The amounts
+/// of modulations are not among them.
 pub fn parameters(device: &Device) -> Option<&'static [moss_effects::Parameter]> {
     if let Some(effect) = device.midi_effect() {
         return Some(midi_parameters(effect));
@@ -66,9 +67,20 @@ pub fn parameters(device: &Device) -> Option<&'static [moss_effects::Parameter]>
     Some(effect_of(device.built_in()?)?.parameters())
 }
 
+/// The amounts of modulations that a device can have. A song stores only a few of them.
+pub fn modulations(device: &Device) -> &'static [moss_effects::Parameter] {
+    match instrument_of(device) {
+        Some(crate::Instrument::WaveSynth) => moss_instruments::wave::pair_parameters(),
+        _ => &[],
+    }
+}
+
 /// A built-in control, shared by fixed settings and automation.
 pub fn parameter(slot: &Slot, id: u16) -> Option<&'static moss_effects::Parameter> {
-    parameters(&slot.device)?.iter().find(|p| p.id == id)
+    match instrument_of(&slot.device) {
+        Some(kind) => kind.parameter(id),
+        None => parameters(&slot.device)?.iter().find(|p| p.id == id),
+    }
 }
 
 /// Where the knobs stand that have been turned, in their own units.
