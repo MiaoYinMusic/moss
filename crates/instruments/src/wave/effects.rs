@@ -2,7 +2,6 @@
 
 use super::parameters::Values;
 
-#[derive(Default)]
 pub struct Effects;
 
 impl Effects {

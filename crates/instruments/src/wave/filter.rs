@@ -2,7 +2,6 @@
 
 use super::{parameters::Values, step::Lane};
 
-#[derive(Default)]
 pub struct Filter;
 
 impl Filter {
