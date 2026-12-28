@@ -25,6 +25,10 @@ pub(super) fn has_all(profile: &Path, invite: &Invite, files: &[FileHash]) -> Op
         return Some(true);
     }
     let history = Log::for_guest(profile, invite)?.read().ok()?;
+    // Without a server, Moss 0.2.13 did not write it down either.
+    if history.is_empty() && matches!(invite.address, Address::Local(_)) {
+        return None;
+    }
     let is_there = |file| history.get(file) == Some(&Upload::Confirmed);
     Some(files.iter().all(is_there))
 }
