@@ -115,3 +115,59 @@ impl Effect for Chorus {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wave::{effects::tests::TRANSPORT, parameters::Values, step::FRAMES};
+
+    /// What both sides make of a single frame. The left one is in the middle of its swing, and
+    /// the right one at the end.
+    fn answer(depth: f64, feedback: f64) -> [Vec<f32>; 2] {
+        let mut chorus = Chorus::new(48000.);
+        let now = Moment {
+            knobs: &Values::with(&[(6102, 0.), (6103, depth), (6104, feedback)]),
+            song: Some(0),
+            has_jumped: false,
+        };
+        let mut answer = [vec![], vec![]];
+        for step in 0..50 {
+            let mut sides = [[0.; FRAMES]; 2];
+            if step == 0 {
+                sides = sides.map(|mut side| {
+                    side[0] = 1.;
+                    side
+                });
+            }
+            let [left, right] = &mut sides;
+            chorus.next(&now, step > 0);
+            chorus.run(&TRANSPORT, 0, left, right);
+            for (all, side) in answer.iter_mut().zip(sides) {
+                all.extend(side);
+            }
+        }
+        answer
+    }
+
+    #[test]
+    fn echoes_come_when_and_as_loud_as_they_should() {
+        // At 10 and 20 ms, each up to 5 ms nearer to the other or further away.
+        let near = |a: f32, b: f64| (f64::from(a) - b).abs() < 1e-3;
+        for (depth, first, second) in [(0., 480, 960), (40., 576, 864), (100., 720, 720)] {
+            let [left, right] = answer(depth, 0.);
+            let both = if first == second { 2. } else { 1. };
+            assert!(near(left[480], 1.) && near(left[960], 1.), "{depth}");
+            assert!(
+                near(right[first], both) && near(right[second], both),
+                "{depth}"
+            );
+        }
+        // 45 % of both go around again, upside down.
+        let level = (1_f64 - 0.5 * 0.9 * 0.9).sqrt();
+        let [left, _] = answer(0., 100.);
+        for (frame, wanted) in [(480, 1.), (960, 1. - 0.45), (1440, -0.45 - 0.45 * 0.55)] {
+            let there = left[frame];
+            assert!(near(there, level * wanted), "{frame}: {there}");
+        }
+    }
+}

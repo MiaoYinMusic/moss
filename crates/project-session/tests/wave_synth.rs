@@ -96,3 +96,13 @@ fn a_late_echo_inside_is_not_cut_off() {
         assert_eq!(peak(part(&file, 4.5, 60.)), 0.);
     }
 }
+
+/// There the song stands still, and the engine says that it is somewhere else.
+#[test]
+fn the_end_of_a_bounce_leaves_no_hole() {
+    for effect in [6100, 6200] {
+        let [song, frozen] = files(&[(4304, Some(1000.)), (effect, Some(1.))]);
+        assert!(peak(part(&song, 0.5, 0.6)) > 0.01);
+        assert!(song == frozen, "{effect}");
+    }
+}

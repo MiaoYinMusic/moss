@@ -194,7 +194,11 @@ impl Effect for Drive {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wave::{parameters::Values, step::FRAMES, transform::transform};
+    use crate::wave::{
+        create, effects::tests::TRANSPORT, parameters::Values, step::FRAMES, transform::transform,
+    };
+    use moss_audio_engine::{NoteEvent, NoteKind};
+    use std::time::Instant;
 
     const N: usize = 8192;
     /// The places in the menu Type.
@@ -213,12 +217,7 @@ mod tests {
             let mut left: [_; FRAMES] = std::array::from_fn(|i| wave(step * FRAMES + i) as f32);
             let mut right = [0.; FRAMES];
             drive.next(&now, step > 0);
-            drive.run(
-                &crate::wave::effects::tests::TRANSPORT,
-                0,
-                &mut left,
-                &mut right,
-            );
+            drive.run(&TRANSPORT, 0, &mut left, &mut right);
             assert_eq!(right, [0.; FRAMES]);
             sound.extend(left.map(f64::from));
         }
@@ -274,6 +273,37 @@ mod tests {
                     let there = wrong_tone(&bent(&knobs, |i| saw[i % N]), periods);
                     assert!(there < -75., "{kind} {amount} dB {periods}: {there:.1}");
                 }
+            }
+        }
+    }
+
+    /// They have some tones over 20 kHz, which must not come back as others.
+    #[test]
+    fn drive_has_few_wrong_tones_behind_the_oscillators() {
+        // From C6 to C8, and on the way E7 and F#7, which were the worst.
+        for periods in [179, 201, 253, 301, 357, 401, 450, 505, 601, 715] {
+            let hz = periods as f64 * 48000. / N as f64;
+            let above = 12. * (hz / 440.).log2();
+            let (key, rest) = (69. + above.round(), above - above.round());
+            for kind in KINDS {
+                let saw = [(4102, 200. / 3.), (4006, rest)];
+                let knobs = [&saw[..], &[(6000, 1.), (6002, kind), (6003, 24.)]].concat();
+                let on = NoteEvent {
+                    offset: 0,
+                    key: key as u8,
+                    kind: NoteKind::On { velocity: 1. },
+                };
+                let (mut synth, _) = create(48000., &knobs);
+                let mut sound = vec![];
+                for block in 0..4 {
+                    let events = if block == 0 { &[on][..] } else { &[] };
+                    let [mut left, mut right] = [[0.; N]; 2];
+                    let now = Instant::now();
+                    synth.process(&TRANSPORT, events, now, &mut left, &mut right);
+                    sound = left.map(f64::from).to_vec();
+                }
+                let there = wrong_tone(&sound, periods);
+                assert!(there < -45., "{kind} {hz:.0} Hz: {there:.1}");
             }
         }
     }

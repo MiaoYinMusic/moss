@@ -254,4 +254,26 @@ mod tests {
         continuous_samples: 0,
         loop_beats: None,
     };
+
+    /// But the compressor stays, and what it passes goes away.
+    #[test]
+    fn only_the_one_that_moves_goes_away() {
+        let on: Vec<_> = (0..COUNT as u16).map(|i| (6000 + 100 * i, 1.)).collect();
+        for moved in 0..COUNT - 1 {
+            let id = 6001 + 100 * moved as u16;
+            // The others are at 10, 20 and so on.
+            let own = Values::with(&[]).of(id);
+            for place in [0., 15., 25., 35., 45., 55., 65., 75.] {
+                let mut effects = Effects::new(48000.);
+                effects.next(&Values::with(&on), &TRANSPORT, 0);
+                let knobs = [&on[..], &[(id, place)]].concat();
+                effects.next(&Values::with(&knobs), &TRANSPORT, 0);
+                let goes = |i: &usize| effects.links[*i].there < effects.fade;
+                let passes = (place - own).abs() > 10.;
+                let away: Vec<_> = (0..COUNT).filter(goes).collect();
+                let wanted = if passes { vec![moved] } else { vec![] };
+                assert!(away == wanted, "{moved} to {place}: {away:?}");
+            }
+        }
+    }
 }

@@ -470,20 +470,42 @@ fn many_new_orders_end_in_the_last_one() {
     assert!(!is_same(&last(other), &wanted, 1e-3) && !is_same(&last(reverse), &wanted, 1e-3));
 }
 
-/// Without a loud moment in which a compressor is away.
+/// Without a loud moment in which something is away that holds the sound down.
 #[test]
-fn a_new_order_is_not_louder_on_its_way() {
-    let knobs = [&in_order(by_id())[..], &[(6503, 0.), (6606, 0.)]].concat();
-    for effect in ALL {
-        for place in [0., 1.] {
-            let mut events = chord(48000);
-            events.push(turn(24000, effect + 1, place));
-            events.sort_by_key(|event| event.offset);
-            for side in play(&knobs, 48000, &events) {
-                let [before, way, after] = [12000..24000, 24000..40000, 40000..48000]
-                    .map(|frames| decibels(loudest(&side[frames])));
-                let more = way - before.max(after);
-                assert!(more < 6., "{effect} to {place}: {more:.1} dB");
+fn nothing_is_louder_on_its_way() {
+    let many = [33, 40, 45, 49, 52, 57, 61, 64].map(|key| on(0, key));
+    let driven = |amount| [(DRIVE, 1.), (6003, amount), (REVERB, 1.)];
+    let saws = [(4102, 200. / 3.), (4130, 1.), (4132, 200. / 3.)];
+    let check = |name: &str, knobs: Knobs, id, value| {
+        let sound = play(
+            knobs,
+            48000,
+            &[&many[..], &[turn(24000, id, value)]].concat(),
+        );
+        for side in sound {
+            let [before, way, after] = [12000..24000, 24000..40000, 40000..48000]
+                .map(|frames| decibels(loudest(&side[frames])));
+            let more = way - before.max(after);
+            assert!(more < 3., "{name}, {id} to {value}: {more:.1} dB");
+        }
+    };
+    let compressed = [&in_order(by_id())[..], &[(6503, 0.), (6606, 0.)]].concat();
+    let cut = [
+        &saws[..],
+        &[(EQ, 1.), (6502, 2000.), (6503, -24.), (REVERB, 1.)],
+    ]
+    .concat();
+    for place in [0., 1.] {
+        for effect in ALL {
+            check("a compressor", &compressed, effect + 1, place);
+        }
+        check("an equalizer that cuts", &cut, EQ + 1, place);
+    }
+    for amount in [12., 24.] {
+        for sound in [&[][..], &saws] {
+            let knobs = [sound, &driven(amount)].concat();
+            for (id, value) in [(DRIVE + 1, 1.), (6002, 0.5), (6002, 1.)] {
+                check(&format!("a drive of {amount} dB"), &knobs, id, value);
             }
         }
     }
@@ -514,6 +536,22 @@ fn a_new_order_leaves_no_gap() {
 }
 
 #[test]
+fn echoes_outlive_one_that_moves_past_them() {
+    let notes = chord(12000);
+    let moves = [&notes[..], &[turn(20000, EQ + 1, 0.9)]].concat();
+    for echo in [DELAY, REVERB] {
+        // The equalizer changes nothing, so one can only hear what it does to the other.
+        let knobs = [&SAWS[..], &[(echo, 1.), (EQ, 1.)]].concat();
+        let still = play(&knobs, 72000, &notes);
+        assert!(rms(&still[0][24000..36000]) > 0.01);
+        assert!(
+            is_same(&play(&knobs, 72000, &moves), &still, 1e-4),
+            "{echo}"
+        );
+    }
+}
+
+#[test]
 fn one_that_comes_on_is_empty() {
     let knobs = [&TONE[..], &[(DELAY, 1.), (6303, 13.), (6309, 100.)]].concat();
     let notes = [on(0, 60), off(2000, 60)];
@@ -522,6 +560,26 @@ fn one_that_comes_on_is_empty() {
     assert!(rms(&echo[0][24000..26000]) > 0.3);
     let events = [&notes[..], &[turn(8000, DELAY, 0.), turn(12000, DELAY, 1.)]].concat();
     assert_eq!(loudest(&play(&knobs, 36000, &events)[0][6000..]), 0.);
+    // So are the others that ring. The Phaser does it longest where it is lowest.
+    let ringing = [
+        (6104, 100.),
+        (6105, 100.),
+        (6204, 20.),
+        (6205, 100.),
+        (6206, 100.),
+    ];
+    for effect in [CHORUS, PHASER, REVERB] {
+        let knobs = [&TONE[..], &[(effect, 1.)], &ringing].concat();
+        let notes = [on(0, 60), off(2000, 60)];
+        assert!(loudest(&play(&knobs, 12000, &notes)[0][8000..]) > 1e-5);
+        let events = [
+            &notes[..],
+            &[turn(5000, effect, 0.), turn(6000, effect, 1.)],
+        ]
+        .concat();
+        let sound = play(&knobs, 12000, &events);
+        assert_eq!(loudest(&sound[0][6000..]), 0., "{effect}");
+    }
     // And the same after the whole instrument was off.
     let mut player = Player::new(&knobs);
     player.play(12000, &notes);
@@ -610,28 +668,22 @@ fn two_starts_swing_alike() {
     assert!(!is_same(&from_the_first_bar, &late, 1e-4));
 }
 
+/// Each turn of Cycle is such a jump, and so is the end of the song in a bounce.
 #[test]
-fn a_jump_of_the_song_does_not_click() {
-    let loud = [
-        (6102, 3.),
-        (6103, 100.),
-        (6105, 100.),
-        (6202, 3.),
-        (6203, 100.),
-        (6206, 100.),
-    ];
-    for effect in [CHORUS, PHASER] {
-        let knobs = [&TONE[..], &[(effect, 1.)], &loud].concat();
-        for to in (100000..110000).step_by(997) {
+fn a_jump_of_the_song_changes_nothing_that_rings() {
+    let loud = [(6104, 80.), (6105, 100.), (6205, 80.), (6206, 100.)];
+    for effect in ALL {
+        let knobs = [&SAWS[..], &[(effect, 1.)], &loud].concat();
+        let sound = |jump: Option<usize>| {
             let mut player = Player::new(&knobs);
-            let before = player.play(24000, &[on(0, 40)]);
-            player.frame = to;
-            let after = player.play(12000, &[]);
-            for (before, after) in before.iter().zip(&after) {
-                let sound = [&before[12000..], after].concat();
-                let click = decibels(corner(&sound) / loudest(&sound));
-                assert!(click < -55., "{effect} to {to}: {click:.1} dB");
-            }
+            player.play(24000, &chord(24000));
+            player.frame = jump.unwrap_or(player.frame);
+            player.play(24000, &CHORD.map(|key| off(12000, key)))
+        };
+        let wanted = sound(None);
+        assert!(rms(&wanted[0]) > 0.01);
+        for to in [0, 96000] {
+            assert!(sound(Some(to)) == wanted, "{effect} to {to}");
         }
     }
 }

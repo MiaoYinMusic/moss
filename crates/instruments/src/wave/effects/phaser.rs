@@ -152,4 +152,21 @@ mod tests {
             }
         }
     }
+
+    /// On average over all tones that it turns.
+    #[test]
+    fn feedback_leaves_the_sound_as_loud() {
+        for center in [200., 800., 3000.] {
+            for feedback in [0., 30., 100.] {
+                let mut wet: Vec<_> = answer(center, feedback).iter().map(|x| [*x, 0.]).collect();
+                transform(&mut wet, -1.);
+                // Two octaves up and down, each tone as important as the one an octave higher.
+                let bin = |i: i32| center * 2_f64.powf(f64::from(i) / 500.) * N as f64 / 48000.;
+                let power = |i| wet[bin(i) as usize].iter().map(|x| x * x).sum::<f64>();
+                let mean = (-1000..1000).map(power).sum::<f64>() / 2000.;
+                let there = 10. * mean.log10();
+                assert!(there.abs() < 1., "{center} Hz, {feedback} %: {there:.1} dB");
+            }
+        }
+    }
 }
