@@ -192,9 +192,15 @@ fn one_region_after_the_other_is_rendered_without_a_pause() {
     };
     anna.until("the first one is rendered", |s| rendered(s) > 0);
     assert!(rendered(&anna) < 9);
-    // Whatever waits for a time to pass, waits for ever now.
-    anna.sounds.renders.now = Some(Instant::now());
-    anna.until("all are rendered", |s| rendered(s) == 9);
+    anna.until("all are rendered", |s| {
+        let count = rendered(s);
+        // Whoever waits between two of them, does nothing in at least one tick.
+        assert!(
+            count == 9 || s.sounds.renders.is_rendering(),
+            "a pause after {count}"
+        );
+        count == 9
+    });
 }
 
 #[test]
