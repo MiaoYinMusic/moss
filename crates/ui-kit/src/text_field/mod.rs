@@ -380,14 +380,21 @@ impl TextField {
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
-        // AppKit has already offered composing keys to the input context.
-        // A fallback doCommandBySelector must not also confirm the dialog.
-        if self.marked.is_some() {
-            return;
-        }
         let stroke = &event.keystroke;
         let key = stroke.key.as_str();
         let m = stroke.modifiers;
+        let typed = (stroke.key_char.as_deref())
+            .filter(|_| !m.platform && !m.control)
+            .filter(|text| !text.is_empty() && !text.chars().any(char::is_control));
+        // AppKit has already offered composing keys to the input context.
+        // A fallback doCommandBySelector must not also confirm the dialog.
+        if self.marked.is_some() {
+            // Linux without an input method: this is the letter of the marked dead key.
+            if let Some(text) = typed.filter(|_| cfg!(target_os = "linux")) {
+                self.replace_text_in_range(None, text, window, cx);
+            }
+            return;
+        }
         let end = self.text().len();
         let to = match key {
             "enter" if !event.is_held => return cx.emit(TextFieldEvent::Confirmed),
@@ -412,12 +419,7 @@ impl TextField {
             _ => {
                 // Stopping propagation also stops GPUI's default insertion.
                 // Plain keys that reached us still use the same edit path.
-                if !m.platform
-                    && !m.control
-                    && let Some(text) = &stroke.key_char
-                    && !text.is_empty()
-                    && !text.chars().any(char::is_control)
-                {
+                if let Some(text) = typed {
                     self.replace_text_in_range(None, text, window, cx);
                 }
                 return;

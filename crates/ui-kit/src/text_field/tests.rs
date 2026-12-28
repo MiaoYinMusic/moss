@@ -116,6 +116,37 @@ fn edit_keys_reach_a_focused_field(cx: &mut TestAppContext) {
     check(cx, &field, "One twoOne ", 0..0);
 }
 
+/// Without an input method, GPUI on Linux marks a dead key and sends the letter that it makes with
+/// the next one as a key. An input method on a Mac sends no keys that type something.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn a_dead_key_and_the_next_one_make_a_letter(cx: &mut TestAppContext) {
+    let (field, cx) = field(cx, "Caf");
+    let press = |cx: &mut VisualTestContext, key: &str, key_char: Option<&str>| {
+        cx.simulate_event(KeyDownEvent {
+            keystroke: Keystroke {
+                key: key.into(),
+                key_char: key_char.map(Into::into),
+                ..Default::default()
+            },
+            is_held: false,
+            prefer_character_input: false,
+        });
+    };
+    cx.simulate_keystrokes("end");
+    field.update_in(cx, |f, w, cx| {
+        f.replace_and_mark_text_in_range(None, "´", None, w, cx);
+    });
+    press(cx, "dead_acute", None);
+    check(cx, &field, "Caf´", 5..5);
+    press(cx, "eacute", Some("é"));
+    check(cx, &field, "Café", 5..5);
+    press(cx, "s", Some("s"));
+    check(cx, &field, "Cafés", 6..6);
+    cx.simulate_keystrokes("backspace backspace");
+    check(cx, &field, "Caf", 3..3);
+}
+
 #[gpui::test]
 fn pinyin_uses_utf16_even_between_paints(cx: &mut TestAppContext) {
     let (field, cx) = field(cx, "🎵X好");
