@@ -416,7 +416,8 @@ impl Look {
                 );
                 let fastest = pitch + deviation(amount) * steep(second.1);
                 let sidebands = (2. * harmonics(second.1) as f32 + 4.) * other;
-                level(&|_, harmonics| harmonics * fastest + sidebands <= LIMIT)
+                // Two harmonics more, because a loud wave sends sidebands beyond its speed.
+                level(&|_, harmonics| (harmonics + 2.) * fastest + sidebands <= LIMIT)
             }
         };
         Self {
