@@ -31,13 +31,13 @@ cargo test -p moss-project-model -p moss-time-stretch -p moss-effects -p moss-in
 
 ## Build the release your collaborator runs
 
-Copies of Moss built from different versions may refuse to work together. Ask your collaborator which version they run. Moss shows it in **Settings > General**, as in "This is Moss 0.2.6". `moss --version` prints the version and the commit. Then check out that release before you build, for example `git checkout v0.2.6`.
+Copies of Moss built from different versions may refuse to work together. Ask your collaborator which version they run. Moss shows it in **Settings → General**, as in "This is Moss 0.2.13". `moss --version` prints the version and the commit. Then check out that release before you build, for example `git checkout v0.2.13`.
 
-Releases up to and including 0.2.6 do not build on Linux. Until a release does, build from the same commit as your collaborator. Sharing a project with a Mac is not available on Linux yet.
+Releases up to and including 0.2.6 do not build on Linux. The menus in the window and the Linux keys came after 0.2.13. Sharing a project with a Mac is not available on Linux yet.
 
 ## Real-time audio priority
 
-Moss asks the system to run its audio thread at real-time priority, so that the thread gets the processor ahead of other programs. If the system refuses, Moss still plays. Under load, such as a busy desktop or a large song, the sound may drop out or crackle. **Settings > Audio** shows a note that links here.
+Moss asks the system to run its audio thread at real-time priority, so that the thread gets the processor ahead of other programs. If the system refuses, Moss still plays. Under load, such as a busy desktop or a large song, the sound may drop out or crackle. **Settings → Audio** shows a note that links here.
 
 On a desktop Linux, Moss gets this priority through RealtimeKit (`rtkit`), a small system service. It grants the priority to programs that run in a login session on this computer. Check that it is installed and running.
 
@@ -56,7 +56,7 @@ sudo usermod -aG pipewire "$USER"
 
 ## No output device
 
-Without an output, Moss still opens the song. The control bar and **Settings > Audio** show "There is no audio output. Connect one, and Moss will use it." Moss checks again every second. Connect a device or pick another one in **Settings > Audio**, and the sound returns.
+Without an output, Moss still opens the song. The control bar and **Settings → Audio** show "There is no audio output. Connect one, and Moss will use it." Moss checks again every second. Connect a device or pick another one in **Settings → Audio**, and the sound returns.
 
 Moss warns the same way when PipeWire has only a microphone and no output, and when the output you play through disappears.
 
@@ -78,6 +78,6 @@ These checks cover what the automatic tests on Linux cannot. Run them after you 
 1. The window opens, draws and responds to the mouse.
 2. Create a project, add a note, quit Moss, start it again and reopen the project. The note is still there.
 3. Play a software instrument track and hear it through your output.
-4. Leave only one output: under **Sinks**, `wpctl status` lists no other sink and no **Dummy Output**. While Moss plays, unplug that output. Moss warns that there is no output. Plug it back in or pick another one in **Settings > Audio**, then play again and hear sound. If another sink is left, PipeWire moves the sound there and Moss does not warn.
+4. Leave only one output: under **Sinks**, `wpctl status` lists no other sink and no **Dummy Output**. While Moss plays, unplug that output. Moss warns that there is no output. Plug it back in or pick another one in **Settings → Audio**, then play again and hear sound. If another sink is left, PipeWire moves the sound there and Moss does not warn.
 5. Start Moss with no output device connected. The song opens with the no-output warning.
 6. Key commands with Shift and a punctuation key work. For example, select a marker and press Shift+' to rename it.
