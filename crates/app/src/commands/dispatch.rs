@@ -28,7 +28,10 @@ impl ProjectWindow {
         }));
         // Even where the menus are in reach above a dialog, the song behind it stays as it is.
         if self.has_dialog(cx) {
-            return root;
+            // The Share dialog tells people to choose Save As.
+            return root.when(self.share_dialog.is_some(), |root| {
+                root.on_action(in_window::<SaveAs>(cx, Self::save_as))
+            });
         }
         let root = self.alternative_actions(root, cx);
         if self.entry.is_some() {

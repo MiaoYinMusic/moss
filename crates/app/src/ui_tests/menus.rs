@@ -8,7 +8,7 @@ use moss_project_session::{Effect, Instrument};
 use super::*;
 use crate::commands::{
     Command, CreateTrackStack, EditAlternatives, ExportAllTracks, Forward, GoToPosition,
-    ImportMidi, NewAlternative, NewTracks, RenameRegions, Save, SaveAsTemplate,
+    ImportMidi, NewAlternative, NewTracks, RenameRegions, Save, SaveAs, SaveAsTemplate,
     SetOverlappingAudio, SetOverlappingMidi, Share, ToggleCallMicrophone, ToggleCatch, ToggleCycle,
     ToggleMixer, ZoomVerticalOut,
 };
@@ -335,13 +335,14 @@ fn a_command_from_the_menu_bar_closes_an_open_menu(cx: &mut TestAppContext) {
 #[gpui::test]
 fn no_command_reaches_the_song_behind_a_dialog(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
-    let commands: [Box<dyn gpui::Action>; 8] = [
+    let commands: [Box<dyn gpui::Action>; 9] = [
         Box::new(Forward),
         Box::new(ToggleCycle),
         Box::new(ImportMidi),
         Box::new(ExportAllTracks),
         Box::new(NewAlternative),
         Box::new(Save),
+        Box::new(SaveAs),
         Box::new(SaveAsTemplate),
         Box::new(ToggleMixer),
     ];
@@ -369,7 +370,9 @@ fn no_command_reaches_the_song_behind_a_dialog(cx: &mut TestAppContext) {
     for dialog in dialogs {
         r.cx.update(|window, cx| window.dispatch_action(dialog.boxed_clone(), cx));
         r.frames();
-        assert_eq!(available(&mut r), [""; 0], "{}", dialog.name());
+        // The Share dialog tells people to choose Save As.
+        let left = dialog.partial_eq(&Share).then_some("daw::SaveAs");
+        assert_eq!(available(&mut r), Vec::from_iter(left), "{}", dialog.name());
         r.press("escape", false);
         r.frames();
         assert_eq!(available(&mut r).len(), commands.len(), "{}", dialog.name());
