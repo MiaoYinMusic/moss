@@ -267,6 +267,10 @@ fn pulses() -> [(&'static str, &'static Table, f32); 2] {
     ]
 }
 
+/// Cycles of notes at 94, 375 and 1500 Hz, and how strong a constant part may be there. What is
+/// under 5 Hz goes with a filter, and that needs a moment on a low note.
+const CYCLES: [(usize, f32); 3] = [(1024, 0.12), (256, 0.05), (64, 0.05)];
+
 /// The strongest constant part in a cycle of the note, or in more of them, from the first on.
 fn constant(sound: &[f32], cycle: usize) -> f32 {
     let mean = |cycle: &[f32]| (cycle.iter().sum::<f32>() / cycle.len() as f32).abs();
@@ -280,8 +284,7 @@ fn no_warp_leaves_a_constant_part() {
     for (name, table, position) in waves().into_iter().chain(pulses()) {
         for warp in Warp::ALL {
             for amount in [-1., -0.5, 0.5, 1.] {
-                // At 94, 375 and 1500 Hz.
-                for cycle in [1024, 256, 64] {
+                for (cycle, limit) in CYCLES {
                     for start in [0, 1 << 30, 3 << 30] {
                         let aim = Aim {
                             table,
@@ -293,7 +296,7 @@ fn no_warp_leaves_a_constant_part() {
                         let aims = std::iter::repeat_n(aim, 2 * FRAMES / STEP);
                         let [left, _] = play(&mut Oscillator::new(&[start], aim), aims, &[STEP]);
                         let there = constant(&left, cycle);
-                        if there > 0.05 {
+                        if there > limit {
                             let hz = 96000 / cycle;
                             wrong.push(format!(
                                 "{warp:?} {amount} {name} {hz} Hz {start}: {there:.3}"
@@ -315,12 +318,14 @@ fn a_warp_that_comes_does_not_thump() {
     for (name, table, position) in pulses() {
         for warp in &Warp::ALL[1..] {
             for amount in [-1., -0.5, 0.5, 1.] {
-                for cycle in [1024, 256, 64] {
+                for (cycle, limit) in CYCLES {
                     let there = Aim {
                         table,
                         warp: *warp,
                         position,
                         amount,
+                        // Three unison voices with one sound.
+                        left: [1. / 3.; UNISON],
                         ..aim((4294967296 / cycle as u64) as u32)
                     };
                     let none = Aim {
@@ -342,11 +347,11 @@ fn a_warp_that_comes_does_not_thump() {
                         // The change, and the 5 ms in which a new warp fades in.
                         let begins = 64 + change.len() + FADE;
                         let aims = [vec![before; 64], change, vec![after; 128]].concat();
-                        let mut osc = Oscillator::new(&[0], before);
+                        let mut osc = Oscillator::new(&[0; 3], before);
                         let [left, _] = play(&mut osc, aims.into_iter(), &[STEP]);
                         let begins = (begins * STEP).next_multiple_of(cycle);
                         let there = constant(&left[begins..], cycle);
-                        if there > 0.05 {
+                        if there > limit {
                             let hz = 96000 / cycle;
                             wrong.push(format!(
                                 "{warp:?} {amount} {how}, {name} {hz} Hz: {there:.3}"

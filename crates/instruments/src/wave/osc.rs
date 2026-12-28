@@ -102,6 +102,8 @@ const LIMIT: f32 = 0.75;
 /// How many steps a new table or warp takes to come in: 5 ms.
 const FADE: usize = 8;
 const CYCLE: f32 = 1. / 4294967296.;
+/// 5 Hz in cycles in a sample, when the song has 48 kHz.
+const SLOW: f32 = 5. / 96000.;
 
 pub struct Oscillator {
     count: usize,
@@ -118,8 +120,10 @@ pub struct Oscillator {
     old: Look,
     fading: usize,
     fade: usize,
-    /// The constant part that a warp leaves on each side. None before the first sample.
-    constant: Option<[f32; 2]>,
+    /// The constant part that a warp leaves on each side, and how much this step moves it from
+    /// one sample to the next. `None` while only the samples tell.
+    constant: [f32; 2],
+    slope: Option<[f32; 2]>,
 }
 
 impl Oscillator {
@@ -132,7 +136,7 @@ impl Oscillator {
         let amount = Ramp::still(held(&aim, count));
         let [position, other_position] = [aim.position, aim.other_position].map(Ramp::still);
         let look = Look::new(&aim, count, position, amount, other_position);
-        Self {
+        let mut new = Self {
             count,
             phase,
             other_phase: phase,
@@ -146,8 +150,12 @@ impl Oscillator {
             old: look,
             fading: 0,
             fade: 1,
-            constant: None,
-        }
+            constant: [0.; 2],
+            slope: None,
+        };
+        // So a note does not begin with a push.
+        new.constant = new.next_constant().unwrap_or_default();
+        new
     }
 
     /// What it does now.
@@ -164,6 +172,10 @@ impl Oscillator {
             self.left[u] = self.left[u].to(aim.left[u]);
             self.right[u] = self.right[u].to(aim.right[u]);
         }
+        let is_turned = aim.position != self.aim.position
+            || aim.amount != self.aim.amount
+            || aim.warp == Warp::Fm && aim.other_position != self.aim.other_position
+            || (aim.left, aim.right) != (self.aim.left, self.aim.right);
         self.aim = aim;
         self.fading = self.fading.saturating_sub(1);
         let look = Look::new(
@@ -189,13 +201,22 @@ impl Oscillator {
             self.old = self.look;
             self.look = look;
         }
+        self.slope = None;
+        if (is_turned || self.fading > 0)
+            && let Some(goal) = self.next_constant()
+        {
+            // A new look comes in for some more steps, and its constant part with it.
+            let samples = (self.fading.max(1) * STEP) as f32;
+            self.slope = Some([0, 1].map(|side| (goal[side] - self.constant[side]) / samples));
+        }
     }
 
     /// Writes the next `n` samples of a step, of which `done` are over. A step may come in
     /// any number of pieces.
     ///
     /// A warp gives most waves a constant part. It would take room from the sound, move with
-    /// Amount and Position, and thump when the envelope ends it. So what is under 5 Hz goes.
+    /// Amount and Position, and thump when it comes and when the envelope ends it. So it is
+    /// taken out while it moves, and at other times what is under 5 Hz goes.
     pub fn render(
         &mut self,
         done: usize,
@@ -204,55 +225,95 @@ impl Oscillator {
         left: &mut Lane,
         right: &mut Lane,
     ) {
-        /// In a sample, when the song has 48 kHz.
-        const PART: f32 = 5. * TAU / 96000.;
-        let mut constant = match self.constant {
-            Some(constant) => constant,
-            None => self.first_constant(room),
-        };
+        const PART: f32 = SLOW * TAU;
         self.play(done, n, room, left, right);
-        if self.look.warp != Warp::Off || constant != [0.; 2] {
-            for (lane, constant) in [left, right].into_iter().zip(&mut constant) {
+        for (side, lane) in [left, right].into_iter().enumerate() {
+            let mut constant = self.constant[side];
+            if let Some(slope) = self.slope {
+                for sample in &mut lane[..n] {
+                    *sample -= constant;
+                    constant += slope[side];
+                }
+            } else if self.look.warp != Warp::Off || constant != 0. {
                 for sample in &mut lane[..n] {
                     let part = *sample * PART;
-                    *sample -= *constant;
-                    *constant = *constant * (1. - PART) + part;
+                    *sample -= constant;
+                    constant = constant * (1. - PART) + part;
                 }
             }
+            self.constant[side] = constant;
         }
-        self.constant = Some(constant);
     }
 
-    /// From one unison voice in a few whole cycles, so a note does not begin with a push. The
-    /// others are nearly the same.
-    fn first_constant(&self, room: &mut Room) -> [f32; 2] {
-        const SAMPLES: usize = 4 * STEP;
-        if self.look.warp == Warp::Off {
-            return [0.; 2];
-        }
-        let [pitch, other] =
-            [&self.aim.increment, &self.aim.other_increment].map(|x| x[0].max(1) as f32 * CYCLE);
-        let cycles = (pitch * SAMPLES as f32).round().max(1.);
-        let increment = |cycles: f32| [(cycles / (CYCLE * SAMPLES as f32)) as u32; UNISON];
-        let sum = |side: [f32; UNISON]| [side[..self.count].iter().sum(); UNISON];
-        let aim = Aim {
-            increment: increment(cycles),
-            other_increment: increment(cycles * other / pitch),
-            left: sum(self.aim.left),
-            right: sum(self.aim.right),
-            ..self.aim
+    /// The constant part on each side at the end of this step, from a cycle of one unison
+    /// voice, because the others have the same. `None` for FM where they have not, and where
+    /// the two waves never meet again.
+    fn next_constant(&self) -> Option<[f32; 2]> {
+        let look = &self.look;
+        let [amount, position] = [self.amount, self.position].map(|ramp| ramp.at(STEP));
+        let [pitch, other_pitch] =
+            [&self.aim.increment, &self.aim.other_increment].map(|x| x[0].max(1));
+        // What is read at places that move with a knob must not have an edge, which would jump
+        // from place to place.
+        let smooth = || {
+            let is_smooth = look.level.number >= SMOOTH;
+            let level = if is_smooth {
+                look.level
+            } else {
+                Level::alone(SMOOTH)
+            };
+            Places::of(look.table, level, position)
         };
-        let mut one = Self::new(&self.phase[..1], aim);
-        let mut constant = [0.; 2];
-        for _ in 0..SAMPLES / STEP {
-            let mut lanes = [[0.; STEP]; 2];
-            let [left, right] = &mut lanes;
-            one.play(0, STEP, room, left, right);
-            for (constant, lane) in constant.iter_mut().zip(lanes) {
-                *constant += lane.iter().sum::<f32>() / SAMPLES as f32;
+        let constant = match look.warp {
+            Warp::Off => 0.,
+            Warp::Bend => smooth().moved(|phase| bent(phase, amount)).mean(),
+            Warp::PulseWidth => smooth()
+                .moved(|phase| shifted(phase, narrowed(phase, amount)))
+                .mean(),
+            Warp::Mirror => smooth().moved(mirrored).mean() * amount.abs(),
+            Warp::Sync => {
+                let wave = smooth();
+                let ratio = (sync_ratio(amount) * 65536.) as u32;
+                let width = seam(pitch as f32 * CYCLE);
+                Places::new(|phase| {
+                    let (now, next, way) = restarted(phase, ratio, width);
+                    let [now, next] = [now, next].map(|phase| wave.read(phase));
+                    now + (next - now) * way
+                })
+                .mean()
             }
-        }
-        constant
+            Warp::Fold => {
+                let wave = Places::of(look.table, look.level, position);
+                Places(wave.0.map(|sample| folded(sample, amount))).mean()
+            }
+            Warp::Fm => {
+                let ratio = other_pitch as f32 / pitch as f32;
+                // After so many cycles both waves are where they were, or nearly.
+                let cycles = (1..=4).find(|n| {
+                    let others = *n as f32 * ratio;
+                    (others.round() - others).abs() * pitch as f32 * CYCLE < SLOW
+                })?;
+                let others = (cycles as f32 * ratio).round() as u32;
+                if self.count > 1 && others != cycles {
+                    return None;
+                }
+                let (table, level) = look.second;
+                let other = Places::of(table, level, self.other_position.at(STEP))
+                    .moved(|phase| self.other_phase[0].wrapping_add(phase.wrapping_mul(others)));
+                let deviation = deviation(amount);
+                let wave = smooth();
+                Places::new(|phase| {
+                    let of_other = other.0[(phase >> 24) as usize];
+                    let phase = self.phase[0].wrapping_add(phase.wrapping_mul(cycles));
+                    wave.read(shifted(phase, of_other * deviation))
+                })
+                .mean()
+            }
+        };
+        Some([&self.aim.left, &self.aim.right].map(|gains| {
+            let gain: f32 = gains[..self.count].iter().sum();
+            constant * gain
+        }))
     }
 
     fn play(&mut self, done: usize, n: usize, room: &mut Room, left: &mut Lane, right: &mut Lane) {
@@ -304,9 +365,7 @@ impl Oscillator {
         match look.warp {
             Warp::Off => reader.mix(&room.plain, left, right),
             Warp::Bend => {
-                room.warp(self.count, amounts, |phase, amount| {
-                    shifted(phase, amount * BEND * sine(phase))
-                });
+                room.warp(self.count, amounts, bent);
                 reader.mix(&room.warped, left, right);
             }
             Warp::PulseWidth => {
@@ -317,9 +376,7 @@ impl Oscillator {
             }
             Warp::Mirror => {
                 // There and back in a cycle, slowly where it turns.
-                room.warp(self.count, amounts, |phase, _| {
-                    shifted(0, 0.5 - 0.5 * cosine(phase))
-                });
+                room.warp(self.count, amounts, |phase, _| mirrored(phase));
                 reader.mix(&room.warped, left, right);
                 let [mut plain_left, mut plain_right] = [[0.; STEP]; 2];
                 let plain = Reader {
@@ -340,9 +397,7 @@ impl Oscillator {
                     let mut wave = [0.; STEP];
                     reader.read(phases, &mut wave);
                     for (sample, amount) in wave.iter_mut().zip(amounts) {
-                        let amount = amount.abs();
-                        let folded = sine(shifted(0, *sample * fold(amount) * 0.25));
-                        *sample += (folded * 0.7 - *sample) * (4. * amount).min(1.);
+                        *sample = folded(*sample, *amount);
                     }
                     reader.add(u, &wave, left, right);
                 }
@@ -389,11 +444,7 @@ impl Oscillator {
             let [mut now, mut next] = [[0; STEP]; 2];
             let mut weights = [0.; STEP];
             for s in 0..STEP {
-                let (phase, ratio) = (plain[s], ratios[s]);
-                now[s] = ((u64::from(phase) * u64::from(ratio)) >> 16) as u32;
-                next[s] = now[s].wrapping_sub(ratio << 16);
-                let way = (phase as f32 * CYCLE - (1. - width)) / width;
-                weights[s] = ease(way.clamp(0., 1.));
+                (now[s], next[s], weights[s]) = restarted(plain[s], ratios[s], width);
             }
             let mut wave = [0.; STEP];
             reader.read(&now, &mut wave);
@@ -684,6 +735,17 @@ fn cosine(phase: u32) -> f32 {
 /// At 100 % the cycle is read 1.9 times as fast at its start and a tenth as fast in its middle.
 const BEND: f32 = 0.9 / TAU;
 
+#[inline(always)]
+fn bent(phase: u32, amount: f32) -> u32 {
+    shifted(phase, amount * BEND * sine(phase))
+}
+
+/// There and back in a cycle.
+#[inline(always)]
+fn mirrored(phase: u32) -> u32 {
+    shifted(0, 0.5 - 0.5 * cosine(phase))
+}
+
 /// How far Pulse Width moves a phase: the middle of the cycle passes quickly, or slowly. These
 /// are the first four terms of q sin x + q² sin 2x / 2 + q³ sin 3x / 3 ..., after Clenshaw.
 #[inline(always)]
@@ -702,6 +764,14 @@ fn sync_ratio(amount: f32) -> f32 {
     octaves(3. * f64::from(amount.abs())) as f32
 }
 
+/// Where Sync is in its cycle and in the next one, and how much of that is heard.
+#[inline(always)]
+fn restarted(phase: u32, ratio: u32, width: f32) -> (u32, u32, f32) {
+    let now = ((u64::from(phase) * u64::from(ratio)) >> 16) as u32;
+    let way = (phase as f32 * CYCLE - (1. - width)) / width;
+    (now, now.wrapping_sub(ratio << 16), ease(way.clamp(0., 1.)))
+}
+
 /// How much of a cycle Sync takes to go over to the next one.
 fn seam(pitch: f32) -> f32 {
     (24. * pitch).clamp(0.0625, 0.5)
@@ -711,6 +781,13 @@ fn seam(pitch: f32) -> f32 {
 #[inline(always)]
 fn fold(amount: f32) -> f32 {
     1. + 5. * amount * amount
+}
+
+#[inline(always)]
+fn folded(sample: f32, amount: f32) -> f32 {
+    let amount = amount.abs();
+    let folded = sine(shifted(0, sample * fold(amount) * 0.25));
+    sample + (folded * 0.7 - sample) * (4. * amount).min(1.)
 }
 
 /// How many cycles FM moves the phase when the other wave is at 1.
@@ -723,6 +800,89 @@ fn deviation(amount: f32) -> f32 {
 #[inline(always)]
 fn ease(x: f32) -> f32 {
     x * x * x * (x * (x * 6. - 15.) + 10.)
+}
+
+/// The first level with 256 samples in a cycle: one for each place.
+const SMOOTH: usize = 4;
+const PLACES: usize = 256;
+
+/// One cycle at so many places, to tell its constant part.
+struct Places([f32; PLACES]);
+
+impl Places {
+    #[inline(always)]
+    fn new(at: impl Fn(u32) -> f32) -> Self {
+        let mut places = [0.; PLACES];
+        for (place, i) in places.iter_mut().zip(0..) {
+            *place = at(i << 24);
+        }
+        Self(places)
+    }
+
+    /// What is read from a table at the end of the step.
+    fn of(table: &Table, level: Level, position: f32) -> Self {
+        let mut places = Self::of_level(table, level.number, position);
+        if !level.is_alone() {
+            let next = Self::of_level(table, level.number + 1, position);
+            let way = level.way.at(STEP);
+            for (place, next) in places.0.iter_mut().zip(next.0) {
+                *place = next + (*place - next) * way;
+            }
+        }
+        places
+    }
+
+    fn of_level(table: &Table, level: usize, position: f32) -> Self {
+        let frame = (position as usize).min(FRAMES - 2);
+        let between = position - frame as f32;
+        let apart = size(level) / PLACES;
+        let [a, b] = [frame, frame + 1].map(|frame| {
+            let cycle = &table.cycle(level, frame)[1..];
+            let mut places = [0.; PLACES];
+            if apart == 1 {
+                places.copy_from_slice(&cycle[..PLACES]);
+            } else {
+                for (place, sample) in places.iter_mut().zip(cycle.iter().step_by(apart)) {
+                    *place = *sample;
+                }
+            }
+            places
+        });
+        let mut places = a;
+        for (place, b) in places.iter_mut().zip(b) {
+            *place += (b - *place) * between;
+        }
+        Self(places)
+    }
+
+    /// On the line between two places.
+    #[inline(always)]
+    fn read(&self, phase: u32) -> f32 {
+        let i = (phase >> 24) as usize;
+        let [a, b] = [self.0[i], self.0[(i + 1) % PLACES]];
+        a + (b - a) * ((phase << 8) as f32 * CYCLE)
+    }
+
+    /// The same cycle, read where `to` leads.
+    #[inline(always)]
+    fn moved(&self, to: impl Fn(u32) -> u32) -> Self {
+        let mut phases = [0; PLACES];
+        for (phase, i) in phases.iter_mut().zip(0..) {
+            *phase = to(i << 24);
+        }
+        Self(phases.map(|phase| self.read(phase)))
+    }
+
+    /// In lanes with one fixed order, as everything else.
+    fn mean(&self) -> f32 {
+        let mut lanes = [0.; 4];
+        for places in self.0.chunks_exact(4) {
+            for (lane, place) in lanes.iter_mut().zip(places) {
+                *lane += place;
+            }
+        }
+        sum(lanes) / PLACES as f32
+    }
 }
 
 /// Reads a piece of a step from one level of a table. The inner loops are four lanes wide and
