@@ -850,20 +850,21 @@ fn a_safety_copy_that_is_not_whole_is_still_offered() {
     check(&player.rig, whole, Left::InSong, &take, "a short copy");
 }
 
-/// The system can keep all of a safety copy in memory, too. So Moss asks the disk for it while the
-/// recording runs.
+/// The system can keep all of a safety copy in memory, too, and the note beside a voice, which
+/// says where it belongs. So Moss asks the disk for them while the recording runs.
 #[test]
 fn a_cut_costs_a_recording_only_its_end() {
     for (what, count) in [(What::Notes, 1), (What::Voice, 1), (What::Band, 3)] {
         let mut player = Player::new(what, How::Straight);
+        player.rig.seek(BAR);
         player.record();
-        let is = |path: &Path, kind| path.extension().is_some_and(|it| it == kind);
+        let is = |path: &Path, kind: &str| path.extension().is_some_and(|it| it == kind);
         let mut files = copies(&player.rig);
-        files.retain(|path| is(path, "notes") || is(path, "caf"));
+        files.retain(|path| ["notes", "caf", "txt"].iter().any(|kind| is(path, kind)));
         // The thread that writes the audio file reads the real clock.
         player.until("half a megabyte of voice is written", |_| {
-            let mut files = files.iter();
-            files.all(|path| is(path, "notes") || fs::metadata(path).unwrap().len() > 500_000)
+            let mut voices = files.iter().filter(|path| is(path, "caf"));
+            voices.all(|path| fs::metadata(path).unwrap().len() > 500_000)
         });
         // The disk may be busy with less. After that, a second passes.
         for ticks in [110, 0] {
@@ -883,10 +884,13 @@ fn a_cut_costs_a_recording_only_its_end() {
             next.recover_recording(&take.path).unwrap();
         }
         next.until("it is recovered", |s| !s.has_pending_recording());
+        let tracks = player.rig.project().tracks_in_order().len();
+        assert_eq!(next.project().tracks_in_order().len(), tracks, "{what:?}");
         for track in next.project().tracks_in_order() {
             match track.kind {
                 TrackKind::Audio => {
                     let clip = next.project().clips_on(track.id).next().unwrap();
+                    assert_eq!(clip.start, BAR, "{what:?}");
                     assert!(clip.length >= 5 * BEAT, "{what:?}");
                 }
                 _ => {
@@ -896,6 +900,27 @@ fn a_cut_costs_a_recording_only_its_end() {
             }
         }
     }
+}
+
+/// Notes get into the song together with the voices that were recorded with them. Until these
+/// have arrived, only the safety copies have what was played last.
+#[test]
+fn the_disk_is_asked_again_for_notes_that_wait_for_a_voice() {
+    let mut player = Player::new(What::Band, How::Straight);
+    player.record();
+    let mut files = copies(&player.rig);
+    files.retain(|path| path.extension().is_some_and(|it| it == "notes"));
+    assert_eq!(files.len(), 2);
+    // The microphone keeps its last samples for now, and no second passes.
+    player.rig.stop();
+    let disk = player.disk.0.clone();
+    player.until("the disk has all notes", |s| {
+        assert!(s.has_pending_recording());
+        let length = |path: &Path| fs::metadata(path).unwrap().len();
+        files
+            .iter()
+            .all(|path| disk.length_of(path) == length(path))
+    });
 }
 
 /// Shares the song with somebody else, who has all of it then.
