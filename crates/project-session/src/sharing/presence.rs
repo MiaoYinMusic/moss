@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use moss_project_model::{PersonId, Project, TICKS_PER_QUARTER, TrackId};
+use moss_project_model::{ChangeId, PersonId, Project, TICKS_PER_QUARTER, TrackId};
 use moss_sharing::Client;
 use serde::{Deserialize, Serialize};
 
@@ -51,26 +51,38 @@ struct Status {
     also_recording: Option<TrackId>,
     /// The newest changes that it reads. See [`moss_project_model::NEWEST_FORMAT`].
     formats: u8,
+    /// Where I am, if that is not Main. Then everything above except `formats` is empty: an
+    /// older Moss takes it for something that happens in Main.
+    elsewhere: Option<Place>,
+}
+
+/// An alternative, and what somebody does there.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+struct Place {
+    alternative: ChangeId,
+    selected: Option<TrackId>,
+    recording: Option<TrackId>,
+    also_recording: Option<TrackId>,
+    is_playing: bool,
+    playhead: f64,
 }
 
 impl Status {
-    fn read(bytes: &[u8]) -> (Self, bool) {
-        if let Ok(status) = postcard::from_bytes::<Self>(bytes)
-            && status.playhead.is_finite()
-        {
-            return (status, status.formats < moss_project_model::NEWEST_FORMAT);
-        }
-        // 0.2.2 to 0.2.6 end before `formats`, and 0.2.1 before `also_recording`. Supply
-        // exactly what is missing. An empty greeting says nothing about the version.
-        for missing in 1..=2 {
-            let padded = [bytes, &[0; 2][..missing]].concat();
-            if let Ok((status, [])) = postcard::take_from_bytes::<Self>(&padded)
-                && status.playhead.is_finite()
-            {
-                return (status, true);
-            }
-        }
-        (Self::default(), false)
+    /// And whether that Moss knows only Main. `None` for a greeting that is empty, which says
+    /// nothing about the version, and for what nobody sends.
+    fn read(bytes: &[u8]) -> Option<(Self, bool)> {
+        // 0.2.7 to 0.2.13 end before `elsewhere`, 0.2.2 to 0.2.6 before `formats`, and 0.2.1
+        // before `also_recording`. Supply exactly what is missing: a byte for each.
+        (0..=3).find_map(|missing| {
+            let padded = [bytes, &[0; 3][..missing]].concat();
+            let status = postcard::from_bytes::<Self>(&padded).ok()?;
+            // Something else has been completed with them, and would be wrong.
+            let is_cut = missing > 0 && status.elsewhere.is_some()
+                || missing > 2 && status.also_recording.is_some();
+            let there = status.elsewhere.map_or(0.0, |it| it.playhead);
+            let is_somewhere = status.playhead.is_finite() && there.is_finite();
+            (is_somewhere && !is_cut).then_some((status, missing > 0))
+        })
     }
 }
 
@@ -84,14 +96,15 @@ impl People {
             if id == me {
                 continue;
             }
-            let (status, older) = Status::read(&person.status);
+            let read = Status::read(&person.status).map(|(status, _)| status);
+            let older = read.is_some_and(|it| it.formats < moss_project_model::NEWEST_FORMAT);
             older_joined |= older && !self.others.get(&id).is_some_and(|other| other.older);
             others.insert(
                 id,
                 Other {
                     name: person.name,
                     colour: person.colour,
-                    status,
+                    status: read.unwrap_or_default(),
                     older,
                 },
             );
@@ -179,6 +192,7 @@ impl People {
             called_at: self.called_at,
             also_recording: self.recording[0].and(self.recording[1]),
             formats: moss_project_model::NEWEST_FORMAT,
+            elsewhere: None,
         }
     }
 
@@ -234,28 +248,97 @@ impl People {
 mod tests {
     use super::*;
 
+    /// Somebody plays in Main and records on two tracks, as each version sends it. A new field
+    /// goes to the end.
+    const SENT: &[u8] = &[
+        1, 0, 7, // selected
+        1, 0, 8, // recording
+        1, 0, // playing, alone
+        0, 0, 0, 0, 0, 0, 0x16, 0x40, // at tick 5.5
+        0x80, 0x89, 0x7a, // called after a second
+        // 0.2.1 ends here.
+        1, 0, 9, // also recording
+        // 0.2.2 to 0.2.6 end here.
+        4, // the newest changes that it reads
+        // 0.2.10 to 0.2.13 end here, and 0.2.7 to 0.2.9 with a 3.
+        0, // not elsewhere
+    ];
+    const UP_TO_0_2_1: usize = 19;
+    const UP_TO_0_2_6: usize = 22;
+    const UP_TO_0_2_13: usize = 23;
+
+    /// The same person in another alternative, all of it behind what 0.2.13 reads.
+    const SENT_ELSEWHERE: &[u8] = &[
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, // nothing in Main
+        1, 0xac, 2, 5, // elsewhere, in the one that began at 300 in session 5
+        1, 0, 7, // selected
+        1, 0, 8, // recording
+        1, 0, 9, // also recording
+        1, // playing
+        0, 0, 0, 0, 0, 0, 0x16, 0x40, // at tick 5.5
+    ];
+
+    fn sent() -> Status {
+        Status {
+            selected: Some(TrackId::from_raw(7)),
+            recording: Some(TrackId::from_raw(8)),
+            is_playing: true,
+            is_following: false,
+            playhead: 5.5,
+            called_at: 1_000_000,
+            also_recording: Some(TrackId::from_raw(9)),
+            formats: 4,
+            elsewhere: None,
+        }
+    }
+
+    fn sent_elsewhere() -> Status {
+        let mut alternative = [0; 16];
+        (alternative[6], alternative[7], alternative[15]) = (1, 44, 5);
+        Status {
+            formats: 4,
+            elsewhere: Some(Place {
+                alternative: ChangeId::from_bytes(alternative),
+                selected: Some(TrackId::from_raw(7)),
+                recording: Some(TrackId::from_raw(8)),
+                also_recording: Some(TrackId::from_raw(9)),
+                is_playing: true,
+                playhead: 5.5,
+            }),
+            ..Status::default()
+        }
+    }
+
+    fn ben(status: &[u8]) -> Vec<moss_sharing::Person> {
+        vec![moss_sharing::Person {
+            id: PersonId::from_raw(2).to_bytes(),
+            name: "Ben".into(),
+            colour: 0,
+            status: status.into(),
+        }]
+    }
+
+    #[test]
+    fn a_status_of_0_2_13_is_no_old_version() {
+        let warns = |status| People::default().set(ben(status), PersonId::from_raw(1));
+        assert!(!warns(&[]));
+        assert!(!warns(&SENT[..UP_TO_0_2_13]));
+        assert!(!warns(SENT) && !warns(SENT_ELSEWHERE));
+        assert!(warns(&SENT[..UP_TO_0_2_6]) && warns(&SENT[..UP_TO_0_2_1]));
+        let of_0_2_9 = [&SENT[..UP_TO_0_2_6], &[3]].concat();
+        assert!(warns(&of_0_2_9));
+    }
+
     #[test]
     fn only_the_first_old_status_prompts_an_update() {
-        let me = PersonId::from_raw(1);
         let mut people = People::default();
-        let mut other = moss_sharing::Person {
-            id: PersonId::from_raw(2).to_bytes(),
-            name: "Lee".into(),
-            colour: 0,
-            status: vec![],
-        };
-        assert!(!people.set(vec![other.clone()], me));
-        let status = Status {
-            formats: moss_project_model::NEWEST_FORMAT,
-            ..Status::default()
-        };
-        other.status = postcard::to_stdvec(&status).unwrap();
-        let newest = other.status.pop().unwrap();
-        assert!(people.set(vec![other.clone()], me));
-        assert!(!people.set(vec![other.clone()], me));
-        assert!(!people.set(vec![], me));
-        other.status.push(newest);
-        assert!(!people.set(vec![other], me));
+        let mut warns = |others| people.set(others, PersonId::from_raw(1));
+        let old = ben(&SENT[..UP_TO_0_2_6]);
+        assert!(!warns(ben(&[])));
+        assert!(warns(old.clone()));
+        assert!(!warns(old));
+        assert!(!warns(vec![]));
+        assert!(!warns(ben(SENT)));
     }
 
     #[test]
@@ -290,36 +373,85 @@ mod tests {
 
     #[test]
     fn a_status_of_another_version_is_no_error() {
-        let status = Status {
+        for (sent, status) in [(SENT, sent()), (SENT_ELSEWHERE, sent_elsewhere())] {
+            assert_eq!(postcard::to_stdvec(&status).unwrap(), sent);
+            assert_eq!(Status::read(sent), Some((status, false)));
+            let newer = [sent, &[1, 2, 3]].concat();
+            assert_eq!(Status::read(&newer), Some((status, false)));
+        }
+        assert_eq!(Status::read(&[9, 9, 9]), None);
+        let mut nowhere = [sent(), sent_elsewhere()];
+        nowhere[0].playhead = f64::NAN;
+        nowhere[1].elsewhere.as_mut().unwrap().playhead = f64::INFINITY;
+        for status in nowhere {
+            let bytes = postcard::to_stdvec(&status).unwrap();
+            assert_eq!(Status::read(&bytes), None);
+        }
+    }
+
+    /// Cut anywhere else, it is nothing that a Moss has sent, and must not say something wrong.
+    #[test]
+    fn each_status_cut_at_each_byte_is_read_or_ignored() {
+        for (sent, whole, [first, second, third]) in [
+            (SENT, sent(), [UP_TO_0_2_1, UP_TO_0_2_6, UP_TO_0_2_13]),
+            (SENT_ELSEWHERE, sent_elsewhere(), [13, 14, 15]),
+        ] {
+            let of_0_2_13 = Status {
+                elsewhere: None,
+                ..whole
+            };
+            let of_0_2_6 = Status {
+                formats: 0,
+                ..of_0_2_13
+            };
+            let of_0_2_1 = Status {
+                also_recording: None,
+                ..of_0_2_6
+            };
+            for length in 0..=sent.len() {
+                let expected = match length {
+                    _ if length == sent.len() => Some((whole, false)),
+                    _ if length == third => Some((of_0_2_13, true)),
+                    _ if length == second => Some((of_0_2_6, true)),
+                    _ if length == first => Some((of_0_2_1, true)),
+                    _ => None,
+                };
+                assert_eq!(Status::read(&sent[..length]), expected, "{length} bytes");
+            }
+        }
+    }
+
+    /// The struct and how it is read are those of 0.2.7 to 0.2.13.
+    #[test]
+    fn an_older_moss_reads_the_new_status() {
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+        struct Old {
+            selected: Option<TrackId>,
+            recording: Option<TrackId>,
+            is_playing: bool,
+            is_following: bool,
+            playhead: f64,
+            called_at: i64,
+            also_recording: Option<TrackId>,
+            formats: u8,
+        }
+        let read = |bytes| postcard::from_bytes::<Old>(bytes).unwrap();
+        let there = Old {
             selected: Some(TrackId::from_raw(7)),
+            recording: Some(TrackId::from_raw(8)),
             is_playing: true,
+            is_following: false,
             playhead: 5.5,
-            formats: moss_project_model::NEWEST_FORMAT,
-            ..Status::default()
+            called_at: 1_000_000,
+            also_recording: Some(TrackId::from_raw(9)),
+            formats: 4,
         };
-        let mut bytes = postcard::to_stdvec(&status).unwrap();
-        assert_eq!(Status::read(&bytes), (status, false));
-        bytes.extend([1, 2, 3]);
-        assert_eq!(Status::read(&bytes), (status, false));
-        for bytes in [&[][..], &[9, 9, 9]] {
-            assert_eq!(Status::read(bytes), (Status::default(), false));
-        }
-        // Moss 0.2.6 sends all but the last field, and 0.2.1 all but the last two. Each
-        // is one byte here.
-        let older = postcard::to_stdvec(&status).unwrap();
-        let status = Status {
-            formats: 0,
-            ..status
+        assert_eq!(read(SENT), there);
+        // It draws nothing, and warns of nothing: 4 is the newest that it knows.
+        let nothing = Old {
+            formats: 4,
+            ..Old::default()
         };
-        for missing in 1..=2 {
-            let read = Status::read(&older[..older.len() - missing]);
-            assert_eq!(read, (status, true));
-        }
-        let nowhere = Status {
-            playhead: f64::NAN,
-            ..status
-        };
-        let bytes = postcard::to_stdvec(&nowhere).unwrap();
-        assert_eq!(Status::read(&bytes), (Status::default(), false));
+        assert_eq!(read(SENT_ELSEWHERE), nothing);
     }
 }
