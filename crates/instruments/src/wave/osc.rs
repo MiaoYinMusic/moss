@@ -876,7 +876,7 @@ impl Places {
     /// In lanes with one fixed order, as everything else.
     fn mean(&self) -> f32 {
         let mut lanes = [0.; 4];
-        for places in self.0.chunks_exact(4) {
+        for places in self.0.as_chunks::<4>().0 {
             for (lane, place) in lanes.iter_mut().zip(places) {
                 *lane += place;
             }
