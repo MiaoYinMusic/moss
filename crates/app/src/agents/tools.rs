@@ -447,7 +447,7 @@ mod tests {
     use crate::presenters::support::Rig;
     use crate::presenters::test_server::TestServer;
     use moss_project_model::{ChangeId, Choice, ClipId, NewMidiTake, NewNote, TICKS_PER_WHOLE};
-    use moss_project_session::{PersonState, SlotStatus};
+    use moss_project_session::SlotStatus;
 
     #[test]
     fn a_name_shared_by_two_callers_changes_neither_volume() {
@@ -1146,8 +1146,8 @@ mod tests {
         }
         let is_in = |rig: &Rig| rig.follow_state().is_following;
         until([&mut anna, &mut ben], "Anna comes in", |[anna, ben]| {
-            let her = |person: &PersonState| !person.is_me && person.is_following;
-            is_in(anna) && ben.people().iter().any(her)
+            let people = ben.people();
+            is_in(anna) && people.len() == 2 && people.iter().all(|person| person.is_following)
         });
         let both = json!({"on":true,"with":["Anna"],"after_recording":false});
         assert_eq!(ask(&mut ben, read.clone()).unwrap()["together"], both);
