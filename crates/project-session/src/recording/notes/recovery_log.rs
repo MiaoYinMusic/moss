@@ -1,6 +1,8 @@
 //! What is being played is also written to a file, about once a second, so that a
-//! crash does not take more than that with it. Things are only added to the file:
-//! each line says what has happened next.
+//! crash does not take more than that with it. On a slow disk it can be more: nothing
+//! is written while the disk is still busy with what came before, see
+//! `recording/safety_copies.rs`. Things are only added to the file: each line says what
+//! has happened next.
 //!
 //! ```text
 //! track = 00000000000000000000000000000011

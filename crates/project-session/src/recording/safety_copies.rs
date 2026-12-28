@@ -1,9 +1,10 @@
 //! The safety copy of a take goes when the disk has confirmed that the take is in the song. So
 //! a power cut never takes both.
 //!
-//! A thread waits for that. What is written to the log meanwhile waits, too, for the rest of it:
-//! some milliseconds on an SSD, but a slow disk can hold the window up. If the power goes in
-//! between, the next start finds both, and
+//! A thread waits for that, and about once a second also for the copies of a recording that runs.
+//! What is written to that disk meanwhile waits, too, for the rest of it, also an edit or Stop:
+//! some milliseconds on an SSD, but a slow disk can hold the window up. If the power goes before
+//! a copy is gone, the next start finds both, and
 //! [`Editor::landed`](moss_project_model::Editor::landed) tells that they are the same.
 
 use std::io;
