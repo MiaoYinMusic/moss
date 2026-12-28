@@ -78,16 +78,22 @@ assert re.findall('^marker .*', song, re.M) == ['marker 0 "Marker 1"', 'marker 0
 assert refused == ["无法执行“撤销‘复制轨道’”：Ben 后来更改了轨道“High”。"
                    "再撤销一次会跳过这一步，改为撤销你更早的一步。"], refused
 labels = list(zip(history(anna), history(ben)))
-assert labels[:11] == [
-    ("给轨道重新命名", "Rename Track"),
-    ("复制轨道", "Duplicate Track"),
+by_ben = [
     ("撤销“给轨道重新命名”", "Undo Rename Track"),
     ("静音轨道", "Mute Track"),
     ("给轨道重新命名", "Rename Track"),
+]
+by_anna = [
     ("保存项目", "Saved Project"),
     ("重做“新建标记”", "Redo New Marker"),
     ("撤销“新建标记”", "Undo New Marker"),
     ("静音轨道", "Mute Track"),
+]
+# Ben connects again by himself, now and then before Anna has sent what she did.
+assert labels[2:9] in (by_ben + by_anna, by_anna + by_ben), labels
+assert labels[:2] + labels[9:11] == [
+    ("给轨道重新命名", "Rename Track"),
+    ("复制轨道", "Duplicate Track"),
     ("新建标记", "New Marker"),
     ("新建标记", "New Marker"),
 ], labels
