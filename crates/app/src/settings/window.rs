@@ -758,8 +758,8 @@ fn realtime_guide() -> String {
     format!("{}#{REALTIME_SECTION}", crate::updates::page(LINUX_GUIDE))
 }
 
-/// Elsewhere `midi_problem` says that there are none yet.
-const HAS_MIDI_INPUTS: bool = cfg!(target_os = "macos");
+/// `midi_problem` says that Linux has none yet.
+const HAS_MIDI_INPUTS: bool = !cfg!(target_os = "linux");
 
 fn no_midi_hint() -> String {
     let key = Command::of::<ToggleMusicalTyping>().key_hint();
@@ -2016,7 +2016,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_os = "linux"))]
     fn the_no_midi_hint_names_the_mac_key() {
         assert_eq!(
             no_midi_hint(),
