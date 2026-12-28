@@ -67,28 +67,40 @@ fn on(key: u8) -> NoteEvent {
     }
 }
 
-/// In percent of one core, for tracks with different tables. Both oscillators, the sub and the
-/// noise play, and all of `MOVING` follows curves.
-fn cost(warp: usize, tracks: usize, notes: usize, unison: usize) -> f64 {
-    let mut synths: Vec<_> = (0..tracks)
+/// Tracks with different tables. Both oscillators, the sub and the noise play.
+fn synths(warp: usize, tracks: usize, notes: usize, unison: usize) -> Vec<Synth> {
+    (0..tracks)
         .map(|track| {
             let (table, warp, unison) = (2. * track as f64, warp as f64, unison as f64);
             let mut synth = Synth::new(&[
+                (4001, notes as f64),
                 (4101, table),
                 (4103, warp),
+                (4104, 50.),
                 (4108, unison),
                 (4130, 1.),
                 (4131, table + 1.),
                 (4133, warp),
+                (4134, 50.),
                 (4138, unison),
                 (4160, 1.),
                 (4170, 1.),
             ]);
-            let keys = KEYS[16 - notes.max(8)..].iter().take(notes);
-            synth.next(&keys.map(|key| on(*key)).collect::<Vec<_>>());
+            synth.next(&chord(notes, 0));
             synth
         })
-        .collect();
+        .collect()
+}
+
+/// So many semitones higher than written.
+fn chord(notes: usize, up: u8) -> Vec<NoteEvent> {
+    let keys = KEYS[16 - notes.max(8)..].iter().take(notes);
+    keys.map(|key| on(key + up)).collect()
+}
+
+/// In percent of one core, while all of `MOVING` follows curves.
+fn cost(warp: usize, tracks: usize, notes: usize, unison: usize) -> f64 {
+    let mut synths = synths(warp, tracks, notes, unison);
     let mut second = || {
         let start = Instant::now();
         for _ in 0..RATE / BLOCK {
@@ -112,6 +124,24 @@ fn cost(warp: usize, tracks: usize, notes: usize, unison: usize) -> f64 {
         start.elapsed().as_secs_f64() * 100.
     };
     (0..20).map(|_| second()).fold(f64::MAX, f64::min)
+}
+
+/// In percent of one core, in the block in which a chord takes the voices of another on all
+/// tracks.
+fn change(warp: usize, tracks: usize, notes: usize, unison: usize) -> f64 {
+    let mut synths = synths(warp, tracks, notes, unison);
+    let mut one = |up: u8| {
+        for synth in &mut synths {
+            (0..8).for_each(|_| synth.next(&[]));
+        }
+        let start = Instant::now();
+        for synth in &mut synths {
+            synth.next(&chord(notes, up));
+            black_box(&synth.sound);
+        }
+        start.elapsed().as_secs_f64() * 100. * (RATE / BLOCK) as f64
+    };
+    (0..200).map(|i| one(i % 3)).fold(f64::MAX, f64::min)
 }
 
 /// A saw on four keys, for three seconds each. In each of them the warp goes all the way to one
@@ -157,17 +187,22 @@ fn main() {
             assert_eq!(clipped.expect("a file for each warp"), 0);
         }
     }
-    println!("Percent of one core at 48 kHz, in blocks of 128, the fastest of 20 seconds.");
-    println!("Tracks x notes x oscillators x unison:");
-    print!("{:11}", "");
-    for (tracks, notes, unison) in SIZES {
-        print!("{:>11}", format!("{tracks}x{notes}x2x{unison}"));
-    }
-    for (warp, name) in warps.iter().enumerate() {
-        print!("\n{name:11}");
+    let print = |cost: fn(usize, usize, usize, usize) -> f64| {
+        println!("Tracks x notes x oscillators x unison:");
+        print!("{:11}", "");
         for (tracks, notes, unison) in SIZES {
-            print!("{:>11.2}", cost(warp, tracks, notes, unison));
+            print!("{:>11}", format!("{tracks}x{notes}x2x{unison}"));
         }
-    }
-    println!();
+        for (warp, name) in warps.iter().enumerate() {
+            print!("\n{name:11}");
+            for (tracks, notes, unison) in SIZES {
+                print!("{:>11.2}", cost(warp, tracks, notes, unison));
+            }
+        }
+        println!();
+    };
+    println!("Percent of one core at 48 kHz, in blocks of 128, the fastest of 20 seconds.");
+    print(cost);
+    println!("The same in the block in which a new chord takes all voices, the fastest of 200.");
+    print(change);
 }
