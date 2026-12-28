@@ -9,6 +9,8 @@ use moss_project_model::{
 };
 
 use super::*;
+use crate::sharing::file_transfers::Pace;
+use crate::state::media_hash;
 use crate::support::instrument;
 
 /// Ben makes “Slower” and records in it, makes another one and deletes it, and is back in Main.
@@ -174,6 +176,71 @@ fn a_song_with_alternatives_of_others_moves_to_a_server() {
         assert!(songs(&other) == songs(&a));
         assert!(songs(&other)[1..] == all[1..], "Cleo is only in Main");
     }
+}
+
+/// Like [`together`], but Anna asks soon what the other alternatives need.
+fn together_and_quick() -> (Rig, Rig, TrackId) {
+    let (mut a, b, voice) = together();
+    a.sharing.files.pace.quiet = Duration::from_millis(50);
+    (a, b, voice)
+}
+
+fn has(rig: &Rig, file: FileHash) -> bool {
+    rig.core.store.contains(&media_hash(file))
+}
+
+/// Nobody opens it here.
+#[test]
+fn a_recording_that_only_an_alternative_plays_arrives() {
+    let (mut a, mut b, _) = together_and_quick();
+    let (_, take) = make_alternatives(&mut b);
+    until([&mut a, &mut b], "the take is here", |[a, _]| has(a, take));
+    assert_eq!(a.editor().alternative(), ChangeId::MAIN);
+
+    // Also for somebody who comes later, and after a restart.
+    let mut c = Rig::without_project("Cleo");
+    c.join(&invite(&a));
+    until([&mut a, &mut b, &mut c], "Cleo has it", |[.., c]| {
+        has(c, take)
+    });
+    fs::remove_file(c.core.store.path(&media_hash(take)).unwrap()).unwrap();
+    c.open();
+    until([&mut a, &mut b, &mut c], "Cleo has it again", |[.., c]| {
+        has(c, take)
+    });
+}
+
+/// Somebody can restore it.
+#[test]
+fn a_recording_that_only_a_deleted_alternative_plays_arrives() {
+    let (mut a, mut b, _) = together_and_quick();
+    let (slow, take) = make_alternatives(&mut b);
+    // Both arrive together.
+    b.core.editor.delete_alternative(slow).unwrap();
+    until([&mut a, &mut b], "the take is here", |[a, _]| has(a, take));
+    assert!(
+        a.editor()
+            .alternatives()
+            .iter()
+            .any(|it| it.is_gone && it.id == slow)
+    );
+}
+
+#[test]
+fn a_busy_song_fetches_the_files_of_alternatives_as_well() {
+    let (mut a, mut b, voice) = together();
+    a.sharing.files.pace = Pace {
+        quiet: crate::support::LIMIT * 2,
+        latest: Duration::from_millis(500),
+    };
+    let (_, take) = make_alternatives(&mut b);
+    let mut names = 0;
+    until([&mut a, &mut b], "the take is here", |[a, b]| {
+        names += 1;
+        let name = format!("Voice {names}");
+        b.edit(|e| e.rename_track(voice, &name)).unwrap();
+        has(a, take)
+    });
 }
 
 /// Ben is still sending it, and nobody else has it. When the server here is closed, it cannot

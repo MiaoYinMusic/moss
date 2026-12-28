@@ -37,6 +37,23 @@ fn is_linked(reason: &str) -> bool {
     reason.ends_with(" is linked to another file and was not shared.")
 }
 
+/// When to ask what the other alternatives need. That reads the whole song, so not at each change.
+pub(super) struct Pace {
+    /// So long after the last change.
+    pub quiet: Duration,
+    /// At the latest so long after the first one. In a busy song it is never quiet.
+    pub latest: Duration,
+}
+
+impl Default for Pace {
+    fn default() -> Self {
+        Self {
+            quiet: Duration::from_secs(2),
+            latest: Duration::from_secs(30),
+        }
+    }
+}
+
 struct Retry {
     at: Instant,
     delay: Duration,
@@ -84,6 +101,15 @@ pub(super) struct Files {
     sending: Option<Transfer>,
     /// What the project needs and is not here, the first one first.
     wanted: Vec<FileHash>,
+    /// The same for the other alternatives, also deleted ones.
+    elsewhere: Vec<FileHash>,
+    /// The first and the last change since the thread was asked for that.
+    changed: Option<[Instant; 2]>,
+    /// It reads the songs now.
+    is_looking_elsewhere: bool,
+    /// The alternative that was open in the last tick.
+    open: ChangeId,
+    pub(super) pace: Pace,
     /// What it does not need now, but should have before it leaves the server.
     wanted_too: BTreeSet<FileHash>,
     /// What the song does not need: first what an edit waits for, then what somebody
@@ -119,6 +145,8 @@ impl Files {
 
     pub fn project_changed(&mut self) {
         self.needs_downloads = true;
+        let now = Instant::now();
+        self.changed = Some([self.changed.map_or(now, |[first, _]| first), now]);
     }
 
     /// Asked in every frame, so the same one again changes nothing.
@@ -191,6 +219,7 @@ impl Files {
         self.receiving = None;
         self.looked_at = None;
         self.look_again();
+        self.project_changed();
     }
 
     /// Files that others have sent since the last call. The store has them.
@@ -211,7 +240,14 @@ impl Files {
                     "Moss could not remember which files it has sent. Check your settings folder. {error}"
                 )),
                 Done::Looked(result) => self.scanned(core, result),
-                Done::Elsewhere(_) => {}
+                Done::Elsewhere(result) => {
+                    self.is_looking_elsewhere = false;
+                    match result {
+                        Ok(files) => self.elsewhere = files,
+                        // Perhaps it can be read in a moment.
+                        Err(_) => self.project_changed(),
+                    }
+                }
                 Done::Kept(file, Ok(())) => {
                     self.here.insert(file);
                     self.arrived.push(file);
@@ -224,6 +260,7 @@ impl Files {
             }
             let here = &self.here;
             self.wanted.retain(|file| !here.contains(file));
+            self.elsewhere.retain(|file| !here.contains(file));
             self.wanted_too.retain(|file| !here.contains(file));
             self.asked.retain(|file, _| !here.contains(file));
             // It can also have been put there by hand, which nobody else has noticed.
@@ -324,6 +361,9 @@ impl Files {
             self.needs_downloads = false;
             self.looked_at = Some(Instant::now());
         }
+        if missing.is_some() {
+            self.look_elsewhere(core);
+        }
         let Some(client) = client else { return };
         if self.scan_error.is_some() {
             return;
@@ -372,10 +412,35 @@ impl Files {
         }
     }
 
+    /// Asks what the other alternatives need, if something has changed and it is time. If
+    /// somebody goes to another one meanwhile, the answer still counts until the next one.
+    fn look_elsewhere(&mut self, core: &Core) {
+        let open = core.editor.alternative();
+        if self.open != open {
+            self.open = open;
+            self.project_changed();
+        }
+        let Some([first, last]) = self.changed else {
+            return;
+        };
+        let is_quiet = last.elapsed() >= self.pace.quiet;
+        if self.is_looking_elsewhere || !is_quiet && first.elapsed() < self.pace.latest {
+            return;
+        }
+        self.changed = None;
+        let song = core.editor.folder().map(|folder| folder.path().to_owned());
+        if let Some(song) = song.filter(|_| core.editor.alternatives().len() > 1) {
+            self.is_looking_elsewhere = true;
+            self.worker(&core.store, &song.join("incoming"))
+                .look_elsewhere(song, open);
+        }
+    }
+
     fn next_download(&self, missing: &[FileHash]) -> Option<FileHash> {
         missing
             .iter()
             .chain(&self.wanted)
+            .chain(&self.elsewhere)
             .chain(&self.wanted_too)
             .copied()
             .chain(self.requested.into_iter().flatten())
@@ -877,7 +942,7 @@ mod tests {
     use super::*;
     use crate::links::symlink;
     use crate::support::TempFolder;
-    use moss_project_model::{Change, NewRecording, Person, PersonId, TrackKind};
+    use moss_project_model::{Change, NewRecording, Person, PersonId, TrackId, TrackKind};
 
     #[test]
     fn a_file_without_a_name_gets_the_right_one() {
@@ -901,6 +966,19 @@ mod tests {
         assert!(keep(&store, FileHash([7; 32]), &path).is_err());
     }
 
+    /// A file that is only a number, at a place of its own.
+    fn record(editor: &mut Editor, track: TrackId, file: u8) {
+        let recording = NewRecording {
+            file: FileHash([file; 32]),
+            frames: 1_000,
+            beat_zero: 0,
+            bpm: None,
+            follow_tempo: false,
+        };
+        let start = i64::from(file) * 1_000;
+        (editor.add_recording(track, recording, start, 0, "Take")).unwrap();
+    }
+
     /// Ben has made them. The last one he has edited with a newer Moss.
     #[test]
     fn the_thread_says_what_closed_alternatives_play() {
@@ -915,26 +993,15 @@ mod tests {
         };
         let (mut anna, mut ben) = (create("Anna.moss"), create("Ben.moss"));
         let track = ben.add_track(TrackKind::Audio, "Voice", None).unwrap();
-        let record = |ben: &mut Editor, file: u8| {
-            let recording = NewRecording {
-                file: FileHash([file; 32]),
-                frames: 1_000,
-                beat_zero: 0,
-                bpm: None,
-                follow_tempo: false,
-            };
-            let start = i64::from(file) * 1_000;
-            (ben.add_recording(track, recording, start, 0, "Take")).unwrap();
-        };
-        record(&mut ben, 1);
+        record(&mut ben, track, 1);
         for (name, file) in [("Slow", 3), ("Gone", 2), ("Newer", 4)] {
             ben.new_alternative(name).unwrap();
-            record(&mut ben, file);
+            record(&mut ben, track, file);
             ben.open_alternative(ChangeId::MAIN).unwrap();
         }
         let all: Vec<_> = ben.alternatives().into_iter().map(|it| it.id).collect();
         ben.delete_alternative(all[2]).unwrap();
-        record(&mut ben, 5);
+        record(&mut ben, track, 5);
         let mut changes = ben.take_outgoing();
         // The real change is packed into it, and begins with the same format and date.
         let newer = changes.iter_mut().rfind(|it| it.label.contains("Settings"));
@@ -954,14 +1021,70 @@ mod tests {
             let Ok(Done::Elsewhere(Ok(files))) = worker.results.recv() else {
                 panic!("it did not look");
             };
-            assert_eq!(
-                files,
-                expected
-                    .iter()
-                    .map(|it| FileHash([*it; 32]))
-                    .collect::<Vec<_>>()
-            );
+            assert!(files.iter().map(|it| &it.0[0]).eq(expected), "{files:?}");
         }
+    }
+
+    /// Anna has shared a song, and everything in it plays files that nobody has: 1 in “Slow”, and
+    /// 2 in Main.
+    fn with_two_alternatives() -> (crate::support::Rig, ChangeId) {
+        let mut rig = crate::support::Rig::new("Anna");
+        rig.share().unwrap();
+        rig.sharing.files.pace.quiet = Duration::from_millis(50);
+        let editor = &mut rig.core.editor;
+        let track = editor.add_track(TrackKind::Audio, "Voice", None).unwrap();
+        let slow = editor.new_alternative("Slow").unwrap();
+        record(editor, track, 1);
+        editor.open_alternative(ChangeId::MAIN).unwrap();
+        record(editor, track, 2);
+        rig.until("both are known", |s| {
+            let files = &s.sharing.files;
+            let has_asked = files.changed.is_none() && !files.is_looking_elsewhere;
+            s.sharing().unsent == 0 && s.sharing().uploads == Some(0) && has_asked
+        });
+        (rig, slow)
+    }
+
+    #[test]
+    fn whoever_goes_to_another_alternative_gets_the_files_of_the_one_before() {
+        let (mut rig, slow) = with_two_alternatives();
+        let lists = |s: &crate::Session| {
+            let files = &s.sharing.files;
+            [&files.wanted, &files.elsewhere]
+                .map(|list| list.iter().map(|it| it.0[0]).collect::<Vec<_>>())
+        };
+        assert_eq!(lists(&rig), [vec![2], vec![1]]);
+        rig.core.editor.open_alternative(slow).unwrap();
+        rig.until("the lists have changed", |s| lists(s) == [vec![1], vec![2]]);
+    }
+
+    #[test]
+    fn a_song_with_main_alone_asks_for_nothing_else() {
+        let mut rig = crate::support::Rig::new("Anna");
+        rig.share().unwrap();
+        rig.sharing.files.pace.quiet = Duration::ZERO;
+        (rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None))).unwrap();
+        rig.until("it has arrived", |s| {
+            assert!(!s.sharing.files.is_looking_elsewhere);
+            s.sharing().unsent == 0 && s.sharing.files.changed.is_none()
+        });
+    }
+
+    #[test]
+    fn the_open_alternative_comes_first() {
+        let file = |number| FileHash([number; 32]);
+        let mut files = Files {
+            wanted: vec![file(1)],
+            elsewhere: vec![file(2), file(3)],
+            wanted_too: BTreeSet::from([file(4)]),
+            requested: [Some(file(5)), None],
+            ..Files::default()
+        };
+        for number in 0..=5 {
+            assert_eq!(files.next_download(&[file(0)]), Some(file(number)));
+            files.here.insert(file(number));
+        }
+        assert_eq!(files.next_download(&[file(0)]), None);
     }
 
     #[test]
