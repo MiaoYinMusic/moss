@@ -314,6 +314,42 @@ fn a_start_leaves_a_note_alone_that_sounds() {
     assert!((f64::from(there) - wanted).abs() < 1e-4, "{there}");
 }
 
+/// All voices end at once, but the song goes on.
+#[test]
+fn all_sound_off_leaves_the_song_alone() {
+    let knobs = [
+        (PAN, -50.),
+        route("LFO 1", PAN, 80.),
+        route("Mod Wheel", PAN, 30.),
+        (4400, SAW_UP),
+        (4401, 2.),
+        (4404, FREE),
+    ];
+    let sound = |block, events: &[NoteEvent]| {
+        let mut player = Player::new(&knobs);
+        player.block = block;
+        player.play(9600, events)
+    };
+    let controller = 120;
+    let quiet = event(
+        1500,
+        0,
+        Control {
+            controller,
+            value: 0.,
+        },
+    );
+    let events = [wheel(0, 0.6), on(0, 60), quiet, on(1600, 96)];
+    let wanted = sound(512, &[events[0], events[3]]);
+    for block in [1, 7, 64, 512] {
+        let there = sound(block, &events);
+        for (there, wanted) in there.iter().zip(&wanted) {
+            assert!(rms(&there[1000..1500]) > 0.);
+            assert!(there[1500..] == wanted[1500..], "block {block}");
+        }
+    }
+}
+
 #[test]
 fn a_free_lfo_goes_on_through_the_notes() {
     let knobs = |mode| {
