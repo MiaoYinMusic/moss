@@ -45,7 +45,7 @@ pub fn without_menu_key(root: Div) -> Div {
 }
 
 /// A small dialog that asks for a name or shows a list, see [`over_window`].
-pub fn dialog(selector: &'static str, title: &'static str) -> Div {
+pub fn dialog(selector: &'static str, title: impl IntoElement) -> Div {
     empty_dialog(selector)
         .w(px(400.0))
         .p_4()

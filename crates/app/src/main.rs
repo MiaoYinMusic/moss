@@ -201,6 +201,7 @@ fn main() -> ExitCode {
     });
     app.run(move |cx| {
         let profile = parts.store.profile.clone();
+        file_dialogs::install(cx);
         application::install(args, parts, cx);
         updates::install(&profile, cx);
         application::start(requests, notice, cx);

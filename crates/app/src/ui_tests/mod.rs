@@ -16,6 +16,7 @@ mod loops;
 mod menus;
 mod new_track;
 mod project_audio;
+mod question;
 mod ruler_zoom;
 mod stack_dialog;
 mod stacks;

@@ -3,8 +3,14 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{App, PathPromptOptions, PromptButton, PromptLevel, Task, Window};
+use gpui::{
+    App, Context, Div, EventEmitter, FocusHandle, Focusable, KeyDownEvent, PathPromptOptions,
+    PromptButton, PromptHandle, PromptLevel, PromptResponse, RenderablePromptHandle, SharedString,
+    Stateful, Task, Window, div, prelude::*,
+};
 use moss_ui_kit::words::Text;
+
+use crate::widgets::{self, theme};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wanted {
@@ -110,6 +116,90 @@ fn button(english: &str, label: &'static str) -> PromptButton {
         "OK" => PromptButton::ok(label),
         "Cancel" => PromptButton::cancel(label),
         _ => PromptButton::new(label),
+    }
+}
+
+/// Linux has no questions of its own. GPUI would draw one there that knows no keys and lets a click
+/// through to the song.
+pub fn install(cx: &mut App) {
+    if cfg!(target_os = "linux") {
+        cx.set_prompt_builder(question);
+    }
+}
+
+pub(crate) fn question(
+    _: PromptLevel,
+    message: &str,
+    detail: Option<&str>,
+    buttons: &[PromptButton],
+    handle: PromptHandle,
+    window: &mut Window,
+    cx: &mut App,
+) -> RenderablePromptHandle {
+    let question = cx.new(|cx| Question {
+        message: message.to_owned().into(),
+        detail: detail.map(|detail| detail.to_owned().into()),
+        buttons: buttons.to_vec(),
+        focus: cx.focus_handle(),
+    });
+    handle.with_view(question, window, cx)
+}
+
+struct Question {
+    message: SharedString,
+    detail: Option<SharedString>,
+    buttons: Vec<PromptButton>,
+    focus: FocusHandle,
+}
+
+impl Question {
+    /// As on a Mac, Return is for the first button and Escape for Cancel.
+    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        let answer = match event.keystroke.key.as_str() {
+            "enter" if !event.is_held => Some(0),
+            "escape" if !event.is_held => self.buttons.iter().position(PromptButton::is_cancel),
+            _ => None,
+        };
+        if let Some(answer) = answer {
+            cx.emit(PromptResponse(answer));
+        }
+    }
+}
+
+impl EventEmitter<PromptResponse> for Question {}
+
+impl Focusable for Question {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for Question {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let buttons = self.buttons.iter().enumerate().map(|(i, button)| {
+            let draw: fn(String, SharedString) -> Stateful<Div> = match i {
+                0 => widgets::primary,
+                _ => widgets::button,
+            };
+            draw(format!("answer-{i}"), button.label().clone())
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(PromptResponse(i))))
+        });
+        let dialog = widgets::dialog("question", self.message.clone())
+            .children(
+                self.detail
+                    .clone()
+                    .map(|detail| div().text_color(theme::text_dim()).child(detail)),
+            )
+            // The first one is at the right, where the other dialogs have it.
+            .child(div().flex().flex_row_reverse().gap_2().children(buttons))
+            .track_focus(&self.focus)
+            .map(widgets::without_menu_key)
+            .on_key_down(cx.listener(Self::key_down));
+        div()
+            .size_full()
+            .font(widgets::font())
+            .child(widgets::over_window(dialog))
     }
 }
 
