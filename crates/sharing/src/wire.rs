@@ -497,6 +497,34 @@ mod tests {
         assert_eq!(output.0, vec![frame_end(start, size); size + 4]);
     }
 
+    /// A server needs that long for a new project if its disk is busy.
+    #[test]
+    fn an_answer_may_take_longer_than_one_read_waits() {
+        struct Busy(std::cell::RefCell<(u8, Vec<u8>)>);
+        impl Input for Busy {
+            fn read_until(&self, bytes: &mut [u8], _: Instant) -> io::Result<usize> {
+                let (waits, answer) = &mut *self.0.borrow_mut();
+                if *waits > 0 {
+                    *waits -= 1;
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                // One byte at a time, so that none may be lost.
+                bytes[0] = answer.remove(0);
+                Ok(1)
+            }
+        }
+        let busy = || {
+            let mut answer = Vec::new();
+            write(&mut answer, &Reply::Welcome).unwrap();
+            Busy((2, answer).into())
+        };
+        let start = Instant::now();
+        let answer = read::<Reply>(&busy(), 1024, start + Duration::from_secs(30));
+        assert!(matches!(answer, Ok(Reply::Welcome)), "{:?}", answer.err());
+        // But not longer than the caller waits.
+        assert!(read::<Reply>(&busy(), 1024, start).is_err());
+    }
+
     #[test]
     fn a_positive_write_cannot_renew_an_expired_frame() {
         let old = Instant::now() - Duration::from_secs(20);
