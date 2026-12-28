@@ -956,7 +956,7 @@ fn partners_with_harmony() {
 }
 
 /// What the server gets and what everybody is told is the same if they close the song at every
-/// exchange. With 9,000 songs of each kind, nine differ, in the count of some ids and nothing else.
+/// exchange. With 9,000 songs of each kind, 30 differ, in the count of some ids and nothing else.
 #[test]
 fn closing_the_song_changes_nothing() {
     check_closing("plain", Partners::new, seeds(25));
