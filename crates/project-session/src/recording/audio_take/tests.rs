@@ -544,6 +544,25 @@ fn a_take_shorter_than_one_tick_after_a_tempo_change_is_empty() {
     assert!(editor.project().clips().next().is_none());
 }
 
+/// It lasts as long as it was sung, which is more beats when the song has become faster.
+#[test]
+fn a_faster_tempo_does_not_carry_a_punch_past_its_end() {
+    for (bpm, end) in [(160.0, 3 * BAR), (60.0, 2 * BAR)] {
+        let (mut editor, track) = editor();
+        add_old(&mut editor, track, 0, 8);
+        let mut take = written(track, BAR, 2 * BAR_FRAMES);
+        take.facts.punch = Some(Punch {
+            left: BAR,
+            right: 3 * BAR,
+        });
+        editor.set_bpm(Bpm::new(bpm).unwrap()).unwrap();
+        land(&mut editor, &take).unwrap();
+        let heard = heard(&editor, track);
+        assert_eq!(heard[..2], [(0, BAR, false), (BAR, end, true)], "{bpm}");
+        assert_eq!((heard.len(), heard[2].0, heard[2].2), (3, end, false));
+    }
+}
+
 #[test]
 fn a_count_in_before_bar_one_is_kept_out_of_the_comp() {
     let (mut editor, track) = editor();
