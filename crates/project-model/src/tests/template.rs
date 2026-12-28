@@ -351,7 +351,7 @@ fn what_cannot_be_read_leaves_no_project_behind() {
     let mut change = e.unsent().next().unwrap().to_bytes();
     change[0] = crate::NEWEST_FORMAT + 1;
     let folder = ProjectFolder::create(&rack.scratch.0.join("New.moss"), person(0).id);
-    folder.unwrap().append_raw(&change);
+    folder.unwrap().append_raw(0, &change);
     let newer = Snapshot::read(&rack.scratch.0.join("New.moss"), person(1).id);
     assert!(matches!(newer, Err(FolderError::TooNew)));
 

@@ -567,6 +567,9 @@ impl Editor {
                         told_at = editor.history.steps.len();
                     }
                 }
+                Logged::Going(alternative, going) if line.contains(&(alternative, true)) => {
+                    editor.read_going(&going);
+                }
                 Logged::Change(change) => {
                     newest = Some(change.id);
                     editor.alternatives.compare(&mut line, &change);
@@ -585,7 +588,7 @@ impl Editor {
                     editor.forget_numbers();
                     editor.has_left_server = true;
                 }
-                Logged::Told(..) | Logged::Open(_) => {}
+                Logged::Told(..) | Logged::Going(..) | Logged::Open(_) => {}
             }
         }
         editor.alternatives.check()?;

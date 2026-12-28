@@ -282,6 +282,12 @@ impl FolderError {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Records of this kind cannot be written, as if the disk had room only for a shorter one.
+    pub(crate) static REFUSED: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
+}
+
 /// One record of the log.
 pub(crate) enum Logged {
     Change(Change),
@@ -291,6 +297,9 @@ pub(crate) enum Logged {
     Here(u64),
     /// In this alternative, everything through this change has been looked at.
     Told(ChangeId, ChangeId),
+    /// In this alternative, the first of each two is expected to be taken back by its author,
+    /// because of the second one. If it stays, it still has to be looked at.
+    Going(ChangeId, Vec<(ChangeId, ChangeId)>),
     /// The project has left its server. The numbers so far mean nothing any more.
     Left,
     /// This alternative was open from here on. Versions up to 0.2.11 skip this, too, and work
@@ -680,6 +689,19 @@ impl ProjectFolder {
         }
     }
 
+    /// See [`Logged::Going`]. Versions up to 0.2.13 skip this. Never write more behind it: a
+    /// record of the same length has to mean the same for ever.
+    pub(crate) fn going(
+        &mut self,
+        alternative: ChangeId,
+        going: &[(ChangeId, ChangeId)],
+    ) -> io::Result<()> {
+        let ids = going.iter().flat_map(|(id, reason)| [*id, *reason]);
+        let ids = std::iter::once(alternative).chain(ids);
+        let ids: Vec<_> = ids.flat_map(ChangeId::to_bytes).collect();
+        self.append_record(7, &ids)
+    }
+
     /// The numbers so far are those of a server that the project has left.
     pub(crate) fn append_left(&mut self) -> io::Result<()> {
         self.append_record(4, &[])
@@ -728,6 +750,10 @@ impl ProjectFolder {
     }
 
     fn append_record(&mut self, kind: u8, payload: &[u8]) -> io::Result<()> {
+        #[cfg(test)]
+        if REFUSED.get() == Some(kind) {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
         let length = u32::try_from(payload.len() + 1)
             .map_err(|_| io::Error::other("the change is larger than 4 GB"))?;
         let mut record = Vec::with_capacity(RECORD_HEADER + payload.len() + 1);
@@ -749,10 +775,10 @@ impl ProjectFolder {
         Ok(())
     }
 
-    /// A change that this Moss could not have written.
+    /// A record that this Moss could not have written.
     #[cfg(test)]
-    pub(crate) fn append_raw(&mut self, change: &[u8]) {
-        self.append_record(0, change).unwrap();
+    pub(crate) fn append_raw(&mut self, kind: u8, contents: &[u8]) {
+        self.append_record(kind, contents).unwrap();
     }
 
     /// Makes all writes to the log fail, as on a full disk.
@@ -923,6 +949,14 @@ pub(crate) fn read_log(bytes: &[u8]) -> Result<(Vec<Logged>, usize), FolderError
                     let [alternative, through] =
                         [alternative, through].map(|id| ChangeId::from_bytes(*id));
                     records.push(Logged::Told(alternative, through));
+                }
+            }
+            [7, ids @ ..] if ids.len() % 32 == 16 => {
+                let ids = ids.as_chunks::<16>().0.iter();
+                let ids: Vec<_> = ids.map(|id| ChangeId::from_bytes(*id)).collect();
+                if let ([alternative], going) = ids.as_rchunks::<2>() {
+                    let going = going.iter().map(|[id, reason]| (*id, *reason)).collect();
+                    records.push(Logged::Going(*alternative, going));
                 }
             }
             // A kind of record that a newer version has added. It stays.

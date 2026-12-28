@@ -6,6 +6,7 @@ use std::path::Path;
 
 use super::*;
 use crate::change::MixEdit;
+use crate::project_folder::{Logged, REFUSED, read_log};
 use crate::{ChangeId, Clock, Field};
 
 /// The bars in which this key is heard, in hundredths.
@@ -1313,11 +1314,41 @@ fn stays_when_it_is_opened(band: &mut Band, way: &Way, who: usize, scratch: &Scr
     assert_eq!(band.editors[who].project(), &before);
 
     let scratch = Scratch::new(&format!("0.2.8-{name}"));
-    let old = concat!(env!("CARGO_MANIFEST_DIR"), "/src/tests/fixtures/0.2.8");
-    std::fs::create_dir(scratch.project()).unwrap();
-    let old = Path::new(old).join(name).with_extension("log");
-    std::fs::copy(old, scratch.project().join("changes.log")).unwrap();
+    write_old_log(&format!("0.2.8/{name}.log"), &scratch.project());
     opens_in_silence(&mut Editor::open(&scratch.project(), person(who)).unwrap().0);
+}
+
+/// What an older version of Moss has saved, from `fixtures`.
+fn write_old_log(name: &str, song: &Path) {
+    let old = concat!(env!("CARGO_MANIFEST_DIR"), "/src/tests/fixtures");
+    std::fs::create_dir_all(song).unwrap();
+    std::fs::copy(Path::new(old).join(name), song.join("changes.log")).unwrap();
+}
+
+/// Where each record of `changes.log` behind this place ends.
+fn ends_of_records(log: &[u8], mut at: usize) -> Vec<usize> {
+    let mut ends = Vec::new();
+    while let Some((length, _)) = log[at..].split_first_chunk::<4>() {
+        at += 8 + u32::from_le_bytes(*length) as usize;
+        ends.push(at);
+    }
+    ends
+}
+
+/// As 0.2.13 would have saved it: without what is expected to go.
+fn without_going(song: &Path) {
+    let path = song.join("changes.log");
+    let log = std::fs::read(&path).unwrap();
+    let mut start = 8;
+    let mut old = log[..start].to_vec();
+    for end in ends_of_records(&log, start) {
+        let record = &log[start..end];
+        if record[8] != 7 {
+            old.extend(record);
+        }
+        start = end;
+    }
+    std::fs::write(path, old).unwrap();
 }
 
 fn after_later_edits(name: &str, act: impl Fn(&mut Band, &Way)) {
@@ -1355,6 +1386,48 @@ fn a_region_made_for_a_recording_stays_when_the_song_is_opened() {
         let (_, _, made) = hidden_recording(band, way);
         let to = later(&band.editors[1], made, 20);
         band.editors[1].copy_clips(&[to], true).unwrap();
+    });
+}
+
+/// Ben deletes a region and brings it back at once, while Anna works on it. Later he deletes it
+/// again, and now he knows what she has done. If her Moss compared again what they did at the same
+/// moment when she opens the song, it would find the region gone, and blame the first time for it.
+fn stays_deleted(name: &str, work: impl Fn(&mut Editor, [ClipId; 2])) {
+    for order in [[0, 1], [1, 0]] {
+        let scratch = Scratch::new(name);
+        let mut band = Band::new(2);
+        on_disk(&mut band, 0, &scratch);
+        let way = Way {
+            order: order.to_vec(),
+            late: 0,
+        };
+        let (_, first, second) = halves(&mut band.editors[0], 0);
+        way.part(&mut band);
+        work(&mut band.editors[0], [first, second]);
+        band.editors[1].delete_clips(&[first]).unwrap();
+        band.editors[1].undo(UndoScope::Edits).unwrap();
+        way.settle(&mut band);
+        band.editors[1].delete_clips(&[first]).unwrap();
+        way.settle(&mut band);
+        let sent = band.server.len();
+        reopen(&mut band, 0, &scratch);
+        opens_in_silence(&mut band.editors[0]);
+        way.settle(&mut band);
+        assert_eq!(band.server.len(), sent);
+    }
+}
+
+#[test]
+fn a_join_is_not_taken_back_because_the_song_is_opened() {
+    stays_deleted("opened-join", |anna, halves| {
+        anna.join_clips(&halves).unwrap();
+    });
+}
+
+#[test]
+fn nothing_is_told_because_the_song_is_opened() {
+    stays_deleted("opened-gain", |anna, [region, _]| {
+        anna.set_clip_gain(&[region], -3.0).unwrap();
     });
 }
 
@@ -1648,6 +1721,702 @@ fn removing_intro_does_not_move_a_join_again_on_opening() {
         .unwrap();
     band.editors[1].join_clips(&song.clips[1..3]).unwrap();
     stays_when_it_is_opened(&mut band, &way, 0, &scratch, "removed-intro");
+}
+
+/// Ben has joined two regions, and Anna one of them with another one, which the server got
+/// first. She expects his join to go, so what she has done to the notes is not made again in it.
+/// But he has worked on the joined region, and it stays. Anna has started Moss again meanwhile.
+#[test]
+fn what_i_expect_to_go_can_still_stay_after_a_restart() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Restart {
+        Never,
+        BeforeHisDecision,
+        BeforeLookingAtIt,
+    }
+    use Restart::*;
+    let run = |restart| {
+        let scratch = Scratch::new("expected-to-go");
+        let mut band = Band::new(2);
+        on_disk(&mut band, 0, &scratch);
+        let anna = &mut band.editors[0];
+        let keys = anna.add_track(TrackKind::Instrument, "Keys", None);
+        let keys = keys.unwrap();
+        let clips = [0, BAR, 2 * BAR].map(|start| anna.chords(keys, start, BAR));
+        let source = anna.project().clip(clips[2]).unwrap().source;
+        let way = Way {
+            order: vec![0, 1],
+            late: 0,
+        };
+        way.part(&mut band);
+        let anna = &mut band.editors[0];
+        anna.join_clips(&clips[..2]).unwrap();
+        let bend = NewControl::new(BEAT, ControlKind::PitchBend, 0.5);
+        anna.add_controls(source, &[bend]).unwrap();
+        let first = anna.project().notes(source)[0].id;
+        anna.delete_notes(source, &[first]).unwrap();
+        anna.add_notes(source, &[note(BEAT, BEAT, 99)]).unwrap();
+        let ben = &mut band.editors[1];
+        let joined = ben.join_clips(&clips[1..]).unwrap();
+        ben.rename_clips(&[joined], "Mine").unwrap();
+        for who in [0, 1, 0] {
+            band.sync(who);
+        }
+        assert_eq!(band.editors[0].settle_crossings().unwrap(), []);
+        band.editors[0].rename_track(keys, "Piano").unwrap();
+        band.sync(0);
+        if restart == BeforeHisDecision {
+            reopen(&mut band, 0, &scratch);
+            assert_eq!(band.editors[0].settle_crossings().unwrap(), []);
+        }
+        let is_awaited = band.editors[0].awaited().contains(&person(1).id);
+        band.sync(1);
+        let told = band.editors[1].settle_crossings().unwrap();
+        assert_eq!(outcomes(&told), [Outcome::Both]);
+        band.sync(1);
+        band.sync(0);
+        if restart == BeforeLookingAtIt {
+            reopen(&mut band, 0, &scratch);
+        }
+        way.settle(&mut band);
+        let anna = &band.editors[0];
+        assert!(anna.awaited().is_empty());
+        let source = anna.project().clip(joined).unwrap().source;
+        let (notes, controls) = (
+            anna.project().notes(source),
+            anna.project().controls(source),
+        );
+        let notes: Vec<_> = notes.iter().map(|n| (n.start, n.key)).collect();
+        let controls = controls.iter().map(|c| (c.tick, c.kind, c.amount));
+        (notes, controls.collect::<Vec<_>>(), is_awaited)
+    };
+    let (notes, controls, is_awaited) = run(Never);
+    assert!(is_awaited);
+    assert_eq!(notes.iter().filter(|(_, key)| *key == 99).count(), 1);
+    assert_eq!(controls[0], (BAR + BEAT, ControlKind::PitchBend, 0.5));
+    for restart in [BeforeHisDecision, BeforeLookingAtIt] {
+        let (again, again_controls, is_awaited) = run(restart);
+        assert_eq!((again, again_controls), (notes.clone(), controls.clone()));
+        assert!(is_awaited || restart == BeforeLookingAtIt);
+    }
+}
+
+/// The same story, but Anna closes the song three times, and `closed` gets its folder then:
+/// before Ben's join, when she expects it to go, and when it has stayed. There is another conflict
+/// meanwhile, so that 0.2.13, too, writes down how far she has heard. Returns the bends that she
+/// hears in Ben's region at the end.
+fn joined_and_closed(name: &str, closed: impl Fn(usize, &Path)) -> Vec<(Ticks, f32)> {
+    let scratch = Scratch::new(name);
+    let mut band = Band::new(2);
+    on_disk(&mut band, 0, &scratch);
+    let close = |band: &mut Band, time| {
+        band.editors[0] = editor(0);
+        closed(time, &scratch.project());
+        let (session, clock) = ((1000 + time as u64) << 40, Clock::fixed(1_000_000));
+        let opened = Editor::open_with(&scratch.project(), person(0), session, clock);
+        band.editors[0] = opened.unwrap().0;
+        band.server.extend(band.editors[0].unsent().cloned());
+    };
+    let anna = &mut band.editors[0];
+    let keys = anna.add_track(TrackKind::Instrument, "Keys", None);
+    let keys = keys.unwrap();
+    let clips = [0, 1, 2, 4, 5].map(|bar| anna.chords(keys, bar * BAR, BAR));
+    let source = anna.project().clip(clips[2]).unwrap().source;
+    let way = Way {
+        order: vec![0, 1],
+        late: 0,
+    };
+    way.part(&mut band);
+    close(&mut band, 0);
+
+    let anna = &mut band.editors[0];
+    assert_eq!(anna.settle_crossings().unwrap(), []);
+    anna.join_clips(&clips[..2]).unwrap();
+    let bend = NewControl::new(BEAT, ControlKind::PitchBend, 0.5);
+    anna.add_controls(source, &[bend]).unwrap();
+    anna.set_clip_gain(&clips[3..4], -3.0).unwrap();
+    let ben = &mut band.editors[1];
+    let joined = ben.join_clips(&clips[1..3]).unwrap();
+    ben.rename_clips(&[joined], "Mine").unwrap();
+    ben.join_clips(&clips[3..]).unwrap();
+    for who in [0, 1, 0] {
+        band.sync(who);
+    }
+    assert_eq!(band.editors[0].settle_crossings().unwrap().len(), 1);
+    band.sync(0);
+    close(&mut band, 1);
+
+    assert_eq!(band.editors[0].settle_crossings().unwrap(), []);
+    band.sync(1);
+    let told = band.editors[1].settle_crossings().unwrap();
+    assert_eq!(outcomes(&told), [Outcome::Both]);
+    band.sync(1);
+    band.sync(0);
+    let told = band.editors[0].settle_crossings().unwrap();
+    assert_eq!(outcomes(&told), [Outcome::Both]);
+    band.editors[0].rename_track(keys, "Piano").unwrap();
+    close(&mut band, 2);
+
+    way.settle(&mut band);
+    let project = band.editors[0].project();
+    let controls = project.controls(project.clip(joined).unwrap().source);
+    let bends = controls.iter().map(|c| (c.tick, c.amount));
+    bends.filter(|(_, amount)| *amount != 0.0).collect()
+}
+
+/// What Anna hears in the story above, however often she closes the song.
+const BENT_ONCE: [(Ticks, f32); 1] = [(BAR + BEAT, 0.5)];
+
+/// 0.2.13 writes down how far Anna has heard, but not what she expects to go. It has saved the
+/// logs in `fixtures/0.2.13`, so do not make them again. It was alone with the first song. The
+/// others were made here, and closed and opened there for a while: when Ben's join came, or when
+/// he decided.
+#[test]
+fn what_0_2_13_has_not_written_down_is_worked_out() {
+    assert_eq!(joined_and_closed("closed-often", |_, _| {}), BENT_ONCE);
+    let logs = [("alone", 1), ("visited-early", 1), ("visited-late", 2)];
+    let heard = logs.map(|(name, when)| {
+        let heard = joined_and_closed(name, |time, song| {
+            if time == when {
+                write_old_log(&format!("0.2.13/{name}.log"), song);
+            }
+        });
+        (name, heard)
+    });
+    assert_eq!(heard, logs.map(|(name, _)| (name, BENT_ONCE.to_vec())));
+}
+
+/// That takes a moment in a long song. In the first one, nobody but Anna has done anything that
+/// can go, so there is nothing to write down.
+#[test]
+fn what_an_older_version_has_not_written_down_is_worked_out_once() {
+    for (name, count) in [("0.2.8/settled-join", 0), ("0.2.13/alone", 1)] {
+        let scratch = Scratch::new("worked-out-once");
+        write_old_log(&format!("{name}.log"), &scratch.project());
+        let logs = [(); 3].map(|()| {
+            let mut e = Editor::open(&scratch.project(), person(0)).unwrap().0;
+            e.settle_crossings().unwrap();
+            std::fs::read(scratch.project().join("changes.log")).unwrap()
+        });
+        let is_going = |logged: &Logged| matches!(logged, Logged::Going(..));
+        let written = read_log(&logs[0]).unwrap().0;
+        assert_eq!(
+            written.into_iter().filter(is_going).count(),
+            count,
+            "{name}"
+        );
+        assert!(logs[1] == logs[0] && logs[2] == logs[0], "{name}");
+    }
+}
+
+/// Carla's join came first, so Anna expects Ben's to go, and her note is not made again in it. The
+/// disk is full, and has room only for the shorter record, how far she has looked. If that named both
+/// joins, her Moss would not know after the next start that it still has to look at Ben's. It stays,
+/// because he has worked on it. Or something else comes before she closes the song.
+#[test]
+fn a_list_that_the_disk_refuses_is_worked_out_again() {
+    for goes_on in [false, true] {
+        let scratch = Scratch::new("refused-list");
+        let mut band = Band::new(3);
+        on_disk(&mut band, 0, &scratch);
+        let anna = &mut band.editors[0];
+        let keys = anna.add_track(TrackKind::Instrument, "Keys", None);
+        let keys = keys.unwrap();
+        let clips = [0, 1, 2].map(|bar| anna.chords(keys, bar * BAR, BAR));
+        let source = anna.project().clip(clips[2]).unwrap().source;
+        let way = Way {
+            order: vec![2, 1, 0],
+            late: 0,
+        };
+        way.part(&mut band);
+        let anna = &mut band.editors[0];
+        anna.add_notes(source, &[note(BEAT, BEAT, 99)]).unwrap();
+        let ben = &mut band.editors[1];
+        let joined = ben.join_clips(&clips[1..]).unwrap();
+        ben.rename_clips(&[joined], "Mine").unwrap();
+        band.editors[2].join_clips(&clips[..2]).unwrap();
+        for who in [2, 1, 0, 0] {
+            band.sync(who);
+        }
+        REFUSED.set(Some(7));
+        let told = band.editors[0].settle_crossings();
+        REFUSED.set(None);
+        assert_eq!(told.unwrap(), []);
+        assert_eq!(band.editors[0].awaited(), [person(1).id].into());
+        if goes_on {
+            band.editors[2].rename_track(keys, "Piano").unwrap();
+            band.sync(2);
+            band.sync(0);
+            assert_eq!(band.editors[0].settle_crossings().unwrap(), []);
+        }
+        let told = band.editors[1].settle_crossings().unwrap();
+        assert_eq!(outcomes(&told), [Outcome::Both]);
+        band.sync(1);
+        reopen(&mut band, 0, &scratch);
+        way.settle(&mut band);
+        assert_eq!(bars_of(&band.editors[0], keys, 99), [225], "{goes_on}");
+    }
+}
+
+/// Two people who work together look at each edit when it comes. So Anna's log says only what the
+/// next start has to know, or it would grow by a third.
+#[test]
+fn a_look_writes_little() {
+    let scratch = Scratch::new("written-little");
+    let mut band = Band::new(2);
+    on_disk(&mut band, 0, &scratch);
+    let (keys, region, _) = halves(&mut band.editors[0], 0);
+    let way = Way {
+        order: vec![0, 1],
+        late: 0,
+    };
+    way.part(&mut band);
+    let mut written_after = |who: usize, act: &dyn Fn(&mut Editor)| {
+        let path = scratch.project().join("changes.log");
+        let mut start = std::fs::read(&path).unwrap().len();
+        act(&mut band.editors[who]);
+        band.sync(who);
+        band.sync(0);
+        assert_eq!(band.editors[0].settle_crossings().unwrap(), []);
+        let log = std::fs::read(&path).unwrap();
+        let kinds = ends_of_records(&log, start).into_iter().map(|end| {
+            let kind = log[start + 8];
+            start = end;
+            kind
+        });
+        kinds.collect::<Vec<_>>()
+    };
+    let split = |e: &mut Editor| drop(e.split_clips(&[region], BEAT).unwrap());
+    // First the edit itself and its number.
+    assert_eq!(written_after(1, &split), [0, 1, 7, 3]);
+    // Nobody's Moss takes this back.
+    let fader = |e: &mut Editor| e.set_volume(keys, -3.0).unwrap();
+    assert_eq!(written_after(1, &fader), [0, 1, 3]);
+    // The server has got something of hers, and nothing has come from anybody else.
+    let rename = |e: &mut Editor| e.rename_track(keys, "Piano").unwrap();
+    assert_eq!(written_after(0, &rename), [0, 1]);
+}
+
+/// A later version may write more behind the list, or other records. They mean something that this
+/// one does not know, so they say nothing here.
+#[test]
+fn a_newer_record_of_what_is_expected_to_go_is_skipped() {
+    let main = ChangeId::MAIN.to_bytes();
+    let records = [
+        (7, vec![]),
+        (7, main[..15].to_vec()),
+        (7, [&main[..], &[1]].concat()),
+        (7, [main, main].concat()),
+        (7, [&[main; 3].concat()[..], &[1]].concat()),
+        (8, main.to_vec()),
+    ];
+    for (kind, contents) in records {
+        let heard = joined_and_closed("newer-record", |_, song| {
+            let mut e = Editor::open(song, person(0)).unwrap().0;
+            let folder = e.folder_mut().unwrap();
+            folder.append_raw(kind, &contents);
+        });
+        assert_eq!(heard, BENT_ONCE, "{kind} {contents:?}");
+    }
+}
+
+/// Anna has joined two regions again that she had cut. Ben has deleted the first half of each
+/// meanwhile, so her Moss takes back both joins, or the second halves would be gone, too. It
+/// crashes when only some of that is on the disk. Or the disk is full, and she works on before she
+/// starts it again.
+#[test]
+fn a_crash_between_two_take_backs_loses_nothing() {
+    let notes_after = |kept: usize, works_on: bool| {
+        let scratch = Scratch::new("crash-between-take-backs");
+        let mut band = Band::new(3);
+        on_disk(&mut band, 0, &scratch);
+        let anna = &mut band.editors[0];
+        let keys = anna.add_track(TrackKind::Instrument, "Keys", None);
+        let keys = keys.unwrap();
+        let regions = [0, 2 * BAR].map(|start| anna.chords(keys, start, BAR));
+        let halves = regions.map(|region| {
+            let start = anna.project().clip(region).unwrap().start;
+            anna.split_clips(&[region], start + BAR / 2).unwrap()[0]
+        });
+        let way = Way {
+            order: vec![0, 1],
+            late: 0,
+        };
+        way.part(&mut band);
+        band.editors[1].delete_clips(&regions).unwrap();
+        for (region, half) in regions.into_iter().zip(halves) {
+            band.editors[0].join_clips(&[region, half]).unwrap();
+        }
+        band.sync(0);
+        // Something comes and is looked at, so the log says that the joins are fine so far.
+        band.editors[2].rename_track(keys, "Piano").unwrap();
+        band.sync(2);
+        band.sync(0);
+        assert_eq!(band.editors[0].settle_crossings().unwrap(), []);
+        band.sync(1);
+        band.sync(0);
+
+        let path = scratch.project().join("changes.log");
+        let before = std::fs::read(&path).unwrap().len();
+        let told = band.editors[0].settle_crossings().unwrap();
+        assert_eq!(outcomes(&told), [Outcome::TakenBack]);
+        band.editors[0] = editor(0);
+        let log = std::fs::read(&path).unwrap();
+        let ends = ends_of_records(&log, before);
+        let end = [before].into_iter().chain(ends).nth(kept)?;
+        std::fs::write(&path, &log[..end]).unwrap();
+        reopen(&mut band, 0, &scratch);
+        if works_on {
+            let anna = &mut band.editors[0];
+            anna.looked.has_news = false;
+            anna.rename_track(keys, "Lead").unwrap();
+            reopen(&mut band, 0, &scratch);
+        }
+        let unsent = band.editors[0].unsent().cloned();
+        band.server.extend(unsent);
+        way.settle(&mut band);
+        let project = band.editors[1].project();
+        Some(halves.map(|half| {
+            let half = project.clip(half);
+            half.map_or(0, |half| project.notes(half.source).len())
+        }))
+    };
+    for works_on in [false, true] {
+        let all = (0..).map_while(|kept| notes_after(kept, works_on));
+        let all: Vec<_> = all.collect();
+        assert!(all.len() > 3);
+        assert_eq!(all, vec![[4, 4]; all.len()], "{works_on}");
+    }
+}
+
+/// Moss looks at what has come again and again, also in a long song.
+#[test]
+fn only_what_is_taken_back_takes_a_walk_through_the_history() {
+    use crate::conflicts::HISTORY_WALKS;
+    let mut band = Band::new(2);
+    let (_, first, second) = halves(&mut band.editors[0], 0);
+    let way = Way {
+        order: vec![0, 1],
+        late: 0,
+    };
+    way.part(&mut band);
+    HISTORY_WALKS.set(0);
+    for gain in [-3.0, -6.0, -9.0] {
+        band.editors[1].set_clip_gain(&[first], gain).unwrap();
+        way.settle(&mut band);
+    }
+    assert_eq!(HISTORY_WALKS.get(), 0);
+    band.editors[0].join_clips(&[first, second]).unwrap();
+    band.editors[1].split_clips(&[first], BEAT).unwrap();
+    let told = way.settle(&mut band);
+    assert!(told.iter().any(|told| !told.is_empty()));
+    assert!(HISTORY_WALKS.get() > 0);
+}
+
+/// Carla has joined regions, started Moss again and joined the result with another one, all
+/// without a connection. Those are not two people at the same moment, and both joins stay. Anna's
+/// Moss knows that when it is started again, also if 0.2.13 has been told of the joins.
+#[test]
+fn joins_before_and_after_a_restart_do_not_cross() {
+    joined_around_a_restart(false);
+    joined_around_a_restart(true);
+}
+
+fn joined_around_a_restart(is_old: bool) {
+    let of_carla = Scratch::new("joined-before-and-after");
+    let of_anna = Scratch::new("told-of-both-joins");
+    let mut band = Band::new(3);
+    on_disk(&mut band, 0, &of_anna);
+    on_disk(&mut band, 2, &of_carla);
+    let anna = &mut band.editors[0];
+    let keys = anna.add_track(TrackKind::Instrument, "Keys", None);
+    let keys = keys.unwrap();
+    let clips = [0, BAR, 2 * BAR, 3 * BAR].map(|start| anna.chords(keys, start, BAR));
+    band.sync_all();
+    let joined = band.editors[2].join_clips(&clips[..2]).unwrap();
+    band.editors[2] = editor(2);
+    let clock = Clock::fixed(1_000_000);
+    let opened = Editor::open_with(&of_carla.project(), person(2), 900 << 40, clock);
+    let mut carla = opened.unwrap().0;
+    let joined = carla.join_clips(&[joined, clips[2]]).unwrap();
+    band.server.extend(carla.unsent().cloned());
+    carla.take_outgoing();
+    band.editors[2] = carla;
+    for who in [2, 0, 1] {
+        band.sync(who);
+        assert_eq!(band.editors[who].settle_crossings().unwrap(), []);
+    }
+    let anna = &mut band.editors[0];
+    let source = anna.project().clip(joined).unwrap().source;
+    anna.add_notes(source, &[note(BEAT, BEAT, 99)]).unwrap();
+    if is_old {
+        without_going(&of_anna.project());
+    }
+    reopen(&mut band, 0, &of_anna);
+    let ben = &mut band.editors[1];
+    let joined = ben.join_clips(&[joined, clips[3]]).unwrap();
+    band.sync(1);
+    band.sync(0);
+    let told = band.editors[0].settle_crossings().unwrap();
+    let anna = &band.editors[0];
+    let source = anna.project().clip(joined).unwrap().source;
+    let notes = anna.project().notes(source);
+    assert_eq!(notes.iter().filter(|n| n.key == 99).count(), 1);
+    assert_eq!(outcomes(&told), []);
+}
+
+/// As before, but Anna has written a note in the last of these regions meanwhile. As long as Carla
+/// could have two computers, Anna's Moss does not know whether the second join stays. It does when
+/// Carla works on, also if Anna has closed the song in between, and Carla too. Or Anna has only
+/// closed it once, before the server had got a cut of hers, and could not look at the joins for good.
+#[test]
+fn a_note_under_joins_around_a_restart_comes_back_when_their_author_works_on() {
+    for (closings, starts_again, is_cut) in [
+        (0, false, false),
+        (2, false, false),
+        (2, true, false),
+        (1, true, true),
+    ] {
+        let of_carla = Scratch::new("joined-over-a-note");
+        let of_anna = Scratch::new("note-under-joins");
+        let mut band = Band::new(3);
+        on_disk(&mut band, 0, &of_anna);
+        on_disk(&mut band, 2, &of_carla);
+        let anna = &mut band.editors[0];
+        let keys = anna.add_track(TrackKind::Instrument, "Keys", None);
+        let keys = keys.unwrap();
+        let clips = [0, 1, 2, 4].map(|bar| anna.chords(keys, bar * BAR, BAR));
+        let way = Way {
+            order: vec![2, 0, 1],
+            late: 0,
+        };
+        way.part(&mut band);
+        let anna = &mut band.editors[0];
+        let source = anna.project().clip(clips[2]).unwrap().source;
+        anna.add_notes(source, &[note(BEAT, BEAT, 99)]).unwrap();
+        let joined = band.editors[2].join_clips(&clips[..2]).unwrap();
+        band.editors[2] = editor(2);
+        let open = |session| {
+            let clock = Clock::fixed(1_000_000);
+            let opened = Editor::open_with(&of_carla.project(), person(2), session, clock);
+            opened.unwrap().0
+        };
+        let mut carla = open(900 << 40);
+        let joined = carla.join_clips(&[joined, clips[2]]).unwrap();
+        band.server.extend(carla.unsent().cloned());
+        carla.take_outgoing();
+        band.editors[2] = carla;
+        if is_cut {
+            let anna = &mut band.editors[0];
+            anna.split_clips(&clips[3..], 4 * BAR + BEAT).unwrap();
+            let news = (1..).zip(band.server.iter().cloned());
+            anna.receive(news.skip(anna.seen() as usize)).unwrap();
+            anna.settle_crossings().unwrap();
+            band.server.extend(anna.take_outgoing());
+        } else {
+            way.settle(&mut band);
+        }
+        for _ in 0..closings {
+            reopen(&mut band, 0, &of_anna);
+            way.settle(&mut band);
+        }
+        let count_notes = |band: &Band| {
+            let project = band.editors[0].project();
+            let notes = project.notes(project.clip(joined).unwrap().source);
+            notes.iter().filter(|n| n.key == 99).count()
+        };
+        let before = count_notes(&band);
+        if starts_again {
+            band.editors[2] = editor(2);
+            band.editors[2] = open(901 << 40);
+        }
+        band.editors[2].rename_track(keys, "Piano").unwrap();
+        way.settle(&mut band);
+        let counts = (before, count_notes(&band));
+        assert_eq!(counts, (0, 1), "{closings} {starts_again} {is_cut}");
+    }
+}
+
+/// Ben has joined the middle region with the first one on his laptop, and with the last one on
+/// another computer. One of them has to take its join back, but it has not got the other join yet.
+/// Anna closes the song meanwhile. Her Moss must not put her note into the join that goes, or that
+/// would stay because of it, and the middle region would be heard twice. Nor when he works on at the
+/// computer whose join stays.
+#[test]
+fn two_computers_of_one_person_cross_while_the_song_is_opened_again() {
+    let regions_after = |first: usize, is_closed: bool, works_on: bool| {
+        let scratch = Scratch::new("two-computers-opened");
+        let mut band = Band::new(3);
+        band.editors[2] = Editor::with_session(person(1), 77 << 40, Clock::fixed(1_000_000));
+        on_disk(&mut band, 0, &scratch);
+        let anna = &mut band.editors[0];
+        let keys = anna.add_track(TrackKind::Instrument, "Keys", None);
+        let keys = keys.unwrap();
+        let clips = [0, BAR, 2 * BAR].map(|start| anna.chords(keys, start, BAR));
+        let way = Way {
+            order: vec![0, 1, 2],
+            late: 0,
+        };
+        way.part(&mut band);
+        for clip in [clips[0], clips[2]] {
+            let anna = &mut band.editors[0];
+            let source = anna.project().clip(clip).unwrap().source;
+            anna.add_notes(source, &[note(BEAT, BEAT, 99)]).unwrap();
+        }
+        band.editors[1].join_clips(&clips[..2]).unwrap();
+        band.editors[2].join_clips(&clips[1..]).unwrap();
+        for who in [first, 3 - first, 0] {
+            band.sync(who);
+        }
+        band.editors[0].settle_crossings().unwrap();
+        if is_closed {
+            let unsent = band.editors[0].take_outgoing();
+            band.server.extend(unsent);
+            reopen(&mut band, 0, &scratch);
+            band.editors[0].settle_crossings().unwrap();
+        }
+        if works_on {
+            band.sync(first);
+            band.editors[first].settle_crossings().unwrap();
+            band.editors[first].rename_track(keys, "Piano").unwrap();
+            for who in [first, 0] {
+                band.sync(who);
+            }
+            band.editors[0].settle_crossings().unwrap();
+            band.sync(0);
+        }
+        way.settle(&mut band);
+        let clips = band.editors[0].project().clips_on(keys);
+        let mut bars: Vec<_> = clips.map(|c| (c.start / BAR, c.end() / BAR)).collect();
+        bars.sort_unstable();
+        bars
+    };
+    for (first, expected) in [(1, [(0, 2), (2, 3)]), (2, [(0, 1), (1, 3)])] {
+        for (is_closed, works_on) in [(false, false), (false, true), (true, false), (true, true)] {
+            let regions = regions_after(first, is_closed, works_on);
+            assert_eq!(regions, expected, "{is_closed} {works_on}");
+        }
+    }
+}
+
+/// Ben's join came first, so Carla's should go, but she does not open her copy of the song for a
+/// while. Ben joins her region with the next one, and has to take that back, because Anna has joined
+/// that one with another. So it says nothing about Carla's join, whether Anna has closed the song or
+/// not. If her Moss put her note into it, it would stay, and the second region would be heard twice.
+#[test]
+fn a_use_that_goes_itself_does_not_keep_a_join() {
+    for is_closed in [false, true] {
+        let scratch = Scratch::new("use-that-goes");
+        let mut band = Band::new(3);
+        on_disk(&mut band, 0, &scratch);
+        let anna = &mut band.editors[0];
+        let keys = anna.add_track(TrackKind::Instrument, "Keys", None);
+        let keys = keys.unwrap();
+        let clips = [0, 1, 2, 3, 4].map(|bar| anna.chords(keys, bar * BAR, BAR));
+        let source = anna.project().clip(clips[2]).unwrap().source;
+        let way = Way {
+            order: vec![1, 0],
+            late: 0,
+        };
+        way.part(&mut band);
+        let anna = &mut band.editors[0];
+        anna.add_notes(source, &[note(BEAT, BEAT, 99)]).unwrap();
+        band.editors[1].join_clips(&clips[..2]).unwrap();
+        let joined = band.editors[2].join_clips(&clips[1..3]).unwrap();
+        band.sync(1);
+        let hers = band.editors[2].take_outgoing();
+        band.server.extend(hers);
+        settle_among(&mut band, &[1, 0]);
+        if is_closed {
+            reopen(&mut band, 0, &scratch);
+            settle_among(&mut band, &[1, 0]);
+        }
+        band.editors[0].join_clips(&clips[3..]).unwrap();
+        band.editors[1].join_clips(&[joined, clips[3]]).unwrap();
+        band.sync(0);
+        band.sync(1);
+        let mut told = settle_among(&mut band, &[0, 1]);
+        for (told, more) in told.iter_mut().zip(settle_among(&mut band, &[2, 1, 0])) {
+            told.extend(more);
+        }
+        let project = band.editors[0].project();
+        let clips = project.clips_on(keys);
+        let mut bars: Vec<_> = clips.map(|c| (c.start / BAR, c.end() / BAR)).collect();
+        bars.sort_unstable();
+        assert_eq!(bars, [(0, 2), (2, 3), (3, 5)], "{is_closed}");
+        assert_eq!(bars_of(&band.editors[0], keys, 99), [225], "{is_closed}");
+        let back = vec![Outcome::TakenBack];
+        let told: Vec<_> = told.iter().map(|told| outcomes(told)).collect();
+        assert_eq!(told, [vec![], back.clone(), back], "{is_closed}");
+    }
+}
+
+/// Carla has joined two halves again, started Moss again and trimmed the region, all without a
+/// connection. That looks as if a trim of somebody else had crossed the join. Anna has turned down
+/// the half that went into it, and is told when Carla works on.
+#[test]
+fn a_trim_after_a_restart_does_not_keep_its_join_in_doubt() {
+    let of_carla = Scratch::new("joined-and-trimmed");
+    let of_anna = Scratch::new("turned-down-half");
+    let mut band = Band::new(3);
+    on_disk(&mut band, 0, &of_anna);
+    on_disk(&mut band, 2, &of_carla);
+    let (keys, first, second) = halves(&mut band.editors[0], 0);
+    let way = Way {
+        order: vec![2, 0, 1],
+        late: 0,
+    };
+    way.part(&mut band);
+    band.editors[0].set_clip_gain(&[second], -3.0).unwrap();
+    band.editors[2].join_clips(&[first, second]).unwrap();
+    band.editors[2] = editor(2);
+    let clock = Clock::fixed(1_000_000);
+    let opened = Editor::open_with(&of_carla.project(), person(2), 900 << 40, clock);
+    let mut carla = opened.unwrap().0;
+    let end = carla.project().clip(first).unwrap().end();
+    carla.trim_right(&[(first, end - BEAT)]).unwrap();
+    band.server.extend(carla.unsent().cloned());
+    carla.take_outgoing();
+    band.editors[2] = carla;
+    assert_eq!(way.settle(&mut band)[0], []);
+    reopen(&mut band, 0, &of_anna);
+    assert_eq!(way.settle(&mut band)[0], []);
+    band.editors[2].rename_track(keys, "Piano").unwrap();
+    assert_eq!(outcomes(&way.settle(&mut band)[0]), [Outcome::Lost]);
+}
+
+/// Ben's join comes before the server has got what Anna has done to one of these regions, so she is
+/// told later. She goes on, and closes the song before that. What she has done since is no sign
+/// that she knows it.
+#[test]
+fn what_waits_for_the_server_is_told_at_the_next_start() {
+    let scratch = Scratch::new("waits-for-the-server");
+    let mut band = Band::new(2);
+    on_disk(&mut band, 0, &scratch);
+    let anna = &mut band.editors[0];
+    let keys = anna.add_track(TrackKind::Instrument, "Keys", None);
+    let keys = keys.unwrap();
+    let clips = [0, BAR, 4 * BAR].map(|start| anna.chords(keys, start, BAR));
+    let way = Way {
+        order: vec![0, 1],
+        late: 0,
+    };
+    way.part(&mut band);
+    let anna = &mut band.editors[0];
+    anna.split_clips(&clips[2..], 4 * BAR + BEAT).unwrap();
+    anna.set_clip_gain(&clips[1..2], -3.0).unwrap();
+    band.editors[1].join_clips(&clips[..2]).unwrap();
+    band.sync(1);
+    let anna = &mut band.editors[0];
+    let news = (1..).zip(band.server.iter().cloned());
+    anna.receive(news.skip(anna.seen() as usize)).unwrap();
+    assert_eq!(anna.settle_crossings().unwrap(), []);
+    anna.rename_track(keys, "Piano").unwrap();
+    // The server gets it during a recording, when nothing is looked at.
+    band.sync(0);
+    reopen(&mut band, 0, &scratch);
+    let told = way.settle(&mut band);
+    assert_eq!(outcomes(&told[0]), [Outcome::Lost]);
 }
 
 #[test]
