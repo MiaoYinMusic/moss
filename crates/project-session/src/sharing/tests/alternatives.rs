@@ -165,7 +165,8 @@ fn a_song_with_alternatives_of_others_moves_to_a_server() {
         other.profile.set_tls_options(relay.options());
         other.join(&invite(&a));
         agree([&mut a, &mut other]);
-        assert!(songs(&other) == all && songs(&a) == all);
+        assert!(songs(&other) == songs(&a));
+        assert!(songs(&other)[1..] == all[1..], "Cleo is only in Main");
     }
 }
 

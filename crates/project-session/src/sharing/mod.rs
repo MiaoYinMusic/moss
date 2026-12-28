@@ -41,7 +41,7 @@ pub use controls::{
 };
 
 use crate::plugin_ownership::Belongings;
-use crate::session::alternatives::CANNOT_BE_SHARED;
+use crate::session::alternatives::{CANNOT_BE_SHARED, ONLY_MAIN};
 use crate::state::{Core, media_hash};
 use crate::{FileState, Job, Profile, SessionError};
 use file_transfers::Files;
@@ -88,10 +88,14 @@ const NO_SERVER: &str = "Choose a server in Settings → Sharing first.";
 
 const OTHER_SERVER: &str = "Another choice has been made in Settings → Sharing.";
 
+/// Those of others are no reason. This copy keeps them and passes them on, and stays in Main.
 fn check_alternatives(editor: &Editor) -> Result<(), SessionError> {
-    match editor.alternatives().len() {
-        1 => Ok(()),
-        _ => Err(SessionError::say(CANNOT_BE_SHARED)),
+    if editor.has_own_alternatives() {
+        return Err(SessionError::say(CANNOT_BE_SHARED));
+    }
+    match editor.alternative() {
+        ChangeId::MAIN => Ok(()),
+        _ => Err(SessionError::say(ONLY_MAIN)),
     }
 }
 
@@ -738,8 +742,6 @@ impl Sharing {
                 }
             };
             self.give_up(core, SharingStatus::Refused(why.into()));
-        } else if let Err(error) = check_alternatives(&core.editor) {
-            self.give_up(core, SharingStatus::Refused(error.to_string()));
         }
     }
 

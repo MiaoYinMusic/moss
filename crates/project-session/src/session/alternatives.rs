@@ -13,7 +13,9 @@
 
 use std::collections::BTreeSet;
 
-use moss_project_model::{Bars, ChangeId, ControlKind, EditError, Editor, Project, SlotId, Ticks};
+use moss_project_model::{
+    Alternative, Bars, ChangeId, ControlKind, EditError, Editor, Project, SlotId, Ticks,
+};
 
 use super::{DISK_FULL, Session};
 use crate::SessionError;
@@ -28,7 +30,22 @@ pub(crate) const CANNOT_BE_SHARED: &str = "This song has alternatives, and Moss 
      those yet. A later version will. To share what is open now, choose Save as Template, and \
      begin a new song with it.";
 
+/// The same while one of somebody else is open. Until Moss can share alternatives, everybody in
+/// a shared song is in Main.
+pub(crate) const ONLY_MAIN: &str =
+    "Moss can only share Main yet. Open Main, and then share the song.";
+
 impl Session {
+    /// Those to which somebody can go here, the deleted ones among them. In a shared song that is
+    /// only the open one, also if somebody else has made some.
+    pub fn alternatives(&self) -> Vec<Alternative> {
+        let mut all = self.core.editor.alternatives();
+        if !self.can_have_alternatives() {
+            all.retain(|it| it.id == self.core.editor.alternative());
+        }
+        all
+    }
+
     /// Makes an alternative that begins with the song as it is now, and opens it.
     pub fn new_alternative(&mut self, name: &str) -> Result<ChangeId, SessionError> {
         self.check_leaving()?;
@@ -108,6 +125,9 @@ impl Session {
         &mut self,
         edit: impl FnOnce(&mut Editor) -> Result<(), EditError>,
     ) -> Result<(), SessionError> {
+        if !self.can_have_alternatives() {
+            return Err(SessionError::say(IS_SHARED));
+        }
         edit(&mut self.core.editor)?;
         self.core.changed.project.other = true;
         Ok(())
