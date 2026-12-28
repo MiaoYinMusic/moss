@@ -4,7 +4,11 @@
 
 Linux 支持还在早期，需要从源码编译。Moss 能打开和保存歌曲，能播放内置乐器和效果，也能用鼠标或电脑键盘输入音符。
 
-有些功能在 Linux 上还不能用：导入音频文件、录音、MIDI 键盘、语音通话、插件，以及和 Mac 共享项目。
+有些功能在 Linux 上还不能用：导入音频文件、录制音频、原位并轨、MIDI 键盘、语音通话、插件，以及和 Mac 共享项目。可以用音乐键入录音符。
+
+Moss 在 Linux 上能写音频文件，但还不能读。歌曲或轨道可以并轨成文件，但原位并轨得到的新片段没有声音，原来的内容还会被静音。冻结的轨道只在关闭歌曲之前保持冻结。
+
+GNOME 在 Wayland 上让每个程序自己画标题栏，而 Moss 还没有画。所以在那里，Moss 的窗口没有用来移动或关闭窗口的标题栏。
 
 ## 编译 Moss
 
@@ -23,11 +27,7 @@ target/release/moss
 
 想试用 Moss 又不动平时的设置，可以给它另一个配置文件夹，比如 `target/release/moss --profile /tmp/moss-try`。如果找不到 Wayland 或 X11 桌面，或者只有用 CPU 模拟绘制的 Vulkan 驱动，Moss 会给出提示并退出。
 
-目前只有部分 crate 的测试能在 Linux 上运行：
-
-```sh
-cargo test -p moss-project-model -p moss-time-stretch -p moss-effects -p moss-instruments -p moss-sharing-network
-```
+`scripts/test-all.sh` 会运行测试，在 Linux 上也一样。它需要什么、会跳过什么，见 [README](../../../README.zh-CN.md#在-linux-上编译)。
 
 ## 编译和搭档相同的版本
 

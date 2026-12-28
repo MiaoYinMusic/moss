@@ -4,7 +4,11 @@
 
 Linux support is early. You build Moss from source. It opens and saves songs, plays the built-in instruments and effects, and lets you enter notes with the mouse or the computer keyboard.
 
-Some features are not available on Linux yet: audio-file import, recording, MIDI keyboards, voice calls, plug-ins and sharing a project with a Mac.
+Some features are not available on Linux yet: audio-file import, recording audio, Bounce in Place, MIDI keyboards, voice calls, plug-ins and sharing a project with a Mac. You can record notes with Musical Typing.
+
+Moss writes audio files on Linux but cannot read them yet. You can bounce a song or a track to a file. After Bounce in Place, though, the new region is silent, and what it was made from is muted. A frozen track stays frozen only until you close the song.
+
+GNOME on Wayland leaves it to each program to draw its title bar, and Moss does not draw one yet. There, a window of Moss has no bar to move or close it with.
 
 ## Build Moss
 
@@ -23,11 +27,7 @@ target/release/moss
 
 To try Moss without touching your usual settings, give it a separate profile folder, such as `target/release/moss --profile /tmp/moss-try`. Moss quits with a message when it finds no Wayland or X11 desktop, or only a Vulkan driver that draws on the CPU.
 
-Only some crate tests run on Linux so far.
-
-```sh
-cargo test -p moss-project-model -p moss-time-stretch -p moss-effects -p moss-instruments -p moss-sharing-network
-```
+`scripts/test-all.sh` runs the tests, also on Linux. The [README](../../../README.md#build-on-linux) says what it needs and what it leaves out.
 
 ## Build the release your collaborator runs
 
