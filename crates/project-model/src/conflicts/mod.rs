@@ -695,12 +695,19 @@ impl Editor {
     /// Whose Moss probably still has to take something back that does not fit together with the
     /// edit of somebody else. Nobody can do it for them.
     pub fn awaited(&self) -> BTreeSet<PersonId> {
-        let author = |place: usize| self.history.steps[place].change.author.person;
         let going = self.looked.going.iter();
-        // What somebody has done before and after they started Moss again looks crossed when it
-        // comes at once. Their own copy knows better.
-        let going = going.filter(|(place, reason)| author(**place) != author(**reason));
-        going.map(|(place, _)| author(*place)).collect()
+        let going = going.filter(|(place, reason)| self.are_of_two(**place, **reason));
+        going.map(|(place, _)| self.author_of(*place)).collect()
+    }
+
+    /// What somebody has done before and after they started Moss again looks crossed when it
+    /// comes at once. Their own copy knows better.
+    fn are_of_two(&self, place: usize, reason: usize) -> bool {
+        self.author_of(place) != self.author_of(reason)
+    }
+
+    fn author_of(&self, place: usize) -> PersonId {
+        self.history.steps[place].change.author.person
     }
 
     /// Looks at what has come from the others, and at what the server has got from here,
@@ -2230,57 +2237,76 @@ impl Editor {
 
     /// Returns those that have been expected to go, and stay.
     fn find_going(&mut self) -> Vec<usize> {
-        let history = &self.history;
-        let steps = &history.steps;
+        let steps = &self.history.steps;
+        let told = self.looked.told.min(steps.len());
         let mut going = std::mem::take(&mut self.looked.going);
-        going.retain(|place, _| !history.taken_back.contains_key(&steps[*place].change.id));
-        let staying = going.extract_if(.., |place, reason| {
-            history.is_settled(steps[*place].change.id) || self.has_gone_on(*place, *reason)
-        });
-
-        let staying: Vec<_> = staying.map(|(place, _)| place).collect();
-        for (place, step) in steps.iter().enumerate().skip(self.looked.told) {
-            if !step.has_arrived
-                || !step.change.is_looked_after()
-                || history.is_settled(step.change.id)
-            {
-                continue;
-            }
-            let shape = self.shape_of(step);
-            let has_gone = |(older, _): &(&usize, &usize)| {
-                let older = &steps[**older];
-                older.change.id.session == step.change.id.session
-                    && shape.stands_on(&self.shape_of(older))
-            };
-            let older = going.range(..place).find(has_gone);
-            let reason = older.map(|(_, reason)| *reason);
-            let reason = reason.or_else(|| self.will_go(step, &shape));
-            if let Some(reason) = reason.filter(|reason| !self.has_gone_on(place, *reason)) {
-                going.insert(place, reason);
+        if self.looked.judged == 0 {
+            // The log does not say what was expected before the last start, nor which steps came
+            // together. So each one is looked at again as if it had come alone.
+            for place in 0..told {
+                self.expect(&mut going, place..place + 1);
+                going.retain(|place, reason| self.are_of_two(*place, *reason));
             }
         }
+        let staying = self.expect(&mut going, told..steps.len());
         self.looked.going = going;
         staying
     }
 
-    /// Because of which step the computer of its author is about to take this one back.
-    fn will_go(&self, step: &Step, shape: &Shape) -> Option<usize> {
+    /// Adds those of the `news` that their authors' computers are about to take back, and removes
+    /// the older ones of which the news say what has become. Returns those of them that stay.
+    /// Nothing that has come later counts.
+    fn expect(&self, going: &mut BTreeMap<usize, usize>, news: Range<usize>) -> Vec<usize> {
+        let history = &self.history;
+        let steps = &history.steps[..news.end];
+        let is_settled = |step: &Step| history.is_settled_before(step.change.id, news.end);
+        let decided = going.extract_if(.., |place, reason| {
+            is_settled(&steps[*place]) || self.has_gone_on(*place, *reason, news.clone())
+        });
+        let staying = decided.map(|(place, _)| place);
+        let staying = staying.filter(|at| !history.taken_back.contains_key(&steps[*at].change.id));
+        let staying: Vec<_> = staying.collect();
+        for place in news.clone() {
+            let step = &steps[place];
+            if !step.has_arrived || !step.change.is_looked_after() || is_settled(step) {
+                continue;
+            }
+            let has_gone = |(older, _): &(&usize, &usize)| {
+                let older = &steps[**older];
+                older.change.id.session == step.change.id.session
+                    && self.shape_of(step).stands_on(&self.shape_of(older))
+            };
+            let older = going.range(..place).find(has_gone);
+            let reason = older.map(|(_, reason)| *reason);
+            let reason = reason.or_else(|| self.will_go(step, news.end));
+            let reason = reason.filter(|reason| !self.has_gone_on(place, *reason, news.clone()));
+            if let Some(reason) = reason {
+                going.insert(place, reason);
+            }
+        }
+        staying
+    }
+
+    /// Because of which step before `end` the computer of its author is about to take this one
+    /// back.
+    fn will_go(&self, step: &Step, end: usize) -> Option<usize> {
         let start = self.history.first_unseen(step.change.seen);
-        let mut candidates = self.history.steps.iter().enumerate().skip(start);
+        let steps = self.history.steps[..end].iter().enumerate();
+        let mut candidates = steps.skip(start);
         candidates
             .find(|(_, other)| {
                 other.change.writing_session() != step.change.writing_session()
                     && other.number.is_none_or(|n| n > step.change.seen)
                     && step.number.is_none_or(|n| n > other.change.seen)
-                    && self.loses(step, shape, other)
+                    && self.loses(step, &self.shape_of(step), other)
             })
             .map(|(place, _)| place)
     }
 
-    /// Whether the author of a step has worked on after the server had told them its order
-    /// and the other one's, and has not taken it back. Here it can look as if it had to go,
-    /// because the other one was still there.
-    fn has_gone_on(&self, place: usize, reason: usize) -> bool {
+    /// Whether the `news` show that the author of a step has worked on after the server had told
+    /// them its order and the other one's, and has not taken it back. Here it can look as if it
+    /// had to go, because the other one was still there.
+    fn has_gone_on(&self, place: usize, reason: usize, news: Range<usize>) -> bool {
         let steps = &self.history.steps;
         let author = steps[place].change.id.session;
         let has_seen = |step: &Step| {
@@ -2289,7 +2315,8 @@ impl Editor {
         };
         // During a recording nothing is decided. It is after that.
         let has_decided = |step: &&Step| step.change.is_work() && !step.change.is_recording();
-        let mut later = steps[place + 1..].iter().filter(has_decided);
+        let later = &steps[news.start.max(place + 1)..news.end];
+        let mut later = later.iter().filter(has_decided);
         later.any(|step| step.change.id.session == author && has_seen(step))
     }
 

@@ -48,7 +48,7 @@ pub(crate) struct History {
     /// Changes that did not fit together with another one, and the place of the newest
     /// change that takes them back.
     pub taken_back: HashMap<ChangeId, usize>,
-    kept: HashSet<ChangeId>,
+    kept: HashMap<ChangeId, usize>,
     /// Steps of which an undo has taken back only some actions, also if they are here again.
     in_parts: HashSet<ChangeId>,
 }
@@ -202,7 +202,13 @@ impl History {
     /// Whether it has been decided what becomes of a change that does not fit together
     /// with another one.
     pub fn is_settled(&self, id: ChangeId) -> bool {
-        self.taken_back.contains_key(&id) || self.kept.contains(&id)
+        self.is_settled_before(id, self.steps.len())
+    }
+
+    /// The same for somebody who has only the steps before `end`.
+    pub fn is_settled_before(&self, id: ChangeId, end: usize) -> bool {
+        let mut decisions = [&self.taken_back, &self.kept].into_iter();
+        decisions.any(|places| places.get(&id).is_some_and(|at| *at < end))
     }
 
     /// A second computer of mine has the same undo rights, but only the
@@ -226,7 +232,8 @@ impl History {
             self.redo.retain(|undo| *undo != gone);
         }
         if let ChangeKind::Kept(about) = &step.change.kind {
-            self.kept.extend(about.first());
+            let place = self.steps.len();
+            self.kept.extend(about.first().map(|id| (*id, place)));
         }
         let in_parts = step.change.undone_actions().into_iter();
         self.in_parts.extend(in_parts.map(|(id, _)| id));

@@ -886,6 +886,73 @@ fn what_was_done_again_before_they_went_apart_is_not_done_twice() {
     }
 }
 
+/// Anna expects that Ben's join goes, because she has joined one of its regions first, so the bend
+/// is not put into it. But he has worked on it, and it stays. She has opened the alternative
+/// meanwhile where that is decided, also after a step that nobody else gets.
+#[test]
+fn what_i_expect_to_go_can_still_stay_where_i_go() {
+    type Way = fn(&mut Band, TrackId) -> ChangeId;
+    let stay = |_: &mut Band, _| ChangeId::MAIN;
+    let go = |band: &mut Band, _| band.editors[0].new_alternative("Slow").unwrap();
+    let come_back = |band: &mut Band, _| {
+        band.editors[0].new_alternative("Slow").unwrap();
+        go_to(band, ChangeId::MAIN);
+        ChangeId::MAIN
+    };
+    let go_after_a_large_step = |band: &mut Band, track| {
+        let slow = band.editors[0].new_alternative("Slow").unwrap();
+        go_to(band, ChangeId::MAIN);
+        band.sync(0);
+        alone(&mut band.editors[0], track);
+        band.editors[0].open_alternative(slow).unwrap();
+        slow
+    };
+    let ways: [(&str, Way); 4] = [
+        ("stay", stay),
+        ("go", go),
+        ("come back", come_back),
+        ("go after a large step", go_after_a_large_step),
+    ];
+    let bends = ways.map(|(name, way)| {
+        let scratch = Scratch::new("alternative-expected-to-go");
+        let mut band = band(&scratch, 2);
+        let track = plain_track(&mut band.editors[0]);
+        let clips = [0, BAR, 2 * BAR].map(|start| band.editors[0].chords(track, start, BAR));
+        band.sync_all();
+        settle(&mut band);
+        let anna = &mut band.editors[0];
+        anna.join_clips(&clips[..2]).unwrap();
+        let source = anna.project().clip(clips[2]).unwrap().source;
+        let bend = NewControl::new(BEAT, ControlKind::PitchBend, 0.5);
+        anna.add_controls(source, &[bend]).unwrap();
+        let ben = &mut band.editors[1];
+        let joined = ben.join_clips(&clips[1..]).unwrap();
+        ben.rename_clips(&[joined], "Mine").unwrap();
+        for who in [0, 1, 0] {
+            band.sync(who);
+        }
+        assert_eq!(outcomes(&mut band.editors[0]), []);
+        band.editors[0].rename_track(track, "Piano").unwrap();
+        let here = way(&mut band, track);
+        assert_eq!(outcomes(&mut band.editors[0]), []);
+        band.sync(0);
+        band.sync(1);
+        band.editors[1].open_alternative(here).unwrap();
+        assert_eq!(outcomes(&mut band.editors[1]), [Outcome::Both], "{name}");
+        band.sync(1);
+        band.sync(0);
+        outcomes(&mut band.editors[0]);
+        let project = band.editors[0].project();
+        let source = project.clip(joined).unwrap().source;
+        let controls = project.controls(source);
+        let bends = controls.iter().map(|c| (c.tick, c.amount));
+        let bends: Vec<_> = bends.filter(|(_, amount)| *amount != 0.0).collect();
+        (name, bends)
+    });
+    let once = || vec![(BAR + BEAT, 0.5)];
+    assert_eq!(bends, ways.map(|(name, _)| (name, once())));
+}
+
 /// Ben draws the region out again in Main. So Anna's Moss has nothing to do for her note there, and
 /// writes down that she has heard of all. That says nothing about the alternative.
 #[test]
