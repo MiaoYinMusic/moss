@@ -1904,6 +1904,44 @@ fn what_an_older_version_has_not_written_down_is_worked_out_once() {
     }
 }
 
+/// Two people who work together look at each edit when it comes. So Anna's log says only what the
+/// next start has to know, or it would grow by a third.
+#[test]
+fn a_look_writes_little() {
+    let scratch = Scratch::new("written-little");
+    let mut band = Band::new(2);
+    on_disk(&mut band, 0, &scratch);
+    let (keys, region, _) = halves(&mut band.editors[0], 0);
+    let way = Way {
+        order: vec![0, 1],
+        late: 0,
+    };
+    way.part(&mut band);
+    let mut written_after = |who: usize, act: &dyn Fn(&mut Editor)| {
+        act(&mut band.editors[who]);
+        band.sync(who);
+        band.sync(0);
+        let path = scratch.project().join("changes.log");
+        let mut start = std::fs::read(&path).unwrap().len();
+        assert_eq!(band.editors[0].settle_crossings().unwrap(), []);
+        let log = std::fs::read(&path).unwrap();
+        let kinds = ends_of_records(&log, start).into_iter().map(|end| {
+            let kind = log[start + 8];
+            start = end;
+            kind
+        });
+        kinds.collect::<Vec<_>>()
+    };
+    // The server has got something of hers, and nothing has come from anybody else.
+    let rename = |e: &mut Editor| e.rename_track(keys, "Piano").unwrap();
+    assert_eq!(written_after(0, &rename), []);
+    // Nobody's Moss takes this back.
+    let fader = |e: &mut Editor| e.set_volume(keys, -3.0).unwrap();
+    assert_eq!(written_after(1, &fader), [3]);
+    let split = |e: &mut Editor| drop(e.split_clips(&[region], BEAT).unwrap());
+    assert_eq!(written_after(1, &split), [7, 3]);
+}
+
 /// A later version may write more behind the list, or other records. They mean something that this
 /// one does not know, so they say nothing here.
 #[test]
@@ -2058,6 +2096,11 @@ fn joined_around_a_restart(is_old: bool) {
     anna.add_notes(source, &[note(BEAT, BEAT, 99)]).unwrap();
     if is_old {
         without_going(&of_anna.project());
+    }
+    let log = std::fs::read(of_anna.project().join("changes.log")).unwrap();
+    for logged in read_log(&log).unwrap().0 {
+        // The next start does not wait for them, so the log does not grow by them, either.
+        assert!(!matches!(logged, Logged::Going(_, going) if !going.is_empty()));
     }
     reopen(&mut band, 0, &of_anna);
     let ben = &mut band.editors[1];
