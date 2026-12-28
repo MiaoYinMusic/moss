@@ -210,7 +210,6 @@ mod tests {
         let now = Moment {
             knobs: &Values::with(knobs),
             song: None,
-            has_jumped: false,
         };
         let mut sound = vec![];
         for step in 0..(8 * N).div_ceil(FRAMES) {

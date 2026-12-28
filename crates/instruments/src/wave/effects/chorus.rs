@@ -52,10 +52,6 @@ fn read(line: &[[f32; 2]], at: usize, side: usize, time: f64) -> f32 {
 }
 
 impl Effect for Chorus {
-    fn waits(&mut self, now: &Moment) -> bool {
-        self.swing.waits(now, self.is_empty())
-    }
-
     fn next(&mut self, now: &Moment, is_heard: bool) {
         let is_silent = !is_heard || self.is_empty();
         self.swing.next(now, now.knobs.of(6102), is_silent);
@@ -128,7 +124,6 @@ mod tests {
         let now = Moment {
             knobs: &Values::with(&[(6102, 0.), (6103, depth), (6104, feedback)]),
             song: Some(0),
-            has_jumped: false,
         };
         let mut answer = [vec![], vec![]];
         for step in 0..50 {

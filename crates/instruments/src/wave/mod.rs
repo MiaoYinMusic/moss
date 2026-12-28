@@ -127,7 +127,7 @@ impl Player {
             *pitch = newest.pitch;
         }
         self.halves.iter_mut().for_each(Half::settle);
-        self.effects.next(&self.sound.knobs, transport, at);
+        self.effects.next(&self.sound.knobs, transport, at as i64);
         let level = db(self.knob(4000)) as f32;
         let before = self.level.unwrap_or(Ramp::still(level));
         self.level = Some(before.to(level));

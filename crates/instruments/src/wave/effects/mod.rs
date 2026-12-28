@@ -24,8 +24,6 @@ struct Moment<'a> {
     knobs: &'a Values,
     /// The frame of the song, and `None` while it stands still.
     song: Option<i64>,
-    /// It is not the one that follows the last step.
-    has_jumped: bool,
 }
 
 trait Effect: Send {
@@ -57,8 +55,6 @@ pub struct Effects {
     fade: u32,
     /// From the block in which this step began.
     transport: Option<Transport>,
-    /// See [`Moment`].
-    song: Option<i64>,
 }
 
 struct Link {
@@ -107,24 +103,15 @@ impl Effects {
             order: std::array::from_fn(|i| i),
             fade: (0.01 * rate / FRAMES as f64).ceil() as u32,
             transport: None,
-            song: None,
         }
     }
 
     /// Before each step, whose first frame is `offset` in the block.
-    pub fn next(&mut self, knobs: &Values, transport: &Transport, offset: usize) {
+    pub fn next(&mut self, knobs: &Values, transport: &Transport, offset: i64) {
         // At the very beginning there is nothing that could click.
         let is_new = self.transport.replace(*transport).is_none();
-        let song = (transport.playing).then_some(transport.position_samples + offset as i64);
-        // Each place is rounded to a frame.
-        let follows = |last: i64, now| (last + FRAMES as i64).abs_diff(now) <= 1;
-        let has_jumped = song.is_some_and(|now| self.song.is_none_or(|last| !follows(last, now)));
-        self.song = song;
-        let now = Moment {
-            knobs,
-            song,
-            has_jumped,
-        };
+        let song = (transport.playing).then_some(transport.position_samples + offset);
+        let now = Moment { knobs, song };
         let mut order: [usize; COUNT] = std::array::from_fn(|i| i);
         let place = |i: usize| knobs.of(self.links[i].id + 1);
         order.sort_unstable_by(|a, b| place(*a).total_cmp(&place(*b)).then(a.cmp(b)));

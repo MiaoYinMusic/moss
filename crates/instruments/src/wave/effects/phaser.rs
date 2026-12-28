@@ -33,10 +33,6 @@ impl Phaser {
 }
 
 impl Effect for Phaser {
-    fn waits(&mut self, now: &Moment) -> bool {
-        self.swing.waits(now, self.is_empty())
-    }
-
     fn next(&mut self, now: &Moment, is_heard: bool) {
         for x in self.filters.iter_mut().flatten() {
             if x.abs() < 1e-15 {
@@ -113,7 +109,6 @@ mod tests {
         let now = Moment {
             knobs: &Values::with(&[(6203, 0.), (6204, center), (6205, feedback)]),
             song: Some(0),
-            has_jumped: false,
         };
         let mut answer = vec![];
         for step in 0..N / FRAMES {
