@@ -902,8 +902,9 @@ impl Sharing {
         let mut from = None;
         match invite::last_known(folder) {
             Some(invite) if goes_to_server(core, &invite) => {
-                let is_complete =
-                    core.editor.is_settled() && missing_to_move(core, Some(&invite)).is_empty();
+                let is_complete = core.editor.is_settled()
+                    && core.editor.awaited().is_empty()
+                    && missing_to_move(core, Some(&invite)).is_empty();
                 let closed = match is_complete {
                     true => close_here(core, &invite)?,
                     false => None,
@@ -1040,12 +1041,11 @@ impl Sharing {
         {
             return Some(NOT_UP_TO_DATE.into());
         }
-        // Who is not there now would do that only in the copy that they have. The others do it
-        // at once, or when they have recorded. If not, there is nothing to take back.
-        let online = self.people.online();
-        let is_busy = |person| !is_late || self.people.is_recording(person);
-        let mut awaited = core.editor.awaited().into_iter();
-        if awaited.any(|person| online.contains(&person) && is_busy(person)) {
+        // They do it at once, or when they have recorded. Right after the start, they have to
+        // connect again before that. Who has not come until it is late would do it only in the
+        // copy that they have. And who is there and does not record has nothing to take back.
+        let may_do_it = |person| !is_late || self.people.is_recording(person);
+        if core.editor.awaited().into_iter().any(may_do_it) {
             return Some(STILL_CROSSED.into());
         }
         match missing {

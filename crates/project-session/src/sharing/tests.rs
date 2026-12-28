@@ -1383,9 +1383,16 @@ fn a_project_does_not_move_before_crossed_edits_are_sorted_out() {
                 });
                 assert_eq!(order(&anna), ["Chorus", "Intro", "Verse"]);
             }
-            // What his Moss takes back later stays with him, so it is of no use to wait.
+            // He can come back in a moment. What his Moss takes back later stays with him, so it
+            // is of no use to wait longer.
             Ben::Leaves => {
                 ben.close();
+                let start = Instant::now();
+                anna.until("he is gone", |s| {
+                    assert!(s.sharing().moving && s.sharing().is_host, "it waits");
+                    s.sharing.online().is_empty() && start.elapsed() > Duration::from_millis(500)
+                });
+                anna.sharing.moving.as_mut().unwrap().until = Instant::now();
                 anna.until("moved without him", |s| !s.sharing().moving);
             }
             // It would have done so by now.
@@ -1401,7 +1408,6 @@ fn a_project_does_not_move_before_crossed_edits_are_sorted_out() {
 
 /// After the start, nobody is online before the others have tried again.
 #[test]
-#[ignore = "the project moves at once, without what Ben has recorded and taken back"]
 fn a_move_right_after_opening_waits_for_who_still_records() {
     if !moss_sharing::test_relay::available() {
         return;
