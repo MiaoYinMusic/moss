@@ -301,7 +301,11 @@ fn a_curve_moves_a_knob_as_in_the_mixer() {
         };
         assert!(sound(&notes) == wanted(&[]), "{id}");
         assert!(sound(&with(id).0) != sound(&notes), "{id}");
-        assert!(sound(&with(id).0) == wanted(&[with(theirs).1]), "{id}");
+        // The last digits of the value may differ.
+        assert!(
+            is_same(&sound(&with(id).0), &wanted(&[with(theirs).1]), 1e-6),
+            "{id}"
+        );
     }
 }
 
@@ -325,6 +329,11 @@ fn in_order(places: [f64; ALL.len()]) -> Vec<(u16, f64)> {
         knobs.extend([(effect, 1.), (effect + 1, place)]);
     }
     knobs
+}
+
+fn is_same(a: &Sound, b: &Sound, tolerance: f32) -> bool {
+    let mut frames = a.iter().flatten().zip(b.iter().flatten());
+    frames.all(|(a, b)| (a - b).abs() < tolerance)
 }
 
 /// The first, the second and so on, in the order of their ids.
@@ -428,6 +437,58 @@ fn a_new_order_does_not_click() {
     assert!(there == play(&knobs, 12000, &[on(0, 40)]));
 }
 
+/// Also when the next one comes before the last one is done.
+#[test]
+fn many_new_orders_end_in_the_last_one() {
+    let without_echo = [(DELAY, 0.), (REVERB, 0.)];
+    let last = |places| {
+        play(
+            &[&in_order(places)[..], &without_echo].concat(),
+            96000,
+            &chord(96000),
+        )
+    };
+    let wanted = last(by_id());
+    for pause in [32, 100, 250, 400] {
+        let mut events = chord(96000);
+        for i in 0..40 {
+            let effect = ALL[i * 3 % 7];
+            let place = if i < 33 { i * 5 % 11 } else { i * 3 % 7 + 1 };
+            events.push(turn(1000 + i * pause, effect + 1, place as f32 * 0.01));
+        }
+        events.sort_by_key(|event| event.offset);
+        let sound = play(
+            &[&in_order([50.; 7])[..], &without_echo].concat(),
+            96000,
+            &events,
+        );
+        let end = |sound: &Sound| sound.each_ref().map(|side| side[72000..].to_vec());
+        assert!(is_same(&end(&sound), &end(&wanted), 1e-3), "every {pause}");
+    }
+    let [mut other, reverse] = [by_id(), by_id().map(|place| 8. - place)];
+    other.swap(0, 6);
+    assert!(!is_same(&last(other), &wanted, 1e-3) && !is_same(&last(reverse), &wanted, 1e-3));
+}
+
+/// Without a loud moment in which a compressor is away.
+#[test]
+fn a_new_order_is_not_louder_on_its_way() {
+    let knobs = [&in_order(by_id())[..], &[(6503, 0.), (6606, 0.)]].concat();
+    for effect in ALL {
+        for place in [0., 1.] {
+            let mut events = chord(48000);
+            events.push(turn(24000, effect + 1, place));
+            events.sort_by_key(|event| event.offset);
+            for side in play(&knobs, 48000, &events) {
+                let [before, way, after] = [12000..24000, 24000..40000, 40000..48000]
+                    .map(|frames| decibels(loudest(&side[frames])));
+                let more = way - before.max(after);
+                assert!(more < 6., "{effect} to {place}: {more:.1} dB");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_new_type_does_not_click() {
     // Soft bends the tone, and Hard leaves it as it is.
@@ -510,7 +571,6 @@ fn chorus_is_wide_and_mono_safe() {
         let parts = middle.chunks(RATE / 10).zip(dry[0].chunks(RATE / 10));
         let lost = parts.map(|(middle, dry)| decibels(rms(middle) / rms(dry)));
         let lost = lost.fold(f64::MAX, f64::min);
-        println!("CHORUS {depth} {feedback}: wide {wide:.1} lost {lost:.1}");
         let name = format!("{depth} % {feedback} %");
         assert!(lost > -6., "{name}: {lost:.1} dB");
         assert!(wide > -10., "{name}: {wide:.1} dB");
@@ -541,19 +601,13 @@ fn two_starts_swing_alike() {
         let mut sound = player.play(note - start + 24000, &[on(note - start, 45)]);
         sound.each_mut().map(|side| side.split_off(note - start))
     };
-    let is_same = |a: &Sound, b: &Sound| {
-        let mut frames = a.iter().flatten().zip(b.iter().flatten());
-        frames.all(|(a, b)| (a - b).abs() < 1e-4)
-    };
     let from_the_first_bar = sound(0, 96000);
-    assert!(is_same(&from_the_first_bar, &sound(70001, 96000)));
+    assert!(is_same(&from_the_first_bar, &sound(70001, 96000), 1e-4));
     // Not only because nothing swings.
     let mut late = Player::new(&knobs);
     late.frame = 30000;
-    assert!(!is_same(
-        &from_the_first_bar,
-        &late.play(24000, &[on(0, 45)])
-    ));
+    let late = late.play(24000, &[on(0, 45)]);
+    assert!(!is_same(&from_the_first_bar, &late, 1e-4));
 }
 
 #[test]

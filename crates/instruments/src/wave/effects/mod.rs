@@ -1,6 +1,6 @@
 //! The effects behind all voices, in an order that one can change. One that is off costs
 //! nothing and changes nothing. What cannot change without a click changes while nobody hears
-//! the effect: it goes away in 10 ms and comes back, and the others play on.
+//! the effect: it goes away in 10 ms and comes back empty, and the others play on.
 
 mod chorus;
 mod drive;
@@ -128,22 +128,31 @@ impl Effects {
         let mut order: [usize; COUNT] = std::array::from_fn(|i| i);
         let place = |i: usize| knobs.of(self.links[i].id + 1);
         order.sort_unstable_by(|a, b| place(*a).total_cmp(&place(*b)).then(a.cmp(b)));
-        // One that is not heard changes nothing, wherever it is.
-        let heard = |order: [usize; COUNT]| {
-            let links = &self.links;
-            order.into_iter().filter(|i| links[*i].there > 0)
-        };
-        let mut moves = [false; COUNT];
-        for (old, new) in heard(self.order).zip(heard(order)) {
-            if old != new {
-                (moves[old], moves[new]) = (true, true);
-            }
-        }
-        if moves == [false; COUNT] {
+        let moves = self.moves(order);
+        if moves == 0 {
             self.order = order;
         }
-        for (link, moves) in self.links.iter_mut().zip(moves) {
-            link.next(&now, self.fade, is_new, moves);
+        for (i, link) in self.links.iter_mut().enumerate() {
+            link.next(&now, self.fade, is_new, moves >> i & 1 == 1);
+        }
+    }
+
+    /// Those that have to go away, or stay away, until this can be the order, as bits. As few
+    /// as possible, but not the compressor: the sound could be much louder without it.
+    fn moves(&self, order: [usize; COUNT]) -> usize {
+        // One that is not heard changes nothing, wherever it is.
+        let heard = |i: &usize| self.links[*i].there > 0;
+        let heard: usize = (0..COUNT).filter(heard).map(|i| 1 << i).sum();
+        let stays = |kept: usize| {
+            let of = |order: [usize; COUNT]| order.into_iter().filter(move |i| kept >> i & 1 == 1);
+            of(self.order).eq(of(order))
+        };
+        let compressor = |kept: usize| kept >> (COUNT - 1);
+        let all = (0..=heard).filter(|kept| kept & !heard == 0 && stays(*kept));
+        let kept = all.max_by_key(|kept| (compressor(*kept), kept.count_ones()));
+        match kept.unwrap_or(0) {
+            kept if kept == heard => 0,
+            kept => !kept,
         }
     }
 
@@ -176,10 +185,12 @@ impl Link {
     fn next(&mut self, now: &Moment, fade: u32, is_new: bool, moves: bool) {
         let knobs = now.knobs;
         let is_on = knobs.of(self.id) != 0.;
-        if is_on && !self.runs {
+        let is_heard = self.there > 0;
+        if is_on && !is_heard {
+            // It comes on, or has moved. Echoes from before a compressor would be too loud
+            // behind it.
             self.effect.silence();
         }
-        let is_heard = self.there > 0;
         let waits = self.effect.waits(now) && is_heard;
         // The last step of a fade begins where it is still heard.
         self.runs = is_on || is_heard;
