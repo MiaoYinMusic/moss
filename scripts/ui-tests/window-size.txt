@@ -1,0 +1,91 @@
+# scripts/ui-tests/run-one-window.sh target/window-size scripts/ui-tests/window-size.txt --demo --clips 0
+# A song comes back in a window of the same size, however often. Hidden windows have no title bar,
+# so also run it with MOSS_DRIVE_VISIBLE=1 after a change of the window.
+window main
+wait-idle
+key cmd-w
+window start
+wait-idle
+type Size
+key enter
+window main
+wait-state "Size"
+size 1180,740
+wait-state "window 1180x740 at "
+wait-idle
+state first.txt
+shot first.png
+# Opened once.
+key cmd-w
+window start
+wait-idle
+key cmd-enter
+window main
+wait-state "window 1180x740 at "
+# Opened twice.
+key cmd-w
+window start
+wait-idle
+key cmd-enter
+window main
+wait-state "window 1180x740 at "
+# Opened 3 times.
+key cmd-w
+window start
+wait-idle
+key cmd-enter
+window main
+wait-state "window 1180x740 at "
+# Opened 4 times.
+key cmd-w
+window start
+wait-idle
+key cmd-enter
+window main
+wait-state "window 1180x740 at "
+# Opened 5 times.
+key cmd-w
+window start
+wait-idle
+key cmd-enter
+window main
+wait-state "window 1180x740 at "
+# Opened 6 times.
+key cmd-w
+window start
+wait-idle
+key cmd-enter
+window main
+wait-state "window 1180x740 at "
+# Opened 7 times.
+key cmd-w
+window start
+wait-idle
+key cmd-enter
+window main
+wait-state "window 1180x740 at "
+# Opened 8 times.
+key cmd-w
+window start
+wait-idle
+key cmd-enter
+window main
+wait-state "window 1180x740 at "
+# Opened 9 times.
+key cmd-w
+window start
+wait-idle
+key cmd-enter
+window main
+wait-state "window 1180x740 at "
+# Opened 10 times.
+key cmd-w
+window start
+wait-idle
+key cmd-enter
+window main
+wait-state "window 1180x740 at "
+wait-idle
+state last.txt
+shot last.png
+quit

@@ -1050,12 +1050,7 @@ fn show(session: Session, mut notices: Vec<String>, cx: &mut App) {
         window_bounds: bounds
             .and_then(|bounds| place(bounds, cx))
             .or_else(|| Some(centered(WINDOW, cx))),
-        // The row with the alternatives is the title bar of a Mac.
-        titlebar: Some(TitlebarOptions {
-            title: Some(title.into()),
-            appears_transparent: cfg!(target_os = "macos"),
-            traffic_light_position: Some(point(px(13.0), px(7.0))),
-        }),
+        titlebar: Some(title_bar(title)),
         // Otherwise macOS 27 waits for a second click before it passes one on.
         app_owns_titlebar_drag: true,
         window_min_size: Some(MIN_WINDOW),
@@ -1136,6 +1131,17 @@ fn show(session: Session, mut notices: Vec<String>, cx: &mut App) {
 fn activate_project(cx: &mut App) {
     if let Some((window, _)) = cx.global::<Application>().project.clone() {
         let _ = window.update(cx, |_, window, _| window.activate_window());
+    }
+}
+
+/// The row with the alternatives is the title bar of a Mac, inside the content of the window. A
+/// bar above it would make the window higher each time it comes back: GPUI tells the size of the
+/// whole window, and takes it for that of the content.
+pub(crate) fn title_bar(title: String) -> TitlebarOptions {
+    TitlebarOptions {
+        title: Some(title.into()),
+        appears_transparent: cfg!(target_os = "macos"),
+        traffic_light_position: Some(point(px(13.0), px(7.0))),
     }
 }
 
