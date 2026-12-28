@@ -216,16 +216,26 @@ fn wrong_names_get_the_nearest() {
         action
     };
     let point = |time: f64| json!({"time":time,"level":0});
+    let name = json!({"do":"set_effect","slot":slot,"macro_names":{"Macro 2":"Wobble"}});
+    act(&mut d, &mut s, name).unwrap();
     for (mut action, says) in [
         (modulate(json!({"source":"LFO1"})), "“LFO 1”"),
         (modulate(json!({"target":"Cutoff"})), "“Filter Cutoff”"),
         (modulate(json!({"target":"Osc A Table"})), "“Osc A Blend”"),
         (modulate(json!({"via":"Modwheel"})), "“Mod Wheel”"),
+        // What somebody has called a macro. It keeps its number here.
+        (modulate(json!({"source":"wobble"})), "“Macro 2”"),
+        (modulate(json!({"via":"Wobble"})), "“Macro 2”"),
         (modulate(json!({"amount":140})), "from -100 to 100"),
         (modulate(json!({"amount":null})), "amount"),
         (json!({"do":"draw_lfo","lfo":5,"shape":"Sine"}), "1 to 4"),
         (json!({"do":"draw_lfo","lfo":1,"shape":"Saw"}), "“Saw Up”"),
         (json!({"do":"draw_lfo","lfo":1}), "shape or points"),
+        // Nobody has drawn it yet, so it would stand still.
+        (
+            json!({"do":"draw_lfo","lfo":1,"shape":"Drawn"}),
+            "Give points",
+        ),
         (
             json!({"do":"draw_lfo","lfo":1,"points":[point(101.)]}),
             "0 to 100",
@@ -259,6 +269,10 @@ fn wrong_names_get_the_nearest() {
     let other = act(&mut d, &mut s, bass).unwrap()["slot"].clone();
     let refused = act(&mut d, &mut s, modulate(json!({"slot":other}))).unwrap_err();
     assert!(refused.text.contains("Wave Synth"), "{}", refused.text);
+    // The older instruments have no macros.
+    let name = json!({"do":"set_effect","slot":other,"macro_names":{"Macro 2":"Wobble"}});
+    let refused = act(&mut d, &mut s, name).unwrap_err();
+    assert!(refused.text.contains("macro"), "{}", refused.text);
 }
 
 /// An agent that asks for the knobs must not take them for a sound.

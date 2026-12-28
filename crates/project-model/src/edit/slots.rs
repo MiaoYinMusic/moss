@@ -613,12 +613,12 @@ impl Editor {
         })
     }
 
-    /// Names one of the four macros of an instrument, counted from 0. Without a text it has the
+    /// Names one of the four macros of a Wave Synth, counted from 0. Without a text it has the
     /// name that it had at first.
     pub fn name_macro(&mut self, slot: SlotId, index: usize, name: &str) -> Result<(), EditError> {
         self.edit(ChangeKind::Edit, "Name Macro", |editor| {
             let old = editor.find_slot(slot)?;
-            let is_there = old.device.is_instrument() && old.device.has_knobs();
+            let is_there = matches!(old.device, Device::Instrument { number: 3, .. });
             let (Some(field), true) = (Field::MACRO_NAMES.get(index), is_there) else {
                 return Err(EditError::OutOfRange("there is no such macro"));
             };

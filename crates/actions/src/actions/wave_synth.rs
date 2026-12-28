@@ -98,7 +98,19 @@ impl Act for Modulate {
             let knob = Instrument::WaveSynth.parameter(*id);
             knob.map(title).unwrap_or_default()
         });
-        let source = |name: &str| one_of("source", name, SOURCES.iter().copied());
+        let given = s.slot(&self.slot)?.macro_names.clone();
+        let source = |name: &str| {
+            one_of("source", name, SOURCES.iter().copied()).map_err(|problem| {
+                let is_it = |it: &String| !it.is_empty() && it.eq_ignore_ascii_case(name.trim());
+                match given.iter().position(is_it) {
+                    Some(n) => Problem::new(format!(
+                        "“{name}” is the name of Macro {number}. Use “Macro {number}”.",
+                        number = n + 1
+                    )),
+                    None => problem,
+                }
+            })
+        };
         let to = (
             source(&self.source)?,
             one_of("target", &self.target, targets)?,
@@ -257,6 +269,10 @@ impl Act for Draw {
                 let knob = wave_synth::lfo_shape(lfo);
                 let shapes = knob.items().unwrap_or_default();
                 let chosen = one_of("shape", &shape, shapes.iter().copied())?;
+                let is_empty = wave_synth::lfo_points(s.project(), slot, lfo).is_empty();
+                if shapes[chosen] == "Drawn" && is_empty {
+                    return Err(Problem::new("Nobody has drawn this LFO yet. Give points."));
+                }
                 let value = wave_synth::stored(&s.slot(&self.slot)?.device, knob.id, chosen as f64);
                 s.editor.turn_knobs(slot, &[(knob.id, value)])?;
                 answer["shape"] = json!(shapes[chosen]);
