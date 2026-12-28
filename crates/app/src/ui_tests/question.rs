@@ -129,4 +129,38 @@ mod with_the_strip {
         press_and_release(&mut r, "escape");
         assert_eq!(answer.get(), Some(2));
     }
+
+    /// X11 sends the repeats of a key as new presses.
+    fn repeat(r: &mut Rig, key: &'static str) {
+        for _ in 0..5 {
+            r.cx.executor().advance_clock(Duration::from_millis(500));
+            r.cx.simulate_keystrokes(key);
+        }
+        r.frames();
+    }
+
+    #[gpui::test]
+    fn a_key_opens_or_answers_one_question_until_it_comes_up(cx: &mut TestAppContext) {
+        let mut r = rig(cx);
+        r.cx.simulate_keystrokes("enter");
+        let answer = ask(&mut r);
+        repeat(&mut r, "enter");
+        assert_eq!(answer.get(), None);
+        release(&mut r, "enter");
+
+        (r.document).update(r.cx, |w, cx| w.with_session(cx, |s| s.seek(480)));
+        r.cx.simulate_keystrokes("enter");
+        repeat(&mut r, "enter");
+        assert_eq!(answer.get(), Some(0), "a new press counts");
+        assert_eq!(r.playhead(), 480.0, "Enter is also Go to Beginning");
+        release(&mut r, "enter");
+        r.cx.simulate_keystrokes("enter");
+        assert_eq!(r.playhead(), 0.0);
+        release(&mut r, "enter");
+
+        // The mouse has opened this one, so nothing is held.
+        let answer = ask(&mut r);
+        press_and_release(&mut r, "enter");
+        assert_eq!(answer.get(), Some(0));
+    }
 }

@@ -97,9 +97,11 @@ fn bind_menu_keys(cx: &mut App) {
 /// What the strip knows of the keys in all windows.
 #[derive(Default)]
 struct Keys {
-    /// The key that has opened or closed a menu, while it stays down, and when it last came. It
-    /// repeats, and what has the keys by then must not get it: Enter is also Go to Beginning.
-    still_down: Option<(String, Instant)>,
+    /// The key that went down last, until it comes up, and when it last came.
+    down: Option<(String, Instant)>,
+    /// That key has opened or closed a menu or a question. It repeats, and what has the keys by then
+    /// must not get it: Enter is also Go to Beginning.
+    is_used: bool,
     /// The key that goes down now is for the strip alone.
     has_taken: bool,
 }
@@ -110,27 +112,25 @@ impl Keys {
     /// the key comes up, so after this pause it counts as a new press.
     const PAUSE: Duration = Duration::from_secs(1);
 
-    /// This key opens or closes a menu.
-    fn begin(key: &str, cx: &mut App) {
-        let now = cx.background_executor().now();
-        cx.default_global::<Self>().still_down = Some((key.to_owned(), now));
-    }
-
-    /// Whether this press is a repeat. X11 does not say so itself. Only the last key repeats, so
-    /// another one ends it.
+    /// Whether this press is a repeat of a key that is used. X11 does not say so itself. Only the
+    /// last key repeats, so another one ends it.
     fn repeats(&mut self, key: &str, now: Instant) -> bool {
-        let last = self.still_down.take();
-        self.still_down = last
-            .filter(|(last, seen)| last == key && now.duration_since(*seen) < Self::PAUSE)
-            .map(|(last, _)| (last, now));
-        self.still_down.is_some()
+        self.is_used &= (self.down.as_ref())
+            .is_some_and(|(last, seen)| last == key && now.duration_since(*seen) < Self::PAUSE);
+        self.down = Some((key.to_owned(), now));
+        self.is_used
     }
 
-    /// Whether it was this key that came up.
+    /// Whether the key that came up was a used one.
     fn end(key: &str, cx: &mut App) -> bool {
-        let still_down = &mut cx.default_global::<Self>().still_down;
-        still_down.take_if(|(last, _)| last == key).is_some()
+        let keys = cx.default_global::<Self>();
+        keys.down.take_if(|(last, _)| last == key).is_some() && std::mem::take(&mut keys.is_used)
     }
+}
+
+/// The key that is down has done what it was for, and does nothing more until it comes up.
+pub fn use_up_key(cx: &mut App) {
+    cx.default_global::<Keys>().is_used = true;
 }
 
 /// Whether the key that goes down is for the strip alone. GPUI asks the first who listens on the
@@ -155,7 +155,7 @@ pub fn without_menu_key(root: Div) -> Div {
 /// has the keys, such as Undo in a text field or the keys a field takes while
 /// an input method composes, are deeper than those of the menu on the root and
 /// would win, so the key of the menu is run here and goes no further. Neither
-/// does the one that has opened or closed a menu, until it comes up.
+/// does the one that has opened or closed a menu or a question, until it comes up.
 fn only_menu_keys(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
     let stack = &event.context_stack;
     let is_open = stack.iter().any(|context| context.contains(MENU_OPEN));
@@ -178,7 +178,7 @@ fn only_menu_keys(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
     // The context of the menu is only on the way to what has the keys.
     if let (Some(action), Some(focus)) = (menu_action, window.focused(cx)) {
         if action.partial_eq(&RunItem) || action.partial_eq(&CloseMenu) {
-            Keys::begin(key, cx);
+            use_up_key(cx);
         }
         focus.dispatch_action(&*action, window, cx);
     }
@@ -299,7 +299,7 @@ impl AppMenu {
 
     /// F10: opens the first menu with its first row selected, or closes.
     fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        Keys::begin(MENU_KEY, cx);
+        use_up_key(cx);
         if self.open.is_some() {
             self.close(window, cx);
             return;

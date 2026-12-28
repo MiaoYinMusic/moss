@@ -136,6 +136,9 @@ pub(crate) fn question(
     window: &mut Window,
     cx: &mut App,
 ) -> RenderablePromptHandle {
+    // The key that is down may have opened this, and X11 does not say that it repeats.
+    #[cfg(target_os = "linux")]
+    crate::app_menu_linux::use_up_key(cx);
     let question = cx.new(|cx| Question {
         message: message.to_owned().into(),
         detail: detail.map(|detail| detail.to_owned().into()),
@@ -162,6 +165,8 @@ impl Question {
             _ => None,
         };
         if let Some(answer) = answer {
+            #[cfg(target_os = "linux")]
+            crate::app_menu_linux::use_up_key(cx);
             cx.emit(PromptResponse(answer));
         }
     }
