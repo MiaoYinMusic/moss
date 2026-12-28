@@ -1,9 +1,7 @@
 use super::project_folder::Scratch;
 use super::*;
-use crate::change::Write;
-use crate::project::value::{Birth, Value};
 use crate::{
-    AudioFile, Bpm, Choice, Clip, FlexMode, FlexPoint, NewTake, NewTakes, Stroke, UndoScope, Zone,
+    AudioFile, Bpm, Choice, FlexMode, FlexPoint, NewTake, NewTakes, Stroke, UndoScope, Zone,
 };
 
 fn only_file(e: &Editor) -> AudioFile {
@@ -616,19 +614,18 @@ fn from_template(e: &Editor, scratch: &Scratch) -> Editor {
 /// are missing.
 #[test]
 fn a_song_from_a_template_adds_the_whole_recording() {
-    let nothing = |_: &mut Editor| {};
-    let trimmed = |e: &mut Editor| {
+    type Edit = fn(&mut Editor);
+    let nothing: Edit = |_| {};
+    let trimmed: Edit = |e| {
         let clip = e.project().clips().next().unwrap().id;
         e.trim_left(&[(clip, 6 * BAR)]).unwrap();
     };
     // Two bars longer than what was there before, so its clock begins later than its music.
-    let flattened = |e: &mut Editor| {
+    let flattened: Edit = |e| {
         let clip = e.project().clips().next().unwrap().id;
         e.flatten_takes(&[clip]).unwrap();
     };
-    let cases: [(Option<Ticks>, fn(&mut Editor)); 3] =
-        [(None, nothing), (None, trimmed), (Some(4 * BAR), flattened)];
-    for (before, change) in cases {
+    for (before, change) in [(None, nothing), (None, trimmed), (Some(4 * BAR), flattened)] {
         let mut e = editor(0);
         let track = e.audio_track();
         if let Some(start) = before {
