@@ -684,16 +684,15 @@ impl ProjectWindow {
         self.save_window(window, cx);
         self.keep_live_settings(cx);
         self.save_live_settings(cx);
-        self.document.update(cx, |w, cx| {
-            let typing = self.typing.as_ref();
-            (self.notes).release_all(w.session_mut(), &self.roll, typing, cx);
-        });
+        self.release_notes(cx);
     }
 
-    /// Lets go of the notes being played, when the keys go to the menu bar.
-    #[cfg(target_os = "linux")]
-    fn release_notes(&mut self, cx: &mut Context<Self>) {
+    /// Lets go of the notes being played, also when the keys go to the menu bar or a question.
+    pub fn release_notes(&mut self, cx: &mut Context<Self>) {
         self.document.update(cx, |w, cx| {
+            if w.is_closed() {
+                return;
+            }
             let typing = self.typing.as_ref();
             (self.notes).release_all(w.session_mut(), &self.roll, typing, cx);
         });

@@ -47,6 +47,61 @@ fn a_question_takes_the_keys_and_covers_the_song(cx: &mut TestAppContext) {
     assert!(r.is_playing(), "the song has its keys again");
 }
 
+fn release(r: &mut Rig, key: &'static str) {
+    let keystroke = Keystroke::parse(key).unwrap();
+    r.cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    r.frames();
+}
+
+/// Plays a note with Musical Typing while the tracks have the focus.
+fn hold_a_note(r: &mut Rig) {
+    r.press("cmd-k", false);
+    let clip = r.at(100 * T, 1);
+    r.click(clip);
+    r.press("a", false);
+    assert_eq!(held(r), [60]);
+}
+
+fn held(r: &Rig) -> Vec<u8> {
+    r.cx.read(|cx| r.document.read(cx).session().held_keys().collect())
+}
+
+/// The key comes up while the question is open, or after the mouse has answered it.
+#[gpui::test]
+fn a_held_note_ends_when_a_question_opens(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let mut sounding = Vec::new();
+    for up_first in [true, false] {
+        hold_a_note(&mut r);
+        let answer = ask(&mut r);
+        if up_first {
+            release(&mut r, "a");
+        }
+        r.click_widget("answer-2");
+        r.frames();
+        assert_eq!(answer.get(), Some(2));
+        if !up_first {
+            release(&mut r, "a");
+        }
+        sounding.push(held(&r));
+        // Closing the keyboard ends every note.
+        r.press("cmd-k", false);
+        assert!(held(&r).is_empty());
+    }
+    assert_eq!(sounding, [[0; 0]; 2]);
+}
+
+/// Quitting asks in the window of a project that could not be closed well.
+#[gpui::test]
+fn a_question_can_come_after_the_project_is_closed(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.document.update(r.cx, |w, _| w.close()).unwrap();
+    let answer = ask(&mut r);
+    r.click_widget("answer-0");
+    r.frames();
+    assert_eq!(answer.get(), Some(0));
+}
+
 /// GPUI hangs a question below the layer that it has drawn last over the window. With a menu, Enter
 /// ran an item of the menu, and Escape closed the menu and not the question.
 #[gpui::test]
@@ -76,12 +131,6 @@ mod with_the_strip {
     fn press_and_release(r: &mut Rig, key: &'static str) {
         r.cx.simulate_keystrokes(key);
         release(r, key);
-    }
-
-    fn release(r: &mut Rig, key: &'static str) {
-        let keystroke = Keystroke::parse(key).unwrap();
-        r.cx.simulate_event(gpui::KeyUpEvent { keystroke });
-        r.frames();
     }
 
     #[gpui::test]
@@ -128,6 +177,22 @@ mod with_the_strip {
         let answer = ask(&mut r);
         press_and_release(&mut r, "escape");
         assert_eq!(answer.get(), Some(2));
+    }
+
+    /// The start window has the question when both are open.
+    #[gpui::test]
+    fn a_held_note_ends_when_another_window_asks(cx: &mut TestAppContext) {
+        let mut r = rig(cx);
+        let mut other = r.cx.add_empty_window().clone();
+        r.cx.update(|window, _| window.activate_window());
+        r.frames();
+        hold_a_note(&mut r);
+        other.update(|window, cx| {
+            cx.set_prompt_builder(file_dialogs::question);
+            file_dialogs::ask("It is gone.", None, &[n!("OK")], window, cx).detach();
+        });
+        release(&mut r, "a");
+        assert!(held(&r).is_empty());
     }
 
     /// X11 sends the repeats of a key as new presses.

@@ -10,6 +10,7 @@ use gpui::{
 };
 use moss_ui_kit::words::Text;
 
+use crate::project_window::ProjectWindow;
 use crate::widgets::{self, theme};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,6 +140,14 @@ pub(crate) fn question(
     // The key that is down may have opened this, and X11 does not say that it repeats.
     #[cfg(target_os = "linux")]
     crate::app_menu_linux::use_up_key(cx);
+    // The song does not always hear then that the key of a note comes up, whichever window asks.
+    let windows = cx.windows().into_iter();
+    for window in windows.filter_map(|window| window.downcast::<ProjectWindow>()) {
+        // The song may be busy with asking this.
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |song, _, cx| song.release_notes(cx));
+        });
+    }
     let question = cx.new(|cx| Question {
         message: message.to_owned().into(),
         detail: detail.map(|detail| detail.to_owned().into()),
