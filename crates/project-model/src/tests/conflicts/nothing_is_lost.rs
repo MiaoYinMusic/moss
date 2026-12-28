@@ -1901,6 +1901,85 @@ fn a_newer_record_of_what_is_expected_to_go_is_skipped() {
     }
 }
 
+/// Where each record of `changes.log` behind this place ends.
+fn ends_of_records(log: &[u8], mut at: usize) -> Vec<usize> {
+    let mut ends = Vec::new();
+    while let Some((length, _)) = log[at..].split_first_chunk::<4>() {
+        at += 8 + u32::from_le_bytes(*length) as usize;
+        ends.push(at);
+    }
+    ends
+}
+
+/// Anna has joined two regions again that she had cut. Ben has deleted the first half of each
+/// meanwhile, so her Moss takes back both joins, or the second halves would be gone, too. It
+/// crashes when only some of that is on the disk. Or the disk is full, and she works on before she
+/// starts it again.
+#[test]
+fn a_crash_between_two_take_backs_loses_nothing() {
+    let notes_after = |kept: usize, works_on: bool| {
+        let scratch = Scratch::new("crash-between-take-backs");
+        let mut band = Band::new(3);
+        on_disk(&mut band, 0, &scratch);
+        let anna = &mut band.editors[0];
+        let keys = anna.add_track(TrackKind::Instrument, "Keys", None);
+        let keys = keys.unwrap();
+        let regions = [0, 2 * BAR].map(|start| anna.chords(keys, start, BAR));
+        let halves = regions.map(|region| {
+            let start = anna.project().clip(region).unwrap().start;
+            anna.split_clips(&[region], start + BAR / 2).unwrap()[0]
+        });
+        let way = Way {
+            order: vec![0, 1],
+            late: 0,
+        };
+        way.part(&mut band);
+        band.editors[1].delete_clips(&regions).unwrap();
+        for (region, half) in regions.into_iter().zip(halves) {
+            band.editors[0].join_clips(&[region, half]).unwrap();
+        }
+        band.sync(0);
+        // Something comes and is looked at, so the log says that the joins are fine so far.
+        band.editors[2].rename_track(keys, "Piano").unwrap();
+        band.sync(2);
+        band.sync(0);
+        assert_eq!(band.editors[0].settle_crossings().unwrap(), []);
+        band.sync(1);
+        band.sync(0);
+
+        let path = scratch.project().join("changes.log");
+        let before = std::fs::read(&path).unwrap().len();
+        let told = band.editors[0].settle_crossings().unwrap();
+        assert_eq!(outcomes(&told), [Outcome::TakenBack]);
+        band.editors[0] = editor(0);
+        let log = std::fs::read(&path).unwrap();
+        let ends = ends_of_records(&log, before);
+        let end = [before].into_iter().chain(ends).nth(kept)?;
+        std::fs::write(&path, &log[..end]).unwrap();
+        reopen(&mut band, 0, &scratch);
+        if works_on {
+            let anna = &mut band.editors[0];
+            anna.looked.has_news = false;
+            anna.rename_track(keys, "Lead").unwrap();
+            reopen(&mut band, 0, &scratch);
+        }
+        let unsent = band.editors[0].unsent().cloned();
+        band.server.extend(unsent);
+        way.settle(&mut band);
+        let project = band.editors[1].project();
+        Some(halves.map(|half| {
+            let half = project.clip(half);
+            half.map_or(0, |half| project.notes(half.source).len())
+        }))
+    };
+    for works_on in [false, true] {
+        let all = (0..).map_while(|kept| notes_after(kept, works_on));
+        let all: Vec<_> = all.collect();
+        assert!(all.len() > 3);
+        assert_eq!(all, vec![[4, 4]; all.len()], "{works_on}");
+    }
+}
+
 /// Moss looks at what has come again and again, also in a long song.
 #[test]
 fn only_what_is_taken_back_takes_a_walk_through_the_history() {
