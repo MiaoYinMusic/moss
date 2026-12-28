@@ -150,6 +150,11 @@ impl Oscillator {
         }
     }
 
+    /// What it does now.
+    pub fn aim(&self) -> Aim {
+        self.aim
+    }
+
     /// Before each further step.
     pub fn next(&mut self, aim: Aim) {
         self.position = self.position.to(aim.position);

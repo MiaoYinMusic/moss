@@ -159,6 +159,9 @@ impl Voice {
         for (tone, aim) in self.tones.iter_mut().zip(aims) {
             // One that is off waits where it is.
             if tone.is_heard() {
+                // In 5 ms it is gone, and a new table or warp would cost as much as one more.
+                let is_going = self.state == State::Replaced;
+                let aim = if is_going { tone.oscillator.aim() } else { aim };
                 tone.oscillator.next(aim);
             }
         }

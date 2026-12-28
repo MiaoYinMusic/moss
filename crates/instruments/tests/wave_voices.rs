@@ -233,13 +233,13 @@ fn samples_are_the_same_everywhere() {
         .map(|w| [44100., 48000.].map(|rate| hash(w, rate)))
         .collect();
     let expected = [
-        [0x41a4aa03c3fa430e, 0x45cf2b30918c35f8],
-        [0xd075dc420ceaf488, 0xe2a24e7ac1aac215],
-        [0x74b5a10ea8a815b6, 0x62b007183de4ef25],
-        [0xea84fe471b42d6ed, 0x6a203cda6f516981],
-        [0xb92d2c43e65e8299, 0xdf9f011f64fa29b8],
-        [0x812ec4bdd7eb2987, 0x675fd2b493277cee],
-        [0xb24ae38fa357c382, 0xc6ed72f63641cfd9],
+        [0x46c3b7c80135b5f4, 0x7712fdbed412cc72],
+        [0xc852ccc7de40f9e9, 0x74dc295008581145],
+        [0xe3127c78ef2f4571, 0x3b69bb02b3da7f26],
+        [0xaff0809b1c201ab9, 0xdd69042dde640887],
+        [0xf64320c079604981, 0x8af8ead9cd9198b8],
+        [0x82ff7544d79f03a5, 0x66cbe09efc195383],
+        [0xe710ca11afc59825, 0x124320a469722122],
     ];
     assert_eq!(hashes, expected, "{hashes:#018x?}");
 }
@@ -427,6 +427,22 @@ fn a_single_voice_returns_to_the_key_that_is_still_down() {
         let end = player.left(1000, &[off(0, 64)]);
         assert_eq!(rms(&end[960..]), 0.);
     }
+}
+
+/// It sounds for 5 ms, and a new table would take as long and cost as much as another voice.
+#[test]
+fn a_stolen_voice_keeps_its_table() {
+    // Nobody hears the second note.
+    let knobs = [(4001, 1.), (4005, 100.)];
+    let silent = event(1000, 60, On { velocity: 1e-9 });
+    let sound = |events: &[NoteEvent]| Player::new(&knobs).play(4800, events);
+    let alone = sound(&[on(0, 60), silent]);
+    assert!(rms(&alone[0][1040..1140]) > 0.01);
+    Player::new(&[(4101, GLASS)]);
+    let turned = [turn(1000, 4101, GLASS as f32 / 127.), turn(1000, 4103, 0.5)];
+    let after = sound(&[on(0, 60), silent, turned[0], turned[1]]);
+    let mut pairs = alone.iter().flatten().zip(after.iter().flatten());
+    assert!(pairs.all(|(a, b)| (a - b).abs() < 1e-6));
 }
 
 #[test]
