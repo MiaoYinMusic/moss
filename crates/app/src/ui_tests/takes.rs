@@ -632,7 +632,7 @@ fn nothing_to_capture(r: &mut Rig) {
 #[gpui::test]
 fn both_record_menus_offer_capture_even_before_playback(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
-    let record = app_menus(&[], &[], &[], None, Default::default())
+    let record = app_menus(&[], &[], Some(&[]), None, Default::default())
         .into_iter()
         .find(|menu| menu.name == "Record")
         .unwrap();

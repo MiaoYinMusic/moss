@@ -41,7 +41,7 @@ impl Session {
     /// with one of them open. Then that one is there, too.
     pub fn alternatives(&self) -> Vec<Alternative> {
         let mut all = self.core.editor.alternatives();
-        if all.len() > 1 && self.keeps_to_main() {
+        if all.len() > 1 && (self.only_main || self.keeps_to_main()) {
             let open = self.core.editor.alternative();
             all.retain(|it| it.id == ChangeId::MAIN || it.id == open);
         }
