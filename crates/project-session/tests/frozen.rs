@@ -562,6 +562,7 @@ fn a_stack_freezes_the_tracks_in_it() {
     rig.freeze_tracks(&[stack]).unwrap();
     rig.until("both are frozen", |rig| states(rig) == [Frozen; 2]);
     assert_eq!(rig.can_unfreeze(&[stack]), [line, voice]);
+    assert_eq!(rig.can_freeze(&[stack]), [], "only the empty one is left");
     let error = rig.freeze_tracks(&[empty]).unwrap_err().to_string();
     assert!(error.starts_with("“Empty” has no regions"), "{error}");
 
