@@ -497,8 +497,8 @@ impl Session {
     }
 
     /// Ends a recording and keeps it, stops the sound, closes the plugins. Can take
-    /// a second or two. Files that are still being imported go on with that when the
-    /// project is opened again.
+    /// a second or two, and longer with a slow disk. Files that are still being imported
+    /// go on with that when the project is opened again.
     pub fn close(mut self) -> Result<(), SessionError> {
         self.shut_down()
     }

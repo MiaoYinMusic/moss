@@ -70,8 +70,11 @@ use take_placement::Facts;
 /// How long closing a project waits for the last samples, and then for the files of the
 /// recording. After that it waits for the disk, however long that takes.
 const LAST_SAMPLES: Duration = Duration::from_millis(300);
-/// In a test, a busy computer must not decide what is in the song.
-const LAST_FILE: Duration = Duration::from_millis(if cfg!(test) { 20_000 } else { 700 });
+/// Only a slow disk needs more than a moment. If this is not enough, the recording is offered as
+/// an interrupted one the next time, and is not in the song.
+const LAST_FILE: Duration = Duration::from_secs(20);
+/// For a file that was an interrupted recording before, and will be one again.
+const LAST_RECOVERY: Duration = Duration::from_millis(700);
 
 /// How long to wait before notes are put into the project again, if the disk has
 /// refused them.
@@ -1643,8 +1646,8 @@ impl Recording {
         place.ok_or_else(|| SessionError::say("This recording is not there any more."))
     }
 
-    /// The project closes. Ends a recording and waits for its file, a second at
-    /// most, so that it is in the project. Then waits until the disk has it.
+    /// The project closes. Ends a recording and waits for its file, so that it is in the
+    /// project. Then waits until the disk has it.
     pub fn close(&mut self, core: &mut Core) {
         if core.transport.recording {
             self.stop(core);
@@ -1664,14 +1667,14 @@ impl Recording {
             self.complete(core);
         }
         let mut recovering = std::mem::take(&mut self.recovering);
-        wait(&mut recovering, until(LAST_FILE));
+        wait(&mut recovering, until(LAST_RECOVERY));
         for take in recovering {
             self.recovered(core, take);
         }
         self.finish_copies(core);
         let mut unwanted = std::mem::take(&mut self.unwanted);
         unwanted.retain_mut(|take| !take.is_put_away());
-        wait(&mut unwanted, until(LAST_FILE));
+        wait(&mut unwanted, until(LAST_RECOVERY));
         for take in &mut unwanted {
             take.is_put_away();
         }
