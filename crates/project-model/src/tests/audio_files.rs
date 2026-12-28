@@ -3,7 +3,7 @@ use super::*;
 use crate::change::Write;
 use crate::project::value::{Birth, Value};
 use crate::{
-    AudioFile, Bpm, Choice, FlexMode, FlexPoint, NewTake, NewTakes, Stroke, UndoScope, Zone,
+    AudioFile, Bpm, Choice, Clip, FlexMode, FlexPoint, NewTake, NewTakes, Stroke, UndoScope, Zone,
 };
 
 fn only_file(e: &Editor) -> AudioFile {
@@ -584,6 +584,24 @@ fn a_recording_is_added_to_the_tick_at_any_tempo() {
     }
 }
 
+/// What lies before the region then has another tempo than the file.
+#[test]
+fn a_recording_is_added_to_the_tick_behind_a_change_of_tempo() {
+    for (bpm, later) in [(120., 90.), (90., 141.), (141., 47.3), (61.7, 200.)] {
+        for at in (0..400).map(|i| 5 * BAR + i * 7) {
+            let mut e = editor(0);
+            e.set_bpm(Bpm::new(bpm).unwrap()).unwrap();
+            let track = e.audio_track();
+            let mut new = sung(&[(BAR, 3 * BAR)]);
+            new.bpm = Bpm::new(bpm).unwrap();
+            let clip = e.record_takes(track, &new, "").unwrap()[0];
+            e.delete_clips(&[clip]).unwrap();
+            e.add_tempo_point(5 * BAR - BEAT, Bpm::new(later)).unwrap();
+            assert_eq!(begins_with(&mut e, at), COUNT_IN as f64, "{bpm} {at}");
+        }
+    }
+}
+
 /// As in a song from a large template.
 #[test]
 fn a_recording_whose_region_came_in_another_step_is_added_from_the_bar_line() {
@@ -604,6 +622,47 @@ fn a_recording_whose_region_came_in_another_step_is_added_from_the_bar_line() {
     assert_eq!(begins_with(&mut e, 5 * BAR), (COUNT_IN - 24_000) as f64);
 }
 
+/// A new song with what this one has now. Its history begins with that.
+fn from_template(e: &Editor, scratch: &Scratch) -> Editor {
+    let nothing = scratch.0.join("nothing");
+    std::fs::create_dir_all(&nothing).unwrap();
+    let song = scratch.project();
+    let snapshot = e.snapshot().unwrap();
+    (snapshot.write(&song, "Song", "New from Template", &nothing, false)).unwrap();
+    Editor::open(&song, person(1)).unwrap().0
+}
+
+/// The new song does not know every beginning, but it hides nothing of what was sung.
+#[test]
+fn what_was_trimmed_before_a_template_was_saved_is_there_again() {
+    let bar = [(BAR, 4 * BAR)];
+    let middle = [(BAR + 2 * BEAT, 4 * BAR)];
+    // They do not overlap, so each is a region.
+    let passes = [(2 * BAR, 4 * BAR), (0, BAR)];
+    for (sung_at, trim, before_music) in [
+        (&bar[..], None, 0),
+        (&bar, Some(2 * BAR), 0),
+        (&bar, Some(0), 0),
+        (&middle, None, 0),
+        // Only the bar line is known.
+        (&middle, Some(2 * BAR), 48_000),
+        (&passes, Some(3 * BAR), 0),
+    ] {
+        let mut e = editor(0);
+        let track = e.audio_track();
+        e.record_takes(track, &sung(sung_at), "Voice").unwrap();
+        if let Some(at) = trim {
+            let is_first = |clip: &&Clip| clip.start == sung_at[0].0;
+            let first = e.project().clips().find(is_first).unwrap().id;
+            e.trim_left(&[(first, at)]).unwrap();
+        }
+        let scratch = Scratch::new("added-from-template");
+        let mut e = from_template(&e, &scratch);
+        let first = (COUNT_IN - before_music) as f64;
+        assert_eq!(begins_with(&mut e, 9 * BAR), first, "{sung_at:?} {trim:?}");
+    }
+}
+
 #[test]
 fn an_import_is_added_from_its_first_frame() {
     let mut e = editor(0);
@@ -613,9 +672,50 @@ fn an_import_is_added_from_its_first_frame() {
         .unwrap();
     e.name_recording_file(clip, "Beat.wav").unwrap();
     e.trim_left(&[(clip, 2 * BAR)]).unwrap();
+    let scratch = Scratch::new("import-from-template");
+    let mut new = from_template(&e, &scratch);
     assert_eq!(begins_with(&mut e, 5 * BAR), 0.);
+    assert_eq!(begins_with(&mut new, 5 * BAR), 0.);
     // A sample has no region at all.
     assert_eq!(e.first_frame(hash(2)), 0);
+}
+
+/// An agent can do both in one step.
+#[test]
+fn a_sample_that_was_added_and_trimmed_at_once_is_added_from_its_first_frame() {
+    let mut e = editor(0);
+    let keys = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+    let sampler = Device::Instrument {
+        number: 2,
+        name: "Sampler".into(),
+    };
+    let slot = e.add_slot(keys, sampler, None, None).unwrap();
+    e.add_named_zone(slot, Zone::new(hash(1), 192_000), "Bell.wav")
+        .unwrap();
+    e.group("Agent", |e| {
+        let place = e.free_place(hash(1), 192_000, None, 0);
+        let clip = e.add_audio_file(hash(1), 192_000, place)?;
+        e.trim_left(&[(clip, BAR)])
+    })
+    .unwrap();
+    assert_eq!(begins_with(&mut e, 5 * BAR), 0.);
+}
+
+/// The list calls it imported then.
+#[test]
+fn a_recording_whose_file_was_imported_again_is_added_from_its_first_frame() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let new = sung(&[(BAR, 3 * BAR)]);
+    e.record_takes(track, &new, "Voice").unwrap();
+    let import = NewRecording {
+        frames: new.frames,
+        ..two_bars(1)
+    };
+    let clip = e.add_recording(track, import, 9 * BAR, 9 * BAR, "Voice");
+    e.name_recording_file(clip.unwrap(), "Voice.wav").unwrap();
+    assert!(only_file(&e).imported);
+    assert_eq!(begins_with(&mut e, 20 * BAR), 0.);
 }
 
 #[test]
