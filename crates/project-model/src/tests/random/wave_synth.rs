@@ -38,6 +38,10 @@ fn synth(s: &mut Session, who: usize) -> Result<(), EditError> {
             let knobs = [(pair, value), (pair + 1, 1.0), (pair + 2, 0.0)];
             e.turn_knobs(slot, &knobs.map(|(id, value)| (id, Some(value))))
         }),
+        5 if number.is_multiple_of(2) => {
+            let id = pair + (number % 3) as u16;
+            e.turn_knobs(slot, &[(id, Some(value))])
+        }
         5 => e.group("Remove", |e| {
             e.turn_knobs(slot, &[pair, pair + 1, pair + 2].map(|id| (id, None)))?;
             e.delete_automation(&[amount])
@@ -61,9 +65,22 @@ fn everybody_ends_with_the_same_wave_synths() {
     for seed in seed_range(200) {
         let mut session = Session::new(seed);
         session.run_with(synth);
-        let project = session.editors[0].project();
+        let editor = &session.editors[0];
+        let project = editor.project();
         let slots = project.tracks_in_order().into_iter();
         let mut slots = slots.flat_map(|track| project.slots(track.id));
+        // Nobody gets half of a modulation: its three values are those of one edit.
+        for slot in slots.clone() {
+            for pair in (0..3).map(|n| AMOUNTS + 4 * n) {
+                let entry = |id| {
+                    let field = crate::Field::parameter(id).unwrap();
+                    editor.document().entry(slot.id.into(), field)
+                };
+                let mut edits: Vec<_> = (pair..pair + 3).filter_map(entry).collect();
+                edits.dedup_by_key(|entry| entry.stamp);
+                assert!(edits.len() < 2, "seed {seed}: {edits:?}");
+            }
+        }
         named += usize::from(slots.any(|slot| slot.macro_names.iter().any(|it| !it.is_empty())));
     }
     assert!(named > 100, "{named} of 200");

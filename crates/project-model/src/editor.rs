@@ -98,9 +98,12 @@ struct Draft {
 
 type Written = Vec<(Write, Option<Entry>)>;
 
-/// One write per value, with what was there before all of them. Those that changed nothing in
-/// the end come second.
-fn compacted(writes: impl IntoIterator<Item = (Write, Option<Entry>)>) -> (Written, Written) {
+/// One write per value of this change, with what was there before all of them. Those that
+/// changed nothing in the end come second.
+fn compacted(
+    of: ChangeId,
+    writes: impl IntoIterator<Item = (Write, Option<Entry>)>,
+) -> (Written, Written) {
     let mut places: HashMap<(ObjectId, Field), usize> = HashMap::new();
     let mut last = Written::new();
     for (write, before) in writes {
@@ -117,7 +120,8 @@ fn compacted(writes: impl IntoIterator<Item = (Write, Option<Entry>)>) -> (Writt
             let origin = write.origin.unwrap_or(before.origin);
             (&before.value, before.origin) != (&write.value, origin)
         }
-        None => write.value != Value::Unset,
+        // See [`Editor::put_again`].
+        None => write.value != Value::Unset || write.origin == Some(of),
     })
 }
 
@@ -194,7 +198,8 @@ impl Draft {
         let actions = actions.map(|(name, start)| {
             let own = start..std::mem::replace(&mut end, start);
             let writes = self.change.writes[own.clone()].iter().cloned();
-            let (writes, _) = compacted(writes.zip(self.before[own].iter().cloned()));
+            let writes = writes.zip(self.before[own].iter().cloned());
+            let (writes, _) = compacted(self.change.id, writes);
             (name, writes.into_iter().map(|(write, _)| write).collect())
         });
         let mut actions: Vec<_> = actions.collect();
@@ -1324,7 +1329,8 @@ impl Editor {
         self.note_mix(crate::change::MixEdit::Print(source.into()));
     }
 
-    /// Writes a value as part of the edit that is being made.
+    /// Writes a value as part of the edit that is being made. A modulation is always written as
+    /// a whole: of two people who change one at the same time, one has it their way.
     pub(crate) fn put(
         &mut self,
         object: impl Into<ObjectId>,
@@ -1334,6 +1340,10 @@ impl Editor {
         let (object, value) = (object.into(), value.into());
         if *self.document.value(object, field) != value {
             self.put_from(object, field, value, None);
+            for field in field.rest_of_modulation() {
+                let value = self.document.value(object, field).clone();
+                self.put_again(object, field, value);
+            }
         }
     }
 
@@ -1449,7 +1459,7 @@ impl Editor {
 
     fn compact(&mut self, draft: &mut Draft) {
         let writes = draft.change.writes.drain(..).zip(draft.before.drain(..));
-        let (writes, same) = compacted(writes);
+        let (writes, same) = compacted(draft.change.id, writes);
         let mut restored = Vec::new();
         for (write, before) in same {
             self.document.restore(write.object, write.field, before);

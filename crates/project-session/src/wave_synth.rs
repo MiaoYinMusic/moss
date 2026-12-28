@@ -132,8 +132,7 @@ pub fn assign(
         let knob = parameter(id).expect("there is this pair");
         (id, Some(knob.clamp(value.unwrap_or(knob.default))))
     };
-    // All three, also those that are usual: of two people who assign the same pair at the same
-    // time, one has it their way.
+    // All three, also those that are usual: the pair may be there with others.
     let knobs = [
         value(Part::Amount, Some(amount)),
         value(Part::BothDirections, both.map(f64::from)),

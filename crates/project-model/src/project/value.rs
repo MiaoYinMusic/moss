@@ -183,6 +183,15 @@ impl Field {
     pub(crate) fn as_parameter(self) -> Option<u16> {
         self.0.checked_sub(Self::PARAMETERS)
     }
+
+    /// The other values of the same modulation. From id 16384 on, the knobs of a Wave Synth are
+    /// its modulations, with four ids for each, of which the first three are in use.
+    pub(crate) fn rest_of_modulation(self) -> impl Iterator<Item = Self> {
+        let first = self.as_parameter().filter(|id| *id >= 16384);
+        let ids = first.map(|id| id & !3).into_iter();
+        let all = ids.flat_map(|id| (id..id + 3).filter_map(Self::parameter));
+        all.filter(move |field| *field != self)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

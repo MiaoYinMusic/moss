@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use freezing::*;
 use moss_project_model::{
-    Automated, Bend, EditError, Editor, SlotId, TrackId, TrackKind, UndoScope,
+    Automated, Bend, Device, EditError, Editor, Person, PersonId, SlotId, TrackId,
+    TrackKind, UndoScope,
 };
 use moss_project_session::wave_synth::{self, LfoPoint, Modulation, Part, SOURCES, TARGETS, pair};
 use moss_project_session::{
@@ -524,6 +525,104 @@ fn two_people_assign_two_pairs_and_keep_both() {
     let last = all[2];
     let whole = [(10.0, true, None), (90.0, false, Some(0))];
     assert!(whole.contains(&(last.amount, last.both, last.via)));
+}
+
+/// Two people do something to the same modulation at the same moment, each thing with each other
+/// one. It ends as one of them has it, and no mixture: also by a knob in a hand, and by Cmd-Z.
+#[test]
+fn a_modulation_ends_as_somebody_has_it() {
+    offer_wave_synth();
+    let editor = |(number, name): (u128, &str)| {
+        Editor::in_memory(Person {
+            id: PersonId::from_raw(number),
+            name: name.into(),
+            colour: None,
+        })
+    };
+    let mut people = [(1, "Anna"), (2, "Ben")].map(editor);
+    let mut seen = 0;
+    let mut meet = |people: &mut [Editor; 2]| {
+        loop {
+            let new = people.each_mut().map(|e| e.take_outgoing()).concat();
+            if new.is_empty() {
+                break;
+            }
+            for e in people.iter_mut() {
+                e.receive((seen + 1..).zip(new.iter().cloned())).unwrap();
+            }
+            seen += new.len() as u64;
+        }
+        assert_eq!(people[0].document(), people[1].document());
+    };
+    let track = people[0].add_track(TrackKind::Instrument, "Lead", None);
+    let device = Device::Instrument {
+        number: 3,
+        name: "Wave Synth".into(),
+    };
+    let slot = people[0].add_slot(track.unwrap(), device, None, None);
+    let slot = slot.unwrap();
+    meet(&mut people);
+
+    fn assign(e: &mut Editor, slot: SlotId, to: (usize, usize), amount: f64) {
+        let wheel = SOURCES.iter().position(|it| *it == "Mod Wheel");
+        let (both, via) = (amount < 50.0, wheel.filter(|_| amount > 20.0));
+        wave_synth::assign(e, slot, to, amount, Some(both), via).unwrap();
+    }
+    fn turn(e: &mut Editor, slot: SlotId, to: (usize, usize), part: Part, value: f64) {
+        let id = pair(to.0, to.1, part);
+        e.turn_knobs(slot, &[(id, Some(value))]).unwrap();
+    }
+    type Step = fn(&mut Editor, SlotId, (usize, usize));
+    let steps: [(&str, Step); 6] = [
+        ("takes it off", |e, slot, to| {
+            wave_synth::unassign(e, slot, to).unwrap()
+        }),
+        ("assigns 80", |e, slot, to| assign(e, slot, to, 80.0)),
+        ("assigns 15", |e, slot, to| assign(e, slot, to, 15.0)),
+        ("turns the amount", |e, slot, to| {
+            turn(e, slot, to, Part::Amount, -20.0)
+        }),
+        ("chooses another via", |e, slot, to| {
+            turn(e, slot, to, Part::Via, 1.0)
+        }),
+        // Refused where the last step is that of the other.
+        ("presses Cmd-Z", |e, _, _| drop(e.undo(UndoScope::Edits))),
+    ];
+    let mut mixed = Vec::new();
+    // A pair of its own for each, as one that was never there is another case.
+    let mut pairs =
+        (0..SOURCES.len()).flat_map(|from| (0..TARGETS.len()).map(move |to| (from, to)));
+    for (first, one) in &steps {
+        for (second, two) in &steps {
+            for before in ["never there", "assigned", "taken off"] {
+                let to = pairs.next().unwrap();
+                if before != "never there" {
+                    assign(&mut people[0], slot, to, 10.0);
+                    meet(&mut people);
+                    assign(&mut people[1], slot, to, 40.0);
+                }
+                if before == "taken off" {
+                    wave_synth::unassign(&mut people[1], slot, to).unwrap();
+                }
+                meet(&mut people);
+                let row = |e: &Editor| {
+                    let all = wave_synth::modulations(e.project(), slot);
+                    all.into_iter().find(|it| (it.source, it.target) == to)
+                };
+                let [a, b] = &mut people;
+                one(a, slot, to);
+                two(b, slot, to);
+                let own = [row(a), row(b)];
+                meet(&mut people);
+                let now = row(&people[0]);
+                if !own.contains(&now) {
+                    let case = format!("{before}, A {first}, B {second}");
+                    mixed.push(format!("{case}: {own:?} {now:?}"));
+                }
+            }
+        }
+    }
+    assert!(mixed.is_empty(), "{}: {mixed:#?}", mixed.len());
 }
 
 #[test]
