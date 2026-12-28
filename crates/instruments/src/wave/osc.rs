@@ -166,11 +166,15 @@ impl Oscillator {
             self.other_position,
         );
         // Another one waits until this one is there.
-        if self.fading == 0 && look != self.look {
+        let is_new = look != self.look;
+        let goal = if is_new { self.look } else { look };
+        self.look = self.look.on_to(&goal);
+        if self.fading == 0 && is_new {
             let is_new_table = !ptr::eq(look.table, self.look.table);
             let is_new_warp =
                 look.warp != self.look.warp || !ptr::eq(look.second.0, self.look.second.0);
-            // A new level changes only what nobody hears, and at 0 a warp sounds like none.
+            // A new level begins where it sounds like the one before, and at 0 a warp sounds
+            // like none.
             let is_heard = is_new_table || is_new_warp && self.amount.from != 0.;
             self.fade = if is_heard { FADE } else { 1 };
             self.fading = self.fade;
@@ -342,21 +346,80 @@ impl Oscillator {
     }
 }
 
+/// A level of a table, and how much of it is heard. The rest comes from the next level, which
+/// has half as many harmonics. So nothing jumps when a note needs that one.
+#[derive(Clone, Copy)]
+struct Level {
+    number: usize,
+    way: Ramp,
+}
+
+impl Level {
+    /// The one with the most harmonics that stays under the limit.
+    fn new(reach: impl Fn(usize) -> f32) -> Self {
+        let number = (0..LEVELS).find(|level| reach(*level) <= LIMIT);
+        Self {
+            number: number.unwrap_or(LEVELS - 1),
+            way: Ramp::still(1.),
+        }
+    }
+
+    /// The same, and the closer it is to the limit, the less of it. Where a warp slows a phase
+    /// down, or adds to it, the highest harmonics of a level are heard too.
+    fn blended(reach: impl Fn(usize) -> f32) -> Self {
+        let mut level = Self::new(&reach);
+        if level.number < LEVELS - 1 {
+            let this = reach(level.number);
+            let before = match level.number {
+                0 => 2. * this,
+                number => reach(number - 1),
+            };
+            // The upper half of the way is free, because a second level costs time.
+            let way = 2. * (LIMIT - this) / (before - this);
+            level.way = Ramp::still(way.min(1.));
+        }
+        level
+    }
+
+    /// The same level in the next step, on the way to `goal`.
+    fn on_to(self, goal: Self) -> Self {
+        Self {
+            way: self.way.to(goal.way.at(STEP)),
+            ..self
+        }
+    }
+
+    fn is_alone(self) -> bool {
+        self.way == Ramp::still(1.)
+    }
+
+    /// Something that each level has, at the end of the step.
+    fn mean(self, of: impl Fn(usize) -> f32) -> f32 {
+        let this = of(self.number);
+        if self.is_alone() {
+            return this;
+        }
+        let next = of(self.number + 1);
+        next + (this - next) * self.way.at(STEP)
+    }
+}
+
 /// What is read from the tables. When it changes, the old one fades out.
 #[derive(Clone, Copy)]
 struct Look {
     table: &'static Table,
     warp: Warp,
-    level: usize,
+    level: Level,
     /// For FM the other oscillator, for Mirror the wave without it.
-    second: (&'static Table, usize),
+    second: (&'static Table, Level),
 }
 
 impl PartialEq for Look {
     fn eq(&self, other: &Self) -> bool {
+        let all = |look: &Self| (look.warp, look.level.number, look.second.1.number);
         ptr::eq(self.table, other.table)
             && ptr::eq(self.second.0, other.second.0)
-            && (self.warp, self.level, self.second.1) == (other.warp, other.level, other.second.1)
+            && all(self) == all(other)
     }
 }
 
@@ -366,31 +429,43 @@ impl Look {
     fn new(aim: &Aim, count: usize, position: Ramp, amount: Ramp, other_position: Ramp) -> Self {
         let amount = amount.from.abs().max(amount.at(STEP).abs());
         let reach = Reach::new(aim, count, position, other_position);
-        let level = |reach: &dyn Fn(usize) -> f32| {
-            let level = (0..LEVELS).find(|level| reach(*level) <= LIMIT);
-            level.unwrap_or(LEVELS - 1)
-        };
         // At 0 nothing is lost to a warp.
         let warp = if amount == 0. { Warp::Off } else { aim.warp };
+        let plain = Level::new(|level| harmonics(level) as f32 * reach.pitch);
         let second = match warp {
-            Warp::Mirror => (aim.table, level(&|level| reach.of(Warp::Off, 0., level, 0))),
+            Warp::Mirror => (aim.table, plain),
             // It depends on the pitch alone, so a moving amount does not change it. A sine is
             // never too steep, and all the harmonics of its level, which it does not even have,
             // would leave no room for this wave. So it gets as many as a saw.
             Warp::Fm => {
-                let level = level(&|level| {
+                let level = Level::blended(|level| {
                     let finest = harmonics(level) as f32 * reach.other;
                     (2. * (reach.pitch + reach.swing(level)) + finest).max(8. * finest)
                 });
                 (aim.other_table, level)
             }
-            _ => (aim.table, 0),
+            _ => (aim.table, plain),
+        };
+        let level = match warp {
+            Warp::Off => plain,
+            // All of it runs at one speed, so only harmonics that nobody hears come and go.
+            Warp::Sync => Level::new(|level| reach.of(warp, amount, level, plain)),
+            _ => Level::blended(|level| reach.of(warp, amount, level, second.1)),
         };
         Self {
             table: aim.table,
             warp,
-            level: level(&|level| reach.of(warp, amount, level, second.1)),
+            level,
             second,
+        }
+    }
+
+    /// The same in the next step, on the way to the levels of `goal`.
+    fn on_to(self, goal: &Self) -> Self {
+        Self {
+            level: self.level.on_to(goal.level),
+            second: (self.second.0, self.second.1.on_to(goal.second.1)),
+            ..self
         }
     }
 }
@@ -400,8 +475,8 @@ impl Look {
 fn held(aim: &Aim, count: usize) -> f32 {
     let [position, other_position] = [aim.position, aim.other_position].map(Ramp::still);
     let reach = Reach::new(aim, count, position, other_position);
-    let last = LEVELS - 1;
-    let fits = |amount: f32| reach.of(aim.warp, amount.abs(), last, last) <= LIMIT;
+    let last = Level::new(|_| f32::INFINITY);
+    let fits = |amount: f32| reach.of(aim.warp, amount.abs(), last.number, last) <= LIMIT;
     if fits(aim.amount) {
         return aim.amount;
     }
@@ -443,7 +518,7 @@ impl<'a> Reach<'a> {
     /// The highest partial of this level after the warp, in cycles per sample. `second` is the
     /// level of the oscillator that FM hears. Where a warp lets the phase run faster, the
     /// harmonics do so too, and go a little beyond.
-    fn of(&self, warp: Warp, amount: f32, level: usize, second: usize) -> f32 {
+    fn of(&self, warp: Warp, amount: f32, level: usize, second: Level) -> f32 {
         let h = harmonics(level) as f32;
         let of_note = match warp {
             Warp::Off => h,
@@ -462,8 +537,8 @@ impl<'a> Reach<'a> {
                 h + (speed + h * beyond(speed / h) - h) * root(amount)
             }
             Warp::Fm => {
-                let more = h * deviation(amount) * self.swing(second);
-                let finest = harmonics(second) as f32 * self.other;
+                let more = h * deviation(amount) * second.mean(|level| self.swing(level));
+                let finest = second.mean(|level| harmonics(level) as f32) * self.other;
                 return h * self.pitch + more + finest * beyond(more / finest);
             }
         };
@@ -583,7 +658,7 @@ fn ease(x: f32) -> f32 {
 #[derive(Clone, Copy)]
 struct Reader<'a> {
     table: &'a Table,
-    level: usize,
+    level: Level,
     position: Ramp,
     done: usize,
     n: usize,
@@ -637,8 +712,40 @@ fn sum(x: [f32; 4]) -> f32 {
 
 impl<'a> Reader<'a> {
     /// The sum of the unison voices, which are at these phases.
-    #[inline(never)]
     fn mix(&self, phases: &Phases, left: &mut Lane, right: &mut Lane) {
+        self.mix_level(phases, left, right);
+        if !self.level.is_alone() {
+            let [mut next_left, mut next_right] = [[0.; STEP]; 2];
+            (self.next_level()).mix_level(phases, &mut next_left, &mut next_right);
+            self.blend(left, &next_left);
+            self.blend(right, &next_right);
+        }
+    }
+
+    /// One unison voice by itself.
+    fn read(&self, phases: &[u32; STEP], out: &mut Lane) {
+        self.read_level(phases, out);
+        if !self.level.is_alone() {
+            let mut next = [0.; STEP];
+            self.next_level().read_level(phases, &mut next);
+            self.blend(out, &next);
+        }
+    }
+
+    fn next_level(&self) -> Self {
+        let mut next = *self;
+        next.level.number += 1;
+        next
+    }
+
+    fn blend(&self, this: &mut Lane, next: &Lane) {
+        for s in 0..STEP {
+            this[s] = next[s] + (this[s] - next[s]) * self.level.way.at(self.done + s);
+        }
+    }
+
+    #[inline(never)]
+    fn mix_level(&self, phases: &Phases, left: &mut Lane, right: &mut Lane) {
         self.runs(|samples, frame, is_between| {
             if is_between {
                 self.mix_run::<true>(samples, frame, phases, left, right);
@@ -674,9 +781,8 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// One unison voice by itself.
     #[inline(never)]
-    fn read(&self, phases: &[u32; STEP], out: &mut Lane) {
+    fn read_level(&self, phases: &[u32; STEP], out: &mut Lane) {
         self.runs(|samples, frame, is_between| {
             let wave = self.wave(frame, is_between);
             for s in samples {
@@ -722,10 +828,11 @@ impl<'a> Reader<'a> {
 
     #[inline(always)]
     fn wave(&self, frame: usize, is_between: bool) -> Wave<'a> {
+        let level = self.level.number;
         Wave {
-            a: self.table.cycle(self.level, frame),
-            b: (self.table).cycle(self.level, frame + usize::from(is_between)),
-            shift: 32 - size(self.level).trailing_zeros(),
+            a: self.table.cycle(level, frame),
+            b: (self.table).cycle(level, frame + usize::from(is_between)),
+            shift: 32 - size(level).trailing_zeros(),
             between: 0.,
         }
     }

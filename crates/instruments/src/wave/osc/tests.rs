@@ -153,6 +153,76 @@ fn no_wrong_tones() {
     assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
 }
 
+/// How far apart two sounds are, against the first, in decibels.
+fn apart(a: &[f32], b: &[f32]) -> f64 {
+    let power = |x: &mut dyn Iterator<Item = f32>| x.map(|x| f64::from(x).powi(2)).sum::<f64>();
+    let between = power(&mut a.iter().zip(b).map(|(a, b)| a - b));
+    10. * (between / power(&mut a.iter().copied())).log10()
+}
+
+/// While a knob or the pitch turns slowly, an oscillator changes the level that it reads.
+#[test]
+fn a_new_level_is_not_heard() {
+    let sound = |aim: Aim| {
+        let mut osc = Oscillator::new(&[0], aim);
+        let aims = std::iter::repeat_n(aim, 2 * FRAMES / STEP);
+        let [twice, _] = play(&mut osc, aims, &[STEP]);
+        let mut half = Half::default();
+        let song = twice.chunks(2).map(|pair| half.down(pair[0], pair[1]));
+        (osc.look, song.collect::<Vec<_>>())
+    };
+    let mut wrong = vec![];
+    let mut check = |name: String, aim: &dyn Fn(f64) -> Aim| {
+        let look = |x| Oscillator::new(&[0], aim(x)).look;
+        for i in 0..50 {
+            let [mut from, mut to] = [i, i + 1].map(|i| f64::from(i) / 50.);
+            if look(from) == look(to) {
+                continue;
+            }
+            for _ in 0..16 {
+                let middle = (from + to) * 0.5;
+                if look(middle) == look(from) {
+                    from = middle;
+                } else {
+                    to = middle;
+                }
+            }
+            let [(_, before), (_, after)] = [from, to].map(|x| sound(aim(x)));
+            let there = apart(&before, &after);
+            if there > -40. {
+                wrong.push(format!("{name} at {from:.3}: {there:.1}"));
+            }
+        }
+    };
+    for (name, table, position) in waves() {
+        for warp in Warp::ALL {
+            let plain = Aim {
+                table,
+                warp,
+                position,
+                ..aim(0)
+            };
+            let turned = |amount: f32, increment: f64| Aim {
+                amount,
+                increment: [increment as u32; UNISON],
+                other_increment: [increment as u32; UNISON],
+                ..plain
+            };
+            for key in [36, 48, 60, 72] {
+                let increment = 4294967296. / 96000. * 440. * 2f64.powf((key - 69) as f64 / 12.);
+                // Not from 0 on, where the warp begins.
+                check(format!("{warp:?} on {name}, key {key}, amount"), &|x| {
+                    turned(0.01 + 0.99 * x as f32, increment)
+                });
+                check(format!("{warp:?} on {name}, key {key}, pitch"), &|x| {
+                    turned(0.6, increment * (1. + x))
+                });
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
+}
+
 /// A warp that has hardly begun must not take the high harmonics away.
 #[test]
 fn a_little_of_a_warp_is_nearly_none() {
