@@ -1775,14 +1775,14 @@ fn an_alternative_is_there_when_its_parent_has_come() {
 }
 
 /// The records in the log from this byte on that only this computer needs, without the numbers
-/// of changes and who writes.
+/// of changes, who writes, and what belongs together.
 fn notes_since(e: &Editor, start: usize) -> Vec<Vec<u8>> {
     let bytes = fs::read(e.folder().unwrap().path().join("changes.log")).unwrap();
     let (mut rest, mut notes) = (&bytes[start..], Vec::new());
     while let Some((length, behind)) = rest.split_first_chunk::<4>() {
         // Behind the length comes a sum of four bytes.
         let (record, behind) = behind[4..].split_at(u32::from_le_bytes(*length) as usize);
-        if record[0] > 2 {
+        if (3..8).contains(&record[0]) {
             notes.push(record.to_vec());
         }
         rest = behind;

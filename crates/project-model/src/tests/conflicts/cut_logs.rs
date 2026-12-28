@@ -38,21 +38,18 @@ fn everything_arrives(band: &mut Band, way: &Way, track: TrackId) -> (Vec<(Ticks
     (regions(anna), heard(anna, track))
 }
 
-/// The log is as it was, and then it ends after each of the records behind `start`.
-fn at_each_record(n: usize) -> impl Fn(&[u8], usize) -> Option<usize> {
-    move |log, start| {
-        let ends = ends_of_records(log, start);
-        [log.len(), start].into_iter().chain(ends).nth(n)
-    }
+/// The log ends at each byte behind `start`.
+fn at_each_byte(n: usize) -> impl Fn(&[u8], usize) -> Option<usize> {
+    move |log, start| (start..=log.len()).nth(n)
 }
 
 /// Ben cuts a region while Anna cuts it at another place and Carla moves it. Anna also writes a
 /// note into a region that Ben joins with another one. She is the last whom the server hears, so
-/// her Moss takes back her cut, and makes the note and the cut again.
-fn made_again(cut: Cut) -> Option<(Vec<(Ticks, Ticks)>, String)> {
-    let scratch = Scratch::new("cut-while-settling");
+/// her Moss takes back her cut, and makes the note and the cut again. Not yet: it has only got
+/// everything.
+fn before_making_again(scratch: &Scratch) -> (Band, Way, TrackId) {
     let mut band = Band::new(3);
-    on_disk(&mut band, 0, &scratch);
+    on_disk(&mut band, 0, scratch);
     let anna = &mut band.editors[0];
     let keys = anna.synth_track("Serum");
     let long = anna.chords(keys, 0, 4 * BAR);
@@ -79,24 +76,87 @@ fn made_again(cut: Cut) -> Option<(Vec<(Ticks, Ticks)>, String)> {
     for who in [1, 2, 0] {
         band.sync(who);
     }
-    let start = log_of(&scratch).len();
+    (band, way, keys)
+}
+
+/// `is_sent` is whether the others have got it before the crash. Then the power was gone, and the
+/// disk did not have it yet.
+fn made_again(scratch: &Scratch, is_sent: bool, cut: Cut) -> Option<(Vec<(Ticks, Ticks)>, String)> {
+    let (mut band, way, keys) = before_making_again(scratch);
+    let start = log_of(scratch).len();
     assert_eq!(band.editors[0].settle_crossings().unwrap(), []);
-    cut_and_open(&mut band, &scratch, start, cut)?;
+    if is_sent {
+        band.server.extend(band.editors[0].take_outgoing());
+    }
+    cut_and_open(&mut band, scratch, start, cut)?;
     Some(everything_arrives(&mut band, &way, keys))
 }
 
-#[test]
-#[ignore = "Moss writes the take-back and the new cut one after the other"]
-fn a_split_that_is_made_again_survives_a_crash() {
-    let whole = made_again(&|log, _| Some(log.len())).unwrap();
+/// The same without a crash.
+fn made_again_at_once(name: &str) -> (Vec<(Ticks, Ticks)>, String) {
+    let whole = made_again(&Scratch::new(name), false, &|log, _| Some(log.len())).unwrap();
     let cuts = whole.0.iter().filter(|(start, _)| *start >= 8 * BAR);
     assert_eq!(cuts.count(), 3, "{whole:?}");
     assert!(whole.1.contains("key: 99"), "{whole:?}");
-    let all = (0..).map_while(|n| made_again(&at_each_record(n)));
-    let all: Vec<_> = all.collect();
-    assert!(all.len() > 4);
-    for (n, left) in all.into_iter().enumerate() {
-        assert_eq!(left, whole, "{n}");
+    whole
+}
+
+#[test]
+fn a_split_that_is_made_again_survives_a_crash() {
+    let name = "cut-while-settling";
+    let whole = made_again_at_once(name);
+    for is_sent in [false, true] {
+        let all = (0..).map_while(|n| made_again(&Scratch::new(name), is_sent, &at_each_byte(n)));
+        let all: Vec<_> = all.collect();
+        assert!(all.len() > 200);
+        for (n, left) in all.into_iter().enumerate() {
+            assert_eq!(left, whole, "{is_sent} {n}");
+        }
+    }
+}
+
+/// The song shows it already. So it goes to the disk in front of what Anna does next. If she
+/// closes the song before that, the next start makes it again.
+#[test]
+fn a_full_disk_while_settling_loses_no_split() {
+    let name = "full-while-settling";
+    let whole = made_again_at_once(name);
+    let nothing: fn(&mut Editor, TrackId) = |_, _| {};
+    let rename: fn(&mut Editor, TrackId) = |e, track| e.rename_track(track, "Piano").unwrap();
+    let open_again: fn(&mut Editor, TrackId) = |e, _| {
+        let there = e.read_alternative(e.alternative()).unwrap();
+        e.go_to(there).unwrap();
+    };
+    for (does, act) in [("closes", nothing), ("edits", rename), ("goes", open_again)] {
+        for is_sent in [false, true] {
+            let scratch = Scratch::new(name);
+            let (mut band, way, keys) = before_making_again(&scratch);
+            let before = log_of(&scratch);
+            let anna = &mut band.editors[0];
+            anna.folder_mut().unwrap().break_log();
+            let settled = anna.settle_crossings();
+            assert!(matches!(settled, Err(EditError::Disk(_))), "{settled:?}");
+            let project = anna.project().clone();
+            let renamed = anna.rename_track(keys, "Piano");
+            assert!(matches!(renamed, Err(EditError::Disk(_))), "{renamed:?}");
+            assert!(matches!(anna.check_disk(), Err(EditError::Disk(_))));
+            assert!(anna.folder_mut().unwrap().flush().is_err());
+            assert_eq!(anna.project(), &project);
+            assert_eq!(log_of(&scratch), before);
+
+            anna.folder_mut().unwrap().mend_log();
+            act(anna, keys);
+            let project = anna.project().clone();
+            if is_sent {
+                band.server.extend(anna.take_outgoing());
+            }
+            cut_and_open(&mut band, &scratch, 0, &|log, _| Some(log.len())).unwrap();
+            if log_of(&scratch).len() > before.len() {
+                assert_eq!(band.editors[0].project(), &project, "{does}");
+            }
+            let heard = everything_arrives(&mut band, &way, keys);
+            assert_eq!(heard, whole, "{does} {is_sent}");
+        }
     }
 }
 
@@ -128,7 +188,7 @@ fn joined_by_two(cut: Cut) -> Option<(Vec<(Ticks, Ticks)>, String)> {
 fn a_change_cut_off_from_its_number_is_received_again() {
     let whole = joined_by_two(&|log, _| Some(log.len())).unwrap();
     assert_eq!(whole.0, [(0, 2 * BAR), (2 * BAR, 3 * BAR)]);
-    let all = (0..).map_while(|n| joined_by_two(&at_each_record(n)));
+    let all = (0..).map_while(|n| joined_by_two(&at_each_byte(n)));
     let all: Vec<_> = all.collect();
     assert!(all.len() > 3);
     for (n, left) in all.into_iter().enumerate() {

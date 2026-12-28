@@ -44,6 +44,11 @@ pub struct ProjectFolder {
     path: PathBuf,
     log: File,
     log_length: u64,
+    /// Records that belong together, until all of them are there. See [`Self::hold`].
+    held: Option<Vec<Vec<u8>>>,
+    /// What the song shows already, but the disk has refused. It goes in front of the next
+    /// record.
+    waiting: Vec<u8>,
     disk: Arc<Mutex<Disk>>,
     session: Option<u64>,
     local: Local,
@@ -391,6 +396,8 @@ impl ProjectFolder {
             disk,
             session: None,
             log_length: LOG_HEADER.len() as u64,
+            held: None,
+            waiting: Vec::new(),
             local: Local::new(person),
             _lock: lock,
         };
@@ -454,6 +461,8 @@ impl ProjectFolder {
             log,
             session: None,
             log_length: length as u64,
+            held: None,
+            waiting: Vec::new(),
             local,
             _lock: lock,
         };
@@ -679,11 +688,30 @@ impl ProjectFolder {
     /// A change that comes from the server, with its number. The log says only by the number
     /// right behind it that it was not made here.
     pub(crate) fn append_received(&mut self, change: &Change, number: u64) -> io::Result<()> {
-        let records = [
+        self.append_records(vec![
             record(0, &change.to_bytes())?,
             record(1, &numbered(change.id, number))?,
-        ];
-        self.write(&together(&records)?)
+        ])
+    }
+
+    /// Everything from here to [`Self::release`] belongs together.
+    pub(crate) fn hold(&mut self) {
+        self.held = Some(Vec::new());
+    }
+
+    /// Writes it. If the disk refuses that, it goes in front of the next record. If there is
+    /// none, the next start works it out again.
+    pub(crate) fn release(&mut self) -> io::Result<()> {
+        let records = together(self.held.take().unwrap_or_default())?;
+        let Err(error) = self.write(&records) else {
+            return Ok(());
+        };
+        self.waiting.extend(records.concat());
+        // Without a change, it says only how far this computer has looked.
+        match records.iter().any(|it| is_change(it)) {
+            true => Err(error),
+            false => Ok(()),
+        }
     }
 
     /// Record 3 is about Main. Versions up to 0.2.11 believe it, so what was told elsewhere has
@@ -718,9 +746,9 @@ impl ProjectFolder {
         self.append_record(5, &alternative.to_bytes())
     }
 
-    /// Grows with everything that is written.
+    /// Grows with everything that is written, or still has to be.
     pub(crate) fn log_length(&self) -> u64 {
-        self.log_length
+        self.log_length + self.waiting.len() as u64
     }
 
     /// The log again as it is now.
@@ -732,6 +760,7 @@ impl ProjectFolder {
         // The next record goes there.
         log.seek(SeekFrom::Start(self.log_length))?;
         read?;
+        bytes.extend(&self.waiting);
         match read_log(&bytes) {
             Ok(log) if log.length == bytes.len() && bytes.starts_with(LOG_HEADER) => {
                 Ok(log.records)
@@ -749,6 +778,7 @@ impl ProjectFolder {
     /// Whether there is room for some more edits. A crash in here leaves zeros at the end, and
     /// those are no record.
     pub(crate) fn check_log(&mut self) -> io::Result<()> {
+        self.write(&[])?;
         let result = self.log.write_all(&[0; 16 * 1024]);
         // The next record begins at the same place, even if the zeros stay.
         self.log.seek(SeekFrom::Start(self.log_length))?;
@@ -757,23 +787,36 @@ impl ProjectFolder {
     }
 
     fn append_record(&mut self, kind: u8, payload: &[u8]) -> io::Result<()> {
-        #[cfg(test)]
-        if REFUSED.get() == Some(kind) {
-            return Err(io::ErrorKind::StorageFull.into());
-        }
-        self.write(&record(kind, payload)?)
+        self.append_records(vec![record(kind, payload)?])
     }
 
-    /// Writes whole records.
-    fn write(&mut self, records: &[u8]) -> io::Result<()> {
-        if let Err(error) = self.log.write_all(records) {
+    /// All of them or none.
+    fn append_records(&mut self, records: Vec<Vec<u8>>) -> io::Result<()> {
+        match &mut self.held {
+            Some(held) => {
+                held.extend(records);
+                Ok(())
+            }
+            None => self.write(&together(records)?),
+        }
+    }
+
+    /// Writes these behind what still waits.
+    fn write(&mut self, records: &[Vec<u8>]) -> io::Result<()> {
+        #[cfg(test)]
+        if (REFUSED.get()).is_some_and(|kind| records.iter().any(|it| it[RECORD_HEADER] == kind)) {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+        let bytes = [&self.waiting[..], &records.concat()].concat();
+        if let Err(error) = self.log.write_all(&bytes) {
             // Half a record would hide everything that is written after it. If
             // this fails, too, the next write starts at the same place.
             self.log.set_len(self.log_length).ok();
             self.log.seek(SeekFrom::Start(self.log_length)).ok();
             return Err(error);
         }
-        self.log_length += records.len() as u64;
+        self.log_length += bytes.len() as u64;
+        self.waiting = Vec::new();
         Ok(())
     }
 
@@ -787,6 +830,15 @@ impl ProjectFolder {
     #[cfg(test)]
     pub(crate) fn break_log(&mut self) {
         self.log = File::open(self.path.join(LOG)).unwrap();
+    }
+
+    /// The disk has room again.
+    #[cfg(test)]
+    pub(crate) fn mend_log(&mut self) {
+        let mut options = File::options();
+        let log = options.read(true).write(true).open(self.path.join(LOG));
+        self.log = log.unwrap();
+        self.log.seek(SeekFrom::Start(self.log_length)).unwrap();
     }
 
     /// The disk refuses the next flush, and does what it is told after that.
@@ -803,11 +855,13 @@ impl ProjectFolder {
     /// Waits until everything is on the disk itself, so that it would survive a
     /// power cut. Every change survives a crash of Moss without this.
     pub fn flush(&mut self) -> io::Result<()> {
+        self.write(&[])?;
         self.flush_later().run()
     }
 
-    /// The same for everything until now, on whatever thread runs it. Plan the next one when this
-    /// one has ended: an older one knows nothing of what a newer one may have lost.
+    /// The same for everything that is written until now, on whatever thread runs it. Plan the
+    /// next one when this one has ended: an older one knows nothing of what a newer one may have
+    /// lost.
     pub fn flush_later(&self) -> Flush {
         Flush {
             disk: self.disk.clone(),
@@ -1004,11 +1058,19 @@ pub(crate) fn read_log(bytes: &[u8]) -> Result<ReadLog, FolderError> {
 }
 
 /// These records behind one that names their sums. If not all of them are there, none counts.
-/// Versions up to 0.2.13 skip the first one and read the others.
-fn together(records: &[Vec<u8>]) -> io::Result<Vec<u8>> {
-    let sums = records.iter().flat_map(|it| &it[4..RECORD_HEADER]);
-    let first = record(8, &sums.copied().collect::<Vec<_>>())?;
-    Ok([first, records.concat()].concat())
+/// Versions up to 0.2.13 skip the first one and read the others. Without a change, nothing would
+/// be missing, only looked at again.
+fn together(mut records: Vec<Vec<u8>>) -> io::Result<Vec<Vec<u8>>> {
+    if records.len() > 1 && records.iter().any(|it| is_change(it)) {
+        let sums = records.iter().flat_map(|it| &it[4..RECORD_HEADER]);
+        let sums: Vec<_> = sums.copied().collect();
+        records.insert(0, record(8, &sums)?);
+    }
+    Ok(records)
+}
+
+fn is_change(record: &[u8]) -> bool {
+    record[RECORD_HEADER] == 0
 }
 
 /// The contents of record 1.

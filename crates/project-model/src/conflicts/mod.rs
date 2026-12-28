@@ -42,6 +42,7 @@ use crate::change_table::{Entry, Record};
 use crate::history::Step;
 use crate::project::arrangement::SongSection;
 use crate::project::value::Birth;
+use crate::project_folder::ProjectFolder;
 use crate::time::chord::chord_start;
 use crate::{
     Author, Automated, Change, ChangeId, ChangeKind, Clip, ClipId, Document, EditError, Editor,
@@ -735,6 +736,19 @@ impl Editor {
         if !self.can_edit_by_itself() || !std::mem::take(&mut self.looked.has_news) {
             return Ok(Vec::new());
         }
+        // A crash must not leave what is taken back without what is made again for it.
+        if let Some(folder) = self.folder_mut() {
+            folder.hold();
+        }
+        let told = self.settle_news();
+        // Also after an error, because the song shows what was done until then.
+        let written = self.folder_mut().map_or(Ok(()), ProjectFolder::release);
+        let told = told?;
+        written.map_err(EditError::Disk)?;
+        Ok(told)
+    }
+
+    fn settle_news(&mut self) -> Result<Vec<EditConflict>, EditError> {
         let mut met = Vec::new();
         self.looked.shapes.take();
         self.looked.past.take();
@@ -792,14 +806,14 @@ impl Editor {
         };
         let mut going = self.looked.going.clone();
         going.extend(&self.looked.of_one);
-        let is_known = !has_searched && going == self.looked.written_going;
-        let is_written = is_known || self.write_going(going);
+        if has_searched || going != self.looked.written_going {
+            self.write_going(going);
+        }
         // What this look has made again itself would say that nothing waits any more.
         let has_made = self.history.steps.len() > count_before;
         // A notice on its own leaves no edit to mark how far we got.
         let has_news = has_looked || !met.is_empty() || self.looked.waits && has_made;
-        // If the disk has refused the list, the next start has to look at the same steps again.
-        if is_written && has_news {
+        if has_news {
             self.write_told();
         }
         Ok(met.into_iter().map(|met| self.in_words(met)).collect())
@@ -885,18 +899,16 @@ impl Editor {
         }
     }
 
-    /// Whether the log has it now.
-    fn write_going(&mut self, going: BTreeMap<usize, usize>) -> bool {
+    fn write_going(&mut self, going: BTreeMap<usize, usize>) {
         let id = |place: &usize| self.history.steps[*place].change.id;
         let ids = going.iter().map(|(at, reason)| (id(at), id(reason)));
         let ids: Vec<_> = ids.collect();
         let open = self.alternatives.open;
-        let folder = self.folder_mut();
-        let is_written = folder.is_some_and(|folder| folder.going(open, &ids).is_ok());
-        if is_written {
-            self.looked.written_going = going;
+        if let Some(folder) = self.folder_mut() {
+            // It is held until this look is over, so the disk cannot refuse it here.
+            folder.going(open, &ids).ok();
         }
-        is_written
+        self.looked.written_going = going;
     }
 
     /// `before` is what the writes of the change replaced, see [`Step::before`].
