@@ -2222,6 +2222,56 @@ fn two_computers_of_one_person_cross_while_the_song_is_opened_again() {
     }
 }
 
+/// Ben's join came first, so Carla's should go. But she does not open her copy of the song again, or
+/// only at the end. Anna closes the song, this Moss or 0.2.13. Then she writes a note in Carla's
+/// region, and Ben joins that with the next one. So it stays, whoever comes back, and Anna's Moss must
+/// not go on expecting that it goes, or the note would be gone, and nobody told.
+#[test]
+fn what_others_have_used_is_not_expected_to_go() {
+    for (is_old, comes_back) in [(false, false), (false, true), (true, false), (true, true)] {
+        let scratch = Scratch::new("used-by-others");
+        let mut band = Band::new(3);
+        on_disk(&mut band, 0, &scratch);
+        let anna = &mut band.editors[0];
+        let keys = anna.add_track(TrackKind::Instrument, "Keys", None);
+        let keys = keys.unwrap();
+        let clips = [0, 1, 2, 3].map(|bar| anna.chords(keys, bar * BAR, BAR));
+        let way = Way {
+            order: vec![1, 0],
+            late: 0,
+        };
+        way.part(&mut band);
+        band.editors[1].join_clips(&clips[..2]).unwrap();
+        let joined = band.editors[2].join_clips(&clips[1..3]).unwrap();
+        band.sync(1);
+        let hers = band.editors[2].take_outgoing();
+        band.server.extend(hers);
+        way.settle(&mut band);
+        if is_old {
+            without_going(&scratch.project());
+        }
+        reopen(&mut band, 0, &scratch);
+        way.settle(&mut band);
+        assert_eq!(band.editors[0].awaited(), [person(2).id].into());
+        let anna = &mut band.editors[0];
+        let source = anna.project().clip(joined).unwrap().source;
+        anna.add_notes(source, &[note(BEAT, BEAT, 99)]).unwrap();
+        band.editors[1].join_clips(&[joined, clips[3]]).unwrap();
+        let mut told = way.settle(&mut band).remove(0);
+        let awaited = band.editors[0].awaited();
+        if comes_back {
+            told.extend(settle_among(&mut band, &[2, 1, 0]).remove(0));
+        }
+        let bars = band.editors[..2].iter().map(|e| bars_of(e, keys, 99));
+        let bars: Vec<_> = bars.collect();
+        assert_eq!(bars, [[125], [125]], "{is_old} {comes_back}");
+        assert!(
+            told.is_empty() && awaited.is_empty(),
+            "{told:?} {awaited:?}"
+        );
+    }
+}
+
 /// Ben's join comes before the server has got what Anna has done to one of these regions, so she is
 /// told later. She goes on, and closes the song before that. What she has done since is no sign
 /// that she knows it.
