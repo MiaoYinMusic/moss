@@ -273,6 +273,7 @@ Run one story with `scripts/test-all.sh story-name`. For two-player stories, loo
 | `language-setting` | A chooses Chinese in the settings, starts again, then goes back to English in the same way. The row says that the choice waits for the next start, and the shared project, written out by Moss, stays the same | anna/chosen.png, chinese.png, song-chinese.png, chosen-back.png, ben/row.png |
 | `languages` | A’s window is in Chinese, B’s in English. Both edit in turn, undo and redo, and edit without a connection. Both projects are the same, and each window has the history in its own language. A’s refused undo is explained in Chinese | Both history.png |
 | `loops` | Drag a region edge to loop it while the collaborator pastes repeatedly | handle.png, looped.png, pasted.png |
+| `menus` | On Linux, open the menus in the window with F10, walk to File and Edit and close them. Then Space plays and stops the song | closed.png, file.png, edit.png |
 | `midifx` | A inserts an arpeggiator and selects a preset. B changes rate and adds notes. Start inside a chord, check middle.txt and compare bounces sample by sample. After applying effects, check timing, length, key and velocity of 16 notes, compare shared.wav and written.wav, then undo | anna/Arpeggiator.png, Chord.png, mixer.png, chain.png, inspector.png, ben/notes.png |
 | `mixing` | Buses, sends, effects, solo and automation curves | eq.png, reverb.png, solo.png, curve.png |
 | `monitor` | Simulate input and check monitoring in the track header, strip and settings | header.png, strip.png, settings.png |

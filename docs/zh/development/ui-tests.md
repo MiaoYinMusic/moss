@@ -273,6 +273,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `language-setting` | 甲在设置里选中文，重新打开，再用同样的办法换回英文。选好以后那一行提示下次启动时生效，由 Moss 写出的共享项目始终不变 | anna/chosen.png、chinese.png、song-chinese.png、chosen-back.png、ben/row.png |
 | `languages` | 甲的窗口是中文，乙的是英文。两人轮流编辑、撤销和重做，也在断开时各自编辑。两边的项目完全相同，历史各用各的语言，甲的撤销被拒时用中文说明原因 | 两人的 history.png |
 | `loops` | 拖片段边缘循环，搭档连续粘贴 | handle.png、looped.png、pasted.png |
+| `menus` | 在 Linux 上按 F10 打开窗口里的菜单，走到“文件”和“编辑”，再关上。之后空格仍能播放和停止歌曲 | closed.png、file.png、edit.png |
 | `midifx` | 甲插琶音器并选预置，乙改速度、加音符。从和弦中间播放查 middle.txt，逐采样比较并轨。写回后检查十六个音的时间、长度、键号、力度，比较 shared.wav 和 written.wav，再撤销 | anna/Arpeggiator.png、Chord.png、mixer.png、chain.png、inspector.png、ben/notes.png |
 | `mixing` | 总线、发送、效果、独奏和自动化曲线 | eq.png、reverb.png、solo.png、curve.png |
 | `monitor` | 模拟输入，核对轨道头、通道条和设置里的监听 | header.png、strip.png、settings.png |
