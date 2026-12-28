@@ -62,10 +62,24 @@ struct Rig<'a> {
     timeline: Entity<Timeline>,
     shell: Entity<ProjectWindow>,
     cx: &'a mut VisualTestContext,
+    _closing: Closing,
     /// The profile, the keyboards and the fake plugins.
     parts: support::Rig,
     /// The menus follow it as long as it is there.
     _library: Library,
+}
+
+/// GPUI keeps the window of a test until the process ends. So nothing else closes the project,
+/// and its temporary folder would stay.
+struct Closing(TestAppContext, Entity<Workspace>);
+
+impl Drop for Closing {
+    fn drop(&mut self) {
+        let Self(cx, document) = self;
+        if !std::thread::panicking() {
+            let _ = cx.update(|cx| document.update(cx, |w, _| w.close()));
+        }
+    }
 }
 
 impl<'a> Rig<'a> {
@@ -103,6 +117,7 @@ impl<'a> Rig<'a> {
         cx: &'a mut TestAppContext,
     ) -> Self {
         let document = cx.new(|_| Workspace::demo(session));
+        let closing = Closing(cx.clone(), document.clone());
         let library = cx.update(|cx| {
             bind_keys(cx);
             listen(cx);
@@ -121,6 +136,7 @@ impl<'a> Rig<'a> {
             timeline: cx.read(|cx| shell.read(cx).timeline.clone()),
             shell,
             cx,
+            _closing: closing,
             parts,
             _library: library,
         }
