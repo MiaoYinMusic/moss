@@ -47,8 +47,12 @@ impl Shown {
     /// Asks for one more second. The first time nothing is there yet.
     pub fn read(&self) -> Option<View> {
         self.is_asked.store(true, Relaxed);
+        // What is read before this may be older.
+        if !self.is_there.load(Acquire) {
+            return None;
+        }
         let [ways, levels] = [&self.ways, &self.levels].map(Numbers::read);
-        self.is_there.load(Acquire).then(|| View {
+        Some(View {
             moved: self.moved.read(),
             envelopes: std::array::from_fn(|i| Passing {
                 stage: Stage::ALL[self.stages[i].load(Relaxed) as usize],
