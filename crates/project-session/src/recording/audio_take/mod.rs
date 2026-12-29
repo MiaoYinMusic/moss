@@ -577,7 +577,9 @@ pub(super) fn land(editor: &mut Editor, written: &Written) -> Result<Vec<ClipId>
     // The pass that goes on furthest can be stopped although an earlier one is complete.
     let passes = stretches.iter().zip(&takes);
     let complete = passes.filter(|(s, _)| facts.punch.is_some() && facts.is_complete(s));
-    let complete_until = complete.map(|(_, take)| take.end).max();
+    // Without one, nothing is complete behind the left edge, and it is a punch all the same.
+    let complete_until =
+        (complete.map(|(_, take)| take.end).max()).or(facts.punch.map(|punch| punch.left));
     let takes = (takes.into_iter()).filter(|take| take.end - take.start >= TICKS_PER_SHOWN_TICK);
     let new = NewTakes {
         file: written.file,

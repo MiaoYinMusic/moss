@@ -215,8 +215,9 @@ impl Editor {
         self.place_recording(track, new, name, tempo, overlapping, None)
     }
 
-    /// Passes through a punch range that were not stopped are `complete_until` there. What they
-    /// overlap was intended, however short it is.
+    /// Of a punch, `complete_until` is how far the passes go that were not stopped, or the left
+    /// edge if there is none. What they overlap was intended, however short it is, and nothing
+    /// behind the recording changes.
     pub fn place_recording(
         &mut self,
         track: TrackId,

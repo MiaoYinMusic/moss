@@ -225,6 +225,46 @@ fn an_early_stop_after_a_full_pass_leaves_the_rest_of_a_loop() {
     }
 }
 
+/// The same if no pass is complete: nothing behind the place where it was stopped changes.
+#[test]
+fn an_early_stop_of_a_punch_leaves_the_rest_of_a_loop() {
+    use moss_project_model::Loop;
+
+    // It has just begun, or the recording goes on over it. In quarters of a bar.
+    for (stop, end) in [(7, 4), (10, 10)] {
+        for kind in ["until", "until next", "reversed", "stretched"] {
+            let (mut editor, track) = editor();
+            let bars = if kind.starts_with("until") { 1 } else { 7 };
+            let old = add_old(&mut editor, track, BAR, bars);
+            match kind {
+                "until" => editor.loop_clips(&[old], Loop::Until(8 * BAR)).unwrap(),
+                "until next" => {
+                    editor.loop_clips(&[old], Loop::UntilNext).unwrap();
+                    add_old(&mut editor, track, 8 * BAR, 1);
+                }
+                "reversed" => editor.set_region_reverse(&[old], true).unwrap(),
+                _ => editor.stretch_from_edge(&[old], 1.1, false).unwrap(),
+            }
+            let before = clip(&editor, old);
+            let mut take = written(track, 0, BAR_FRAMES * stop / 4);
+            take.facts.punch = Some(Punch {
+                left: 0,
+                right: 6 * BAR,
+            });
+            let new = land(&mut editor, &take).unwrap();
+            assert_eq!(clip(&editor, old), before, "{kind}, stopped at {stop}");
+            assert!(!new.is_empty() && !new.contains(&old));
+            for quarter in 0..32 {
+                let at = quarter * BAR / 4;
+                let heard = heard(&editor, track).into_iter();
+                let mut here = heard.filter(|(from, to, _)| (*from..*to).contains(&at));
+                let is_new = here.next().map(|(.., is_new)| is_new);
+                assert_eq!(is_new, Some(quarter < end), "{kind}, {stop}: at {quarter}");
+            }
+        }
+    }
+}
+
 #[test]
 fn stopping_behind_the_end_of_an_older_cycle_is_still_stopping_late() {
     let (mut editor, track) = editor();
