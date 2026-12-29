@@ -45,6 +45,7 @@ pub(crate) mod registry {
 
 type Outcome = Result<Vec<PluginInfo>, ScanError>;
 type Scanner = dyn Fn(&Path) -> Outcome + Send + Sync;
+type Lister = dyn Fn() -> Vec<PluginInfo> + Send + Sync;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 const RECENT: usize = 10;
@@ -186,6 +187,7 @@ pub struct PluginLibrary {
     lock: Option<ScanLock>,
     other_copy: bool,
     error: Option<String>,
+    list_units: Arc<Lister>,
     registry_revision: Option<u64>,
     apple_only: bool,
 }
@@ -222,7 +224,7 @@ impl PluginLibrary {
 
     fn refresh_units(&mut self) {
         self.registry_revision = Some(registry::revision());
-        self.replace_units(registry::audio_units());
+        self.replace_units((self.list_units)());
     }
 
     fn replace_units(&mut self, units: Vec<PluginInfo>) {
@@ -268,6 +270,7 @@ impl PluginLibrary {
             other_copy: lock.is_none(),
             lock,
             error: None,
+            list_units: Arc::new(registry::audio_units),
             registry_revision: None,
             apple_only: false,
         };
@@ -1106,7 +1109,7 @@ mod tests {
 
     fn finish(library: &mut PluginLibrary) {
         let deadline = Instant::now() + Duration::from_secs(30);
-        while !library.jobs.is_empty() || library.progress().other_copy {
+        while library.progress().scanning > 0 || library.progress().other_copy {
             assert!(Instant::now() < deadline);
             if !library.poll() {
                 thread::sleep(Duration::from_millis(1));
@@ -1148,6 +1151,46 @@ mod tests {
         assert_eq!(library.find(local.id), Some(&local));
         assert_eq!(library.plugins().len(), 3);
         assert_eq!(rig.calls(), 0);
+    }
+
+    /// Another program of macOS knows them. On a busy Mac it did not answer for most of a
+    /// minute, and until then no window of Moss did anything.
+    #[test]
+    fn moss_goes_on_while_macos_lists_the_audio_units() {
+        let rig = Rig::new();
+        let mut library = rig.open();
+        let unit = |number| PluginInfo {
+            path: format!("au:{number}").into(),
+            id: PluginId::audio_unit([number; 16]),
+            clap_id: String::new(),
+            name: "Unit".into(),
+            vendor: "Example".into(),
+            version: "1.0.0".into(),
+            categories: "Fx|Audio Units".into(),
+        };
+        let (macos, answers) = std::sync::mpsc::channel();
+        let answers = std::sync::Mutex::new(answers);
+        library.list_units = Arc::new(move || {
+            let answer = answers.lock().unwrap().recv_timeout(TIMEOUT / 10);
+            answer.unwrap_or_default()
+        });
+        let answer = |library: &mut PluginLibrary, units: Vec<PluginInfo>| {
+            assert_eq!(library.progress().scanning, 1, "It has waited for macOS.");
+            assert!(!library.poll());
+            macos.send(units).unwrap();
+            finish(library);
+        };
+
+        library.refresh_units();
+        answer(&mut library, vec![unit(1)]);
+        assert_eq!(library.find(unit(1).id), Some(&unit(1)));
+
+        // What was there stays until the new list comes.
+        library.scan_new_and_failed().unwrap();
+        assert_eq!(library.find(unit(1).id), Some(&unit(1)));
+        answer(&mut library, vec![unit(2)]);
+        assert_eq!(library.find(unit(1).id), None);
+        assert_eq!(library.find(unit(2).id), Some(&unit(2)));
     }
 
     #[test]
