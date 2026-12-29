@@ -261,8 +261,7 @@ impl Panel {
             };
             canvas(|_, _, _| (), follow).absolute()
         });
-        let body = body.child(page).children(tiles).children(mover);
-        self.macros(body, cx)
+        body.child(page).children(tiles).children(mover)
     }
 
     fn effect_tile(&self, place: usize, effect: usize, cx: &Context<Self>) -> Div {

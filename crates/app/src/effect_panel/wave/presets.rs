@@ -14,6 +14,8 @@ use moss_project_session::instrument_presets::{
 
 /// The card with all of them, below the Stage.
 pub(super) const CARD: Frame = (12., 164., 1040., 496.);
+/// The name of the sound on the large Stage, with its star and the arrows.
+pub(super) const NAME: Frame = (26., 56., 480., 32.);
 /// Inside of it: what is on the left, and the list.
 const SHELVES: (f32, f32) = (12., 189.);
 const LIST: Frame = (230., 54., 794., 420.);
@@ -705,16 +707,12 @@ impl Panel {
                 false,
             ));
         let line = line.child(open).children(star).child(arrows);
-        area(26., 56., 480., 32.).child(line)
+        placed(NAME).child(line)
     }
 
-    /// The page: the sound with its macros, and the list.
+    /// The list.
     pub(super) fn preset_page(&self, body: Div, cx: &Context<Self>) -> Div {
         let all = library::list(cx);
-        let sound = match &self.browser.form {
-            Some(form) => self.form(form, cx),
-            None => self.sound_card(&all, cx),
-        };
         let shown = self.shown(&all, cx);
         let shelves = Shelf::all().enumerate().map(|(n, shelf)| {
             // A line lies between the two kinds.
@@ -795,15 +793,17 @@ impl Panel {
             .child(list)
             .children(nothing)
             .children(problem);
-        body.child(sound)
-            .child(page)
-            .children(self.preset_menus(&all, cx))
+        body.child(page).children(self.preset_menus(&all, cx))
     }
 
-    /// The name of the sound, its macros, and the buttons that save it.
-    fn sound_card(&self, all: &[Listed], cx: &Context<Self>) -> Stateful<Div> {
-        let (name, is_edited) = self.sound_name(all);
-        let loaded = self.loaded(all).map(|n| &all[n].preset);
+    /// The name of the sound, its macros, and the buttons that save it, or the form for that.
+    pub(super) fn sound_card(&self, body: Div, cx: &Context<Self>) -> Div {
+        if let Some(form) = &self.browser.form {
+            return body.child(self.form(form, cx));
+        }
+        let all = library::list(cx);
+        let (name, is_edited) = self.sound_name(&all);
+        let loaded = self.loaded(&all).map(|n| &all[n].preset);
         let title = div().min_w_0().truncate().text_size(px(18.));
         let title = title.line_height(px(24.)).font_weight(FontWeight::SEMIBOLD);
         let line = area(16., 32., 214., 26.).flex().items_center().gap(px(6.));
@@ -846,19 +846,13 @@ impl Panel {
                     );
                 area(596., y, 90., 24.).child(button)
             };
-        card(SMALL_MACROS, t!("Sound" as synth))
-            .child(line)
-            .children(from)
-            .children(macros)
-            .child(press("preset-save", t!("Save"), 29., Self::save))
-            .child(press(
-                "preset-save-as",
-                t!("Save As…"),
-                59.,
-                |p, w, cx| {
-                    p.open_form(None, w, cx);
-                },
-            ))
+        let save = press("preset-save", t!("Save"), 29., Self::save);
+        let save_as = press("preset-save-as", t!("Save As…"), 59., |p, w, cx| {
+            p.open_form(None, w, cx);
+        });
+        let sound = card(SMALL_MACROS, t!("Sound" as synth));
+        let sound = sound.child(line).children(from).children(macros);
+        body.child(sound.child(save).child(save_as))
     }
 
     fn form(&self, form: &Form, cx: &Context<Self>) -> Stateful<Div> {

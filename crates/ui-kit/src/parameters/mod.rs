@@ -1,7 +1,7 @@
 //! Plain values and gestures shared by parameter panels.
 use crate::{self as widgets, MenuKey, MenuKeys, theme, words};
 use gpui::{
-    App, Context, Div, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton,
+    App, Bounds, Context, Div, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton,
     MouseMoveEvent, Pixels, Point, Window, canvas, div, prelude::*, px,
 };
 use moss_sound_kit::{Kind, Parameter};
@@ -327,8 +327,11 @@ impl Parameters {
         let places = self.places.clone()?;
         let note = canvas(
             |_, _, _| (),
-            move |b, (), _, _| {
-                places.borrow_mut().insert(id, b);
+            move |b: Bounds<Pixels>, (), w, _| {
+                // It may be covered, or on a page that opens only now.
+                if w.content_mask().bounds.contains(&b.center()) {
+                    places.borrow_mut().insert(id, b);
+                }
             },
         );
         Some(note.absolute().inset_0())

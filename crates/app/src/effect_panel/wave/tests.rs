@@ -10,6 +10,7 @@ use std::rc::Rc;
 
 mod effects;
 mod modulation;
+mod motion;
 mod rings;
 
 const SLOT: u128 = 7;
@@ -36,6 +37,8 @@ fn setup_with(
     data: PanelData,
     cx: &mut TestAppContext,
 ) -> (Entity<Panels>, &mut VisualTestContext) {
+    // Only the tests of the motion wait for it.
+    cx.update(|cx| cx.set_global(widgets::Still));
     let (view, cx) = cx.add_window_view(|_, cx| {
         let mut layer = Panels::default();
         layer.open(data, cx);

@@ -142,6 +142,8 @@ impl Rig<'_> {
 
     /// Instead of the instrument that the first track has.
     pub(super) fn wave_synth(&mut self) -> moss_project_model::SlotId {
+        // Its pages open at once.
+        self.cx.update(|_, cx| cx.set_global(crate::widgets::Still));
         self.document.update(self.cx, |w, cx| {
             let insert = |s: &mut Session| {
                 s.insert_instrument(FIRST, moss_project_session::Instrument::WaveSynth)

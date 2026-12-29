@@ -41,10 +41,11 @@ pub(in crate::effect_panel) struct Live {
     moment: u32,
     /// What stays the same while a note sounds, and beside it what does not.
     kept: HashMap<(Picture, bool), Kept>,
+    opening: Opening,
 }
 
 impl Live {
-    pub fn new(values: &BTreeMap<u16, f64>, open: Open, wave: &WaveView) -> Self {
+    pub fn new(values: &BTreeMap<u16, f64>, open: Open, wave: &WaveView, opening: Opening) -> Self {
         let mut live = Self {
             values: values.clone(),
             open,
@@ -53,6 +54,7 @@ impl Live {
             waves: VecDeque::new(),
             moment: 0,
             kept: HashMap::new(),
+            opening,
         };
         live.rest();
         live
@@ -309,10 +311,16 @@ impl Live {
     /// The waves behind each other, each in front of what lies behind it.
     fn stage(&self, b: Rect) -> Vec<Shape> {
         let (width, height) = (f32::from(b.size.width), f32::from(b.size.height));
-        let is_large = height > 200.;
-        let (inset, every) = if is_large { (24., 1) } else { (12., 2) };
+        // A small one has every second wave, and the others go on the way there.
+        let room = (height - SMALL_STAGE.3) / (STAGE.3 - SMALL_STAGE.3);
+        let room = room.clamp(0., 1.);
+        let inset = 12. + 12. * room;
         let mut shapes = Vec::new();
-        for (n, wave) in self.waves.iter().enumerate().skip(every - 1).step_by(every) {
+        for (n, wave) in self.waves.iter().enumerate() {
+            let there = if n % 2 == 0 { room } else { 1. };
+            if there == 0. {
+                continue;
+            }
             let near = n as f32 / (WAVES - 1) as f32;
             let points: Vec<_> = (wave.iter().enumerate())
                 .map(|(i, y)| {
@@ -328,9 +336,13 @@ impl Live {
                         )
                 })
                 .collect();
-            shapes.extend(below(&points, b.bottom(), theme::lcd().opacity(0.82)));
+            shapes.extend(below(
+                &points,
+                b.bottom(),
+                theme::lcd().opacity(0.82 * there),
+            ));
             let hue = (155. - 65. * near) / 360.;
-            let color = gpui::hsla(hue, 0.62, 0.42 + 0.28 * near, 0.3 + 0.6 * near);
+            let color = gpui::hsla(hue, 0.62, 0.42 + 0.28 * near, (0.3 + 0.6 * near) * there);
             if n + 1 < WAVES {
                 shapes.extend(curve(&points, 0.8 + 0.4 * near, color));
                 continue;
@@ -455,9 +467,12 @@ pub(super) fn dot(w: &mut Window, at: Pos, radius: f32, color: Hsla) {
 }
 
 impl Render for Live {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let live = cx.entity();
-        let pictures = self.open.pictures().into_iter().map(|(picture, frame)| {
+        let open = self.open;
+        let way = self.opening.way(open.has_small_stage(), w, cx);
+        let stage = between(STAGE, SMALL_STAGE, way);
+        let picture = |(picture, frame): (Picture, Frame)| {
             let live = live.clone();
             let canvas = canvas(
                 |_, _, _| (),
@@ -465,13 +480,47 @@ impl Render for Live {
             );
             let frame = placed(frame).rounded(px(6.)).bg(theme::lcd());
             frame.child(canvas.size_full())
+        };
+        let card = |frame| placed(frame).rounded(px(7.)).bg(theme::card());
+        let uncovered = open.uncovered(way);
+        // The first page lies there until the one that opens has covered it.
+        let first = uncovered.map(|_| {
+            let first = open.at(Page::Sound);
+            let pictures = first.pictures().into_iter();
+            let pictures = pictures.filter(|(it, _)| *it != Picture::Stage);
+            div()
+                .children(first.cards().into_iter().map(card))
+                .children(pictures.map(&picture))
         });
-        let pictures: Vec<_> = pictures.collect();
-        let cards = self.open.cards().into_iter();
-        let cards = cards.map(|frame| placed(frame).rounded(px(7.)).bg(theme::card()));
-        let playing = self.open.playing().map(|frame| {
+        let cards = open.cards().into_iter();
+        let cards = cards.filter(|frame| *frame != SMALL_MACROS).map(card);
+        let pictures = open.pictures().into_iter();
+        let pictures = pictures.filter(|(it, _)| *it != Picture::Stage);
+        let playing = open.playing().map(|frame| {
             let line = self.playing().size_full();
             placed(frame).child(line)
+        });
+        // On the first page this line is on the Stage.
+        let (on_stage, below) = match open.page {
+            Page::Sound => (playing, None),
+            _ => (None, playing),
+        };
+        let page = div()
+            .children(cards)
+            .children(pictures.map(&picture))
+            .children(open.table().map(|osc| self.positions(osc)))
+            .children((open.page == Page::Filter).then(|| self.cutoffs()))
+            .children(below);
+        let page = within(uncovered, page).when(uncovered.is_some(), |page| {
+            page.rounded(px(7.)).bg(theme::panel())
+        });
+        let stage = (open.page != Page::Matrix).then(|| {
+            let macros = open.has_small_stage().then(|| card(beside(stage)));
+            let on_stage = on_stage.map(|line| within(Some(stage), div().child(line)));
+            div()
+                .children(macros)
+                .child(picture((Picture::Stage, stage)))
+                .children(on_stage)
         });
         div()
             .size_full()
@@ -479,10 +528,8 @@ impl Render for Live {
             .text_size(px(12.))
             .text_color(theme::text())
             .line_height(px(16.))
-            .children(cards)
-            .children(pictures)
-            .children(self.open.table().map(|osc| self.positions(osc)))
-            .children((self.open.page == Page::Filter).then(|| self.cutoffs()))
-            .children(playing)
+            .children(first)
+            .children(stage)
+            .child(page)
     }
 }

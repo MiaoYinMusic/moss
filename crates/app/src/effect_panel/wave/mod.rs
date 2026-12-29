@@ -8,6 +8,7 @@ mod envelope;
 mod filter;
 mod lfo;
 mod library;
+mod light;
 mod macros;
 mod matrix;
 mod menus;
@@ -32,6 +33,7 @@ pub(super) use effects::Moved;
 use gpui::{FontWeight, Stateful};
 pub(super) use library::watch as watch_presets;
 pub use library::{install as install_presets, refresh as refresh_presets};
+use light::Light;
 pub(super) use matrix::Matrix;
 pub(super) use menus::{TABLES, WaveMenu};
 pub(super) use modulation::{amounts, amounts_of};
@@ -41,6 +43,7 @@ use moss_project_session::wave_synth::{Modulation, SOURCES, TARGETS, View};
 pub(super) use presets::Browser;
 pub(super) use rings::Rings;
 pub(super) use stage::Live;
+use widgets::Opening;
 use widgets::parameters::{Movement, button, name_of, value_of};
 
 /// How wide and high the window is.
@@ -62,6 +65,13 @@ pub struct WaveView {
 /// Where something is in the window: x, y, width and height.
 type Frame = (f32, f32, f32, f32);
 
+/// On the way from one to the other.
+fn between(from: Frame, to: Frame, way: f32) -> Frame {
+    let on = |from: f32, to: f32| from + (to - from) * way;
+    let (x, y) = (on(from.0, to.0), on(from.1, to.1));
+    (x, y, on(from.2, to.2), on(from.3, to.3))
+}
+
 const STAGE: Frame = (12., 44., 1040., 296.);
 const SMALL_STAGE: Frame = (12., 44., 332., 112.);
 const MACROS: Frame = (12., 348., 1040., 148.);
@@ -77,8 +87,13 @@ const TABLE: Frame = (24., 252., 508., 226.);
 const SOURCE_HEIGHT: f32 = 178.;
 /// What the filter lets through.
 const RESPONSE: Frame = (24., 252., 560., 144.);
+/// Where all pages but the first one and the Matrix have their own controls.
+const PAGE: Frame = (12., 164., 1040., 498.);
 /// The last line of a part.
 const LAST: Frame = (12., 624., 1040., 38.);
+
+/// On the Stage.
+const VOICES: Frame = (884., 55., 156., 26.);
 
 /// The tile of a part on the first page, counted from the left.
 fn tile(n: usize) -> Frame {
@@ -87,6 +102,24 @@ fn tile(n: usize) -> Frame {
 
 fn placed((x, y, w, h): Frame) -> Div {
     area(x, y, w, h)
+}
+
+/// What is inside of the frame, at the places that it has in the window.
+fn within(frame: Option<Frame>, content: Div) -> Div {
+    let Some((x, y, w, h)) = frame else {
+        return content;
+    };
+    let whole = area(-x, -y, SIZE.0, SIZE.1).child(content);
+    area(x, y, w.max(0.), h.max(0.))
+        .overflow_hidden()
+        .child(whole)
+}
+
+/// What a Stage at this place leaves of the small macros beside it.
+fn beside((x, _, w, _): Frame) -> Frame {
+    let (_, top, _, high) = SMALL_MACROS;
+    let left = x + w + 8.;
+    (left, top, STAGE.0 + STAGE.2 - left, high)
 }
 
 /// A picture that moves by itself.
@@ -129,6 +162,25 @@ enum Page {
     Presets,
 }
 
+/// The parts with a button of their own.
+const PARTS: [(Text, Page); 5] = [
+    (n!("Osc A"), Page::Osc(0)),
+    (n!("Osc B"), Page::Osc(1)),
+    (n!("Sub + Noise"), Page::Sub),
+    (n!("Filter"), Page::Filter),
+    (n!("Voices"), Page::Voices),
+];
+
+/// What moves by itself in this window, as far as it is in the picture that is drawn now.
+#[derive(Default)]
+pub(super) struct Motion {
+    /// From the large Stage to the small one, which leaves room for a page.
+    pub opening: Opening,
+    way: f32,
+    tabs: Option<Light>,
+    parts: Option<Light>,
+}
+
 /// What somebody has open, which stays for the next time.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Open {
@@ -141,6 +193,8 @@ pub(super) struct Open {
     effect: usize,
     /// What the list of the presets has. The arrows go through it.
     shelf: presets::Shelf,
+    /// What was pressed for the page: it opens from there.
+    door: Frame,
 }
 
 impl Default for Open {
@@ -151,6 +205,7 @@ impl Default for Open {
             cover: None,
             effect: 0,
             shelf: presets::Shelf::default(),
+            door: STAGE,
         }
     }
 }
@@ -179,6 +234,41 @@ impl Open {
     /// Whether the tiles of the envelopes and LFOs are on this page.
     fn has_modulators(self) -> bool {
         self.page == Page::Sound || self.is_part()
+    }
+
+    /// What opens this page on the first one.
+    fn door(self) -> Frame {
+        match self.page {
+            Page::Osc(osc) => tile(osc),
+            Page::Sub => tile(2),
+            Page::Filter => tile(3),
+            Page::Effects => tile(4),
+            Page::Source(source) => Self::default().modulator(source),
+            Page::Voices => VOICES,
+            Page::Presets => presets::NAME,
+            Page::Sound | Page::Matrix => STAGE,
+        }
+    }
+
+    /// The place of the tab that is lit.
+    fn tab(self) -> usize {
+        match self.page {
+            Page::Effects => 1,
+            Page::Matrix => 2,
+            _ => 0,
+        }
+    }
+
+    /// What is uncovered of the page while it opens. `None` for all of it.
+    fn uncovered(self, way: f32) -> Option<Frame> {
+        let opens = self.has_small_stage() && way != 1.;
+        opens.then(|| {
+            let (x, y, w, h) = between(self.door, PAGE, way);
+            // The name of the sound is on the Stage, and nothing covers that.
+            let (_, top, _, high) = between(STAGE, SMALL_STAGE, way);
+            let below = y.max(top + high + 8.);
+            (x, below, w, (y + h - below).max(0.))
+        })
     }
 
     /// The tile of an envelope or LFO.
@@ -422,7 +512,15 @@ impl Panel {
             let edit = pairs.update(cx, |p, cx| p.finish_hidden(&ids(amounts()), cx));
             edit.into_iter().for_each(|edit| self.turned(&edit, cx));
         }
-        self.wave = open;
+        let door = match self.wave.page {
+            Page::Sound => open.door(),
+            _ => self.wave.door,
+        };
+        // The Matrix has no Stage, so there is nothing to come from or to go to.
+        if [self.wave.page, open.page].contains(&Page::Matrix) {
+            self.motion.opening.forget();
+        }
+        self.wave = Open { door, ..open };
         self.browser = Browser::default();
         self.menu = None;
         self.refused = None;
@@ -492,7 +590,13 @@ impl Panel {
 
     /// Before each picture.
     pub(super) fn move_on(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let open = self.wave;
+        let part = PARTS.iter().position(|(_, page)| *page == open.page);
+        let parts = open.is_part();
         self.browser.look(w, cx);
+        self.motion.way = self.motion.opening.way(open.has_small_stage(), w, cx);
+        self.motion.tabs = Some(Light::new("wave-tabs", 3, Some(open.tab()), w, cx));
+        self.motion.parts = parts.then(|| Light::new("wave-parts", PARTS.len(), part, w, cx));
     }
 
     /// The pictures show what the controls say.
@@ -540,35 +644,24 @@ impl Panel {
         )
     }
 
-    fn page_button(&self, name: Text, page: Page, lit: bool, cx: &Context<Self>) -> Stateful<Div> {
-        let text = name.look_up();
-        let open = self.wave.at(page);
-        self.opens(button(text, lit), name.0, text, open, cx)
-            .role(gpui::Role::Tab)
-            .aria_selected(lit)
-            .when(!lit, |d| d.hover(|s| s.bg(theme::control_hover())))
-    }
-
     pub(super) fn wave_header(&self, cx: &Context<Self>) -> Option<[Div; 2]> {
         if !self.is_wave() {
             return None;
         }
-        let page = self.wave.page;
+        let light = self.motion.tabs.as_ref()?;
         let tabs = [
             (t!("Sound" as synth), Page::Sound, Icon::Wave),
             (t!("Effects"), Page::Effects, Icon::Mixer),
             (t!("Matrix"), Page::Matrix, Icon::Globals),
         ];
         let width = (TABS.end - TABS.start - 6.) / 3.;
-        let tabs = tabs.into_iter().map(|(text, of, sign)| {
-            let lit = match of {
-                Page::Sound => page == of || page == Page::Presets || self.wave.is_part(),
-                _ => page == of,
-            };
-            let color = if lit { theme::accent() } else { theme::text() };
-            let face = button("", lit)
+        let tabs = tabs.into_iter().enumerate();
+        let tabs = tabs.map(|(n, (text, of, sign))| {
+            let lit = self.wave.tab() == n;
+            let face = light
+                .button(n)
                 .gap(px(6.))
-                .child(icon(sign, 15., color))
+                .child(icon(sign, 15., light.ink(n)))
                 .child(text);
             let open = self.wave.at(of);
             let tab = self.opens(face, &format!("{of:?}"), text, open, cx);
@@ -579,6 +672,7 @@ impl Panel {
         let tabs = area(TABS.start, 5., TABS.end - TABS.start, 24.)
             .flex()
             .gap(px(3.))
+            .child(light.behind())
             .children(tabs);
         Some([tabs, self.level(cx)])
     }
@@ -624,15 +718,13 @@ impl Panel {
 
     pub(super) fn wave_page(&self, cx: &Context<Self>) -> Div {
         let body = div().absolute().inset_0();
-        let title = (self.wave.page != Page::Matrix).then(|| self.stage_title(cx));
-        let body = body.children(title);
-        match self.wave.page {
-            Page::Sound => self.sound(body, cx),
-            Page::Matrix => self.matrix(body, cx),
-            Page::Effects => self.effects(body, cx),
-            Page::Presets => self.preset_page(body, cx),
+        let page = match self.wave.page {
+            Page::Sound => return self.sound(body, cx),
+            Page::Matrix => return self.matrix(body, cx),
+            Page::Effects => self.effects(div(), cx),
+            Page::Presets => self.preset_page(div(), cx),
             page => {
-                let body = self.part(body, cx);
+                let body = self.part(div(), cx);
                 let params = self.parameters.read(cx);
                 match page {
                     Page::Osc(osc) => self.oscillator(body, osc, cx),
@@ -646,7 +738,21 @@ impl Panel {
                     _ => body,
                 }
             }
-        }
+        };
+        let macros = match self.wave.page {
+            Page::Presets => self.sound_card(div(), cx),
+            _ => self.macros(div(), cx),
+        };
+        let macros = within(self.stage_on_its_way().map(beside), macros);
+        let page = within(self.wave.uncovered(self.motion.way), page);
+        body.child(self.stage_title(cx)).child(macros).child(page)
+    }
+
+    /// Where the Stage is while it gets smaller or larger.
+    fn stage_on_its_way(&self) -> Option<Frame> {
+        let goal = f32::from(u8::from(self.wave.has_small_stage()));
+        let way = self.motion.way;
+        (way != goal).then(|| between(STAGE, SMALL_STAGE, way))
     }
 
     /// The whole sound: the Stage, the macros, and a tile for each part.
@@ -660,8 +766,11 @@ impl Panel {
         let name = n!("Voices");
         let open = self.wave.at(Page::Voices);
         let voices = self.opens(voices, name.0, name.look_up(), open, cx);
-        let body = body.child(area(884., 55., 156., 26.).child(voices));
-        self.modulators(self.tiles(self.macros(body, cx), cx), cx)
+        let stage = div()
+            .child(self.stage_title(cx))
+            .child(placed(VOICES).child(voices));
+        let stage = within(self.stage_on_its_way(), stage);
+        self.modulators(self.tiles(self.macros(body.child(stage), cx), cx), cx)
     }
 
     /// What all parts have around them.
@@ -677,18 +786,20 @@ impl Panel {
             self.wave.at(Page::Sound),
             cx,
         );
-        let names = [
-            (n!("Osc A"), Page::Osc(0)),
-            (n!("Osc B"), Page::Osc(1)),
-            (n!("Sub + Noise"), Page::Sub),
-            (n!("Filter"), Page::Filter),
-            (n!("Voices"), Page::Voices),
-        ];
-        let parts = names.into_iter().map(|(name, of)| {
-            let part = self.page_button(name, of, page == of, cx);
-            div().h_full().child(part.px(px(12.)))
+        let light = self.motion.parts.as_ref();
+        let parts = PARTS.into_iter().enumerate();
+        let parts = parts.filter_map(|(n, (name, of))| {
+            let (text, lit) = (name.look_up(), page == of);
+            let face = light?.button(n).px(px(12.)).child(text);
+            let part = self.opens(face, name.0, text, self.wave.at(of), cx);
+            let part = part
+                .role(gpui::Role::Tab)
+                .aria_selected(lit)
+                .when(!lit, |d| d.hover(|s| s.bg(theme::control_hover())));
+            Some(div().h_full().child(part))
         });
         let line = area(12., 169., 700., 24.).flex().gap(px(4.));
+        let line = line.children(light.map(Light::behind));
         let line = line.child(div().w(px(82.)).h_full().child(back));
         let line = line.child(
             div()
@@ -715,8 +826,7 @@ impl Panel {
                 // The tab in the title has the name.
                 self.opens(face.child(text), "modulations", text, open, cx)
             }));
-        let body = body.child(line.children(parts)).child(last);
-        self.modulators(self.macros(body, cx), cx)
+        self.modulators(body.child(line.children(parts)).child(last), cx)
     }
 
     /// A tile for each part of the sound. It shows what matters most and opens the part.

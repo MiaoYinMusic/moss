@@ -701,6 +701,7 @@ struct Panel {
     matrix: wave::Matrix,
     moved: Option<wave::Moved>,
     browser: wave::Browser,
+    motion: wave::Motion,
     menu: Option<wave::WaveMenu>,
     /// Why the last press did nothing.
     refused: Option<&'static str>,
@@ -762,8 +763,11 @@ impl Panel {
         };
         let spectrum =
             (data.effect == Face::Fx(Effect::Eq)).then(|| cx.new(|_| Spectrum::default()));
-        let live = (data.effect == Face::Instrument(Instrument::WaveSynth))
-            .then(|| cx.new(|cx| wave::Live::new(parameters.read(cx).values(), wave, &data.wave)));
+        let motion = wave::Motion::default();
+        let live = (data.effect == Face::Instrument(Instrument::WaveSynth)).then(|| {
+            let opening = motion.opening.clone();
+            cx.new(|cx| wave::Live::new(parameters.read(cx).values(), wave, &data.wave, opening))
+        });
         let rings = live.clone().map(|live| {
             wave::watch_presets(cx);
             let places = parameters.update(cx, |p, _| {
@@ -808,6 +812,7 @@ impl Panel {
             matrix: wave::Matrix::default(),
             moved: None,
             browser: wave::Browser::default(),
+            motion,
             menu: None,
             refused: None,
         };

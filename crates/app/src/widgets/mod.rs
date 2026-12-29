@@ -14,7 +14,7 @@ pub use menus::{MenuLine, Menus};
 pub use moss_ui_kit::*;
 #[cfg(any(test, feature = "drive"))]
 pub use motion::Still;
-pub use motion::glide;
+pub use motion::{Opening, glide, mix};
 
 /// Keep the top left in reach even if the panel no longer fits, and leave the title bar alone.
 pub fn inside(at: Point<Pixels>, panel: Size<Pixels>, window: Size<Pixels>) -> Point<Pixels> {
