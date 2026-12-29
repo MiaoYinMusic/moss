@@ -101,6 +101,8 @@ fn start() -> Band {
         Ok(())
     });
     edit.unwrap();
+    // They get their names while an agent reads them.
+    read(&mut band, json!({"kind":"project"}));
     act(
         &mut band,
         json!([{"do":"add_zone","slot":"s1","region":"r1"}]),
@@ -314,13 +316,12 @@ fn a_preset_of_the_sampler_is_told_by_what_differs() {
     let synth = read(&mut band, json!({"kind":"presets","slot":"Synth"}));
     assert!(synth.get("good_for").is_none());
 
-    let load =
-        json!([{"do":"set_effect","slot":"s1","preset":"Telephone","knobs":{"Resonance":15}}]);
+    let load = json!([{"do":"set_effect","slot":"s1","preset":"Telephone","knobs":{"Voices":64}}]);
     let done = act(&mut band, load).unwrap()["done"][0].clone();
     let knobs = done["knobs"]["s1"].as_object().unwrap();
     assert_eq!(knobs["Filter"]["text"], "Band Pass");
     // Named, so it is told, though it is as at first.
-    assert_eq!(knobs["Resonance"]["fixed"], 15.);
+    assert_eq!(knobs["Voices"]["fixed"], 64.);
     assert!(knobs.len() < 20, "{done}");
     let index = Instrument::Sampler
         .presets()

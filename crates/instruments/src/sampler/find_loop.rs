@@ -81,8 +81,8 @@ pub fn find_loop(samples: &[f32], steady: Range<usize>, period: Option<f64>) -> 
     Some(Loop { start, end, fade })
 }
 
-/// After the loudest moment, the longest part that falls less than 12 dB and in a straight way.
-/// None for a hit.
+/// From where it has become loud, the longest part that falls less than 12 dB and in a straight
+/// way. None for a hit.
 pub fn steady_part(samples: &[f32], part: Range<usize>) -> Option<Range<usize>> {
     /// 10 s are enough for a loop.
     const MOST: usize = 500;
@@ -93,13 +93,15 @@ pub fn steady_part(samples: &[f32], part: Range<usize>) -> Option<Range<usize>> 
             10. * (power / step.len() as f64 + 1e-12).log10()
         })
         .collect();
-    let loudest = (0..levels.len()).max_by(|a, b| levels[*a].total_cmp(&levels[*b]))?;
-    if levels[loudest] < -90. {
+    let most = levels.iter().copied().max_by(f64::total_cmp)?;
+    if most < -90. {
         return None;
     }
+    // In a low tone each step has another part of a cycle, so the loudest one can be anywhere.
+    let loud = levels.iter().position(|level| *level >= most - 3.)?;
     let mut best = 0..0;
     // The attack may take a while longer.
-    for first in loudest..(loudest + 10).min(levels.len()) {
+    for first in loud..(loud + 10).min(levels.len()) {
         let [mut n, mut x, mut y, mut xx, mut xy] = [0f64; 5];
         for (i, level) in levels[first..].iter().take(MOST).enumerate() {
             let at = i as f64;

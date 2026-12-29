@@ -325,8 +325,12 @@ impl Piece {
 
 fn chords(at: &[(f64, &[u8])], length: f64) -> Vec<Note> {
     let of = |(at, keys): &(f64, &[u8])| -> Vec<Note> {
-        let at = *at;
-        keys.iter().map(|key| (at, length, *key, 92)).collect()
+        // From low to high, as a hand does.
+        let place = |i: usize| (*at + i as f64 * 0.02, length);
+        let notes = keys.iter().enumerate();
+        notes
+            .map(|(i, key)| (place(i).0, place(i).1, *key, 92))
+            .collect()
     };
     at.iter().flat_map(of).collect()
 }
