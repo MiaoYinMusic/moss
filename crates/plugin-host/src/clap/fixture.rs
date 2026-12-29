@@ -9,6 +9,20 @@ use std::sync::{
 
 pub static FAULT: AtomicUsize = AtomicUsize::new(0);
 
+/// How much to compute for each frame, for `scripts/bench-tracks.sh`.
+pub static LOAD: AtomicUsize = AtomicUsize::new(0);
+
+/// Computes as a plug-in does: sixteen filters side by side, each step after the last one.
+fn work(steps: usize) {
+    let mut lanes = std::hint::black_box([0.1f32; 16]);
+    for _ in 0..steps {
+        for x in &mut lanes {
+            *x += 0.3 - *x * (0.5 + *x * 0.25);
+        }
+    }
+    std::hint::black_box(lanes);
+}
+
 struct Static<T>(T);
 // SAFETY: only used for immutable descriptors pointing at static strings.
 unsafe impl<T> Sync for Static<T> {}
@@ -620,6 +634,7 @@ extern "C" fn process(p: *const Plugin, block: *const Process) -> i32 {
     // keeps event lists and transport valid for this block.
     unsafe {
         let b = &*block;
+        work(LOAD.load(Relaxed) * b.frames as usize);
         t.steady.store(b.steady_time as u64, Relaxed);
         if let Some(ctx) = b.transport.as_ref() {
             t.flags.store(ctx.flags, Relaxed)
