@@ -419,6 +419,20 @@ mod tests {
         assert!(rig.recording.lost.is_some());
     }
 
+    /// Settings goes on showing Stop Test after the input has gone.
+    #[test]
+    #[ignore = "fails until the repair"]
+    fn the_end_of_an_input_test_opens_no_input() {
+        let (mut rig, track, mut mic) = setup();
+        rig.arm_track(track, true);
+        rig.test_input(true).unwrap();
+        mic.disconnect();
+        rig.tick();
+        let ended = rig.test_input(false).map_err(|error| error.to_string());
+        assert_eq!(ended, Ok(()));
+        assert!(rig.recording.lost.is_some());
+    }
+
     #[test]
     fn speakers_need_permission_and_full_level_still_trips() {
         let (mut rig, track, mut mic) = setup();
