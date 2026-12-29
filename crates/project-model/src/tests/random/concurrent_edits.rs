@@ -8,7 +8,7 @@ mod places;
 use std::collections::BTreeSet;
 
 use super::super::conflicts::{heard, regions};
-use super::super::project_folder::Scratch;
+use super::super::project_folder::{Scratch, ends_of_records};
 use super::*;
 use crate::change::Write;
 use crate::project::value::Birth;
@@ -441,6 +441,49 @@ impl Partners {
             let hidden = e.project().hidden_chords.values().flatten();
             self.hidden.extend(hidden);
         }
+    }
+
+    /// Everybody starts again, one of them with so much of the log, until all have everything.
+    /// `comes` is how many changes of the others this one gets before the first look. Returns
+    /// the regions and what is heard.
+    fn after_a_cut(
+        &mut self,
+        scratch: &Scratch,
+        logs: &[Vec<u8>],
+        server: &[Change],
+        (who, left): (usize, usize),
+        comes: usize,
+    ) -> (Vec<(Ticks, Ticks)>, Vec<String>) {
+        self.server = server.to_vec();
+        if let Some(records) = &mut self.records {
+            records.fill(false);
+        }
+        for (i, whole) in logs.iter().enumerate() {
+            self.editors[i] = editor(i);
+            let (left, comes) = match i == who {
+                true => (&whole[..left], comes),
+                false => (&whole[..], 0),
+            };
+            let path = scratch.0.join(format!("{i}.moss"));
+            std::fs::write(path.join("changes.log"), left).unwrap();
+            let (session, clock) = ((500 + i as u64) << 40, Clock::fixed(1_000_000));
+            let opened = Editor::open_with(&path, person(i), session, clock);
+            let mut e = opened.unwrap().0;
+            let missing = (1..).zip(server.iter().cloned());
+            e.receive(missing.skip(e.seen() as usize).take(comes))
+                .unwrap();
+            e.settle_crossings().unwrap();
+            e.take_outgoing();
+            let is_new = |it: &&Change| self.server.iter().all(|other| other.id != it.id);
+            let unsent: Vec<_> = e.unsent().filter(is_new).cloned().collect();
+            self.server.extend(unsent);
+            self.editors[i] = e;
+        }
+        self.everybody();
+        let e = &self.editors[0];
+        let tracks = e.project().tracks_in_order().into_iter();
+        let heard: Vec<_> = tracks.map(|track| heard(e, track.id)).collect();
+        (regions(e), heard)
     }
 
     /// Whoever still records gets everything and stops.
@@ -978,6 +1021,10 @@ fn closing_the_song_changes_nothing() {
     check_closing("places", Partners::with_places, seeds(25));
 }
 
+fn log_of(scratch: &Scratch, who: usize) -> Vec<u8> {
+    std::fs::read(scratch.0.join(format!("{who}.moss/changes.log"))).unwrap()
+}
+
 fn check_closing(name: &str, song: fn(u64) -> Partners, seeds: std::ops::Range<u64>) {
     for seed in seeds {
         let run = |closes| {
@@ -1025,8 +1072,7 @@ fn check_cuts(name: &str, partners: Partners, seed: u64) -> bool {
     let others = (0..count).filter(|other| *other != who);
     others.for_each(|other| partners.connect(other, true));
 
-    let log = |who: usize| scratch.0.join(format!("{who}.moss/changes.log"));
-    let read = |who: usize| std::fs::read(log(who)).unwrap();
+    let read = |who| log_of(&scratch, who);
     let sent = partners.editors[who].take_outgoing();
     partners.server.extend(sent);
     let server = partners.server.clone();
@@ -1044,37 +1090,7 @@ fn check_cuts(name: &str, partners: Partners, seed: u64) -> bool {
     let logs: Vec<_> = (0..count).map(read).collect();
     let end = logs[who].len();
 
-    // Everybody starts again, one of them with so much of the log. `comes` is how many changes
-    // of the others arrive before the first look.
-    let mut hear = |left: usize, comes: usize| {
-        partners.server.clone_from(&server);
-        for (i, whole) in logs.iter().enumerate() {
-            partners.editors[i] = editor(i);
-            let (left, comes) = match i == who {
-                true => (&whole[..left], comes),
-                false => (&whole[..], 0),
-            };
-            std::fs::write(log(i), left).unwrap();
-            let (session, clock) = ((500 + i as u64) << 40, Clock::fixed(1_000_000));
-            let path = scratch.0.join(format!("{i}.moss"));
-            let mut e = Editor::open_with(&path, person(i), session, clock)
-                .unwrap()
-                .0;
-            e.receive(missing().skip(e.seen() as usize).take(comes))
-                .unwrap();
-            e.settle_crossings().unwrap();
-            e.take_outgoing();
-            let is_new = |it: &&Change| partners.server.iter().all(|other| other.id != it.id);
-            let unsent: Vec<_> = e.unsent().filter(is_new).cloned().collect();
-            partners.server.extend(unsent);
-            partners.editors[i] = e;
-        }
-        partners.everybody();
-        let e = &partners.editors[0];
-        let tracks = e.project().tracks_in_order().into_iter();
-        let heard: Vec<_> = tracks.map(|track| heard(e, track.id)).collect();
-        (regions(e), heard)
-    };
+    let mut hear = |left, comes| partners.after_a_cut(&scratch, &logs, &server, (who, left), comes);
     let numbers = |left: usize| {
         let log = read_log(&logs[who][..left]).unwrap().records;
         let numbers = log.iter().filter(|it| matches!(it, Logged::Number(..)));
@@ -1086,6 +1102,58 @@ fn check_cuts(name: &str, partners: Partners, seed: u64) -> bool {
         assert!(is_same, "{name} {seed}: {cut} in {start}..{end}");
     }
     is_settled
+}
+
+/// Somebody works on before Moss has looked at all that has come, so a note behind the edit says
+/// how far it has looked. If Moss stops between the two, that has to be the same as if it had
+/// stopped before the edit.
+#[test]
+fn cut_edits_keep_their_notes() {
+    let seeds = seeds(25);
+    let check = |name, song: fn(u64) -> Partners| {
+        let has_note = |seed: &u64| check_a_cut_note(name, song(*seed), *seed);
+        seeds.clone().filter(has_note).count()
+    };
+    let noted = check("plain", Partners::new)
+        + check("harmony", Partners::with_harmony)
+        + check("record", Partners::who_record);
+    // Otherwise this would show nothing.
+    let count = 3 * seeds.count();
+    assert!(count < 50 || noted * 2 > count, "{noted} of {count}");
+}
+
+/// Returns whether there was an edit with a note.
+fn check_a_cut_note(name: &str, partners: Partners, seed: u64) -> bool {
+    let scratch = Scratch::new(&format!("cut-note-{name}-{seed}"));
+    let mut partners = partners.on_disk(&scratch);
+    partners.work();
+    let count = partners.editors.len();
+    for _ in 0..30 {
+        let who = partners.below(count);
+        let start = log_of(&scratch, who).len();
+        if !partners.record(who) {
+            drop(partners.act(who));
+        }
+        let log = log_of(&scratch, who);
+        let mut ends = vec![start];
+        ends.extend(ends_of_records(&log, start));
+        let kind = |i: usize| log.get(ends[i] + 8).copied();
+        let last = (0..ends.len() - 1).rfind(|i| kind(*i) == Some(0));
+        if let Some(edit) = last
+            && matches!(kind(edit + 1), Some(3 | 6))
+        {
+            // The record in front of a group names what belongs to it.
+            let group = edit - usize::from(edit > 0 && kind(edit - 1) == Some(8));
+            let logs: Vec<_> = (0..count).map(|who| log_of(&scratch, who)).collect();
+            let server = partners.server.clone();
+            let mut hear = |left| partners.after_a_cut(&scratch, &logs, &server, (who, left), 0);
+            let is_same = hear(ends[edit + 1]) == hear(ends[group]);
+            assert!(is_same, "{name} {seed}: {} behind {start}", ends[edit + 1]);
+            return true;
+        }
+        partners.connect(who, false);
+    }
+    false
 }
 
 /// Now and then the disk is full while Moss looks at what has come, also while a take waits for

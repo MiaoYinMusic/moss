@@ -1479,8 +1479,10 @@ impl Editor {
                 "This undo is too large to share. Undo fewer steps at a time.",
             ));
         }
+        let news = self.news_to_keep();
         if let Some(folder) = &mut self.folder {
-            folder.append(change, true).map_err(EditError::Disk)?;
+            let written = folder.append_with_note(change, news);
+            written.map_err(EditError::Disk)?;
         }
         Ok(())
     }
@@ -1642,7 +1644,6 @@ impl Editor {
             ..Step::new(change, before)
         };
         self.history.push(step, self.me);
-        self.keep_news();
         Ok(())
     }
 }
