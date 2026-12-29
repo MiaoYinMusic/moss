@@ -1,6 +1,7 @@
 //! The Create Track Stack dialog. What a stack does is tested in `stacks`.
 
 use super::*;
+use crate::commands::ConvertFolderStack;
 use crate::project_window::track_dialogs::Dialog;
 use crate::timeline::Tool;
 use crate::ui_tests::new_track::click_at_once;
@@ -69,22 +70,29 @@ impl Rig<'_> {
         self.cx.update(|window, cx| window.focused(cx))
     }
 
-    /// Presses it while the region in this row is dragged one bar to the right. Moss says why it
-    /// waits, and the region lands.
-    fn press_during_a_drag(&mut self, key: &'static str, row: usize) {
+    /// Does it while the region in this row is dragged one bar to the right. Moss says why it waits,
+    /// and the region lands.
+    fn waits_for_a_drag(&mut self, row: usize, act: impl FnOnce(&mut Self)) {
         let none = Modifiers::default();
         let (track, start) = self.clip(DRUMS);
         let from = self.at(start + BAR / 8, row);
         let to = self.at(start + BAR + BAR / 8, row);
         self.drag_moves(from, from + (to - from) * 0.5, none);
-        self.press(key, false);
-        release(self, key);
+        act(self);
+        self.frames();
         let told = self.told();
         self.cx.simulate_mouse_move(to, MouseButton::Left, none);
         self.cx.simulate_mouse_up(to, MouseButton::Left, none);
-        assert_eq!(self.clip(DRUMS), (track, start + BAR), "{key}");
+        assert_eq!(self.clip(DRUMS), (track, start + BAR));
         let wanted = "Let go of what you are dragging first.";
-        assert_eq!(told.as_deref(), Some(wanted), "{key}");
+        assert_eq!(told.as_deref(), Some(wanted));
+    }
+
+    fn press_during_a_drag(&mut self, key: &'static str, row: usize) {
+        self.waits_for_a_drag(row, |r| {
+            r.press(key, false);
+            release(r, key);
+        });
     }
 }
 
@@ -559,6 +567,16 @@ fn a_dialog_waits_for_the_end_of_a_drag(cx: &mut TestAppContext) {
     }
 }
 
+/// It would come between the others, and all regions but the one under the pointer would stay behind.
+#[gpui::test]
+fn a_new_track_waits_for_the_end_of_a_drag(cx: &mut TestAppContext) {
+    for key in ["alt-cmd-a", "alt-cmd-s", "cmd-d"] {
+        let mut r = Rig::new(cx);
+        r.makes_none(|r| r.press_during_a_drag(key, 1));
+        r.makes_one(|r| r.press(key, false));
+    }
+}
+
 /// The rows would move under the region, and it would come down on another track, or on the new
 /// stack, which cannot hold it.
 #[gpui::test]
@@ -569,6 +587,10 @@ fn a_stack_waits_for_the_end_of_a_drag(cx: &mut TestAppContext) {
         let stack = r.makes_one(|r| r.press(key, false));
         release(&mut r, key);
 
+        // The new bus is another track. A summing stack has nothing to convert.
+        if key == "shift-cmd-h" {
+            r.makes_none(|r| r.waits_for_a_drag(2, |r| r.cx.dispatch_action(ConvertFolderStack)));
+        }
         let flatten = "shift-cmd-u";
         r.press_during_a_drag(flatten, 2);
         assert!(r.project(|p| p.stack_kind(stack).is_some()));

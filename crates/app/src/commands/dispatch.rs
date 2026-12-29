@@ -347,7 +347,7 @@ impl ProjectWindow {
                 t.toggle_quick_swipe(cx);
             }))
             .on_action(in_timeline::<NewComp>(cx, |t, cx| t.new_comp(cx)))
-            .on_action(in_timeline::<UnpackTakesToTracks>(cx, |t, cx| {
+            .on_action(without_drag::<UnpackTakesToTracks>(cx, |t, _, cx| {
                 t.unpack_takes(true, cx);
             }))
         };
@@ -421,10 +421,10 @@ impl ProjectWindow {
                 });
             }))
             .on_action(without_drag::<NewTracks>(cx, Timeline::new_tracks))
-            .on_action(in_timeline::<NewInstrument>(cx, |t, cx| {
+            .on_action(without_drag::<NewInstrument>(cx, |t, _, cx| {
                 t.add_track(TrackKind::Instrument, cx);
             }))
-            .on_action(in_timeline::<NewAudio>(cx, |t, cx| {
+            .on_action(without_drag::<NewAudio>(cx, |t, _, cx| {
                 t.add_track(TrackKind::Audio, cx);
             }));
         let w = self.document.read(cx);
@@ -517,12 +517,12 @@ impl ProjectWindow {
                 w.project().stack_kind(id) == Some(moss_project_model::StackKind::Folder)
             }),
             |root| {
-                root.on_action(in_timeline::<ConvertFolderStack>(cx, |t, cx| {
+                root.on_action(without_drag::<ConvertFolderStack>(cx, |t, _, cx| {
                     t.change_stack(true, cx)
                 }))
             },
         )
-        .on_action(in_timeline::<DuplicateTrack>(cx, |t, cx| {
+        .on_action(without_drag::<DuplicateTrack>(cx, |t, _, cx| {
             t.duplicate_track(cx);
         }))
         .on_action(without_drag::<DeleteTrack>(cx, |t, _, cx| t.ask_delete(cx)))
@@ -577,8 +577,9 @@ fn in_timeline<A: Action>(
     in_window(cx, move |shell, _, cx| shell.timeline.update(cx, run))
 }
 
-/// The same for dialogs about the tracks and for stacks, whose rows move. They would take from the
-/// pointer what is being dragged, so they wait for the release.
+/// The same for dialogs about the tracks and for all that changes which tracks there are. They would
+/// take from the pointer what is being dragged, so they wait for the release. What only changes the
+/// view goes on, as scrolling does, and Undo has a rule of its own in the timeline.
 fn without_drag<A: Action>(
     cx: &Context<ProjectWindow>,
     run: fn(&mut Timeline, &mut Window, &mut Context<Timeline>),
