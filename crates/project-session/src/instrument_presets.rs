@@ -8,6 +8,7 @@
 //!
 //! No file is replaced unless somebody has said so and Moss can read it.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -204,6 +205,12 @@ impl InstrumentPresets {
 
     fn find(&self, name: &str) -> Option<InstrumentPreset> {
         let mut all = self.all();
+        let at = self.place(&all, name)?;
+        Some(all.swap_remove(at))
+    }
+
+    /// Where it is among [`Self::all`].
+    fn place(&self, all: &[InstrumentPreset], name: &str) -> Option<usize> {
         // First the file with this name. The disk decides which one that is: many take other
         // upper and lower case for the same, and accents that are written in another way.
         let id = id_at(&self.path(name)).ok();
@@ -212,10 +219,9 @@ impl InstrumentPresets {
             file.is_some_and(|file| id_at(file).ok() == id)
         };
         let small = name.to_lowercase();
-        let at = (all.iter().position(is_there))
+        (all.iter().position(is_there))
             .or_else(|| all.iter().position(|it| it.name == name))
-            .or_else(|| all.iter().position(|it| it.name.to_lowercase() == small));
-        Some(all.swap_remove(at?))
+            .or_else(|| all.iter().position(|it| it.name.to_lowercase() == small))
     }
 
     /// Writes the sound of a slot into a file, and the name into the song. Returns the name. One
@@ -327,6 +333,29 @@ impl InstrumentPresets {
     /// Of a name that no preset has any more. If this fails, only a line is left that nobody sees.
     fn forget_star(&self, name: &str) {
         self.set_star(name, false).ok();
+    }
+}
+
+/// Looks up the presets of many slots. It reads the disk once, and only if one of them has a preset.
+pub struct PresetsOfSlots {
+    presets: InstrumentPresets,
+    all: OnceCell<Vec<InstrumentPreset>>,
+}
+
+impl PresetsOfSlots {
+    pub fn new(presets: InstrumentPresets) -> Self {
+        let all = OnceCell::new();
+        Self { presets, all }
+    }
+
+    /// The one that this slot got last, unless only somebody else has it or nobody can read it.
+    pub fn of(&self, slot: &Slot) -> Option<&InstrumentPreset> {
+        if slot.preset.is_empty() {
+            return None;
+        }
+        let all = self.all.get_or_init(|| self.presets.all());
+        let preset = &all[self.presets.place(all, &slot.preset)?];
+        preset.sound.is_ok().then_some(preset)
     }
 }
 

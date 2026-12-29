@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use moss_effects::Parameter;
 use moss_project_model::{Automated, Project, Slot, SlotId};
+use moss_project_session::instrument_presets::PresetsOfSlots;
 use moss_project_session::wave_synth::{
     self, LFO_POINTS, LFOS, LfoPoint, Modulation, Part, SOURCES, TARGETS, pair,
 };
@@ -14,7 +15,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::effects::{nearest, title};
-use super::presets::{EditPreset, SavePreset, preset_of};
+use super::presets::{EditPreset, SavePreset};
 use super::{Act, Action, action, nullable};
 use crate::{Problem, action_context::ActionContext, short_ids::Thing};
 
@@ -206,10 +207,10 @@ fn sentence(project: &Project, slot: SlotId, it: &Modulation) -> String {
 }
 
 /// What `read knobs` says of a Wave Synth beside its knobs.
-pub(crate) fn describe(s: &Session, slot: &Slot, item: &mut Value) {
+pub(crate) fn describe(s: &Session, presets: &PresetsOfSlots, slot: &Slot, item: &mut Value) {
     if !slot.preset.is_empty() {
         item["preset"] = json!(slot.preset);
-        match preset_of(s, slot) {
+        match presets.of(slot) {
             Some(preset) if preset.differs_from(slot) => item["edited"] = json!(true),
             Some(_) => {}
             None => {

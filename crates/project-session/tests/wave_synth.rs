@@ -17,7 +17,7 @@ use moss_project_model::{
     SlotId, TICKS_PER_QUARTER, TrackId, TrackKind, UndoScope,
 };
 use moss_project_session::instrument_presets::{
-    CATEGORIES, InstrumentPreset, InstrumentPresets, next_to, values_of,
+    CATEGORIES, InstrumentPreset, InstrumentPresets, PresetsOfSlots, next_to, values_of,
 };
 use moss_project_session::wave_synth::{self, LfoPoint, Modulation, Part, SOURCES, TARGETS, pair};
 use moss_project_session::{
@@ -1309,6 +1309,26 @@ fn an_unreadable_file_is_left_alone() {
     let refused = presets(&rig).star("C", true).unwrap_err().to_string();
     assert!(refused.contains("favorites is damaged"), "{refused}");
     assert_eq!(std::fs::read(&list).unwrap(), b"star");
+}
+
+/// An agent often reads the knobs of a hundred slots, and few of them have a preset.
+#[test]
+fn the_presets_of_many_slots_are_read_at_most_once() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = lead(&mut rig);
+    let known = PresetsOfSlots::new(presets(&rig));
+    let name = |known: &PresetsOfSlots, rig: &Rig| {
+        let preset = known.of(rig.project().slot(slot).unwrap());
+        preset.map(|it| it.name.clone())
+    };
+    assert_eq!(name(&known, &rig), None);
+    // Nothing has been read for a slot without a name, or this one would be missing.
+    save(&mut rig, slot, "One", false).unwrap();
+    assert_eq!(name(&known, &rig).as_deref(), Some("One"));
+    save(&mut rig, slot, "Two", false).unwrap();
+    assert_eq!(name(&known, &rig), None, "read again");
+    let known = PresetsOfSlots::new(presets(&rig));
+    assert_eq!(name(&known, &rig).as_deref(), Some("Two"));
 }
 
 #[test]
