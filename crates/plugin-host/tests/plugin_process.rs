@@ -1051,6 +1051,9 @@ fn a_late_plugin_catches_up(plugins: &Plugins) {
     let (left, right) = block.unwrap();
     assert_eq!(left[0], 0.75);
     assert_eq!(right[0], 1.5 + 2.25);
+    let timing = rig.process.timing();
+    assert_eq!(timing.finished_late, 1, "the stalled block");
+    assert!(timing.lateness > Duration::ZERO);
 }
 
 fn a_plugin_without_time_is_left_alone(plugins: &Plugins) {
