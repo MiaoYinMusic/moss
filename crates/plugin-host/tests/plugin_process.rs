@@ -162,6 +162,24 @@ fn main() -> ExitCode {
         println!("test {name} ... {}", if passed { "ok" } else { "FAILED" });
         all_passed &= passed;
     };
+    // Each of them fails until its repair, and then moves up to the others. As with
+    // `#[ignore]` in other files, only `--test plugin_process -- --ignored` runs them.
+    let until_the_repair: [Test; 1] = [(
+        "a knob of the window needs no blocks",
+        a_knob_of_the_window_needs_no_blocks,
+    )];
+    if env::args().any(|argument| argument == "--ignored") {
+        for (name, test) in until_the_repair {
+            report(
+                name,
+                catch_unwind(AssertUnwindSafe(|| test(&plugins))).is_ok(),
+            );
+        }
+        return match all_passed {
+            true => ExitCode::SUCCESS,
+            false => ExitCode::FAILURE,
+        };
+    }
     for (name, test) in first {
         report(
             name,
@@ -502,6 +520,24 @@ fn gestures(plugins: &Plugins) {
     let (_, right) = rig.block(Instant::now() + LONG, &[]);
     assert_eq!(right[0], 1.5 + 2.75);
     assert_eq!(right[1..], [0.0; FRAMES - 1]);
+}
+
+/// A bypassed plug-in gets none, and its window stays open.
+fn a_knob_of_the_window_needs_no_blocks(plugins: &Plugins) {
+    let rig = plugins.load(OBEDIENT).unwrap();
+    // It turns 1001 to 0.5 when it opens.
+    wait_for(rig.process.open_editor(), LONG).unwrap().unwrap();
+    let start = Instant::now();
+    let mut processed = Vec::new();
+    // Moss asks for the settings after one second.
+    while start.elapsed() < Duration::from_secs(1) && processed != [0.5] {
+        // This one reads what the component has got.
+        processed = wait_for(rig.process.parameter_values(&[1007]), LONG)
+            .unwrap()
+            .unwrap();
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(processed, [0.5]);
 }
 
 fn controllers_and_reset(plugins: &Plugins) {
