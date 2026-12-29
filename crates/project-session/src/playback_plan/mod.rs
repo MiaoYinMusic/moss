@@ -403,6 +403,7 @@ impl Planner {
                 clips,
                 prints,
                 punch,
+                is_silenced: cut.is_some(),
                 // Also during an audition: a plug-in keeps and saves the last value it gets.
                 ..mix.strip(project, material, id, &real.parameters)
             }

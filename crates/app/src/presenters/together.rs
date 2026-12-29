@@ -133,6 +133,8 @@ pub enum Me {
     Recording {
         comes_back: bool,
     },
+    /// After a recording, for myself, because it would start the others.
+    PlaysOn,
 }
 
 impl Together {
@@ -145,6 +147,7 @@ impl Together {
                 comes_back: follow.comes_back,
             },
             (_, true) => Me::Here,
+            _ if follow.comes_back => Me::PlaysOn,
             _ => Me::Alone,
         };
         let people = session.people().into_iter();
@@ -194,6 +197,7 @@ impl Together {
                 t!("You are recording. Play Together is on afterwards.").into()
             }
             (Me::Recording { .. }, _) => t!("You are recording.").into(),
+            (Me::PlaysOn, _) => t!("You play on alone. You join at the next start.").into(),
             _ if is_empty => t!("Nobody else is here right now.").into(),
             (Me::Alone, 0) => t!("Nobody plays together right now.").into(),
             (Me::Here, 0) => t!("Nobody else plays together right now.").into(),
@@ -473,7 +477,8 @@ mod tests {
         const STAYS_OUT: Me = Me::Recording { comes_back: false };
         let check = |me, others: &[&str], together, status: &str, click: &str| {
             let it = Together::pretend(me, others, together);
-            assert_eq!(it.is_on(), matches!(me, Me::Here | COMES_BACK), "{status}");
+            let is_on = matches!(me, Me::Here | COMES_BACK | Me::PlaysOn);
+            assert_eq!(it.is_on(), is_on, "{status}");
             assert_eq!([it.status(), it.tip(it.is_on())], [status, status]);
             assert_eq!(it.tip(!it.is_on()), click, "{status}");
         };
@@ -509,6 +514,8 @@ mod tests {
         check(COMES_BACK, all, 1, status, click);
         let click = "Play together after this recording";
         check(STAYS_OUT, all, 1, "You are recording.", click);
+        let status = "You play on alone. You join at the next start.";
+        check(Me::PlaysOn, all, 1, status, alone);
 
         // First names, and none longer than there is room for.
         let status = "You and Bartholomew… play together.";
@@ -531,7 +538,7 @@ mod tests {
             assert_eq!(waits.status(), status);
         }
 
-        for me in [Me::Alone, Me::Here, COMES_BACK, STAYS_OUT] {
+        for me in [Me::Alone, Me::Here, COMES_BACK, STAYS_OUT, Me::PlaysOn] {
             let offline = Together {
                 is_connected: false,
                 ..Together::pretend(me, &[], 0)

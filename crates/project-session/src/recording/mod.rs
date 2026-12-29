@@ -735,6 +735,7 @@ impl Recording {
         for notes in &mut self.running.notes {
             notes.rides = core.note_rides.remove(&notes.track);
             notes.finish_rides();
+            notes.drop_short_pass();
             // Until the disk has the take, this is the only copy that is surely complete.
             let _ = notes.save();
         }
@@ -1692,7 +1693,7 @@ impl Recording {
 
     /// Before the song closes or goes to another folder, waits until the disk has all takes.
     pub fn finish_copies(&mut self, core: &mut Core) {
-        self.copies.finish(core);
+        self.written.extend(self.copies.finish(core));
     }
 
     /// What the disk has refused until the end, with the names of the tracks. It is

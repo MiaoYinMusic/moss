@@ -3656,6 +3656,48 @@ fn a_partner_deletes_one_layer_mid_pass_and_receives_the_whole_recording() {
     assert!(b.project().track(pad).is_none());
 }
 
+/// He sings while he plays the piano. An effect on his voice is as busy as the piano.
+#[test]
+fn a_second_track_that_is_recorded_blocks_take_over() {
+    let mut anna = Rig::new("Anna");
+    anna.share().unwrap();
+    anna.until("ready to invite", |s| {
+        s.sharing().status == moss_project_session::SharingStatus::Connected
+            && s.sharing().unsent == 0
+    });
+    let mut ben = Rig::without_project("Ben");
+    ben.join(anna.sharing().invite.as_deref().unwrap());
+    let mut ben = Singer::on(ben);
+    let effect = support::effect();
+    let gain = ben.rig.insert_plugin(ben.track, effect, None).unwrap();
+    let (piano, organ) = ben.rig.add_instrument("Piano");
+    ben.rig.select_track(Some(piano));
+    ben.rig.record().unwrap();
+    support::until(
+        [&mut anna, &mut ben.rig],
+        "Anna sees both recordings",
+        |[anna, ben]| {
+            let people = anna.people().into_iter();
+            let mut both = people.map(|person| person.recording.zip(person.also_recording));
+            both.any(|both| both.is_some()) && ben.sharing().unsent == 0
+        },
+    );
+    for (slot, track) in [(organ, "Piano"), (gain, "Voice")] {
+        let refused = anna.take_over_plugins(&[slot]);
+        let why = refused.expect_err(track).to_string();
+        assert!(why.contains(&format!("is recording on “{track}”")), "{why}");
+    }
+
+    ben.rig.stop();
+    ben.listen(4 * TICK);
+    support::until([&mut anna, &mut ben.rig], "he is done", |[anna, _]| {
+        anna.people()
+            .iter()
+            .all(|person| person.recording.is_none())
+    });
+    anna.take_over_plugins(&[organ, gain]).unwrap();
+}
+
 #[test]
 fn two_people_each_record_a_duet_and_receive_the_other_performance() {
     let mut anna = Rig::new("Anna");
@@ -3794,10 +3836,15 @@ fn the_old_pedal_is_released_when_recording_a_take() {
 
 #[test]
 fn the_old_pedal_is_released_at_r_inside_the_punch_range_too() {
-    for (punch, foot) in [
-        (None, false),
-        (Some((BEAT, 3 * BAR)), false),
-        (Some((BEAT, 3 * BAR)), true),
+    let (punch, cycle) = (Some((BEAT, 3 * BAR)), Some((0, 4 * BAR)));
+    for (punch, cycle, foot) in [
+        (None, None, false),
+        (punch, None, false),
+        (punch, None, true),
+        // The old take is silent from the beginning of the cycle on, so its pedal goes up behind
+        // the playhead.
+        (None, cycle, false),
+        (None, cycle, true),
     ] {
         let (mut rig, track) = pianist();
         rig.set_preferences(Preferences {
@@ -3815,6 +3862,7 @@ fn the_old_pedal_is_released_at_r_inside_the_punch_range_too() {
         let controls = [new(BEAT / 4, pedal, 1.0), new(3 * BAR + BEAT, pedal, 0.0)];
         rig.edit(|e| e.add_controls(source, &controls)).unwrap();
         rig.set_punch(punch, punch.is_some()).unwrap();
+        rig.set_cycle(cycle, cycle.is_some());
         rig.play_from(0);
         rig.play_for(BAR_TIME);
         if foot {
@@ -3826,7 +3874,7 @@ fn the_old_pedal_is_released_at_r_inside_the_punch_range_too() {
         rig.play_for(BEAT_TIME);
         let rest = rig.play_for(BEAT_TIME);
         rig.stop();
-        assert_eq!(peak(&rest) > 0.001, foot, "{punch:?}, {foot}");
+        assert_eq!(peak(&rest) > 0.001, foot, "{punch:?}, {cycle:?}, {foot}");
     }
 }
 

@@ -4,7 +4,7 @@
 use std::fmt::Write;
 
 use gpui::App;
-use moss_project_model::{Automated, MIN_VOLUME_DB, Project, Track, TrackId, TrackKind};
+use moss_project_model::{Automated, ChangeId, MIN_VOLUME_DB, Project, Track, TrackId, TrackKind};
 use moss_project_session::{AutomationMode, CallStatus, Session, SharingStatus, SlotStatus};
 
 use crate::application;
@@ -452,21 +452,34 @@ fn write_people(out: &mut String, session: &Session, include_invite: bool) -> st
             "caller {name:?} microphone {microphone} volume {db}{talks}"
         )?;
     }
+    let alternatives = session.editor().alternatives();
     for person in session.people() {
+        let place = person.alternative.filter(|&it| it != ChangeId::MAIN);
+        let place = place.map(|id| alternatives.iter().find(|it| it.id == id));
         let recording = [person.recording, person.also_recording].into_iter();
-        let recording = recording.filter_map(|track| session.project().track(track?));
+        let is_recording = recording.clone().any(|track| track.is_some());
+        // The same track can have another name there, or be missing here.
+        let is_here = (person.alternative).is_none_or(|it| it == session.editor().alternative());
+        let recording =
+            recording.filter_map(|track| session.project().track(track.filter(|_| is_here)?));
         let recording: Vec<_> = recording.map(|track| track.name.as_str()).collect();
         writeln!(
             out,
-            "person {:?}{}{}{}{}{}",
+            "person {:?}{}{}{}{}{}{}",
             person.name,
             if person.is_me { " me" } else { "" },
             if person.is_online { " online" } else { "" },
             if person.is_playing { " playing" } else { "" },
             if person.is_following { " together" } else { "" },
             match recording.is_empty() {
+                true if is_recording => " recording".to_owned(),
                 true => String::new(),
                 false => format!(" recording {recording:?}"),
+            },
+            match place {
+                None => String::new(),
+                Some(Some(it)) => format!(" in {:?}", it.name),
+                Some(None) => " in another alternative".to_owned(),
             },
         )?;
     }
@@ -491,6 +504,21 @@ mod tests {
             out.lines().find_map(|line| line.strip_prefix("invite ")),
             Some(invite.as_str())
         );
+    }
+
+    #[test]
+    fn the_state_says_who_is_in_another_alternative() {
+        let mut rig = Rig::new("places");
+        let me = |rig: &Rig| {
+            let mut out = String::new();
+            write_people(&mut out, rig, false).unwrap();
+            let line = out.lines().find(|line| line.starts_with("person "));
+            line.unwrap().to_owned()
+        };
+        let in_main = me(&rig);
+        assert!(in_main.ends_with(" me"), "{in_main}");
+        rig.new_alternative("Slow").unwrap();
+        assert_eq!(me(&rig), format!("{in_main} in \"Slow\""));
     }
 
     #[test]

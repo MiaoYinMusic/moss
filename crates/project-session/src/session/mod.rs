@@ -76,8 +76,6 @@ pub struct Session {
     // A bus selected in the mixer may never have had a row in the tracks area.
     hidden_strips: BTreeSet<TrackId>,
     is_closed: bool,
-    /// See [`Setup::only_main`].
-    only_main: bool,
     /// The folder of a new song before its first save, until the disk has confirmed that one.
     saved_from: Option<PathBuf>,
 }
@@ -313,6 +311,7 @@ impl Session {
                 plugins: setup.plugins,
                 keyboards: setup.keyboards,
                 preferences: setup.preferences,
+                only_main: setup.only_main,
                 note_rides: Default::default(),
                 thawing: Default::default(),
                 transport: Transport::default(),
@@ -350,7 +349,6 @@ impl Session {
             strip_selection: BTreeSet::new(),
             hidden_strips: BTreeSet::new(),
             is_closed: false,
-            only_main: setup.only_main,
             saved_from: None,
         };
         session.recording.open(&mut session.core);
@@ -400,10 +398,10 @@ impl Session {
         }))
     }
 
-    /// How many recordings, renders and settings of a shared project are not on this
-    /// computer yet. Reads the folder: do not ask in every frame.
+    /// How many recordings, renders and settings of a shared project, with all its
+    /// alternatives, are not on this computer yet. Reads the folder: do not ask in every frame.
     pub fn files_on_their_way(&self) -> usize {
-        self.sharing.missing(&self.core).len()
+        self.sharing.missing_in_all(&self.core).len()
     }
 
     /// Like [`save_as`](Self::save_as), also if files have not arrived: their
@@ -481,9 +479,11 @@ impl Session {
         self.stop_file();
         // This song stays behind, and nobody asks the disk for it any more.
         self.recording.finish_copies(&mut self.core);
-        self.sharing.send_rest(&mut self.core);
+        // If this fails, a take that the disk has refused must still wait here.
+        let rest = self.core.editor.outgoing().to_vec();
         let before = self.core.place().map(Path::to_owned);
         self.core.editor.save_as(path)?;
+        self.sharing.send_last(&mut self.core, rest);
         let store = open_store(&self.core.editor, None)?;
         if let Some(from) = before
             && let Err(error) = freeze::copy_all(&from, path, &self.core.editor)
@@ -1719,14 +1719,15 @@ impl Session {
         if (playhead - self.needs.1).abs() > TICKS_PER_WHOLE {
             self.needs = (self.planner.needs(playhead), playhead);
         }
-        let online = self.sharing.online();
+        let (here, elsewhere) = (self.sharing.here(core), self.sharing.elsewhere(core));
         let around = Surroundings {
             dirty: &before,
             needs: &self.needs.0,
             arrived: &arrived,
             is_shared: self.sharing.is_shared(),
             sharing: &self.sharing,
-            online: &online,
+            here: &here,
+            elsewhere: &elsewhere,
             is_recording: core.transport.recording || self.recording.is_being_written(),
         };
         let news = self.sounds.tick(core, &around);

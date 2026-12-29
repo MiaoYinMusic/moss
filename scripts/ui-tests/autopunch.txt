@@ -72,9 +72,9 @@ click #effect-close
 key cmd-k
 key enter
 key r
-wait 3.5
+wait 2.5
 keydown a
-wait 1
+wait 2
 keyup a
 wait 2.5
 keydown d
@@ -88,7 +88,7 @@ wait-state " start 61440 length 122880"
 wait-idle
 state notes.txt
 shot notes.png
-# The key was down for half a second before the range.
+# The key was down for a second and a half before the range.
 key shift-r
 wait-state " start 0 length 61440"
 wait-state " start 61440 length 122880"
