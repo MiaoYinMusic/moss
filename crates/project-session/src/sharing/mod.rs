@@ -1041,9 +1041,10 @@ impl Sharing {
         {
             return Some(NOT_UP_TO_DATE.into());
         }
-        // They do it at once, or when they have recorded. Right after the start, they have to
-        // connect again before that. Who has not come until it is late would do it only in the
-        // copy that they have. And who is there and does not record has nothing to take back.
+        // Who still has to take something back does it at once, or after recording. Right after
+        // the start of this Moss, they have to connect again first. Who has not come until it is
+        // late would do it only in their own copy. Who is there then and does not record has
+        // nothing to take back.
         let may_do_it = |person| !is_late || self.people.is_recording(person);
         if core.editor.awaited().into_iter().any(may_do_it) {
             return Some(STILL_CROSSED.into());
