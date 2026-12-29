@@ -816,7 +816,10 @@ impl LoadedPlugin for Moody {
         })
     }
 
-    fn load_state(&self, state: Vec<u8>) -> Reply<()> {
+    fn load_state(&self, mut state: Vec<u8>) -> Reply<()> {
+        if self.1.is_forgetful.get() {
+            state.pop();
+        }
         self.0.load_state(state)
     }
 
@@ -1070,6 +1073,25 @@ fn a_plugin_that_cannot_be_saved_goes_on_without_a_new_side_chain() {
     assert_eq!(host.fakes.loads.get(), 1, "its settings are only in there");
     first.saving.set(Saving::Works);
     drop(first);
+    assert_eq!(knob_of_the_next_one(&host, &mut stage, slot), 9);
+}
+
+/// Its settings are different at each save, and it reports changes all the time.
+#[test]
+#[ignore = "fails until the repair"]
+fn a_new_side_chain_does_not_wait_until_the_window_is_closed() {
+    let (host, mut stage) = moody();
+    host.mood.is_forgetful.set(true);
+    let (slot, key) = effect_with_a_key(&mut stage);
+    host.mood.is_restless.set(true);
+    host.fakes.running()[0].turn_knob(9);
+    stage.tick(&[]);
+    (stage.rig.edit(|e| e.set_side_chain(&[slot], Some(key)))).unwrap();
+    let start = Instant::now();
+    stage.until("another one is there, or nothing happens", |_| {
+        host.fakes.loads.get() == 2 || start.elapsed() > Duration::from_secs(15)
+    });
+    assert_eq!(host.fakes.loads.get(), 2, "the window is still open");
     assert_eq!(knob_of_the_next_one(&host, &mut stage, slot), 9);
 }
 
