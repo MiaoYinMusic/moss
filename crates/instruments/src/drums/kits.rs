@@ -6,6 +6,10 @@
 use super::parameters::{All, KNOBS, Of, PADS, of, of_all};
 use super::sounds::NAMES;
 
+type Knobs = &'static [(Of, f64)];
+/// A pad, its sound, and its other knobs.
+type Pad = (&'static str, &'static str, Knobs);
+
 struct Kit {
     name: &'static str,
     /// What it is good for.
@@ -13,9 +17,9 @@ struct Kit {
     /// What differs from the default for all pads together,
     whole: &'static [(All, f64)],
     /// on each pad,
-    each: &'static [(Of, f64)],
-    /// and on some of them: the pad, its sound, and its other knobs.
-    pads: &'static [(&'static str, &'static str, &'static [(Of, f64)])],
+    each: Knobs,
+    /// and on some of them.
+    pads: &'static [Pad],
 }
 
 const KITS: [Kit; 14] = [
