@@ -1518,10 +1518,7 @@ mod linux {
         assert!(rig.core.store.contains(&media_hash(file)));
 
         rig.until("it cannot be read", |s| {
-            !matches!(
-                s.file_state(file),
-                FileState::OnDisk | FileState::Loading(_)
-            )
+            matches!(s.file_state(file), FileState::Unsupported(_))
         });
         rig.play_from(0);
         let heard = rig.play_for(Duration::from_millis(500));
