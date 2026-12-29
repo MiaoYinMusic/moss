@@ -2064,11 +2064,7 @@ impl Render for ProjectWindow {
                 this.audio.update(cx, |_, cx| cx.notify());
             }))
             .capture_key_down(cx.listener(Self::capture_key))
-            .on_key_down(cx.listener(Self::key_down))
-            // Before a text field, which keeps the release of a key that went down elsewhere.
-            .capture_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
-                this.typing_key(event, cx);
-            }));
+            .on_key_down(cx.listener(Self::key_down));
         #[cfg(target_os = "linux")]
         let root = {
             let shell = cx.weak_entity();
@@ -2077,6 +2073,11 @@ impl Render for ProjectWindow {
             };
             crate::app_menu_linux::with_strip(root, opened, window, cx)
         };
+        // After the menus on Linux, which have to hear of every key that comes up. Before a text
+        // field, which keeps the release of a key that went down elsewhere.
+        let root = root.capture_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
+            this.typing_key(event, cx);
+        }));
         let root = self
             .with_actions(root, window, cx)
             .relative()

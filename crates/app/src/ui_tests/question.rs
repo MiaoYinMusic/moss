@@ -195,6 +195,19 @@ mod with_the_strip {
         assert!(held(&r).is_empty());
     }
 
+    /// Musical Typing takes the release of its keys. The menus have to hear of it all the same, or the
+    /// question that the mouse opens next takes the key for one that is still down.
+    #[gpui::test]
+    fn a_note_comes_again_right_after_a_question(cx: &mut TestAppContext) {
+        let mut r = rig(cx);
+        hold_a_note(&mut r);
+        release(&mut r, "a");
+        ask(&mut r);
+        r.click_and_draw("answer-2");
+        r.press("a", false);
+        assert_eq!(held(&r), [60]);
+    }
+
     /// X11 sends the repeats of a key as new presses.
     fn repeat(r: &mut Rig, key: &'static str) {
         for _ in 0..5 {
