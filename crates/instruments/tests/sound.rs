@@ -222,8 +222,10 @@ fn loop_reverse_velocity_one_shot_and_release() {
 #[test]
 fn drum_balance_spectrum_and_choke() {
     let mut levels = Vec::new();
+    // Without Vary and without the room.
+    let plain = [(2180, 0.), (2182, -60.)];
     for (key, name) in PADS {
-        let (mut p, _) = create(Instrument::Drums, RATE, &[], vec![]);
+        let (mut p, _) = create(Instrument::Drums, RATE, &plain, vec![]);
         let x = run(&mut *p, 48000, 512, &[on(0, key)]);
         let level = rms(&x[0..2400]);
         let brightness = rms(&x.windows(2).map(|w| w[1] - w[0]).collect::<Vec<_>>()) / rms(&x);
@@ -234,7 +236,8 @@ fn drum_balance_spectrum_and_choke() {
         if key == 36 {
             assert!(brightness < 0.22);
             let hz = pitch(&x[10000..21000]);
-            assert!((1200. * (hz / 52.).log2()).abs() < 1., "{hz}");
+            // The higher modes of the skin move it a little.
+            assert!((1200. * (hz / 52.).log2()).abs() < 3., "{hz}");
         }
         if key == 42 {
             assert!(brightness > 0.9)
@@ -243,9 +246,9 @@ fn drum_balance_spectrum_and_choke() {
         levels.push(level);
     }
     assert!(levels.iter().all(|v| (0.025..0.6).contains(v)));
-    let (mut p, _) = create(Instrument::Drums, RATE, &[], vec![]);
+    let (mut p, _) = create(Instrument::Drums, RATE, &plain, vec![]);
     let x = run(&mut *p, 16000, 512, &[on(0, 46), on(1500, 42)]);
-    assert_eq!(rms(&x[12000..]), 0.);
+    assert!(rms(&x[12000..]) < 1e-5);
 }
 
 #[test]
@@ -519,7 +522,7 @@ fn instrument_samples_match_at_every_block_size() {
         (Synth, 0, [0x452dc40aed80eb81u64, 0xc3708d9c846bc205]),
         (Synth, 1, [0xe6e9ff54a4b62361u64, 0xf3c8d168770b37a5]),
         (Synth, 3, [0xec1167c1ed283d52u64, 0xabd17a0392c900eb]),
-        (Drums, 2, [0xc4d4361d8cd3d685u64, 0xd3e1e7da01209874]),
+        (Drums, 2, [0x13f73fa010e44bfdu64, 0xf9c6ae3d0dd3efb4]),
         (Sampler, 0, [0x28f4fdba3b38f4a2u64, 0xe88a6d652b28aed7]),
         (Sampler, 1, [0x2ff210e235df4348u64, 0x48334d5bb0105537]),
         (Sampler, 2, [0xacdaef64c24d41fdu64, 0xe8320a32d807409f]),

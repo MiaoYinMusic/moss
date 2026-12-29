@@ -583,8 +583,14 @@ msgstr "黑键"
 msgid "Blend"
 msgstr "融合"
 
+msgid "Block"
+msgstr "木鱼"
+
 msgid "Blue"
 msgstr "蓝色"
+
+msgid "Body"
+msgstr "主体"
 
 msgid "Border"
 msgstr "边界"
@@ -621,6 +627,9 @@ msgctxt "preset"
 msgid "Bowed Strings"
 msgstr "弓奏弦乐"
 
+msgid "Box Kick"
+msgstr "小盒底鼓"
+
 msgctxt "preset"
 msgid "Bright Club"
 msgstr "明亮俱乐部"
@@ -633,6 +642,9 @@ msgstr "连接已断开（错误 {n}）"
 
 msgid "Brown"
 msgstr "褐色"
+
+msgid "Brush"
+msgstr "鼓刷"
 
 msgid "Built-in"
 msgstr "内建"
@@ -1159,6 +1171,9 @@ msgstr "请关闭正在使用这个文件夹的另一个 Moss 服务器。"
 msgid "Closed Hat"
 msgstr "合音踏钹"
 
+msgid "Closed Thin Hat"
+msgstr "薄合音踏钹"
+
 msgid "Color"
 msgstr "颜色"
 
@@ -1196,6 +1211,9 @@ msgstr "请先在项目窗口中确认共享服务器。"
 
 msgid "Conflict"
 msgstr "冲突"
+
+msgid "Conga"
+msgstr "康加鼓"
 
 msgid "Connect"
 msgstr "连接"
@@ -1513,6 +1531,9 @@ msgstr "12月"
 
 msgid "Decline"
 msgstr "拒绝"
+
+msgid "Deep Kick"
+msgstr "深长底鼓"
 
 msgctxt "preset"
 msgid "Deep Room"
@@ -2326,6 +2347,9 @@ msgstr "滑音"
 msgid "Global Tracks"
 msgstr "全局轨道"
 
+msgid "Glue"
+msgstr "粘合"
+
 msgid "Go Back"
 msgstr "回到以前的状态"
 
@@ -2399,6 +2423,9 @@ msgstr "移交 {name}"
 msgid "Hard"
 msgstr "硬"
 
+msgid "Hard Kick"
+msgstr "硬底鼓"
+
 msgid "Hear the call"
 msgstr "收听通话"
 
@@ -2438,6 +2465,9 @@ msgstr "高通 24"
 
 msgid "High Shelf"
 msgstr "高频搁架"
+
+msgid "High Synth Tom"
+msgstr "高音合成嗵嗵鼓"
 
 msgid "High Tom"
 msgstr "高音嗵嗵鼓"
@@ -2938,6 +2968,9 @@ msgstr "自己单独听"
 msgid "Listen on your own. The others keep playing together."
 msgstr "自己单独听。其他人继续一起播放。"
 
+msgid "Lo-Fi"
+msgstr "低保真"
+
 msgid "Load Instrument Preset"
 msgstr "载入乐器预置"
 
@@ -3021,6 +3054,9 @@ msgstr "低通 24"
 
 msgid "Low Shelf"
 msgstr "低频搁架"
+
+msgid "Low Synth Tom"
+msgstr "低音合成嗵嗵鼓"
 
 msgid "Low Tom"
 msgstr "低音嗵嗵鼓"
@@ -3189,6 +3225,9 @@ msgstr "中频频率"
 
 msgid "Mid Gain"
 msgstr "中频增益"
+
+msgid "Mid Synth Tom"
+msgstr "中音合成嗵嗵鼓"
 
 msgid "Mid Tom"
 msgstr "中音嗵嗵鼓"
@@ -4004,6 +4043,9 @@ msgstr "现在没有人选“一起”。"
 msgid "Noise"
 msgstr "噪声"
 
+msgid "Noise Decay"
+msgstr "噪声衰减"
+
 msgid "None"
 msgstr "无"
 
@@ -4283,6 +4325,9 @@ msgstr "打开最近使用"
 
 msgid "Open System Settings…"
 msgstr "打开系统设置…"
+
+msgid "Open Thin Hat"
+msgstr "薄开音踏钹"
 
 msgid "Open a Moss profile to add a server."
 msgstr "要添加服务器，请先打开一个 Moss 配置文件夹。"
@@ -4718,6 +4763,12 @@ msgstr "脉冲波"
 
 msgid "Pulse Width"
 msgstr "脉冲宽度"
+
+msgid "Punch Kick"
+msgstr "有力底鼓"
+
+msgid "Punch Snare"
+msgstr "有力小军鼓"
 
 msgid "Purple"
 msgstr "紫色"
@@ -5171,6 +5222,9 @@ msgstr "倒回"
 msgid "Ride"
 msgstr "骑钹"
 
+msgid "Ride Bell"
+msgstr "骑钹帽"
+
 msgctxt "key"
 msgid "Right"
 msgstr "→"
@@ -5184,6 +5238,15 @@ msgstr "渐起铜管"
 
 msgid "Room"
 msgstr "房间"
+
+msgid "Room Decay"
+msgstr "房间衰减"
+
+msgid "Room Gate"
+msgstr "房间门控"
+
+msgid "Room Level"
+msgstr "房间电平"
 
 msgid "Root"
 msgstr "根音"
@@ -5957,9 +6020,18 @@ msgctxt "job"
 msgid "Stretched Audio"
 msgstr "伸展后的音频"
 
+msgid "Strike"
+msgstr "敲击"
+
 msgctxt "preset"
 msgid "Studio"
 msgstr "录音室"
+
+msgid "Studio Kick"
+msgstr "录音室底鼓"
+
+msgid "Studio Snare"
+msgstr "录音室小军鼓"
 
 msgid "Sub"
 msgstr "低音"
@@ -5986,6 +6058,12 @@ msgstr "松开延音踏板（{value}）"
 
 msgid "Swap Channels"
 msgstr "交换声道"
+
+msgid "Sweep"
+msgstr "扫频"
+
+msgid "Sweep Time"
+msgstr "扫频时间"
 
 msgid "Swing"
 msgstr "摇摆"
@@ -6663,6 +6741,9 @@ msgstr "两者无法合在一起，所以你的编辑已收回。请看看现在
 msgid "They share effects and one output."
 msgstr "它们共用效果和一个输出。"
 
+msgid "Thin Cymbal"
+msgstr "薄镲"
+
 msgid "Thin Out"
 msgstr "精简"
 
@@ -7220,8 +7301,14 @@ msgstr "“Plug-ins”必须是一个真正的文件夹。"
 msgid "Use your computer keyboard ({key})."
 msgstr "请使用电脑键盘（{key}）。"
 
+msgid "Vary"
+msgstr "变化"
+
 msgid "Vel Filter"
 msgstr "力度滤音"
+
+msgid "Vel Tone"
+msgstr "力度音色"
 
 msgid "Velocity"
 msgstr "力度"
@@ -7415,6 +7502,9 @@ msgstr "窗口"
 
 msgid "Windows keeps this name for itself. Enter another one."
 msgstr "Windows 保留了这个名称。请输入其他名称。"
+
+msgid "Wire Snare"
+msgstr "响弦小军鼓"
 
 msgid "With {who}"
 msgstr "在 {who} 那里"

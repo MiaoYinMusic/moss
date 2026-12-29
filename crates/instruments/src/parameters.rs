@@ -7,7 +7,7 @@ use moss_sound_kit::{
 };
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-use crate::wave;
+use crate::{drums, wave};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u16)]
@@ -26,25 +26,6 @@ static WAVE_SYNTH: AtomicBool = AtomicBool::new(false);
 pub fn offer_wave_synth() {
     WAVE_SYNTH.store(true, Relaxed);
 }
-
-pub const PADS: [(u8, &str); 16] = [
-    (36, "Kick"),
-    (38, "Snare"),
-    (37, "Rim"),
-    (39, "Clap"),
-    (42, "Closed Hat"),
-    (44, "Pedal Hat"),
-    (46, "Open Hat"),
-    (40, "Tight Snare"),
-    (41, "Low Tom"),
-    (45, "Mid Tom"),
-    (50, "High Tom"),
-    (56, "Cowbell"),
-    (49, "Crash"),
-    (51, "Ride"),
-    (54, "Tambourine"),
-    (82, "Shaker"),
-];
 
 const fn knob(
     id: u16,
@@ -114,36 +95,6 @@ const SAMPLER: [Parameter; 17] = {
     p[16] = choice(2040, "Mode", &["Classic", "One Shot", "Slice"], 0.);
     p
 };
-const DRUMS: [Parameter; 80] = {
-    let mut p = [SYNTH[0]; 80];
-    let mut i = 0;
-    while i < 16 {
-        let j = i * 5;
-        let id = 2100 + j as u16;
-        p[j] = knob(id, "Tune", Semitones, -12., 12., 0.);
-        p[j + 1] = knob(id + 1, "Decay", Percent, 10., 220., 100.);
-        p[j + 2] = percent(id + 2, "Tone", 50.);
-        p[j + 3] = knob(id + 3, "Level", Decibels, -60., 6., 0.);
-        p[j + 4] = knob(
-            id + 4,
-            "Pan",
-            Percent,
-            -100.,
-            100.,
-            [
-                0., 0., -10., 8., -20., -20., -20., 0., 28., 0., -25., 25., -30., 25., 12., -15.,
-            ][i],
-        );
-        let mut k = j;
-        while k < j + 5 {
-            p[k].group = PADS[i].1;
-            k += 1;
-        }
-        i += 1;
-    }
-    p
-};
-
 type Patch = (&'static str, &'static [(u16, f64)]);
 const PATCHES: &[Patch] = &[
     ("Soft Saw Keys", &[]),
@@ -315,15 +266,6 @@ const PATCHES: &[Patch] = &[
         ],
     ),
 ];
-const KITS: [(&str, f64, f64, f64); 6] = [
-    ("Studio", 0., 100., 50.),
-    ("Dry Pocket", -1., 58., 38.),
-    ("Bright Club", 2., 90., 82.),
-    ("Deep Room", -4., 154., 37.),
-    ("Tin Roof", 5., 69., 93.),
-    ("Soft Tape", -2., 113., 15.),
-];
-
 impl Instrument {
     pub const ALL: [Self; 4] = [Self::Synth, Self::Drums, Self::Sampler, Self::WaveSynth];
     /// Those that menus and agents offer and that a song can play.
@@ -347,54 +289,46 @@ impl Instrument {
     pub fn parameters(self) -> &'static [Parameter] {
         match self {
             Self::Synth => &SYNTH,
-            Self::Drums => &DRUMS,
+            Self::Drums => &drums::KNOBS,
             Self::Sampler => &SAMPLER,
             Self::WaveSynth => &wave::KNOBS,
         }
+    }
+    /// The pad of the Drums that a key plays. Some have two keys.
+    pub fn drum_pad(key: u8) -> Option<usize> {
+        drums::pad_of(key)
     }
     /// Also finds the amounts of modulations, which are not among the parameters.
     pub fn parameter(self, id: u16) -> Option<&'static Parameter> {
         match self {
             Self::WaveSynth => wave::parameter(id),
+            Self::Drums => drums::place(id).map(|place| &drums::KNOBS[place]),
             _ => self.parameters().iter().find(|p| p.id == id),
         }
     }
     pub fn presets(self) -> Vec<&'static str> {
         match self {
             Self::Synth => PATCHES.iter().map(|p| p.0).collect(),
-            Self::Drums => KITS.iter().map(|p| p.0).collect(),
+            Self::Drums => drums::kit_names(),
             Self::Sampler => vec!["Classic", "One Shot", "Slice"],
             Self::WaveSynth => vec![],
         }
     }
     pub fn preset(self, index: usize) -> Option<Vec<(u16, f64)>> {
+        if self == Self::Drums {
+            return drums::kit(index);
+        }
         self.presets().get(index)?;
         Some(
             self.parameters()
                 .iter()
-                .enumerate()
-                .map(|(i, p)| {
+                .map(|p| {
                     let value = match self {
                         Self::Synth => PATCHES[index]
                             .1
                             .iter()
                             .find(|k| k.0 == p.id)
                             .map_or(p.default, |k| k.1),
-                        Self::Drums => {
-                            let (_, t, d, b) = KITS[index];
-                            match i % 5 {
-                                0 => {
-                                    if i == 0 {
-                                        t * 0.6
-                                    } else {
-                                        t
-                                    }
-                                }
-                                1 => d,
-                                2 => b,
-                                _ => p.default,
-                            }
-                        }
                         Self::Sampler if p.id == 2040 => index as f64,
                         _ => p.default,
                     };
