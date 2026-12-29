@@ -840,6 +840,27 @@ fn the_microphone_is_closed_after_the_last_recording() {
     assert!(rig.recording.input.is_none());
 }
 
+/// Settings shows the size of the preferences, and the output has the new one already.
+#[test]
+#[ignore = "fails until the repair"]
+fn the_buffer_size_can_change_while_the_input_is_away() {
+    let (mut rig, _, mut microphone) = singer();
+    // From here on as with a device. No other one is opened, because the engine is offline.
+    rig.core.is_offline = false;
+    rig.recording.input_is_fed = false;
+    microphone.disconnect();
+    rig.tick();
+    assert!(rig.recording.input.is_none());
+    let smaller = Preferences {
+        buffer_frames: 32,
+        ..rig.preferences().clone()
+    };
+    let result = rig
+        .set_preferences(smaller)
+        .map_err(|error| error.to_string());
+    assert_eq!((result, rig.preferences().buffer_frames), (Ok(()), 32));
+}
+
 /// Moss could not play there what it has recorded.
 #[cfg(windows)]
 #[test]
