@@ -106,6 +106,12 @@ impl SlowDisk {
         self.has_news.notify_all();
     }
 
+    /// The test has not said yet how the flush ends.
+    fn waits_for_an_answer(&self) -> bool {
+        let state = self.state.lock().unwrap();
+        state.is_waiting && state.answers.is_empty()
+    }
+
     fn asked(&self) -> usize {
         self.state.lock().unwrap().asked
     }
@@ -1197,12 +1203,15 @@ fn the_server_never_has_more_than_the_disk() {
                     assert!(*end <= on_disk, "{round} {step} {entry:?}: {end} {on_disk}");
                 }
             }
-            // It takes its time, but answers within two seconds.
-            if disk.state.lock().unwrap().is_waiting && (round + step) % 7 == 0 {
-                disk.answer(true);
+            // It takes its time, but answers within two seconds. While its thread is busy, no
+            // time passes for Moss, or a slow computer would make a slow disk of it.
+            if !anna.recording.copies.is_flushing() || disk.waits_for_an_answer() {
+                anna.advance(Duration::from_millis(1));
+                if disk.waits_for_an_answer() && (round + step) % 7 == 0 {
+                    disk.answer(true);
+                }
             }
             step += 1;
-            anna.advance(Duration::from_millis(1));
             let is_same = music(anna.project()) == music(carla.project());
             step >= 20 && has_all(anna) && has_all(carla) && is_same
         });
