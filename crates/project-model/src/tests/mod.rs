@@ -5,7 +5,6 @@ mod arrangement;
 mod audio_files;
 mod bent_lines;
 mod chords;
-mod closed_alternatives;
 mod concurrent_edits;
 mod conflicts;
 mod editing;

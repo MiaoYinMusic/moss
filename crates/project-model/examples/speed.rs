@@ -1,11 +1,8 @@
 //! How long edits take in a large project.
 //!
 //! `cargo run --release --offline -p moss-project-model --example speed`
-//!
-//! With `closed` behind `--`, only how long it takes to settle closed alternatives.
 
 use std::ops::Range;
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use moss_project_model::{
@@ -17,17 +14,12 @@ use moss_project_model::{
 const CLIPS: i64 = 2_000;
 
 fn main() {
-    let closed = || [1, 10].into_iter().for_each(measure_closed);
-    if std::env::args().nth(1).as_deref() == Some("closed") {
-        return closed();
-    }
     measure(50, true);
     measure(90, false);
     measure_audio_files();
     measure_long_log(0);
     measure_long_log(10);
     measure_received();
-    closed();
 }
 
 fn measure_audio_files() {
@@ -223,132 +215,6 @@ fn measure_long_log(alternatives: usize) {
     println!("{:40} {time:>10.1?}", "look for what is not sent");
     drop(editor);
     std::fs::remove_dir_all(path).expect("it was just made");
-}
-
-/// Two people have made 100 000 changes, half of them in Main and the others spread over so many
-/// alternatives. In each of these, two of their edits have crossed at the end, and nobody has
-/// looked at that. One of them has Main open and settles all others.
-fn measure_closed(alternatives: usize) {
-    const CHANGES: usize = 100_000;
-    /// So many from each before they meet.
-    const AT_ONCE: usize = 50;
-    let people = [(7, "Anna"), (8, "Ben")].map(|(id, name)| Person {
-        id: PersonId::from_raw(id),
-        name: name.into(),
-        colour: None,
-    });
-    let place = |person: &Person| {
-        let name = format!("moss-closed-{}-{}.moss", std::process::id(), person.name);
-        std::env::temp_dir().join(name)
-    };
-    let paths: [PathBuf; 2] = [place(&people[0]), place(&people[1])];
-    let create = |i: usize| Editor::create(&paths[i], people[i].clone()).expect("a new folder");
-    let mut both = [create(0), create(1)];
-    let (tracks, clips) = fill(&mut both[0], 10);
-    let mut server: Vec<Change> = Vec::new();
-    let meet = |both: &mut [Editor; 2], server: &mut Vec<Change>| {
-        for i in [0, 1, 0] {
-            server.extend(both[i].take_outgoing());
-            let seen = both[i].seen();
-            let missed = (1..).zip(server.iter().cloned()).skip(seen as usize);
-            both[i].receive(missed).expect("the disk has room");
-        }
-    };
-    let settle = |editor: &mut Editor| {
-        let mut told = editor.settle_crossings().expect("the disk has room").len();
-        while !editor.is_settled() {
-            told += editor.settle_crossings().expect("the disk has room").len();
-        }
-        told
-    };
-    // Nobody edits the regions of the last two tracks, so that they can be joined in the end.
-    let edited: Vec<_> = (0..clips.len()).filter(|i| i % 16 < 14).collect();
-    let work = |both: &mut [Editor; 2], server: &mut Vec<Change>, until: usize| {
-        meet(both, server);
-        while server.len() < until {
-            for (who, editor) in both.iter_mut().enumerate() {
-                for i in (server.len()..).take(AT_ONCE) {
-                    let clip = clips[edited[(i + who * 900) % edited.len()]];
-                    let volume = (i % 5_000 + 1) as f64 / -100.0;
-                    let done = match i % 4 {
-                        0 => editor.rename_clips(&[clip], &format!("Take {i} {who}")),
-                        1 => editor.set_volume(tracks[i % tracks.len()], volume),
-                        2 => {
-                            let clip = editor.project().clip(clip).expect("not deleted");
-                            let target = ClipTarget {
-                                clip: clip.id,
-                                track: clip.track,
-                                start: clip.start + TICKS_PER_QUARTER,
-                            };
-                            editor.move_clips(&[target])
-                        }
-                        _ => editor.set_clip_fades(&[clip], i as f64 / 1_000.0, 0.0),
-                    };
-                    done.expect("a valid edit");
-                }
-            }
-            meet(both, server);
-            both.iter_mut().for_each(|editor| _ = settle(editor));
-        }
-    };
-    work(&mut both, &mut server, CHANGES / 2);
-    let mut ids = Vec::new();
-    for i in 0..alternatives {
-        let name = format!("Version {i}");
-        let id = both[0].new_alternative(&name).expect("the disk has room");
-        ids.push(id);
-        meet(&mut both, &mut server);
-        both[1].open_alternative(id).expect("it is there");
-        let until = CHANGES / 2 + (i + 1) * CHANGES / 2 / alternatives;
-        work(&mut both, &mut server, until);
-        for (who, editor) in both.iter_mut().enumerate() {
-            let place = |bar: usize| clips[(3 * i + who + bar) * 16 + 14];
-            let joined = editor.join_clips(&[place(0), place(1)]);
-            joined.expect("they are beside each other");
-            editor
-                .open_alternative(ChangeId::MAIN)
-                .expect("it is there");
-        }
-        meet(&mut both, &mut server);
-        both.iter_mut().for_each(|editor| _ = settle(editor));
-    }
-    println!(
-        "\n{} changes of two people, {alternatives} alternatives to settle",
-        server.len()
-    );
-    let ben = &mut both[1];
-    for name in ["where edits have crossed", "with nothing to do"] {
-        println!("{name}");
-        let mut times = [const { Vec::new() }; 3];
-        let mut told = 0;
-        let mut visit = |id: ChangeId| {
-            let (there, time) = timed(|| ben.read_alternative(id).expect("it is there"));
-            times[0].push(time);
-            let (done, time) = timed(|| ben.go_to(there));
-            done.expect("the disk has room");
-            times[1].push(time);
-            let (count, time) = timed(|| settle(ben));
-            times[2].push(time);
-            told += count;
-        };
-        ids.iter().for_each(|id| visit(*id));
-        visit(ChangeId::MAIN);
-        for (name, times) in ["read it", "go there", "settle it"].iter().zip(&mut times) {
-            let back = times.pop().expect("Main was the last");
-            let sum: Duration = times.iter().sum();
-            times.sort_unstable();
-            let [median, longest] = [times[times.len() / 2], times[times.len() - 1]];
-            println!(
-                "{name:20} {median:>10.1?} median {longest:>10.1?} longest {sum:>10.1?} all \
-                 {back:>10.1?} back in Main"
-            );
-        }
-        println!("{:20} {told:>10}", "told");
-    }
-    drop(both);
-    for path in paths {
-        std::fs::remove_dir_all(path).expect("it was just made");
-    }
 }
 
 fn measure(notes_per_clip: i64, with_edits: bool) {

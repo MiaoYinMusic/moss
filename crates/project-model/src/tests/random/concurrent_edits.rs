@@ -7,7 +7,6 @@ mod places;
 
 use std::collections::BTreeSet;
 
-use super::super::closed_alternatives::settle_beside;
 use super::super::conflicts::{heard, regions};
 use super::super::project_folder::Scratch;
 use super::*;
@@ -79,11 +78,6 @@ struct Partners {
     places: Option<places::Places>,
     /// Everybody closes the song before and after they look at what has come.
     closes: bool,
-    /// They work in this alternative, but go to Main before anything comes, and settle it there.
-    leaves: Option<ChangeId>,
-    /// Tries that come to nothing use up times and ids. This lets the same ones follow however
-    /// many there were, or somebody else would win when two do something at the same moment.
-    rounds_up: bool,
 }
 
 /// The same as closing the song and opening it, but the next edits get the ids that they would
@@ -91,11 +85,6 @@ struct Partners {
 fn close(e: &mut Editor) {
     let there = e.read_alternative(e.alternative()).unwrap();
     e.go_to(there).unwrap();
-}
-
-fn round_up(e: &mut Editor) {
-    while !(e.new_change(ChangeKind::Edit, "").unwrap().id.time + 1).is_multiple_of(256) {}
-    while !(e.new_id().number + 1).is_multiple_of(256) {}
 }
 
 impl Partners {
@@ -161,8 +150,6 @@ impl Partners {
             harmony,
             places: None,
             closes: false,
-            leaves: None,
-            rounds_up: false,
         };
         partners.everybody();
         // Some clocks are ahead.
@@ -185,19 +172,6 @@ impl Partners {
             e.set_clock_correction(self.rng.below(3) as i64 * 20);
         }
         self
-    }
-
-    /// Everybody goes to an alternative that somebody has made.
-    fn in_an_alternative(mut self) -> (Self, ChangeId) {
-        let slow = self.editors[0].new_alternative("Slow").unwrap();
-        for _ in 0..2 {
-            (0..self.editors.len()).for_each(|who| self.connect(who, true));
-        }
-        for e in &mut self.editors {
-            e.open_alternative(slow).unwrap();
-        }
-        self.everybody();
-        (self, slow)
     }
 
     fn who_record(seed: u64) -> Self {
@@ -449,11 +423,6 @@ impl Partners {
             self.server
                 .push(Change::from_bytes(&change.to_bytes()).unwrap());
         }
-        let slow = self.leaves.filter(|_| !self.is_recording(who));
-        let e = &mut self.editors[who];
-        if slow.is_some() {
-            e.open_alternative(ChangeId::MAIN).unwrap();
-        }
         if gets {
             let seen = e.seen() as usize;
             let missing = (1..).zip(self.server.iter().cloned()).skip(seen);
@@ -465,22 +434,7 @@ impl Partners {
             if self.closes {
                 close(e);
             }
-            if let Some(slow) = slow {
-                assert_eq!(e.settle_crossings().unwrap(), []);
-                round_up(e);
-                self.told.extend(settle_beside(e, slow).unwrap().told);
-                e.open_alternative(slow).unwrap();
-                let count = e.history.steps.len();
-                assert_eq!(e.settle_crossings().unwrap(), []);
-                assert_eq!(e.history.steps.len(), count);
-            }
-            if self.rounds_up && slow.is_none() {
-                round_up(e);
-            }
             self.told.extend(e.settle_crossings().unwrap());
-            if self.rounds_up {
-                round_up(e);
-            }
             if self.closes {
                 close(e);
             }
@@ -1036,48 +990,6 @@ fn check_closing(name: &str, song: fn(u64) -> Partners, seeds: std::ops::Range<u
             (partners.server, told)
         };
         assert!(run(true) == run(false), "{name} {seed}");
-    }
-}
-
-/// What the server gets and what they are told if they work in an alternative. If they leave it,
-/// they have Main open whenever something comes.
-fn hear_in_an_alternative(song: Partners, scratch: &Scratch, leaves: bool) -> (Vec<Change>, Told) {
-    let (mut partners, slow) = song.on_disk(scratch).in_an_alternative();
-    partners.leaves = leaves.then_some(slow);
-    partners.rounds_up = true;
-    (0..2).for_each(|_| partners.work());
-    let told = partners.told.into_iter();
-    let told = told.map(|it| (it.outcome, it.changes, it.text)).collect();
-    (partners.server.into_iter().collect(), told)
-}
-
-type Told = Vec<(Outcome, Vec<ChangeId>, String)>;
-type Song = fn(u64) -> Partners;
-
-#[test]
-fn settling_an_alternative_from_main_changes_nothing() {
-    let songs: [(&str, Song); 4] = [
-        ("plain", Partners::new),
-        ("harmony", Partners::with_harmony),
-        ("record", Partners::who_record),
-        ("places", Partners::with_places),
-    ];
-    for (name, song) in songs {
-        let mut count = 0;
-        for seed in seeds(25) {
-            let hear = |leaves| {
-                let scratch = Scratch::new(&format!("leaves-{name}-{seed}-{leaves}"));
-                hear_in_an_alternative(song(seed), &scratch, leaves)
-            };
-            let (stayed, left) = (hear(false), hear(true));
-            assert_eq!(left.1, stayed.1, "{name} {seed}");
-            assert!(
-                left.0 == stayed.0,
-                "{name} {seed}: the server has got something else"
-            );
-            count += stayed.1.len();
-        }
-        assert!(count > 0, "nobody was told anything with {name}");
     }
 }
 

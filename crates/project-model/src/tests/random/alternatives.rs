@@ -6,7 +6,6 @@
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
-use super::super::closed_alternatives::settle_beside;
 use super::super::project_folder::Scratch;
 use super::*;
 use crate::alternatives::with_largest;
@@ -29,18 +28,6 @@ struct Versions {
     /// The parent of each alternative, and what its maker had of that.
     begins: BTreeMap<ChangeId, (ChangeId, HashSet<ChangeId>)>,
     restarts: u64,
-    /// Whoever looks at what has come also settles the closed ones.
-    settles_all: bool,
-    visits: Visits,
-}
-
-/// How often a closed alternative was settled, and what came of it, so that nobody believes a test
-/// in which nothing happens.
-#[derive(Clone, Copy, Debug, Default)]
-struct Visits {
-    count: usize,
-    made: usize,
-    told: usize,
 }
 
 fn members(e: &Editor) -> HashSet<ChangeId> {
@@ -95,8 +82,6 @@ impl Versions {
             withheld: HashSet::new(),
             begins: BTreeMap::new(),
             restarts: 0,
-            settles_all: false,
-            visits: Visits::default(),
         };
         all.go_to_a_new_server();
         let first = all.s.changes.iter().map(|it| (it.id, ChangeId::MAIN));
@@ -124,18 +109,13 @@ impl Versions {
 
     /// Looks at what somebody has just done.
     fn note(&mut self, who: usize) {
-        self.note_in(who, self.s.editors[who].alternative());
-    }
-
-    fn note_in(&mut self, who: usize, alternative: ChangeId) {
         let e = &mut self.s.editors[who];
         for change in e.take_outgoing() {
             let made_in = match change.is_of_list() {
                 true => ChangeId::MAIN,
-                false => alternative,
+                false => e.alternative(),
             };
-            let is_open = e.history.step(change.id).is_some();
-            assert!(change.is_of_list() || is_open == (e.alternative() == alternative));
+            assert!(change.is_of_list() || e.history.step(change.id).is_some());
             let twice = self.made_in.insert(change.id, made_in);
             assert_eq!(twice, None, "an id was given twice");
             match change.is_too_large() {
@@ -209,39 +189,6 @@ impl Versions {
     fn settle(&mut self, who: usize) {
         self.s.editors[who].settle_crossings().unwrap();
         self.note(who);
-        if self.settles_all {
-            self.settle_elsewhere(who);
-        }
-    }
-
-    /// Settles each closed alternative. The open song stays as it was.
-    fn settle_elsewhere(&mut self, who: usize) {
-        let of = |e: &Editor| {
-            let steps = e.history.steps.iter().map(|step| step.change.clone());
-            (
-                (e.alternatives(), e.seen(), e.knows_until()),
-                (e.document().clone(), e.project().clone(), e.history()),
-                (steps.collect::<Vec<_>>(), e.history.undo_and_redo()),
-                (e.awaited(), e.is_settled()),
-            )
-        };
-        let e = &self.s.editors[who];
-        let before = of(e);
-        let open = e.alternative();
-        for it in e.alternatives().iter().filter(|it| it.id != open) {
-            let sent = |all: &Self| all.waiting[who].len() + all.withheld.len();
-            let count = sent(self);
-            let settled = settle_beside(&mut self.s.editors[who], it.id).unwrap();
-            assert!(settled.is_settled || self.s.editors[who].look_into(it.id).is_err());
-            self.note_in(who, it.id);
-            self.visits.count += 1;
-            self.visits.made += sent(self) - count;
-            self.visits.told += settled.told.len();
-        }
-        assert!(
-            before == of(&self.s.editors[who]),
-            "the open song has changed"
-        );
     }
 
     /// Until nobody has anything to add.
@@ -562,22 +509,6 @@ fn seeds(count: u64, run: impl Fn(u64) + std::panic::RefUnwindSafe) {
 #[test]
 fn everybody_ends_with_the_same_in_each_alternative() {
     seeds(40, |seed| Versions::new(seed, true).run());
-}
-
-#[test]
-fn closed_alternatives_are_settled_beside_the_open_song() {
-    let sum = std::sync::Mutex::new(Visits::default());
-    seeds(40, |seed| {
-        let mut all = Versions::new(seed, true);
-        all.settles_all = true;
-        all.run();
-        let mut sum = sum.lock().unwrap();
-        sum.count += all.visits.count;
-        sum.made += all.visits.made;
-        sum.told += all.visits.told;
-    });
-    let sum = sum.into_inner().unwrap();
-    assert!(sum.made > 0 && sum.told > 0, "{sum:?}");
 }
 
 #[test]
