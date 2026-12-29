@@ -205,7 +205,10 @@ impl widgets::parameters::Handle for Grip {
 /// Bends the line behind a point.
 struct Bend {
     id: [u16; 1],
+    curve: f64,
     is_rising: bool,
+    /// What makes a drawing of a shape from the menu, so that all of it turns with the first move.
+    first: BTreeMap<u16, f64>,
 }
 
 impl widgets::parameters::Handle for Bend {
@@ -219,16 +222,29 @@ impl widgets::parameters::Handle for Bend {
         e.button == MouseButton::Left && e.click_count != 2 && e.modifiers.shift
     }
     fn drag(&self) -> Box<Movement> {
-        let (id, is_rising) = (self.id[0], self.is_rising);
-        let mut start = None;
-        Box::new(move |params, _, way, _| {
-            let start = *start.get_or_insert_with(|| params.value(id));
+        let (id, start, is_rising) = (self.id[0], self.curve, self.is_rising);
+        let mut turns = self.first.clone();
+        Box::new(move |_, _, way, _| {
             // The middle of the line goes with the hand. With Shift a drag is ten times finer.
             let up = -10. * f64::from(way.y / px(1.));
             let more = if is_rising { up } else { -up };
-            vec![(id, (start + more).clamp(-100., 100.))]
+            turns.insert(id, (start + more).clamp(-100., 100.));
+            turns.iter().map(|(id, value)| (*id, *value)).collect()
         })
     }
+}
+
+/// The knobs that make a drawing of these points.
+fn knobs_of(first: u16, points: &[LfoPoint]) -> BTreeMap<u16, f64> {
+    let mut knobs = BTreeMap::from([(first, DRAWN as f64)]);
+    for number in 0..LFO_POINTS {
+        let id = point_id(first, number);
+        knobs.insert(id, 0.);
+        if let Some(point) = points.get(number) {
+            knobs.extend((id..).zip([1., point.time, point.level, point.curve]));
+        }
+    }
+    knobs
 }
 
 /// A wheel over the picture must not make a step for Cmd-Z with each of its notches.
@@ -260,9 +276,12 @@ impl Panel {
             .cursor(CursorStyle::Crosshair)
             .debug_selector(|| "lfo-picture".into())
             .capture_any_mouse_down(press());
-        if set(first) as usize == DRAWN {
-            let points = points_of(first, set);
-            let id = |point: &LfoPoint| point_id(first, point.number.unwrap_or(0));
+        let shape = set(first) as usize;
+        let points = points_of(first, set);
+        // Those of a shape from the menu get the first numbers when it becomes a drawing.
+        let id = |n: usize| point_id(first, points[n].number.unwrap_or(n));
+        // In Random nothing leads from one level to the next.
+        if shape != RANDOM {
             for (n, from) in points.iter().enumerate() {
                 let x = |point: &LfoPoint| place(field, point.time, point.level).x;
                 let to = &points[(n + 1) % points.len()];
@@ -275,8 +294,13 @@ impl Panel {
                     };
                 }
                 let bend = Bend {
-                    id: [id(from) + 3],
+                    id: [id(n) + 3],
+                    curve: from.curve,
                     is_rising: to.level >= from.level,
+                    first: match shape {
+                        DRAWN => BTreeMap::new(),
+                        _ => knobs_of(first, &points),
+                    },
                 };
                 let line = quiet()
                     .absolute()
@@ -286,12 +310,16 @@ impl Panel {
                     .w(right - left);
                 // From the left, because the numbers of the knobs are drawn.
                 let line = params.handle(line, bend);
-                picture = picture.child(line.aria_label(t!("Line after Point {n}", n = n + 1)));
+                let line = line.aria_label(t!("Line after Point {n}", n = n + 1));
+                let curve = value_of(parameter(id(n) + 3), from.curve);
+                picture = picture.child(line.aria_value(curve).aria_numeric_value(from.curve));
             }
+        }
+        if shape == DRAWN {
             for (n, point) in points.iter().enumerate() {
                 let at = place(field, point.time, point.level);
                 let grip = Grip {
-                    ids: [id(point) + 1, id(point) + 2],
+                    ids: [id(n) + 1, id(n) + 2],
                     field: field.size,
                     cells: cells_of(first, set),
                 };
@@ -317,7 +345,7 @@ impl Panel {
                             .opacity(0.)
                             .group_hover("lfo-point", |s| s.opacity(1.)),
                     );
-                let [time, level] = [1, 2].map(|part| said(params, id(point) + part));
+                let [time, level] = [1, 2].map(|part| said(params, id(n) + part));
                 let point = params.handle(face, grip);
                 let point = point.aria_label(t!("Point {n}", n = n + 1));
                 picture =
@@ -408,10 +436,11 @@ impl Panel {
             return None;
         };
         self.live.as_ref()?;
-        let (id, _) = values.first()?;
-        let is_point =
-            |lfo: &usize| (point_id(lfo_id(*lfo), 0)..point_id(lfo_id(*lfo), 16)).contains(id);
-        let lfo = (0..TILES - ENVELOPES).find(is_point)?;
+        let is_point = |lfo: usize, id| {
+            (point_id(lfo_id(lfo), 0)..point_id(lfo_id(lfo), LFO_POINTS)).contains(&id)
+        };
+        let has_point = |lfo: &usize| values.iter().any(|(id, _)| is_point(*lfo, *id));
+        let lfo = (0..TILES - ENVELOPES).find(has_point)?;
         let params = self.parameters.read(cx);
         // Somebody else may have chosen a shape meanwhile, or taken the points away.
         let points = drawn_points(lfo_id(lfo), |id| params.value(id));

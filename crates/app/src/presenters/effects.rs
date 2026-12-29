@@ -133,8 +133,10 @@ impl Effects {
                 }
                 PanelEvent::DrawLfo { slot, lfo, points } => {
                     let slot = SlotId::from_raw(*slot);
-                    // A hand has let go of them.
-                    for id in (4410 + 100 * *lfo as u16..).take(4 * LFO_POINTS) {
+                    // A hand has let go of them, and of the shape if it has bent one of the menu.
+                    let shape = 4400 + 100 * *lfo as u16;
+                    let rest = (shape + 10..).take(4 * LFO_POINTS);
+                    for id in std::iter::once(shape).chain(rest) {
                         session.cancel_hold(Automated::Knob(slot, id));
                     }
                     Ok(session

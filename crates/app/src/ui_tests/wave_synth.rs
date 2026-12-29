@@ -139,8 +139,13 @@ fn a_shape_is_bent_in_one_step(cx: &mut TestAppContext) {
     let knobs = |r: &mut Rig| r.project(|p| p.slot(slot).unwrap().knobs.clone());
     let heard = |r: &mut Rig, id| {
         let of = moss_project_model::Automated::Knob(slot, id);
-        let session = |w: &Workspace| (w.session().value_of(of).unwrap(), w.session().is_held(of));
-        r.document.read_with(r.cx, |w, _| session(w))
+        let knob = moss_project_session::Instrument::WaveSynth
+            .parameter(id)
+            .unwrap();
+        r.document.read_with(r.cx, |w, _| {
+            let place = w.session().value_of(of).unwrap();
+            (knob.from_unit(place), w.session().is_held(of))
+        })
     };
     r.document.update(r.cx, |w, cx| {
         let triangle = |e: &mut moss_project_model::Editor| e.turn_knobs(slot, &[(4400, Some(1.))]);
