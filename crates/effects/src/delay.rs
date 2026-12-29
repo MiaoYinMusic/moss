@@ -176,6 +176,9 @@ impl Dsp for Delay {
         })
     }
 
+    fn listens(&self, v: &[f64]) -> bool {
+        v[0] != 0.
+    }
     fn at_rest(&self) -> bool {
         self.lines.iter().all(Line::empty) && self.tone.iter().all(Tone::empty)
     }

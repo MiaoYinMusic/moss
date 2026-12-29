@@ -144,18 +144,39 @@ pub fn create(
 struct Settings {
     rate: f64,
     bpm: f64,
+    /// Whether the song plays.
+    playing: bool,
     /// Zero means initialise immediately, including after a transport reset.
     glide: usize,
 }
 
 trait Dsp: Send {
+    /// Settings count from the next multiple of this many frames. Above 1, `run` works in place
+    /// of `tick`: a control that costs much is then worked out once for each cell.
+    const CELL: usize = 1;
     fn configure(&mut self, v: &[f64], s: Settings);
     fn tick(&mut self, x: Frame) -> Frame;
+    /// Works in place on a part of one cell. `clock` counts the frames since the start or the
+    /// last `silence`, also while the device sleeps. A callback can cut a cell anywhere, so
+    /// nothing may depend on where a part begins or ends.
+    fn run(&mut self, _clock: u64, _l: &mut [f32], _r: &mut [f32]) {
+        unreachable!("this device works frame by frame");
+    }
+    /// What `Controls::recent` shows of the part that has just run.
+    fn picture(&self, i: usize, l: &[f32], r: &[f32]) -> f32 {
+        l[i] * 0.5 + r[i] * 0.5
+    }
+    /// Whether the tempo and the transport count with these settings.
+    fn listens(&self, _v: &[f64]) -> bool {
+        false
+    }
     fn keyed(&mut self, x: Frame, _key: Frame) -> Frame {
         self.tick(x)
     }
     fn reset(&mut self);
-    /// Called only after at least 1024 consecutive zero inputs.
+    /// Called only after at least 1024 consecutive zero inputs. A device with cells is asked
+    /// after each cell of them, and is reset before it sleeps. From then on it must give silence
+    /// for silence, because it may wake a few frames before the first sound.
     fn at_rest(&self) -> bool {
         true
     }
@@ -177,6 +198,9 @@ struct Processor<D> {
     settings: Settings,
     capture: usize,
     quiet: usize,
+    /// Only for devices with cells: the frames so far, and whether settings wait for a cell.
+    clock: u64,
+    waiting: bool,
     detector: Option<Box<[[f32; moss_audio_engine::MAX_BLOCK]; 2]>>,
     connected: bool,
     dsp: D,
@@ -190,6 +214,7 @@ fn processor<D: Dsp + 'static>(shared: &Arc<Shared>, rate: f64, dsp: D) -> Box<d
         settings: Settings {
             rate,
             bpm: 0.,
+            playing: false,
             glide: 0,
         },
         detector: matches!(shared.effect, Effect::Compressor | Effect::Gate)
@@ -197,20 +222,23 @@ fn processor<D: Dsp + 'static>(shared: &Arc<Shared>, rate: f64, dsp: D) -> Box<d
         connected: false,
         capture: 0,
         quiet: 0,
+        clock: 0,
+        waiting: false,
         dsp,
     })
 }
 
 impl<D: Dsp> Processor<D> {
-    fn update(&mut self, bpm: f64) -> bool {
-        let bpm = if bpm.is_finite() {
-            bpm.clamp(20., 400.)
+    fn update(&mut self, t: &Transport) -> bool {
+        let bpm = if t.bpm.is_finite() {
+            t.bpm.clamp(20., 400.)
         } else {
             120.
         };
-        let mut change = self.settings.glide == 0
-            || (self.shared.effect == Effect::Delay && self.settings.bpm != bpm);
+        let moved = self.settings.bpm != bpm || self.settings.playing != t.playing;
+        let mut change = self.settings.glide == 0 || moved && self.dsp.listens(&self.values);
         self.settings.bpm = bpm;
+        self.settings.playing = t.playing;
         for (i, k) in self.shared.knobs.iter().enumerate() {
             if let Some(value) = k.manual.changed(&mut self.revisions[i]) {
                 k.heard.store(value.to_bits(), Relaxed);
@@ -238,18 +266,23 @@ impl<D: Dsp> Processor<D> {
         true
     }
 
-    fn capture(&mut self, l: &[f32], r: &[f32]) {
+    /// Whether somebody wants to see the sound.
+    fn is_watched(&mut self) -> bool {
         if self.shared.requested.swap(false, Relaxed) {
             self.capture = self.settings.rate as usize;
         }
-        if self.capture == 0 {
+        self.capture != 0
+    }
+
+    fn capture(&mut self, frames: usize, sound: impl Fn(&D, usize) -> f32) {
+        let n = frames.min(self.capture);
+        if n == 0 {
             return;
         }
-        let n = l.len().min(self.capture);
         let start = self.shared.written.load(Relaxed) as usize;
         for i in 0..n {
-            self.shared.history[(start + i) % RING]
-                .store((l[i] * 0.5 + r[i] * 0.5).to_bits(), Relaxed);
+            let sound = sound(&self.dsp, i).to_bits();
+            self.shared.history[(start + i) % RING].store(sound, Relaxed);
         }
         self.capture -= n;
         self.shared.written.store(
@@ -260,6 +293,82 @@ impl<D: Dsp> Processor<D> {
             },
             Release,
         );
+    }
+}
+
+impl<D: Dsp> Processor<D> {
+    /// The same as `process`, for a device with cells.
+    fn process_cells(
+        &mut self,
+        t: &Transport,
+        mut notes: &[NoteEvent],
+        l: &mut [f32],
+        r: &mut [f32],
+    ) {
+        const ASLEEP: usize = usize::MAX;
+        self.waiting |= self.update(t);
+        let is_watched = self.is_watched();
+        let mut peaks = [0f32; 5];
+        let mut from = 0;
+        while from < l.len() {
+            let at = (self.clock % D::CELL as u64) as usize;
+            if at == 0 {
+                while let Some((note, rest)) = notes.split_first() {
+                    if note.offset as usize > from {
+                        break;
+                    }
+                    self.waiting |= self.automate(note);
+                    notes = rest;
+                }
+                if self.quiet != ASLEEP && self.quiet >= D::CELL && self.dsp.at_rest() {
+                    self.dsp.reset();
+                    self.quiet = ASLEEP;
+                }
+                if std::mem::take(&mut self.waiting) {
+                    self.dsp.configure(&self.values, self.settings);
+                    self.settings.glide = (self.settings.rate * 0.020).round() as usize;
+                }
+            }
+            let to = l.len().min(from + D::CELL - at);
+            let (l, r) = (&mut l[from..to], &mut r[from..to]);
+            for x in l.iter_mut().chain(&mut *r) {
+                *x = clean(*x);
+            }
+            let input = [peak(l), peak(r)];
+            if input != [0.; 2] {
+                self.quiet = 0;
+            } else if self.quiet != ASLEEP {
+                self.quiet += to - from;
+            }
+            let is_asleep = self.quiet == ASLEEP;
+            if !is_asleep {
+                self.dsp.run(self.clock, l, r);
+                for x in l.iter_mut().chain(&mut *r) {
+                    *x = clean(*x);
+                }
+            }
+            let output = [peak(l), peak(r)];
+            let reduction = if is_asleep { 0. } else { self.dsp.reduction() };
+            let now = [input[0], input[1], output[0], output[1], reduction];
+            for (peak, now) in peaks.iter_mut().zip(now) {
+                *peak = peak.max(now);
+            }
+            if is_watched {
+                self.capture(l.len(), |dsp, i| match is_asleep {
+                    true => 0.,
+                    false => dsp.picture(i, l, r),
+                });
+            }
+            self.clock += (to - from) as u64;
+            from = to;
+        }
+        // The rest lies inside a cell and counts from the next one.
+        for note in notes {
+            self.waiting |= self.automate(note);
+        }
+        for (p, v) in self.shared.peaks.iter().zip(peaks) {
+            p.store(v.to_bits(), Relaxed);
+        }
     }
 }
 
@@ -275,6 +384,7 @@ impl<D: Dsp> AudioProcessor for Processor<D> {
         self.dsp.reset();
         self.settings.glide = 0;
         self.quiet = 0;
+        self.clock = 0;
         self.shared.written.store(0, Release);
         for peak in &self.shared.peaks {
             peak.store(0, Relaxed);
@@ -297,7 +407,10 @@ impl<D: Dsp> AudioProcessor for Processor<D> {
         l: &mut [f32],
         r: &mut [f32],
     ) {
-        let mut dirty = self.update(t.bpm);
+        if D::CELL > 1 {
+            return self.process_cells(t, notes, l, r);
+        }
+        let mut dirty = self.update(t);
         let connected = std::mem::take(&mut self.connected);
         let mut peaks = [0f32; 5];
         for i in 0..l.len() {
@@ -353,8 +466,22 @@ impl<D: Dsp> AudioProcessor for Processor<D> {
         for (p, v) in self.shared.peaks.iter().zip(peaks) {
             p.store(v.to_bits(), Relaxed);
         }
-        self.capture(l, r);
+        if self.is_watched() {
+            self.capture(l.len(), |_, i| l[i] * 0.5 + r[i] * 0.5);
+        }
     }
+}
+
+/// The greatest sample. There is no NaN in what has been through `clean`.
+fn peak(x: &[f32]) -> f32 {
+    let mut lanes = [0f32; 8];
+    let (chunks, rest) = x.as_chunks::<8>();
+    for chunk in chunks {
+        for (peak, x) in lanes.iter_mut().zip(chunk) {
+            *peak = if x.abs() > *peak { x.abs() } else { *peak };
+        }
+    }
+    rest.iter().chain(&lanes).fold(0., |a, x| a.max(x.abs()))
 }
 
 fn clean(x: f32) -> f32 {

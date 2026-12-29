@@ -573,11 +573,112 @@ fn event_stream_is_independent_of_block_size() {
             (l, r)
         };
         let reference = run(512);
-        for size in [1, 31, 213, 511] {
+        for size in [1, 31, 64, 213, 511] {
             let actual = run(size);
             assert!(reference == actual, "{effect:?} block {size}");
         }
     }
+}
+
+/// A device with cells that only says which knob it has seen, and how often it was asked.
+struct Teller<const LISTENS: bool> {
+    level: f32,
+    asked: f32,
+    quiet_cells: usize,
+}
+
+impl<const LISTENS: bool> Dsp for Teller<LISTENS> {
+    const CELL: usize = 64;
+    fn configure(&mut self, v: &[f64], _: Settings) {
+        self.level = v[1] as f32;
+        self.asked += 1.;
+    }
+    fn tick(&mut self, _: Frame) -> Frame {
+        unreachable!()
+    }
+    fn run(&mut self, clock: u64, l: &mut [f32], r: &mut [f32]) {
+        assert!(clock % 64 + l.len() as u64 <= 64);
+        self.quiet_cells = if l[0] == 0. { self.quiet_cells + 1 } else { 0 };
+        l.fill(self.level);
+        r.fill(self.asked);
+    }
+    fn listens(&self, _: &[f64]) -> bool {
+        LISTENS
+    }
+    fn reset(&mut self) {
+        self.quiet_cells = 0;
+    }
+    fn at_rest(&self) -> bool {
+        self.quiet_cells >= 3
+    }
+}
+
+fn teller<const LISTENS: bool>() -> (Box<dyn AudioProcessor>, Controls) {
+    let (_, controls) = create(Effect::Gain, RATE, &[]);
+    let dsp = Teller::<LISTENS> {
+        level: 0.,
+        asked: 0.,
+        quiet_cells: 0,
+    };
+    (processor(&controls.0, RATE, dsp), controls)
+}
+
+#[test]
+fn a_change_counts_from_the_next_cell_wherever_the_callback_cuts() {
+    for size in [1, 31, 64, 100, 213, 512] {
+        let (mut p, controls) = teller::<false>();
+        let (mut l, mut r) = ([1.; 512], [1.; 512]);
+        // Balance goes to the right a frame before a cell, on its first frame, and in it.
+        let changes = [(127, 0.75), (128, 1.), (200, 0.5)];
+        for (i, (l, r)) in l.chunks_mut(size).zip(r.chunks_mut(size)).enumerate() {
+            let here = |at: &u32| at.checked_sub((i * size) as u32);
+            let events: Vec<_> = changes
+                .iter()
+                .filter_map(|(at, value)| Some(event(here(at)?, 1, *value)))
+                .filter(|event| (event.offset as usize) < l.len())
+                .collect();
+            p.process(&TRANSPORT, &events, Instant::now(), l, r);
+        }
+        assert_eq!(
+            [l[0], l[127], l[128], l[255]],
+            [0., 0., 100., 100.],
+            "{size}"
+        );
+        assert_eq!([l[256], l[511]], [0.; 2], "{size}");
+        assert_eq!([r[0], r[128], r[511]], [1., 2., 3.], "{size}");
+        assert_eq!(controls.heard(1), 0.);
+    }
+}
+
+/// A song with a curve of the tempo would keep all of its reverbs awake.
+#[test]
+fn a_ramp_of_the_tempo_wakes_only_who_listens() {
+    fn asked<const LISTENS: bool>() -> f32 {
+        let (mut p, _) = teller::<LISTENS>();
+        let mut last = 0.;
+        for i in 0..10 {
+            let transport = Transport {
+                bpm: 120. + f64::from(i),
+                ..TRANSPORT
+            };
+            let mut r = [0.5; 64];
+            p.process(&transport, &[], Instant::now(), &mut [0.5; 64], &mut r);
+            last = r[63];
+        }
+        last
+    }
+    assert_eq!([asked::<false>(), asked::<true>()], [1., 10.]);
+}
+
+#[test]
+fn a_device_with_cells_sleeps_until_the_first_sound() {
+    let (mut p, controls) = teller::<false>();
+    controls.set(1, 100.);
+    let (mut l, mut r) = ([0.; 512], [0.; 512]);
+    l[300] = 1.;
+    p.process(&TRANSPORT, &[], Instant::now(), &mut l, &mut r);
+    // Three cells of silence are the whole tail. What comes in the middle of a cell is heard.
+    assert_eq!([l[191], l[192], l[255], l[300]], [100., 0., 0., 100.]);
 }
 
 #[test]
