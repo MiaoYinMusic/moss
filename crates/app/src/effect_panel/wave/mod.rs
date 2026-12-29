@@ -14,11 +14,13 @@ mod voices;
 
 use super::instrument::named;
 use super::*;
+use crate::presenters::wave_synth::knob_title;
 use crate::widgets::icons::{Icon, icon};
 use crate::widgets::words::{self, Text};
 use gpui::{FontWeight, Stateful};
 use moss_effects::{Kind, Unit};
-use moss_project_session::wave_synth::SOURCES;
+use moss_project_session::wave_synth::{Modulation, SOURCES, TARGETS, View};
+pub(super) use stage::Live;
 use widgets::parameters::{Movement, button, name_of, value_of};
 
 /// How wide and high the window is.
@@ -27,6 +29,44 @@ pub(super) const SIZE: (f32, f32) = (1064., 672.);
 const TABS: std::ops::Range<f32> = 379.0..685.;
 /// Where Level begins.
 const LEVEL: f32 = 820.;
+
+/// Of the project, beside the values of the knobs.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WaveView {
+    /// The names that somebody gave them. Empty for none.
+    pub macros: [String; 4],
+    pub modulations: Vec<Modulation>,
+}
+
+/// Where something is in the window: x, y, width and height.
+type Frame = (f32, f32, f32, f32);
+
+const STAGE: Frame = (12., 44., 1040., 296.);
+const SMALL_STAGE: Frame = (12., 44., 332., 112.);
+const MACROS: Frame = (12., 348., 1040., 148.);
+const SMALL_MACROS: Frame = (352., 44., 700., 112.);
+/// The cards of a part, from left to right.
+const WHOLE: Frame = (12., 206., 1040., 334.);
+const OSC: [Frame; 2] = [(12., 206., 532., 334.), (552., 206., 500., 334.)];
+const HALVES: [Frame; 2] = [(12., 206., 516., 334.), (536., 206., 516., 334.)];
+const FILTER: [Frame; 2] = [(12., 206., 584., 334.), (604., 206., 448., 334.)];
+/// The last line of a part.
+const LAST: Frame = (12., 624., 1040., 38.);
+
+/// The tile of a part on the first page, counted from the left.
+fn tile(n: usize) -> Frame {
+    (12. + 209.4 * n as f32, 504., 202.4, 82.)
+}
+
+fn placed((x, y, w, h): Frame) -> Div {
+    area(x, y, w, h)
+}
+
+/// A picture that moves by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Picture {
+    Stage,
+}
 
 /// What is open. An envelope or LFO is a place in [`SOURCES`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -44,7 +84,7 @@ enum Page {
 }
 
 /// What somebody has open, which stays for the next time.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct Open {
     page: Page,
     /// The envelope or LFO beside the filter, where nothing else belongs.
@@ -74,6 +114,45 @@ impl Open {
 
     fn is_part(self) -> bool {
         !matches!(self.page, Page::Sound | Page::Effects | Page::Matrix)
+    }
+
+    /// The tile of an envelope or LFO.
+    fn modulator(self, source: usize) -> Frame {
+        let y = if self.page == Page::Sound { 594. } else { 548. };
+        (12. + 149.72 * source as f32, y, 141.7, 68.)
+    }
+
+    /// What lies behind the controls that belong together.
+    fn cards(self) -> Vec<Frame> {
+        let parts = match self.page {
+            Page::Sound => (0..5).map(tile).chain([MACROS]).collect(),
+            Page::Osc(_) => OSC.to_vec(),
+            Page::Sub => HALVES.to_vec(),
+            Page::Filter => FILTER.to_vec(),
+            Page::Voices | Page::Source(_) => vec![WHOLE],
+            Page::Effects | Page::Matrix => return Vec::new(),
+        };
+        let around = self.is_part().then_some([SMALL_MACROS, LAST]);
+        let modulators = (0..sources::TILES).map(|source| self.modulator(source));
+        let around = around.into_iter().flatten().chain(modulators);
+        parts.into_iter().chain(around).collect()
+    }
+
+    fn pictures(self) -> Vec<(Picture, Frame)> {
+        match self.page {
+            Page::Sound => vec![(Picture::Stage, STAGE)],
+            Page::Effects | Page::Matrix => Vec::new(),
+            _ => vec![(Picture::Stage, SMALL_STAGE)],
+        }
+    }
+
+    /// Where the keys and the voices that sound are said.
+    fn playing(self) -> Option<Frame> {
+        match self.page {
+            Page::Sound => Some((512., 58., 500., 20.)),
+            Page::Effects | Page::Matrix => None,
+            _ => Some((600., 171., 446., 20.)),
+        }
     }
 
     /// The envelope or LFO that can be edited.
@@ -128,16 +207,19 @@ fn group_of(id: u16) -> &'static str {
     words::text("", parameter(id).group)
 }
 
-/// The colour of an envelope or LFO, wherever it is.
+/// The colour of what moves knobs, wherever it is.
 fn source_color(source: usize) -> Hsla {
-    theme::track([6, 2, 7, 0, 4, 3, 1][source]).wave
+    match source {
+        0..7 => theme::track([6, 2, 7, 0, 4, 3, 1][source]).wave,
+        // The macros.
+        7..11 => theme::track(5).wave,
+        _ => theme::text(),
+    }
 }
 
-/// Holds what belongs together. A screen reader says its name.
-fn card(x: f32, y: f32, w: f32, h: f32, name: &'static str) -> Stateful<Div> {
-    area(x, y, w, h)
-        .rounded(px(7.))
-        .bg(theme::card())
+/// Holds controls that belong together. A screen reader says its name.
+fn card(frame: Frame, name: &'static str) -> Stateful<Div> {
+    placed(frame)
         .id(gpui::SharedString::from(format!("card-{name}")))
         .role(gpui::Role::Group)
         .aria_label(name)
@@ -149,6 +231,11 @@ fn heading(text: impl Into<gpui::SharedString>) -> Div {
         .text_size(px(13.))
         .font_weight(FontWeight::SEMIBOLD)
         .child(text.into())
+}
+
+/// Under the pointer, on a card.
+fn lit_softly(style: StyleRefinement) -> StyleRefinement {
+    style.bg(theme::control_hover().opacity(0.3))
 }
 
 /// The switch of a part.
@@ -220,7 +307,25 @@ impl Panel {
             cx.emit(PanelEvent::edit(self.data.slot, edit));
         }
         self.wave = open;
+        self.follow(cx);
         cx.notify();
+    }
+
+    /// The pictures show what the controls say.
+    pub(super) fn follow(&self, cx: &mut Context<Self>) {
+        if let Some(live) = &self.live {
+            let values = self.parameters.read(cx).values().clone();
+            live.update(cx, |live, cx| {
+                live.follow(values, self.wave, &self.data.wave, cx)
+            });
+        }
+    }
+
+    /// What a note of the Wave Synth does now.
+    pub(super) fn hear(&self, view: Option<View>, cx: &mut Context<Self>) {
+        if let Some(live) = &self.live {
+            live.update(cx, |live, cx| live.hear(view, cx));
+        }
     }
 
     /// Something that opens a page.
@@ -334,12 +439,10 @@ impl Panel {
                     Page::Sub => self.sub(body, params),
                     Page::Filter => self.filter(body, cx),
                     Page::Voices => self.voices(body, params),
-                    Page::Source(source) => body.child(self.source(
-                        card(12., 206., 1040., 334., words::text("", SOURCES[source])),
-                        1040.,
-                        source,
-                        cx,
-                    )),
+                    Page::Source(source) => {
+                        let whole = card(WHOLE, words::text("", SOURCES[source]));
+                        body.child(self.source(whole, WHOLE.2, source, cx))
+                    }
                     _ => body,
                 }
             }
@@ -348,15 +451,17 @@ impl Panel {
 
     /// The whole sound: the Stage, the macros, and a tile for each part.
     fn sound(&self, body: Div, cx: &Context<Self>) -> Div {
-        let body = body
-            .child(area(12., 44., 1040., 296.).rounded(px(7.)).bg(theme::lcd()))
-            .child(area(880., 56., 160., 24.).child(self.page_button(
-                n!("Voices"),
-                Page::Voices,
-                false,
-                cx,
-            )));
-        self.modulators(self.tiles(self.macros(body, true, cx), cx), 594., cx)
+        // Lies on the words about the voices.
+        let voices = div()
+            .cursor_pointer()
+            .rounded(px(5.))
+            .hover(lit_softly)
+            .child(area(136., 5., 16., 16.).child(icon(Icon::ChevronRight, 16., theme::text())));
+        let name = n!("Voices");
+        let open = self.wave.at(Page::Voices);
+        let voices = self.opens(voices, name.0, name.look_up(), open, cx);
+        let body = body.child(area(884., 55., 156., 26.).child(voices));
+        self.modulators(self.tiles(self.macros(body, cx), cx), cx)
     }
 
     /// What all parts have around them.
@@ -393,10 +498,7 @@ impl Panel {
                 .my(px(4.))
                 .bg(theme::divider()),
         );
-        let body = body
-            .child(area(12., 44., 332., 112.).rounded(px(7.)).bg(theme::lcd()))
-            .child(line.children(parts));
-        self.modulators(self.macros(body, false, cx), 548., cx)
+        self.modulators(self.macros(body.child(line.children(parts)), cx), cx)
     }
 
     /// A tile for each part of the sound. It shows what matters most and opens the part.
@@ -444,7 +546,6 @@ impl Panel {
                     let line = |y, line| area(10., y, 92., 16.).truncate().child(line);
                     let face = div()
                         .rounded(px(7.))
-                        .bg(theme::card())
                         .cursor_pointer()
                         .child(area(10., 8., 160., 16.).child(heading(text)))
                         .child(area(178., 8., 16., 16.).child(icon(
@@ -455,8 +556,7 @@ impl Panel {
                         .child(line(34., first))
                         .child(line(53., second).text_color(theme::text_dim()));
                     let tile = self.opens(face, id, text, open, cx);
-                    area(12. + 209.4 * i as f32, 504., 202.4, 82.)
-                        .child(tile.hover(|s| s.bg(theme::raised())))
+                    placed(self::tile(i)).child(tile.hover(lit_softly))
                 }),
         )
     }

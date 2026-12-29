@@ -6,6 +6,7 @@ mod controls;
 mod instrument;
 mod preview;
 pub use preview::SamplePreview;
+pub use wave::WaveView;
 mod midi;
 use instrument::Selection;
 use moss_project_model::MidiEffect;
@@ -114,6 +115,7 @@ pub struct PanelData {
     pub values: BTreeMap<u16, f64>,
     /// Parameters with project automation curves.
     pub automated: BTreeSet<u16>,
+    pub wave: WaveView,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -143,6 +145,12 @@ pub enum PanelEvent {
     Bypass {
         slot: u128,
         bypassed: bool,
+    },
+    /// Gives a macro of a Wave Synth a name, or takes it away. The first is 0.
+    NameMacro {
+        slot: u128,
+        n: usize,
+        name: String,
     },
     Close {
         slot: u128,
@@ -368,6 +376,18 @@ impl Panels {
         }
     }
 
+    /// What a note of a Wave Synth does now.
+    pub fn set_wave(
+        &mut self,
+        slot: u128,
+        view: Option<moss_project_session::wave_synth::View>,
+        cx: &mut App,
+    ) {
+        if let Some(f) = self.get(slot) {
+            f.panel.update(cx, |p, cx| p.hear(view, cx));
+        }
+    }
+
     /// A snapshot of the most recent output, oldest sample first.
     pub fn set_sound(&mut self, slot: u128, sound: &[f32], sample_rate: f64, cx: &mut App) {
         if let Some(f) = self.get(slot)
@@ -524,6 +544,7 @@ struct Panel {
 
     selection: Selection,
     wave: wave::Open,
+    live: Option<Entity<wave::Live>>,
 }
 
 impl EventEmitter<PanelEvent> for Panel {}
@@ -578,6 +599,8 @@ impl Panel {
         };
         let spectrum =
             (data.effect == Face::Fx(Effect::Eq)).then(|| cx.new(|_| Spectrum::default()));
+        let live = (data.effect == Face::Instrument(Instrument::WaveSynth))
+            .then(|| cx.new(|cx| wave::Live::new(parameters.read(cx).values(), wave, &data.wave)));
         let rate = 48000.;
         let mut curves = eq::Curves::default();
         if spectrum.is_some() {
@@ -593,6 +616,7 @@ impl Panel {
             parameters,
             selection: Selection::default(),
             wave,
+            live,
         }
     }
 
@@ -619,6 +643,7 @@ impl Panel {
         div()
             .absolute()
             .inset_0()
+            .children(self.live.clone().map(|live| live.cached(full.clone())))
             .when_some(self.monitor.clone(), |d, m| {
                 d.child(paint::monitor_area(self.data.effect).child(m.cached(full.clone())))
             })
@@ -667,6 +692,7 @@ impl Panel {
             self.parameters
                 .update(cx, |p, cx| m.update(cx, |m, cx| m.follow(p.values(), cx)));
         }
+        self.follow(cx);
         cx.notify();
     }
 }

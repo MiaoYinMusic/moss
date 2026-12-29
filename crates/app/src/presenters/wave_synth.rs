@@ -12,7 +12,7 @@ pub fn knob_name(slot: &Slot, id: u16) -> Option<String> {
         let english = Instrument::WaveSynth.parameter(id)?.name;
         let given = called(slot, english);
         return if given == english {
-            of_knob(id)
+            knob_title(id)
         } else {
             Some(given.into())
         };
@@ -27,7 +27,7 @@ pub fn knob_name(slot: &Slot, id: u16) -> Option<String> {
     let name = t!(
         "{source} to {target}",
         source,
-        target = of_knob(TARGETS[target])?
+        target = knob_title(TARGETS[target])?
     );
     Some(match part {
         Part::Amount => name,
@@ -36,8 +36,8 @@ pub fn knob_name(slot: &Slot, id: u16) -> Option<String> {
     })
 }
 
-/// With its group.
-fn of_knob(id: u16) -> Option<String> {
+/// With its group, such as “Filter Cutoff”.
+pub fn knob_title(id: u16) -> Option<String> {
     let knob = Instrument::WaveSynth.parameter(id)?;
     let point = knob.name.strip_prefix("Point ");
     let name = match point.and_then(|it| it.split_once(' ')) {
@@ -86,7 +86,7 @@ fn of_pair(english: &str) -> Option<String> {
         let knob = Instrument::WaveSynth.parameter(**id);
         knob.is_some_and(|it| format!("{} {}", it.group, it.name).trim_start() == target)
     };
-    let target = of_knob(*TARGETS.iter().find(is_meant)?)?;
+    let target = knob_title(*TARGETS.iter().find(is_meant)?)?;
     let own = SOURCES.iter().find(|it| **it == source);
     let source = own.map_or(source, |own| words::text("", own));
     Some(t!("{source} to {target}", source, target))

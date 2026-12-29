@@ -14,7 +14,7 @@ impl Panel {
                 .children(params.mark(id));
             params.knob(chip, id)
         });
-        let left = card(12., 206., 584., 334., group_of(4200))
+        let left = card(FILTER[0], group_of(4200))
             .child(first_line(params, 4200))
             .child(area(112., 10., 120., 24.).child(params.control(4201, true)))
             .child(
@@ -38,7 +38,8 @@ impl Panel {
                 &[4202, 4203, 4204, 4205, 4206],
             ));
         let source = self.wave.source().expect("one is always beside the filter");
-        let right = card(604., 206., 448., 334., words::text("", SOURCES[source]));
-        body.child(left).child(self.source(right, 448., source, cx))
+        let right = card(FILTER[1], words::text("", SOURCES[source]));
+        body.child(left)
+            .child(self.source(right, FILTER[1].2, source, cx))
     }
 }

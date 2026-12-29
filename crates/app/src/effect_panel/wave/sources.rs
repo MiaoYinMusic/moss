@@ -15,7 +15,7 @@ pub(super) fn first_id(source: usize) -> u16 {
 }
 
 impl Panel {
-    pub(super) fn modulators(&self, body: Div, y: f32, cx: &Context<Self>) -> Div {
+    pub(super) fn modulators(&self, body: Div, cx: &Context<Self>) -> Div {
         let params = self.parameters.read(cx);
         body.children((0..TILES).map(|source| {
             let name = SOURCES[source];
@@ -30,7 +30,6 @@ impl Panel {
             let lit = self.wave.source() == Some(source);
             let face = div()
                 .rounded(px(7.))
-                .bg(theme::card())
                 .cursor_pointer()
                 .border_1()
                 .border_color(if lit {
@@ -47,8 +46,7 @@ impl Panel {
                         .child(div().text_color(theme::text_dim()).child(speed)),
                 );
             let tile = self.opens(face, name, text, self.wave.with_source(source), cx);
-            area(12. + 149.72 * source as f32, y, 141.7, 68.)
-                .child(tile.hover(|s| s.bg(theme::raised())))
+            placed(self.wave.modulator(source)).child(tile.hover(lit_softly))
         }))
     }
 

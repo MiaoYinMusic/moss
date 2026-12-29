@@ -1,1 +1,376 @@
-//! The large picture of the sound.
+//! What moves by itself: all pictures of the window, below its controls. While a note sounds only
+//! this is drawn again. The controls show what is set, and these pictures what is heard.
+
+use super::*;
+use crate::piano_roll::key_name;
+use crate::widgets::editor_paint::rect;
+use gpui::{Background, Path, PathBuilder};
+use moss_project_session::wave_synth::{Modulation, TARGETS, View, Wave, cycle, filtered};
+use std::collections::{HashMap, VecDeque};
+
+/// How many waves the Stage has. Each new one pushes the others back.
+const WAVES: usize = 40;
+/// The points of a wave.
+pub(super) const POINTS: usize = 128;
+/// Of the note that the pictures of still sounds show, C3.
+const HERTZ: f64 = 130.81;
+
+/// A line or a surface of a picture.
+pub(super) type Shape = (Path, Background);
+
+/// The shapes of a picture, until something in it changes.
+#[derive(Default)]
+struct Kept {
+    of: Option<(Rect, Vec<f64>)>,
+    shapes: Vec<Shape>,
+}
+
+pub(in crate::effect_panel) struct Live {
+    /// As set, or as a curve of the song has it.
+    values: BTreeMap<u16, f64>,
+    open: Open,
+    pub(super) modulations: Vec<Modulation>,
+    /// What a note does now. `None` while nothing sounds.
+    pub(super) view: Option<View>,
+    /// The sound as it was in the last pictures, the newest at the end.
+    waves: VecDeque<Vec<f32>>,
+    /// Counts the changes of `waves`.
+    moment: u32,
+    kept: HashMap<Picture, Kept>,
+}
+
+impl Live {
+    pub fn new(values: &BTreeMap<u16, f64>, open: Open, wave: &WaveView) -> Self {
+        let mut live = Self {
+            values: values.clone(),
+            open,
+            modulations: wave.modulations.clone(),
+            view: None,
+            waves: VecDeque::new(),
+            moment: 0,
+            kept: HashMap::new(),
+        };
+        live.rest();
+        live
+    }
+
+    /// The knobs or the page have changed.
+    pub fn follow(
+        &mut self,
+        values: BTreeMap<u16, f64>,
+        open: Open,
+        wave: &WaveView,
+        cx: &mut Context<Self>,
+    ) {
+        let is_same = self.open == open && self.modulations == wave.modulations;
+        if is_same && self.values == values {
+            return;
+        }
+        self.values = values;
+        self.modulations.clone_from(&wave.modulations);
+        if self.open != open {
+            self.kept.clear();
+        }
+        self.open = open;
+        if self.view.is_none() {
+            self.rest();
+        }
+        cx.notify();
+    }
+
+    /// What a note does now, some times in a second.
+    pub fn hear(&mut self, view: Option<View>, cx: &mut Context<Self>) {
+        // The LFOs go on without a note, but nobody hears them.
+        let view = view.filter(|view| view.voices > 0);
+        if view == self.view {
+            return;
+        }
+        self.view = view;
+        match self.view {
+            Some(view) => {
+                self.waves.pop_front();
+                let loud = view.envelopes[0].level;
+                let wave = self.wave(0.);
+                self.waves
+                    .push_back(wave.into_iter().map(|x| x * loud).collect());
+                self.moment += 1;
+            }
+            None => self.rest(),
+        }
+        cx.notify();
+    }
+
+    /// Nothing sounds. Behind the wave as it is set stand those further in its table.
+    fn rest(&mut self) {
+        let last = (WAVES - 1) as f64;
+        let further = |n| 30. * (1. - n as f64 / last);
+        self.waves = (0..WAVES).map(|n| self.wave(further(n))).collect();
+        self.moment += 1;
+    }
+
+    /// Where a knob is heard: as set, or where the newest note moves it.
+    pub(super) fn heard(&self, id: u16) -> f64 {
+        let place = TARGETS.iter().position(|target| *target == id);
+        match (&self.view, place) {
+            (Some(view), Some(place)) => parameter(id).from_unit(view.moved[place].into()),
+            _ => self.set(id),
+        }
+    }
+
+    pub(super) fn set(&self, id: u16) -> f64 {
+        self.values[&id]
+    }
+
+    pub(super) fn is_on(&self, id: u16) -> bool {
+        self.set(id) != 0.
+    }
+
+    /// What an oscillator reads, so much further in its table.
+    pub(super) fn reads(&self, osc: usize, at: impl Fn(u16) -> f64, further: f64) -> Wave {
+        let id = oscillator_id(osc);
+        Wave {
+            table: at(id + 1) as usize,
+            position: (at(id + 2) + further).clamp(0., 100.),
+            pitch: 12. * at(id + 5) + at(id + 6) + 0.01 * at(id + 7),
+        }
+    }
+
+    /// A cycle of all that sounds together, as loud as each part is, through the filter.
+    fn wave(&self, further: f64) -> Vec<f32> {
+        let waves = [0, 1].map(|osc| self.reads(osc, |id| self.heard(id), further));
+        let is_on = [0, 1].map(|osc| self.is_on(oscillator_id(osc)));
+        // The window is one cycle of the first that sounds.
+        let pitch = waves[usize::from(!is_on[0] && is_on[1])].pitch;
+        let has_filter = self.is_on(4200);
+        let (mut dry, mut wet) = (vec![0.; POINTS], vec![0.; POINTS]);
+        let mut add = |cycle: Vec<f32>, semitones: f64, level: f64, switch: u16| {
+            let speed = 2_f64.powf(semitones / 12.);
+            let sum = match has_filter && self.is_on(switch) {
+                true => &mut wet,
+                false => &mut dry,
+            };
+            for (i, sum) in sum.iter_mut().enumerate() {
+                let at = i as f64 * speed;
+                let (from, part) = (at as usize, at.fract() as f32);
+                let [a, b] = [from, from + 1].map(|i| cycle[i % POINTS]);
+                *sum += (a + (b - a) * part) * (level * 0.01) as f32;
+            }
+        };
+        for osc in 0..2 {
+            let id = oscillator_id(osc);
+            if is_on[osc] {
+                let warp = self.set(id + 3) as usize;
+                let wave = cycle(waves[osc], warp, self.heard(id + 4), waves[1 - osc], POINTS);
+                let level = self.heard(id + 15);
+                add(wave, waves[osc].pitch - pitch, level, 4207 + osc as u16);
+            }
+        }
+        if self.is_on(4160) {
+            let octave = 12. * self.set(4162);
+            add(self.sub(), octave - pitch, self.heard(4163), 4209);
+        }
+        if wet.iter().any(|x| *x != 0.) {
+            let [cutoff, resonance] = [4202, 4203].map(|id| self.heard(id));
+            let hertz = HERTZ * 2_f64.powf(pitch / 12.);
+            let kind = self.set(4201) as usize;
+            let through = filtered(&wet, kind, cutoff, resonance, hertz);
+            let mix = (self.heard(4206) * 0.01) as f32;
+            for ((sum, wet), through) in dry.iter_mut().zip(wet).zip(through) {
+                *sum += wet + (through - wet) * mix;
+            }
+        }
+        dry
+    }
+
+    /// Sine, triangle, saw and square are the corners of the first table.
+    pub(super) fn sub(&self) -> Vec<f32> {
+        let wave = Wave {
+            table: 0,
+            position: self.set(4161) * 100. / 3.,
+            pitch: 0.,
+        };
+        cycle(wave, 0, 0., wave, POINTS)
+    }
+
+    /// The colour of what moves a knob most.
+    pub(super) fn color_of(&self, id: u16) -> Hsla {
+        let moves = self.modulations.iter().filter(|m| TARGETS[m.target] == id);
+        let most = moves.max_by(|a, b| a.amount.abs().total_cmp(&b.amount.abs()));
+        most.map_or_else(theme::accent, |m| source_color(m.source))
+    }
+
+    /// Paints what is kept of a picture, and makes it again only if one of the numbers that it
+    /// shows is another one.
+    pub(super) fn keep(
+        &mut self,
+        picture: Picture,
+        b: Rect,
+        of: Vec<f64>,
+        w: &mut Window,
+        make: impl FnOnce(&Self) -> Vec<Shape>,
+    ) {
+        let mut kept = self.kept.remove(&picture).unwrap_or_default();
+        let of = Some((b, of));
+        if kept.of != of {
+            kept.shapes = make(self);
+            kept.of = of;
+        }
+        for (path, color) in &kept.shapes {
+            w.paint_path(path.clone(), *color);
+        }
+        self.kept.insert(picture, kept);
+    }
+
+    fn paint(&mut self, picture: Picture, b: Rect, w: &mut Window, _: &mut App) {
+        match picture {
+            Picture::Stage => {
+                let of = vec![self.moment.into()];
+                self.keep(picture, b, of, w, |live| live.stage(b));
+            }
+        }
+    }
+
+    /// The waves behind each other, each in front of what lies behind it.
+    fn stage(&self, b: Rect) -> Vec<Shape> {
+        let (width, height) = (f32::from(b.size.width), f32::from(b.size.height));
+        let is_large = height > 200.;
+        let (inset, every) = if is_large { (24., 1) } else { (12., 2) };
+        let mut shapes = Vec::new();
+        for (n, wave) in self.waves.iter().enumerate().skip(every - 1).step_by(every) {
+            let near = n as f32 / (WAVES - 1) as f32;
+            let points: Vec<_> = (wave.iter().enumerate())
+                .map(|(i, y)| {
+                    let x = i as f32 / (POINTS - 1) as f32;
+                    // They meet at both ends.
+                    let open = (std::f32::consts::PI * x).sin().max(0.).powf(0.87);
+                    // Loud sounds stay inside.
+                    let y = 0.42 * (near - 0.5) - 0.34 * (1.2 * y).tanh();
+                    b.origin
+                        + point(
+                            px(inset + x * (width - 2. * inset)),
+                            px(height * (0.56 + open * y)),
+                        )
+                })
+                .collect();
+            let ground = [points[POINTS - 1], points[0]].map(|end| point(end.x, b.bottom()));
+            let below = points.iter().copied().chain(ground);
+            shapes.extend(surface(below, theme::lcd().opacity(0.82)));
+            let hue = (155. - 65. * near) / 360.;
+            let color = gpui::hsla(hue, 0.62, 0.42 + 0.28 * near, 0.3 + 0.6 * near);
+            if n + 1 < WAVES {
+                shapes.extend(curve(&points, 0.8 + 0.4 * near, color));
+                continue;
+            }
+            for (wide, strength) in [(10., 0.06), (5., 0.12), (2.8, 0.3)] {
+                shapes.extend(curve(&points, wide, color.opacity(strength)));
+            }
+            shapes.extend(curve(&points, 1.7, gpui::hsla(hue, 0.9, 0.82, 1.)));
+        }
+        shapes
+    }
+
+    /// The keys that sound, and how many notes.
+    fn playing(&self) -> Div {
+        const MOST: usize = 5;
+        let dim = |text| div().text_color(theme::text_dim()).child(text);
+        let keys = self.view.map_or(0, |view| view.keys);
+        let names = (0..128).filter(|key| keys >> key & 1 == 1).map(key_name);
+        let names: Vec<_> = names.collect();
+        let more = names.len().checked_sub(MOST).filter(|more| *more > 0);
+        let mut shown: Vec<_> = names.into_iter().take(MOST).collect();
+        shown.extend(more.map(|more| format!("+{more}")));
+        let voices = self.view.map_or(0, |view| view.voices);
+        // Mono and Legato have one.
+        let all = if self.is_on(4002) {
+            1
+        } else {
+            self.set(4001) as usize
+        };
+        let meter = canvas(
+            |_, _, _| (),
+            move |b: Rect, (), w, _| {
+                for n in 0..all {
+                    let bar = Rect::new(
+                        b.origin + point(px(4. * n as f32), px(0.)),
+                        size(px(2.5), b.size.height),
+                    );
+                    let color = if n < voices {
+                        theme::accent()
+                    } else {
+                        theme::lit()
+                    };
+                    rect(w, bar, color);
+                }
+            },
+        );
+        div()
+            .flex()
+            .justify_end()
+            .items_center()
+            .gap(px(10.))
+            .whitespace_nowrap()
+            .when(!shown.is_empty(), |d| {
+                let keys = div().flex().gap(px(8.)).text_color(theme::accent());
+                let keys = keys.children(shown.into_iter().map(|key| div().child(key)));
+                d.child(dim(t!("Playing"))).child(keys)
+            })
+            .child(meter.w(px(4. * all as f32)).h(px(10.)))
+            .child(dim(t!("Voices")))
+            .child(t!("{current} of {all}", current = voices, all))
+    }
+}
+
+/// A smooth line through these points.
+pub(super) fn curve(points: &[Pos], width: f32, color: impl Into<Background>) -> Option<Shape> {
+    let (first, rest) = points.split_first()?;
+    let mut line = PathBuilder::stroke(px(width));
+    line.move_to(*first);
+    for pair in rest.windows(2) {
+        line.curve_to((pair[0] + pair[1]) * 0.5, pair[0]);
+    }
+    line.line_to(*points.last()?);
+    Some((line.build().ok()?, color.into()))
+}
+
+pub(super) fn surface(
+    points: impl IntoIterator<Item = Pos>,
+    color: impl Into<Background>,
+) -> Option<Shape> {
+    let mut points = points.into_iter();
+    let mut line = PathBuilder::fill();
+    line.move_to(points.next()?);
+    points.for_each(|point| line.line_to(point));
+    line.close();
+    Some((line.build().ok()?, color.into()))
+}
+
+impl Render for Live {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let live = cx.entity();
+        let pictures = self.open.pictures().into_iter().map(|(picture, frame)| {
+            let live = live.clone();
+            let canvas = canvas(
+                |_, _, _| (),
+                move |b, (), w, cx| live.update(cx, |live, cx| live.paint(picture, b, w, cx)),
+            );
+            let frame = placed(frame).rounded(px(6.)).bg(theme::lcd());
+            frame.child(canvas.size_full())
+        });
+        let pictures: Vec<_> = pictures.collect();
+        let cards = self.open.cards().into_iter();
+        let cards = cards.map(|frame| placed(frame).rounded(px(7.)).bg(theme::card()));
+        let playing = self.open.playing().map(|frame| {
+            let line = self.playing().size_full();
+            placed(frame).child(line)
+        });
+        div()
+            .size_full()
+            .relative()
+            .text_size(px(12.))
+            .text_color(theme::text())
+            .line_height(px(16.))
+            .children(cards)
+            .children(pictures)
+            .children(playing)
+    }
+}

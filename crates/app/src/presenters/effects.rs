@@ -4,9 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use gpui::{App, AppContext, Entity};
 use moss_project_model::{Automated, SAMPLE_RATE, SlotId};
+use moss_project_session::wave_synth::modulations;
 use moss_project_session::{Changed, Session, SessionError};
 
-use crate::effect_panel::{Face, PanelData, PanelEvent, Panels, ZoneView};
+use crate::effect_panel::{Face, PanelData, PanelEvent, Panels, WaveView, ZoneView};
 
 /// How much of the sound a spectrum is made of.
 const FRAMES: usize = 4096;
@@ -74,6 +75,7 @@ impl Effects {
                     );
                 }
                 panels.set_meters(slot.raw(), meters, cx);
+                panels.set_wave(slot.raw(), session.instrument_shown(slot), cx);
                 if frames == FRAMES {
                     panels.set_sound(slot.raw(), sound, SAMPLE_RATE, cx);
                 }
@@ -122,6 +124,10 @@ impl Effects {
                     });
                     let knobs: Vec<_> = parameters.map(|it| (it.id, it.default)).collect();
                     session.turn_by_hand(slot, &knobs, true)
+                }
+                PanelEvent::NameMacro { slot, n, name } => {
+                    let slot = SlotId::from_raw(*slot);
+                    Ok(session.edit(|e| e.name_macro(slot, *n, name)).map(drop)?)
                 }
                 PanelEvent::Bypass { slot, bypassed } => {
                     session.bypass_plugin(SlotId::from_raw(*slot), *bypassed)
@@ -188,6 +194,10 @@ fn panel(session: &Session, slot: SlotId) -> Option<PanelData> {
         bypassed: found.bypassed,
         values: values(session, slot),
         automated,
+        wave: WaveView {
+            macros: found.macro_names.clone(),
+            modulations: modulations(project, slot),
+        },
     })
 }
 

@@ -15,6 +15,7 @@ fn data(effect: Effect) -> PanelData {
         bypassed: false,
         values: BTreeMap::new(),
         automated: BTreeSet::new(),
+        wave: WaveView::default(),
     }
 }
 

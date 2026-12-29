@@ -3,7 +3,10 @@
 use super::*;
 use crate::application::WINDOW;
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
+use moss_project_session::wave_synth::{Passing, Stage};
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 const SLOT: u128 = 7;
 
@@ -17,6 +20,7 @@ fn data() -> PanelData {
         bypassed: false,
         values: BTreeMap::new(),
         automated: BTreeSet::new(),
+        wave: WaveView::default(),
     }
 }
 
@@ -118,4 +122,89 @@ fn every_knob_is_on_some_page(cx: &mut TestAppContext) {
     missing.retain(|id| !(4400..4800).contains(id) || id % 100 < 10);
     missing.retain(|id| *id < 6000);
     assert_eq!(missing, BTreeSet::new());
+}
+
+/// What a note does that has just begun.
+fn view(moved: &[(u16, f32)]) -> View {
+    let passing = Passing {
+        stage: Stage::Decay,
+        way: 0.4,
+        level: 0.8,
+    };
+    let mut places = TARGETS.map(|id| {
+        let knob = parameter(id);
+        knob.to_unit(knob.default) as f32
+    });
+    for (id, place) in moved {
+        places[TARGETS.iter().position(|target| target == id).unwrap()] = *place;
+    }
+    View {
+        moved: places,
+        envelopes: [passing; 3],
+        lfos: [0.25; 4],
+        voices: 1,
+        keys: 1 << 60,
+    }
+}
+
+/// Counts how often the controls and the pictures are drawn again.
+struct Drawn([Rc<Cell<usize>>; 2]);
+
+impl Drawn {
+    fn new(layer: &Entity<Panels>, cx: &mut VisualTestContext) -> Self {
+        let counts = [0, 1].map(|_| Rc::<Cell<usize>>::default());
+        let [controls, pictures] = counts.clone();
+        layer.update(cx, |layer, cx| {
+            let panel = &layer.get(SLOT).unwrap().panel;
+            let live = panel.read(cx).live.clone().unwrap();
+            let count = |of: Rc<Cell<usize>>| move || of.set(of.get() + 1);
+            let (controls, pictures) = (count(controls), count(pictures));
+            cx.observe(&panel.clone(), move |_, _, _| controls())
+                .detach();
+            cx.observe(&live, move |_, _, _| pictures()).detach();
+        });
+        Self(counts)
+    }
+
+    fn take(&self) -> [usize; 2] {
+        self.0.each_ref().map(|count| count.take())
+    }
+}
+
+fn hear(layer: &Entity<Panels>, view: Option<View>, cx: &mut VisualTestContext) {
+    layer.update(cx, |layer, cx| layer.set_wave(SLOT, view, cx));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_stage_repaints_alone(cx: &mut TestAppContext) {
+    let (layer, cx) = setup(cx);
+    let drawn = Drawn::new(&layer, cx);
+    for place in [0.2, 0.3, 0.3, 0.4] {
+        hear(&layer, Some(view(&[(4102, place)])), cx);
+    }
+    // The same twice is one picture.
+    assert_eq!(drawn.take(), [0, 3]);
+}
+
+#[gpui::test]
+fn silence_draws_nothing(cx: &mut TestAppContext) {
+    let (layer, cx) = setup(cx);
+    let drawn = Drawn::new(&layer, cx);
+    hear(&layer, None, cx);
+    assert_eq!(drawn.take(), [0, 0]);
+    hear(&layer, Some(view(&[])), cx);
+    // The LFOs go on behind the last note, but no voice sounds.
+    for phase in [0.3, 0.4, 0.5] {
+        let silent = View {
+            voices: 0,
+            keys: 0,
+            lfos: [phase; 4],
+            ..view(&[])
+        };
+        hear(&layer, Some(silent), cx);
+    }
+    hear(&layer, None, cx);
+    // One picture of the note, and one of the end.
+    assert_eq!(drawn.take(), [0, 2]);
 }
