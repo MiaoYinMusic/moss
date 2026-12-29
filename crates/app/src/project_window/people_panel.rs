@@ -290,7 +290,7 @@ impl Transfer {
 
 /// The same choice as in the control bar.
 fn halves(together: &Together, window: &mut Window, cx: &mut Context<PeoplePanel>) -> Div {
-    let light = together.light(window, cx);
+    let light = together.light(None, window, cx);
     let halves = [false, true].map(|on| {
         let tip = together::tip(cx.entity(), on, |panel| panel.data.together.as_ref());
         let choose = cx.listener(move |_, _, _, cx| cx.emit(PeopleEvent::SetTogether(on)));

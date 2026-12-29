@@ -252,20 +252,31 @@ impl Together {
         })
     }
 
+    /// A number is in the place of the faces.
+    fn has_number(&self, shows: Option<Shows>) -> bool {
+        shows == Some(Shows::Number) && self.others.len() > 1
+    }
+
     /// Where the light is in this frame. Only a choice moves it, mine or that of somebody else.
-    pub fn light(&self, window: &mut Window, cx: &mut App) -> Light {
+    pub fn light(&self, shows: Option<Shows>, window: &mut Window, cx: &mut App) -> Light {
         let has_company = !self.parted().0.is_empty();
         let has_ring = has_company && !self.is_on();
-        let mut glide = |id: ElementId, is_on| widgets::glide(id, is_on, window, cx);
-        let way = glide("light-way".into(), self.is_on());
-        let green = glide("light-green".into(), self.is_with_others());
-        let ring = glide("light-ring".into(), has_ring);
-        let number = glide("light-number".into(), has_company);
-        let people = self.others.iter().take(FACES);
-        let faces = people.map(|it| glide(it.face_id(), it.together)).collect();
-        let fades = cx.reduce_motion();
+        let has_people = !matches!(shows, None | Some(Shows::Halves));
+        let has_number = self.has_number(shows);
+        let mut glide = |is_seen, id: ElementId, is_on| {
+            // What is not drawn here must not ask for frames.
+            widgets::glide_if(is_seen, id, is_on, window, cx)
+        };
+        let way = glide(true, "light-way".into(), self.is_on());
+        let green = glide(true, "light-green".into(), self.is_with_others());
         // When nobody is left in it, it is gone at once.
-        let ring = if has_company { ring } else { 0.0 };
+        let ring = glide(has_people && has_company, "light-ring".into(), has_ring);
+        let number = glide(has_number, "light-number".into(), has_company);
+        let people = self.others.iter().take(FACES);
+        let has_faces = has_people && !has_number;
+        let faces = people.map(|it| glide(has_faces, it.face_id(), it.together));
+        let faces = faces.collect();
+        let fades = cx.reduce_motion();
         Light {
             way,
             green,
@@ -422,7 +433,7 @@ impl Together {
             .items_center();
         let count = self.others.len();
         let in_ring = self.parted().0.len();
-        let (badges, bright, in_ring) = match shows == Shows::Number && count > 1 {
+        let (badges, bright, in_ring) = match self.has_number(Some(shows)) {
             true => {
                 let count = if in_ring > 0 { in_ring } else { count };
                 (vec![number(count)], &[light.number][..], in_ring.min(1))

@@ -25,6 +25,18 @@ struct Glide {
 ///
 /// With Reduce Motion, too: whoever draws it then changes a colour and no place.
 pub fn glide(id: impl Into<ElementId>, is_on: bool, window: &mut Window, cx: &mut App) -> f32 {
+    glide_if(true, id, is_on, window, cx)
+}
+
+/// [`glide`] for something that is not always there. While `is_seen` is false, it is at its goal
+/// and asks for no frames, in which nothing would change.
+pub fn glide_if(
+    is_seen: bool,
+    id: impl Into<ElementId>,
+    is_on: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> f32 {
     let goal = f32::from(u8::from(is_on));
     let at_goal = SpringState {
         position: goal,
@@ -36,7 +48,7 @@ pub fn glide(id: impl Into<ElementId>, is_on: bool, window: &mut Window, cx: &mu
         goal,
         at: now,
     });
-    let is_still = cx.has_global::<Still>();
+    let is_still = !is_seen || cx.has_global::<Still>();
     let spring = glide.update(cx, |glide, _| {
         // The goal was the old one until now.
         let time = now.duration_since(glide.at).as_secs_f32();

@@ -340,7 +340,7 @@ impl ProjectWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let light = together.light(window, cx);
+        let light = together.light(Some(shows), window, cx);
         let halves = [false, true].map(|on| {
             let tip = together::tip(cx.entity(), on, |window| window.people.together());
             let choose = cx.listener(move |this, _, _, cx| this.play_together(on, cx));
