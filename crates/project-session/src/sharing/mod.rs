@@ -1512,10 +1512,11 @@ impl Sharing {
             return;
         }
         let client = connected(&self.client, &self.state);
-        let somebody_plays = self.people.somebody_follows(core.editor.alternative());
-        let room_plays = client.is_some_and(|client| self.room.plays(client, somebody_plays));
+        let others_play = self.others_play(core);
+        let room_plays = (client.zip(others_play))
+            .is_some_and(|(client, others_play)| self.room.plays(client, others_play));
         let starts_nobody = room_plays || self.people.nobody_else_is_there();
-        if core.transport.playing && !starts_nobody {
+        if core.transport.playing && (others_play.is_none() || !starts_nobody) {
             return;
         }
         self.room.after_recording = AfterRecording::StaysOut;
