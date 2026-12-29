@@ -196,14 +196,18 @@ fn advance_audio(step: Duration, cx: &mut App) {
 /// Moves a hidden window on after so much real time: its song, its timers and its picture,
 /// which was drawn `unseen` ago. TestPlatform has a manual clock and no display link.
 ///
-/// It comes no further than to the next picture. On a slow computer the window is slow as
-/// a whole. If it caught up, a late turn would have more to do than the one before it, end
-/// later still, and so on.
+/// The song and the timers go from frame to frame together. A slow computer drops pictures,
+/// but no more than three in a row, and is slow as a whole beyond that. If it caught up, a late
+/// turn would have more to do than the one before it, end later still, and so on.
 fn turn(cx: &mut HeadlessAppContext, passed: Duration, unseen: &mut Duration) {
-    let step = passed.min(FRAME);
-    cx.update(|cx| advance_audio(step, cx));
-    cx.advance_clock(step);
-    *unseen += step;
+    let mut left = passed.min(4 * FRAME);
+    while !left.is_zero() {
+        let step = left.min(FRAME);
+        cx.update(|cx| advance_audio(step, cx));
+        cx.advance_clock(step);
+        left -= step;
+        *unseen += step;
+    }
     if *unseen >= FRAME {
         *unseen = Duration::ZERO;
         let handles = cx.update(|cx| cx.windows());
