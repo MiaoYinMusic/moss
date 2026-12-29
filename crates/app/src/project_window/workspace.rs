@@ -623,13 +623,15 @@ impl Workspace {
 
     /// The record button and the key R.
     pub fn record(&mut self, cx: &mut Context<Self>) {
-        if !self.session().transport().recording {
-            self.session_mut().end_audition();
-            self.before_recording = self.playhead() as Ticks;
+        if self.session().transport().recording {
+            // Whatever is selected by now. This needs no microphone.
+            self.change(cx, Session::record);
+            return;
         }
+        self.session_mut().end_audition();
+        self.before_recording = self.playhead() as Ticks;
         let selected = (self.selection.track).and_then(|id| self.project().track(id));
-        let is_free = !self.has_armed_track() && !self.session().transport().recording;
-        if is_free
+        if !self.has_armed_track()
             && selected.is_some_and(|track| {
                 !track.kind.has_clips()
                     && self.project().stack_kind(track.id)
@@ -657,6 +659,10 @@ impl Workspace {
         track: TrackId,
     ) -> impl FnOnce(&mut Self, &mut Context<Self>) + use<> {
         move |this, cx| {
+            // One can click again while macOS asks, and Record is a switch.
+            if this.session().transport().recording {
+                return;
+            }
             this.session_mut().arm_track(track, true);
             this.armed_by_key = Some(track);
             this.change(cx, Session::record);
@@ -1329,7 +1335,6 @@ fn late_permission_does_not_rejoin_a_call(cx: &mut gpui::TestAppContext) {
 
 /// Nothing in the window has changed while macOS asks, so one clicks again.
 #[gpui::test]
-#[ignore = "fails until the repair"]
 fn late_permission_does_not_end_a_recording(cx: &mut gpui::TestAppContext) {
     use crate::presenters::support::Rig;
     use gpui::AppContext;
@@ -1352,10 +1357,8 @@ fn late_permission_does_not_end_a_recording(cx: &mut gpui::TestAppContext) {
     });
 }
 
-/// To end a recording needs no microphone. Where macOS has refused it, this click only says so,
-/// and the recording goes on.
+/// Another track can be selected by then. To end a recording needs no microphone either.
 #[gpui::test]
-#[ignore = "fails until the repair"]
 fn the_click_that_ends_a_recording_arms_no_track(cx: &mut gpui::TestAppContext) {
     use crate::presenters::support::{Rig, instrument};
     use gpui::AppContext;
