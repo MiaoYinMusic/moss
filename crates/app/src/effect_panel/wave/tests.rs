@@ -172,7 +172,7 @@ impl Drawn {
 }
 
 fn hear(layer: &Entity<Panels>, view: Option<View>, cx: &mut VisualTestContext) {
-    layer.update(cx, |layer, cx| layer.set_wave(SLOT, view, cx));
+    layer.update(cx, |layer, cx| layer.set_waves(|_| view, cx));
     cx.run_until_parked();
 }
 
@@ -207,4 +207,28 @@ fn silence_draws_nothing(cx: &mut TestAppContext) {
     hear(&layer, None, cx);
     // One picture of the note, and one of the end.
     assert_eq!(drawn.take(), [0, 2]);
+}
+
+/// Each picture of a Stage takes some milliseconds.
+#[gpui::test]
+fn ten_open_windows_move_in_turn(cx: &mut TestAppContext) {
+    let (layer, cx) = setup(cx);
+    let counts = [0; 10].map(|_| Rc::<Cell<usize>>::default());
+    layer.update(cx, |layer, cx| {
+        for (slot, count) in counts.iter().enumerate() {
+            let slot = 100 + slot as u128;
+            layer.open(PanelData { slot, ..data() }, cx);
+            let live = layer.get(slot).unwrap().panel.read(cx).live.clone();
+            let count = count.clone();
+            let add = move |_: &mut Panels, _, _: &mut Context<Panels>| count.set(count.get() + 1);
+            cx.observe(&live.unwrap(), add).detach();
+        }
+    });
+    for n in 0..20 {
+        hear(&layer, Some(view(&[(4102, n as f32 * 0.04)])), cx);
+        let moved: usize = counts.iter().map(|count| count.get()).sum();
+        assert!(moved <= 2 * (n + 1), "{moved} in {n}");
+    }
+    let [behind @ .., front] = counts.map(|count| count.get());
+    assert_eq!((front, behind), (20, [2; 9]));
 }

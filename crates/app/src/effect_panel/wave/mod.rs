@@ -1,6 +1,8 @@
 //! The window of the Wave Synth: a page for the whole sound, one for each part of it, and what
 //! belongs to all of them.
 
+#[cfg(all(feature = "offscreen", feature = "capture"))]
+mod bench;
 mod envelope;
 mod filter;
 mod lfo;
@@ -17,6 +19,8 @@ use super::*;
 use crate::presenters::wave_synth::knob_title;
 use crate::widgets::icons::{Icon, icon};
 use crate::widgets::words::{self, Text};
+#[cfg(all(feature = "offscreen", feature = "capture"))]
+pub(crate) use bench::measure;
 use gpui::{FontWeight, Stateful};
 use moss_effects::{Kind, Unit};
 use moss_project_session::wave_synth::{Modulation, SOURCES, TARGETS, View};

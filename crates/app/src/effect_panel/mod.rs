@@ -7,6 +7,8 @@ mod instrument;
 mod preview;
 pub use preview::SamplePreview;
 pub use wave::WaveView;
+#[cfg(all(feature = "offscreen", feature = "capture"))]
+pub(crate) use wave::measure as measure_wave_synth;
 mod midi;
 use instrument::Selection;
 use moss_project_model::MidiEffect;
@@ -175,6 +177,8 @@ pub struct Panels {
     held_keys: u128,
     // Back to front. The empty part of the layer has no hitbox.
     stack: Vec<Floating>,
+    /// Counts the pictures of [`Self::set_waves`].
+    turn: usize,
     moving: Option<(u128, Pos)>,
     /// What was open in the windows of Wave Synths that are closed.
     left: BTreeMap<u128, wave::Open>,
@@ -376,15 +380,22 @@ impl Panels {
         }
     }
 
-    /// What a note of a Wave Synth does now.
-    pub fn set_wave(
+    /// What the notes of the open Wave Synths do now. The window in front moves in each picture,
+    /// and of those behind it one after the other: ten at once would take longer than a frame.
+    pub fn set_waves(
         &mut self,
-        slot: u128,
-        view: Option<moss_project_session::wave_synth::View>,
+        view: impl Fn(u128) -> Option<moss_project_session::wave_synth::View>,
         cx: &mut App,
     ) {
-        if let Some(f) = self.get(slot) {
-            f.panel.update(cx, |p, cx| p.hear(view, cx));
+        let is_wave = |f: &&Floating| f.panel.read(cx).live.is_some();
+        let mut waves: Vec<_> = self.stack.iter().filter(is_wave).collect();
+        let front = waves.pop();
+        self.turn = self.turn.wrapping_add(1);
+        let behind = waves.get(self.turn % waves.len().max(1)).copied();
+        let moving = [front, behind].into_iter().flatten();
+        let moving: Vec<_> = moving.map(|f| (f.slot, f.panel.clone())).collect();
+        for (slot, panel) in moving {
+            panel.update(cx, |p, cx| p.hear(view(slot), cx));
         }
     }
 

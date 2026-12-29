@@ -130,6 +130,10 @@ fn main() -> ExitCode {
         if show.starts_with("effect-") {
             return effect_panel::capture(&show, &args);
         }
+        #[cfg(feature = "offscreen")]
+        if show == "wave-synth" {
+            return effect_panel::measure_wave_synth();
+        }
         if show == "controls" {
             return widgets::capture_controls(&args);
         }

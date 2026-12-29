@@ -75,12 +75,14 @@ impl Effects {
                     );
                 }
                 panels.set_meters(slot.raw(), meters, cx);
-                panels.set_wave(slot.raw(), session.instrument_shown(slot), cx);
                 if frames == FRAMES {
                     panels.set_sound(slot.raw(), sound, SAMPLE_RATE, cx);
                 }
             });
         }
+        self.panels.update(cx, |panels, cx| {
+            panels.set_waves(|slot| session.instrument_shown(SlotId::from_raw(slot)), cx);
+        });
     }
 
     /// What somebody does in a panel.
