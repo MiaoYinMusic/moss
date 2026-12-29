@@ -38,6 +38,9 @@ msgstr "1/4 三连音"
 msgid "1/8 Triplet"
 msgstr "1/8 三连音"
 
+msgid "2 Bars"
+msgstr "2 小节"
+
 msgid "24-bit"
 msgstr "24 位"
 
@@ -51,11 +54,17 @@ msgctxt "what"
 msgid "32-bit processing"
 msgstr "32 位处理"
 
+msgid "4 Bars"
+msgstr "4 小节"
+
 msgid "48 kHz stereo WAV. Existing names get a number."
 msgstr "48 kHz 立体声 WAV。重名的文件会加上编号。"
 
 msgid "48 kHz, stereo. The level stays as it is, and the tail after the end is kept."
 msgstr "48 kHz，立体声。电平保持不变，并保留结束位置之后的尾音。"
+
+msgid "8 Bars"
+msgstr "8 小节"
 
 msgid "A change of somebody else is damaged, so this copy gets nothing more from the others. Whoever has the complete project can choose Save As, and share the new copy."
 msgstr "其他人的一项更改已损坏，所以这个副本不会再收到其他人的内容。请让有完整项目的人选取“保存为…”，然后共享新的副本。"
@@ -271,6 +280,12 @@ msgstr "要允许这个智能体从这个路径添加插件吗？它以后添加
 msgid "Alone"
 msgstr "单独"
 
+msgid "Alternate 1/16"
+msgstr "交替 1/16"
+
+msgid "Alternate 1/8"
+msgstr "交替 1/8"
+
 msgid "Alternative Menu"
 msgstr "备选菜单"
 
@@ -363,6 +378,9 @@ msgstr "编配"
 
 msgid "As Played"
 msgstr "按演奏"
+
+msgid "As Set"
+msgstr "按设定"
 
 msgctxt "preset"
 msgid "Ascending"
@@ -707,6 +725,10 @@ msgstr "采集为录音"
 msgid "Catch"
 msgstr "跟随"
 
+msgctxt "arpeggiator"
+msgid "Catch"
+msgstr "容许迟到"
+
 msgid "Catch Playhead Position"
 msgstr "跟随播放头位置"
 
@@ -715,6 +737,12 @@ msgstr "类别"
 
 msgid "Ceiling"
 msgstr "上限"
+
+msgid "Center"
+msgstr "中心"
+
+msgid "Chance"
+msgstr "几率"
 
 msgid "Change"
 msgstr "更改"
@@ -1095,8 +1123,15 @@ msgstr "点按波形来拆分"
 msgid "Close"
 msgstr "关闭"
 
+msgctxt "voicing"
+msgid "Close"
+msgstr "密集"
+
 msgid "Close Project"
 msgstr "关闭项目"
+
+msgid "Close and Bass"
+msgstr "密集加低音"
 
 msgid "Close anyway?"
 msgstr "仍要关闭吗？"
@@ -1391,6 +1426,9 @@ msgstr "交叉渐变"
 
 msgid "Current"
 msgstr "当前"
+
+msgid "Curve"
+msgstr "曲线"
 
 msgid "Custom"
 msgstr "自定义"
@@ -2256,12 +2294,18 @@ msgstr "组…"
 msgid "Guitar"
 msgstr "吉他"
 
+msgid "Half-Whole"
+msgstr "半全减音阶"
+
 msgid "Hall"
 msgstr "礼堂"
 
 msgctxt "label"
 msgid "Hand Over {name}"
 msgstr "移交 {name}"
+
+msgid "Harmonic Minor"
+msgstr "和声小调"
 
 msgid "Hear the call"
 msgstr "收听通话"
@@ -2285,8 +2329,14 @@ msgstr "最高"
 msgid "High Cut"
 msgstr "高音截频"
 
+msgid "High Key"
+msgstr "最高键"
+
 msgid "High Pass"
 msgstr "高通"
+
+msgid "High Pedal"
+msgstr "高音持续"
 
 msgid "High Shelf"
 msgstr "高频搁架"
@@ -2294,8 +2344,17 @@ msgstr "高频搁架"
 msgid "High Tom"
 msgstr "高音嗵嗵鼓"
 
+msgid "High to Low"
+msgstr "从高到低"
+
+msgid "Hirajoshi"
+msgstr "平调子"
+
 msgid "History"
 msgstr "历史记录"
+
+msgid "Hits"
+msgstr "连击"
 
 msgid "Hold"
 msgstr "保持"
@@ -2315,6 +2374,15 @@ msgstr "如何设置共享服务器"
 
 msgid "Hr"
 msgstr "时"
+
+msgid "Human Timing"
+msgstr "人性化时间"
+
+msgid "Human Velocity"
+msgstr "人性化力度"
+
+msgid "Hungarian Minor"
+msgstr "匈牙利小调"
 
 msgid "Hysteresis"
 msgstr "迟滞"
@@ -2374,6 +2442,9 @@ msgstr "{key}，比主版本 {changes}"
 
 msgid "In {name}"
 msgstr "在“{name}”中"
+
+msgid "In-sen"
+msgstr "阴旋"
 
 msgid "Include Audio Tail"
 msgstr "包括音频尾音"
@@ -2705,6 +2776,9 @@ msgstr "稍后"
 msgid "Leading · {who}"
 msgstr "上次播放操作：{who}"
 
+msgid "Leapfrog"
+msgstr "蛙跳"
+
 msgid "Learn Key"
 msgstr "学习按键"
 
@@ -2717,6 +2791,9 @@ msgstr "离开"
 
 msgid "Leave Automation"
 msgstr "保留自动化"
+
+msgid "Leave Out"
+msgstr "略去"
 
 msgid "Leave Shared Project?"
 msgstr "要离开共享项目吗？"
@@ -2737,6 +2814,9 @@ msgstr "离开…"
 msgctxt "key"
 msgid "Left"
 msgstr "←"
+
+msgid "Legato"
+msgstr "连奏"
 
 msgid "Length"
 msgstr "长度"
@@ -2814,6 +2894,9 @@ msgstr "由 {who} 锁定"
 msgid "Locked by {who} · {title}"
 msgstr "由 {who} 锁定 · {title}"
 
+msgid "Locrian"
+msgstr "洛克里亚调式"
+
 msgid "Loop"
 msgstr "循环"
 
@@ -2838,14 +2921,29 @@ msgstr "最低"
 msgid "Low Cut"
 msgstr "低音截频"
 
+msgid "Low Key"
+msgstr "最低键"
+
 msgid "Low Pass"
 msgstr "低通"
+
+msgid "Low Pedal"
+msgstr "低音持续"
 
 msgid "Low Shelf"
 msgstr "低频搁架"
 
 msgid "Low Tom"
 msgstr "低音嗵嗵鼓"
+
+msgid "Low to High"
+msgstr "从低到高"
+
+msgid "Lowest Note"
+msgstr "最低音"
+
+msgid "Lydian"
+msgstr "里第亚调式"
 
 msgid "MIDI"
 msgstr "MIDI"
@@ -2891,6 +2989,9 @@ msgstr "大调"
 msgctxt "preset"
 msgid "Major"
 msgstr "大三和弦"
+
+msgid "Major Blues"
+msgstr "大调布鲁斯"
 
 msgid "Major Pentatonic"
 msgstr "大调五声音阶"
@@ -2964,6 +3065,9 @@ msgstr "测量已取消。"
 msgid "Media file error: {error}"
 msgstr "媒体文件出错：{error}"
 
+msgid "Melodic Minor"
+msgstr "旋律小调"
+
 msgid "Members"
 msgstr "成员"
 
@@ -3009,6 +3113,9 @@ msgstr "小调"
 msgctxt "preset"
 msgid "Minor"
 msgstr "小三和弦"
+
+msgid "Minor Blues"
+msgstr "小调布鲁斯"
 
 msgctxt "preset"
 msgid "Minor Ninth"
@@ -3083,6 +3190,9 @@ msgstr "单声道"
 
 msgid "More"
 msgstr "更多"
+
+msgid "More Scales"
+msgstr "更多音阶"
 
 msgid "More Tracks"
 msgstr "增加轨道"
@@ -4035,6 +4145,10 @@ msgctxt "alternatives"
 msgid "Open"
 msgstr "已打开"
 
+msgctxt "voicing"
+msgid "Open"
+msgstr "开放"
+
 msgctxt "preset"
 msgid "Open Fifth"
 msgstr "空五度"
@@ -4056,6 +4170,9 @@ msgstr "请打开 Moss 配置文件夹，再更改共享设置。"
 
 msgid "Open a project to test the microphone."
 msgstr "请打开一个项目来测试麦克风。"
+
+msgid "Open and Bass"
+msgstr "开放加低音"
 
 msgid "Open in Audio Editor"
 msgstr "在音频编辑器中打开"
@@ -4130,6 +4247,12 @@ msgstr "输出增益"
 msgid "Output {n}"
 msgstr "输出 {n}"
 
+msgid "Outside In"
+msgstr "由外向内"
+
+msgid "Outside Notes"
+msgstr "音阶外的音"
+
 msgid "Overlap"
 msgstr "重叠"
 
@@ -4141,6 +4264,45 @@ msgstr "重叠 MIDI 录音"
 
 msgid "Overload Protection Only"
 msgstr "仅过载保护"
+
+msgid "Own A"
+msgstr "自定 A"
+
+msgid "Own A♭"
+msgstr "自定 A♭"
+
+msgid "Own B"
+msgstr "自定 B"
+
+msgid "Own B♭"
+msgstr "自定 B♭"
+
+msgid "Own C"
+msgstr "自定 C"
+
+msgid "Own C♯"
+msgstr "自定 C♯"
+
+msgid "Own D"
+msgstr "自定 D"
+
+msgid "Own E"
+msgstr "自定 E"
+
+msgid "Own E♭"
+msgstr "自定 E♭"
+
+msgid "Own F"
+msgstr "自定 F"
+
+msgid "Own F♯"
+msgstr "自定 F♯"
+
+msgid "Own G"
+msgstr "自定 G"
+
+msgid "Own Notes"
+msgstr "自定音"
 
 msgid "Pack Take Folder"
 msgstr "打包分段文件夹"
@@ -4244,6 +4406,12 @@ msgstr "没有权限（错误 {n}）"
 msgid "Permission denied. Check the file's sharing and permissions."
 msgstr "没有权限。请检查文件的“共享与权限”。"
 
+msgid "Phrygian"
+msgstr "弗里几亚调式"
+
+msgid "Phrygian Dominant"
+msgstr "弗里几亚属音阶"
+
 msgid "Piano"
 msgstr "钢琴"
 
@@ -4271,6 +4439,9 @@ msgstr "音高修正"
 
 msgid "Pitch Shift"
 msgstr "变调"
+
+msgid "Pitch Steps"
+msgstr "音高步数"
 
 msgid "Pitch and velocity changes add up with each repeat."
 msgstr "每次重复都会累加音高和力度的变化。"
@@ -4773,6 +4944,9 @@ msgstr "请重新打开 Moss，以便找到它的路径。"
 msgid "Reopen Moss to update recent projects."
 msgstr "重新打开 Moss 后才能更新最近使用的项目列表。"
 
+msgid "Repeat Every"
+msgstr "重复周期"
+
 msgid "Repeat Notes"
 msgstr "重复音符"
 
@@ -4847,8 +5021,15 @@ msgstr "调整 {n} 个音符的长度"
 msgid "Resonance"
 msgstr "共振"
 
+msgid "Rest"
+msgstr "休止"
+
 msgid "Restart"
 msgstr "重启"
+
+msgctxt "arpeggiator"
+msgid "Restart"
+msgstr "重新开始"
 
 msgid "Restart Now"
 msgstr "立即重启 Moss"
@@ -4982,6 +5163,9 @@ msgstr "缩放"
 
 msgid "Scale Quantize"
 msgstr "音阶量化"
+
+msgid "Scale Steps"
+msgstr "音级"
 
 msgid "Scan Again"
 msgstr "重新扫描"
@@ -5357,6 +5541,12 @@ msgctxt "preset"
 msgid "Shuffle"
 msgstr "摇摆"
 
+msgid "Shuffled"
+msgstr "打乱"
+
+msgid "Shuffled Once"
+msgstr "打乱一次"
+
 msgid "Side Chain"
 msgstr "侧链"
 
@@ -5509,6 +5699,9 @@ msgstr "有人在用旧版本的 Moss。使用新功能前，请让对方先更�
 msgid "Song"
 msgstr "整首歌曲"
 
+msgid "Song Key"
+msgstr "歌曲调"
+
 msgid "Sostenuto pedal down ({value})"
 msgstr "踩下持音踏板（{value}）"
 
@@ -5530,6 +5723,9 @@ msgstr "空间"
 msgctxt "key"
 msgid "Space"
 msgstr "空格键"
+
+msgid "Spacing"
+msgstr "间距"
 
 msgid "Spatial"
 msgstr "空间"
@@ -5578,6 +5774,12 @@ msgstr "保持离线"
 
 msgid "Stay alone after this recording"
 msgstr "录完后继续单独听"
+
+msgid "Step"
+msgstr "步进"
+
+msgid "Steps"
+msgstr "步数"
 
 msgid "Stereo"
 msgstr "立体声"
@@ -5642,6 +5844,10 @@ msgstr "存到此键"
 msgid "Straight"
 msgstr "直线"
 
+msgctxt "arpeggiator"
+msgid "Straight"
+msgstr "原样"
+
 msgid "Stretch"
 msgstr "伸展"
 
@@ -5651,6 +5857,12 @@ msgstr "伸展片段"
 msgctxt "job"
 msgid "Stretched Audio"
 msgstr "伸展后的音频"
+
+msgid "Strum"
+msgstr "扫弦"
+
+msgid "Strum Direction"
+msgstr "扫弦方向"
 
 msgctxt "preset"
 msgid "Studio"
@@ -6259,6 +6471,9 @@ msgstr "无法打开窗口。{error}"
 msgid "The window could not be remembered"
 msgstr "无法记住窗口的状态"
 
+msgid "There and Back"
+msgstr "往返"
+
 msgid "There are more than 92 slices. Split the region and try again."
 msgstr "切片超过 92 个。请拆分片段，然后再试一次。"
 
@@ -6559,6 +6774,9 @@ msgstr "通过服务器的入口连接。传输大文件可能需要更长时间
 msgid "Tick"
 msgstr "音位"
 
+msgid "Tie"
+msgstr "延音"
+
 msgid "Tight Snare"
 msgstr "紧实小军鼓"
 
@@ -6739,6 +6957,9 @@ msgstr "要冻结“{name}”，请关闭它的录音启用。"
 msgid "Turn off Reverse on this track before enabling Flex."
 msgstr "请先关闭这个轨道上的“倒转”，再打开 Flex。"
 
+msgid "Twice"
+msgstr "各两次"
+
 msgid "Type"
 msgstr "类型"
 
@@ -6894,6 +7115,9 @@ msgstr "“Plug-ins”必须是一个真正的文件夹。"
 msgid "Use your computer keyboard ({key})."
 msgstr "请使用电脑键盘（{key}）。"
 
+msgid "Variation"
+msgstr "变化"
+
 msgid "Vel Filter"
 msgstr "力度滤音"
 
@@ -6912,6 +7136,15 @@ msgstr "最高力度"
 
 msgid "Velocity Low"
 msgstr "最低力度"
+
+msgid "Velocity Ratio"
+msgstr "力度比例"
+
+msgid "Velocity Steps"
+msgstr "力度步数"
+
+msgid "Velocity Tilt"
+msgstr "力度倾斜"
 
 msgid "Velocity and Controllers"
 msgstr "力度和控制器"
@@ -6957,6 +7190,9 @@ msgstr "在 Linux 上还不能使用语音通话。"
 
 msgid "Voices"
 msgstr "声部"
+
+msgid "Voicing"
+msgstr "排列"
 
 msgid "Volume"
 msgstr "音量"
@@ -7062,6 +7298,9 @@ msgstr "退出时更新"
 msgctxt "piano"
 msgid "White"
 msgstr "白键"
+
+msgid "Whole Tone"
+msgstr "全音阶"
 
 msgid "Width"
 msgstr "宽度"
@@ -7520,6 +7759,9 @@ msgstr "请选择这个片段的一个版本"
 msgid "choose a visible take"
 msgstr "请选择能看到的分段"
 
+msgid "choose an Arpeggiator slot"
+msgstr "请选择装有 Arpeggiator 的插槽"
+
 msgid "choose an additional output between 2 and 16"
 msgstr "请选择 2 到 16 之间的附加输出"
 
@@ -7564,6 +7806,9 @@ msgstr "请选择这个录音和片段之内的音符"
 
 msgid "choose ordered, non-overlapping notes from this recording"
 msgstr "请从这个录音中依次选择不重叠的音符"
+
+msgid "choose steps from 1 to 32 and values inside the range of their lane"
+msgstr "请选择 1 到 32 之间的步，数值要在该行的范围内"
 
 msgid "choose strength from 0 to 100% and a range within the song"
 msgstr "请选择 0 到 100% 的强度，以及歌曲之内的范围"

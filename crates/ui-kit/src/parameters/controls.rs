@@ -144,7 +144,7 @@ impl Parameters {
         };
         let p = self.parameter(id);
         let label = match (&target, p.kind) {
-            (Target::Tab(_, i), Kind::Choice(items)) => words::text("", items[*i]),
+            (Target::Tab(_, i), Kind::Choice(items)) => choice_of(items[*i]),
             _ => name_of(p),
         };
         let pressed = target.clone();
@@ -307,7 +307,7 @@ impl Parameters {
             .rounded(px(8.))
             .on_mouse_down_out(self.listener(|p, _, _, cx| p.close_menu(cx)));
         for (i, &name) in items.iter().enumerate() {
-            let name = words::text("", name);
+            let name = choice_of(name);
             let selected = self.value(id) == i as f64;
             let item = area(
                 6. + (i % cols) as f32 * 106.,
@@ -382,7 +382,7 @@ impl Parameters {
             .gap(px(3.))
             .children(items.iter().enumerate().map(|(i, &label)| {
                 let on = self.value(id) == i as f64;
-                let tab = button(words::text("", label), on)
+                let tab = button(choice_of(label), on)
                     .relative()
                     .flex_1()
                     .h_full()

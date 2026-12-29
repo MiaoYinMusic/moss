@@ -796,6 +796,49 @@ fn a_bounce_does_not_take_the_file_of_a_moss_whose_effects_heard_no_notes() {
     assert_eq!(difference(&live[..file.len()], &file), 0.0);
 }
 
+/// Whoever draws hears it at once, and the song has it when the hand lets go.
+#[test]
+fn a_step_is_heard_before_it_is_written() {
+    use moss_project_model::{DrawnSteps, MidiEffect, StepLane};
+    let host = Rc::new(StrangeHost::default());
+    let mut rig = strange_rig(&host);
+    let (track, _, _) = song(&mut rig);
+    let slot = rig.insert_midi_effect(track, MidiEffect::Arpeggiator, None);
+    let slot = slot.unwrap();
+    // Steps of 1/4: one for the note of the song, which lasts for half a second.
+    rig.turn_knobs(slot, &[(3001, Some(1.))]).unwrap();
+    fade(&mut rig);
+    let heard = |rig: &mut Rig| peak(&listen(rig)) * 128.;
+    assert_eq!(heard(&mut rig), 69.);
+    let octave = DrawnSteps {
+        slot,
+        lane: StepLane::Pitch,
+        values: [(0, 12)].into(),
+    };
+    let before = rig.history().len();
+    for finished in [false, true] {
+        rig.draw_midi_steps(octave.clone(), finished).unwrap();
+        fade(&mut rig);
+        assert_eq!(heard(&mut rig), 81.);
+        assert_eq!(rig.midi_fields(slot)[&StepLane::Pitch.id(0)], 12.);
+        let knobs = &rig.project().slot(slot).unwrap().knobs;
+        assert_eq!(knobs.contains_key(&StepLane::Pitch.id(0)), finished);
+        assert_eq!(rig.history().len(), before + usize::from(finished));
+    }
+    let rest = DrawnSteps {
+        lane: StepLane::Kind,
+        values: [(0, 1)].into(),
+        ..octave
+    };
+    rig.draw_midi_steps(rest, false).unwrap();
+    fade(&mut rig);
+    assert_eq!(heard(&mut rig), 0.);
+    rig.cancel_midi_steps();
+    fade(&mut rig);
+    assert_eq!(heard(&mut rig), 81.);
+    assert_eq!(rig.history().len(), before + 1);
+}
+
 #[test]
 fn a_track_has_room_for_eight_effects() {
     let host = Rc::new(StrangeHost::default());

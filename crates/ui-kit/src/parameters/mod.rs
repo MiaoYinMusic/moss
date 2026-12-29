@@ -75,7 +75,23 @@ pub fn name_of(p: &Parameter) -> &'static str {
         Kind::Range { .. } if p.name == "Mix" => crate::t!("Mix" as amount),
         // An automation mode, or that the Arpeggiator holds its notes.
         Kind::Switch if p.name == "Latch" => crate::t!("Latch" as arpeggiator),
+        // A button for a plug-in, or where a pattern begins anew.
+        Kind::Choice(_) if p.name == "Restart" => crate::t!("Restart" as arpeggiator),
+        // To follow the playhead, or how late a chord still counts.
+        Kind::Range { .. } if p.name == "Catch" => crate::t!("Catch" as arpeggiator),
         _ => words::text("", p.name),
+    }
+}
+
+/// The same for a choice.
+fn choice_of(name: &'static str) -> &'static str {
+    match name {
+        // How the notes of a chord lie, and not what one does with a window.
+        "Close" => crate::t!("Close" as voicing),
+        "Open" => crate::t!("Open" as voicing),
+        // The notes one after the other, or a line that does not bend.
+        "Straight" => crate::t!("Straight" as arpeggiator),
+        _ => words::text("", name),
     }
 }
 
@@ -83,7 +99,7 @@ pub fn name_of(p: &Parameter) -> &'static str {
 pub fn value_of(p: &Parameter, value: f64) -> String {
     match p.kind {
         Kind::Range { .. } => p.text(value),
-        Kind::Choice(items) => words::text("", items[p.clamp(value) as usize]).into(),
+        Kind::Choice(items) => choice_of(items[p.clamp(value) as usize]).into(),
         Kind::Switch if p.clamp(value) == 0. => crate::t!("Off").into(),
         Kind::Switch => crate::t!("On").into(),
     }
@@ -92,7 +108,7 @@ pub fn value_of(p: &Parameter, value: f64) -> String {
 /// What somebody types for a value, in English or as `value_of` says it.
 fn typed(p: &Parameter, text: &str) -> Option<f64> {
     let shown = || match p.kind {
-        Kind::Choice(items) => items.iter().position(|item| words::text("", item) == text),
+        Kind::Choice(items) => items.iter().position(|item| choice_of(item) == text),
         _ => None,
     };
     p.parse(text).or_else(|| Some(shown()? as f64))

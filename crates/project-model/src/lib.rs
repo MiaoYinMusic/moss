@@ -29,7 +29,8 @@ mod midi_effects;
 mod project_folder;
 mod template;
 pub use midi_effects::{
-    MAX_MIDI_FX, MidiChain, MidiEffect, MidiInput, MidiKnob, MidiPlayer, MidiScore, chord_start,
+    CHORD_KEYS, DrawnSteps, MAX_MIDI_FX, MIDI_STEPS, MidiChain, MidiEffect, MidiInput, MidiKnob,
+    MidiPlayer, MidiScore, StepLane, chord_start,
 };
 mod playback;
 mod project;

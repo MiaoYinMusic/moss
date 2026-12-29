@@ -1,15 +1,31 @@
 //! MIDI effects in a song: what an older version has saved, and what the rack changes.
 
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::path::Path;
 
 use super::project_folder::Scratch;
 use super::*;
-use crate::PlayNote;
+use crate::{
+    Automated, DrawnSteps, MIDI_STEPS, MidiEffect::*, PlayNote, SlotId, StepLane, UndoScope,
+};
 
 /// 0.2.13 has saved the song in `fixtures/0.2.13` and has written down the notes that it plays
 /// itself, so do not make these files again.
 const HEARD: &str = include_str!("fixtures/0.2.13/midi-effects.txt");
+
+/// The tracks on which every later version plays something else on purpose. The notes come from
+/// a model of the rules, and not from this code.
+const UPGRADED: &str = include_str!("fixtures/0.2.13/midi-effects-upgraded.txt");
+
+/// The numbers that bring the old notes of these tracks back.
+const OLD_WAYS: [(&str, u16, f64); 3] = [
+    // Outside Notes: Up.
+    ("Outside the Scale", 4288, 1.),
+    // Catch.
+    ("Late Chord", 4002, 0.),
+    ("Early Chord", 4002, 0.),
+];
 
 fn song_of_0_2_13(scratch: &Scratch) -> Editor {
     std::fs::create_dir(scratch.project()).unwrap();
@@ -40,14 +56,229 @@ fn tracks(text: &'static str) -> impl Iterator<Item = (&'static str, &'static st
 #[test]
 fn a_song_of_0_2_13_plays_the_same_notes() {
     let scratch = Scratch::new("midi-effects-0.2.13");
-    let e = song_of_0_2_13(&scratch);
+    let mut e = song_of_0_2_13(&scratch);
+    let upgraded: BTreeMap<_, _> = tracks(UPGRADED).collect();
     let mut count = 0;
     for (name, old) in tracks(HEARD) {
         let mut all = e.project().tracks_in_order().into_iter();
         let track = all.find(|t| t.name == name).unwrap().id;
-        let now = written(&e.project().performance(track).notes);
-        assert_eq!(now, old, "{name}");
+        let plays = |e: &Editor| written(&e.project().performance(track).notes);
+        let now = upgraded.get(name).copied().unwrap_or(old);
+        assert_eq!(plays(&e), now, "{name}");
         count += 1;
+        if let Some((_, knob, value)) = OLD_WAYS.iter().find(|way| way.0 == name) {
+            assert_ne!(now, old, "{name}");
+            let slot = e.project().midi_slots(track)[0].id;
+            e.turn_knobs(slot, &[(*knob, Some(*value))]).unwrap();
+            assert_eq!(plays(&e), old, "{name} in the old way");
+        }
     }
-    assert_eq!(count, 27);
+    assert_eq!((count, upgraded.len()), (27, 8));
+}
+
+/// An instrument track with these effects and a note on each beat of four bars.
+fn keys_with(e: &mut Editor, effects: &[crate::MidiEffect]) -> (TrackId, Vec<SlotId>) {
+    let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+    // Everybody has the Synth, so two people can turn its effects.
+    let synth = Device::Instrument {
+        number: 0,
+        name: "Synth".into(),
+    };
+    e.add_slot(track, synth, None, None).unwrap();
+    e.chords(track, 0, 4 * BAR);
+    let slots = effects.iter();
+    let slots = slots.map(|fx| e.insert_midi_effect(track, *fx, None).unwrap());
+    (track, slots.collect())
+}
+
+#[test]
+fn a_second_randomizer_draws_its_own_numbers() {
+    let mut e = editor(0);
+    let (one, _) = keys_with(&mut e, &[Randomizer]);
+    let (two, slots) = keys_with(&mut e, &[Randomizer, Randomizer]);
+    let plain = |i: usize| 100 - i32::from(e.project().performance(one).notes[i].velocity);
+    let both = e.project().performance(two).notes;
+    let twice = (0..16).filter(|&i| 100 - i32::from(both[i].velocity) == 2 * plain(i));
+    assert!(twice.count() < 5, "the second one repeats the first");
+
+    // Off, the first one still counts.
+    e.bypass_slot(slots[0], true).unwrap();
+    let second = e.project().performance(two).notes;
+    let first = e.project().performance(one).notes;
+    assert_ne!(second, first);
+    for i in 0..16 {
+        let [both, second, first] =
+            [&both, &second, &first].map(|notes| i32::from(notes[i].velocity) - 100);
+        assert_eq!(both, first + second, "note {i}");
+    }
+}
+
+fn steps(slot: SlotId, lane: StepLane, from: usize, values: &[i32]) -> DrawnSteps {
+    let values = (from..).zip(values.iter().copied()).collect();
+    DrawnSteps { slot, lane, values }
+}
+
+#[test]
+fn two_people_draw_different_steps() {
+    let mut band = Band::new(2);
+    let (track, slots) = keys_with(&mut band.editors[0], &[Arpeggiator]);
+    band.sync_all();
+    let kinds = steps(slots[0], StepLane::Kind, 0, &[0, 1, 2, 3]);
+    let accents = steps(slots[0], StepLane::Velocity, 2, &[50, 120]);
+    band.editors[0].set_midi_steps(&kinds).unwrap();
+    band.editors[1].set_midi_steps(&accents).unwrap();
+    let later = steps(slots[0], StepLane::Kind, 8, &[5, 1]);
+    band.editors[1].set_midi_steps(&later).unwrap();
+    band.sync_all();
+    let expected = [
+        (4032, 0.),
+        (4033, 1.),
+        (4034, 2.),
+        (4035, 3.),
+        (4040, 5.),
+        (4041, 1.),
+        (4066, 50.),
+        (4067, 120.),
+    ];
+    let knobs = |e: &Editor| e.project().slot(slots[0]).unwrap().knobs.clone();
+    assert_eq!(knobs(&band.editors[0]), expected.into_iter().collect());
+
+    // Over the same steps at once, one of the two has drawn all of them.
+    let one = steps(slots[0], StepLane::Kind, 0, &[1, 1, 2, 3]);
+    let two = steps(slots[0], StepLane::Kind, 0, &[0, 0, 0, 0]);
+    band.editors[0].set_midi_steps(&one).unwrap();
+    band.editors[1].set_midi_steps(&two).unwrap();
+    band.sync_all();
+    let now = knobs(&band.editors[0]);
+    let now = [4032, 4033, 4034, 4035].map(|id| now.get(&id).copied().unwrap_or(0.));
+    assert!(now == [1., 1., 2., 3.] || now == [0.; 4], "{now:?}");
+    let sound = |e: &Editor| e.project().performance(track).notes;
+    assert_eq!(sound(&band.editors[0]), sound(&band.editors[1]));
+}
+
+#[test]
+fn one_undo_takes_back_a_filled_pattern() {
+    let mut e = editor(0);
+    let (track, slots) = keys_with(&mut e, &[Arpeggiator]);
+    e.set_midi_steps(&steps(slots[0], StepLane::Kind, 0, &[1, 0, 1]))
+        .unwrap();
+    let before = e.project().performance(track).notes;
+    let full = steps(slots[0], StepLane::Kind, 0, &[1; MIDI_STEPS]);
+    e.set_midi_steps(&full).unwrap();
+    assert_eq!(e.project().performance(track).notes, []);
+    e.undo(UndoScope::Everything).unwrap();
+    assert_eq!(e.project().performance(track).notes, before);
+    e.redo(UndoScope::Everything).unwrap();
+    assert_eq!(e.project().performance(track).notes, []);
+    check(&e);
+}
+
+#[test]
+fn only_steps_of_an_arpeggiator_can_be_drawn() {
+    let mut e = editor(0);
+    let (_, slots) = keys_with(&mut e, &[Arpeggiator, Chord]);
+    let mut draw = |slot, lane, from, value| {
+        let drawn = steps(slot, lane, from, &[value]);
+        e.set_midi_steps(&drawn).is_ok()
+    };
+    assert!(draw(slots[0], StepLane::Hits, 31, 8));
+    assert!(!draw(slots[0], StepLane::Hits, 32, 8));
+    assert!(!draw(slots[0], StepLane::Hits, 0, 9));
+    assert!(!draw(slots[1], StepLane::Hits, 0, 8));
+}
+
+/// Turns knobs and says what the track plays then.
+fn turned(e: &mut Editor, track: TrackId, slot: SlotId, knobs: &[(u16, f64)]) -> Vec<PlayNote> {
+    let knobs: Vec<_> = knobs
+        .iter()
+        .map(|(id, value)| (*id, Some(*value)))
+        .collect();
+    e.turn_knobs(slot, &knobs).unwrap();
+    e.project().performance(track).notes
+}
+
+#[test]
+fn a_changed_song_key_reaches_the_playing_track() {
+    let mut e = editor(0);
+    let (track, slots) = keys_with(&mut e, &[Transposer]);
+    let (other, _) = keys_with(&mut e, &[Velocity]);
+    let chromatic = e.project().performance(track).notes;
+    let in_c = turned(&mut e, track, slots[0], &[(4289, 1.)]);
+    assert_ne!(in_c, chromatic, "nobody has chosen a key, so it is C major");
+
+    let before = e.project().clone();
+    e.take_dirty();
+    let key = crate::KeySignature::parse("F minor").unwrap();
+    e.set_key(2 * BAR, Some(key), false).unwrap();
+    let dirty = e.take_dirty();
+    assert!(dirty.tracks.contains(&track) && !dirty.tracks.contains(&other));
+    let now = e.project().performance(track).notes;
+    let is_early = |n: &&PlayNote| n.start < 2 * BAR;
+    let early = |notes: &[PlayNote]| notes.iter().filter(is_early).copied().collect::<Vec<_>>();
+    assert_eq!(early(&now), early(&in_c));
+    assert_ne!(now, in_c);
+    let scale = [5, 7, 8, 10, 0, 1, 3];
+    let late = now.iter().filter(|n| n.start >= 2 * BAR);
+    assert!({ late }.all(|n| scale.contains(&(n.key % 12))));
+    // The scores differ, or the player would go on with the old one.
+    assert_ne!(before.midi_chain(track), e.project().midi_chain(track));
+    assert_eq!(before.midi_chain(other), e.project().midi_chain(other));
+    check(&e);
+}
+
+#[test]
+fn whoever_sets_the_old_scale_hears_it() {
+    let mut e = editor(0);
+    let (track, slots) = keys_with(&mut e, &[Transposer]);
+    let major = turned(&mut e, track, slots[0], &[(3021, 1.)]);
+    let blues = turned(&mut e, track, slots[0], &[(4289, 8.)]);
+    assert_ne!(major, blues);
+    assert_eq!(turned(&mut e, track, slots[0], &[(3021, 1.)]), major);
+    // Who names both means both.
+    let both = turned(&mut e, track, slots[0], &[(3021, 1.), (4289, 8.)]);
+    assert_eq!(both, blues);
+}
+
+#[test]
+fn the_preview_is_what_plays() {
+    let mut e = editor(0);
+    let (track, slots) = keys_with(&mut e, &[Chord, Arpeggiator]);
+    let (chord, arpeggiator) = (slots[0], slots[1]);
+    e.turn_knobs(arpeggiator, &[(4003, Some(40.)), (3002, Some(2.))])
+        .unwrap();
+    e.set_midi_steps(&steps(arpeggiator, StepLane::Pitch, 1, &[12, -5]))
+        .unwrap();
+    let nothing_held = |_| None;
+    let (without, _) = keys_with(&mut e, &[]);
+    let p = e.project();
+    let mut notes = p.performance(without).notes;
+    // Each one gets what the one before has made.
+    for slot in [chord, arpeggiator] {
+        let made = p.midi_preview(slot, nothing_held, None, &notes, 4 * BAR);
+        notes = made.unwrap();
+    }
+    assert_eq!(notes, p.performance(track).notes);
+    // With a knob and a step in the hand, and the same when they are written.
+    let latch = |of| (of == Automated::Knob(arpeggiator, 3000)).then_some(1.);
+    let rest = steps(arpeggiator, StepLane::Kind, 0, &[1]);
+    let held = p.midi_preview(arpeggiator, latch, Some(&rest), &notes, 4 * BAR);
+    assert_ne!(
+        held,
+        p.midi_preview(arpeggiator, nothing_held, None, &notes, 4 * BAR)
+    );
+    assert_eq!(
+        (p.midi_place(chord), p.midi_place(arpeggiator)),
+        (Some(0), Some(1))
+    );
+    e.turn_knobs(arpeggiator, &[(3000, Some(4.))]).unwrap();
+    e.set_midi_steps(&rest).unwrap();
+    // A window also shows an effect that is off.
+    e.bypass_slot(arpeggiator, true).unwrap();
+    let p = e.project();
+    let written = p.midi_preview(arpeggiator, nothing_held, None, &notes, 4 * BAR);
+    assert_eq!(held, written);
+    assert_eq!(p.midi_place(arpeggiator), None);
+    // An instrument has none.
+    let organ = p.slots(track)[0].id;
+    assert_eq!(p.midi_preview(organ, nothing_held, None, &[], BAR), None);
 }
