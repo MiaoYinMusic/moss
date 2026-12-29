@@ -169,8 +169,10 @@ impl Question {
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         let answer = match event.keystroke.key.as_str() {
-            "enter" if !event.is_held => Some(0),
-            "escape" if !event.is_held => self.buttons.iter().position(PromptButton::is_cancel),
+            "enter" if !widgets::is_held(event, cx) => Some(0),
+            "escape" if !widgets::is_held(event, cx) => {
+                self.buttons.iter().position(PromptButton::is_cancel)
+            }
             _ => None,
         };
         if let Some(answer) = answer {

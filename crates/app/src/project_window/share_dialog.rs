@@ -745,7 +745,7 @@ impl Render for ShareDialog {
             .track_focus(&self.focus)
             .key_context("TextField")
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && !event.is_held {
+                if event.keystroke.key == "escape" && !widgets::is_held(event, cx) {
                     this.cancel(cx);
                 }
                 cx.stop_propagation();

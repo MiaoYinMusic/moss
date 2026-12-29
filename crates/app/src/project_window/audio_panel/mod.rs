@@ -21,7 +21,7 @@ use moss_ui_kit::words::Text;
 use super::workspace::Workspace;
 use crate::commands::as_mac;
 use crate::widgets::text_field::{TextField, TextFieldEvent};
-use crate::widgets::{MenuKey, MenuKeys};
+use crate::widgets::{self, MenuKey, MenuKeys};
 
 #[derive(Clone, Copy)]
 pub(super) enum Request {
@@ -437,7 +437,7 @@ impl AudioPanel {
 
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(menu) = &self.menu {
-            match menu.press(event, &[true; Order::ALL.len()]) {
+            match menu.press(event, &[true; Order::ALL.len()], cx) {
                 Some(MenuKey::Choose(i)) => self.sort_by(Order::ALL[i].0, cx),
                 Some(MenuKey::Close) => self.menu = None,
                 None => {}
@@ -452,7 +452,7 @@ impl AudioPanel {
         if as_mac(event.keystroke.modifiers) == gpui::Modifiers::command()
             && event.keystroke.key == "enter"
         {
-            if let Some(file) = self.selected.filter(|_| !event.is_held) {
+            if let Some(file) = self.selected.filter(|_| !widgets::is_held(event, cx)) {
                 cx.emit(Request::Add(file));
             }
             return cx.stop_propagation();

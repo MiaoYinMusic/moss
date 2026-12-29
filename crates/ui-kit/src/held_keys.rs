@@ -12,3 +12,28 @@ impl Global for Repeats {}
 pub fn is_held(event: &KeyDownEvent, cx: &App) -> bool {
     event.is_held || cx.try_global::<Repeats>().is_some_and(|it| it.0)
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Keystroke, TestAppContext};
+
+    use super::*;
+    use crate::{MenuKey, MenuKeys};
+
+    /// It has opened the menu, or a menu before this one.
+    #[gpui::test]
+    fn a_held_enter_chooses_nothing_in_a_menu(cx: &mut TestAppContext) {
+        let enter = KeyDownEvent {
+            keystroke: Keystroke::parse("enter").unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        cx.update(|cx| {
+            let keys = MenuKeys::at(1);
+            for (repeats, chosen) in [(true, None), (false, Some(MenuKey::Choose(1)))] {
+                cx.set_global(Repeats(repeats));
+                assert_eq!(keys.press(&enter, &[true; 3], cx), chosen);
+            }
+        });
+    }
+}

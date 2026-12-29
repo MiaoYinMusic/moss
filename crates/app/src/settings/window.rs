@@ -1298,6 +1298,7 @@ impl Render for SettingsWindow {
                     .filter(|_| self.tab == Tab::Audio),
             );
         div()
+            .map(widgets::without_menu_key)
             .track_focus(&self.focus)
             .on_action(|_: &crate::commands::Settings, window, _| window.activate_window())
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
@@ -2033,6 +2034,24 @@ mod tests {
         rig.cx
             .simulate_keystrokes(&crate::commands::pressed("cmd-w"));
         assert!(rig.cx.windows().is_empty());
+    }
+
+    /// Without that, a second press within a second would count as a held key.
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn the_settings_hear_that_a_key_comes_up(cx: &mut TestAppContext) {
+        let rig = Rig::new(cx);
+        rig.cx
+            .update(|_, cx| crate::app_menu_linux::pretend_x11(cx));
+        let is_held = |cx: &VisualTestContext| cx.read(|cx| cx.global::<widgets::Repeats>().0);
+        for _ in 0..2 {
+            rig.cx.simulate_keystrokes("enter");
+            assert!(!is_held(rig.cx));
+            rig.cx.simulate_keystrokes("enter");
+            assert!(is_held(rig.cx));
+            let keystroke = crate::commands::pressed_keystroke("enter");
+            rig.cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        }
     }
 
     #[test]

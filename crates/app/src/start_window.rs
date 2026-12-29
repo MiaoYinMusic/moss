@@ -867,7 +867,7 @@ impl StartWindow {
                     if self.name.read(cx).is_composing() {
                         return;
                     }
-                    if !event.is_held {
+                    if !widgets::is_held(event, cx) {
                         self.open_stage(cx);
                     }
                 }
@@ -885,8 +885,8 @@ impl StartWindow {
             return;
         }
         match key {
-            "escape" if !event.is_held => self.go_back(window, cx),
-            "enter" if !event.is_held => self.confirm(window, cx),
+            "escape" if !widgets::is_held(event, cx) => self.go_back(window, cx),
+            "enter" if !widgets::is_held(event, cx) => self.confirm(window, cx),
             "escape" | "enter" => {}
             "down" | "up" => match &self.page {
                 Page::New => self.browse(key == "down", window, cx),
