@@ -1255,9 +1255,16 @@ impl Sharing {
     /// who can send them.
     pub fn missing(&self, core: &Core) -> BTreeSet<FileHash> {
         match self.is_shared() {
-            true => not_here(core, file_transfers::files_of(core.editor.project())),
+            true => not_here(core, self.files_of_the_open_one(core)),
             false => BTreeSet::new(),
         }
+    }
+
+    /// With what the effects of others make of it.
+    fn files_of_the_open_one(&self, core: &Core) -> Vec<FileHash> {
+        let mut files = file_transfers::files_of(core.editor.project());
+        files.extend(self.files.unheard());
+        files
     }
 
     /// The same for all alternatives: a copy has all of them.
@@ -1281,8 +1288,7 @@ impl Sharing {
     /// invitation to this Mac, also the others that the server here has got: an undo can bring
     /// back what they are for.
     fn missing_to_move(&self, core: &Core, at: Option<&Invite>) -> BTreeSet<FileHash> {
-        let mut files = file_transfers::files_of(core.editor.project());
-        files.extend(self.files.unheard());
+        let mut files = self.files_of_the_open_one(core);
         // The thread also knows the rendered sounds, but not yet what came in the last moment. To
         // read that here takes long in a large song.
         files.extend(self.files.elsewhere());
