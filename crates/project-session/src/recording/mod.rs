@@ -1260,8 +1260,12 @@ impl Recording {
         core: &mut Core,
         old: &Preferences,
     ) -> Result<(), SessionError> {
+        // One that is away gets the new size when it comes back.
+        let is_open = self.input.as_ref().is_some_and(AudioInput::is_connected);
         if (old.input != core.preferences.input
-            || (old.buffer_frames != core.preferences.buffer_frames && !self.is_recording_audio()))
+            || (old.buffer_frames != core.preferences.buffer_frames
+                && is_open
+                && !self.is_recording_audio()))
             && self.needs_input(core)
             && HAS_INPUTS
             && !core.is_offline

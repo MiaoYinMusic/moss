@@ -842,7 +842,6 @@ fn the_microphone_is_closed_after_the_last_recording() {
 
 /// Settings shows the size of the preferences, and the output has the new one already.
 #[test]
-#[ignore = "fails until the repair"]
 fn the_buffer_size_can_change_while_the_input_is_away() {
     let (mut rig, _, mut microphone) = singer();
     // From here on as with a device. No other one is opened, because the engine is offline.
