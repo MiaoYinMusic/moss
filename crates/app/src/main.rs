@@ -202,6 +202,7 @@ fn main() -> ExitCode {
     app.run(move |cx| {
         let profile = parts.store.profile.clone();
         file_dialogs::install(cx);
+        macos::hear_keys_that_come_up_under_command();
         application::install(args, parts, cx);
         updates::install(&profile, cx);
         application::start(requests, notice, cx);
