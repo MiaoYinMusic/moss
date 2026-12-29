@@ -70,7 +70,7 @@ const OLD: [Parameter; 17] = [
     choice(2040, "Mode", &["Classic", "One Shot", "Slice"], 0.),
 ];
 
-const PLAYED: [Parameter; 8] = [
+const PLAYED: [Parameter; 9] = [
     list(2041, "Play Mode", &["Poly", "Mono", "Legato"], 8, 0.),
     time(2042, "Glide", 0.),
     linear(2043, "Bend Range", Semitones, 0., 24., 2.),
@@ -78,12 +78,15 @@ const PLAYED: [Parameter; 8] = [
     switch(2045, "Fixed Pitch", false),
     switch(2046, "Gate", false),
     percent(2047, "Start", 0.),
+    linear(2048, "Layer Fade", Factor, 0., 40., 0.),
     linear(2049, "Wheel Vibrato", Cents, 0., 100., 50.),
 ];
 
-const SHAPED: [Parameter; 2] = [
+const SHAPED: [Parameter; 4] = [
     list(2050, "Slope", &["12 dB", "24 dB"], 8, 0.),
     linear(2051, "Drive", Decibels, 0., 24., 0.),
+    range(2052, "Sample Rate", Hertz, 6000., 20000., 48000., 48000.),
+    linear(2053, "Bits", Factor, 4., 16., 16.),
 ];
 
 const HELD: [Parameter; 5] = [
@@ -219,7 +222,7 @@ impl Law {
         match (knob.id, knob.kind) {
             (2014 | 2051, _) => Self::Gain,
             (2001, _) => Self::Pitch,
-            (2015 | 2047, _) => Self::Jump,
+            (2015 | 2047 | 2048, _) => Self::Jump,
             (_, Kind::Range { unit, .. }) if unit != Milliseconds => Self::Own,
             _ => Self::Jump,
         }

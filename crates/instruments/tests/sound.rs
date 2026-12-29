@@ -459,7 +459,9 @@ fn all_notes_off_is_key_up_even_with_the_pedal_and_wheels_held() {
 fn sampler_panel_hears_only_the_chosen_layer() {
     for mode in [0., 1., 2.] {
         let make = |samples| create(Instrument::Sampler, RATE, &[(2040, mode)], samples);
-        let (mut both, _) = make(vec![tone(220.), tone(440.)]);
+        let mut low = tone(220.);
+        low.0.id = ZoneId::from_raw(2);
+        let (mut both, _) = make(vec![low, tone(440.)]);
         let (mut one, _) = make(vec![tone(440.)]);
         let expected = run(&mut *one, 4096, 128, &[on(0, 60)]);
         let layered = run(&mut *both, 4096, 128, &[on(0, 60)]);
@@ -480,6 +482,7 @@ fn ordinary_sampler_notes_still_render_both_layers_sample_for_sample() {
     for mode in [0., 1., 2.] {
         let mut low = tone(220.);
         let mut high = tone(440.);
+        low.0.id = ZoneId::from_raw(2);
         low.0.zone.pan = -1.;
         high.0.zone.pan = 1.;
         let events = [
@@ -537,14 +540,15 @@ fn instrument_samples_match_at_every_block_size() {
         on(1234, 46),
         on(1999, 44),
     ];
+    let mut wrong = Vec::new();
     for (kind, preset, expected) in [
         (Synth, 0, [0x452dc40aed80eb81u64, 0xc3708d9c846bc205]),
         (Synth, 1, [0xe6e9ff54a4b62361u64, 0xf3c8d168770b37a5]),
         (Synth, 3, [0xec1167c1ed283d52u64, 0xabd17a0392c900eb]),
         (Drums, 2, [0xc4d4361d8cd3d685u64, 0xd3e1e7da01209874]),
-        (Sampler, 0, [0x28f4fdba3b38f4a2u64, 0xe88a6d652b28aed7]),
-        (Sampler, 1, [0x2ff210e235df4348u64, 0x48334d5bb0105537]),
-        (Sampler, 2, [0xacdaef64c24d41fdu64, 0xe8320a32d807409f]),
+        (Sampler, 0, [0x8ecfdbba7f377d23u64, 0xad97af886630c529]),
+        (Sampler, 1, [0x55a84824654f0b5eu64, 0x832f8a7029c29000]),
+        (Sampler, 2, [0x8bdd9a156a21bd2bu64, 0x42c64d0ef8ad369e]),
     ] {
         let mut values = kind.preset(preset).unwrap();
         if kind == Synth && preset == 0 {
@@ -588,13 +592,14 @@ fn instrument_samples_match_at_every_block_size() {
                     }
                     start = end;
                 }
-                assert_eq!(
-                    hash, reference,
-                    "{kind:?} preset {preset} at {rate} Hz, block {block}"
-                );
+                if hash != reference {
+                    let case = format!("{kind:?} preset {preset} at {rate} Hz, block {block}");
+                    wrong.push(format!("{case}: {hash:#x}"));
+                }
             }
         }
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 fn layers(slice: bool) -> Vec<Sample> {

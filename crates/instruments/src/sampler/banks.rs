@@ -18,7 +18,7 @@ pub struct Bank {
     rows: Box<[f32]>,
 }
 
-/// All samplers share them: 1.7 MB.
+/// All samplers share them: 2.2 MB.
 static BANKS: LazyLock<[Bank; COUNT]> = LazyLock::new(|| std::array::from_fn(Bank::new));
 
 /// Before the audio thread needs them.
@@ -39,7 +39,7 @@ impl Bank {
         /// more of what is right.
         const BETA: f64 = 8.;
         let cut = octaves(-(number as f64) / 4.);
-        let points = (8 * (32. / cut / 8. - 1e-9).ceil() as usize).min(LONGEST);
+        let points = (8 * (48. / cut / 8. - 1e-9).ceil() as usize).min(LONGEST);
         let phases = (512 >> (number / 4)).max(64);
         let half = (points / 2) as f64;
         let mut rows = vec![0.; (phases + 1) * points];
@@ -85,8 +85,8 @@ impl Bank {
         let (near, far) = rows.split_at(self.points);
         // Eight sums, which are added in one order, so that each processor gets the same bits.
         let [mut left, mut right] = [[0f32; 8]; 2];
-        let rows = near.chunks_exact(8).zip(far.chunks_exact(8));
-        for ((near, far), x) in rows.zip(frames.chunks_exact(16)) {
+        let rows = near.as_chunks::<8>().0.iter().zip(far.as_chunks::<8>().0);
+        for ((near, far), x) in rows.zip(frames.as_chunks::<16>().0) {
             for i in 0..8 {
                 let h = near[i] + between * (far[i] - near[i]);
                 left[i] += h * x[2 * i];
@@ -116,13 +116,13 @@ mod tests {
     #[test]
     fn a_place_on_a_frame_is_that_frame() {
         let bank = bank(1.);
-        assert_eq!((bank.points, bank.phases), (32, 512));
-        let mut frames = [0.; 64];
+        assert_eq!((bank.points, bank.phases), (48, 512));
+        let mut frames = [0.; 96];
         for (i, x) in frames.iter_mut().enumerate() {
             *x = (i * 79 % 257) as f32 / 257. - 0.5;
         }
         let [left, right] = bank.read(0., &frames);
-        assert!((left - frames[30]).abs() < 1e-7 && (right - frames[31]).abs() < 1e-7);
+        assert!((left - frames[46]).abs() < 1e-7 && (right - frames[47]).abs() < 1e-7);
     }
 
     #[test]

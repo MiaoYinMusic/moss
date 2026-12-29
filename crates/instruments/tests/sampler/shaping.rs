@@ -164,7 +164,7 @@ fn drive_adds_no_constant_part_and_no_thump() {
     );
     let gain = 10f64.powf(0.6);
     let hard = gain - 1. / gain;
-    let clip = |x: f64| x * (1. + 0.04 * hard * hard).sqrt() / (1. + (hard * x).powi(2)).sqrt();
+    let clip = |x: f64| x * (1. + 0.02 * hard * hard).sqrt() / (1. + (hard * x).powi(2)).sqrt();
     let wanted: Vec<_> = (0..240).map(|i| clip(sub(i))).collect();
     let more = db(peak(&x[..240]) / peak(&wanted));
     assert!(more <= 1.5, "{more:.1} dB");
@@ -173,7 +173,7 @@ fn drive_adds_no_constant_part_and_no_thump() {
 #[test]
 fn a_voice_changes_its_path_without_a_click() {
     let filter: &[(u16, f64)] = &[LOW, NO_ENVELOPE, (2001, 12000.)];
-    let cases: [(&str, &[(u16, f64)], u16, f64); 6] = [
+    let cases: [(&str, Knobs, u16, f64); 6] = [
         ("filter comes", &filter[1..], 2000, 0.),
         ("filter goes", filter, 2000, 3.),
         ("another filter", filter, 2000, 2.),

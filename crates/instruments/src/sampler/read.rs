@@ -4,6 +4,7 @@
 use super::banks::{Bank, LONGEST};
 use super::map::Likenesses;
 use crate::Sample;
+use moss_project_model::ZoneId;
 
 /// A zone with its file.
 pub struct Take {
@@ -13,6 +14,10 @@ pub struct Take {
     before: i64,
     behind: i64,
     pub lap: Option<Lap>,
+    /// It takes turns with the others that have the same one here: that of the first of them.
+    pub first: ZoneId,
+    /// Which of them it is, and how many there are.
+    pub turn: (u8, u8),
 }
 
 /// A loop. It keeps its length, whatever happens at its seam.
@@ -43,8 +48,8 @@ pub fn room_for_fade(file_frames: u64, (start, end): (u64, u64)) -> u64 {
 }
 
 impl Take {
-    /// `before` has what the last map knew, and `known` gets what this one does.
-    pub fn new(sample: Sample, before: &Likenesses, known: &mut Likenesses) -> Self {
+    /// `last` has what the last map knew, and `known` gets what this one does.
+    pub fn new(sample: Sample, last: &Likenesses, known: &mut Likenesses) -> Self {
         let (sound, data) = &sample;
         let zone = &sound.zone;
         let file = data.len() as i64 / 2;
@@ -59,13 +64,15 @@ impl Take {
             before,
             behind,
             lap: None,
+            first: sound.turn_of.unwrap_or(sound.id),
+            turn: (0, 1),
             sample,
         };
-        take.lap = take.find_lap(before, known);
+        take.lap = take.find_lap(last, known);
         take
     }
 
-    fn find_lap(&self, before: &Likenesses, known: &mut Likenesses) -> Option<Lap> {
+    fn find_lap(&self, last: &Likenesses, known: &mut Likenesses) -> Option<Lap> {
         /// So many frames before a turn, a tone of 60 Hz turns at -69 dB of clicks.
         const CORNER: f64 = 48.;
         let (sound, _) = &self.sample;
@@ -92,7 +99,7 @@ impl Take {
         // In frames of the file, because the zone can begin elsewhere now.
         let places = [a - fade, b - fade].map(|place| self.in_file(place));
         let of = (zone.file, zone.reverse, [places[0], places[1], fade]);
-        let likeness = before.get(&of).copied();
+        let likeness = last.get(&of).copied();
         let likeness = likeness.unwrap_or_else(|| self.likeness(a - fade, b - fade, fade));
         known.insert(of, likeness);
         Some(Lap {
@@ -128,15 +135,6 @@ impl Take {
         }
     }
 
-    /// Whether it sounds for a key at a velocity from 0 to 1.
-    pub fn is_for(&self, key: u8, velocity: f64) -> bool {
-        // Zones know the velocities of MIDI.
-        let step = (velocity * 127.).round().max(1.) as u8;
-        let zone = &self.sample.0.zone;
-        (zone.keys.0..=zone.keys.1).contains(&key)
-            && (zone.velocities.0..=zone.velocities.1).contains(&step)
-    }
-
     /// Whether notes can go on in this one that began in `other`.
     pub fn goes_on_from(&self, other: &Self) -> bool {
         let [new, old] = [self, other].map(|take| &take.sample.0);
@@ -144,7 +142,7 @@ impl Take {
     }
 
     /// Where a place in `other`, which plays the same file in the same direction, lies here.
-    pub fn from_other(&self, other: &Self, place: f64) -> f64 {
+    pub fn place_of(&self, other: &Self, place: f64) -> f64 {
         place + (other.before - self.before) as f64
     }
 
@@ -245,6 +243,11 @@ impl Reader {
         }
     }
 
+    /// Which frame of the file is heard.
+    pub fn frame(&self, take: &Take) -> u32 {
+        take.in_file(self.place(take) as i64).max(0) as u32
+    }
+
     pub fn go(&mut self, take: &Take, speed: f64) {
         self.x += speed;
         let Some(lap) = take.lap.filter(|_| self.way != Way::Out) else {
@@ -311,7 +314,7 @@ impl Reader {
         let place = self.place(old);
         let was_back = place != self.x;
         let had_seam = self.is_at_seam(old);
-        self.x = new.from_other(old, place);
+        self.x = new.place_of(old, place);
         let Some(lap) = new.lap.filter(|_| self.way != Way::Out) else {
             return if self.is_over(new) {
                 Follow::Gone
@@ -331,7 +334,7 @@ impl Reader {
             self.has_turned = true;
             return Follow::Elsewhere;
         }
-        let moved = new.from_other(old, 0.);
+        let moved = new.place_of(old, 0.);
         let is_same = |old: Lap| {
             let (start, end) = (old.start + moved, old.end + moved);
             Lap { start, end, ..old } == lap
@@ -348,7 +351,7 @@ impl Reader {
         let [a, b] = [take, other_take].map(|take| &take.sample.0.zone);
         let is_same = a.file == b.file && a.reverse == b.reverse;
         let leaves = other_take.lap.is_none() || other.way == Way::Out;
-        let there = take.from_other(other_take, other.x);
+        let there = take.place_of(other_take, other.x);
         let meets = is_same && leaves && (there - self.x).abs() <= 2.;
         if meets {
             self.x = there;
@@ -435,8 +438,8 @@ impl Reader {
         let mut frames = [0.; 2 * LONGEST];
         let frames = &mut frames[..2 * bank.points];
         let first = n + 1 - bank.points as i64 / 2;
-        for (i, frame) in frames.chunks_exact_mut(2).enumerate() {
-            frame.copy_from_slice(&self.at(take, first + i as i64, straight));
+        for (i, frame) in frames.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            *frame = self.at(take, first + i as i64, straight);
         }
         bank.read(place, frames)
     }

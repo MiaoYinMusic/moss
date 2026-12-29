@@ -38,6 +38,9 @@ msgstr "1/4 三连音"
 msgid "1/8 Triplet"
 msgstr "1/8 三连音"
 
+msgid "16 recordings already take turns here. Remove one first."
+msgstr "这里已经有 16 个轮换的录音。请先移除一个。"
+
 msgid "2 Bars"
 msgstr "2 小节"
 
@@ -106,6 +109,9 @@ msgstr "正在恢复一个录音。请稍后再试。"
 
 msgid "A region is pinned to a version. Set its Version to Automatic before joining."
 msgstr "有片段固定了版本。请先将它的“版本”设为“自动”，再接合。"
+
+msgid "A sample with round robins keeps its length. Remove its other recordings first."
+msgstr "带轮换录音的采样会保持长度。请先移除它的其他录音。"
 
 msgid "A selected region lies outside the range. Choose Song or adjust the cycle."
 msgstr "有选中的片段在范围之外。请选取“整首歌曲”，或调整循环范围。"
@@ -181,6 +187,9 @@ msgstr "添加乐器输出"
 
 msgid "Add Note"
 msgstr "添加音符"
+
+msgid "Add Round Robin"
+msgstr "添加轮换采样"
 
 msgid "Add Sample"
 msgstr "添加采样"
@@ -578,6 +587,9 @@ msgstr "弯曲自动化"
 
 msgid "Bend Range"
 msgstr "弯音范围"
+
+msgid "Bits"
+msgstr "位深度"
 
 msgctxt "piano"
 msgid "Black"
@@ -2146,6 +2158,9 @@ msgstr "滤音器释音"
 msgid "Filter Sustain"
 msgstr "滤音器延音"
 
+msgid "Find Loop"
+msgstr "查找循环"
+
 msgid "Fine"
 msgstr "微调"
 
@@ -2874,6 +2889,9 @@ msgstr "超时 · {name}"
 msgid "Later"
 msgstr "稍后"
 
+msgid "Layer Fade"
+msgstr "力度层渐变"
+
 msgid "Leading · {who}"
 msgstr "上次播放操作：{who}"
 
@@ -3124,6 +3142,9 @@ msgstr "生产企业"
 
 msgid "Map Samples"
 msgstr "映射采样"
+
+msgid "Map by Pitch"
+msgstr "按音高映射"
 
 msgid "Map from C1"
 msgstr "从 C1 映射"
@@ -4033,6 +4054,9 @@ msgstr "无"
 
 msgid "None of these plug-ins is available."
 msgstr "这些插件都不可用。"
+
+msgid "None of these samples stays on one pitch. Map them by hand."
+msgstr "这些采样都没有稳定的音高。请手动映射。"
 
 msgid "Normalize"
 msgstr "正常化"
@@ -5231,6 +5255,9 @@ msgstr "请在“终端”中运行其中一条命令，然后重新打开客户
 
 msgid "Sample"
 msgstr "采样"
+
+msgid "Sample Rate"
+msgstr "采样率"
 
 msgid "Sampler"
 msgstr "采样器"
@@ -6843,6 +6870,9 @@ msgstr "这个录音只有旋钮的移动，而对应的插件已不在轨道上
 msgid "This recording is not there any more."
 msgstr "这个录音已不存在。"
 
+msgid "This recording takes turns with a sample. Slice that sample."
+msgstr "这个录音与一个采样轮换。请切分那个采样。"
+
 msgid "This region belongs to {who}. Choose Take Over or write automation in a region of your own."
 msgstr "这个片段属于 {who}。请选取“接手”，或在你自己的片段中写入自动化。"
 
@@ -6854,6 +6884,9 @@ msgstr "这个片段已静音。要听到分段，请取消静音。"
 
 msgid "This region was removed. Select another region."
 msgstr "这个片段已移除。请选择其他片段。"
+
+msgid "This sample has no steady part for a loop. Set one by hand, or play it as One Shot."
+msgstr "这个采样没有平稳的部分可以循环。请手动设置循环，或用“单次”模式播放。"
 
 msgid "This section is gone. Select another section."
 msgstr "这个段落已不存在。请选择其他段落。"
@@ -7362,6 +7395,9 @@ msgstr "请等插件启动。"
 
 msgid "Wait for the previous plug-in settings to be saved and try again."
 msgstr "请等插件之前的设置保存完，再试一次。"
+
+msgid "Wait until the samples have loaded."
+msgstr "请等采样载入完成。"
 
 msgid "Wait until “{name}” is imported."
 msgstr "请等待“{name}”导入完成。"

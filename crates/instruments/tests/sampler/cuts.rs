@@ -21,42 +21,27 @@ fn a_note_that_has_to_go_does_not_click() {
     choke.0.zone.choke = 1;
     let mut low = bass();
     low.0.zone.keys = (60, 60);
-    let cases: [(&str, Vec<(u16, f64)>, Vec<Sample>, NoteEvent); 7] = [
-        ("choke", vec![], vec![choked, choke], on(20200, 62)),
+    let cases: [(&str, Knobs, Vec<Sample>, NoteEvent); 7] = [
+        ("choke", &[], vec![choked, choke], on(20200, 62)),
         (
             "stolen",
-            vec![(2015, 1.)],
+            &[(2015, 1.)],
             vec![low, quiet(2, 62)],
             on(20200, 62),
         ),
-        (
-            "all sound off",
-            vec![],
-            vec![bass()],
-            control(20200, 120, 0.),
-        ),
-        (
-            "release 0 ms",
-            vec![(2009, 0.)],
-            vec![bass()],
-            off(20200, 60),
-        ),
-        (
-            "release 5 ms",
-            vec![(2009, 5.)],
-            vec![bass()],
-            off(20200, 60),
-        ),
+        ("all sound off", &[], vec![bass()], control(20200, 120, 0.)),
+        ("release 0 ms", &[(2009, 0.)], vec![bass()], off(20200, 60)),
+        ("release 5 ms", &[(2009, 5.)], vec![bass()], off(20200, 60)),
         (
             "release 25 ms",
-            vec![(2009, 25.)],
+            &[(2009, 25.)],
             vec![bass()],
             off(20200, 60),
         ),
-        ("release 240 ms", vec![], vec![bass()], off(20200, 60)),
+        ("release 240 ms", &[], vec![bass()], off(20200, 60)),
     ];
     for (name, knobs, samples, end) in cases {
-        let x = play(&knobs, samples, 40000, &[on(0, 60), end]);
+        let x = play(knobs, samples, 40000, &[on(0, 60), end]);
         assert!(peak(&x[..20000]) > 0.69);
         let click = click(&x, 10000, RATE);
         assert!(click <= -70., "{name}: {click:.1} dB");
@@ -160,7 +145,7 @@ fn layers_of_one_note_spare_each_other() {
 
 #[test]
 fn more_keys_than_voices_neither_click_nor_stop() {
-    // 16 keys each time, so 64 play and 16 fade.
+    // 16 keys each time, so 64 play and 16 fade. They come after whole cycles of the tone.
     let bass = |id| {
         let mut zone = sample(id, 96000, |i| 0.02 * wave(60., i));
         zone.0.zone.keys = (id, id);
@@ -168,7 +153,7 @@ fn more_keys_than_voices_neither_click_nor_stop() {
         zone
     };
     let samples = (0..112).map(bass).collect();
-    let keys = (0..112).map(|key| on(1000 + 3000 * (key / 16), key as u8));
+    let keys = (0..112).map(|key| on(1000 + 3200 * (key / 16), key as u8));
     let x = play(&[(2006, 50.)], samples, 30000, &keys.collect::<Vec<_>>());
     let click = click(&x, 12000, RATE);
     assert!(click <= -60., "{click:.1} dB");

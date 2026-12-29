@@ -5,7 +5,7 @@ use crate::piano_roll::key_name;
 #[path = "waveform.rs"]
 mod waveform;
 use moss_project_model::{Zone, ZoneId};
-use moss_project_session::{FileState, PADS, SAMPLE_RATE, stage_level};
+use moss_project_session::{FileState, PADS, SAMPLE_RATE, sampler::stage_level};
 use waveform::Trim;
 use widgets::parameters::{EnvelopeKnobs, button, envelope_level};
 use widgets::{MenuLine, Menus};

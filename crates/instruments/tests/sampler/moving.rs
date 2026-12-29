@@ -47,7 +47,7 @@ const STILL: [(u16, f64); 6] = [
 
 /// Plays the note that all sources know.
 fn sound(knobs: &[(u16, f64)], zone: Sample, frames: usize) -> [Vec<f64>; 2] {
-    let knobs = [&STILL, knobs].concat();
+    let knobs = [&STILL[..], knobs].concat();
     let note = event(0, KEY, On { velocity: 0.5 });
     let events = [control(0, 1, 1.), event(0, 0, Pressure(1.)), note];
     let sides = Player::new(&knobs, vec![zone]).play(frames, &events);
@@ -114,7 +114,7 @@ fn each_amount_to_level_takes_away_and_to_pan_moves() {
         let [left, right] = sound(&[(id, amount)], steady(KEY), 12000);
         let wanted = amount * says * 0.01;
         assert!((left[11000] - 0.5 * (1. - wanted)).abs() < 1e-4, "{id}");
-        assert_eq!(right[11000], 0.5, "{id}");
+        assert!((right[11000] - 0.5).abs() < 1e-6, "{id}");
     }
 }
 

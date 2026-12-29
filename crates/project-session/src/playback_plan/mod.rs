@@ -491,9 +491,9 @@ pub(crate) fn sample_needs(project: &Project, track: TrackId) -> Vec<Need> {
         return vec![];
     };
     project
-        .zones(slot.id)
-        .map(|(_, z)| Need {
-            file: z.file,
+        .sounds(slot.id)
+        .map(|sound| Need {
+            file: sound.zone.file,
             shape: Shape::faster(1.),
             start: 0,
             end: moss_project_model::MAX_TIME,

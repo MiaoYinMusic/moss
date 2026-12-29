@@ -2,12 +2,15 @@
 
 mod cuts;
 mod edits;
+mod layers;
 mod loops;
 mod moving;
 mod playing;
 mod reading;
 mod shaping;
 mod steps;
+mod wearing;
+mod window;
 
 use moss_audio_engine::{
     AudioProcessor, AudioThreadGuard, CheckedAllocator, NoteEvent,
@@ -23,6 +26,9 @@ static ALLOCATOR: CheckedAllocator = CheckedAllocator;
 
 const RATE: f64 = 48000.;
 const BPM: f64 = 120.;
+
+/// Knobs by their numbers, with values in their units.
+type Knobs<'a> = &'a [(u16, f64)];
 
 fn event(frame: usize, key: u8, kind: NoteKind) -> NoteEvent {
     NoteEvent {
@@ -245,12 +251,14 @@ fn spectrum(x: &[f64]) -> Vec<f64> {
     (0..=n / 2).map(|i| re[i] * re[i] + im[i] * im[i]).collect()
 }
 
-/// How much is not a multiple of `hz`, against what is, in dB.
+/// How much is not a multiple of `hz`, against what is, in dB. Nobody hears what is above
+/// 20 kHz.
 fn wrong_tones(x: &[f64], hz: f64, rate: f64) -> f64 {
     let power = spectrum(x);
     let width = rate / x.len() as f64;
     let (mut right, mut wrong) = (0., 0.);
-    for (i, p) in power.iter().enumerate().skip(8) {
+    let last = (20000. / width) as usize;
+    for (i, p) in power[..=last].iter().enumerate().skip(8) {
         let far = (i as f64 * width / hz).round() * hz - i as f64 * width;
         if far.abs() <= 5. * width {
             right += p;

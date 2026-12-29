@@ -28,7 +28,7 @@ fn the_root_is_the_file() {
 fn nothing_is_wrong_beside_a_tone() {
     for semitones in [-12, -7, -1, 1, 5, 7, 12] {
         let speed = 2f64.powf(f64::from(semitones) / 12.);
-        for hz in [400., 3000., 9000., 15000., 20000.] {
+        for hz in [400., 3000., 9000., 15000., 20000., 21000.] {
             let heard = hz * speed;
             if heard > 21000. {
                 continue;
@@ -37,7 +37,7 @@ fn nothing_is_wrong_beside_a_tone() {
             let x = play(&[], vec![tone(hz, 96000, 0.5)], 30000, &[on(0, key)]);
             let (level, rest) = fit(&x[4000..], heard, RATE);
             let rest = db(rest / level);
-            let limit = if hz > 15000. { -78. } else { -85. };
+            let limit = if hz > 15000. { -80. } else { -85. };
             assert!(rest <= limit, "{semitones} st, {hz} Hz: {rest:.1} dB");
             if hz <= 15000. && semitones <= 5 {
                 let level = db(level / 0.5);
@@ -49,11 +49,12 @@ fn nothing_is_wrong_beside_a_tone() {
 
 #[test]
 fn high_keys_do_not_fold_back() {
-    // All tones of a saw up to the end of the file's spectrum, 768 frames for each cycle.
-    let hz = 62.5;
-    let tones = |i| (1..384).map(|n| wave(hz * f64::from(n), i) / f64::from(n));
-    let cycle: Vec<f64> = (0..768).map(|i| tones(i).sum::<f64>() * 0.3).collect();
-    let saw = sample(1, 1_400_000, |i| cycle[i % 768]);
+    // All tones of a saw up to the end of the file's spectrum. 769 frames for each cycle, so
+    // that what folds back does not hide behind a right tone.
+    let hz = RATE / 769.;
+    let tones = |i| (1..=384).map(move |n| wave(hz * f64::from(n), i) / f64::from(n));
+    let cycle: Vec<f64> = (0..769).map(|i| tones(i).sum::<f64>() * 0.3).collect();
+    let saw = sample(1, 1_400_000, |i| cycle[i % 769]);
     for (semitones, limit) in [(36, -85.), (40, -85.), (48, -52.), (60, -36.)] {
         let x = play(&[], vec![saw.clone()], 40000, &[on(0, 60 + semitones)]);
         let heard = hz * 2f64.powf(f64::from(semitones) / 12.);

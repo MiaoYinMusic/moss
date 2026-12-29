@@ -164,7 +164,7 @@ impl Drive {
     fn shape(gain: f64) -> [f32; 3] {
         let gain = gain.max(1.);
         let hardness = gain - 1. / gain;
-        let level = (1. + 0.04 * hardness * hardness).sqrt();
+        let level = (1. + 0.02 * hardness * hardness).sqrt();
         let way = (4. * (1. - 1. / (gain * gain))).min(1.);
         [hardness, level, way].map(|x| x as f32)
     }
@@ -257,8 +257,8 @@ impl Tone {
     pub fn run(&mut self, done: usize, n: usize, lanes: &Frames) -> Twice {
         let mut twice = [[0.; STEP]; 2];
         for ((half, lane), twice) in self.up.iter_mut().zip(lanes).zip(&mut twice) {
-            for (x, pair) in lane[..n].iter().zip(twice.chunks_exact_mut(2)) {
-                pair.copy_from_slice(&half.up(*x));
+            for (x, pair) in lane[..n].iter().zip(twice.as_chunks_mut::<2>().0) {
+                *pair = half.up(*x);
             }
         }
         let (done, n) = (2 * done, 2 * n);
@@ -271,7 +271,10 @@ impl Tone {
             let part = 1. / (self.fade * STEP) as f32;
             for (now, old) in twice.iter_mut().zip(&old) {
                 for s in 0..n {
-                    now[s] = old[s] + (now[s] - old[s]) * ((before + s) as f32 * part);
+                    // Slowly at both ends, because the new one begins with silence.
+                    let way = (before + s) as f32 * part;
+                    let way = way * way * (3. - 2. * way);
+                    now[s] = old[s] + (now[s] - old[s]) * way;
                 }
             }
         }

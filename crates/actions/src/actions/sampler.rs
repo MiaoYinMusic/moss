@@ -10,7 +10,7 @@ use crate::{
 use moss_project_model::{
     Device, FileHash, SliceEdit, SliceMapping, Zone, ZoneId, free_slice_keys,
 };
-use moss_project_session::{Instrument, SAMPLE_RATE, Session};
+use moss_project_session::{Instrument, SAMPLE_RATE, Session, sampler::room_for_fade};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -107,12 +107,12 @@ fn recording(s: &ActionContext, target: &str, wanted: &str) -> Result<(Zone, Str
         }
     }
     // A sample imported directly may never have had a region.
-    let (id, zone) = p
+    let moss_project_model::Sound { id, zone, .. } = p
         .strips_in_order()
         .into_iter()
         .filter_map(|t| p.instrument(t.id))
-        .flat_map(|slot| p.zones(slot.id))
-        .find(|(_, z)| recording_id(z.file) == wanted)
+        .flat_map(|slot| p.sounds(slot.id))
+        .find(|sound| recording_id(sound.zone.file) == wanted)
         .ok_or_else(unknown)?;
     let frames = (s.frames)(zone.file).ok_or_else(|| {
         Problem::new(format!(
@@ -286,6 +286,16 @@ impl Act for Set {
         if z.crossfade > z.sustain.map_or(0, |(a, b)| (b - a) / 2) {
             return Err(Problem::new(format!(
                 "{name}: set crossfade_seconds to at most half the loop, or zero without a loop."
+            )));
+        }
+        let is_new = s.project().sound(id).is_some_and(|it| it.release.is_some());
+        if is_new
+            && let (Some(frames), Some(bounds)) = (length, z.sustain)
+            && z.crossfade > room_for_fade(frames, bounds)
+        {
+            return Err(Problem::new(format!(
+                "{name}: the file has only {} seconds outside this loop for its crossfade_seconds. Give less, or start the loop later.",
+                seconds(room_for_fade(frames, bounds), frames)
             )));
         }
         let slicing = super::effects::heard(s, slot, 2040) == Some(2.);

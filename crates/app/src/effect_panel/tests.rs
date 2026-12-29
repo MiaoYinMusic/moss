@@ -500,6 +500,7 @@ fn sampler_panel(cx: &mut TestAppContext, start: u64) -> (Entity<Panels>, &mut V
                     tempo: (120., false),
                     id: moss_project_model::ZoneId::from_raw(1),
                     zone,
+                    has_old_loop: false,
                     name: "Test.wav".into(),
                     samples: Some(vec![0.; 96000].into()),
                     peaks: None,

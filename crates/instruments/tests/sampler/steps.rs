@@ -43,16 +43,21 @@ fn kit() -> Vec<Sample> {
     three.0.zone.crossfade = 0;
     three.0.zone.keys = (62, 70);
     three.0.zone.choke = 2;
-    vec![one, two, three]
+    // The first two take turns.
+    let mut four = tone(619., 5000, 0.5);
+    four.0.id = ZoneId::from_raw(4);
+    four.0.turn_of = Some(one.0.id);
+    vec![one, two, three, four]
 }
 
 #[test]
 fn blocks_of_any_size_give_the_same_bits() {
-    let knobs: [&[(u16, f64)]; 6] = [
+    let knobs: [&[(u16, f64)]; 7] = [
         &[],
         &[(2000, 0.), (2003, 40.), (2008, 40.), (2007, 60.)],
         &[(2040, 2.), (2015, 2.), (2000, 1.)],
         &[(2015, 3.), (2009, 9.), (2006, 33.)],
+        &[(2052, 21000.), (2053, 7.5), (2048, 30.)],
         &[(2041, 2.), (2042, 80.), (2050, 1.), (2000, 0.), (2051, 9.)],
         &[
             (7000, 3.),
@@ -107,7 +112,7 @@ fn a_knob_that_jumps_does_not_click() {
     // Each comes from one end and goes to the other, with 60 Hz at 0.7.
     let open: &[(u16, f64)] = &[(2000, 0.), (2001, 20080.), (2003, 0.)];
     let closed: &[(u16, f64)] = &[(2000, 0.), (2001, 20.), (2003, 0.)];
-    let cases: [(&str, &[(u16, f64)], u16, f64); 4] = [
+    let cases: [(&str, Knobs, u16, f64); 4] = [
         ("Level down", &[(2014, 0.)], 2014, -60.),
         ("Level up", &[(2014, -60.)], 2014, 0.),
         ("Cutoff down", open, 2001, 20.),

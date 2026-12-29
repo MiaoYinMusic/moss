@@ -137,9 +137,12 @@
 2045|Fixed Pitch||switch|0
 2046|Gate||switch|0
 2047|Start||range 0 50 100 Percent|0
+2048|Layer Fade||range 0 20 40 Factor|0
 2049|Wheel Vibrato||range 0 50 100 Cents|50
 2050|Slope||list 8 ["12 dB", "24 dB"]|0
 2051|Drive||range 0 12 24 Decibels|0
+2052|Sample Rate||range 6000 20000 48000 Hertz|48000
+2053|Bits||range 4 10 16 Factor|16
 2054|Amp Hold||range 0 200 6600 Milliseconds|0
 2055|Mod Env Attack||range 0 200 6600 Milliseconds|0
 2056|Mod Env Decay||range 0 200 6600 Milliseconds|380

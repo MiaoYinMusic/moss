@@ -108,7 +108,9 @@ impl Session {
                 "Choose a sample that is still in the project.",
             ));
         };
-        if slicing && old.file == zone.file && (old.start != zone.start || old.end != zone.end) {
+        let is_turn = (editor.project().sound(id)).is_some_and(|sound| sound.turn_of.is_some());
+        let is_cut = old.file == zone.file && (old.start, old.end) != (zone.start, zone.end);
+        if slicing && is_cut && !is_turn {
             let set = editor.slice_set(id)?;
             let i = set.iter().position(|s| s.0 == id).unwrap();
             return editor.group("Move Slice", |e| {

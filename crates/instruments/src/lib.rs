@@ -58,6 +58,11 @@ impl Controls {
     pub fn shown(&self) -> Option<wave::View> {
         self.wave.as_ref()?.shown.read()
     }
+
+    /// The same of a Sampler.
+    pub fn sampler_shown(&self) -> Option<sampler::View> {
+        self.sampler.as_ref()?.shown.read()
+    }
 }
 
 pub fn create(

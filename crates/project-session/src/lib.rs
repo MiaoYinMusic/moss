@@ -46,7 +46,7 @@ mod wording;
 
 pub use automation::{AutomationMode, Movable, parameter_title};
 pub use error::SessionError;
-pub use moss_instruments::sampler::stage_level;
+pub use moss_instruments::sampler;
 pub use moss_instruments::{Instrument, PADS, offer_wave_synth};
 pub use playback_plan::RegionSound;
 pub use plugin_favorites::{FavoritesFile, PluginFavorites, PluginGroup, catalog_key};

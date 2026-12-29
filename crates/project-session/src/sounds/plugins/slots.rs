@@ -499,9 +499,17 @@ impl Slots {
     }
 
     pub fn instrument_shown(&self, slot: SlotId) -> Option<moss_instruments::wave::View> {
+        self.instrument(slot)?.shown()
+    }
+
+    pub fn sampler_shown(&self, slot: SlotId) -> Option<moss_instruments::sampler::View> {
+        self.instrument(slot)?.sampler_shown()
+    }
+
+    fn instrument(&self, slot: SlotId) -> Option<&moss_instruments::Controls> {
         let live = self.live.iter().find(|live| live.slot == slot)?;
         match &live.own.as_ref()?.controls {
-            super::built_in_effects::Controls::Instrument(c) => c.shown(),
+            super::built_in_effects::Controls::Instrument(c) => Some(c),
             _ => None,
         }
     }

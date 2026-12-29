@@ -7,13 +7,16 @@ use super::{
     },
     parameters::{Knobs, Smooth},
     read::{Follow, Reader, Take},
+    shown::Seen,
     tone::Tone,
+    wear::{Held, Wear},
 };
 use crate::{
     balance,
     clock::FRAMES,
     db,
     wave::{
+        Passing,
         envelope::{Envelope, Stages},
         lfo::{Lfo, Tempo},
         step::{Ramp, STEP},
@@ -47,12 +50,14 @@ pub struct Patch {
     pub speeds: [u64; 2],
     pub free: [u128; 2],
     pub edges: Edges,
+    pub wear: Wear,
 }
 
 impl Patch {
     /// After the knobs have moved.
     pub fn follow(&mut self) {
         self.amounts.follow(&self.knobs);
+        self.wear = Wear::new(&self.knobs);
         for (i, lfo) in self.lfos.iter_mut().enumerate() {
             let knob = |number| self.knobs.goal(2060 + 10 * i as u16 + number);
             lfo.shape = knob(0) as usize;
@@ -267,6 +272,8 @@ pub struct Voice {
     /// Whether that is in the map before the last edit. Then it is going.
     pub is_old: bool,
     velocity: f64,
+    /// Of its layer, where soft and hard ones meet.
+    layer: f64,
     state: Key,
     /// Whether it listens when its key goes up.
     pub is_gated: bool,
@@ -287,9 +294,11 @@ pub struct Voice {
     reader: Reader,
     speed: Line,
     bank: &'static Bank,
-    /// Those of the zone.
+    /// How much of the held values is heard, and the one that it holds now.
+    share: Ramp,
+    held: Option<Held>,
+    /// That of the zone.
     zone_gain: Smooth,
-    zone_pan: Smooth,
     gain: Ramp,
     amp: Amp,
     /// Without an attack.
@@ -297,6 +306,8 @@ pub struct Voice {
     filter_envelope: Envelope,
     late: u32,
     loudness: Ramp,
+    /// How loud each side is. A pan that jumps over the middle goes round the corner there.
+    pans: [Smooth; 2],
     sides: [Ramp; 2],
     rise: Rise,
     /// How many frames of [`Edges::out`] are over, when something has ended the voice.
@@ -314,7 +325,7 @@ struct Aim {
     speed: f64,
     gain: f32,
     loudness: f32,
-    sides: [f32; 2],
+    sides: [f64; 2],
 }
 
 fn frames(patch: &Patch, id: u16) -> f64 {
@@ -339,23 +350,26 @@ fn stages(patch: &Patch, id: u16) -> Stages {
 
 impl Voice {
     /// It stands still until the next step, also when it begins in the middle of one.
-    /// `number` is where the zone is among the others.
-    pub fn new(note: &Note, number: usize, take: &Take, patch: &Patch) -> Self {
+    /// `number` is where the zone is among the others, and `layer` is how loud it is there.
+    pub fn new(note: &Note, number: usize, take: &Take, layer: f64, patch: &Patch) -> Self {
         let knobs = &patch.knobs;
         let is_classic = knobs.goal(2040) == 0.;
+        let glide = glide_frames(patch);
+        let goal = f64::from(note.key);
         let mut voice = Self {
             note: note.number,
             key: note.key,
             take: number,
             is_old: false,
             velocity: note.velocity,
+            layer,
             state: Key::Down,
             is_gated: is_classic || knobs.goal(2046) != 0.,
             is_fixed: knobs.goal(2045) != 0.,
             glide: Glide {
-                pitch: note.from,
-                goal: note.key.into(),
-                left: glide_frames(patch),
+                pitch: if glide > 0 { note.from } else { goal },
+                goal,
+                left: glide,
             },
             age: 0,
             seed: note.seed,
@@ -367,14 +381,16 @@ impl Voice {
             reader: Reader::new(0., take),
             speed: Line::still(1.),
             bank: bank(1.),
+            share: Ramp::default(),
+            held: None,
             zone_gain: Smooth::at(db(take.sample.0.zone.gain_db)),
-            zone_pan: Smooth::at(take.sample.0.zone.pan),
             gain: Ramp::default(),
             amp: Amp::new(stages(patch, 2006)),
             rises_at_once: stages(patch, 2006).attack == 0.,
             filter_envelope: Envelope::new(stages(patch, 2010)),
             late: note.late,
             loudness: Ramp::default(),
+            pans: Default::default(),
             sides: [Ramp::default(); 2],
             rise: Rise::Done,
             out: None,
@@ -395,10 +411,13 @@ impl Voice {
         }
         let aim = voice.aim(take, patch, &sources);
         voice.speed = Line::still(aim.speed);
-        voice.bank = bank(aim.speed);
+        voice.bank = bank(aim.speed.max(patch.wear.length()));
+        voice.share = Ramp::still(patch.wear.share(aim.speed));
+        voice.hold(take, patch);
         voice.gain = Ramp::still(aim.gain);
         voice.loudness = Ramp::still(aim.loudness);
-        voice.sides = aim.sides.map(Ramp::still);
+        voice.pans = aim.sides.map(Smooth::at);
+        voice.sides = aim.sides.map(|side| Ramp::still(side as f32));
         if Tone::is_wanted(&patch.knobs) {
             let up = voice.up(patch, &sources);
             let tone = Tone::new(&patch.knobs, up, patch.rate);
@@ -424,9 +443,8 @@ impl Voice {
 
     fn sources(&self, patch: &Patch) -> Sources {
         let mut values = [0.; _];
-        for (value, lfo) in values[LFO_1..].iter_mut().zip(&self.lfos) {
-            *value = lfo.now();
-        }
+        values[LFO_1] = self.lfos[0].now();
+        values[LFO_1 + 1] = self.lfos[1].now();
         values[MOD_ENV] = self.mod_envelope.level();
         values[VELOCITY] = self.velocity - 1.;
         values[KEY] = self.height;
@@ -461,8 +479,9 @@ impl Voice {
             wheel => wheel * knobs.now(2049) * 0.01 * sine(self.age as f64 * VIBRATO / patch.rate),
         };
         let mut semitones = pitch + zone.cents * 0.01 + knobs.now(2044) + patch.bend + vibrato;
-        let mut loudness = 1. - (1. - self.velocity) * knobs.now(2005) * 0.01;
-        let mut pan = self.zone_pan.now();
+        let quieter = (1. - self.velocity) * knobs.now(2005) * 0.01;
+        let mut loudness = self.layer * (1. - quieter);
+        let mut pan = zone.pan;
         if patch.amounts.is_any {
             semitones += sources.sum(PITCH, &patch.amounts);
             loudness *= db(sources.level(&patch.amounts));
@@ -472,7 +491,7 @@ impl Voice {
             speed: moss_project_model::SAMPLE_RATE / patch.rate * octaves(semitones / 12.),
             gain: self.zone_gain.now() as f32,
             loudness: loudness as f32,
-            sides: balance([1.; 2], pan).map(|x| x as f32),
+            sides: balance([1.; 2], pan),
         }
     }
 
@@ -503,15 +522,22 @@ impl Voice {
         }
         let zone = &take.sample.0.zone;
         self.zone_gain.go(db(zone.gain_db), patch.part);
-        self.zone_pan.go(zone.pan, patch.part);
         let sources = self.sources(patch);
         let aim = self.aim(take, patch, &sources);
         self.speed = self.speed.to(aim.speed);
-        self.bank = bank(aim.speed.max(self.speed.from));
+        self.bank = bank(aim.speed.max(self.speed.from).max(patch.wear.length()));
+        let share = patch.wear.share(aim.speed);
+        self.share = if (share - self.share.at(STEP)).abs() < 1e-6 {
+            Ramp::still(share)
+        } else {
+            self.share.to(share)
+        };
+        self.hold(take, patch);
         self.gain = self.gain.to(aim.gain);
         self.loudness = self.loudness.to(aim.loudness);
-        for (ramp, to) in self.sides.iter_mut().zip(aim.sides) {
-            *ramp = ramp.to(to);
+        for (c, to) in aim.sides.into_iter().enumerate() {
+            self.pans[c].go(to, patch.part);
+            self.sides[c] = self.sides[c].to(self.pans[c].now() as f32);
         }
         let up = self.up(patch, &sources);
         match &mut self.tone {
@@ -520,6 +546,15 @@ impl Voice {
                 self.tone = Some((Tone::new(&patch.knobs, up, patch.rate), 0));
             }
             None => {}
+        }
+    }
+
+    /// Whether it holds values depends on what is heard of them.
+    fn hold(&mut self, take: &Take, patch: &Patch) {
+        if self.share == Ramp::still(0.) {
+            self.held = None;
+        } else if self.held.is_none() {
+            self.held = Some(Held::new(&self.reader, take, &patch.wear));
         }
     }
 
@@ -535,7 +570,8 @@ impl Voice {
         twice: &mut Twice,
     ) {
         let edges = &patch.edges;
-        let is_whole = self.speed == Line::still(1.);
+        let is_whole = self.speed == Line::still(1.) && patch.wear.length() == 1.;
+        let is_only_held = self.share == Ramp::still(1.);
         let shorter = 1. / edges.out.len() as f32;
         let mut lanes: Frames = [[0.; FRAMES]; 2];
         let mut levels = [0.; FRAMES];
@@ -564,17 +600,27 @@ impl Voice {
             };
             levels[i] = level * self.loudness.at(2 * (done + i));
             let gain = self.gain.at(2 * (done + i));
-            let frame = self.reader.sound(take, self.bank, is_whole);
-            [lanes[0][i], lanes[1][i]] = frame.map(|x| x * gain);
+            let speed = self.speed.at(done + i);
+            let mut frame = [0.; 2];
+            if !is_only_held {
+                frame = (patch.wear).round(self.reader.sound(take, self.bank, is_whole));
+            }
             self.reader.end_fade(shorter);
-            self.reader.go(take, self.speed.at(done + i));
+            self.reader.go(take, speed);
+            if let Some(held) = &mut self.held {
+                let worn = held.frame(&self.reader, take, &patch.wear, speed);
+                let share = self.share.at(2 * (done + i));
+                frame = [0, 1].map(|c| frame[c] + (worn[c] - frame[c]) * share);
+            }
+            [lanes[0][i], lanes[1][i]] = frame.map(|x| x * gain);
         }
         self.has_sounded = true;
         self.last = [0.; 2];
-        // A voice that gets its filter only now goes over to it.
+        // A voice that gets its filter only now goes over to it, slowly at first, because the
+        // filter begins with silence.
         let age = self.tone.as_ref().map(|(_, age)| *age);
         let share = |i: usize| match age {
-            Some(age) => (age.saturating_add(i) as f32 * shorter).min(1.),
+            Some(age) => 1. - edges.out.get(age.saturating_add(i)).unwrap_or(&0.),
             None => 0.,
         };
         if share(0) < 1. {
@@ -614,7 +660,9 @@ impl Voice {
 
     pub fn is_over(&self, patch: &Patch) -> bool {
         let is_gone = self.out.is_some_and(|out| out >= patch.edges.out.len());
-        is_gone || self.amp.is_over(&patch.edges)
+        // At twice the rate there is one more level between its last frame and silence.
+        let is_silent = self.tone.is_none() || self.before == 0.;
+        (is_gone || self.amp.is_over(&patch.edges)) && is_silent
     }
 
     /// It has to go at once, and only its last frame is left to fade.
@@ -650,6 +698,30 @@ impl Voice {
     /// Whether it goes through a filter.
     pub fn has_tone(&self) -> bool {
         self.tone.is_some()
+    }
+
+    /// For a window.
+    pub fn seen(&self, take: &Take) -> Seen {
+        Seen {
+            zone: take.sample.0.id,
+            frame: self.reader.frame(take),
+            level: self.before,
+        }
+    }
+
+    /// Its three envelopes and two LFOs, for a window.
+    pub fn passing(&self) -> ([Passing; 3], [f32; 2]) {
+        let mut amp = self.amp.envelope.passing();
+        if let Some(release) = &self.amp.release {
+            let fall = release.fall.passing();
+            amp = Passing {
+                level: release.held as f32 * fall.level,
+                ..fall
+            };
+        }
+        let others = [&self.filter_envelope, &self.mod_envelope].map(Envelope::passing);
+        let lfos = self.lfos.map(|lfo| lfo.now() as f32);
+        ([amp, others[0], others[1]], lfos)
     }
 
     pub fn has_sounded(&self) -> bool {
@@ -733,6 +805,9 @@ impl Voice {
         if meets {
             self.rise = Rise::Done;
             self.before = old.before;
+            if self.held.is_some() && old.held.is_some() {
+                self.held = old.held;
+            }
             if self.tone.is_some() && old.tone.is_some() {
                 self.tone = old.tone.take();
             }

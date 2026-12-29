@@ -72,6 +72,9 @@ pub struct Sound {
     /// Whether its loop goes on after the key is up. `None` is for a zone that was made with
     /// 0.2.13 or before. It plays to its end then, and its loop is shorter by its fade.
     pub release: Option<bool>,
+    /// It takes turns with this zone when a key is played again. Then its keys, velocities and
+    /// choke group are those of that zone.
+    pub turn_of: Option<ZoneId>,
 }
 
 impl Sound {
@@ -81,20 +84,43 @@ impl Sound {
             zone,
             bounce: false,
             release: None,
+            turn_of: None,
         }
     }
 }
 
 impl Project {
+    /// Without the recordings that take turns with one of them. [`Self::sounds`] has all.
     pub fn zones(&self, slot: SlotId) -> impl Iterator<Item = (ZoneId, &Zone)> {
         self.zones.iter().filter_map(move |(&id, (parent, sound))| {
-            (*parent == slot && self.slot(slot).is_some()).then_some((id, &sound.zone))
+            let is_first = *parent == slot && sound.turn_of.is_none();
+            (is_first && self.slot(slot).is_some()).then_some((id, &sound.zone))
         })
     }
+    /// Also a recording that takes turns with a zone, as long as that is there.
     pub fn zone(&self, id: ZoneId) -> Option<(SlotId, &Zone)> {
         let (slot, sound) = self.zones.get(&id)?;
         self.slot(*slot)?;
+        self.first_of(*slot, sound)?;
         Some((*slot, &sound.zone))
+    }
+    /// The zone that says when this one plays. That can be itself.
+    fn first_of<'a>(&'a self, slot: SlotId, sound: &'a Sound) -> Option<&'a Sound> {
+        let Some(of) = sound.turn_of else {
+            return Some(sound);
+        };
+        let (parent, first) = self.zones.get(&of)?;
+        (*parent == slot && first.turn_of.is_none()).then_some(first)
+    }
+    fn resolved(&self, slot: SlotId, sound: &Sound) -> Option<Sound> {
+        let first = self.first_of(slot, sound)?.zone;
+        let zone = Zone {
+            keys: first.keys,
+            velocities: first.velocities,
+            choke: first.choke,
+            ..sound.zone
+        };
+        Some(Sound { zone, ..*sound })
     }
     /// What the Sampler in this slot plays.
     pub fn sounds(&self, slot: SlotId) -> impl Iterator<Item = Sound> {
@@ -104,12 +130,18 @@ impl Project {
             .filter(move |(parent, _)| *parent == slot);
         sounds
             .filter(move |_| self.slot(slot).is_some())
-            .map(|(_, sound)| *sound)
+            .filter_map(move |(_, sound)| self.resolved(slot, sound))
+    }
+    /// The recordings that take turns with a zone, without itself.
+    pub fn turns_of(&self, zone: ZoneId) -> impl Iterator<Item = Sound> {
+        let slot = self.zone(zone).map(|(slot, _)| slot);
+        let sounds = slot.into_iter().flat_map(|slot| self.sounds(slot));
+        sounds.filter(move |sound| sound.turn_of == Some(zone))
     }
     /// The same for one zone.
     pub fn sound(&self, id: ZoneId) -> Option<Sound> {
-        self.zone(id)?;
-        self.zones.get(&id).map(|(_, sound)| *sound)
+        let (slot, _) = self.zone(id)?;
+        self.resolved(slot, &self.zones.get(&id)?.1)
     }
 }
 
@@ -153,8 +185,8 @@ impl Editor {
         self.group("Load Sample", |e| {
             // Usually one. An undo, or two people who each load a first sample,
             // can leave others beside zones that have their own keys.
-            // Only where a zone lies counts, not its trim, loop or gain.
-            let place = |z: &Zone| (z.root, z.keys, z.velocities);
+            // Only which keys play it counts, not its root, trim, loop or gain.
+            let place = |z: &Zone| (z.keys, z.velocities);
             let (whole, placed): (Vec<_>, Vec<_>) = (e.project().zones(slot))
                 .map(|(id, z)| (id, *z))
                 .partition(|(_, z)| place(z) == place(&Zone::new(z.file, z.end)));
@@ -201,6 +233,35 @@ impl Editor {
             Ok(id)
         })
     }
+    /// Another recording of what `zone` plays, which takes turns with it. `turn` says which file
+    /// and how, but keys, velocities and choke group are those of the zone.
+    pub fn add_round_robin(
+        &mut self,
+        zone: ZoneId,
+        turn: Zone,
+        name: &str,
+    ) -> Result<ZoneId, EditError> {
+        let sound = self.project().sound(zone).ok_or(GONE)?;
+        let first = sound.turn_of.unwrap_or(zone);
+        let (slot, _) = self.project().zone(first).ok_or(GONE)?;
+        check(turn)?;
+        if self.project().turns_of(first).count() + 1 >= MOST_TURNS {
+            return Err(EditError::Impossible(
+                "16 recordings already take turns here. Remove one first.",
+            ));
+        }
+        self.edit(ChangeKind::Edit, "Add Round Robin", |e| {
+            let id = ZoneId(e.new_id());
+            e.put(id, Field::BIRTH, Birth::Zone(slot));
+            e.put(id, Field::TURN, Value::Zone(Box::new(turn)));
+            e.put(id, Field::TURN_OF, Value::Object(first.0));
+            e.put(id, Field::LOOP_RELEASE, true);
+            if !name.is_empty() {
+                e.put(id, Field::NAME, name);
+            }
+            Ok(id)
+        })
+    }
     pub fn zone_name(&self, id: ZoneId) -> Option<&str> {
         self.project().zone(id)?;
         let name = self.document().record(id.0)?.text(Field::NAME);
@@ -209,7 +270,9 @@ impl Editor {
 
     pub fn change_zone(&mut self, id: ZoneId, zone: Zone) -> Result<(), EditError> {
         check(zone)?;
-        self.write_zone(id, "Edit Sample", Field::ZONE, Value::Zone(Box::new(zone)))
+        let is_turn = (self.project().sound(id)).is_some_and(|sound| sound.turn_of.is_some());
+        let field = if is_turn { Field::TURN } else { Field::ZONE };
+        self.write_zone(id, "Edit Sample", field, Value::Zone(Box::new(zone)))
     }
     pub fn set_loop_bounce(&mut self, id: ZoneId, on: bool) -> Result<(), EditError> {
         self.write_zone(id, "Edit Loop", Field::LOOP_BOUNCE, Value::Flag(on))
@@ -227,15 +290,18 @@ impl Editor {
         field: Field,
         value: Value,
     ) -> Result<(), EditError> {
-        self.project().zone(id).ok_or(EditError::Impossible(
-            "this zone was removed. Select another sample",
-        ))?;
+        self.project().zone(id).ok_or(GONE)?;
         self.edit(ChangeKind::Edit, label, |e| {
             e.put(id, field, value);
             Ok(())
         })
     }
 }
+
+/// So many recordings can take turns, with the first.
+pub const MOST_TURNS: usize = 16;
+
+const GONE: EditError = EditError::Impossible("this zone was removed. Select another sample");
 
 fn check(zone: Zone) -> Result<(), EditError> {
     zone.valid().then_some(()).ok_or(EditError::OutOfRange("check the key, velocity and sample ranges. Keep the loop inside the sample and its crossfade within half the loop"))
@@ -386,6 +452,11 @@ impl Editor {
             .project()
             .zone(id)
             .ok_or(EditError::Impossible("Select an existing sample first."))?;
+        if self.project().zones(slot).all(|(first, _)| first != id) {
+            return Err(EditError::Impossible(
+                "This recording takes turns with a sample. Slice that sample.",
+            ));
+        }
         Ok(slice_set(
             id,
             self.project().zones(slot).map(|(id, z)| (id, *z)),
@@ -401,6 +472,18 @@ impl Editor {
             Insert(_, wanted) => wanted,
             _ => SliceMapping::default(),
         };
+        // Nobody could say which part of the others belongs to a slice.
+        let is_whole = match edit {
+            Cut(..) => &set[..],
+            Insert(..) => &set[i..=i],
+            Join => &set[i.saturating_sub(1)..=i],
+            Move(_) | Key(_) | Shift(_) => &[],
+        };
+        if (is_whole.iter()).any(|(id, _)| self.project().turns_of(*id).next().is_some()) {
+            return Err(EditError::Impossible(
+                "A sample with round robins keeps its length. Remove its other recordings first.",
+            ));
+        }
         let mapping = slice_mapping(&set, wanted);
         let first = set[0].1.root;
         let label = match edit {

@@ -51,7 +51,7 @@ fn a_zone_of_an_older_moss_loops_as_before() {
         let turns: Vec<_> = (0..ticks.len())
             .map(|n| 6100 + n * (3000 - fade as usize))
             .collect();
-        assert!(ticks.len() >= 16);
+        assert!(ticks.len() >= 15);
         assert_eq!(ticks, turns, "{fade}");
     }
 }

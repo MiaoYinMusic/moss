@@ -184,7 +184,7 @@ pub(super) struct Piece {
 
 /// Goes up with each change of how the Sampler sounds, so that no file that was rendered before
 /// stands in for it.
-const SAMPLER_SOUND: u16 = 4;
+const SAMPLER_SOUND: u16 = 5;
 
 impl Project {
     /// The effects of a track behind its instrument that need somebody who has
@@ -409,6 +409,7 @@ impl Project {
             Device::Instrument { number: 2, .. } => {
                 let mut knobs = slot.knobs.range(MOVED_BY_THE_SONG);
                 knobs.any(|(_, amount)| *amount != 0.)
+                    || self.sounds(slot.id).any(|sound| sound.turn_of.is_some())
                     || self.automated_knobs(slot.id).any(|of| {
                         matches!(of, Automated::Knob(_, id) if MOVED_BY_THE_SONG.contains(&id))
                             && self.heard_curve(of).is_some()
@@ -832,6 +833,12 @@ impl Project {
                 }
                 hash.update(hash_of(&slot.knobs).0);
                 for sound in self.sounds(slot.id) {
+                    if let Some(of) = sound.turn_of {
+                        hash.update(b"turn");
+                        // Where that zone is among all, because a copy has other ids.
+                        let place = self.sounds(slot.id).position(|it| it.id == of)?;
+                        hash.update((place as u64).to_le_bytes());
+                    }
                     hash.update(postcard::to_stdvec(&sound.zone).ok()?);
                     if sound.bounce {
                         hash.update(b"bounce");

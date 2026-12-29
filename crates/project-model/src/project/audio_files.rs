@@ -203,7 +203,8 @@ impl Editor {
         // Also deleted ones.
         for (id, record) in self.document.objects() {
             if matches!(record.birth(), Some(Birth::Zone(_)))
-                && let Value::Zone(zone) = record.raw(Field::ZONE)
+                && let (Value::Zone(zone), _) | (_, Value::Zone(zone)) =
+                    (record.raw(Field::ZONE), record.raw(Field::TURN))
                 && zone.valid()
                 && let Some((made, author)) = self.making_of(id)
             {
@@ -318,7 +319,7 @@ impl Project {
         let mut files: BTreeSet<_> = regions.flat_map(|clip| self.files_of(clip)).collect();
         for track in self.strips_in_order() {
             if let Some(slot) = self.instrument(track.id) {
-                files.extend(self.zones(slot.id).map(|(_, zone)| zone.file));
+                files.extend(self.sounds(slot.id).map(|sound| sound.zone.file));
             }
         }
         files
@@ -335,7 +336,7 @@ impl Project {
             let Some(slot) = self.instrument(track.id) else {
                 continue;
             };
-            for (id, zone) in self.zones(slot.id) {
+            for crate::Sound { id, zone, .. } in self.sounds(slot.id) {
                 if let Some(row) = files.get_mut(&zone.file) {
                     row.zones.push(id);
                     row.heard.push(zone.start..zone.end);

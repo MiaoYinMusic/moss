@@ -1,7 +1,7 @@
 //! What a Sampler knows of its zones, besides their settings.
 
 use crate::tests::*;
-use crate::{Sound, Zone, ZoneId};
+use crate::{SliceEdit, SliceMapping, SlotId, Sound, UndoScope, Zone, ZoneId};
 
 fn sampler(e: &mut Editor) -> (TrackId, SlotId) {
     let track = e.synth_track("Loops");
@@ -58,8 +58,8 @@ fn only_a_new_zone_says_how_it_loops() {
     e.set_loop_release(old, false).unwrap();
     e.set_loop_bounce(old, true).unwrap();
     assert_eq!(of(e, old), (true, Some(false)));
-    e.undo(crate::UndoScope::Edits).unwrap();
-    e.undo(crate::UndoScope::Edits).unwrap();
+    e.undo(UndoScope::Edits).unwrap();
+    e.undo(UndoScope::Edits).unwrap();
     assert_eq!(of(e, old), (false, None));
     check(e);
 }
@@ -108,6 +108,179 @@ fn two_people_can_change_a_loop_and_how_it_runs() {
         zone: shorter,
         bounce: true,
         release: Some(false),
+        turn_of: None,
     };
     assert_eq!(sounds(&band.editors[1], slot), [sound]);
+}
+
+/// A snare with two more recordings that take turns with it.
+fn snare(e: &mut Editor, slot: SlotId) -> [ZoneId; 3] {
+    let zone = Zone {
+        keys: (38, 40),
+        velocities: (1, 90),
+        choke: 3,
+        ..Zone::new(hash(80), 48000)
+    };
+    let first = e.add_named_zone(slot, zone, "Snare 1").unwrap();
+    let [second, third] = [81, 82].map(|file| {
+        let turn = Zone::new(hash(file), 24000);
+        let name = format!("Snare {}", file - 79);
+        e.add_round_robin(first, turn, &name).unwrap()
+    });
+    [first, second, third]
+}
+
+#[test]
+fn recordings_that_take_turns_play_on_the_keys_of_the_first() {
+    let mut band = Band::new(1);
+    let e = &mut band.editors[0];
+    let (_, slot) = sampler(e);
+    let [first, second, third] = snare(e, slot);
+    let all = sounds(e, slot);
+    assert_eq!(all.len(), 3);
+    for sound in &all {
+        let zone = sound.zone;
+        assert_eq!((zone.keys, zone.velocities), ((38, 40), (1, 90)));
+        assert_eq!((zone.choke, sound.release), (3, Some(true)));
+    }
+    let turns = |e: &Editor| -> Vec<_> { e.project().turns_of(first).map(|it| it.id).collect() };
+    assert_eq!(turns(e), [second, third]);
+    assert_eq!(e.zone_name(third), Some("Snare 3"));
+    // Versions up to 0.2.13 see only this, and that is what the panel lists.
+    let zones: Vec<_> = e.project().zones(slot).map(|(id, _)| id).collect();
+    assert_eq!(zones, [first]);
+    let moved = Zone {
+        keys: (50, 50),
+        ..*e.project().zone(first).unwrap().1
+    };
+    e.change_zone(first, moved).unwrap();
+    assert!(sounds(e, slot).iter().all(|it| it.zone.keys == (50, 50)));
+    // One more for the second is one more for the first.
+    let fourth = Zone::new(hash(83), 24000);
+    let fourth = e.add_round_robin(second, fourth, "").unwrap();
+    assert_eq!(turns(e), [second, third, fourth]);
+    for _ in 4..crate::MOST_TURNS {
+        e.add_round_robin(first, moved, "").unwrap();
+    }
+    assert!(e.add_round_robin(first, moved, "").is_err());
+    check(e);
+}
+
+#[test]
+fn a_removed_zone_takes_its_alternates_along() {
+    let mut band = Band::new(2);
+    let (_, slot) = sampler(&mut band.editors[0]);
+    let [first, second, _] = snare(&mut band.editors[0], slot);
+    band.sync_all();
+    let e = &mut band.editors[0];
+    e.remove_zone(second).unwrap();
+    assert_eq!(sounds(e, slot).len(), 2);
+    e.remove_zone(first).unwrap();
+    assert_eq!(sounds(e, slot), []);
+    assert!(e.project().files_heard().is_empty());
+    assert!(e.change_zone(second, looped()).is_err());
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(sounds(e, slot).len(), 2);
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(sounds(e, slot).len(), 3);
+    band.sync_all();
+    assert_eq!(sounds(&band.editors[1], slot).len(), 3);
+}
+
+#[test]
+fn undo_of_a_sample_names_who_added_recordings_to_it() {
+    let mut band = Band::new(2);
+    let (_, slot) = sampler(&mut band.editors[0]);
+    let first = band.editors[0].add_zone(slot, looped()).unwrap();
+    let added = band.editors[0].history().last().unwrap().id;
+    band.sync_all();
+    let turn = Zone::new(hash(81), 24000);
+    band.editors[1].add_round_robin(first, turn, "").unwrap();
+    band.sync_all();
+    let error = band.editors[0].undo_changes(&[added]);
+    let Err(crate::EditError::UndoBlocked { who, .. }) = error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(who, person(1).name);
+    // With the recording gone nothing is in the way.
+    band.editors[1].undo(UndoScope::Edits).unwrap();
+    band.sync_all();
+    band.editors[0].undo_changes(&[added]).unwrap();
+}
+
+#[test]
+fn an_alternate_can_be_trimmed_and_not_sliced() {
+    let mut band = Band::new(1);
+    let e = &mut band.editors[0];
+    let (_, slot) = sampler(e);
+    let [first, second, _] = snare(e, slot);
+    let shorter = Zone {
+        end: 12000,
+        ..*e.project().zone(second).unwrap().1
+    };
+    e.change_zone(second, shorter).unwrap();
+    assert_eq!(e.project().sound(second).unwrap().zone.end, 12000);
+    assert_eq!(e.project().zone(first).unwrap().1.end, 48000);
+    let cut = || SliceEdit::Cut(vec![6000], 60, SliceMapping::Chromatic);
+    assert!(e.slice_set(second).is_err());
+    for id in [first, second] {
+        assert!(e.edit_slices(id, cut()).is_err());
+    }
+    assert!(e.edit_slices(first, SliceEdit::Key(70)).is_ok());
+    assert_eq!(sounds(e, slot)[1].zone.keys, (70, 70));
+    check(e);
+}
+
+#[test]
+fn a_copy_of_a_track_takes_turns_by_itself() {
+    let mut band = Band::new(1);
+    let e = &mut band.editors[0];
+    let (track, slot) = sampler(e);
+    let [first, ..] = snare(e, slot);
+    let copy = e.duplicate_track(track, |_| true).unwrap();
+    let copy = e.project().instrument(copy).unwrap().id;
+    e.remove_zone(first).unwrap();
+    let all = sounds(e, copy);
+    let files: Vec<_> = all.iter().map(|it| it.zone.file).collect();
+    assert_eq!(files, [80, 81, 82].map(hash));
+    let of = [None, Some(all[0].id), Some(all[0].id)];
+    assert_eq!(all.iter().map(|it| it.turn_of).collect::<Vec<_>>(), of);
+    check(e);
+}
+
+#[test]
+fn a_template_and_the_list_of_files_have_all_that_take_turns() {
+    let mut band = Band::new(1);
+    let e = &mut band.editors[0];
+    let (_, slot) = sampler(e);
+    let ids = snare(e, slot);
+    let of = |file| {
+        let mut files = e.audio_files().into_iter();
+        files.find(|it| it.file == hash(file)).unwrap()
+    };
+    assert_eq!(of(81).name, "Snare 2");
+    assert_eq!(of(81).zones, [ids[1]]);
+    let files = e.snapshot().unwrap().files().clone();
+    assert!([80, 81, 82].iter().all(|file| files.contains(&hash(*file))));
+}
+
+#[test]
+fn two_samples_that_know_their_pitch_get_a_key_each() {
+    let mut band = Band::new(1);
+    let e = &mut band.editors[0];
+    let (_, slot) = sampler(e);
+    for (file, root, cents) in [(1, 45, 12.), (2, 70, -31.)] {
+        let zone = Zone {
+            root,
+            cents,
+            ..Zone::new(hash(file), 48000)
+        };
+        e.add_chromatic_zone(slot, zone, "").unwrap();
+        if file == 1 {
+            assert_eq!(sounds(e, slot)[0].zone, zone);
+        }
+    }
+    let zones = sounds(e, slot).into_iter().map(|it| it.zone);
+    let places: Vec<_> = zones.map(|it| (it.root, it.keys, it.cents)).collect();
+    assert_eq!(places, [(48, (48, 48), 12.), (49, (49, 49), -31.)]);
 }

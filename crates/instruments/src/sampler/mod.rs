@@ -6,12 +6,16 @@ mod map;
 mod moves;
 mod parameters;
 mod read;
+mod shown;
 mod tone;
 mod voice;
+mod wear;
 
 pub(crate) use map::Changes;
+pub use map::layer_gain;
 pub(crate) use parameters::KNOBS;
 pub use read::{loop_gains, room_for_fade};
+pub use shown::{Seen, View};
 pub use tone::filter_response;
 pub use voice::stage_level;
 
@@ -28,6 +32,7 @@ use crate::{
 };
 use map::Maps;
 use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
+use moss_project_model::MOST_TURNS;
 use moss_sound_kit::{Manual, clean, sample_rate_or_default};
 use moves::Amounts;
 use parameters::{Knobs, Smooth, Way};
@@ -39,6 +44,7 @@ use std::{
     time::Instant,
 };
 use voice::{Edges, Frames, Note, Patch, Twice, Voice};
+use wear::Wear;
 
 /// 64 can play. The others fade beside them after they were replaced.
 const ROOM: usize = 80;
@@ -74,7 +80,7 @@ pub fn preview(
             from: root.into(),
             late: FRAMES as u32,
         };
-        player.begin(&note, 0);
+        player.begin(&note, 0, 1.);
         player.preview = Some(playing.clone());
     }
     (Box::new(player), playing)
@@ -113,6 +119,8 @@ struct Player {
     done: usize,
     /// Whether nothing is on its way while nobody hears it.
     is_settled: bool,
+    /// For so many more frames a window sees what it plays.
+    watched: usize,
     clock: Clock,
     /// Where the newest event is in the song, as [`place`]. While the song stands it counts.
     place: u32,
@@ -121,7 +129,33 @@ struct Player {
     notes: u32,
     /// The newest of them and where its pitch is, as a key. The next one glides from there.
     last: Option<(u32, f64)>,
+    turns: Turns,
     has_pedal: bool,
+}
+
+/// Which recording has played last on a key, and which before it, for zones with so many. All
+/// zones of a key with the same number of them go together.
+struct Turns(Box<[[[u8; 2]; MOST_TURNS + 1]; 128]>);
+
+impl Turns {
+    const NONE: u8 = u8::MAX;
+
+    /// Where the song starts or jumps, so that it always sounds the same from there.
+    fn forget(&mut self) {
+        self.0.fill([[Self::NONE; 2]; _]);
+    }
+
+    /// Left to chance, but none comes twice, and of two none three times.
+    fn next(&mut self, key: u8, count: u8, seed: u32) -> u8 {
+        let past = &mut self.0[usize::from(key)][usize::from(count)];
+        let mut turn = (scatter(seed) % u32::from(count)) as u8;
+        let is_worn = turn == past[0] && (count > 2 || turn == past[1]);
+        if is_worn {
+            turn = (turn + 1) % count;
+        }
+        *past = [turn, past[0]];
+        turn
+    }
 }
 
 impl Player {
@@ -134,6 +168,7 @@ impl Player {
             sampler: None,
         };
         let knobs = Knobs::new(|i| controls.knobs[i].get());
+        let wear = Wear::new(&knobs);
         Self {
             preview: None,
             controls,
@@ -148,11 +183,13 @@ impl Player {
             tail: [0.; 2],
             done: FRAMES,
             is_settled: false,
+            watched: 0,
             clock: Clock::default(),
             place: 0,
             keys: [Press::default(); 128],
             notes: 0,
             last: None,
+            turns: Turns(Box::new([[[Turns::NONE; 2]; _]; _])),
             has_pedal: false,
             patch: Patch {
                 rate,
@@ -172,6 +209,7 @@ impl Player {
                 speeds: [0; 2],
                 free: [0; 2],
                 edges: Edges::new(rate),
+                wear,
             },
         }
     }
@@ -183,13 +221,14 @@ impl Player {
         }
         let now = &self.maps.now.takes;
         for i in 0..self.voices.len() {
+            let has_room = self.voices.len() < ROOM;
             let voice = &mut self.voices[i];
             let old = self.maps.take(true, voice.take);
             let new = now.iter().position(|take| take.goes_on_from(old));
             let Some(other) = voice.follow(old, new.map(|new| (new, &now[new]))) else {
                 continue;
             };
-            if self.voices.len() < ROOM {
+            if has_room {
                 self.voices.push(other);
             } else {
                 voice.leave(&mut self.tail);
@@ -261,6 +300,7 @@ impl Player {
     /// them. What still sounds would jump with the steps, so then they stay.
     fn start(&mut self, transport: &Transport) {
         self.last = None;
+        self.turns.forget();
         let gone = transport.position_samples.rem_euclid(FRAMES as i64);
         let is_silent = self.is_silent();
         // Where a step begins, from the start of the block.
@@ -277,9 +317,12 @@ impl Player {
             *free = (way * i128::from(speed)) as u128;
         }
         self.patch.keep_time(transport, at);
-        if is_silent {
+        if is_silent && gone > 0 {
             self.done = gone as usize;
             self.step(transport, at);
+        } else if is_silent {
+            // It begins behind the notes of this frame, as in the middle of the song.
+            self.done = FRAMES;
         }
     }
 
@@ -338,7 +381,7 @@ impl Player {
         if self.is_silent() {
             self.arrive();
         }
-        if !(self.maps.now.takes.iter()).any(|take| take.is_for(key, velocity)) {
+        if (0..self.maps.now.takes.len()).all(|i| self.gain(i, key, velocity) == 0.) {
             return;
         }
         let is_joined = self.voices.iter().any(|voice| self.is_joined(voice));
@@ -359,14 +402,22 @@ impl Player {
         !voice.is_going() && voice.is_kept() && (voice.is_gated || is_down)
     }
 
-    /// In Mono and Legato: what sounds goes to another key, if that has the same zones.
+    /// How loud a zone is for a key.
+    fn gain(&self, take: usize, key: u8, velocity: f64) -> f64 {
+        let map = &self.maps.now;
+        map.gain(&map.takes[take], key, velocity, self.patch.knobs.goal(2048))
+    }
+
+    /// In Mono and Legato: what sounds goes to another key, if that has the same zones. Of
+    /// those that take turns, the one that sounds goes on.
     fn go_to(&mut self, key: u8, velocity: f64) -> bool {
-        let takes = self.maps.now.takes.iter().enumerate();
-        let mut wanted = takes.filter(|(_, take)| take.is_for(key, velocity));
+        let takes = &self.maps.now.takes;
+        let is_wanted = |i: &usize| takes[*i].turn.0 == 0 && self.gain(*i, key, velocity) > 0.;
+        let mut wanted = (0..takes.len()).filter(is_wanted);
         let count = wanted.clone().count();
         let joined = || self.voices.iter().filter(|voice| self.is_joined(voice));
-        let is_same =
-            joined().count() == count && wanted.all(|(i, _)| joined().any(|voice| voice.take == i));
+        let has = |first| joined().any(|voice| takes[voice.take].first == first);
+        let is_same = joined().count() == count && wanted.all(|i| has(takes[i].first));
         if is_same {
             for i in 0..self.voices.len() {
                 if self.is_joined(&self.voices[i]) {
@@ -394,9 +445,17 @@ impl Player {
             late: (FRAMES - self.done) as u32,
         };
         self.last = Some((note.number, note.from));
+        let mut chosen = [None; MOST_TURNS + 1];
         for i in 0..self.maps.now.takes.len() {
-            if self.maps.now.takes[i].is_for(key, velocity) {
-                self.begin(&note, i);
+            let gain = self.gain(i, key, velocity);
+            if gain == 0. {
+                continue;
+            }
+            let (turn, count) = self.maps.now.takes[i].turn;
+            let chosen = &mut chosen[usize::from(count)];
+            let next = || self.turns.next(key, count, note.seed);
+            if count == 1 || *chosen.get_or_insert_with(next) == turn {
+                self.begin(&note, i, gain);
             }
         }
     }
@@ -412,8 +471,8 @@ impl Player {
         });
     }
 
-    /// A zone begins to sound.
-    fn begin(&mut self, note: &Note, take: usize) {
+    /// A zone begins to sound. `gain` is that of its layer.
+    fn begin(&mut self, note: &Note, take: usize, gain: f64) {
         let group = self.maps.now.takes[take].sample.0.zone.choke;
         if group != 0 {
             // The layers of one note spare each other.
@@ -429,7 +488,7 @@ impl Player {
         }
         self.make_room(self.patch.knobs.goal(2015).round() as usize);
         let new = &self.maps.now.takes[take];
-        let mut voice = Voice::new(note, take, new, &self.patch);
+        let mut voice = Voice::new(note, take, new, gain, &self.patch);
         let before = self.voices.iter_mut().position(|old| {
             old.note != voice.note
                 && voice.takes_over(new, old, self.maps.take(old.is_old, old.take))
@@ -502,6 +561,34 @@ impl Player {
         }
     }
 
+    /// Behind a block of so many frames, if somebody looks.
+    fn show(&mut self, frames: usize) {
+        let Some(shown) = self.controls.sampler.as_ref().map(|it| &it.shown) else {
+            return;
+        };
+        if shown.is_asked() {
+            self.watched = self.patch.rate as usize;
+        }
+        if self.watched == 0 {
+            return;
+        }
+        self.watched = self.watched.saturating_sub(frames);
+        if self.watched == 0 {
+            shown.end();
+            return;
+        }
+        let mut view = View::SILENT;
+        let playing = || self.voices.iter().rev().filter(|voice| !voice.is_going());
+        for (seen, voice) in view.voices.iter_mut().zip(playing()) {
+            *seen = Some(voice.seen(self.maps.take(voice.is_old, voice.take)));
+        }
+        view.count = playing().count();
+        if let Some(voice) = playing().next() {
+            (view.envelopes, view.lfos) = voice.passing();
+        }
+        shown.write(&view);
+    }
+
     /// Fills these frames, which lie within one step.
     fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
         let n = left.len();
@@ -555,6 +642,7 @@ impl AudioProcessor for Player {
             way.goal = 0.;
         }
         self.last = None;
+        self.turns.forget();
         self.is_settled = false;
         self.clock.forget();
     }
@@ -605,6 +693,7 @@ impl AudioProcessor for Player {
         if self.voices.iter().all(|voice| !voice.is_old) {
             self.maps.give_back();
         }
+        self.show(left.len());
         if let Some(playing) = &self.preview
             && self.voices.is_empty()
         {

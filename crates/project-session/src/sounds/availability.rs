@@ -242,11 +242,12 @@ pub(super) fn unavailable(
     {
         return files;
     }
-    let mut missing = p.zones(slot.id).filter(|(_, z)| absent(z.file)).peekable();
+    let sounds = p.sounds(slot.id);
+    let mut missing = sounds.filter(|sound| absent(sound.zone.file)).peekable();
     if missing.peek().is_some() {
         let mut played = p.performance_of([clip]);
         p.process_midi(clip.track, &mut played, [clip]);
-        for (id, z) in missing {
+        for moss_project_model::Sound { id, zone: z, .. } in missing {
             if played.notes.iter().any(|n| {
                 n.start < range.end
                     && n.end > range.start

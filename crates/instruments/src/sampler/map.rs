@@ -1,9 +1,9 @@
 //! All zones of a Sampler. When somebody changes one, a new map takes the place of the old one
 //! while notes sound. It is built and freed on the main thread.
 
-use super::read::Take;
+use super::{read::Take, shown::Shown};
 use crate::Sample;
-use moss_project_model::FileHash;
+use moss_project_model::{FileHash, MOST_TURNS, Zone, ZoneId};
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 use std::{
     collections::HashMap,
@@ -25,14 +25,68 @@ impl Map {
         let before = std::mem::take(known);
         let samples = samples.into_iter().filter(is_there);
         let takes = samples.map(|sample| Take::new(sample, &before, known));
-        Self {
-            takes: takes.collect(),
+        let mut takes: Box<[Take]> = takes.collect();
+        let mut counts = HashMap::<ZoneId, u8>::new();
+        for take in &mut takes {
+            let count = counts.entry(take.first).or_default();
+            take.turn.0 = *count;
+            // Behind the last turn nobody hears them. Two people can add too many at once.
+            *count = (*count + 1).min(MOST_TURNS as u8);
         }
+        for take in &mut takes {
+            take.turn.1 = counts[&take.first];
+        }
+        Self { takes }
+    }
+
+    /// How loud a take is for a key at a velocity from 0 to 1. `width` is that of Layer Fade.
+    pub fn gain(&self, take: &Take, key: u8, velocity: f64, width: f64) -> f64 {
+        let has_key = |zone: &&Zone| (zone.keys.0..=zone.keys.1).contains(&key);
+        let zone = &take.sample.0.zone;
+        if !has_key(&zone) {
+            return 0.;
+        }
+        // Zones know the velocities of MIDI.
+        let velocity = (velocity * 127.).round().max(1.) as u8;
+        let (low, high) = zone.velocities;
+        let others = self.takes.iter().map(|take| &take.sample.0.zone);
+        let mut others = others.filter(has_key).map(|zone| zone.velocities);
+        let is_blended = width > 0.;
+        let meets = [
+            is_blended && others.clone().any(|other| other.1 + 1 == low),
+            is_blended && others.any(|other| other.0 == high + 1),
+        ];
+        layer_gain(velocity, zone.velocities, meets, width)
     }
 }
 
+/// How loud a zone with these velocities is. `meets` says whether another one on the same key
+/// ends just below it, and whether one begins just above. Around such a border both sound for
+/// `width` velocities, and their powers add up to 1.
+pub fn layer_gain(
+    velocity: u8,
+    (low, high): (u8, u8),
+    [below, above]: [bool; 2],
+    width: f64,
+) -> f64 {
+    // How much of the sound is above a border.
+    let over = |border: f64, is_blended: bool| {
+        let far = f64::from(velocity) - border;
+        if is_blended && width > 0. {
+            ((far + 0.5) / width + 0.5).clamp(0., 1.)
+        } else {
+            f64::from(far >= 0.)
+        }
+    };
+    let part = over(low.into(), below) - over(f64::from(high) + 1., above);
+    part.max(0.).sqrt()
+}
+
 /// The main thread's end of the way to a player and back.
-pub struct Changes(Mutex<Ways>);
+pub struct Changes {
+    ways: Mutex<Ways>,
+    pub shown: Shown,
+}
 
 struct Ways {
     known: Likenesses,
@@ -69,14 +123,18 @@ pub fn connect(samples: Vec<Sample>) -> (Maps, Changes) {
         now,
         old: None,
     };
-    (maps, Changes(Mutex::new(ways)))
+    let changes = Changes {
+        ways: Mutex::new(ways),
+        shown: Shown::default(),
+    };
+    (maps, changes)
 }
 
 impl Changes {
     /// Not on the audio thread.
     pub fn set(&self, samples: Vec<Sample>) {
         {
-            let mut ways = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut ways = self.ways.lock().unwrap_or_else(PoisonError::into_inner);
             let map = Map::new(samples, &mut ways.known);
             ways.waiting = Some(Box::new(map));
         }
@@ -86,7 +144,7 @@ impl Changes {
     /// Now and then, because the player may not have taken the last one yet. While its slot is
     /// bypassed it takes none.
     pub fn offer(&self) {
-        let mut ways = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut ways = self.ways.lock().unwrap_or_else(PoisonError::into_inner);
         // This frees them.
         while ways.back.pop().is_ok() {}
         if let Some(map) = ways.waiting.take()

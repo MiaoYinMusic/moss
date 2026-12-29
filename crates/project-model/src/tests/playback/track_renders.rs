@@ -696,6 +696,15 @@ fn shared_instrument_knobs_stay_on_the_track_and_change_the_effect_print() {
     assert!(recipes.insert(jobs(a)[0].recipe));
     a.set_loop_release(second, false).unwrap();
     assert!(recipes.insert(jobs(a)[0].recipe));
+    let turns = [first, second].map(|zone| {
+        let turn = a.add_round_robin(zone, z, "").unwrap();
+        assert!(recipes.insert(jobs(a)[0].recipe));
+        a.set_loop_bounce(turn, true).unwrap();
+        assert!(recipes.insert(jobs(a)[0].recipe));
+        a.remove_zone(turn).unwrap();
+        turn
+    });
+    assert_ne!(turns[0], turns[1]);
     a.turn_knobs(slot, &[(2000, Some(1.))]).unwrap();
     assert!(recipes.insert(jobs(a)[0].recipe));
     a.add_points(lane, &[(2 * BAR + BEAT, 0.1)]).unwrap();

@@ -129,7 +129,15 @@ impl Project {
                 }
                 Some(Birth::Zone(slot)) => {
                     let id = crate::ZoneId(id);
-                    if let Value::Zone(zone) = record.raw(Field::ZONE)
+                    let (zone, turn_of) = match (record.raw(Field::ZONE), record.raw(Field::TURN)) {
+                        (Value::Zone(zone), _) => (Some(zone), None),
+                        (_, Value::Zone(zone)) => match record.raw(Field::TURN_OF) {
+                            Value::Object(of) => (Some(zone), Some(crate::ZoneId(*of))),
+                            _ => (None, None),
+                        },
+                        _ => (None, None),
+                    };
+                    if let Some(zone) = zone
                         && !record.is_deleted()
                         && zone.valid()
                     {
@@ -142,6 +150,7 @@ impl Project {
                             zone: **zone,
                             bounce: record.flag(Field::LOOP_BOUNCE),
                             release,
+                            turn_of,
                         };
                         self.zones.insert(id, (*slot, sound));
                     } else {

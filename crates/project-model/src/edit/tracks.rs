@@ -1,6 +1,6 @@
 //! Add, reorder and edit tracks.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use super::{finite, keys_between, title};
 use crate::project::value::Birth;
@@ -286,11 +286,18 @@ impl Editor {
                 editor.put(copy, Field::OWNER, Value::Object(editor.me.0));
             }
             editor.copy_slot_curves(slot.id, copy, old.kind)?;
-            let zones: Vec<_> = editor.project.zones(slot.id).map(|(id, _)| id).collect();
-            for zone in zones {
-                let new = editor.new_id();
+            let sounds: Vec<_> = editor.project.sounds(slot.id).collect();
+            let news: HashMap<_, _> = (sounds.iter())
+                .map(|sound| (sound.id, editor.new_id()))
+                .collect();
+            for sound in sounds {
+                let new = news[&sound.id];
                 editor.put(new, Field::BIRTH, Birth::Zone(copy));
-                editor.copy_values(zone.0, new, &[Field::BIRTH, Field::DELETED]);
+                let skipped = [Field::BIRTH, Field::DELETED, Field::TURN_OF];
+                editor.copy_values(sound.id.0, new, &skipped);
+                if let Some(of) = sound.turn_of {
+                    editor.put(new, Field::TURN_OF, Value::Object(news[&of]));
+                }
             }
         }
         editor.copy_sends(track, new, copies)?;

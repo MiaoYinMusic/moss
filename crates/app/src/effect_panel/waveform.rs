@@ -5,6 +5,7 @@ use crate::widgets::editor_paint::{label, rect, vertical};
 use crate::widgets::icons::{Icon, icon};
 use gpui::{FocusHandle, HitboxBehavior, PinchEvent, ScrollEvent};
 use moss_project_model::FileHash;
+use moss_project_session::sampler::room_for_fade;
 use std::cell::{Cell, OnceCell};
 
 #[path = "slices.rs"]
@@ -97,6 +98,7 @@ pub(super) struct Trim {
     first: f64,
     /// Of its own file.
     frames: u64,
+    has_old_loop: bool,
 }
 
 impl Trim {
@@ -111,6 +113,7 @@ impl Trim {
             shifting_set: false,
             first: 0.,
             frames: 0,
+            has_old_loop: false,
         }
     }
     fn shift(&mut self, delta: i64) {
@@ -143,6 +146,9 @@ impl Trim {
                 a = a.clamp(z.start, z.end - 1);
                 b = b.clamp(a + 1, z.end);
                 z.crossfade = z.crossfade.min((b - a) / 2);
+                if !self.has_old_loop {
+                    z.crossfade = z.crossfade.min(room_for_fade(frames, (a, b)));
+                }
                 z.sustain = Some((a, b));
             }
         }
@@ -289,6 +295,8 @@ impl Panel {
         }
         trim.first = wave.view.get().first;
         trim.frames = wave.view.get().frames;
+        let view = self.data.zones.iter().find(|view| view.id == trim.id);
+        trim.has_old_loop = view.is_some_and(|view| view.has_old_loop);
         self.selection.trim = Some(trim);
         wave.focus.get().unwrap().focus(w, cx);
         cx.notify();
@@ -806,6 +814,7 @@ mod tests {
             tempo: (120., false),
             id: ZoneId::from_raw(1),
             zone: Zone::new(FileHash([1; 32]), 48000),
+            has_old_loop: false,
             name: String::new(),
             samples: Some(samples.into()),
             peaks: Some(peaks.into()),
