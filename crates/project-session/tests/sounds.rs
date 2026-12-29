@@ -481,6 +481,78 @@ fn a_slot_says_that_moss_is_still_looking() {
     }
 }
 
+/// The plug-in is away, as it is while Moss looks for it.
+fn lose(rig: &mut Rig, plugin: &Plugin, slot: SlotId) {
+    rig.plugins.uninstall(plugin);
+    rig.plugins.is_searching.set(true);
+    // Moss looks at the song again.
+    let track = rig.project().slot(slot).unwrap().track;
+    rig.edit(|editor| editor.rename_track(track, &plugin.name))
+        .unwrap();
+    rig.until("it is gone", |session| {
+        session.slot_state(slot).status == SlotStatus::Searching
+    });
+}
+
+#[test]
+fn a_bounce_refuses_while_moss_is_still_looking() {
+    let mut rig = Rig::new("Anna");
+    let (track, organ, _) = song(&mut rig);
+    let gain = rig.insert_plugin(track, effect(), None).unwrap();
+    rig.until("it is ready", |session| is_ready(session, gain));
+    // Linux cannot read sound files yet, but it can compare them.
+    let bounce = |rig: &mut Rig, name: &str| {
+        let path = rig.folder().join(name);
+        rig.bounce(&path, BounceRange::Song, Format::Float32)
+            .unwrap();
+        rig.until("the bounce is done", |session| !has_job(session));
+        std::fs::read(path).unwrap()
+    };
+    let whole = bounce(&mut rig, "Whole.wav");
+
+    for (slot, plugin) in [(organ, instrument()), (gain, effect())] {
+        lose(&mut rig, &plugin, slot);
+        let looking = format!(
+            "Moss is still looking for “{}”. Try again in a moment.",
+            plugin.name
+        );
+        let path = rig.folder().join("Refused.wav");
+        let job = rig.bounce(&path, BounceRange::Song, Format::Float32);
+        let jobs = [job, rig.freeze_track(track)].map(Result::unwrap);
+        rig.until("both have ended", |session| !has_job(session));
+        for job in jobs {
+            let why = rig.take_finished_job(job).unwrap().unwrap_err();
+            assert!(why.contains(&looking), "{why}");
+        }
+        assert!(!path.exists(), "a file without {}", plugin.name);
+
+        rig.plugins.install(&plugin);
+        rig.plugins.is_searching.set(false);
+        rig.until("it is found", |session| is_ready(session, slot));
+        let found = bounce(&mut rig, "Found.wav");
+        assert!(found == whole, "it sounds different with {}", plugin.name);
+    }
+
+    // Nobody hears a bypassed one.
+    rig.bypass_plugin(gain, true).unwrap();
+    lose(&mut rig, &effect(), gain);
+    let without = bounce(&mut rig, "Without.wav");
+    assert!(without.iter().skip(1_000).any(|byte| *byte != 0));
+}
+
+#[test]
+fn a_finished_file_is_bounced_while_moss_is_still_looking() {
+    let mut rig = Rig::new("Anna");
+    let (track, organ, clip) = song(&mut rig);
+    rig.render_track(track).unwrap();
+    rig.until("the file is there", |session| {
+        !has_job(session) && session.project().clip(clip).is_some()
+    });
+    lose(&mut rig, &instrument(), organ);
+    let sound = bounce(&mut rig, "File.wav", Format::Float32);
+    assert!(peak(&sound) > 0.01);
+}
+
 #[test]
 fn a_bypassed_effect_lets_the_sound_pass() {
     let mut rig = Rig::new("Anna");

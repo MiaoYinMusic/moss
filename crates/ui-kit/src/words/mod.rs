@@ -1737,6 +1737,10 @@ msgstr "这台 Mac 上没有安装“{name}”。"
                  冻结轨道。",
             ),
             (
+                "“Kit” was not frozen. Moss is still looking for “Organ”. Try again in a moment.",
+                "“Kit”未冻结。Moss 仍在查找“Organ”。请稍后再试。",
+            ),
+            (
                 "This could not be saved, because the disk refuses it: the file “Kit.wav”. Moss did \
                  not get the last settings of “Organ” on “Keys”. Moss did not get the last \
                  settings of “Bass” on “Low”. Open the song again and check the sound.",
