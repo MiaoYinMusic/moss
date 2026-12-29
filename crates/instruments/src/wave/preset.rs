@@ -3,6 +3,9 @@
 //!
 //! A newer Moss may add lines that an older one can do without. It keeps them. For anything that
 //! an older Moss has to understand, the number in the first line goes up. The last line stays.
+//!
+//! A line that begins with a space belongs to the one before it, so only a line that a newer Moss
+//! has added can have some. Empty lines mean nothing.
 
 use super::{Part, pair, parameter, unpair};
 use std::collections::BTreeMap;
@@ -105,23 +108,34 @@ fn read_one<'a>(lines: &mut impl Iterator<Item = &'a str>) -> Result<Preset, Unr
     }
     let mut preset = Preset::default();
     let mut knobs = BTreeMap::new();
-    for line in lines {
+    let mut is_unknown = false;
+    for line in lines.filter(|line| !line.trim().is_empty()) {
+        if line.starts_with(char::is_whitespace) {
+            if !is_unknown {
+                return Err(Damaged);
+            }
+            preset.unknown.push(line.into());
+            continue;
+        }
+        is_unknown = false;
         let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
         match word {
-            "" => {}
             END => {
                 preset.values = values_of(&knobs).ok_or(Newer)?;
                 return Ok(preset);
             }
-            "name" => preset.name = rest.into(),
-            "category" => preset.category = rest.into(),
+            "name" => preset.name = one_line(rest),
+            "category" => preset.category = one_line(rest),
             _ if word.starts_with(|c: char| c.is_ascii_digit()) => {
                 let (id, value) = read_value(word, rest).ok_or(Damaged)?;
                 knobs.insert(id, value);
             }
             _ => match read_macro(line) {
-                Some((number, name)) => preset.macros[number] = name.into(),
-                None => preset.unknown.push(line.into()),
+                Some((number, name)) => preset.macros[number] = one_line(name),
+                None => {
+                    preset.unknown.push(line.into());
+                    is_unknown = true;
+                }
             },
         }
     }

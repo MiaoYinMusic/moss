@@ -101,6 +101,43 @@ fn unknown_lines_stay() {
     assert_eq!(read(&again), Ok(preset));
 }
 
+/// A line that begins with a space belongs to the one before it. Behind a line that only a newer
+/// Moss understands it can be anything, and behind any other it is half a sound.
+#[test]
+fn a_line_that_begins_with_a_space_never_vanishes() {
+    let block = "notes\n  dark and slow\n\t4202 5\n  end\n";
+    let text = TEXT.replace("4001 1\n", &format!("{block}4001 1\n"));
+    let preset = read(&text).unwrap();
+    assert_eq!(preset.values, sample().values);
+    assert_eq!(preset.unknown, block.lines().collect::<Vec<_>>());
+    assert!(preset.write().ends_with(&format!("\n{block}end\n")));
+    assert_eq!(read(&preset.write()), Ok(preset));
+
+    let lines: Vec<_> = TEXT.lines().collect();
+    for at in 0..lines.len() {
+        for space in [" ", "\t", "\u{a0}"] {
+            let mut lines: Vec<_> = lines.iter().map(|line| line.to_string()).collect();
+            lines[at].insert_str(0, space);
+            let text = lines.join("\n") + "\n";
+            assert_eq!(read(&text), Err(Unreadable::Damaged), "{text}");
+        }
+    }
+    // An empty line can have some.
+    assert_eq!(read(&TEXT.replace("4001", "  \n4001")), Ok(sample()));
+}
+
+/// Somebody can have typed one more. A song has none at the ends of a name either.
+#[test]
+fn spaces_around_a_name_do_not_count() {
+    let lines = ["name ", "category ", "macro 1 ", "macro 3 "];
+    let mut text = TEXT.to_owned();
+    for line in lines {
+        text = text.replace(&format!("\n{line}"), &format!("\n{line} "));
+    }
+    text = text.replace("Brightness\n", "Brightness \n");
+    assert_eq!(read(&text), Ok(sample()));
+}
+
 #[test]
 fn a_torn_file_is_refused() {
     let file = TEXT.as_bytes();
