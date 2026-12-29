@@ -111,6 +111,8 @@ pub(crate) struct Looked {
     written_going: BTreeMap<usize, usize>,
     /// Takings back before this step are compared with all that is older.
     renewed: usize,
+    /// What a look has found whose result the disk has refused.
+    untold: Vec<EditConflict>,
     /// Every change is compared with many others, so this is kept as long as that takes.
     shapes: RefCell<HashMap<ChangeId, Arc<Shape>>>,
     past: RefCell<Past>,
@@ -731,10 +733,16 @@ impl Editor {
     /// Looks at what has come from the others, and at what the server has got from here,
     /// since the last call. Takes back what does not fit together with it, and returns
     /// what the authors of edits here should know. Call it between gestures.
+    ///
+    /// After [`EditError::Disk`], the song shows the result all the same, and the next call says
+    /// what they should know. The disk gets it with the next edit, and the others after that.
     pub fn settle_crossings(&mut self) -> Result<Vec<EditConflict>, EditError> {
-        // If it fails, it is tried again with the next news, not all the time.
-        if !self.can_edit_by_itself() || !std::mem::take(&mut self.looked.has_news) {
+        if !self.can_edit_by_itself() {
             return Ok(Vec::new());
+        }
+        // If it fails, it is tried again with the next news, not all the time.
+        if !std::mem::take(&mut self.looked.has_news) {
+            return Ok(std::mem::take(&mut self.looked.untold));
         }
         // A crash must not leave what is taken back without what is made again for it.
         if let Some(folder) = self.folder_mut() {
@@ -743,9 +751,9 @@ impl Editor {
         let told = self.settle_news();
         // Also after an error, because the song shows what was done until then.
         let written = self.folder_mut().map_or(Ok(()), ProjectFolder::release);
-        let told = told?;
+        self.looked.untold.extend(told?);
         written.map_err(EditError::Disk)?;
-        Ok(told)
+        Ok(std::mem::take(&mut self.looked.untold))
     }
 
     fn settle_news(&mut self) -> Result<Vec<EditConflict>, EditError> {
@@ -802,6 +810,7 @@ impl Editor {
             searched: self.history.steps.len(),
             written_going: std::mem::take(&mut self.looked.written_going),
             renewed: self.looked.renewed,
+            untold: std::mem::take(&mut self.looked.untold),
             ..Looked::default()
         };
         let mut going = self.looked.going.clone();

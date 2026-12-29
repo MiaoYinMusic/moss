@@ -212,7 +212,6 @@ fn taken_back_on_a_full_disk(
 }
 
 #[test]
-#[ignore = "Moss forgets what it should tell when the disk is full"]
 fn a_full_disk_while_settling_does_not_hide_what_was_taken_back() {
     let scratch = Scratch::new("full-and-told");
     let (mut band, way, settled) = taken_back_on_a_full_disk(&scratch);
