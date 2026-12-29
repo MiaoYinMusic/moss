@@ -1,5 +1,7 @@
 //! What all parts of a step share.
 
+pub use moss_sound_kit::settle;
+
 pub const FRAMES: usize = 32;
 /// Samples in a step, at twice the rate of the song.
 pub const STEP: usize = 2 * FRAMES;
@@ -35,16 +37,6 @@ impl Ramp {
     #[inline(always)]
     pub fn at(self, sample: usize) -> f32 {
         self.from + self.slope * sample as f32
-    }
-}
-
-/// Ends what nobody hears any more, before the numbers get so small that a processor takes long
-/// for them. Between two steps, so it is at the same place in each block size.
-pub fn settle<'a>(numbers: impl IntoIterator<Item = &'a mut f32>) {
-    for x in numbers {
-        if x.abs() < 1e-20 {
-            *x = 0.;
-        }
     }
 }
 

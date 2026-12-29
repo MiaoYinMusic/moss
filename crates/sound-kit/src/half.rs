@@ -1,6 +1,6 @@
 //! From twice the rate of the song to the rate of the song.
 
-use super::step::settle;
+use crate::settle;
 
 /// One channel of the filter that takes away what lies above the song: two chains of all-pass
 /// filters, which agree on the lower half of the spectrum and cancel each other in the upper.
@@ -49,8 +49,7 @@ fn chain(states: &mut [[f32; 2]; 4], coefficients: &[f32; 4], mut x: f32) -> f32
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wave::step::STEP;
-    use moss_sound_kit::sine;
+    use crate::sine;
 
     /// In decibels, for a tone with so many Hertz in a song at 48 kHz.
     fn level(hz: f64) -> f64 {
@@ -77,7 +76,7 @@ mod tests {
         let mut half = Half::default();
         half.down(1., 1.);
         for _ in 0..100 {
-            for _ in 0..STEP / 2 {
+            for _ in 0..32 {
                 half.down(0., 0.);
             }
             half.settle();

@@ -1,11 +1,13 @@
 //! Parameters and pitched voices for built-in instruments and effects.
 
 mod envelope;
+mod half;
 mod math;
 mod voice;
 
 pub use envelope::{Adsr, Stage, envelope_level};
-pub use math::{clean, log2, octaves, sine};
+pub use half::Half;
+pub use math::{clean, log2, octaves, scatter, settle, sine};
 pub use voice::{Frame, Mode, Patch, Voice};
 
 use Unit::*;
