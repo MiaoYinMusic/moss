@@ -862,7 +862,6 @@ fn the_buffer_size_can_change_while_the_input_is_away() {
 
 /// As Settings does it with each key that somebody types into Recording Delay.
 #[test]
-#[ignore = "fails until the repair"]
 fn a_new_recording_delay_leaves_no_hole_in_the_running_take() {
     let (mut rig, track, mut microphone) = singer();
     rig.record().unwrap();

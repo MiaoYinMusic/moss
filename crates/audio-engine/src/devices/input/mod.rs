@@ -6,7 +6,7 @@
 //! recording can be put exactly where the musician played.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*};
 use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, StreamTrait};
@@ -69,6 +69,8 @@ pub struct AudioInput {
     voices: usize,
     shared: Arc<Shared>,
     info: InputInfo,
+    /// What the user has measured, in nanoseconds.
+    correction: i64,
 }
 
 struct Shared {
@@ -77,8 +79,6 @@ struct Shared {
     levels: Box<[AtomicU32]>,
     failed: AtomicBool,
     closed: AtomicBool,
-    /// What the user has measured, in nanoseconds.
-    correction: AtomicI64,
     /// Until when the test has played sound into an input without a device.
     offline_until: Option<AtomicU64>,
 }
@@ -140,9 +140,10 @@ impl AudioInput {
     /// Moves recordings to an earlier position, by as much as they are still late
     /// when a loop of cable from the output to the input is recorded. Negative if
     /// they are early. Zero at first. Devices do not always tell their latency.
+    ///
+    /// It counts from the next take on. Within one, a jump in time is a gap.
     pub fn set_correction(&mut self, seconds: f64) {
-        let nanos = (seconds * 1e9) as i64;
-        self.shared.correction.store(nanos, Relaxed);
+        self.correction = (seconds * 1e9) as i64;
     }
 
     /// How many takes can start together now, including room freed since the last start.
@@ -229,6 +230,7 @@ impl AudioInput {
             segments: segments_in,
             state: state.clone(),
             is_voice: false,
+            correction: self.correction,
             places,
             channels: channels.into(),
             frames: 0,
@@ -506,6 +508,8 @@ struct Recording {
     segments: Producer<Segment>,
     state: Arc<TakeState>,
     is_voice: bool,
+    /// See [`AudioInput::set_correction`].
+    correction: i64,
     /// Of its channels in a frame of the device.
     places: [usize; 2],
     channels: usize,
@@ -711,9 +715,7 @@ impl Capture {
             captured_at,
             self.sample_rate,
         );
-        let correction = self.shared.correction.load(Relaxed);
         let at = captured_at.saturating_sub(self.latency);
-        let at = at.saturating_add_signed(-correction);
         // Keep each pass together and read its stop request only once per buffer.
         let mut previous = None;
         let mut stop = u64::MAX;
@@ -724,6 +726,7 @@ impl Capture {
                 previous = Some(id);
                 stop = pass.load(Relaxed);
             }
+            let at = at.saturating_add_signed(-recording.correction);
             !recording.record(buffer, at, self.sample_rate, &self.shared.playhead, stop)
         });
         for recording in done {
@@ -749,7 +752,6 @@ fn connect(info: InputInfo, playhead: Arc<Playhead>, is_offline: bool) -> (Audio
         levels: (0..info.channels).map(|_| AtomicU32::new(0)).collect(),
         failed: AtomicBool::new(false),
         closed: AtomicBool::new(false),
-        correction: AtomicI64::new(0),
         offline_until: is_offline.then(AtomicU64::default),
     });
     let (to_callback, inbox) = RingBuffer::new(PLACES);
@@ -775,6 +777,7 @@ fn connect(info: InputInfo, playhead: Arc<Playhead>, is_offline: bool) -> (Audio
         voices: 0,
         shared,
         info,
+        correction: 0,
     };
     (input, capture)
 }

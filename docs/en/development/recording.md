@@ -15,7 +15,7 @@ The recovery file includes the tempo map at the start of recording. Recordings, 
 - **Choose the input device in Settings. Moss opens a separate input stream** and leaves the output alone. It opens all device channels. Each audio track picks one or two channels. Only this Mac’s `local-extra` stores that choice. Each input block carries a hardware timestamp. Moss takes cpal’s `callback` time, capped at the current time minus one block duration. Using `capture` would subtract the buffer twice [Source]. The playhead can report which beat the performer heard at that instant. The difference gives the recording position.
 
   When several tracks record together, they write separate files from the same input frame. This keeps them aligned to the sample. Adding them to the project takes one edit. One ⌘Z undoes it.
-- Devices can report inaccurate latency. Use Recording Delay in Settings to adjust placement manually.
+- Devices can report inaccurate latency. Use Recording Delay in Settings to adjust placement manually. A new delay counts from the next recording.
 - Input and output clocks can drift. A difference of 50 ppm adds up to about 180 ms per hour. Moss places each segment according to the relationship between recording and playback positions.
 - The audio thread passes samples to a buffer. The writer checks for new samples about every 15 ms and writes CAF. This format supports an unknown length, which helps recover interrupted recordings.
 

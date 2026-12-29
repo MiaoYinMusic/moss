@@ -242,7 +242,6 @@ fn the_correction_moves_a_recording() {
 
 /// Somebody types another Recording Delay while a recording runs.
 #[test]
-#[ignore = "fails until the repair"]
 fn a_new_correction_counts_from_the_next_take() {
     let (mut input, mut feed) = bare_input(1);
     let mut take = input.start_take(MONO);
