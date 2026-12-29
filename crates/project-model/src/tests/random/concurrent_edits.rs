@@ -999,18 +999,14 @@ fn check_closing(name: &str, song: fn(u64) -> Partners, seeds: std::ops::Range<u
 /// have more than the disk, and these songs do not always end the same then.
 #[test]
 fn cut_logs_end_with_the_same_song() {
-    let songs: [(_, fn(u64) -> Partners); 3] = [
-        ("plain", Partners::new),
-        ("harmony", Partners::with_harmony),
-        ("record", Partners::who_record),
-    ];
     let seeds = seeds(25);
-    let mut settled = 0;
-    for (name, song) in songs {
-        for seed in seeds.clone() {
-            settled += usize::from(check_cuts(name, song(seed), seed));
-        }
-    }
+    let check = |name, song: fn(u64) -> Partners| {
+        let is_settled = |seed: &u64| check_cuts(name, song(*seed), *seed);
+        seeds.clone().filter(is_settled).count()
+    };
+    let settled = check("plain", Partners::new)
+        + check("harmony", Partners::with_harmony)
+        + check("record", Partners::who_record);
     // Otherwise this would show nothing.
     let count = 3 * seeds.count();
     assert!(count < 50 || settled * 5 > count, "{settled} of {count}");
