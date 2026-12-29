@@ -18,6 +18,13 @@ use crate::{Address, TlsOptions};
 
 thread_local! {
     pub(crate) static CLOCK: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+    pub(crate) static OFFSET: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+}
+
+/// How wrong the last client was that has worked out the time of the server on this thread. Only
+/// for a server in this program, which has the same clock.
+pub fn clock_error() -> Duration {
+    Duration::from_micros(OFFSET.get().unsigned_abs())
 }
 
 /// On this thread the clients and the offline engines can advance together.

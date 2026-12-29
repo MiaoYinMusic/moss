@@ -45,6 +45,18 @@ fn together() -> (Rig, Rig) {
     });
     b.join(&invite(&a));
     agree(&mut a, &mut b);
+    // Nobody knows the clock of the server better than its answers are fast, and on a busy
+    // computer the first one can take 90 ms. The next ones put that right.
+    until(
+        [&mut a, &mut b],
+        "both know the time of the server",
+        |rigs| {
+            rigs.iter_mut().all(|rig| {
+                rig.tick();
+                moss_sharing::test_relay::clock_error() < Duration::from_millis(5)
+            })
+        },
+    );
     (a, b)
 }
 

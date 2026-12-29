@@ -656,7 +656,10 @@ impl Client {
         if let Some(now) = crate::test_relay::CLOCK.get() {
             return now;
         }
-        now().saturating_add(self.shared.offset.load(Ordering::Relaxed))
+        let offset = self.shared.offset.load(Ordering::Relaxed);
+        #[cfg(feature = "test-relay")]
+        crate::test_relay::OFFSET.set(offset);
+        now().saturating_add(offset)
     }
 
     /// The last measurement, adjusted if somebody has set the clock since, even offline.
