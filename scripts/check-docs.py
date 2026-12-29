@@ -46,6 +46,8 @@ def inspect(path, errors):
     bold = None
     for n, line in enumerate(path.read_text().splitlines() + [''], 1):
         where = f'{path}:{n}'
+        if '\ufffd' in line:
+            errors.append(f'{where}: broken character')
         line = line.strip()
         if fence:
             if lang == 'en' and HAN.search(line):
@@ -137,7 +139,7 @@ def check():
 
     en, zh = Path('docs/en'), Path('docs/zh')
     names = {p.relative_to(d) for d in (en, zh) for p in d.rglob('*') if p.is_file()}
-    names.add(Path('agents/action-list.md'))
+    names |= {Path('agents/action-list.md'), Path('development/ui-tests.md')}
     pairs = [(en / name, zh / name) for name in sorted(names)]
     crates = Path('crates')
     for d in [Path('.'), crates, *sorted(crates.glob('*'))]:
@@ -169,6 +171,16 @@ def check():
             for name in sorted(set(listed)):
                 if listed.count(name) > 1:
                     errors.append(f'{p}: duplicate action {name}')
+
+    stories = [p for p in sorted(Path('scripts/ui-tests').glob('[!.]*')) if p.suffix in ('.py', '.txt')]
+    for d in (en, zh):
+        p = d / 'development/ui-tests.md'
+        if p.is_file():
+            rows = {row[1]: n for n, line in enumerate(p.read_text().splitlines(), 1)
+                    if (row := re.match(r'\|\s*`([^`]+)`\s*\|', line))}
+            for story in stories:
+                if story.stem not in rows:
+                    errors.append(f'{p}:{max(rows.values(), default=1)}: no row for {story}')
     return errors
 
 
@@ -190,6 +202,9 @@ def self_test():
         code = put('crates/actions/src/actions/edit.rs', 'action::<Edit>("edit",')
         for lang in ('zh', 'en'):
             put(f'docs/{lang}/agents/action-list.md', '`edit` `export`')
+            put(f'docs/{lang}/development/ui-tests.md', '| Story |\n| --- |\n| `mix` |')
+        for name in ('mix.py', 'run.sh'):
+            put(f'scripts/ui-tests/{name}')
         zh = Path('docs/zh')
         en = Path('docs/en')
         put(zh / 'a.md', '# 歌！\n\n# 歌！\n[歌](#歌-1) [规则](../../AGENTS.md#rules)')
@@ -211,6 +226,7 @@ def self_test():
             (page, '[bad](#song-2)', '#song-2'), (page, '[bad](../zh/a.md)', 'wrong language'),
             (zh / 'a.md', '[坏](#歌-2)', '#歌-2'),
             (rules, '[bad](bad.md)', 'missing bad.md'), (rules, '[bad](README.zh-CN.md)', 'wrong language'),
+            (page, 'cut\ufffd', 'a.md:6: broken character'),
             (page, '歌', 'Chinese'), (code, 'action::<Add>("new",', 'missing action'),
             (en / 'agents/action-list.md', '`other`', 'unknown action'),
             (zh / 'agents/action-list.md', '`edit`', 'duplicate action'),
@@ -224,6 +240,13 @@ def self_test():
             if not any(expected in e for e in check()):
                 sys.exit(f'Self-test missed {expected} in {path}')
             path.write_text(old)
+        for story in ('new.py', 'new.txt'):
+            path = put(f'scripts/ui-tests/{story}')
+            for d in (en, zh):
+                guide = d / 'development/ui-tests.md'
+                if f'{guide}:3: no row for {path}' not in check():
+                    sys.exit(f'Self-test missed {path} in {guide}')
+            path.unlink()
         os.chdir(here)
     print('Documentation self-test passed')
 
