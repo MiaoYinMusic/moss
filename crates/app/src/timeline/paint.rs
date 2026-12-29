@@ -1532,7 +1532,7 @@ fn paint_files(
             {
                 let wave = Waveform::preview(
                     peaks,
-                    0..peaks.frames() as u64,
+                    r.file.first..peaks.frames() as u64,
                     r.start..end,
                     &plan.tempo,
                     p.column_ticks(t),

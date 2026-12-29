@@ -1,3 +1,4 @@
+use super::project_folder::Scratch;
 use super::*;
 use crate::{
     AudioFile, Bpm, Choice, FlexMode, FlexPoint, NewTake, NewTakes, Stroke, UndoScope, Zone,
@@ -345,14 +346,17 @@ fn a_file_fits_between_muted_loops_and_the_next_region() {
     e.mute_clips(&[clip], true).unwrap();
     e.add_recording(track, two_bars(2), 6 * BAR, 6 * BAR, "")
         .unwrap();
-    let place = |start| e.free_place(192_000, Some(track), start);
+    let place = |start| e.free_place(hash(1), 192_000, Some(track), start);
     assert_eq!(place(3 * BAR).track, None);
     assert_eq!(place(3 * BAR).below, Some(track));
     assert_eq!(place(4 * BAR).track, Some(track));
     assert_eq!(place(5 * BAR).track, None);
     assert_eq!(place(7 * BAR).track, None);
     assert_eq!(place(8 * BAR).track, Some(track));
-    assert_eq!(e.free_place(384_000, Some(track), 5 * BAR).track, None);
+    assert_eq!(
+        e.free_place(hash(1), 384_000, Some(track), 5 * BAR).track,
+        None
+    );
 }
 
 #[test]
@@ -366,7 +370,7 @@ fn adding_an_unused_import_below_an_instrument_in_a_stack_is_one_edit() {
     let stack = e
         .create_track_stack(&[keys], crate::StackKind::Summing, "")
         .unwrap();
-    let place = e.free_place(192_000, Some(keys), BAR);
+    let place = e.free_place(hash(1), 192_000, Some(keys), BAR);
     assert_eq!((place.track, place.below), (None, Some(keys)));
     let id = e.add_audio_file(hash(1), 192_000, place).unwrap();
     let c = e.project().clip(id).unwrap();
@@ -395,7 +399,7 @@ fn a_file_goes_after_a_stack_or_bus_and_above_stereo_out() {
     let bus = e.add_track(TrackKind::Bus, "", None).unwrap();
     e.audio_track();
     for after in [stack, bus, TrackId::OUTPUT] {
-        let place = e.free_place(192_000, Some(after), 0);
+        let place = e.free_place(hash(1), 192_000, Some(after), 0);
         let clip = e.add_audio_file(hash(1), 192_000, place).unwrap();
         let added = e.project().clip(clip).unwrap().track;
         assert_eq!(e.project().track(added).unwrap().stack, None);
@@ -413,7 +417,7 @@ fn adding_a_take_plays_the_whole_file_across_a_tempo_change() {
     let track = e.audio_track();
     e.record_takes(track, &passes(1, 2), "Lead.2").unwrap();
     e.add_tempo_point(2 * BAR, Bpm::new(60.)).unwrap();
-    let place = e.free_place(192_000, Some(track), BAR);
+    let place = e.free_place(hash(1), 192_000, Some(track), BAR);
     assert_eq!(place.track, Some(track));
     assert_eq!(place.end, 2 * BAR + BAR / 2);
     let id = e.add_audio_file(hash(1), 192_000, place).unwrap();
@@ -428,6 +432,274 @@ fn adding_a_take_plays_the_whole_file_across_a_tempo_change() {
     assert_eq!(r.bpm, Bpm::default());
 }
 
+/// Where one bar of count-in ends in a file that Moss has recorded, with a little silence
+/// before it.
+const COUNT_IN: u64 = 96_480;
+
+/// One file with a count-in, and what was recorded behind it.
+fn sung(passes: &[(Ticks, Ticks)]) -> NewTakes {
+    let mut frame = COUNT_IN as f64;
+    let takes = passes.iter().map(|&(start, end)| {
+        let take = NewTake { start, end, frame };
+        frame += Bpm::default().samples_per_tick(crate::SAMPLE_RATE) * (end - start) as f64;
+        take
+    });
+    NewTakes {
+        file: hash(1),
+        takes: takes.collect(),
+        // It goes on a little after Stop.
+        frames: frame as u64 + 700,
+        bpm: Bpm::default(),
+    }
+}
+
+/// Adds the file of [`sung`] again, and says with which frame the new region begins.
+fn begins_with(e: &mut Editor, at: Ticks) -> f64 {
+    let frames = e.project().recording_frames(hash(1)).unwrap();
+    let place = e.free_place(hash(1), frames, None, at);
+    let id = e.add_audio_file(hash(1), frames, place).unwrap();
+    check(e);
+    let c = e.project().clip(id).unwrap();
+    assert_eq!((c.start, c.end()), (at, place.end));
+    let r = e.project().recording(c.source).unwrap();
+    r.frame_of(c.source_start)
+}
+
+#[test]
+fn a_recording_that_is_added_again_begins_behind_its_count_in() {
+    let scratch = Scratch::new("added-again");
+    let mut e = Editor::create(&scratch.project(), person(0)).unwrap();
+    let track = e.audio_track();
+    let new = sung(&[(BAR, 3 * BAR)]);
+    let frames = new.frames;
+    let clip = e.record_takes(track, &new, "Voice").unwrap()[0];
+    e.delete_clips(&[clip]).unwrap();
+    // The place is free up to the end of the file, and the count-in needs none.
+    e.add_recording(track, two_bars(2), 7 * BAR + BEAT, 7 * BAR + BEAT, "")
+        .unwrap();
+    let place = e.free_place(hash(1), frames, Some(track), 5 * BAR);
+    assert_eq!((place.track, place.start), (Some(track), 5 * BAR));
+    let id = e.add_audio_file(hash(1), frames, place).unwrap();
+    let c = e.project().clip(id).unwrap();
+    assert_eq!((c.start, c.end()), (5 * BAR, place.end));
+    let first = |e: &Editor| {
+        let span = &e.project().audio_spans(track)[0];
+        (span.start, span.first_frame)
+    };
+    assert_eq!(first(&e), (5 * BAR, COUNT_IN));
+
+    // The count-in is still there.
+    e.trim_left(&[(id, 4 * BAR)]).unwrap();
+    assert_eq!(first(&e), (4 * BAR, COUNT_IN - 96_000));
+    assert_eq!(e.project().clip(id).unwrap().end(), place.end);
+
+    // That does not change where the next one begins, also in the first bar and after a
+    // restart.
+    assert_eq!(begins_with(&mut e, 0), COUNT_IN as f64);
+    e.save().unwrap();
+    drop(e);
+    let (mut e, _) = Editor::open(&scratch.project(), person(0)).unwrap();
+    assert_eq!(begins_with(&mut e, 9 * BAR), COUNT_IN as f64);
+}
+
+#[test]
+fn a_recording_from_the_middle_of_a_bar_is_added_from_there() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let new = sung(&[(BAR + 2 * BEAT, 3 * BAR)]);
+    let clip = e.record_takes(track, &new, "Voice").unwrap()[0];
+    e.delete_clips(&[clip]).unwrap();
+    assert_eq!(begins_with(&mut e, 5 * BAR), COUNT_IN as f64);
+}
+
+#[test]
+fn what_was_trimmed_before_a_recording_was_deleted_is_there_again() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let clip = e.record_takes(track, &sung(&[(BAR, 3 * BAR)]), "").unwrap()[0];
+    e.trim_left(&[(clip, 2 * BAR)]).unwrap();
+    e.delete_clips(&[clip]).unwrap();
+    assert_eq!(begins_with(&mut e, 5 * BAR), COUNT_IN as f64);
+    // The same with a count-in that was pulled out, and after Undo of the recording.
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let clip = e.record_takes(track, &sung(&[(BAR, 3 * BAR)]), "").unwrap()[0];
+    e.trim_left(&[(clip, 0)]).unwrap();
+    e.undo(UndoScope::Edits).unwrap();
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(begins_with(&mut e, 5 * BAR), COUNT_IN as f64);
+}
+
+#[test]
+fn a_recording_in_a_cycle_is_added_from_its_first_pass() {
+    // The first pass can begin late in the cycle, and be heard for the longest time.
+    for first in [0, BEAT] {
+        let mut e = editor(0);
+        let track = e.audio_track();
+        let new = sung(&[(first, 4 * BAR), (0, 4 * BAR), (0, BAR)]);
+        let clips = e.record_takes(track, &new, "Voice").unwrap();
+        e.delete_clips(&clips).unwrap();
+        assert_eq!(begins_with(&mut e, 5 * BAR), COUNT_IN as f64, "{first}");
+        let mut e = editor(0);
+        let track = e.audio_track();
+        let new = sung(&[(first, 4 * BAR), (0, BAR)]);
+        let clips = e.record_takes(track, &new, "Voice").unwrap();
+        e.delete_clips(&clips).unwrap();
+        assert_eq!(begins_with(&mut e, 5 * BAR), COUNT_IN as f64, "{first}");
+    }
+}
+
+/// The region begins before it, and plays it for the longest time.
+#[test]
+fn a_take_over_a_longer_region_is_added_from_its_own_beginning() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let long = NewRecording {
+        frames: 960_000,
+        ..two_bars(2)
+    };
+    let clip = e.add_recording(track, long, 0, 0, "Old").unwrap();
+    let new = sung(&[(2 * BAR + BEAT, 9 * BAR)]);
+    assert_eq!(e.record_takes(track, &new, "Voice").unwrap(), [clip]);
+    assert_eq!(begins_with(&mut e, 20 * BAR), COUNT_IN as f64);
+}
+
+#[test]
+fn a_recording_is_added_to_the_tick_at_any_tempo() {
+    for (bpm, later) in [(120., 120.), (90., 90.), (97.3, 97.3), (90., 141.)] {
+        for frame in (0..400).map(|i| 90_000 + i * 7) {
+            let mut e = editor(0);
+            e.set_bpm(Bpm::new(bpm).unwrap()).unwrap();
+            e.add_tempo_point(6 * BAR, Bpm::new(later)).unwrap();
+            let track = e.audio_track();
+            let mut new = sung(&[(BAR, 3 * BAR)]);
+            new.bpm = Bpm::new(bpm).unwrap();
+            new.takes[0].frame = frame as f64;
+            let clip = e.record_takes(track, &new, "").unwrap()[0];
+            e.delete_clips(&[clip]).unwrap();
+            assert_eq!(begins_with(&mut e, 5 * BAR), frame as f64);
+        }
+    }
+}
+
+/// What lies before the region then has another tempo than the file.
+#[test]
+fn a_recording_is_added_to_the_tick_behind_a_change_of_tempo() {
+    for (bpm, later) in [(120., 90.), (90., 141.), (141., 47.3), (61.7, 200.)] {
+        for at in (0..400).map(|i| 5 * BAR + i * 7) {
+            let mut e = editor(0);
+            e.set_bpm(Bpm::new(bpm).unwrap()).unwrap();
+            let track = e.audio_track();
+            let mut new = sung(&[(BAR, 3 * BAR)]);
+            new.bpm = Bpm::new(bpm).unwrap();
+            let clip = e.record_takes(track, &new, "").unwrap()[0];
+            e.delete_clips(&[clip]).unwrap();
+            e.add_tempo_point(5 * BAR - BEAT, Bpm::new(later)).unwrap();
+            assert_eq!(begins_with(&mut e, at), COUNT_IN as f64, "{bpm} {at}");
+        }
+    }
+}
+
+/// A new song with what this one has now. Its history begins with that.
+fn from_template(e: &Editor, scratch: &Scratch) -> Editor {
+    let nothing = scratch.0.join("nothing");
+    std::fs::create_dir_all(&nothing).unwrap();
+    let song = scratch.project();
+    let snapshot = e.snapshot().unwrap();
+    (snapshot.write(&song, "Song", "New from Template", &nothing, false)).unwrap();
+    Editor::open(&song, person(1)).unwrap().0
+}
+
+/// The new song does not know how the file was recorded. The count-in is better than bars that
+/// are missing.
+#[test]
+fn a_song_from_a_template_adds_the_whole_recording() {
+    type Edit = fn(&mut Editor);
+    let nothing: Edit = |_| {};
+    let trimmed: Edit = |e| {
+        let clip = e.project().clips().next().unwrap().id;
+        e.trim_left(&[(clip, 6 * BAR)]).unwrap();
+    };
+    // Two bars longer than what was there before, so its clock begins later than its music.
+    let flattened: Edit = |e| {
+        let clip = e.project().clips().next().unwrap().id;
+        e.flatten_takes(&[clip]).unwrap();
+    };
+    for (before, change) in [(None, nothing), (None, trimmed), (Some(4 * BAR), flattened)] {
+        let mut e = editor(0);
+        let track = e.audio_track();
+        if let Some(start) = before {
+            let new = NewTakes {
+                file: hash(2),
+                ..sung(&[(start, 8 * BAR)])
+            };
+            e.record_takes(track, &new, "Voice").unwrap();
+        }
+        let new = sung(&[(2 * BAR, 8 * BAR)]);
+        e.record_takes(track, &new, "Voice").unwrap();
+        change(&mut e);
+        let scratch = Scratch::new("added-from-template");
+        let mut new = from_template(&e, &scratch);
+        assert_eq!(begins_with(&mut e, 20 * BAR), COUNT_IN as f64, "{before:?}");
+        assert_eq!(begins_with(&mut new, 20 * BAR), 0., "{before:?}");
+    }
+}
+
+#[test]
+fn an_import_is_added_from_its_first_frame() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let clip = e
+        .add_recording(track, two_bars(1), BAR, BAR, "Beat")
+        .unwrap();
+    e.name_recording_file(clip, "Beat.wav").unwrap();
+    e.trim_left(&[(clip, 2 * BAR)]).unwrap();
+    let scratch = Scratch::new("import-from-template");
+    let mut new = from_template(&e, &scratch);
+    assert_eq!(begins_with(&mut e, 5 * BAR), 0.);
+    assert_eq!(begins_with(&mut new, 5 * BAR), 0.);
+    // A sample has no region at all.
+    assert_eq!(e.first_frame(hash(2)), 0);
+}
+
+/// An agent can do both in one step.
+#[test]
+fn a_sample_that_was_added_and_trimmed_at_once_is_added_from_its_first_frame() {
+    let mut e = editor(0);
+    let keys = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+    let sampler = Device::Instrument {
+        number: 2,
+        name: "Sampler".into(),
+    };
+    let slot = e.add_slot(keys, sampler, None, None).unwrap();
+    e.add_named_zone(slot, Zone::new(hash(1), 192_000), "Bell.wav")
+        .unwrap();
+    e.group("Agent", |e| {
+        let place = e.free_place(hash(1), 192_000, None, 0);
+        let clip = e.add_audio_file(hash(1), 192_000, place)?;
+        e.trim_left(&[(clip, BAR)])
+    })
+    .unwrap();
+    assert_eq!(begins_with(&mut e, 5 * BAR), 0.);
+}
+
+/// The list calls it imported then.
+#[test]
+fn a_recording_whose_file_was_imported_again_is_added_from_its_first_frame() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let new = sung(&[(BAR, 3 * BAR)]);
+    e.record_takes(track, &new, "Voice").unwrap();
+    let import = NewRecording {
+        frames: new.frames,
+        ..two_bars(1)
+    };
+    let clip = e.add_recording(track, import, 9 * BAR, 9 * BAR, "Voice");
+    e.name_recording_file(clip.unwrap(), "Voice.wav").unwrap();
+    assert!(only_file(&e).imported);
+    assert_eq!(begins_with(&mut e, 20 * BAR), 0.);
+}
+
 #[test]
 fn adding_a_sample_ignores_the_trim_of_its_zone() {
     let mut e = editor(0);
@@ -439,7 +711,7 @@ fn adding_a_sample_ignores_the_trim_of_its_zone() {
     let slot = e.add_slot(keys, sampler, None, None).unwrap();
     e.add_named_zone(slot, Zone::new(hash(1), 480), "Bell.wav")
         .unwrap();
-    let place = e.free_place(96_000, None, 0);
+    let place = e.free_place(hash(1), 96_000, None, 0);
     let id = e.add_audio_file(hash(1), 96_000, place).unwrap();
     let c = e.project().clip(id).unwrap();
     assert_eq!(c.name, "Bell");
