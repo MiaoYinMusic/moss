@@ -247,13 +247,13 @@ fn no_knob_makes_a_sound_wild() {
         (FILTER, [-100., 100.]),
     ];
     for rate in [44100., 48000., 96000., 192000.] {
-        for n in 0..NAMES.len() {
+        for (n, name) in NAMES.iter().enumerate() {
             for corner in 0..1 << ends.len() {
                 let at = |(i, (id, ends)): (usize, &(u16, [f64; 2]))| (*id, ends[corner >> i & 1]);
                 let knobs = knobs(n, &ends.iter().enumerate().map(at).collect::<Vec<_>>());
                 let sound = Song::at(rate, &knobs).hit(36, 127, 0.1);
                 let peak = peak(&sound);
-                assert!(peak < 12., "{} {rate} {corner:b}: {peak}", NAMES[n]);
+                assert!(peak < 12., "{name} {rate} {corner:b}: {peak}");
             }
         }
     }

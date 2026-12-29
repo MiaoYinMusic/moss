@@ -55,14 +55,14 @@ fn glue_and_drive_do_not_make_a_beat_louder() {
         }
     }
     // The same on a pad.
-    for sound in 0..NAMES.len() {
+    for (sound, name) in NAMES.iter().enumerate() {
         let level = |drive| {
             let knobs = with(&[(2200, sound as f64), (2209, drive)]);
             loudness(&hit(&knobs, 36, 127, 0.5))
         };
         // One curve cannot keep a loud kick and a quiet brush at their levels with the most of it.
         for (drive, most) in [(12., 2.5), (24., 6.)] {
-            let what = format!("{} {drive}", NAMES[sound]);
+            let what = format!("{name} {drive}");
             rows.near(&what, level(drive) - level(0.), -most..=most);
         }
     }

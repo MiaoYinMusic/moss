@@ -115,11 +115,11 @@ impl<const L: usize> Drive<L> {
             let pushed = b[l] * push;
             roots[l] = (1. + pushed * pushed).sqrt();
         }
-        for side in 0..L / 2 {
+        for (side, last) in self.last.iter_mut().take(L / 2).enumerate() {
             let (first, second) = (2 * side, 2 * side + 1);
-            [a[first], before[first]] = self.last[side];
+            [a[first], before[first]] = *last;
             [a[second], before[second]] = [b[first], roots[first]];
-            self.last[side] = [b[second], roots[second]];
+            *last = [b[second], roots[second]];
         }
         let mut y = [0.; L];
         for l in 0..L {

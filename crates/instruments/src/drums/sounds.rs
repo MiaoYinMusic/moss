@@ -252,7 +252,7 @@ const fn synth_tom(name: &'static str, hertz: f64, noise: f64, level: f64) -> So
     }
 }
 
-const LIST: [Sound; 32] = [
+pub static SOUNDS: [Sound; 32] = [
     Sound {
         name: "Studio Kick",
         body: skin(52., 0.55, sweep(9., 0.012), 2.),
@@ -608,13 +608,11 @@ const LIST: [Sound; 32] = [
     },
 ];
 
-pub static SOUNDS: [Sound; LIST.len()] = LIST;
-
-pub const NAMES: [&str; LIST.len()] = {
+pub const NAMES: [&str; SOUNDS.len()] = {
     let mut names = [""; _];
     let mut n = 0;
-    while n < LIST.len() {
-        names[n] = LIST[n].name;
+    while n < SOUNDS.len() {
+        names[n] = SOUNDS[n].name;
         n += 1;
     }
     names

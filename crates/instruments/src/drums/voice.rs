@@ -105,6 +105,10 @@ struct Fade {
     step: f32,
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a hit begins on the audio thread, where nothing may be allocated"
+)]
 enum Ringing {
     Nothing,
     Modes(Modes),
