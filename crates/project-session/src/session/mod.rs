@@ -553,19 +553,32 @@ impl Session {
             self.core.notice(error.to_string());
         }
         let mut lost = self.recording.lost();
-        lost.extend(self.close_sounds());
+        let (files, unsaved) = self.close_sounds();
+        lost.extend(files);
         self.sharing.send_rest(&mut self.core);
         self.sharing.close(Some(&mut self.core));
         if let Some(temporary) = self.core.temporary.take() {
             remove_temporary(&temporary);
         }
         self.flush_song()?;
-        match lost.is_empty() {
-            true => Ok(()),
-            false => Err(SessionError::Say(format!(
+        let mut told = Vec::new();
+        if !lost.is_empty() {
+            told.push(format!(
                 "This could not be saved, because the disk refuses it: {}.",
                 lost.join(", ")
-            ))),
+            ));
+        }
+        for (plugin, track) in &unsaved {
+            told.push(format!(
+                "Moss did not get the last settings of “{plugin}” on “{track}”."
+            ));
+        }
+        if !unsaved.is_empty() {
+            told.push("Open the song again and check the sound.".to_owned());
+        }
+        match told.is_empty() {
+            true => Ok(()),
+            false => Err(SessionError::Say(told.join(" "))),
         }
     }
 

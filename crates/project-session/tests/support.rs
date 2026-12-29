@@ -22,7 +22,7 @@ use moss_project_model::{
 };
 use moss_project_session::{
     AudioConfig, Changed, Health, KeyPress, Keyboards, LoadedPlugin, Offer, Output, PluginError,
-    PluginHost, Preferences, Profile, Reply, SAMPLE_RATE, Session, Setup,
+    PluginHost, Preferences, Profile, Reply, SAMPLE_RATE, Session, SessionError, Setup,
 };
 
 // ---- folders ----------------------------------------------------------------
@@ -185,7 +185,12 @@ impl Rig {
     }
 
     pub fn close(&mut self) {
-        self.session.take().unwrap().close().unwrap();
+        self.try_to_close().unwrap();
+    }
+
+    /// The error is what the person reads once the song is closed.
+    pub fn try_to_close(&mut self) -> Result<(), SessionError> {
+        self.session.take().unwrap().close()
     }
 
     /// Starts Moss again: it knows only what is on disk. The project must be closed.

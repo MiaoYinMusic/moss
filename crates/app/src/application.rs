@@ -2127,6 +2127,57 @@ mod tests {
         }
     }
 
+    /// The window of the song is gone by then.
+    #[gpui::test]
+    fn the_start_window_names_a_plugin_that_lost_settings(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        let lost = "Moss did not get the last settings of “Fake Gain” on “Voice”. Open the song \
+                    again and check the sound.";
+        for way in ["close", "open another one", "quit"] {
+            new_project(&rig, way, cx);
+            let open = cx.update(|cx| project(cx).unwrap().clone());
+            let slot = open.update(cx, |w, _| {
+                let s = w.session_mut();
+                let track =
+                    s.edit(|e| e.add_track(moss_project_model::TrackKind::Audio, "Voice", None));
+                let effect = crate::presenters::support::effect();
+                s.insert_plugin(track.unwrap(), effect, None).unwrap()
+            });
+            crate::presenters::support::until([], "the plug-in is ready", |_| {
+                open.update(cx, |w, cx| {
+                    w.tick(cx);
+                    let is_saved = w.project().slot(slot).is_some_and(|it| it.state.is_some());
+                    is_saved
+                        && w.session().slot_state(slot).status
+                            == moss_project_session::SlotStatus::Ready
+                })
+            });
+            let plugin = rig.plugin();
+            plugin.keeps_settings.set(true);
+            plugin.turn_knob(99);
+            drop(plugin);
+            match way {
+                "close" => cx.update(close_project),
+                "quit" => cx.update(quit_now),
+                _ => {
+                    let path = rig.folder().join("close.moss");
+                    cx.update(|cx| perform(StartEvent::Open { path }, cx));
+                }
+            }
+            cx.run_until_parked();
+            if way == "quit" {
+                assert_eq!(cx.pending_prompt().map(|it| it.0).as_deref(), Some(lost));
+            } else {
+                assert_eq!(open_project_name(cx), None, "{way}");
+                let window = start_window(cx).unwrap();
+                let error = |start: &StartWindow, _: &App| start.error().map(str::to_owned);
+                let error = window.read_with(cx, error).unwrap();
+                assert_eq!(error.as_deref(), Some(lost), "{way}");
+            }
+        }
+    }
+
     #[gpui::test]
     fn close_and_quit_capture_the_last_plugin_turn_before_asking(cx: &mut TestAppContext) {
         if !moss_sharing::test_relay::available() {

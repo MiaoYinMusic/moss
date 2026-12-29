@@ -652,10 +652,10 @@ impl Slots {
         changed
     }
 
-    /// See [`Sounds::unsaved_plugin`](crate::sounds::Sounds::unsaved_plugin).
-    pub fn unsaved_plugin(&self) -> Option<(String, String)> {
-        let live = self.live.iter().find(|live| live.owes_settings())?;
-        Some((live.device.name().to_owned(), live.track_name.clone()))
+    /// See [`Sounds::unsaved_plugins`](crate::sounds::Sounds::unsaved_plugins).
+    pub fn unsaved_plugins(&self) -> impl Iterator<Item = (String, String)> {
+        let unsaved = self.live.iter().filter(|live| live.owes_settings());
+        unsaved.map(|live| (live.device.name().to_owned(), live.track_name.clone()))
     }
 
     /// See [`Sounds::song_changed`](crate::sounds::Sounds::song_changed).

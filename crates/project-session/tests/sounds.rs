@@ -328,6 +328,49 @@ fn closing_keeps_the_last_turn_of_a_knob() {
 }
 
 #[test]
+fn closing_names_a_plugin_that_does_not_give_its_settings() {
+    let mut rig = Rig::new("Anna");
+    let (track, organ, _) = song(&mut rig);
+    let gain = rig.insert_plugin(track, effect(), None).unwrap();
+    rig.until("both are ready", |session| {
+        is_ready(session, organ) && is_ready(session, gain)
+    });
+    for plugin in rig.plugins.running() {
+        plugin.keeps_settings.set(true);
+        plugin.turn_knob(99);
+    }
+    let start = Instant::now();
+    let error = rig.try_to_close().unwrap_err().to_string();
+    assert!(start.elapsed() < Duration::from_secs(4));
+    assert_eq!(
+        error,
+        "Moss did not get the last settings of “Fake Organ” on “Keys”. Moss did not get the last \
+         settings of “Fake Gain” on “Keys”. Open the song again and check the sound."
+    );
+}
+
+#[test]
+fn closing_names_no_plugin_that_owes_nothing() {
+    let mut rig = Rig::new("Anna");
+    let (track, organ, _) = song(&mut rig);
+    let gain = rig.insert_plugin(track, effect(), None).unwrap();
+    rig.until("both are ready", |session| {
+        is_ready(session, organ) && is_ready(session, gain)
+    });
+    let running = rig.plugins.running();
+    // One is quick, one has crashed, and one is still loading.
+    running[0].turn_knob(99);
+    running[1].turn_knob(99);
+    running[1].crash();
+    rig.until("the crash is noticed", |session| !is_ready(session, gain));
+    drop(running);
+    rig.plugins.is_slow.set(true);
+    rig.add_instrument("Bass");
+    rig.tick();
+    rig.try_to_close().unwrap();
+}
+
+#[test]
 fn a_crashed_instrument_comes_back_with_its_settings() {
     let mut rig = Rig::new("Anna");
     let (_, slot, _) = song(&mut rig);

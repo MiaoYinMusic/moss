@@ -3205,6 +3205,9 @@ msgstr "Moss 无法保存个人收藏"
 msgid "Moss did not get real-time priority for audio in this project, so sound may drop out when the computer is busy."
 msgstr "Moss 没有为这个项目的音频取得实时优先级，所以电脑繁忙时声音可能中断。"
 
+msgid "Moss did not get the last settings of “{plugin}” on “{track}”."
+msgstr "Moss 没有拿到“{track}”上“{plugin}”的最后设置。"
+
 msgid "Moss does not understand what GitHub says about its releases."
 msgstr "Moss 看不懂 GitHub 返回的版本信息。"
 
@@ -4062,6 +4065,9 @@ msgstr "在音频编辑器中打开"
 
 msgid "Open in Piano Roll"
 msgstr "在钢琴卷帘中打开"
+
+msgid "Open the song again and check the sound."
+msgstr "请重新打开歌曲，检查一下声音。"
 
 msgid "Opens the guide on GitHub"
 msgstr "在 GitHub 上打开指南"
