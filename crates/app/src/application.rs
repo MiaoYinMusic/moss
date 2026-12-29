@@ -42,6 +42,8 @@ const START_WINDOW: Size<Pixels> = size(px(976.0), px(640.0 + MENUS_HEIGHT));
 const MIN_START_WINDOW: Size<Pixels> = size(px(800.0), px(470.0 + MENUS_HEIGHT));
 /// How often Moss looks for files that the Finder has passed on.
 const REQUESTS_INTERVAL: Duration = Duration::from_millis(200);
+/// How often it asks whether the system wants less motion.
+const MOTION_INTERVAL: Duration = Duration::from_millis(500);
 
 /// Set once, before the first window.
 pub struct Application {
@@ -230,6 +232,18 @@ pub fn install(args: Args, parts: Parts, cx: &mut App) {
             moss_audio_engine::allocation_violations()
         );
         async {}
+    })
+    .detach();
+}
+
+/// Lets what moves in the windows follow the setting of the system, also when that changes.
+pub fn follow_reduce_motion(says: impl Fn() -> bool + 'static, cx: &mut App) {
+    cx.set_reduce_motion(says());
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(MOTION_INTERVAL).await;
+            cx.update(|cx| cx.set_reduce_motion(says()));
+        }
     })
     .detach();
 }
@@ -1464,6 +1478,7 @@ pub fn explain(problem: String) {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::ffi::OsString;
 
     use gpui::TestAppContext;
@@ -1523,6 +1538,19 @@ mod tests {
                 .as_ref()
                 .map(|start| start.0)
         })
+    }
+
+    #[gpui::test]
+    fn reduce_motion_follows_the_system(cx: &mut TestAppContext) {
+        let system = Rc::new(Cell::new(true));
+        let says = system.clone();
+        cx.update(|cx| follow_reduce_motion(move || says.get(), cx));
+        for is_on in [true, false, true] {
+            system.set(is_on);
+            cx.executor().advance_clock(MOTION_INTERVAL);
+            cx.run_until_parked();
+            assert_eq!(cx.update(|cx| cx.reduce_motion()), is_on);
+        }
     }
 
     #[gpui::test]
