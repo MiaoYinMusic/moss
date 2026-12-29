@@ -30,11 +30,10 @@ wait-idle
 shot flat.png
 state flat.txt
 key cmd-j
-wait 2
+wait-state 0 "Take 3"
 wait-idle
 shot joined.png
 state joined.txt
-wait-state 0 "Take 3"
 key cmd-z
 wait-state 2 "Take 3"
 key cmd-z
@@ -42,7 +41,7 @@ wait-state "Comp A"
 # The same from the folder, in one step.
 right 540,703
 click "Flatten and Merge"
-wait 2
+wait-state 0 "Comp A"
 wait-idle
 shot merged.png
 state merged.txt
