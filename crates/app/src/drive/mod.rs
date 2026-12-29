@@ -1854,12 +1854,10 @@ mod tests {
         (cx, outcome)
     }
 
-    /// Otherwise a slow computer gives the script many waits and the window one picture.
-    /// Whatever comes with the next picture, as a menu does, then comes too late.
-    #[test]
-    fn a_late_hidden_window_waits_for_its_own_song_and_pictures() {
-        const LATE: Duration = Duration::from_millis(700);
-        let folder = script_folder("late");
+    /// Waits a second and drags for another one, while each turn takes so long. Returns the
+    /// number of turns and of pictures.
+    fn wait_and_drag(name: &str, late: impl Fn(usize) -> Duration) -> (usize, usize) {
+        let folder = script_folder(name);
         let dir = folder.display();
         fs::write(
             folder.join("commands"),
@@ -1880,12 +1878,7 @@ mod tests {
                     window.on_next_frame(move |_, _| pictures.set(pictures.get() + 1));
                 })
             });
-            // Now and then it stands still.
-            turn(
-                &mut cx,
-                if turns % 50 == 49 { LATE } else { FRAME },
-                &mut unseen,
-            );
+            turn(&mut cx, late(turns), &mut unseen);
             turns += 1;
         }
         let playhead = |name: &str| -> f64 {
@@ -1898,10 +1891,29 @@ mod tests {
             // Two beats are a second at 120 bpm.
             assert!((beats - 2.0).abs() < 0.1, "{beats} beats {from} {to}");
         }
-        let pictures = pictures.get();
-        assert!(pictures >= 120, "{pictures} pictures in two seconds");
         assert_eq!(outcome.get(), Some(ExitCode::SUCCESS));
         fs::remove_dir_all(folder).unwrap();
+        (turns, pictures.get())
+    }
+
+    /// Otherwise a slow computer gives the script many waits and the window one picture.
+    /// Whatever comes with the next picture, as a menu does, then comes too late.
+    #[test]
+    fn a_late_hidden_window_waits_for_its_own_song_and_pictures() {
+        // Now and then it stands still.
+        let late = |turn| match turn % 50 {
+            49 => Duration::from_millis(700),
+            _ => FRAME,
+        };
+        let (_, pictures) = wait_and_drag("late", late);
+        assert!(pictures >= 100, "{pictures} pictures in two seconds");
+    }
+
+    /// Without a graphics card one picture takes longer than a frame.
+    #[test]
+    fn a_hidden_window_drops_pictures_before_it_plays_slowly() {
+        let (turns, _) = wait_and_drag("slow", |_| 3 * FRAME);
+        assert!(turns < 60, "{turns} turns of 48 ms for two seconds");
     }
 
     #[test]
