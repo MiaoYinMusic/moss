@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Arc, Weak, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -122,8 +122,9 @@ pub(super) struct Files {
     /// What the song does not need: first what an edit waits for, then what somebody
     /// wants to look at or hear.
     requested: [Option<FileHash>; 2],
-    /// What copies of the song wait for, also if the song itself does not need it any more.
-    for_copies: BTreeSet<FileHash>,
+    /// What copies of the song wait for, also if the song itself does not need it any more. It is
+    /// theirs, so nobody fetches it for one that is gone.
+    for_copies: Vec<Weak<BTreeSet<FileHash>>>,
     /// What the client has been told to fetch and the store does not have yet.
     asked: HashMap<FileHash, Asked>,
     receiving: Option<Transfer>,
@@ -201,14 +202,17 @@ impl Files {
         self.wanted_too.clone()
     }
 
-    /// They come whatever becomes of the song.
-    pub fn fetch_for_copy(&mut self, files: &BTreeSet<FileHash>) {
-        self.for_copies.extend(files);
+    /// They come whatever becomes of the song, as long as the copy keeps this list.
+    pub fn fetch_for_copy(&mut self, files: &Arc<BTreeSet<FileHash>>) {
+        self.for_copies.retain(|it| it.strong_count() > 0);
+        self.for_copies.push(Arc::downgrade(files));
     }
 
-    /// What has not arrived yet of all that copies wait for.
-    pub fn for_copies(&self) -> &BTreeSet<FileHash> {
-        &self.for_copies
+    /// Whether they are on this list still.
+    pub fn fetches_for_copy(&self, files: &Arc<BTreeSet<FileHash>>) -> bool {
+        self.for_copies
+            .iter()
+            .any(|it| it.as_ptr() == Arc::as_ptr(files))
     }
 
     /// The client resumes its active transfers, but a restored server can
@@ -301,7 +305,6 @@ impl Files {
             self.wanted.retain(|file| !here.contains(file));
             self.elsewhere.retain(|file| !here.contains(file));
             self.wanted_too.retain(|file| !here.contains(file));
-            self.for_copies.retain(|file| !here.contains(file));
             self.asked.retain(|file, _| !here.contains(file));
             // It can also have been put there by hand, which nobody else has noticed.
             for requested in &mut self.requested {
@@ -479,12 +482,13 @@ impl Files {
     }
 
     fn next_download(&self, missing: &[FileHash]) -> Option<FileHash> {
+        let for_copies = self.for_copies.iter().filter_map(Weak::upgrade);
         missing
             .iter()
             .chain(&self.wanted)
             .copied()
             .chain(self.requested.into_iter().flatten())
-            .chain(self.for_copies.iter().copied())
+            .chain(for_copies.flat_map(|files| BTreeSet::clone(&files)))
             .chain(self.elsewhere.iter().chain(&self.wanted_too).copied())
             .find(|file| {
                 !self.here.contains(file)
@@ -1279,11 +1283,14 @@ mod tests {
         let mut files = Files {
             wanted: vec![file(1)],
             requested: [Some(file(2)), Some(file(3))],
-            for_copies: BTreeSet::from([file(4)]),
             elsewhere: vec![file(5), file(6)],
             wanted_too: BTreeSet::from([file(7)]),
             ..Files::default()
         };
+        let copy = Arc::new(BTreeSet::from([file(4)]));
+        files.fetch_for_copy(&copy);
+        // Of one that nobody wants any more, such as after Cancel.
+        files.fetch_for_copy(&Arc::new(BTreeSet::from([file(9)])));
         for number in 0..=7 {
             assert_eq!(files.next_download(&[file(0)]), Some(file(number)));
             files.here.insert(file(number));

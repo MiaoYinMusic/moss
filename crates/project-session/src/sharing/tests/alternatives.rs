@@ -791,6 +791,27 @@ fn a_template_gets_what_the_song_does_not_need_also_after_a_lost_connection() {
     waits_until_it_is_there(copy, &late, &mut a, &mut b);
 }
 
+/// The song does not need the file, so it moves without it. Ben stays behind with it.
+#[test]
+fn a_template_gives_up_when_the_song_goes_to_a_server() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    let (mut a, mut b, copy, _) = template_of_a_deleted_region();
+    let server = moss_sharing::Server::start(a.folder().join("relay"), 0).unwrap();
+    let relay = moss_sharing::test_relay::Relay::start(server.address(), false);
+    a.profile.set_tls_options(relay.options());
+    (a.profile.set_server(&relay.address().to_string(), "")).unwrap();
+    assert!(a.can_complete(&copy));
+    a.move_to_server(true, 0).unwrap();
+    // This computer can be slow.
+    a.sharing.moving.as_mut().unwrap().until += crate::support::LIMIT;
+    until([&mut a, &mut b], "it has moved", |[a, _]| {
+        !a.sharing().is_host && a.sharing().status == SharingStatus::Connected
+    });
+    assert!(copy.missing() == 1 && !a.can_complete(&copy));
+}
+
 /// A region that somebody has moved to an empty track goes on with its instrument, also when the
 /// track of that is gone. Without the settings, nobody can render it again.
 #[test]

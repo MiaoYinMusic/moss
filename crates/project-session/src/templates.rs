@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use moss_media_files::Store;
 use moss_project_model::{
@@ -256,8 +256,8 @@ pub struct TemplateCopy {
     files: PathBuf,
     /// The same folder.
     store: Store,
-    /// Those that the others were still sending.
-    awaited: BTreeSet<FileHash>,
+    /// Those that the others were still sending. Moss gets them as long as this copy is there.
+    awaited: Arc<BTreeSet<FileHash>>,
     /// See [`Self::choose`].
     number: Option<u64>,
 }
@@ -270,16 +270,12 @@ impl TemplateCopy {
     /// How many files of the others have not arrived yet, and would be silent for good. Reads
     /// the folder: do not ask in every frame.
     pub fn missing(&self) -> usize {
-        self.missing_files().len()
-    }
-
-    fn missing_files(&self) -> BTreeSet<FileHash> {
-        let mut missing = self.awaited.clone();
-        if !missing.is_empty() {
-            let here = self.store.list().unwrap_or_default();
-            missing.retain(|file| here.binary_search(&media_hash(*file)).is_err());
+        if self.awaited.is_empty() {
+            return 0;
         }
-        missing
+        let here = self.store.list().unwrap_or_default();
+        let is_missing = |file: &&FileHash| here.binary_search(&media_hash(**file)).is_err();
+        self.awaited.iter().filter(is_missing).count()
     }
 
     /// Somebody wants this copy now. All older ones for the same template are outdated then:
@@ -361,6 +357,7 @@ impl Session {
         // of other takes. A copy that waits for these would wait for good.
         let mut awaited = self.sharing.missing(&self.core);
         awaited.retain(|file| snapshot.files().contains(file));
+        let awaited = Arc::new(awaited);
         self.sharing.fetch_for_copy(&awaited);
         Ok(TemplateCopy {
             template: template.clone(),
@@ -372,14 +369,11 @@ impl Session {
         })
     }
 
-    /// Whether all files that `copy` waits for can still come, also those that the project does
-    /// not need any more. They do not if sharing has ended here. Reads the folder: do not ask in
-    /// every frame.
+    /// Whether the files that `copy` waits for can still come, also those that the project does
+    /// not need any more. They do not if sharing has ended here, or goes on through another server.
     pub fn can_complete(&self, copy: &TemplateCopy) -> bool {
-        // In this order, so that nothing which arrives in between seems to be lost.
-        let coming = self.sharing.missing_for_copies(&self.core);
         // After Save As, they would come to another folder.
-        copy.missing_files().is_subset(&coming) && copy.files == self.files()
+        self.sharing.fetches_for_copy(&copy.awaited) && copy.files == self.files()
     }
 
     fn files(&self) -> PathBuf {

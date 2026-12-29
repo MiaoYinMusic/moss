@@ -1291,17 +1291,14 @@ impl Sharing {
 
     /// The server has them, or gets them from whoever has sent that they exist. So they come even
     /// if the song does not need them any more.
-    pub fn fetch_for_copy(&mut self, files: &BTreeSet<FileHash>) {
+    pub fn fetch_for_copy(&mut self, files: &Arc<BTreeSet<FileHash>>) {
         self.files.fetch_for_copy(files);
     }
 
-    /// The same as [`Self::missing`], with what copies of the song still wait for.
-    pub fn missing_for_copies(&self, core: &Core) -> BTreeSet<FileHash> {
-        let mut missing = self.missing(core);
-        if self.is_shared() {
-            missing.extend(self.files.for_copies());
-        }
-        missing
+    /// Whether they can still come. Not after Stop Sharing, and not on another server: the others
+    /// stay behind with what they have not sent.
+    pub fn fetches_for_copy(&self, files: &Arc<BTreeSet<FileHash>>) -> bool {
+        self.files.fetches_for_copy(files)
     }
 
     /// With what the effects of others make of it.
