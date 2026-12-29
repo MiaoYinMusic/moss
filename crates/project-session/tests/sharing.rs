@@ -159,16 +159,32 @@ fn distance(rigs: &[&mut Rig; 2]) -> f64 {
 fn play_together(a: &mut Rig, b: &mut Rig, from: i64, to: i64) {
     // They play already while they wait at `from` for the moment to begin.
     let has_begun = |at: f64| at > from as f64 && at < to as f64;
-    until([a, b], "both play", |rigs| {
-        rigs.iter()
-            .all(|rig| rig.transport().playing && has_begun(rig.playhead()))
-            && distance(rigs) < 50.0
-    });
-    let start = Instant::now();
-    until([a, b], "they play on", |rigs| {
-        assert!(distance(rigs) < 50.0, "{} ms apart", distance(rigs));
-        start.elapsed() > Duration::from_millis(400)
-    });
+    for () in support::attempts() {
+        (a.stood_still, b.stood_still) = Default::default();
+        until([a, b], "both play", |rigs| {
+            rigs.iter()
+                .all(|rig| rig.transport().playing && has_begun(rig.playhead()))
+                && distance(rigs) < 50.0
+        });
+        let start = Instant::now();
+        let mut is_together = true;
+        until([a, b], "they play on", |rigs| {
+            let apart = distance(rigs);
+            is_together = apart < 50.0;
+            // That much can come from the sound cards of the test. Then Moss has to bring them
+            // together again.
+            let by_test = rigs.iter().map(|rig| rig.stood_still).sum::<Duration>();
+            assert!(
+                apart < 50.0 + by_test.as_secs_f64() * 1000.0,
+                "{apart} ms apart, {by_test:?} by the test"
+            );
+            !is_together || start.elapsed() > Duration::from_millis(400)
+        });
+        if is_together {
+            return;
+        }
+    }
+    panic!("they do not stay together");
 }
 
 /// Enough for whatever is on its way to arrive.

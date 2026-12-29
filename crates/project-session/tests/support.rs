@@ -101,6 +101,8 @@ pub struct Rig {
     /// Frames that the engine is behind the clock. Negative if it is ahead: it only
     /// renders whole blocks.
     behind: f64,
+    /// The longest time that the sound card stood still because of a tick, see [`until`].
+    pub stood_still: Duration,
     /// The sharing server of the test that this person uses, see `support/server.rs`. It
     /// runs as long as somebody uses it.
     pub server: Option<Rc<dyn std::any::Any>>,
@@ -152,6 +154,7 @@ impl Rig {
             profile: Rc::new(profile),
             changes: Vec::new(),
             behind: 0.0,
+            stood_still: Duration::ZERO,
             server: None,
             only_main: false,
             folder,
@@ -323,6 +326,9 @@ pub fn wait_for_message<const N: usize>(
 
 /// Ticks several sessions until `done`. Their engines run in real time, as the
 /// clock of the server does. Fails with `what` after [`LIMIT`].
+///
+/// A real sound card also goes on during a tick. Here a start by the clock of the server comes
+/// too early in the music, by as long as its tick has taken until then.
 pub fn until<const N: usize>(
     mut rigs: [&mut Rig; N],
     what: &str,
@@ -337,11 +343,13 @@ pub fn until<const N: usize>(
             rig.let_pass(now - last);
         }
         last = now;
+        now
     };
     loop {
         for i in 0..N {
-            play_on(&mut rigs);
+            let since = play_on(&mut rigs);
             rigs[i].tick();
+            rigs[i].stood_still = rigs[i].stood_still.max(since.elapsed());
         }
         play_on(&mut rigs);
         if done(&mut rigs) {
