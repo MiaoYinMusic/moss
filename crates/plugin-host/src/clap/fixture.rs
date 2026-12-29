@@ -3,7 +3,7 @@ use super::abi::*;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::ptr;
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed},
 };
 
@@ -12,15 +12,39 @@ pub static FAULT: AtomicUsize = AtomicUsize::new(0);
 /// How much to compute for each frame, for `scripts/bench-tracks.sh`.
 pub static LOAD: AtomicUsize = AtomicUsize::new(0);
 
-/// Computes as a plug-in does: sixteen filters side by side, each step after the last one.
-fn work(steps: usize) {
-    let mut lanes = std::hint::black_box([0.1f32; 16]);
-    for _ in 0..steps {
-        for x in &mut lanes {
-            *x += 0.3 - *x * (0.5 + *x * 0.25);
+/// What real plug-ins need of a processor: computing side by side, enough to fill a fast core,
+/// and some memory. A slow core falls behind with both.
+struct Work {
+    /// A quarter of a megabyte, and nothing without a load.
+    memory: Vec<[f32; 64]>,
+    at: usize,
+}
+
+impl Work {
+    fn new() -> Self {
+        let has_load = LOAD.load(Relaxed) > 0;
+        Self {
+            memory: vec![[0.0; 64]; if has_load { 1024 } else { 0 }],
+            at: 0,
         }
     }
-    std::hint::black_box(lanes);
+
+    fn play(&mut self, frames: usize) {
+        let length = self.memory.len();
+        if length == 0 {
+            return;
+        }
+        for _ in 0..frames {
+            self.at = (self.at + 1) % length;
+            let mut lanes = self.memory[(self.at + length / 2) % length];
+            for _ in 0..LOAD.load(Relaxed) {
+                for x in &mut lanes {
+                    *x += 0.3 - *x * (0.5 + *x * 0.25);
+                }
+            }
+            self.memory[self.at] = lanes;
+        }
+    }
 }
 
 struct Static<T>(T);
@@ -119,6 +143,8 @@ struct Data {
     latency: AtomicU32,
     offline: AtomicU32,
     voice: AtomicU32,
+    /// Only the audio thread asks for it.
+    work: Mutex<Work>,
 }
 
 fn data<'a>(p: *const Plugin) -> &'a Data {
@@ -188,6 +214,7 @@ extern "C" fn create(
         latency: AtomicU32::default(),
         offline: AtomicU32::default(),
         voice: AtomicU32::default(),
+        work: Mutex::new(Work::new()),
     });
     Box::into_raw(Box::new(Plugin {
         descriptor: d,
@@ -634,7 +661,9 @@ extern "C" fn process(p: *const Plugin, block: *const Process) -> i32 {
     // keeps event lists and transport valid for this block.
     unsafe {
         let b = &*block;
-        work(LOAD.load(Relaxed) * b.frames as usize);
+        let mut work = d.work.lock().expect("nothing panics");
+        work.play(b.frames as usize);
+        drop(work);
         t.steady.store(b.steady_time as u64, Relaxed);
         if let Some(ctx) = b.transport.as_ref() {
             t.flags.store(ctx.flags, Relaxed)

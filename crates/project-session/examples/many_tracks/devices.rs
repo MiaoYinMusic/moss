@@ -18,8 +18,9 @@ pub enum Kind {
     Apple,
     /// The same with those that come with Moss.
     Moss,
-    /// Apple's and Moss's tracks by turns.
-    Mixed,
+    /// More like a real song: Apple's and Moss's tracks by turns, chords that do not all begin
+    /// together, and Apple's equalizer and compressor on the output.
+    Song,
 }
 
 impl FromStr for Kind {
@@ -35,7 +36,7 @@ impl FromStr for Kind {
             "empty" => Ok(Self::Empty),
             "apple" => Ok(Self::Apple),
             "moss" => Ok(Self::Moss),
-            "mixed" => Ok(Self::Mixed),
+            "song" => Ok(Self::Song),
             _ => (text.strip_prefix("load:").and_then(load))
                 .ok_or_else(|| format!("There is no kind “{text}”.")),
         }
@@ -46,10 +47,16 @@ impl fmt::Display for Kind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Empty => f.write_str("empty"),
-            Self::Load { percent, plugins } => write!(f, "load:{percent}x{plugins}"),
+            Self::Load { percent, plugins } => {
+                write!(f, "load:{percent}")?;
+                match plugins {
+                    1 => Ok(()),
+                    _ => write!(f, "x{plugins}"),
+                }
+            }
             Self::Apple => f.write_str("apple"),
             Self::Moss => f.write_str("moss"),
-            Self::Mixed => f.write_str("mixed"),
+            Self::Song => f.write_str("song"),
         }
     }
 }
@@ -57,6 +64,15 @@ impl fmt::Display for Kind {
 impl Kind {
     pub fn has_load(self) -> bool {
         matches!(self, Self::Load { .. })
+    }
+
+    /// Where in each beat the chords of a track begin, in sixteenths.
+    pub fn sixteenth(self, track: usize) -> usize {
+        match self {
+            // Both kinds of tracks are at each place.
+            Self::Song => track / 2 % 4,
+            _ => 0,
+        }
     }
 }
 
@@ -79,7 +95,7 @@ impl Parts {
         let plugins = match kind {
             Kind::Empty | Kind::Moss => Vec::new(),
             Kind::Load { percent, .. } => plugins::with_load((steps as f64 * percent) as usize)?,
-            Kind::Apple | Kind::Mixed => plugins::of_apple()?,
+            Kind::Apple | Kind::Song => plugins::of_apple()?,
         };
         Ok(Self { kind, plugins })
     }
@@ -102,13 +118,21 @@ impl Parts {
                     .collect()
             }
             Kind::Apple => self.plugins.iter().map(installed).collect(),
-            Kind::Mixed if number.is_multiple_of(2) => self.plugins.iter().map(installed).collect(),
-            Kind::Moss | Kind::Mixed => vec![
+            Kind::Song if number.is_multiple_of(2) => self.plugins.iter().map(installed).collect(),
+            Kind::Moss | Kind::Song => vec![
                 Part::Instrument(Instrument::Synth),
                 Part::Effect(Effect::Eq),
                 Part::Effect(Effect::Compressor),
                 Part::Effect(Effect::Reverb),
             ],
+        }
+    }
+
+    /// What everything goes through at the end.
+    pub fn of_output(&self) -> &[PluginInfo] {
+        match self.kind {
+            Kind::Song => &self.plugins[1..3],
+            _ => &[],
         }
     }
 }

@@ -1,6 +1,6 @@
-//! What this computer could do at best: the same devices, all in this process, on a few threads
-//! that take the next track as soon as they are done with one. No hand-over to other
-//! processes, no mixer and no song around them.
+//! What this computer does without Moss: the same devices, all in this process, on a thread for
+//! each fast core. Each takes the next track as soon as it is done with one. No hand-over to
+//! other processes, no mixer and no song around them.
 
 use std::ops::Range;
 use std::sync::Mutex;
@@ -145,37 +145,15 @@ fn plays(strips: &[Mutex<Strip>], threads: usize, buffer: u32, time: Duration, s
     !is_late.into_inner()
 }
 
-/// For a thread on each core, and for only as many as there are fast cores: macOS keeps urgent
-/// threads that have much to do on the fast ones, where they get into each other's way.
+/// As many threads as there are fast cores. macOS keeps urgent threads that have much to do on
+/// those, where more of them only get into each other's way.
 pub fn most(options: &Options, parts: &Parts, buffer: u32) -> Result<(), String> {
-    if matches!(parts.kind, Kind::Apple | Kind::Mixed) {
+    if matches!(parts.kind, Kind::Apple | Kind::Song) {
         return Err("A process with more than 64 of Apple's instruments crashes.".into());
     }
     let all = thread::available_parallelism().map_or(1, usize::from);
-    let fast = crate::cores::slow_cores().map(|slow| all - slow);
+    let threads = all - crate::cores::slow_cores().unwrap_or(0);
     let mut strips = Vec::new();
-    for threads in fast.into_iter().chain([all]) {
-        let found = most_with(options, parts, &mut strips, threads, buffer)?;
-        let middle = found[found.len() / 2];
-        let found: Vec<_> = found.iter().map(usize::to_string).collect();
-        let what = match options.share {
-            1.0 => "bound".into(),
-            share => format!("bound {:.0}", 100.0 * share),
-        };
-        let place = format!("{threads} threads");
-        crate::print_short_row(&what, parts, buffer, &place, middle, &found.join(","));
-    }
-    Ok(())
-}
-
-/// The results of all rounds, the smallest first.
-fn most_with(
-    options: &Options,
-    parts: &Parts,
-    strips: &mut Vec<Mutex<Strip>>,
-    threads: usize,
-    buffer: u32,
-) -> Result<Vec<usize>, String> {
     let mut found: Vec<usize> = Vec::new();
     for _ in 0..options.rounds {
         let start = Start::after(found.last().copied(), options.first);
@@ -196,7 +174,15 @@ fn most_with(
         found.push(tracks);
     }
     found.sort();
-    Ok(found)
+    let middle = found[found.len() / 2];
+    let found: Vec<_> = found.iter().map(usize::to_string).collect();
+    let what = match options.share {
+        1.0 => "bound".into(),
+        share => format!("bound {:.0}", 100.0 * share),
+    };
+    let place = format!("{threads} threads");
+    crate::print_short_row(&what, parts, buffer, &place, middle, &found.join(","));
+    Ok(())
 }
 
 /// How many percent of a fast core one track needs. Two tracks, because they can differ.

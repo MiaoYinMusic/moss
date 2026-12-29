@@ -6,24 +6,28 @@
 #   MINUTES=20 scripts/bench-tracks.sh   begins with what matters most, and stops in time
 #
 # It plays a real song on the sound card, muted: four notes on every beat of every track. It
-# adds tracks until something is late, and takes the middle of three results. A number of tracks
-# plays if for 30 seconds no plug-in missed its deadline, no callback took longer than its
-# block, and the system reported no overload. The Mac should have nothing else to do. The
-# table gets the load average before and after each line, which tells whether that was so.
+# adds tracks until something is missing, and takes the middle of three results. A number of
+# tracks plays if for 30 seconds every block of every plug-in was heard, no callback took longer
+# than its block, and the system reported no overload. The Mac should have nothing else to do:
+# the column "others" tells whether that was so. A block has 128 frames when Moss is new.
 #
 # Kinds of tracks:
-#   load:P    our own CLAP test plug-in, which computes for P % of the time of a fast core
+#   load:P    our own CLAP test plug-in, which computes for P % of the time of a fast core. A
+#             slow core of an M4 takes 1.9 times as long for it, but 2.4 times as long for Apple's
+#             plug-ins and 3.8 times for Moss's devices
 #   load:PxN  N of them, one behind the other
 #   apple     DLSMusicDevice, AUGraphicEQ, AUMultibandCompressor, AUMatrixReverb, as they start
 #   moss      Synth, EQ, Compressor and Reverb of Moss, which run on the audio thread
-#   mixed     apple and moss by turns
+#   song      apple and moss by turns, chords that do not all begin together, and
+#             AUGraphicEQ and AUMultibandCompressor on the output. No buses, no recorded sound
 #   empty     only strips of the mixer
 #
 # Lines of the table:
 #   most      the largest number of tracks that plays, and how that went
 #   above     an eighth more tracks, to see what goes wrong first
-#   bound     the same plug-ins without Moss: all in one process, on so many threads. Moss
-#             cannot do better, and what is missing is the price of its processes and rules
+#   bound     the same plug-ins without Moss: all in one process, on a thread for each fast
+#             core. To compare with, but not the most that this Mac can do. Believe it only if
+#             its rounds agree
 #   bound 75  the same, if it has to be done after 75 % of the time, as Moss demands
 #   cost      how many percent of a fast core one track needs
 #
@@ -32,10 +36,12 @@
 # everything on this Mac, and "on fast" the part of the work of Moss that fast cores did, all in
 # percent. "middle" and "worst" are the part of its time that a callback took. "audio" is what the
 # audio thread computed itself, and "waits" how long it waited for plug-ins. "late" counts
-# the blocks that plug-ins missed, and "by" is how many microseconds later they were done.
-# "overloads" were reported by the system, and "too long" took more than all their time. "seen" is
-# for how many seconds the tool saw each callback by itself. On a busy Mac it sees only the worst
-# of several, so "middle" is too high then.
+# the blocks of plug-ins that were silent, because they were not done in time, and "by" is how
+# many microseconds later they were done. "overloads" were reported by the system, and "too
+# long" took more than all their time. "seen" is for how many seconds the tool saw each callback
+# by itself. On a busy Mac it sees only the worst of several, so "middle" is too high then.
+# "others" is what all other programs computed, in percent of one core. With more than 50 the
+# result is too low to be compared.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -79,7 +85,7 @@ steps=$("$tool" steps)
         "$(sysctl -n hw.perflevel1.logicalcpu 2>/dev/null || echo 0) slow cores, macOS $(sw_vers -productVersion)"
     echo "# $rounds rounds of $seconds s, $steps steps are 1 %, $(date '+%Y-%m-%d %H:%M')"
     printf '%s\t' line kind buffer place tracks rounds plug-ins fast slow "on fast" middle worst \
-        audio waits late by overloads "too long" seen
+        audio waits late by overloads "too long" seen others
     echo "load average"
 } | tee "$out"
 
@@ -96,29 +102,32 @@ while read -r what; do
     run $what </dev/null
     if ((SECONDS - started > longest)); then longest=$((SECONDS - started)); fi
 done <<'LIST'
+most load:3 128
+most song 128
+most apple 128
+most moss 128
+--behind most load:3 128
 most load:3 256
-bound load:3 256
---behind most load:3 256
+most song 256
 most apple 256
 most moss 256
-bound moss 256
-most mixed 256
---share 75 bound load:3 256
-most load:1 256
-most load:10 256
-most load:3x4 256
---behind most apple 256
-most load:3 128
-most load:3 1024
-most moss 1024
-most moss 128
-most apple 128
-most apple 1024
-bound load:1 256
-bound load:10 256
 bound load:3 128
-bound load:3 1024
-most empty 256
+bound moss 128
+--behind most load:3 256
+most load:1 128
+most load:10 128
+most load:3x4 128
+--behind most song 128
+bound load:3 256
+bound moss 256
+--share 75 bound load:3 128
+most load:3 1024
+most apple 1024
+most moss 1024
+most load:3 64
+most apple 64
+most moss 64
+most empty 128
 LIST
-for kind in load:3 apple moss; do run cost $kind 256; done
+for kind in load:3 apple moss; do run cost $kind 128; done
 echo "Saved in $out" >&2

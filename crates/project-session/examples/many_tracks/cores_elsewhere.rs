@@ -24,6 +24,7 @@ pub struct Used {
     pub time: Duration,
     pub fast_cores: f64,
     pub slow_cores: f64,
+    pub others: f64,
     pub on_fast_cores: f64,
     pub audio_thread: Duration,
 }

@@ -20,6 +20,8 @@ pub struct Used {
     /// How busy all fast and all slow cores were, with everything that runs on this Mac.
     pub fast_cores: f64,
     pub slow_cores: f64,
+    /// What other programs computed, in cores.
+    pub others: f64,
     /// The part of the work of Moss and its plug-ins that fast cores did.
     pub on_fast_cores: f64,
     /// How long the audio thread computed.
@@ -42,7 +44,7 @@ impl Usage {
     }
 
     pub fn since(&self, before: &Self) -> Option<Used> {
-        let slow = slow_cores()?;
+        let (slow, count) = (slow_cores()?, self.cores.len());
         let share = |range: std::ops::Range<usize>| {
             let mut sum = [0; 2];
             for (now, before) in self.cores[range.clone()].iter().zip(&before.cores[range]) {
@@ -51,10 +53,13 @@ impl Usage {
             sum[0] as f64 / sum[1].max(1) as f64
         };
         let [all, fast] = [0, 1].map(|i| self.ours[i].saturating_sub(before.ours[i]));
+        let time = self.at - before.at;
+        let ours = all.as_secs_f64() / time.as_secs_f64();
         Some(Used {
-            time: self.at - before.at,
-            fast_cores: share(slow..self.cores.len()),
+            time,
+            fast_cores: share(slow..count),
             slow_cores: share(0..slow),
+            others: (count as f64 * share(0..count) - ours).max(0.0),
             on_fast_cores: fast.as_secs_f64() / all.as_secs_f64().max(1e-9),
             audio_thread: self.audio_thread.saturating_sub(before.audio_thread),
         })

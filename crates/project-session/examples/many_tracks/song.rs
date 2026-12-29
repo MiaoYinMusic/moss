@@ -64,9 +64,12 @@ pub struct Song {
     session: Session,
     parts: Parts,
     tracks: Vec<(TrackId, Vec<SlotId>)>,
+    output: Vec<SlotId>,
     buffer: u32,
     clock: Clock,
     beats: i64,
+    /// So many the system has noticed until now.
+    overloads: u64,
     /// When the session wants to be looked after again.
     tick: Instant,
 }
@@ -96,7 +99,7 @@ impl Song {
             },
             only_main: true,
         };
-        let session = Session::create(&folder.join("Song.moss"), setup).map_err(text)?;
+        let mut session = Session::create(&folder.join("Song.moss"), setup).map_err(text)?;
         if let Some(problem) = session.output_problem() {
             return Err(format!("{problem} --own-clock works without one."));
         }
@@ -112,13 +115,19 @@ impl Song {
             ));
         }
         let longest = (longest.max(GLANCE) + 3 * WARM_UP).as_secs_f64();
+        let on_output = parts.of_output().iter().map(|plugin| {
+            session.insert_plugin(TrackId::OUTPUT, SystemPlugins::describe(plugin), None)
+        });
+        let on_output = on_output.collect::<Result<_, _>>().map_err(text)?;
         Ok(Self {
             session,
             parts,
             tracks: Vec::new(),
+            output: on_output,
             buffer,
             clock,
             beats: (longest * BEATS_PER_SECOND).ceil() as i64,
+            overloads: 0,
             tick: Instant::now(),
         })
     }
@@ -138,7 +147,8 @@ impl Song {
     /// How many plug-ins run in processes of their own.
     pub fn processes(&self) -> usize {
         let parts = (0..self.tracks()).flat_map(|track| self.parts.of_track(track));
-        parts.filter(|part| matches!(part, Part::Plugin(_))).count()
+        let plugins = parts.filter(|part| matches!(part, Part::Plugin(_)));
+        plugins.count() + self.output.len()
     }
 
     /// Adds or deletes tracks, and waits until all devices are ready.
@@ -174,6 +184,7 @@ impl Song {
     fn add_track(&mut self) -> Result<(), String> {
         let number = self.tracks();
         let beats = self.beats;
+        let first = self.kind().sixteenth(number) as i64 * BEAT / 4;
         let session = &mut self.session;
         let track = session.edit(|editor| {
             let track = editor.add_track(TrackKind::Instrument, "", None)?;
@@ -182,7 +193,7 @@ impl Song {
             let notes = (0..beats).flat_map(|beat| {
                 chord(number).map(|key| NewNote {
                     hold: Default::default(),
-                    start: beat * BEAT,
+                    start: first + beat * BEAT,
                     length: BEAT * 9 / 10,
                     key,
                     velocity: 90,
@@ -209,7 +220,8 @@ impl Song {
     }
 
     fn is_ready(&self) -> Result<bool, String> {
-        for slot in self.tracks.iter().flat_map(|(_, slots)| slots) {
+        let on_tracks = self.tracks.iter().flat_map(|(_, slots)| slots);
+        for slot in on_tracks.chain(&self.output) {
             match self.session.slot_state(*slot).status {
                 // It was late in the last run.
                 SlotStatus::Ready | SlotStatus::Late => {}
@@ -238,9 +250,10 @@ impl Song {
                 thread::sleep(block.saturating_sub(begin.elapsed()));
             }
         }
-        let load = self.session.take_meters().load;
-        if load > 0.0 {
-            heard(load);
+        let meters = self.session.take_meters();
+        self.overloads = meters.underruns;
+        if meters.load > 0.0 {
+            heard(meters.load);
         }
         self.look_after();
     }
@@ -254,11 +267,11 @@ impl Song {
 
     fn faults(&self) -> Faults {
         let mut faults = Faults {
-            overloads: self.session.take_meters().underruns,
+            overloads: self.overloads,
             ..Faults::default()
         };
         for timing in self.session.plugin_timings() {
-            faults.late += timing.late;
+            faults.late += timing.silent;
             faults.finished_late += timing.finished_late;
             faults.lateness += timing.lateness;
         }
@@ -291,6 +304,8 @@ impl Song {
         let used = Usage::now().since(&usage);
         faults = self.faults().since(&before);
         self.session.stop();
+        // The counters of a plug-in that has crashed are gone.
+        self.is_ready()?;
         loads.sort_by(f32::total_cmp);
         Ok(Run {
             block: Duration::from_secs_f64(f64::from(self.buffer) / SAMPLE_RATE),
@@ -326,9 +341,9 @@ fn text(error: impl fmt::Display) -> String {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Faults {
-    /// Callbacks in which a plug-in was not done in time.
+    /// Blocks of plug-ins that nobody heard, because they were not done in time.
     late: u64,
-    /// Blocks that were done after all, and how long after their deadline in total.
+    /// Those that were done after all, and how long after their deadline in total.
     finished_late: u64,
     lateness: Duration,
     /// What the system noticed itself.
@@ -361,7 +376,7 @@ pub struct Run {
 }
 
 impl Run {
-    pub const COLUMNS: usize = 12;
+    pub const COLUMNS: usize = 13;
 
     pub fn is_good(&self) -> bool {
         self.faults.is_empty() && self.loads.last().is_some_and(|most| *most < 1.0)
@@ -413,12 +428,13 @@ impl fmt::Display for Run {
         let too_long = self.loads.iter().filter(|load| **load >= 1.0).count();
         write!(
             f,
-            "\t{}\t{each}\t{}\t{too_long}\t{}",
+            "\t{}\t{each}\t{}\t{too_long}\t{}\t{}",
             late.late,
             late.overloads,
             (self.block.mul_f64(self.loads.len() as f64))
                 .as_secs_f64()
                 .round(),
+            Percent(used.map(|used| used.others)),
         )
     }
 }

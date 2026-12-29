@@ -26,16 +26,16 @@ use song::{Clock, Run, Song};
 
 const USAGE: &str = "usage: many_tracks [options] COMMAND KIND BUFFER [TRACKS]
   most     finds how many tracks play, with Moss
-  bound    the same with the plug-ins in one process, on a thread for each core
+  bound    the same with the plug-ins in one process, on a thread for each fast core
   at       plays TRACKS tracks and tells how it went
   cost     how many percent of a fast core one track needs
 many_tracks steps: finds the number for --steps
-KIND: empty, load:PERCENT, load:PERCENTxPLUGINS, apple, moss, or mixed
+KIND: empty, load:PERCENT, load:PERCENTxPLUGINS, apple, moss, or song
 BUFFER: frames
 options:
   --seconds N   how long it has to play without a fault (30)
   --rounds N    how often to search; the middle result counts (3)
-  --first N     where to begin (8)
+  --first N     where to begin (24)
   --share N     the part of the time in which the bound has to be done, in percent (100)
   --steps N     the work that is one percent of a fast core, for the kinds with a load
   --behind      as if another app were in front
@@ -58,7 +58,7 @@ impl Options {
         let mut options = Self {
             seconds: Duration::from_secs(30),
             rounds: 3,
-            first: 8,
+            first: 24,
             share: 1.0,
             steps: None,
             clock: Clock::SoundCard,
