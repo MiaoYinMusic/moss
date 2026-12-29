@@ -1,5 +1,6 @@
 //! Effects that only one person has, on tracks that everybody hears.
 
+use crate::tests::playback::clip_with;
 use crate::tests::*;
 use crate::{
     Automated, Bpm, BuiltIn, ClipTarget, Fit, Loop, NewPrint, NewTake, NewTakes, Passage,
@@ -1163,4 +1164,109 @@ fn a_moving_fader_gives_the_same_recipe_on_every_computer() {
     e.set_clip_gain(&[clip], -6.0).unwrap();
     assert_eq!(exact(&e, voice), [0]);
     assert_eq!(older(&e, voice).is_some(), is_mac);
+}
+
+/// Hashes of Keys with a device of Moss and one of somebody else behind it: the recipe of its
+/// notes, the key of the frozen track, and, with the device behind a recording in place of
+/// the notes, the recipe of the other plug-in's print.
+fn hashes_behind(effect: u16, set_up: impl Fn(&mut Editor, SlotId)) -> [String; 3] {
+    let device = || {
+        Device::BuiltIn(BuiltIn {
+            effect,
+            name: String::new(),
+        })
+    };
+    let mut e = editor(0);
+    let track = e.synth_track("Keys");
+    let clip = clip_with(&mut e, track, 0, &[]);
+    let source = e.project().clip(clip).unwrap().source;
+    let slot = e.add_slot(track, device(), None, None).unwrap();
+    set_up(&mut e, slot);
+    let echo = plugin("Echo", false);
+    e.add_slot(track, echo, None, None).unwrap();
+    let recipe = e.project().recipe(source, track).unwrap().full;
+    let key = e.project().freeze_key(track).unwrap().own;
+
+    let (mut band, track, ..) = duet();
+    let anna = &mut band.editors[0];
+    let slot = anna.add_slot(track, device(), Some(0), None).unwrap();
+    set_up(anna, slot);
+    band.sync_all();
+    let job = jobs(&band.editors[1]).remove(0);
+    [recipe, key, job.recipe].map(|hash| FileHash(hash).to_string())
+}
+
+/// Two people with different versions would take each other's files for their own sound.
+#[test]
+fn a_changed_effect_has_another_recipe() {
+    let of_0_2_13 = [
+        (
+            2,
+            [
+                "a6ef3dc52b81c52e344864127d3cb345bfc64759e8247ea0a2b966b252490cc4",
+                "fc87365715ef4c425c772885bb43b567645d216e3fad6ff0123b2331c14a17f6",
+                "2fd9c57d13f579f1630c09556da98d18cc7184471d8f077290fea8ec778238e3",
+            ],
+        ),
+        (
+            5,
+            [
+                "ea8ee1725ff29fa2c69900625bf626dfa2af7231f310b277a9ffda93013fa870",
+                "dc6b7f14e649774e89b8a35921e63c7135e1667b7a5b5d5c7c606842a99d5106",
+                "a13c51c9d3d72169eac8196f341118e72a513caac9cab684ca23bba61792e526",
+            ],
+        ),
+        (
+            6,
+            [
+                "962d28706304525bcc7248f42593cc98ec7cc9d0e00aebc64be3f08084afb992",
+                "924e7e252c100d2419f0f61a45df1ffe60dfa1b121bac056df7bf7d578a4640a",
+                "07f147a837333b95622b88e8ae0e48970e86b819f31924097c9cf228c794675a",
+            ],
+        ),
+    ];
+    for (effect, of_0_2_13) in of_0_2_13 {
+        let now = hashes_behind(effect, |_, _| ());
+        for (now, old) in now.iter().zip(of_0_2_13) {
+            assert_ne!(now, old, "{effect}: {now}");
+        }
+    }
+}
+
+/// A Gain is on many tracks. Only its new numbers make another sound.
+#[test]
+fn a_plain_gain_keeps_its_recipe() {
+    let turn = |e: &mut Editor, slot, knob, value| {
+        e.turn_knobs(slot, &[(knob, Some(value))]).unwrap();
+    };
+    let old = [
+        "ab56e9b62c9dc149dc00ae7a5a20221ff01f1341fbe3b5eae2ab186f5491ba94",
+        "5cb8b179a6f9314ff5e2141e43f4a9fa21f4e4de8dbfb015b636c0d76e0d47bb",
+        "4f12136d0e88d4901759fcca768612f161bf42d0e1692e1f7322a15035663800",
+    ];
+    assert_eq!(hashes_behind(0, |e, slot| turn(e, slot, 0, -6.)), old);
+    // 0.2.13 hears nothing of number 8, so its own hash would promise the same sound.
+    let old = [
+        "c8ff2690d94975446d69191ebadbc2f54a00d091982dc1089689f085aed8a250",
+        "bde4a7cd3b0b651b3ee583e63c646061996fba414bd07cdceffe32e7d0ab7231",
+        "33297cecf1e5ab38b429d7e5548b38f92a18ce6d70f275b636f597499ee99024",
+    ];
+    let now = hashes_behind(0, |e, slot| turn(e, slot, 8, -6.));
+    for (now, old) in now.iter().zip(old) {
+        assert_ne!(now, old, "{now}");
+    }
+    let old = [
+        "182caa260d1c0adc77b176d9ffe79d039325c018a74c3690394a4665222cea0a",
+        "eaf2634806a1111bf0417ede3c1b089f60e72d60282832d4927c00fbd5f8e6be",
+        "7ad1da1425a2c72d94900c3d588746c3dca5630a2becacc317c2d7715ee129d4",
+    ];
+    let now = hashes_behind(0, |e, slot| {
+        let line = [(0, 0.25), (4 * BAR, 0.75)];
+        e.add_points(Automated::Knob(slot, 8), &line).unwrap();
+    });
+    // The file of the notes ends in front of a device that a curve moves.
+    assert_eq!(now[0], old[0]);
+    for (now, old) in now.iter().zip(old).skip(1) {
+        assert_ne!(now, old, "{now}");
+    }
 }

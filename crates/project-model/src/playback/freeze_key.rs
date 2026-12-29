@@ -6,6 +6,7 @@ use std::str::FromStr;
 
 use sha2::{Digest, Sha256};
 
+use crate::playback::algorithms::Algorithms;
 use crate::playback::track_renders::PassageSound;
 use crate::project::logarithms::Logarithms;
 use crate::{Clip, FileHash, MAX_TIME, ParseHashError, Project, Slot, Ticks, TrackId, TrackKind};
@@ -236,7 +237,7 @@ impl Project {
             plugin_build: None,
             ..slot.clone()
         };
-        hash.update(self.settings_hash(&slot, 0, end)?);
+        hash.update(self.settings_hash(&slot, 0, end, Algorithms::Numbered)?);
         if let Some(source) = slot.side_chain {
             hash.update(b"side chain");
             hash.update(source.raw().to_le_bytes());
