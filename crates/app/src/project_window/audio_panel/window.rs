@@ -21,11 +21,11 @@ pub(super) fn available(w: &Workspace, file: FileHash) -> Result<u64, Text> {
     }
 }
 
-fn at_playhead(session: &Session, frames: u64) -> FilePlace {
+fn at_playhead(session: &Session, file: FileHash, frames: u64) -> FilePlace {
     let start = session.playhead().max(0.) as Ticks;
     session
         .editor()
-        .free_place(frames, session.selected_track(), start)
+        .free_place(file, frames, session.selected_track(), start)
 }
 
 pub(super) fn destination(w: &Workspace, file: FileHash) -> String {
@@ -34,7 +34,7 @@ pub(super) fn destination(w: &Workspace, file: FileHash) -> String {
         Ok(frames) => frames,
         Err(problem) => return problem.look_up().into(),
     };
-    let place = at_playhead(session, frames);
+    let place = at_playhead(session, file, frames);
     let project = session.project();
     let bar = project.bars().at(place.start).index + 1;
     if let Some(track) = place.track.and_then(|id| project.track(id)) {
@@ -140,13 +140,12 @@ impl ProjectWindow {
                 }
             };
             let place = match drop {
+                // Also over what is there.
                 Some(Placement { track, audio, .. }) => FilePlace {
                     track,
-                    below: None,
-                    start: audio,
-                    end: audio + w.project().tempo().imported_length(audio, frames as usize),
+                    ..w.session().editor().free_place(file, frames, None, audio)
                 },
-                None => at_playhead(w.session(), frames),
+                None => at_playhead(w.session(), file, frames),
             };
             let id = w.edit(cx, |e| e.add_audio_file(file, frames, place))?;
             Some((w.project().clip(id)?.track, id))
