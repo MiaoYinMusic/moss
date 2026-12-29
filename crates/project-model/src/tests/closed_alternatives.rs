@@ -44,13 +44,19 @@ pub(super) fn settle_beside(e: &mut Editor, id: ChangeId) -> Result<Settled, Edi
     count_on(&mut copy, e);
     copy.go_to(there)?;
     let log = |copy: &Editor| copy.folder().unwrap().read_again().unwrap();
-    let (count, steps) = (log(&copy).len(), copy.history.steps.len());
+    let (before, steps) = (log(&copy), copy.history.steps.len());
+    // The copy has introduced somebody who has never been there. Nobody gets that, so nothing that
+    // is written down may name it.
+    let introduced = match before.last() {
+        Some(Logged::Change(change)) => Some(change.id),
+        _ => None,
+    };
     let settled = Settled {
         told: copy.settle_crossings()?,
         is_settled: copy.is_settled(),
         awaited: copy.awaited(),
     };
-    let new = log(&copy).split_off(count);
+    let new = log(&copy).split_off(before.len());
     count_on(e, &mut copy);
     let new_steps = &copy.history.steps[steps..];
     if !new_steps.is_empty() {
@@ -71,7 +77,11 @@ pub(super) fn settle_beside(e: &mut Editor, id: ChangeId) -> Result<Settled, Edi
                 e.store_in_main(&change)?;
                 changes.push(change);
             }
-            Logged::Told(at, until) => e.folder_mut().unwrap().told(at, until).unwrap(),
+            Logged::Told(at, until) => {
+                let is_known = Some(until) != introduced;
+                let until = if is_known { until } else { e.last_change(at) };
+                e.folder_mut().unwrap().told(at, until).unwrap()
+            }
             Logged::Going(at, going) => e.folder_mut().unwrap().going(at, &going).unwrap(),
             Logged::Here(_) => {}
             _ => panic!("settling writes nothing else"),
@@ -294,6 +304,10 @@ fn settling_says_nothing_in_an_alternative_where_i_have_never_been() {
     let ben = &mut band.editors[1];
     let last = ben.last_change(slow);
     settle_beside(ben, slow).unwrap();
+    // The log says once how far he has looked.
+    let length = ben.folder().unwrap().log_length();
+    settle_beside(ben, slow).unwrap();
+    assert_eq!(ben.folder().unwrap().log_length(), length);
     assert_eq!(ben.last_change(slow), last);
     assert_eq!(ben.unsent().count(), 0);
 }
