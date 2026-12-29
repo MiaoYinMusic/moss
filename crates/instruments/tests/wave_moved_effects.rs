@@ -14,7 +14,7 @@ use moss_instruments::{
     create,
     wave::{Part, SOURCES, TARGETS, pair},
 };
-use moss_project_model::{Bpm, TICKS_PER_QUARTER as BEAT, Ticks};
+use moss_project_model::{Bpm, TICKS_PER_QUARTER as BEAT, Ticks, TimeSignature};
 use player::*;
 use std::time::{Duration, Instant};
 
@@ -297,6 +297,32 @@ fn a_bounce_sounds_as_it_is_played() {
             }
         }
     }
+}
+
+/// An LFO in bars goes faster from there on, wherever the blocks of the engine end.
+#[test]
+fn a_shorter_bar_begins_in_its_frame() {
+    let notes: Vec<_> = (0..6)
+        .map(|i| (i * BEAT, i * BEAT + BEAT / 2, 45))
+        .collect();
+    let mut plan = song(133., &notes);
+    let shorter = TimeSignature::new(3, 4);
+    plan.bars.set(4 * BEAT, Some(shorter.unwrap()));
+    // Two bars long.
+    let lfo = [(4402, 1.), (4403, 21.), (4404, FREE)];
+    let more = [route("LFO 1", 4115, 60.), (4000, -15.)];
+    let knobs = [&lfo[..], &more].concat();
+    let live = played(&plan, &knobs, 0);
+    let file = render_offline_with(
+        &plan,
+        synth(&knobs),
+        0..7 * BEAT,
+        Tail::Stopped,
+        RATE,
+        |_| true,
+    );
+    let same = file.samples.iter().zip(&live).take_while(|(a, b)| a == b);
+    assert_eq!(same.count(), live.len());
 }
 
 /// The hardest bend in a wave. A click of any height has one that is as high.
