@@ -724,7 +724,9 @@ fn a_track_without_a_side_chain_keeps_its_key_in_every_moss() {
     let keys = s.tracks().map(|track| s.key(track).unwrap());
     let own = keys.map(|key| crate::FileHash(key.own).to_string());
     let kept = [
-        "413ffaa705d2c823f0973257c41f2a355bb731bdac661728a546b3abf3b06cc1",
+        // 413ffaa7 up to 0.2.13. A curve goes through 0 dB of its EQ, and there a band begins
+        // without a thump now.
+        "df3a5118d9abe4cc9b745e063d51a1537fcf93c03dd61a1be24c7d27985b7e93",
         "8662087cf32b726f54dc5ea8a7b96a31e520270d905efdcfadcae7adf1721907",
         "a6889be57f3f932332dac9232218f2c466d4d63dc7624f0ce40a0801961529a2",
         "b4d43a01e0308115d1a04de9371fd962cc5fa5353c639c59b37ce1739596307e",

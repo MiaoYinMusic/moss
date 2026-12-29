@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+use crate::playback::algorithms::Algorithms;
 use crate::playback::instrument_renders::hash_of;
 use crate::project::logarithms::Logarithms;
 use crate::project::value::{PrintBirth, PrintPiece};
@@ -369,7 +370,8 @@ impl Project {
         let (start, end) = (passage.start, passage.end);
         let effects = segment.through.iter().map(|id| {
             let slot = self.slot(*id)?;
-            Some((*id, self.effect_hash(slot, start, end, logarithms)?))
+            let hash = self.effect_hash(slot, start, end, logarithms, Algorithms::Numbered)?;
+            Some((*id, hash))
         });
         let effects: Vec<_> = effects.collect::<Option<_>>()?;
         let bar = self.bars().at(start);
@@ -675,6 +677,7 @@ impl Project {
         start: Ticks,
         end: Ticks,
         logarithms: Logarithms,
+        algorithms: Algorithms,
     ) -> Option<[u8; 32]> {
         let mut hash = Sha256::new();
         hash.update(b"side chain 1");
@@ -702,7 +705,7 @@ impl Project {
                 }
             }
             for slot in self.detector_effects(id) {
-                hash.update(self.settings_hash(slot, start, end)?);
+                hash.update(self.settings_hash(slot, start, end, algorithms)?);
                 hash.update(slot.side_chain.map_or(0, TrackId::raw).to_le_bytes());
             }
         }
@@ -776,18 +779,25 @@ impl Project {
         start: Ticks,
         end: Ticks,
         logarithms: Logarithms,
+        algorithms: Algorithms,
     ) -> Option<[u8; 32]> {
-        let settings = self.settings_hash(slot, start, end)?;
+        let settings = self.settings_hash(slot, start, end, algorithms)?;
         let Some(source) = slot.side_chain else {
             return Some(settings);
         };
         let mut hash = Sha256::new();
         hash.update(settings);
-        hash.update(self.detector_hash(source, start, end, logarithms)?);
+        hash.update(self.detector_hash(source, start, end, logarithms, algorithms)?);
         Some(hash.finalize().into())
     }
 
-    pub(super) fn settings_hash(&self, slot: &Slot, start: Ticks, end: Ticks) -> Option<[u8; 32]> {
+    pub(super) fn settings_hash(
+        &self,
+        slot: &Slot,
+        start: Ticks,
+        end: Ticks,
+        algorithms: Algorithms,
+    ) -> Option<[u8; 32]> {
         let mut hash = Sha256::new();
         match &slot.device {
             // Its notes are hashed. This one does not go through the sound.
@@ -817,6 +827,11 @@ impl Project {
                 hash.update(b"moss");
                 hash.update(effect.effect.to_le_bytes());
                 hash.update(hash_of(&slot.knobs).0);
+                let number = self.algorithm(slot);
+                if let Some(number) = number.filter(|_| algorithms == Algorithms::Numbered) {
+                    hash.update(b"sound");
+                    hash.update([number]);
+                }
             }
         }
         for of in self.automated_knobs(slot.id) {
@@ -889,7 +904,9 @@ impl Project {
     /// Parts of an older print that may stand in: the same recordings through the
     /// same effects, but trimmed in another way or with other settings. Effects for
     /// which `must_fit` must have the settings of now, because this computer could
-    /// play them right.
+    /// play them right. The algorithm may be an older one: until the owner of the last
+    /// effect has a new Moss, too, there is no other print, and without one nobody else
+    /// would hear that effect.
     pub fn older_print(
         &self,
         passage: &Passage,
@@ -943,9 +960,16 @@ impl Project {
         let mut now = HashMap::new();
         for id in segment.through.iter().filter(|id| must_fit(**id)) {
             let slot = self.slot(*id)?;
-            let hash = |&with| self.effect_hash(slot, passage.start, passage.end, with);
-            let hashes: Option<Vec<_>> = accepted.iter().map(hash).collect();
-            now.insert(*id, hashes?);
+            let has_number = slot.side_chain.is_some() || self.algorithm(slot).is_some();
+            let algorithms = [Algorithms::Numbered, Algorithms::LeftOut];
+            let mut hashes = Vec::new();
+            for &algorithms in &algorithms[..1 + usize::from(has_number)] {
+                for with in accepted {
+                    let (start, end) = (passage.start, passage.end);
+                    hashes.push(self.effect_hash(slot, start, end, *with, algorithms)?);
+                }
+            }
+            now.insert(*id, hashes);
         }
         let candidates = candidates.iter().rev().filter_map(|id| self.print(*id));
         // Far back, there is nothing that anybody remembers.

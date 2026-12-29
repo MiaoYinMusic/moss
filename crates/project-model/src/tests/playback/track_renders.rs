@@ -1,5 +1,6 @@
 //! Effects that only one person has, on tracks that everybody hears.
 
+use crate::tests::playback::clip_with;
 use crate::tests::*;
 use crate::{
     Automated, Bpm, BuiltIn, ClipTarget, Fit, Loop, NewPrint, NewTake, NewTakes, Passage,
@@ -1210,4 +1211,134 @@ fn a_moving_fader_gives_the_same_recipe_on_every_computer() {
     e.set_clip_gain(&[clip], -6.0).unwrap();
     assert_eq!(exact(&e, voice), [0]);
     assert_eq!(older(&e, voice).is_some(), is_mac);
+}
+
+fn built_in(effect: u16, name: &str) -> Device {
+    let name = name.to_owned();
+    Device::BuiltIn(BuiltIn { effect, name })
+}
+
+/// Ben's plug-in behind an effect of Moss. With `heard`, that effect is a Compressor, and what
+/// it listens to is a bus with the other one.
+fn behind(effect: (u16, &str), heard: bool) -> (Band, TrackId, SlotId) {
+    let (mut band, track, ..) = duet();
+    let anna = &mut band.editors[0];
+    let device = built_in(effect.0, effect.1);
+    let slot = if heard {
+        let (name, kind) = ("", TrackKind::Bus);
+        let bus = anna.add_track(kind, name, None).unwrap();
+        let kick = anna.audio_track();
+        anna.add_recording(kick, two_bars(2), BAR, 0, "").unwrap();
+        anna.set_output(&[kick], bus).unwrap();
+        let slot = anna.add_slot(bus, device, None, None).unwrap();
+        let compressor = built_in(2, "Compressor");
+        let compressor = anna.add_slot(track, compressor, Some(0), None).unwrap();
+        anna.set_side_chain(&[compressor], Some(bus)).unwrap();
+        slot
+    } else {
+        anna.add_slot(track, device, Some(0), None).unwrap()
+    };
+    anna.turn_knobs(slot, &[(1, Some(50.0))]).unwrap();
+    let line = [(0, 0.25), (4 * BAR, 0.75)];
+    anna.add_points(Automated::Knob(slot, 2), &line).unwrap();
+    band.sync_all();
+    (band, track, slot)
+}
+
+/// What the same songs gave in 0.2.13: the recipe of Ben's print and the hash of the effect in
+/// front of his, then the recipe of an instrument's file and the key of a frozen track.
+fn hashes_of_0_2_13(effect: u16, heard: bool) -> [[u8; 32]; 4] {
+    let texts = match (effect, heard) {
+        (1, false) => [
+            "a45e49766d86b0a1662483a625e9bed454fb37e14aab6383971259cb7eab56ee",
+            "b69e116015a97b3949b88a28ebd17e1cd6380f2bf597bbf004c3fa45ff57d8d0",
+            "670c696d2c7bcdf3a84f4991acb429cacf847e07c209ad7185ac5f8cd12715e7",
+            "8e4d7f24aaffa2fc538ce7d3d6afd8cb7015cf4e7ace4e04cf8590e214a32a3c",
+        ],
+        (3, false) => [
+            "9a1f45b35888df8f0fe27c404a06014b1a7916b145bbdae79e7775ad2c2d0e4d",
+            "ad797ce7f6c3354500dd0486c31af2b5e646028011e06565f2a214711e4dc99d",
+            "f5c5750989dd2222225c9b0a21b923af3e0c62a48f04678af9f8f78af3cec645",
+            "de2a600fce2cacc0d51057862cd713c8a1c9fe31d4ebafc6b7b35f839f6c2ffe",
+        ],
+        (3, true) => [
+            "198383c74bbafb4d1cbeb038cc1e9bd38ebc55d8f6654a5d76f518b4f6078d6d",
+            "16f41ab80142636305e657e3da97411b24c584dac64d70994bf2cd4851654ac1",
+            "f5c5750989dd2222225c9b0a21b923af3e0c62a48f04678af9f8f78af3cec645",
+            "de2a600fce2cacc0d51057862cd713c8a1c9fe31d4ebafc6b7b35f839f6c2ffe",
+        ],
+        (4, true) => [
+            "bb127e75975ad92e3b709abd14213f806b5bf3987ae78444a7b9b77ae9d22aae",
+            "191d36aa754880d64e792a7ba51fcac06bc0a43cd8d9cdbcb554d4d0e73738dc",
+            "5141ce8f184e50e17958e93f1ed5a3358dec2f59b9b168160e91a4d87d49e8ab",
+            "297d7026c1a609830f8359f74217e73a6fd7b162561c14d8b1672813f4b841d8",
+        ],
+        _ => unreachable!(),
+    };
+    texts.map(|text| text.parse::<FileHash>().unwrap().0)
+}
+
+const EQ: (u16, &str) = (1, "EQ");
+const REVERB: (u16, &str) = (3, "Reverb");
+const DELAY: (u16, &str) = (4, "Delay");
+
+/// Two people with different versions would take each other's files for their own sound.
+#[test]
+fn an_effect_with_a_new_algorithm_gets_another_recipe_and_the_others_keep_theirs() {
+    for (effect, heard, is_new) in [
+        // Knob 1 is its Auto Gain, which 0.2.13 did not have. The others have an EQ that nobody
+        // has touched.
+        (EQ, false, [true, true, false, false]),
+        (DELAY, true, [false; 4]),
+        (REVERB, false, [false; 4]),
+        (REVERB, true, [false; 4]),
+    ] {
+        let (band, ..) = behind(effect, heard);
+        let job = jobs(&band.editors[1]).remove(0);
+        let mut e = editor(0);
+        let track = e.synth_track("Keys");
+        let clip = clip_with(&mut e, track, 0, &[]);
+        let source = e.project().clip(clip).unwrap().source;
+        let device = built_in(effect.0, effect.1);
+        e.add_slot(track, device, None, None).unwrap();
+        let echo = plugin("Echo", false);
+        e.add_slot(track, echo, None, None).unwrap();
+        let now = [
+            job.recipe,
+            job.effects[0].1,
+            e.project().recipe(source, track).unwrap().full,
+            e.project().freeze_key(track).unwrap().own,
+        ];
+        let old = hashes_of_0_2_13(effect.0, heard);
+        for ((now, old), is_new) in now.into_iter().zip(old).zip(is_new) {
+            assert_eq!(now != old, is_new, "{effect:?} {}", FileHash(now));
+        }
+    }
+}
+
+/// Anna does not have Ben's plug-in. Its last print has gone through the old EQ, but
+/// without it she would not hear his plug-in at all.
+#[test]
+fn an_old_print_stands_in_until_there_is_a_new_one() {
+    let (mut band, track, eq) = behind(EQ, false);
+    let mut job = jobs(&band.editors[1]).remove(0);
+    let old = hashes_of_0_2_13(EQ.0, false);
+    (job.recipe, job.effects[0].1) = (old[0], old[1]);
+    publish(&mut band.editors[1], &job, 100);
+    band.sync_all();
+    let anna = &band.editors[0];
+    assert_eq!(exact(anna, track), [0], "it is another sound");
+    let file = |parts: Option<Vec<Printed>>| parts.map(|parts| parts[0].file);
+    assert_eq!(file(older(anna, track)), Some(hash(100)));
+
+    // Ben's Moss makes a new one.
+    assert_eq!(print(&mut band.editors[1], 101), 1);
+    band.sync_all();
+    assert_eq!(exact(&band.editors[0], track), [101]);
+
+    // With other settings, neither is right.
+    let anna = &mut band.editors[0];
+    anna.turn_knobs(eq, &[(0, Some(3.0))]).unwrap();
+    assert_eq!(exact(anna, track), [0]);
+    assert_eq!(file(older(anna, track)), None);
 }
