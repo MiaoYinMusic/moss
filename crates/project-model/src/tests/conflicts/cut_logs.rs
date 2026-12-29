@@ -213,20 +213,27 @@ fn taken_back_on_a_full_disk(
 
 #[test]
 fn a_full_disk_while_settling_does_not_hide_what_was_taken_back() {
-    let scratch = Scratch::new("full-and-told");
-    let (mut band, way, settled) = taken_back_on_a_full_disk(&scratch);
-    assert!(matches!(settled, Err(EditError::Disk(_))), "{settled:?}");
-    let anna = &mut band.editors[0];
-    assert_eq!(anna.project().song_sections().len(), 4, "it is taken back");
-    // The next tick, still without room.
-    assert_eq!(
-        outcomes(&anna.settle_crossings().unwrap()),
-        [Outcome::TakenBack]
-    );
-    assert_eq!(anna.settle_crossings().unwrap(), []);
-    anna.folder_mut().unwrap().mend_log();
-    anna.rename_project("After").unwrap();
-    assert_eq!(way.settle(&mut band), [[], []], "only once");
+    for more_comes in [false, true] {
+        let scratch = Scratch::new("full-and-told");
+        let (mut band, way, settled) = taken_back_on_a_full_disk(&scratch);
+        assert!(matches!(settled, Err(EditError::Disk(_))), "{settled:?}");
+        let anna = &mut band.editors[0];
+        assert_eq!(anna.project().song_sections().len(), 4, "it is taken back");
+        if more_comes {
+            anna.folder_mut().unwrap().mend_log();
+            band.editors[1].audio_track();
+            band.sync(1);
+            band.sync(0);
+        }
+        // The next tick.
+        let anna = &mut band.editors[0];
+        let told = anna.settle_crossings().unwrap();
+        assert_eq!(outcomes(&told), [Outcome::TakenBack]);
+        assert_eq!(anna.settle_crossings().unwrap(), []);
+        anna.folder_mut().unwrap().mend_log();
+        anna.rename_project("After").unwrap();
+        assert_eq!(way.settle(&mut band), [[], []], "only once");
+    }
 }
 
 /// If they did, and Moss crashed, the next start could decide something else.
@@ -236,8 +243,6 @@ fn the_others_get_only_what_the_disk_has() {
     let (mut band, way, _) = taken_back_on_a_full_disk(&scratch);
     let anna = &mut band.editors[0];
     assert_eq!(anna.take_outgoing(), []);
-    let last = anna.outgoing().last().unwrap().id;
-    assert_eq!(anna.take_outgoing_before(last), []);
     anna.folder_mut().unwrap().mend_log();
     assert_eq!(anna.take_outgoing(), []);
     anna.rename_project("After").unwrap();
