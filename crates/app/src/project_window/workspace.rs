@@ -1352,6 +1352,32 @@ fn late_permission_does_not_end_a_recording(cx: &mut gpui::TestAppContext) {
     });
 }
 
+/// To end a recording needs no microphone. Where macOS has refused it, this click only says so,
+/// and the recording goes on.
+#[gpui::test]
+#[ignore = "fails until the repair"]
+fn the_click_that_ends_a_recording_arms_no_track(cx: &mut gpui::TestAppContext) {
+    use crate::presenters::support::{Rig, instrument};
+    use gpui::AppContext;
+    let rig = Rig::without_project("ends-a-recording");
+    let mut e = Editor::in_memory(rig.profile.me().clone());
+    let [voice, keys] = [(TrackKind::Audio, "Voice"), (TrackKind::Instrument, "Keys")]
+        .map(|(kind, name)| e.add_track(kind, name, None).unwrap());
+    let mut session = Session::with_editor(e, rig.setup()).unwrap();
+    session.insert_plugin(keys, instrument(), None).unwrap();
+    let _input = session.use_offline_input(1);
+    let document = cx.new(|_| Workspace::new(session));
+    document.update(cx, |w, cx| {
+        w.select_track(keys, cx);
+        w.record(cx);
+        assert!(w.session().transport().recording);
+        w.select_track(voice, cx);
+        w.record(cx);
+        assert!(!w.session().transport().recording);
+        assert!(!w.session().track_state(voice).armed);
+    });
+}
+
 #[gpui::test]
 fn a_click_does_not_relay_through_a_shared_group_member(cx: &mut gpui::TestAppContext) {
     use crate::presenters::support::Rig;
