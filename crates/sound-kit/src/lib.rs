@@ -1,6 +1,7 @@
 //! Parameters and pitched voices for built-in instruments and effects.
 
 mod envelope;
+pub mod level;
 mod math;
 mod voice;
 
