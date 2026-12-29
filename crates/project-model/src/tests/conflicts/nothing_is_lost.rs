@@ -1884,9 +1884,9 @@ fn what_an_older_version_has_not_written_down_is_worked_out_once() {
 }
 
 /// Carla's join came first, so Anna expects Ben's to go, and her note is not made again in it. The
-/// disk is full, and has room only for the shorter record, how far she has looked. If that named both
-/// joins, her Moss would not know after the next start that it still has to look at Ben's. It stays,
-/// because he has worked on it. Or something else comes before she closes the song.
+/// disk is full, so it gets neither this nor how far she has looked. With only the second, her Moss
+/// would not know after the next start that it still has to look at Ben's join. It stays, because he
+/// has worked on it. Or something else comes before she closes the song.
 #[test]
 fn a_list_that_the_disk_refuses_is_worked_out_again() {
     for goes_on in [false, true] {
