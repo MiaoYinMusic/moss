@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-让录音跟上工程速度，并能单独调整一个音的音高。
+让录音跟上项目速度，并能单独调整一个音的音高。
 
 - [lib.rs](src/lib.rs) 按固定速度拉伸录音或整体移调，[time_mapping.rs](src/time_mapping.rs) 按 Flex 标记分段拉伸录音。
 - [transients.rs](src/transients.rs) 找到起音，[pitch.rs](src/pitch.rs) 分析音高，[pitch_correction.rs](src/pitch_correction.rs) 校音。
