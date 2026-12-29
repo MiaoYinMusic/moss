@@ -808,12 +808,14 @@ impl Sharing {
             self.state.upload_errors = errors;
         }
         let uploads = self.files.uploads();
-        if self.unsent.is_empty() && uploads == Some(0) && self.state.upload_errors.is_empty() {
+        // With those that still wait for the disk here.
+        let unsent = self.unsent.len() + core.editor.outgoing().len();
+        if unsent == 0 && uploads == Some(0) && self.state.upload_errors.is_empty() {
             self.pending_settings = false;
         }
-        if self.state.unsent != self.unsent.len() || self.state.uploads != uploads {
+        if self.state.unsent != unsent || self.state.uploads != uploads {
             self.state.uploads = uploads;
-            self.state.unsent = self.unsent.len();
+            self.state.unsent = unsent;
             core.changed.sharing = true;
         }
     }

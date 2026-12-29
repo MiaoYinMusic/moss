@@ -1299,6 +1299,21 @@ fn a_disk_that_is_well_again_is_soon_asked_for_edits() {
     }
 }
 
+/// The Share window, agents and whoever leaves ask for this number.
+#[test]
+fn an_edit_that_waits_for_the_disk_is_not_sent() {
+    let mut player = Player::new(What::Notes, How::Straight);
+    let (_server, mut partner) = share(&mut player);
+    player.rig.tick();
+    assert_eq!(player.rig.sharing().unsent, 0);
+    let song = edit(&mut player, 9);
+    player.rig.tick();
+    assert_eq!(player.rig.sharing().unsent, 1);
+    player.answer(true);
+    send_to(&mut player, &mut partner, &song);
+    player.until("the server has it", |s| s.sharing().unsent == 0);
+}
+
 /// Everybody counts the beats with the tempo of the song. If the room had the new one before
 /// the song of the others, one of them would take the lead with the old one, and whoever has
 /// changed it would jump back.
