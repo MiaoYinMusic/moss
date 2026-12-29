@@ -123,6 +123,7 @@ pub(crate) fn create(rate: f64, values: &[(u16, f64)]) -> (Box<dyn AudioProcesso
         last: None,
         has_pedal: false,
         next: None,
+        from: None,
         watched: 0,
     };
     (Box::new(player), controls)
@@ -177,6 +178,8 @@ struct Player {
     /// Where the song is in the next block if it does not jump, in frames. `None` while it
     /// stands still.
     next: Option<i64>,
+    /// Where it began, or got the tempo that it has.
+    from: Option<Transport>,
     /// For how many more frames a window wants to see something.
     watched: usize,
 }
@@ -212,6 +215,25 @@ impl Player {
         // Each place is rounded to a frame.
         let is_there = |next: i64| next.abs_diff(transport.position_samples) <= 1;
         transport.playing && !self.next.is_some_and(is_there)
+    }
+
+    /// The engine rounds the place of the song for each block anew. From where it began, or got
+    /// another tempo, it is counted here, so that blocks of every size agree.
+    fn count(&mut self, transport: &Transport, is_elsewhere: bool) -> Transport {
+        let mut here = *transport;
+        if !here.playing {
+            return here;
+        }
+        if let Some(next) = self.next.filter(|_| !is_elsewhere) {
+            here.position_samples = next;
+        }
+        let from = match self.from {
+            Some(from) if !is_elsewhere && from.bpm == here.bpm => from,
+            _ => *self.from.insert(here),
+        };
+        let gone = (here.position_samples - from.position_samples) as f64;
+        here.position_beats = from.position_beats + gone * here.bpm / (60. * self.sound.rate);
+        here
     }
 
     /// When the song starts or jumps, the steps and the free LFOs go to where the song has them.
@@ -548,6 +570,8 @@ impl AudioProcessor for Player {
                 self.is_stale = true;
             }
         }
+        let is_elsewhere = self.is_elsewhere(transport);
+        let transport = &self.count(transport, is_elsewhere);
         self.sound.tempo = Tempo::new(transport, self.sound.rate);
         let mut notes = notes;
         let mut at = 0;
@@ -556,7 +580,7 @@ impl AudioProcessor for Player {
             (now, notes) = notes.split_at(notes.partition_point(|note| note.offset as usize <= at));
             // What a curve says counts for the notes of the same frame, and comes behind them.
             for is_knob in [true, false] {
-                if !is_knob && at == 0 && self.is_elsewhere(transport) {
+                if !is_knob && at == 0 && is_elsewhere {
                     self.start(transport);
                 }
                 for event in now {

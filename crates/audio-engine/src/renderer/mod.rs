@@ -1002,11 +1002,16 @@ impl Renderer {
         let position = self.position();
         let per_frame = self.stretch.per_frame(position);
         let mut max_frames = max_frames;
-        if self.state == State::Playing
-            && let Some(tick) = self.stretch.tempo.next_change(self.first_tick())
-        {
-            let left = self.stretch.frame_of(tick as f64) - self.frame as i64;
-            max_frames = max_frames.min(left.max(1) as usize);
+        if self.state == State::Playing {
+            // Plug-ins hear of a new tempo or time signature at the start of a block.
+            let first = self.first_tick();
+            let mut signatures = self.plan.plan.bars.signatures().map(|(start, _)| start);
+            let signature = signatures.find(|start| *start as f64 > first);
+            let tempo = self.stretch.tempo.next_change(first);
+            if let Some(tick) = signature.into_iter().chain(tempo).min() {
+                let left = self.stretch.frame_of(tick as f64) - self.frame as i64;
+                max_frames = max_frames.min(left.max(1) as usize);
+            }
         }
         // Where playback turns, and where it goes on. Only a playhead that is
         // before the loop end wraps. One placed after it plays on.

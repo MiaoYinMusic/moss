@@ -11,18 +11,18 @@ use std::time::Duration;
 
 use freezing::*;
 use moss_project_model::{
-    Automated, Bend, BuiltIn, Device, EditError, Editor, NewNote, Person, PersonId, SlotId,
-    TICKS_PER_QUARTER, TrackId, TrackKind, UndoScope,
+    Automated, Bend, BuiltIn, ClipTarget, Device, EditError, Editor, NewNote, Person, PersonId,
+    SlotId, TICKS_PER_QUARTER, TrackId, TrackKind, UndoScope,
 };
 use moss_project_session::instrument_presets::{
     CATEGORIES, InstrumentPreset, InstrumentPresets, next_to, values_of,
 };
 use moss_project_session::wave_synth::{self, LfoPoint, Modulation, Part, SOURCES, TARGETS, pair};
 use moss_project_session::{
-    AutomationMode, BounceRange, Format, FreezeState, Instrument, Session, SharingStatus,
-    SlotStatus, built_in_parameters, modulations, offer_wave_synth,
+    AutomationMode, BounceRange, Format, FreezeState, Instrument, RegionSound, Session,
+    SharingStatus, SlotStatus, built_in_parameters, modulations, offer_wave_synth,
 };
-use support::{Rig, peak, until};
+use support::{Rig, difference, effect, peak, until};
 
 const TABLE: u16 = 4101;
 /// What to say about something that only a newer Moss has.
@@ -212,6 +212,73 @@ fn it_is_told_while_playing() {
     agree(&mut a, &mut b);
     until_all_play(&mut a, track);
     assert!(peak(&a.play_for(Duration::from_millis(1000))) > 0.02);
+}
+
+/// Only Anna has the effect, so Ben hears files of it. A Wave Synth does not sound the same in
+/// each bar: the square here is up in one and down in the next.
+#[test]
+fn who_lacks_an_effect_hears_each_bar_as_it_is() {
+    for steers in [false, true] {
+        let (mut a, mut b) = together();
+        b.plugins.uninstall(&effect());
+        let (lead, slot) = lead(&mut a);
+        let square = id(&a, slot, "LFO 1 to Osc A Level");
+        let knobs = [
+            (4115, 50.),
+            (4400, 4.),
+            (4402, 1.),
+            (4403, 21.),
+            (4404, 0.),
+            (square, 100.),
+        ];
+        a.turn_knobs(slot, &knobs.map(|(id, value)| (id, Some(value))))
+            .unwrap();
+        // Behind the Wave Synth, or on a pad that it steers.
+        let mut heard = lead;
+        if steers {
+            heard = a
+                .edit(|e| e.add_track(TrackKind::Instrument, "Pad", None))
+                .unwrap();
+            a.insert_instrument(heard, Instrument::Synth).unwrap();
+            play_notes(&mut a, heard, 0, BAR);
+        }
+        let gain = a.insert_plugin(heard, effect(), None).unwrap();
+        wait_for(&mut a, gain);
+        let clips = a.project().clips().map(|clip| (clip.id, clip.track));
+        let clips: Vec<_> = clips.collect();
+        a.edit(|e| {
+            if steers {
+                e.set_output(&[lead], None)?;
+                e.set_side_chain(&[gain], Some(lead))?;
+            }
+            for start in [BAR, 2 * BAR] {
+                let copy = |&(clip, track)| ClipTarget { clip, track, start };
+                e.copy_clips(&clips.iter().map(copy).collect::<Vec<_>>(), false)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        agree(&mut a, &mut b);
+        until([&mut a, &mut b], "Ben has the files", |[a, b]| {
+            let is_done = |rig: &Rig| {
+                let mut clips = rig.project().clips_on(heard);
+                let all = clips.all(|c| rig.region_sound(c.id) == Some(RegionSound::UpToDate));
+                all && rig.jobs().is_empty() && rig.sharing().unsent == 0
+            };
+            is_done(a) && is_done(b) && a.editor().document() == b.editor().document()
+        });
+        let [a, b] = [&mut a, &mut b].map(bounce);
+        let bar = |sound: &[f32], n| sound[n * BAR_SAMPLES..][..BAR_SAMPLES].to_vec();
+        assert!(
+            peak(&bar(&a, 0)) > 0.01 && peak(&bar(&a, 1)) < 1e-3,
+            "{steers}"
+        );
+        for n in 0..3 {
+            let most = difference(&bar(&a, n), &bar(&b, n));
+            // The files have 24 bits.
+            assert!(most < 1e-5, "bar {n}, {steers}: {most}");
+        }
+    }
 }
 
 // ---- curves on lists ----------------------------------------------------------------
