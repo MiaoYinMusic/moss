@@ -67,6 +67,24 @@ impl Rig<'_> {
     fn focused(&mut self) -> Option<gpui::FocusHandle> {
         self.cx.update(|window, cx| window.focused(cx))
     }
+
+    /// Presses it while the region in this row is dragged one bar to the right. Moss says why it
+    /// waits, and the region lands.
+    fn press_during_a_drag(&mut self, key: &'static str, row: usize) {
+        let none = Modifiers::default();
+        let (track, start) = self.clip(DRUMS);
+        let from = self.at(start + BAR / 8, row);
+        let to = self.at(start + BAR + BAR / 8, row);
+        self.drag_moves(from, from + (to - from) * 0.5, none);
+        self.press(key, false);
+        self.frames();
+        let told = self.told();
+        self.cx.simulate_mouse_move(to, MouseButton::Left, none);
+        self.cx.simulate_mouse_up(to, MouseButton::Left, none);
+        assert_eq!(self.clip(DRUMS), (track, start + BAR), "{key}");
+        let wanted = "Let go of what you are dragging first.";
+        assert_eq!(told.as_deref(), Some(wanted), "{key}");
+    }
 }
 
 #[gpui::test]
@@ -517,24 +535,29 @@ fn a_dialog_waits_for_the_end_of_a_drag(cx: &mut TestAppContext) {
         "alt-shift-r",
         "shift-'",
     ] {
-        let (_, start) = r.clip(DRUMS);
-        let from = r.at(start + BAR / 8, 1);
-        let to = r.at(start + BAR + BAR / 8, 1);
-        r.drag_moves(from, from + (to - from) * 0.5, Modifiers::default());
-        r.press(key, false);
-        r.frames();
+        r.press_during_a_drag(key, 1);
         assert!(r.timeline(|t| t.dialog.is_none()), "{key}");
-        let told = r.told();
-        let wanted = "Let go of what you are dragging first.";
-        assert_eq!(told.as_deref(), Some(wanted), "{key}");
-        r.cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
-        r.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
-        assert_eq!(r.clip(DRUMS).1, start + BAR, "{key}");
-
         r.press(key, false);
         r.frames();
         assert!(r.timeline(|t| t.dialog.is_some()), "{key}");
         r.press("escape", false);
         r.frames();
+    }
+}
+
+/// The rows would move under the region, and it would come down on another track, or on the new
+/// stack, which cannot hold it.
+#[gpui::test]
+fn a_stack_waits_for_the_end_of_a_drag(cx: &mut TestAppContext) {
+    for key in ["shift-cmd-h", "shift-cmd-g"] {
+        let mut r = Rig::new(cx);
+        r.makes_none(|r| r.press_during_a_drag(key, 1));
+        let stack = r.makes_one(|r| r.press(key, false));
+
+        let flatten = "shift-cmd-u";
+        r.press_during_a_drag(flatten, 2);
+        assert!(r.project(|p| p.stack_kind(stack).is_some()));
+        r.press(flatten, false);
+        assert!(r.project(|p| p.stack_kind(stack).is_none()));
     }
 }
