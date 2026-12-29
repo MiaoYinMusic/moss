@@ -1,8 +1,9 @@
 //! Play Together: who plays together right now, in one value for every view that shows it,
-//! and the two halves in the control bar.
+//! and the two halves with the light that slides between them.
 
 use gpui::{
-    AnyView, App, ClickEvent, Div, Entity, FontWeight, Hsla, Stateful, Window, div, prelude::*, px,
+    AnimationPhase, AnyView, App, ClickEvent, Div, ElementId, Entity, FontWeight, Hsla, Rgba,
+    Stateful, StyleRefinement, Window, div, prelude::*, px,
 };
 use moss_project_session::{Session, SharingStatus};
 use moss_ui_kit::words;
@@ -20,6 +21,8 @@ pub const FACE: f32 = 18.0;
 const STEP: f32 = 16.0;
 /// Around a face, in the colour of what is behind it.
 const EDGE: f32 = 1.5;
+/// The ring takes so much more room before the first face after it.
+const AFTER_RING: f32 = 6.0;
 /// So many have a face, and how many more there are is a number.
 const FACES: usize = 3;
 const MORE: f32 = 22.0;
@@ -241,7 +244,7 @@ impl Together {
     }
 
     /// The colour of a half that is lit.
-    pub fn light(&self, on: bool) -> Option<Hsla> {
+    pub fn color(&self, on: bool) -> Option<Hsla> {
         (on == self.is_on()).then(|| match on {
             false => theme::lit(),
             true if self.is_with_others() => theme::accent(),
@@ -249,60 +252,167 @@ impl Together {
         })
     }
 
-    /// One of the two halves. What is lit is so already, so that everybody can choose at any
-    /// moment, and nobody switches it off for the other one.
-    fn choice(
-        &self,
-        id: &'static str,
-        on: bool,
-        choose: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Stateful<Div> {
-        let label = if on { t!("Together") } else { t!("Alone") };
-        let lit = self.light(on);
-        let half = widgets::bar_text(id, label, lit).px_0().justify_center();
-        match lit {
-            Some(_) => half.cursor_default(),
-            None => half.on_click(choose),
+    /// Where the light is in this frame. Only a choice moves it, mine or that of somebody else.
+    pub fn light(&self, window: &mut Window, cx: &mut App) -> Light {
+        let has_company = !self.parted().0.is_empty();
+        let has_ring = has_company && !self.is_on();
+        let mut glide = |id: ElementId, is_on| widgets::glide(id, is_on, window, cx);
+        let way = glide("light-way".into(), self.is_on());
+        let green = glide("light-green".into(), self.is_with_others());
+        let ring = glide("light-ring".into(), has_ring);
+        let number = glide("light-number".into(), has_company);
+        let people = self.others.iter().take(FACES);
+        let faces = people.map(|it| glide(it.face_id(), it.together)).collect();
+        let fades = cx.reduce_motion();
+        // When nobody is left in it, it is gone at once.
+        let ring = if has_company { ring } else { 0.0 };
+        Light {
+            way,
+            green,
+            ring,
+            room: match fades {
+                true => f32::from(u8::from(has_ring)),
+                false => ring,
+            },
+            number,
+            faces,
+            moves: way != f32::from(u8::from(self.is_on())),
+            fades,
         }
     }
 
-    /// In the People panel, which has the faces in its list.
-    pub fn small_half(
-        &self,
-        on: bool,
-        choose: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Stateful<Div> {
-        let (id, width) = match on {
-            false => ("people-alone", 48.0),
-            true => ("people-together", (word() + 1.0).max(48.0)),
-        };
-        let half = self.choice(id, on, choose);
-        half.h(px(24.0)).min_w(px(width)).px_1()
+    /// Of Alone and Together. `shows` is for the control bar. The People panel, which has the
+    /// faces in its list, has none.
+    fn widths(&self, shows: Option<Shows>) -> [f32; 2] {
+        match shows {
+            Some(shows) => [false, true].map(|on| half_width(on, self.others.len(), shows)),
+            None => [48.0, (word() + 1.0).max(48.0)],
+        }
     }
 
-    /// In the control bar.
+    /// One of the two halves. What is lit is so already, so that everybody can choose at any
+    /// moment, and nobody switches it off for the other one.
     pub fn half(
         &self,
         on: bool,
-        shows: Shows,
+        shows: Option<Shows>,
+        light: &Light,
         choose: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Stateful<Div> {
-        let id = if on { "play-together" } else { "play-alone" };
-        let half = self
-            .choice(id, on, choose)
-            .w(px(half_width(on, self.others.len(), shows)));
-        if !on || shows == Shows::Halves {
+        let id = match (shows.is_some(), on) {
+            (true, false) => "play-alone",
+            (true, true) => "play-together",
+            (false, false) => "people-alone",
+            (false, true) => "people-together",
+        };
+        let (color, ink) = light.under(on, track(shows));
+        let half = widgets::bar_text(id, label(on), Some(color.into())).text_color(ink);
+        let half = self.with_words(half, on, shows, light);
+        let shown = |color| {
+            let (color, ink) = light.under(on, color);
+            move |style: StyleRefinement| style.bg(color).text_color(ink)
+        };
+        let hover = shown(theme::control_hover());
+        match on == self.is_on() {
+            // The pointer that has chosen it is still there. It is covered from one side.
+            true => (half.cursor_default()).when(light.moves, |half| half.hover(hover)),
+            false => (half.hover(hover))
+                .active(shown(theme::control_press()))
+                .on_click(choose),
+        }
+    }
+
+    /// As wide as the half is now, with how many more there are than have a face. The light has
+    /// the same words at the same places.
+    fn with_words<E: Styled + ParentElement>(
+        &self,
+        half: E,
+        on: bool,
+        shows: Option<Shows>,
+        light: &Light,
+    ) -> E {
+        let height = if shows.is_some() { 32.0 } else { 24.0 };
+        let width = self.widths(shows)[usize::from(on)];
+        let half = half.h(px(height)).w(px(width)).px_0().justify_center();
+        if !on || matches!(shows, None | Some(Shows::Halves)) {
             return half;
         }
-        let behind = self.light(on).unwrap_or_else(theme::panel);
-        half.justify_start()
-            .pl(px(7.0))
-            .child(self.faces(shows, behind))
+        let more = more(self.others.len()).filter(|_| shows != Some(Shows::Number));
+        // The ring alone needs less room than the ring and a face after it.
+        let has_face = self.parted().0.len() < FACES;
+        let room = light.room * if has_face { AFTER_RING } else { 2.5 };
+        half.justify_start().pl(px(7.0)).children(more.map(|more| {
+            div()
+                .debug_selector(|| "together-more".to_owned())
+                .absolute()
+                .left(px(word() + hand_width(FACES) + room))
+                .h_full()
+                .flex()
+                .items_center()
+                .child(more)
+        }))
+    }
+
+    /// Both halves, over them the light with their words in its own ink, and the faces above all.
+    pub fn with_light(
+        &self,
+        halves: [Stateful<Div>; 2],
+        shows: Option<Shows>,
+        light: &Light,
+        window: &Window,
+    ) -> Div {
+        let [alone, together] = self.widths(shows);
+        let sides = [alone * light.way, alone + together * light.way];
+        let [left, right] = sides.map(|x| window.pixel_snap(px(x)));
+        let id = if shows.is_some() {
+            "play-light"
+        } else {
+            "people-light"
+        };
+        let words = [false, true].map(|on| {
+            let half = div().flex_none().flex().items_center().whitespace_nowrap();
+            let half = half.debug_selector(|| {
+                let word = if on { "together" } else { "alone" };
+                format!("{id}-{word}")
+            });
+            self.with_words(half.child(label(on)), on, shows, light)
+        });
+        let color = light.color();
+        let slides = div()
+            .debug_selector(|| id.to_owned())
+            .absolute()
+            .top_0()
+            .left(left)
+            .w(right - left)
+            .h_full()
+            .overflow_hidden()
+            .child(div().size_full().rounded_full().bg(color))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(-left)
+                    .flex()
+                    .text_color(theme::on_moving(color))
+                    .children(words),
+            );
+        let faces = shows.filter(|shows| *shows != Shows::Halves);
+        div()
+            .relative()
+            .flex_none()
+            .flex()
+            .rounded_full()
+            .bg(track(shows))
+            .children(halves)
+            .when(!light.fades, |row| row.child(slides))
+            .children(faces.map(|shows| self.faces(shows, light)))
     }
 
     /// Who is there, in the half Together. Those who play together are bright, and a ring
     /// is around them while I am not among them.
-    fn faces(&self, shows: Shows, behind: Hsla) -> Div {
+    fn faces(&self, shows: Shows, light: &Light) -> Div {
+        const HALF: &str = "together-half";
+        let [alone, together] = self.widths(Some(shows));
         let row = div()
             .debug_selector(|| "together-faces".to_owned())
             .absolute()
@@ -310,51 +420,141 @@ impl Together {
             .h_full()
             .flex()
             .items_center();
-        if self.others.is_empty() {
-            return row.when(self.is_on(), |row| row.child(dots()));
-        }
         let count = self.others.len();
-        let is_number = shows == Shows::Number && count > 1;
-        let (together, alone) = self.badges(is_number);
-        let alone = alone.into_iter().map(|badge| badge.opacity(0.6));
-        let row = match !self.is_on() && !together.is_empty() {
-            true => row
-                .child(ring(together))
-                .child(hand(alone, FACE, behind).ml(px(1.0))),
-            false => row.child(hand(together.into_iter().chain(alone), FACE, behind)),
+        let in_ring = self.parted().0.len();
+        let (badges, bright, in_ring) = match shows == Shows::Number && count > 1 {
+            true => {
+                let count = if in_ring > 0 { in_ring } else { count };
+                (vec![number(count)], &[light.number][..], in_ring.min(1))
+            }
+            false => {
+                let people = self.others.iter().take(FACES);
+                let badges = people.map(PersonData::badge).collect();
+                (badges, &light.faces[..], in_ring.min(FACES))
+            }
         };
-        row.children(more(count).filter(|_| !is_number))
-    }
-
-    /// Of those who play together, and of those who play alone.
-    fn badges(&self, is_number: bool) -> (Vec<Div>, Vec<Div>) {
-        let (together, alone) = self.parted();
-        if is_number {
-            return match together.len() {
-                0 => (vec![], vec![number(alone.len())]),
-                count => (vec![number(count)], vec![]),
+        let cards = badges.into_iter().zip(bright).enumerate();
+        let cards = cards.map(|(index, (badge, bright))| {
+            let is_after_ring = index > 0 && index == in_ring;
+            let room = if index >= in_ring { light.room } else { 0.0 };
+            let x = word() + STEP * index as f32 + AFTER_RING * room;
+            let edge = |color| {
+                let color = light.behind(x, together, color);
+                let ring = if index < in_ring { light.ring } else { 0.0 };
+                let color = Hsla::from(mix(color, theme::accent_soft(), ring));
+                color.opacity(if is_after_ring { 1.0 - room } else { 1.0 })
             };
-        }
-        let left = FACES.saturating_sub(together.len());
-        let badges = |people: &[PersonData], count| {
-            let people = people.iter().take(count);
-            people.map(PersonData::badge).collect()
-        };
-        (badges(together, FACES), badges(alone, left))
+            let (color, hover) = (edge(track(Some(shows))), edge(theme::control_hover()));
+            let press = edge(theme::control_press());
+            card(badge.opacity(0.6 + 0.4 * bright), FACE, index)
+                .id(("together-face", index))
+                .when(is_after_ring, |card| {
+                    card.ml(px(NEXT_CARD + AFTER_RING * room))
+                })
+                .when(index > 0, |card| {
+                    let card = card.bg(color).group_hover(HALF, |card| card.bg(hover));
+                    // What is lit answers no press.
+                    card.when(!self.is_on(), |card| {
+                        card.group_active(HALF, |card| card.bg(press))
+                    })
+                })
+        });
+        let ring = (light.ring > 0.0).then(|| ring(in_ring, light.ring));
+        let waits = (count == 0 && light.way > 0.0).then(|| dots().opacity(light.way));
+        let row = row.children(ring).children(waits).children(cards);
+        div()
+            .group(HALF)
+            .absolute()
+            .top_0()
+            .left(px(alone))
+            .w(px(together))
+            .h_full()
+            .child(row)
     }
 }
 
-/// They play together without me.
-fn ring(badges: Vec<Div>) -> Div {
-    hand(badges, FACE, theme::accent_soft())
-        .ml(px(-2.0 * EDGE))
-        .mr_0()
-        .pl(px(EDGE))
+/// The light over the half that is on, and what changes with it, as they are in this frame. Each
+/// number goes from 0 to 1, see [`widgets::glide`].
+pub struct Light {
+    /// From Alone to Together: its place, its width and its colour.
+    way: f32,
+    /// From soft green to green, which says that somebody else is in it.
+    green: f32,
+    /// The ring around those who play together without me.
+    ring: f32,
+    /// How much of its room is there.
+    room: f32,
+    /// The faces that are shown, or the number in their place. Those who play together are bright.
+    faces: Vec<f32>,
+    number: f32,
+    moves: bool,
+    /// With Reduce Motion, each half has a light of its own, which comes or goes where it is.
+    fades: bool,
+}
+
+impl Light {
+    fn color(&self) -> Rgba {
+        mix(theme::lit(), self.of_together(), self.way)
+    }
+
+    fn of_together(&self) -> Rgba {
+        mix(theme::accent_soft(), theme::accent(), self.green)
+    }
+
+    /// The colour of a half and of its word, if it is `color` without its light.
+    fn under(&self, on: bool, color: Hsla) -> (Rgba, Hsla) {
+        let (light, part) = match on {
+            true => (self.of_together(), self.way),
+            false => (theme::lit().into(), 1.0 - self.way),
+        };
+        if !self.fades || part == 0.0 {
+            return (color.into(), theme::text());
+        }
+        let color = mix(color, light, part);
+        (color, theme::on_moving(color))
+    }
+
+    /// Behind the left side of a face at `x` in the half Together, which is so wide.
+    fn behind(&self, x: f32, width: f32, color: Hsla) -> Rgba {
+        if self.fades {
+            return self.under(true, color).0;
+        }
+        // The right side of the light goes past it.
+        let part = ((width * self.way - x + 3.0) / 8.0).clamp(0.0, 1.0);
+        mix(color, self.color(), part * part * (3.0 - 2.0 * part))
+    }
+}
+
+/// Without the detour through other hues that `Hsla` would make.
+fn mix(from: impl Into<Rgba>, to: impl Into<Rgba>, part: f32) -> Rgba {
+    AnimationPhase(part).interpolate(from.into(), to.into())
+}
+
+fn label(on: bool) -> &'static str {
+    if on { t!("Together") } else { t!("Alone") }
+}
+
+/// Behind both halves.
+fn track(shows: Option<Shows>) -> Hsla {
+    match shows {
+        Some(_) => theme::panel(),
+        None => theme::control(),
+    }
+}
+
+/// So many play together without me. Their faces lie over it.
+fn ring(count: usize, opacity: f32) -> Div {
+    div()
+        .debug_selector(|| "together-ring".to_owned())
+        .absolute()
+        .left(px(-2.0 * EDGE))
+        .w(px(hand_width(count) + 4.0 * EDGE))
         .h(px(FACE + 4.0 * EDGE))
         .rounded_full()
         .border(px(EDGE))
         .border_color(theme::accent())
         .bg(theme::accent_soft())
+        .opacity(opacity)
 }
 
 /// On a half in this view. Made when it is shown: after a quick click, that is later than the
@@ -380,15 +580,19 @@ pub fn faces(people: &[PersonData], size: f32, behind: Hsla) -> Div {
 
 /// Like cards in a hand.
 fn hand(badges: impl IntoIterator<Item = Div>, size: f32, behind: Hsla) -> Div {
-    let badges = badges.into_iter().enumerate().map(|(index, badge)| {
-        let card = div().flex_none().p(px(EDGE)).rounded_full();
-        let card = card.child(face(badge, size));
-        match index {
-            0 => card.ml(px(-EDGE)),
-            _ => card.ml(px(STEP - FACE - 2.0 * EDGE)).bg(behind),
-        }
-    });
-    div().flex().items_center().mr(px(-EDGE)).children(badges)
+    let badges = badges.into_iter().enumerate();
+    let cards = badges
+        .map(|(index, badge)| card(badge, size, index).when(index > 0, |card| card.bg(behind)));
+    div().flex().items_center().mr(px(-EDGE)).children(cards)
+}
+
+/// From the edge around one card to that of the next.
+const NEXT_CARD: f32 = STEP - FACE - 2.0 * EDGE;
+
+fn card(badge: Div, size: f32, index: usize) -> Div {
+    let card = div().flex_none().p(px(EDGE)).rounded_full();
+    let left = if index == 0 { -EDGE } else { NEXT_CARD };
+    card.ml(px(left)).child(face(badge, size))
 }
 
 /// With letters of 10 in one of 18, and of 11 in one of 22.
@@ -454,7 +658,7 @@ impl Together {
         let person = |(index, name): (usize, &&str)| PersonData {
             name: (*name).to_owned(),
             together: index < together,
-            ..crate::project_window::people_panel::person(1)
+            ..crate::project_window::people_panel::person(index as u8 + 1)
         };
         Self {
             me,
@@ -470,6 +674,76 @@ impl Together {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn light(way: f32, green: f32, fades: bool) -> Light {
+        Light {
+            way,
+            green,
+            ring: 0.0,
+            room: 0.0,
+            faces: vec![],
+            number: 0.0,
+            moves: true,
+            fades,
+        }
+    }
+
+    /// 0xRRGGBB
+    fn hex(color: impl Into<Rgba>) -> u32 {
+        let Rgba { r, g, b, .. } = color.into();
+        let parts = [r, g, b].map(|part| (part * 255.0).round() as u32);
+        parts.iter().fold(0, |hex, part| hex << 8 | part)
+    }
+
+    /// The numbers are those of the design, after 0, 33, 67 and 100 ms and at rest: if nobody else
+    /// is in it, and if somebody is, so that both springs begin at the click.
+    #[test]
+    fn the_light_changes_its_colour_on_the_way() {
+        const WHITE: u32 = 0xffffff;
+        const BLACK: u32 = 0x111311;
+        for (way, waits, plays, ink) in [
+            (0.0, 0x575c60, 0x575c60, WHITE),
+            (0.20181, 0x525a56, 0x555f58, WHITE),
+            (0.50174, 0x495648, 0x5e7454, WHITE),
+            (0.71542, 0x44543e, 0x6d9156, BLACK),
+            (1.0, 0x3c5130, 0x8cc860, BLACK),
+        ] {
+            assert_eq!(hex(light(way, 0.0, false).color()), waits, "{way}");
+            let color = light(way, way, false).color();
+            assert_eq!(
+                [hex(color), hex(theme::on_moving(color))],
+                [plays, ink],
+                "{way}"
+            );
+        }
+
+        // At rest it is that of the picture in the help.
+        for (me, together) in [(Me::Alone, 1), (Me::Here, 0), (Me::Here, 1)] {
+            let it = Together::pretend(me, &["Anna"], together);
+            let [way, green] = [it.is_on(), it.is_with_others()].map(|is| f32::from(u8::from(is)));
+            let color = light(way, green, false).color();
+            assert_eq!(hex(color), hex(it.color(it.is_on()).unwrap()), "{me:?}");
+        }
+    }
+
+    /// Then each half has a light of its own, and its word is always readable.
+    #[test]
+    fn with_reduce_motion_one_half_fades_out_and_the_other_in() {
+        let under = |way, fades| {
+            let light = light(way, 1.0, fades);
+            [false, true].map(|on| light.under(on, theme::panel()))
+        };
+        let colors = |halves: [(Rgba, Hsla); 2]| halves.map(|(color, ink)| [hex(color), hex(ink)]);
+        let unlit = [0x242627, 0xe8eaea];
+        assert_eq!(colors(under(0.0, true)), [[0x575c60, 0xffffff], unlit]);
+        assert_eq!(
+            colors(under(0.5, true)),
+            [[0x3e4144, 0xffffff], [0x587744, 0xffffff]]
+        );
+        assert_eq!(colors(under(1.0, true)), [unlit, [0x8cc860, 0x111311]]);
+        // What slides lies over the halves, which stay as they are.
+        assert_eq!(colors(under(0.5, false)), [unlit, unlit]);
+    }
 
     #[test]
     fn each_state_says_what_is_so_and_what_a_click_does() {

@@ -77,6 +77,10 @@ pub fn control() -> Hsla {
 pub fn control_hover() -> Hsla {
     rgb(0x44484b).into()
 }
+/// While the mouse button is down on it.
+pub fn control_press() -> Hsla {
+    rgb(0x505559).into()
+}
 /// Behind a track that is selected together with the one in focus, which has the
 /// colour of [`control`].
 pub fn also_selected() -> Hsla {
@@ -129,6 +133,24 @@ pub fn on(color: Hsla) -> Hsla {
     }
 }
 
+/// The same on a colour that is on its way to another one. [`on`] would change to black so late
+/// that the text could not be read before.
+pub fn on_moving(color: Rgba) -> Hsla {
+    match luminance(color) > 0.19 {
+        true => rgb(0x111311).into(),
+        false => rgb(0xffffff).into(),
+    }
+}
+
+/// How bright a colour is for the eye, as the WCAG defines it.
+fn luminance(Rgba { r, g, b, .. }: Rgba) -> f32 {
+    let [r, g, b] = [r, g, b].map(|part| match part <= 0.04045 {
+        true => part / 12.92,
+        false => ((part + 0.055) / 1.055).powf(2.4),
+    });
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
 /// The same colour, but so dark that small [`text`] on it can be read. Some colours
 /// are brighter than others with the same lightness.
 pub fn under_text(color: Hsla) -> Hsla {
@@ -176,14 +198,7 @@ mod tests {
 
     /// As the WCAG defines it.
     fn contrast(a: Hsla, b: Hsla) -> f32 {
-        let [a, b] = [a, b].map(|color| {
-            let Rgba { r, g, b, .. } = color.into();
-            let [r, g, b] = [r, g, b].map(|part| match part <= 0.04045 {
-                true => part / 12.92,
-                false => ((part + 0.055) / 1.055).powf(2.4),
-            });
-            0.05 + 0.2126 * r + 0.7152 * g + 0.0722 * b
-        });
+        let [a, b] = [a, b].map(|color| 0.05 + luminance(color.into()));
         a.max(b) / a.min(b)
     }
 
@@ -201,6 +216,29 @@ mod tests {
             }
             let selected = selected(own.wave);
             assert!(contrast(selected, on(text())) >= 4.5);
+        }
+    }
+
+    #[test]
+    fn text_can_be_read_while_its_light_changes() {
+        for (from, to) in [
+            (lit(), accent()),
+            (lit(), accent_soft()),
+            (accent_soft(), accent()),
+        ] {
+            for step in 0..=100 {
+                let phase = gpui::AnimationPhase(step as f32 / 100.0);
+                let color = phase.interpolate(Rgba::from(from), Rgba::from(to));
+                let contrast = contrast(color.into(), on_moving(color));
+                assert!(contrast >= 4.25, "{color:?} {contrast}");
+            }
+        }
+        for color in [lit(), accent(), accent_soft()] {
+            assert_eq!(
+                on_moving(color.into()),
+                on(color),
+                "at rest it is the usual one"
+            );
         }
     }
 

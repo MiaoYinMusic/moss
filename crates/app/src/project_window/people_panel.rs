@@ -1,6 +1,6 @@
 //! Presence and transfers. Everyone who follows listens to the same room.
 
-use gpui::{Context, Div, EventEmitter, Hsla, Window, div, prelude::*, px};
+use gpui::{Context, Div, ElementId, EventEmitter, Hsla, Window, div, prelude::*, px};
 use moss_project_model::PersonId;
 use moss_project_session::MOST_VOLUME_DB;
 use std::collections::BTreeSet;
@@ -108,6 +108,13 @@ impl PersonData {
     /// Right now.
     pub(crate) fn talks(&self) -> bool {
         self.voice.is_some_and(|voice| voice.talking)
+    }
+
+    /// For what a face remembers from one frame to the next.
+    pub(crate) fn face_id(&self) -> ElementId {
+        let [.., a, b, c, d, e, f, g, h] = self.id;
+        let id = u64::from_be_bytes([a, b, c, d, e, f, g, h]);
+        ElementId::NamedInteger("face".into(), id)
     }
 
     pub(crate) fn badge(&self) -> Div {
@@ -282,17 +289,14 @@ impl Transfer {
 }
 
 /// The same choice as in the control bar.
-fn halves(together: &Together, cx: &Context<PeoplePanel>) -> Div {
+fn halves(together: &Together, window: &mut Window, cx: &mut Context<PeoplePanel>) -> Div {
+    let light = together.light(window, cx);
     let halves = [false, true].map(|on| {
         let tip = together::tip(cx.entity(), on, |panel| panel.data.together.as_ref());
         let choose = cx.listener(move |_, _, _, cx| cx.emit(PeopleEvent::SetTogether(on)));
-        together.small_half(on, choose).tooltip(tip)
+        together.half(on, None, &light, choose).tooltip(tip)
     });
-    div()
-        .flex()
-        .rounded_full()
-        .bg(theme::control())
-        .children(halves)
+    together.with_light(halves, None, &light, window)
 }
 
 impl Render for PeoplePanel {
@@ -317,6 +321,7 @@ impl Render for PeoplePanel {
                 .children(hears)
                 .children(call.problem.map(|problem| dim(problem).pt_1()))
         });
+        let halves = data.together.as_ref().map(|it| halves(it, window, cx));
         div()
             .w(px(280.))
             .max_w_full()
@@ -334,10 +339,7 @@ impl Render for PeoplePanel {
                     .flex_none()
                     .border_b_1()
                     .border_color(theme::divider())
-                    .child(
-                        widgets::panel_title(t!("People"))
-                            .children(data.together.as_ref().map(|it| halves(it, cx))),
-                    )
+                    .child(widgets::panel_title(t!("People")).children(halves))
                     .when(!data.connection.is_empty(), |header| {
                         header.child(dim(data.connection.clone()).px_3())
                     })
