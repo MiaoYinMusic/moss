@@ -1075,12 +1075,16 @@ fn a_sound_that_is_fetched_late_is_heard(plugins: &Plugins) {
         thread::sleep(std::mem::take(&mut pause));
         rig.processor
             .begin(&TRANSPORT, &[], deadline, &left, &right);
+        let had_time = Instant::now() < deadline;
         // The audio thread has something else to do.
         thread::sleep(2 * BLOCK_TIME);
         rig.processor.finish(deadline, &mut left, &mut right);
         let now = rig.process.timing();
-        assert_eq!(now.late, before.late + 1);
         let is_heard = left[FRAMES - 1] == 0.125;
+        // Without time to begin with, the plug-in gets nothing and is not late.
+        if had_time || is_heard {
+            assert_eq!(now.late, before.late + 1);
+        }
         assert_eq!(now.silent - before.silent, u64::from(!is_heard));
         is_heard
     });
