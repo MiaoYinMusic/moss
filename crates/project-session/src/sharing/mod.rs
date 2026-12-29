@@ -76,7 +76,7 @@ const CATCHING_UP: Duration = Duration::from_secs(10);
 /// How often it looks whether that is here. It reads folders for that.
 const LOOKING: Duration = Duration::from_millis(100);
 
-/// After the server here has started again, the others are back within this time, and with them
+/// After the server here has let the others in again, they are back within this time, and with them
 /// what they have done meanwhile. The longest pause between two tries of a client is 5 seconds.
 const COMING_BACK: Duration = Duration::from_secs(6);
 
@@ -335,6 +335,7 @@ impl Sharing {
                 self.invite = Some(invite.clone());
             }
             self.host = Some(host);
+            // Also if the server has not stopped: a move that has failed had closed the project.
             self.back_at = Some(Instant::now() + COMING_BACK);
         }
         self.state.is_host = self.host.is_some();
@@ -996,7 +997,7 @@ impl Sharing {
     }
 
     /// Knows who is there now, also after this window has stood still. With edits that have come
-    /// in this tick, it looks again when they are settled.
+    /// in this tick, it looks again when they are settled, unless it is late.
     fn move_on(&mut self, core: &mut Core) {
         let (Some(invite), Some(it)) = (&self.invite, &mut self.moving) else {
             return;
