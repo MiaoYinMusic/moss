@@ -110,7 +110,7 @@ impl Editor {
     }
 
     /// Adds points to a curve, as times and values. A bent line that they cut goes on
-    /// behind each of them.
+    /// behind each of them. A value that somebody chooses goes through [`Self::limit`] before.
     pub fn add_points(
         &mut self,
         of: Automated,
@@ -375,6 +375,7 @@ impl Editor {
         if let Some(point) = points.iter().rev().find(|p| p.tick == tick) {
             self.change_points(of, &[Point { value, ..*point }], "Change Automation")
         } else {
+            let value = self.limit(of, finite(value)?);
             self.add_points(of, &[(tick, value)]).map(drop)
         }
     }
@@ -425,14 +426,14 @@ impl Editor {
                     "there is no time between the two ends",
                 ));
             }
-            let fixed = of.limit(finite(fixed)?);
+            let fixed = editor.limit(of, finite(fixed)?);
             let mut new: Vec<_> = points.to_vec();
             new.sort_by_key(|p| p.0);
             for (tick, value, bend) in &mut new {
                 if !range.contains(tick) {
                     return Err(EditError::OutOfRange("a point lies outside of the range"));
                 }
-                *value = of.limit(finite(*value)?);
+                *value = editor.limit(of, finite(*value)?);
                 check_bend(of.motion(), *bend)?;
             }
             editor.note_mix(MixEdit::Ride(of, range.clone()));
@@ -657,14 +658,14 @@ impl Editor {
         for point in points {
             check_tick(point.tick)?;
             check_bend(of.motion(), point.bend)?;
-            let value = of.limit(finite(point.value)?);
+            let value = self.limit(of, finite(point.value)?);
             let Some(old) = crate::project::mixing::point(point.id, of, &self.document) else {
                 continue;
             };
             if point.tick != old.tick {
                 self.put(point.id, Field::START, point.tick);
             }
-            if value != old.value {
+            if point.value != old.value && value != old.value {
                 self.put(point.id, Field::AMOUNT, value);
             }
             self.bend_line(&old, point.bend);

@@ -11,6 +11,7 @@ use crate::{
 };
 use moss_effects::{Effect, Kind, Parameter, Unit};
 use moss_project_model::{Automated, BuiltIn, Device, MidiEffect, SlotId, TrackId};
+use moss_project_session::wave_synth::stored;
 use moss_project_session::{Instrument, ParameterInfo, Session};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -113,7 +114,7 @@ impl Catalog {
                 let built_in = Effect::ALL
                     .iter()
                     .map(|e| e.name())
-                    .chain(Instrument::ALL.iter().map(|i| i.name()))
+                    .chain(Instrument::known().iter().map(|i| i.name()))
                     .chain(MidiEffect::ALL.into_iter().map(|fx| fx.name()))
                     .collect::<Vec<_>>()
                     .join(", ");
@@ -149,7 +150,7 @@ pub(crate) fn built_in(name: &str) -> Option<Device> {
             name: e.name().into(),
         }));
     }
-    if let Some(i) = (Instrument::ALL.iter()).find(|i| i.name().eq_ignore_ascii_case(name)) {
+    if let Some(i) = (Instrument::known().iter()).find(|i| i.name().eq_ignore_ascii_case(name)) {
         return Some(Device::Instrument {
             number: i.number(),
             name: i.name().into(),
@@ -180,11 +181,14 @@ pub(crate) fn info(p: &Parameter) -> Value {
                 Unit::Factor => "x",
                 Unit::Degrees => "°",
                 Unit::Semitones => "st",
+                Unit::Cents => "ct",
                 Unit::Beats => "beats",
             };
             json!({"range":[min,max],"unit":unit})
         }
-        Kind::Choice(items) => json!({"choices":items,"range":[0,items.len()-1],"unit":"choice"}),
+        Kind::Choice(items) | Kind::List { items, .. } => {
+            json!({"choices":items,"range":[0,items.len()-1],"unit":"choice"})
+        }
         Kind::Switch => json!({"choices":["Off","On"],"range":[0,1],"unit":"switch"}),
     }
 }
@@ -204,7 +208,7 @@ fn distance(name: &str, candidate: &str) -> usize {
     row[candidate.len()]
 }
 /// The three names that are most like this one, for who has misspelled it.
-fn nearest(name: &str, names: impl Iterator<Item = String>) -> String {
+pub(super) fn nearest(name: &str, names: impl Iterator<Item = String>) -> String {
     let mut names: Vec<_> = names.map(|other| (distance(name, &other), other)).collect();
     names.sort();
     names.dedup();
@@ -234,9 +238,18 @@ pub(super) fn knob(device: &Device, name: &str) -> Result<&'static Parameter, Pr
     let list = moss_project_session::built_in_parameters(device).ok_or_else(|| {
         Problem::new("Choose a built-in instrument or effect, or use parameter for a plug-in.")
     })?;
-    list.iter()
+    let modulations = moss_project_session::modulations(device);
+    let is_modulation = !modulations.is_empty() && name.to_ascii_lowercase().contains(" to ");
+    (list.iter().chain(modulations))
         .find(|p| title(p).eq_ignore_ascii_case(name))
         .ok_or_else(|| {
+            if is_modulation {
+                return Problem::new(format!(
+                    "{} has no modulation “{name}”. Try {}.",
+                    device.name(),
+                    nearest(name, modulations.iter().map(title))
+                ));
+            }
             let short = |name: &str| name.to_ascii_lowercase().replace([' ', '-', '_'], "");
             // A high pass is a low cut. Its name alone is nearer to the high cut.
             let hint = short(name)
@@ -280,7 +293,7 @@ pub(super) fn plain(device: &Device, p: &Parameter, value: &Value) -> Result<f64
                 .map(f64::from)
         });
     parsed
-        .filter(|v| p.clamp(*v) == *v && (!midi || v.fract() == 0.))
+        .filter(|v| p.clamp(*v) == *v && p.knows(*v) && (!midi || v.fract() == 0.))
         .ok_or_else(|| {
             let range = match p.kind {
                 Kind::Range { min, max, unit, .. } => {
@@ -293,7 +306,7 @@ pub(super) fn plain(device: &Device, p: &Parameter, value: &Value) -> Result<f64
                     };
                     format!("{whole}{} to {}", p.text(min), p.text(max))
                 }
-                Kind::Choice(items) => items.join("/"),
+                Kind::Choice(items) | Kind::List { items, .. } => items.join("/"),
                 Kind::Switch => "Off or On".into(),
             };
             let why = if parsed.is_none() {
@@ -355,6 +368,7 @@ pub(super) fn apply(
         }
         return Ok(vec![]);
     };
+    let modulations = moss_project_session::modulations(device);
     let mut values = if new
         && let Some(e) = device
             .built_in()
@@ -376,7 +390,7 @@ pub(super) fn apply(
         let value = if v.is_null() {
             None
         } else {
-            Some(plain(device, p, v)?)
+            stored(device, p.id, plain(device, p, v)?)
         };
         values.retain(|(id, _)| *id != p.id);
         values.push((p.id, value));
@@ -384,9 +398,10 @@ pub(super) fn apply(
     if !values.is_empty() {
         s.editor.turn_knobs(id, &values)?;
     }
-    Ok(parameters
-        .iter()
-        .filter(|p| preset.is_some() || seen.contains_key(&p.id))
+    let is_named = |p: &&Parameter| seen.contains_key(&p.id);
+    Ok((parameters.iter())
+        .filter(|p| preset.is_some() || is_named(p))
+        .chain(modulations.iter().filter(is_named))
         .collect())
 }
 
@@ -517,6 +532,8 @@ struct Set {
     preset: Option<String>,
     /// Names from read knobs to numbers or strings with units, e.g. {"Length":"60%","Rate":"1/8"}.
     knobs: Option<Knobs>,
+    /// What the macros of a Wave Synth are called, e.g. {"Macro 1":"Wobble"}. An empty text takes a name off.
+    macro_names: Option<BTreeMap<String, String>>,
 }
 impl Act for Set {
     fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
@@ -543,6 +560,7 @@ impl Act for Set {
             && self.side_chain.is_none()
             && self.preset.is_none()
             && self.knobs.as_ref().is_none_or(BTreeMap::is_empty)
+            && self.macro_names.is_none()
         {
             return Err(Problem::new(
                 "give side_chain, preset, bypass or at least one knob from read knobs",
@@ -568,6 +586,11 @@ impl Act for Set {
         if let Some(b) = self.bypass {
             for &id in &ids {
                 s.editor.bypass_slot(id, b)?;
+            }
+        }
+        if let Some(names) = self.macro_names {
+            for &id in &ids {
+                super::wave_synth::name_macros(s, id, &names)?;
             }
         }
         settings(s, &ids, self.preset, self.knobs)

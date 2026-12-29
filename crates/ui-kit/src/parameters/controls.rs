@@ -84,7 +84,7 @@ impl Parameters {
                 this.turn(vec![(id, v)], true, cx);
                 true
             });
-        } else if matches!(p.kind, Kind::Choice(_)) && self.choice_position.is_none() {
+        } else if p.items().is_some() && self.choice_position.is_none() {
             self.open_choices(id);
             cx.notify();
         } else {
@@ -96,16 +96,15 @@ impl Parameters {
                 (Some(h.key()), held, h.drag())
             } else {
                 let mut unit = p.to_unit(value);
-                let travel = if matches!(p.kind, Kind::Choice(_)) {
-                    48.
-                } else {
-                    160.
-                };
+                // Nobody drags into the room that a list keeps for later items.
+                let (travel, end) = p.items().map_or((160., 1.), |items| {
+                    (48., p.to_unit((items.len() - 1) as f64))
+                });
                 (
                     None,
                     Vec::new(),
                     Box::new(move |_, delta, _, _| {
-                        unit = (unit - f64::from(delta.y / px(travel))).clamp(0., 1.);
+                        unit = (unit - f64::from(delta.y / px(travel)) * end).clamp(0., end);
                         vec![(id, p.from_unit(unit))]
                     }),
                 )
@@ -143,8 +142,8 @@ impl Parameters {
             Target::Knob(_) => (format!("knob-{id}"), id),
         };
         let p = self.parameter(id);
-        let label = match (&target, p.kind) {
-            (Target::Tab(_, i), Kind::Choice(items)) => words::text("", items[*i]),
+        let label = match (&target, p.items()) {
+            (Target::Tab(_, i), Some(items)) => words::text("", items[*i]),
             _ => name_of(p),
         };
         let pressed = target.clone();
@@ -177,7 +176,7 @@ impl Parameters {
                         } else {
                             gpui::Toggled::True
                         }),
-                    Kind::Choice(_) => button.role(gpui::Role::Button),
+                    Kind::Choice(_) | Kind::List { .. } => button.role(gpui::Role::Button),
                     Kind::Range { min, max, .. } => button
                         .role(gpui::Role::Slider)
                         .aria_numeric_value(value)
@@ -248,7 +247,7 @@ impl Parameters {
                     )
                     .child(name)
             }
-            Kind::Choice(_) => face
+            Kind::Choice(_) | Kind::List { .. } => face
                 .flex_col()
                 .cursor_pointer()
                 .bg(theme::control())
@@ -374,9 +373,7 @@ impl Parameters {
 
     /// Panics if the ID is unknown or does not name a choice.
     pub fn tabs(&self, frame: Div, id: u16) -> Div {
-        let Kind::Choice(items) = self.parameter(id).kind else {
-            panic!("tabs need a choice")
-        };
+        let items = self.parameter(id).items().expect("tabs need a choice");
         frame
             .flex()
             .gap(px(3.))

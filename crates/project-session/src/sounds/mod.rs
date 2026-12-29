@@ -336,6 +336,9 @@ impl Sounds {
         if slot.device.needs_update() {
             return format!("“{name}” needs a newer Moss.");
         }
+        if let Some(why) = plugins::built_in_effects::unknown_in(slot, project) {
+            return why;
+        }
         if let SlotStatus::Crashed(why) = self.slot_state(core, slot.id).status {
             return format!("“{name}” failed. {why}");
         }
@@ -392,6 +395,10 @@ impl Sounds {
     /// The knobs and levels of one of Moss's own effects, while it runs.
     pub fn controls(&self, slot: SlotId) -> Option<&moss_effects::Controls> {
         self.slots.controls(slot)
+    }
+
+    pub fn instrument_shown(&self, slot: SlotId) -> Option<moss_instruments::wave::View> {
+        self.slots.instrument_shown(slot)
     }
 
     /// Opens the window of a plugin or brings it to the front.

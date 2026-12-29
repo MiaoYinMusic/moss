@@ -5,6 +5,9 @@ use moss_sound_kit::{
     Unit::{self, *},
     choice, percent, range,
 };
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+use crate::wave;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u16)]
@@ -12,6 +15,16 @@ pub enum Instrument {
     Synth = 0,
     Drums = 1,
     Sampler = 2,
+    WaveSynth = 3,
+}
+
+/// While the Wave Synth is not finished, only somebody who asks for it can see it. Without
+/// that, this version treats it as an older one does.
+static WAVE_SYNTH: AtomicBool = AtomicBool::new(false);
+
+/// Stays until Moss quits.
+pub fn offer_wave_synth() {
+    WAVE_SYNTH.store(true, Relaxed);
 }
 
 pub const PADS: [(u8, &str); 16] = [
@@ -312,31 +325,46 @@ const KITS: [(&str, f64, f64, f64); 6] = [
 ];
 
 impl Instrument {
-    pub const ALL: [Self; 3] = [Self::Synth, Self::Drums, Self::Sampler];
+    pub const ALL: [Self; 4] = [Self::Synth, Self::Drums, Self::Sampler, Self::WaveSynth];
+    /// Those that menus and agents offer and that a song can play.
+    pub fn known() -> &'static [Self] {
+        let all = &Self::ALL;
+        if WAVE_SYNTH.load(Relaxed) {
+            all
+        } else {
+            &all[..3]
+        }
+    }
     pub fn number(self) -> u16 {
         self as u16
     }
     pub fn from_number(n: u16) -> Option<Self> {
-        Self::ALL.get(n as usize).copied()
+        Self::known().get(n as usize).copied()
     }
     pub fn name(self) -> &'static str {
-        ["Synth", "Drums", "Sampler"][self as usize]
+        ["Synth", "Drums", "Sampler", "Wave Synth"][self as usize]
     }
     pub fn parameters(self) -> &'static [Parameter] {
         match self {
             Self::Synth => &SYNTH,
             Self::Drums => &DRUMS,
             Self::Sampler => &SAMPLER,
+            Self::WaveSynth => &wave::KNOBS,
         }
     }
+    /// Also finds the amounts of modulations, which are not among the parameters.
     pub fn parameter(self, id: u16) -> Option<&'static Parameter> {
-        self.parameters().iter().find(|p| p.id == id)
+        match self {
+            Self::WaveSynth => wave::parameter(id),
+            _ => self.parameters().iter().find(|p| p.id == id),
+        }
     }
     pub fn presets(self) -> Vec<&'static str> {
         match self {
             Self::Synth => PATCHES.iter().map(|p| p.0).collect(),
             Self::Drums => KITS.iter().map(|p| p.0).collect(),
             Self::Sampler => vec!["Classic", "One Shot", "Slice"],
+            Self::WaveSynth => vec![],
         }
     }
     pub fn preset(self, index: usize) -> Option<Vec<(u16, f64)>> {

@@ -122,6 +122,15 @@ pub fn read(path: &Path) -> Vec<f32> {
     sound.samples.to_vec()
 }
 
+/// The same of a file with 32-bit samples, on every system.
+pub fn samples(path: &Path) -> Vec<f32> {
+    let file = fs::read(path).unwrap();
+    // The name of this part of the file is followed by its length.
+    let start = file.windows(4).position(|name| name == b"data").unwrap() + 8;
+    let (samples, _) = file[start..].as_chunks();
+    samples.iter().map(|x| f32::from_le_bytes(*x)).collect()
+}
+
 /// The first bars, as they are heard.
 pub fn listen(rig: &mut Rig, bars: usize) -> Vec<f32> {
     // What was changed fades in.

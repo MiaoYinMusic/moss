@@ -49,7 +49,7 @@ fn render(
     let mut result = vec![0.; n];
     let mut events = events.iter().copied().peekable();
     let now = Instant::now();
-    let mut buffer = [on(0, 0); 128];
+    let mut buffer = [on(0, 0); 512];
     let mut right = vec![0.; n];
     for (i, l) in result.chunks_mut(block).enumerate() {
         let start = i * block;
@@ -60,8 +60,13 @@ fn render(
             count += 1;
         }
         let r = &mut right[start..start + l.len()];
+        let transport = Transport {
+            position_beats: start as f64 * T.bpm / (60. * RATE),
+            position_samples: start as i64,
+            ..T
+        };
         let _guard = AudioThreadGuard::enter();
-        p.process(&T, &buffer[..count], now, l, r);
+        p.process(&transport, &buffer[..count], now, l, r);
         assert!(l.iter().chain(r.iter()).all(|v| v.is_finite()));
     }
     (result, right)

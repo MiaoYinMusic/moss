@@ -103,7 +103,7 @@ fn rows(favorites: &PluginFavorites, installed: &[Device]) -> Vec<Value> {
 /// The names of the instruments, the audio effects and the MIDI effects.
 fn built_ins() -> [Vec<&'static str>; 3] {
     [
-        Instrument::ALL.iter().map(|i| i.name()).collect(),
+        Instrument::known().iter().map(|i| i.name()).collect(),
         Effect::ALL.iter().map(|e| e.name()).collect(),
         MidiEffect::ALL.iter().map(|e| e.name()).collect(),
     ]

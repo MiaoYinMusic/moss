@@ -19,12 +19,13 @@ fn built_in_parameter_tables_keep_their_order_and_values() {
                 } => write!(table, "range {min} {mid} {max} {unit:?}"),
                 Kind::Switch => write!(table, "switch"),
                 Kind::Choice(items) => write!(table, "choice {items:?}"),
+                Kind::List { items, room } => write!(table, "list {room} {items:?}"),
             }
             .unwrap();
             writeln!(table, "|{}", p.default).unwrap();
         }
     };
-    for i in Instrument::ALL {
+    for i in Instrument::known() {
         add(i.name(), i.parameters());
     }
     for e in Effect::ALL {

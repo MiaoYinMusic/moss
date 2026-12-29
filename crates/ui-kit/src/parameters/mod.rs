@@ -83,18 +83,26 @@ pub fn name_of(p: &Parameter) -> &'static str {
 pub fn value_of(p: &Parameter, value: f64) -> String {
     match p.kind {
         Kind::Range { .. } => p.text(value),
-        Kind::Choice(items) => words::text("", items[p.clamp(value) as usize]).into(),
+        Kind::Choice(items) | Kind::List { items, .. } => {
+            let item = items.get(p.clamp(value) as usize);
+            item.map_or_else(|| p.text(value), |item| item_of(p, item).into())
+        }
         Kind::Switch if p.clamp(value) == 0. => crate::t!("Off").into(),
         Kind::Switch => crate::t!("On").into(),
     }
 }
 
+fn item_of(p: &Parameter, item: &'static str) -> &'static str {
+    // What a warp does to a wave, and not to a pitch.
+    match p.name == "Warp" && item == "Bend" {
+        true => crate::t!("Bend" as warp),
+        false => words::text("", item),
+    }
+}
+
 /// What somebody types for a value, in English or as `value_of` says it.
 fn typed(p: &Parameter, text: &str) -> Option<f64> {
-    let shown = || match p.kind {
-        Kind::Choice(items) => items.iter().position(|item| words::text("", item) == text),
-        _ => None,
-    };
+    let shown = || (p.items()?.iter()).position(|item| item_of(p, item) == text);
     p.parse(text).or_else(|| Some(shown()? as f64))
 }
 
@@ -257,10 +265,7 @@ impl Parameters {
 
     fn release(&mut self, cx: &mut Context<Self>) {
         let Some(d) = &self.drag else { return };
-        if d.key.is_none()
-            && d.turns.is_empty()
-            && matches!(self.parameter(d.id).kind, Kind::Choice(_))
-        {
+        if d.key.is_none() && d.turns.is_empty() && self.parameter(d.id).items().is_some() {
             self.open_choices(d.id);
         }
         if let Some(edit) = self.finish() {
@@ -307,10 +312,7 @@ impl Parameters {
 
     /// What a choice offers, and nothing for the other kinds.
     fn items(&self, id: u16) -> &'static [&'static str] {
-        match self.parameter(id).kind {
-            Kind::Choice(items) => items,
-            _ => &[],
-        }
+        self.parameter(id).items().unwrap_or_default()
     }
 
     /// Deliver the returned edit before the change that hides these controls.
@@ -390,15 +392,12 @@ impl Parameters {
         if dy == px(0.) || p.kind == Kind::Switch {
             return;
         }
-        let step = match p.kind {
-            Kind::Choice(_) => f64::from(dy / px(1.)).signum(),
-            _ => f64::from(dy / px(if e.modifiers.shift { 6000. } else { 600. })),
-        };
         let value = self.value(id);
-        let next = if matches!(p.kind, Kind::Choice(_)) {
-            p.clamp(value + step)
+        let next = if let Some(items) = p.items() {
+            (value + f64::from(dy / px(1.)).signum()).clamp(0., (items.len() - 1) as f64)
         } else {
-            p.from_unit(p.to_unit(value) + step)
+            let travel = px(if e.modifiers.shift { 6000. } else { 600. });
+            p.from_unit(p.to_unit(value) + f64::from(dy / travel))
         };
         if next != value {
             self.turn(vec![(id, next)], true, cx);
