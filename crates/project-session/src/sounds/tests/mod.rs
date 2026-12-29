@@ -1400,6 +1400,25 @@ fn a_copy_that_hangs_or_never_rests_does_not_keep_a_new_build_out() {
     assert_eq!(crashes, ["It did not respond."]);
 }
 
+#[test]
+fn closing_waits_for_plugins_that_get_on_and_not_for_ever() {
+    // How long it waits, in tenths of a second, if so much is missing after each of them.
+    let waits = |left: fn(usize) -> [usize; 3]| {
+        let start = Instant::now();
+        let at = |tenth: usize| start + Duration::from_millis(100 * tenth as u64);
+        let mut patience = Patience::new(left(0), start);
+        (1..1000).find(|&tenth| !patience.lasts(left(tenth), at(tenth)))
+    };
+    assert_eq!(waits(|_| [0, 1, 3]), Some(20), "it hangs");
+    assert_eq!(waits(|t| [0, 0, 2 + t % 2]), Some(20), "it is restless");
+    assert_eq!(
+        waits(|t| [1 - t.min(15) / 15, 0, 3]),
+        Some(35),
+        "one answer"
+    );
+    assert_eq!(waits(|t| [100 - t / 10, 0, 3]), Some(100), "many answers");
+}
+
 // ---- Linux and Windows, without decoder or plug-ins --------------------------------------------
 
 #[cfg(not(target_os = "macos"))]

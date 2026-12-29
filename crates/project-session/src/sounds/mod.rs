@@ -125,6 +125,31 @@ pub(crate) struct Sounds {
 /// settings, and for an import.
 const LAST_WORDS: Duration = Duration::from_secs(2);
 
+/// How long to wait for plugins of which one may be slow, and another one may never answer.
+struct Patience {
+    /// The least that was missing until now, see [`Slots::unsaved`], and since when.
+    least: [usize; 3],
+    since: Instant,
+}
+
+impl Patience {
+    fn new(left: [usize; 3], now: Instant) -> Self {
+        Self {
+            least: left,
+            since: now,
+        }
+    }
+
+    /// Whether to wait on, with so much missing now.
+    fn lasts(&mut self, left: [usize; 3], now: Instant) -> bool {
+        // Some plugins change something all the time. That is no progress.
+        if left < self.least {
+            (self.least, self.since) = (left, now);
+        }
+        now < self.since + LAST_WORDS
+    }
+}
+
 impl Sounds {
     /// Once, when the project is there.
     pub fn open(&mut self, core: &mut Core) {
@@ -543,10 +568,9 @@ impl crate::Session {
     pub(crate) fn finish_settings(&mut self, closing: bool) -> bool {
         self.sounds.slots.hurry();
         let mut changed = false;
-        // One of them may be slow, and another one may never answer.
-        let (mut least, mut since) = (self.sounds.slots.unsaved(), Instant::now());
+        let mut patience = Patience::new(self.sounds.slots.unsaved(), Instant::now());
         while (!self.sounds.slots.is_saved() || (closing && !self.sounds.imports.is_empty()))
-            && since.elapsed() < LAST_WORDS
+            && patience.lasts(self.sounds.slots.unsaved(), Instant::now())
         {
             if self.sounds.slots.is_setting() {
                 self.sounds.tick_parameters(&mut self.core, closing);
@@ -557,10 +581,6 @@ impl crate::Session {
             changed |= self.sounds.slots.save(&mut self.core);
             if closing {
                 self.sounds.imports.tick(&mut self.core);
-            }
-            let left = self.sounds.slots.unsaved();
-            if left < least {
-                (least, since) = (left, Instant::now());
             }
             thread::sleep(Duration::from_millis(1));
         }
