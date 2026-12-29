@@ -1472,6 +1472,95 @@ fn a_move_right_after_opening_waits_for_who_still_records() {
     }
 }
 
+/// Her copy cannot know of it before he is back.
+#[test]
+#[ignore = "fails until the next commits"]
+fn a_move_right_after_opening_takes_along_what_was_done_meanwhile() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    let (mut anna, mut ben, _server, _relay) = crossed(false);
+    ben.core.transport.recording = false;
+    crate::support::until([&mut anna, &mut ben], "settled", |[anna, ben]| {
+        anna.editor().awaited().is_empty()
+            && anna.editor().document() == ben.editor().document()
+            && ben.sharing().unsent == 0
+            && anna.files_missing_to_move() == 0
+    });
+    anna.close();
+    ben.until("alone", |s| {
+        matches!(s.sharing().status, SharingStatus::Offline(_))
+    });
+    ben.edit(|e| e.add_track(TrackKind::Audio, "Meanwhile", None))
+        .unwrap();
+    // Until then he has tried a few times, and waits longer before the next time.
+    let closed = Instant::now();
+    ben.until("a moment", |_| {
+        closed.elapsed() > Duration::from_millis(700)
+    });
+    anna.open();
+    anna.move_to_server(false, 0).unwrap();
+    crate::support::until([&mut anna, &mut ben], "moved", |[anna, _]| {
+        !anna.sharing().moving
+    });
+    assert_eq!(anna.sharing().not_moved, None);
+    assert!(!anna.sharing().is_host);
+    let tracks = anna.project().tracks_in_order();
+    let names: Vec<_> = tracks.iter().map(|track| track.name.as_str()).collect();
+    assert!(names.contains(&"Meanwhile"), "{names:?}");
+}
+
+/// Ben has quit before his Moss has taken his edit back, and does not come.
+#[test]
+#[ignore = "fails until the next commits"]
+fn a_project_that_is_not_shared_any_more_does_not_come_back_to_this_mac() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    let (mut anna, mut ben, server, _relay) = crossed(false);
+    crate::support::until([&mut anna, &mut ben], "she knows it all", |[anna, _]| {
+        anna.files_missing_to_move() == 0
+    });
+    ben.close();
+    anna.stop_sharing().unwrap();
+    assert_eq!(anna.editor().awaited().len(), 1);
+    drop(server);
+    anna.begin_share().unwrap();
+    anna.until("the server does not answer", |s| {
+        assert!(!s.sharing().is_host, "shared on this Mac again");
+        matches!(s.sharing().status, SharingStatus::Refused(_))
+    });
+    anna.open();
+    assert_eq!(anna.sharing().status, SharingStatus::NotShared);
+}
+
+/// Behind the dialog of a plug-in, for example.
+#[test]
+#[ignore = "fails until the next commits"]
+fn a_window_that_has_stood_still_hears_who_is_back_before_the_project_moves() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    let (mut anna, mut ben, _server, _relay) = crossed(true);
+    crate::support::until([&mut anna, &mut ben], "she knows it all", |[anna, _]| {
+        anna.files_missing_to_move() == 0
+    });
+    anna.open();
+    anna.until("connected", |s| {
+        s.sharing().status == SharingStatus::Connected
+    });
+    anna.move_to_server(false, 0).unwrap();
+    anna.tick();
+    ben.until("back", |s| s.sharing().status == SharingStatus::Connected);
+    // Ten seconds later.
+    std::thread::sleep(super::LOOKING);
+    anna.sharing.moving.as_mut().unwrap().until = Instant::now();
+    anna.until("it is late", |s| !s.sharing().moving);
+    assert!(anna.sharing().is_host, "it has moved without his recording");
+    let reason = anna.sharing().not_moved.clone().unwrap();
+    assert!(reason.contains("who is recording"), "{reason}");
+}
+
 /// A server can close the connection and then refuse it, within one tick.
 #[test]
 fn what_a_server_says_after_it_has_failed_does_not_end_the_sharing_on_this_mac() {
