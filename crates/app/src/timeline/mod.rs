@@ -26,7 +26,7 @@ use gpui::{
     MouseDownEvent, MouseMoveEvent, PinchEvent, Pixels, Point, Render, ScrollEvent, TouchPhase,
     Window, point, prelude::*, px, size,
 };
-use moss_project_model::{Clip, ClipId, Ticks, TrackId};
+use moss_project_model::{Clip, ClipId, EditError, Ticks, TrackId};
 use serde::{Deserialize, Serialize};
 
 use crate::benchmark::Bench;
@@ -84,6 +84,9 @@ pub struct Timeline {
     /// Since the last copy, in this order.
     pub pasted: Vec<Pasted>,
     pub before_drag: Selection,
+    /// The regions that were selected when the button went down on one of them. These move,
+    /// whatever is selected meanwhile.
+    held: Vec<ClipId>,
     pub moving_tracks: Vec<TrackId>,
     pub focus: gpui::FocusHandle,
     pub dialog: Option<Dialog>,
@@ -284,6 +287,7 @@ impl Timeline {
             clipboard: Clipboard::default(),
             pasted: Vec::new(),
             before_drag: Selection::default(),
+            held: Vec::new(),
             moving_tracks: Vec::new(),
             focus: cx.focus_handle(),
             dialog: None,
@@ -404,13 +408,19 @@ impl Timeline {
             self.globals.selected = Selected::Nothing;
         }
         let gone = self.gesture.as_mut().is_some_and(is_gone);
+        // Nobody has chosen the track that comes up in its place.
+        let mut targets = self.preview.iter().map(|clip| clip.track);
+        let target = targets.find(|track| project.track(*track).is_none());
         if let Some(Dialog::Automation(placement, _)) = &self.dialog
             && let Some(error) = placement.missing(project)
         {
             self.dialog = None;
             self.complain(error, cx);
         }
-        if gone {
+        if let Some(track) = target.filter(|_| !gone) {
+            self.complain(EditError::NoSuchTrack(track), cx);
+        }
+        if gone || target.is_some() {
             self.cancel_gain(cx);
             if let Some(Gesture::Header(drag)) = self.gesture {
                 self.cancel_header(drag, cx);
@@ -418,6 +428,13 @@ impl Timeline {
             self.gesture = None;
             self.preview.clear();
             self.show_sample(None, cx);
+        }
+        // The rows can have moved under a still pointer.
+        if let Some(Gesture::Region(drag)) = self.gesture
+            && !self.preview.is_empty()
+        {
+            let drag = self.move_region(drag, drag.now, drag.modifiers, cx);
+            self.gesture = Some(Gesture::Region(drag));
         }
         self.check_selected_global(cx);
         self.offer_first_track(cx);
@@ -911,7 +928,7 @@ impl Timeline {
         let gesture = match gesture {
             Gesture::Gain(drag) => Gesture::Gain(self.move_gain(drag, event, cx)),
             Gesture::Region(drag) => {
-                let drag = self.move_region(drag, event, cx);
+                let drag = self.move_region(drag, event.position, event.modifiers, cx);
                 self.show_sample(self.region_sample(drag, cx), cx);
                 Gesture::Region(drag)
             }
