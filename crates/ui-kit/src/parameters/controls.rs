@@ -23,6 +23,10 @@ pub trait Handle: 'static {
     fn double_click(&self) -> Option<(u16, f64)> {
         None
     }
+    /// Whether a press is for this handle. It leaves the others to its owner.
+    fn takes(&self, _: &MouseDownEvent) -> bool {
+        true
+    }
     fn drag(&self) -> Box<Movement>;
 }
 
@@ -49,6 +53,9 @@ impl Parameters {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(&target, Target::Handle(h) if !h.takes(e)) {
+            return;
+        }
         let id = target.id();
         let p = self.parameter(id);
         if widgets::wants_menu(e) {

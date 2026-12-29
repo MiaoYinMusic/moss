@@ -178,6 +178,13 @@ impl widgets::parameters::Handle for Grip {
     fn ids(&self) -> &[u16] {
         &self.ids
     }
+    fn takes(&self, e: &MouseDownEvent) -> bool {
+        // A second press at once would open a text field that nobody sees.
+        e.button == MouseButton::Left
+            && e.click_count == 1
+            && !e.modifiers.alt
+            && !widgets::wants_menu(e)
+    }
     fn drag(&self) -> Box<Movement> {
         let Self { ids, field, cells } = *self;
         let mut start = None;
@@ -203,6 +210,9 @@ impl widgets::parameters::Handle for Bend {
     }
     fn ids(&self) -> &[u16] {
         &self.id
+    }
+    fn takes(&self, e: &MouseDownEvent) -> bool {
+        e.button == MouseButton::Left && e.click_count != 2 && e.modifiers.shift
     }
     fn drag(&self) -> Box<Movement> {
         let (id, is_rising) = (self.id[0], self.is_rising);
@@ -326,7 +336,7 @@ impl Panel {
         ]
     }
 
-    /// A press in the large picture. Only those that move something go on to its parts.
+    /// A press in the large picture. A drag belongs to the points and lines.
     fn press_lfo(&mut self, source: usize, e: &MouseDownEvent, cx: &mut Context<Self>) {
         let bounds = |live: &Entity<Live>| live.read(cx).bounds(Picture::Large(source));
         let Some(field) = self.live.as_ref().and_then(bounds).map(field_of) else {
@@ -343,7 +353,7 @@ impl Panel {
         };
         // The last one lies on the others.
         let under = points.iter().rposition(is_near);
-        let had_text = self.refused.take().is_some();
+        self.refused = None;
         match (e.button, under) {
             _ if widgets::wants_menu(e) => match under {
                 Some(_) if points.len() == 1 => {
@@ -355,13 +365,6 @@ impl Panel {
                 }
                 None => {}
             },
-            // A second press at once would open a text field that nobody sees.
-            (MouseButton::Left, Some(_)) if e.click_count == 1 && !e.modifiers.alt => {
-                if had_text {
-                    cx.notify();
-                }
-                return;
-            }
             (MouseButton::Left, None) if e.click_count == 2 => {
                 let at = e.position - field.origin;
                 let time = f64::from(at.x / field.size.width) * 100.;
@@ -381,10 +384,8 @@ impl Panel {
                     false => self.draw_lfo(source, points, cx),
                 }
             }
-            (MouseButton::Left, None) if e.modifiers.shift => return,
             _ => {}
         }
-        cx.stop_propagation();
         cx.notify();
     }
 
