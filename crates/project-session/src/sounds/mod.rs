@@ -37,14 +37,17 @@ pub use sampler::{SampleTarget, SliceAt, SliceBy, recorded_tempos, slice_tempo};
 mod background_task;
 mod temporary_file;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use moss_media_files::Peaks;
-use moss_project_model::{Dirty, FileHash, PersonId, Project, Slot, SlotId, TrackId};
+use moss_plugin_host::Timing;
+use moss_project_model::{
+    Alternative, ChangeId, Dirty, FileHash, PersonId, Project, Slot, SlotId, TrackId,
+};
 
 pub use audio_cache::{Analysis, Pitches};
 pub use controls::{BounceRange, FileState, SlotState, SlotStatus};
@@ -83,8 +86,10 @@ pub(crate) struct Surroundings<'a> {
     /// Render for the others only if there are others.
     pub is_shared: bool,
     pub sharing: &'a crate::sharing::Sharing,
-    /// Who is there now, without me.
-    pub online: &'a BTreeSet<PersonId>,
+    /// Who is in this alternative now, without me.
+    pub here: &'a BTreeSet<PersonId>,
+    /// Who else is connected, and in which alternative.
+    pub elsewhere: &'a BTreeMap<PersonId, ChangeId>,
     /// A recording runs, or is not in the project yet.
     pub is_recording: bool,
 }
@@ -121,9 +126,38 @@ pub(crate) struct Sounds {
     shown: Vec<Job>,
 }
 
-/// How long a project that closes waits for the last settings of its plugins, and
-/// for an import.
+/// How long a project that closes waits for the next answer of its plugins about their last
+/// settings, and for an import.
 const LAST_WORDS: Duration = Duration::from_secs(2);
+/// How long it waits for all answers together. The window stands still meanwhile.
+const ALL_LAST_WORDS: Duration = Duration::from_secs(10);
+
+/// How long to wait for plugins of which one may be slow, and another one may never answer.
+struct Patience {
+    /// The least that was missing until now, see [`Slots::unsaved`], and since when.
+    least: [usize; 3],
+    since: Instant,
+    until: Instant,
+}
+
+impl Patience {
+    fn new(left: [usize; 3], now: Instant) -> Self {
+        Self {
+            least: left,
+            since: now,
+            until: now + ALL_LAST_WORDS,
+        }
+    }
+
+    /// Whether to wait on, with so much missing now.
+    fn lasts(&mut self, left: [usize; 3], now: Instant) -> bool {
+        // Some plugins change something all the time. That is no progress.
+        if left < self.least {
+            (self.least, self.since) = (left, now);
+        }
+        now < self.until.min(self.since + LAST_WORDS)
+    }
+}
 
 impl Sounds {
     /// Once, when the project is there.
@@ -292,6 +326,10 @@ impl Sounds {
         self.slots.state(core, slot)
     }
 
+    pub fn plugin_timings(&self) -> impl Iterator<Item = Timing> {
+        self.slots.timings()
+    }
+
     /// Why a plug-in that does not run here is not heard, and whether that will change.
     /// Only for one that is not in what is played.
     pub fn why_not_heard(&self, core: &Core, slot: &Slot) -> String {
@@ -328,13 +366,33 @@ impl Sounds {
                  those on buses and Stereo Out."
             );
         }
-        match self.renders.online().contains(&owner) {
-            true => format!(
+        if self.renders.here().contains(&owner) {
+            return format!(
                 "“{name}” is not heard yet. Its sound is on its way, try again in a few seconds."
+            );
+        }
+        let who = core.editor.name_of(owner);
+        let there = self.renders.elsewhere().get(&owner);
+        let alternatives = core.editor.alternatives();
+        let there = there.map(|id| (*id, alternatives.iter().find(|it| it.id == *id)));
+        match there {
+            None => format!(
+                "“{name}” is not heard here. Its sound comes from {who}, who is not connected."
             ),
-            false => format!(
-                "“{name}” is not heard here. Its sound comes from {}, who is not connected.",
-                core.editor.name_of(owner)
+            // Whoever sees only Main cannot find another one.
+            Some(_) if core.only_main => format!(
+                "“{name}” is not heard here. Its sound comes from {who}, who is working on \
+                 something else now."
+            ),
+            Some((ChangeId::MAIN, _)) => format!(
+                "“{name}” is not heard here. Its sound comes from {who}, who is in Main now."
+            ),
+            Some((_, Some(Alternative { name: there, .. }))) => format!(
+                "“{name}” is not heard here. Its sound comes from {who}, who is in “{there}” now."
+            ),
+            Some((_, None)) => format!(
+                "“{name}” is not heard here. Its sound comes from {who}, who is in another \
+                 alternative now."
             ),
         }
     }
@@ -528,9 +586,9 @@ fn unset_slots(project: &Project) -> BTreeSet<SlotId> {
 }
 
 impl crate::Session {
-    /// The project closes. Fetches settings that a plugin has not told yet, for a
-    /// second or two at most, and writes them into the project. Returns what could
-    /// not be imported any more, nor be kept for the next time.
+    /// The project closes. Fetches settings that a plugin has not told yet, see [`Patience`],
+    /// and writes them into the project. Returns what could not be imported any more, nor be
+    /// kept for the next time.
     pub(crate) fn close_sounds(&mut self) -> Vec<String> {
         self.sounds.bouncing.clear();
         self.sounds.joins = Default::default();
@@ -550,9 +608,9 @@ impl crate::Session {
     pub(crate) fn finish_settings(&mut self, closing: bool) -> bool {
         self.sounds.slots.hurry();
         let mut changed = false;
-        let start = Instant::now();
+        let mut patience = Patience::new(self.sounds.slots.unsaved(), Instant::now());
         while (!self.sounds.slots.is_saved() || (closing && !self.sounds.imports.is_empty()))
-            && start.elapsed() < LAST_WORDS
+            && patience.lasts(self.sounds.slots.unsaved(), Instant::now())
         {
             if self.sounds.slots.is_setting() {
                 self.sounds.tick_parameters(&mut self.core, closing);

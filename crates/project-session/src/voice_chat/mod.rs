@@ -120,8 +120,20 @@ pub(crate) struct Call {
     output: Option<Arc<Mutex<VoiceOut>>>,
     line: Option<Line>,
     has_failed: bool,
+    find_codec: FindCodec,
     /// What the window knows.
     shown: CallState,
+}
+
+/// The first codec of a program waits until macOS has told it which ones there are. That can
+/// take most of a minute on a busy Mac.
+#[derive(Clone, Copy)]
+struct FindCodec(fn());
+
+impl Default for FindCodec {
+    fn default() -> Self {
+        Self(|| drop(Encoder::new()))
+    }
 }
 
 /// The call of one client. It ends with that.
@@ -133,6 +145,8 @@ struct Line {
 
 struct Shared {
     voice: VoiceConnection,
+    /// Before that nothing is sent or heard.
+    has_codec: AtomicBool,
     stop: AtomicBool,
     microphone: Mutex<Microphone>,
     gains: Mutex<BTreeMap<PersonId, f32>>,
@@ -203,6 +217,7 @@ impl Call {
         };
         let shared = Arc::new(Shared {
             voice: client.join_voice(),
+            has_codec: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             microphone: Mutex::default(),
             gains: Mutex::new(gains(&core.preferences.voice_volumes)),
@@ -210,9 +225,14 @@ impl Call {
             me: core.editor.me(),
         });
         let on_thread = shared.clone();
+        let FindCodec(find_codec) = self.find_codec;
         let thread = std::thread::Builder::new()
             .name("moss call".into())
-            .spawn(move || Talk::new(output).run(&on_thread));
+            .spawn(move || {
+                find_codec();
+                on_thread.has_codec.store(true, Release);
+                Talk::new(output).run(&on_thread);
+            });
         match thread {
             Ok(thread) => {
                 self.line = Some(Line {
@@ -337,8 +357,8 @@ impl Call {
             };
         };
         match line.shared.voice.state() {
-            VoiceState::On => CallStatus::Ready,
-            VoiceState::Connecting => CallStatus::Connecting,
+            VoiceState::On if line.shared.has_codec.load(Acquire) => CallStatus::Ready,
+            VoiceState::On | VoiceState::Connecting => CallStatus::Connecting,
             VoiceState::ServerTooOld => CallStatus::ServerTooOld,
             VoiceState::Full => CallStatus::Full,
         }

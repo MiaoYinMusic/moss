@@ -137,9 +137,7 @@ impl ProjectWindow {
             cx,
             Timeline::delete_marker_at_playhead,
         ))
-        .on_action(in_window::<RenameMarker>(cx, |this, window, cx| {
-            (this.timeline).update(cx, |t, cx| t.rename_marker(window, cx));
-        }))
+        .on_action(without_drag::<RenameMarker>(cx, Timeline::rename_marker))
         .on_action(in_timeline::<GoToPreviousMarker>(cx, |t, cx| {
             t.go_to_marker(-1, cx);
         }))
@@ -332,9 +330,7 @@ impl ProjectWindow {
             root.on_action(in_timeline::<ToggleTakes>(cx, |t, cx| t.toggle_takes(cx)))
                 .on_action(in_timeline::<PreviousTake>(cx, |t, cx| t.step_take(-1, cx)))
                 .on_action(in_timeline::<NextTake>(cx, |t, cx| t.step_take(1, cx)))
-                .on_action(in_window::<RenameTake>(cx, |this, window, cx| {
-                    (this.timeline).update(cx, |t, cx| t.rename_chosen_take(window, cx));
-                }))
+                .on_action(without_drag::<RenameTake>(cx, Timeline::rename_chosen_take))
                 .on_action(in_timeline::<DeleteTake>(cx, |t, cx| {
                     if let Some(choice) = t.chosen_take(cx) {
                         t.delete_take(choice, cx);
@@ -351,7 +347,7 @@ impl ProjectWindow {
                 t.toggle_quick_swipe(cx);
             }))
             .on_action(in_timeline::<NewComp>(cx, |t, cx| t.new_comp(cx)))
-            .on_action(in_timeline::<UnpackTakesToTracks>(cx, |t, cx| {
+            .on_action(without_drag::<UnpackTakesToTracks>(cx, |t, _, cx| {
                 t.unpack_takes(true, cx);
             }))
         };
@@ -404,10 +400,7 @@ impl ProjectWindow {
             })
             .on_action(in_timeline::<NudgeLeft>(cx, |t, cx| t.nudge(-1, cx)))
             .on_action(in_timeline::<NudgeRight>(cx, |t, cx| t.nudge(1, cx)))
-            .on_action(in_window::<RenameRegions>(cx, |this, window, cx| {
-                this.timeline
-                    .update(cx, |t, cx| t.rename_regions(window, cx));
-            }))
+            .on_action(without_drag::<RenameRegions>(cx, Timeline::rename_regions))
     }
 
     /// Makes the instruments mine that keep me from changing the selected regions.
@@ -427,13 +420,11 @@ impl ProjectWindow {
                     cx.notify();
                 });
             }))
-            .on_action(in_window::<NewTracks>(cx, |shell, window, cx| {
-                (shell.timeline).update(cx, |t, cx| t.new_tracks(window, cx));
-            }))
-            .on_action(in_timeline::<NewInstrument>(cx, |t, cx| {
+            .on_action(without_drag::<NewTracks>(cx, Timeline::new_tracks))
+            .on_action(without_drag::<NewInstrument>(cx, |t, _, cx| {
                 t.add_track(TrackKind::Instrument, cx);
             }))
-            .on_action(in_timeline::<NewAudio>(cx, |t, cx| {
+            .on_action(without_drag::<NewAudio>(cx, |t, _, cx| {
                 t.add_track(TrackKind::Audio, cx);
             }));
         let w = self.document.read(cx);
@@ -509,17 +500,15 @@ impl ProjectWindow {
             return root.on_action(in_timeline::<MuteTrack>(cx, |t, cx| t.mute_track(cx)));
         }
         let target = w.stack_target();
-        root.on_action(in_window::<CreateTrackStack>(cx, |this, window, cx| {
-            (this.timeline).update(cx, |t, cx| t.stack_dialog(window, cx));
-        }))
-        .on_action(in_timeline::<CreateFolderStack>(cx, |t, cx| {
+        let root = root.on_action(without_drag::<CreateTrackStack>(cx, Timeline::stack_dialog));
+        root.on_action(without_drag::<CreateFolderStack>(cx, |t, _, cx| {
             t.stack_selected_tracks(moss_project_model::StackKind::Folder, cx);
         }))
-        .on_action(in_timeline::<CreateSummingStack>(cx, |t, cx| {
+        .on_action(without_drag::<CreateSummingStack>(cx, |t, _, cx| {
             t.stack_selected_tracks(moss_project_model::StackKind::Summing, cx);
         }))
         .when(target.is_some(), |root| {
-            root.on_action(in_timeline::<FlattenTrackStack>(cx, |t, cx| {
+            root.on_action(without_drag::<FlattenTrackStack>(cx, |t, _, cx| {
                 t.change_stack(false, cx)
             }))
         })
@@ -528,19 +517,19 @@ impl ProjectWindow {
                 w.project().stack_kind(id) == Some(moss_project_model::StackKind::Folder)
             }),
             |root| {
-                root.on_action(in_timeline::<ConvertFolderStack>(cx, |t, cx| {
+                root.on_action(without_drag::<ConvertFolderStack>(cx, |t, _, cx| {
                     t.change_stack(true, cx)
                 }))
             },
         )
-        .on_action(in_timeline::<DuplicateTrack>(cx, |t, cx| {
+        .on_action(without_drag::<DuplicateTrack>(cx, |t, _, cx| {
             t.duplicate_track(cx);
         }))
-        .on_action(in_timeline::<DeleteTrack>(cx, |t, cx| t.ask_delete(cx)))
-        .on_action(in_window::<RenameTrack>(cx, |this, window, cx| {
-            this.timeline
-                .update(cx, |t, cx| t.rename_selected_track(window, cx));
-        }))
+        .on_action(without_drag::<DeleteTrack>(cx, |t, _, cx| t.ask_delete(cx)))
+        .on_action(without_drag::<RenameTrack>(
+            cx,
+            Timeline::rename_selected_track,
+        ))
         .on_action(in_timeline::<RenderTrack>(cx, |t, cx| t.render_track(cx)))
         .on_action(in_timeline::<PreviousTrack>(cx, |t, cx| {
             t.step_track(-1, cx);
@@ -586,4 +575,18 @@ fn in_timeline<A: Action>(
     run: fn(&mut Timeline, &mut Context<Timeline>),
 ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
     in_window(cx, move |shell, _, cx| shell.timeline.update(cx, run))
+}
+
+/// The same for dialogs about the tracks and for all that changes which tracks there are. They would
+/// take from the pointer what is being dragged, so they wait for the release. What only changes the
+/// view goes on, as scrolling does, and Undo has a rule of its own in the timeline.
+fn without_drag<A: Action>(
+    cx: &Context<ProjectWindow>,
+    run: fn(&mut Timeline, &mut Window, &mut Context<Timeline>),
+) -> impl Fn(&A, &mut Window, &mut App) + 'static {
+    in_window(cx, move |shell, window, cx| {
+        if shell.is_free_of_drags(cx) {
+            shell.timeline.update(cx, |t, cx| run(t, window, cx));
+        }
+    })
 }

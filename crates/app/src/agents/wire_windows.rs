@@ -21,7 +21,7 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-use super::SOCKET;
+use super::{FolderLock, SOCKET};
 
 fn wide(text: &OsStr) -> Vec<u16> {
     text.encode_wide().chain([0]).collect()
@@ -104,7 +104,7 @@ pub fn create_private(dir: &Path) -> io::Result<()> {
 }
 
 /// A folder cannot be locked here.
-pub fn lock(dir: &Path) -> io::Result<File> {
+pub fn lock(dir: &Path) -> io::Result<FolderLock> {
     let path = dir.join("lock");
     let lock = File::options()
         .write(true)
@@ -112,7 +112,7 @@ pub fn lock(dir: &Path) -> io::Result<File> {
         .truncate(false)
         .open(path)?;
     lock.try_lock()?;
-    Ok(lock)
+    Ok(FolderLock(lock))
 }
 
 pub fn peer(socket: &UnixStream) -> io::Result<()> {

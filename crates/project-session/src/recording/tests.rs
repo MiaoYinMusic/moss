@@ -498,6 +498,57 @@ fn sing(rig: &mut Rig, microphone: &mut OfflineInput, time: Duration) {
 }
 
 #[test]
+fn a_recording_sounds_the_same_when_it_is_added_again() {
+    let (mut rig, track, mut microphone) = singer();
+    rig.set_preferences(Preferences {
+        count_in_bars: 1,
+        metronome_while_recording: false,
+        ..Preferences::default()
+    })
+    .unwrap();
+    rig.record().unwrap();
+    let mut noise = 1_u32;
+    for tick in 0..(3 * BAR_TIME).as_millis() / TICK.as_millis() {
+        rig.tick();
+        let at = rig.host_time();
+        let frames = rig.let_pass(TICK).len() / 2;
+        // Nobody sings during the count-in.
+        let level = f32::from(TICK * tick as u32 >= BAR_TIME);
+        let sung = std::iter::repeat_with(|| {
+            noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            level * noise as f32 / u32::MAX as f32
+        });
+        microphone.feed(&sung.take(frames).collect::<Vec<_>>(), at);
+    }
+    rig.stop();
+    sing(&mut rig, &mut microphone, Duration::from_millis(50));
+    rig.until("it is there", |s| !s.has_pending_recording());
+    rig.arm_track(track, false);
+    let clip = rig.project().clips_on(track).next().unwrap();
+    assert_eq!(clip.start, 0);
+    let (clip, source) = (clip.id, clip.source);
+    let file = rig.project().recording(source).unwrap().file;
+
+    let first_bar = |rig: &mut Rig| {
+        rig.until("it is loaded", |s| s.frames(file).is_some());
+        rig.play_from(0);
+        let mut heard = rig.play_for(BAR_TIME + TICK);
+        rig.stop();
+        rig.play_for(BAR_TIME / 4);
+        heard.truncate(2 * BAR_FRAMES);
+        assert_eq!(heard.len(), 2 * BAR_FRAMES);
+        heard
+    };
+    let first = first_bar(&mut rig);
+    assert!(peak(&first[..2_000]) > 0.5, "the music begins at once");
+    let frames = rig.file_frames(file).unwrap();
+    rig.edit(|e| e.delete_clips(&[clip])).unwrap();
+    rig.edit(|e| e.add_audio_file(file, frames, e.free_place(file, frames, Some(track), 0)))
+        .unwrap();
+    assert!(first_bar(&mut rig) == first);
+}
+
+#[test]
 fn an_instrument_alone_gets_the_punch_before_playback_even_in_merge() {
     let mut rig = Rig::new("Ben");
     let (keys, _) = rig.add_instrument("Keys");

@@ -63,10 +63,24 @@ struct Rig<'a> {
     timeline: Entity<Timeline>,
     shell: Entity<ProjectWindow>,
     cx: &'a mut VisualTestContext,
+    _closing: Closing,
     /// The profile, the keyboards and the fake plugins.
     parts: support::Rig,
     /// The menus follow it as long as it is there.
     _library: Library,
+}
+
+/// GPUI keeps the window of a test until the process ends. So nothing else closes the project,
+/// and its temporary folder would stay.
+struct Closing(TestAppContext, Entity<Workspace>);
+
+impl Drop for Closing {
+    fn drop(&mut self) {
+        let Self(cx, document) = self;
+        if !std::thread::panicking() {
+            let _ = cx.update(|cx| document.update(cx, |w, _| w.close()));
+        }
+    }
 }
 
 impl<'a> Rig<'a> {
@@ -104,6 +118,7 @@ impl<'a> Rig<'a> {
         cx: &'a mut TestAppContext,
     ) -> Self {
         let document = cx.new(|_| Workspace::demo(session));
+        let closing = Closing(cx.clone(), document.clone());
         let library = cx.update(|cx| {
             bind_keys(cx);
             listen(cx);
@@ -122,6 +137,7 @@ impl<'a> Rig<'a> {
             timeline: cx.read(|cx| shell.read(cx).timeline.clone()),
             shell,
             cx,
+            _closing: closing,
             parts,
             _library: library,
         }
@@ -788,6 +804,40 @@ fn a_punch_drag_while_recording_is_refused_once(cx: &mut TestAppContext) {
     r.cx.simulate_mouse_up(a, MouseButton::Left, Modifiers::default());
     assert!(notice(&r).is_none());
     assert_eq!(r.transport().active_punch(), Some((BAR, 2 * BAR)));
+    assert!(r.transport().recording);
+    r.press("cmd-.", false);
+}
+
+#[gpui::test]
+fn a_recording_ends_the_drawing_of_a_punch_range(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.document.update(r.cx, |w, cx| {
+        w.session_mut().use_offline_input(1);
+        w.select_track(TrackId::from_raw(2), cx);
+    });
+    r.press("ctrl-alt-cmd-p", false);
+    let range = Some((BAR, 2 * BAR));
+    assert_eq!(r.transport().active_punch(), range);
+    let (a, b) = (r.in_punch_strip(3 * BAR), r.in_punch_strip(5 * BAR));
+    r.drag_moves(a, b, Modifiers::default());
+    assert!(r.timeline(|t| t.gesture.is_some()));
+    r.press("r", false);
+    r.tick();
+    r.frames();
+    assert!(r.transport().recording);
+    assert!(
+        r.timeline(|t| t.gesture.is_none()),
+        "the ruler shows the new range"
+    );
+
+    // What the hand still does changes nothing, and nobody has to hear of it.
+    r.cx.simulate_mouse_move(a, MouseButton::Left, Modifiers::default());
+    r.cx.simulate_mouse_up(a, MouseButton::Left, Modifiers::default());
+    assert_eq!(r.transport().active_punch(), range);
+    let notices = |r: &Rig| {
+        r.cx.read(|cx| r.document.read(cx).notices.banner().cloned())
+    };
+    assert!(notices(&r).is_none());
     assert!(r.transport().recording);
     r.press("cmd-.", false);
 }

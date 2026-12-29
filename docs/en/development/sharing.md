@@ -49,6 +49,26 @@ The server has six jobs.
 
 Each Mac merges documents and renders audio locally.
 
+## Who is where
+
+Each Moss tells the others what its person is doing: the selected track, up to two tracks that are recorded, the playhead, Play Together, and which changes it can read. The server passes these bytes on without looking at them. `Status` in [presence.rs](../../../crates/project-session/src/sharing/presence.rs) is their format.
+
+- **Outside Main, the last field says it.** `elsewhere` holds the ID of the alternative and what the person does there. All fields in front of it are empty then, because an older Moss takes them for Main, where the same tracks have the same IDs. Only `formats` stays: with 0, versions 0.2.7 to 0.2.13 would say that somebody is using an older Moss.
+- **Whoever sends a status without that field knows only Main.** Versions up to 0.2.13 end in front of it, and skip it when they receive it. Moss leaves it out, too, as long as it [hides alternatives](project-model.md#project-alternatives), so that nobody expects it in another one. `PersonState::knows_only_main` says so.
+- **One person has one place.** The server passes on one status for each person, the newest. Whoever opens copies of the same song on two computers is one person, so their place changes with each status if the two are in different alternatives.
+- A new field has to come behind the last one, and `Status::read` has to supply it where it is missing.
+
+Two questions about the others look alike:
+
+| Question | Who counts | What asks it |
+| --- | --- | --- |
+| `People::online` | Everybody who is connected, in any alternative | What all alternatives share: audio files, and edits that somebody has to settle |
+| `People::here` | Only those in the alternative that is open here | What belongs to one song: who renders, and for whom a bounce waits |
+
+The playheads in the tracks area and Take Over look at the alternative in the same way. Take Over refuses only while the owner records on that track in the same alternative.
+
+**Play Together knows only Main.** Outside it, the status does not say that somebody plays together, and nobody there is brought in by somebody in Main. But the command of [the room](#listening-together) names no alternative. Moss cannot open another one in a shared song yet. When it can, it has to switch Play Together off first. Otherwise Play and Stop would move the others in Main, and whoever switches it on elsewhere would bring them in after coming back.
+
 ## Changes and files
 
 **Offline editing works.** Each computer has the full document and the audio it has used. Edits queue while offline and merge automatically on reconnect. A project starts as a local folder. Uploads start only when you share it.
@@ -63,6 +83,9 @@ If Moss has measured the server’s time since it opened, it knows how far the c
 
 - A file’s SHA-256 content hash is its name. Moss uploads small chunks and resumes with only the missing chunks after a disconnect.
 - Moss fetches plug-in settings and samples first, then works in region start order. It keeps playing an older local version until the new download finishes. Only regions with no local version fall silent. They show progress without holding up others.
+- After everything that the open alternative needs comes a file that somebody asks for: one opened in the file editor or selected in Project Audio, or one whose length an agent needs for an edit. Then come the files of the other alternatives, Main first: recordings, samples, plug-in settings, rendered sounds and what the effects of others make of the regions. So going to another alternative sounds at once, also without a connection.
+- A background thread finds out what the others need, because that takes reading all changes. It does so when none has arrived for 2 seconds, or 30 seconds after the first one. For 100,000 changes and ten alternatives it took 0.2 seconds and 70 MB of memory, longer if many regions had been rendered with older settings of an effect. Until then, Save As counts only their recordings, samples and plug-in settings as missing. Moving to another server waits for the answer for up to 10 seconds. See [Opening, copying and sharing](project-model.md#opening-copying-and-sharing).
+- Deleted alternatives count, too, because Restore must have sound. So their files stay on every computer, and Moss downloads more than the open alternative plays. If a newer version of Moss has edited an alternative, an older one can’t tell what that needs. Its files come after an update.
 - The server keeps completed files so you can return to earlier sounds in History. Disk usage for those files only grows. See [Build and install](../guide/sharing-server-linux.md#build-and-install) for storage limits.
 
 ## Listening together
@@ -73,7 +96,7 @@ The server forwards room state outside the document. The last command wins.
 { controller, play or stop, start beat, server time, BPM, cycle range, sequence number }
 ```
 
-- A local server allows 300 ms of lead time. A remote server allows twice the round-trip time plus 100 ms, with a minimum of 400 ms and a maximum of 2 seconds. Until the first measurement, Moss assumes a round trip of 400 ms. Each computer derives the playback position from server time and its own output latency.
+- A local server allows 300 ms of lead time. A remote server allows twice the round-trip time plus 100 ms, with a minimum of 400 ms and a maximum of 2 seconds. Until a ping has come back alone, Moss uses the time that an answer took while connecting. Each computer derives the playback position from server time and its own output latency.
 - Audio device clocks drift apart. If the error stays above 10 ms for more than 200 ms, Moss seeks immediately for errors over 250 ms. Otherwise it schedules the correction for the point where the cycle jumps back, or for the next bar line if there is none. After Stop, it corrects nothing until the room has answered the last command, also if you press Play again meanwhile.
 
 `PlaybackCommand` carries a start beat, server time and BPM. Recipients advance from that beat using **their own tempo map**. `bpm` gives the tempo at that beat. A mismatch means the two sides have yet to receive the same edit. Moss waits for sync and resends the command if necessary. Cycle playback wraps using the received range and locally elapsed seconds.
@@ -100,7 +123,7 @@ AudioInput ─► VoiceIn ─► Gate ─► Encoder ─► VoiceConnection::say
 
   On an international route with 16% loss and a 192 ms round trip, speech arrived 0.9 seconds late on average. The slowest 5% arrived 2.5 seconds late. Conversation was impossible [Measured].
 - **Drop old audio to keep delay down.** For each listener the server queues up to 100 ms per speaker. When full it drops the oldest packet. This neither disconnects the listener nor slows anyone else down.
-- **The system Opus codec** handles one packet every 20 ms at 48 kHz mono. It targets 32 kbit/s. Measurements showed about 36 kbit/s and less than 0.3 ms per packet to encode and decode combined [Measured]. The decoder conceals lost packets and fades out after several consecutive losses.
+- **The system Opus codec** handles one packet every 20 ms at 48 kHz mono. It targets 32 kbit/s. Measurements showed about 36 kbit/s and less than 0.3 ms per packet to encode and decode combined [Measured]. The decoder conceals lost packets and fades out after several consecutive losses. Only macOS has this codec so far, so there are no calls on Linux.
 - **Uploads and downloads yield to speech.** They slow down to one chunk at a time and return to full speed 2 seconds after speech ends. Otherwise data queued in routers adds 200–500 ms of voice delay [Measured].
 - **Wear headphones.** Otherwise collaborators hear their own echo and the song from your speakers. Moss avoids system echo cancellation because it ducks other sounds and can lower normal recordings on the same microphone by more than 25 dB [Source].
 - When listening on Bluetooth headphones, avoid their microphone. Opening it lowers music quality and volume [Source]. Choose another input in Settings. Moss does not switch automatically.

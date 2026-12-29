@@ -445,7 +445,7 @@ impl Connection {
         let mut bytes = [0; 8192];
         let mut used = 0;
         while used < bytes.len() {
-            let n = self.read_until(&mut bytes[used..], until)?;
+            let n = self.read_until(&mut bytes[used..], until, wire::SILENCE)?;
             if n == 0 {
                 break;
             }
@@ -532,13 +532,18 @@ fn handshake(
 }
 
 impl wire::Input for Connection {
-    fn read_until(&self, bytes: &mut [u8], deadline: Instant) -> io::Result<usize> {
+    fn read_until(
+        &self,
+        bytes: &mut [u8],
+        deadline: Instant,
+        silence: Duration,
+    ) -> io::Result<usize> {
         let socket = match &self.socket {
             Socket::Tcp(socket) => socket,
-            Socket::Link(link) => return link.stream.read_until(bytes, deadline),
+            Socket::Link(link) => return link.stream.read_until(bytes, deadline, silence),
         };
         let Some(tls) = &self.tls else {
-            return socket.read_until(bytes, deadline);
+            return socket.read_until(bytes, deadline, silence);
         };
         let mut received = self.received.lock().expect("received");
         loop {
@@ -562,7 +567,7 @@ impl wire::Input for Connection {
             }
             // Read outside the TLS lock so the writer can always send a ping.
             let mut encrypted = [0; 8192];
-            let n = socket.read_until(&mut encrypted, deadline)?;
+            let n = socket.read_until(&mut encrypted, deadline, silence)?;
             if n == 0 {
                 return Err(io::ErrorKind::UnexpectedEof.into());
             }

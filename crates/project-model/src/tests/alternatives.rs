@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::Path;
 
-use super::project_folder::Scratch;
+use super::project_folder::{Scratch, without_records};
 use super::*;
 use crate::alternatives::with_largest;
 use crate::change::MixEdit;
@@ -558,8 +558,9 @@ fn what_has_lost_its_number_does_not_come_from_here() {
     band.sync_all_in_main();
     let anna = band.editors.remove(0);
     let log = anna.folder().unwrap().path().join("changes.log");
-    let mut bytes = fs::read(&log).unwrap();
-    let ends = (8..bytes.len()).map(|cut| read_log(&bytes[..cut]).unwrap().1);
+    // Since 0.2.15, the two are written together.
+    let mut bytes = without_records(&fs::read(&log).unwrap(), &[8]);
+    let ends = (8..bytes.len()).map(|cut| read_log(&bytes[..cut]).unwrap().length);
     let end = ends.max().unwrap();
     bytes.truncate(end);
     fs::write(&log, bytes).unwrap();
@@ -1398,7 +1399,7 @@ fn all_songs_are_read_at_once_while_the_project_is_open() {
 /// The settings of plug-ins and rides of faders come at the last moment.
 #[test]
 fn what_is_done_after_the_other_one_was_read_is_kept() {
-    let scratch = Scratch::new("alternative-late");
+    let scratch = Scratch::new("alternative-read-late");
     let mut e = create(&scratch.project(), 0);
     let track = plain_track(&mut e);
     let slow = e.new_alternative("Slow").unwrap();
@@ -1461,6 +1462,21 @@ fn a_closed_alternative_needs_its_recordings_and_the_settings_of_its_plugins() {
     assert_eq!(e.files_elsewhere(), needed);
     e.delete_alternative(slow).unwrap();
     assert_eq!(e.files_elsewhere(), needed, "it can come back");
+}
+
+/// A shared song asks for the name of each file that arrives, on the thread of the window.
+#[test]
+fn the_name_of_a_file_does_not_need_the_other_alternatives() {
+    let scratch = Scratch::new("alternative-names");
+    let mut e = create(&scratch.project(), 0);
+    let track = e.audio_track();
+    let clip = e.add_recording(track, two_bars(1), 0, 0, "Verse").unwrap();
+    e.new_alternative("Slow").unwrap();
+    e.open_alternative(ChangeId::MAIN).unwrap();
+    e.delete_clips(&[clip]).unwrap();
+    let rows = e.named_audio_files();
+    assert_eq!((rows[0].name.as_str(), rows[0].uses()), ("Verse", 0));
+    assert!(e.alternatives.files.borrow().is_none(), "it has read them");
 }
 
 /// Anna moves a region to an empty track, and Ben's instrument goes on playing it, also when his
@@ -1774,14 +1790,14 @@ fn an_alternative_is_there_when_its_parent_has_come() {
 }
 
 /// The records in the log from this byte on that only this computer needs, without the numbers
-/// of changes and who writes.
+/// of changes, who writes, and what belongs together.
 fn notes_since(e: &Editor, start: usize) -> Vec<Vec<u8>> {
     let bytes = fs::read(e.folder().unwrap().path().join("changes.log")).unwrap();
     let (mut rest, mut notes) = (&bytes[start..], Vec::new());
     while let Some((length, behind)) = rest.split_first_chunk::<4>() {
         // Behind the length comes a sum of four bytes.
         let (record, behind) = behind[4..].split_at(u32::from_le_bytes(*length) as usize);
-        if record[0] > 2 {
+        if (3..8).contains(&record[0]) {
             notes.push(record.to_vec());
         }
         rest = behind;
@@ -2078,7 +2094,7 @@ fn a_log_that_is_cut_off_anywhere_is_an_earlier_state() {
     };
     let mut ends = vec![8];
     for cut in 8..=bytes.len() {
-        let (_, end) = read_log(&bytes[..cut]).unwrap();
+        let end = read_log(&bytes[..cut]).unwrap().length;
         assert!(end <= cut);
         if end != *ends.last().unwrap() {
             assert_eq!(end, cut, "a record is there as soon as it is complete");

@@ -385,6 +385,8 @@ mod tests {
 
         let name = "\u{2063}New Group\u{2064}";
         let folder = std::env::temp_dir().join(format!("moss-marks-{}", std::process::id()));
+        // An earlier process with the same number may have left one behind.
+        let _ = fs::remove_dir_all(&folder);
         fs::create_dir_all(folder.join("Song.moss")).unwrap();
         fs::write(folder.join(format!("Song.moss/{name}.txt")), "English").unwrap();
         fs::write(folder.join("settings"), format!("a = 1\nb = {name:?}\n")).unwrap();
@@ -424,6 +426,8 @@ mod tests {
     #[test]
     fn the_names_of_closed_alternatives_are_names_too() {
         let folder = std::env::temp_dir().join(format!("moss-names-{}", std::process::id()));
+        // An earlier process with the same number may have left one behind.
+        let _ = fs::remove_dir_all(&folder);
         let me = Person {
             id: PersonId::generate(),
             name: "Anna".into(),

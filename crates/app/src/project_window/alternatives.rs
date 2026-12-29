@@ -149,12 +149,22 @@ impl ProjectWindow {
         (self.effects.panels).update(cx, |panels, cx| panels.song_changed(cx));
     }
 
+    /// Says so if somebody still drags something.
+    pub(crate) fn is_free_of_drags(&self, cx: &mut Context<Self>) -> bool {
+        // When the pointer leaves the window, macOS says that nothing is held.
+        let is_dragging = cx.has_active_drag() || self.timeline.read(cx).gesture.is_some();
+        let is_free = self.buttons_down.get() == 0 && !is_dragging;
+        if !is_free {
+            self.complain(n!("Let go of what you are dragging first.").0, cx);
+        }
+        is_free
+    }
+
     /// Says what is in the way. A recording that was interrupted is one more question.
     fn may_leave_song(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
         // It has begun in this song, and the release would end it in the other one. The menu bar
         // works with the keys as well.
-        if self.buttons_down.get() > 0 || cx.has_active_drag() {
-            self.complain(n!("Let go of what you are dragging first.").0, cx);
+        if !self.is_free_of_drags(cx) {
             return false;
         }
         let session = self.document.read(cx).session();

@@ -101,6 +101,7 @@ fn who_plays_together_moves_nothing(cx: &mut TestAppContext) {
         Me::Here,
         Me::Recording { comes_back: true },
         Me::Recording { comes_back: false },
+        Me::PlaysOn,
     ];
     let names = ["Anna", "Mei", "Ben", "Cleo", "Dora"];
     for width in [1120., 1300., 1440.] {
@@ -465,6 +466,33 @@ fn the_bubble_comes_after_a_recording(cx: &mut TestAppContext) {
             until(&mut anna, &mut ben, status, |_, ben| ben.is_shown(status));
         }
     }
+}
+
+/// Anna stands still, so what he plays after his recording is for himself.
+#[gpui::test]
+fn who_plays_on_after_a_recording_sees_that_he_is_alone(cx: &mut TestAppContext) {
+    let (mut anna, mut ben) = with_anna(cx);
+    anna_brings_him_in(&mut anna, &mut ben);
+    let document = ben.document.clone();
+    let _microphone = document.update(ben.cx, |w, cx| {
+        let voice = w.project().tracks_in_order()[0].id;
+        w.select_track(voice, cx);
+        w.session_mut().use_offline_input(1)
+    });
+    for is_recording in [true, false] {
+        ben.press("r", false);
+        ben.tick();
+        assert_eq!(ben.transport().recording, is_recording);
+    }
+    assert!(ben.is_playing() && !ben.is_in());
+    open_help(&mut ben);
+    assert!(ben.is_shown("You play on alone. You join at the next start."));
+    ben.press("escape", false);
+    // Together is lit, so he can choose the other half.
+    choose(&mut ben, "play-alone");
+    ben.click_widget("stop");
+    until(&mut anna, &mut ben, "he stands", |_, ben| !ben.is_playing());
+    assert!(!ben.is_in() && !anna.transport().playing);
 }
 
 /// The list of the people comes first, and only then the history that has their names.

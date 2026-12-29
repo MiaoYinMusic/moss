@@ -689,6 +689,26 @@ fn a_release_that_macos_keeps_does_not_keep_the_song_open(cx: &mut TestAppContex
     }
 }
 
+/// Nor does it keep the dialogs away, before the pointer moves again. In a test on a Mac, GPUI has
+/// no window to move.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn a_dialog_opens_after_the_window_was_moved(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    for _ in 0..2 {
+        r.press("alt-cmd-n", false);
+        r.frames();
+        assert!(r.timeline(|t| t.dialog.is_some()));
+        // Behind the dialog as well as without one.
+        let row = r.beside_the_name();
+        (r.cx).simulate_mouse_down(row, MouseButton::Left, Modifiers::default());
+        r.press("escape", false);
+        r.frames();
+        assert!(r.timeline(|t| t.dialog.is_none()));
+        (r.cx).simulate_mouse_down(row, MouseButton::Left, Modifiers::default());
+    }
+}
+
 // ---- the card at a tab --------------------------------------------------------
 
 impl Rig<'_> {
@@ -698,7 +718,7 @@ impl Rig<'_> {
         self.lets_pass(time)
     }
 
-    fn leaves_the_window(&mut self) {
+    pub(super) fn leaves_the_window(&mut self) {
         self.cx.simulate_event(gpui::MouseExitEvent {
             position: point(px(-1.0), px(10.0)),
             pressed_button: None,

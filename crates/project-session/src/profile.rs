@@ -6,7 +6,7 @@ use std::fs::{self, File, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use moss_project_model::{Person, PersonId, project_file};
+use moss_project_model::{FolderLock, Person, PersonId, project_file};
 
 use crate::{FavoritesFile, SessionError, plugin_favorites};
 use moss_sharing::{Address, ClockCorrection, ServerLink, TlsOptions};
@@ -112,8 +112,7 @@ pub struct Profile {
     server_save_failed: Cell<bool>,
     tls: RefCell<moss_sharing::TlsOptions>,
     plugin_favorites: FavoritesFile,
-    /// Released by the system even if Moss crashes.
-    _lock: File,
+    _lock: FolderLock,
 }
 
 #[derive(Clone, PartialEq)]
@@ -136,8 +135,8 @@ impl Profile {
     pub fn open(folder: &Path) -> Result<(Self, Option<String>), SessionError> {
         let error = |error| SessionError::Io(UNUSABLE, error);
         fs::create_dir_all(folder).map_err(error)?;
-        let lock = File::create(folder.join(LOCK)).map_err(error)?;
-        match lock.try_lock() {
+        let lock = FolderLock(File::create(folder.join(LOCK)).map_err(error)?);
+        match lock.0.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => {
                 return Err(SessionError::Say(format!(
@@ -614,6 +613,17 @@ fn unused_name(folder: &Path) -> io::Result<PathBuf> {
 mod tests {
     use super::*;
     use crate::support::TempFolder;
+
+    /// It has copies of all open files, until it runs.
+    #[test]
+    fn a_closed_profile_can_be_opened_while_a_program_starts() {
+        let folder = TempFolder::new("profile");
+        let (profile, _) = Profile::open(folder.path()).unwrap();
+        let _copy = profile._lock.0.try_clone().unwrap();
+        drop(profile);
+        let again = Profile::open(folder.path());
+        assert_eq!(again.err().map(|error| error.to_string()), None);
+    }
 
     #[test]
     fn a_profile_remembers_who_works_here() {

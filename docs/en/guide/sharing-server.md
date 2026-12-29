@@ -8,7 +8,7 @@ You do not need a separate computer. Moss includes the server from version 0.2.6
 
 | The server runs on | Others reach it through | Choose this if |
 |---|---|---|
-| Your Mac | [Tailscale](#use-tailscale) | You want to leave your router settings alone. |
+| Your Mac | [Tailscale](#use-tailscale) | You want the easiest way, without changing your router settings. |
 | Your Mac | [Your own domain (DDNS) and port forwarding](#use-your-own-domain-ddns) | You have a public IP address and do not want to use Tailscale. |
 | A Linux computer that is always on | Tailscale | You want others to sync while your Mac is off. See the [Linux guide](sharing-server-linux.md). |
 
@@ -148,6 +148,8 @@ The page must show `{"moss":1}`.
 4. Go back to your project, click **Share** at the top right, and click **Share** in the dialog.
 
 If this copy of Moss hosts the project locally, choose a server, click **Share Through Server…**, then click **Share Through Server** to confirm. Moss moves the project to the server and creates a new invitation.
+
+If you do this right after opening the project, or again right after a move that failed, Moss waits up to 6 seconds so that the others can connect again and send what they did meanwhile. If someone who is connected and recording still has to take back an edit that does not fit together with someone else’s, Moss waits up to 10 seconds. If they are still recording then, the project stays on this Mac. Try again when they stop. Anything that has not arrived when the project moves, such as an unfinished recording, stays only in that person’s copy.
 
 ## Invite others
 

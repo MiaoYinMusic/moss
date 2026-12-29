@@ -124,7 +124,7 @@ Moss 的界面有英文和简体中文两种，默认跟随电脑：首选语言
 
 ## 报告问题
 
-选 **Moss → 报告问题…**，浏览器会打开一个新的 [issue](https://github.com/MiaoYinMusic/moss/issues)，Moss 和 macOS 的版本已经填好。不只是崩溃，用着不顺手的地方也可以写。
+选 **Moss → 报告问题…**，浏览器会打开一个新的 [issue](https://github.com/MiaoYinMusic/moss/issues)，Moss 和系统的版本已经填好。不只是崩溃，用着不顺手的地方也可以写。
 
 也可以让智能体在终端里提交。请写清楚发生了什么、本来应该怎样、怎么重现，并附上第一条命令的输出。
 
@@ -276,6 +276,8 @@ Moss 用 Rust 编写，界面用 GPUI。每个插件实例都在独立的进程�
 | `moss-time-stretch` | 变速不变调，Flex 标记，找瞬变，音高分析和校音 |
 | `moss-effects` | 自带的 EQ、压缩、噪声门、混响、延迟、限制器和增益 |
 | `moss-instruments` | 自带的 Synth、Drums 和 Sampler |
+| `moss-sound-kit` | 自带乐器和效果器共用的参数，以及 Synth 和 Sampler 共用的包络和滤音器 |
+| `moss-ui-kit` | 窗口的控件、图标、绘图工具和界面语言 |
 | `moss-actions` | 智能体能做的操作，和窗口用同一套功能 |
 | `moss-sharing` | 共享服务器和到它的连接：项目修改、文件、在线状态、一起播放和通话 |
 | `moss-sharing-network` | 让 Moss 和共享服务器直接连接 |
@@ -287,7 +289,7 @@ Moss 用 Rust 编写，界面用 GPUI。每个插件实例都在独立的进程�
 
 ## 开发
 
-[代码导览](crates/README.zh-CN.md)介绍各个 crate 的用途和阅读入口。
+动手修改之前，先读 [AGENTS.md](AGENTS.md)（英文，写给智能体，也适用于每个人）和[从想法到 main](docs/zh/development/how-we-work.md)。[代码导览](crates/README.zh-CN.md)介绍各个 crate 的用途和阅读入口。
 
 如果用 Homebrew 装了 rustup，先运行 `export PATH="$(brew --prefix rustup)/bin:$PATH"`。一条命令跑完所有能自动跑的检查：代码格式、文档、clippy、全部 crate 的测试，以及用脚本操作一到两个隐藏、静音的 Moss 的故事。
 
@@ -305,7 +307,7 @@ cargo test --workspace --exclude moss-plugin-host --features moss/drive
 MOSS_TEST_HIDDEN_EDITOR=1 cargo test -p moss-plugin-host
 ```
 
-手动跑测试前先退出 Moss。其中一个测试会弹奏虚拟 MIDI 键盘，开着的 Moss 会收到。`scripts/test-all.sh` 发现 Moss 开着时会跳过它。
+其中一个测试会弹奏虚拟 MIDI 键盘，开着的 Moss 会收到。手动跑测试前先退出 Moss，或者加上 `-- --skip virtual_keyboard`。`scripts/test-all.sh` 发现 Moss 开着时会跳过它。
 
 [插件进程测试](crates/plugin-host/tests/plugin_process.rs)会打开测试插件的编辑器。测试本身也会设置 `MOSS_TEST_HIDDEN_EDITOR=1`，让窗口保持隐藏。
 
@@ -313,7 +315,7 @@ MOSS_TEST_HIDDEN_EDITOR=1 cargo test -p moss-plugin-host
 
 </details>
 
-修改文档时请同时更新中英文。运行 `scripts/test-all.sh docs`，检查两种语言的文件和结构、链接和锚点、英文正文、操作清单和代码里的文档路径。
+修改文档时请同时更新中英文。运行 `scripts/test-all.sh docs`，检查两种语言的文件和结构、链接和锚点、英文正文、操作清单和代码里的文档路径，也检查窗口里的文字和它们的中文翻译。
 
 <details>
 <summary>更新许可声明和发布版本</summary>

@@ -76,7 +76,7 @@ target/release/moss
 
 ### Language
 
-Moss speaks English and Simplified Chinese. It follows your computer: if the first of its preferred languages is Chinese, simplified or traditional, Moss starts in Simplified Chinese, otherwise in English. To choose for yourself, open **Settings → General**, pick a language under **Language** and click **Restart**. If there is no such button, your choice counts from the next start.
+Moss speaks English and Simplified Chinese. It follows your computer: if the first of its preferred languages is Chinese, simplified or traditional, Moss starts in Simplified Chinese, otherwise in English. To choose for yourself, open **Settings → General**, pick a language under **Language** and click **Restart**. If there is no such button, your choice counts from the next start. **If your window is in Chinese,** press `⌘,` to open the settings, choose **English** under **Language** in the first tab and click the button beside it.
 
 Some texts are English in both languages:
 
@@ -124,7 +124,7 @@ Click **Allow** only for a client you started. It can read and edit the project 
 
 ## Report a problem
 
-Choose **Moss → Report a Problem…** to open a new [issue](https://github.com/MiaoYinMusic/moss/issues) in your browser. Moss fills in the app and macOS versions. Report anything that feels wrong, including crashes.
+Choose **Moss → Report a Problem…** to open a new [issue](https://github.com/MiaoYinMusic/moss/issues) in your browser. Moss fills in its own version and that of your system. Report anything that feels wrong, including crashes.
 
 An agent can also file a report from Terminal. Include what happened, what you expected, how to reproduce it and the first command’s output.
 
@@ -276,6 +276,8 @@ Moss is written in Rust with GPUI. Each plug-in instance runs in its own process
 | `moss-time-stretch` | Time stretching without changing pitch, flex markers, transient detection, pitch analysis and tuning |
 | `moss-effects` | The built-in EQ, compressor, gate, reverb, delay, limiter and gain |
 | `moss-instruments` | The built-in Synth, Drums and Sampler |
+| `moss-sound-kit` | Parameters that built-in instruments and effects share, and the envelopes and filter of Synth and Sampler |
+| `moss-ui-kit` | Controls, icons and drawing tools of the window, and its languages |
 | `moss-actions` | Agent actions that use the same editing operations as the UI |
 | `moss-sharing` | Server and client for project edits, files, presence, shared playback and calls |
 | `moss-sharing-network` | Direct connections between Moss and a sharing server |
@@ -287,7 +289,7 @@ Browse the [documentation by task](docs/en/README.md).
 
 ## Development
 
-The [crate guide](crates/README.md) shows where to start reading each part of Moss.
+Before you change anything, read [AGENTS.md](AGENTS.md), the rules for agents and for everybody else, and [From an idea to main](docs/en/development/how-we-work.md). The [crate guide](crates/README.md) shows where to start reading each part of Moss.
 
 If you installed rustup with Homebrew, run `export PATH="$(brew --prefix rustup)/bin:$PATH"` first. This script checks formatting and docs, runs Clippy and crate tests, and drives one or two hidden, muted copies of Moss through scripted scenarios.
 
@@ -305,7 +307,7 @@ cargo test --workspace --exclude moss-plugin-host --features moss/drive
 MOSS_TEST_HIDDEN_EDITOR=1 cargo test -p moss-plugin-host
 ```
 
-Quit Moss before running tests manually. A virtual MIDI keyboard test sends notes to any open copy. `scripts/test-all.sh` skips it if Moss appears to be running.
+A virtual MIDI keyboard test sends notes to any open copy of Moss. Quit Moss before running tests manually, or add `-- --skip virtual_keyboard`. `scripts/test-all.sh` skips it if Moss appears to be running.
 
 The [plug-in process test](crates/plugin-host/tests/plugin_process.rs) opens an editor for a test plug-in. It also sets `MOSS_TEST_HIDDEN_EDITOR=1` itself to keep the window off screen.
 
@@ -313,7 +315,7 @@ The [UI test guide](docs/en/development/ui-tests.md) explains how to write a sce
 
 </details>
 
-Update both languages together. Run `scripts/test-all.sh docs` to check paired files and structure, links and anchors, English text, action names and document paths in code.
+Update both languages together. Run `scripts/test-all.sh docs` to check paired files and structure, links and anchors, English text, action names and document paths in code. It also checks the texts of the window and their Chinese translations.
 
 <details>
 <summary>Update notices and publish a release</summary>

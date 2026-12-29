@@ -1272,7 +1272,7 @@ fn what_was_done_after_a_taking_back_stays_if_that_is_made_again() {
     }
 }
 
-fn on_disk(band: &mut Band, who: usize, scratch: &Scratch) {
+pub(super) fn on_disk(band: &mut Band, who: usize, scratch: &Scratch) {
     let clock = Clock::fixed(1_000_000);
     let session = (100 + who as u64) << 40;
     band.editors[who] =
@@ -1323,32 +1323,6 @@ fn write_old_log(name: &str, song: &Path) {
     let old = concat!(env!("CARGO_MANIFEST_DIR"), "/src/tests/fixtures");
     std::fs::create_dir_all(song).unwrap();
     std::fs::copy(Path::new(old).join(name), song.join("changes.log")).unwrap();
-}
-
-/// Where each record of `changes.log` behind this place ends.
-fn ends_of_records(log: &[u8], mut at: usize) -> Vec<usize> {
-    let mut ends = Vec::new();
-    while let Some((length, _)) = log[at..].split_first_chunk::<4>() {
-        at += 8 + u32::from_le_bytes(*length) as usize;
-        ends.push(at);
-    }
-    ends
-}
-
-/// As 0.2.13 would have saved it: without what is expected to go.
-fn without_going(song: &Path) {
-    let path = song.join("changes.log");
-    let log = std::fs::read(&path).unwrap();
-    let mut start = 8;
-    let mut old = log[..start].to_vec();
-    for end in ends_of_records(&log, start) {
-        let record = &log[start..end];
-        if record[8] != 7 {
-            old.extend(record);
-        }
-        start = end;
-    }
-    std::fs::write(path, old).unwrap();
 }
 
 fn after_later_edits(name: &str, act: impl Fn(&mut Band, &Way)) {
@@ -1899,7 +1873,7 @@ fn what_an_older_version_has_not_written_down_is_worked_out_once() {
             std::fs::read(scratch.project().join("changes.log")).unwrap()
         });
         let is_going = |logged: &Logged| matches!(logged, Logged::Going(..));
-        let written = read_log(&logs[0]).unwrap().0;
+        let written = read_log(&logs[0]).unwrap().records;
         assert_eq!(
             written.into_iter().filter(is_going).count(),
             count,
@@ -1910,9 +1884,9 @@ fn what_an_older_version_has_not_written_down_is_worked_out_once() {
 }
 
 /// Carla's join came first, so Anna expects Ben's to go, and her note is not made again in it. The
-/// disk is full, and has room only for the shorter record, how far she has looked. If that named both
-/// joins, her Moss would not know after the next start that it still has to look at Ben's. It stays,
-/// because he has worked on it. Or something else comes before she closes the song.
+/// disk is full, so it gets neither this nor how far she has looked. With only the second, her Moss
+/// would not know after the next start that it still has to look at Ben's join. It stays, because he
+/// has worked on it. Or something else comes before she closes the song.
 #[test]
 fn a_list_that_the_disk_refuses_is_worked_out_again() {
     for goes_on in [false, true] {
@@ -1987,11 +1961,11 @@ fn a_look_writes_little() {
         kinds.collect::<Vec<_>>()
     };
     let split = |e: &mut Editor| drop(e.split_clips(&[region], BEAT).unwrap());
-    // First the edit itself and its number.
-    assert_eq!(written_after(1, &split), [0, 1, 7, 3]);
+    // First the edit itself and its number, and in front of them that they belong together.
+    assert_eq!(written_after(1, &split), [8, 0, 1, 7, 3]);
     // Nobody's Moss takes this back.
     let fader = |e: &mut Editor| e.set_volume(keys, -3.0).unwrap();
-    assert_eq!(written_after(1, &fader), [0, 1, 3]);
+    assert_eq!(written_after(1, &fader), [8, 0, 1, 3]);
     // The server has got something of hers, and nothing has come from anybody else.
     let rename = |e: &mut Editor| e.rename_track(keys, "Piano").unwrap();
     assert_eq!(written_after(0, &rename), [0, 1]);
@@ -2008,7 +1982,7 @@ fn a_newer_record_of_what_is_expected_to_go_is_skipped() {
         (7, [&main[..], &[1]].concat()),
         (7, [main, main].concat()),
         (7, [&[main; 3].concat()[..], &[1]].concat()),
-        (8, main.to_vec()),
+        (9, main.to_vec()),
     ];
     for (kind, contents) in records {
         let heard = joined_and_closed("newer-record", |_, song| {
@@ -2150,7 +2124,10 @@ fn joined_around_a_restart(is_old: bool) {
     let source = anna.project().clip(joined).unwrap().source;
     anna.add_notes(source, &[note(BEAT, BEAT, 99)]).unwrap();
     if is_old {
-        without_going(&of_anna.project());
+        // As 0.2.13 would have saved it: without what is expected to go.
+        let log = of_anna.project().join("changes.log");
+        let old = without_records(&std::fs::read(&log).unwrap(), &[7, 8]);
+        std::fs::write(log, old).unwrap();
     }
     reopen(&mut band, 0, &of_anna);
     let ben = &mut band.editors[1];

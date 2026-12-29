@@ -36,6 +36,7 @@
 
 ## 修改代码
 
+- [从想法到 main](development/how-we-work.md) 写计划、先写失败的测试、拿出证据、请人看、写 pull request。每次修改都要守的规则在 [AGENTS.md](../../AGENTS.md)（英文）。
 - [架构](development/architecture.md) 从项目模型追到音频线程、插件进程和网络。
 - [项目模型](development/project-model.md) 记录对象、合并修改和撤销。
 - [渲染](development/rendering.md) 从音符和录音算到混音、并轨和测量。
@@ -44,4 +45,5 @@
 - [插件宿主](development/plug-in-hosting.md) 管理插件进程、处理器和设置。
 - [更新](development/updates.md) 构建、签名、公证和安装。
 - [界面测试](development/ui-tests.md) 运行检查，编写单人和双人脚本。
+- [动效](development/motion.md) 规定窗口里什么可以动、动多久、怎样检查。
 - [原型报告](development/prototype.md) 查阅最初的时间线、音频和插件测量。

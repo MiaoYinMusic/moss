@@ -6,7 +6,7 @@ Group related edits in [one request](actions.md#one-request). Where an action re
 
 ## Write regions
 
-Give `add_audio` a `recording` from [read audio](reading.md#project-audio) and a song position `at`. For example, replace the ID in `{"do":"add_audio","recording":"0123456789ab","at":"5","track":"t2"}`. Moss plays the whole file from the first frame at its original speed, even for a take or a trimmed sample.
+Give `add_audio` a `recording` from [read audio](reading.md#project-audio) and a song position `at`. For example, replace the ID in `{"do":"add_audio","recording":"0123456789ab","at":"5","track":"t2"}`. Moss plays the file to its end at its original speed, even for a take or a trimmed sample. A recording begins where the music began, behind its count-in. `trim_region` can uncover that. In a song made from a template, a recording that came with the template begins with its count-in, because the song does not know where the music began. An import begins with its first frame.
 
 - Omit `track` for a new audio track at the bottom. If the given track is an audio track with room, Moss uses it. Otherwise it creates one directly below, in the same stack. Muted regions and loop repeats take up space. Edges can touch.
 - The reply gives `region`, `track`, `new_track` (true or false), `start` and `end`. One Undo also removes the new track.
@@ -83,7 +83,7 @@ In `move_regions`, `"by":"-1 bar"` counts back one bar and keeps the offset from
 | Action | How to use it |
 | --- | --- |
 | `pack_takes` | Pack audio `regions` on one track into a take folder. Give `track` to gather recordings from several tracks there first. Take numbers follow creation or import order. The result gives `region`, original region IDs in take order in `packed` and the count in `takes`. You can use `as` |
-| `unpack_takes` | Unpack `regions`. The current performance stays on the original track. Other takes start muted. Use `new_tracks:true` for a separate track per alternative. Each region uses the name of its take. Entries in `regions` and `tracks` correspond one to one |
+| `unpack_takes` | Unpack `regions`. The current performance stays on the original track. Other takes start muted. Use `new_tracks:true` for a separate track per take. Each region uses the name of its take. Entries in `regions` and `tracks` correspond one to one |
 | `edit_take` | Give `region` and a `take` or `comp` number from `read takes`. Set `name` to rename it or use an empty string to restore the original name. When `delete:true` deletes a take, `changed_comps` lists the comps that used it. Reread numbers after deletion. Shared folders change together. Only the person who recorded a take can delete it |
 
 - MIDI regions can have takes too. `read takes` gives the number of `notes` in each. Use `choose_take`, `edit_take`, `flatten_takes` or `unpack_takes` without `new_tracks`. MIDI takes play as a whole. `comp` and `pack_takes` are for audio. `read region` with `take` shows the notes of another take without choosing it. Choose the take before you edit its notes.

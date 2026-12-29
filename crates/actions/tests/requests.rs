@@ -8,9 +8,10 @@ mod support;
 
 use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request, all, find};
 use moss_project_model::{ClipId, TICKS_PER_QUARTER, Ticks};
-use moss_project_session::{Format, FreezeState, SharingStatus, catalog_key};
+use moss_project_session::{Format, FreezeState, SharingStatus, SlotStatus, catalog_key};
 use serde_json::{Value, json};
-use support::{Rig, until};
+use std::time::Duration;
+use support::{Rig, Saving, until};
 
 const BEAT: Ticks = TICKS_PER_QUARTER;
 
@@ -2862,6 +2863,48 @@ fn audio_with_others_is_requested_when_a_region_needs_it() {
     assert_eq!(fetching["items"][0]["percent"], 0);
 }
 
+/// The file is still with the other person, so only the song knows its length.
+#[test]
+fn add_audio_leaves_out_the_count_in() {
+    use moss_project_model::{FileHash, NewTake, NewTakes, TICKS_PER_WHOLE as BAR, TrackKind};
+
+    let (mut host, mut guest) = together();
+    let new = NewTakes {
+        file: FileHash([73; 32]),
+        frames: 3 * 96_000,
+        bpm: host.project().bpm(),
+        takes: vec![NewTake {
+            start: BAR,
+            end: 3 * BAR,
+            frame: 96_000.,
+        }],
+    };
+    host.edit(|e| {
+        e.group("Record", |e| {
+            let track = e.add_track(TrackKind::Audio, "Voice", None)?;
+            let clips = e.record_takes(track, &new, "Voice")?;
+            e.delete_clips(&clips)
+        })
+    })
+    .unwrap();
+    agree(&mut host, &mut guest);
+    let mut d = ActionRunner::new("Band");
+    let list = read(&mut d, &mut guest, json!({"kind":"audio"}));
+    let recording = &list["items"][0]["recording"];
+    let add = json!({"do":"add_audio","recording":recording,"at":"5"});
+    let done = perform(&mut d, &mut guest, &request(json!([add]))).unwrap();
+    let added = &done["done"][0];
+    assert_eq!((&added["start"], &added["end"]), (&json!("5"), &json!("7")));
+    // It can be uncovered.
+    let trim = json!({"do":"trim_region","region":added["region"],"from":"4"});
+    let done = perform(&mut d, &mut guest, &request(json!([trim]))).unwrap();
+    let trimmed = &done["done"][0];
+    assert_eq!(
+        (&trimmed["from"], &trimmed["to"]),
+        (&json!("4"), &json!("7"))
+    );
+}
+
 #[test]
 fn audio_that_nobody_has_or_during_a_recording_is_not_added() {
     use moss_project_model::{FileHash, NewRecording, TrackKind};
@@ -4853,6 +4896,37 @@ fn closing_immediately_saves_every_parameter_in_the_request() {
         s.slot_state(slot).status == moss_project_session::SlotStatus::Ready
     });
     assert_eq!((rig.plugin().knob(), rig.plugin().other()), (204, 51));
+}
+
+/// Each answer comes in time, but all together they take longer than Moss waits for one that
+/// never answers.
+#[test]
+fn closing_waits_as_long_as_a_slow_plugin_goes_on_answering() {
+    let mut rig = Rig::new("Anna");
+    let (_, stuck) = rig.add_instrument("Stuck");
+    let (_, slot) = rig.add_instrument("Organ");
+    rig.until("the first settings", |s| {
+        let has_state = |slot| s.project().slot(slot).unwrap().state.is_some();
+        s.plugin_parameters(slot).is_some() && has_state(slot) && has_state(stuck)
+    });
+    two_knobs(&mut rig, slot);
+    let plugins = rig.plugins.running();
+    plugins[0].saving.set(Saving::NoAnswer);
+    plugins[0].turn_knob(9);
+    plugins[1].takes.set(Duration::from_millis(700));
+    drop(plugins);
+    let mut desk = ActionRunner::new("Band");
+    desk.look(&rig, &Pointing::default());
+    let req = request(json!([{"do":"set_parameter","slot":"s2","parameters":{"7":0.8,"8":0.2}}]));
+    perform(&mut desk, &mut rig, &req).unwrap();
+    rig.open();
+    rig.until("the settings are restored", |s| {
+        let is_ready = |slot| s.slot_state(slot).status == SlotStatus::Ready;
+        is_ready(slot) && is_ready(stuck)
+    });
+    let plugins = rig.plugins.running();
+    let knobs = plugins.iter().map(|it| (it.knob(), it.other()));
+    assert_eq!(knobs.collect::<Vec<_>>(), [(0, 0), (204, 51)]);
 }
 
 #[test]

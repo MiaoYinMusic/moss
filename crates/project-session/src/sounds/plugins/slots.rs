@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use moss_audio_engine::{Engine, MAX_SLOTS};
-use moss_plugin_host::{AudioConfig, Health};
+use moss_plugin_host::{AudioConfig, Health, Timing};
 use moss_project_model::{Automated, EditError, FileHash, Project, SlotId, TrackId};
 
 use super::built_in_effects::{SlotIndices, table_curves, unknown_in};
@@ -488,6 +488,11 @@ impl Slots {
         slot.is_some_and(|slot| self.frozen.contains(&slot.track))
     }
 
+    pub fn timings(&self) -> impl Iterator<Item = Timing> {
+        let running = self.live.iter().filter_map(|live| live.running());
+        running.map(|running| running.plugin.timing())
+    }
+
     pub fn controls(&self, slot: SlotId) -> Option<&moss_effects::Controls> {
         let live = self.live.iter().find(|live| live.slot == slot)?;
         match &live.own.as_ref()?.controls {
@@ -596,6 +601,23 @@ impl Slots {
         self.live
             .iter()
             .any(|l| l.running().is_some_and(|r| r.parameters.is_setting()))
+    }
+
+    /// What is missing until [`is_saved`](Self::is_saved): knobs that wait for their turn, knobs
+    /// that the plug-ins are turning, and answers with settings. A smaller one is progress.
+    pub fn unsaved(&self) -> [usize; 3] {
+        let mut left = [0; 3];
+        for live in &self.live {
+            let knobs = live.running().map(|it| it.parameters.left());
+            let [rest, setting] = knobs.unwrap_or_default();
+            let is_due = live.owes_first();
+            let steps = live.keeper().map(|it| it.steps_left(is_due));
+            let more = [rest, setting, steps.unwrap_or_default()];
+            left.iter_mut()
+                .zip(more)
+                .for_each(|(all, more)| *all += more);
+        }
+        left
     }
 
     /// Whether every plugin plays with the settings of the project, or never will.

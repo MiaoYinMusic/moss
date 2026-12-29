@@ -317,6 +317,8 @@ pub(crate) struct Shared {
     offset: AtomicI64,
     correction: Mutex<Option<ClockCorrection>>,
     rtt: AtomicI64,
+    // Of the last connection, see Client::answer_time_us.
+    greeting: AtomicI64,
     in_room: AtomicBool,
     // The last voice frame in either direction, in the time of wire::now().
     spoke: AtomicI64,
@@ -626,6 +628,13 @@ impl Client {
         (rtt > 0).then_some(rtt)
     }
 
+    /// How long the server may take to answer. Until a ping has come back alone, that is what
+    /// it took while greeting. Its own work is in there, so this is rather too long.
+    pub fn answer_time_us(&self) -> i64 {
+        let greeting = || self.shared.greeting.load(Ordering::Relaxed);
+        self.rtt_us().unwrap_or_else(greeting)
+    }
+
     /// Replaces the last snapshot. Intermediate updates may be skipped.
     pub fn set_status(&self, status: Vec<u8>) -> io::Result<()> {
         if status.len() > MAX_STATUS {
@@ -647,7 +656,10 @@ impl Client {
         if let Some(now) = crate::test_relay::CLOCK.get() {
             return now;
         }
-        now().saturating_add(self.shared.offset.load(Ordering::Relaxed))
+        let offset = self.shared.offset.load(Ordering::Relaxed);
+        #[cfg(feature = "test-relay")]
+        crate::test_relay::OFFSET.set(self.clock_correction().map(|_| offset));
+        now().saturating_add(offset)
     }
 
     /// The last measurement, adjusted if somebody has set the clock since, even offline.
@@ -720,9 +732,12 @@ impl Clock {
         let (_, was_ahead) = self.outstanding[index];
         self.outstanding.drain(..=index);
         // The server read the ping somewhere between send and receipt.
-        // Sleep can invalidate even the fastest previous sample.
-        let bounds = time.saturating_sub(received)..=time.saturating_sub(t0);
-        if !bounds.contains(&shared.offset.load(Ordering::Relaxed)) {
+        // Sleep can invalidate even the fastest previous sample. That one is known to half of
+        // its own round trip.
+        let doubt = shared.rtt.load(Ordering::Relaxed) / 2;
+        let earliest = time.saturating_sub(received).saturating_sub(doubt);
+        let latest = time.saturating_sub(t0).saturating_add(doubt);
+        if !(earliest..=latest).contains(&shared.offset.load(Ordering::Relaxed)) {
             self.samples.clear();
         }
         if t0 > self.busy_through && transfers.outstanding() == 0 {
@@ -961,6 +976,7 @@ impl Worker {
             self.status = status;
         }
         let config = &self.config;
+        let start = now();
         let welcome = wire::greet(
             socket,
             &Hello {
@@ -983,6 +999,9 @@ impl Worker {
             Reply::Refused(reason) => return self.refused(reason),
             _ => return Err(invalid("Expected a Moss welcome.")),
         }
+        // Two questions with an answer each.
+        let greeting = (now() - start) / 2;
+        self.shared.greeting.store(greeting, Ordering::Relaxed);
         thread::scope(|scope| {
             let (tx, rx) = mpsc::sync_channel(4);
             let worker = thread::current();
@@ -1387,6 +1406,24 @@ mod tests {
         assert!(
             matches!(client.poll().as_slice(), [Event::FileProgress { done, .. }] if *done == CHUNK_SIZE as u64)
         );
+    }
+
+    /// Each answer leaves room for an error of half of its round trip. A slow one can just miss
+    /// the time that a fast one gave, and still knows less.
+    #[test]
+    fn a_slow_answer_does_not_replace_the_time_of_a_fast_one() {
+        let mut clock = Clock::default();
+        let (mut transfers, shared) = (Transfers::default(), Shared::default());
+        // The clocks are the same.
+        for (there, back) in [(300, 100), (50, 120_000)] {
+            let Request::Ping { t0 } = clock.ping(false, false).unwrap() else {
+                panic!()
+            };
+            let time = t0 + there;
+            assert!(clock.pong(t0, time, time + back, &mut transfers, &shared));
+            let error = shared.offset.load(Ordering::Relaxed);
+            assert!(error.abs() <= 200, "{error} us wrong");
+        }
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Build the same two plugins exercised by the in-process tests as a bundle.
+//! Build the same three plugins exercised by the in-process tests as a bundle.
 #[allow(dead_code)]
 #[path = "../src/clap/abi.rs"]
 mod abi;
@@ -19,7 +19,8 @@ extern "C" fn init(path: *const c_char) -> bool {
     }
     // SAFETY: CLAP passes the terminated bundle path to entry.init.
     let path = unsafe { CStr::from_ptr(path) }.to_string_lossy();
-    let mode = std::fs::read(std::path::Path::new(path.as_ref()).join("fault")).unwrap_or_default();
+    let path = std::path::Path::new(path.as_ref());
+    let mode = std::fs::read(path.join("fault")).unwrap_or_default();
     if mode == [5] {
         use std::io::Write;
         let mut stderr = std::io::stderr().lock();
@@ -29,6 +30,11 @@ extern "C" fn init(path: *const c_char) -> bool {
     }
     fixture::FAULT.store(
         mode.first().copied().unwrap_or_default() as usize,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    let load = std::fs::read_to_string(path.join("load")).unwrap_or_default();
+    fixture::LOAD.store(
+        load.trim().parse().unwrap_or_default(),
         std::sync::atomic::Ordering::Relaxed,
     );
     true

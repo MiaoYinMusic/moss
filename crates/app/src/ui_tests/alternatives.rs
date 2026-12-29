@@ -8,6 +8,7 @@ use crate::commands::{
     EditAlternatives, ExportMidi, NewAlternative, OpenAlternative, ToggleUndoHistory,
 };
 use crate::project_window::{Shown, layout::TITLE_ROW_HEIGHT};
+use crate::widgets::theme;
 
 /// A song with an empty audio track and these alternatives. The last one is open.
 pub(super) fn song<'a>(names: &[&str], cx: &'a mut TestAppContext) -> Rig<'a> {
@@ -450,6 +451,62 @@ fn a_shared_song_looks_as_before_when_somebody_else_makes_alternatives(cx: &mut 
     r.cx.dispatch_action(NewAlternative);
     r.type_keys("enter");
     assert_eq!(r.tabs(), [0, 1, 2]);
+}
+
+/// Their playhead is at another place of another song, on a track that has the same id.
+#[gpui::test]
+fn a_playhead_in_another_alternative_is_not_drawn(cx: &mut TestAppContext) {
+    let mut r = shared_with_ben(cx);
+    let slow = r.alternatives()[1].id;
+    let voice = r.project(|project| project.tracks_in_order()[0].id);
+    let invite = (r.document).read_with(r.cx, |w, _| w.session().sharing().invite.clone());
+    let invite: moss_sharing::Invite = invite.unwrap().parse().unwrap();
+    let ben = moss_sharing::Client::join(moss_sharing::ClientConfig {
+        address: invite.address,
+        tls: Default::default(),
+        key: None,
+        project: invite.project,
+        secret: invite.secret,
+        person: [7; 16],
+        name: "Ben".into(),
+        colour: 0,
+        seen: 0,
+    });
+    // What his Moss sends when he has stopped on her track: see `Status` in `presence.rs`.
+    let at = (5 * TICKS_PER_QUARTER) as f64;
+    let nobody = None::<TrackId>;
+    let elsewhere = (slow, Some(voice), nobody, nobody, false, at);
+    let in_main = (Some(voice), nobody, false, false, at, 0_i64, nobody, 4_u8);
+    let in_slow = (nobody, nobody, false, false, 0.0, 0_i64, nobody, 4_u8);
+    let in_main = postcard::to_stdvec(&(in_main, None::<()>)).unwrap();
+    let in_slow = postcard::to_stdvec(&(in_slow, Some(elsewhere))).unwrap();
+    for (status, place, is_drawn) in [
+        (&in_main, ChangeId::MAIN, true),
+        (&in_slow, slow, false),
+        (&in_main, ChangeId::MAIN, true),
+    ] {
+        ben.set_status(status.clone()).unwrap();
+        for () in support::attempts() {
+            r.tick();
+            let people = r.document.read_with(r.cx, |w, _| w.session().people());
+            let ben = people.iter().find(|person| person.name == "Ben");
+            if ben.is_some_and(|it| it.playhead == Some(at) && it.alternative == Some(place)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        r.frames();
+        let (lane, x) = r.timeline(|t| (t.lane_bounds(0), px(t.viewport.x_of(at))));
+        let is_there = r.cx.update(|window, _| {
+            window.painted_quads().iter().any(|quad| {
+                let bounds = quad.bounds.map(|v| px(v.0 / window.scale_factor()));
+                quad.background.as_solid() == Some(theme::accent())
+                    && (bounds.left() - lane.left() - x).abs() <= px(1.)
+                    && bounds.size.height >= lane.size.height - px(2.)
+            })
+        });
+        assert_eq!(is_there, is_drawn, "{place:?}");
+    }
 }
 
 /// A released Moss does not say what it shows only Main of.

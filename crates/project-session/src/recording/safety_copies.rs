@@ -163,11 +163,13 @@ impl SafetyCopies {
         core.is_offline
     }
 
-    /// Before the song closes or goes to another folder. Asks once for what is left.
-    pub fn finish(&mut self, core: &mut Core) {
-        self.wait(core);
+    /// Before the song closes or goes to another folder. Asks once for what is left. Returns
+    /// the same as [`look`](Self::look), because Save As can fail and the song goes on.
+    pub fn finish(&mut self, core: &mut Core) -> Vec<FileHash> {
+        let mut found = self.wait(core);
         self.start(core);
-        self.wait(core);
+        found.extend(self.wait(core));
+        found
     }
 
     /// What the disk has not confirmed stays in the folder that the song has left. The next

@@ -224,7 +224,7 @@ impl Snapshot {
                 ) {
                     silent.insert(slot.id, sounds.why_not_heard(core, slot));
                     if let Some(owner) = slot.owner.filter(|owner| *owner != core.editor.me()) {
-                        theirs.insert(slot.id, sounds.renders.online().contains(&owner));
+                        theirs.insert(slot.id, sounds.renders.here().contains(&owner));
                     }
                     continue;
                 }

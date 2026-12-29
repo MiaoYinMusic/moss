@@ -18,7 +18,7 @@ use super::*;
 use crate::state::media_hash;
 use crate::support::{Rig, TICK, TempFolder, hold, wait_for_message};
 use crate::test_server::TestServer;
-use crate::{AutomationMode, ParameterEdit, Session, SharingStatus};
+use crate::{AutomationMode, FileState, ParameterEdit, Session, SharingStatus};
 
 const BAR: Ticks = 4 * BEAT;
 
@@ -389,6 +389,15 @@ fn copy_folder(from: &Path, to: &Path) {
                 Err(error) => panic!("{:?}: {error}", entry.path()),
                 Ok(_) => {}
             },
+        }
+    }
+}
+
+fn remove_audio(rig: &Rig) {
+    for file in fs::read_dir(rig.song().join("files")).unwrap() {
+        let path = file.unwrap().path();
+        if path.extension().is_some_and(|it| it == "caf") {
+            fs::remove_file(path).unwrap();
         }
     }
 }
@@ -793,15 +802,40 @@ fn a_copy_that_outlives_the_flush_goes_without_a_word() {
         copy_folder(&left, &unfinished);
         check(&player.rig, whole, Left::InSong, &take, &case);
         // Nor that the audio file has its name.
-        let files = player.rig.song().join("files");
-        for file in fs::read_dir(&files).unwrap() {
-            let path = file.unwrap().path();
-            if path.extension().is_some_and(|it| it == "caf") {
-                fs::remove_file(path).unwrap();
-            }
-        }
+        remove_audio(&player.rig);
         check(&player.rig, whole, Left::InSong, &take, &case);
     }
+}
+
+/// Before Save As, Moss waits for the disk, and that can bring back an audio file whose name a
+/// power cut has taken. If the song stays here after all, it must hear of it.
+#[test]
+fn a_file_that_comes_back_before_save_as_fails_is_there_at_once() {
+    let mut player = Player::new(What::Voice, How::Straight);
+    player.record();
+    player.stop();
+    let project = player.rig.project();
+    let mut files = project
+        .clips()
+        .filter_map(|clip| project.recording(clip.source));
+    let file = files.next().unwrap().file;
+    let mut next = left_by_a_cut(&player.rig, log_length(&player.rig));
+    let unfinished = Path::new("Song.moss/unfinished");
+    let copies = player.rig.folder().join(unfinished);
+    copy_folder(&copies, &next.folder().join(unfinished));
+    remove_audio(&next);
+    next.open();
+    let disk = Held::by(&mut next);
+    wait_for_message([&mut next], "Moss has looked for the voice", |[rig]| {
+        let has_looked = rig.changes.iter().any(|it| it.files.contains(&file));
+        has_looked && rig.file_state(file) == FileState::Missing
+    });
+    disk.answer(true);
+    let is_taken = next.song();
+    next.save_as(&is_taken).unwrap_err();
+    assert!(next.core.store.contains(&media_hash(file)));
+    assert!(next.tick().files.contains(&file));
+    assert_ne!(next.file_state(file), FileState::Missing);
 }
 
 #[test]
@@ -1067,6 +1101,24 @@ fn the_others_get_a_take_from_somebody_who_leaves_right_after_it() {
         }
         send_to(&mut player, &mut partner, &take);
     }
+}
+
+/// The song stays here then, so a power cut can still take the take.
+#[test]
+fn save_as_that_fails_sends_no_take_that_the_disk_does_not_have() {
+    let mut player = Player::new(What::Notes, How::Straight);
+    let (_server, mut partner) = share(&mut player);
+    player.rig.record().unwrap();
+    player.perform(2);
+    player.stop();
+    let take = music(player.rig.project());
+    (0..2).for_each(|_| player.disk.answer(false));
+    let is_taken = player.rig.song();
+    player.rig.save_as_confirmed(&is_taken, true).unwrap_err();
+    let before = player.before.clone();
+    stays(&mut player, &mut partner, &before);
+    player.rig.advance(Duration::from_secs(2));
+    send_to(&mut player, &mut partner, &take);
 }
 
 /// It has everything that waits, but not a take that the disk does not have yet.

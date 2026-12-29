@@ -211,9 +211,12 @@ impl AudioProcessor for RemoteProcessor {
             self.output.release();
         }
         // Offline each missing block matters, even after a crash.
-        if self.offline_timeout.is_some() {
-            self.link.process.timing.late.fetch_add(1, Relaxed);
-        }
+        let timing = &self.link.process.timing;
+        let missing = match self.offline_timeout {
+            Some(_) => &timing.late,
+            None => &timing.silent,
+        };
+        missing.fetch_add(1, Relaxed);
         left.fill(0.0);
         right.fill(0.0);
         true
@@ -294,6 +297,10 @@ impl RemoteProcessor {
             self.output.add(events, is_complete);
             self.is_unread = false;
             self.gap = 0;
+            let late = process.shared.late_nanos.load(Relaxed);
+            if late > 0 {
+                process.timing.record_late(late);
+            }
         }
         let is_sent = is_idle && {
             let all_notes = self.missed.iter().chain(notes.iter().copied());
@@ -475,6 +482,12 @@ pub struct Timing {
     /// except if it just finished and nothing comes after it. Offline this
     /// counts failed blocks, including any sent after the process died.
     pub late: u64,
+    /// Blocks of playback that are missing: the plugin was not done, or has ended.
+    pub silent: u64,
+    /// Blocks that were finished after all, but too late to be heard, and how long after
+    /// their deadlines, all together.
+    pub finished_late: u64,
+    pub lateness: Duration,
     /// Blocks that the plugin has refused in a render. They are silent.
     pub refused: u64,
     /// Frames of a render with values in them that are no sound, such as infinity.
@@ -492,6 +505,9 @@ pub struct Timing {
 pub struct TimingCounters {
     blocks: AtomicU64,
     late: AtomicU64,
+    silent: AtomicU64,
+    finished_late: AtomicU64,
+    late_nanos: AtomicU64,
     refused: AtomicU64,
     unusable: AtomicU64,
     plugin_nanos: AtomicU64,
@@ -510,12 +526,20 @@ impl TimingCounters {
         self.worst_overhead_nanos.fetch_max(total - plugin, Relaxed);
     }
 
+    fn record_late(&self, nanos: u64) {
+        self.finished_late.fetch_add(1, Relaxed);
+        self.late_nanos.fetch_add(nanos, Relaxed);
+    }
+
     pub fn read(&self) -> Timing {
         let blocks = self.blocks.load(Relaxed);
         let mean = |total: &AtomicU64| Duration::from_nanos(total.load(Relaxed) / blocks.max(1));
         Timing {
             blocks,
             late: self.late.load(Relaxed),
+            silent: self.silent.load(Relaxed),
+            finished_late: self.finished_late.load(Relaxed),
+            lateness: Duration::from_nanos(self.late_nanos.load(Relaxed)),
             refused: self.refused.load(Relaxed),
             unusable: self.unusable.load(Relaxed),
             plugin: mean(&self.plugin_nanos),

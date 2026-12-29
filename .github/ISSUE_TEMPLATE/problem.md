@@ -20,4 +20,4 @@ labels: bug
 
 **Where did it happen?**
 
-<!-- Moss > Report a Problem… fills this in. In Terminal, /Applications/Moss.app/Contents/MacOS/moss --version prints it. -->
+<!-- Moss > Report a Problem… fills this in. In Terminal, /Applications/Moss.app/Contents/MacOS/moss --version prints it. On Linux, target/release/moss --version does. -->

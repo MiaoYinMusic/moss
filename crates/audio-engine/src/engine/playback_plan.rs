@@ -114,6 +114,10 @@ pub struct PlanTrack {
     /// From the left tick up to the right, replace clips and prints with
     /// the automatically monitored input (silence if there is none).
     pub punch: Option<(Ticks, Ticks)>,
+    /// A new take is recorded over `notes` and `controls`, and they are silent already from the
+    /// beginning of the cycle on. What they hold is let go there, which can be behind the
+    /// playhead.
+    pub is_silenced: bool,
     /// The track that its signal goes into, before the effects there. `None`: it
     /// is heard.
     ///
@@ -211,6 +215,7 @@ impl Default for PlanTrack {
             clips: [].into(),
             prints: Vec::new(),
             punch: None,
+            is_silenced: false,
             output: None,
             output_is_off: false,
             sends: [].into(),

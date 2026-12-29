@@ -212,10 +212,11 @@ impl Editor {
         tempo: &crate::TempoMap,
         overlapping: OverlappingAudio,
     ) -> Result<Vec<ClipId>, EditError> {
-        self.place_recording(track, new, name, tempo, overlapping, false)
+        self.place_recording(track, new, name, tempo, overlapping, None)
     }
 
-    /// With a fixed end the last overlap was intended, however short it is.
+    /// Passes through a punch range that were not stopped are `complete_until` there. What they
+    /// overlap was intended, however short it is.
     pub fn place_recording(
         &mut self,
         track: TrackId,
@@ -223,7 +224,7 @@ impl Editor {
         name: &str,
         tempo: &crate::TempoMap,
         overlapping: OverlappingAudio,
-        fixed_end: bool,
+        complete_until: Option<Ticks>,
     ) -> Result<Vec<ClipId>, EditError> {
         self.edit(ChangeKind::Edit, "Record", |editor| {
             check_kind(editor.find_track(track)?, TrackKind::Audio)?;
@@ -247,7 +248,8 @@ impl Editor {
             }
             let end = end.min(MAX_TIME);
             if overlapping == OverlappingAudio::NewRegion
-                || fixed_end && editor.punch_has_no_host(track, start, end)
+                || complete_until.is_some()
+                    && editor.punch_has_no_host(track, (start, end), complete_until)
             {
                 let others = editor.project.clips_on(track).filter(|clip| !clip.muted);
                 let starts: BTreeSet<_> = others.map(|clip| clip.start).collect();
@@ -257,7 +259,7 @@ impl Editor {
                 }
                 return Ok(clips);
             }
-            let places = editor.places(track, new, (start, end), fixed_end)?;
+            let places = editor.places(track, new, (start, end), complete_until)?;
             if places.is_empty() {
                 return editor.add_apart(track, new, name, tempo);
             }
@@ -406,14 +408,43 @@ impl Editor {
 
     /// Whether a region that begins in this range and goes on behind it cannot hold a take.
     /// It would have to be muted as a whole, and nothing outside of a punch may change.
-    fn punch_has_no_host(&self, track: TrackId, start: Ticks, end: Ticks) -> bool {
+    fn punch_has_no_host(
+        &self,
+        track: TrackId,
+        (start, end): (Ticks, Ticks),
+        complete_until: Option<Ticks>,
+    ) -> bool {
         self.project.clips_on(track).any(|clip| {
             !clip.muted
                 && !clip.can_hold_takes()
                 && start < clip.start
                 && end - clip.start >= TICKS_PER_SHOWN_TICK
                 && clip.repeats_until - end > TICKS_PER_SHOWN_TICK
+                && !self.has_just_begun(clip, (start, end), complete_until)
         })
+    }
+
+    /// Somebody who stops shortly after the next region has begun does not
+    /// want to lose its beginning. A take would also bring the fades and the
+    /// sound of that region to all that was recorded before it.
+    fn has_just_begun(
+        &self,
+        clip: &Clip,
+        (start, end): (Ticks, Ticks),
+        complete_until: Option<Ticks>,
+    ) -> bool {
+        let bar = self.project.bars().at(clip.start).signature.bar_length();
+        // Rounding can put its beginning a little behind that of the recording.
+        let least = match clip.can_hold_takes() {
+            true => TICKS_PER_SHOWN_TICK,
+            false => 1,
+        };
+        let is_intended =
+            complete_until.is_some_and(|until| until - clip.start >= TICKS_PER_SHOWN_TICK);
+        !is_intended
+            && clip.start - start >= least
+            && clip.repeats_until - end > TICKS_PER_SHOWN_TICK
+            && end - clip.start < bar
     }
 
     /// Which regions get a recording that goes from `start` to `end`: all that it overlaps,
@@ -424,7 +455,7 @@ impl Editor {
         track: TrackId,
         new: &NewTakes,
         (start, end): (Ticks, Ticks),
-        fixed_end: bool,
+        complete_until: Option<Ticks>,
     ) -> Result<Vec<Place>, EditError> {
         let is_under = |clip: &&Clip| {
             let until = clip.repeats_until.max(clip.end()).min(end);
@@ -439,17 +470,10 @@ impl Editor {
         let mut places: Vec<Place> = Vec::new();
         let mut hidden = Vec::new();
         for clip in under {
-            let bar = self.project.bars().at(clip.start).signature.bar_length();
-            let goes_on = clip.repeats_until - end > TICKS_PER_SHOWN_TICK;
-            let separate = !clip.can_hold_takes();
-            // Rounding can put its beginning a little behind that of the recording.
-            let least = if separate { 1 } else { TICKS_PER_SHOWN_TICK };
-            // Somebody who stops shortly after the next region has begun does not
-            // want to lose its beginning. A take would also bring the fades and the
-            // sound of that region to all that was recorded before it.
-            if !fixed_end && clip.start - start >= least && goes_on && end - clip.start < bar {
+            if self.has_just_begun(&clip, (start, end), complete_until) {
                 continue;
             }
+            let separate = !clip.can_hold_takes();
             if separate && clip.start > start {
                 // It can lie between a pass that began late and one that stopped early.
                 let mut passes = new.takes.iter();
