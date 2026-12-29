@@ -7,11 +7,13 @@ mod file_store;
 pub mod midi_file;
 mod peaks;
 mod record_and_export;
+mod resample;
 
 pub use decode_audio::{Sound, file_facts, preview_frames, preview_peaks, read_chunks};
 pub use file_store::{Hash, Store};
 pub use peaks::Peaks;
 pub use record_and_export::{Format, Recorder, write_wav};
+pub use resample::to_44100;
 
 use std::fmt;
 use std::fs::{self, File};
