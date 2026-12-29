@@ -1,0 +1,11 @@
+moss preset 1
+device Wave Synth
+name Round Bass
+category Bass
+macro 1 Brightness
+macro 2 Punch
+macro 3 Sub
+macro 4 Drive
+4002 1
+4200 1
+end

@@ -12,6 +12,7 @@ mod noise;
 mod osc;
 mod parameters;
 mod picture;
+pub mod preset;
 mod shown;
 mod step;
 mod tables;
