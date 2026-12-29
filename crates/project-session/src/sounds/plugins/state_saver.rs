@@ -324,6 +324,11 @@ impl PluginStateSaver {
         !std::mem::replace(&mut self.has_complained, true)
     }
 
+    /// Something else waits for the settings now, so the next failure is worth another word.
+    pub fn complain_again(&mut self) {
+        self.has_complained = false;
+    }
+
     /// Whether nothing is under way, so that the settings can be asked for.
     pub fn is_idle(&self) -> bool {
         matches!(self.step, Step::Idle) && !self.waits_for_first() && self.author.is_none()

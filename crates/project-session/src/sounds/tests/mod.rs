@@ -1023,7 +1023,6 @@ fn knob_of_the_next_one(host: &MoodyHost, stage: &mut Stage, slot: SlotId) -> u8
 }
 
 #[test]
-#[ignore = "fails until the repair"]
 fn a_new_side_chain_does_not_take_back_a_knob() {
     let knobs = [false, true].map(|reports_all_the_time| {
         let (host, mut stage) = moody();
@@ -1037,7 +1036,6 @@ fn a_new_side_chain_does_not_take_back_a_knob() {
 
 /// Everybody can add an output, also to somebody else's instrument.
 #[test]
-#[ignore = "fails until the repair"]
 fn a_new_output_does_not_take_back_a_knob() {
     let knobs = [false, true].map(|reports_all_the_time| {
         let (host, mut stage) = moody();
@@ -1057,7 +1055,6 @@ fn a_new_output_does_not_take_back_a_knob() {
 }
 
 #[test]
-#[ignore = "fails until the repair"]
 fn a_plugin_that_cannot_be_saved_goes_on_without_a_new_side_chain() {
     let (host, mut stage) = moody();
     let (slot, key) = effect_with_a_key(&mut stage);
@@ -1071,6 +1068,9 @@ fn a_plugin_that_cannot_be_saved_goes_on_without_a_new_side_chain() {
     (stage.rig.edit(|e| e.set_side_chain(&[slot], Some(key)))).unwrap();
     stage.rest(1_300);
     assert_eq!(host.fakes.loads.get(), 1, "its settings are only in there");
+    let notices = &stage.rig.core.changed.notices;
+    let of_side_chain = notices.iter().filter(|it| it.text.contains("side chain"));
+    assert_eq!(of_side_chain.count(), 1, "{notices:?}");
     first.saving.set(Saving::Works);
     drop(first);
     assert_eq!(knob_of_the_next_one(&host, &mut stage, slot), 9);
@@ -1078,7 +1078,6 @@ fn a_plugin_that_cannot_be_saved_goes_on_without_a_new_side_chain() {
 
 /// Its settings are different at each save, and it reports changes all the time.
 #[test]
-#[ignore = "fails until the repair"]
 fn a_new_side_chain_does_not_wait_until_the_window_is_closed() {
     let (host, mut stage) = moody();
     host.mood.is_forgetful.set(true);

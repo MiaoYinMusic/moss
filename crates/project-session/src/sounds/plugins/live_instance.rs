@@ -33,6 +33,9 @@ pub(in crate::sounds) struct Live {
     pub told_build: Option<Option<[u8; 16]>>,
     /// Since when it hands over its settings for another build.
     pub saving_build: Option<Instant>,
+    /// Since when it waits to start again for another side chain or output, and whether its
+    /// settings have been asked for without waiting for a rest.
+    pub saving_route: Option<(Instant, bool)>,
     pub counted: moss_plugin_host::Timing,
     pub hang_is_counted: bool,
     pub side_chain: bool,
@@ -150,6 +153,7 @@ impl Live {
             build: None,
             told_build: None,
             saving_build: None,
+            saving_route: None,
             counted: Default::default(),
             hang_is_counted: false,
             device: device.clone(),
@@ -176,6 +180,7 @@ impl Live {
     pub fn stop(&mut self, next: Phase) -> Option<Leaving> {
         self.counted = Default::default();
         self.saving_build = None;
+        self.saving_route = None;
         self.hang_is_counted = false;
         let seat = std::mem::replace(&mut self.seat, ProcessorConnection::Nowhere);
         let phase = std::mem::replace(&mut self.phase, next);
@@ -342,6 +347,37 @@ impl Live {
         false
     }
 
+    /// Whether it can start again for another side chain or output. The next one gets the
+    /// settings of the project, so whatever somebody has turned has to be there before.
+    pub fn is_saved_for_route(&mut self, now: Instant) -> bool {
+        let Phase::Running(running) = &mut self.phase else {
+            return true;
+        };
+        let is_right = self.is_mine && !running.is_of_other_song && running.has(self.settings);
+        let Some(keeper) = running.keeper.as_mut().filter(|_| is_right) else {
+            return true;
+        };
+        if running.parameters.is_setting() || !keeper.is_settled() {
+            return false;
+        }
+        let plugin = &*running.plugin;
+        let (is_touched, has_failed) = (keeper.is_touched(plugin), keeper.has_failed());
+        let is_asked = self.saving_route.is_some_and(|(_, is_asked)| is_asked);
+        if keeper.is_saved(plugin) || is_asked && !has_failed || has_failed && !is_touched {
+            return true;
+        }
+        if self.saving_route.is_none() && is_touched {
+            keeper.complain_again();
+        }
+        let (since, is_asked) = self.saving_route.get_or_insert((now, false));
+        // Some move a knob of their own all the time.
+        if !*is_asked && (has_failed || now > *since + RESTLESS) {
+            *is_asked = true;
+            keeper.hurry(plugin, now);
+        }
+        false
+    }
+
     /// Goes on with loading, with the settings from the project, and with those of
     /// the user.
     pub fn tick(
@@ -475,6 +511,15 @@ impl Live {
                 None
             }
             Ok(settings) => Some(Event::Changed(settings, keeper.take_author())),
+            Err(why) if self.saving_route.is_some() && keeper.is_touched(&*running.plugin) => {
+                Some(Event::Notice(format!(
+                    "The settings of “{}” on “{}” cannot be saved: {why}. Moss tries again. \
+                     Until then, the new side chain or output has no effect, and a bounce sounds \
+                     as before the last changes.",
+                    self.device.name(),
+                    self.track_name
+                )))
+            }
             Err(why) => Some(Event::Notice(format!(
                 "The settings of “{}” on “{}” cannot be saved: {why}. Moss tries again. \
                  Until then, a bounce sounds as before the last changes.",
