@@ -286,16 +286,11 @@ impl Editor {
                 editor.put(copy, Field::OWNER, Value::Object(editor.me.0));
             }
             editor.copy_slot_curves(slot.id, copy, old.kind)?;
-            let zones: Vec<_> = editor
-                .project
-                .zones(slot.id)
-                .map(|(id, z)| (id, *z))
-                .collect();
-            for (id, zone) in zones {
-                let new_zone = editor.create_zone(copy, zone);
-                if let Some(name) = editor.zone_name(id).map(str::to_owned) {
-                    editor.put(new_zone, Field::NAME, name.as_str());
-                }
+            let zones: Vec<_> = editor.project.zones(slot.id).map(|(id, _)| id).collect();
+            for zone in zones {
+                let new = editor.new_id();
+                editor.put(new, Field::BIRTH, Birth::Zone(copy));
+                editor.copy_values(zone.0, new, &[Field::BIRTH, Field::DELETED]);
             }
         }
         editor.copy_sends(track, new, copies)?;

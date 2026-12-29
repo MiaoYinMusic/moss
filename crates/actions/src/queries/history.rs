@@ -338,6 +338,8 @@ fn field_name(field: moss_project_model::Field) -> String {
         F::TRANSPOSE => "transpose",
         F::FINE_TUNE => "fine_tune",
         F::ZONE => "zone",
+        F::LOOP_BOUNCE => "back_and_forth",
+        F::LOOP_RELEASE => "loop_in_release",
         F::SHIFT => "shift",
         F::DRIFT_IN => "drift_in",
         F::DRIFT_OUT => "drift_out",

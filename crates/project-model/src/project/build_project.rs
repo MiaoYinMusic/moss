@@ -133,8 +133,17 @@ impl Project {
                         && !record.is_deleted()
                         && zone.valid()
                     {
-                        self.zones
-                            .insert(id, (*slot, crate::Sound::new(id, **zone)));
+                        let release = match record.raw(Field::LOOP_RELEASE) {
+                            Value::Flag(on) => Some(*on),
+                            _ => None,
+                        };
+                        let sound = crate::Sound {
+                            id,
+                            zone: **zone,
+                            bounce: record.flag(Field::LOOP_BOUNCE),
+                            release,
+                        };
+                        self.zones.insert(id, (*slot, sound));
                     } else {
                         self.zones.remove(&id);
                     }

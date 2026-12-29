@@ -811,6 +811,13 @@ impl Project {
                 hash.update(hash_of(&slot.knobs).0);
                 for sound in self.sounds(slot.id) {
                     hash.update(postcard::to_stdvec(&sound.zone).ok()?);
+                    if sound.bounce {
+                        hash.update(b"bounce");
+                    }
+                    if let Some(on) = sound.release {
+                        hash.update(b"release");
+                        hash.update([u8::from(on)]);
+                    }
                 }
             }
             Device::BuiltIn(effect) => {

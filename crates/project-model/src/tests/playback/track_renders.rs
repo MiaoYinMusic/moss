@@ -654,6 +654,10 @@ fn shared_instrument_knobs_stay_on_the_track_and_change_the_effect_print() {
     let mut recipes = std::collections::BTreeSet::from([job.recipe]);
     a.change_zone(first, z).unwrap();
     assert!(recipes.insert(jobs(a)[0].recipe));
+    a.set_loop_bounce(first, true).unwrap();
+    assert!(recipes.insert(jobs(a)[0].recipe));
+    a.set_loop_release(second, false).unwrap();
+    assert!(recipes.insert(jobs(a)[0].recipe));
     a.turn_knobs(slot, &[(2000, Some(1.))]).unwrap();
     assert!(recipes.insert(jobs(a)[0].recipe));
     a.add_points(lane, &[(2 * BAR + BEAT, 0.1)]).unwrap();

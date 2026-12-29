@@ -136,6 +136,10 @@ impl Field {
     pub const TRANSPOSE: Self = Self(84);
     pub const FINE_TUNE: Self = Self(85);
     pub const ZONE: Self = Self(90);
+    /// Whether the loop of a zone runs back and forth.
+    pub const LOOP_BOUNCE: Self = Self(87);
+    /// Whether it goes on after the key is up. Not set: as up to 0.2.13, see [`crate::Sound`].
+    pub const LOOP_RELEASE: Self = Self(88);
     /// Of a note in a recording, see [`PitchNote`](crate::PitchNote).
     pub const SHIFT: Self = Self(91);
     pub const DRIFT_IN: Self = Self(92);

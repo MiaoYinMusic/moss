@@ -67,11 +67,21 @@ impl Zone {
 pub struct Sound {
     pub id: ZoneId,
     pub zone: Zone,
+    /// Whether its loop runs back and forth.
+    pub bounce: bool,
+    /// Whether its loop goes on after the key is up. `None` is for a zone that was made with
+    /// 0.2.13 or before. It plays to its end then, and its loop is shorter by its fade.
+    pub release: Option<bool>,
 }
 
 impl Sound {
     pub fn new(id: ZoneId, zone: Zone) -> Self {
-        Self { id, zone }
+        Self {
+            id,
+            zone,
+            bounce: false,
+            release: None,
+        }
     }
 }
 
@@ -184,6 +194,7 @@ impl Editor {
         check(zone)?;
         self.edit(ChangeKind::Edit, "Add Sample", |e| {
             let id = e.create_zone(slot, zone);
+            e.put(id, Field::LOOP_RELEASE, true);
             if !name.is_empty() {
                 e.put(id, Field::NAME, name);
             }
@@ -199,6 +210,12 @@ impl Editor {
     pub fn change_zone(&mut self, id: ZoneId, zone: Zone) -> Result<(), EditError> {
         check(zone)?;
         self.write_zone(id, "Edit Sample", Field::ZONE, Value::Zone(Box::new(zone)))
+    }
+    pub fn set_loop_bounce(&mut self, id: ZoneId, on: bool) -> Result<(), EditError> {
+        self.write_zone(id, "Edit Loop", Field::LOOP_BOUNCE, Value::Flag(on))
+    }
+    pub fn set_loop_release(&mut self, id: ZoneId, on: bool) -> Result<(), EditError> {
+        self.write_zone(id, "Edit Loop", Field::LOOP_RELEASE, Value::Flag(on))
     }
     pub fn remove_zone(&mut self, id: ZoneId) -> Result<(), EditError> {
         self.write_zone(id, "Remove Sample", Field::DELETED, Value::Flag(true))
