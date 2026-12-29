@@ -14,7 +14,7 @@ use moss_instruments::{
     create,
     wave::{Part, SOURCES, TARGETS, pair},
 };
-use moss_project_model::TICKS_PER_QUARTER as BEAT;
+use moss_project_model::{Bpm, TICKS_PER_QUARTER as BEAT, TempoMap, Ticks, TimeSignature};
 use player::*;
 use std::time::{Duration, Instant};
 
@@ -211,66 +211,117 @@ impl AudioProcessor for Cold {
     fn process(&mut self, _: &Transport, _: &[Event], _: Instant, _: &mut [f32], _: &mut [f32]) {}
 }
 
-/// With the engine of Moss. The effects ring behind the last note, and the source moves on.
-#[test]
-fn a_bounce_sounds_as_it_is_played() {
-    let note = |(start, end, key)| PlanNote {
-        start,
-        end,
-        key,
+type Processors = Vec<(TrackKey, usize, Box<dyn AudioProcessor>)>;
+
+/// Notes for a Wave Synth, beside a track without any.
+fn song(tempo: f64, notes: &[(Ticks, Ticks, u8)]) -> Plan {
+    let notes = notes.iter().map(|(start, end, key)| PlanNote {
+        start: *start,
+        end: *end,
+        key: *key,
         velocity: 1.,
-    };
-    let notes = [(0, BEAT / 2, 45), (BEAT, 2 * BEAT, 57)].map(note);
-    let track = |key, notes: &[PlanNote]| PlanTrack {
+    });
+    let track = |key, notes| PlanTrack {
         key,
         is_instrument: true,
-        notes: PlanNote::sorted(notes.iter().copied()),
+        notes,
         ..Default::default()
     };
-    let plan = Plan {
-        tracks: vec![track(1, &notes), track(2, &[])],
+    Plan {
+        tempo: Bpm::new(tempo).unwrap().into(),
+        tracks: vec![
+            track(1, PlanNote::sorted(notes)),
+            track(2, PlanNote::sorted([])),
+        ],
         ..Default::default()
-    };
-    for (mode, sync) in [(FREE, 0.), (FREE, 1.), (1., 0.)] {
-        for target in [6103, 6203, 6204, 6304, DELAY_MIX, 6403, 6408, 6502, 6606] {
-            let lfo = [(4401, 3.3), (4402, sync), (4404, mode)];
-            let route = route("LFO 1", target, 60.);
-            // They all ring behind the song.
-            let echo = [(DELAY, 1.), (6302, 0.), (6305, 60.)];
-            // Playback has a limiter, and a file has none.
-            let level = (4000, -15.);
-            let knobs = [&echo[..], &around(target), &lfo, &[route, level]].concat();
-            let processors = |has_cold: bool| {
-                let (synth, _) = create(WaveSynth, RATE, &knobs, vec![]);
-                let mut all: Vec<(TrackKey, usize, Box<dyn AudioProcessor>)> = vec![(1, 0, synth)];
-                if has_cold {
-                    all.push((2, 0, Box::new(Cold)));
+    }
+}
+
+fn synth(knobs: Knobs) -> Processors {
+    vec![(1, 0, create(WaveSynth, RATE, knobs, vec![]).0)]
+}
+
+/// Three seconds with the engine of Moss. Its blocks are shorter than those of a bounce.
+fn played(plan: &Plan, knobs: Knobs, from: Ticks) -> Vec<f32> {
+    let mut engine = Engine::offline(plan.clone(), RATE);
+    for (track, slot, processor) in synth(knobs) {
+        engine.set_processor(track, slot, Some(processor));
+    }
+    engine.advance(Duration::from_millis(105));
+    engine.seek(from);
+    engine.play();
+    engine.advance(Duration::from_secs(3))
+}
+
+/// The effects ring behind the last note, and the source moves on.
+#[test]
+fn a_bounce_sounds_as_it_is_played() {
+    // The second one starts in the middle between two frames.
+    for (tempo, from) in [(120., 0), (128., BEAT / 8)] {
+        let notes = [
+            (from, from + BEAT / 2, 45),
+            (from + BEAT, from + 2 * BEAT, 57),
+        ];
+        let plan = song(tempo, &notes);
+        for (mode, sync) in [(FREE, 0.), (FREE, 1.), (1., 0.)] {
+            for target in [6103, 6203, 6204, 6304, DELAY_MIX, 6403, 6408, 6502, 6606] {
+                let lfo = [(4401, 3.3), (4402, sync), (4404, mode)];
+                let route = route("LFO 1", target, 60.);
+                // They all ring behind the song.
+                let echo = [(DELAY, 1.), (6302, 0.), (6305, 60.)];
+                // Playback has a limiter, and a file has none.
+                let level = (4000, -15.);
+                let knobs = [&echo[..], &around(target), &lfo, &[route, level]].concat();
+                let live = played(&plan, &knobs, from);
+                let tail = Tail::Playing { may_return: false };
+                for (tail, has_cold) in
+                    [(tail, false), (Tail::Stopped, false), (Tail::Stopped, true)]
+                {
+                    let mut processors = synth(&knobs);
+                    if has_cold {
+                        processors.push((2, 0, Box::new(Cold)));
+                    }
+                    let range = from..from + 2 * BEAT;
+                    let file = render_offline_with(&plan, processors, range, tail, RATE, |_| true);
+                    let name = name_of(target);
+                    let rings = file.samples.len() / 2 - file.tail_start;
+                    assert!(rings > 4000, "{name}");
+                    let same = file.samples.iter().zip(&live).take_while(|(a, b)| a == b);
+                    let same = same.count();
+                    assert!(
+                        same >= live.len().min(file.samples.len()),
+                        "{tempo} {name} {mode} {sync} {tail:?} {has_cold}: until frame {}",
+                        same / 2
+                    );
                 }
-                all
-            };
-            let mut engine = Engine::offline(plan.clone(), RATE);
-            for (track, slot, processor) in processors(false) {
-                engine.set_processor(track, slot, Some(processor));
-            }
-            engine.advance(Duration::from_millis(105));
-            engine.play();
-            let live = engine.advance(Duration::from_secs(3));
-            let tail = Tail::Playing { may_return: false };
-            for (tail, has_cold) in [(tail, false), (Tail::Stopped, false), (Tail::Stopped, true)] {
-                let processors = processors(has_cold);
-                let file =
-                    render_offline_with(&plan, processors, 0..2 * BEAT, tail, RATE, |_| true)
-                        .samples;
-                assert!(file.len() > 2 * 52000, "{}", name_of(target));
-                let same = file.iter().zip(&live).take_while(|(a, b)| a == b).count();
-                assert!(
-                    same >= live.len().min(file.len()),
-                    "{} {mode} {sync} {tail:?} {has_cold}: until frame {}",
-                    name_of(target),
-                    same / 2
-                );
             }
         }
+    }
+}
+
+/// LFOs in time go faster from there on, wherever the blocks of the engine end.
+#[test]
+fn a_new_time_signature_or_tempo_counts_from_its_frame() {
+    let bpm = |tempo| Bpm::new(tempo).unwrap();
+    let notes: Vec<_> = (0..6)
+        .map(|i| (i * BEAT, i * BEAT + BEAT / 2, 45))
+        .collect();
+    let mut shorter = song(133., &notes);
+    shorter.bars.set(4 * BEAT, TimeSignature::new(3, 4));
+    let mut faster = song(97.3, &notes);
+    faster.tempo = TempoMap::new(bpm(97.3), [(3 * BEAT + 1234, bpm(150.), None)]);
+    for (plan, note) in [(shorter, 21.), (faster, 7.)] {
+        // In a note of two bars, or of a sixteenth.
+        let lfo = [(4402, 1.), (4403, note), (4404, FREE)];
+        let more = [route("LFO 1", 4115, 60.), (4000, -15.)];
+        let knobs = [&lfo[..], &more].concat();
+        let live = played(&plan, &knobs, 0);
+        let processors = synth(&knobs);
+        let file = render_offline_with(&plan, processors, 0..8 * BEAT, Tail::Stopped, RATE, |_| {
+            true
+        });
+        let same = file.samples.iter().zip(&live).take_while(|(a, b)| a == b);
+        assert_eq!(same.count(), live.len(), "{note}");
     }
 }
 
@@ -395,15 +446,18 @@ fn moved_effects_are_equal_in_every_block_size() {
         on(5100, 52),
         off(9000, 64),
     ];
-    let sound = |block| {
-        let mut player = Player::new(&all_moved());
-        player.block = block;
-        player.play(15000, &notes)
-    };
-    let whole = sound(512);
-    assert!(rms(&whole[0]) > 0.01);
-    for block in [1, 7, 64, 480] {
-        assert!(sound(block) == whole, "{block}");
+    // The second song starts in the middle between two frames.
+    for (bpm, start) in [(120., 0.), (128., 0.125)] {
+        let sound = |block| {
+            let mut player = Player::new(&all_moved());
+            (player.block, player.bpm, player.start) = (block, bpm, start);
+            player.play(15000, &notes)
+        };
+        let whole = sound(512);
+        assert!(rms(&whole[0]) > 0.01);
+        for block in [1, 7, 64, 480] {
+            assert!(sound(block) == whole, "{bpm} {block}");
+        }
     }
     let mut player = Player::new(&all_moved());
     player.play(5000, &notes[..2]);
