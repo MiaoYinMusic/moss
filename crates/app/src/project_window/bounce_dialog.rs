@@ -418,7 +418,11 @@ pub(super) mod tests {
     ) {
         let parts = support::Rig::without_project("bounce");
         let editor = moss_project_model::demo::editor(1, 7);
-        let session = moss_project_session::Session::with_editor(editor, parts.setup()).unwrap();
+        let mut session =
+            moss_project_session::Session::with_editor(editor, parts.setup()).unwrap();
+        let track = session.project().clips().next().unwrap().track;
+        let synth = moss_project_session::Instrument::Synth;
+        session.insert_instrument(track, synth).unwrap();
         let document = cx.new(|_| Workspace::new(session));
         let (dialog, cx) =
             cx.add_window_view(|window, cx| BounceDialog::new(document.clone(), window, cx));
@@ -475,6 +479,10 @@ pub(super) mod tests {
         let file = std::fs::read(&path).unwrap();
         assert_eq!(file[24..28], 44_100_u32.to_le_bytes());
         assert_eq!(file[34..36], 16_u16.to_le_bytes());
+        // The synthesizer is much quieter by itself.
+        let samples = file[44..].as_chunks().0.iter();
+        let highest = samples.map(|&sample| i16::from_le_bytes(sample).unsigned_abs());
+        assert!(highest.max().unwrap() > 29_000);
     }
 
     /// The panel has asked about “Song”, and nobody about “Song.wav”.
