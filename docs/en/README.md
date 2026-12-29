@@ -36,6 +36,7 @@ Choose a topic by task. Settings and menu names are those of Moss in English. If
 
 ## Change the code
 
+- [From an idea to main](development/how-we-work.md) covers plans, the first failing test, evidence, reviews and pull requests. The rules for every change are in [AGENTS.md](../../AGENTS.md).
 - [Architecture](development/architecture.md) connects the project model to the audio thread, plug-in processes and network.
 - [Project model](development/project-model.md) covers how Moss stores objects, merges changes and handles undo.
 - [Rendering](development/rendering.md) follows notes and recordings through mixing, bouncing and metering.
@@ -44,4 +45,5 @@ Choose a topic by task. Settings and menu names are those of Moss in English. If
 - [Plug-in hosting](development/plug-in-hosting.md) covers plug-in processes, processors and settings.
 - [Updates](development/updates.md) covers building, signing, notarizing and installing Moss.
 - [UI tests](development/ui-tests.md) explains how to run checks and write scripts for one or two people.
+- [Motion](development/motion.md) says when something in the window may move, for how long and how to check it.
 - [Prototype report](development/prototype.md) gives the first measurements for the timeline, audio and plug-ins.

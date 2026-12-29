@@ -246,7 +246,7 @@ Write one event per line in time order. Give milliseconds from the start, the st
 
 Update both editions together. `scripts/test-all.sh docs` runs `python3 scripts/check-docs.py --self-test` followed by `python3 scripts/check-docs.py`. Then it does the same with `scripts/check-words.py`, which looks for texts of the window that are not marked or not translated.
 
-`check-docs.py` compares files, heading levels, code block languages, table row counts, list item counts and image counts. It checks relative links, anchors, cross-language links, English body text, the action list and document paths in source code. It also checks for paired bold markers within paragraphs and blank lines before headings and code blocks.
+`check-docs.py` compares files, heading levels, code block languages, table row counts, list item counts and image counts. It checks relative links, anchors, cross-language links, English body text, the action list and document paths in source code. It also checks for broken characters (U+FFFD), paired bold markers within paragraphs and blank lines before headings and code blocks, and that every story has a row in the table below.
 
 ## Stories and screenshots
 
