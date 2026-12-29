@@ -4,7 +4,7 @@
 use super::nothing_is_lost::on_disk;
 use super::*;
 use crate::Clock;
-use crate::project_folder::read_log;
+use crate::project_folder::{Logged, read_log};
 
 /// How a story goes on when Moss has stopped. It gets the log and where its last part begins,
 /// and says how much of the log is left. If that is `None`, the story ends there.
@@ -185,6 +185,73 @@ fn a_full_disk_while_settling_loses_no_split() {
             assert_eq!(heard, whole, "{does} {is_sent}");
         }
     }
+}
+
+/// Anna removes a section while Ben makes it shorter. He is first, so her Moss takes hers back, but
+/// it cannot save that. Returns what `settle_crossings` said.
+fn taken_back_on_a_full_disk(
+    scratch: &Scratch,
+) -> (Band, Way, Result<Vec<EditConflict>, EditError>) {
+    let mut band = Band::new(2);
+    on_disk(&mut band, 0, scratch);
+    let song = song(&mut band.editors[0]);
+    let way = Way {
+        order: vec![1, 0],
+        late: 0,
+    };
+    way.part(&mut band);
+    let verse = song.sections[1];
+    band.editors[1].resize_song_section(verse, 3 * BAR).unwrap();
+    band.editors[0].remove_song_sections(&[verse]).unwrap();
+    band.sync(1);
+    band.sync(0);
+    let anna = &mut band.editors[0];
+    anna.folder_mut().unwrap().break_log();
+    let settled = anna.settle_crossings();
+    (band, way, settled)
+}
+
+#[test]
+#[ignore = "Moss forgets what it should tell when the disk is full"]
+fn a_full_disk_while_settling_does_not_hide_what_was_taken_back() {
+    let scratch = Scratch::new("full-and-told");
+    let (mut band, way, settled) = taken_back_on_a_full_disk(&scratch);
+    assert!(matches!(settled, Err(EditError::Disk(_))), "{settled:?}");
+    let anna = &mut band.editors[0];
+    assert_eq!(anna.project().song_sections().len(), 4, "it is taken back");
+    // The next tick, still without room.
+    assert_eq!(
+        outcomes(&anna.settle_crossings().unwrap()),
+        [Outcome::TakenBack]
+    );
+    assert_eq!(anna.settle_crossings().unwrap(), []);
+    anna.folder_mut().unwrap().mend_log();
+    anna.rename_project("After").unwrap();
+    assert_eq!(way.settle(&mut band), [[], []], "only once");
+}
+
+/// If they did, and Moss crashed, the next start could decide something else.
+#[test]
+#[ignore = "Moss sends what the disk has refused"]
+fn the_others_get_only_what_the_disk_has() {
+    let scratch = Scratch::new("full-and-sent");
+    let (mut band, way, _) = taken_back_on_a_full_disk(&scratch);
+    let anna = &mut band.editors[0];
+    assert_eq!(anna.take_outgoing(), []);
+    let last = anna.outgoing().last().unwrap().id;
+    assert_eq!(anna.take_outgoing_before(last), []);
+    anna.folder_mut().unwrap().mend_log();
+    assert_eq!(anna.take_outgoing(), []);
+    anna.rename_project("After").unwrap();
+    let sent = anna.take_outgoing();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    let log = read_log(&log_of(&scratch)).unwrap().records;
+    for change in &sent {
+        assert!(log.contains(&Logged::Change(change.clone())), "{change:?}");
+    }
+    band.server.extend(sent);
+    way.settle(&mut band);
+    assert_eq!(band.editors[1].project().name(), "After");
 }
 
 /// Ben joins the first two of three regions, and Anna the last two. She gets his join, and works

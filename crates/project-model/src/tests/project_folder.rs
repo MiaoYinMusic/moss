@@ -311,6 +311,41 @@ fn what_arrives_together_is_one_group() {
     assert_eq!(*open(&path).project(), project);
 }
 
+/// A whole song can arrive at once. If the log is damaged later, what came before that place still
+/// opens, but for a few changes.
+#[test]
+#[ignore = "All that arrives at once is one group"]
+fn damage_does_not_cost_all_that_arrived_with_it() {
+    let scratch = Scratch::new("damaged-arrival");
+    let path = scratch.project();
+    let mut ben = editor(1);
+    (0..500).for_each(|_| drop(ben.audio_track()));
+    let mut e = Editor::create(&path, person(0)).unwrap();
+    let of_all = [e.take_outgoing(), ben.take_outgoing()].concat();
+    e.receive((1..).zip(of_all)).unwrap();
+    let project = e.project().clone();
+    drop(e);
+    assert_eq!(*open(&path).project(), project);
+    let log = path.join("changes.log");
+    let whole = fs::read(&log).unwrap();
+    for percent in [25, 50, 75, 99] {
+        let mut damaged = whole.clone();
+        damaged[whole.len() * percent / 100] ^= 1;
+        fs::write(&log, damaged).unwrap();
+        let count = Editor::open(&path, person(0))
+            .unwrap()
+            .0
+            .project()
+            .tracks
+            .len();
+        let before = 5 * percent;
+        assert!(
+            (before - 70..=before).contains(&count),
+            "{percent} %: {count}"
+        );
+    }
+}
+
 /// Moss has crashed within a group, and then an older version has opened the project, which knows
 /// nothing of groups. It has read what was there and worked on.
 #[test]
