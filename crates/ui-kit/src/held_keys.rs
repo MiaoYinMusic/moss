@@ -4,7 +4,6 @@ use gpui::{App, Global, KeyDownEvent};
 
 /// The key that goes down now repeats the last one. GPUI says that itself, but not on X11. There,
 /// whoever sees each key first sets this before the key gets to a window.
-#[derive(Default)]
 pub struct Repeats(pub bool);
 impl Global for Repeats {}
 
