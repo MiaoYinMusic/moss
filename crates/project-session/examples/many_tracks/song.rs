@@ -153,6 +153,9 @@ impl Song {
 
     /// Adds or deletes tracks, and waits until all devices are ready.
     pub fn resize(&mut self, tracks: usize) -> Result<(), String> {
+        if tracks > MOST {
+            return Err(format!("Moss plays at most {MOST} tracks."));
+        }
         while self.tracks() < tracks {
             self.add_track()?;
         }

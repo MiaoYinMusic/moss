@@ -7,7 +7,8 @@
 //! ```sh
 //! cargo build --release -p moss-project-session --example many_tracks
 //! cargo build --release -p moss-plugin-host --example clap_fixture
-//! target/release/examples/many_tracks most load:3 256
+//! tool=target/release/examples/many_tracks
+//! $tool --steps "$($tool steps)" most load:3 256
 //! ```
 
 #[cfg_attr(not(target_os = "macos"), path = "cores_elsewhere.rs")]
@@ -63,12 +64,15 @@ impl Options {
         };
         let mut arguments = arguments.peekable();
         while let Some(argument) = arguments.next() {
-            let mut number = || arguments.next()?.parse::<f64>().ok().filter(|n| *n > 0.0);
+            let mut count = || arguments.next()?.parse().ok().filter(|n: &usize| *n > 0);
             match argument.as_str() {
-                "--seconds" => options.seconds = Duration::from_secs_f64(number()?),
-                "--rounds" => options.rounds = number()? as usize,
-                "--first" => options.first = number()? as usize,
-                "--steps" => options.steps = Some(number()? as usize),
+                "--rounds" => options.rounds = count()?,
+                "--first" => options.first = count()?,
+                "--steps" => options.steps = Some(count()?),
+                "--seconds" => {
+                    let time = Duration::try_from_secs_f64(arguments.next()?.parse().ok()?);
+                    options.seconds = time.ok().filter(|time| !time.is_zero())?;
+                }
                 "--own-clock" => options.clock = Clock::Own,
                 "--behind" => options.is_behind = true,
                 flag if flag.starts_with('-') => return None,
