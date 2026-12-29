@@ -494,6 +494,24 @@ mod tests {
         assert!(rig.recording.lost.is_some());
     }
 
+    /// The click comes before the tick that would find out.
+    #[test]
+    fn an_input_that_has_just_gone_is_not_replaced_either() {
+        for what in ["Test Input", "a call"] {
+            let (mut rig, track, mut mic) = setup();
+            rig.arm_track(track, true);
+            mic.disconnect();
+            let session = &mut *rig;
+            let result = match what {
+                "a call" => (session.recording)
+                    .set_talking(&mut session.core, Some(InputChannels::default())),
+                _ => session.test_input(true),
+            };
+            assert_eq!(result.unwrap_err().to_string(), DISCONNECTED, "{what}");
+            assert!(rig.recording.lost.is_some(), "{what}");
+        }
+    }
+
     /// Settings goes on showing Stop Test after the input has gone.
     #[test]
     fn the_end_of_an_input_test_opens_no_input() {

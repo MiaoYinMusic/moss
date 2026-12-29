@@ -1326,6 +1326,10 @@ impl Recording {
 
     /// Opens the input for its level only, or closes it unless it is needed.
     pub fn test_input(&mut self, core: &mut Core, on: bool) -> Result<(), SessionError> {
+        if on {
+            // It can have gone since the last tick.
+            self.look_at_input(core);
+        }
         self.is_testing = on;
         if !on {
             self.close_unused_input(core);
@@ -1562,6 +1566,10 @@ impl Recording {
         core: &mut Core,
         channels: Option<InputChannels>,
     ) -> Result<(), SessionError> {
+        if channels.is_some() {
+            // It can have gone since the last tick.
+            self.look_at_input(core);
+        }
         let device = self.talking.take().and_then(|talking| talking.device);
         if let Some(channels) = channels {
             self.talking = Some(Talking {
