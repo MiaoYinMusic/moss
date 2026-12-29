@@ -80,6 +80,8 @@ impl Workgroup {
         // A member that cannot begin a block does all its work on the slow cores, which is
         // worse than no workgroup. So this finds out before the first sound.
         drop(member.begin(Instant::now())?);
+        #[cfg(test)]
+        JOINED.set(self.0);
         Ok(member)
     }
 }
@@ -142,6 +144,11 @@ fn check(result: c_int) -> io::Result<()> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static JOINED: std::cell::Cell<*mut c_void> = const { std::cell::Cell::new(ptr::null_mut()) };
+}
+
 /// Whether the calling thread is in a workgroup, because then no other one takes it.
 #[cfg(test)]
 pub fn is_in_one() -> bool {
@@ -154,6 +161,22 @@ pub fn is_in_one() -> bool {
             os_workgroup_leave(other.0, &mut token);
         }
         result == libc::EALREADY
+    }
+}
+
+/// Whether the calling thread, which has not left its workgroup, computes a block in it,
+/// because then no other block can begin.
+#[cfg(test)]
+pub fn has_begun() -> bool {
+    let (group, now) = (JOINED.get(), host_time());
+    assert!(!group.is_null());
+    // SAFETY: only a member may ask, see above. A block that begins here also ends here.
+    unsafe {
+        let result = os_workgroup_interval_start(group, now, now, ptr::null_mut());
+        if result == 0 {
+            os_workgroup_interval_finish(group, ptr::null_mut());
+        }
+        result == libc::EINVAL
     }
 }
 

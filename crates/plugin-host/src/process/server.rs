@@ -38,6 +38,7 @@ use super::protocol::{self, Reply, Request};
 use super::realtime::make_realtime;
 use super::settling::{Settling, Usage};
 use super::shared_memory::{QUIT, SharedMemory};
+use super::workgroup::Workgroup;
 use super::{CLOSING_TIME, MissedNotes};
 use crate::editor_window::EditorWindow;
 use crate::hosted::{self, Hosted, HostedProcessor};
@@ -468,6 +469,11 @@ fn receive_requests(mut socket: UnixStream) -> Receiver<Option<Request>> {
     receiver
 }
 
+/// Such a plugin plays, too, but macOS leaves it on the slow cores for longer.
+fn log_missing_workgroup(error: &io::Error) {
+    eprintln!("moss-host: the plugin computes outside of a workgroup: {error}");
+}
+
 /// Calls the plugin's processor whenever the app sends a block.
 struct AudioThread {
     thread: JoinHandle<Box<dyn HostedProcessor>>,
@@ -489,6 +495,10 @@ impl AudioThread {
         // What the plugin is told again after it has refused a block.
         let mut missed = MissedNotes::default();
         let mut notes = Vec::<NoteEvent>::with_capacity(BLOCK_EVENTS);
+        // A render has no deadline, and leaves the fast cores to what plays.
+        let group = (!offline)
+            .then(Workgroup::new)
+            .and_then(|group| group.inspect_err(log_missing_workgroup).ok());
         let thread = thread::spawn({
             let stop = stop.clone();
             move || {
@@ -504,11 +514,16 @@ impl AudioThread {
                 if !offline && !make_realtime(period(current)) {
                     eprintln!("moss-host: the audio thread did not become real-time");
                 }
+                let mut member = group
+                    .as_ref()
+                    .and_then(|group| group.join().inspect_err(log_missing_workgroup).ok());
                 let mut last_block = None;
                 let mut was_refused = false;
                 while !stop.load(Ordering::Relaxed) {
                     let served = shared.serve(STOP_INTERVAL, |block| {
                         let _guard = AudioThreadGuard::enter();
+                        // Until the end of this block. If macOS refuses, it is only slower.
+                        let _open = member.as_mut().map(|m| m.begin(block.deadline));
                         let next = frames();
                         // Some devices ask for a few frames more or less each time.
                         if !offline && next.abs_diff(current) > current / 8 {
@@ -657,6 +672,7 @@ mod tests {
 
     use moss_audio_engine::{AudioProcessor, NoteKind, Transport};
 
+    use super::super::workgroup::{has_begun, is_in_one};
     use super::*;
 
     struct Period;
@@ -708,6 +724,54 @@ mod tests {
         continuous_samples: 0,
         loop_beats: None,
     };
+
+    /// Plays whether it computes in a workgroup, and whether macOS knows that it does.
+    struct Inside;
+
+    impl HostedProcessor for Inside {
+        fn flush(&mut self) {}
+    }
+
+    impl AudioProcessor for Inside {
+        fn process(
+            &mut self,
+            _: &Transport,
+            _: &[NoteEvent],
+            _: Instant,
+            left: &mut [f32],
+            _: &mut [f32],
+        ) {
+            let is_inside = is_in_one();
+            left[0] = is_inside.into();
+            left[1] = (is_inside && has_begun()).into();
+        }
+    }
+
+    #[test]
+    fn a_plugin_that_plays_computes_in_a_workgroup() {
+        static MEMORY: OnceLock<SharedMemory> = OnceLock::new();
+        let shared = MEMORY.get_or_init(SharedMemory::for_test);
+        for offline in [false, true, false] {
+            let audio = AudioThread::start(shared, Box::new(Inside), CONFIG, offline);
+            let block = |deadline| {
+                let (mut left, mut right) = ([0.5; 2], [0.; 2]);
+                let notes = std::iter::empty();
+                assert!(shared.send(&TRANSPORT, notes, deadline, &left, &right, None));
+                let patience = Instant::now() + Duration::from_secs(10);
+                assert!(shared.receive_result(patience, || false, &mut left, &mut right));
+                left
+            };
+            let soon = || Instant::now() + Duration::from_secs(1);
+            let first = block(soon());
+            shared.buffer_frames.store(32, Ordering::Relaxed);
+            let shorter = block(soon());
+            let late = block(Instant::now() - Duration::from_millis(1));
+            let next = block(soon());
+            drop(audio.stop());
+            let expected = if offline { [0.; 2] } else { [1.; 2] };
+            assert_eq!([first, shorter, late, next], [expected; 4]);
+        }
+    }
 
     #[test]
     fn realtime_period_follows_the_callback_size() {

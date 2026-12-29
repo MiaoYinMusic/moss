@@ -99,10 +99,14 @@ fn main() -> ExitCode {
             settings_wait_until_sounds_are_loaded,
         ),
     ];
-    let tests: [Test; 30] = [
+    let tests: [Test; 31] = [
         ("in-process AU registration", audio_units::fixture),
         ("Apple Audio Units", audio_units::apple),
         ("plug-ins speak English", audio_units::plugins_speak_english),
+        (
+            "a plug-in that plays is in a workgroup",
+            audio_units::a_playing_plugin_is_in_a_workgroup,
+        ),
         (
             "a wrapped view fills its window",
             audio_units::a_wrapped_view_fills_its_window,

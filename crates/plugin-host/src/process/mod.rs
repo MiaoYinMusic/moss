@@ -34,7 +34,6 @@ mod server;
 mod settling;
 mod shared_memory;
 #[cfg(target_os = "macos")]
-#[cfg_attr(not(test), expect(dead_code, reason = "the audio thread joins next"))]
 mod workgroup;
 
 use std::io;

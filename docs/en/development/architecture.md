@@ -78,7 +78,7 @@ Changes ──► Project document (CRDT) ──► Arrangement ──► Playba
 | App main thread | Runs GPUI and `Session`, sends requests to plug-in processes and reclaims old objects | Never runs plug-in code or waits for plug-ins. Waits for the audio thread only when starting or stopping audio (about 10–70 ms with the default buffer) |
 | App audio thread (CoreAudio callback) | Renders audio tracks, passes blocks to plug-in processes, waits for results and publishes playback position | Never allocates or frees memory, takes locks, logs or waits past a plug-in deadline |
 | Plug-in process main thread | Handles creation, activation, parameters, state and editor windows for all three formats | |
-| Plug-in process audio thread | Calls the plug-in’s `process` | Same restrictions as the app audio thread, for our own code only |
+| Plug-in process audio thread | Calls the plug-in’s `process`. On a Mac it tells macOS the deadline of each block, so that it gets a [fast core](plug-in-hosting.md) | Same restrictions as the app audio thread, for our own code only |
 | App call thread (`moss call`) | Encodes local speech, decodes and mixes incoming speech. Waits up to 5 ms with local input or incoming activity and up to 0.5 seconds when idle | Never waits for the network or accesses the project |
 | Scan subprocess | Reads plug-in class information | |
 

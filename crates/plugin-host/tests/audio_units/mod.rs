@@ -112,6 +112,20 @@ pub(super) fn plugins_speak_english(_: &Plugins) {
     assert_eq!(list[0].title, "en");
 }
 
+/// Its process makes the workgroup by itself, so it has one again after a restart.
+pub(super) fn a_playing_plugin_is_in_a_workgroup(_: &Plugins) {
+    let is_inside = |rig: &mut Rig| rig.block(Instant::now() + LONG, &[]).0;
+    let unit = fixture_unit(*b"wkgp");
+    let mut render = load(&unit, true);
+    for _ in 0..2 {
+        let mut live = load(&unit, false);
+        assert_eq!(is_inside(&mut live), [1.; FRAMES]);
+        live.process.kill();
+        live.wait_for_health(|h| matches!(h, Health::Ended(_)));
+        assert_eq!(is_inside(&mut render), [0.; FRAMES]);
+    }
+}
+
 pub(super) fn fixture_unit(code: [u8; 4]) -> PluginInfo {
     PluginInfo {
         id: moss_plugin_host::PluginId::audio_unit(component::id(code)),
