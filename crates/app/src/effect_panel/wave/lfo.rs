@@ -92,12 +92,16 @@ fn from_menu(shape: usize) -> Vec<LfoPoint> {
     }
 }
 
-/// The points that are on, from left to right, or those of the shape from the menu.
+/// The points of the drawing, or those of the shape from the menu.
 fn points_of(first: u16, set: impl Fn(u16) -> f64) -> Vec<LfoPoint> {
-    let shape = set(first) as usize;
-    if shape != DRAWN {
-        return from_menu(shape);
+    match set(first) as usize {
+        DRAWN => drawn_points(first, set),
+        shape => from_menu(shape),
     }
+}
+
+/// The points that are on, from left to right, also if the menu has another shape now.
+fn drawn_points(first: u16, set: impl Fn(u16) -> f64) -> Vec<LfoPoint> {
     let point = |number| {
         let [on, time, level, curve] = [0, 1, 2, 3].map(|part| set(point_id(first, number) + part));
         (on != 0.).then_some(LfoPoint {
@@ -409,10 +413,12 @@ impl Panel {
             |lfo: &usize| (point_id(lfo_id(*lfo), 0)..point_id(lfo_id(*lfo), 16)).contains(id);
         let lfo = (0..TILES - ENVELOPES).find(is_point)?;
         let params = self.parameters.read(cx);
-        Some(PanelEvent::DrawLfo {
+        // Somebody else may have chosen a shape meanwhile, or taken the points away.
+        let points = drawn_points(lfo_id(lfo), |id| params.value(id));
+        (!points.is_empty()).then_some(PanelEvent::DrawLfo {
             slot: self.data.slot,
             lfo,
-            points: points_of(lfo_id(lfo), |id| params.value(id)),
+            points,
         })
     }
 
