@@ -261,7 +261,7 @@ impl Session {
                 }
             }
             Some(TrackKind::Audio) if on => {
-                self.recording.lost = None;
+                self.recording.remind_of_lost(&mut self.core);
                 self.arm_alone(track);
             }
             Some(TrackKind::Audio) => {

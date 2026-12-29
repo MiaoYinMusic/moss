@@ -120,8 +120,8 @@ pub(crate) struct Recording {
     input_is_fed: bool,
     /// Why there is none, as the user was told.
     input_problem: Option<String>,
-    /// Unplugged while it was needed. It is opened again when it comes back, but a
-    /// selection change must never open a replacement microphone.
+    /// Unplugged while it was needed. It is opened again when it comes back. Arming, monitoring
+    /// and recording never take another one for it. That is a choice for the settings.
     lost: Option<Lost>,
     is_testing: bool,
     talking: Option<Talking>,
@@ -1272,6 +1272,9 @@ impl Recording {
         } else if let Some(input) = &mut self.input {
             correct(input, &core.preferences);
         }
+        if old.input != core.preferences.input {
+            self.lost = None;
+        }
         if old.default_input != core.preferences.default_input {
             self.levels
                 .get_mut()
@@ -1405,6 +1408,13 @@ impl Recording {
         let input = open_input(core)?;
         self.use_input(core, input);
         Ok(())
+    }
+
+    /// Before somebody arms or monitors a track. The first notice may be long gone.
+    fn remind_of_lost(&mut self, core: &mut Core) {
+        if self.lost.is_some() && !self.is_recording_audio() && !self.bring_back(core, find_input) {
+            core.notice(DISCONNECTED);
+        }
     }
 
     fn needs_input(&self, core: &Core) -> bool {
