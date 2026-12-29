@@ -68,7 +68,9 @@ const fn oscillator(id: u16, is_on: bool) -> [Parameter; 16] {
     [
         switch(id, "On", is_on),
         list(id + 1, "Table", &tables::NAMES, 128, 0.),
-        percent(id + 2, "Position", 0.),
+        // A new one plays a saw, so all that shapes it is heard at once. Osc B stays a sine,
+        // which is what FM is mostly made with.
+        percent(id + 2, "Position", if id == 4100 { 200. / 3. } else { 0. }),
         list(id + 3, "Warp", &Warp::NAMES, 16, 0.),
         signed(id + 4, "Warp Amount"),
         linear(id + 5, "Octave", Factor, -4., 4., 0.),

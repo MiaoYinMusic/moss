@@ -62,7 +62,9 @@ impl Player {
     }
 
     fn new(knobs: Knobs) -> Self {
-        let (synth, _) = create(Instrument::WaveSynth, RATE as f64, knobs, vec![]);
+        // Osc A plays a sine, as in `Player::new`.
+        let knobs = [&[(4102, 0.)], knobs].concat();
+        let (synth, _) = create(Instrument::WaveSynth, RATE as f64, &knobs, vec![]);
         Self::of(synth)
     }
 
