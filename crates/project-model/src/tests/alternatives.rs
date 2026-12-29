@@ -1398,7 +1398,7 @@ fn all_songs_are_read_at_once_while_the_project_is_open() {
 /// The settings of plug-ins and rides of faders come at the last moment.
 #[test]
 fn what_is_done_after_the_other_one_was_read_is_kept() {
-    let scratch = Scratch::new("alternative-late");
+    let scratch = Scratch::new("alternative-read-late");
     let mut e = create(&scratch.project(), 0);
     let track = plain_track(&mut e);
     let slow = e.new_alternative("Slow").unwrap();
@@ -1461,6 +1461,21 @@ fn a_closed_alternative_needs_its_recordings_and_the_settings_of_its_plugins() {
     assert_eq!(e.files_elsewhere(), needed);
     e.delete_alternative(slow).unwrap();
     assert_eq!(e.files_elsewhere(), needed, "it can come back");
+}
+
+/// A shared song asks for the name of each file that arrives, on the thread of the window.
+#[test]
+fn the_name_of_a_file_does_not_need_the_other_alternatives() {
+    let scratch = Scratch::new("alternative-names");
+    let mut e = create(&scratch.project(), 0);
+    let track = e.audio_track();
+    let clip = e.add_recording(track, two_bars(1), 0, 0, "Verse").unwrap();
+    e.new_alternative("Slow").unwrap();
+    e.open_alternative(ChangeId::MAIN).unwrap();
+    e.delete_clips(&[clip]).unwrap();
+    let rows = e.named_audio_files();
+    assert_eq!((rows[0].name.as_str(), rows[0].uses()), ("Verse", 0));
+    assert!(e.alternatives.files.borrow().is_none(), "it has read them");
 }
 
 /// Anna moves a region to an empty track, and Ben's instrument goes on playing it, also when his

@@ -558,6 +558,14 @@ call.hear = false",
         assert!(settings.software_monitoring && settings.auto_input_monitoring);
     }
 
+    /// Where a test can put its settings.
+    fn no_folder() -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("moss-settings-{}", unique_suffix()));
+        // An earlier process with the same number may have left one behind.
+        let _ = fs::remove_dir_all(&path);
+        path
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn a_saved_name_for_the_default_is_the_system_setting() {
@@ -576,7 +584,7 @@ call.hear = false",
 
     #[test]
     fn round_trip_keeps_unknown_keys_and_device_names() {
-        let dir = std::env::temp_dir().join(format!("moss-settings-{}", unique_suffix()));
+        let dir = no_folder();
         let (mut settings, warning) = Settings::load(&dir).unwrap();
         assert_eq!(warning, None);
         assert_eq!(settings.audio.buffer_frames, 128);
@@ -649,7 +657,7 @@ call.hear = false",
 
     #[test]
     fn the_language_is_kept_also_if_only_another_moss_knows_it() {
-        let dir = std::env::temp_dir().join(format!("moss-settings-{}", unique_suffix()));
+        let dir = no_folder();
         assert_eq!(language(&dir), None);
         let old = include_str!("../../../project-session/tests/fixtures/0.2.1/settings.txt");
         assert_eq!(Settings::parse(old).unwrap().language, None);
@@ -671,7 +679,7 @@ call.hear = false",
 
     #[test]
     fn damaged_file_is_preserved_and_replaced_once() {
-        let dir = std::env::temp_dir().join(format!("moss-settings-{}", unique_suffix()));
+        let dir = no_folder();
         fs::create_dir(&dir).unwrap();
         fs::write(dir.join(FILE), b"\xff\x00").unwrap();
         let (settings, message) = Settings::load(&dir).unwrap();

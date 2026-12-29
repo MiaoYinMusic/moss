@@ -589,6 +589,23 @@ impl Slots {
             .any(|l| l.running().is_some_and(|r| r.parameters.is_setting()))
     }
 
+    /// What is missing until [`is_saved`](Self::is_saved): knobs that wait for their turn, knobs
+    /// that the plug-ins are turning, and answers with settings. A smaller one is progress.
+    pub fn unsaved(&self) -> [usize; 3] {
+        let mut left = [0; 3];
+        for live in &self.live {
+            let knobs = live.running().map(|it| it.parameters.left());
+            let [rest, setting] = knobs.unwrap_or_default();
+            let is_due = live.owes_first();
+            let steps = live.keeper().map(|it| it.steps_left(is_due));
+            let more = [rest, setting, steps.unwrap_or_default()];
+            left.iter_mut()
+                .zip(more)
+                .for_each(|(all, more)| *all += more);
+        }
+        left
+    }
+
     /// Whether every plugin plays with the settings of the project, or never will.
     pub fn is_settled(&self) -> bool {
         self.knows_all() && self.live.iter().all(Live::is_settled)

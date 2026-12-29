@@ -32,14 +32,13 @@ fn lead_time(client: &Client) -> i64 {
     if !client.is_remote() {
         return AHEAD;
     }
-    // Before the first clean ping, allow for a 400 ms internet round trip.
     // Leave some time for a listener with a longer route than the leader.
-    (2 * client.rtt_us().unwrap_or(400_000) + 100_000).clamp(400_000, 2_000_000)
+    (2 * client.answer_time_us() + 100_000).clamp(400_000, 2_000_000)
 }
 
 type Cycle = Option<(Ticks, Ticks)>;
 
-/// Who records is out of the room until the recording ends.
+/// Who records is out of the room until the recording ends. See [`super::Sharing::come_back`].
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum AfterRecording {
     #[default]
@@ -95,6 +94,17 @@ impl SharedPlayback {
         self.command.is_some_and(|it| it.playing) && !self.is_in_step
     }
 
+    /// Whether somebody plays in the room. The command stays on the server when everybody
+    /// who played is gone. Whether somebody plays is only known a moment after it.
+    /// The server also repeats it to who has just connected, so the time when it was
+    /// given counts.
+    pub fn plays(&self, client: &Client, others: bool) -> bool {
+        self.command.is_some_and(|it| {
+            let age = client.server_time_us().saturating_sub(it.server_time_us);
+            it.playing && (others || age < 1_000_000)
+        })
+    }
+
     /// Who has given the last command.
     pub fn leader(&self) -> Option<PersonId> {
         let command = self.command.as_ref()?;
@@ -121,16 +131,8 @@ impl SharedPlayback {
         }
         self.is_following = true;
         let Some(client) = client else { return };
-        // The command stays on the server when everybody who played is gone. Whether
-        // somebody plays is only known a moment after it.
-        // The server also repeats it to who has just connected, so the time when it was
-        // given counts.
-        let now = client.server_time_us();
-        let plays = |it: Command| {
-            it.playing && (others || now.saturating_sub(it.server_time_us) < 1_000_000)
-        };
-        if self.command.is_some_and(plays) {
-            self.obey(core, now, None);
+        if self.plays(client, others) {
+            self.obey(core, client.server_time_us(), None);
         } else if core.transport.playing {
             self.go_on(core, client);
         }

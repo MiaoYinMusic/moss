@@ -35,7 +35,7 @@ pub struct RangeDrag {
     pub strip: Strip,
     part: RangePart,
     pressed: Point<Pixels>,
-    moving: bool,
+    pub moving: bool,
     /// The range as it would be after a release. If it is empty, the old one
     /// stays.
     pub shown: Locators,

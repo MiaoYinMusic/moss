@@ -363,6 +363,26 @@ impl PluginStateSaver {
         self.hurry.is_none()
     }
 
+    /// How far it is from [`is_settled`](Self::is_settled), and from having the first settings
+    /// if those are due. Each answer brings it closer.
+    pub fn steps_left(&self, first_is_due: bool) -> usize {
+        let first = match self.first {
+            First::Open if first_is_due => 2,
+            First::Writing(_) if first_is_due => 1,
+            _ => 0,
+        };
+        let next = match self.step {
+            _ if self.is_settled() => 0,
+            Step::Writing { .. } => 1,
+            Step::Asking {
+                before: Some(_), ..
+            } => 2,
+            Step::Asking { .. } | Step::Idle => 3,
+            Step::First(_) => 4,
+        };
+        first + next
+    }
+
     /// The settings have to go into another store than the one it has begun with.
     pub fn store_changed(&mut self) {
         if let First::Writing(_) = self.first {

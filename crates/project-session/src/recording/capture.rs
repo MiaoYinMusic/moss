@@ -3,6 +3,7 @@
 //! It begins anew at R, and with Autopunch it goes on during the recording. A capture afterwards
 //! makes one take of each stretch that the punch has left out.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, VecDeque};
 
 use moss_audio_engine::{Heard, NoteKind};
@@ -343,8 +344,18 @@ impl Capture {
         let Some((Punch { left, right }, entry, stopped)) = self.punch else {
             return Vec::new();
         };
-        let mut passes = vec![(self.starts_at.tick, f64::INFINITY)];
         let first = self.starts_at.pass;
+        // The log begins with what is played first. The punch has recorded since its entry, or
+        // since this pass has begun. The cycle can have moved since then.
+        let start = match first.cmp(&entry.0) {
+            Ordering::Less => self.starts_at.tick,
+            Ordering::Equal => entry.1,
+            Ordering::Greater => {
+                let start = self.first_cycle.map_or(0., |(start, _)| start as f64);
+                start.min(self.starts_at.tick)
+            }
+        };
+        let mut passes = vec![(start, f64::INFINITY)];
         let mut last = self.first_cycle;
         for looked in &self.log {
             let Entry::Looked { heard, cycle } = looked else {
@@ -374,7 +385,8 @@ impl Capture {
             } else {
                 to
             };
-            let has_room = (pass, from + SHORTEST as f64) <= to;
+            // Rounded as in `NoteTake::place`, so that both agree.
+            let has_room = (pass, from + SHORTEST as f64) <= (to.0, to.1.round());
             // So much before the range, also across the jump.
             let before = |by: f64| match i.checked_sub(1).filter(|_| from - start <= by) {
                 Some(last) => (pass - 1, passes[last].1 - (by - (from - start))),

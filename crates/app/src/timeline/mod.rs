@@ -385,7 +385,11 @@ impl Timeline {
                 project.clip(drag.id).is_none() || project.clip(drag.target()).is_none()
             }
             Gesture::Header(drag) => !drag.ordering() && project.track(drag.track).is_none(),
-            Gesture::Range(drag) => drag.strip == Strip::Punch && self.punch != previous_punch,
+            // A recording keeps the range that it began with, so the ruler shows that one.
+            Gesture::Range(drag) => {
+                drag.strip == Strip::Punch
+                    && (self.punch != previous_punch || drag.moving && transport.recording)
+            }
             Gesture::Box(drag) => !drag.is_in(project),
             Gesture::Chord(drag) => !drag.refresh(project),
             Gesture::Signature(drag) => !drag.is_in(project),

@@ -6,7 +6,7 @@ use moss_project_model::{PersonId, Project, Slot, SlotId, TrackId};
 
 use crate::session::job_edit;
 use crate::state::Core;
-use crate::{AgentEdit, Session, SessionError};
+use crate::{AgentEdit, PersonState, Session, SessionError};
 
 impl Session {
     /// Makes plug-ins of other people mine, in one step, with what has to change
@@ -58,9 +58,14 @@ impl Session {
                         ),
                     }));
                 }
-                if let Some(person) = (self.people().into_iter())
-                    .find(|person| person.id == owner && person.recording == Some(slot.track))
-                {
+                // In another alternative it is another recording.
+                let records_it = |person: &PersonState| {
+                    let recorded = [person.recording, person.also_recording];
+                    person.id == owner
+                        && person.alternative == Some(editor.alternative())
+                        && recorded.contains(&Some(slot.track))
+                };
+                if let Some(person) = self.people().into_iter().find(records_it) {
                     let track = project.track(slot.track).map_or("", |track| &track.name);
                     return Err(SessionError::Say(format!(
                         "{} is recording on “{track}”. Wait until the recording is finished.",

@@ -1946,6 +1946,7 @@ fn play_by_somebody_else_during_an_audition_leaves_the_performance_before_it_alo
     local.audition_take(clip, id, None, true).unwrap();
     tap(&mut local, 76);
     key(&mut local, 77, true);
+    let mut clock = moss_sharing::test_relay::Clock::start();
     remote.play_from(8 * BAR);
     support::wait_for_message([&mut local, &mut remote], "the room begins", |[a, _]| {
         a.transport().playing
@@ -1962,9 +1963,15 @@ fn play_by_somebody_else_during_an_audition_leaves_the_performance_before_it_alo
     let first = notes(&local);
     assert_eq!((first.len(), first[0].0), (1, 72));
     assert!((first[0].2 - end).abs() <= 1, "{first:?} ends at {end}");
-    until([&mut local, &mut remote], "the room plays", |[a, _]| {
-        a.playhead() > (8 * BAR) as f64
-    });
+    // That is 0.3 s after Play.
+    for _ in 0..40 {
+        clock.advance(TICK);
+        for rig in [&mut local, &mut remote] {
+            rig.let_pass(TICK);
+            rig.tick();
+        }
+    }
+    assert!(local.playhead() > (8 * BAR) as f64);
     key(&mut local, 77, false);
     nothing_to_capture(&mut local);
     let at = local.playhead().round() as Ticks;

@@ -72,7 +72,7 @@ When somebody chooses Together, idle collaborators join automatically, including
 
 You can choose Together at the same moment as your collaborator, or one after the other: a click on the half that is lit changes nothing, so you both end up together. Others join automatically only when someone chooses Together. If you choose Alone, you stay out until somebody chooses Together again.
 
-While you record, you always listen on your own. What you choose meanwhile counts after the recording, and choosing Together then brings nobody else in. If you stop while the others are already playing, you join them at the next start.
+While you record, you always listen on your own. What you choose meanwhile counts after the recording, and choosing Together then brings nobody else in. Ending a recording with R never starts the others. If they play, you join them. If they stand still, you play on alone, and nobody else hears it. Together stays lit meanwhile, and you are back in it as soon as you stop or somebody else plays. If you stop while the others are already playing, you join them at the next start.
 
 The faces in Together are the other people who are online. Those who play together are bright, and the others are dimmed. A green ring around some of them means that they play together without you. Three dots mean that nobody else is here yet. In a narrow window, a number can stand for the faces. People has the same two halves.
 
@@ -82,7 +82,7 @@ You can edit during playback. Move a region and hear it on the next pass.
 
 ## Calls
 
-Calls need a project shared through a server. A project shared with **This Mac only** has no call: neither copy of Moss joins one, and neither shows the microphone button. Put on headphones. Click the microphone to the left of Alone or choose File → Microphone On/Off in Call. A crossed-out gray microphone means off, green means on and yellow means still connecting. Calls have no key command. Use the buttons on the right of the control bar to open Project Audio, People, History or Messages. A dot marks unread messages.
+Calls need a project shared through a server. A project shared with **This Mac only** has no call: neither copy of Moss joins one, and neither shows the microphone button. Put on headphones. Click the microphone to the left of Alone or choose File → Microphone On/Off in Call. A crossed-out gray microphone means off, green means on and yellow means still connecting. Calls have no key command. On Linux, Moss has [no calls yet](../guide/linux.md). Use the buttons on the right of the control bar to open Project Audio, People, History or Messages. A dot marks unread messages.
 
 A green ring in People shows who is speaking. Adjust each person’s volume here or turn off Hear the call. Master volume leaves calls alone. Call audio stays out of recordings, meters and bounce files. Uploads and downloads give speech priority.
 

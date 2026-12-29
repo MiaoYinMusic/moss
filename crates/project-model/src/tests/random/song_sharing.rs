@@ -312,6 +312,8 @@ fn song(seed: u64, steps: usize) {
     eprintln!("song seed {seed}");
     let mut s = Session::empty(SplitMix64(seed), 3);
     let root = std::env::temp_dir().join(format!("moss-song-{}-{seed}", std::process::id()));
+    // An earlier process with the same number may have left one behind.
+    let _ = fs::remove_dir_all(&root);
     fs::create_dir(&root).unwrap();
     for (who, name) in NAMES.iter().take(3).enumerate() {
         let dir = root.join(name);

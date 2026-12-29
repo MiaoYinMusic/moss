@@ -38,6 +38,8 @@ pub struct People {
     history: Option<EntityId>,
     seen: u64,
     together: Option<Together>,
+    /// Where everybody is. The tracks area shows only those who are in the same alternative.
+    places: Vec<(PersonId, Option<ChangeId>)>,
     connection: String,
     target: ShareTarget,
     call: Option<CallState>,
@@ -47,7 +49,7 @@ pub struct People {
 }
 
 impl People {
-    /// Pass None for closed panels. Returns true when the bar needs redrawing.
+    /// Pass None for closed panels. Returns true when the bar or the tracks need redrawing.
     pub fn changed(
         &mut self,
         session: &Session,
@@ -103,10 +105,13 @@ impl People {
         }
         self.talking = talking;
 
+        let people = session.people();
+        let places = people.iter().map(|person| (person.id, person.alternative));
+        let places: Vec<_> = places.collect();
         let (mut data, mut share) = presence(
             session.project(),
             session.sharing(),
-            session.people(),
+            people,
             session.follow_state(),
             session.jobs(),
         );
@@ -125,10 +130,12 @@ impl People {
         data.together.clone_from(&together);
         let redraw = agents_changed
             || together != self.together
+            || places != self.places
             || self.connection != data.connection
             || self.call.as_ref() != call;
         if redraw {
             self.together = together;
+            self.places = places;
             self.connection.clone_from(&data.connection);
             self.call = call.cloned();
         }
@@ -641,8 +648,14 @@ pub(crate) fn in_a_call_through(
     anna.until("the invitation", |s| s.sharing().unsent == 0);
     let invite = anna.sharing().invite.clone().unwrap();
     ben.join(&invite);
+    // The call has a connection of its own, and can be faster than the project.
     until([&mut anna, &mut ben], "Ben sees Anna", |[_, ben]| {
-        ben.call().status == CallStatus::Ready && ben.call().callers.len() == 1
+        let callers = &ben.call().callers;
+        let is_there = |id| ben.people().iter().any(|p| p.id == id && p.is_online);
+        ben.call().status == CallStatus::Ready
+            && callers.len() == 1
+            && is_there(callers[0].person)
+            && ben.editor().name_of(callers[0].person) == "Anna"
     });
     [anna, ben]
 }
@@ -1155,6 +1168,8 @@ mod tests {
             colour: Some(0x123456),
             is_me: false,
             is_online: true,
+            alternative: Some(ChangeId::MAIN),
+            knows_only_main: false,
             selected_track: Some(keys),
             recording: Some(vocals),
             also_recording: None,

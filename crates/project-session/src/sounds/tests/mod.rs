@@ -25,6 +25,7 @@ struct Stage {
     rig: Rig,
     is_shared: bool,
     online: BTreeSet<PersonId>,
+    elsewhere: BTreeMap<PersonId, ChangeId>,
     needs: Vec<Need>,
 }
 
@@ -38,6 +39,7 @@ impl Stage {
             rig,
             is_shared: false,
             online: BTreeSet::new(),
+            elsewhere: BTreeMap::new(),
             needs: Vec::new(),
         }
     }
@@ -51,7 +53,8 @@ impl Stage {
             arrived,
             is_shared: self.is_shared,
             sharing: &session.sharing,
-            online: &self.online,
+            here: &self.online,
+            elsewhere: &self.elsewhere,
             is_recording: false,
         };
         let news = session.sounds.tick(&mut session.core, &around);
@@ -164,6 +167,43 @@ fn what_is_shared_is_rendered_after_a_rest() {
     let count = stage.versions(source);
     stage.rest(1_300);
     assert_eq!(stage.versions(source), count, "once is enough");
+}
+
+/// The first time that a song is shared, all of it has to be rendered. Only the first region
+/// waits until nobody has changed anything for a second.
+#[test]
+fn one_region_after_the_other_is_rendered_without_a_pause() {
+    let mut anna = Rig::new("Anna");
+    let (track, _) = anna.add_instrument("Organ");
+    for region in 0..9 {
+        let added = anna.edit(|editor| editor.add_midi_clip(track, region * BAR, BAR, ""));
+        let source = anna.project().clip(added.unwrap()).unwrap().source;
+        let note = NewNote {
+            hold: Default::default(),
+            start: 0,
+            length: TICKS_PER_QUARTER,
+            key: 50 + region as u8,
+            velocity: 100,
+        };
+        (anna.edit(|editor| editor.add_notes(source, &[note]))).unwrap();
+    }
+    anna.share().unwrap();
+    let rendered = |session: &Session| {
+        let project = session.project();
+        let versions = project.clips().map(|c| project.versions_of(c.source));
+        versions.map(Iterator::count).sum::<usize>()
+    };
+    anna.until("the first one is rendered", |s| rendered(s) > 0);
+    assert!(rendered(&anna) < 9);
+    anna.until("all are rendered", |s| {
+        let count = rendered(s);
+        // Whoever waits between two of them, does nothing in at least one tick.
+        assert!(
+            count == 9 || s.sounds.renders.is_rendering(),
+            "a pause after {count}"
+        );
+        count == 9
+    });
 }
 
 #[test]
@@ -1195,6 +1235,49 @@ fn the_file_from_before_a_knob_change_is_not_printed_while_the_new_one_is_on_its
 }
 
 #[test]
+fn it_says_in_which_alternative_the_owner_of_a_plugin_is() {
+    let mut stage = Stage::new();
+    let ben = ben(&mut stage);
+    let slow = stage.rig.new_alternative("Slow").unwrap();
+    stage.rig.open_alternative(ChangeId::MAIN).unwrap();
+    let (track, slot, _) = stage.add_song("Keys", 1);
+    (stage.rig.edit(|editor| editor.hand_over_slot(slot, ben))).unwrap();
+    stage.rig.plugins.uninstall(&instrument());
+    let mut whose = |alternative| {
+        stage.elsewhere = [(ben, alternative)].into();
+        stage.tick(&[]);
+        let why = stage.rig.why_not_heard(slot).unwrap();
+        why.split_once("comes from ").expect(&why).1.to_owned()
+    };
+    assert_eq!(whose(slow), "Ben, who is in “Slow” now.");
+    // His Moss has told where he is before the alternative itself has come.
+    let mut unknown = slow.to_bytes();
+    unknown[15] ^= 1;
+    let unknown = ChangeId::from_bytes(unknown);
+    assert_eq!(whose(unknown), "Ben, who is in another alternative now.");
+    assert_eq!(whose(ChangeId::MAIN), "Ben, who is in Main now.");
+
+    // A window that shows only Main has no “Slow” to look for.
+    stage.rig.core.only_main = true;
+    stage.elsewhere = [(ben, slow)].into();
+    stage.tick(&[]);
+    let why = stage.rig.why_not_heard(slot).unwrap();
+    assert!(
+        why.ends_with("Ben, who is working on something else now."),
+        "{why}"
+    );
+
+    // Nothing is on its way, so a bounce does not wait for it.
+    let place = (stage.rig)
+        .bounce_in_place(BounceSource::Tracks(vec![track]), Default::default())
+        .unwrap();
+    stage.until("the bounce", |s| s.bounce_jobs().next().is_none());
+    let result = stage.rig.take_finished_job(place).unwrap().unwrap();
+    let remarks = result.remarks.concat();
+    assert!(remarks.contains("the sound is missing here"), "{remarks}");
+}
+
+#[test]
 fn exports_name_the_track_without_an_instrument() {
     let mut stage = Stage::new();
     let (track, clip) = stage
@@ -1361,6 +1444,25 @@ fn a_copy_that_hangs_or_never_rests_does_not_keep_a_new_build_out() {
     assert_eq!(stage.rig.prepare_plugin_build(&[id], true), Ok(1));
     let (crashes, ..) = stage.rig.plugin_stats(id, ([2; 16], 2));
     assert_eq!(crashes, ["It did not respond."]);
+}
+
+#[test]
+fn closing_waits_for_plugins_that_get_on_and_not_for_ever() {
+    // How long it waits, in tenths of a second, if so much is missing after each of them.
+    let waits = |left: fn(usize) -> [usize; 3]| {
+        let start = Instant::now();
+        let at = |tenth: usize| start + Duration::from_millis(100 * tenth as u64);
+        let mut patience = Patience::new(left(0), start);
+        (1..1000).find(|&tenth| !patience.lasts(left(tenth), at(tenth)))
+    };
+    assert_eq!(waits(|_| [0, 1, 3]), Some(20), "it hangs");
+    assert_eq!(waits(|t| [0, 0, 2 + t % 2]), Some(20), "it is restless");
+    assert_eq!(
+        waits(|t| [1 - t.min(15) / 15, 0, 3]),
+        Some(35),
+        "one answer"
+    );
+    assert_eq!(waits(|t| [100 - t / 10, 0, 3]), Some(100), "many answers");
 }
 
 // ---- Linux and Windows, without decoder or plug-ins --------------------------------------------

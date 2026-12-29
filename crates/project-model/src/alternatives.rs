@@ -312,7 +312,7 @@ pub(crate) struct Alternatives {
     locked: Option<ChangeError>,
     /// The files of the closed ones, and what was open and how many changes were closed and
     /// alternatives there when they were looked up. See [`Editor::files_elsewhere`].
-    files: RefCell<Option<FilesOfClosed>>,
+    pub files: RefCell<Option<FilesOfClosed>>,
 }
 
 /// `None` for one that a newer Moss has edited: nobody can say what it needs.
@@ -834,9 +834,9 @@ impl Editor {
     }
 
     /// Those that other alternatives play, or may play.
-    pub(crate) fn add_uses_elsewhere(&self, files: &mut HashMap<FileHash, AudioFile>) {
+    pub(crate) fn add_uses_elsewhere(&self, files: &mut [AudioFile]) {
         let closed = self.files_of_closed();
-        for row in files.values_mut().filter(|row| row.uses() == 0) {
+        for row in files.iter_mut().filter(|row| row.uses() == 0) {
             for (id, needed) in closed.iter() {
                 if (needed.as_ref()).is_none_or(|needed| needed.contains(&row.file)) {
                     row.alternatives.push(*id);

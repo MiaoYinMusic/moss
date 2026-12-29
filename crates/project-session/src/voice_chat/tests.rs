@@ -36,6 +36,27 @@ fn is_off_because(rig: &mut Rig, reason: &str) {
     assert!(rig.tick().notices.is_empty(), "it says so once");
 }
 
+/// On a busy Mac that took most of a minute. The microphone was on, and nobody heard Anna.
+#[test]
+fn a_call_is_ready_only_when_macos_has_found_the_codec() {
+    static MACOS: Mutex<()> = Mutex::new(());
+    let is_busy = lock(&MACOS);
+    let mut rig = Rig::new("Anna");
+    rig.call.find_codec = FindCodec(|| drop(lock(&MACOS)));
+    rig.use_server(&TestServer::start());
+    rig.share().unwrap();
+    rig.until("the server has let her in", |s| {
+        let line = s.call.line.as_ref();
+        line.is_some_and(|line| line.shared.voice.state() == VoiceState::On)
+    });
+    rig.tick();
+    assert_eq!(rig.call().status, CallStatus::Connecting);
+    drop(is_busy);
+    rig.until("the call is there", |s| {
+        s.call().status == CallStatus::Ready
+    });
+}
+
 #[test]
 fn nobody_is_heard_after_a_sleep() {
     let (mut rig, _microphone) = talking();

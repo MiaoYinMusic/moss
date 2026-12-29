@@ -113,7 +113,15 @@ pub struct Profile {
     tls: RefCell<moss_sharing::TlsOptions>,
     plugin_favorites: FavoritesFile,
     /// Released by the system even if Moss crashes.
-    _lock: File,
+    lock: File,
+}
+
+impl Drop for Profile {
+    fn drop(&mut self) {
+        // To close the file is not enough: a program that is just being started has copies of
+        // all open files, and with them the lock, until it runs.
+        let _ = self.lock.unlock();
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -175,7 +183,7 @@ impl Profile {
             server_save_failed: Cell::new(false),
             data: RefCell::new(parsed.unwrap_or_else(Data::new)),
             plugin_favorites: FavoritesFile::open(folder),
-            _lock: lock,
+            lock,
         };
         if is_new {
             profile.save(&profile.data.borrow())?;
@@ -614,6 +622,17 @@ fn unused_name(folder: &Path) -> io::Result<PathBuf> {
 mod tests {
     use super::*;
     use crate::support::TempFolder;
+
+    /// It has copies of all open files, until it runs.
+    #[test]
+    fn a_closed_profile_can_be_opened_while_a_program_starts() {
+        let folder = TempFolder::new("profile");
+        let (profile, _) = Profile::open(folder.path()).unwrap();
+        let _copy = profile.lock.try_clone().unwrap();
+        drop(profile);
+        let again = Profile::open(folder.path());
+        assert_eq!(again.err().map(|error| error.to_string()), None);
+    }
 
     #[test]
     fn a_profile_remembers_who_works_here() {

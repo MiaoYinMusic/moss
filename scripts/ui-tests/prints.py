@@ -56,7 +56,7 @@ dry, _, _, db = bounce("dry.wav")
 assert db <= -90, "Bounces differ"
 
 print("1  Ben hears the effect that only Anna has")
-# The list can still be filling.
+anna.plugins()
 anna.do("click " + anna.slot(1, "effect-slot"), "type " + EFFECT,
         f'wait-for #plugin-choice "{EFFECT}" 30', "key enter")
 # The demo song calls her so. Moss stores the settings that a plug-in has started with.
