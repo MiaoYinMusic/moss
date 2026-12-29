@@ -3,11 +3,13 @@
 
 use super::{super::step::Ramp, Effect, Moment, swing::Swing};
 use moss_audio_engine::Transport;
-use moss_sound_kit::{octaves, sine};
+use moss_sound_kit::{log2, octaves, sine};
 
 pub struct Phaser {
     rate: f64,
     swing: Swing,
+    /// In Hertz.
+    center: f64,
     /// What a filter lets through at once, which says where it turns. One for each side.
     through: [Ramp; 2],
     feedback: Ramp,
@@ -20,6 +22,7 @@ impl Phaser {
         Self {
             rate,
             swing: Swing::new(rate),
+            center: 0.,
             through: Default::default(),
             feedback: Ramp::default(),
             level: Ramp::default(),
@@ -40,8 +43,14 @@ impl Effect for Phaser {
         // 100 % are two octaves up and down.
         let depth = now.knobs.of(6203) * 0.02;
         let center = now.knobs.of(6204);
+        // It glides as the other knobs do, but in octaves. A jump would be loud.
+        self.center = if is_silent {
+            center
+        } else {
+            self.center * octaves(0.125 * log2(center / self.center))
+        };
         let through = self.swing.at(0).map(|swing| {
-            let hz = (center * octaves(depth * swing)).min(0.45 * self.rate);
+            let hz = (self.center * octaves(depth * swing)).min(0.45 * self.rate);
             let half = 0.5 * hz / self.rate;
             let tangent = sine(half) / sine(half + 0.25);
             ((tangent - 1.) / (tangent + 1.)) as f32

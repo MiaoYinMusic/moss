@@ -9,7 +9,7 @@ mod phaser;
 mod swing;
 
 use super::{
-    parameters::Values,
+    parameters::{Values, number},
     step::{FRAMES, Ramp},
 };
 use chorus::Chorus;
@@ -50,6 +50,10 @@ trait Effect: Send {
 
 const COUNT: usize = 7;
 
+/// The knobs whose jump would be heard as a click, louder than one of an oscillator's Level. The
+/// effects from the mixer glide by themselves, and a Rate has no jump in it.
+const GLIDING: [u16; 10] = [6003, 6004, 6005, 6104, 6105, 6205, 6206, 6309, 6408, 6607];
+
 pub struct Effects {
     /// By their ids.
     links: [Link; COUNT],
@@ -57,6 +61,9 @@ pub struct Effects {
     order: [usize; COUNT],
     /// What the knobs Place said when this became the order.
     places: [f64; COUNT],
+    /// Those of the whole synth, but the [`GLIDING`] ones of an effect that is heard go an eighth
+    /// of their way in each step.
+    knobs: Values,
     /// So many steps are 10 ms. In 5 ms the switch of an effect was heard 9 dB more.
     fade: u32,
     /// From the block in which this step began.
@@ -121,6 +128,7 @@ impl Effects {
             ],
             order: std::array::from_fn(|i| i),
             places: [0.; COUNT],
+            knobs: Values([0.; _]),
             fade: (0.01 * rate / FRAMES as f64).ceil() as u32,
             transport: None,
         }
@@ -131,7 +139,17 @@ impl Effects {
         // At the very beginning there is nothing that could click.
         let is_new = self.transport.replace(*transport).is_none();
         let song = (transport.playing).then_some(transport.position_samples + offset);
-        let now = Moment { knobs, song };
+        let before = std::mem::replace(&mut self.knobs, Values(knobs.0));
+        for id in GLIDING {
+            if self.links[usize::from(id - 6000) / 100].there > 0 {
+                let (knob, before) = (&mut self.knobs.0[number(id)], before.of(id));
+                *knob = before + 0.125 * (*knob - before);
+            }
+        }
+        let now = Moment {
+            knobs: &self.knobs,
+            song,
+        };
         let mut order: [usize; COUNT] = std::array::from_fn(|i| i);
         let places = self.links.each_ref().map(|link| knobs.of(link.id + 1));
         order.sort_unstable_by(|a, b| places[*a].total_cmp(&places[*b]).then(a.cmp(b)));
