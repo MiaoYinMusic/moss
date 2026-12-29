@@ -51,7 +51,7 @@ const TEXTS: [&str; 4] = ["error", LABEL, "reason", "why"];
 /// A value with one of these names comes from Moss as well and always has an entry in the context
 /// of its name. Where something else stands, it is another message: “It {how}.” is not “It
 /// changes when you quit.”
-const CLOSED: [&str; 11] = [
+const CLOSED: [&str; 12] = [
     "advice",
     "apart",
     "because",
@@ -60,6 +60,7 @@ const CLOSED: [&str; 11] = [
     "gap",
     "how",
     "items",
+    "kind",
     "lost",
     "moved",
     "place",
@@ -1601,6 +1602,23 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             ),
         ] {
             assert_eq!(table.say("", english), expected);
+        }
+    }
+
+    /// “{kind} “{name}”” fits them as well, and nobody has translated a kind “The chord”.
+    #[test]
+    fn a_thing_with_a_name_is_in_chinese_at_the_beginning_too() {
+        let chinese = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
+        let table = Table::new(*chinese);
+        for (thing, expected) in [
+            ("The chord “Am”", "和弦“Am”"),
+            ("The plug-in “Kit”", "插件“Kit”"),
+            ("The send to “Kit”", "到“Kit”的发送"),
+            ("The track “Kit”", "轨道“Kit”"),
+        ] {
+            let english = format!("{thing} is damaged. Restore it from a good copy.");
+            let expected = format!("{expected}已损坏。请从完好的副本恢复。");
+            assert_eq!(table.say("", &english), expected);
         }
     }
 
