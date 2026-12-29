@@ -2550,7 +2550,7 @@ fn audio_that_cannot_be_read_here_is_neither_damaged_nor_pending() {
     let rows = list["items"].as_array().unwrap();
     assert_eq!(rows.len(), 2, "{list}");
     for row in rows {
-        // The file that is not used is read only for this.
+        // One of them is in no region, and nothing has tried to read it.
         let add = json!([{"do":"add_audio","recording":row["recording"],"at":"9"}]);
         let error = perform(&mut desk, &mut rig, &request(add)).unwrap_err();
         assert!(is_the_reason(&error.text), "{error}");

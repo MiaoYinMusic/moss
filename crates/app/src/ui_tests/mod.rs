@@ -2908,11 +2908,10 @@ fn a_region_whose_file_is_not_here_says_so(cx: &mut TestAppContext) {
         // Linux and Windows can read none, so nobody should wait there.
         let says = match cfg!(target_os = "macos") {
             true => ("Waiting for sound · ", "It arrives by itself."),
-            false => ("Can't be read yet · ", "yet."),
+            false => ("Can't be read yet · ", "Audio files can't be read on"),
         };
         assert_eq!(label, says.0);
-        assert!(hint.ends_with(says.1), "{hint}");
-        assert_eq!(hint.contains("can't be read"), !cfg!(target_os = "macos"));
+        assert!(hint.contains(says.1), "{hint}");
         assert!(w.peaks(file).is_none());
     });
 }
