@@ -373,7 +373,7 @@ fn what_is_so(together: &Together) -> Div {
 /// The two halves as they are now. They are a picture, and the control is just above.
 fn what_they_mean(together: &Together) -> Div {
     let half = |on: bool| {
-        let color = together.light(on);
+        let color = together.color(on);
         let half = div()
             .flex_1()
             .flex()

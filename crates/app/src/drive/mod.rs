@@ -341,6 +341,8 @@ fn open(script: Script, args: Args, mut parts: Parts, notice: Option<String>, cx
         marks::never_translated("Offline");
         cx.set_global(Hidden);
     }
+    cx.set_global(widgets::Still);
+    cx.set_reduce_motion(true);
     // While this is there, no plugins are looked for that the script has not named.
     cx.set_global(script);
     cx.set_global(Answers::default());
