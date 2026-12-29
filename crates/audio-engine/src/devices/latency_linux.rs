@@ -1,5 +1,6 @@
 //! Device latency on Linux and Windows. Not read from PipeWire or WASAPI yet, so it is
-//! unknown. No output is known to be the computer's own speakers, and none is known not to be.
+//! unknown until an output plays (see [`Shared::heard_after`](super::output::Shared)). No output
+//! is known to be the computer's own speakers, and none is known not to be.
 
 use std::time::Duration;
 

@@ -336,8 +336,7 @@ fn muting_silences_the_speakers_but_not_the_meters() {
     assert!(meters.levels[0] > 0.1 && meters.load > 0.0);
 }
 
-/// Opens the real output, muted. Run it with
-/// Windows tells the latency of an output only once it plays.
+/// Only the Mac tells the latency of an output before it plays.
 #[test]
 fn the_latency_that_the_callback_measures_is_that_of_the_output() {
     let mut engine = Engine::offline(song(&[1]), 48_000.0);
@@ -349,6 +348,7 @@ fn the_latency_that_the_callback_measures_is_that_of_the_output() {
     }
 }
 
+/// Opens the real output, muted. Run it with
 /// `cargo test -p moss-audio-engine -- --ignored --nocapture real_output`.
 #[test]
 #[ignore = "needs a sound card"]
@@ -513,5 +513,26 @@ mod without_a_sink {
         let engine = start(None);
         let input = engine.open_input(None).unwrap();
         assert!(engine.feedback_risk(&input));
+    }
+
+    /// PipeWire says when a cycle begins, and how long the sound then takes to the device.
+    #[test]
+    fn the_way_to_the_device_counts() {
+        const WAY: u64 = 20_000_000;
+        let _host = test_host::install(&[MIC, SINK]);
+        let mut engine = start(None);
+        engine.play();
+        let start = crate::now_nanos();
+        for buffer in 0..4 {
+            test_host::play_a_buffer(start + nanos_of(256 * buffer, RATE), WAY);
+        }
+        drop(engine.poll());
+        assert_eq!(engine.output().latency, Duration::from_nanos(WAY));
+        let tick = |after: u64| {
+            let at = crate::host_time_from_nanos(start + after);
+            engine.heard_at(at).map_or(0.0, |heard| heard.tick)
+        };
+        assert_eq!(tick(WAY / 2), 0.0, "it is still on its way");
+        assert!(tick(WAY + 10_000_000) > 0.0);
     }
 }

@@ -36,8 +36,8 @@ pub(crate) struct Shared {
     pub underruns: AtomicU64,
     /// From the hardware timestamp of a frame until it is heard.
     pub latency_after_timestamp: AtomicU64,
-    /// From a callback until its first frame is heard, in nanoseconds. Only Windows tells it
-    /// here, and 0 means that it has not yet.
+    /// From a callback until its first frame is heard, in nanoseconds. Linux and Windows tell it
+    /// here, and 0 means that they have not yet.
     pub heard_after: AtomicU64,
     pub plugin_latency: AtomicU32,
     pub live_delay: AtomicU64,
@@ -180,18 +180,19 @@ pub(crate) fn open(
         move |output: &mut [f32], info: &OutputCallbackInfo| {
             let _guard = AudioThreadGuard::enter();
             // Despite its name, `callback` is when the first frame reaches the
-            // hardware. cpal's `playback` counts the buffer twice.
-            // On Windows it is the time of the call, and `playback` is right.
+            // hardware on a Mac. cpal's `playback` counts the buffer twice there.
+            // On Linux it is when the cycle begins, on Windows the time of the call, and
+            // `playback` is right on both.
             let timestamp = info.timestamp();
-            let at_hardware = match cfg!(windows) {
-                true => timestamp.playback,
-                false => timestamp.callback,
+            let at_hardware = match cfg!(target_os = "macos") {
+                true => timestamp.callback,
+                false => timestamp.playback,
             };
             let at_hardware = at_hardware.as_nanos() as u64;
             let now = now_nanos();
-            if cfg!(windows) {
-                let after = at_hardware.saturating_sub(now);
-                on_audio.heard_after.store(after, Relaxed);
+            if !cfg!(target_os = "macos") {
+                let after = timestamp.playback.duration_since(timestamp.callback);
+                on_audio.heard_after.store(after.as_nanos() as u64, Relaxed);
             }
             // What is left as it is, is silent.
             renderer.borrow(|renderer| match &mut converter {
