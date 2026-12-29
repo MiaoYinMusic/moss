@@ -1308,6 +1308,107 @@ fn a_disk_that_is_well_again_is_soon_asked_for_edits() {
     }
 }
 
+/// While the disk writes, the window waits with the next edit. So a slow one gets more rest.
+#[test]
+fn a_slow_disk_is_asked_less_often() {
+    let millis = Duration::from_millis;
+    for (takes, pause) in [(0, 250), (60, 600), (500, 1000)] {
+        let mut player = Player::new(What::Notes, How::Straight);
+        let (_server, _partner) = share(&mut player);
+        edit(&mut player, 9);
+        player.rig.tick();
+        player.rig.advance(millis(takes));
+        player.answer(true);
+        edit(&mut player, 10);
+        // The clock moves in steps of ten milliseconds.
+        player.rig.advance(millis(pause - takes - 50));
+        player.rig.tick();
+        assert_eq!(player.disk.lengths().len(), 1, "{takes}");
+        player.rig.advance(millis(100));
+        player.rig.tick();
+        assert_eq!(player.disk.lengths().len(), 2, "{takes}");
+    }
+}
+
+/// Whether Moss has taken back an edit by itself.
+fn is_settled(rig: &Rig) -> bool {
+    let history = rig.editor().history();
+    history.iter().any(|entry| entry.is_take_back())
+}
+
+/// Both cut the same region, and neither knows of the other. The server has Carla’s cut first,
+/// so Moss here makes the other one again with the next tick. The disk has both cuts.
+fn cross(player: &mut Player, carla: &mut Rig) {
+    let clip = player.rig.project().clips().next().unwrap().id;
+    let split = |rig: &mut Rig, at: Ticks| rig.edit(|e| e.split_clips(&[clip], at)).unwrap();
+    split(carla, 8 * BAR + BEAT);
+    std::thread::sleep(Duration::from_millis(2));
+    split(&mut player.rig, 8 * BAR + 2 * BEAT);
+    let has_all = |rig: &Rig| rig.editor().unsent().next().is_none();
+    wait_for_message([carla], "the server has hers", |[carla]| has_all(carla));
+    player.rig.tick();
+    player.answer(true);
+    wait_for_message([carla], "both know both", |[carla]| {
+        let session = &mut *player.rig;
+        session.sharing.receive(&mut session.core);
+        has_all(&player.rig) && carla.editor().seen() == player.rig.editor().seen()
+    });
+    assert!(!is_settled(&player.rig));
+    player.rig.advance(Duration::from_millis(300));
+}
+
+/// The next start knows nothing of it, and neither do the others.
+#[test]
+fn crossed_edits_end_in_the_same_song_after_a_cut() {
+    let mut player = Player::new(What::Notes, How::Straight);
+    let (server, mut carla) = share(&mut player);
+    cross(&mut player, &mut carla);
+    let before = music(carla.project());
+    player.rig.tick();
+    let song = music(player.rig.project());
+    assert!(is_settled(&player.rig));
+    assert_ne!(song, before);
+    stays(&mut player, &mut carla, &before);
+    let mut next = left_by_a_cut(&player.rig, confirmed(&player.rig));
+    // A computer without power says nothing more.
+    player.rig.sharing.close(None);
+    drop(player);
+    next.use_server(&server);
+    next.open();
+    wait_for_message([&mut next, &mut carla], "both have it", |rigs| {
+        rigs.iter().all(|rig| music(rig.project()) == song)
+    });
+    assert!(is_settled(&carla));
+}
+
+/// What Moss has settled is in the song, but a full disk does not take it. Then a flush says
+/// nothing about it.
+#[test]
+fn a_flush_does_not_confirm_what_a_full_disk_has_refused() {
+    let mut player = Player::new(What::Notes, How::Straight);
+    let (_server, mut carla) = share(&mut player);
+    cross(&mut player, &mut carla);
+    let before = music(carla.project());
+    player.rig.core.editor.folder_mut().unwrap().break_log();
+    player.rig.tick();
+    assert!(is_settled(&player.rig) && !player.rig.editor().is_written());
+    player.disk.let_go();
+    player.until("nobody asks", |s| !s.recording.copies.is_flushing());
+
+    // There is room again, but the disk does not answer.
+    player.rig.core.editor.folder_mut().unwrap().mend_log();
+    let disk = Held::by(&mut player.rig);
+    player.rig.advance(Duration::from_millis(300));
+    let track = player.rig.project().tracks_in_order()[0].id;
+    player.rig.edit(|e| e.rename_track(track, "Organ")).unwrap();
+    assert!(player.rig.editor().is_written());
+    stays(&mut player, &mut carla, &before);
+    assert!(!is_settled(&carla));
+    disk.answer(true);
+    let song = music(player.rig.project());
+    send_to(&mut player, &mut carla, &song);
+}
+
 /// The Share window, agents and whoever leaves ask for this number.
 #[test]
 fn an_edit_that_waits_for_the_disk_is_not_sent() {
@@ -1450,6 +1551,21 @@ fn the_last_edits_are_on_the_disk_before_the_others_get_them() {
         assert_eq!(music(next.project()), song);
         assert_eq!(next.project().slots(track)[0].state, settings(&partner));
         drop(server);
+    }
+}
+
+/// What the disk has refused in the old song says nothing about the copy.
+#[test]
+fn a_copy_says_again_that_the_disk_refuses_a_take() {
+    let mut player = Player::new(What::Notes, How::Straight);
+    for nth in 1..=2 {
+        player.record();
+        player.stop();
+        player.answer(false);
+        assert_eq!(told(&player.rig), vec![REFUSED; nth]);
+        player.disk.answer(false);
+        let copy = player.rig.folder().join(format!("Copy {nth}.moss"));
+        player.rig.save_as(&copy).unwrap();
     }
 }
 

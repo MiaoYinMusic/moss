@@ -1315,7 +1315,8 @@ impl Sharing {
     /// file, but whoever is there can be sending it: all upload what they have, the small files
     /// first.
     pub fn missing_files(&self, core: &Core) -> MissingFiles {
-        let is_alone = self.is_connected() && self.people.nobody_else_is_online();
+        // Without a connection, nobody knows.
+        let is_alone = self.people.nobody_else_is_online();
         let missing = self.missing_in_all(core).into_iter();
         let (nobody, coming) = missing.partition(|file| is_alone && self.files.is_absent(*file));
         MissingFiles {

@@ -882,15 +882,15 @@ impl ProjectFolder {
         self.append_record(kind, contents).unwrap();
     }
 
-    /// Makes all writes to the log fail, as on a full disk.
-    #[cfg(test)]
-    pub(crate) fn break_log(&mut self) {
+    /// Makes all writes to the log fail, as on a full disk. For tests.
+    #[doc(hidden)]
+    pub fn break_log(&mut self) {
         self.log = File::open(self.path.join(LOG)).unwrap();
     }
 
     /// The disk has room again.
-    #[cfg(test)]
-    pub(crate) fn mend_log(&mut self) {
+    #[doc(hidden)]
+    pub fn mend_log(&mut self) {
         let mut options = File::options();
         let log = options.read(true).write(true).open(self.path.join(LOG));
         self.log = log.unwrap();

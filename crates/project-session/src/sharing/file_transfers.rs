@@ -1498,6 +1498,15 @@ mod tests {
             assert!(!files.history.contains_key(&file));
             assert_eq!(files.take_errors(), Some(vec![]));
             assert_eq!(files.jobs()[0].kind, JobKind::Sending);
+            assert_eq!(files.received(), None);
+            let progress = Event::FileProgress {
+                hash: [4; 32],
+                done: 25,
+                total: 100,
+                uploading: false,
+            };
+            files.handle(&mut rig.core, progress);
+            assert_eq!(files.received(), Some(0.25));
         }
     }
 

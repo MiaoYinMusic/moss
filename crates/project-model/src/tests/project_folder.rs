@@ -788,7 +788,16 @@ fn the_copy_has_its_title_on_the_disk() {
         .write(true)
         .open(copy.join("changes.log"));
     log.unwrap().set_len(confirmed.max(8)).unwrap();
-    assert_eq!(open(&copy).project().name(), "Copy");
+    let mut copy = open(&copy);
+    assert_eq!(copy.project().name(), "Copy");
+    // One that has the name already gets it only once.
+    let count = copy.history().len();
+    let folder = scratch.0.join("Other");
+    fs::create_dir(&folder).unwrap();
+    copy.save_as(&folder.join("Copy.moss")).unwrap();
+    assert_eq!(copy.history().len(), count);
+    copy.save_as(&folder.join("Another.moss")).unwrap();
+    assert_eq!(copy.history().len(), count + 1);
 }
 
 #[test]
