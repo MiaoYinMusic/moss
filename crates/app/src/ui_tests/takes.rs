@@ -283,6 +283,11 @@ fn a_recording_counts_only_the_takes_it_will_join(cx: &mut TestAppContext) {
                         first_frame: 0,
                         frames: 96_000,
                     }),
+                    passes: match pass {
+                        0 => vec![(start, start + BEAT)],
+                        _ => vec![(start, start + BAR), (start, start + BEAT)],
+                    },
+                    complete_until: None,
                 });
                 let [name, before] = recording_names(w, &w.recording()[0]);
                 assert_eq!(name, names[pass as usize]);
@@ -290,6 +295,156 @@ fn a_recording_counts_only_the_takes_it_will_join(cx: &mut TestAppContext) {
             }
         }
     });
+}
+
+/// Whenever somebody presses Stop, the region keeps the name that it had while it was red.
+#[gpui::test]
+fn the_red_region_has_the_name_of_the_finished_take(cx: &mut TestAppContext) {
+    use crate::timeline::paint::recording_names;
+    use moss_project_model::{Editor, Loop};
+    use moss_project_session::RecordingPreview;
+
+    let mut r = Rig::new(cx);
+    let track = r.clip(DRUMS).0;
+    let mut bar_one = r.project(|p| p.end()) + BAR;
+    type Change = fn(&mut Editor, ClipId);
+    let ways: [(&str, Change); 5] = [
+        ("plain", |_, _| {}),
+        ("looped", |e, id| {
+            let end = e.project().clip(id).unwrap().start + 8 * BAR;
+            e.loop_clips(&[id], Loop::Until(end)).unwrap();
+        }),
+        ("reversed", |e, id| {
+            e.set_region_reverse(&[id], true).unwrap()
+        }),
+        ("stretched", |e, id| {
+            e.set_region_stretch(&[id], 120.).unwrap()
+        }),
+        ("louder", |e, id| e.set_clip_gain(&[id], 3.).unwrap()),
+    ];
+    // In quarters of a bar. The region lies over the bars three and four.
+    let recordings: [&[(Ticks, Ticks)]; 5] = [
+        &[(0, 9)],
+        &[(0, 14)],
+        &[(12, 16)],
+        &[(8, 24)],
+        // From the front into a cycle behind it.
+        &[(8, 24), (16, 24), (16, 22)],
+    ];
+    let mut wrong = Vec::new();
+    for (way, change) in ways {
+        for quarters in recordings {
+            let place = (bar_one + 2 * BAR, bar_one + 4 * BAR);
+            let region = regions_at(&mut r, track, &[place])[0];
+            let passes: Vec<_> = (quarters.iter())
+                .map(|(start, end)| (bar_one + start * BEAT, bar_one + end * BEAT))
+                .collect();
+            let &(start, end) = passes.last().unwrap();
+            let takes = passes
+                .iter()
+                .enumerate()
+                .map(|(pass, &(start, end))| NewTake {
+                    start,
+                    end,
+                    frame: pass as f64 * 480_000.0,
+                });
+            let new = NewTakes {
+                file: FileHash([78; 32]),
+                frames: 40 * 48_000,
+                bpm: r.project(Project::bpm),
+                takes: takes.collect(),
+            };
+            let (shown, made) = r.document.update(r.cx, |w, cx| {
+                w.edit(cx, |e| {
+                    change(e, region);
+                    Ok::<_, moss_project_model::EditError>(())
+                })
+                .unwrap();
+                let preview = RecordingPreview {
+                    track,
+                    start,
+                    end,
+                    notes: vec![],
+                    peaks: None,
+                    first_frame: 0,
+                    frames: 24_000,
+                    pass: passes.len() as u32 - 1,
+                    makes_takes: true,
+                    new_region: false,
+                    previous: None,
+                    passes,
+                    complete_until: None,
+                };
+                let [shown, _] = recording_names(w, &preview);
+                (
+                    shown,
+                    w.edit(cx, |e| e.record_takes(track, &new, "")).unwrap(),
+                )
+            });
+            let finished = r.project(|p| {
+                let mut folders = made
+                    .iter()
+                    .filter_map(|id| p.takes_of(p.clip(*id).unwrap()));
+                folders
+                    .next()
+                    .map(|it| it.takes.last().unwrap().name.clone())
+            });
+            let finished = finished.unwrap_or("Recording".into());
+            if shown != finished {
+                wrong.push(format!("{way}, {quarters:?}: {shown}, then {finished}"));
+            }
+            bar_one += 14 * BAR;
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+}
+
+/// A pass that has reached the end of the range stays there, whenever somebody presses Stop.
+#[gpui::test]
+fn the_red_region_of_a_punch_has_the_name_of_the_finished_take(cx: &mut TestAppContext) {
+    use crate::timeline::paint::recording_names;
+
+    let mut r = Rig::new(cx);
+    let track = r.clip(DRUMS).0;
+    let mut start = r.project(|p| p.end()) + BAR;
+    for (is_loop, expected) in [(false, ["Take 3", "Take 2"]), (true, ["Take 2", "Take 1"])] {
+        let punch = (start, start + 2 * BAR);
+        let late = (punch.1 - BAR / 2, punch.1 + 2 * BAR);
+        let region = regions_at(&mut r, track, &[late])[0];
+        r.document.update(r.cx, |w, cx| {
+            if is_loop {
+                let until = moss_project_model::Loop::Until(late.1 + 4 * BAR);
+                w.edit(cx, |e| e.loop_clips(&[region], until)).unwrap();
+            }
+            w.with_session(cx, |session| session.set_punch(Some(punch), true))
+                .unwrap();
+        });
+        let cycle = (start, start + 3 * BAR);
+        let (mut microphone, _) =
+            sing_round(&mut r, track, cycle, OverlappingAudio::TakeFolder, 1.8);
+        let names = |w: &Workspace| recording_names(w, &w.recording()[0]);
+        let shown = r.document.read_with(r.cx, |w, _| names(w));
+        assert_eq!(shown[0], "Recording", "in the first pass, loop: {is_loop}");
+        // Stop would throw away a second one that is shorter than a bar.
+        sing_until(&mut r, &mut microphone, |w| {
+            let recording = w.recording();
+            recording.first().is_some_and(|it| {
+                it.pass == 1 && it.previous.is_some() && it.end - it.start > BAR + BAR / 8
+            })
+        });
+        let shown = r.document.read_with(r.cx, |w, _| names(w));
+        r.press("space", false);
+        sing_until(&mut r, &mut microphone, |w| w.recording().is_empty());
+        assert_eq!(shown, expected, "in the second pass, loop: {is_loop}");
+        let selected = r.selected();
+        assert!(!selected.is_empty());
+        for clip in selected {
+            let folder = r.project(|p| p.takes_of(p.clip(clip).unwrap()).cloned());
+            let takes = folder.unwrap().takes;
+            assert_eq!(takes.last().unwrap().name, shown[0], "loop: {is_loop}");
+        }
+        start += 12 * BAR;
+    }
 }
 
 /// The number of a pass, and where the one before it is shown.
@@ -317,9 +472,12 @@ fn sing_round(
     let steps = ((1.0 + bars) * bar * 100.0) as usize;
     let shown = |r: &Rig| {
         r.document.read_with(r.cx, |w, _| {
-            let preview = &w.recording()[0];
-            let previous = preview.previous.map(|it| (it.start, it.end));
-            (preview.pass, previous)
+            // Before a punch there is nothing to show.
+            let recording = w.recording();
+            recording.first().map_or((0, None), |preview| {
+                let previous = preview.previous.map(|it| (it.start, it.end));
+                (preview.pass, previous)
+            })
         })
     };
     let mut passes = Vec::new();

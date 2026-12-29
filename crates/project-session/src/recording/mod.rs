@@ -1828,6 +1828,8 @@ fn preview_of_notes(core: &mut Core, take: &NoteTake, is_over: bool) -> Recordin
         makes_takes: take.makes_takes(),
         new_region: false,
         previous: None,
+        passes: Vec::new(),
+        complete_until: None,
     }
 }
 
@@ -1869,26 +1871,37 @@ fn preview_of_audio(take: &AudioTake, heard: Option<Heard>) -> RecordingPreview 
         makes_takes: true,
         new_region: facts.overlapping == OverlappingAudio::NewRegion,
         previous: None,
+        passes: Vec::new(),
+        complete_until: None,
     };
     let frames =
         |a, b| (facts.tempo.frames_between(a, b) * facts.rate / SAMPLE_RATE).round() as u64;
-    stretches.retain(|stretch| stretch.pass + 1 == pass);
-    preview.previous = stretches.pop().map(|stretch| {
-        // Also what is not in the file yet.
-        let end = facts.cycle.map_or(stretch.end, |(_, end)| end);
-        PreviousPass {
-            start: stretch.start,
-            end,
-            first_frame: stretch.frame.max(0.0).round() as u64,
-            frames: frames(stretch.start, end),
-        }
-    });
+    stretches.retain(|stretch| stretch.pass <= pass);
     // The file is a moment behind what is heard, also when the cycle jumps.
+    let edges = [facts.cycle.map(|it| it.1), facts.punch.map(|it| it.right)];
+    let last = stretches.last_mut().map(|last| {
+        last.end = match last.pass < pass {
+            true => edges.into_iter().flatten().min().unwrap_or(last.end),
+            false => end.max(last.start),
+        };
+        *last
+    });
+    let previous = stretches.iter().rfind(|stretch| stretch.pass + 1 == pass);
+    preview.previous = previous.map(|stretch| PreviousPass {
+        start: stretch.start,
+        end: stretch.end,
+        first_frame: stretch.frame.max(0.0).round() as u64,
+        frames: frames(stretch.start, stretch.end),
+    });
+    preview.complete_until = facts.complete_until(stretches.iter().map(|it| (it, it.end)));
+    preview.passes = stretches.iter().map(|it| (it.start, it.end)).collect();
     if let Some(last) = last.filter(|last| last.pass == pass) {
         preview.start = last.start;
-        preview.end = end.max(last.start);
+        preview.end = last.end;
         preview.first_frame = last.frame.max(0.0).round() as u64;
-        preview.frames = frames(preview.start, preview.end);
+        preview.frames = frames(last.start, last.end);
+    } else {
+        preview.passes.push((start, end));
     }
     preview
 }

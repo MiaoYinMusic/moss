@@ -193,6 +193,18 @@ impl Facts {
             })
     }
 
+    /// How far the passes through a punch range go that nobody has stopped, from the parts of the
+    /// file and where each one ends in the song. The pass that goes on furthest can be stopped
+    /// although an earlier one is complete.
+    pub fn complete_until<'a>(
+        &self,
+        parts: impl Iterator<Item = (&'a Stretch, Ticks)>,
+    ) -> Option<Ticks> {
+        self.punch?;
+        let complete = parts.filter(|(stretch, _)| self.is_complete(stretch));
+        complete.map(|(_, end)| end).max()
+    }
+
     /// Leaves out the last pass if it is so short that it was only played until
     /// somebody pressed stop.
     pub fn without_remains(&self, mut stretches: Vec<Stretch>, bars: &Bars) -> Vec<Stretch> {

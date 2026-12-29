@@ -199,8 +199,7 @@ crates/app/src/timeline/global_tracks/sections_and_markers.rs "Chorus"
 crates/app/src/timeline/global_tracks/sections_and_markers.rs "Intro"
 crates/app/src/timeline/global_tracks/sections_and_markers.rs "Outro"
 crates/app/src/timeline/global_tracks/sections_and_markers.rs "Verse"
-crates/app/src/timeline/paint.rs "Take {take}"
-crates/app/src/timeline/paint.rs "Take {}"
+crates/app/src/timeline/paint.rs "Take {number}"
 
 # Files, commands, addresses, a font and a short name, for Settings and updates. Also whose
 # name a new profile has.

@@ -17,7 +17,8 @@ use gpui::{
     fill, point, px, relative, size,
 };
 use moss_project_model::{
-    Clip, Loop, NewNote, Note, Project, TICKS_PER_SHOWN_TICK, Ticks, TrackKind, gain_of,
+    Clip, Loop, NewNote, Note, OverlappingAudio, Project, TICKS_PER_SHOWN_TICK, Ticks, TrackKind,
+    gain_of,
 };
 use moss_project_session::RecordingPreview;
 
@@ -936,22 +937,41 @@ fn paint_overview(
 
 /// Of this pass and of the one before.
 pub fn recording_names(w: &Workspace, preview: &RecordingPreview) -> [String; 2] {
-    // The passes of the cycle, and what was there before.
-    let under = w.between(preview.track, preview.start, preview.end);
-    let is_empty = |clip: &Clip| {
-        clip.kind == TrackKind::Instrument && w.project().notes(clip.source).is_empty()
+    let numbers = match preview.passes.is_empty() {
+        true => [take_of_notes(w, preview), None],
+        false => takes_of_audio(w, preview),
     };
-    let under = under.filter(|clip| !preview.new_region && !clip.muted && !is_empty(clip));
-    let under = under.map(|clip| {
-        let folder = w.project().takes_of(clip);
-        folder.map_or(1, |folder| folder.takes.len())
+    numbers.map(|number| match number {
+        Some(number) => format!("Take {number}"),
+        None => t!("Recording").into(),
+    })
+}
+
+/// As if the recording stopped now. The model decides this for both, so that no name changes then.
+fn takes_of_audio(w: &Workspace, preview: &RecordingPreview) -> [Option<usize>; 2] {
+    let overlapping = match preview.new_region {
+        true => OverlappingAudio::NewRegion,
+        false => OverlappingAudio::TakeFolder,
+    };
+    let passes = &preview.passes;
+    let editor = w.session().editor();
+    let numbers = editor.take_numbers(preview.track, passes, overlapping, preview.complete_until);
+    let before = preview.previous.and_then(|it| {
+        let index = passes.iter().rposition(|pass| *pass == (it.start, it.end));
+        numbers[index?]
     });
-    let take = under.max().unwrap_or(0) + preview.pass as usize + 1;
-    let name = match preview.makes_takes && take > 1 {
-        true => format!("Take {take}"),
-        false => t!("Recording").into(),
-    };
-    [name, format!("Take {}", take - 1)]
+    [numbers.last().copied().flatten(), before]
+}
+
+fn take_of_notes(w: &Workspace, preview: &RecordingPreview) -> Option<usize> {
+    let under = w.between(preview.track, preview.start, preview.end);
+    // Over the repetitions of a loop, notes begin a new region.
+    let under = under.filter(|clip| {
+        !clip.muted && preview.start < clip.end() && !w.project().notes(clip.source).is_empty()
+    });
+    let before = under.map(|clip| w.project().takes_ever(clip)).max();
+    let number = before.unwrap_or(0) + preview.pass as usize + 1;
+    (preview.makes_takes && number > 1).then_some(number)
 }
 
 fn paint_recording(t: &Timeline, w: &Workspace, preview: &RecordingPreview, p: &mut Painter) {

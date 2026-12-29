@@ -1350,6 +1350,8 @@ mod tests {
             makes_takes: false,
             new_region: false,
             previous: None,
+            passes: vec![],
+            complete_until: None,
         };
         assert_eq!(recording_notes(clip, Some(&take))[0].start, 2 * Q);
         take.track = TrackId::from_raw(3);

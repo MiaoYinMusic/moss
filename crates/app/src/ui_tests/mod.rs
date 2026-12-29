@@ -2870,6 +2870,8 @@ fn a_recording_preview_can_extend_past_the_song_without_an_edit(cx: &mut TestApp
             makes_takes: false,
             new_region: false,
             previous: None,
+            passes: vec![(0, end + BAR)],
+            complete_until: None,
         });
         cx.notify();
         assert_eq!(w.project().end(), end);
