@@ -498,11 +498,12 @@ fn a_side_chain_keeps_existing_print_keys() {
 }
 
 /// The LFOs of a Wave Synth and the phases of its waves go with the song, so it sounds different
-/// in each place. For the older instruments one print is enough for all copies.
+/// in each place. For the other instruments one print is enough for all copies: Drums vary their
+/// hits only within a bar.
 #[test]
 fn a_wave_synth_is_printed_in_each_place() {
     for steers in [false, true] {
-        for number in [0, 3] {
+        for number in [0, 1, 3] {
             let mut e = editor(0);
             let name = "Synth".to_owned();
             let [lead, pad] = [number, 0].map(|number| {

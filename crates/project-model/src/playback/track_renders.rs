@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+use crate::playback::algorithms::algorithm_of;
 use crate::playback::instrument_renders::hash_of;
 use crate::project::logarithms::Logarithms;
 use crate::project::value::{PrintBirth, PrintPiece};
@@ -818,6 +819,10 @@ impl Project {
                 hash.update(effect.effect.to_le_bytes());
                 hash.update(hash_of(&slot.knobs).0);
             }
+        }
+        if let Some(number) = algorithm_of(&slot.device) {
+            hash.update(b"algorithm");
+            hash.update([number]);
         }
         for of in self.automated_knobs(slot.id) {
             let Some(curve) = self.heard_curve(of) else {
