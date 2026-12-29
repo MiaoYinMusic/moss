@@ -246,7 +246,7 @@ impl PluginLibrary {
         Ok(())
     }
 
-    /// Returns whether there is a new list of Audio Units.
+    /// Returns whether there is a new list of Audio Units, or macOS has just been asked for one.
     fn follow_units(&mut self, patience: Duration) -> io::Result<bool> {
         if let Some(listing) = &self.listing {
             let units = listing.recv_timeout(patience);
@@ -256,10 +256,12 @@ impl PluginLibrary {
                 return Ok(true);
             }
         }
-        if (self.registry_revision).is_some_and(|known| known != registry::revision()) {
+        let is_old = (self.registry_revision).is_some_and(|known| known != registry::revision());
+        let asks = is_old && self.listing.is_none();
+        if asks {
             self.refresh_units()?;
         }
-        Ok(false)
+        Ok(asks)
     }
 
     /// To keep them while the rest is read again.
@@ -391,6 +393,24 @@ impl PluginLibrary {
             }
         }
         progress
+    }
+
+    /// Whether plug-ins of this format can still come up by themselves. None do while the scan
+    /// is paused, except those that somebody asked for, nor after an error has ended it.
+    pub fn is_searching(&self, format: Format) -> bool {
+        if format == Format::AudioUnit {
+            return self.listing.is_some();
+        }
+        let has_ended = self.error.is_some() && self.jobs.is_empty();
+        let mut bundles = self.bundles().iter().filter(|bundle| {
+            let is_clap = crate::library::scan::is_clap(&bundle.path);
+            bundle.unit().is_none() && is_clap == (format == Format::Clap)
+        });
+        bundles.any(|bundle| match bundle.state() {
+            Scanning => true,
+            Waiting => !has_ended && (bundle.requested || !self.cache.paused),
+            _ => false,
+        })
     }
 
     pub fn error(&self) -> Option<&str> {
@@ -1214,6 +1234,80 @@ mod tests {
         library.list_units = Arc::new(|| vec![unit(1)]);
         library.start_units().unwrap();
         assert_eq!(library.find(unit(1).id), Some(&unit(1)));
+    }
+
+    #[test]
+    fn the_library_says_which_format_it_is_still_looking_for() {
+        let searching = |library: &PluginLibrary| {
+            [Format::AudioUnit, Format::Vst3, Format::Clap].map(|it| library.is_searching(it))
+        };
+        let rig = Rig::new();
+        let mut library = rig.open();
+        assert_eq!(searching(&library), [false; 3], "nothing is there");
+
+        // macOS does not answer yet.
+        let (macos, answers) = std::sync::mpsc::channel();
+        let answers = std::sync::Mutex::new(answers);
+        library.list_units = Arc::new(move || {
+            let answer = answers.lock().unwrap().recv_timeout(TIMEOUT / 10);
+            answer.unwrap_or_default()
+        });
+        library.start_units().unwrap();
+        assert_eq!(searching(&library), [true, false, false]);
+        macos.send(vec![unit(1)]).unwrap();
+        finish(&mut library);
+        assert_eq!(searching(&library), [false; 3], "the list has come");
+
+        let clap = rig.folders[0].join("bells.clap");
+        fs::create_dir_all(&clap).unwrap();
+        library.scan_new_and_failed().unwrap();
+        assert_eq!(searching(&library), [true, false, true]);
+        macos.send(vec![unit(1)]).unwrap();
+        finish(&mut library);
+        assert_eq!(searching(&library), [false; 3], "everything is known");
+
+        // Each one is too slow, so the scan pauses with some that wait.
+        for name in ["slow1", "slow2", "slow3"] {
+            rig.bundle(0, name, "");
+        }
+        let mut library = rig.open();
+        assert_eq!(searching(&library), [false, true, false]);
+        finish(&mut library);
+        assert!(library.progress().paused);
+        let waits = |it: &Bundle| it.state() == &Waiting;
+        let waiting = library.bundles().iter().find(|it| waits(it)).unwrap();
+        let waiting = waiting.path.clone();
+        assert_eq!(
+            searching(&library),
+            [false; 3],
+            "nothing comes while it is paused"
+        );
+        library.rescan(&[waiting]).unwrap();
+        assert_eq!(
+            searching(&library),
+            [false, true, false],
+            "somebody asked for it"
+        );
+        finish(&mut library);
+        assert_eq!(searching(&library), [false; 3]);
+
+        // It is not to look for ever for what cannot come any more.
+        let rig = Rig::new();
+        rig.bundle(0, "slow", "");
+        let mut library = rig.open();
+        fs::create_dir(&rig.file).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while library.error().is_none() {
+            assert!(Instant::now() < deadline);
+            library.poll();
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(library.bundles()[0].state(), &Waiting);
+        assert_eq!(
+            searching(&library),
+            [false; 3],
+            "the index cannot be written"
+        );
     }
 
     /// Another program of macOS knows them. On a busy Mac it did not answer for most of a
