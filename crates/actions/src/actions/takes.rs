@@ -119,7 +119,7 @@ impl Act for Pack {
     }
 }
 
-/// Unpack take folders, leaving the alternatives muted on the same track or, for audio, on new tracks.
+/// Unpack take folders, leaving the other takes muted on the same track or, for audio, on new tracks.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Unpack {

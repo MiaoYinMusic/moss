@@ -1,7 +1,7 @@
 """scripts/ui-tests/run-two-windows.sh target/everything scripts/ui-tests/everything.py
 
 One shared song, built-ins only. All the recordings and the MIDI file are made here.
-Run with MOSS_DRIVE_TIMEOUT=300 on a busy machine.
+Run with MOSS_DRIVE_TIMEOUT=600 on a busy machine.
 """
 
 import difflib

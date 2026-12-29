@@ -159,7 +159,7 @@ Each render covers the whole affected region. A four-minute stereo render at 48 
 
 ## Freeze tracks
 
-A frozen track plays an audio file of its sound in front of the fader. Its plug-ins don’t run, so they need no processor. Choose Track → Freeze Track or right-click the track header. With a [track stack](track-stacks.md) selected, Moss freezes the tracks in it. The control bar shows the progress, and you can cancel it there.
+A frozen track plays an audio file of its sound in front of the fader. Its plug-ins don’t run, so they need no processor. Choose Track → Freeze Track or right-click the track header. With a [track stack](track-stacks.md) selected, Moss freezes the tracks in it. The control bar shows the progress, and you can cancel it there. To unfreeze it, choose Track → Unfreeze Track or right-click the track header.
 
 - Fader, pan, mute, solo and sends stay live, with their automation. So do groups and buses.
 - Moss refuses changes to the regions, notes, plug-ins and plug-in automation of a frozen track. The message offers Unfreeze. In the mixer the plug-ins look bypassed and don’t open. You can still copy regions from a frozen track with ⌥-drag, and edit muted regions.

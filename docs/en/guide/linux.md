@@ -4,7 +4,7 @@
 
 Linux support is early. You build Moss from source. It opens and saves songs, plays the built-in instruments and effects, and lets you enter notes with the mouse or the computer keyboard.
 
-Some features are not available on Linux yet: audio-file import, recording audio, Bounce in Place, MIDI keyboards, voice calls, plug-ins and sharing a project with a Mac. You can record notes with Musical Typing.
+Some features are not available on Linux yet: audio-file import, recording audio, Bounce in Place, MIDI keyboards, voice calls, plug-ins, moving projects and templates to the Trash, and sharing a project with a Mac. To delete a project or template, choose **Show in Files** and delete its folder there. You can record notes with Musical Typing.
 
 Moss writes audio files on Linux but cannot read them yet. You can bounce a song or a track to a file. After Bounce in Place, though, the new region is silent, and what it was made from is muted. A frozen track stays frozen only until you close the song.
 
@@ -31,9 +31,9 @@ To try Moss without touching your usual settings, give it a separate profile fol
 
 ## Build the release your collaborator runs
 
-Copies of Moss built from different versions may refuse to work together. Ask your collaborator which version they run. Moss shows it in **Settings → General**, as in "This is Moss 0.2.13". `moss --version` prints the version and the commit. Then check out that release before you build, for example `git checkout v0.2.13`.
+Copies of Moss built from different versions may refuse to work together. Ask your collaborator which version they run. Moss shows it in **Settings → General**, as in "This is Moss 0.2.14". `moss --version` prints the version and the commit. Then check out that release before you build, for example `git checkout v0.2.14`.
 
-Releases up to and including 0.2.6 do not build on Linux. The menus in the window and the Linux keys came after 0.2.13. Sharing a project with a Mac is not available on Linux yet.
+Releases up to and including 0.2.6 do not build on Linux. The menus in the window and the Linux keys came with 0.2.14. Sharing a project with a Mac is not available on Linux yet.
 
 ## Real-time audio priority
 
@@ -61,6 +61,12 @@ Without an output, Moss still opens the song. The control bar and **Settings →
 Moss warns the same way when PipeWire has only a microphone and no output, and when the output you play through disappears.
 
 Some setups have WirePlumber create a placeholder output called **Dummy Output** when no real one is left. It accepts sound and discards it. Moss cannot tell it from a real output, so playback runs but stays silent. If you hear nothing, run `wpctl status` and look under **Sinks**. If only **Dummy Output** is listed, connect a device or choose another output in your desktop's sound settings.
+
+## Menus
+
+The menus are in a row at the top of the window. Click one, or press F10 and use the arrow keys, Enter and Esc. What a Mac shows in a submenu stands in the menu itself, with the name of the submenu in front, such as **Takes > Show/Hide Takes**. The other keys are in [Key commands](key-commands.md).
+
+Where these pages quote “this Mac”, Moss on Linux says “this computer”.
 
 ## Command-click is Super-click
 

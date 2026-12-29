@@ -83,7 +83,7 @@ In `move_regions`, `"by":"-1 bar"` counts back one bar and keeps the offset from
 | Action | How to use it |
 | --- | --- |
 | `pack_takes` | Pack audio `regions` on one track into a take folder. Give `track` to gather recordings from several tracks there first. Take numbers follow creation or import order. The result gives `region`, original region IDs in take order in `packed` and the count in `takes`. You can use `as` |
-| `unpack_takes` | Unpack `regions`. The current performance stays on the original track. Other takes start muted. Use `new_tracks:true` for a separate track per alternative. Each region uses the name of its take. Entries in `regions` and `tracks` correspond one to one |
+| `unpack_takes` | Unpack `regions`. The current performance stays on the original track. Other takes start muted. Use `new_tracks:true` for a separate track per take. Each region uses the name of its take. Entries in `regions` and `tracks` correspond one to one |
 | `edit_take` | Give `region` and a `take` or `comp` number from `read takes`. Set `name` to rename it or use an empty string to restore the original name. When `delete:true` deletes a take, `changed_comps` lists the comps that used it. Reread numbers after deletion. Shared folders change together. Only the person who recorded a take can delete it |
 
 - MIDI regions can have takes too. `read takes` gives the number of `notes` in each. Use `choose_take`, `edit_take`, `flatten_takes` or `unpack_takes` without `new_tracks`. MIDI takes play as a whole. `comp` and `pack_takes` are for audio. `read region` with `take` shows the notes of another take without choosing it. Choose the take before you edit its notes.
