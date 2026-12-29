@@ -478,6 +478,10 @@ struct Export {
     bits: Option<u32>,
     /// 44100 or 48000. Default 48000.
     sample_rate: Option<u32>,
+    /// A wav file says its tempo, beats and time signature, for programs that look for loops.
+    /// remarks names a file in which the tempo changes, as that says nothing.
+    #[serde(default)]
+    include_tempo: bool,
     /// To a true peak of 0 dBTP, or -1 for m4a. overload_protection only turns down what is
     /// above it. Default off.
     normalize: Option<Level>,
@@ -499,6 +503,11 @@ impl Export {
             None | Some(48_000) => FileRate::Hz48000,
             _ => return Err(Problem::new("Choose a sample_rate of 44100 or 48000.")),
         };
+        if kind == FileKind::M4a && self.include_tempo {
+            return Err(Problem::new(
+                "Only a wav file can say its tempo. Leave include_tempo out.",
+            ));
+        }
         let format = FileFormat { kind, rate };
         format.check()?;
         Ok(format)
@@ -511,6 +520,7 @@ impl Act for Export {
         let mut options = ExportOptions {
             range: BounceRange::Ticks(a, b),
             format,
+            include_tempo: self.include_tempo,
             ..Default::default()
         };
         options.render.normalize = match self.normalize {

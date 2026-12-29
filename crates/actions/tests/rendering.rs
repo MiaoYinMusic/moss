@@ -121,6 +121,31 @@ fn an_export_can_choose_its_kind() {
 }
 
 #[test]
+fn an_agent_can_ask_for_the_tempo() {
+    let mut song = Song::new();
+    for part in [
+        json!({}),
+        json!({"tracks":["Pad"]}),
+        json!({"regions":"r1"}),
+    ] {
+        for is_asked in [false, true] {
+            let mut ask = json!({"do":"export","include_tempo":is_asked,"bits":24});
+            for (key, value) in part.as_object().unwrap() {
+                ask[key] = value.clone();
+            }
+            let result = song.render(ask);
+            let bytes = std::fs::read(result["files"][0].as_str().unwrap()).unwrap();
+            // Behind the 12 bytes of the file and the 24 of its format.
+            assert_eq!(&bytes[36..40] == b"acid", is_asked, "{result}");
+        }
+    }
+    song.refuse(
+        json!({"do":"export","file":"m4a","include_tempo":true}),
+        "Only a wav file",
+    );
+}
+
+#[test]
 fn stems_include_the_whole_mix_tail_and_report_muted_strips() {
     let mut song = Song::new();
     song.edit(json!([
