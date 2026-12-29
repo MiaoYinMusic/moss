@@ -19,7 +19,7 @@ impl Start {
     }
 }
 
-/// Adds tracks until it does not play, and then halves the distance until it is about 3 %.
+/// Adds tracks until it does not play, and then halves the distance until it is about 6 %.
 /// Never asks for more than `highest`.
 ///
 /// Doubling would be quicker. But macOS gives a busy program better cores, so 64 tracks can
@@ -48,8 +48,9 @@ pub fn most(
     }
 }
 
+/// The rounds of a search differ by more than this.
 pub fn precision(tracks: usize) -> usize {
-    (tracks / 32).max(1)
+    (tracks / 16).max(1)
 }
 
 #[cfg(test)]
@@ -57,7 +58,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn it_finds_every_limit_within_three_percent_and_asks_seldom() {
+    fn it_finds_every_limit_within_six_percent_and_asks_seldom() {
         for limit in (0..200).chain([500, 777, 1000]) {
             for last in [None, Some(limit.max(8))] {
                 let mut asked = 0;

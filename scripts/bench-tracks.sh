@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # How many tracks Moss plays on this Mac without a drop-out, with plug-ins in many processes.
 #
-#   scripts/bench-tracks.sh           about 40 minutes, for numbers to compare
+#   scripts/bench-tracks.sh           about an hour and a half, for numbers to compare
 #   scripts/bench-tracks.sh --quick   short runs, to see whether it works
-#   MINUTES=20 scripts/bench-tracks.sh   begins with what matters most, and stops in time
+#   MINUTES=40 scripts/bench-tracks.sh   begins with what matters most, and stops in time
 #
 # It plays a real song on the sound card, muted: four notes on every beat of every track. It
 # adds tracks until something is missing, and takes the middle of three results. A number of
@@ -45,7 +45,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 [ "$(uname)" = Darwin ] || { echo "Moss hosts plug-ins only on macOS yet." >&2; exit 2; }
-rounds=3 seconds=30 minutes=${MINUTES:-40}
+rounds=3 seconds=30 minutes=${MINUTES:-600}
 [ "${1:-}" = --quick ] && rounds=1 seconds=5
 out=${OUT:-target/bench-tracks-$(date +%Y%m%d-%H%M%S).tsv}
 
@@ -101,31 +101,25 @@ while read -r what; do
     run $what </dev/null
     if ((SECONDS - started > longest)); then longest=$((SECONDS - started)); fi
 done <<'LIST'
-most load:3 128
 most song 128
+most load:3 128
 most apple 128
 most moss 128
+--behind most song 128
 --behind most load:3 128
-most load:3 256
 most song 256
+most load:3 256
 most apple 256
 most moss 256
+--behind most load:3 256
 bound load:3 128
 bound moss 128
---behind most load:3 256
+bound load:3 256
 most load:1 128
 most load:10 128
 most load:3x4 128
---behind most song 128
-bound load:3 256
-bound moss 256
---share 75 bound load:3 128
 most load:3 1024
-most apple 1024
 most moss 1024
-most load:3 64
-most apple 64
-most moss 64
 most empty 128
 LIST
 for kind in load:3 apple moss; do run cost $kind 128; done

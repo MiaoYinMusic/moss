@@ -162,7 +162,7 @@ cargo run --release -p moss -- --bench --clips 1000
 cargo run --release -p moss --features offscreen -- --bench-offscreen --clips 1000
 ```
 
-`scripts/bench-tracks.sh` 测一台 Mac 最多能播放多少条轨道而不断音。它在声卡上静音播放一首歌，插件照常在各自的进程里，然后不断加轨道，直到有一处来不及。各个数字的含义写在脚本开头。全程约 40 分钟，其间这台 Mac 不要做别的事。`--quick` 只用来确认它能跑。
+`scripts/bench-tracks.sh` 测一台 Mac 最多能播放多少条轨道而不断音。它在声卡上静音播放一首歌，插件照常在各自的进程里，然后不断加轨道，直到有一处来不及。各个数字的含义写在脚本开头。全程约一个半小时，其间这台 Mac 不要做别的事。`--quick` 只用来确认它能跑。
 
 调试版会统计音频线程上的内存分配次数，退出时打印。结果见 [原型测量](prototype.md)。
 

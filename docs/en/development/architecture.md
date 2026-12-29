@@ -164,7 +164,7 @@ cargo run --release -p moss -- --bench --clips 1000
 cargo run --release -p moss --features offscreen -- --bench-offscreen --clips 1000
 ```
 
-`scripts/bench-tracks.sh` finds how many tracks a Mac plays without a drop-out. It plays a muted song on the sound card, with plug-ins in their own processes as usual, and adds tracks until something is late. The start of the script explains the numbers. It takes about 40 minutes, and the Mac should do nothing else meanwhile. `--quick` only shows whether it works.
+`scripts/bench-tracks.sh` finds how many tracks a Mac plays without a drop-out. It plays a muted song on the sound card, with plug-ins in their own processes as usual, and adds tracks until something is late. The start of the script explains the numbers. It takes about an hour and a half, and the Mac should do nothing else meanwhile. `--quick` only shows whether it works.
 
 Debug builds count allocations on the audio thread and print the count on exit. See [Prototype measurements](prototype.md).
 
