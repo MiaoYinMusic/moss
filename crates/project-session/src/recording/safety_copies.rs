@@ -55,8 +55,8 @@ pub(super) struct SafetyCopies {
     has_told_loss: bool,
     /// The files of the recording that runs are new, so their names may not be on the disk.
     are_new: bool,
-    /// Asks the disk for these files.
-    syncing: Option<Task<()>>,
+    /// Asks the disk for these files. Returns whether it has the names that it was asked for.
+    syncing: Option<Task<bool>>,
     /// When to do that again, in host time.
     sync_at: u64,
     #[cfg(test)]
@@ -73,7 +73,10 @@ impl SafetyCopies {
     /// Whether to write down what was recorded, and then to [`sync`](Self::sync) it. While the
     /// disk is busy with these files, writing to them would wait.
     pub fn is_due(&mut self, core: &Core) -> bool {
-        self.syncing.take_if(|it| it.poll().is_some());
+        let result = self.syncing.as_ref().and_then(Task::poll);
+        if let Some(result) = result {
+            self.synced(result);
+        }
         self.syncing.is_none() && core.engine.host_time() >= self.sync_at
     }
 
@@ -88,7 +91,8 @@ impl SafetyCopies {
     }
 
     /// The system can keep in memory for many seconds what was written, even all of a recording,
-    /// and a power cut takes that. What the disk says does not matter: these are only copies.
+    /// and a power cut takes that. The next round asks for it again anyway, so what the disk says
+    /// does not matter: these are only copies.
     pub fn sync(&mut self, core: &Core, copies: Vec<PathBuf>) {
         self.sync_at = core.engine.host_time() + host_time_from_nanos(PAUSE_NANOS);
         // A name is in the folder around it, and the first recording has made that folder.
@@ -107,20 +111,30 @@ impl SafetyCopies {
                 }
                 drop(synced);
             }
+            let mut has_names = true;
             for folder in unfinished.iter().flat_map(|it| it.ancestors().take(2)) {
                 #[cfg(test)]
-                if let Some(disk) = &disk {
-                    disk.has_names_in(folder);
-                }
-                let _ = project_file::sync_folder(folder);
+                let answer = disk.as_ref().map_or(Ok(()), |it| it.has_names_in(folder));
+                let synced = project_file::if_possible(project_file::sync_folder(folder));
+                #[cfg(test)]
+                let synced = synced.and(answer);
+                has_names &= synced.is_ok();
             }
-            Ok(())
+            Ok(has_names)
         });
         if self.answers_at_once(core) {
-            let _ = task.wait();
+            self.synced(task.wait());
         } else {
             self.syncing = Some(task);
         }
+    }
+
+    /// Nobody finds a file without its name, so the next round asks again for one that the disk
+    /// has refused. A round can end when the next recording has begun, so it never says that the
+    /// names of that one are there.
+    fn synced(&mut self, has_names: Result<bool, SessionError>) {
+        self.syncing = None;
+        self.are_new |= !has_names.unwrap_or(false);
     }
 
     /// The last edit has put the take of this copy into the song, or there was nothing in it.

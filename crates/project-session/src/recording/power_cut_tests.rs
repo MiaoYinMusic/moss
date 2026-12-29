@@ -41,6 +41,9 @@ struct DiskState {
     copies: BTreeMap<PathBuf, u64>,
     /// The files and folders whose names it was given meanwhile.
     names: BTreeSet<PathBuf>,
+    /// How many folders it still refuses, and how often it was asked for one.
+    refused_folders: usize,
+    asked_for_folders: usize,
     /// The test is over.
     is_free: bool,
 }
@@ -71,10 +74,17 @@ impl SlowDisk {
         state.copies.insert(copy.to_owned(), length);
     }
 
-    pub fn has_names_in(&self, folder: &Path) {
+    pub fn has_names_in(&self, folder: &Path) -> io::Result<()> {
         let files = fs::read_dir(folder).unwrap();
         let names = files.map(|file| file.unwrap().path());
-        self.state.lock().unwrap().names.extend(names);
+        let mut state = self.state.lock().unwrap();
+        state.asked_for_folders += 1;
+        if state.refused_folders > 0 {
+            state.refused_folders -= 1;
+            return Err(io::Error::other("The disk is broken."));
+        }
+        state.names.extend(names);
+        Ok(())
     }
 
     fn has_name_of(&self, path: &Path) -> bool {
@@ -979,6 +989,30 @@ fn a_cut_costs_a_recording_only_its_end() {
                 }
             }
         }
+    }
+}
+
+/// Nobody finds a file whose name is gone, whatever is in it.
+#[test]
+fn a_disk_that_refuses_the_names_once_is_asked_again() {
+    // The first folder has the files, and the second one the name of the first.
+    for (refused, asked) in [(0, 2), (1, 4), (2, 4), (3, 6)] {
+        let mut player = Player::new(What::Notes, How::Straight);
+        let disk = player.disk.0.clone();
+        disk.state.lock().unwrap().refused_folders = refused;
+        player.record();
+        for _ in 0..4 {
+            player.until("the disk has it", |s| !s.recording.copies.is_syncing());
+            player.wait(110);
+        }
+        player.until("the disk has it", |s| !s.recording.copies.is_syncing());
+        let unfinished = player.rig.song().join("unfinished");
+        let files = copies(&player.rig);
+        assert_eq!(files.len(), 1);
+        assert!(disk.has_name_of(&unfinished), "{refused}");
+        assert!(disk.has_name_of(&files[0]), "{refused}");
+        // Once it has them, only what is in the files is new.
+        assert_eq!(disk.state.lock().unwrap().asked_for_folders, asked);
     }
 }
 
