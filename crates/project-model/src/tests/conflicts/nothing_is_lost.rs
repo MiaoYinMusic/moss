@@ -2068,7 +2068,11 @@ fn a_crash_between_two_take_backs_loses_nothing() {
 fn only_what_is_taken_back_takes_a_walk_through_the_history() {
     use crate::conflicts::HISTORY_WALKS;
     let mut band = Band::new(2);
-    let (_, first, second) = halves(&mut band.editors[0], 0);
+    let anna = &mut band.editors[0];
+    // Without a plug-in, regions with different gains join.
+    let keys = anna.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+    let first = anna.chords(keys, 0, 4 * BAR);
+    let second = anna.split_clips(&[first], BAR).unwrap()[0];
     let way = Way {
         order: vec![0, 1],
         late: 0,

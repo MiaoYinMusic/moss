@@ -2192,6 +2192,9 @@ msgstr "每个段落至少需要一个音位的长度。"
 msgid "Give split positions or at least two parts."
 msgstr "请给出拆分位置，或者至少分成两份。"
 
+msgid "Give these regions the same Gain before joining them."
+msgstr "请先把这些片段的增益调成一样，再接合。"
+
 msgctxt "preset"
 msgid "Glass Pluck"
 msgstr "玻璃弹拨"
