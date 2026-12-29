@@ -53,11 +53,11 @@ const ONCE: f64 = 2.;
 
 /// An LFO as its knobs set it. Rate and Phase are not here, because sources move them.
 pub struct Lfo {
-    shape: usize,
-    mode: f64,
+    pub shape: usize,
+    pub mode: f64,
     /// A place in the menu Note. `None` without Sync.
-    note: Option<u32>,
-    points: Points,
+    pub note: Option<u32>,
+    pub points: Points,
 }
 
 impl Lfo {

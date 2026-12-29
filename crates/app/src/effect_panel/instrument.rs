@@ -5,9 +5,9 @@ use crate::piano_roll::key_name;
 #[path = "waveform.rs"]
 mod waveform;
 use moss_project_model::{Zone, ZoneId};
-use moss_project_session::{FileState, PADS, SAMPLE_RATE};
+use moss_project_session::{FileState, PADS, SAMPLE_RATE, stage_level};
 use waveform::Trim;
-use widgets::parameters::button;
+use widgets::parameters::{EnvelopeKnobs, button, envelope_level};
 use widgets::{MenuLine, Menus};
 
 #[derive(Default)]
@@ -321,9 +321,15 @@ impl Panel {
         }
     }
 
+    /// Whether the Sampler listens when a key goes up.
+    pub(super) fn has_release(&self, cx: &App) -> bool {
+        self.value(2040, cx) == 0. || self.value(2046, cx) != 0.
+    }
+
     fn envelope_cards(&self, mut body: Div, y: f32, sampler: bool, cx: &Context<Self>) -> Div {
         let params = self.parameters.read(cx);
-        let release = !sampler || self.value(2040, cx) == 0.;
+        let release = !sampler || self.has_release(cx);
+        let level = if sampler { stage_level } else { envelope_level };
         for (x, title, ids, knobs) in [
             (
                 10.,
@@ -359,7 +365,12 @@ impl Panel {
                     knobs,
                 ));
             }
-            body = body.child(params.envelope_card(card, title, ids, release, dim, top));
+            let knobs = EnvelopeKnobs {
+                ids,
+                release,
+                level,
+            };
+            body = body.child(params.envelope_card(card, title, knobs, dim, top));
         }
         body
     }

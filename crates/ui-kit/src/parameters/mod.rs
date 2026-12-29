@@ -461,6 +461,8 @@ mod controls;
 pub use controls::{Handle, area, button, centered, circle};
 
 mod envelope;
+pub use envelope::EnvelopeKnobs;
+pub use moss_sound_kit::envelope_level;
 
 #[cfg(test)]
 mod tests;

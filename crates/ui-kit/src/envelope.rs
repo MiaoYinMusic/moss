@@ -1,7 +1,7 @@
 //! An ADSR drawing in local pixels. Times are fractions of their own travel.
 use super::{editor_paint::path, theme};
 use gpui::{Bounds, CursorStyle, Div, Pixels, Point, canvas, div, point, prelude::*, px, size};
-use moss_sound_kit::{Stage, envelope_level};
+use moss_sound_kit::Stage;
 
 type Pos = Point<Pixels>;
 const PAD: f32 = 11.;
@@ -21,6 +21,8 @@ pub struct Envelope {
     pub width: f32,
     pub height: f32,
     pub release: bool,
+    /// The envelope that plays, as `envelope_level` of the sound-kit.
+    pub level: fn(Stage, f64, f64) -> f64,
 }
 
 impl Envelope {
@@ -60,16 +62,19 @@ impl Envelope {
                 px(PAD + self.rise() * (1. - level as f32)),
             )
         };
-        let mut points = vec![at(0., 0.), at(a, envelope_level(Stage::Attack, 1., s))];
-        if d > 0. {
-            for i in 1..=64 {
-                let t = i as f64 / 64.;
-                points.push(at(a + d * t, envelope_level(Stage::Decay, t, s)));
-            }
-        }
+        let mut points = vec![at(0., 0.), at(a, (self.level)(Stage::Attack, 1., s))];
+        let fall = |stage, start: f64, length: f64| {
+            let parts = if length > 0. { 64 } else { 0 };
+            (1..=parts).map(move |i| {
+                let t = f64::from(i) / 64.;
+                at(start + length * t, (self.level)(stage, t, s))
+            })
+        };
+        points.extend(fall(Stage::Decay, a, d));
         points.extend([self.position(Decay), self.position(Sustain)]);
         if self.release {
-            points.push(at(a + d + 0.6 + r, envelope_level(Stage::Release, 1., s)));
+            points.extend(fall(Stage::Release, a + d + 0.6, r));
+            points.push(self.position(Release));
         }
         points
     }
@@ -214,6 +219,7 @@ mod tests {
         width: 420.,
         height: 78.,
         release: true,
+        level: moss_sound_kit::envelope_level,
         units: [0.25, 0.4, 0.5, 0.6],
     };
 

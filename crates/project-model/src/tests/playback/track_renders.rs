@@ -544,6 +544,44 @@ fn a_wave_synth_is_printed_in_each_place() {
     }
 }
 
+/// So are the LFOs of a Sampler and what it leaves to chance, but only if they move something.
+#[test]
+fn a_moving_print_belongs_to_its_place() {
+    let mut e = editor(0);
+    let name = "Sampler".to_owned();
+    let track = e.add_track(TrackKind::Instrument, "", None).unwrap();
+    let device = Device::Instrument { number: 2, name };
+    let slot = e.add_slot(track, device, None, None).unwrap();
+    let clip = e.chords(track, 0, BAR);
+    let start = 2 * BAR;
+    let copy = ClipTarget { clip, track, start };
+    e.copy_clips(&[copy], false).unwrap();
+    e.add_slot(track, plugin("Gate", false), None, None)
+        .unwrap();
+    let is_moving = |e: &Editor| {
+        let p = e.project();
+        let segment = &p.segments(track)[0];
+        let recipe = |passage| p.print_recipe(passage, segment).unwrap();
+        let all: Vec<_> = p.passages(track).iter().map(recipe).collect();
+        let [first, copy] = all.try_into().unwrap();
+        first != copy
+    };
+    // Rate, and Mod Wheel to Pitch.
+    for (id, value) in [(2061, 5.), (7060, 3.)] {
+        e.turn_knobs(slot, &[(id, Some(value))]).unwrap();
+        assert!(!is_moving(&e), "{id}");
+    }
+    for id in [7000, 7012, 7024] {
+        e.turn_knobs(slot, &[(id, Some(3.))]).unwrap();
+        assert!(is_moving(&e), "{id}");
+        e.turn_knobs(slot, &[(id, Some(0.))]).unwrap();
+        assert!(!is_moving(&e), "{id}");
+    }
+    let of = Automated::Knob(slot, 7021);
+    e.add_points(of, &[(0, 0.5), (BAR, 0.7)]).unwrap();
+    assert!(is_moving(&e));
+}
+
 #[test]
 fn a_cross_on_a_continuous_cut_changes_the_print_but_never_doubles_the_sound() {
     let (mut band, track, id, _) = duet();

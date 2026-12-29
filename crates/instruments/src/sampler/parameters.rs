@@ -3,11 +3,11 @@
 use moss_sound_kit::{
     Kind, Parameter,
     Unit::{self, *},
-    choice, log2, octaves, percent, range,
+    choice, list, log2, octaves, percent, range, switch,
 };
 use std::f64::consts::LOG2_E;
 
-use crate::{clock::FRAMES, db};
+use crate::{clock::FRAMES, db, wave::parameters::NOTES};
 
 const fn linear(
     id: u16,
@@ -24,7 +24,28 @@ const fn time(id: u16, name: &'static str, default: f64) -> Parameter {
 }
 
 /// In the order of their ids. The first 17 are as old as the Sampler.
-pub static KNOBS: [Parameter; 17] = [
+pub static KNOBS: [Parameter; COUNT] = {
+    let mut all = [OLD[0]; COUNT];
+    let at = put(&mut all, 0, "", &OLD);
+    let at = put(&mut all, at, "", &PLAYED);
+    let at = put(&mut all, at, "", &SHAPED);
+    let at = put(&mut all, at, "", &HELD);
+    let at = put(&mut all, at, "LFO 1", &lfo(2060));
+    let at = put(&mut all, at, "LFO 2", &lfo(2070));
+    let at = put(&mut all, at, "LFO 1", &all_targets(7000));
+    let at = put(&mut all, at, "LFO 2", &all_targets(7010));
+    let at = put(&mut all, at, "Random", &all_targets(7020));
+    let at = put(&mut all, at, "Mod Env", &FROM_MOD_ENV);
+    let at = put(&mut all, at, "Velocity", &FROM_VELOCITY);
+    let at = put(&mut all, at, "Key", &FROM_KEY);
+    let at = put(&mut all, at, "Mod Wheel", &FROM_MOD_WHEEL);
+    let at = put(&mut all, at, "Pressure", &FROM_PRESSURE);
+    assert!(at == COUNT);
+    all
+};
+const COUNT: usize = OLD.len() + PLAYED.len() + SHAPED.len() + HELD.len() + 12 + AMOUNTS;
+
+const OLD: [Parameter; 17] = [
     choice(
         2000,
         "Filter",
@@ -48,7 +69,118 @@ pub static KNOBS: [Parameter; 17] = [
     linear(2015, "Voices", Factor, 1., 64., 64.),
     choice(2040, "Mode", &["Classic", "One Shot", "Slice"], 0.),
 ];
-const COUNT: usize = KNOBS.len();
+
+const PLAYED: [Parameter; 8] = [
+    list(2041, "Play Mode", &["Poly", "Mono", "Legato"], 8, 0.),
+    time(2042, "Glide", 0.),
+    linear(2043, "Bend Range", Semitones, 0., 24., 2.),
+    linear(2044, "Tune", Semitones, -24., 24., 0.),
+    switch(2045, "Fixed Pitch", false),
+    switch(2046, "Gate", false),
+    percent(2047, "Start", 0.),
+    linear(2049, "Wheel Vibrato", Cents, 0., 100., 50.),
+];
+
+const SHAPED: [Parameter; 2] = [
+    list(2050, "Slope", &["12 dB", "24 dB"], 8, 0.),
+    linear(2051, "Drive", Decibels, 0., 24., 0.),
+];
+
+const HELD: [Parameter; 5] = [
+    time(2054, "Amp Hold", 0.),
+    time(2055, "Mod Env Attack", 0.),
+    time(2056, "Mod Env Decay", 380.),
+    percent(2057, "Mod Env Sustain", 0.),
+    time(2058, "Mod Env Release", 240.),
+];
+
+const fn lfo(first: u16) -> [Parameter; 6] {
+    [
+        list(
+            first,
+            "Shape",
+            &["Sine", "Triangle", "Saw Up", "Saw Down", "Square", "Random"],
+            16,
+            0.,
+        ),
+        range(first + 1, "Rate", Hertz, 0., 2., 34., 2.),
+        switch(first + 2, "Sync", false),
+        list(first + 3, "Note", NOTES, 64, 13.),
+        list(first + 4, "Mode", &["Free", "Retrigger", "Once"], 8, 1.),
+        time(first + 5, "Fade In", 0.),
+    ]
+}
+
+/// How far each source moves each target: 7000 + 10 × source + target. All are off at first.
+pub const FIRST_AMOUNT: u16 = 7000;
+const AMOUNTS: usize = 32;
+
+const fn to_pitch(id: u16, most: f64) -> Parameter {
+    linear(id, "to Pitch", Semitones, -most, most, 0.)
+}
+const fn to_cutoff(id: u16) -> Parameter {
+    linear(id, "to Cutoff", Semitones, -72., 72., 0.)
+}
+const fn to_level(id: u16) -> Parameter {
+    linear(id, "to Level", Decibels, -24., 24., 0.)
+}
+const fn to_pan(id: u16) -> Parameter {
+    linear(id, "to Pan", Percent, -100., 100., 0.)
+}
+const fn to_start(id: u16) -> Parameter {
+    linear(id, "to Start", Percent, -100., 100., 0.)
+}
+const fn all_targets(first: u16) -> [Parameter; 5] {
+    [
+        to_pitch(first, 12.),
+        to_cutoff(first + 1),
+        to_level(first + 2),
+        to_pan(first + 3),
+        to_start(first + 4),
+    ]
+}
+const FROM_MOD_ENV: [Parameter; 4] = [
+    to_pitch(7030, 48.),
+    to_cutoff(7031),
+    to_level(7032),
+    to_pan(7033),
+];
+const FROM_VELOCITY: [Parameter; 4] = [
+    to_pitch(7040, 12.),
+    to_cutoff(7041),
+    to_level(7042),
+    to_start(7044),
+];
+/// Key Track is that to Cutoff.
+const FROM_KEY: [Parameter; 2] = [to_level(7052), to_pan(7053)];
+const FROM_MOD_WHEEL: [Parameter; 4] = [
+    to_pitch(7060, 12.),
+    to_cutoff(7061),
+    to_level(7062),
+    to_start(7064),
+];
+const FROM_PRESSURE: [Parameter; 3] = [to_pitch(7070, 12.), to_cutoff(7071), to_level(7072)];
+
+/// Puts a group behind the others and returns where the next one begins.
+const fn put(
+    all: &mut [Parameter],
+    mut at: usize,
+    group: &'static str,
+    knobs: &[Parameter],
+) -> usize {
+    let mut i = 0;
+    while i < knobs.len() {
+        all[at] = Parameter { group, ..knobs[i] };
+        (at, i) = (at + 1, i + 1);
+    }
+    at
+}
+
+/// The ids of all amounts, and where they are heard.
+pub fn amounts(knobs: &Knobs) -> impl Iterator<Item = (u16, f64)> {
+    let all = KNOBS.iter().zip(&knobs.ways).skip(COUNT - AMOUNTS);
+    all.map(|(knob, way)| (knob.id, way.now))
+}
 
 const FIRST: u16 = KNOBS[0].id;
 
@@ -85,9 +217,9 @@ enum Law {
 impl Law {
     fn of(knob: &Parameter) -> Self {
         match (knob.id, knob.kind) {
-            (2014, _) => Self::Gain,
+            (2014 | 2051, _) => Self::Gain,
             (2001, _) => Self::Pitch,
-            (2015, _) => Self::Jump,
+            (2015 | 2047, _) => Self::Jump,
             (_, Kind::Range { unit, .. }) if unit != Milliseconds => Self::Own,
             _ => Self::Jump,
         }
@@ -137,6 +269,27 @@ impl Smooth {
             *self = Self::at(goal);
         }
         is_there
+    }
+}
+
+/// Something that people move, and where it is heard.
+#[derive(Clone, Copy, Default)]
+pub struct Way {
+    pub goal: f64,
+    at: Smooth,
+}
+
+impl Way {
+    pub fn go(&mut self, part: f64) {
+        self.at.go(self.goal, part);
+    }
+
+    pub fn arrive(&mut self) {
+        self.at = Smooth::at(self.goal);
+    }
+
+    pub fn now(&self) -> f64 {
+        self.at.now()
     }
 }
 

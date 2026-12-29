@@ -301,6 +301,9 @@ msgstr "振幅衰减"
 msgid "Amp Envelope"
 msgstr "振幅包络"
 
+msgid "Amp Hold"
+msgstr "振幅保持"
+
 msgid "Amp Release"
 msgstr "振幅释音"
 
@@ -1870,6 +1873,9 @@ msgstr "编辑备选…"
 msgid "Edit Chord…"
 msgstr "编辑和弦…"
 
+msgid "Edit Loop"
+msgstr "编辑循环"
+
 msgid "Edit Notes"
 msgstr "编辑音符"
 
@@ -2160,6 +2166,9 @@ msgstr "适合高度"
 
 msgid "Fixed"
 msgstr "固定"
+
+msgid "Fixed Pitch"
+msgstr "固定音高"
 
 msgid "Fixed at 0 uses Scale. Key Track pivots at C3."
 msgstr "“固定”为 0 时使用“缩放”。“按键跟踪”以 C3 为中心。"
@@ -3256,6 +3265,21 @@ msgstr "混音器"
 
 msgid "Mixolydian"
 msgstr "混合里第亚调式"
+
+msgid "Mod Env"
+msgstr "调制包络"
+
+msgid "Mod Env Attack"
+msgstr "调制包络起音"
+
+msgid "Mod Env Decay"
+msgstr "调制包络衰减"
+
+msgid "Mod Env Release"
+msgstr "调制包络释音"
+
+msgid "Mod Env Sustain"
+msgstr "调制包络延音"
 
 msgid "Mod Wheel"
 msgstr "调制轮"
@@ -7397,6 +7421,9 @@ msgstr "Moss 新功能"
 msgid "What's New in Moss {version}"
 msgstr "Moss {version} 新功能"
 
+msgid "Wheel Vibrato"
+msgstr "调制轮颤音"
+
 msgid "When I Quit"
 msgstr "退出时更新"
 
@@ -8802,6 +8829,21 @@ msgstr "拍号"
 
 msgid "timed out"
 msgstr "超时"
+
+msgid "to Cutoff"
+msgstr "到截频"
+
+msgid "to Level"
+msgstr "到电平"
+
+msgid "to Pan"
+msgstr "到声像"
+
+msgid "to Pitch"
+msgstr "到音高"
+
+msgid "to Start"
+msgstr "到开始"
 
 msgctxt "because"
 msgid "to avoid a feedback loop"

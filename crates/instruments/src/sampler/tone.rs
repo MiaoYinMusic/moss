@@ -1,5 +1,5 @@
 //! What a voice does with its sound at twice the rate of the song, so that nothing folds back
-//! that one could hear: the filter.
+//! that one could hear: a drive, and the filter behind it.
 
 use super::{
     parameters::Knobs,
@@ -8,12 +8,13 @@ use super::{
 use crate::{
     clock::FRAMES,
     wave::{
-        filter::{resonate, warped},
+        filter::{damping, resonate, warped},
         half::Half,
         step::{Ramp, STEP, settle},
     },
 };
 use moss_sound_kit::octaves;
+use std::f64::consts::TAU;
 
 /// The places in the menu Filter.
 #[derive(Clone, Copy, PartialEq)]
@@ -25,8 +26,8 @@ enum Pass {
 }
 
 impl Pass {
-    fn of(knobs: &Knobs) -> Self {
-        match knobs.goal(2000) as usize {
+    fn new(place: usize) -> Self {
+        match place {
             0 => Self::Low,
             1 => Self::Band,
             2 => Self::High,
@@ -35,47 +36,169 @@ impl Pass {
     }
 }
 
+/// What it is, and how many of it stand in a row: 12 dB in an octave each.
+type Kind = (Pass, usize);
+
+fn kind(knobs: &Knobs) -> Kind {
+    let pass = Pass::new(knobs.goal(2000) as usize);
+    (pass, 1 + usize::from(knobs.goal(2050) != 0.))
+}
+
 /// A filter of one kind, from its beginning.
 #[derive(Clone, Copy)]
 struct Filter {
-    pass: Pass,
+    kind: Kind,
     /// As [`warped`].
     frequency: Ramp,
     damping: Ramp,
-    state: [[f32; 2]; 2],
+    state: [[[f32; 2]; 2]; 2],
 }
 
 impl Filter {
-    fn new(pass: Pass, [frequency, damping]: [f32; 2]) -> Self {
+    fn new(kind: Kind, [frequency, damping]: [f32; 2]) -> Self {
         Self {
-            pass,
+            kind,
             frequency: Ramp::still(frequency),
             damping: Ramp::still(damping),
-            state: [[0.; 2]; 2],
+            state: Default::default(),
         }
     }
 
     fn next(&mut self, [frequency, damping]: [f32; 2]) {
         self.frequency = self.frequency.to(frequency);
         self.damping = self.damping.to(damping);
-        settle(self.state.iter_mut().flatten());
+        settle(self.state.iter_mut().flatten().flatten());
     }
 
     fn run(&mut self, done: usize, n: usize, lanes: &mut Twice) {
-        if self.pass == Pass::Off {
+        let (pass, stages) = self.kind;
+        if pass == Pass::Off {
             return;
         }
         for s in 0..n {
-            let x = [lanes[0][s], lanes[1][s]];
+            let mut x = [lanes[0][s], lanes[1][s]];
             let [g, k] = [self.frequency, self.damping].map(|ramp| ramp.at(done + s));
-            let [band, low] = resonate(&mut self.state, x, g, k);
+            for (stage, state) in self.state[..stages].iter_mut().enumerate() {
+                let k = damping(stage, stages, k);
+                let [band, low] = resonate(state, x, g, k);
+                for c in 0..2 {
+                    x[c] = match pass {
+                        Pass::Low => low[c],
+                        Pass::Band => band[c],
+                        Pass::High => x[c] - k * band[c] - low[c],
+                        Pass::Off => x[c],
+                    };
+                }
+            }
+            [lanes[0][s], lanes[1][s]] = x;
+        }
+    }
+}
+
+/// How loud the filter plays a tone in a song at 48 kHz, in decibels. `pass` is the place in
+/// the menu Filter, `slope` that in the menu Slope, and Resonance is in percent.
+pub fn filter_response(pass: usize, slope: usize, cutoff: f64, resonance: f64, hz: f64) -> f64 {
+    let pass = Pass::new(pass);
+    if pass == Pass::Off {
+        return 0.;
+    }
+    let rate = moss_project_model::SAMPLE_RATE;
+    // The frequency of the tone against that of the filter.
+    let way = warped(hz, rate) / warped(cutoff, rate);
+    let stages = 1 + slope.min(1);
+    let last = damped(resonance) as f32;
+    let power = (0..stages).map(|stage| {
+        let k = f64::from(damping(stage, stages, last));
+        let up: f64 = match pass {
+            Pass::Low | Pass::Off => 1.,
+            Pass::Band => way,
+            Pass::High => way * way,
+        };
+        up * up / ((1. - way * way).powi(2) + (k * way).powi(2))
+    });
+    10. * power.product::<f64>().max(1e-30).log10()
+}
+
+/// From a gentle corner to one that rings, without the point at which it rings for ever.
+fn damped(resonance: f64) -> f64 {
+    1.65 - 0.0155 * resonance
+}
+
+/// A soft clip: x / √(1 + k²x²) with one number k, which is 0 at 0 dB, so a knob can leave it
+/// without a step. It is averaged between two samples, which takes away most of what would
+/// fold. A full tone at 24 dB still folds: 48 dB under it at 3 kHz, 41 at 6 and 37 at 9.
+#[derive(Clone)]
+struct Drive {
+    hardness: Ramp,
+    /// So that a sound of usual strength stays as loud.
+    level: Ramp,
+    /// How much of the clip is heard. All of it from 1.3 dB on.
+    way: Ramp,
+    /// Of the low pass in front of the clip. What nobody hears up there would mix with the rest.
+    top: f32,
+    state: [[[f32; 2]; 2]; 2],
+    /// For each side the last sample, and its root in the clip.
+    before: [[f32; 2]; 2],
+    /// The constant part that it adds to a wave that is not the same upside down. That would
+    /// thump at both ends of a note, so what is under 5 Hz goes.
+    constant: [f32; 2],
+    part: f32,
+}
+
+impl Drive {
+    /// `gain` is the knob as a gain.
+    fn new(gain: f64, rate: f64) -> Self {
+        let [hardness, level, way] = Self::shape(gain).map(Ramp::still);
+        Self {
+            hardness,
+            level,
+            way,
+            top: warped(18000., rate) as f32,
+            state: Default::default(),
+            before: [[0., 1.]; 2],
+            constant: [0.; 2],
+            part: (5. * TAU / (2. * rate)) as f32,
+        }
+    }
+
+    fn shape(gain: f64) -> [f32; 3] {
+        let gain = gain.max(1.);
+        let hardness = gain - 1. / gain;
+        let level = (1. + 0.04 * hardness * hardness).sqrt();
+        let way = (4. * (1. - 1. / (gain * gain))).min(1.);
+        [hardness, level, way].map(|x| x as f32)
+    }
+
+    fn next(&mut self, gain: f64) {
+        let ramps = [&mut self.hardness, &mut self.level, &mut self.way];
+        for (ramp, to) in ramps.into_iter().zip(Self::shape(gain)) {
+            *ramp = ramp.to(to);
+        }
+        settle(self.state.iter_mut().flatten().flatten());
+        settle(&mut self.constant);
+    }
+
+    fn run(&mut self, done: usize, n: usize, lanes: &mut Twice) {
+        if self.way == Ramp::still(0.) && self.constant == [0.; 2] {
+            return;
+        }
+        for s in 0..n {
+            let ramps = [self.hardness, self.level, self.way];
+            let [hardness, level, way] = ramps.map(|ramp| ramp.at(done + s));
+            let plain = [lanes[0][s], lanes[1][s]];
+            let mut low = plain;
+            for (state, damping) in self.state.iter_mut().zip([1.848, 0.765]) {
+                [_, low] = resonate(state, low, self.top, damping);
+            }
             for c in 0..2 {
-                lanes[c][s] = match self.pass {
-                    Pass::Low => low[c],
-                    Pass::Band => band[c],
-                    Pass::High => x[c] - k * band[c] - low[c],
-                    Pass::Off => x[c],
-                };
+                let [before, root] = self.before[c];
+                let bent = low[c] * hardness;
+                let next = (1. + bent * bent).sqrt();
+                self.before[c] = [low[c], next];
+                let clipped = (low[c] + before) / (next + root) * level;
+                let added = (clipped - plain[c]) * way;
+                self.constant[c] += (added - self.constant[c]) * self.part;
+                lanes[c][s] = plain[c] + added - self.constant[c];
             }
         }
     }
@@ -84,6 +207,7 @@ impl Filter {
 #[derive(Clone)]
 pub struct Tone {
     up: [Half; 2],
+    drive: Drive,
     now: Filter,
     /// It goes while `now` comes, for so many more steps.
     old: Filter,
@@ -95,14 +219,15 @@ pub struct Tone {
 impl Tone {
     /// Whether a voice needs it. Without it, a sample stays as it is to the last bit.
     pub fn is_wanted(knobs: &Knobs) -> bool {
-        Pass::of(knobs) != Pass::Off
+        kind(knobs).0 != Pass::Off || knobs.goal(2051) > 1.
     }
 
     /// `up` is how many semitones the filter is above its knob.
     pub fn new(knobs: &Knobs, up: f64, rate: f64) -> Self {
-        let now = Filter::new(Pass::of(knobs), shape(knobs, up, rate));
+        let now = Filter::new(kind(knobs), shape(knobs, up, rate));
         Self {
             up: Default::default(),
+            drive: Drive::new(knobs.now(2051), rate),
             now,
             old: now,
             fading: 0,
@@ -113,17 +238,18 @@ impl Tone {
     /// Before each further step.
     pub fn next(&mut self, knobs: &Knobs, up: f64, rate: f64) {
         self.fading = self.fading.saturating_sub(1);
-        let (pass, shape) = (Pass::of(knobs), shape(knobs, up, rate));
+        let (kind, shape) = (kind(knobs), shape(knobs, up, rate));
         // Another one waits until this one is there.
-        if self.fading == 0 && pass != self.now.pass {
+        if self.fading == 0 && kind != self.now.kind {
             self.old = self.now;
-            self.now = Filter::new(pass, shape);
+            self.now = Filter::new(kind, shape);
             self.fading = self.fade;
         }
         self.now.next(shape);
         if self.fading > 0 {
             self.old.next(shape);
         }
+        self.drive.next(knobs.now(2051));
         self.up.iter_mut().for_each(Half::settle);
     }
 
@@ -136,6 +262,7 @@ impl Tone {
             }
         }
         let (done, n) = (2 * done, 2 * n);
+        self.drive.run(done, n, &mut twice);
         let mut old = twice;
         self.now.run(done, n, &mut twice);
         if self.fading > 0 {
@@ -155,5 +282,5 @@ impl Tone {
 /// The frequency and the damping of the filter.
 fn shape(knobs: &Knobs, up: f64, rate: f64) -> [f32; 2] {
     let hertz = octaves(knobs.now(2001) + up / 12.);
-    [warped(hertz, rate), 1.65 - 0.0155 * knobs.now(2002)].map(|x| x as f32)
+    [warped(hertz, rate), damped(knobs.now(2002))].map(|x| x as f32)
 }

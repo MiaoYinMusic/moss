@@ -3,6 +3,7 @@
 
 mod banks;
 mod map;
+mod moves;
 mod parameters;
 mod read;
 mod tone;
@@ -11,20 +12,25 @@ mod voice;
 pub(crate) use map::Changes;
 pub(crate) use parameters::KNOBS;
 pub use read::{loop_gains, room_for_fade};
+pub use tone::filter_response;
+pub use voice::stage_level;
 
 use crate::{
     Controls, Sample,
-    clock::{Clock, FRAMES},
+    clock::{Clock, FRAMES, place},
     plain,
     wave::{
         half::Half,
+        lfo::{Lfo, Points, Tempo},
         step::{Ramp, settle},
+        voice::scatter,
     },
 };
 use map::Maps;
 use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
 use moss_sound_kit::{Manual, clean, sample_rate_or_default};
-use parameters::{Knobs, Smooth};
+use moves::Amounts;
+use parameters::{Knobs, Smooth, Way};
 use std::{
     sync::{
         Arc,
@@ -32,7 +38,7 @@ use std::{
     },
     time::Instant,
 };
-use voice::{Edges, Frames, Patch, Start, Twice, Voice};
+use voice::{Edges, Frames, Note, Patch, Twice, Voice};
 
 /// 64 can play. The others fade beside them after they were replaced.
 const ROOM: usize = 80;
@@ -60,10 +66,30 @@ pub fn preview(
     let playing = Arc::new(AtomicBool::new(root.is_some()));
     if let Some(root) = root {
         player.done = 0;
-        player.begin(root, 1., 0);
+        let note = Note {
+            number: 1,
+            key: root,
+            velocity: 1.,
+            seed: 0,
+            from: root.into(),
+            late: FRAMES as u32,
+        };
+        player.begin(&note, 0);
         player.preview = Some(playing.clone());
     }
     (Box::new(player), playing)
+}
+
+/// The places in the menu Play Mode.
+const POLY: f64 = 0.;
+const LEGATO: f64 = 2.;
+
+/// A key that is down.
+#[derive(Clone, Copy, Default)]
+struct Press {
+    /// Later ones are larger, and it is 0 for a key that is up.
+    number: u32,
+    velocity: f64,
 }
 
 struct Player {
@@ -72,9 +98,11 @@ struct Player {
     revisions: [u64; KNOBS.len()],
     maps: Maps,
     patch: Patch,
-    bend: Smooth,
     /// From -1 to 1.
-    bend_goal: f64,
+    bend: Way,
+    /// Both from 0 to 1.
+    wheel: Way,
+    pressure: Way,
     voices: Vec<Voice>,
     halves: [Half; 2],
     /// Of the whole sound.
@@ -83,10 +111,16 @@ struct Player {
     tail: [f32; 2],
     /// How many frames of the step are over.
     done: usize,
+    /// Whether nothing is on its way while nobody hears it.
+    is_settled: bool,
     clock: Clock,
-    /// When each key that is down was pressed, and 0 for the others.
-    keys: [u32; 128],
-    pressed: u32,
+    /// Where the newest event is in the song, as [`place`]. While the song stands it counts.
+    place: u32,
+    keys: [Press; 128],
+    /// How many notes there were.
+    notes: u32,
+    /// The newest of them and where its pitch is, as a key. The next one glides from there.
+    last: Option<(u32, f64)>,
     has_pedal: bool,
 }
 
@@ -105,42 +139,40 @@ impl Player {
             controls,
             revisions: [0; _],
             maps,
-            bend: Smooth::default(),
-            bend_goal: 0.,
+            bend: Way::default(),
+            wheel: Way::default(),
+            pressure: Way::default(),
             voices: Vec::with_capacity(ROOM),
             halves: Default::default(),
             level: Ramp::still(knobs.goal(2014) as f32),
             tail: [0.; 2],
             done: FRAMES,
+            is_settled: false,
             clock: Clock::default(),
-            keys: [0; 128],
-            pressed: 0,
+            place: 0,
+            keys: [Press::default(); 128],
+            notes: 0,
+            last: None,
             has_pedal: false,
             patch: Patch {
                 rate,
                 part: Smooth::part(rate),
                 knobs,
                 bend: 0.,
+                wheel: 0.,
+                pressure: 0.,
+                amounts: Amounts::default(),
+                lfos: std::array::from_fn(|_| Lfo {
+                    shape: 0,
+                    mode: 0.,
+                    note: None,
+                    points: Points::default(),
+                }),
+                tempo: Tempo::default(),
+                speeds: [0; 2],
+                free: [0; 2],
                 edges: Edges::new(rate),
             },
-        }
-    }
-
-    fn turn(&mut self, i: usize, value: f64) {
-        let had_note_offs = self.has_note_offs();
-        self.patch.knobs.turn(i, value);
-        if !had_note_offs && self.has_note_offs() {
-            // One Shot and Slice do not listen to a key that goes up. But in Classic a voice
-            // must not go round a loop after its key.
-            for voice in &mut self.voices {
-                if self.keys[usize::from(voice.key)] != voice.note {
-                    voice.key_up(
-                        self.has_pedal,
-                        self.maps.take(voice.is_old, voice.take),
-                        &self.patch,
-                    );
-                }
-            }
         }
     }
 
@@ -166,51 +198,99 @@ impl Player {
         }
     }
 
-    /// Whether a key that goes up ends its notes.
-    fn has_note_offs(&self) -> bool {
-        self.patch.knobs.goal(2040) == 0.
-    }
-
     fn is_silent(&self) -> bool {
         self.voices.is_empty() && self.halves.iter().all(|half| *half == Half::default())
     }
 
     /// Nobody hears anything, so everything can be where it is going at once.
     fn arrive(&mut self) {
+        if std::mem::replace(&mut self.is_settled, true) {
+            return;
+        }
         self.patch.knobs.arrive();
-        self.bend = Smooth::at(self.bend_goal);
-        self.patch.bend = 2. * self.bend_goal;
+        self.bend.arrive();
+        self.wheel.arrive();
+        self.pressure.arrive();
+        self.listen();
         self.level = Ramp::still(self.patch.knobs.goal(2014) as f32);
     }
 
-    fn step(&mut self) {
-        if self.is_silent() {
+    /// To knobs and wheels.
+    fn listen(&mut self) {
+        self.patch.follow();
+        self.patch.bend = self.patch.knobs.now(2043) * self.bend.now();
+        self.patch.wheel = self.wheel.now();
+        self.patch.pressure = self.pressure.now();
+    }
+
+    /// One begins at this frame of the block, or began before it.
+    fn step(&mut self, transport: &Transport, at: i64) {
+        let is_silent = self.is_silent();
+        if is_silent {
             self.arrive();
+        } else {
+            self.is_settled = false;
+            let part = self.patch.part;
+            self.patch.knobs.go(part);
+            for way in [&mut self.bend, &mut self.wheel, &mut self.pressure] {
+                way.go(part);
+            }
+            self.listen();
+        }
+        for (free, speed) in self.patch.free.iter_mut().zip(self.patch.speeds) {
+            *free = free.wrapping_add(u128::from(speed) * FRAMES as u128);
+        }
+        self.patch.keep_time(transport, at + FRAMES as i64);
+        if is_silent {
             return;
         }
-        let part = self.patch.part;
-        self.patch.knobs.go(part);
-        self.bend.go(self.bend_goal, part);
-        self.patch.bend = 2. * self.bend.now();
         for voice in &mut self.voices {
             voice.next(self.maps.take(voice.is_old, voice.take), &self.patch);
+        }
+        if let Some((note, pitch)) = &mut self.last
+            && let Some(voice) = self.voices.iter().rfind(|voice| voice.note == *note)
+        {
+            *pitch = voice.pitch();
         }
         self.halves.iter_mut().for_each(Half::settle);
         self.level = self.level.to(self.patch.knobs.now(2014) as f32);
         settle(&mut self.tail);
     }
 
-    /// When the song starts or jumps, the steps go to where the song has them. What still
-    /// sounds would jump with them, so then they stay.
+    /// When the song starts or jumps, the steps and the free LFOs go to where the song has
+    /// them. What still sounds would jump with the steps, so then they stay.
     fn start(&mut self, transport: &Transport) {
-        if self.is_silent() {
-            self.done = transport.position_samples.rem_euclid(FRAMES as i64) as usize;
-            self.step();
+        self.last = None;
+        let gone = transport.position_samples.rem_euclid(FRAMES as i64);
+        let is_silent = self.is_silent();
+        // Where a step begins, from the start of the block.
+        let at = if is_silent {
+            self.is_settled = false;
+            self.arrive();
+            -gone
+        } else {
+            (FRAMES - self.done) as i64
+        };
+        // An LFO in Hertz has come from the beginning of the song as fast as it is now.
+        let way = i128::from(transport.position_samples + at);
+        for (free, speed) in self.patch.free.iter_mut().zip(self.patch.speeds) {
+            *free = (way * i128::from(speed)) as u128;
+        }
+        self.patch.keep_time(transport, at);
+        if is_silent {
+            self.done = gone as usize;
+            self.step(transport, at);
         }
     }
 
-    fn event(&mut self, event: &NoteEvent) {
+    fn event(&mut self, event: &NoteEvent, transport: &Transport) {
         let key = event.key.min(127);
+        self.is_settled = false;
+        self.place = if transport.playing {
+            place(transport, event.offset, self.patch.rate)
+        } else {
+            self.place.wrapping_add(1)
+        };
         match event.kind {
             NoteKind::On { velocity } if velocity > 0. => {
                 self.key_down(key, f64::from(velocity.min(1.)));
@@ -218,10 +298,17 @@ impl Player {
             NoteKind::On { .. } | NoteKind::Off => self.key_up(key),
             NoteKind::Parameter { id, value } => {
                 if let Ok(i) = KNOBS.binary_search_by_key(&id, |knob| knob.id.into()) {
-                    self.turn(i, plain(&KNOBS[i], value));
+                    self.patch.knobs.turn(i, plain(&KNOBS[i], value));
                 }
             }
-            NoteKind::PitchBend(bend) => self.bend_goal = clean(f64::from(bend)).clamp(-1., 1.),
+            NoteKind::PitchBend(bend) => self.bend.goal = clean(f64::from(bend)).clamp(-1., 1.),
+            NoteKind::Control {
+                controller: 1,
+                value,
+            } => self.wheel.goal = clean(f64::from(value)).clamp(0., 1.),
+            NoteKind::Pressure(value) => {
+                self.pressure.goal = clean(f64::from(value)).clamp(0., 1.);
+            }
             NoteKind::Control {
                 controller: 64,
                 value,
@@ -237,8 +324,8 @@ impl Player {
             NoteKind::Control {
                 controller: 120, ..
             } => {
-                self.keys.fill(0);
-                self.voices.iter_mut().for_each(Voice::end);
+                self.keys.fill(Press::default());
+                self.end(|_| true);
             }
             NoteKind::Control {
                 controller: 123, ..
@@ -248,45 +335,101 @@ impl Player {
     }
 
     fn key_down(&mut self, key: u8, velocity: f64) {
-        self.pressed += 1;
-        self.keys[usize::from(key)] = self.pressed;
         if self.is_silent() {
             self.arrive();
         }
-        // Zones know the velocities of MIDI.
-        let step = (velocity * 127.).round().max(1.) as u8;
+        if !(self.maps.now.takes.iter()).any(|take| take.is_for(key, velocity)) {
+            return;
+        }
+        let is_joined = self.voices.iter().any(|voice| self.is_joined(voice));
+        let is_legato = self.patch.knobs.goal(2041) == LEGATO;
+        if !(is_legato && is_joined && self.go_to(key, velocity)) {
+            self.play(key, velocity, is_joined);
+        }
+        self.notes += 1;
+        self.keys[usize::from(key)] = Press {
+            number: self.notes,
+            velocity,
+        };
+    }
+
+    /// Whether a new key in Legato comes before the end of this voice.
+    fn is_joined(&self, voice: &Voice) -> bool {
+        let is_down = self.keys[usize::from(voice.key)].number > 0;
+        !voice.is_going() && voice.is_kept() && (voice.is_gated || is_down)
+    }
+
+    /// In Mono and Legato: what sounds goes to another key, if that has the same zones.
+    fn go_to(&mut self, key: u8, velocity: f64) -> bool {
+        let takes = self.maps.now.takes.iter().enumerate();
+        let mut wanted = takes.filter(|(_, take)| take.is_for(key, velocity));
+        let count = wanted.clone().count();
+        let joined = || self.voices.iter().filter(|voice| self.is_joined(voice));
+        let is_same =
+            joined().count() == count && wanted.all(|(i, _)| joined().any(|voice| voice.take == i));
+        if is_same {
+            for i in 0..self.voices.len() {
+                if self.is_joined(&self.voices[i]) {
+                    self.voices[i].go_to(key, &self.patch);
+                }
+            }
+        }
+        is_same
+    }
+
+    /// All zones for this key begin to sound.
+    fn play(&mut self, key: u8, velocity: f64, is_joined: bool) {
+        self.notes += 1;
+        let mode = self.patch.knobs.goal(2041);
+        if mode != POLY {
+            self.end(|_| true);
+        }
+        let last = self.last.filter(|_| mode != LEGATO || is_joined);
+        let note = Note {
+            number: self.notes,
+            key,
+            velocity,
+            seed: scatter(scatter(self.place) ^ u32::from(key)),
+            from: last.map_or(key.into(), |(_, pitch)| pitch),
+            late: (FRAMES - self.done) as u32,
+        };
+        self.last = Some((note.number, note.from));
         for i in 0..self.maps.now.takes.len() {
-            let zone = &self.maps.now.takes[i].sample.0.zone;
-            if (zone.keys.0..=zone.keys.1).contains(&key)
-                && (zone.velocities.0..=zone.velocities.1).contains(&step)
-            {
-                self.begin(key, velocity, i);
+            if self.maps.now.takes[i].is_for(key, velocity) {
+                self.begin(&note, i);
             }
         }
     }
 
-    /// A zone of the newest note begins to sound.
-    fn begin(&mut self, key: u8, velocity: f64, take: usize) {
+    /// Ends some voices. One that nobody has heard yet goes at once.
+    fn end(&mut self, which: impl Fn(&Voice) -> bool) {
+        self.voices.retain_mut(|voice| {
+            let is_meant = which(voice);
+            if is_meant {
+                voice.end();
+            }
+            !is_meant || voice.has_sounded()
+        });
+    }
+
+    /// A zone begins to sound.
+    fn begin(&mut self, note: &Note, take: usize) {
         let group = self.maps.now.takes[take].sample.0.zone.choke;
         if group != 0 {
             // The layers of one note spare each other.
-            for voice in self.voices.iter_mut().filter(|it| it.note != self.pressed) {
-                let of = self.maps.take(voice.is_old, voice.take);
-                if of.sample.0.zone.choke == group {
+            let maps = &self.maps;
+            self.voices.retain_mut(|voice| {
+                let of = maps.take(voice.is_old, voice.take);
+                let is_choked = voice.note != note.number && of.sample.0.zone.choke == group;
+                if is_choked {
                     voice.end();
                 }
-            }
+                !is_choked || voice.has_sounded()
+            });
         }
         self.make_room(self.patch.knobs.goal(2015).round() as usize);
-        let start = Start {
-            note: self.pressed,
-            key,
-            velocity,
-            take,
-            late: (FRAMES - self.done) as u32,
-        };
         let new = &self.maps.now.takes[take];
-        let mut voice = Voice::new(&start, new, &self.patch);
+        let mut voice = Voice::new(note, take, new, &self.patch);
         let before = self.voices.iter_mut().position(|old| {
             old.note != voice.note
                 && voice.takes_over(new, old, self.maps.take(old.is_old, old.take))
@@ -322,28 +465,40 @@ impl Player {
     }
 
     fn key_up(&mut self, key: u8) {
-        self.keys[usize::from(key)] = 0;
-        if self.has_note_offs() {
-            for voice in self.voices.iter_mut().filter(|voice| voice.key == key) {
-                voice.key_up(
-                    self.has_pedal,
-                    self.maps.take(voice.is_old, voice.take),
-                    &self.patch,
-                );
+        self.keys[usize::from(key)] = Press::default();
+        let is_of_key = |voice: &Voice| voice.key == key && voice.is_gated && voice.is_held();
+        let is_single = self.patch.knobs.goal(2041) != POLY;
+        if is_single
+            && let Some((next, velocity)) = self.newest_key()
+            && (self.voices.iter()).any(|voice| is_of_key(voice) && !voice.is_going())
+        {
+            // A key that is still down gets the sound back. But a hit does not come again
+            // when another one ends.
+            if self.go_to(next, velocity) {
+                return;
             }
+            if self.patch.knobs.goal(2040) == 0. {
+                self.play(next, velocity, true);
+                return;
+            }
+        }
+        for voice in self.voices.iter_mut().filter(|voice| voice.key == key) {
+            let take = self.maps.take(voice.is_old, voice.take);
+            voice.key_up(self.has_pedal, take, &self.patch);
         }
     }
 
+    fn newest_key(&self) -> Option<(u8, f64)> {
+        let keys = self.keys.iter().enumerate();
+        let (key, press) = keys.max_by_key(|(_, press)| press.number)?;
+        (press.number > 0).then_some((key as u8, press.velocity))
+    }
+
     fn all_keys_up(&mut self, has_pedal: bool) {
-        self.keys.fill(0);
-        if self.has_note_offs() {
-            for voice in &mut self.voices {
-                voice.key_up(
-                    has_pedal,
-                    self.maps.take(voice.is_old, voice.take),
-                    &self.patch,
-                );
-            }
+        self.keys.fill(Press::default());
+        for voice in &mut self.voices {
+            let take = self.maps.take(voice.is_old, voice.take);
+            voice.key_up(has_pedal, take, &self.patch);
         }
     }
 
@@ -395,10 +550,12 @@ impl AudioProcessor for Player {
     fn reset(&mut self) {
         self.has_pedal = false;
         self.all_keys_up(false);
-        if !self.has_note_offs() {
-            self.voices.iter_mut().for_each(Voice::end);
+        self.end(|voice| !voice.is_gated);
+        for way in [&mut self.bend, &mut self.wheel, &mut self.pressure] {
+            way.goal = 0.;
         }
-        self.bend_goal = 0.;
+        self.last = None;
+        self.is_settled = false;
         self.clock.forget();
     }
 
@@ -412,11 +569,13 @@ impl AudioProcessor for Player {
     ) {
         for i in 0..KNOBS.len() {
             if let Some(value) = self.controls.knobs[i].changed(&mut self.revisions[i]) {
-                self.turn(i, value);
+                self.patch.knobs.turn(i, value);
+                self.is_settled = false;
             }
         }
         self.take_new_map();
         let (transport, is_elsewhere) = self.clock.begin(transport, left.len(), self.patch.rate);
+        self.patch.tempo = Tempo::new(&transport, self.patch.rate);
         let mut at = 0;
         while at < left.len() {
             let now;
@@ -428,13 +587,13 @@ impl AudioProcessor for Player {
                 }
                 for event in now {
                     if matches!(event.kind, NoteKind::Parameter { .. }) == is_knob {
-                        self.event(event);
+                        self.event(event, &transport);
                     }
                 }
             }
             if self.done == FRAMES {
                 self.done = 0;
-                self.step();
+                self.step(&transport, at as i64);
             }
             let next = (notes.first()).map_or(left.len(), |note| note.offset as usize);
             let frames = (next.min(left.len()) - at).min(FRAMES - self.done);

@@ -10,7 +10,7 @@ mod matrix;
 mod mover;
 mod noise;
 mod osc;
-mod parameters;
+pub(crate) mod parameters;
 mod picture;
 mod shown;
 pub(crate) mod step;

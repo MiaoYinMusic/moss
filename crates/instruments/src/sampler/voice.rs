@@ -2,6 +2,9 @@
 
 use super::{
     banks::{Bank, bank},
+    moves::{
+        Amounts, CUTOFF, KEY, LFO_1, MOD_ENV, PAN, PITCH, PRESSURE, START, Sources, VELOCITY, WHEEL,
+    },
     parameters::{Knobs, Smooth},
     read::{Follow, Reader, Take},
     tone::Tone,
@@ -12,9 +15,12 @@ use crate::{
     db,
     wave::{
         envelope::{Envelope, Stages},
+        lfo::{Lfo, Tempo},
         step::{Ramp, STEP},
+        voice::draw,
     },
 };
+use moss_audio_engine::Transport;
 use moss_sound_kit::{octaves, sine};
 use std::f64::consts::LOG2_E;
 
@@ -28,9 +34,43 @@ pub struct Patch {
     /// How much of its way a [`Smooth`] goes in a step.
     pub part: f64,
     pub knobs: Knobs,
-    /// The wheel, in semitones.
+    /// In semitones.
     pub bend: f64,
+    /// Both from 0 to 1.
+    pub wheel: f64,
+    pub pressure: f64,
+    pub amounts: Amounts,
+    pub lfos: [Lfo; 2],
+    pub tempo: Tempo,
+    /// How far each LFO goes in a frame, and where it is at the end of the step if the song
+    /// moves it.
+    pub speeds: [u64; 2],
+    pub free: [u128; 2],
     pub edges: Edges,
+}
+
+impl Patch {
+    /// After the knobs have moved.
+    pub fn follow(&mut self) {
+        self.amounts.follow(&self.knobs);
+        for (i, lfo) in self.lfos.iter_mut().enumerate() {
+            let knob = |number| self.knobs.goal(2060 + 10 * i as u16 + number);
+            lfo.shape = knob(0) as usize;
+            lfo.note = (knob(2) != 0.).then_some(knob(3) as u32);
+            lfo.mode = knob(4);
+            let rate = self.knobs.now(2061 + 10 * i as u16) / self.rate;
+            self.speeds[i] = lfo.speed(rate, &self.tempo);
+        }
+    }
+
+    /// The song says where some LFOs are, so many frames behind the beginning of its block.
+    pub fn keep_time(&mut self, transport: &Transport, frames: i64) {
+        for (free, lfo) in self.free.iter_mut().zip(&self.lfos) {
+            if let Some(place) = lfo.place(transport, &self.tempo, frames) {
+                *free = place;
+            }
+        }
+    }
 }
 
 /// How a sound comes and goes without a click, frame by frame.
@@ -55,6 +95,20 @@ impl Edges {
             out: edge(0.005, 0.),
             into,
         }
+    }
+}
+
+/// Where an envelope of the Sampler is after a part of a stage from 0 to 1, for a picture.
+/// `level` is Sustain, and in a release the level at which the key went up. That falls 5 ms
+/// late at its beginning, which nobody sees.
+pub fn stage_level(stage: moss_sound_kit::Stage, part: f64, level: f64) -> f64 {
+    use moss_sound_kit::Stage;
+    let rest = octaves(-5. * LOG2_E);
+    let fall = (octaves(-5. * LOG2_E * part) - rest) / (1. - rest);
+    match stage {
+        Stage::Attack => part,
+        Stage::Decay => level + (1. - level) * fall,
+        Stage::Release => level * fall,
     }
 }
 
@@ -168,14 +222,38 @@ impl Amp {
     }
 }
 
-/// A key that goes down, for one of its zones.
-pub struct Start {
+/// The way from one pitch to the next, a straight line in semitones.
+#[derive(Clone, Copy)]
+struct Glide {
+    /// As a key, with what lies between two keys.
+    pitch: f64,
+    goal: f64,
+    left: u32,
+}
+
+impl Glide {
+    fn go(&mut self, frames: u32) {
+        let part = f64::from(frames) / f64::from(self.left.max(1));
+        self.pitch = if part >= 1. {
+            self.goal
+        } else {
+            self.pitch + (self.goal - self.pitch) * part
+        };
+        self.left = self.left.saturating_sub(frames);
+    }
+}
+
+/// A key that goes down, for all of its zones.
+#[derive(Clone, Copy)]
+pub struct Note {
     /// Counts the keys that went down.
-    pub note: u32,
+    pub number: u32,
     pub key: u8,
     pub velocity: f64,
-    /// Where the zone is among the others.
-    pub take: usize,
+    /// All that is left to chance in it comes from here.
+    pub seed: u32,
+    /// The pitch from which it glides.
+    pub from: f64,
     /// How many frames there are before the next step.
     pub late: u32,
 }
@@ -183,12 +261,28 @@ pub struct Start {
 #[derive(Clone)]
 pub struct Voice {
     pub note: u32,
+    /// The one that is heard. In Mono and Legato a note can go to another key.
     pub key: u8,
     pub take: usize,
     /// Whether that is in the map before the last edit. Then it is going.
     pub is_old: bool,
     velocity: f64,
     state: Key,
+    /// Whether it listens when its key goes up.
+    pub is_gated: bool,
+    /// Every key plays the pitch of the file.
+    is_fixed: bool,
+    glide: Glide,
+    /// In frames.
+    age: u64,
+    seed: u32,
+    /// Where the key is around the middle of the keyboard, for what listens to it only at the
+    /// beginning.
+    height: f64,
+    /// How far each LFO has gone since the beginning, and what it says from -1 to 1.
+    ways: [u128; 2],
+    lfos: [Smooth; 2],
+    mod_envelope: Envelope,
     has_sounded: bool,
     reader: Reader,
     speed: Line,
@@ -223,12 +317,20 @@ struct Aim {
     sides: [f32; 2],
 }
 
-/// The knobs of an envelope with four stages. `id` is that of Attack.
+fn frames(patch: &Patch, id: u16) -> f64 {
+    (patch.knobs.goal(id) * 0.001 * patch.rate).round()
+}
+
+fn glide_frames(patch: &Patch) -> u32 {
+    frames(patch, 2042) as u32
+}
+
+/// The knobs of an envelope. `id` is that of Attack.
 fn stages(patch: &Patch, id: u16) -> Stages {
-    let frames = |id| (patch.knobs.goal(id) * 0.001 * patch.rate).round();
+    let frames = |id| frames(patch, id);
     Stages {
         attack: frames(id),
-        hold: 0.,
+        hold: if id == 2006 { frames(2054) } else { 0. },
         decay: frames(id + 1),
         sustain: patch.knobs.now(id + 2) * 0.01,
         release: frames(id + 3),
@@ -237,27 +339,32 @@ fn stages(patch: &Patch, id: u16) -> Stages {
 
 impl Voice {
     /// It stands still until the next step, also when it begins in the middle of one.
-    pub fn new(start: &Start, take: &Take, patch: &Patch) -> Self {
-        let Start {
-            note,
-            key,
-            velocity,
-            late,
-            ..
-        } = *start;
-        let mut reader = Reader::new(0.);
-        if patch.knobs.goal(2040) != 0. {
-            reader.ignore_loop();
-        }
+    /// `number` is where the zone is among the others.
+    pub fn new(note: &Note, number: usize, take: &Take, patch: &Patch) -> Self {
+        let knobs = &patch.knobs;
+        let is_classic = knobs.goal(2040) == 0.;
         let mut voice = Self {
-            note,
-            key,
-            take: start.take,
+            note: note.number,
+            key: note.key,
+            take: number,
             is_old: false,
-            velocity,
+            velocity: note.velocity,
             state: Key::Down,
+            is_gated: is_classic || knobs.goal(2046) != 0.,
+            is_fixed: knobs.goal(2045) != 0.,
+            glide: Glide {
+                pitch: note.from,
+                goal: note.key.into(),
+                left: glide_frames(patch),
+            },
+            age: 0,
+            seed: note.seed,
+            height: (f64::from(note.key) - 60.) / 60.,
+            ways: [0; 2],
+            lfos: Default::default(),
+            mod_envelope: Envelope::new(stages(patch, 2055)),
             has_sounded: false,
-            reader,
+            reader: Reader::new(0., take),
             speed: Line::still(1.),
             bank: bank(1.),
             zone_gain: Smooth::at(db(take.sample.0.zone.gain_db)),
@@ -266,52 +373,129 @@ impl Voice {
             amp: Amp::new(stages(patch, 2006)),
             rises_at_once: stages(patch, 2006).attack == 0.,
             filter_envelope: Envelope::new(stages(patch, 2010)),
-            late,
+            late: note.late,
             loudness: Ramp::default(),
             sides: [Ramp::default(); 2],
-            rise: match take.is_first(0.) {
-                true => Rise::Done,
-                false => Rise::Edge(0),
-            },
+            rise: Rise::Done,
             out: None,
             tone: None,
             before: 0.,
             last: [0.; 2],
         };
-        let aim = voice.aim(take, patch);
+        voice.lfos = [0, 1].map(|i| Smooth::at(voice.lfo(i, patch)));
+        let sources = voice.sources(patch);
+        let start = knobs.goal(2047) + sources.sum(START, &patch.amounts);
+        let start = (start.clamp(0., 100.) * 0.01 * take.frames as f64).round();
+        voice.reader = Reader::new(start.min((take.frames - 1) as f64), take);
+        if !take.is_first(voice.reader.place(take)) {
+            voice.rise = Rise::Edge(0);
+        }
+        if !is_classic {
+            voice.reader.ignore_loop();
+        }
+        let aim = voice.aim(take, patch, &sources);
         voice.speed = Line::still(aim.speed);
         voice.bank = bank(aim.speed);
         voice.gain = Ramp::still(aim.gain);
         voice.loudness = Ramp::still(aim.loudness);
         voice.sides = aim.sides.map(Ramp::still);
         if Tone::is_wanted(&patch.knobs) {
-            let tone = Tone::new(&patch.knobs, voice.moved(patch), patch.rate);
+            let up = voice.up(patch, &sources);
+            let tone = Tone::new(&patch.knobs, up, patch.rate);
             voice.tone = Some((tone, usize::MAX));
         }
         voice
     }
 
-    fn aim(&self, take: &Take, patch: &Patch) -> Aim {
+    /// What an LFO says now, from -1 to 1.
+    fn lfo(&self, i: usize, patch: &Patch) -> f64 {
+        let lfo = &patch.lfos[i];
+        // All voices hear the same free one.
+        let (way, seed) = if lfo.is_free() {
+            (patch.free[i], 0)
+        } else {
+            (self.ways[i], self.seed)
+        };
+        let (cycle, phase) = lfo.phase(way);
+        // The first numbers are for the note itself.
+        let random = draw(seed, cycle.wrapping_mul(4).wrapping_add(1000 + i as u32));
+        2. * lfo.value(phase, random) - 1.
+    }
+
+    fn sources(&self, patch: &Patch) -> Sources {
+        let mut values = [0.; _];
+        for (value, lfo) in values[LFO_1..].iter_mut().zip(&self.lfos) {
+            *value = lfo.now();
+        }
+        values[MOD_ENV] = self.mod_envelope.level();
+        values[VELOCITY] = self.velocity - 1.;
+        values[KEY] = self.height;
+        values[WHEEL] = patch.wheel;
+        values[PRESSURE] = patch.pressure;
+        let fade = |i: u16| {
+            let frames = frames(patch, 2065 + 10 * i);
+            if frames > 0. {
+                (self.age as f64 / frames).min(1.)
+            } else {
+                1.
+            }
+        };
+        Sources {
+            values,
+            fades: [fade(0), fade(1)],
+            seed: self.seed,
+        }
+    }
+
+    fn aim(&self, take: &Take, patch: &Patch, sources: &Sources) -> Aim {
         let zone = &take.sample.0.zone;
-        let semitones = f64::from(self.key) - f64::from(zone.root) + zone.cents * 0.01 + patch.bend;
-        let soft = (1. - self.velocity) * patch.knobs.now(2005) * 0.01;
+        let knobs = &patch.knobs;
+        let pitch = match self.is_fixed {
+            true => 0.,
+            false => self.glide.pitch - f64::from(zone.root),
+        };
+        /// In Hertz.
+        const VIBRATO: f64 = 5.5;
+        let vibrato = match patch.wheel {
+            0. => 0.,
+            wheel => wheel * knobs.now(2049) * 0.01 * sine(self.age as f64 * VIBRATO / patch.rate),
+        };
+        let mut semitones = pitch + zone.cents * 0.01 + knobs.now(2044) + patch.bend + vibrato;
+        let mut loudness = 1. - (1. - self.velocity) * knobs.now(2005) * 0.01;
+        let mut pan = self.zone_pan.now();
+        if patch.amounts.is_any {
+            semitones += sources.sum(PITCH, &patch.amounts);
+            loudness *= db(sources.level(&patch.amounts));
+            pan = (pan + sources.sum(PAN, &patch.amounts) * 0.01).clamp(-1., 1.);
+        }
         Aim {
             speed: moss_project_model::SAMPLE_RATE / patch.rate * octaves(semitones / 12.),
             gain: self.zone_gain.now() as f32,
-            loudness: (1. - soft) as f32,
-            sides: balance([1.; 2], self.zone_pan.now()).map(|x| x as f32),
+            loudness: loudness as f32,
+            sides: balance([1.; 2], pan).map(|x| x as f32),
         }
     }
 
     /// How many semitones the filter is above its knob.
-    fn moved(&self, patch: &Patch) -> f64 {
-        (f64::from(self.key) - 60.) * patch.knobs.now(2004) * 0.01
+    fn up(&self, patch: &Patch, sources: &Sources) -> f64 {
+        sources.sum(CUTOFF, &patch.amounts)
+            + (self.glide.pitch - 60.) * patch.knobs.now(2004) * 0.01
             + self.filter_envelope.level() * patch.knobs.now(2003)
     }
 
     /// Before each further step.
     pub fn next(&mut self, take: &Take, patch: &Patch) {
         let frames = FRAMES as u32 + std::mem::take(&mut self.late);
+        self.age += u64::from(frames);
+        self.glide.go(frames);
+        for i in 0..2 {
+            self.ways[i] += u128::from(patch.speeds[i]) * u128::from(frames);
+            if patch.amounts.uses[i] {
+                self.lfos[i].go(self.lfo(i, patch), patch.part);
+            }
+        }
+        self.mod_envelope.next(stages(patch, 2055));
+        self.mod_envelope.run(frames);
         self.filter_envelope.next(stages(patch, 2010));
         self.filter_envelope.run(frames);
         if self.amp.release.is_none() {
@@ -320,7 +504,8 @@ impl Voice {
         let zone = &take.sample.0.zone;
         self.zone_gain.go(db(zone.gain_db), patch.part);
         self.zone_pan.go(zone.pan, patch.part);
-        let aim = self.aim(take, patch);
+        let sources = self.sources(patch);
+        let aim = self.aim(take, patch, &sources);
         self.speed = self.speed.to(aim.speed);
         self.bank = bank(aim.speed.max(self.speed.from));
         self.gain = self.gain.to(aim.gain);
@@ -328,11 +513,11 @@ impl Voice {
         for (ramp, to) in self.sides.iter_mut().zip(aim.sides) {
             *ramp = ramp.to(to);
         }
-        let moved = self.moved(patch);
+        let up = self.up(patch, &sources);
         match &mut self.tone {
-            Some((tone, _)) => tone.next(&patch.knobs, moved, patch.rate),
+            Some((tone, _)) => tone.next(&patch.knobs, up, patch.rate),
             None if Tone::is_wanted(&patch.knobs) => {
-                self.tone = Some((Tone::new(&patch.knobs, moved, patch.rate), 0));
+                self.tone = Some((Tone::new(&patch.knobs, up, patch.rate), 0));
             }
             None => {}
         }
@@ -439,6 +624,19 @@ impl Voice {
         }
     }
 
+    /// In Mono and Legato: another key takes it over.
+    pub fn go_to(&mut self, key: u8, patch: &Patch) {
+        self.key = key;
+        self.state = Key::Down;
+        self.glide.goal = key.into();
+        self.glide.left = glide_frames(patch);
+    }
+
+    /// The pitch that it has just now, as a key.
+    pub fn pitch(&self) -> f64 {
+        self.glide.pitch
+    }
+
     /// Whether its key or the pedal keeps it.
     pub fn is_kept(&self) -> bool {
         self.state != Key::Up
@@ -463,7 +661,14 @@ impl Voice {
         self.out.unwrap_or(0)
     }
 
+    pub fn is_held(&self) -> bool {
+        self.state == Key::Down
+    }
+
     pub fn key_up(&mut self, has_pedal: bool, take: &Take, patch: &Patch) {
+        if !self.is_gated {
+            return;
+        }
         if self.state == Key::Down {
             self.state = Key::Sustained;
         }
@@ -479,6 +684,7 @@ impl Voice {
         self.state = Key::Up;
         self.amp.end(stages(patch, 2006).release);
         self.filter_envelope.release();
+        self.mod_envelope.release();
         if !take.lap.is_some_and(|lap| lap.is_endless) {
             self.reader.leave(take);
         }
@@ -532,5 +738,37 @@ impl Voice {
             }
         }
         meets
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use moss_sound_kit::Stage;
+
+    #[test]
+    fn drawn_stages_follow_the_playing_envelope() {
+        let mut envelope = Envelope::new(Stages {
+            attack: 9600.,
+            hold: 0.,
+            decay: 9600.,
+            sustain: 0.35,
+            release: 9600.,
+        });
+        let stages = [
+            (Stage::Attack, 0.),
+            (Stage::Decay, 0.35),
+            (Stage::Release, 0.35),
+        ];
+        for (stage, level) in stages {
+            if let Stage::Release = stage {
+                envelope.release();
+            }
+            for i in 1..=9600 {
+                let drawn = stage_level(stage, f64::from(i) / 9600., level);
+                let plays = envelope.frame();
+                assert!((plays - drawn).abs() < 1e-9, "{i}: {plays}, {drawn}");
+            }
+        }
     }
 }

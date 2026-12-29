@@ -3,7 +3,10 @@
 mod cuts;
 mod edits;
 mod loops;
+mod moving;
+mod playing;
 mod reading;
+mod shaping;
 mod steps;
 
 use moss_audio_engine::{

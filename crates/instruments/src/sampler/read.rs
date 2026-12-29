@@ -128,6 +128,15 @@ impl Take {
         }
     }
 
+    /// Whether it sounds for a key at a velocity from 0 to 1.
+    pub fn is_for(&self, key: u8, velocity: f64) -> bool {
+        // Zones know the velocities of MIDI.
+        let step = (velocity * 127.).round().max(1.) as u8;
+        let zone = &self.sample.0.zone;
+        (zone.keys.0..=zone.keys.1).contains(&key)
+            && (zone.velocities.0..=zone.velocities.1).contains(&step)
+    }
+
     /// Whether notes can go on in this one that began in `other`.
     pub fn goes_on_from(&self, other: &Self) -> bool {
         let [new, old] = [self, other].map(|take| &take.sample.0);
@@ -196,13 +205,20 @@ pub struct Reader {
 }
 
 impl Reader {
-    pub fn new(x: f64) -> Self {
-        Self {
+    /// Behind the end of a loop it is some turns earlier.
+    pub fn new(x: f64, take: &Take) -> Self {
+        let mut reader = Self {
             x,
             way: Way::Around,
             has_turned: false,
             fade: 1.,
+        };
+        if let Some(lap) = take.lap.filter(|lap| x >= lap.end) {
+            let length = lap.end - lap.start;
+            reader.x -= (((x - lap.end) / length).floor() + 1.) * length;
+            reader.has_turned = true;
         }
+        reader
     }
 
     /// Where in the sample.

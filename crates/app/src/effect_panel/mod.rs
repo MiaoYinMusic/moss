@@ -633,7 +633,7 @@ impl Panel {
     fn changed(&mut self, cx: &mut Context<Self>) {
         if self.data.effect == Face::Instrument(Instrument::Sampler) {
             self.cancel_hidden_cut(cx);
-            if self.value(2040, cx) != 0.
+            if !self.has_release(cx)
                 && let Some(edit) = self
                     .parameters
                     .update(cx, |p, cx| p.finish_hidden(&[2009, 2013], cx))
