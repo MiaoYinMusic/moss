@@ -1066,10 +1066,13 @@ fn a_late_plugin_catches_up(plugins: &Plugins) {
 fn a_sound_that_is_fetched_late_is_heard(plugins: &Plugins) {
     let mut rig = plugins.load(OBEDIENT).unwrap();
     rig.hear(&[note(60, true)]);
+    // The first time, a busy computer stops the thread until the time is over.
+    let mut pause = BLOCK_TIME;
     wait_until("a sound that waits", || {
         let before = rig.process.timing();
         let (mut left, mut right) = ([0.0; FRAMES], [0.0; FRAMES]);
         let deadline = Instant::now() + BLOCK_TIME;
+        thread::sleep(std::mem::take(&mut pause));
         rig.processor
             .begin(&TRANSPORT, &[], deadline, &left, &right);
         // The audio thread has something else to do.
