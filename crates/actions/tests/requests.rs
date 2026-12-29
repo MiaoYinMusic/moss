@@ -596,7 +596,8 @@ fn examples() -> (ActionRunner, Rig) {
             {"do":"add_group","name":"Kit","tracks":["t1","t2"]},
             {"do":"set_strip","track":"Melody","flex":"pitch"},
             {"do":"set_pitch","region":"r5","numbers":[1],"gain_db":-1},
-            {"do":"create_track_stack","kind":"folder","tracks":["Sampler"],"name":"Layers"}
+            {"do":"create_track_stack","kind":"folder","tracks":["Sampler"],"name":"Layers"},
+            {"do":"add_effect","track":"Bass","effect":"Arpeggiator"}
         ])),
     )
     .unwrap();
@@ -766,6 +767,7 @@ fn incorrect_inputs_for_each_action_leave_the_document_alone() {
         let mut example: Value = serde_json::from_str(action.example).unwrap();
         let (field, bad) = match action.name {
             "set_midi_chord" => ("notes", json!(vec!["C3"; 7])),
+            "set_midi_pattern" => ("steps", json!("x.y")),
             "apply_midi_effects" => ("regions", json!("r3")),
             "add_output_bus" | "remove_output_bus" => ("track", json!("Bass")),
             "add_group" => ("tracks", json!(["Bass", "Missing"])),
@@ -880,6 +882,10 @@ fn everyday_phrases_find_an_action_in_the_first_three() {
         ("insert an arpeggiator", "add_effect"),
         ("take over a plug-in of somebody else", "take_over"),
         ("assign chord to a key", "set_midi_chord"),
+        (
+            "accents and ties in the arpeggiator pattern",
+            "set_midi_pattern",
+        ),
         ("bake the arpeggio", "apply_midi_effects"),
         ("spread samples over keys", "map_zones"),
         ("chop a recording onto sampler keys", "slice_region"),

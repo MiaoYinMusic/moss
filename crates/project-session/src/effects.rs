@@ -246,6 +246,12 @@ impl Session {
                 value
             });
         }
+        Self::standing_knob(slot, id)
+    }
+
+    /// Where a knob stands in the song, without its curve and the hands on it.
+    pub fn standing_knob(slot: &Slot, id: u16) -> Option<f64> {
+        let parameter = parameter(slot, id)?;
         Some(slot.knobs.get(&id).copied().unwrap_or(parameter.default))
     }
 

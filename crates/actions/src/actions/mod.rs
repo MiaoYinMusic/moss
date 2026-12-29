@@ -212,6 +212,9 @@ fn related(action: &str) -> &'static str {
         "remove_zone" => "unload sample sampler",
         "slice_region" => "sampler convert chop hits keys slices recording",
         "set_midi_chord" => "assign key harmony voices",
+        "set_midi_pattern" => {
+            "arpeggiator rhythm step sequencer accents rests ties ratchet gate probability sequence"
+        }
         "apply_midi_effects" => "print bake commit arpeggio region",
         "correct_pitch" => "autotune flex scale minor major tune vocal intonation",
         "set_pitch" => "flex tune drift vibrato formant cents vocal gain",

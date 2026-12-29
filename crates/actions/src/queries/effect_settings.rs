@@ -8,7 +8,7 @@ use moss_project_session::{Instrument, Session, SlotStatus};
 use serde_json::{Map, Value, json};
 
 use crate::Problem;
-use crate::actions::effects::{param_name, presets, somebody_elses, title};
+use crate::actions::effects::{param_name, pattern, presets, somebody_elses, title};
 use crate::short_ids::{ShortIds, Thing};
 
 /// Turned knobs of one plug-in. Some hundred of them are a sound that a person has
@@ -70,15 +70,22 @@ fn one(s: &Session, names: &mut ShortIds, slot: &Slot) -> Result<Value, Problem>
                 .collect::<Vec<_>>()
         };
         // The song does not say which preset was loaded. The one with the fewest
-        // turned knobs describes the sound in the fewest words.
-        let mut shown = turned(&[]);
+        // turned knobs describes the sound in the fewest words. A drawn lane counts as one.
+        let words = |shown: &[_], drawn: &Option<Value>| {
+            let lanes = drawn.as_ref().and_then(Value::as_object);
+            shown.len() + lanes.map_or(0, Map::len)
+        };
+        let (mut shown, mut drawn) = (turned(&[]), pattern(slot, &[]));
         for (i, name) in presets(&slot.device).into_iter().enumerate() {
             let from = preset(slot, i);
-            let others = turned(&from);
-            if others.len() < shown.len() {
+            let (others, lanes) = (turned(&from), pattern(slot, &from));
+            if words(&others, &lanes) < words(&shown, &drawn) {
                 item["preset"] = json!(name);
-                shown = others;
+                (shown, drawn) = (others, lanes);
             }
+        }
+        if let Some(drawn) = drawn {
+            item["pattern"] = drawn;
         }
         for k in parameters {
             if curves.contains(&Automated::Knob(slot.id, k.id)) {
@@ -168,10 +175,7 @@ fn one(s: &Session, names: &mut ShortIds, slot: &Slot) -> Result<Value, Problem>
 /// What a preset sets. The other knobs go back to their default.
 fn preset(slot: &Slot, index: usize) -> Vec<(u16, f64)> {
     if let Some(fx) = slot.device.midi_effect() {
-        let knobs = fx.preset(index).unwrap_or_default();
-        return (knobs.into_iter())
-            .filter_map(|(id, v)| Some((id, v?)))
-            .collect();
+        return fx.preset(index).unwrap_or_default();
     }
     match slot.device {
         moss_project_model::Device::Instrument { number, .. } => Instrument::from_number(number)

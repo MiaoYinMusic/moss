@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::actions::{
-    effects::{built_in, info, param_name, presets, somebody_elses, title},
+    effects::{built_in, info, param_name, pattern, presets, somebody_elses, title},
     groups, pitch as tuning,
     sampler::recording_id,
 };
@@ -1509,7 +1509,7 @@ impl ActionRunner {
                     && let Some(device) = q.slot.as_deref().and_then(|v| built_in(v.trim()))
                 {
                     return Ok(if q.kind == "presets" {
-                        page(skip, presets(&device).into_iter().map(Value::from))
+                        preset_list(&device, skip)
                     } else {
                         defaults(&device, skip)
                     });
@@ -1526,7 +1526,7 @@ impl ActionRunner {
                     .slot(id)
                     .ok_or_else(|| Problem::new("Read strip and choose a current slot."))?;
                 match q.kind.as_str() {
-                    "presets" => page(skip, presets(&slot.device).into_iter().map(Value::from)),
+                    "presets" => preset_list(&slot.device, skip),
                     "zones" => {
                         if s.instrument(id) != Some(moss_project_session::Instrument::Sampler) {
                             return Err(Problem::new("Choose a Sampler slot."));
@@ -1750,6 +1750,17 @@ fn mixer(s: &Session, names: &mut ShortIds, t: &Track, skip: usize) -> Value {
     value
 }
 
+fn preset_list(device: &moss_project_model::Device, skip: usize) -> Value {
+    let mut result = page(skip, presets(device).into_iter().map(Value::from));
+    if let Some(fx) = device.midi_effect() {
+        let all = fx.presets().iter().skip(skip).take(MOST);
+        result["good_for"] = all
+            .map(|preset| (preset.name.to_owned(), json!(preset.purpose)))
+            .collect();
+    }
+    result
+}
+
 fn knob_notes(device: &moss_project_model::Device, result: &mut Value) {
     if device.midi_effect() == Some(moss_project_model::MidiEffect::Chord) {
         result["voice_off"] = json!("25 st turns a voice off.");
@@ -1802,6 +1813,9 @@ fn knobs(s: &Session, id: SlotId, skip: usize) -> Result<Value, Problem> {
         );
         result["presets"] = json!(presets(&slot.device));
         knob_notes(&slot.device, &mut result);
+        if let Some(pattern) = pattern(slot, &[]) {
+            result["pattern"] = pattern;
+        }
         if slot.device.midi_effect() == Some(moss_project_model::MidiEffect::Chord) {
             result["chords"] = (0..=127)
                 .filter_map(|key| {
