@@ -80,7 +80,7 @@ pub use moss_audio_engine::{
 pub use moss_effects::{
     Effect, Kind, Meters as EffectMeters, Parameter, Unit, compressor_curve, eq_response,
 };
-pub use moss_media_files::{FileFacts, Format, Peaks, WRITES_M4A};
+pub use moss_media_files::{Channel, FileFacts, Format, Peaks, WRITES_M4A};
 pub use moss_midi_input::{InputId, InputInfo, MidiEvent};
 pub use moss_plugin_host::{
     AudioConfig, Health, KeyPress, ParameterEdit, ParameterInfo, PluginError, PluginInfo, TimedEdit,

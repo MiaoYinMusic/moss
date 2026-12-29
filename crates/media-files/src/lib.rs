@@ -13,7 +13,7 @@ mod write_m4a;
 
 pub use decode_audio::{Sound, file_facts, preview_frames, preview_peaks, read_chunks};
 pub use file_store::{Hash, Store};
-pub use peaks::Peaks;
+pub use peaks::{Channel, Peaks};
 pub use record_and_export::{Format, LoopInfo, Recorder, write_wav, write_wav_with};
 pub use resample::to_44100;
 pub use write_m4a::write_m4a;
