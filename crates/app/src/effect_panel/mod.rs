@@ -337,11 +337,14 @@ impl Panels {
         }
     }
 
-    pub fn sampler_tempo(&mut self, slot: u128, bpm: f64, cx: &mut App) {
-        if let Some(f) = self.get(slot)
-            && f.effect == Face::Instrument(Instrument::Sampler)
-        {
+    /// Where the song is now. A panel that does not show the tempo leaves it alone.
+    pub fn set_tempo(&mut self, slot: u128, bpm: f64, cx: &mut App) {
+        if let Some(f) = self.get(slot) {
             f.panel.update(cx, |p, cx| {
+                if p.tempo != bpm && f.effect == Face::Fx(Effect::Reverb) {
+                    p.tempo = bpm;
+                    cx.notify();
+                }
                 for view in &mut p.data.zones {
                     if !view.tempo.1 && view.tempo.0 != bpm {
                         view.tempo.0 = bpm;
@@ -391,7 +394,7 @@ fn dimensions(effect: Face) -> Size<Pixels> {
         Face::Fx(Effect::Eq) => (740., 474.),
         Face::Fx(Effect::Compressor) => (740., 440.),
         Face::Fx(Effect::Gate) => (520., 444.),
-        Face::Fx(Effect::Reverb) => (668., 372.),
+        Face::Fx(Effect::Reverb) => (900., 476.),
         Face::Fx(Effect::Delay) => (668., 354.),
         Face::Fx(Effect::Limiter) => (416., 312.),
         Face::Fx(Effect::Gain) => (366., 254.),
@@ -503,6 +506,8 @@ struct Panel {
     monitor: Option<Entity<Monitor>>,
     spectrum: Option<Entity<Spectrum>>,
     curves: eq::Curves,
+    /// Beats in a minute where the song is, for times that are notes.
+    tempo: f64,
 
     selection: Selection,
 }
@@ -571,6 +576,7 @@ impl Panel {
             monitor,
             spectrum,
             curves,
+            tempo: 120.,
             parameters,
             selection: Selection::default(),
         }

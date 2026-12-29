@@ -1,5 +1,6 @@
 //! Process delay lines and feedback.
 
+use crate::parameter::beats;
 use crate::{Dsp, Frame, Ramp, Settings, flush, pole};
 use std::f64::consts::TAU;
 
@@ -53,15 +54,6 @@ impl Line {
             self.cursor + self.buffer.len() - age
         };
         self.buffer[index]
-    }
-    // Four-point Lagrange interpolation keeps repeated trips through the
-    // reverb network from progressively darkening the middle register.
-    pub fn cubic(&self, time: f64) -> f64 {
-        let n = time as usize;
-        let t = time - n as f64;
-        let [a, b, c, d] = [self.at(n - 1), self.at(n), self.at(n + 1), self.at(n + 2)];
-        b + t * (c - b)
-            + t * (t - 1.) * ((2. - t) * (a - 2. * b + c) + (1. + t) * (b - 2. * c + d)) / 6.
     }
     pub fn read(&self, time: f64) -> f64 {
         let n = time as usize;
@@ -190,13 +182,11 @@ impl Dsp for Delay {
         self.phase = 0.;
     }
     fn configure(&mut self, v: &[f64], s: Settings) {
-        let note = v[1] as usize;
-        let beats = (1 << (note / 3)) as f64 / 16. * [2. / 3., 1., 1.5][note % 3];
         let time = s.rate
             * if v[0] == 0. {
                 v[2] * 0.001
             } else {
-                beats * 60. / s.bpm
+                beats(v[1] as usize) * 60. / s.bpm
             };
         // Offset shortens one side, leaving the other exactly on the beat.
         let offset = v[5] * 0.01;

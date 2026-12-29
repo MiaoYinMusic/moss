@@ -6,5 +6,5 @@
 
 - [lib.rs](src/lib.rs) 处理音频块和电平表，[parameter.rs](src/parameter.rs) 定义旋钮的范围和单位。
 - [eq.rs](src/eq.rs) 处理均衡，[dynamics.rs](src/dynamics.rs) 处理压缩、门限和限幅。
-- [delay.rs](src/delay.rs) 和 [reverb.rs](src/reverb.rs) 产生回声和混响。
+- [delay.rs](src/delay.rs) 产生回声。[reverb](src/reverb/mod.rs) 有六种空间，[cells.rs](src/cells.rs) 以 64 帧为一格更新它们的控制值。
 - [tests.rs](src/tests.rs) 检查效果和侧链，[examples/listen.rs](examples/listen.rs) 提供试听示例。

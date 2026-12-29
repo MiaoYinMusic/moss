@@ -170,7 +170,13 @@ const COMPRESSOR: &[Parameter] = &[
 ];
 
 const REVERB: &[Parameter] = &[
-    choice(0, "Type", &["Room", "Hall", "Plate"], 1.),
+    choice(
+        0,
+        "Type",
+        &["Room", "Hall", "Plate", "Chamber", "Bloom", "Foil"],
+        1.,
+    )
+    .grown(3),
     range(1, "Size", Percent, 25., 100., 175., 100.),
     range(2, "Decay", Seconds, 0.2, 2., 20., 2.4),
     range(3, "Pre-Delay", Milliseconds, 0., 35., 250., 24.),
@@ -182,20 +188,31 @@ const REVERB: &[Parameter] = &[
     range(9, "Width", Percent, 0., 100., 200., 100.),
     percent(10, "Dry", 100.),
     percent(11, "Wet", 25.),
+    percent(12, "Distance", 60.),
+    range(13, "Low Decay", Percent, 25., 100., 400., 100.),
+    range(14, "Low Decay Frequency", Hertz, 50., 250., 1000., 250.),
+    range(15, "Damping Frequency", Hertz, 1000., 5000., 16000., 7000.),
+    switch(16, "Pre-Delay Sync", false),
+    choice(17, "Pre-Delay Note", NOTES.split_at(14).0, 1.),
+    range(18, "Ducking", Decibels, 0., 6., 24., 0.),
+    range(19, "Ducking Release", Milliseconds, 50., 300., 1500., 300.),
+    switch(20, "Freeze", false),
+    percent(21, "Shimmer", 0.),
 ];
+
+const NOTES: &[&str] = &[
+    "1/64 T", "1/64", "1/64 D", "1/32 T", "1/32", "1/32 D", "1/16 T", "1/16", "1/16 D", "1/8 T",
+    "1/8", "1/8 D", "1/4 T", "1/4", "1/4 D", "1/2 T", "1/2", "1/2 D", "1/1 T", "1/1", "1/1 D",
+];
+
+/// The beats of a quarter that one of `NOTES` takes.
+pub(super) fn beats(note: usize) -> f64 {
+    (1 << (note / 3)) as f64 / 16. * [2. / 3., 1., 1.5][note % 3]
+}
 
 const DELAY: &[Parameter] = &[
     switch(0, "Sync", true),
-    choice(
-        1,
-        "Note",
-        &[
-            "1/64 T", "1/64", "1/64 D", "1/32 T", "1/32", "1/32 D", "1/16 T", "1/16", "1/16 D",
-            "1/8 T", "1/8", "1/8 D", "1/4 T", "1/4", "1/4 D", "1/2 T", "1/2", "1/2 D", "1/1 T",
-            "1/1", "1/1 D",
-        ],
-        10.,
-    ),
+    choice(1, "Note", NOTES, 10.),
     range(2, "Time", Milliseconds, 1., 250., 2000., 250.),
     range(3, "Feedback", Percent, 0., 55., 110., 35.),
     switch(4, "Ping-Pong", false),

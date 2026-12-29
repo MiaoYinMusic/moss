@@ -2,6 +2,7 @@
 //! Values are plain except for normalized engine events. Meters show block peaks in
 //! linear units and the greatest gain reduction in dB during that block.
 
+mod cells;
 mod delay;
 mod dynamics;
 mod eq;
@@ -12,6 +13,7 @@ pub use dynamics::{TRUE_PEAK_PHASES, compressor_curve};
 pub use eq::eq_response;
 pub use moss_sound_kit::{Kind, Parameter, Unit};
 pub use parameter::Effect;
+pub use reverb::{Echoes, reverb_cuts, reverb_decay, reverb_echoes};
 
 use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
 use moss_sound_kit::{Manual, sample_rate_or_default};

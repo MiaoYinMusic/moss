@@ -543,6 +543,9 @@ msgctxt "piano"
 msgid "Black"
 msgstr "黑键"
 
+msgid "Bloom"
+msgstr "绽放"
+
 msgid "Blue"
 msgstr "蓝色"
 
@@ -715,6 +718,9 @@ msgstr "类别"
 
 msgid "Ceiling"
 msgstr "上限"
+
+msgid "Chamber"
+msgstr "回声室"
 
 msgid "Change"
 msgstr "更改"
@@ -1436,6 +1442,9 @@ msgstr "项目日志已损坏。请用备份恢复服务器。"
 msgid "Damping"
 msgstr "阻尼"
 
+msgid "Damping Frequency"
+msgstr "阻尼频率"
+
 msgctxt "month"
 msgid "Dec"
 msgstr "12月"
@@ -1649,6 +1658,9 @@ msgstr "磁盘配额已用完（错误 {n}）"
 msgid "Display"
 msgstr "显示屏"
 
+msgid "Distance"
+msgstr "距离"
+
 msgid "Distortion"
 msgstr "失真"
 
@@ -1743,6 +1755,12 @@ msgstr "干声"
 msgctxt "preset"
 msgid "Dry Pocket"
 msgstr "干爽律动"
+
+msgid "Ducking"
+msgstr "闪避"
+
+msgid "Ducking Release"
+msgstr "闪避释音"
 
 msgid "Duplicate Part"
 msgstr "复制一段歌曲"
@@ -2089,6 +2107,9 @@ msgstr "长笛风琴"
 msgid "Fn"
 msgstr "功能"
 
+msgid "Foil"
+msgstr "金箔"
+
 msgid "Folder Name"
 msgstr "文件夹名称"
 
@@ -2121,6 +2142,9 @@ msgstr "格式"
 
 msgid "Forward"
 msgstr "前进"
+
+msgid "Freeze"
+msgstr "冻结"
 
 msgid "Freeze Again"
 msgstr "重新冻结"
@@ -2837,6 +2861,12 @@ msgstr "最低"
 
 msgid "Low Cut"
 msgstr "低音截频"
+
+msgid "Low Decay"
+msgstr "低频衰减"
+
+msgid "Low Decay Frequency"
+msgstr "低频衰减频率"
 
 msgid "Low Pass"
 msgstr "低通"
@@ -4384,6 +4414,12 @@ msgstr "推子前"
 msgid "Pre-Delay"
 msgstr "预延迟"
 
+msgid "Pre-Delay Note"
+msgstr "预延迟音符"
+
+msgid "Pre-Delay Sync"
+msgstr "预延迟同步"
+
 msgid "Prepare MIDI Takes"
 msgstr "准备 MIDI 分段"
 
@@ -5264,6 +5300,9 @@ msgstr "共享设置没有保存。请在“设置 > 共享”中输入有效的
 
 msgid "Shift first, then round to the nearest scale tone."
 msgstr "先移调，再对齐到音阶中最近的音。"
+
+msgid "Shimmer"
+msgstr "微光"
 
 msgctxt "preset"
 msgid "Short Wire"

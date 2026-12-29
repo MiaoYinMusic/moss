@@ -190,7 +190,7 @@
 22|Frequency||range 20 1000 20000 Hertz|100
 23|Listen||switch|0
 [Reverb]
-0|Type||choice ["Room", "Hall", "Plate"]|1
+0|Type||choice ["Room", "Hall", "Plate", "Chamber", "Bloom", "Foil"]|1
 1|Size||range 25 100 175 Percent|100
 2|Decay||range 0.2 2 20 Seconds|2.4
 3|Pre-Delay||range 0 35 250 Milliseconds|24
@@ -202,6 +202,16 @@
 9|Width||range 0 100 200 Percent|100
 10|Dry||range 0 50 100 Percent|100
 11|Wet||range 0 50 100 Percent|25
+12|Distance||range 0 50 100 Percent|60
+13|Low Decay||range 25 100 400 Percent|100
+14|Low Decay Frequency||range 50 250 1000 Hertz|250
+15|Damping Frequency||range 1000 5000 16000 Hertz|7000
+16|Pre-Delay Sync||switch|0
+17|Pre-Delay Note||choice ["1/64 T", "1/64", "1/64 D", "1/32 T", "1/32", "1/32 D", "1/16 T", "1/16", "1/16 D", "1/8 T", "1/8", "1/8 D", "1/4 T", "1/4"]|1
+18|Ducking||range 0 6 24 Decibels|0
+19|Ducking Release||range 50 300 1500 Milliseconds|300
+20|Freeze||switch|0
+21|Shimmer||range 0 50 100 Percent|0
 [Delay]
 0|Sync||switch|1
 1|Note||choice ["1/64 T", "1/64", "1/64 D", "1/32 T", "1/32", "1/32 D", "1/16 T", "1/16", "1/16 D", "1/8 T", "1/8", "1/8 D", "1/4 T", "1/4", "1/4 D", "1/2 T", "1/2", "1/2 D", "1/1 T", "1/1", "1/1 D"]|10
