@@ -1,8 +1,11 @@
 //! Alone and Together in the control bar, and what hangs below them.
 //! `presenters/together.rs` has the words.
 
+use gpui::{Hsla, Rgba};
+
 use super::*;
 use crate::project_window::together_popup::TogetherPopup;
+use crate::widgets::theme;
 
 /// It is there as soon as the project is shared, without opening a panel.
 pub(super) fn share(rig: &mut Rig) {
@@ -701,6 +704,88 @@ fn the_light_slides_between_alone_and_together(cx: &mut TestAppContext) {
         choose(&mut rig, alone);
         steps(&mut rig, 40);
     }
+}
+
+/// The colour of the half Together, or of the light over it. The two lines between three faces, each
+/// a circle behind a face, have the same.
+fn behind_the_faces(rig: &mut Rig) -> Rgba {
+    let half = rig.cx.debug_bounds("play-together").unwrap();
+    let line = size(px(21.), px(21.));
+    let mut shapes: Vec<(_, Rgba)> = rig.cx.update(|window, _| {
+        let quads = window.painted_quads().into_iter().filter_map(|quad| {
+            let bounds = quad.bounds.map(|v| px(v.0 / window.scale_factor()));
+            let is_line = bounds.size == line && half.contains(&bounds.center());
+            let color = quad.background.as_solid()?;
+            (bounds == half || is_line).then(|| (bounds, color.into()))
+        });
+        quads.collect()
+    });
+    // Each of them is painted in several parts.
+    shapes.dedup();
+    let [.., (_, behind), one, other] = shapes[..] else {
+        panic!("not enough: {shapes:?}");
+    };
+    for (bounds, color) in [one, other] {
+        assert_eq!(bounds.size, line);
+        assert!(is_same(color, behind), "{color:?} on {behind:?}");
+    }
+    behind
+}
+
+fn is_same(one: impl Into<Rgba>, other: impl Into<Rgba>) -> bool {
+    let [one, other] = [one.into(), other.into()].map(|it| [it.r, it.g, it.b]);
+    (one.iter().zip(other)).all(|(one, other)| (one - other).abs() < 0.002)
+}
+
+/// So many others are there, and the first `together` of them play together. Draws them at once.
+fn invent(rig: &mut Rig, me: Me, others: &[&str], together: usize) {
+    rig.shell.update(rig.cx, |shell, cx| {
+        (shell.people).pretend(Together::pretend(me, others, together));
+        cx.notify();
+    });
+    rig.cx.run_until_parked();
+}
+
+/// Also while the button is down, and when the pointer goes elsewhere with it.
+#[gpui::test]
+fn the_lines_between_the_faces_have_the_colour_behind_them(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    share(&mut rig);
+    let three_come = |rig: &mut Rig, me| {
+        invent(rig, me, &["Anna", "Mei", "Ben"], 0);
+        ["play-together", "cycle"].map(|id| rig.center(id))
+    };
+    let check = |rig: &mut Rig, color: Hsla, when| {
+        let behind = behind_the_faces(rig);
+        assert!(is_same(behind, color), "{when}: {behind:?}, not {color:?}");
+    };
+    let (left, none) = (MouseButton::Left, Modifiers::default());
+
+    let [half, beside] = three_come(&mut rig, Me::Alone);
+    check(&mut rig, theme::panel(), "at rest");
+    rig.cx.simulate_mouse_move(half, None, none);
+    check(&mut rig, theme::control_hover(), "under the pointer");
+    rig.cx.simulate_mouse_down(half, left, none);
+    check(&mut rig, theme::control_press(), "pressed");
+    rig.cx.simulate_mouse_move(beside, left, none);
+    check(&mut rig, theme::control_press(), "still pressed");
+    rig.cx.simulate_mouse_up(beside, left, none);
+    check(&mut rig, theme::panel(), "not chosen");
+
+    // It is lit, but the light is still on its way.
+    let [half, _] = three_come(&mut rig, Me::Here);
+    rig.cx.simulate_mouse_move(half, None, none);
+    rig.cx.simulate_mouse_down(half, left, none);
+    check(&mut rig, theme::control_hover(), "a press on what is lit");
+    rig.cx.simulate_mouse_up(half, left, none);
+
+    three_come(&mut rig, Me::Alone);
+    choose(&mut rig, "play-together");
+    for _ in 0..40 {
+        later(&mut rig, 16);
+    }
+    three_come(&mut rig, Me::Here);
+    check(&mut rig, theme::accent_soft(), "under the light");
 }
 
 /// Only a choice slides. When people come, the window gets narrow or a half gets wider for

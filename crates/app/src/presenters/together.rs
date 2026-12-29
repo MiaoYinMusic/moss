@@ -441,12 +441,18 @@ impl Together {
                 color.opacity(if is_after_ring { 1.0 - room } else { 1.0 })
             };
             let (color, hover) = (edge(track(Some(shows))), edge(theme::control_hover()));
+            let press = edge(theme::control_press());
             card(badge.opacity(0.6 + 0.4 * bright), FACE, index)
+                .id(("together-face", index))
                 .when(is_after_ring, |card| {
                     card.ml(px(NEXT_CARD + AFTER_RING * room))
                 })
                 .when(index > 0, |card| {
-                    card.bg(color).group_hover(HALF, |card| card.bg(hover))
+                    let card = card.bg(color).group_hover(HALF, |card| card.bg(hover));
+                    // What is lit answers no press.
+                    card.when(!self.is_on(), |card| {
+                        card.group_active(HALF, |card| card.bg(press))
+                    })
                 })
         });
         let ring = (light.ring > 0.0).then(|| ring(in_ring, light.ring));
