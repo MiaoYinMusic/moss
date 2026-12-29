@@ -116,7 +116,7 @@ On Linux, use the keys in the Linux column: ⌘ becomes Ctrl, ⌃ becomes Ctrl+A
 
 ### Project alternatives
 
-Not in Moss 0.2.14 yet. They come with the version that can also share such songs. Until then, a song that already has some opens in Main and keeps the others. If somebody with a newer Moss makes one in a shared song, you stay connected and in Main, and Undo History names it. This version cannot open it, not even in a copy.
+Not in Moss 0.2.14 yet. They come with the version that can also share such songs. Until then, a song that already has some opens in Main and keeps the others. If they are your own, you can’t share that song yet, and Moss says so when you try. If somebody with a newer Moss makes one in a shared song, you stay connected and in Main, and Undo History names it. This version cannot open it, not even in a copy.
 
 Try another arrangement or mix without a second project. Every project has **Main**, and each alternative has its own tracks, regions, tempo and mix.
 
