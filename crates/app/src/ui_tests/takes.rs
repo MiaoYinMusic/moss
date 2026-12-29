@@ -259,39 +259,55 @@ fn a_recording_counts_only_the_takes_it_will_join(cx: &mut TestAppContext) {
         let track = drums.track;
         let file = w.project().recording(drums.source).unwrap().file;
         let peaks = w.peaks(file).unwrap();
-        for (start, new_region, names, behind) in [
-            (drums.start, false, ["Take 2", "Take 3"], "Take 2"),
-            (folder.start, false, ["Take 3", "Take 4"], "Take 3"),
-            (drums.start, true, ["Recording", "Take 2"], "Take 1"),
-            (folder.start, true, ["Recording", "Take 2"], "Take 1"),
+        let whole = (0, BAR);
+        // The last one is what is played now. A dropout makes two of a pass.
+        let ways: [&[(Ticks, Ticks)]; 4] = [
+            &[(0, BEAT)],
+            &[whole, (0, BEAT)],
+            &[whole, whole],
+            &[whole, (0, BEAT), (BEAT, 2 * BEAT)],
+        ];
+        for (start, new_region, takes) in [
+            (drums.start, false, 1),
+            (folder.start, false, 2),
+            (drums.start, true, 0),
+            (folder.start, true, 0),
         ] {
-            for pass in 0..=1 {
+            for passes in ways {
+                let passes = passes.iter().map(|it| (start + it.0, start + it.1));
+                let passes: Vec<_> = passes.collect();
+                let is_second = passes.len() > 1;
+                let now = *passes.last().unwrap();
                 w.example_recording = Some(RecordingPreview {
                     track,
-                    start,
-                    end: start + BEAT,
+                    start: now.0,
+                    end: now.1,
                     notes: vec![],
                     peaks: Some(peaks.clone()),
-                    first_frame: u64::from(pass) * 96_000,
+                    first_frame: if is_second { 96_000 } else { 0 },
                     frames: 24_000,
-                    pass,
+                    pass: u32::from(is_second),
                     makes_takes: true,
                     new_region,
-                    previous: (pass == 1).then_some(PreviousPass {
+                    previous: is_second.then_some(PreviousPass {
                         start,
                         end: start + BAR,
                         first_frame: 0,
                         frames: 96_000,
                     }),
-                    passes: match pass {
-                        0 => vec![(start, start + BEAT)],
-                        _ => vec![(start, start + BAR), (start, start + BEAT)],
-                    },
+                    passes: passes.clone(),
                     complete_until: None,
                 });
                 let [name, before] = recording_names(w, &w.recording()[0]);
-                assert_eq!(name, names[pass as usize]);
-                assert!(pass == 0 || before == behind);
+                let expected = match takes + passes.len() {
+                    1 => "Recording".into(),
+                    number => format!("Take {number}"),
+                };
+                assert_eq!(name, expected, "{takes} takes, {passes:?}");
+                if is_second {
+                    let expected = format!("Take {}", takes + 1);
+                    assert_eq!(before, expected, "{takes} takes, {passes:?}");
+                }
             }
         }
     });

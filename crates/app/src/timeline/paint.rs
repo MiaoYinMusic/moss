@@ -957,7 +957,9 @@ fn takes_of_audio(w: &Workspace, preview: &RecordingPreview) -> [Option<usize>; 
     let editor = w.session().editor();
     let numbers = editor.take_numbers(preview.track, passes, overlapping, preview.complete_until);
     let before = preview.previous.and_then(|it| {
-        let index = passes.iter().rposition(|pass| *pass == (it.start, it.end));
+        // The pass of now can be just as long.
+        let (_, earlier) = passes.split_last()?;
+        let index = earlier.iter().rposition(|pass| *pass == (it.start, it.end));
         numbers[index?]
     });
     [numbers.last().copied().flatten(), before]
