@@ -782,6 +782,10 @@ impl PluginHost for MoodyHost {
 }
 
 impl LoadedPlugin for Moody {
+    fn output_names(&self) -> &[String] {
+        self.0.output_names()
+    }
+
     fn health(&self) -> Health {
         match self.1.is_stuck.get() {
             true => Health::NotResponding,
@@ -1023,6 +1027,27 @@ fn a_new_side_chain_does_not_take_back_a_knob() {
         let (slot, key) = effect_with_a_key(&mut stage);
         turn_a_knob_to_nine(&host, &mut stage, reports_all_the_time);
         (stage.rig.edit(|e| e.set_side_chain(&[slot], Some(key)))).unwrap();
+        knob_of_the_next_one(&host, &mut stage, slot)
+    });
+    assert_eq!(knobs, [9, 9]);
+}
+
+/// Everybody can add an output, also to somebody else's instrument.
+#[test]
+#[ignore = "fails until the repair"]
+fn a_new_output_does_not_take_back_a_knob() {
+    let knobs = [false, true].map(|reports_all_the_time| {
+        let (host, mut stage) = moody();
+        host.fakes
+            .outputs
+            .replace(vec!["Main".into(), "Room".into()]);
+        let (track, slot, _) = stage.add_song("Keys", 1);
+        stage.until("it has started", |session| {
+            is_ready(session, slot) && state(session, slot).is_some()
+        });
+        stage.rig.open_plugin_window(slot).unwrap();
+        turn_a_knob_to_nine(&host, &mut stage, reports_all_the_time);
+        (stage.rig.edit(|e| e.add_output_bus(track))).unwrap();
         knob_of_the_next_one(&host, &mut stage, slot)
     });
     assert_eq!(knobs, [9, 9]);
