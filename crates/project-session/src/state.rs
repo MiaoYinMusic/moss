@@ -308,6 +308,9 @@ pub(crate) struct Core {
     pub preferences: Preferences,
     /// See [`Setup::only_main`].
     pub only_main: bool,
+    /// For tests of what a shared song needs before it may have alternatives.
+    #[cfg(test)]
+    pub shares_alternatives: bool,
     pub note_rides: BTreeMap<TrackId, crate::sounds::RecordedAutomation>,
     /// Tracks that are not frozen any more, but play their file until their plug-ins run.
     /// The editor knows the frozen ones.

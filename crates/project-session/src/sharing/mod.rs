@@ -1404,8 +1404,10 @@ impl Sharing {
 
     // ---- the room -----------------------------------------------------------
 
-    /// I have pressed the button.
+    /// I have pressed the button, or go to another alternative. The room plays only Main, so
+    /// nobody gets in from anywhere else.
     pub fn follow(&mut self, core: &mut Core, on: bool) {
+        let on = on && core.editor.alternative() == ChangeId::MAIN;
         if core.transport.recording {
             self.room.after_recording = match on {
                 true => AfterRecording::ComesBack,

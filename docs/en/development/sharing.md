@@ -67,7 +67,7 @@ Two questions about the others look alike:
 
 The playheads in the tracks area and Take Over look at the alternative in the same way. Take Over refuses only while the owner records on that track in the same alternative.
 
-**Play Together knows only Main.** Outside it, the status does not say that somebody plays together, and nobody there is brought in by somebody in Main. But the command of [the room](#listening-together) names no alternative. Moss cannot open another one in a shared song yet. When it can, it has to switch Play Together off first. Otherwise Play and Stop would move the others in Main, and whoever switches it on elsewhere would bring them in after coming back.
+**Play Together knows only Main.** Outside it, the status does not say that somebody plays together, and nobody there is brought in by somebody in Main. The command of [the room](#listening-together) names no alternative. So Moss switches Play Together off before it opens another one, and nobody can switch it on there. Otherwise Play and Stop would move the others in Main. Coming back does not switch it on again. Whoever does that then hears what the others play. Moss cannot open another alternative in a shared song yet.
 
 ## Changes and files
 

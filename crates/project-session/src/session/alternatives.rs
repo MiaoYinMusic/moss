@@ -51,6 +51,10 @@ impl Session {
     /// Also after Stop Sharing, as long as nobody has made one here: work in one of somebody else
     /// could not be sent, and then this song could never be shared again.
     fn keeps_to_main(&self) -> bool {
+        #[cfg(test)]
+        if self.core.shares_alternatives {
+            return false;
+        }
         !self.can_have_alternatives()
             || self.sharing.was_shared() && !self.core.editor.has_own_alternatives()
     }
@@ -150,6 +154,10 @@ impl Session {
 
     /// Whether somebody can make one, apart from what is under way now.
     pub fn can_have_alternatives(&self) -> bool {
+        #[cfg(test)]
+        if self.core.shares_alternatives {
+            return true;
+        }
         !self.sharing.is_shared_or_will_be(&self.core)
     }
 
@@ -193,6 +201,8 @@ impl Session {
         self.recording.audition(&mut self.core, None);
         self.sounds.end_parameter_rides(&mut self.core);
         self.automation.close(&mut self.core)?;
+        // A start for which the room still waits is a place in this song.
+        self.sharing.follow(&mut self.core, false);
         self.hold_region_gains(Default::default());
         self.sounds.leave_frozen(&mut self.core);
         Ok(())

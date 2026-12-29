@@ -17,6 +17,7 @@ use super::*;
 use crate::PersonState;
 use crate::sharing::CREATION;
 use crate::sharing::file_transfers::Pace;
+use crate::sharing::shared_playback::AfterRecording;
 use crate::state::media_hash;
 use crate::support::{difference, effect, instrument, peak};
 use crate::{BounceRange, RegionSound, SAMPLE_RATE, SlotStatus, Template};
@@ -1155,4 +1156,123 @@ fn a_hidden_alternative_tells_nothing() {
     assert!(person(&b, "Anna").knows_only_main && person(&a, "Anna").knows_only_main);
     assert!(!person(&a, "Ben").knows_only_main);
     nobody_is_told_to_update(&[&a, &b]);
+}
+
+// ---- a song that everybody can open elsewhere -----------------------------------------
+
+const BAR: Ticks = 4 * TICKS_PER_QUARTER;
+
+/// Anna and Ben share a song with “Slow”, and both are in Main. No released Moss lets them go
+/// there yet.
+fn with_slow() -> (Rig, Rig, ChangeId) {
+    let (mut a, mut b, _) = together();
+    for rig in [&mut a, &mut b] {
+        rig.core.shares_alternatives = true;
+    }
+    let slow = a.new_alternative("Slow").unwrap();
+    a.open_alternative(ChangeId::MAIN).unwrap();
+    agree([&mut a, &mut b]);
+    (a, b, slow)
+}
+
+fn is_in(rig: &Rig) -> bool {
+    rig.follow_state().is_following
+}
+
+/// Anna and Ben play together, from the beginning.
+fn play_together(a: &mut Rig, b: &mut Rig) {
+    a.follow(true);
+    until([a, b], "Ben is brought in", |[_, b]| is_in(b));
+    a.play_from(0);
+    until([a, b], "both play", |rigs| {
+        rigs.iter()
+            .all(|rig| rig.transport().playing && rig.playhead() > 100.0)
+    });
+}
+
+/// Whether the last thing that the room was told is to play.
+fn room_plays(rig: &Rig) -> bool {
+    rig.sharing.room.command.is_some_and(|it| it.playing)
+}
+
+#[test]
+fn together_ends_when_i_go_to_another_alternative() {
+    let (mut a, mut b, slow) = with_slow();
+    let own = (Some((20 * BAR, 21 * BAR)), false);
+    b.set_cycle(own.0, own.1);
+    a.set_cycle(Some((0, 64 * BAR)), true);
+    play_together(&mut a, &mut b);
+    assert_eq!(b.transport().active_cycle(), Some((0, 64 * BAR)));
+
+    b.open_alternative(slow).unwrap();
+    assert!(!is_in(&b) && b.transport().playing);
+    assert_eq!((b.transport().cycle, b.transport().cycle_is_on), own);
+    // Neither of them moves the other now.
+    b.stop();
+    until([&mut a, &mut b], "Anna knows where he is", |[a, _]| {
+        person(a, "Ben").alternative == Some(slow)
+    });
+    assert!(is_in(&a) && a.transport().playing && room_plays(&a));
+    b.play();
+    a.stop();
+    until([&mut a, &mut b], "the room has stopped", |[_, b]| {
+        !room_plays(b)
+    });
+    assert!(b.transport().playing);
+
+    // Coming back does not bring him in. But if he asks for it, he hears what she plays.
+    b.stop();
+    a.play_from(0);
+    until([&mut a, &mut b], "the room plays", |[a, b]| {
+        room_plays(b) && a.playhead() > 100.0
+    });
+    b.open_alternative(ChangeId::MAIN).unwrap();
+    until([&mut a, &mut b], "he sees that she plays", |[_, b]| {
+        person(b, "Anna").is_playing
+    });
+    assert!(!is_in(&b) && !b.transport().playing);
+    b.follow(true);
+    until([&mut a, &mut b], "he plays with her", |[a, b]| {
+        let apart = (a.playhead() - b.playhead()).abs();
+        b.transport().playing && apart < TICKS_PER_QUARTER as f64 / 10.0
+    });
+    assert_eq!(b.follow_state().leader, Some(a.editor().me()));
+}
+
+#[test]
+fn nobody_is_brought_together_while_in_slow() {
+    let (mut a, mut b, slow) = with_slow();
+    b.open_alternative(slow).unwrap();
+    until([&mut a, &mut b], "Anna knows where he is", |[a, _]| {
+        person(a, "Ben").alternative == Some(slow)
+    });
+    b.follow(true);
+    assert!(!is_in(&b), "the room plays only Main");
+    a.follow(true);
+    a.play_from(0);
+    until([&mut a, &mut b], "he sees that she plays", |[_, b]| {
+        room_plays(b) && person(b, "Anna").is_following && person(b, "Anna").is_playing
+    });
+    assert!(!is_in(&b) && !b.transport().playing);
+    b.open_alternative(ChangeId::MAIN).unwrap();
+    b.tick();
+    assert!(!is_in(&b) && !b.transport().playing);
+}
+
+/// He has recorded while they were together, and still listens to it alone when he goes.
+#[test]
+fn whoever_goes_elsewhere_does_not_come_back_after_a_recording() {
+    let (mut a, mut b, slow) = with_slow();
+    b.play_from(0);
+    a.follow(true);
+    until([&mut a, &mut b], "she waits in the room", |[_, b]| {
+        person(b, "Anna").is_following
+    });
+    b.sharing.room.after_recording = AfterRecording::ComesBack;
+    b.tick();
+    assert!(b.follow_state().comes_back);
+    b.open_alternative(slow).unwrap();
+    b.stop();
+    b.tick();
+    assert!(!is_in(&b) && !b.follow_state().comes_back);
 }
