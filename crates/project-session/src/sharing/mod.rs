@@ -1291,7 +1291,7 @@ impl Sharing {
         let mut files = self.files_of_the_open_one(core);
         // The thread also knows the rendered sounds, but not yet what came in the last moment. To
         // read that here takes long in a large song.
-        files.extend(self.files.elsewhere());
+        files.extend(self.files.all_elsewhere());
         if !self.files.knows_elsewhere(core.editor.alternative()) {
             files.extend(core.editor.files_elsewhere());
         }
