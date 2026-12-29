@@ -1398,7 +1398,7 @@ fn all_songs_are_read_at_once_while_the_project_is_open() {
 /// The settings of plug-ins and rides of faders come at the last moment.
 #[test]
 fn what_is_done_after_the_other_one_was_read_is_kept() {
-    let scratch = Scratch::new("alternative-late");
+    let scratch = Scratch::new("alternative-read-late");
     let mut e = create(&scratch.project(), 0);
     let track = plain_track(&mut e);
     let slow = e.new_alternative("Slow").unwrap();
