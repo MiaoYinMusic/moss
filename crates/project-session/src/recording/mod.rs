@@ -249,6 +249,7 @@ impl Recording {
         self.recovering = recovering;
         self.unwanted.retain_mut(|take| !take.is_put_away());
         self.look_at_input(core);
+        self.look_at_output(core);
         self.check_monitor(core);
         self.tell_what_is_missing(core);
         self.update_overlay();
@@ -1429,6 +1430,13 @@ impl Recording {
     fn is_recording_audio(&self) -> bool {
         !self.running.audio.is_empty()
             || (!self.finishing.audio.is_empty() && self.is_being_written())
+    }
+
+    /// The chosen output comes back, too, but not into a performance that is being recorded.
+    fn look_at_output(&self, core: &mut Core) {
+        if !core.transport.recording && !self.is_recording_audio() {
+            core.changed.devices |= core.engine.look_for_output();
+        }
     }
 
     /// An input that was unplugged is opened again for the next recording.

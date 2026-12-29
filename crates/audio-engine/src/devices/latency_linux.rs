@@ -39,6 +39,11 @@ pub fn has_input(id: &str) -> bool {
     crate::devices::find(Some(id), Direction::Input).is_ok()
 }
 
+/// The same for an output.
+pub(crate) fn has_output(id: &str) -> bool {
+    crate::devices::find(Some(id), Direction::Output).is_ok()
+}
+
 /// Always `None` while the latency is unknown.
 pub fn input_delay(_id: Option<&str>, _frames: u32) -> Option<Duration> {
     None

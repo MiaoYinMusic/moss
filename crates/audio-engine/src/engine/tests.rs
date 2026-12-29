@@ -494,10 +494,8 @@ mod without_a_sink {
         assert_eq!(engine.problem(), None);
     }
 
-    /// Unplugged while it plays, or not switched on yet when the song opens. If another call than
-    /// [`Engine::poll`] looks for it, make that one here, too.
+    /// Unplugged while it plays, or not switched on yet when the song opens.
     #[test]
-    #[ignore = "fails until the repair"]
     fn a_chosen_output_that_comes_back_is_used_again() {
         const INTERFACE: (&str, cpal::DeviceDirection) =
             ("alsa_output.usb-interface.analog-stereo", Duplex);
@@ -521,10 +519,33 @@ mod without_a_sink {
             while engine.output().id != INTERFACE.0 && Instant::now() < limit {
                 std::thread::sleep(millis(20));
                 drop(engine.poll());
+                engine.look_for_output();
             }
             played.push(engine.output().id.clone());
         }
         assert_eq!(played, [INTERFACE.0; 2]);
+    }
+
+    /// Each try is a gap in the sound.
+    #[test]
+    fn a_chosen_output_that_cannot_be_opened_is_tried_once() {
+        const BUSY: (&str, cpal::DeviceDirection) = (test_host::BUSY, Duplex);
+        let look = |engine: &mut Engine| {
+            engine.retry_at = Instant::now();
+            let has_tried = engine.look_for_output();
+            assert_eq!(engine.output().id, "output_default");
+            has_tried
+        };
+        let with = test_host::install(&[SINK, BUSY]);
+        let mut engine = start(Some(BUSY.0));
+        assert_eq!([(); 3].map(|()| look(&mut engine)), [true, false, false]);
+        drop(with);
+        let without = test_host::install(&[SINK]);
+        assert!(!look(&mut engine));
+        drop(without);
+        let _with = test_host::install(&[SINK, BUSY]);
+        assert_eq!([(); 3].map(|()| look(&mut engine)), [true, false, false]);
+        assert_eq!(engine.problem(), None);
     }
 
     #[test]

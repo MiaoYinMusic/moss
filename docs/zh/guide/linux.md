@@ -60,6 +60,8 @@ sudo usermod -aG pipewire "$USER"
 
 PipeWire 只有麦克风、没有输出时，或者正在用的输出设备消失时，Moss 也会这样提示。
 
+如果只是你选的那个输出不在，Moss 会从默认输出播放。接上它之后几秒，Moss 会换回去，但录音时不换。
+
 有些系统里，WirePlumber 在没有真实输出时会建一个叫 **Dummy Output** 的占位输出。它接收声音，然后丢掉。Moss 分不出它和真实输出，所以会照常播放，但听不到声音。如果什么都听不到，运行 `wpctl status`，看 **Sinks** 下面。如果只列出 **Dummy Output**，请接上设备，或在桌面的声音设置里选另一个输出。
 
 ## 菜单
