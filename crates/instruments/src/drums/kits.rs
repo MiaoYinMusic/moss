@@ -149,7 +149,7 @@ const KITS: [Kit; 14] = [
                 "Crash",
                 &[(Of::Attack, 6.), (Of::Decay, 125.), (Of::Level, -5.)],
             ),
-            ("Ride", "Ride", &[(Of::Decay, 125.), (Of::Level, 1.)]),
+            ("Ride", "Ride", &[(Of::Decay, 125.), (Of::Level, -2.)]),
         ],
     },
     Kit {
