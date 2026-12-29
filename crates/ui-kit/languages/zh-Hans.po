@@ -2387,6 +2387,9 @@ msgstr "在“{name}”中"
 msgid "Include Audio Tail"
 msgstr "包括音频尾音"
 
+msgid "Include Tempo Information"
+msgstr "包含速度信息"
+
 msgid "Include Volume/Pan Automation"
 msgstr "包括音量/声像自动化"
 
@@ -6279,6 +6282,12 @@ msgstr "未能保存模板“{name}”。{why}"
 
 msgid "The tempo changed. Measure the recording again."
 msgstr "速度已更改。请重新测量录音。"
+
+msgid "The tempo changes in {1} files, so they have no tempo information."
+msgstr "{1} 个文件中的速度有变化，所以没有写入速度信息。"
+
+msgid "The tempo changes in “{name}”, so the file has no tempo information."
+msgstr "“{name}”中的速度有变化，所以这个文件没有写入速度信息。"
 
 msgid "The track has been deleted."
 msgstr "轨道已删除。"

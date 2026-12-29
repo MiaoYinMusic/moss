@@ -172,6 +172,8 @@ struct Dialog {
     method: usize,
     cycle: bool,
     float: bool,
+    /// Not among the choices, as only those are remembered for Bounce in Place.
+    tempo: bool,
     problem: Option<String>,
     _subscription: Subscription,
 }
@@ -251,6 +253,7 @@ impl Dialog {
             method: 0,
             cycle: false,
             float: false,
+            tempo: false,
             problem: None,
             _subscription: subscription,
         }
@@ -372,6 +375,7 @@ impl Dialog {
                             true => Format::Float32.into(),
                             false => Format::Pcm24.into(),
                         },
+                        include_tempo: self.tempo,
                         render,
                     };
                     match source {
@@ -637,7 +641,17 @@ impl Render for Dialog {
                                 t!("Include Volume/Pan Automation"),
                                 |c| &mut c.faders,
                                 cx,
-                            )),
+                            ))
+                            .when(!place, |p| {
+                                p.child(
+                                    widgets::checkbox("audio-tempo", self.tempo)
+                                        .child(t!("Include Tempo Information"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.tempo = !this.tempo;
+                                            cx.notify();
+                                        })),
+                                )
+                            }),
                     )
                     .child(self.choices(
                         n!("Normalize"),
@@ -833,5 +847,42 @@ fn each_method_proposes_its_own_level(cx: &mut gpui::TestAppContext) {
         let at = cx.debug_bounds(button).unwrap().center();
         cx.simulate_click(at, gpui::Modifiers::default());
         assert_eq!(level(cx), proposed);
+    }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn the_export_window_orders_a_tempo(cx: &mut gpui::TestAppContext) {
+    use crate::presenters::support;
+    let parts = support::Rig::without_project("tempo");
+    let session = moss_project_session::Session::with_editor(
+        moss_project_model::demo::editor(1, 7),
+        parts.setup(),
+    )
+    .unwrap();
+    let document = cx.new(|_| Workspace::new(session));
+    for (folder, is_asked) in [("without", false), ("with", true)] {
+        let folder = parts.folder().join(folder);
+        std::fs::create_dir(&folder).unwrap();
+        let (dialog, cx) =
+            cx.add_window_view(|window, cx| Dialog::new(document.clone(), Action::All, window, cx));
+        if is_asked {
+            let at = cx.debug_bounds("audio-tempo").unwrap().center();
+            cx.simulate_click(at, gpui::Modifiers::default());
+        }
+        dialog.update(cx, |d, cx| d.start(Some(&folder), cx));
+        for () in support::attempts() {
+            document.update(cx, |w, cx| {
+                w.with_session(cx, |session| drop(session.tick()))
+            });
+            if cx.read(|cx| document.read(cx).session().bounce_jobs().count()) == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let file = std::fs::read_dir(&folder).unwrap().next().unwrap().unwrap();
+        let bytes = std::fs::read(file.path()).unwrap();
+        // Behind the 12 bytes of the file and the 24 of its format.
+        assert_eq!(&bytes[36..40] == b"acid", is_asked);
     }
 }
