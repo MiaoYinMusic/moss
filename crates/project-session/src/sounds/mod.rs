@@ -342,6 +342,11 @@ impl Sounds {
             None => format!(
                 "“{name}” is not heard here. Its sound comes from {who}, who is not connected."
             ),
+            // Whoever sees only Main cannot find another one.
+            Some(_) if core.only_main => format!(
+                "“{name}” is not heard here. Its sound comes from {who}, who is working on \
+                 something else now."
+            ),
             Some((ChangeId::MAIN, _)) => format!(
                 "“{name}” is not heard here. Its sound comes from {who}, who is in Main now."
             ),

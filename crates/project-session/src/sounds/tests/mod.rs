@@ -1220,6 +1220,16 @@ fn it_says_in_which_alternative_the_owner_of_a_plugin_is() {
     assert_eq!(whose(unknown), "Ben, who is in another alternative now.");
     assert_eq!(whose(ChangeId::MAIN), "Ben, who is in Main now.");
 
+    // A window that shows only Main has no “Slow” to look for.
+    stage.rig.core.only_main = true;
+    stage.elsewhere = [(ben, slow)].into();
+    stage.tick(&[]);
+    let why = stage.rig.why_not_heard(slot).unwrap();
+    assert!(
+        why.ends_with("Ben, who is working on something else now."),
+        "{why}"
+    );
+
     // Nothing is on its way, so a bounce does not wait for it.
     let place = (stage.rig)
         .bounce_in_place(BounceSource::Tracks(vec![track]), Default::default())
@@ -1227,7 +1237,7 @@ fn it_says_in_which_alternative_the_owner_of_a_plugin_is() {
     stage.rig.set_late(place, Late::Refuse("Do it anyway."));
     stage.until("the bounce", |s| s.bounce_jobs().next().is_none());
     let why = stage.rig.take_finished_job(place).unwrap().unwrap_err();
-    assert!(why.ends_with("is in Main now. Do it anyway."), "{why}");
+    assert!(why.ends_with("something else now. Do it anyway."), "{why}");
 }
 
 #[test]
