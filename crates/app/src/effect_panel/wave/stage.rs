@@ -1,6 +1,7 @@
 //! What moves by itself: all pictures of the window, below its controls. While a note sounds only
 //! this is drawn again. The controls show what is set, and these pictures what is heard.
 
+use super::sources::ENVELOPES;
 use super::*;
 use crate::piano_roll::key_name;
 use crate::widgets::editor_paint::rect;
@@ -219,6 +220,14 @@ impl Live {
         most.map_or_else(theme::accent, |m| source_color(m.source))
     }
 
+    /// Where a picture is, once it has been drawn.
+    pub(super) fn bounds(&self, picture: Picture) -> Option<Rect> {
+        let mut layers = [false, true]
+            .map(|moves| self.kept.get(&(picture, moves)))
+            .into_iter();
+        layers.find_map(|kept| kept?.of.as_ref().map(|(b, _)| *b))
+    }
+
     /// Paints what is kept of a picture, and makes it again only if one of the numbers that it
     /// shows is another one.
     pub(super) fn keep(
@@ -258,6 +267,10 @@ impl Live {
                 self.noise(picture, b, w);
                 self.sub_wave(picture, b, w);
             }
+            Picture::Source(source) | Picture::Large(source) => match source < ENVELOPES {
+                true => self.envelope(picture, source, b, w),
+                false => self.lfo(picture, source, b, w),
+            },
         }
     }
 

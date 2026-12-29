@@ -7,10 +7,10 @@ mod envelope;
 mod filter;
 mod lfo;
 mod macros;
+mod menus;
 mod oscillator;
 mod sources;
 mod stage;
-mod tables;
 #[cfg(test)]
 mod tests;
 mod voices;
@@ -23,10 +23,10 @@ use crate::widgets::words::{self, Text};
 #[cfg(all(feature = "offscreen", feature = "capture"))]
 pub(crate) use bench::measure;
 use gpui::{FontWeight, Stateful};
+pub(super) use menus::{TABLES, WaveMenu};
 use moss_effects::{Kind, Unit};
 use moss_project_session::wave_synth::{Modulation, SOURCES, TARGETS, View};
 pub(super) use stage::Live;
-pub(super) use tables::{TABLES, TableMenu};
 use widgets::parameters::{Movement, button, name_of, value_of};
 
 /// How wide and high the window is.
@@ -58,6 +58,8 @@ const HALVES: [Frame; 2] = [(12., 206., 516., 334.), (536., 206., 516., 334.)];
 const FILTER: [Frame; 2] = [(12., 206., 584., 334.), (604., 206., 448., 334.)];
 /// The large picture of a table.
 const TABLE: Frame = (24., 252., 508., 226.);
+/// How high the large picture of an envelope or LFO is.
+const SOURCE_HEIGHT: f32 = 178.;
 /// What the filter lets through.
 const RESPONSE: Frame = (24., 252., 560., 144.);
 /// The last line of a part.
@@ -87,6 +89,9 @@ enum Picture {
     Filter,
     /// Of a part on the first page.
     Tile(usize),
+    /// Of an envelope or LFO, on its tile and beside a part.
+    Source(usize),
+    Large(usize),
 }
 
 /// What is open. An envelope or LFO is a place in [`SOURCES`].
@@ -165,7 +170,20 @@ impl Open {
             (Picture::Tile(n), (x + 104., y + 30., 88., 44.))
         };
         let stage = (Picture::Stage, SMALL_STAGE);
-        match self.page {
+        let sources = (0..sources::TILES).map(|source| {
+            let (x, y, ..) = self.modulator(source);
+            (Picture::Source(source), (x + 9., y + 28., 123.7, 32.))
+        });
+        let large = self.source().map(|source| {
+            let (x, y, w, _) = match self.page {
+                Page::Osc(_) => OSC[0],
+                Page::Filter => FILTER[1],
+                _ => WHOLE,
+            };
+            let frame = (x + 12., y + 46., w - 24., SOURCE_HEIGHT);
+            (Picture::Large(source), frame)
+        });
+        let own: Vec<_> = match self.page {
             Page::Sound => (0..4).map(tiles).chain([(Picture::Stage, STAGE)]).collect(),
             Page::Osc(osc) => {
                 let table = self.table().map(|osc| (Picture::Table(osc), TABLE));
@@ -179,8 +197,9 @@ impl Open {
             Page::Voices => vec![stage, (Picture::Keys, (24., 252., 1016., 132.))],
             Page::Filter => vec![stage, (Picture::Filter, RESPONSE)],
             Page::Source(_) => vec![stage],
-            Page::Effects | Page::Matrix => Vec::new(),
-        }
+            Page::Effects | Page::Matrix => return Vec::new(),
+        };
+        own.into_iter().chain(sources).chain(large).collect()
     }
 
     /// The oscillator whose table is open, if nothing covers it.
@@ -349,10 +368,11 @@ impl Panel {
             .parameters
             .update(cx, |p, cx| p.finish_hidden(&ids, cx));
         if let Some(edit) = edit {
-            cx.emit(PanelEvent::edit(self.data.slot, edit));
+            cx.emit(self.event(edit, cx));
         }
         self.wave = open;
-        self.tables = None;
+        self.menu = None;
+        self.refused = None;
         self.follow(cx);
         cx.notify();
     }
@@ -544,7 +564,24 @@ impl Panel {
                 .my(px(4.))
                 .bg(theme::divider()),
         );
-        self.modulators(self.macros(body.child(line.children(parts)), cx), cx)
+        let last = card(LAST, t!("Modulation"))
+            .child(
+                area(14., 11., 300., 16.)
+                    .text_color(theme::text_dim())
+                    .child(t!("Modulation")),
+            )
+            .child(area(950., 7., 80., 24.).child({
+                let text = t!("Matrix");
+                let face =
+                    button("", false)
+                        .gap(px(6.))
+                        .child(icon(Icon::Globals, 14., theme::text()));
+                let open = self.wave.at(Page::Matrix);
+                // The tab in the title has the name.
+                self.opens(face.child(text), "All Modulations", text, open, cx)
+            }));
+        let body = body.child(line.children(parts)).child(last);
+        self.modulators(self.macros(body, cx), cx)
     }
 
     /// A tile for each part of the sound. It shows what matters most and opens the part.

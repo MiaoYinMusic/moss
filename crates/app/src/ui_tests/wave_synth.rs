@@ -84,3 +84,48 @@ fn a_macro_gets_a_name(cx: &mut TestAppContext) {
     assert_eq!(names(&mut r), ["", "", "", ""]);
     assert!(said(&mut r).contains("Rename Macro 2"));
 }
+
+#[gpui::test]
+fn one_gesture_is_one_step(cx: &mut TestAppContext) {
+    if !has_wave_synth("wave_synth::one_gesture_is_one_step", &["en"]) {
+        return;
+    }
+    let (mut r, slot) = opened(cx);
+    let points = |r: &mut Rig| r.project(|p| wave_synth::lfo_points(p, slot, 0));
+    r.click_and_draw("wave-LFO 1");
+    r.click_and_draw("lfo-drawings");
+    r.click_and_draw("drawing-0");
+    r.tick();
+    let steps = points(&mut r);
+    assert_eq!(steps.len(), 4);
+
+    // Time and level of a point, over many moves of the pointer.
+    let id = 4410 + 4 * steps[1].number.unwrap();
+    let from =
+        r.cx.debug_bounds(format!("point-{id}").leak())
+            .unwrap()
+            .center();
+    let shape = r.project(|p| p.slot(slot).unwrap().knobs.clone());
+    r.cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    for n in 1..=5 {
+        let to = from + point(px(9. * n as f32), px(6. * n as f32));
+        r.cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        r.tick();
+    }
+    let to = from + point(px(45.), px(30.));
+    r.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    r.tick();
+    let moved = points(&mut r);
+    assert!(moved[1].time > steps[1].time + 2. && moved[1].level < steps[1].level - 10.);
+    r.press("cmd-z", false);
+    r.tick();
+    assert_eq!(r.project(|p| p.slot(slot).unwrap().knobs.clone()), shape);
+    // The window shows it too, so no hand holds it any more.
+    let selector: &str = format!("point-{id}").leak();
+    let there = r.cx.debug_bounds(selector).unwrap().center();
+    assert_eq!(there, from);
+    // And the whole drawing is another one.
+    r.press("cmd-z", false);
+    r.tick();
+    assert_eq!(points(&mut r), []);
+}

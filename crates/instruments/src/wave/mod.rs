@@ -18,6 +18,7 @@ mod tables;
 mod transform;
 mod voice;
 
+pub use envelope::envelope_level;
 pub use filter::filter_response;
 pub use lfo::{Points, lfo_value};
 pub(crate) use parameters::{KNOBS, parameter};

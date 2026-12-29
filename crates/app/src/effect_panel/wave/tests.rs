@@ -3,7 +3,7 @@
 use super::*;
 use crate::application::WINDOW;
 use gpui::{KeyDownEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext};
-use moss_project_session::wave_synth::{CATEGORIES, Passing, Stage};
+use moss_project_session::wave_synth::{CATEGORIES, LfoPoint, Passing, Stage};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -108,7 +108,15 @@ fn every_knob_is_on_some_page(cx: &mut TestAppContext) {
     for sync in [0., 1.] {
         view.update(cx, |v, cx| {
             let mut data = data();
-            data.values = [4402, 4502, 4602, 4702].map(|id| (id, sync)).into();
+            for lfo in [4400, 4500, 4600, 4700] {
+                // Drawn, with all points on. Each has a time of its own.
+                data.values.extend([(lfo, 6.), (lfo + 2, sync)]);
+                let points = (0..16).flat_map(|n| {
+                    let on = lfo + 10 + 4 * n;
+                    [(on, 1.), (on + 1, 5. * f64::from(n))]
+                });
+                data.values.extend(points);
+            }
             v.set_data(vec![data], cx);
         });
         for page in PAGES {
@@ -116,10 +124,17 @@ fn every_knob_is_on_some_page(cx: &mut TestAppContext) {
             for (id, _) in knobs(cx) {
                 missing.remove(&id);
             }
+            for on in (4410..4800).filter(|id| id % 100 >= 10) {
+                if find(cx, format!("point-{on}")).is_some() {
+                    missing.retain(|id| !(on..on + 3).contains(id));
+                }
+                if find(cx, format!("line-{on}")).is_some() {
+                    missing.remove(&(on + 3));
+                }
+            }
         }
     }
-    // The points of drawn LFOs, and what is on the page Effects.
-    missing.retain(|id| !(4400..4800).contains(id) || id % 100 < 10);
+    // What is on the page Effects.
     missing.retain(|id| *id < 6000);
     assert_eq!(missing, BTreeSet::new());
 }
@@ -399,5 +414,185 @@ fn formant_and_comb_have_a_curve(cx: &mut TestAppContext) {
             .filter(|p| p[1].y < p[0].y && p[1].y <= p[2].y);
         let hills = hills.count();
         assert!(most.contains(&hills), "{kind}: {hills}");
+    }
+}
+
+/// What the panel wants an LFO to become.
+fn drawn(layer: &Entity<Panels>, cx: &mut VisualTestContext) -> Rc<RefCell<Vec<LfoPoint>>> {
+    let drawn = Rc::<RefCell<Vec<LfoPoint>>>::default();
+    let last = drawn.clone();
+    layer.update(cx, |_, cx| {
+        cx.subscribe(&cx.entity(), move |_, _, event, _| {
+            if let PanelEvent::DrawLfo { lfo: 1, points, .. } = event {
+                last.replace(points.clone());
+            }
+        })
+        .detach();
+    });
+    drawn
+}
+
+/// The song with LFO 2 as it is drawn there. The points take numbers from 1 on.
+fn show_points(layer: &Entity<Panels>, points: &[LfoPoint], cx: &mut VisualTestContext) {
+    let mut values = BTreeMap::from([(4500, 6.)]);
+    for (n, point) in points.iter().enumerate() {
+        let id = 4510 + 4 * n as u16;
+        let parts = [1., point.time, point.level, point.curve];
+        values.extend((id..).zip(parts));
+    }
+    let data = PanelData { values, ..data() };
+    layer.update(cx, |layer, cx| layer.set_data(vec![data], cx));
+    cx.run_until_parked();
+}
+
+/// A place in the large picture of an LFO, in percent of a cycle and of the height.
+fn in_lfo(cx: &mut VisualTestContext, time: f32, level: f32) -> Pos {
+    let b = find(cx, "lfo-picture").unwrap();
+    let field = b.size - size(px(32.), px(32.));
+    let way = point(
+        field.width * (time * 0.01),
+        field.height * (1. - level * 0.01),
+    );
+    b.origin + point(px(16.), px(16.)) + way
+}
+
+fn double_click(cx: &mut VisualTestContext, at: Pos) {
+    for click_count in [1, 2] {
+        let (position, modifiers) = (at, Modifiers::none());
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers,
+            click_count,
+            first_mouse: false,
+        });
+        cx.simulate_mouse_up(at, MouseButton::Left, modifiers);
+    }
+}
+
+fn rounded(points: &[LfoPoint]) -> Vec<[i32; 3]> {
+    let parts = |p: &LfoPoint| [p.time, p.level, p.curve].map(|x| x.round() as i32);
+    let mut points: Vec<_> = points.iter().map(parts).collect();
+    points.sort();
+    points
+}
+
+#[gpui::test]
+fn drawing_makes_moves_bends_and_removes_a_point(cx: &mut TestAppContext) {
+    let (layer, cx) = setup(cx);
+    open(cx, "LFO 2");
+    let (drawn, turns) = (drawn(&layer, cx), turns(&layer, cx));
+    // A sine from the menu becomes points, and the new one is among them. It is near a line of
+    // the grid, which has 8 parts without Sync.
+    let at = in_lfo(cx, 62.7, 90.);
+    double_click(cx, at);
+    let points = drawn.take();
+    let wanted = [
+        [0, 50, 43],
+        [25, 100, -43],
+        [50, 50, 43],
+        [63, 90, 0],
+        [75, 0, -43],
+    ];
+    assert_eq!(rounded(&points), wanted);
+    assert_eq!(points.last().unwrap().time, 62.5);
+    show_points(&layer, &points, cx);
+
+    // The newest point is the last, so its switch is 4526.
+    let by = in_lfo(cx, 70., 40.) - in_lfo(cx, 62.5, 90.);
+    drag(cx, "point-4526", by);
+    let turned = turns.take();
+    let ids: Vec<_> = turned[0].0.iter().map(|(id, _)| *id).collect();
+    assert_eq!(ids, [4527, 4528]);
+    // The end is a drawing, so that Cmd-Z takes it back.
+    assert!(turned.iter().all(|(_, finished)| !finished));
+    let moved = [
+        [0, 50, 43],
+        [25, 100, -43],
+        [50, 50, 43],
+        [70, 40, 0],
+        [75, 0, -43],
+    ];
+    assert_eq!(rounded(&drawn.take()), moved);
+
+    // The line from 0 to 25 % rises. Only with Shift it goes with the hand.
+    let line = in_lfo(cx, 12., 60.);
+    let up = point(px(0.), px(-20.));
+    drag_from(cx, line, up, Modifiers::none());
+    assert!(turns.borrow().is_empty() && drawn.borrow().is_empty());
+    drag_from(cx, line, up, Modifiers::shift());
+    assert_eq!(rounded(&drawn.take())[0], [0, 50, 63]);
+    // The last line leads to the first point of the next cycle. It rises too.
+    let line = in_lfo(cx, 90., 60.);
+    drag_from(cx, line, up, Modifiers::shift());
+    assert!(rounded(&drawn.take()).contains(&[75, 0, -23]));
+
+    let at = in_lfo(cx, 25., 100.);
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    assert!(drawn.borrow().iter().all(|point| point.time != 25.));
+    assert_eq!(drawn.borrow().len(), 4);
+
+    click(cx, "lfo-drawings");
+    click(cx, "drawing-0");
+    let steps = [[0, 100, 100], [25, 50, 100], [50, 75, 100], [75, 25, 100]];
+    assert_eq!(rounded(&drawn.borrow()), steps);
+}
+
+#[gpui::test]
+fn sixteen_points_are_the_end(cx: &mut TestAppContext) {
+    let (layer, cx) = setup(cx);
+    open(cx, "LFO 2");
+    let drawn = drawn(&layer, cx);
+    click(cx, "lfo-drawings");
+    click(cx, "drawing-2");
+    let points = drawn.take();
+    assert_eq!(points.len(), 16);
+    show_points(&layer, &points, cx);
+    let refused = |cx: &mut VisualTestContext| {
+        layer.read_with(cx, |layer, cx| {
+            layer.get(SLOT).unwrap().panel.read(cx).refused
+        })
+    };
+    assert_eq!(refused(cx), None);
+    let at = in_lfo(cx, 52., 50.);
+    double_click(cx, at);
+    assert!(drawn.borrow().is_empty());
+    assert!(refused(cx).unwrap().contains("16 points"));
+    // The next press that works takes the text away.
+    let at = in_lfo(cx, points[3].time as f32, points[3].level as f32);
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    assert_eq!(drawn.borrow().len(), 15);
+    assert_eq!(refused(cx), None);
+}
+
+#[gpui::test]
+fn a_dot_runs_along_envelopes_and_lfos(cx: &mut TestAppContext) {
+    let (layer, cx) = setup(cx);
+    let live = live(&layer, cx);
+    let b = Rect::new(point(px(0.), px(0.)), size(px(124.), px(32.)));
+    let dots = |cx: &mut VisualTestContext| {
+        live.read_with(cx, |live, _| [live.envelope_dot(1, b), live.lfo_dot(3, b)])
+    };
+    assert_eq!(dots(cx), [None; 2]);
+    let mut view = view(&[]);
+    let mut last = None;
+    for (stage, way, level) in [
+        (Stage::Attack, 0.5, 0.5),
+        (Stage::Hold, 0.5, 1.),
+        (Stage::Decay, 0.5, 0.1),
+        (Stage::Sustain, 0., 0.),
+        (Stage::Release, 0.5, 0.),
+    ] {
+        view.envelopes[1] = Passing { stage, way, level };
+        hear(&layer, Some(view), cx);
+        let [Some(at), Some(lfo)] = dots(cx) else {
+            panic!("no dot in {stage:?}")
+        };
+        // Hold is 0 ms long, so the note is there at the end of the attack.
+        assert!(last.is_none_or(|last| at.x >= last), "{stage:?}");
+        last = Some(at.x);
+        // A quarter of a sine from 0 up to its top.
+        assert!((lfo.x - px(5. + 114. / 4.)).abs() < px(0.01) && lfo.y < px(5.1));
     }
 }

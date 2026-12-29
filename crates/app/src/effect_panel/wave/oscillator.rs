@@ -124,7 +124,7 @@ impl Live {
     pub(super) fn positions(&self, osc: usize) -> Div {
         let id = oscillator_id(osc);
         let table = self.set(id + 1) as usize;
-        let category = CATEGORIES[tables::category(table)].0;
+        let category = CATEGORIES[menus::category(table)].0;
         let knob = parameter(id + 2);
         let [set, heard] = [self.set(id + 2), self.heard(id + 2)].map(|at| value_of(knob, at));
         let moves = (set != heard).then(|| {

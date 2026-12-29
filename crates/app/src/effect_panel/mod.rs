@@ -144,6 +144,12 @@ pub enum PanelEvent {
         slot: u128,
         knobs: Vec<u16>,
     },
+    /// Gives an LFO of a Wave Synth these points. The first is 0.
+    DrawLfo {
+        slot: u128,
+        lfo: usize,
+        points: Vec<moss_project_session::wave_synth::LfoPoint>,
+    },
     Bypass {
         slot: u128,
         bypassed: bool,
@@ -261,11 +267,11 @@ impl Panels {
                 self.moving = None;
             }
             self.left.insert(slot, view.panel.read(cx).wave);
-            if let Some(event) = view
-                .panel
-                .update(cx, |p, cx| p.parameters.update(cx, |p, _| p.finish()))
-            {
-                cx.emit(PanelEvent::edit(slot, event));
+            if let Some(event) = view.panel.update(cx, |p, cx| {
+                let edit = p.parameters.update(cx, |p, _| p.finish());
+                edit.map(|edit| p.event(edit, cx))
+            }) {
+                cx.emit(event);
             }
             cx.notify();
         }
@@ -293,7 +299,7 @@ impl Panels {
     /// Whether the presets of a panel are open, or the list of a parameter.
     pub fn has_menu(&self, cx: &App) -> bool {
         let mut panels = self.stack.iter().map(|f| f.panel.read(cx));
-        panels.any(|p| p.has_menu(cx) || p.tables.is_some() || p.parameters.read(cx).has_menu())
+        panels.any(|p| p.has_menu(cx) || p.menu.is_some() || p.parameters.read(cx).has_menu())
     }
 
     /// Returns false if none is. Then the key is for somebody else.
@@ -302,7 +308,7 @@ impl Panels {
         panels.any(|panel| {
             panel.update(cx, |p, cx| {
                 p.menu_key(event, window, cx)
-                    || p.tables_key(event, cx)
+                    || p.wave_menu_key(event, cx)
                     || p.parameters.update(cx, |p, cx| p.menu_key(event, cx))
             })
         })
@@ -319,7 +325,7 @@ impl Panels {
         for f in &self.stack {
             f.panel.update(cx, |p, cx| {
                 p.close_menu(window, cx);
-                p.close_tables(cx);
+                p.close_wave_menu(cx);
                 p.parameters.update(cx, |p, cx| p.close_menu(cx));
             });
         }
@@ -558,7 +564,9 @@ struct Panel {
     selection: Selection,
     wave: wave::Open,
     live: Option<Entity<wave::Live>>,
-    tables: Option<wave::TableMenu>,
+    menu: Option<wave::WaveMenu>,
+    /// Why the last press did nothing.
+    refused: Option<&'static str>,
 }
 
 impl EventEmitter<PanelEvent> for Panel {}
@@ -603,12 +611,12 @@ impl Panel {
             p
         });
         cx.subscribe(&parameters, |p, _, list: &OwnList, cx| {
-            p.open_tables(list.0, cx)
+            p.open_menu(list.0, cx)
         })
         .detach();
         cx.subscribe(&parameters, |this, _, edit: &Edit, cx| {
             this.changed(cx);
-            cx.emit(PanelEvent::edit(this.data.slot, edit.clone()));
+            cx.emit(this.event(edit.clone(), cx));
         })
         .detach();
         cx.observe(&parameters, |_, _, cx| cx.notify()).detach();
@@ -638,8 +646,14 @@ impl Panel {
             selection: Selection::default(),
             wave,
             live,
-            tables: None,
+            menu: None,
+            refused: None,
         }
+    }
+
+    fn event(&self, edit: Edit, cx: &App) -> PanelEvent {
+        self.drawing_done(&edit, cx)
+            .unwrap_or_else(|| PanelEvent::edit(self.data.slot, edit))
     }
 
     fn open_field(

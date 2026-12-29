@@ -1,7 +1,7 @@
 //! Small widgets shared by the parts of the window.
 
 pub mod editor_paint;
-mod envelope;
+pub mod envelope;
 pub mod icons;
 mod menu_keys;
 pub mod parameters;

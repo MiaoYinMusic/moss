@@ -177,6 +177,18 @@ impl Envelope {
     }
 }
 
+/// The level of a drawn envelope at a fraction of a stage. The release starts at `level`.
+pub fn envelope_level(stage: moss_sound_kit::Stage, way: f64, level: f64) -> f64 {
+    use moss_sound_kit::Stage;
+    let (from, goal) = match stage {
+        Stage::Attack => return way,
+        Stage::Decay => (1., level),
+        Stage::Release => (level, 0.),
+    };
+    let rest = octaves(-5. * LOG2_E);
+    goal + (from - goal) * (octaves(-5. * LOG2_E * way) - rest) / (1. - rest)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,6 +220,25 @@ mod tests {
         assert!(envelope.run(299) > 0. && !envelope.is_over());
         assert_eq!(envelope.run(1), 0.);
         assert!(envelope.is_over());
+    }
+
+    #[test]
+    fn drawn_stages_follow_the_playing_envelope() {
+        use moss_sound_kit::Stage;
+        let mut envelope = Envelope::new(STAGES);
+        let mut check = |stage, frames: u32, way, held| {
+            let level = envelope.run(frames);
+            let drawn = envelope_level(stage, way, held);
+            assert!((level - drawn).abs() < 1e-9, "{way}: {level} {drawn}");
+        };
+        check(Stage::Attack, 50, 0.5, 0.4);
+        check(Stage::Decay, 100 + 250, 0.25, 0.4);
+        check(Stage::Decay, 500, 0.75, 0.4);
+        envelope.run(1000);
+        envelope.release();
+        let level = envelope.run(90);
+        assert!((level - envelope_level(Stage::Release, 0.3, 0.4)).abs() < 1e-9);
+        assert_eq!(envelope_level(Stage::Release, 1., 0.4), 0.);
     }
 
     #[test]

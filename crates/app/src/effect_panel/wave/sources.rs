@@ -42,7 +42,13 @@ impl Panel {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(heading(text))
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(5.))
+                                .child(heading(text))
+                                .children(amp(source)),
+                        )
                         .child(div().text_color(theme::text_dim()).child(speed)),
                 );
             let tile = self.opens(face, name, text, self.wave.with_source(source), cx);
@@ -59,19 +65,24 @@ impl Panel {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let params = self.parameters.read(cx);
-        let title = area(12., 10., 200., 24.).flex().items_center();
-        let card = card
-            .child(title.child(heading(words::text("", SOURCES[source]))))
-            .child(
-                area(12., 46., width - 24., 178.)
-                    .rounded(px(6.))
-                    .bg(theme::lcd()),
-            );
-        let knobs = area(12., 234., width - 24., 90.);
-        let first = first_id(source);
-        card.child(match source < ENVELOPES {
-            true => self.envelope_knobs(params, knobs, first),
-            false => self.lfo_knobs(params, knobs, first),
-        })
+        let title = area(12., 10., 200., 24.).flex().items_center().gap(px(8.));
+        let title = title.child(heading(words::text("", SOURCES[source])));
+        let card = card.child(title.children(amp(source)));
+        let parts = match source < ENVELOPES {
+            true => self.envelope(params, width - 24., source),
+            false => self.lfo(params, width - 24., source, cx),
+        };
+        let refused = self.refused.map(|text| {
+            let line = area(24., 50., width - 48., 16.).text_size(px(11.));
+            line.text_color(theme::text()).child(text)
+        });
+        let menu = self.drawing_menu(first_id(source), width, cx);
+        card.children(parts).children(refused).children(menu)
     }
+}
+
+/// What the first envelope does, whatever else it moves.
+fn amp(source: usize) -> Option<Div> {
+    let amp = div().text_color(theme::text_dim()).child(t!("Amp"));
+    (source == 0).then_some(amp)
 }

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use gpui::{App, AppContext, Entity};
 use moss_project_model::{Automated, SAMPLE_RATE, SlotId};
-use moss_project_session::wave_synth::modulations;
+use moss_project_session::wave_synth::{LFO_POINTS, draw_lfo, modulations};
 use moss_project_session::{Changed, Session, SessionError};
 
 use crate::effect_panel::{Face, PanelData, PanelEvent, Panels, WaveView, ZoneView};
@@ -130,6 +130,16 @@ impl Effects {
                 PanelEvent::NameMacro { slot, n, name } => {
                     let slot = SlotId::from_raw(*slot);
                     Ok(session.edit(|e| e.name_macro(slot, *n, name)).map(drop)?)
+                }
+                PanelEvent::DrawLfo { slot, lfo, points } => {
+                    let slot = SlotId::from_raw(*slot);
+                    // A hand has let go of them.
+                    for id in (4410 + 100 * *lfo as u16..).take(4 * LFO_POINTS) {
+                        session.cancel_hold(Automated::Knob(slot, id));
+                    }
+                    Ok(session
+                        .edit(|e| draw_lfo(e, slot, *lfo, points))
+                        .map(drop)?)
                 }
                 PanelEvent::Bypass { slot, bypassed } => {
                     session.bypass_plugin(SlotId::from_raw(*slot), *bypassed)
