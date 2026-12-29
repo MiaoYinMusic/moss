@@ -228,7 +228,9 @@ fn cost() {
     };
     let mut short = looped(4800);
     short.0.zone.sustain = Some((0, 9600));
-    let half = looped(240_000);
+    // A loop of the whole file has no sound around it for a fade.
+    let mut half = looped(150_000);
+    half.0.zone.sustain = Some((100_000, 400_000));
     let keys = |count: usize, first: u8| -> Vec<NoteEvent> {
         (0..count).map(|i| on(0, first + i as u8, 0.8)).collect()
     };
