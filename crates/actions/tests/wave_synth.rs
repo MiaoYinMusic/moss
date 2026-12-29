@@ -464,34 +464,34 @@ fn an_agent_finds_loads_changes_and_saves() {
 fn an_agent_renames_stars_and_deletes() {
     let (mut d, mut s) = start();
     let slot = act(&mut d, &mut s, add()).unwrap()["slot"].clone();
-    let save = json!({"do":"save_preset","slot":slot,"name":"Thin","category":"Keys"});
+    let save = json!({"do":"save_preset","slot":slot,"name":"Qualm","category":"Keys"});
     act(&mut d, &mut s, save).unwrap();
     let edit = |with: Value| {
-        let mut action = json!({"do":"edit_preset","preset":"Thin"});
+        let mut action = json!({"do":"edit_preset","preset":"Qualm"});
         let fields = action.as_object_mut().unwrap();
         fields.extend(with.as_object().unwrap().clone());
         action
     };
     act(&mut d, &mut s, edit(json!({"starred":true}))).unwrap();
-    let answer = act(&mut d, &mut s, edit(json!({"name":"Thinner"}))).unwrap();
-    assert_eq!(answer["preset"], "Thinner");
-    let row = json!({"name":"Thinner","category":"Keys","own":true,"starred":true});
-    assert_eq!(presets(&mut d, &mut s, json!({"search":"thin"})), [row]);
+    let answer = act(&mut d, &mut s, edit(json!({"name":"Qualms"}))).unwrap();
+    assert_eq!(answer["preset"], "Qualms");
+    let row = json!({"name":"Qualms","category":"Keys","own":true,"starred":true});
+    assert_eq!(presets(&mut d, &mut s, json!({"search":"qualm"})), [row]);
 
-    let delete = edit(json!({"preset":"thinner","delete":true}));
+    let delete = edit(json!({"preset":"qualms","delete":true}));
     let refused = act(&mut d, &mut s, delete.clone()).unwrap_err().text;
     assert!(
-        refused.contains("“Thinner” is still where it was."),
+        refused.contains("“Qualms” is still where it was."),
         "{refused}"
     );
     d.set_trash(|path| std::fs::remove_file(path).map_err(|error| error.to_string()));
     let answer = act(&mut d, &mut s, delete).unwrap();
-    assert_eq!(answer["deleted"], "Thinner");
-    assert!(presets(&mut d, &mut s, json!({"search":"thin"})).is_empty());
+    assert_eq!(answer["deleted"], "Qualms");
+    assert!(presets(&mut d, &mut s, json!({"search":"qualm"})).is_empty());
 
     let ours = presets(&mut d, &mut s, json!({})).remove(0)["name"].clone();
     for (action, says) in [
-        (edit(json!({"starred":true})), "no preset named “Thin”"),
+        (edit(json!({"starred":true})), "no preset named “Qualm”"),
         (
             edit(json!({"preset":ours,"delete":true})),
             "comes with Moss",

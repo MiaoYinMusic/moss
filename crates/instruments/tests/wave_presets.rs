@@ -206,3 +206,19 @@ fn every_factory_value_is_known_and_no_default() {
     let names: BTreeSet<_> = factory().iter().map(|it| it.name.to_lowercase()).collect();
     assert_eq!(names.len(), factory().len());
 }
+
+/// Two each of the five that songs need most, one each of the others, and in Bass and Other one
+/// that uses everything.
+#[test]
+fn each_category_has_a_sound() {
+    let count = |category: &&str| {
+        factory()
+            .iter()
+            .filter(|it| it.category == *category)
+            .count()
+    };
+    assert_eq!(
+        CATEGORIES.each_ref().map(count),
+        [3, 2, 2, 2, 2, 1, 1, 1, 1, 1]
+    );
+}

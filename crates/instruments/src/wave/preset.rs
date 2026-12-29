@@ -14,7 +14,18 @@ pub const CATEGORIES: [&str; 10] = [
 ];
 
 /// The files with ours, in the same order.
-const FILES: [&str; 1] = [include_str!("presets/bass.txt")];
+const FILES: [&str; CATEGORIES.len()] = [
+    include_str!("presets/bass.txt"),
+    include_str!("presets/lead.txt"),
+    include_str!("presets/pad.txt"),
+    include_str!("presets/keys.txt"),
+    include_str!("presets/pluck.txt"),
+    include_str!("presets/strings.txt"),
+    include_str!("presets/brass.txt"),
+    include_str!("presets/bell.txt"),
+    include_str!("presets/fx.txt"),
+    include_str!("presets/other.txt"),
+];
 
 const FIRST: &str = "moss preset ";
 const DEVICE: &str = "device Wave Synth";
