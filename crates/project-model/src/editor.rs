@@ -19,8 +19,10 @@ use crate::project::value::Birth;
 use crate::project_folder::{FolderError, Logged, ProjectFolder, last_open};
 mod frozen;
 mod landing;
+mod settling;
 
 pub use landing::Landed;
+pub use settling::{Kept, Settled, ToSettle};
 
 use crate::{
     Agent, Author, Change, ChangeId, ChangeKind, ClipId, Dirty, Document, Field, ObjectId, Person,
@@ -74,6 +76,8 @@ pub struct Editor {
     pub(crate) unset_copies: Vec<(crate::SlotId, crate::SlotId)>,
     /// See [`Self::set_frozen`].
     frozen: frozen::Frozen,
+    /// What a copy would have written if it had a folder, see [`ToSettle::settle`].
+    pub(crate) records: Option<Vec<Logged>>,
 }
 
 struct Draft {
@@ -470,6 +474,7 @@ impl Editor {
             looked: Looked::default(),
             unset_copies: Vec::new(),
             frozen: frozen::Frozen::default(),
+            records: None,
         }
     }
 
@@ -1083,6 +1088,9 @@ impl Editor {
                 result = Err(EditError::Disk(error));
                 break;
             }
+            if let Some(records) = &mut self.records {
+                records.push(Logged::Change(change.clone()));
+            }
             self.outgoing.push(change.clone());
             rebuild |= self.add(change, &mut touched);
         }
@@ -1481,6 +1489,9 @@ impl Editor {
         }
         if let Some(folder) = &mut self.folder {
             folder.append(change, true).map_err(EditError::Disk)?;
+        }
+        if let Some(records) = &mut self.records {
+            records.push(Logged::Change(change.clone()));
         }
         Ok(())
     }

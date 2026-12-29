@@ -3,124 +3,27 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::path::Path;
 
 use super::alternatives::{band, plain_track, session, spans};
 use super::project_folder::Scratch;
 use super::*;
-use crate::project_folder::Logged;
-use crate::{ChangeId, ChangeKind, EditConflict, EditError, ObjectId, Outcome, UndoScope};
+use crate::project_folder::{Logged, REFUSED};
+use crate::{ChangeId, ChangeKind, EditError, Kept, Outcome, Settled, UndoScope};
 
-/// What is known of one that was settled.
-pub(super) struct Settled {
-    pub told: Vec<EditConflict>,
-    pub is_settled: bool,
-    pub awaited: BTreeSet<PersonId>,
+/// As Moss does it: a copy works on a thread of its own, and nothing happens here meanwhile.
+pub(super) fn settle_beside(e: &mut Editor, id: ChangeId) -> Result<Kept, EditError> {
+    let settled = settle_a_copy(e, id)?;
+    Ok(e.keep_settled(settled)?.expect("nothing has happened here"))
 }
 
-/// Settles a closed alternative while the open song stays as it is. A copy does the work, and what
-/// has come of it is written down behind the open song, all or nothing.
-///
-/// Moss cannot do this yet. This shows only that it is possible: the copy has a folder of its own,
-/// so that no code of Moss has to change for it.
-pub(super) fn settle_beside(e: &mut Editor, id: ChangeId) -> Result<Settled, EditError> {
-    e.check_disk()?;
-    let path = e.folder().unwrap().path().to_owned();
-    let beside = path.with_file_name("Beside.moss");
-    fs::create_dir(&beside).unwrap();
-    for name in ["changes.log", "local"] {
-        fs::copy(path.join(name), beside.join(name)).unwrap();
-    }
-    let me = Person {
-        id: e.me(),
-        name: String::new(),
-        colour: None,
-    };
-    let opened = Editor::open_with(&beside, me, e.session(), Clock::fixed(0));
-    let mut copy = opened.unwrap().0;
-    // It goes on with the clock and the numbers of the open one, and gives both back.
-    let there = e.read_alternative(id)?;
-    let length = |e: &Editor| e.folder().unwrap().log_length();
-    assert_eq!(length(&copy), length(e));
-    count_on(&mut copy, e);
-    copy.go_to(there)?;
-    let log = |copy: &Editor| copy.folder().unwrap().read_again().unwrap();
-    let (before, steps) = (log(&copy), copy.history.steps.len());
-    // The copy has introduced somebody who has never been there. Nobody gets that, so nothing that
-    // is written down may name it.
-    let introduced = match before.last() {
-        Some(Logged::Change(change)) => Some(change.id),
-        _ => None,
-    };
-    let settled = Settled {
-        told: copy.settle_crossings()?,
-        is_settled: copy.is_settled(),
-        awaited: copy.awaited(),
-    };
-    let new = log(&copy).split_off(before.len());
-    count_on(e, &mut copy);
-    let new_steps = &copy.history.steps[steps..];
-    if !new_steps.is_empty() {
-        let next = next_ids(e).0;
-        let objects = new_steps.iter().flat_map(|step| &step.change.writes);
-        let mut mine = objects.filter(|it| it.object.session == next.session);
-        let is_new = mine.all(|it| it.object.number < next.number);
-        assert!(is_new, "an id would be given twice");
-    }
-    drop(copy);
-    fs::remove_dir_all(beside).unwrap();
-
-    e.folder_mut().unwrap().hold();
-    let mut changes = Vec::new();
-    for record in new {
-        match record {
-            Logged::Change(change) => {
-                e.store_in_main(&change)?;
-                changes.push(change);
-            }
-            Logged::Told(at, until) => {
-                let is_known = Some(until) != introduced;
-                let until = if is_known { until } else { e.last_change(at) };
-                e.folder_mut().unwrap().told(at, until).unwrap()
-            }
-            Logged::Going(at, going) => e.folder_mut().unwrap().going(at, &going).unwrap(),
-            Logged::Here(_) => {}
-            _ => panic!("settling writes nothing else"),
-        }
-    }
-    let written = e.folder_mut().unwrap().release();
-    let mut touched = Vec::new();
-    for change in changes {
-        assert!(!e.add(change, &mut touched));
-    }
-    assert!(touched.is_empty(), "it was for another alternative");
-    written.map_err(EditError::Disk)?;
-    Ok(settled)
+fn settle_a_copy(e: &Editor, id: ChangeId) -> Result<Settled, EditError> {
+    let plan = e.plan_settling(id)?;
+    std::thread::spawn(|| plan.settle()).join().unwrap()
 }
 
-/// The ids that the next object and the next change would get.
-fn next_ids(e: &mut Editor) -> (ObjectId, ChangeId) {
-    let mut next = None;
-    let look = |e: &mut Editor| {
-        let change = e.new_change(ChangeKind::Edit, "")?;
-        next = Some((e.new_id(), change.id));
-        Ok(())
-    };
-    e.preview(look).unwrap();
-    next.unwrap()
-}
-
-/// The next object and the next change of `e` get the ids that they would have in `other`.
-fn count_on(e: &mut Editor, other: &mut Editor) {
-    let (there, here) = (next_ids(other), next_ids(e));
-    assert_eq!(here.0.session, there.0.session);
-    for _ in here.0.number..there.0.number {
-        e.new_id();
-    }
-    // Tries that came to nothing have used up times. Who wins depends on them.
-    let mut time = here.1.time;
-    while time < there.1.time {
-        time = e.new_change(ChangeKind::Edit, "").unwrap().id.time + 1;
-    }
+fn log_length(e: &Editor) -> u64 {
+    e.folder().unwrap().log_length()
 }
 
 /// Both have joined regions in “Slow” without knowing of the other, one of them in both joins. Then
@@ -168,7 +71,6 @@ fn a_crossing_in_a_closed_alternative_is_settled_while_main_is_open() {
         let settled = settle_beside(&mut band.editors[who], slow).unwrap();
         let told = settled.told.iter().map(|it| it.outcome);
         assert!(told.eq(outcomes));
-        assert!(settled.is_settled);
         let awaited: Vec<_> = settled.awaited.iter().copied().collect();
         // She knows that he still has to do it.
         assert_eq!(awaited, if who == 0 { vec![person(1).id] } else { vec![] });
@@ -305,9 +207,9 @@ fn settling_says_nothing_in_an_alternative_where_i_have_never_been() {
     let last = ben.last_change(slow);
     settle_beside(ben, slow).unwrap();
     // The log says once how far he has looked.
-    let length = ben.folder().unwrap().log_length();
+    let length = log_length(ben);
     settle_beside(ben, slow).unwrap();
-    assert_eq!(ben.folder().unwrap().log_length(), length);
+    assert_eq!(log_length(ben), length);
     assert_eq!(ben.last_change(slow), last);
     assert_eq!(ben.unsent().count(), 0);
 }
@@ -344,4 +246,238 @@ fn a_crash_while_a_closed_alternative_is_settled_loses_nothing() {
             }
         }
     }
+}
+
+/// Both have joined in Main, and only Anna has looked at that. Each of these begins with both joins.
+fn crossed_before(scratch: &Scratch, names: &[&str]) -> (Band, Vec<ChangeId>) {
+    let mut band = band(scratch, 2);
+    let track = plain_track(&mut band.editors[0]);
+    let clips = [0, 1, 2].map(|bar| band.editors[0].chords(track, bar * BAR, BAR));
+    exchange(&mut band);
+    for (e, clips) in band.editors.iter_mut().zip([&clips[..2], &clips[1..]]) {
+        e.join_clips(clips).unwrap();
+    }
+    (0..2).for_each(|who| band.sync(who));
+    band.sync(0);
+    let anna = &mut band.editors[0];
+    assert_eq!(anna.settle_crossings().unwrap(), []);
+    let new = names.iter().map(|name| {
+        let id = anna.new_alternative(name).unwrap();
+        anna.open_alternative(ChangeId::MAIN).unwrap();
+        id
+    });
+    let ids = new.collect();
+    (0..2).for_each(|who| band.sync(who));
+    (band, ids)
+}
+
+/// Ben has the doubled regions in Main open, and Anna has them in “Slow” open.
+#[test]
+fn each_settles_what_the_other_one_has_open() {
+    let scratch = Scratch::new("closed-both");
+    let (mut band, ids) = crossed_before(&scratch, &["Slow"]);
+    let slow = ids[0];
+    let ben = &mut band.editors[1];
+    ben.open_alternative(slow).unwrap();
+    assert_eq!(ben.settle_crossings().unwrap().len(), 1);
+    let settled = settle_beside(ben, ChangeId::MAIN).unwrap();
+    let told: Vec<_> = settled.told.iter().map(|it| it.outcome).collect();
+    assert_eq!(told, [Outcome::TakenBack]);
+    let mut lengths = Vec::new();
+    for _ in 0..3 {
+        exchange(&mut band);
+        for (e, closed) in band.editors.iter_mut().zip([slow, ChangeId::MAIN]) {
+            assert_eq!(settle_beside(e, closed).unwrap().told, []);
+        }
+        lengths.push(band.editors.iter().map(log_length).collect::<Vec<_>>());
+    }
+    assert_eq!(lengths[1], lengths[2], "each look writes something");
+    for e in &band.editors {
+        assert_eq!([spans(e, slow), spans(e, ChangeId::MAIN)], [ONCE, ONCE]);
+    }
+}
+
+/// The disk has room for less than all of it.
+#[test]
+fn a_refused_group_is_told_all_the_same() {
+    let scratch = Scratch::new("closed-refused");
+    let (mut band, ids) = crossed_before(&scratch, &["Slow"]);
+    let ben = &mut band.editors[1];
+    ben.settle_crossings().unwrap();
+    let (length, unsent) = (log_length(ben), ben.unsent().count());
+    REFUSED.set(Some(8));
+    let refused = settle_beside(ben, ids[0]);
+    REFUSED.set(None);
+    assert!(matches!(refused, Err(EditError::Disk(_))));
+    // If some of it waited for the next record, nobody would ever be told.
+    let now = (log_length(ben), ben.unsent().count());
+    assert_eq!(now, (length, unsent));
+    assert_eq!(settle_beside(ben, ids[0]).unwrap().told.len(), 1);
+    assert_eq!(spans(ben, ids[0]), ONCE);
+}
+
+/// Both copies take the same join back, each in its own alternative.
+#[test]
+fn two_from_one_reading_never_give_an_id_twice() {
+    let scratch = Scratch::new("closed-two");
+    let (mut band, ids) = crossed_before(&scratch, &["Slow", "Fast"]);
+    let ben = &mut band.editors[1];
+    ben.settle_crossings().unwrap();
+    let [slow, fast] = [ids[0], ids[1]].map(|id| settle_a_copy(ben, id).unwrap());
+    let made = |it: &Settled| {
+        let changes = it.records.iter().filter_map(|it| match it {
+            Logged::Change(change) => Some(change.id),
+            _ => None,
+        });
+        changes.collect::<Vec<_>>()
+    };
+    assert_eq!(made(&slow).len(), 1);
+    assert_eq!(made(&slow), made(&fast), "the server would drop the second");
+    assert!(ben.keep_settled(slow).unwrap().is_some());
+    assert!(ben.keep_settled(fast).unwrap().is_none());
+    assert_eq!(settle_beside(ben, ids[1]).unwrap().told.len(), 1);
+    exchange(&mut band);
+    for e in &band.editors {
+        assert_eq!([spans(e, ids[0]), spans(e, ids[1])], [ONCE, ONCE]);
+    }
+}
+
+/// Ben has something to settle in “Slow”, and does this while the copy works.
+#[test]
+fn what_happens_while_a_copy_works_is_never_lost() {
+    type Does = fn(&mut Band, ChangeId);
+    let cases: [(&str, bool, Does); 7] = [
+        ("nothing", true, |_, _| {}),
+        ("edits", false, |band, _| {
+            band.editors[1].audio_track();
+        }),
+        ("tries something", true, |band, _| {
+            for _ in 0..3 {
+                band.editors[1].new_id();
+                band.editors[1].new_change(ChangeKind::Edit, "").unwrap();
+            }
+        }),
+        ("lands a recording", false, |band, _| {
+            let take = Path::new("1.notes");
+            band.editors[1].land_as(Some(take), |_| Ok(())).unwrap();
+        }),
+        ("goes there", false, |band, slow| {
+            band.editors[1].open_alternative(slow).unwrap()
+        }),
+        ("goes there and back", false, |band, slow| {
+            band.editors[1].open_alternative(slow).unwrap();
+            band.editors[1].open_alternative(ChangeId::MAIN).unwrap();
+        }),
+        ("gets something", false, |band, _| {
+            band.editors[0].audio_track();
+            (0..2).for_each(|who| band.sync(who));
+        }),
+    ];
+    for (name, is_kept, does) in cases {
+        let scratch = Scratch::new("closed-meanwhile");
+        let (mut band, ids) = crossed_before(&scratch, &["Slow"]);
+        let slow = ids[0];
+        band.editors[1].settle_crossings().unwrap();
+        let settled = settle_a_copy(&band.editors[1], slow).unwrap();
+        does(&mut band, slow);
+        let ben = &mut band.editors[1];
+        let (length, project) = (log_length(ben), ben.project().clone());
+        assert_eq!(
+            ben.keep_settled(settled).unwrap().is_some(),
+            is_kept,
+            "{name}"
+        );
+        assert_eq!(log_length(ben) > length, is_kept, "{name}");
+        assert_eq!(ben.project(), &project, "{name}");
+        // He goes on, and settles it there if that has not happened yet.
+        ben.audio_track();
+        ben.open_alternative(slow).unwrap();
+        assert_eq!(ben.settle_crossings().unwrap().len(), usize::from(!is_kept));
+        ben.audio_track();
+        ben.open_alternative(ChangeId::MAIN).unwrap();
+        exchange(&mut band);
+        let all = band.server.iter().map(|change| change.id);
+        let different: BTreeSet<_> = all.collect();
+        assert_eq!(different.len(), band.server.len(), "{name}: an id twice");
+        for e in &band.editors {
+            let both = [slow, ChangeId::MAIN].map(|id| spans(e, id));
+            assert_eq!(both, [ONCE, ONCE], "{name}");
+        }
+    }
+}
+
+/// The open song would not show it.
+#[test]
+fn a_copy_never_settles_the_open_alternative() {
+    let scratch = Scratch::new("closed-open");
+    let (mut band, _) = crossed_before(&scratch, &["Slow"]);
+    let ben = &mut band.editors[1];
+    let length = log_length(ben);
+    let settled = settle_a_copy(ben, ChangeId::MAIN).unwrap();
+    assert!(ben.keep_settled(settled).unwrap().is_none());
+    assert_eq!(log_length(ben), length);
+    assert_eq!(ben.settle_crossings().unwrap().len(), 1);
+}
+
+/// Neither within a gesture nor in a project that is only to be read. The copy knows of neither.
+#[test]
+fn nothing_is_settled_while_nobody_can_edit() {
+    let scratch = Scratch::new("closed-gesture");
+    let (mut band, slow) = crossed_in_slow(&scratch);
+    let ben = &mut band.editors[1];
+    let length = log_length(ben);
+    let settled = settle_a_copy(ben, slow).unwrap();
+    let kept = ben.with_groups(true, &Default::default(), |e| {
+        assert!(e.plan_settling(slow).is_err());
+        e.keep_settled(settled)
+    });
+    assert!(kept.unwrap().is_none());
+
+    let log = ben.folder().unwrap().path().join("changes.log");
+    let settled = settle_a_copy(ben, slow).unwrap();
+    let mark = |read_only| {
+        let mut rights = log.metadata().unwrap().permissions();
+        rights.set_readonly(read_only);
+        fs::set_permissions(&log, rights).unwrap();
+    };
+    mark(true);
+    let kept = ben.keep_settled(settled);
+    mark(false);
+    assert!(kept.unwrap().is_none());
+    assert_eq!(log_length(ben), length);
+    assert_eq!(settle_beside(ben, slow).unwrap().told.len(), 1);
+}
+
+/// Ben has just started Moss, so the log does not say yet who writes. The disk refuses it once.
+/// Then the server confirms what he has taken back, and he starts again.
+#[test]
+fn a_new_start_knows_that_the_take_back_is_his() {
+    let scratch = Scratch::new("closed-here");
+    let (mut band, ids) = crossed_before(&scratch, &["Slow"]);
+    let path = band.editors[1].folder().unwrap().path().to_owned();
+    let start_again = |band: &mut Band, index: usize| {
+        // The folder is free only when nobody has it open.
+        band.editors[1] = editor(1);
+        let clock = Clock::fixed(1_000_000);
+        let opened = Editor::open_with(&path, person(1), session(index), clock);
+        band.editors[1] = opened.unwrap().0;
+    };
+    band.editors[1].settle_crossings().unwrap();
+    start_again(&mut band, 20);
+    REFUSED.set(Some(8));
+    let refused = settle_beside(&mut band.editors[1], ids[0]);
+    REFUSED.set(None);
+    assert!(refused.is_err());
+    let settled = settle_beside(&mut band.editors[1], ids[0]).unwrap();
+    assert_eq!(settled.told.len(), 1);
+    band.sync(1);
+    start_again(&mut band, 21);
+    let ben = &mut band.editors[1];
+    ben.open_alternative(ids[0]).unwrap();
+    let mine = ben.history.steps.iter().filter(|step| {
+        let author = step.change.author.person;
+        author == person(1).id && step.has_arrived
+    });
+    let from_elsewhere: Vec<_> = mine.map(|step| &step.change.label).collect();
+    assert_eq!(from_elsewhere, [] as [&str; 0], "from another computer");
 }

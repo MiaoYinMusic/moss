@@ -232,7 +232,6 @@ impl Versions {
             let sent = |all: &Self| all.waiting[who].len() + all.withheld.len();
             let count = sent(self);
             let settled = settle_beside(&mut self.s.editors[who], it.id).unwrap();
-            assert!(settled.is_settled || self.s.editors[who].look_into(it.id).is_err());
             self.note_in(who, it.id);
             self.visits.count += 1;
             self.visits.made += sent(self) - count;

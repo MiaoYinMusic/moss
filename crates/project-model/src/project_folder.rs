@@ -152,6 +152,31 @@ impl Flush {
     }
 }
 
+/// Reads the log on any thread. See [`ProjectFolder::read_later`].
+pub(crate) struct ReadLater {
+    disk: Arc<Mutex<Disk>>,
+    written: u64,
+    waiting: Vec<u8>,
+}
+
+impl ReadLater {
+    /// As [`ProjectFolder::log_length`] was.
+    pub fn length(&self) -> u64 {
+        self.written + self.waiting.len() as u64
+    }
+
+    pub fn read(&self) -> io::Result<Vec<Logged>> {
+        let mut bytes = vec![0; self.written as usize];
+        {
+            let mut disk = lock_disk(&self.disk);
+            disk.log.seek(SeekFrom::Start(0))?;
+            disk.log.read_exact(&mut bytes)?;
+        }
+        bytes.extend(&self.waiting);
+        read_whole_log(&bytes)
+    }
+}
+
 /// One channel of the input device, or two that lie next to each other.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InputChannels {
@@ -741,6 +766,26 @@ impl ProjectFolder {
         }
     }
 
+    /// What a copy has settled, all of it or nothing. What the disk refuses does not wait here,
+    /// because the song does not show it either.
+    pub(crate) fn append_settled(&mut self, records: &[Logged]) -> io::Result<()> {
+        let before = self.session;
+        self.hold();
+        let result = records.iter().try_for_each(|record| match record {
+            // Also says whose session it is. What takes an edit back has one of its own.
+            Logged::Change(change) => self.append(change, true),
+            Logged::Told(alternative, through) => self.told(*alternative, *through),
+            Logged::Going(alternative, going) => self.going(*alternative, going),
+            other => unreachable!("settling does not write {other:?}"),
+        });
+        let held = self.held.take().unwrap_or_default();
+        let written = result.and_then(|()| self.write(&together(held)?));
+        if written.is_err() {
+            self.session = before;
+        }
+        written
+    }
+
     /// Record 3 is about Main. Versions up to 0.2.11 believe it, so what was told elsewhere has
     /// a record of its own.
     pub(crate) fn told(&mut self, alternative: ChangeId, through: ChangeId) -> io::Result<()> {
@@ -794,13 +839,16 @@ impl ProjectFolder {
         log.seek(SeekFrom::Start(self.log_length))?;
         read?;
         bytes.extend(self.waiting.concat());
-        match read_log(&bytes) {
-            Ok(log) if log.length == bytes.len() && bytes.starts_with(LOG_HEADER) => {
-                Ok(log.records)
-            }
-            _ => Err(io::Error::other(
-                "the project has been damaged since it was opened",
-            )),
+        read_whole_log(&bytes)
+    }
+
+    /// The same on whatever thread runs it, with all that is written until now. That one has a
+    /// handle of its own: the next record goes to where this one stands.
+    pub(crate) fn read_later(&self) -> ReadLater {
+        ReadLater {
+            disk: self.disk.clone(),
+            written: self.log_length,
+            waiting: self.waiting.concat(),
         }
     }
 
@@ -1085,6 +1133,16 @@ pub(crate) fn read_log(bytes: &[u8]) -> Result<ReadLog, FolderError> {
         length: at,
         is_damaged,
     })
+}
+
+/// The log of a project that is open. So nothing in there can be damaged.
+fn read_whole_log(bytes: &[u8]) -> io::Result<Vec<Logged>> {
+    match read_log(bytes) {
+        Ok(log) if log.length == bytes.len() && bytes.starts_with(LOG_HEADER) => Ok(log.records),
+        _ => Err(io::Error::other(
+            "the project has been damaged since it was opened",
+        )),
+    }
 }
 
 /// These records behind one that names their sums. If not all of them are there, none counts.

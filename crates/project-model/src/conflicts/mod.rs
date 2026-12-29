@@ -42,7 +42,7 @@ use crate::change_table::{Entry, Record};
 use crate::history::Step;
 use crate::project::arrangement::SongSection;
 use crate::project::value::Birth;
-use crate::project_folder::ProjectFolder;
+use crate::project_folder::{Logged, ProjectFolder};
 use crate::time::chord::chord_start;
 use crate::{
     Author, Automated, Change, ChangeId, ChangeKind, Clip, ClipId, Document, EditError, Editor,
@@ -902,6 +902,9 @@ impl Editor {
         let told = (self.looked.told, self.looked.told_elsewhere);
         let last = self.alternatives.last_before(told).or(last);
         let open = self.alternatives.open;
+        if let (Some(last), Some(records)) = (last, &mut self.records) {
+            records.push(Logged::Told(open, last));
+        }
         if let (Some(last), Some(folder)) = (last, self.folder_mut()) {
             // If the disk refuses it, something is told twice. That is better than not now.
             folder.told(open, last).ok();
@@ -913,6 +916,9 @@ impl Editor {
         let ids = going.iter().map(|(at, reason)| (id(at), id(reason)));
         let ids: Vec<_> = ids.collect();
         let open = self.alternatives.open;
+        if let Some(records) = &mut self.records {
+            records.push(Logged::Going(open, ids.clone()));
+        }
         if let Some(folder) = self.folder_mut() {
             // It is held until this look is over, so the disk cannot refuse it here.
             folder.going(open, &ids).ok();
