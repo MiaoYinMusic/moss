@@ -289,7 +289,7 @@ Browse the [documentation by task](docs/en/README.md).
 
 ## Development
 
-The [crate guide](crates/README.md) shows where to start reading each part of Moss.
+Before you change anything, read [AGENTS.md](AGENTS.md), the rules for agents and for everybody else, and [From an idea to main](docs/en/development/how-we-work.md). The [crate guide](crates/README.md) shows where to start reading each part of Moss.
 
 If you installed rustup with Homebrew, run `export PATH="$(brew --prefix rustup)/bin:$PATH"` first. This script checks formatting and docs, runs Clippy and crate tests, and drives one or two hidden, muted copies of Moss through scripted scenarios.
 
@@ -307,7 +307,7 @@ cargo test --workspace --exclude moss-plugin-host --features moss/drive
 MOSS_TEST_HIDDEN_EDITOR=1 cargo test -p moss-plugin-host
 ```
 
-Quit Moss before running tests manually. A virtual MIDI keyboard test sends notes to any open copy. `scripts/test-all.sh` skips it if Moss appears to be running.
+A virtual MIDI keyboard test sends notes to any open copy of Moss. Quit Moss before running tests manually, or add `-- --skip virtual_keyboard`. `scripts/test-all.sh` skips it if Moss appears to be running.
 
 The [plug-in process test](crates/plugin-host/tests/plugin_process.rs) opens an editor for a test plug-in. It also sets `MOSS_TEST_HIDDEN_EDITOR=1` itself to keep the window off screen.
 
