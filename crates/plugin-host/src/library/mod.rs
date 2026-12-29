@@ -188,6 +188,8 @@ pub struct PluginLibrary {
     other_copy: bool,
     error: Option<String>,
     list_units: Arc<Lister>,
+    /// macOS asks another program for them, which can take most of a minute on a busy Mac.
+    listing: Option<thread::JoinHandle<Vec<PluginInfo>>>,
     registry_revision: Option<u64>,
     apple_only: bool,
 }
@@ -203,7 +205,7 @@ impl PluginLibrary {
     pub fn open(file: impl Into<PathBuf>, folders: Vec<PathBuf>) -> io::Result<Self> {
         let mut library =
             Self::open_with_scanner(file, folders, |path| scan_bundle(path, TIMEOUT))?;
-        library.refresh_units();
+        library.refresh_units()?;
         Ok(library)
     }
 
@@ -217,14 +219,38 @@ impl PluginLibrary {
             Self::open_with_scanner(file, folders, |path| scan_bundle(path, TIMEOUT))?;
         if apple_units {
             library.apple_only = true;
-            library.refresh_units();
+            library.refresh_units()?;
         }
         Ok(library)
     }
 
-    fn refresh_units(&mut self) {
-        self.registry_revision = Some(registry::revision());
-        self.replace_units((self.list_units)());
+    /// Until [`Self::poll`] has the new list, the old one stays.
+    fn refresh_units(&mut self) -> io::Result<()> {
+        if self.listing.is_none() {
+            self.registry_revision = Some(registry::revision());
+            let list = self.list_units.clone();
+            let name = "Moss Audio Units".to_owned();
+            self.listing = Some(thread::Builder::new().name(name).spawn(move || list())?);
+        }
+        Ok(())
+    }
+
+    /// Returns whether there is a new list of Audio Units.
+    fn follow_units(&mut self) -> io::Result<bool> {
+        if let Some(listing) = self.listing.take_if(|listing| listing.is_finished()) {
+            self.replace_units(listing.join().unwrap_or_default());
+            return Ok(true);
+        }
+        if (self.registry_revision).is_some_and(|known| known != registry::revision()) {
+            self.refresh_units()?;
+        }
+        Ok(false)
+    }
+
+    /// To keep them while the rest is read again.
+    fn units(&self) -> Vec<PluginInfo> {
+        let units = self.bundles().iter().filter(|b| b.unit().is_some());
+        units.flat_map(Bundle::classes).cloned().collect()
     }
 
     fn replace_units(&mut self, units: Vec<PluginInfo>) {
@@ -271,6 +297,7 @@ impl PluginLibrary {
             lock,
             error: None,
             list_units: Arc::new(registry::audio_units),
+            listing: None,
             registry_revision: None,
             apple_only: false,
         };
@@ -332,8 +359,11 @@ impl PluginLibrary {
     }
 
     pub fn progress(&self) -> ScanProgress {
+        // The list of the Audio Units counts like one bundle.
+        let listing = usize::from(self.listing.is_some());
         let mut progress = ScanProgress {
-            total: self.bundles().len(),
+            total: self.bundles().len() + listing,
+            scanning: listing,
             paused: self.cache.paused,
             other_copy: self.other_copy,
             ..Default::default()
@@ -393,9 +423,11 @@ impl PluginLibrary {
             return Err(io::Error::other("Wait for the current scan to finish."));
         }
         self.begin_edit()?;
+        let units = self.units();
         self.cache.discover(&self.folders);
+        self.replace_units(units);
         if self.registry_revision.is_some() {
-            self.refresh_units();
+            self.refresh_units()?;
         }
         for bundle in &mut self.cache.bundles {
             if matches!(bundle.state(), Waiting | NeedsAttention { .. }) {
@@ -429,14 +461,9 @@ impl PluginLibrary {
     }
 
     pub fn poll(&mut self) -> bool {
-        let updated = self
-            .registry_revision
-            .is_some_and(|v| v != registry::revision());
-        if updated {
-            self.refresh_units();
-        }
-        match self.advance() {
-            Ok(changed) => changed || updated,
+        let has_units = self.follow_units();
+        match has_units.and_then(|updated| Ok(self.advance()? || updated)) {
+            Ok(changed) => changed,
             Err(e) => {
                 self.error = Some(format!("Check permissions on {}. {e}", self.file.display()));
                 if self.jobs.is_empty() {
@@ -455,11 +482,10 @@ impl PluginLibrary {
             };
             self.lock = Some(lock);
             self.other_copy = false;
+            let units = self.units();
             self.cache = Cache::read(&self.file, true)?;
             self.cache.discover(&self.folders);
-            if self.registry_revision.is_some() {
-                self.refresh_units();
-            }
+            self.replace_units(units);
             self.schedule(false)?;
             return Ok(true);
         }
@@ -1181,7 +1207,7 @@ mod tests {
             finish(library);
         };
 
-        library.refresh_units();
+        library.refresh_units().unwrap();
         answer(&mut library, vec![unit(1)]);
         assert_eq!(library.find(unit(1).id), Some(&unit(1)));
 
