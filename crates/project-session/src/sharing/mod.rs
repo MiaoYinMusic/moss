@@ -852,7 +852,7 @@ impl Sharing {
                 core.notice(format!(
                     "“{}” is too large to be shared, so the others do not get it. Undo it, and \
                      do it again in several smaller steps.",
-                    change.label
+                    change.step_label()
                 ));
             }
         }

@@ -1307,3 +1307,19 @@ fn the_tempo_of_slow_is_not_that_of_the_room() {
     let command = b.sharing.room.command.unwrap();
     assert_eq!((b.follow_state().leader, command.bpm), (Some(ben), 90.0));
 }
+
+#[test]
+fn a_step_that_is_too_large_has_its_own_name_in_slow() {
+    let (_a, mut b, slow) = with_slow();
+    b.open_alternative(slow).unwrap();
+    let name = "x".repeat(moss_sharing::MAX_CHANGE + 1);
+    (b.edit(|e| e.add_track(TrackKind::Audio, &name, None))).unwrap();
+    b.tick();
+    let label = b.history().last().unwrap().label.clone();
+    let notices = b.notices();
+    let expected = format!("“{label}” is too large to be shared");
+    assert!(
+        notices.iter().any(|it| it.starts_with(&expected)),
+        "{notices:?}"
+    );
+}

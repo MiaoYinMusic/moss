@@ -184,6 +184,13 @@ impl Change {
         (packed.0 != ChangeId::MAIN && self.does_nothing()).then_some(packed)
     }
 
+    /// What the history calls it in the alternative where it was made. As it is stored, one from
+    /// another alternative than Main has the label that hides it in older versions.
+    pub fn step_label(&self) -> String {
+        let made = self.packed().and_then(|(_, bytes)| self.unpack(bytes).ok());
+        made.map_or_else(|| self.label.clone(), |made| made.label)
+    }
+
     /// Of a change as it is stored.
     pub(crate) fn made_in(&self) -> ChangeId {
         self.packed().map_or(ChangeId::MAIN, |(made_in, _)| made_in)
