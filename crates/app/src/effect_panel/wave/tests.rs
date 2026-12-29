@@ -451,6 +451,18 @@ fn the_bright_curve_has_key_track_and_mix(cx: &mut TestAppContext) {
         |a: &[Pos], b: &[Pos]| (a.iter().zip(b)).all(|(a, b)| (a.y - b.y).abs() < px(0.1));
     assert!(is_near(&heard, &higher) && is_near(&higher, &still) && !is_near(&set, &heard));
     assert!((cutoff - 1000.).abs() < 1.);
+    // So the same knobs make another picture for another note, and only if the filter follows it.
+    open(cx, "Filter");
+    let mut made_of = |key_track: f32, up: f32| {
+        let view = View {
+            up,
+            ..view(&[(4205, key_track)])
+        };
+        hear(&layer, Some(view), cx);
+        live.read_with(cx, |live, _| live.made_of((Picture::Filter, true)))
+    };
+    assert_ne!(made_of(1., 0.), made_of(1., 7.));
+    assert_eq!(made_of(0., 0.), made_of(0., 7.));
 }
 
 /// Level is a square law, so at 50 % a sound has a quarter of its height.
@@ -616,6 +628,14 @@ fn drawing_makes_moves_bends_and_removes_a_point(cx: &mut TestAppContext) {
         [75, 0, -43],
     ];
     assert_eq!(rounded(&drawn.take()), moved);
+    // A double-click opens no field for its time.
+    let at = find(cx, "point-4526").unwrap().center();
+    double_click(cx, at);
+    let time = layer.read_with(cx, |layer, cx| {
+        let panel = layer.get(SLOT).unwrap().panel.read(cx);
+        panel.parameters.read(cx).editor(4527).is_some()
+    });
+    assert!(!time && drawn.borrow().is_empty() && turns.borrow().is_empty());
 
     // The line from 0 to 25 % rises. Only with Shift it goes with the hand.
     let line = in_lfo(cx, 12., 60.);
@@ -717,9 +737,19 @@ fn random_has_one_level_in_a_cycle(cx: &mut TestAppContext) {
         (line.iter().chain(&dot)).all(|at| (at.y - y).abs() < px(0.1)),
         "{line:?} {dot:?}"
     );
+    open(cx, "LFO 2");
+    let made_of = |cx: &mut VisualTestContext| {
+        live.read_with(cx, |live, _| live.made_of((Picture::Large(4), false)))
+    };
+    let before = made_of(cx);
+    let next = View {
+        random: [0.3; 4],
+        ..view(&[])
+    };
+    hear(&layer, Some(next), cx);
+    assert_ne!(before, made_of(cx));
     hear(&layer, None, cx);
     // So it has one as points, too.
-    open(cx, "LFO 2");
     let drawn = drawn(&layer, cx);
     let at = in_lfo(cx, 70., 80.);
     double_click(cx, at);
@@ -810,6 +840,12 @@ fn a_shape_from_the_menu_can_be_bent(cx: &mut TestAppContext) {
         [4500, 4510, 4514, 4526].map(|id| first[&id]),
         [6., 1., 1., 0.]
     );
+    // A screen reader hears how the line is now, and not how the knob for it stands.
+    cx.simulate_accessibility_activation();
+    show(&layer, &[(4500, 0.)], cx);
+    let is_line = |[_, name, _]: &[String; 3]| name == "Line after Point 1";
+    let [_, _, value] = read(cx).into_iter().find(is_line).unwrap();
+    assert_eq!(value, value_of(parameter(4513), 43.));
 }
 
 /// The tabs lie on the title of all panels.

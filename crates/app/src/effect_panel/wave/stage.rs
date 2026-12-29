@@ -240,6 +240,12 @@ impl Live {
         layers.find_map(|kept| kept?.of.as_ref().map(|(b, _)| *b))
     }
 
+    /// The numbers that a picture was made of.
+    #[cfg(test)]
+    pub(super) fn made_of(&self, picture: (Picture, bool)) -> Vec<f64> {
+        self.kept[&picture].of.clone().unwrap().1
+    }
+
     /// Paints what is kept of a picture, and makes it again only if one of the numbers that it
     /// shows is another one.
     pub(super) fn keep(
