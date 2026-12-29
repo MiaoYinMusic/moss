@@ -3,6 +3,7 @@
 //! linear units and the greatest gain reduction in dB during that block.
 
 mod delay;
+mod ducker;
 mod dynamics;
 mod eq;
 mod parameter;
@@ -34,6 +35,8 @@ pub struct Meters {
     pub output: [f32; 2],
     /// dB, positive for attenuation.
     pub reduction: f32,
+    /// Freeze holds a sound.
+    pub held: bool,
 }
 
 struct Knob {
@@ -49,6 +52,7 @@ struct Shared {
     effect: Effect,
     knobs: Box<[Knob]>,
     peaks: [AtomicU32; 5],
+    held: AtomicBool,
     requested: AtomicBool,
     history: Box<[AtomicU32]>,
     written: AtomicU64,
@@ -82,6 +86,7 @@ impl Controls {
             input: [l, r],
             output: [a, b],
             reduction,
+            held: self.0.held.load(Relaxed),
         }
     }
     /// Request one second of capture and read the latest available mono frames, oldest first.
@@ -125,6 +130,7 @@ pub fn create(
         effect,
         knobs,
         peaks: Default::default(),
+        held: AtomicBool::new(false),
         requested: AtomicBool::new(false),
         history: (0..RING).map(|_| AtomicU32::new(0)).collect(),
         written: AtomicU64::new(0),
@@ -199,6 +205,9 @@ trait Dsp: Send {
     }
     fn reduction(&self) -> f32 {
         0.
+    }
+    fn is_held(&self) -> bool {
+        false
     }
 }
 
@@ -380,6 +389,7 @@ impl<D: Dsp> Processor<D> {
         for note in notes {
             self.waiting |= self.automate(note);
         }
+        self.shared.held.store(self.dsp.is_held(), Relaxed);
         for (p, v) in self.shared.peaks.iter().zip(peaks) {
             p.store(v.to_bits(), Relaxed);
         }
@@ -400,6 +410,7 @@ impl<D: Dsp> AudioProcessor for Processor<D> {
         self.quiet = 0;
         self.clock = 0;
         self.shared.written.store(0, Release);
+        self.shared.held.store(false, Relaxed);
         for peak in &self.shared.peaks {
             peak.store(0, Relaxed);
         }

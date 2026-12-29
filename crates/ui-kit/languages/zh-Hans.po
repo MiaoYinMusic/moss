@@ -1823,6 +1823,15 @@ msgctxt "preset"
 msgid "Dry Pocket"
 msgstr "干爽律动"
 
+msgid "Dual"
+msgstr "双时间"
+
+msgid "Ducking"
+msgstr "闪避"
+
+msgid "Ducking Release"
+msgstr "闪避释音"
+
 msgid "Duplicate Part"
 msgstr "复制一段歌曲"
 
@@ -2242,6 +2251,9 @@ msgstr "前进"
 
 msgid "Free"
 msgstr "自由"
+
+msgid "Freeze"
+msgstr "冻结"
 
 msgid "Freeze Again"
 msgstr "重新冻结"
@@ -3277,6 +3289,9 @@ msgstr "调制"
 msgid "Modulation ({value})"
 msgstr "调制（{value}）"
 
+msgid "Modulation Rate"
+msgstr "调制速率"
+
 msgid "Monitor Anyway"
 msgstr "仍要监听"
 
@@ -3683,6 +3698,9 @@ msgstr "移动 {n} 个速度点"
 
 msgid "Move {n} Tracks"
 msgstr "移动 {n} 个轨道"
+
+msgid "Movement"
+msgstr "运动"
 
 msgid "Moves what you play on MIDI keyboards and with Musical Typing. You hear and record the new notes."
 msgstr "为 MIDI 键盘和“音乐键入”弹奏的音符移调。你听到和录下的都是移调后的音符。"
@@ -5174,6 +5192,12 @@ msgstr "骑钹"
 msgctxt "key"
 msgid "Right"
 msgstr "→"
+
+msgid "Right Note"
+msgstr "右侧音符"
+
+msgid "Right Time"
+msgstr "右侧时间"
 
 msgid "Rim"
 msgstr "鼓边"

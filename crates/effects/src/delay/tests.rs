@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::tests::{RATE, TRANSPORT, noise};
-use crate::{Controls, Effect, create};
+use crate::{Controls, Effect, Parameter, create};
 use moss_audio_engine::{AudioProcessor, Transport};
 use std::{
     f64::consts::{PI, TAU},
@@ -529,5 +529,739 @@ fn no_bit_depends_on_the_callback() {
     let wanted = run(512);
     for block in [1, 31, 64, 213, 511] {
         assert!(run(block) == wanted, "{block}");
+    }
+}
+
+/// The frames in which a click comes back.
+fn clicks(sound: &[f32]) -> Vec<usize> {
+    let loud = |(i, x): (usize, &f32)| (x.abs() > 0.05).then_some(i);
+    sound.iter().enumerate().filter_map(loud).collect()
+}
+
+#[test]
+fn dual_and_ping_pong_keep_both_times() {
+    let dual = [(0, 0.), (2, 100.), (16, 1.), (18, 150.), (3, 50.)];
+    let mut song = Song::new(&dual);
+    let [l, r] = song.play(&click(24000));
+    assert_eq!(clicks(&l), [4800, 9600, 14400, 19200]);
+    assert_eq!(clicks(&r), [7200, 14400, 21600]);
+    let mut song = Song::new(&[&dual[..], &[(4, 1.)]].concat());
+    let [l, r] = song.play(&click(24000));
+    assert_eq!(clicks(&l), [4800, 16800]);
+    assert_eq!(clicks(&r), [12000]);
+    // As notes: 1/16 and, without another choice, 1/8 D.
+    let mut song = Song::new(&[(1, 7.), (16, 1.), (3, 0.)]);
+    let [l, r] = song.play(&click(24000));
+    assert_eq!([clicks(&l), clicks(&r)], [[6000], [18000]]);
+}
+
+#[test]
+fn input_zero_lets_echoes_ring() {
+    let ring = |later: f32| {
+        let mut song = Song::new(&[(0, 0.), (2, 200.), (3, 80.)]);
+        let sound: Vec<_> = noise(SECOND / 2).iter().map(|x| x * 0.1).collect();
+        song.play(&sound);
+        song.controls.set(21, 0.);
+        song.play(&[0.; 1024]);
+        let sound: Vec<_> = sound.iter().map(|x| x * later).collect();
+        song.play(&sound)
+    };
+    let alone = ring(0.);
+    assert!(rms(&alone[0]) > 0.01);
+    assert!(ring(3.) == alone);
+}
+
+#[test]
+fn width_zero_is_mono() {
+    let play = |width: f64| {
+        let mut song = Song::new(&[(5, 30.), (20, width)]);
+        song.play(&noise(SECOND))
+    };
+    let [wide, middle] = [play(100.), play(0.)];
+    assert!(wide[0] != wide[1]);
+    for i in 0..SECOND {
+        let mean = 0.5 * (wide[0][i] + wide[1][i]);
+        assert!((middle[0][i] - mean).abs() < 1e-6 && (middle[1][i] - mean).abs() < 1e-6);
+    }
+}
+
+/// The power that lies further than 300 Hz beside a tone, in decibels below all of it.
+fn beside(sound: &[f32], hz: f64) -> f64 {
+    const N: usize = 1 << 16;
+    let turn = |i: usize| TAU * i as f64 / N as f64;
+    let mut wave: Vec<_> = (0..N)
+        .map(|i| {
+            let window = 0.42 - 0.5 * turn(i).cos() + 0.08 * (2. * turn(i)).cos();
+            [f64::from(sound[i]) * window, 0.]
+        })
+        .collect();
+    fourier(&mut wave, 1.);
+    let power = |is_there: &dyn Fn(f64) -> bool| -> f64 {
+        let bins = wave[..N / 2].iter().enumerate();
+        bins.filter(|(i, _)| is_there(*i as f64 * RATE / N as f64))
+            .map(|(_, x)| x[0] * x[0] + x[1] * x[1])
+            .sum()
+    };
+    10. * (power(&|f| (f - hz).abs() > 300.) / power(&|_| true)).log10()
+}
+
+/// With a phase of Rate times the place in the song, a curve on Rate would make a noise that
+/// grows with that place.
+#[test]
+fn a_curve_on_the_rate_is_as_clean_late_in_the_song() {
+    for place in [2, 1800] {
+        let mut song = Song::new(&[(0, 0.), (2, 300.), (3, 0.), (8, 30.)]);
+        song.block = 64;
+        song.transport.position_samples = ((place - 2) * SECOND) as i64;
+        let sound = tone(3000., -12., 6 * SECOND);
+        song.play(&sound[..2 * SECOND]);
+        let mut heard = vec![];
+        for (i, piece) in sound[2 * SECOND..4 * SECOND].chunks(64).enumerate() {
+            let share = (i * 64) as f64 / (2 * SECOND) as f64;
+            song.controls.set(14, 0.37 * (4_f64 / 0.37).powf(share));
+            heard.extend(song.play(piece)[0].iter());
+        }
+        let noise = beside(&heard[SECOND / 2..], 3000.);
+        assert!(noise < -80., "{place} s: {noise:.0} dB");
+    }
+}
+
+#[test]
+fn no_knob_of_time_and_space_clicks() {
+    let none: &[(u16, f64)] = &[];
+    for (name, before, after) in [
+        ("Modulation Rate", &[(8, 60.)][..], &[(14, 4.)][..]),
+        ("Input", none, &[(21, 0.)]),
+        ("Width", &[(16, 1.), (18, 400.)], &[(20, 0.)]),
+        ("Dual", &[(18, 400.)], &[(16, 1.)]),
+    ] {
+        assert_no_click(name, before, after, &[]);
+    }
+}
+
+const DIGITAL: (u16, f64) = (12, 0.);
+const TAPE: (u16, f64) = (12, 1.);
+
+/// The amplitude of a tone in a steady sound.
+fn amplitude(sound: &[f32], hz: f64) -> f64 {
+    let n = sound.len() as f64;
+    let (mut re, mut im) = (0., 0.);
+    for (i, x) in sound.iter().enumerate() {
+        let window = 1. - (TAU * i as f64 / n).cos();
+        let (s, c) = (TAU * hz * i as f64 / RATE).sin_cos();
+        re += window * c * f64::from(*x);
+        im += window * s * f64::from(*x);
+    }
+    2. * re.hypot(im) / n
+}
+
+#[test]
+fn a_quiet_echo_loses_what_feedback_says_whatever_the_drive() {
+    for character in [DIGITAL, TAPE] {
+        for (drive, levels) in [(0., &[-60., -40., -26.][..]), (24., &[-60.])] {
+            for level in levels {
+                let knobs = [(0, 0.), (2, 250.), (3, 50.), (13, drive), character];
+                let mut sound = tone(1000., *level, 9600);
+                sound.resize(60_000, 0.);
+                let [heard, _] = Song::new(&knobs).play(&sound);
+                let echo = |n: usize| rms(&heard[n * 12000 + 4000..n * 12000 + 9000]);
+                let lost = decibels(echo(4) / echo(1));
+                assert!(
+                    (lost + 18.06).abs() < 0.1,
+                    "{character:?} {drive} {level}: {lost}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_picture_says_how_dark_an_echo_is() {
+    for character in [DIGITAL, TAPE] {
+        for cuts in [[80., 12000.], [200., 5000.], [20., 20000.]] {
+            let knobs = [(3, 60.), (6, cuts[0]), (7, cuts[1]), character];
+            let mut song = Song::new(&knobs);
+            let echoes = delay_echoes(&|id| song.controls.get(id), 120.);
+            // So quiet that nothing bends.
+            let sound: Vec<_> = click(2 * SECOND).iter().map(|x| x * 0.001).collect();
+            let [heard, _] = song.play(&sound);
+            for echo in echoes.iter().filter(|echo| echo.side == 0).take(5) {
+                let at = (echo.ms * 48.) as usize;
+                let near = &heard[at - 100..at + 5000];
+                let middle = (cuts[0] * cuts[1]).sqrt();
+                let level = |hz: f64| response(near, hz) - response(near, middle);
+                for hz in [echo.low_hz, echo.high_hz] {
+                    if hz > 20. && hz < 20000. {
+                        let level = level(hz);
+                        assert!((level + 3.).abs() < 1.2, "{knobs:?} {hz:.0} Hz: {level:.2}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Also with what keeps the numbers in its filters from getting too small.
+#[test]
+fn every_machine_comes_to_rest() {
+    for character in [DIGITAL, TAPE] {
+        let knobs = [character, (13, 6.), (0, 0.), (2, 20.)];
+        let value = |p: &Parameter| {
+            let turned = knobs.iter().find(|(id, _)| *id == p.id);
+            turned.map_or(p.default, |(_, value)| *value)
+        };
+        let values: Vec<_> = Effect::Delay.parameters().iter().map(value).collect();
+        let settings = Settings {
+            rate: RATE,
+            bpm: 120.,
+            glide: 0,
+            playing: false,
+        };
+        let mut delay = Delay::new(RATE);
+        delay.configure(&values, settings);
+        let mut sound = noise(SECOND / 10);
+        delay.run(0, &mut sound.clone(), &mut sound);
+        assert!(!delay.at_rest(), "{character:?}");
+        // The line forgets after its whole length.
+        let mut silence = vec![0.; 21 * SECOND];
+        delay.run(4800, &mut silence.clone(), &mut silence);
+        assert!(delay.at_rest(), "{character:?}");
+        assert!(silence[20 * SECOND..].iter().all(|x| *x == 0.));
+    }
+}
+
+#[test]
+fn drive_colors_from_nothing_on() {
+    let third = |drive: f64| {
+        let mut song = Song::new(&[(0, 0.), (2, 20.), (3, 0.), (13, drive)]);
+        let heard = &song.play(&tone(1000., -6., 2 * SECOND))[0][SECOND..];
+        decibels(amplitude(heard, 3000.) / amplitude(heard, 1000.))
+    };
+    assert!(third(0.) < -140., "{}", third(0.));
+    assert!(third(1.) < -60., "{}", third(1.));
+    assert!((third(6.) + 31.).abs() < 2., "{}", third(6.));
+}
+
+/// The loudest line that is no harmonic of a tone, in decibels below that tone. The tone turns
+/// an odd number of times in the piece, so each line has a place of its own.
+fn folded(sound: &[f32], turns: usize) -> f64 {
+    let mut wave: Vec<_> = sound.iter().map(|x| [f64::from(*x), 0.]).collect();
+    fourier(&mut wave, 1.);
+    let highest = 20_000 * wave.len() / SECOND;
+    let level = |i: usize| wave[i][0].hypot(wave[i][1]);
+    let others = (1..highest).filter(|i| i % turns != 0);
+    decibels(others.map(level).fold(0., f64::max) / level(turns))
+}
+
+#[test]
+fn hardly_anything_folds_back() {
+    const N: usize = 1 << 15;
+    // 5002 Hz.
+    let turns = 3415;
+    for (drive, most) in [(12., -110.), (24., -50.)] {
+        let mut song = Song::new(&[(0, 0.), (2, 20.), (3, 0.), (13, drive)]);
+        let sound = tone(turns as f64 * RATE / N as f64, -6., SECOND);
+        let folded = folded(&song.play(&sound)[0][SECOND - N..], turns);
+        assert!(folded < most, "Drive {drive}: {folded:.0} dB");
+    }
+}
+
+/// Syllables of a voice at so many decibels.
+fn voice(level: f64, frames: usize) -> Vec<f32> {
+    let hiss = noise(frames);
+    let mut phase = 0.;
+    let mut sung = vec![];
+    let sound: Vec<_> = (0..frames)
+        .map(|i| {
+            let t = i as f64 / RATE;
+            phase += 150. * (0.25 * (TAU * 0.7 * t).sin()).exp2() / RATE;
+            let harmonics =
+                (1..30).map(|k| (TAU * f64::from(k) * phase).sin() / f64::from(k).powf(1.2));
+            let is_sung = t % 0.35 < 0.25;
+            let loud = if is_sung {
+                0.55 + 0.45 * (PI * t).sin()
+            } else {
+                0.
+            };
+            let x = loud * (harmonics.sum::<f64>() + 0.09 * f64::from(hiss[i]));
+            if is_sung {
+                sung.push(x as f32);
+            }
+            x
+        })
+        .collect();
+    let gain = 10_f64.powf(level / 20.) / rms(&sung);
+    sound.iter().map(|x| (x * gain) as f32).collect()
+}
+
+#[test]
+fn an_echo_of_a_voice_keeps_its_level_at_every_drive() {
+    let voice = voice(-20., 4 * SECOND);
+    for character in [DIGITAL, TAPE] {
+        for drive in [0., 6., 12., 18., 24.] {
+            let mut song = Song::new(&[(0, 0.), (2, 20.), (3, 0.), (13, drive), character]);
+            let heard = &song.play(&voice)[0][960..];
+            let louder = decibels(rms(heard) / rms(&voice[..voice.len() - 960]));
+            assert!(louder.abs() < 1.5, "{character:?} {drive}: {louder:.1} dB");
+        }
+    }
+}
+
+#[test]
+fn a_loop_ends_below_one_hundred_and_stays_below_full_scale_above() {
+    let voice = voice(-20., 2 * SECOND);
+    for character in [DIGITAL, TAPE] {
+        let mut song = Song::new(&[(3, 95.), character]);
+        song.play(&voice);
+        song.play(&vec![0.; 58 * SECOND]);
+        let rest = decibels(rms(&song.play(&vec![0.; SECOND])[0]));
+        assert!(rest < -110., "{character:?}: {rest:.0} dB");
+        for (feedback, drive) in [(101., 0.), (105., 0.), (110., 0.), (110., 24.)] {
+            let knobs = [
+                (6, 80.),
+                (7, 12000.),
+                (0, 0.),
+                (2, 500.),
+                (3, feedback),
+                (13, drive),
+            ];
+            let mut song = Song::new(&[&knobs[..], &[character]].concat());
+            let mut sound = voice.clone();
+            sound.resize(120 * SECOND, 0.);
+            let [heard, _] = song.play(&sound);
+            let peak = heard.iter().fold(0_f32, |most, x| most.max(x.abs()));
+            assert!(peak < 1., "{character:?} {feedback} {drive}: {peak}");
+            let end = &heard[119 * SECOND..];
+            let constant = end.iter().map(|x| f64::from(*x)).sum::<f64>() / end.len() as f64;
+            assert!(
+                decibels(constant.abs()) < -80.,
+                "{character:?} {feedback} {drive}: {constant}"
+            );
+        }
+    }
+}
+
+#[test]
+fn every_character_is_on_the_beat() {
+    for rate in [44100., 48000., 88200., 96000., 192000.] {
+        for (character, drive) in [(DIGITAL, 6.), (TAPE, 0.)] {
+            let frames = (rate * 0.05) as usize;
+            let mut sound: Vec<_> = (0..frames)
+                .map(|i| {
+                    let loud = (PI * i as f64 / frames as f64).sin().powi(2);
+                    (0.1 * loud * (TAU * 1000. * i as f64 / rate).sin()) as f32
+                })
+                .collect();
+            let burst = sound.clone();
+            sound.resize((rate * 0.5) as usize, 0.);
+            let knobs = [(0, 0.), (2, 300.), (3, 50.), (13, drive), character];
+            // Even a new machine sways by 0.1 ms, but not in the mean of these places.
+            let places = (0..9).map(|i| f64::from(i) * 0.2);
+            let waits = places.map(|place| {
+                let mut song = Song::at(rate, &knobs);
+                song.transport.position_samples = (place * rate) as i64;
+                let [heard, _] = song.play(&sound);
+                // Where it is most like the burst.
+                let near = (rate * 0.299) as usize;
+                let like = |at: usize| -> f64 {
+                    let both = burst.iter().zip(&heard[at..]);
+                    both.map(|(a, b)| f64::from(a * b)).sum()
+                };
+                let like: Vec<_> = (near..near + (rate * 0.002) as usize).map(like).collect();
+                let best = (1..like.len() - 1).max_by(|a, b| like[*a].total_cmp(&like[*b]));
+                let best = best.unwrap();
+                let [a, b, c] = [like[best - 1], like[best], like[best + 1]];
+                ((near + best) as f64 + 0.5 * (a - c) / (a - 2. * b + c)) * 1000. / rate
+            });
+            let ms = waits.sum::<f64>() / 9.;
+            assert!(
+                (ms - 300.).abs() < 0.1,
+                "{rate} Hz, {character:?}: {ms:.3} ms"
+            );
+        }
+    }
+}
+
+#[test]
+fn characters_change_without_a_click() {
+    let none: &[(u16, f64)] = &[];
+    for (name, before, after, skipped) in [
+        ("to Tape", none, &[TAPE][..], &[][..]),
+        ("to Digital", &[TAPE], &[DIGITAL], &[]),
+        ("Time in Tape", &[TAPE], &[(2, 200.)], &[]),
+        ("Drive on", none, &[(13, 12.)], &[1000.]),
+        ("Drive off", &[(13, 12.)], &[(13, 0.)], &[1000.]),
+        ("Drive in Tape", &[TAPE], &[(13, 12.)], &[1000.]),
+        ("Feedback to 110", none, &[(3, 110.)], &[1000.]),
+    ] {
+        assert_no_click(name, before, after, skipped);
+    }
+}
+
+#[test]
+fn an_unknown_character_plays_as_digital() {
+    let play = |character: f64| Song::new(&[(12, character)]).play(&noise(SECOND));
+    assert!(play(5.) == play(0.));
+    assert!(play(1.) != play(0.));
+}
+
+/// Whatever goes around, no tone may grow, and none may fade. The parts of the spectrum are
+/// compared 8 s later.
+#[test]
+fn a_washed_loop_keeps_every_tone() {
+    let mut song = Song::new(&[(3, 100.), (15, 100.)]);
+    let sound: Vec<_> = noise(SECOND / 5).iter().map(|x| x * 0.05).collect();
+    song.play(&sound);
+    let heard = song.play(&vec![0.; 12 * SECOND]);
+    let spectrum = |from: usize| {
+        let part = &heard[0][from..][..1 << 17];
+        let mut wave: Vec<_> = part.iter().map(|x| [f64::from(*x), 0.]).collect();
+        fourier(&mut wave, 1.);
+        wave
+    };
+    let [before, after] = [spectrum(SECOND), spectrum(9 * SECOND)];
+    for (low, high) in [
+        (200., 2000.),
+        (4000., 7000.),
+        (9000., 11000.),
+        (15000., 19000.),
+    ] {
+        let power = |wave: &[[f64; 2]]| {
+            let bin = |hz: f64| (hz / RATE * wave.len() as f64) as usize;
+            let bins = &wave[bin(low)..bin(high)];
+            bins.iter().map(|x| x[0] * x[0] + x[1] * x[1]).sum::<f64>()
+        };
+        let lost = 10. * (power(&after) / power(&before)).log10();
+        assert!(lost.abs() < 0.1, "{low} to {high} Hz: {lost:.2} dB");
+    }
+}
+
+#[test]
+fn a_wash_is_dense_and_keeps_the_level_of_each_tone() {
+    let knobs = [(0, 0.), (2, 300.), (3, 0.), (15, 100.)];
+    for i in 0..40 {
+        let hz = 110. * 16_f64.powf(f64::from(i) / 39.);
+        let mut song = Song::new(&knobs);
+        // A whole number of turns.
+        let turns = (hz * 0.5).round();
+        let heard = &song.play(&tone(turns / 0.5, -12., 2 * SECOND))[0][3 * SECOND / 2..];
+        let louder = decibels(rms(heard)) + 15.0103;
+        assert!(louder.abs() < 0.1, "{hz:.0} Hz: {louder:.2} dB");
+    }
+    // So many of the samples lie beyond the deviation around them as in a noise.
+    let [heard, _] = Song::new(&knobs).play(&click(SECOND));
+    let power = |(i, x): (usize, &f32)| (i as f64, f64::from(x * x));
+    let powers: Vec<_> = heard.iter().enumerate().map(power).collect();
+    let all: f64 = powers.iter().map(|(_, x)| x).sum();
+    let middle = (powers.iter().map(|(i, x)| i * x).sum::<f64>() / all) as usize;
+    let window = |i: usize| 0.5 - 0.5 * (TAU * i as f64 / 2400.).cos();
+    let near = &heard[middle - 1200..middle + 1200];
+    let weighted = |of: &dyn Fn(f64) -> f64| -> f64 {
+        let sum = near.iter().enumerate();
+        sum.map(|(i, x)| window(i) * of(f64::from(*x))).sum::<f64>() / 1200.
+    };
+    let deviation = weighted(&|x| x * x).sqrt();
+    let density = weighted(&|x| f64::from(u8::from(x.abs() > deviation))) / 0.3173;
+    assert!(density > 0.6, "{density:.2}");
+}
+
+/// The first 10 ms that are nearly as loud as the loudest ones are the beat of an echo.
+#[test]
+fn the_front_of_a_wash_is_on_the_beat() {
+    let mut snare = noise(9600);
+    for (i, x) in snare.iter_mut().enumerate() {
+        *x *= 0.5 * (-(i as f32) / 1920.).exp();
+    }
+    for ms in [125, 250, 500] {
+        for amount in [15., 30., 60., 100.] {
+            let knobs = [(0, 0.), (2, f64::from(ms)), (3, 0.), (15, amount)];
+            let beat = 48 * ms as usize;
+            let mut sound = snare.clone();
+            sound.resize(2 * beat, 0.);
+            let [l, r] = Song::new(&knobs).play(&sound);
+            let loud = |i: usize| rms(&l[i..i + 480]).hypot(rms(&r[i..i + 480]));
+            let levels: Vec<_> = (beat / 2..2 * beat - 480).step_by(48).map(loud).collect();
+            let most = levels.iter().fold(0., |a: f64, b| a.max(*b));
+            let front = levels.iter().position(|x| *x > 0.708 * most).unwrap();
+            let late = front as f64 - f64::from(ms) / 2.;
+            assert!(
+                (-10.0..=5.).contains(&late),
+                "{ms} ms, {amount} %: {late} ms"
+            );
+        }
+    }
+}
+
+#[test]
+fn diffusion_and_time_move_together() {
+    let none: &[(u16, f64)] = &[];
+    for (name, before, after) in [
+        ("Diffusion on", none, &[(15, 100.)][..]),
+        ("Diffusion", &[(15, 30.)], &[(15, 100.)]),
+        ("Diffusion off", &[(15, 100.)], &[(15, 0.)]),
+        ("Diffusion in Tape", &[TAPE, (8, 30.)], &[(15, 100.)]),
+        ("Time in a wash", &[(15, 80.)], &[(2, 90.)]),
+    ] {
+        assert_no_click(name, before, after, &[]);
+    }
+    // After all of it, the same as if it had never been otherwise.
+    let knobs = [(0, 0.), (3, 0.), (15, 100.)];
+    let sound = noise(3 * SECOND);
+    let mut song = Song::new(&[&knobs[..], &[(2, 300.)]].concat());
+    song.play(&sound[..SECOND]);
+    song.controls.set(2, 90.);
+    let [turned, _] = song.play(&sound[SECOND..]);
+    let mut song = Song::new(&[&knobs[..], &[(2, 90.)]].concat());
+    song.play(&sound[..SECOND]);
+    let [wanted, _] = song.play(&sound[SECOND..]);
+    let apart = difference(&wanted[SECOND..], &turned[SECOND..]);
+    assert!(apart < -90., "{apart:.0} dB");
+}
+
+#[test]
+fn the_picture_says_how_long_a_wash_is() {
+    for (ms, amount) in [
+        (100., 100.),
+        (200., 100.),
+        (500., 100.),
+        (500., 60.),
+        (500., 10.),
+    ] {
+        let mut song = Song::new(&[(0, 0.), (2, ms), (3, 40.), (15, amount)]);
+        let echo = delay_echoes(&|id| song.controls.get(id), 120.)[0];
+        song.controls.set(3, 0.);
+        let [heard, _] = song.play(&click(2 * SECOND));
+        let mean = |of: &dyn Fn(f64) -> f64| {
+            let sum = heard.iter().enumerate();
+            sum.map(|(i, x)| of(i as f64 / 48.) * f64::from(x * x))
+                .sum::<f64>()
+        };
+        let all = mean(&|_| 1.);
+        let middle = mean(&|ms| ms) / all;
+        let long = 2. * (mean(&|ms| (ms - middle).powi(2)) / all).sqrt();
+        let share = echo.blur_ms / long;
+        assert!(
+            (0.93..1.07).contains(&share),
+            "{ms} {amount}: {long} {echo:?}"
+        );
+    }
+}
+
+/// Syllables for 4 s, and the reduction in decibels so many seconds after them.
+fn ducked(voice: f64, hiss: f64, after: &[f64]) -> (f64, Vec<f64>) {
+    let mut song = Song::new(&[(23, 12.)]);
+    let [loud, quiet] = [voice, hiss].map(|level| 10_f64.powf(level / 20.) as f32);
+    let sound: Vec<_> = noise(10 * SECOND)
+        .iter()
+        .enumerate()
+        .map(|(i, hiss)| {
+            let t = i as f64 / RATE;
+            let is_sung = t < 4. && t % 0.35 < 0.25;
+            let sung = (TAU * 200. * t).sin() * (0.6 + 0.4 * (TAU * 3. * t).sin());
+            // The noise has the same power as its level says.
+            hiss * 3_f32.sqrt() * quiet + if is_sung { loud * sung as f32 } else { 0. }
+        })
+        .collect();
+    let mut reductions = vec![];
+    for piece in sound.chunks(480) {
+        song.play(piece);
+        reductions.push(f64::from(song.controls.meters().reduction));
+    }
+    let least = reductions[100..380].iter().fold(f64::MAX, |a, b| a.min(*b));
+    let at = |seconds: &f64| reductions[400 + (seconds * 100.) as usize];
+    (least, after.iter().map(at).collect())
+}
+
+#[test]
+fn echoes_step_back_under_a_voice_and_come_up_in_a_gap() {
+    let (least, after) = ducked(-10., -60., &[0.5]);
+    assert!(least > 6., "{least}");
+    assert!(after[0] < 1., "{after:?}");
+    // The level of the voice does not matter.
+    let (quiet, _) = ducked(-30., -80., &[]);
+    assert!((quiet - least).abs() < 0.5, "{quiet}");
+}
+
+#[test]
+fn noise_does_not_hold_the_echoes_down() {
+    let (_, after) = ducked(-10., -50., &[0.5, 1., 2., 5.]);
+    assert!(after.iter().all(|reduction| *reduction < 3.), "{after:?}");
+}
+
+#[test]
+fn silence_shows_no_reduction() {
+    let mut song = Song::new(&[(23, 24.)]);
+    song.play(&vec![0.; SECOND]);
+    assert_eq!(song.controls.meters().reduction, 0.);
+    song.play(&noise(SECOND));
+    assert!(song.controls.meters().reduction > 20.);
+    song.play(&vec![0.; 3 * SECOND]);
+    assert_eq!(song.controls.meters().reduction, 0.);
+}
+
+#[test]
+fn ducking_lowers_the_echoes_and_not_the_loop() {
+    let play = |ducking: f64| {
+        let mut song = Song::new(&[(0, 0.), (2, 100.), (3, 70.), (23, ducking)]);
+        song.play(&noise(SECOND));
+        song.play(&vec![0.; 2 * SECOND])
+    };
+    let [open, ducked] = [play(0.), play(24.)];
+    assert!(decibels(rms(&ducked[0][..480]) / rms(&open[0][..480])) < -15.);
+    // Release is 300 ms.
+    let [open, ducked] = [&open[0][SECOND..], &ducked[0][SECOND..]];
+    assert!(difference(open, ducked) < -40.);
+    assert_no_click("Ducking", &[], &[(23, 12.)], &[]);
+}
+
+const FREEZE: u16 = 22;
+
+fn quiet_noise(frames: usize) -> Vec<f32> {
+    noise(frames).iter().map(|x| x * 0.3).collect()
+}
+
+#[test]
+fn a_hold_keeps_the_same_bits_for_ever() {
+    for character in [DIGITAL, TAPE] {
+        for ping_pong in [0., 1.] {
+            let knobs = [
+                (0, 0.),
+                (2, 200.),
+                (3, 60.),
+                (4, ping_pong),
+                (13, 6.),
+                character,
+            ];
+            let mut song = Song::new(&knobs);
+            song.play(&quiet_noise(SECOND));
+            assert!(!song.controls.meters().held);
+            song.controls.set(FREEZE, 1.);
+            // Both sides go around, so the sound is back after two rounds.
+            let rounds = |song: &mut Song, count: usize| song.play(&quiet_noise(count * 9600));
+            rounds(&mut song, 4);
+            assert!(song.controls.meters().held);
+            // Behind the line the machine sways with the song, so ask without it.
+            song.controls.set(12, 0.);
+            rounds(&mut song, 30);
+            let first = rounds(&mut song, 2);
+            rounds(&mut song, 96);
+            assert!(rms(&first[0]) > 0.01);
+            assert!(rounds(&mut song, 2) == first, "{character:?} {ping_pong}");
+        }
+    }
+}
+
+/// A curve sends its value also while the song stands.
+#[test]
+fn a_song_that_starts_frozen_still_has_echoes() {
+    let sound = quiet_noise(2 * SECOND);
+    let fresh = Song::new(&[]).play(&sound);
+    assert!(Song::new(&[(FREEZE, 1.)]).play(&sound) == fresh);
+}
+
+#[test]
+fn a_freeze_curve_under_a_standing_song_holds_no_silence() {
+    let sound = quiet_noise(2 * SECOND);
+    let mut song = Song::new(&[]);
+    song.transport.playing = false;
+    song.play(&vec![0.; SECOND]);
+    song.controls.set(FREEZE, 1.);
+    song.play(&vec![0.; SECOND]);
+    song.transport.playing = true;
+    song.transport.position_samples = 50 * SECOND as i64;
+    assert!(rms(&song.play(&sound)[0]) > 0.05);
+    // The same if both come at once.
+    let mut song = Song::new(&[]);
+    song.play(&sound);
+    song.transport.position_samples = 50 * SECOND as i64;
+    song.controls.set(FREEZE, 1.);
+    song.play(&sound);
+    assert!(!song.controls.meters().held);
+}
+
+#[test]
+fn a_hold_ends_when_the_song_stops() {
+    let mut song = Song::new(&[(3, 0.)]);
+    song.play(&quiet_noise(SECOND));
+    song.controls.set(FREEZE, 1.);
+    let silence = vec![0.; SECOND];
+    song.play(&silence);
+    assert!(rms(&song.play(&silence)[0]) > 0.05);
+    song.transport.playing = false;
+    song.play(&silence);
+    assert!(!song.controls.meters().held);
+    assert_eq!(rms(&song.play(&silence)[0]), 0.);
+    // By hand it also works while the song stands.
+    song.play(&quiet_noise(SECOND));
+    song.controls.set(FREEZE, 0.);
+    song.play(&quiet_noise(SECOND));
+    song.controls.set(FREEZE, 1.);
+    song.play(&silence);
+    assert!(rms(&song.play(&silence)[0]) > 0.05);
+    song.transport.playing = true;
+    song.play(&silence);
+    assert_eq!(rms(&song.play(&silence)[0]), 0.);
+}
+
+#[test]
+fn a_time_curve_leaves_a_hold_alone() {
+    let mut song = Song::new(&[(0, 0.), (2, 200.), (3, 0.)]);
+    song.play(&quiet_noise(SECOND));
+    song.controls.set(FREEZE, 1.);
+    song.play(&vec![0.; 9600]);
+    let held = song.play(&vec![0.; 9600]);
+    for ms in 1..=100 {
+        song.controls.set(2, 200. + f64::from(ms));
+        song.play(&vec![0.; 480]);
+    }
+    song.controls.set(2, 200.);
+    // Until the head is back, and to the same place of the loop.
+    song.play(&vec![0.; 9600 * 5]);
+    assert!(song.play(&vec![0.; 9600]) == held);
+}
+
+#[test]
+fn freezing_does_not_click() {
+    assert_no_click("Freeze", &[], &[(FREEZE, 1.)], &[]);
+}
+
+/// Whoever turns whatever, the sound stays finite and below full scale.
+#[test]
+fn random_knobs_and_jumps_stay_below_full_scale() {
+    let mut seed = 1_u32;
+    let mut random = move || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        f64::from(seed >> 8) / f64::from(1 << 24)
+    };
+    let knobs: Vec<_> = Effect::Delay
+        .parameters()
+        .iter()
+        .filter(|knob| ![10, 11].contains(&knob.id))
+        .collect();
+    for rate in [44100., 48000., 96000., 192000.] {
+        for _ in 0..6 {
+            let mut song = Song::at(rate, &[(0, 0.)]);
+            for step in 0..60 {
+                for knob in &knobs {
+                    if random() < 0.4 {
+                        song.controls.set(knob.id, knob.from_unit(random()));
+                    }
+                }
+                if random() < 0.1 {
+                    song.transport.position_samples = (900. * rate * random()) as i64;
+                }
+                if random() < 0.1 {
+                    song.transport.playing = !song.transport.playing;
+                }
+                song.block = 1 + (511. * random()) as usize;
+                let loud = if step < 40 { 0.17 } else { 0. };
+                let sound: Vec<_> = (0..4800)
+                    .map(|_| (loud * (2. * random() - 1.)) as f32)
+                    .collect();
+                for x in song.play(&sound).concat() {
+                    assert!(x.abs() <= 1., "{rate} Hz: {x}");
+                }
+            }
+        }
     }
 }

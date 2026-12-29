@@ -2,8 +2,6 @@
 
 use super::glide::Slope;
 
-/// How long a head takes to another place that it does not glide to.
-const FADE: f64 = 0.020;
 /// A change up to this many seconds moves the head: a bend of the pitch that nobody hears.
 const SMALL: f64 = 0.002;
 /// So does a larger one, up to this share of the time, if the one before it came at most so
@@ -20,6 +18,8 @@ const FASTEST: f64 = 0.5;
 /// whole frame, because between two of them each round would lose highs.
 pub(super) struct Heads {
     rate: f64,
+    /// The frames of a crossfade to another place.
+    way: usize,
     at: [f64; 2],
     goal: [f64; 2],
     /// The goal when a cell last looked.
@@ -39,9 +39,10 @@ pub(super) struct Heads {
 }
 
 impl Heads {
-    pub fn new(rate: f64) -> Self {
+    pub fn new(rate: f64, way: usize) -> Self {
         Self {
             rate,
+            way,
             at: [2.; 2],
             goal: [2.; 2],
             seen: [2.; 2],
@@ -83,6 +84,12 @@ impl Heads {
             .fold(0., |a, b| a.max(*b))
     }
 
+    /// Where both read in this cell, if they do not move in it.
+    pub fn standing(&self) -> Option<[f64; 2]> {
+        let stand = self.fade.is_none() && self.slopes.iter().all(|slope| slope.step == 0.);
+        stand.then(|| self.slopes.map(|slope| slope.from))
+    }
+
     pub fn stand(&self) -> bool {
         self.next.is_none() && self.at == self.goal
     }
@@ -92,7 +99,6 @@ impl Heads {
     pub fn begin_cell(&mut self, frames: usize, glides: bool, is_elsewhere: bool) {
         self.listen(glides, is_elsewhere);
         self.since += frames as f64;
-        let total = (FADE * self.rate / 64.).round() as usize * 64;
         if self.next.is_none() && std::mem::take(&mut self.is_jump) && self.at != self.goal {
             self.next = Some((self.goal, 0));
             self.speed = [0.; 2];
@@ -100,11 +106,11 @@ impl Heads {
         self.slopes = self.at.map(Slope::still);
         self.fade = None;
         if let Some((next, done)) = self.next {
-            let end = (done + frames).min(total);
-            let [from, to] = [done, end].map(|done| done as f64 / total as f64);
+            let end = (done + frames).min(self.way);
+            let [from, to] = [done, end].map(|done| done as f64 / self.way as f64);
             self.fade = Some((next, Slope::new(from, to, frames)));
             self.next = Some((next, end));
-            if end == total {
+            if end == self.way {
                 self.at = next;
                 self.next = None;
             }
@@ -140,7 +146,7 @@ impl Heads {
         let moves = by <= SMALL * self.rate || share <= PART && self.since <= SOON * self.rate;
         self.is_jump |= is_elsewhere || !glides && !moves;
         // The next step of a stair comes about as soon as this one did.
-        self.left = self.since.clamp(FADE * self.rate, SOON * self.rate);
+        self.left = self.since.clamp(self.way as f64, SOON * self.rate);
         self.since = 0.;
         self.seen = self.goal;
     }

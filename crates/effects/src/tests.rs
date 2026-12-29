@@ -103,6 +103,9 @@ fn catalog_and_knob_laws() {
                     assert!((u - pos).abs() < 1e-10);
                 }
                 let shown = p.text(x);
+                if !p.knows(x) {
+                    continue;
+                }
                 let back = p.parse(&shown).unwrap();
                 let tol = if matches!(
                     p.kind,

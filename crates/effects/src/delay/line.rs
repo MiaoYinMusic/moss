@@ -1,8 +1,6 @@
 //! What was played, both sides of it, and the ways to read it again.
 
-/// Below this, −300 dB, there is no useful tail left to go around again. Smaller numbers would
-/// make a processor slow.
-const SILENCE: f64 = 1e-15;
+use super::SILENCE;
 
 pub(super) struct Line {
     frames: Box<[[f32; 2]]>,

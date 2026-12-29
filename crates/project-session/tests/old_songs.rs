@@ -186,4 +186,21 @@ fn a_delay_of_0_2_13_keeps_its_numbers() {
     moved.splice(2..4, [333., 62.]);
     moved[9] = 0.;
     assert_eq!(moved, values);
+    // What is new is off.
+    let new = [
+        (12, 0.),
+        (13, 0.),
+        (14, 0.37),
+        (15, 0.),
+        (16, 0.),
+        (20, 100.),
+        (21, 100.),
+        (22, 0.),
+        (23, 0.),
+    ];
+    for (id, value) in new {
+        for slot in [turned, untouched] {
+            assert_eq!(knob(slot, id, None), Some(value), "{id}");
+        }
+    }
 }

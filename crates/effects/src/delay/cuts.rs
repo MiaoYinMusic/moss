@@ -5,7 +5,10 @@
 //! its corner and at the top of the spectrum: M. Vicanek, "Matched Second Order Digital
 //! Filters" (2016).
 
-use super::glide::{Glide, Slope};
+use super::{
+    SILENCE,
+    glide::{Glide, Slope},
+};
 use std::f64::consts::{FRAC_1_SQRT_2, TAU};
 
 /// The factors of the input, now and one and two frames ago, and of the last two outputs.
@@ -59,7 +62,7 @@ impl Filter {
     }
 
     pub fn is_silent(&self) -> bool {
-        *self == Self::default()
+        self.0.as_flattened().iter().all(|x| x.abs() < SILENCE)
     }
 
     /// Between two cells.
@@ -81,20 +84,20 @@ pub(super) struct Cuts {
 }
 
 impl Cuts {
-    pub fn new(rate: f64) -> Self {
+    pub fn new(rate: f64, way: usize) -> Self {
         Self {
             rate,
-            corners: Glide::default(),
+            corners: Glide::new(way),
             now: [[0.; 5]; 2],
             slopes: Default::default(),
             is_moving: false,
         }
     }
 
-    /// In Hertz. 0 frames mean at once.
-    pub fn set(&mut self, corners: [f64; 2], frames: usize) {
-        self.corners.set(corners.map(f64::log2), frames);
-        if frames == 0 {
+    /// In Hertz.
+    pub fn set(&mut self, corners: [f64; 2], at_once: bool) {
+        self.corners.set(corners.map(f64::log2), at_once);
+        if at_once {
             self.now = self.factors();
         }
     }

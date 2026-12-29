@@ -35,12 +35,14 @@ impl Panel {
                 .child(params.card(area(12., 249., 318., 111.), t!("Texture"), &[7, 8, 9]))
                 .child(params.card(area(338., 249., 318., 111.), t!("Mix"), &[10, 11])),
             Face::Fx(Effect::Delay) => body
-                .child(self.picture(cx, area(12., 46., 644., 58.)))
-                .child(params.card(area(12., 112., 314., 111.), t!("Timing"), &[2, 3, 5]))
-                .child(params.card(area(12., 231., 314., 111.), t!("Tone"), &[6, 7, 8]))
-                .child(params.row(area(334., 112., 322., 51.), &[0, 1]))
-                .child(params.row(area(334., 172., 322., 51.), &[4, 9]))
-                .child(params.card(area(334., 231., 322., 111.), t!("Mix"), &[10, 11])),
+                .child(self.picture(cx, area(12., 46., 876., 58.)))
+                .child(params.card(area(12., 112., 314., 111.), t!("Timing"), &[2, 18, 5]))
+                .child(params.row(area(334., 112., 554., 51.), &[0, 1, 16, 17]))
+                .child(params.row(area(334., 172., 554., 51.), &[12, 9, 4, 22]))
+                .child(params.card(area(12., 231., 314., 111.), t!("Tone"), &[6, 7, 13]))
+                .child(params.card(area(334., 231., 314., 111.), t!("Movement"), &[8, 14, 15]))
+                .child(params.card(area(656., 231., 232., 111.), t!("Ducking"), &[23, 24]))
+                .child(params.card(area(12., 350., 876., 111.), t!("Mix"), &[21, 3, 20, 10, 11])),
             Face::Fx(Effect::Eq) => body,
         }
     }

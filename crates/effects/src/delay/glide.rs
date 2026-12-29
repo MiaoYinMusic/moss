@@ -43,6 +43,8 @@ impl Slope {
 
 /// Knobs that go to a new value together and arrive at the end of a cell.
 pub(super) struct Glide<const N: usize> {
+    /// The frames that they take, whole cells.
+    way: usize,
     pub slopes: [Slope; N],
     pub is_moving: bool,
     now: [f64; N],
@@ -51,9 +53,10 @@ pub(super) struct Glide<const N: usize> {
     left: usize,
 }
 
-impl<const N: usize> Default for Glide<N> {
-    fn default() -> Self {
+impl<const N: usize> Glide<N> {
+    pub fn new(way: usize) -> Self {
         Self {
+            way,
             slopes: [Slope::default(); N],
             is_moving: false,
             now: [0.; N],
@@ -61,17 +64,13 @@ impl<const N: usize> Default for Glide<N> {
             left: 0,
         }
     }
-}
 
-impl<const N: usize> Glide<N> {
-    /// Counts from the next cell. 0 frames mean at once.
-    pub fn set(&mut self, goal: [f64; N], frames: usize) {
-        if goal != self.goal || frames == 0 {
-            self.goal = goal;
-            self.left = frames;
-        }
-        if frames == 0 {
-            self.now = goal;
+    /// Counts from the next cell. With `at_once`, that begins there.
+    pub fn set(&mut self, goal: [f64; N], at_once: bool) {
+        if at_once {
+            (self.goal, self.now, self.left) = (goal, goal, 0);
+        } else if goal != self.goal {
+            (self.goal, self.left) = (goal, self.way);
         }
     }
 
