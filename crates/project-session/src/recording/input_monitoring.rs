@@ -396,6 +396,29 @@ mod tests {
         assert_eq!(told(&rig), 1);
     }
 
+    /// Nobody may be recorded from a microphone that they did not choose. This engine opens
+    /// none. A real one would open what the system uses now that the interface is gone.
+    #[test]
+    #[ignore = "fails until the repair"]
+    fn record_opens_no_other_input_for_a_lost_one() {
+        let (mut rig, track, mut mic) = setup();
+        rig.arm_track(track, true);
+        mic.disconnect();
+        rig.tick();
+        assert!(rig.recording.lost.is_some());
+        let record = rig.record();
+        let test = rig.test_input(true);
+        let session = &mut *rig;
+        let call =
+            (session.recording).set_talking(&mut session.core, Some(InputChannels::default()));
+        for (what, result) in [("R", record), ("Test Input", test), ("a call", call)] {
+            let said = result.unwrap_err().to_string();
+            assert!(said.contains("disconnected"), "{what}: {said}");
+        }
+        assert!(!rig.transport().recording);
+        assert!(rig.recording.lost.is_some());
+    }
+
     #[test]
     fn speakers_need_permission_and_full_level_still_trips() {
         let (mut rig, track, mut mic) = setup();
