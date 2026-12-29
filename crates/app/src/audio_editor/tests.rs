@@ -403,10 +403,21 @@ impl Rig<'_> {
     }
 
     fn columns(&mut self) -> Vec<Rect> {
-        let mut columns = self.drawn(|e| e.regions()[0].colors.wave);
+        self.columns_in(|wave| wave)
+    }
+
+    fn columns_in(&mut self, ink: impl Fn(gpui::Hsla) -> gpui::Hsla) -> Vec<Rect> {
+        let mut columns = self.drawn(|e| ink(e.regions()[0].colors.wave));
         // Not the middle lines.
         columns.retain(|column| column.size.height > px(2.0) && column.size.width < px(2.0));
         columns
+    }
+
+    /// Whether one waveform lies around the middle of everything.
+    fn is_one_waveform(&mut self, columns: &[Rect]) -> bool {
+        let middle = self.read(|e| e.waves().center().y);
+        let is_there = |column: &Rect| (column.center().y - middle).abs() <= px(1.0);
+        !columns.is_empty() && columns.iter().all(is_there)
     }
 
     /// The line between the two channels.
@@ -442,12 +453,8 @@ fn a_mono_file_stays_one_waveform(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
     rig.hear(&[(24_000..24_400, [0.8, 0.8])], false);
     assert_eq!(rig.divider(), None);
-    let middle = rig.read(|e| e.waves().center().y);
     let columns = rig.columns();
-    assert!(!columns.is_empty());
-    // Around the middle of everything.
-    let is_there = |column: &Rect| (column.center().y - middle).abs() <= px(1.0);
-    assert!(columns.iter().all(is_there), "{columns:?}");
+    assert!(rig.is_one_waveform(&columns), "{columns:?}");
 }
 
 /// Also after an edge was moved and with a marker of Flex Time.
@@ -507,7 +514,8 @@ fn the_notes_of_flex_pitch_have_one_waveform_behind_them(cx: &mut TestAppContext
     rig.project.set_track_flex(track, mode).unwrap();
     rig.show(&[DRUMS]);
     rig.hear(&[(24_000..24_400, [0.8, 0.0])], false);
-    assert_eq!(rig.divider(), None);
+    let columns = rig.columns_in(|wave| wave.opacity(0.23));
+    assert!(rig.is_one_waveform(&columns), "{columns:?}");
 }
 
 #[gpui::test]
