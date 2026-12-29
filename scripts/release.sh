@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds Moss and publishes it as a release on GitHub. Every Moss that was
-# installed from a release finds it there within an hour and updates itself.
+# installed from a release and updates automatically finds it there within an hour.
 #
 #   scripts/release.sh NOTES.md            build, check and publish
 #   scripts/release.sh NOTES.md --draft    the same, but nobody gets it yet

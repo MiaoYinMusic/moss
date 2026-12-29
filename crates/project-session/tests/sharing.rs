@@ -45,6 +45,19 @@ fn together() -> (Rig, Rig) {
     });
     b.join(&invite(&a));
     agree(&mut a, &mut b);
+    // Nobody knows the clock of the server better than its answers are fast, and on a busy
+    // computer the first one can take 90 ms. The next ones put that right.
+    until(
+        [&mut a, &mut b],
+        "both know the time of the server",
+        |rigs| {
+            rigs.iter_mut().all(|rig| {
+                rig.tick();
+                let error = moss_sharing::test_relay::clock_error();
+                error.is_some_and(|it| it < Duration::from_millis(5))
+            })
+        },
+    );
     (a, b)
 }
 
@@ -159,16 +172,32 @@ fn distance(rigs: &[&mut Rig; 2]) -> f64 {
 fn play_together(a: &mut Rig, b: &mut Rig, from: i64, to: i64) {
     // They play already while they wait at `from` for the moment to begin.
     let has_begun = |at: f64| at > from as f64 && at < to as f64;
-    until([a, b], "both play", |rigs| {
-        rigs.iter()
-            .all(|rig| rig.transport().playing && has_begun(rig.playhead()))
-            && distance(rigs) < 50.0
-    });
-    let start = Instant::now();
-    until([a, b], "they play on", |rigs| {
-        assert!(distance(rigs) < 50.0, "{} ms apart", distance(rigs));
-        start.elapsed() > Duration::from_millis(400)
-    });
+    for () in support::attempts() {
+        (a.stood_still, b.stood_still) = Default::default();
+        until([a, b], "both play", |rigs| {
+            rigs.iter()
+                .all(|rig| rig.transport().playing && has_begun(rig.playhead()))
+                && distance(rigs) < 50.0
+        });
+        let start = Instant::now();
+        let mut is_together = true;
+        until([a, b], "they play on", |rigs| {
+            let apart = distance(rigs);
+            is_together = apart < 50.0;
+            // That much can come from the sound cards of the test. Then Moss has to bring them
+            // together again.
+            let by_test = rigs.iter().map(|rig| rig.stood_still).sum::<Duration>();
+            assert!(
+                apart < 50.0 + by_test.as_secs_f64() * 1000.0,
+                "{apart} ms apart, {by_test:?} by the test"
+            );
+            !is_together || start.elapsed() > Duration::from_millis(400)
+        });
+        if is_together {
+            return;
+        }
+    }
+    panic!("they do not stay together");
 }
 
 /// Enough for whatever is on its way to arrive.
@@ -916,23 +945,45 @@ fn the_server_comes_back_on_the_same_port() {
     assert_eq!(a.notices(), [""; 0]);
 }
 
+/// The server of a closed song stops on a thread of its own. Until then one can still join.
+fn take_port(invitation: &str) -> TcpListener {
+    let moss_sharing::Address::Local(port) = invitation.parse::<Invite>().unwrap().address else {
+        panic!("expected local")
+    };
+    // Longer, and it would not find a server that goes on.
+    let soon = Instant::now() + Duration::from_secs(5);
+    loop {
+        match TcpListener::bind(port) {
+            Ok(listener) => return listener,
+            Err(error) => assert!(Instant::now() < soon, "{error}"),
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// A program that is just being started has a copy of the port of the closed song, until it runs.
+#[test]
+fn an_invitation_stays_while_a_program_starts() {
+    let (mut a, mut b) = together();
+    let old = invite(&a);
+    a.close();
+    let copy = take_port(&old);
+    let program = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(100));
+        drop(copy);
+    });
+    a.open();
+    assert_eq!(invite(&a), old);
+    agree(&mut a, &mut b);
+    program.join().unwrap();
+}
+
 #[test]
 fn a_port_that_is_taken_gives_a_new_invitation() {
     let (mut a, mut b) = together();
     let old = invite(&a);
-    let moss_sharing::Address::Local(port) = old.parse::<Invite>().unwrap().address else {
-        panic!("expected local")
-    };
     a.close();
-    // The server stops on a thread of its own, so the port is not free at once.
-    let soon = Instant::now() + support::LIMIT;
-    let other_program = loop {
-        match TcpListener::bind(port) {
-            Ok(listener) => break listener,
-            Err(error) => assert!(Instant::now() < soon, "{error}"),
-        }
-        thread::sleep(Duration::from_millis(2));
-    };
+    let other_program = take_port(&old);
     a.open();
     a.until("the server is there", is_connected);
     let new = invite(&a);
@@ -1089,6 +1140,7 @@ fn a_wrong_invitation_says_what_is_wrong() {
     assert_eq!(why, moss_sharing::UNENCRYPTED);
 
     a.close();
+    drop(take_port(&good));
     let why = refusal(&good);
     assert!(why.contains("Open the project there"), "{why}");
 
@@ -3623,15 +3675,13 @@ fn upload_while_listening() -> bool {
     start.elapsed() < Duration::from_secs(16)
 }
 
-#[test]
-fn play_and_stop_take_effect_only_once_on_an_eleven_hundred_ms_round_trip() {
-    if !moss_sharing::test_relay::available() {
-        return;
-    }
-    timing::check(play_and_stop);
-}
-
-fn play_and_stop() -> bool {
+/// Anna shares over a line on which an answer takes 1.1 s.
+fn far_from_the_server() -> (
+    TempFolder,
+    moss_sharing::Server,
+    moss_sharing::test_relay::Relay,
+    Rig,
+) {
     let folder = TempFolder::new("long-trip");
     let server = moss_sharing::Server::start(folder.path(), 0).unwrap();
     let relay =
@@ -3642,15 +3692,17 @@ fn play_and_stop() -> bool {
         .set_server(&relay.address().to_string(), "")
         .unwrap();
     a.share().unwrap();
-    a.until("the initial changes have made a round trip", |s| {
-        is_connected(s) && s.sharing().unsent == 0
-    });
+    (folder, server, relay, a)
+}
+
+/// The start is 2 s ahead, because the others may be as far away. Returns whether it was on time.
+fn starts_once(a: &mut Rig) -> bool {
     a.follow(true);
     let start = Instant::now();
     a.play_from(BAR);
     let mut last = a.playhead();
     let mut on_time = true;
-    until([&mut a], "one scheduled start", |[a]| {
+    until([a], "one scheduled start", |[a]| {
         let elapsed = start.elapsed().as_millis();
         let head = a.playhead();
         assert!(head >= last, "jumped back at {elapsed} ms");
@@ -3662,6 +3714,36 @@ fn play_and_stop() -> bool {
         last = head;
         elapsed >= 2400 && head > BAR as f64
     });
+    on_time
+}
+
+/// Nothing but the greeting has said yet how far away the server is.
+#[test]
+fn the_first_play_waits_for_an_answer_that_takes_eleven_hundred_ms() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    timing::check(|| {
+        let (_folder, _server, _relay, mut a) = far_from_the_server();
+        a.until("Anna is connected", is_connected);
+        starts_once(&mut a)
+    });
+}
+
+#[test]
+fn play_and_stop_take_effect_only_once_on_an_eleven_hundred_ms_round_trip() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    timing::check(play_and_stop);
+}
+
+fn play_and_stop() -> bool {
+    let (_folder, _server, _relay, mut a) = far_from_the_server();
+    a.until("the initial changes have made a round trip", |s| {
+        is_connected(s) && s.sharing().unsent == 0
+    });
+    let on_time = starts_once(&mut a);
 
     // Stop one beat before the bar line where drift correction would jump.
     a.until("one beat before the bar", |a| {

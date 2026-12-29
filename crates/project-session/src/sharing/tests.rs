@@ -476,6 +476,16 @@ fn this_mac_obeys_the_creation_deadline_and_explains_a_timeout() {
     );
 }
 
+/// It cannot be out of reach. Only a busy disk can keep it waiting.
+#[test]
+fn the_server_on_this_mac_gets_more_time_than_another() {
+    let mut rig = Rig::new("Anna");
+    rig.begin_share().unwrap();
+    // As if the disk had needed all the time that another server gets.
+    rig.sharing.creating.as_mut().unwrap().until -= super::CREATION;
+    rig.until("shared", |s| s.sharing().invite.is_some());
+}
+
 #[test]
 fn registering_the_waker_does_not_count_as_a_reply() {
     let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

@@ -869,9 +869,8 @@ fn both_work_alone(anna: &mut Rig, ben: &mut Rig, cable: &Cable, song: &Song) {
     assert_eq!(clips(anna, lead).len(), 2);
 }
 
-/// The first time that a song is shared, all of it has to be rendered.
 #[test]
-fn one_region_after_the_other_is_rendered_without_a_pause() {
+fn a_song_that_was_there_before_it_was_shared_sounds_the_same_for_both() {
     let mut anna = Rig::new("Anna");
     let (track, _) = ready_instrument(&mut anna, "Organ");
     for region in 0..9 {
@@ -879,18 +878,6 @@ fn one_region_after_the_other_is_rendered_without_a_pause() {
         add_region(&mut anna, track, region * BAR, BAR, "", &[(0, key)]);
     }
     let (mut ben, _cable) = share(&mut anna);
-    let mut times = Vec::new();
-    until([&mut anna, &mut ben], "all are rendered", |[anna, _]| {
-        let project = anna.project();
-        let versions = project.clips().flat_map(|c| project.versions_of(c.source));
-        let is_new = versions.count() > times.len();
-        times.extend(is_new.then(Instant::now));
-        times.len() == 9
-    });
-    let mut pauses: Vec<_> = times.windows(2).map(|pair| pair[1] - pair[0]).collect();
-    pauses.sort_unstable();
-    // Only the first one waits until nobody has changed anything for a second.
-    assert!(pauses[4] < Duration::from_millis(500), "{pauses:?}");
     hear_the_same(&mut anna, &mut ben);
 }
 

@@ -22,6 +22,12 @@ pub fn read(cx: &mut App) -> String {
         }
         None => writeln!(out, "no project is open"),
     };
+    if let Some(library) = crate::settings::plugins_tab::library(cx) {
+        let progress = library.read(cx).progress();
+        if progress.done < progress.total && !progress.paused {
+            let _ = writeln!(out, "looking for plug-ins");
+        }
+    }
     // Reading the engine meters again would steal the peaks from the mixer.
     if let Some(window) = cx
         .windows()

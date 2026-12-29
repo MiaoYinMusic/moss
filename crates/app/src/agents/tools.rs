@@ -1146,7 +1146,8 @@ mod tests {
         }
         let is_in = |rig: &Rig| rig.follow_state().is_following;
         until([&mut anna, &mut ben], "Anna comes in", |[anna, ben]| {
-            is_in(anna) && ben.people().iter().all(|person| person.is_following)
+            let people = ben.people();
+            is_in(anna) && people.len() == 2 && people.iter().all(|person| person.is_following)
         });
         let both = json!({"on":true,"with":["Anna"],"after_recording":false});
         assert_eq!(ask(&mut ben, read.clone()).unwrap()["together"], both);

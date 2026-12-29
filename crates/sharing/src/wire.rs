@@ -273,7 +273,6 @@ fn remaining(until: Instant) -> io::Result<Duration> {
     until
         .checked_duration_since(Instant::now())
         .filter(|left| !left.is_zero())
-        .map(|left| left.min(SILENCE))
         .ok_or(io::ErrorKind::TimedOut.into())
 }
 
@@ -284,29 +283,56 @@ impl From<Instant> for Deadline {
 }
 
 pub trait Input {
-    fn read_until(&self, bytes: &mut [u8], deadline: Instant) -> io::Result<usize>;
+    /// Fails if nothing comes for `silence`. Then the connection has to end: Windows does not
+    /// promise that a socket can still be used after that.
+    fn read_until(
+        &self,
+        bytes: &mut [u8],
+        deadline: Instant,
+        silence: Duration,
+    ) -> io::Result<usize>;
 }
 
 #[cfg(unix)]
 impl Input for std::os::unix::net::UnixStream {
-    fn read_until(&self, bytes: &mut [u8], deadline: Instant) -> io::Result<usize> {
-        self.set_read_timeout(Some(remaining(deadline)?))?;
+    fn read_until(
+        &self,
+        bytes: &mut [u8],
+        deadline: Instant,
+        silence: Duration,
+    ) -> io::Result<usize> {
+        self.set_read_timeout(Some(remaining(deadline)?.min(silence)))?;
         let mut socket = self;
         socket.read(bytes)
     }
 }
 
 impl Input for TcpStream {
-    fn read_until(&self, bytes: &mut [u8], deadline: Instant) -> io::Result<usize> {
-        self.set_read_timeout(Some(remaining(deadline)?))?;
+    fn read_until(
+        &self,
+        bytes: &mut [u8],
+        deadline: Instant,
+        silence: Duration,
+    ) -> io::Result<usize> {
+        self.set_read_timeout(Some(remaining(deadline)?.min(silence)))?;
         let mut socket = self;
         socket.read(bytes)
     }
 }
 
-pub fn read_exact(socket: &impl Input, mut bytes: &mut [u8], deadline: Instant) -> io::Result<()> {
+pub fn read_exact(socket: &impl Input, bytes: &mut [u8], deadline: Instant) -> io::Result<()> {
+    read_after(socket, bytes, deadline, SILENCE)
+}
+
+/// Like [`read_exact`], but the first of the bytes may take `silence`.
+fn read_after(
+    socket: &impl Input,
+    mut bytes: &mut [u8],
+    deadline: Instant,
+    mut silence: Duration,
+) -> io::Result<()> {
     while !bytes.is_empty() {
-        let n = socket.read_until(bytes, deadline)?;
+        let n = socket.read_until(bytes, deadline, std::mem::replace(&mut silence, SILENCE))?;
         remaining(deadline)?;
         if n == 0 {
             return Err(io::ErrorKind::UnexpectedEof.into());
@@ -323,7 +349,8 @@ pub fn read<T: DeserializeOwned>(
 ) -> io::Result<T> {
     let deadline = deadline.into();
     let mut length = [0; 4];
-    read_exact(socket, &mut length, deadline.until(0))?;
+    // A server may need longer than `SILENCE` for a new project.
+    read_after(socket, &mut length, deadline.until(0), Duration::MAX)?;
     let size = u32::from_be_bytes(length) as usize;
     if size == 0 || size > limit {
         return Err(invalid("Invalid message size."));
@@ -399,7 +426,9 @@ impl<'a> Reader<'a> {
         let until = frame_end(start, size);
         let end = self.bytes.len();
         self.bytes.resize(end + PART, 0);
-        let count = self.socket.read_until(&mut self.bytes[end..], until)?;
+        let count = self
+            .socket
+            .read_until(&mut self.bytes[end..], until, SILENCE)?;
         remaining(until)?;
         self.bytes.truncate(end + count);
         match count {
@@ -497,6 +526,40 @@ mod tests {
         assert_eq!(output.0, vec![frame_end(start, size); size + 4]);
     }
 
+    /// A server needs that long for a new project if its disk is busy.
+    #[test]
+    fn an_answer_may_take_longer_than_the_silence_within_it() {
+        /// With the time that each read could wait.
+        struct Watched(TcpStream, std::cell::RefCell<Vec<Duration>>);
+        impl Input for Watched {
+            fn read_until(
+                &self,
+                bytes: &mut [u8],
+                deadline: Instant,
+                silence: Duration,
+            ) -> io::Result<usize> {
+                let result = self.0.read_until(&mut bytes[..1], deadline, silence);
+                self.1.borrow_mut().extend(self.0.read_timeout()?);
+                result
+            }
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        write(&mut peer, &Reply::Welcome).unwrap();
+        let socket = Watched(socket, Default::default());
+        let answer = read::<Reply>(&socket, 1024, Instant::now() + 3 * SILENCE);
+        assert!(matches!(answer, Ok(Reply::Welcome)), "{:?}", answer.err());
+        let waits = socket.1.take();
+        let is_long =
+            |wait: &Duration| (SILENCE + Duration::from_secs(1)..=3 * SILENCE).contains(wait);
+        assert!(is_long(&waits[0]), "{waits:?}");
+        assert!(
+            waits.len() > 4 && waits[1..].iter().all(|wait| *wait <= SILENCE),
+            "{waits:?}"
+        );
+    }
+
     #[test]
     fn a_positive_write_cannot_renew_an_expired_frame() {
         let old = Instant::now() - Duration::from_secs(20);
@@ -551,7 +614,7 @@ mod tests {
             let until = Instant::now() + SILENCE;
             // As the server and a call do it.
             let reader = scope.spawn(move || {
-                let result = socket.read_until(&mut [0], until);
+                let result = socket.read_until(&mut [0], until, SILENCE);
                 assert!(!matches!(result, Ok(1..)));
                 closed.store(true, Ordering::Release);
                 Instant::now()

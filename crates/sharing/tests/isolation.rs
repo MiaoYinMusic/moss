@@ -27,6 +27,8 @@ struct Temp(PathBuf);
 impl Temp {
     fn new(name: &str) -> Self {
         let root = env::temp_dir().join(format!("moss-{name}-{}", std::process::id()));
+        // An earlier process with the same number may have left one behind.
+        let _ = fs::remove_dir_all(&root);
         fs::create_dir(&root).unwrap();
         Self(root)
     }

@@ -10,6 +10,8 @@
 
 Moss starts the same executable again with the environment variable `MOSS_PLUGIN_PROCESS`. That is why `moss_plugin_host::run_child_if_requested()` must be the first call in `main()`. On a Mac, plug-in and scan children also get `-AppleLanguages (en)`. Otherwise Apple’s Audio Units would name their parameters in the language of the Mac, and these names go into the shared song.
 
+So far Moss hosts plug-ins only on macOS. On Linux it refuses to load one and starts no process.
+
 Before opening a project, Moss tries to raise its own soft open-file limit to 2,048. Each instance keeps three descriptors in the app for one socket and its read and write copies. Even 300 live instances and 300 more for a bounce leave 248 descriptors for recordings, saves and other work. CPU, memory and process limits can reduce the number of plug-ins that run well.
 
 Moss keeps a higher limit, respects the hard limit and on macOS checks `kern.maxfilesperproc`. If the change fails, startup continues. Scan and plug-in children restore the original limit before loading code because older plug-ins may walk the whole range or use `select` with a fixed-size set. Each instance gets its socket and shared memory through standard input and output. The other instances’ descriptors close on exec. On macOS, Moss keeps scans and loads from starting a child while the standard library sets this flag on a new socket pair. The standalone `moss-server` hosts no plug-ins and keeps its own launch limits.
@@ -25,7 +27,7 @@ If the executable changes while the app runs, for example after a rebuild, Moss 
 - **Crashes.** The app detects a closed socket. It also checks the process itself while reading replies, every 100 ms when no data arrives. A forked process might still hold a copy of the socket, so the app reads for at most another 100 ms after detecting that the original process exited.
 
   The slot retains the plug-in, shows the reason and offers a restart with the last autosaved settings. If those settings caused the crash, reload the plug-in from the list. A failed restart leaves its reason in the slot where other messages cannot obscure it.
-- **Saving.** Plug-ins can miss change notifications, so closing an editor counts as a change too. After changed settings stay stable for 1 second, Moss writes them to `files/` in the project and points the slot at the new file. This ordinary edit syncs to collaborators and supports undo. During continuous changes Moss saves every 10 seconds. After a failure it retries in 2 seconds and doubles the interval after each further failure up to 1 minute.
+- **Saving.** Plug-ins can miss change notifications, so closing an editor counts as a change too. After changed settings stay stable for 1 second, Moss writes them to `files/` in the project and points the slot at the new file. This ordinary edit syncs to collaborators and supports undo. During continuous changes Moss saves every 10 seconds. After a failure it retries in 2 seconds and doubles the interval after each further failure up to 1 minute. Before a project closes, leaves its server or becomes a template, Moss waits for the last settings as long as plug-ins go on answering. It gives up 2 seconds after the last answer, and after 10 seconds in any case.
 
   Before writing, the app checks the format, version, class ID and lengths that the plug-in sent. If nobody has opened the editor since the last save, the state must differ from the known state and match across two consecutive reads. Some plug-ins report changes on their own or return different bytes every time. Without these checks, opening the project could change it. Agent parameter edits skip the second read.
 - **Background loading.** Many plug-ins load sounds on their own threads without telling the host when they start or finish. They stay silent during loading. Some, such as Vapor Keys, can crash if they receive new settings then. The plug-in process monitors its CPU use and disk reads, excluding the audio thread. It treats 150 ms of continuous inactivity as completion. See `settling.rs`.
@@ -40,7 +42,7 @@ The plug-in process owns the editor window and has no Dock icon. Cmd-Q in the wi
 
   If the user already undid the insertion, Moss skips the save. Rendering waits for the save. For older projects with missing initial settings, Moss waits until the first render, export or parameter edit to save them. Opening the project alone leaves it unchanged.
 
-- **Plug-in windows** run in another process. The code accepts Space, ⇧Space, Return, comma, period, C, K, R, V, ⌘S and `⌘.` from these windows. Hidden mode simulates opening and closing windows by default. `scripts/ui-tests/au.txt` exercised the hidden DLSMusicDevice editor. Key forwarding from a real window remains untested.
+- **Plug-in windows** run in another process. The code accepts Space, ⇧Space, Return, comma, period, C, K, R, ⇧R, V, ⌘S and `⌘.` from these windows. Hidden mode simulates opening and closing windows by default. `scripts/ui-tests/au.txt` exercised the hidden DLSMusicDevice editor. Key forwarding from a real window remains untested.
 
 ## Plug-in processor lifecycle
 

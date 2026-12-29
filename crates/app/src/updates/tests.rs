@@ -207,6 +207,8 @@ impl Place {
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
         let place = Self(std::env::temp_dir().join(name), GitHub::start());
+        // An earlier process with the same number may have left one behind.
+        let _ = fs::remove_dir_all(&place.0);
         fs::create_dir_all(&place.0).unwrap();
         place.make_app("Applications/Moss.app", "0.0.1", "abc1234");
         place

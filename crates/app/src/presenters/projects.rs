@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use moss_project_model::{Editor, FolderError, Person, ProjectFolder, file_name, project_file};
+use moss_project_model::{
+    Editor, FolderError, FolderLock, Person, ProjectFolder, file_name, project_file,
+};
 use moss_project_session::{
     InterruptedRecording, Others, Session, SessionError, Setup, SharedCopy, Template,
 };
@@ -175,7 +177,7 @@ impl ProjectStore {
 
     /// Nobody can open the project before this is dropped. Fails if it is open, or not the one
     /// that had this id in the list.
-    fn keep_closed(path: &Path, id: Option<&str>) -> Result<fs::File, String> {
+    fn keep_closed(path: &Path, id: Option<&str>) -> Result<FolderLock, String> {
         let name = short(&name_of(path));
         if ProjectFolder::local_id_at(path).ok().as_deref() != id {
             return Err(t!(
