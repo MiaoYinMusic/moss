@@ -1405,6 +1405,11 @@ impl ActionRunner {
             "project" => self.overview(s, pointing, skip, told),
             "audio" => audio::files(s, &mut self.names(), skip, q.unused),
             "pointing" => self.overview(s, pointing, 0, told)["pointing"].take(),
+            "midi_activity" => {
+                let inputs = s.keyboards().inputs();
+                let used = inputs.iter().filter(|input| input.online && input.enabled);
+                json!({"messages": s.keyboards().messages(), "inputs": used.count()})
+            }
             "region" => match &q.regions {
                 Some(wanted) => self.read_regions(s, pointing, wanted, skip, q.hidden, told)?,
                 None => {

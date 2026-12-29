@@ -352,6 +352,11 @@ impl Session {
         (0..128).filter(move |key| held & (1 << key) != 0)
     }
 
+    /// The MIDI keyboards of this computer. They stay when the project closes.
+    pub fn keyboards(&self) -> &crate::Keyboards {
+        &self.core.keyboards
+    }
+
     /// Moves what MIDI keyboards play by semitones, for keys that go down from now on.
     /// Changes [`Preferences::keyboard_transpose`](crate::Preferences::keyboard_transpose),
     /// and is no step in the history.

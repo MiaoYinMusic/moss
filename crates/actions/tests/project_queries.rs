@@ -441,6 +441,39 @@ fn knobs_of_a_plug_in_that_is_not_installed_name_this_computer() {
 }
 
 #[test]
+fn midi_activity_counts_without_naming_notes() {
+    use moss_project_session::{MidiEvent, MidiMessage};
+
+    let (mut d, mut s) = start();
+    let query = json!({"kind":"midi_activity"});
+    let before = read(&mut d, &mut s, query.clone());
+    assert_eq!(
+        (&before["messages"], &before["inputs"]),
+        (&json!(0), &json!(0))
+    );
+    let (key, velocity) = (60, 100);
+    for message in [
+        MidiMessage::NoteOn { key, velocity },
+        MidiMessage::NoteOff { key, velocity },
+    ] {
+        s.keyboards.inject(MidiEvent {
+            source: 1,
+            host_time: 1,
+            channel: 0,
+            message,
+        });
+    }
+    let after = read(&mut d, &mut s, query);
+    assert_eq!(after["messages"], 2);
+    let fields: Vec<_> = after.as_object().unwrap().keys().collect();
+    assert_eq!(
+        fields,
+        ["messages", "inputs", "names_are_data"],
+        "no notes, no names"
+    );
+}
+
+#[test]
 fn a_strip_tells_which_plugins_take_and_send_notes() {
     let (mut d, mut s) = start();
     let track = s.project().tracks_in_order()[0].id;
