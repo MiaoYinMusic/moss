@@ -54,7 +54,7 @@ Automatic rendering lets a collaborator hear a plug-in they do not have. The tra
 
 Moss renders automatically only while the project is shared. In an unshared project it renders only on request. After the last edit, automatic rendering waits 1 second for a third-party instrument and the same owner’s effects immediately after it. Other segments wait 3 seconds. A manual request can skip this delay but still waits for saved settings and required files. The region closest to the playhead goes first.
 
-The owner of the plug-ins renders. While the owner is offline or [in another alternative](sharing.md#who-is-where), another computer with the same version of the plug-in does it for them.
+The owner of the plug-ins renders. While the owner is offline or [in another alternative](sharing.md#who-is-where), another computer with the same version of the plug-in does it for them. If an agent has built the plug-in, it has to be the same build.
 
 1. If a plug-in reports changed settings or its editor just closed, read its state again as for a crash recovery snapshot. Reuse the last state for note-only edits. Some plug-ins return different bytes on every save even when nothing changed.
 2. Hash the recipe. If the project already has a matching version, use its file and skip rendering. The next segment’s owner sees the new input and renders that segment.

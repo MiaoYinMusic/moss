@@ -457,7 +457,11 @@ fn write_people(out: &mut String, session: &Session, include_invite: bool) -> st
         let place = person.alternative.filter(|&it| it != ChangeId::MAIN);
         let place = place.map(|id| alternatives.iter().find(|it| it.id == id));
         let recording = [person.recording, person.also_recording].into_iter();
-        let recording = recording.filter_map(|track| session.project().track(track?));
+        let is_recording = recording.clone().any(|track| track.is_some());
+        // The same track can have another name there, or be missing here.
+        let is_here = (person.alternative).is_none_or(|it| it == session.editor().alternative());
+        let recording =
+            recording.filter_map(|track| session.project().track(track.filter(|_| is_here)?));
         let recording: Vec<_> = recording.map(|track| track.name.as_str()).collect();
         writeln!(
             out,
@@ -468,6 +472,7 @@ fn write_people(out: &mut String, session: &Session, include_invite: bool) -> st
             if person.is_playing { " playing" } else { "" },
             if person.is_following { " together" } else { "" },
             match recording.is_empty() {
+                true if is_recording => " recording".to_owned(),
                 true => String::new(),
                 false => format!(" recording {recording:?}"),
             },
