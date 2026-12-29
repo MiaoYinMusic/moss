@@ -8,12 +8,18 @@ pub mod midi_file;
 mod peaks;
 mod record_and_export;
 mod resample;
+#[cfg_attr(not(target_os = "macos"), path = "write_m4a_elsewhere.rs")]
+mod write_m4a;
 
 pub use decode_audio::{Sound, file_facts, preview_frames, preview_peaks, read_chunks};
 pub use file_store::{Hash, Store};
 pub use peaks::Peaks;
 pub use record_and_export::{Format, Recorder, write_wav};
 pub use resample::to_44100;
+pub use write_m4a::write_m4a;
+
+/// Whether [`write_m4a`] works here. The encoder belongs to macOS.
+pub const WRITES_M4A: bool = cfg!(target_os = "macos");
 
 use std::fmt;
 use std::fs::{self, File};

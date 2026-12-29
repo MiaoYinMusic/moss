@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::{MediaError, Peaks, Pending, check_rate};
 
-fn validate(samples: &[f32], channels: usize) -> Result<(), MediaError> {
+pub(crate) fn validate(samples: &[f32], channels: usize) -> Result<(), MediaError> {
     if channels == 0 || !samples.len().is_multiple_of(channels) {
         return Err(MediaError::Invalid(
             "Choose at least one channel and supply complete audio frames.",

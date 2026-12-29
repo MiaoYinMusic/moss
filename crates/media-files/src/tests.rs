@@ -286,6 +286,85 @@ fn sixteen_bits_are_written_with_an_even_noise() {
     }
 }
 
+/// Two tones and a little noise, for which an encoder needs its bits.
+fn music(frames: usize, rate: f64) -> Vec<f32> {
+    let mut seed = 1_u32;
+    let tone = |hz: f64, i: usize| (TAU * hz * i as f64 / rate).sin();
+    (0..frames)
+        .flat_map(|i| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let noise = 0.005 * f64::from(seed as i32) / f64::from(i32::MAX);
+            let [low, high] = [0.3 * tone(220.0, i), 0.1 * tone(3_100.0, i)];
+            [(low + high + noise) as f32, (low - high + noise) as f32]
+        })
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_m4a_file_has_the_length_the_place_and_the_level() {
+    let tmp = Temp::new();
+    let path = tmp.path("song.m4a");
+    for rate in [44_100.0, 48_000.0] {
+        // Not a whole number of packets, which have 1,024 frames.
+        let frames = 20 * rate as usize + 123;
+        let song = music(frames, rate);
+        write_m4a(&path, &song, rate, |_| true).unwrap();
+        let back = Sound::load(&path, rate, |_| true).unwrap().samples;
+        assert_eq!(back.len(), song.len(), "{rate} Hz");
+        let error_at = |shift: isize| {
+            let sum: f64 = (5_000..frames as isize - 5_000)
+                .step_by(7)
+                .map(|i| {
+                    let [old, new] = [i, i + shift].map(|i| 2 * i as usize);
+                    f64::from(back[new] - song[old]).powi(2)
+                })
+                .sum();
+            10.0 * (sum / (frames as f64 / 7.0)).log10()
+        };
+        let best = (-3..=3).min_by(|a, b| error_at(*a).total_cmp(&error_at(*b)));
+        assert_eq!(best, Some(0), "{rate} Hz");
+        assert!(error_at(0) < -45.0, "{rate} Hz: {:.1} dB", error_at(0));
+        let power = |sound: &[f32]| sound.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>();
+        let change = 10.0 * (power(&back) / power(&song)).log10();
+        assert!(change.abs() < 0.05, "{rate} Hz: {change:.3} dB");
+        let kbits = fs::metadata(&path).unwrap().len() as f64 * 8.0 / 1_000.0 / 20.0;
+        assert!(
+            (230.0..333.0).contains(&kbits),
+            "{rate} Hz: {kbits:.0} kbit/s"
+        );
+        assert_eq!(file_facts(&path).unwrap().sample_rate, rate);
+    }
+    let cancelled = write_m4a(&path, &music(96_000, RATE), RATE, |done| done < 0.5);
+    assert!(matches!(cancelled, Err(MediaError::Cancelled)));
+    // The song before is still there, and others may read it, as they may a WAV file.
+    assert!(load(&path).samples.len() > 2 * 96_000);
+    let other = tmp.path("song.wav");
+    write_wav(&other, &[0.0; 2], RATE, 2, Format::Pcm16).unwrap();
+    let rights = |path| fs::metadata(path).unwrap().permissions();
+    assert_eq!(rights(&path), rights(&other));
+    // Shorter than a packet.
+    for frames in [1, 1_000] {
+        write_m4a(&path, &music(frames, RATE), RATE, |_| true).unwrap();
+        assert_eq!(load(&path).samples.len(), 2 * frames);
+    }
+    let missing = tmp.path("missing/song.m4a");
+    assert!(write_m4a(&missing, &[0.0; 2], RATE, |_| true).is_err());
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn m4a_is_refused_where_it_cannot_be_written() {
+    let tmp = Temp::new();
+    let path = tmp.path("song.m4a");
+    let refused = write_m4a(&path, &music(100, RATE), RATE, |_| true).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "M4A files can only be written on a Mac."
+    );
+    assert!(!path.exists());
+}
+
 #[test]
 fn invalid_writes_keep_the_previous_file() {
     let tmp = Temp::new();

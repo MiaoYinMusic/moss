@@ -175,7 +175,7 @@ fn check(status: i32, fallback: &'static str) -> Result<(), MediaError> {
     Err(MediaError::Decode { reason, status })
 }
 
-fn pcm_format(rate: f64, channels: u32) -> AudioStreamBasicDescription {
+pub(crate) fn pcm_format(rate: f64, channels: u32) -> AudioStreamBasicDescription {
     AudioStreamBasicDescription {
         mSampleRate: rate,
         mFormatID: kAudioFormatLinearPCM,
