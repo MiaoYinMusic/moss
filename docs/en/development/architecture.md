@@ -124,7 +124,7 @@ application             App-wide profile, keyboard, plug-in list, start window, 
   The window redraws every display frame during playback. Otherwise it redraws only on changes, and for about 0.4 seconds while a light slides. The mixer, inspector, Piano Roll and right panel each cache their layout and skip layout work when unchanged.
 - **Commands** share one table in `commands/mod.rs` across menus, shortcuts, pop-up menus and keys forwarded by plug-in windows. GPUI key bindings repeat when held and can fire while typing, so Moss handles single-character shortcuts separately. Plug-in windows can trigger only a small subset of commands because plug-ins sometimes forward keys they already used.
 - **Messages** from `workspace.complain` and `Session` appear in a banner for a few seconds and remain in Messages on the right.
-- **Local settings** for each project include window layout, zoom, cycle range, Autopunch range and switch, and master volume. The profile stores audio devices, count-in, name, color, and favorite plug-ins with their groups. It defaults to `~/Library/Application Support/Moss`. Use `--profile` to run two independent copies on one Mac.
+- **Local settings** for each project include window layout, zoom, cycle range, Autopunch range and switch, and master volume. The profile stores audio devices, count-in, name, color, and favorite plug-ins with their groups. On a Mac it defaults to `~/Library/Application Support/Moss`, on Linux to `~/.local/share/Moss`. Use `--profile` to run two independent copies on one Mac.
 - **File dialogs** all go through `file_dialogs.rs` so scripts can choose files for the user. See [UI tests](ui-tests.md).
 - **Icons** are custom drawings in `ui-kit/src/icons.rs`.
 - **Colors** live in `ui-kit/src/theme.rs`.
@@ -207,7 +207,7 @@ Users must still be able to adjust flex markers, quantization and automation poi
 
 `main` branches to `moss mcp` before creating GPUI or starting audio. The helper handles MCP over standard input and output and tracks concurrent request IDs. `app/src/agents/wire.rs` defines local protocol v2. In the profile, `Agents/` has mode 0700 and `moss.sock` has mode 0600. Both ends check ownership, permissions and the peer’s effective user.
 
-Long paths use a thread-local working directory. Moss opens no network port for agents.
+For long paths, macOS uses a thread-local working directory and Linux `/proc/self/fd`. Moss opens no network port for agents.
 
 The profile stores the enable switch. Closing the project drops connections and revokes access. Clients supply their own names. Treat them only as labels. I/O threads pass requests to `Workspace` through bounded queues. After user approval, connections take turns. Each tick runs one request or retry for one connection.
 

@@ -96,7 +96,7 @@ The server forwards room state outside the document. The last command wins.
 { controller, play or stop, start beat, server time, BPM, cycle range, sequence number }
 ```
 
-- A local server allows 300 ms of lead time. A remote server allows twice the round-trip time plus 100 ms, with a minimum of 400 ms and a maximum of 2 seconds. Until the first measurement, Moss assumes a round trip of 400 ms. Each computer derives the playback position from server time and its own output latency.
+- A local server allows 300 ms of lead time. A remote server allows twice the round-trip time plus 100 ms, with a minimum of 400 ms and a maximum of 2 seconds. Until a ping has come back alone, Moss uses the time that an answer took while connecting. Each computer derives the playback position from server time and its own output latency.
 - Audio device clocks drift apart. If the error stays above 10 ms for more than 200 ms, Moss seeks immediately for errors over 250 ms. Otherwise it schedules the correction for the point where the cycle jumps back, or for the next bar line if there is none. After Stop, it corrects nothing until the room has answered the last command, also if you press Play again meanwhile.
 
 `PlaybackCommand` carries a start beat, server time and BPM. Recipients advance from that beat using **their own tempo map**. `bpm` gives the tempo at that beat. A mismatch means the two sides have yet to receive the same edit. Moss waits for sync and resends the command if necessary. Cycle playback wraps using the received range and locally elapsed seconds.
@@ -123,7 +123,7 @@ AudioInput ─► VoiceIn ─► Gate ─► Encoder ─► VoiceConnection::say
 
   On an international route with 16% loss and a 192 ms round trip, speech arrived 0.9 seconds late on average. The slowest 5% arrived 2.5 seconds late. Conversation was impossible [Measured].
 - **Drop old audio to keep delay down.** For each listener the server queues up to 100 ms per speaker. When full it drops the oldest packet. This neither disconnects the listener nor slows anyone else down.
-- **The system Opus codec** handles one packet every 20 ms at 48 kHz mono. It targets 32 kbit/s. Measurements showed about 36 kbit/s and less than 0.3 ms per packet to encode and decode combined [Measured]. The decoder conceals lost packets and fades out after several consecutive losses.
+- **The system Opus codec** handles one packet every 20 ms at 48 kHz mono. It targets 32 kbit/s. Measurements showed about 36 kbit/s and less than 0.3 ms per packet to encode and decode combined [Measured]. The decoder conceals lost packets and fades out after several consecutive losses. Only macOS has this codec so far, so there are no calls on Linux.
 - **Uploads and downloads yield to speech.** They slow down to one chunk at a time and return to full speed 2 seconds after speech ends. Otherwise data queued in routers adds 200–500 ms of voice delay [Measured].
 - **Wear headphones.** Otherwise collaborators hear their own echo and the song from your speakers. Moss avoids system echo cancellation because it ducks other sounds and can lower normal recordings on the same microphone by more than 25 dB [Source].
 - When listening on Bluetooth headphones, avoid their microphone. Opening it lowers music quality and volume [Source]. Choose another input in Settings. Moss does not switch automatically.

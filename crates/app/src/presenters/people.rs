@@ -648,8 +648,14 @@ pub(crate) fn in_a_call_through(
     anna.until("the invitation", |s| s.sharing().unsent == 0);
     let invite = anna.sharing().invite.clone().unwrap();
     ben.join(&invite);
+    // The call has a connection of its own, and can be faster than the project.
     until([&mut anna, &mut ben], "Ben sees Anna", |[_, ben]| {
-        ben.call().status == CallStatus::Ready && ben.call().callers.len() == 1
+        let callers = &ben.call().callers;
+        let is_there = |id| ben.people().iter().any(|p| p.id == id && p.is_online);
+        ben.call().status == CallStatus::Ready
+            && callers.len() == 1
+            && is_there(callers[0].person)
+            && ben.editor().name_of(callers[0].person) == "Anna"
     });
     [anna, ben]
 }

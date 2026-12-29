@@ -9,6 +9,7 @@ key alt-cmd-s
 wait-idle
 click "Instrument"
 type DLSMusicDevice
+wait-state 0 "looking for plug-ins" 120
 wait-for #plugin-choice "DLSMusicDevice" 30
 shot search.png
 key enter

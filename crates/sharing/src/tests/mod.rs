@@ -27,6 +27,8 @@ impl Temp {
             std::process::id(),
             N.fetch_add(1, Ordering::Relaxed)
         ));
+        // An earlier process with the same number may have left one behind.
+        let _ = fs::remove_dir_all(&path);
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -2579,7 +2581,7 @@ fn tls_records_that_arrive_back_to_back_are_read_in_order() {
     let mut received = Vec::new();
     let mut buffer = [0; 5000];
     while received.len() < sent.len() {
-        let n = wire::Input::read_until(connection.as_ref(), &mut buffer, until).unwrap();
+        let n = wire::Input::read_until(connection.as_ref(), &mut buffer, until, LIMIT).unwrap();
         assert!(n > 0, "closed after {} bytes", received.len());
         received.extend_from_slice(&buffer[..n]);
     }

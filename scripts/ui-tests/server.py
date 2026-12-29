@@ -203,7 +203,8 @@ def calls():
     """Both stay in the song. The microphones are tones, and nobody hears this."""
     print("5  Anna and Ben talk, and Ben turns Anna down")
     for player, other in ((anna, "Ben"), (ben, "Anna")):
-        player.until("call Ready microphone off")
+        # macOS alone decides how long it takes to name its codecs, on a busy Mac most of a minute.
+        player.until("call Ready microphone off", 120)
         player.until(f'caller "{other}" microphone off volume 0\n')
         player.do("microphone 440")
     anna.do("click #call-microphone")

@@ -1923,6 +1923,8 @@ mod tests {
         rig.close();
         drop(server);
         let _raised = moss_sharing::Server::start(&root, address).unwrap();
+        // Not the whole file, or it could be there before the first look.
+        relay.let_up(3 * moss_sharing::CHUNK_SIZE as u64 / 2);
         rig.open();
         rig.until("resumed", |s| {
             assert_ne!(s.sharing().uploads, Some(0));
@@ -1939,6 +1941,7 @@ mod tests {
                 .0
                 .contains("1 file")
         );
+        relay.let_up(u64::MAX);
         crate::presenters::support::until([&mut rig], "sent", |[s]| {
             leave_question(s, Leaving::Close).is_none()
         });

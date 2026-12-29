@@ -1,4 +1,4 @@
-//! Build the same two plugins exercised by the in-process tests as a bundle.
+//! Build the same three plugins exercised by the in-process tests as a bundle.
 #[allow(dead_code)]
 #[path = "../src/clap/abi.rs"]
 mod abi;

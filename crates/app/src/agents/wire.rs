@@ -282,7 +282,7 @@ pub fn connect(profile: &Path) -> io::Result<UnixStream> {
 
 pub struct Server {
     path: PathBuf,
-    _lock: File,
+    lock: File,
     listener: UnixListener,
     waiting: Vec<Peer>,
 }
@@ -292,6 +292,9 @@ impl Drop for Server {
         if check(&self.path, true).is_ok() {
             let _ = fs::remove_file(&self.path);
         }
+        // To close the file is not enough: a program that is just being started has copies of
+        // all open files, and with them the lock, until it runs.
+        let _ = self.lock.unlock();
     }
 }
 
@@ -316,7 +319,7 @@ impl Server {
         listener.set_nonblocking(true)?;
         Ok(Self {
             path,
-            _lock: lock,
+            lock,
             listener,
             waiting: vec![],
         })
@@ -464,6 +467,18 @@ mod tests {
         send_reply(&mut Vec::new(), &Reply::Answer(1, Ok(body))).unwrap();
         let mistakes = marks::mistakes().join("\n");
         assert!(mistakes.contains("Move Region"), "{mistakes}");
+    }
+
+    /// Such a program has a copy of the lock until it runs.
+    #[cfg(unix)]
+    #[test]
+    fn a_closed_folder_can_be_opened_while_a_program_starts() {
+        let folder = TempFolder::new("agent");
+        let server = Server::open(folder.path()).unwrap();
+        let _copy = server.lock.try_clone().unwrap();
+        drop(server);
+        let again = Server::open(folder.path());
+        assert_eq!(again.err().map(|error| error.to_string()), None);
     }
 
     #[cfg(unix)]

@@ -70,6 +70,10 @@ const FAREWELL: Duration = Duration::from_millis(500);
 /// How long a server has to take a new project.
 const CREATION: Duration = Duration::from_secs(10);
 
+/// The same for the server in this copy of Moss. It is there, but a busy disk can take long to
+/// confirm the new files.
+const CREATION_HERE: Duration = Duration::from_secs(30);
+
 /// How long a project that is to go to a server may wait for what the others have sent.
 const CATCHING_UP: Duration = Duration::from_secs(10);
 
@@ -871,7 +875,11 @@ impl Sharing {
     }
 
     pub fn begin_share(&mut self, core: &mut Core) -> Result<(), SessionError> {
-        self.begin_share_with_timeout(core, CREATION)
+        let timeout = match core.profile.chosen_server() {
+            Some(_) => CREATION,
+            None => CREATION_HERE,
+        };
+        self.begin_share_with_timeout(core, timeout)
     }
 
     fn begin_share_with_timeout(
