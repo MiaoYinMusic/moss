@@ -181,11 +181,40 @@ pub fn read(path: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Waits until what was written to this file is on the disk itself.
+#[cfg(test)]
+thread_local! {
+    /// The disk refuses this thread when it is asked for something the first, second ... time.
+    pub(crate) static REFUSED: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn ask() -> io::Result<()> {
+    match REFUSED.take() {
+        Some(1) => Err(io::Error::other("The disk is broken.")),
+        nth => {
+            REFUSED.set(nth.map(|nth| nth - 1));
+            Ok(())
+        }
+    }
+}
+
+/// Gives the disk all of this file. On a Mac, the disk can still have it only in a memory of its
+/// own, and [`sync_log`] of any file there empties that. So this is for many files with one of
+/// those at the end, which is a lot faster than to wait for each of them.
+pub(crate) fn hand_over(file: &File) -> io::Result<()> {
+    #[cfg(test)]
+    ask()?;
+    flush(file)
+}
+
+/// Waits until what was written to this file, and what was [handed over](hand_over) before, is on
+/// the disk itself.
 ///
 /// On a Mac, not every disk can be asked for that, such as a folder of another computer. Then
 /// this does what such a disk can do. It is no error of the disk.
 pub(crate) fn sync_log(file: &File) -> io::Result<()> {
+    #[cfg(test)]
+    ask()?;
     match file.sync_data() {
         Err(error) if cfg!(target_os = "macos") && error.kind() == io::ErrorKind::Unsupported => {
             flush(file)
@@ -230,7 +259,14 @@ pub fn sync_folder(path: &Path) -> io::Result<()> {
     if cfg!(windows) {
         return Ok(());
     }
-    File::open(path)?.sync_all()
+    sync_names(&File::open(path)?)
+}
+
+/// The same for a folder that is open.
+pub(crate) fn sync_names(folder: &File) -> io::Result<()> {
+    #[cfg(test)]
+    ask()?;
+    folder.sync_all()
 }
 
 /// Not every kind of disk can do this for a folder. That is no error of the disk.
@@ -293,13 +329,26 @@ pub fn write(path: &Path, bytes: impl AsRef<[u8]>) -> io::Result<()> {
 
 /// A regular scratch file may already be reserved by the importer.
 pub fn copy(from: &Path, to: &Path) -> io::Result<()> {
+    copy_and(from, to, |_| Ok(()))
+}
+
+/// The same, but the copy gets its name only after the disk was [given](hand_over) its contents.
+/// Later, a virus scanner on Windows could have the file open, and refuse that for a moment.
+pub(crate) fn copy_to_disk(from: &Path, to: &Path) -> io::Result<()> {
+    copy_and(from, to, hand_over)
+}
+
+fn copy_and(from: &Path, to: &Path, then: Then) -> io::Result<()> {
     if let Err(error) = check_file(to)
         && error.kind() != io::ErrorKind::NotFound
     {
         return Err(error);
     }
-    copy_via(open(from)?, temporary(to), to)
+    copy_via(open(from)?, temporary(to), to, then)
 }
+
+/// What is done with a copy before it gets its name.
+type Then = fn(&File) -> io::Result<()>;
 
 /// Copies those of these files that are there. Their names begin with their hash.
 pub(crate) fn copy_named(
@@ -393,18 +442,22 @@ fn exchange_names(a: &Path, b: &Path) -> io::Result<()> {
     }
 }
 
-fn copy_via(mut source: File, temp: PathBuf, to: &Path) -> io::Result<()> {
+fn copy_via(mut source: File, temp: PathBuf, to: &Path, then: Then) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     if clone_new(&source, &temp).is_ok() {
         use std::os::unix::fs::PermissionsExt;
         // A clone inherits the original permissions. Keep project copies private.
         let mode = fs::Permissions::from_mode(0o600);
-        let result = open(&temp).and_then(|file| file.set_permissions(mode));
+        let result = open(&temp).and_then(|file| {
+            file.set_permissions(mode)?;
+            then(&file)
+        });
         return finish(temp, to, result);
     }
     // Other volumes may not support cloning. Still never open an existing name.
     let mut file = create_new(&temp)?;
-    finish(temp, to, io::copy(&mut source, &mut file).map(|_| ()))
+    let written = io::copy(&mut source, &mut file).and_then(|_| then(&file));
+    finish(temp, to, written)
 }
 
 /// Clone the already opened source. Unlike fs::copy, this never falls back
@@ -518,7 +571,7 @@ fn copying_never_writes_through_a_link_at_the_temporary_name() {
     fs::write(&source, b"music").unwrap();
     fs::write(&target, b"unchanged").unwrap();
     if links::symlink(&target, &temp) {
-        assert!(copy_via(open(&source).unwrap(), temp.clone(), &dest).is_err());
+        assert!(copy_via(open(&source).unwrap(), temp.clone(), &dest, |_| Ok(())).is_err());
         assert_eq!(fs::read(&target).unwrap(), b"unchanged");
         // Windows may write the target of a link in another way.
         assert!(temp.is_symlink());

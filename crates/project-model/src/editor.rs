@@ -882,7 +882,7 @@ impl Editor {
         self.between_gestures().map_err(failed)?;
         let name = path.file_stem().and_then(|s| s.to_str());
         let names = match name {
-            Some(name) => self.names_elsewhere(name).map_err(failed)?,
+            Some(name) => self.titles(name).map_err(failed)?,
             None => Vec::new(),
         };
         let all = self.alternatives.with(&self.history.steps);
@@ -892,36 +892,26 @@ impl Editor {
             Some(folder) => folder.copy_to(path, changes, open)?,
             None => ProjectFolder::create(path, self.me)?.with_changes(changes, open)?,
         };
-        let original = self.folder.replace(folder);
-        let count = self.alternatives.count();
+        self.folder = Some(folder);
         let mut touched = Vec::new();
         for change in names {
             self.add(change, &mut touched);
         }
         self.show(touched, false);
-        // The title belongs to the copy. Cmd-Z should still undo the last edit.
-        if let Some(name) = name
-            && name != self.project.name()
-            && self.alternatives.check().is_ok()
-            && let Err(error) = self.edit(ChangeKind::Save, "Save As", |e| e.rename_project(name))
-        {
-            self.folder = original;
-            self.alternatives.forget_after(count);
-            return Err(failed(error));
-        }
         self.forget_numbers();
         self.has_left_server = false;
         Ok(())
     }
 
-    /// The same change as [`Self::save_as`] makes, for the alternatives that are not open. Also
-    /// for the open one if nobody can edit that.
-    fn names_elsewhere(&mut self, name: &str) -> Result<Vec<Change>, EditError> {
-        let is_locked = self.alternatives.check().is_err();
-        let others = self.alternatives.ids();
-        let others = others.filter(|id| is_locked || *id != self.alternatives.open);
-        let others: Vec<_> = others.collect();
-        let changes = others.into_iter().map(|made_in| {
+    /// What gives a copy its name in each alternative. These are no edits, because they have to be
+    /// in the copy before the disk is asked for it, and Cmd-Z should still undo the last edit.
+    fn titles(&mut self, name: &str) -> Result<Vec<Change>, EditError> {
+        // Nobody can read the name of one that is locked.
+        let has_it = self.alternatives.check().is_ok() && self.project.name() == name;
+        let all = self.alternatives.ids();
+        let all = all.filter(|id| !has_it || *id != self.alternatives.open);
+        let all: Vec<_> = all.collect();
+        let changes = all.into_iter().map(|made_in| {
             let mut change = self.new_change(ChangeKind::Save, "Save As")?;
             change.writes.push(Write {
                 object: ObjectId::PROJECT,

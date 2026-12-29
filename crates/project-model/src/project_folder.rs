@@ -113,7 +113,7 @@ impl Disk {
         }
         self.asked = until;
         for folder in &self.folders {
-            project_file::if_possible(folder.sync_all())?;
+            project_file::if_possible(project_file::sync_names(folder))?;
         }
         project_file::sync_log(&self.log)?;
         self.folders.clear();
@@ -597,7 +597,8 @@ impl ProjectFolder {
         }
     }
 
-    /// A new folder with the same files, these changes, and no invitation.
+    /// A new folder with the same files, these changes, and no invitation. The disk has confirmed
+    /// all of it, except for the window and the inputs, which a power cut may take.
     pub(crate) fn copy_to<'a>(
         &self,
         path: &Path,
@@ -609,7 +610,11 @@ impl ProjectFolder {
         let copied = copy_files(&self.files(), &copy.files())
             .and_then(|()| copy.update_local(change))
             .map_err(|error| FolderError::Io(path.to_owned(), error))
-            .and_then(|()| copy.with_changes(changes, open));
+            .and_then(|()| copy.with_changes(changes, open))
+            .and_then(|mut copy| match copy.flush() {
+                Ok(()) => Ok(copy),
+                Err(error) => Err(FolderError::Io(path.to_owned(), error)),
+            });
         if copied.is_err() {
             // Half a copy is of no use, and it would be in the way of the next
             // attempt. There was nothing here before.
@@ -903,6 +908,12 @@ impl ProjectFolder {
         disk.log = log;
     }
 
+    /// So much of the log is on the disk itself.
+    #[cfg(test)]
+    pub(crate) fn confirmed(&self) -> u64 {
+        lock_disk(&self.disk).confirmed
+    }
+
     /// Waits until everything is on the disk itself, so that it would survive a
     /// power cut. Every change survives a crash of Moss without this.
     pub fn flush(&mut self) -> io::Result<()> {
@@ -988,6 +999,7 @@ fn lock(path: &Path) -> Result<FolderLock, FolderError> {
     }
 }
 
+/// The disk gets all of them with their names, and has them after the next flush of a log there.
 fn copy_files(from: &Path, to: &Path) -> io::Result<()> {
     project_file::check_directory(from)?;
     for file in fs::read_dir(from)? {
@@ -1002,10 +1014,10 @@ fn copy_files(from: &Path, to: &Path) -> io::Result<()> {
             fs::create_dir(&to)?;
             copy_files(&file.path(), &to)?;
         } else {
-            project_file::copy(&file.path(), &to)?;
+            project_file::copy_to_disk(&file.path(), &to)?;
         }
     }
-    Ok(())
+    project_file::if_possible(project_file::sync_folder(to))
 }
 
 fn unused_name(path: &Path) -> PathBuf {
