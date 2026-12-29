@@ -30,6 +30,8 @@ pub struct FileDrag {
 pub struct File {
     path: PathBuf,
     pub name: String,
+    /// The frame with which its region will begin.
+    pub first: u64,
     pub data: Data,
 }
 
@@ -121,6 +123,7 @@ impl Timeline {
                 files: vec![File {
                     path: PathBuf::new(),
                     name: file.name.clone(),
+                    first: w.session().editor().first_frame(file.file),
                     data: Data::Audio(file.frames as usize, peaks),
                 }],
                 _alive: Arc::new(()),
@@ -150,6 +153,7 @@ impl Timeline {
                             .to_string_lossy()
                             .into_owned(),
                         path: path.clone(),
+                        first: 0,
                         data: Data::Waiting,
                     }
                 })
@@ -402,7 +406,8 @@ impl Timeline {
             let row = existing.take();
             let end = match file.data {
                 Data::Audio(frames, _) => {
-                    (!waiting_for_meter).then(|| audio + plan.tempo.imported_length(audio, frames))
+                    let played = file.first..frames as u64;
+                    (!waiting_for_meter).then(|| audio + plan.tempo.imported_length(audio, played))
                 }
                 Data::Waiting => None,
                 _ => continue,

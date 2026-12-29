@@ -3,6 +3,8 @@ use super::audio::drums;
 use super::takes::{finish_join, record_after_drums};
 use super::*;
 use gpui::{Focusable, InputEvent};
+use moss_media_files::{Format, Store, write_wav};
+use moss_project_model::{FileHash, NewTake, NewTakes, SAMPLE_RATE};
 
 impl Rig<'_> {
     fn list_state(&mut self) -> (usize, usize, Option<usize>) {
@@ -260,6 +262,80 @@ fn dragging_reuses_the_file_and_escape_cancels(cx: &mut TestAppContext) {
     assert!(r.cx.debug_bounds("file-0-uses-3").is_some());
     r.press("cmd-z", false);
     assert_eq!(r.project(|p| p.tracks_in_order().len()), 1);
+}
+
+#[gpui::test]
+fn a_recording_from_the_list_lands_where_its_preview_was(cx: &mut TestAppContext) {
+    const COUNT_IN: usize = 96_480;
+    const FRAMES: usize = COUNT_IN + 96_000;
+    let parts = support::Rig::without_project("added-again");
+    let mut session = Session::create(&parts.song(), parts.setup()).unwrap();
+    let path = parts.folder().join("Take.wav");
+    let sung: Vec<_> = (0..FRAMES)
+        .map(|frame| if frame < COUNT_IN { 0. } else { 0.25 })
+        .collect();
+    write_wav(&path, &sung, SAMPLE_RATE, 1, Format::Float32).unwrap();
+    let store = Store::open(parts.song().join("files")).unwrap();
+    let file = FileHash(store.put_file(&path).unwrap().0);
+    let new = NewTakes {
+        file,
+        frames: FRAMES as u64,
+        bpm: session.project().bpm(),
+        takes: vec![NewTake {
+            start: 0,
+            end: TICKS_PER_WHOLE,
+            frame: COUNT_IN as f64,
+        }],
+    };
+    let track = session.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+    let track = track.unwrap();
+    session
+        .edit(|e| {
+            let clips = e.record_takes(track, &new, "Voice")?;
+            e.delete_clips(&clips)
+        })
+        .unwrap();
+    session.close().unwrap();
+    let mut r = Rig::open(parts, cx);
+    r.press("f", false);
+    r.list_state();
+    let started = std::time::Instant::now();
+    while (r.cx).read(|cx| r.document.read(cx).session().read_frames(file).is_none()) {
+        assert!(started.elapsed() < support::LIMIT, "the file is not read");
+        std::thread::sleep(Duration::from_millis(2));
+        r.list_state();
+    }
+
+    r.click_widget("file-0");
+    let playhead = TICKS_PER_WHOLE + 777;
+    (r.document).update(r.cx, |w, _| w.session_mut().seek(playhead));
+    r.press("cmd-enter", false);
+    r.list_state();
+    let added = r.selected()[0];
+    let ends = |r: &mut Rig, clip| r.project(|p| p.clip(clip).map(|c| (c.start, c.end())));
+    let end = playhead + TICKS_PER_WHOLE;
+    assert_eq!(ends(&mut r, added), Some((playhead, end)));
+
+    let to = r.at(4 * TICKS_PER_WHOLE, 0);
+    let from = r.center("file-0");
+    r.drag_moves(from, to, Modifiers::default());
+    let preview = r.file_plan(|p| (p.regions[0].start, p.regions[0].end.unwrap()));
+    assert_eq!(preview, (4 * TICKS_PER_WHOLE, 5 * TICKS_PER_WHOLE));
+    r.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    r.list_state();
+    let dropped = r.selected()[0];
+    assert_ne!(dropped, added);
+    assert_eq!(ends(&mut r, dropped), Some(preview));
+
+    for clip in [added, dropped] {
+        let first = r.project(|p| {
+            let clip = p.clip(clip).unwrap();
+            let spans = p.audio_spans(clip.track);
+            let span = spans.iter().find(|span| span.start == clip.start);
+            span.unwrap().first_frame
+        });
+        assert_eq!(first, COUNT_IN as u64);
+    }
 }
 
 #[gpui::test]
@@ -845,7 +921,7 @@ fn the_list_grows_shorter_while_a_file_plays(cx: &mut TestAppContext) {
     play(&mut r);
     stacks::ben_edits(&mut r, |e| {
         let (file, frames) = (e.audio_files()[0].file, e.audio_files()[0].frames);
-        let place = e.free_place(frames, None, 0);
+        let place = e.free_place(file, frames, None, 0);
         e.add_audio_file(file, frames, place).unwrap();
     });
     assert_eq!(r.list_state(), (2, 1, None));

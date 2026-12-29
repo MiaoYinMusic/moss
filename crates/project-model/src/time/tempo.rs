@@ -1,5 +1,6 @@
 //! Musical time in samples. Only preparing a map walks its changes.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use crate::{Bpm, MAX_TIME, SAMPLE_RATE, TICKS_PER_QUARTER, Ticks};
@@ -38,28 +39,26 @@ impl From<Bpm> for TempoMap {
     }
 }
 
-fn recording_end(start: f64, frames: u64, bpm: Bpm) -> f64 {
-    start + frames as f64 / bpm.samples_per_tick(SAMPLE_RATE)
-}
-
 impl TempoMap {
     /// The tick on which a recording ends on its own clock.
     pub fn recording_end(&self, frames: u64, beat_zero: i64) -> f64 {
         let zero = beat_zero as f64;
         match self.constant() {
-            Some(bpm) => recording_end(self.tick_at(-zero), frames, bpm),
+            Some(bpm) => self.tick_at(-zero) + frames as f64 / bpm.samples_per_tick(SAMPLE_RATE),
             None => self.tick_at(frames as f64 - zero),
         }
     }
 
     /// Import first rounds down on the recording clock, then places that
     /// source edge on the project clock, including any changes of tempo.
-    pub fn imported_length(&self, at: Ticks, frames: usize) -> Ticks {
-        let bpm = self.bpm_at(at as f64);
-        let end = recording_end(0., frames as u64, bpm);
+    /// `played` are the frames of the file from the start of the region on.
+    pub fn imported_length(&self, at: Ticks, played: Range<u64>) -> Ticks {
+        let source: Self = self.bpm_at(at as f64).into();
+        // Exactly as the region reckons it, or they could differ by a tick.
+        let end = source.recording_end(played.end, played.start as i64);
         let time = ClipTime {
             song: self.clone(),
-            source: bpm.into(),
+            source,
             ..Default::default()
         };
         time.edge(at, 0, (end as Ticks).clamp(1, MAX_TIME))
