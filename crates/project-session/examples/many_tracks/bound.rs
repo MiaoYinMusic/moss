@@ -249,6 +249,8 @@ fn every_beat_starts_and_ends_one_chord() {
                 .map(|note| (start + note.offset as usize, note.kind)),
         );
     }
+    // The last block reaches beyond the two beats.
+    events.retain(|(at, _)| *at < 2 * FRAMES_PER_BEAT);
     let on = events
         .iter()
         .filter(|(_, kind)| matches!(kind, NoteKind::On { .. }));
