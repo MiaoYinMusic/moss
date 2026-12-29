@@ -276,6 +276,8 @@ Moss 用 Rust 编写，界面用 GPUI。每个插件实例都在独立的进程�
 | `moss-time-stretch` | 变速不变调，Flex 标记，找瞬变，音高分析和校音 |
 | `moss-effects` | 自带的 EQ、压缩、噪声门、混响、延迟、限制器和增益 |
 | `moss-instruments` | 自带的 Synth、Drums 和 Sampler |
+| `moss-sound-kit` | 自带乐器和效果器共用的参数、包络和滤音器 |
+| `moss-ui-kit` | 窗口的控件、图标、绘图工具和界面语言 |
 | `moss-actions` | 智能体能做的操作，和窗口用同一套功能 |
 | `moss-sharing` | 共享服务器和到它的连接：项目修改、文件、在线状态、一起播放和通话 |
 | `moss-sharing-network` | 让 Moss 和共享服务器直接连接 |
@@ -313,7 +315,7 @@ MOSS_TEST_HIDDEN_EDITOR=1 cargo test -p moss-plugin-host
 
 </details>
 
-修改文档时请同时更新中英文。运行 `scripts/test-all.sh docs`，检查两种语言的文件和结构、链接和锚点、英文正文、操作清单和代码里的文档路径。
+修改文档时请同时更新中英文。运行 `scripts/test-all.sh docs`，检查两种语言的文件和结构、链接和锚点、英文正文、操作清单和代码里的文档路径，也检查窗口里的文字和它们的中文翻译。
 
 <details>
 <summary>更新许可声明和发布版本</summary>

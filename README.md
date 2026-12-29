@@ -76,7 +76,7 @@ target/release/moss
 
 ### Language
 
-Moss speaks English and Simplified Chinese. It follows your computer: if the first of its preferred languages is Chinese, simplified or traditional, Moss starts in Simplified Chinese, otherwise in English. To choose for yourself, open **Settings → General**, pick a language under **Language** and click **Restart**. If there is no such button, your choice counts from the next start.
+Moss speaks English and Simplified Chinese. It follows your computer: if the first of its preferred languages is Chinese, simplified or traditional, Moss starts in Simplified Chinese, otherwise in English. To choose for yourself, open **Settings → General**, pick a language under **Language** and click **Restart**. If there is no such button, your choice counts from the next start. **If your window is in Chinese,** press `⌘,` to open the settings, choose **English** under **Language** in the first tab and click the button beside it.
 
 Some texts are English in both languages:
 
@@ -276,6 +276,8 @@ Moss is written in Rust with GPUI. Each plug-in instance runs in its own process
 | `moss-time-stretch` | Time stretching without changing pitch, flex markers, transient detection, pitch analysis and tuning |
 | `moss-effects` | The built-in EQ, compressor, gate, reverb, delay, limiter and gain |
 | `moss-instruments` | The built-in Synth, Drums and Sampler |
+| `moss-sound-kit` | Parameters, envelopes and filter that built-in instruments and effects share |
+| `moss-ui-kit` | Controls, icons and drawing tools of the window, and its languages |
 | `moss-actions` | Agent actions that use the same editing operations as the UI |
 | `moss-sharing` | Server and client for project edits, files, presence, shared playback and calls |
 | `moss-sharing-network` | Direct connections between Moss and a sharing server |
@@ -313,7 +315,7 @@ The [UI test guide](docs/en/development/ui-tests.md) explains how to write a sce
 
 </details>
 
-Update both languages together. Run `scripts/test-all.sh docs` to check paired files and structure, links and anchors, English text, action names and document paths in code.
+Update both languages together. Run `scripts/test-all.sh docs` to check paired files and structure, links and anchors, English text, action names and document paths in code. It also checks the texts of the window and their Chinese translations.
 
 <details>
 <summary>Update notices and publish a release</summary>
