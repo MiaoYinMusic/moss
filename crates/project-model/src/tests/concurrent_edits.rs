@@ -3,7 +3,7 @@
 //! Most rows that are not tested here are tested in `conflicts.rs`.
 
 use super::*;
-use crate::{Agent, ClipTarget, EditError, TimeSignature, UndoScope};
+use crate::{Agent, BuiltIn, ClipTarget, EditError, TimeSignature, UndoScope};
 
 /// Anna has a region on a track of her own, and Ben has seen it.
 fn band() -> (Band, TrackId, ClipId) {
@@ -154,6 +154,38 @@ fn both_choose_an_instrument_for_the_same_track() {
     let slots = band.editors[0].project().slots(track);
     assert_eq!(slots.len(), 1);
     assert_eq!(slots[0].device.name(), "Korg");
+}
+
+/// Two presets at the same moment. A mixture of both is a sound that nobody has chosen.
+#[test]
+fn both_set_the_same_knobs_and_one_has_all_of_them() {
+    for later in [0, 1] {
+        let mut band = Band::new(2);
+        let track = band.editors[0].audio_track();
+        let device = Device::BuiltIn(BuiltIn {
+            effect: 3,
+            name: "Reverb".to_owned(),
+        });
+        let slot = band.editors[0].add_slot(track, device, None, None).unwrap();
+        // Each keeps a value that is there already.
+        band.editors[0]
+            .set_knobs(slot, &[(1, Some(50.)), (2, Some(3.))])
+            .unwrap();
+        band.sync_all();
+        let wanted = [
+            [(0, Some(1.)), (1, Some(50.)), (2, Some(9.))],
+            [(0, Some(2.)), (1, Some(75.)), (2, Some(3.))],
+        ];
+        for who in [1 - later, later] {
+            band.editors[who].set_knobs(slot, &wanted[who]).unwrap();
+        }
+        band.sync_all();
+        let of = |i: usize| band.editors[i].project().slot(slot).unwrap().knobs.clone();
+        assert_eq!(of(0), of(1));
+        let found = of(0).into_iter().map(|(id, value)| (id, Some(value)));
+        let found: Vec<_> = found.collect();
+        assert!(wanted.iter().any(|it| found == it), "{found:?}");
+    }
 }
 
 #[test]

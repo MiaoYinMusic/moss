@@ -1,0 +1,298 @@
+//! Spaces for a purpose. Wet is set by measurement with the music of `tests/music.rs`.
+
+use super::knob;
+use crate::Preset;
+
+// The ids are the places in the table.
+const TYPE: u16 = knob::TYPE as u16;
+const SIZE: u16 = knob::SIZE as u16;
+const DECAY: u16 = knob::DECAY as u16;
+const PRE_DELAY: u16 = knob::PRE_DELAY as u16;
+const DAMPING: u16 = knob::DAMPING as u16;
+const LOW_CUT: u16 = knob::LOW_CUT as u16;
+const HIGH_CUT: u16 = knob::HIGH_CUT as u16;
+const MODULATION: u16 = knob::MODULATION as u16;
+const DIFFUSION: u16 = knob::DIFFUSION as u16;
+const WIDTH: u16 = knob::WIDTH as u16;
+const WET: u16 = knob::WET as u16;
+const DISTANCE: u16 = knob::DISTANCE as u16;
+const LOW_DECAY: u16 = knob::LOW_DECAY as u16;
+const SYNC: u16 = knob::SYNC as u16;
+const NOTE: u16 = knob::NOTE as u16;
+const DUCKING: u16 = knob::DUCKING as u16;
+const DUCKING_RELEASE: u16 = knob::DUCKING_RELEASE as u16;
+const SHIMMER: u16 = knob::SHIMMER as u16;
+
+const ROOM: f64 = 0.;
+const HALL: f64 = 1.;
+const PLATE: f64 = 2.;
+const CHAMBER: f64 = 3.;
+const BLOOM: f64 = 4.;
+const FOIL: f64 = 5.;
+
+pub const PRESETS: &[Preset] = &[
+    Preset {
+        name: "Vocal Plate",
+        purpose: "Lead voice in a dense mix",
+        knobs: &[
+            (TYPE, PLATE),
+            (DECAY, 1.8),
+            (PRE_DELAY, 40.),
+            (DISTANCE, 70.),
+            (DAMPING, 45.),
+            (LOW_DECAY, 80.),
+            (LOW_CUT, 200.),
+            (HIGH_CUT, 8000.),
+            (DUCKING, 6.),
+            (WET, 18.),
+        ],
+    },
+    Preset {
+        name: "Vocal Hall",
+        purpose: "Ballads. Steps back while somebody sings",
+        knobs: &[
+            (TYPE, HALL),
+            (DECAY, 2.6),
+            (PRE_DELAY, 60.),
+            (DISTANCE, 70.),
+            (DAMPING, 50.),
+            (LOW_DECAY, 70.),
+            (LOW_CUT, 250.),
+            (HIGH_CUT, 7000.),
+            (DUCKING, 9.),
+            (DUCKING_RELEASE, 400.),
+            (WET, 20.),
+        ],
+    },
+    Preset {
+        name: "Vocal Chamber",
+        purpose: "Voice close to the listener",
+        knobs: &[
+            (TYPE, CHAMBER),
+            (SIZE, 80.),
+            (DECAY, 1.1),
+            (PRE_DELAY, 20.),
+            (DISTANCE, 45.),
+            (LOW_DECAY, 80.),
+            (LOW_CUT, 200.),
+            (HIGH_CUT, 9000.),
+            (WET, 18.),
+        ],
+    },
+    Preset {
+        name: "Choir",
+        purpose: "Many voices in a concert hall",
+        knobs: &[
+            (TYPE, HALL),
+            (SIZE, 120.),
+            (DECAY, 3.2),
+            (PRE_DELAY, 30.),
+            (DISTANCE, 80.),
+            (DAMPING, 50.),
+            (HIGH_CUT, 8000.),
+            (WET, 28.),
+        ],
+    },
+    Preset {
+        name: "Drum Room",
+        purpose: "Whole kit in a live room",
+        knobs: &[
+            (TYPE, ROOM),
+            (SIZE, 110.),
+            (DECAY, 0.6),
+            (PRE_DELAY, 0.),
+            (DISTANCE, 35.),
+            (DAMPING, 30.),
+            (LOW_DECAY, 90.),
+            (LOW_CUT, 80.),
+            (HIGH_CUT, 12000.),
+            (DIFFUSION, 100.),
+            (WET, 22.),
+        ],
+    },
+    Preset {
+        name: "Drum Ambience",
+        purpose: "Air around dry drums, no tail",
+        knobs: &[
+            (TYPE, ROOM),
+            (SIZE, 60.),
+            (DECAY, 0.3),
+            (PRE_DELAY, 0.),
+            (DISTANCE, 15.),
+            (DAMPING, 30.),
+            (LOW_CUT, 150.),
+            (HIGH_CUT, 12000.),
+            (DIFFUSION, 100.),
+            (WET, 25.),
+        ],
+    },
+    Preset {
+        name: "Snare Plate",
+        purpose: "Bright tail on the snare",
+        knobs: &[
+            (TYPE, PLATE),
+            (DECAY, 1.3),
+            (PRE_DELAY, 10.),
+            (DAMPING, 20.),
+            (LOW_DECAY, 70.),
+            (LOW_CUT, 250.),
+            (HIGH_CUT, 12000.),
+            (DIFFUSION, 100.),
+            (WET, 20.),
+        ],
+    },
+    Preset {
+        name: "Percussion",
+        purpose: "Congas, shakers and claps",
+        knobs: &[
+            (TYPE, CHAMBER),
+            (DECAY, 1.6),
+            (PRE_DELAY, 15.),
+            (DISTANCE, 55.),
+            (LOW_DECAY, 60.),
+            (LOW_CUT, 250.),
+            (HIGH_CUT, 10000.),
+            (DIFFUSION, 100.),
+            (WET, 18.),
+        ],
+    },
+    Preset {
+        name: "Bass Room",
+        purpose: "A little space, low notes stay dry",
+        knobs: &[
+            (TYPE, ROOM),
+            (SIZE, 70.),
+            (DECAY, 0.4),
+            (PRE_DELAY, 0.),
+            (DISTANCE, 30.),
+            (DAMPING, 60.),
+            (LOW_DECAY, 50.),
+            (LOW_CUT, 250.),
+            (HIGH_CUT, 5000.),
+            (WIDTH, 60.),
+            (WET, 12.),
+        ],
+    },
+    Preset {
+        name: "Piano Hall",
+        purpose: "Piano alone. Long notes stay in tune",
+        knobs: &[
+            (TYPE, HALL),
+            (SIZE, 90.),
+            (DECAY, 2.2),
+            (PRE_DELAY, 20.),
+            (DAMPING, 45.),
+            (HIGH_CUT, 9000.),
+            (MODULATION, 0.),
+            (WET, 20.),
+        ],
+    },
+    Preset {
+        name: "Acoustic Guitar",
+        purpose: "Strummed or picked, without boom",
+        knobs: &[
+            (TYPE, CHAMBER),
+            (DECAY, 1.4),
+            (PRE_DELAY, 25.),
+            (DISTANCE, 55.),
+            (LOW_DECAY, 90.),
+            (LOW_CUT, 180.),
+            (HIGH_CUT, 9000.),
+            (WET, 18.),
+        ],
+    },
+    Preset {
+        name: "Guitar Solo",
+        purpose: "Lead guitar. The tail follows a 1/16 later",
+        knobs: &[
+            (TYPE, FOIL),
+            (SIZE, 110.),
+            (DECAY, 2.4),
+            (SYNC, 1.),
+            (NOTE, 7.),
+            (DISTANCE, 75.),
+            (LOW_DECAY, 70.),
+            (LOW_CUT, 250.),
+            (HIGH_CUT, 6000.),
+            (DUCKING, 8.),
+            (WET, 22.),
+        ],
+    },
+    Preset {
+        name: "Strings",
+        purpose: "Orchestra heard from the seats",
+        knobs: &[
+            (TYPE, HALL),
+            (SIZE, 140.),
+            (DECAY, 2.8),
+            (PRE_DELAY, 25.),
+            (DISTANCE, 85.),
+            (DAMPING, 50.),
+            (LOW_DECAY, 110.),
+            (LOW_CUT, 100.),
+            (HIGH_CUT, 8000.),
+            (WET, 28.),
+        ],
+    },
+    Preset {
+        name: "Synth Pad",
+        purpose: "Pads that grow into a cloud",
+        knobs: &[
+            (TYPE, BLOOM),
+            (DECAY, 6.),
+            (PRE_DELAY, 0.),
+            (DISTANCE, 80.),
+            (LOW_DECAY, 90.),
+            (LOW_CUT, 180.),
+            (HIGH_CUT, 9000.),
+            (WET, 32.),
+        ],
+    },
+    Preset {
+        name: "Shimmer Pad",
+        purpose: "A tail that climbs in octaves",
+        knobs: &[
+            (TYPE, BLOOM),
+            (DECAY, 11.),
+            (PRE_DELAY, 0.),
+            (DISTANCE, 80.),
+            (LOW_DECAY, 90.),
+            (LOW_CUT, 180.),
+            (HIGH_CUT, 9000.),
+            (SHIMMER, 45.),
+            (WET, 30.),
+        ],
+    },
+    Preset {
+        name: "Cathedral",
+        purpose: "Slow notes in a huge building",
+        knobs: &[
+            (TYPE, HALL),
+            (SIZE, 175.),
+            (DECAY, 8.),
+            (PRE_DELAY, 40.),
+            (DISTANCE, 90.),
+            (DAMPING, 55.),
+            (LOW_DECAY, 120.),
+            (HIGH_CUT, 7000.),
+            (WIDTH, 130.),
+            (WET, 28.),
+        ],
+    },
+    Preset {
+        name: "Mix Room",
+        purpose: "Whole mix or a bus: one room for all",
+        knobs: &[
+            (TYPE, CHAMBER),
+            (SIZE, 70.),
+            (DECAY, 0.5),
+            (PRE_DELAY, 0.),
+            (DISTANCE, 40.),
+            (DAMPING, 45.),
+            (LOW_DECAY, 60.),
+            (LOW_CUT, 300.),
+            (HIGH_CUT, 9000.),
+            (WET, 8.),
+        ],
+    },
+];

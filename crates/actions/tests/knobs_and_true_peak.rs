@@ -173,6 +173,42 @@ fn a_preset_says_more_than_its_knobs() {
 }
 
 #[test]
+fn a_reverb_is_loaded_by_its_purpose() {
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
+    // Before one is inserted.
+    let read = json!({"kind":"presets","slot":"Reverb"});
+    let presets = d.read(&mut s, &Pointing::default(), read).unwrap();
+    let names = presets["items"].as_array().unwrap();
+    assert!(names.contains(&json!("Vocal Hall")));
+    for name in names {
+        let purpose = &presets["purposes"][name.as_str().unwrap()];
+        assert!(!purpose.as_str().unwrap().is_empty(), "{name}");
+    }
+    act(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"add_track","kind":"audio","name":"Voice","as":"voice"},
+            {"do":"add_track","kind":"bus","name":"Space","as":"space"},
+            {"do":"add_send","track":"voice","to":"space"},
+            {"do":"add_effect","track":"voice","effect":"Reverb","preset":"vocal hall","knobs":{"Decay":"3 s"}},
+            {"do":"add_effect","track":"space","effect":"Reverb","preset":"Cathedral"}
+        ]),
+    );
+    let mut one = |track: &str| {
+        let q = json!({"track":track});
+        knobs(&mut d, &mut s, q)["items"][0].clone()
+    };
+    let voice = one("Voice");
+    assert_eq!(voice["preset"], "Vocal Hall");
+    assert_eq!(voice["knobs"].as_object().unwrap().len(), 1, "{voice}");
+    let space = one("Space");
+    assert_eq!(space["preset"], "Cathedral");
+    let turned: Vec<_> = space["knobs"].as_object().unwrap().keys().collect();
+    assert_eq!(turned, ["Dry", "Wet"], "a bus gives only the wet sound");
+}
+
+#[test]
 fn a_knob_with_a_curve_is_named_without_a_value() {
     let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
     act(

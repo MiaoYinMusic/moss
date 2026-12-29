@@ -3,7 +3,8 @@
 
 use std::collections::BTreeSet;
 
-use moss_project_model::{Automated, MidiEffect, Slot, SlotId};
+use moss_effects::Effect;
+use moss_project_model::{Automated, Device, MidiEffect, Slot, SlotId};
 use moss_project_session::{Instrument, Session, SlotStatus};
 use serde_json::{Map, Value, json};
 
@@ -173,9 +174,12 @@ fn preset(slot: &Slot, index: usize) -> Vec<(u16, f64)> {
             .filter_map(|(id, v)| Some((id, v?)))
             .collect();
     }
-    match slot.device {
-        moss_project_model::Device::Instrument { number, .. } => Instrument::from_number(number)
+    match &slot.device {
+        Device::Instrument { number, .. } => Instrument::from_number(*number)
             .and_then(|i| i.preset(index))
+            .unwrap_or_default(),
+        Device::BuiltIn(built_in) => Effect::from_number(built_in.effect)
+            .and_then(|effect| effect.preset(index))
             .unwrap_or_default(),
         _ => Vec::new(),
     }

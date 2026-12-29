@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::actions::{
-    effects::{built_in, info, param_name, presets, somebody_elses, title},
+    effects::{built_in, info, param_name, presets, purposes, somebody_elses, title},
     groups, pitch as tuning,
     sampler::recording_id,
 };
@@ -1509,7 +1509,7 @@ impl ActionRunner {
                     && let Some(device) = q.slot.as_deref().and_then(|v| built_in(v.trim()))
                 {
                     return Ok(if q.kind == "presets" {
-                        page(skip, presets(&device).into_iter().map(Value::from))
+                        preset_names(&device, skip)
                     } else {
                         defaults(&device, skip)
                     });
@@ -1526,7 +1526,7 @@ impl ActionRunner {
                     .slot(id)
                     .ok_or_else(|| Problem::new("Read strip and choose a current slot."))?;
                 match q.kind.as_str() {
-                    "presets" => page(skip, presets(&slot.device).into_iter().map(Value::from)),
+                    "presets" => preset_names(&slot.device, skip),
                     "zones" => {
                         if s.instrument(id) != Some(moss_project_session::Instrument::Sampler) {
                             return Err(Problem::new("Choose a Sampler slot."));
@@ -1762,6 +1762,15 @@ fn knob_notes(device: &moss_project_model::Device, result: &mut Value) {
             "8× true-peak detection reserves 0.175 dB below Ceiling. Meter peaks can also trigger limiting."
         );
     }
+}
+
+fn preset_names(device: &moss_project_model::Device, skip: usize) -> Value {
+    let mut result = page(skip, presets(device).into_iter().map(Value::from));
+    let purposes = purposes(device);
+    if !purposes.is_null() {
+        result["purposes"] = purposes;
+    }
+    result
 }
 
 fn defaults(device: &moss_project_model::Device, skip: usize) -> Value {

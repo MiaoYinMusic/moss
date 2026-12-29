@@ -39,10 +39,14 @@ impl Rig<'_> {
     }
 
     fn open_delay(&mut self) -> moss_project_model::SlotId {
+        self.open_effect(Effect::Delay)
+    }
+
+    fn open_effect(&mut self, effect: Effect) -> moss_project_model::SlotId {
         let slot = self.document.update(self.cx, |w, cx| {
             w.with_session(cx, |s| {
                 let track = TrackId::from_raw(2);
-                s.insert_effect(track, Effect::Delay, None).unwrap()
+                s.insert_effect(track, effect, None).unwrap()
             })
         });
         self.shell.update(self.cx, |s, cx| {
@@ -258,6 +262,28 @@ fn the_presets_of_an_instrument_keep_the_keys_from_the_song(cx: &mut TestAppCont
     r.frames();
     assert!(!r.is_shown("preset-1"));
     assert_ne!(values(&mut r), before);
+}
+
+#[gpui::test]
+fn the_presets_of_a_reverb_fit_into_its_panel_and_load(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let slot = r.open_effect(Effect::Reverb);
+    r.keeps_keys("preset-1", |r| r.click_widget("instrument-presets"));
+    r.click_widget("instrument-presets");
+    let last = Effect::Reverb.presets().len() - 1;
+    let name = format!("preset-{last}").leak();
+    let menu = r.cx.debug_bounds(name).unwrap();
+    // The last row of knobs ends 13 below the lowest one.
+    let mix = r.cx.debug_bounds("knob-11").unwrap();
+    assert!(
+        menu.bottom() < mix.bottom() + gpui::px(40.),
+        "{menu:?} {mix:?}"
+    );
+    r.press_all(&["down", "down", "enter"]);
+    r.frames();
+    assert!(!r.is_shown("preset-1"));
+    let knobs = r.project(|p| p.slot(slot).unwrap().knobs.clone());
+    assert!(knobs.into_iter().eq(Effect::Reverb.preset(1).unwrap()));
 }
 
 #[gpui::test]

@@ -144,20 +144,28 @@ impl Session {
         slot: SlotId,
         index: usize,
     ) -> Result<(), EditError> {
-        let device = &editor
-            .project()
-            .slot(slot)
-            .ok_or(EditError::NoSuchSlot(slot))?
-            .device;
+        let found = editor.project().slot(slot);
+        let Slot { device, track, .. } = found.ok_or(EditError::NoSuchSlot(slot))?;
         if device.midi_effect().is_some() {
             return editor.load_midi_preset(slot, index);
         }
-        let patch =
-            instrument_of(device)
-                .and_then(|i| i.preset(index))
-                .ok_or(EditError::WrongKind(
-                    "choose a preset of a built-in instrument",
-                ))?;
+        let none = EditError::OutOfRange("choose a preset in the list");
+        if let Some(effect) = device.built_in().and_then(effect_of) {
+            // A bus that only gets sends still gives nothing but the sound of the effect.
+            let mut knobs = effect.preset(index).ok_or(none)?;
+            for (id, value) in fitting(editor.project(), *track, effect) {
+                let knob = knobs.iter_mut().find(|knob| knob.0 == id);
+                if let (Some(knob), Some(value)) = (knob, value) {
+                    knob.1 = value;
+                }
+            }
+            let knobs: Vec<_> = knobs.into_iter().map(|(id, v)| (id, Some(v))).collect();
+            return editor.group("Load Preset", |e| e.set_knobs(slot, &knobs));
+        }
+        let instrument = instrument_of(device).ok_or(EditError::WrongKind(
+            "choose an instrument or an effect of Moss",
+        ))?;
+        let patch = instrument.preset(index).ok_or(none)?;
         let knobs: Vec<_> = patch.into_iter().map(|(id, v)| (id, Some(v))).collect();
         editor.group("Load Instrument Preset", |e| e.turn_knobs(slot, &knobs))
     }

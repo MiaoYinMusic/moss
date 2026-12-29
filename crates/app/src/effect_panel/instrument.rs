@@ -91,7 +91,7 @@ impl Panel {
         match self.data.effect {
             Face::Instrument(i) => i.presets(),
             Face::Midi(fx) => fx.presets(),
-            _ => Vec::new(),
+            Face::Fx(effect) => effect.presets().iter().map(|it| it.name).collect(),
         }
     }
 
@@ -137,12 +137,18 @@ impl Panel {
             return None;
         }
 
+        const TOP: f32 = 32.;
+        const FRAME: f32 = 10.;
+        let panel = dimensions(self.data.effect);
+        // All of them fit into the panel, because the smallest window has no more room.
+        let height = f32::from(panel.height) - TOP - FRAME - 4.;
+        let height = (height / names.len() as f32).min(26.);
         Some(
             area(
-                f32::from(dimensions(self.data.effect).width) - 229.,
-                32.,
+                f32::from(panel.width) - 229.,
+                TOP,
                 194.,
-                10. + 26. * names.len() as f32,
+                FRAME + height * names.len() as f32,
             )
             .bg(theme::panel())
             .rounded(px(6.))
@@ -156,7 +162,7 @@ impl Panel {
                 let name = preset_name(name);
                 let row = widgets::findable(div().relative(), format!("preset-{i}"), name)
                     .w_full()
-                    .h(px(26.))
+                    .h(px(height))
                     .pl(px(10.))
                     .flex()
                     .items_center()

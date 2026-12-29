@@ -335,7 +335,7 @@ pub(super) fn apply(
             .position(|n| n.eq_ignore_ascii_case(name.trim()))
             .ok_or_else(|| {
                 if list.is_empty() {
-                    Problem::new("Choose a built-in instrument, Arpeggiator or Chord for presets.")
+                    Problem::new("This device has no presets. Leave preset out and give knobs.")
                 } else {
                     Problem::new(format!("Choose a preset from {}", list.join(", ")))
                 }
@@ -808,8 +808,23 @@ pub(crate) fn presets(device: &Device) -> Vec<&'static str> {
             .map(Instrument::presets)
             .unwrap_or_default(),
         Device::MidiFx(fx) => fx.presets(),
+        Device::BuiltIn(built_in) => Effect::from_number(built_in.effect)
+            .map(|effect| effect.presets().iter().map(|preset| preset.name).collect())
+            .unwrap_or_default(),
         _ => vec![],
     }
+}
+
+/// What the presets are good for, by name, where Moss says it.
+pub(crate) fn purposes(device: &Device) -> Value {
+    let effect = (device.built_in()).and_then(|it| Effect::from_number(it.effect));
+    let presets = effect.map_or(&[][..], Effect::presets).iter();
+    if presets.len() == 0 {
+        return Value::Null;
+    }
+    presets
+        .map(|preset| (preset.name, json!(preset.purpose)))
+        .collect()
 }
 
 /// Assign up to six pitches to a key in Chord and switch to Per Key. An empty list clears the key.

@@ -82,6 +82,9 @@ msgstr[0] "其他人还有 {n} 个文件没有传到。"
 msgid "A file with the same name appeared during export. Export again to choose a free name."
 msgstr "导出时出现了同名的文件。请重新导出，Moss 会选用没有被占用的名称。"
 
+msgid "A little space, low notes stay dry"
+msgstr "一点空间感，低音保持干声"
+
 msgctxt "why"
 msgid "A new build of {name} arrived"
 msgstr "{name} 有了新的构建版本"
@@ -128,6 +131,9 @@ msgstr "有一个子轨道把声音送到堆栈之外的“{name}”。请单独
 msgid "A subtrack now feeds a destination outside the stack. Check the routing and bounce again."
 msgstr "现在有一个子轨道把声音送到堆栈之外。请检查路由，然后重新并轨。"
 
+msgid "A tail that climbs in octaves"
+msgstr "一个八度一个八度往上升的尾音"
+
 msgid "A track has room for 8 effects. Remove one, or use another track."
 msgstr "一个轨道最多放 8 个效果。请移除一个，或使用其他轨道。"
 
@@ -139,6 +145,10 @@ msgstr "收到的确认与项目的历史记录不一致。"
 
 msgid "Acknowledgement out of order."
 msgstr "收到的确认顺序不对。"
+
+msgctxt "preset"
+msgid "Acoustic Guitar"
+msgstr "木吉他"
 
 msgid "Add"
 msgstr "添加"
@@ -234,6 +244,9 @@ msgstr "安装插件后，请扫描新插件。"
 
 msgid "Agents"
 msgstr "智能体"
+
+msgid "Air around dry drums, no tail"
+msgstr "给干鼓加一点空气感，没有尾音"
 
 msgid "Alias"
 msgstr "替身"
@@ -469,6 +482,9 @@ msgstr "返回"
 msgid "Balance"
 msgstr "平衡"
 
+msgid "Ballads. Steps back while somebody sings"
+msgstr "抒情歌，有人唱时自动退后"
+
 msgid "Band"
 msgstr "频段"
 
@@ -511,6 +527,10 @@ msgstr "低音"
 msgctxt "category"
 msgid "Bass"
 msgstr "贝斯"
+
+msgctxt "preset"
+msgid "Bass Room"
+msgstr "贝斯房间"
 
 msgid "Beat"
 msgstr "节拍"
@@ -584,6 +604,9 @@ msgstr "弓奏弦乐"
 msgctxt "preset"
 msgid "Bright Club"
 msgstr "明亮俱乐部"
+
+msgid "Bright tail on the snare"
+msgstr "军鼓上明亮的尾音"
 
 msgid "Bring the others in"
 msgstr "带其他人一起播放"
@@ -715,6 +738,10 @@ msgstr "跟随播放头位置"
 
 msgid "Category"
 msgstr "类别"
+
+msgctxt "preset"
+msgid "Cathedral"
+msgstr "大教堂"
 
 msgid "Ceiling"
 msgstr "上限"
@@ -923,6 +950,10 @@ msgstr "正在检查 {address}…"
 msgctxt "preset"
 msgid "Chiming Bell"
 msgstr "清脆铃铛"
+
+msgctxt "preset"
+msgid "Choir"
+msgstr "合唱团"
 
 msgid "Choke"
 msgstr "专用组"
@@ -1141,6 +1172,9 @@ msgstr "请先在项目窗口中确认共享服务器。"
 
 msgid "Conflict"
 msgstr "冲突"
+
+msgid "Congas, shakers and claps"
+msgstr "康加鼓、沙锤和拍手"
 
 msgid "Connect"
 msgstr "连接"
@@ -1742,6 +1776,14 @@ msgstr "中断"
 msgid "Drum"
 msgstr "鼓"
 
+msgctxt "preset"
+msgid "Drum Ambience"
+msgstr "鼓环境声"
+
+msgctxt "preset"
+msgid "Drum Room"
+msgstr "鼓房间"
+
 msgid "Drums"
 msgstr "鼓组"
 
@@ -2280,6 +2322,10 @@ msgstr "组…"
 msgid "Guitar"
 msgstr "吉他"
 
+msgctxt "preset"
+msgid "Guitar Solo"
+msgstr "吉他独奏"
+
 msgid "Hall"
 msgstr "礼堂"
 
@@ -2726,6 +2772,12 @@ msgstr "超时 · {name}"
 msgid "Later"
 msgstr "稍后"
 
+msgid "Lead guitar. The tail follows a 1/16 later"
+msgstr "主音吉他，尾音晚一个 1/16 音符进来"
+
+msgid "Lead voice in a dense mix"
+msgstr "密集混音里的主唱"
+
 msgid "Leading · {who}"
 msgstr "上次播放操作：{who}"
 
@@ -2801,6 +2853,9 @@ msgstr "载入乐器预置"
 
 msgid "Load MIDI FX Preset"
 msgstr "载入 MIDI 效果预置"
+
+msgid "Load Preset"
+msgstr "载入预置"
 
 msgid "Load Sample"
 msgstr "载入采样"
@@ -2950,6 +3005,9 @@ msgstr "正在用模板“{template}”创建“{name}”…"
 msgid "Manufacturer"
 msgstr "生产企业"
 
+msgid "Many voices in a concert hall"
+msgstr "音乐厅里的合唱团"
+
 msgid "Map Samples"
 msgstr "映射采样"
 
@@ -3078,6 +3136,10 @@ msgstr "混合"
 
 msgid "Mix B"
 msgstr "B 混合"
+
+msgctxt "preset"
+msgid "Mix Room"
+msgstr "混音房间"
 
 msgid "Mixer"
 msgstr "混音器"
@@ -4114,6 +4176,9 @@ msgstr "光学"
 msgid "Orange"
 msgstr "橙色"
 
+msgid "Orchestra heard from the seats"
+msgstr "从观众席听到的乐团"
+
 msgid "Order"
 msgstr "顺序"
 
@@ -4174,6 +4239,9 @@ msgstr "仅过载保护"
 
 msgid "Pack Take Folder"
 msgstr "打包分段文件夹"
+
+msgid "Pads that grow into a cloud"
+msgstr "慢慢散成一片云的铺底"
 
 msgid "Pan"
 msgstr "声像"
@@ -4268,6 +4336,10 @@ msgstr "每个轨道一个"
 msgid "Per Track Equally"
 msgstr "按轨道统一"
 
+msgctxt "preset"
+msgid "Percussion"
+msgstr "打击乐"
+
 msgid "Permission denied (os error {n})"
 msgstr "没有权限（错误 {n}）"
 
@@ -4277,8 +4349,15 @@ msgstr "没有权限。请检查文件的“共享与权限”。"
 msgid "Piano"
 msgstr "钢琴"
 
+msgctxt "preset"
+msgid "Piano Hall"
+msgstr "钢琴礼堂"
+
 msgid "Piano Roll"
 msgstr "钢琴卷帘"
+
+msgid "Piano alone. Long notes stay in tune"
+msgstr "钢琴独奏，长音不跑调"
 
 msgid "Ping-Pong"
 msgstr "来回"
@@ -5305,6 +5384,10 @@ msgid "Shimmer"
 msgstr "微光"
 
 msgctxt "preset"
+msgid "Shimmer Pad"
+msgstr "微光铺底"
+
+msgctxt "preset"
 msgid "Short Wire"
 msgstr "短钢弦"
 
@@ -5454,6 +5537,9 @@ msgctxt "preset"
 msgid "Slow Air Pad"
 msgstr "舒缓气息背景音"
 
+msgid "Slow notes in a huge building"
+msgstr "巨大建筑里的慢音符"
+
 msgid "Smart"
 msgstr "敏捷"
 
@@ -5468,6 +5554,10 @@ msgstr "吸附到网格"
 
 msgid "Snare"
 msgstr "小军鼓"
+
+msgctxt "preset"
+msgid "Snare Plate"
+msgstr "军鼓金属板"
 
 msgid "So it is for one other thing."
 msgid_plural "So it is for {n} other things."
@@ -5692,6 +5782,13 @@ msgid "Stretched Audio"
 msgstr "伸展后的音频"
 
 msgctxt "preset"
+msgid "Strings"
+msgstr "弦乐"
+
+msgid "Strummed or picked, without boom"
+msgstr "扫弦或分解和弦，低频不轰"
+
+msgctxt "preset"
 msgid "Studio"
 msgstr "录音室"
 
@@ -5733,6 +5830,10 @@ msgstr "合成器"
 msgctxt "search"
 msgid "Synth"
 msgstr "合成器"
+
+msgctxt "preset"
+msgid "Synth Pad"
+msgstr "合成器铺底"
 
 msgid "System ({language})"
 msgstr "跟随系统（{language}）"
@@ -6970,6 +7071,18 @@ msgstr "颤音  {percent}%"
 msgid "View"
 msgstr "显示"
 
+msgctxt "preset"
+msgid "Vocal Chamber"
+msgstr "人声回声室"
+
+msgctxt "preset"
+msgid "Vocal Hall"
+msgstr "人声礼堂"
+
+msgctxt "preset"
+msgid "Vocal Plate"
+msgstr "人声金属板"
+
 msgid "Vocals"
 msgstr "人声"
 
@@ -6993,6 +7106,9 @@ msgstr "声部 6"
 
 msgid "Voice calls are not available on Linux yet."
 msgstr "在 Linux 上还不能使用语音通话。"
+
+msgid "Voice close to the listener"
+msgstr "贴近听众的人声"
 
 msgid "Voices"
 msgstr "声部"
@@ -7101,6 +7217,12 @@ msgstr "退出时更新"
 msgctxt "piano"
 msgid "White"
 msgstr "白键"
+
+msgid "Whole kit in a live room"
+msgstr "整套鼓在一间活跃的房间里"
+
+msgid "Whole mix or a bus: one room for all"
+msgstr "整个混音或一条总线，所有声音在同一间房里"
 
 msgid "Width"
 msgstr "宽度"
@@ -7514,9 +7636,6 @@ msgstr "请选择大于零的网格和 1–99% 的摇摆"
 msgid "choose a preset in the list"
 msgstr "请选取列表中的预置"
 
-msgid "choose a preset of a built-in instrument"
-msgstr "请选取一个内建乐器的预置"
-
 msgid "choose a root from C to B and a scale with at least one note"
 msgstr "请选择 C 到 B 之间的根音，以及至少有一个音的音阶"
 
@@ -7576,6 +7695,9 @@ msgstr "请选择一个空的乐器轨道，或装有 Sampler 的轨道"
 
 msgid "choose an increasing range within the source time limits"
 msgstr "请在片段内容范围之内从左到右选择"
+
+msgid "choose an instrument or an effect of Moss"
+msgstr "请选取一个 Moss 自带的乐器或效果器"
 
 msgid "choose an instrument with another output"
 msgstr "请选择有其他输出的乐器"

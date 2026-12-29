@@ -561,6 +561,44 @@ fn a_reverb_on_a_bus_for_sends_gives_only_its_own_sound() {
 }
 
 #[test]
+fn a_preset_of_an_effect_sets_every_knob_in_one_step() {
+    let mut rig = Rig::new("Anna");
+    let voice = steady(&mut rig, "Voice");
+    let (_, room) = rig.edit(|e| e.add_send_to_new_bus(voice, "Room")).unwrap();
+    let presets = Effect::Reverb.presets();
+    let hall = presets.iter().position(|it| it.name == "Vocal Hall");
+    let wanted = Effect::Reverb.preset(hall.unwrap()).unwrap();
+
+    let slot = rig.insert_effect(voice, Effect::Reverb, None).unwrap();
+    let freeze = 20;
+    rig.turn_knobs(slot, &[(freeze, Some(1.)), (1, Some(30.))])
+        .unwrap();
+    let size = Automated::Knob(slot, 1);
+    rig.edit(|e| e.add_points(size, &[(0, 0.75)])).unwrap();
+    let before = rig.project().slot(slot).unwrap().knobs.clone();
+    rig.load_preset(slot, hall.unwrap()).unwrap();
+    let knobs = |rig: &Rig, slot| rig.project().slot(slot).unwrap().knobs.clone();
+    assert!(knobs(&rig, slot).into_iter().eq(wanted.iter().copied()));
+    // A curve goes on moving its knob.
+    assert_eq!(rig.project().points(size).len(), 1);
+    assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Load Preset");
+    assert_eq!(knobs(&rig, slot), before);
+
+    // The tracks that send to the bus are heard already.
+    let slot = rig.insert_effect(room, Effect::Reverb, None).unwrap();
+    rig.load_preset(slot, hall.unwrap()).unwrap();
+    for (id, value) in &wanted {
+        let is = rig.knob(slot, *id).unwrap();
+        match id {
+            10 => assert_eq!(is, 0.),
+            11 => assert_eq!(is, 100.),
+            _ => assert_eq!(is, *value, "{id}"),
+        }
+    }
+    assert!(rig.load_preset(slot, presets.len()).is_err());
+}
+
+#[test]
 fn a_bad_knob_leaves_automation_untouched() {
     let mut rig = Rig::new("Anna");
     let voice = steady(&mut rig, "Voice");

@@ -52,6 +52,24 @@ Moss includes EQ (8 bands), Compressor, Gate, Reverb, Delay, Limiter and Gain. T
 
 Ceiling in Limiter sets the peak limit. On a bus fed only by sends, Reverb and Delay start at Dry 0%, Wet 100% because the original sound already comes through the tracks. Elsewhere they start at Dry 100%, Wet 25%.
 
+### Reverb
+
+**Click Presets in the panel and choose by purpose.** There are 17 for voices, drums, bass, guitars, piano, strings, pads and a whole mix. On a track each is about as loud as the sound without Reverb. A preset sets all knobs in one step of the history. A knob with an automation curve goes on following it, and on a bus fed only by sends Dry stays at 0% and Wet at 100%.
+
+| Type | What you hear |
+| --- | --- |
+| Room, Chamber, Hall | Single reflections first, then the tail. A sound on the left begins on the left |
+| Plate, Foil | Dense at once, without single reflections. The highs of Foil die away sooner, so it is warmer |
+| Bloom | Swells slowly into a cloud, for pads and long notes |
+
+- **Distance** moves the sound away from you without changing how loud it is. At 0% you hear only the first sound, at 100% only the tail.
+- **Decay** is the time of the middle frequencies. **Low Decay** says how long the lows below Low Decay Frequency last compared with that. **Damping** shortens the highs above Damping Frequency.
+- With **Pre-Delay Sync** the reverb waits for the note in Pre-Delay Note and follows the tempo. A note longer than one second is halved until it fits.
+- **Ducking** turns the tail down while something plays, by up to this many decibels, and Ducking Release says how soon it comes back. It needs no side chain and no threshold.
+- **Freeze** holds what rings at that moment, and you can play over it. If nothing rings, there is nothing to hold. Stop ends the hold. Switch Freeze off and on again for a new one. If it is still on at the end of a bounce or a frozen track, the hold fades out after 30 seconds.
+- **Shimmer** lets a part of the tail climb by an octave each time it comes round.
+- While automation moves **Size**, the tail gets shorter.
+
 ## Who can do what in a shared project
 
 | Control | Who can edit it | What your collaborator hears |

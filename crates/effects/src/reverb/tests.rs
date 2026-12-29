@@ -1,5 +1,7 @@
 //! Measure the Reverb. The limits are what a listener would begin to notice.
 
+mod presets;
+
 use super::{Reverb, SPACES, reverb_cuts, reverb_decay, reverb_echoes};
 use crate::tests::{RATE, TRANSPORT, event, noise};
 use crate::{Controls, Dsp, Effect, create};

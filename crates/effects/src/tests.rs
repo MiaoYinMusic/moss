@@ -1,5 +1,7 @@
 //! Check effect responses and side chains.
 
+pub mod music;
+
 use super::*;
 use moss_audio_engine::{AudioThreadGuard, CheckedAllocator, allocation_violations};
 use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};

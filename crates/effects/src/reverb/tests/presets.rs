@@ -1,0 +1,245 @@
+//! Measure the presets with the music that each is for, and write short files to listen to.
+
+use super::*;
+use crate::tests::music::{self, Sound as Music, clips};
+
+const DRY: u16 = 10;
+const WET: u16 = 11;
+const DUCKING: u16 = 18;
+
+fn music_for(name: &str) -> Music {
+    match name {
+        "Vocal Plate" | "Vocal Hall" | "Vocal Chamber" => music::voice(),
+        "Choir" => music::choir(),
+        "Drum Room" | "Drum Ambience" => music::drums(),
+        "Snare Plate" => music::snare(),
+        "Percussion" => music::percussion(),
+        "Bass Room" => music::bass(),
+        "Piano Hall" | "Cathedral" => music::piano(),
+        "Acoustic Guitar" => music::acoustic_guitar(),
+        "Guitar Solo" => music::lead_guitar(),
+        "Strings" => music::strings(),
+        "Synth Pad" | "Shimmer Pad" => music::pad(),
+        "Mix Room" => music::song(),
+        _ => panic!("Choose the music for {name}"),
+    }
+}
+
+fn preset(name: &str) -> Vec<(u16, f64)> {
+    let presets = Effect::Reverb.presets();
+    let index = presets.iter().position(|preset| preset.name == name);
+    Effect::Reverb.preset(index.unwrap()).unwrap()
+}
+
+fn with(mut knobs: Vec<(u16, f64)>, changes: &[(u16, f64)]) -> Vec<(u16, f64)> {
+    for (id, value) in changes {
+        knobs.iter_mut().find(|knob| knob.0 == *id).unwrap().1 = *value;
+    }
+    knobs
+}
+
+fn only_wet(knobs: Vec<(u16, f64)>) -> Vec<(u16, f64)> {
+    with(knobs, &[(DRY, 0.), (WET, 100.)])
+}
+
+fn through(p: &mut dyn AudioProcessor, sound: &[[f64; 2]]) -> Music {
+    let sides = [0, 1].map(|side| sound.iter().map(|x| x[side] as f32).collect());
+    let [l, r] = play(p, sides);
+    l.into_iter()
+        .zip(r)
+        .map(|(l, r)| [f64::from(l), f64::from(r)])
+        .collect()
+}
+
+/// Two bars, after so many others that the tail is as loud as it gets.
+fn settled(knobs: &[(u16, f64)], sound: &[[f64; 2]]) -> Music {
+    let (mut p, _) = create(Effect::Reverb, RATE, knobs);
+    let decay = knobs.iter().find(|knob| knob.0 == DECAY).unwrap().1;
+    for _ in 0..1 + (decay / 4.).ceil() as usize {
+        through(&mut *p, sound);
+    }
+    through(&mut *p, sound)
+}
+
+fn in_mono(sound: &[[f64; 2]]) -> Music {
+    sound.iter().map(|[l, r]| [0.5 * (l + r); 2]).collect()
+}
+
+/// Whoever tries one after the other shall hear another space, and not another volume.
+#[test]
+fn a_preset_is_as_loud_as_the_sound_without_it() {
+    let mut wrong = vec![];
+    for (index, preset) in Effect::Reverb.presets().iter().enumerate() {
+        let sound = music_for(preset.name);
+        let knobs = Effect::Reverb.preset(index).unwrap();
+        let played = settled(&knobs, &sound);
+        let louder = clips::loudness(&played) - clips::loudness(&sound);
+        let mono = clips::loudness(&in_mono(&played)) - clips::loudness(&in_mono(&sound));
+        let peak = clips::peak(&played);
+        let wet = with(knobs.clone(), &[(DRY, 0.)]);
+        let wet = clips::loudness(&settled(&wet, &sound)) - clips::loudness(&sound);
+        let bus = clips::loudness(&settled(&only_wet(knobs), &sound)) - clips::loudness(&sound);
+        println!(
+            "{:16} {louder:+.2} dB, mono {mono:+.2}, peak {peak:.1} dBFS, wet {wet:.1}, on a bus {bus:.1}",
+            preset.name
+        );
+        let is_good =
+            louder.abs() <= 0.5 && mono.abs() <= 1. && peak <= 0. && (-28. ..=-8.).contains(&wet);
+        if !is_good {
+            wrong.push(preset.name);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+#[test]
+fn a_preset_names_only_knobs_that_the_reverb_has() {
+    let reverb = Effect::Reverb;
+    for (index, preset) in reverb.presets().iter().enumerate() {
+        let all = reverb.preset(index).unwrap();
+        assert_eq!(all.len(), reverb.parameters().len());
+        for (i, (id, value)) in preset.knobs.iter().enumerate() {
+            let name = preset.name;
+            let knob = reverb.parameter(*id);
+            let knob = knob.unwrap_or_else(|| panic!("{name}: {id}"));
+            assert_eq!(knob.clamp(*value), *value, "{name}: {}", knob.name);
+            assert_ne!(knob.default, *value, "{name}: {} is so anyway", knob.name);
+            let is_twice = preset.knobs[..i].iter().any(|(other, _)| other == id);
+            assert!(!is_twice, "{name}: {}", knob.name);
+        }
+        assert!(!preset.purpose.is_empty());
+    }
+    assert_eq!(reverb.preset(reverb.presets().len()), None);
+}
+
+fn side(sound: &Music) -> Vec<f64> {
+    sound.iter().map(|x| x[0]).collect()
+}
+
+/// The answer of a preset to one sample, without the dry sound.
+fn answer(name: &str, seconds: f64) -> Vec<f64> {
+    let (mut p, _) = create(Effect::Reverb, RATE, &only_wet(preset(name)));
+    let mut sound = vec![[0.; 2]; (seconds * RATE) as usize];
+    sound[0] = [1.; 2];
+    side(&through(&mut *p, &sound))
+}
+
+/// What the purposes promise.
+#[test]
+fn the_presets_do_what_they_are_for() {
+    // The tail steps back while somebody sings.
+    for (name, least) in [("Vocal Plate", 3.), ("Vocal Hall", 4.), ("Guitar Solo", 4.)] {
+        let sound = music_for(name);
+        let ducked = settled(&only_wet(preset(name)), &sound);
+        let usual = settled(&only_wet(with(preset(name), &[(DUCKING, 0.)])), &sound);
+        let less = clips::loudness(&usual) - clips::loudness(&ducked);
+        println!("{name}: {less:.1} dB less under the music");
+        assert!(less > least, "{name}: {less}");
+    }
+    // Low notes stay dry.
+    let bass = music::bass();
+    let below = |sound: &Music| {
+        let power = spectrum(&side(sound), 1 << 16);
+        10. * band(&power, RATE, 30., 130.).log10()
+    };
+    let wet = settled(&with(preset("Bass Room"), &[(DRY, 0.)]), &bass);
+    let low = below(&wet) - below(&bass);
+    println!("Bass Room: {low:.1} dB of the low notes");
+    assert!(low < -30.);
+    // No tail, and one that is gone before the next beat.
+    for (name, most) in [
+        ("Drum Ambience", 0.35),
+        ("Mix Room", 0.55),
+        ("Drum Room", 0.7),
+    ] {
+        let sound = answer(name, 2.);
+        let last = energy(&sound[(most * RATE) as usize..]);
+        let left = decibels(last / energy(&sound));
+        println!("{name}: {left:.1} dB left after {most} s");
+        assert!(left < -50., "{name}: {left}");
+    }
+    // A cloud comes slowly, and what is for drums at once.
+    let middle = |name: &str| {
+        let sound = answer(name, 3.);
+        let half = energy(&sound) / 2.;
+        let mut sum = 0.;
+        let at = sound.iter().position(|x| {
+            sum += x * x;
+            sum > half
+        });
+        at.unwrap() as f64 / RATE * 1000.
+    };
+    let (pad, drums) = (middle("Synth Pad"), middle("Drum Ambience"));
+    println!("half of the sound after {pad:.0} and {drums:.0} ms");
+    assert!(pad > 200. && drums < 40.);
+}
+
+/// Four seconds without, then with the preset, and two more in which it dies away.
+fn before_and_after(name: &str) -> Music {
+    let sound = music_for(name);
+    let mut fed = sound.clone();
+    fed.resize(music::FRAMES * 3 / 2, [0.; 2]);
+    let (mut p, _) = create(Effect::Reverb, RATE, &preset(name));
+    let mut all = sound;
+    all.extend(through(&mut *p, &fed));
+    all
+}
+
+#[test]
+#[ignore = "writes files into the folder CLIPS"]
+fn write_clips() {
+    let folder = std::path::PathBuf::from(std::env::var("CLIPS").unwrap());
+    let write = |number: usize, name: &str, mut sound: Music| {
+        // The end of a tail shall not be cut off.
+        let last = (0.3 * RATE) as usize;
+        for (i, frame) in sound.iter_mut().rev().take(last).enumerate() {
+            *frame = frame.map(|x| x * i as f64 / last as f64);
+        }
+        clips::write(&folder, &format!("{number}-{name}"), &sound);
+    };
+
+    // The same hit in each space, with the decay for which the space was made.
+    let hit: Music = music::snare()[24_000..]
+        .iter()
+        .take(19_200)
+        .copied()
+        .collect();
+    let mut six = vec![];
+    for space in [ROOM, CHAMBER, HALL, PLATE, FOIL, BLOOM] {
+        let knobs = [
+            (TYPE, space as f64),
+            (DECAY, OWN[space]),
+            (3, 0.),
+            (WET, 30.),
+        ];
+        let (mut p, _) = create(Effect::Reverb, RATE, &knobs);
+        let mut sound = hit.clone();
+        sound.resize((1.65 * RATE) as usize, [0.; 2]);
+        six.extend(through(&mut *p, &sound));
+    }
+    write(1, "snare-room-chamber-hall-plate-foil-bloom", six);
+    for (number, name) in [
+        (2, "Vocal Plate"),
+        (3, "Vocal Hall"),
+        (4, "Drum Room"),
+        (5, "Piano Hall"),
+        (6, "Guitar Solo"),
+        (7, "Shimmer Pad"),
+        (8, "Mix Room"),
+    ] {
+        let file = format!("dry-then-{}", name.to_lowercase().replace(' ', "-"));
+        write(number, &file, before_and_after(name));
+    }
+
+    // A chord is held from its second second on. Let go, it dies away.
+    let mut chord: Music = music::pad().into_iter().take(72_000).collect();
+    chord.resize((9.9 * RATE) as usize, [0.; 2]);
+    let (mut p, controls) = create(Effect::Reverb, RATE, &[(WET, 45.)]);
+    let mut held = vec![];
+    for (from, to, freeze) in [(0., 1.2, 0.), (1.2, 6.5, 1.), (6.5, 9.9, 0.)] {
+        controls.set(FREEZE, freeze);
+        let part = (from * RATE) as usize..(to * RATE) as usize;
+        held.extend(through(&mut *p, &chord[part]));
+    }
+    write(9, "chord-held-then-released", held);
+}
