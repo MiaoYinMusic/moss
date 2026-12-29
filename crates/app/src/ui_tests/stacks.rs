@@ -677,6 +677,50 @@ fn a_drag_to_a_track_that_is_deleted_moves_nothing(cx: &mut TestAppContext) {
     assert_eq!(r.told(), None);
 }
 
+/// The lanes of its takes go with a track, and what lies below comes up by more than a row.
+#[gpui::test]
+fn a_drag_follows_the_rows_also_when_the_selection_changes_first(cx: &mut TestAppContext) {
+    use moss_project_model::{FileHash, NewTake, NewTakes, TrackKind::Audio};
+
+    let mut r = Rig::new(cx);
+    let folder = r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| {
+            e.group("Record", |e| {
+                let new = e.add_track(Audio, "Takes", None)?;
+                let first = e.project().tracks_in_order()[0].id;
+                e.move_tracks(&[new], Some(first))?;
+                let pass = |index: usize| NewTake {
+                    start: 0,
+                    end: BAR,
+                    frame: (index * 96_000) as f64,
+                };
+                let takes = NewTakes {
+                    file: FileHash([77; 32]),
+                    frames: 6 * 96_000,
+                    bpm: e.project().bpm(),
+                    takes: (0..6).map(pass).collect(),
+                };
+                Ok((new, e.record_takes(new, &takes, "")?))
+            })
+        })
+        .unwrap()
+    });
+    r.timeline
+        .update(r.cx, |t, cx| t.show_takes(&folder.1, true, cx));
+    r.frames();
+    assert!(r.timeline(|t| t.takes_height(0)) > 0.);
+    let (from, to) = (r.at(BAR / 8, 2), r.at(BAR / 8, 3));
+    r.drag_moves(from, to, Modifiers::default());
+    r.document.update(r.cx, |w, cx| {
+        w.select(Some(folder.0), folder.1.clone(), cx);
+        w.edit(cx, |e| e.delete_tracks(&[folder.0])).unwrap();
+    });
+    let under = r.timeline.read_with(r.cx, |t, cx| t.track_under(to, cx));
+    r.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    r.frames();
+    assert_eq!(r.clip(DRUMS).0, under.unwrap());
+}
+
 /// A click is no drag, also if somebody else edits the song in the middle of it.
 #[gpui::test]
 fn a_press_that_does_not_move_moves_nothing_when_the_rows_change(cx: &mut TestAppContext) {

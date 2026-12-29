@@ -429,10 +429,12 @@ impl Timeline {
             self.preview.clear();
             self.show_sample(None, cx);
         }
-        // The rows can have moved under a still pointer.
+        // The rows can have moved under a still pointer, and those of the lanes are only laid out
+        // after this if the same change also selected something.
         if let Some(Gesture::Region(drag)) = self.gesture
             && !self.preview.is_empty()
         {
+            self.layout_lanes(cx);
             let drag = self.move_region(drag, drag.now, drag.modifiers, cx);
             self.gesture = Some(Gesture::Region(drag));
         }
