@@ -6,7 +6,7 @@ use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -150,7 +150,20 @@ pub struct Relay {
 struct Wish {
     /// How many more bytes may go to the server.
     room: AtomicU64,
+    held: Mutex<Option<Held>>,
+    is_cut: AtomicBool,
     stop: AtomicBool,
+}
+
+/// What the server says first of this kind waits in the relay, and with it all that is behind it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Held {
+    /// The last command of the room.
+    Room,
+    /// Who is there.
+    People,
+    /// The time of the server.
+    Pong,
 }
 
 impl Relay {
@@ -164,23 +177,30 @@ impl Relay {
         } else {
             Duration::ZERO
         };
-        Self::launch(backend, latency, delay, 4000, Duration::ZERO)
+        Self::launch(backend, latency, delay, 4000, 0)
     }
 
     /// The clock of the server is so late, or that of this computer so fast.
     pub fn with_late_clock(backend: SocketAddr, late: Duration) -> Self {
+        let late = late.as_micros() as i64;
+        Self::launch(backend, Duration::ZERO, Duration::ZERO, 4000, late)
+    }
+
+    /// The other way round.
+    pub fn with_fast_clock(backend: SocketAddr, fast: Duration) -> Self {
+        let late = -(fast.as_micros() as i64);
         Self::launch(backend, Duration::ZERO, Duration::ZERO, 4000, late)
     }
 
     /// One-way propagation time, with a 2 Mbit/s link in each direction.
     pub fn delayed(backend: SocketAddr, latency: Duration) -> Self {
-        Self::launch(backend, latency, Duration::ZERO, 4000, Duration::ZERO)
+        Self::launch(backend, latency, Duration::ZERO, 4000, 0)
     }
 
     /// 64 Mbit/s, with one round trip of data larger than a short chunk.
     pub fn broadband(backend: SocketAddr) -> Self {
         let latency = Duration::from_millis(12);
-        Self::launch(backend, latency, Duration::ZERO, 125, Duration::ZERO)
+        Self::launch(backend, latency, Duration::ZERO, 125, 0)
     }
 
     fn launch(
@@ -188,7 +208,7 @@ impl Relay {
         latency: Duration,
         delay: Duration,
         ns_per_byte: u64,
-        late: Duration,
+        late: i64,
     ) -> Self {
         assert_eq!(backend.ip(), std::net::Ipv4Addr::LOCALHOST);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -196,6 +216,8 @@ impl Relay {
         listener.set_nonblocking(true).unwrap();
         let wish = Arc::new(Wish {
             room: AtomicU64::new(u64::MAX),
+            held: Mutex::new(None),
+            is_cut: AtomicBool::new(false),
             stop: AtomicBool::new(false),
         });
         let ours = wish.clone();
@@ -207,6 +229,9 @@ impl Relay {
                         thread::sleep(Duration::from_millis(2));
                         continue;
                     };
+                    if ours.is_cut.load(Ordering::Acquire) {
+                        continue;
+                    }
                     let tls = ServerConnection::new(config.clone()).unwrap();
                     let ours = &ours;
                     scope.spawn(move || {
@@ -227,6 +252,16 @@ impl Relay {
     /// look at what is on its way, however slow the computer is.
     pub fn let_up(&self, bytes: u64) {
         self.wish.room.store(bytes, Ordering::Release);
+    }
+
+    /// Holds this back from whoever connects after the first call, until this says something else.
+    pub fn hold(&self, held: Option<Held>) {
+        *self.wish.held.lock().unwrap() = held;
+    }
+
+    /// Everybody loses the line, and nobody comes back before this says `false`.
+    pub fn cut(&self, on: bool) {
+        self.wish.is_cut.store(on, Ordering::Release);
     }
 
     pub fn address(&self) -> Address {
@@ -283,7 +318,7 @@ fn forward(
     backend: SocketAddr,
     latency: Duration,
     ns_per_byte: u64,
-    late: Duration,
+    late: i64,
     wish: &Wish,
 ) -> io::Result<()> {
     socket.set_nonblocking(false)?;
@@ -306,15 +341,17 @@ fn forward(
     let mut down = Link::default();
     let mut replies = Replies {
         source: End(plain.0.try_clone()?),
-        late: late.as_micros() as i64,
+        late,
+        holds: wish.held.lock().unwrap().is_some(),
+        wish,
         bytes: Vec::new(),
         ready: Vec::new(),
     };
-    while !wish.stop.load(Ordering::Acquire) {
+    while !wish.stop.load(Ordering::Acquire) && !wish.is_cut.load(Ordering::Acquire) {
         let mut from = Gate(&mut secure, &wish.room);
         up.step(&mut from, &mut plain, latency, ns_per_byte)?;
-        match replies.late {
-            0 => down.step(&mut plain, &mut secure, latency, ns_per_byte)?,
+        match (replies.late, replies.holds) {
+            (0, false) => down.step(&mut plain, &mut secure, latency, ns_per_byte)?,
             _ => down.step(&mut replies, &mut secure, latency, ns_per_byte)?,
         }
     }
@@ -338,28 +375,45 @@ impl<R: Read> Read for Gate<'_, R> {
     }
 }
 
-/// What the server says, as if its clock were late.
-struct Replies {
+/// What the server says, as if its clock were late, and as late as the test wants it.
+struct Replies<'a> {
     source: End,
     late: i64,
-    /// The beginning of a message.
+    /// The connection began when something was to be held, and only whole messages can be.
+    holds: bool,
+    wish: &'a Wish,
+    /// The beginning of a message, or what is held.
     bytes: Vec<u8>,
     ready: Vec<u8>,
 }
 
-impl Read for Replies {
+impl Replies<'_> {
+    fn is_held(&self, reply: &Reply) -> bool {
+        let kind = match reply {
+            Reply::Room(_) => Held::Room,
+            Reply::People(_) => Held::People,
+            Reply::Pong { .. } => Held::Pong,
+            _ => return false,
+        };
+        *self.wish.held.lock().unwrap() == Some(kind)
+    }
+}
+
+impl Read for Replies<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         while self.ready.is_empty() {
-            let count = self.source.read(buffer)?;
-            if count == 0 {
-                return Ok(0);
-            }
-            self.bytes.extend_from_slice(&buffer[..count]);
             while let Some(&size) = self.bytes.first_chunk()
                 && let end = 4 + u32::from_be_bytes(size) as usize
                 && let Some(message) = self.bytes.get(4..end)
             {
                 match wire::decode(message) {
+                    Ok(reply) if self.is_held(&reply) => {
+                        if !self.ready.is_empty() {
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(1));
+                        return Err(io::ErrorKind::WouldBlock.into());
+                    }
                     Ok(Reply::Pong { t0, time }) => {
                         let time = time - self.late;
                         wire::write(&mut self.ready, &Reply::Pong { t0, time })?;
@@ -367,6 +421,13 @@ impl Read for Replies {
                     _ => self.ready.extend_from_slice(&self.bytes[..end]),
                 }
                 self.bytes.drain(..end);
+            }
+            if self.ready.is_empty() {
+                let count = self.source.read(buffer)?;
+                if count == 0 {
+                    return Ok(0);
+                }
+                self.bytes.extend_from_slice(&buffer[..count]);
             }
         }
         let count = self.ready.len().min(buffer.len());

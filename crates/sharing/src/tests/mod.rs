@@ -280,6 +280,19 @@ fn room_presence_waker_and_limits() {
     late.wait(|e| e == &Event::Room(second));
 }
 
+/// Whoever comes takes a command in front of the list of people for an old one, and waits for that.
+#[test]
+fn who_is_there_comes_right_behind_the_repeated_command() {
+    let temp = Temp::new();
+    let server = temp.server();
+    let mut a = Guest::create(server.address(), 1);
+    a.client.set_room(room()).unwrap();
+    a.wait(|e| matches!(e, Event::Room(_)));
+    let socket = raw(server.address());
+    assert!(matches!(reply(&socket), Reply::Room(_)));
+    assert!(matches!(reply(&socket), Reply::People(all) if all.len() == 2));
+}
+
 fn raw(addr: SocketAddr) -> TcpStream {
     let mut socket = TcpStream::connect(addr).unwrap();
     socket.set_write_timeout(Some(LIMIT)).unwrap();

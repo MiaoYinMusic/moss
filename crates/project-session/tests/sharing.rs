@@ -27,6 +27,7 @@ use moss_project_session::{
     RegionSound, Session, SharingStatus, SlotStatus, TrackSetup, TracksToAdd, midi_parameters,
 };
 use moss_sharing::Invite;
+use moss_sharing::test_relay::{Held, Relay};
 use support::{Rig, TICK, TempFolder, difference, instrument, peak, until};
 
 const BAR: i64 = 4 * TICKS_PER_QUARTER;
@@ -2267,6 +2268,180 @@ fn who_comes_while_a_recorder_plays_on_alone_joins_her_or_stands_still() {
         assert!(a.transport().playing, "{then:?}");
         assert!(place.contains(&a.playhead()), "{then:?}: {}", a.playhead());
     }
+}
+
+/// Anna's song is on a server in the internet.
+struct FarAway {
+    a: Rig,
+    /// Of everybody else.
+    line: Relay,
+    _her_line: Relay,
+    _server: moss_sharing::Server,
+    // Last, when nobody writes into it any more.
+    _folder: TempFolder,
+}
+
+const HOUR: Duration = Duration::from_secs(3600);
+
+impl FarAway {
+    /// The clock of the server is `ahead`. Whoever has just connected does not know that yet.
+    fn new(ahead: Duration) -> Self {
+        let folder = TempFolder::new("far-away");
+        let server = moss_sharing::Server::start(folder.path(), 0).unwrap();
+        let line = || Relay::with_fast_clock(server.address(), ahead);
+        let (line, her_line) = (line(), line());
+        let mut a = Rig::new("Anna");
+        a.profile.set_tls_options(her_line.options());
+        let address = her_line.address().to_string();
+        a.profile.set_server(&address, "").unwrap();
+        a.share().unwrap();
+        a.until("shared", |a| is_connected(a) && a.sharing().unsent == 0);
+        Self {
+            a,
+            line,
+            _her_line: her_line,
+            _server: server,
+            _folder: folder,
+        }
+    }
+
+    fn person(&self, name: &str) -> Rig {
+        let rig = Rig::without_project(name);
+        rig.profile.set_tls_options(self.line.options());
+        rig
+    }
+
+    /// Ben has Together on, and loses the line.
+    fn ben_is_cut_off(&mut self) -> Rig {
+        let mut b = self.person("Ben");
+        b.join(&invite(&self.a));
+        agree(&mut self.a, &mut b);
+        b.follow(true);
+        until([&mut self.a, &mut b], "both are in", |[a, _]| is_in(a));
+        self.line.cut(true);
+        until([&mut self.a, &mut b], "Ben notices", |[_, b]| is_offline(b));
+        b
+    }
+
+    /// Anna plays in the room from bar 41 on, until that is no new command any more.
+    fn anna_plays(&mut self) {
+        self.a.follow(true);
+        self.a.play_from(40 * BAR);
+        let is_old = |a: &Session| a.playhead() > 40.8 * BAR as f64;
+        self.a.until("Anna plays", is_old);
+    }
+
+    /// Whoever is on the way arrives, and what the server says waits from here on.
+    fn arrives(&mut self, rig: &mut Rig, held: Held) {
+        self.line.hold(Some(held));
+        self.line.cut(false);
+        if !rig.is_open() {
+            rig.join(&invite(&self.a));
+        }
+        until([&mut self.a, rig], "connected", |[_, rig]| {
+            is_connected(rig)
+        });
+    }
+
+    /// Then what is `held` waits, and what was before that arrives.
+    fn holds(&mut self, rig: &mut Rig, held: Option<Held>) {
+        self.line.hold(held);
+        pass_time([&mut self.a, rig]);
+    }
+}
+
+/// The server repeats its last command to whoever connects, and then says who is there and what
+/// time it is.
+#[test]
+fn an_old_play_that_comes_late_starts_nobody() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    let mut wrong = Vec::new();
+    for is_back in [false, true] {
+        let mut far = FarAway::new(HOUR);
+        let mut rig = match is_back {
+            true => far.ben_is_cut_off(),
+            false => far.person("Cleo"),
+        };
+        far.anna_plays();
+        far.a.follow(false);
+        far.arrives(&mut rig, Held::Room);
+        rig.follow(true);
+        for held in [Some(Held::People), Some(Held::Pong), None] {
+            far.holds(&mut rig, held);
+            if rig.transport().playing || rig.playhead() != 0.0 || rig.follow_state().waits {
+                wrong.push((is_back, held, rig.playhead()));
+            }
+        }
+        assert!(far.a.transport().playing && is_in(&rig));
+    }
+    assert_eq!(wrong, [], "they play, though nobody does in Together");
+}
+
+#[test]
+fn who_comes_back_joins_who_plays_also_if_the_presence_is_late() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    for is_back in [false, true] {
+        let mut far = FarAway::new(HOUR);
+        let mut rig = match is_back {
+            true => far.ben_is_cut_off(),
+            false => far.person("Cleo"),
+        };
+        far.anna_plays();
+        far.arrives(&mut rig, Held::Room);
+        rig.follow(true);
+        for held in [Some(Held::People), Some(Held::Pong), None] {
+            far.holds(&mut rig, held);
+        }
+        play_together(&mut far.a, &mut rig, 40 * BAR, 60 * BAR);
+    }
+}
+
+/// She presses the button when the command is there, but not yet who plays it.
+#[test]
+fn who_chooses_together_a_moment_too_early_joins_who_plays() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    let mut wrong = Vec::new();
+    for (has_played, is_playing) in [(false, false), (false, true), (true, false)] {
+        let mut far = FarAway::new(Duration::ZERO);
+        let mut c = far.person("Cleo");
+        if has_played {
+            // She knows the command from before, too.
+            c.join(&invite(&far.a));
+            agree(&mut far.a, &mut c);
+        }
+        far.a.follow(true);
+        far.a.play_from(40 * BAR);
+        if has_played {
+            play_together(&mut far.a, &mut c, 40 * BAR, 60 * BAR);
+            c.follow(false);
+            c.stop();
+            far.line.cut(true);
+            until([&mut far.a, &mut c], "Cleo notices", |[_, c]| is_offline(c));
+        }
+        far.a
+            .until("no new command", |a| a.playhead() > 40.8 * BAR as f64);
+        far.arrives(&mut c, Held::People);
+        far.holds(&mut c, Some(Held::People));
+        if is_playing {
+            c.play_from(0);
+        }
+        c.follow(true);
+        for held in [Some(Held::Pong), None] {
+            far.holds(&mut c, held);
+        }
+        pass_time([&mut far.a, &mut c]);
+        let places = [&far.a, &c].map(|rig| (rig.playhead() / BAR as f64) as i64);
+        if !c.transport().playing || places.iter().any(|bar| !(40..60).contains(bar)) {
+            wrong.push((has_played, is_playing, places));
+        }
+    }
+    assert_eq!(wrong, []);
 }
 
 /// Until then, the choice between the two halves is still hers.
