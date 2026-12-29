@@ -1,0 +1,341 @@
+//! The Sampler for agents: recordings that take turns, loops and keys that Moss finds, and presets
+//! that say what they are for.
+
+#[path = "../../project-session/tests/support.rs"]
+mod support;
+
+use std::f64::consts::TAU;
+use std::path::PathBuf;
+
+use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request, find};
+use moss_project_model::Zone;
+use moss_project_session::{Format, Instrument, SAMPLE_RATE};
+use serde_json::{Value, json};
+use support::Rig;
+
+type Band = (ActionRunner, Rig);
+
+fn act((d, s): &mut Band, actions: Value) -> Result<Value, Problem> {
+    let request = Request::parse(json!({"label":"Test","actions":actions}))?;
+    for () in support::attempts() {
+        match d.perform(s, &Pointing::default(), &request)? {
+            Outcome::Done(answer) => return Ok(answer),
+            Outcome::NotYet(_) => s.tick(),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("it never got what it waits for");
+}
+
+/// What a job of its own says at its end.
+fn job(band: &mut Band, action: Value) -> Value {
+    let number = act(band, json!([action])).unwrap()["job"].as_u64().unwrap();
+    let (d, s) = band;
+    for () in support::attempts() {
+        s.tick();
+        let answer = d.job(s, number).unwrap();
+        if answer["finished"] == true {
+            return answer;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("the job has no end");
+}
+
+fn read((d, s): &mut Band, what: Value) -> Value {
+    d.read(s, &Pointing::default(), what).unwrap()
+}
+
+fn zones(band: &mut Band) -> Vec<Value> {
+    let zones = read(band, json!({"kind":"zones","slot":"s1"}));
+    zones["items"].as_array().unwrap().clone()
+}
+
+/// What it does not get, and that nothing has changed.
+fn refused(band: &mut Band, action: Value, words: &[&str]) {
+    let before = band.1.editor().document().clone();
+    let error = act(band, json!([action])).unwrap_err().text;
+    assert_eq!(band.1.editor().document(), &before);
+    for word in words {
+        assert!(error.contains(word), "{error} lacks {word}");
+    }
+}
+
+/// A steady tone that fades slowly.
+fn tone(s: &Rig, name: &str, key: f64) -> PathBuf {
+    let hz = 440. * ((key - 69.) / 12.).exp2();
+    let samples: Vec<_> = (0..144_000)
+        .map(|i| {
+            let t = f64::from(i) / SAMPLE_RATE;
+            (0.5 * (TAU * hz * t).sin() * (-t).exp()) as f32
+        })
+        .collect();
+    let path = s.folder().join(name);
+    moss_media_files::write_wav(&path, &samples, SAMPLE_RATE, 1, Format::Float32).unwrap();
+    path
+}
+
+/// A Sampler with these files.
+fn start(keys: &[f64]) -> Band {
+    let mut band = (ActionRunner::new("Band"), Rig::new("Anna"));
+    let add =
+        json!([{"do":"add_track","kind":"instrument","instrument":"Sampler","name":"Samples"}]);
+    act(&mut band, add).unwrap();
+    for key in keys {
+        let path = tone(&band.1, &format!("{key}.wav"), *key);
+        let done = job(&mut band, json!({"do":"add_zone","slot":"s1","path":path}));
+        assert!(done["error"].is_null(), "{done}");
+    }
+    band
+}
+
+#[test]
+fn an_agent_lets_recordings_take_turns() {
+    let mut band = start(&[57.]);
+    let words = "the repeated snare sounds like a machine gun";
+    assert!(find(words).iter().any(|it| it.name == "add_round_robin"));
+    act(
+        &mut band,
+        json!([{"do":"set_zone","zone":"z1","root":"C2","keys":["C2","E2"],"gain_db":-3}]),
+    )
+    .unwrap();
+    let path = tone(&band.1, "Other.wav", 64.);
+    let done = job(
+        &mut band,
+        json!({"do":"add_round_robin","zone":"z1","path":path}),
+    );
+    assert_eq!(done["result"]["zone"], "z2", "{done}");
+    let same = zones(&mut band)[0]["recording"].clone();
+    let more = json!([{"do":"add_round_robin","zone":"z1","recording":same}]);
+    assert_eq!(act(&mut band, more).unwrap()["done"][0]["zone"], "z3");
+    // Another zone comes behind all of them.
+    act(
+        &mut band,
+        json!([{"do":"add_zone","slot":"s1","recording":same}]),
+    )
+    .unwrap();
+
+    let all = zones(&mut band);
+    let ids: Vec<_> = all
+        .iter()
+        .map(|zone| zone["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["z1", "z2", "z3", "z4"]);
+    assert_eq!(all[1]["round_robin_of"], "z1");
+    assert!(all[0]["round_robin_of"].is_null() && all[3]["round_robin_of"].is_null());
+    assert_eq!(all[1]["file"], "Other.wav");
+    // It is played like the first one, not by its own pitch.
+    for (field, value) in [
+        ("root", json!("C2")),
+        ("gain_db", json!(-3.)),
+        ("keys", json!(["C2", "E2"])),
+    ] {
+        assert_eq!(all[1][field], value, "{field}");
+    }
+
+    refused(
+        &mut band,
+        json!({"do":"set_zone","zone":"z2","keys":["C1","C2"]}),
+        &["z2", "z1"],
+    );
+    let own = json!([{"do":"set_zone","zone":"z2","gain_db":-1,"cents":4}]);
+    act(&mut band, own).unwrap();
+    let all = zones(&mut band);
+    assert_eq!(
+        (&all[1]["gain_db"], &all[0]["gain_db"]),
+        (&json!(-1.), &json!(-3.))
+    );
+    act(&mut band, json!([{"do":"remove_zone","zone":"z1"}])).unwrap();
+    assert_eq!(zones(&mut band).len(), 1);
+}
+
+#[test]
+fn a_file_that_takes_turns_comes_and_goes_in_one_step() {
+    let mut band = start(&[57.]);
+    let before = zones(&mut band);
+    let path = tone(&band.1, "Other.wav", 64.);
+    let done = job(
+        &mut band,
+        json!({"do":"add_round_robin","zone":"z1","path":path}),
+    );
+    let step = done["result"]["step"].as_u64().unwrap();
+    assert_eq!(zones(&mut band).len(), 2);
+    let (d, s) = &mut band;
+    d.undo(s, step).unwrap();
+    assert_eq!(zones(&mut band), before);
+}
+
+#[test]
+fn an_agent_lets_moss_find_a_loop() {
+    let mut band = start(&[57.]);
+    let words = "make the sample play as long as I hold the key";
+    assert!(find(words).iter().any(|it| it.name == "find_loop"));
+    let done = job(&mut band, json!({"do":"find_loop","zone":"z1"}));
+    let zone = zones(&mut band)[0].clone();
+    let found = &done["result"]["loop_seconds"];
+    assert!(found[1].as_f64() > found[0].as_f64(), "{done}");
+    assert_eq!(&zone["loop_seconds"], found);
+    assert_eq!(
+        zone["crossfade_seconds"],
+        done["result"]["crossfade_seconds"]
+    );
+    let last = band.1.history().pop().unwrap();
+    assert_eq!(last.author.agent.unwrap().name, "Band");
+
+    // A click has none.
+    let path = band.1.folder().join("Click.wav");
+    let mut click = vec![0.; 24_000];
+    click[100] = 0.9;
+    moss_media_files::write_wav(&path, &click, SAMPLE_RATE, 1, Format::Float32).unwrap();
+    job(&mut band, json!({"do":"add_zone","slot":"s1","path":path}));
+    let before = zones(&mut band);
+    let done = job(&mut band, json!({"do":"find_loop","zone":"z2"}));
+    let error = done["error"].as_str().unwrap();
+    assert!(error.contains("no steady part"), "{error}");
+    assert_eq!(zones(&mut band), before);
+}
+
+#[test]
+fn an_agent_spreads_samples_by_their_pitch() {
+    let mut band = start(&[48., 55., 62.]);
+    let found = find("detect the root of each sample and spread them over the keyboard");
+    assert!(found.iter().any(|it| it.name == "map_by_pitch"));
+    let done = job(&mut band, json!({"do":"map_by_pitch","slot":"s1"}));
+    let all = zones(&mut band);
+    let told = done["result"]["zones"].as_array().unwrap();
+    let wanted = [
+        ("C2", ["C-2", "D#2"]),
+        ("G2", ["E2", "A#2"]),
+        ("D3", ["B2", "G8"]),
+    ];
+    for ((zone, told), (root, keys)) in all.iter().zip(told).zip(wanted) {
+        assert_eq!((&zone["root"], &zone["keys"]), (&json!(root), &json!(keys)));
+        assert_eq!((&told["zone"], &told["keys"]), (&zone["id"], &zone["keys"]));
+    }
+    refused(&mut band, json!({"do":"map_by_pitch","slot":"s9"}), &["s9"]);
+}
+
+#[test]
+fn a_search_that_is_stopped_changes_nothing() {
+    let mut band = start(&[57.]);
+    let before = zones(&mut band);
+    let queued = act(&mut band, json!([{"do":"find_loop","zone":"z1"}])).unwrap();
+    let number = queued["job"].as_u64().unwrap();
+    let (d, s) = &mut band;
+    assert!(d.cancel(s, number));
+    for _ in 0..20 {
+        s.tick();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(zones(&mut band), before);
+}
+
+#[test]
+fn an_agent_says_what_a_loop_does_after_the_key() {
+    let mut band = start(&[57.]);
+    refused(
+        &mut band,
+        json!({"do":"set_zone","zone":"z1","back_and_forth":true}),
+        &["z1", "loop_seconds", "find_loop"],
+    );
+    let set = json!([{"do":"set_zone","zone":"z1","loop_seconds":[1,2],"crossfade_seconds":0.2,"loop_in_release":false}]);
+    act(&mut band, set).unwrap();
+    let zone = zones(&mut band)[0].clone();
+    assert_eq!(zone["loop_in_release"], false);
+    assert_eq!(zone["back_and_forth"], false);
+    let set = json!([{"do":"set_zone","zone":"z1","loop_in_release":true,"back_and_forth":true}]);
+    act(&mut band, set).unwrap();
+    let zone = zones(&mut band)[0].clone();
+    assert_eq!(zone["loop_in_release"], true);
+    assert_eq!(zone["back_and_forth"], true);
+    // The file is three seconds long, so there is nothing to fade with at its end.
+    refused(
+        &mut band,
+        json!({"do":"set_zone","zone":"z1","loop_seconds":[1,3],"crossfade_seconds":0.2}),
+        &["z1", "crossfade_seconds"],
+    );
+    // One cut is one action.
+    refused(
+        &mut band,
+        json!({"do":"set_zone","zone":"z1","insert_frame":60000,"loop_in_release":true}),
+        &["one slice change"],
+    );
+}
+
+#[test]
+fn a_new_loop_has_room_for_the_most_that_the_answer_names() {
+    let mut band = start(&[57.]);
+    let set = json!({"do":"set_zone","zone":"z1","loop_seconds":[0.1,2.9],"crossfade_seconds":0.5,"loop_in_release":true});
+    refused(&mut band, set.clone(), &["0.2 seconds"]);
+    let mut set = set;
+    set["crossfade_seconds"] = json!(0.2);
+    act(&mut band, json!([set])).unwrap();
+}
+
+/// 79 knobs would fill the answer.
+#[test]
+fn a_preset_of_the_sampler_is_told_by_what_differs() {
+    let mut band = start(&[]);
+    let all = read(&mut band, json!({"kind":"presets","slot":"s1"}));
+    assert_eq!(all["items"], json!(Instrument::Sampler.presets()));
+    let good_for = all["good_for"].as_object().unwrap();
+    assert_eq!(good_for.len(), Instrument::Sampler.presets().len());
+    assert_eq!(good_for["Telephone"], "Voices from a small speaker");
+    // Also before one is inserted, and a Synth says nothing.
+    let same = read(&mut band, json!({"kind":"presets","slot":"Sampler"}));
+    assert_eq!(same, all);
+    let synth = read(&mut band, json!({"kind":"presets","slot":"Synth"}));
+    assert!(synth.get("good_for").is_none());
+
+    let load =
+        json!([{"do":"set_effect","slot":"s1","preset":"Telephone","knobs":{"Resonance":15}}]);
+    let done = act(&mut band, load).unwrap()["done"][0].clone();
+    let knobs = done["knobs"]["s1"].as_object().unwrap();
+    assert_eq!(knobs["Filter"]["text"], "Band Pass");
+    // Named, so it is told, though it is as at first.
+    assert_eq!(knobs["Resonance"]["fixed"], 15.);
+    assert!(knobs.len() < 20, "{done}");
+    let index = Instrument::Sampler
+        .presets()
+        .iter()
+        .position(|it| *it == "Telephone");
+    let preset = Instrument::Sampler.preset(index.unwrap()).unwrap();
+    let (_, s) = &band;
+    let slots = s.project().strips_in_order();
+    let slot = slots
+        .iter()
+        .find_map(|track| s.project().instrument(track.id))
+        .unwrap();
+    for (id, value) in preset {
+        assert_eq!(slot.knobs.get(&id).copied(), Some(value), "{id}");
+    }
+}
+
+/// As with the zones of an older song, whose fades may have no room.
+#[test]
+fn an_old_loop_keeps_its_fade_while_something_else_changes() {
+    let mut band = start(&[57.]);
+    let (_, s) = &mut band;
+    let (id, zone) = {
+        let project = s.project();
+        let slots = project.strips_in_order();
+        let slot = slots
+            .iter()
+            .find_map(|track| project.instrument(track.id))
+            .unwrap();
+        let (id, zone) = project.zones(slot.id).next().unwrap();
+        (id, *zone)
+    };
+    let old = Zone {
+        sustain: Some((0, zone.end)),
+        crossfade: 4800,
+        ..zone
+    };
+    s.edit(|e| e.change_zone(id, old)).unwrap();
+    act(
+        &mut band,
+        json!([{"do":"set_zone","zone":"z1","gain_db":-2}]),
+    )
+    .unwrap();
+    assert_eq!(zones(&mut band)[0]["crossfade_seconds"], 0.1);
+}

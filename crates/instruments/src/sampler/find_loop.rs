@@ -1,7 +1,6 @@
 //! Finds a loop that is hard to hear. For the thread of a button and not for that of the sound.
 
 use super::read::room_for_fade;
-use moss_project_model::SAMPLE_RATE;
 use std::ops::Range;
 
 /// In frames of the file.

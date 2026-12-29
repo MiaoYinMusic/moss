@@ -69,6 +69,9 @@ msgstr "48 kHz，立体声。电平保持不变，并保留结束位置之后的
 msgid "8 Bars"
 msgstr "8 小节"
 
+msgid "808 basses that slide from note to note"
+msgstr "音与音之间滑动的 808 低音"
+
 msgid "A change of somebody else is damaged, so this copy gets nothing more from the others. Whoever has the complete project can choose Save As, and share the new copy."
 msgstr "其他人的一项更改已损坏，所以这个副本不会再收到其他人的内容。请让有完整项目的人选取“保存为…”，然后共享新的副本。"
 
@@ -352,6 +355,9 @@ msgstr "这些片段之间还有其他片段。请一并选中，或将它移开
 msgid "Another region would sound different. Select it too, or move it away."
 msgstr "另一个片段的声音会因此改变。请一并选中，或将它移开。"
 
+msgid "Any sample, played like an instrument"
+msgstr "把任何采样当乐器演奏"
+
 msgid "Anyone can play, stop, jump or set the cycle for everyone."
 msgstr "每个人都能为大家播放、停止、跳转或设定循环。"
 
@@ -551,6 +557,9 @@ msgctxt "category"
 msgid "Bass"
 msgstr "贝斯"
 
+msgid "Bass lines with one note at a time"
+msgstr "一次只响一个音的贝斯线"
+
 msgid "Beat"
 msgstr "节拍"
 
@@ -648,6 +657,9 @@ msgstr "连接已断开（错误 {n}）"
 
 msgid "Brown"
 msgstr "褐色"
+
+msgid "Building up to the next part"
+msgstr "推向下一段"
 
 msgid "Built-in"
 msgstr "内建"
@@ -1408,6 +1420,10 @@ msgstr "吊镲"
 msgid "Crashed"
 msgstr "已崩溃"
 
+msgctxt "preset"
+msgid "Crate Break"
+msgstr "老唱片鼓点"
+
 msgid "Create"
 msgstr "创建"
 
@@ -1823,6 +1839,15 @@ msgstr "中断"
 
 msgid "Drum"
 msgstr "鼓"
+
+msgid "Drum hits and effects that play to their end"
+msgstr "鼓声和音效，一直放到底"
+
+msgid "Drum loops like from an old sampler"
+msgstr "像出自老采样器的鼓循环"
+
+msgid "Drum loops with short, clean hits"
+msgstr "鼓循环，每一击短而干净"
 
 msgid "Drums"
 msgstr "鼓组"
@@ -2315,6 +2340,10 @@ msgstr "增益工具。上下拖移音频片段来更改它的音量"
 msgctxt "search"
 msgid "Gate"
 msgstr "噪声门 门限"
+
+msgctxt "preset"
+msgid "Gated Pad"
+msgstr "门控铺底"
 
 msgid "General"
 msgstr "通用"
@@ -2842,6 +2871,9 @@ msgstr "键盘移调，用于 MIDI 键盘和音乐键入。连按可还原"
 msgid "Keys"
 msgstr "按键"
 
+msgid "Keys with soft and hard recordings"
+msgstr "弱音和强音分开录制的键盘"
+
 msgid "Kick"
 msgstr "底鼓"
 
@@ -2931,6 +2963,10 @@ msgstr "←"
 msgid "Legato"
 msgstr "连奏"
 
+msgctxt "preset"
+msgid "Legato Bass"
+msgstr "连奏贝斯"
+
 msgid "Length"
 msgstr "长度"
 
@@ -2964,6 +3000,13 @@ msgstr "自己单独听"
 
 msgid "Listen on your own. The others keep playing together."
 msgstr "自己单独听。其他人继续一起播放。"
+
+msgctxt "preset"
+msgid "Living Hits"
+msgstr "鲜活单击"
+
+msgid "Lo-fi keys and melodies"
+msgstr "低保真的键盘和旋律"
 
 msgid "Load Instrument Preset"
 msgstr "载入乐器预置"
@@ -3021,6 +3064,9 @@ msgstr "循环片段"
 
 msgid "Loop Regions"
 msgstr "循环片段"
+
+msgid "Loops cut into pieces"
+msgstr "切成片的循环"
 
 msgid "Loudness"
 msgstr "响度"
@@ -3133,6 +3179,9 @@ msgstr "生产企业"
 
 msgid "Makeup Gain"
 msgstr "补偿增益"
+
+msgid "Making a rhythm of eighths out of long chords"
+msgstr "把长和弦变成八分音符的节奏"
 
 msgid "Making “{name}” from the template “{template}”…"
 msgstr "正在用模板“{template}”创建“{name}”…"
@@ -3735,6 +3784,10 @@ msgstr "为 MIDI 键盘和“音乐键入”弹奏的音符移调。你听到和
 msgid "Moving Harmonic"
 msgstr "移动谐波"
 
+msgctxt "preset"
+msgid "Moving Start"
+msgstr "游移起点"
+
 msgid "Moving to the Recycle Bin is not available on Windows yet."
 msgstr "在 Windows 上还不能移到回收站。"
 
@@ -4240,6 +4293,9 @@ msgstr "单次"
 
 msgid "One bus mixes all tracks."
 msgstr "一条总线混合所有轨道。"
+
+msgid "One drum hit that repeats without sounding like a machine"
+msgstr "反复的同一个鼓声，听上去不机械"
 
 msgid "One fader controls all tracks."
 msgstr "一个推子控制所有轨道。"
@@ -5227,6 +5283,10 @@ msgid "Rim"
 msgstr "鼓边"
 
 msgctxt "preset"
+msgid "Riser"
+msgstr "上升音效"
+
+msgctxt "preset"
 msgid "Rising Brass"
 msgstr "渐起铜管"
 
@@ -5613,6 +5673,9 @@ msgctxt "preset"
 msgid "Short Wire"
 msgstr "短钢弦"
 
+msgid "Short, bright melodies"
+msgstr "短促明亮的旋律"
+
 msgid "Show Automation"
 msgstr "显示自动化"
 
@@ -5713,6 +5776,9 @@ msgstr "无声"
 msgid "Sine"
 msgstr "正弦波"
 
+msgid "Singing cut into pieces, held as long as the key"
+msgstr "切成片的歌声，按多久响多久"
+
 msgid "Size"
 msgstr "大小"
 
@@ -5758,6 +5824,10 @@ msgstr "斜率"
 msgctxt "preset"
 msgid "Slow Air Pad"
 msgstr "舒缓气息背景音"
+
+msgctxt "preset"
+msgid "Slow Pad"
+msgstr "缓慢铺底"
 
 msgid "Smart"
 msgstr "敏捷"
@@ -6015,6 +6085,10 @@ msgstr "录音室"
 msgid "Sub"
 msgstr "低音"
 
+msgctxt "preset"
+msgid "Sub Slide"
+msgstr "滑音超低音"
+
 msgid "Summing Stack"
 msgstr "总和堆栈"
 
@@ -6123,6 +6197,10 @@ msgstr "磁带"
 msgid "Target Level"
 msgstr "目标电平"
 
+msgctxt "preset"
+msgid "Telephone"
+msgstr "电话"
+
 msgid "Templates"
 msgstr "模板"
 
@@ -6137,6 +6215,9 @@ msgstr "测试输入"
 
 msgid "Texture"
 msgstr "纹理"
+
+msgid "Textures that begin elsewhere with each note"
+msgstr "每个音从不同位置开始的音景"
 
 msgid "That MIDI file already exists. Choose its full name to replace it."
 msgstr "这个 MIDI 文件已经存在。要替换它，请在文件名末尾加上“.mid”。"
@@ -6939,6 +7020,10 @@ msgstr "通过服务器的入口连接。传输大文件可能需要更长时间
 msgid "Tick"
 msgstr "音位"
 
+msgctxt "preset"
+msgid "Tight Break"
+msgstr "紧实鼓点"
+
 msgid "Tight Snare"
 msgstr "紧实小军鼓"
 
@@ -7122,6 +7207,9 @@ msgstr "要冻结“{name}”，请关闭它的录音启用。"
 msgid "Turn off Reverse on this track before enabling Flex."
 msgstr "请先关闭这个轨道上的“倒转”，再打开 Flex。"
 
+msgid "Turning any held sound into a wide pad"
+msgstr "把任何持续的声音变成宽广的铺底"
+
 msgid "Type"
 msgstr "类型"
 
@@ -7296,6 +7384,10 @@ msgstr "最高力度"
 msgid "Velocity Low"
 msgstr "最低力度"
 
+msgctxt "preset"
+msgid "Velocity Piano"
+msgstr "力度钢琴"
+
 msgid "Velocity and Controllers"
 msgstr "力度和控制器"
 
@@ -7313,6 +7405,10 @@ msgstr "颤音  {percent}%"
 
 msgid "View"
 msgstr "显示"
+
+msgctxt "preset"
+msgid "Vocal Chop"
+msgstr "人声切片"
 
 msgid "Vocals"
 msgstr "人声"
@@ -7340,6 +7436,9 @@ msgstr "在 Linux 上还不能使用语音通话。"
 
 msgid "Voices"
 msgstr "声部"
+
+msgid "Voices from a small speaker"
+msgstr "像从小喇叭里传出的人声"
 
 msgid "Volume"
 msgstr "音量"
@@ -7502,6 +7601,10 @@ msgstr "以下效果不在这里运行，所以没有用到：{items}。"
 
 msgid "Working in Moss"
 msgstr "正在 Moss 中工作"
+
+msgctxt "preset"
+msgid "Worn Keys"
+msgstr "旧磁带键盘"
 
 msgid "Write Automation"
 msgstr "写入自动化"

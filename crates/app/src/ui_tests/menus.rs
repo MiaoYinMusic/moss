@@ -261,6 +261,29 @@ fn the_presets_of_an_instrument_keep_the_keys_from_the_song(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn the_presets_of_the_sampler_fit_into_its_panel(cx: &mut TestAppContext) {
+    let mut r = file_drag::project(cx);
+    let slot = file_drag::open_panel(&mut r, Instrument::Sampler);
+    r.click_widget("instrument-presets");
+    r.frames();
+    let bounds = |r: &mut Rig, of: String| r.cx.debug_bounds(of.leak()).unwrap();
+    let panel = bounds(&mut r, format!("effect-{}", slot.raw()));
+    let list = bounds(&mut r, "preset-list".into());
+    assert_eq!(panel.intersect(&list), list);
+    // The keys reach what does not fit.
+    let last = Instrument::Sampler.presets().len() - 1;
+    r.press_all(&["up"]);
+    r.frames();
+    let row = bounds(&mut r, format!("preset-{last}"));
+    assert_eq!(list.intersect(&row), row);
+    r.press_all(&["enter"]);
+    r.frames();
+    let knobs = r.project(|p| p.slot(slot).unwrap().knobs.clone());
+    let preset = Instrument::Sampler.preset(last).unwrap();
+    assert_eq!(knobs, preset.into_iter().collect());
+}
+
+#[gpui::test]
 fn the_choices_of_a_knob_keep_the_keys_from_the_song(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let region = r.at(BAR / 4, 0);

@@ -81,7 +81,7 @@ const PRESETS: [Preset; 17] = [
         ],
     },
     Preset {
-        name: "Mono Bass",
+        name: "Legato Bass",
         purpose: "Bass lines with one note at a time",
         knobs: &[
             (PLAY_MODE, LEGATO),

@@ -318,3 +318,38 @@ fn a_new_instrument_track_has_no_samples() {
     let error = search(&mut rig, |rig| rig.map_by_pitch(slot, None)).unwrap_err();
     assert!(error.contains("one pitch"), "{error}");
 }
+
+/// A mixture of two presets is one that nobody has chosen.
+#[test]
+fn of_two_presets_at_once_one_is_there_whole() {
+    let [mut anna, mut ben] = [Rig::new("Anna"), Rig::without_project("Ben")];
+    let path = tone(&anna, "One.wav", 57., 1.);
+    load(&mut anna, SampleTarget::New, &[path]);
+    let (_, slot) = sampler(&anna).unwrap();
+    anna.share().unwrap();
+    anna.until("Anna can copy the invitation", |anna| {
+        anna.sharing().status == SharingStatus::Connected && anna.sharing().unsent == 0
+    });
+    ben.join(&anna.sharing().invite.clone().unwrap());
+    let agree = |anna: &mut Rig, ben: &mut Rig| {
+        until([anna, ben], "both have the same song", |[anna, ben]| {
+            let is_done = |rig: &Rig| {
+                rig.sharing().status == SharingStatus::Connected && rig.sharing().unsent == 0
+            };
+            is_done(anna) && is_done(ben) && anna.editor().document() == ben.editor().document()
+        });
+    };
+    agree(&mut anna, &mut ben);
+    let count = Instrument::Sampler.presets().len();
+    for (n, m) in (0..count).map(|n| (n, (n + 5) % count)) {
+        anna.load_preset(slot, n).unwrap();
+        ben.load_preset(slot, m).unwrap();
+        agree(&mut anna, &mut ben);
+        let project = anna.project();
+        let knobs = &project.slot(slot).unwrap().knobs;
+        let stands = |(id, _): (u16, f64)| (id, *knobs.get(&id).unwrap());
+        let of = |n| Instrument::Sampler.preset(n).unwrap();
+        let now: Vec<_> = of(n).into_iter().map(stands).collect();
+        assert!([of(n), of(m)].contains(&now), "{n} and {m}: {now:?}");
+    }
+}

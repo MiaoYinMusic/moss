@@ -387,7 +387,7 @@ pub fn piece(preset: &str) -> Piece {
             140.,
             10.,
         ),
-        "Mono Bass" => (
+        "Legato Bass" => (
             string_bass(),
             vec![
                 (0., 0.7, 33, 110),

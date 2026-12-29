@@ -105,7 +105,7 @@ fn clips() {
     let clips = [
         ("Velocity Piano, from soft to loud", own("Velocity Piano")),
         ("Sub Slide", own("Sub Slide")),
-        ("Mono Bass", own("Mono Bass")),
+        ("Legato Bass", own("Legato Bass")),
         (
             "Vocal Chop, then Telephone",
             join(vec![
