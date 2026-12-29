@@ -558,10 +558,13 @@ fn a_bounce_refuses_while_moss_is_still_looking() {
     }
 
     // Nobody hears a bypassed one.
-    rig.bypass_plugin(gain, true).unwrap();
-    lose(&mut rig, &effect(), gain);
-    let without = bounce(&mut rig, "Without.wav");
-    assert!(without.iter().skip(1_000).any(|byte| *byte != 0));
+    for (slot, plugin) in [(gain, effect()), (organ, instrument())] {
+        rig.bypass_plugin(slot, true).unwrap();
+        lose(&mut rig, &plugin, slot);
+        let without = bounce(&mut rig, "Without.wav");
+        let is_heard = without.iter().skip(1_000).any(|byte| *byte != 0);
+        assert_eq!(is_heard, slot == gain, "without {}", plugin.name);
+    }
 }
 
 #[test]

@@ -217,7 +217,7 @@ impl Snapshot {
                     pending.insert(slot.id);
                 }
                 let status = sounds.slot_state(core, slot.id).status;
-                if status == SlotStatus::Searching && !slot.bypassed {
+                if status == SlotStatus::Searching {
                     searching.insert(slot.id);
                 }
                 if matches!(
