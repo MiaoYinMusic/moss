@@ -2863,6 +2863,48 @@ fn audio_with_others_is_requested_when_a_region_needs_it() {
     assert_eq!(fetching["items"][0]["percent"], 0);
 }
 
+/// The file is still with the other person, so only the song knows its length.
+#[test]
+fn add_audio_leaves_out_the_count_in() {
+    use moss_project_model::{FileHash, NewTake, NewTakes, TICKS_PER_WHOLE as BAR, TrackKind};
+
+    let (mut host, mut guest) = together();
+    let new = NewTakes {
+        file: FileHash([73; 32]),
+        frames: 3 * 96_000,
+        bpm: host.project().bpm(),
+        takes: vec![NewTake {
+            start: BAR,
+            end: 3 * BAR,
+            frame: 96_000.,
+        }],
+    };
+    host.edit(|e| {
+        e.group("Record", |e| {
+            let track = e.add_track(TrackKind::Audio, "Voice", None)?;
+            let clips = e.record_takes(track, &new, "Voice")?;
+            e.delete_clips(&clips)
+        })
+    })
+    .unwrap();
+    agree(&mut host, &mut guest);
+    let mut d = ActionRunner::new("Band");
+    let list = read(&mut d, &mut guest, json!({"kind":"audio"}));
+    let recording = &list["items"][0]["recording"];
+    let add = json!({"do":"add_audio","recording":recording,"at":"5"});
+    let done = perform(&mut d, &mut guest, &request(json!([add]))).unwrap();
+    let added = &done["done"][0];
+    assert_eq!((&added["start"], &added["end"]), (&json!("5"), &json!("7")));
+    // It can be uncovered.
+    let trim = json!({"do":"trim_region","region":added["region"],"from":"4"});
+    let done = perform(&mut d, &mut guest, &request(json!([trim]))).unwrap();
+    let trimmed = &done["done"][0];
+    assert_eq!(
+        (&trimmed["from"], &trimmed["to"]),
+        (&json!("4"), &json!("7"))
+    );
+}
+
 #[test]
 fn audio_that_nobody_has_or_during_a_recording_is_not_added() {
     use moss_project_model::{FileHash, NewRecording, TrackKind};

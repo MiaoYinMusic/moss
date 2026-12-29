@@ -376,6 +376,11 @@ impl Editor {
             };
             let clip = editor.new_clip(source, placement, name);
             editor.put(clip, Field::FOLLOW_TEMPO, recording.follow_tempo);
+            if from == at && recording.beat_zero > 0 {
+                // What lies before can have another tempo here, and to reckon through that
+                // would round.
+                editor.put(clip, Field::LEFT, placement.source_tick);
+            }
             editor.settle();
             let shown = editor.find_clip(clip)?;
             if from >= shown.end() {

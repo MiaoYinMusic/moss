@@ -71,8 +71,9 @@ pub(super) const ACTIONS: &[Action] = &[
     action::<Reset>("reset_flex", GROUP, r#"{"regions":"r3"}"#),
 ];
 
-/// Add a whole project audio file from read audio. This also fetches an unused
-/// recording from others. Send edits that need its sound in a later request.
+/// Add a project audio file from read audio, up to its end. A recording begins behind its
+/// count-in; trim_region can uncover it. This also fetches an unused recording from others.
+/// Send edits that need its sound in a later request.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct AddAudio {
@@ -112,7 +113,9 @@ impl Act for AddAudio {
                 _ => Problem::early("Moss is reading the length of the audio file."),
             });
         };
-        let place = s.editor.free_place(frames, track.map(|t| t.id), start);
+        let place = s
+            .editor
+            .free_place(file, frames, track.map(|t| t.id), start);
         let id = s.editor.add_audio_file(file, frames, place)?;
         let clip = s.project().clip(id).ok_or(EditError::NoSuchClip(id))?;
         let (track, end) = (clip.track, clip.end());
