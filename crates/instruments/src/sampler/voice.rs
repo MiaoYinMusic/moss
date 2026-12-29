@@ -794,14 +794,17 @@ impl Voice {
     }
 
     /// Where a slice begins, the one before it may just end. Then the sound goes on in the
-    /// file, and no edge is needed. If it is so, this one is heard instead of that one.
+    /// file or in its loop, and no edge is needed. If it is so, this one is heard instead of
+    /// that one.
     pub fn takes_over(&mut self, take: &Take, old: &mut Self, old_take: &Take) -> bool {
         let is_new = old.out.is_none_or(|out| out <= 2);
         let is_as_fast = (self.speed.from - old.speed.from).abs() <= 1e-9 * self.speed.from;
+        let is_as_loud = (self.velocity, self.layer) == (old.velocity, old.layer);
         let meets = is_new
             && is_as_fast
             && self.rises_at_once
-            && (self.reader).take_over(take, &old.reader, old_take);
+            && ((self.reader).take_over(take, &old.reader, old_take)
+                || is_as_loud && (self.reader).closes_a_loop(take, &old.reader, old_take));
         if meets {
             self.rise = Rise::Done;
             self.before = old.before;

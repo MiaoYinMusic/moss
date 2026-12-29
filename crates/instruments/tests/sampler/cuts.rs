@@ -120,6 +120,29 @@ fn slices_in_order_are_the_file() {
 }
 
 #[test]
+fn slices_of_a_loop_go_around_as_the_loop() {
+    // Whole cycles, so its end goes on at its start.
+    let file = tone(60., 96000, 0.5);
+    let twice: Vec<_> = (0..32).map(|n| on(n * 6000, 36 + (n % 16) as u8)).collect();
+    let x = play(&[(2040, 2.)], slices(&file), 192_000, &twice);
+    let whole = file.1.chunks(2).map(|x| f64::from(x[0]));
+    let whole: Vec<_> = whole.clone().chain(whole).collect();
+    let rest = db(peak(&difference(&x, &whole)));
+    assert!(rest <= -120., "{rest:.1} dB");
+}
+
+#[test]
+fn a_slice_that_begins_quietly_does_not_cut_the_one_before() {
+    // The last one stops at the top of the wave, and the first one is silent.
+    let file = sample(1, 96000, |i| if i < 6000 { 0. } else { 0.5 * wave(60., i) });
+    let mut both = slices(&file);
+    both[15].0.zone.end = 95_800;
+    let x = play(&[(2040, 2.)], both, 12000, &[on(0, 51), on(5800, 36)]);
+    let click = click(&x, 5000, RATE);
+    assert!(click <= -60., "{click:.1} dB");
+}
+
+#[test]
 fn a_slice_alone_does_not_play_the_next_hit() {
     let file = hits();
     for n in 0..15 {

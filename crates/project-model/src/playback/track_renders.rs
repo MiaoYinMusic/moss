@@ -184,7 +184,7 @@ pub(super) struct Piece {
 
 /// Goes up with each change of how the Sampler sounds, so that no file that was rendered before
 /// stands in for it.
-const SAMPLER_SOUND: u16 = 5;
+const SAMPLER_SOUND: u16 = 6;
 
 impl Project {
     /// The effects of a track behind its instrument that need somebody who has

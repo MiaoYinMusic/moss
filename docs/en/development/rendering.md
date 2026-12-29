@@ -109,6 +109,7 @@ A print enters partway through the channel strip. It skips effects already in th
 
 - **Reading.** `read.rs` reads a file at any speed with 48 to 256 points and one table for each quarter of an octave (`banks.rs`), so that higher keys do not fold. At the speed of the file it gives the exact frames. Near a loop, an end or the start, `at` says which frame stands there. The table takes about 2 MB, once for all Samplers.
 - **Steps.** Knobs, LFOs, bend and wheel move every 32 frames of the song and glide between (`moves.rs`). Block sizes change no bit. Every edge is a cosine of 5 ms.
+- **Slices.** A slice that begins where another one ends goes on in the file, also around the end of a loop. So a region that was cut into slices sounds as before. Behind the last one the sound fades for 5 ms.
 - **Drive and filter** run at twice the rate, and only when they do something. They make the sound 3 frames later, 8 at 18 kHz. Moss does not make up for that.
 - **Chance.** Round robins, random values and free LFOs come from the place in the song. So everybody hears the same, and each place gets a print of its own (`Project::goes_with_the_song`).
 - **Zones change while it plays.** The main thread builds a `Map` and hands it over through a ring. A note whose sample is still there goes on.

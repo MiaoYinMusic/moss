@@ -359,6 +359,25 @@ impl Reader {
         meets
     }
 
+    /// Whether it begins where `other` ends, as the first slice of a loop does after the last
+    /// one: in the same file, and with a smaller step than there is from silence.
+    pub fn closes_a_loop(&self, take: &Take, other: &Self, other_take: &Take) -> bool {
+        let [a, b] = [take, other_take].map(|take| &take.sample.0.zone);
+        let ends = other_take.lap.is_none() || other.way == Way::Out;
+        let is_there = (other.x - other_take.frames as f64).abs() <= 2.;
+        if a.file != b.file || a.reverse != b.reverse || !ends || !is_there {
+            return false;
+        }
+        let last = other_take.frames - 1;
+        let [end, back] = [last, (last - 1).max(0)].map(|n| other_take.frame(n));
+        let new = take.frame((self.x.round() as i64).clamp(0, take.frames - 1));
+        // From where the sound would go on by itself.
+        let step = [0, 1].map(|i| new[i] - (2. * end[i] - back[i]));
+        let size = |[left, right]: [f32; 2]| left.abs().max(right.abs());
+        // Nobody hears a step of -60 dBFS.
+        size(step) <= size(new).max(0.001)
+    }
+
     /// What is heard here. `is_whole` is for a sample that is played as it is: then a place on
     /// a frame is that frame.
     #[inline(always)]
