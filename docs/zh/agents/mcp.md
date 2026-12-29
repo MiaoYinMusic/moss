@@ -74,7 +74,7 @@ Moss 的工具只返回文字和数字，智能体听不见声音，所以由 Mo
 
 `{"action":"overlapping_midi"}` 是音符的同一项选择。`take_folder` 让循环的每一圈成为一个 [MIDI 分段](../guide/key-commands.md#midi-分段)。默认的 `merge` 把各圈都写进片段。
 
-`{"action":"play_together"}` 返回用户在共享项目里是否正和别人[一起播放](../features/collaboration.md#一起听)。加上 `on` 就选择“一起”（`true`）或“单独”（`false`）。选“一起”也会让没在播放或录音的人加入，之后每个人播放、停止、跳转都对所有人生效，所以只有用户要求时智能体才应该选它。用户正在录音时，这个选择录完以后才生效，也不会带上别人。回复里的 `together` 包含 `on`、`with`（正在一起播放的其他人的名字）和 `after_recording`（录音结束后是否回到“一起”）。如果按 R 结束录音会让别人开始播放，用户就先自己接着播。在用户停下来或有别人开始播放之前，`on` 仍是 `false`，`after_recording` 仍是 `true`，这时再选“一起”不会改变什么。项目没有共享时是 `null`。这不占撤销步骤。
+`{"action":"play_together"}` 返回用户在共享项目里是否正和别人[一起播放](../features/collaboration.md#一起听)。加上 `on` 就选择“一起”（`true`）或“单独”（`false`）。选“一起”也会让没在播放或录音的人加入，之后每个人播放、停止、跳转都对所有人生效，所以只有用户要求时智能体才应该选它。用户正在录音时，这个选择录完以后才生效，也不会带上别人。回复里的 `together` 包含 `on`、`with`（正在一起播放的其他人的名字）和 `after_recording`（录音结束后是否回到“一起”）。如果按 R 结束录音会让别人开始播放，用户就先自己接着播。在用户停下来、有别人开始播放或“一起”里没有别人之前，`on` 仍是 `false`，`after_recording` 仍是 `true`，这时再选“一起”不会改变什么。项目没有共享时是 `null`。这不占撤销步骤。
 
 `keyboard_transpose` 这个 `action` 设置 [键盘移调](../features/instruments-and-routing.md#换一个调弹)。`semitones` 从 −24 到 24，例如 `{"action":"keyboard_transpose","semitones":2}`。从用户下一次按键起生效，录音时也可以改。它不改项目，也不占撤销步骤。要移动已有的音符，用 `do`。
 

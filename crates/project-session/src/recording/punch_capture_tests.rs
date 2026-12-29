@@ -295,6 +295,24 @@ fn a_movement_just_before_the_end_is_not_captured_again() {
     }
 }
 
+/// The pass began where the cycle began then.
+#[test]
+fn a_cycle_that_moves_before_anything_is_played_leaves_the_punch_what_it_has() {
+    for mode in OverlappingMidi::ALL {
+        let (mut rig, track) = punched((0, 2 * BAR), mode);
+        rig.set_cycle(Some((0, 2 * BEAT)), true);
+        rig.record().unwrap();
+        wait(&mut rig, 1_200);
+        rig.set_cycle(Some((BEAT, 4 * BEAT)), true);
+        wait(&mut rig, 80);
+        tap(&mut rig, 60);
+        assert!(here(&rig) < BEAT);
+        rig.record().unwrap();
+        assert_eq!(heard(&rig, track), [60], "{mode:?}");
+        nothing(&mut rig);
+    }
+}
+
 #[test]
 fn the_grid_keeps_a_captured_note_out_of_what_the_punch_has_recorded() {
     for mode in OverlappingMidi::ALL {
