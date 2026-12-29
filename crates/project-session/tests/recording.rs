@@ -509,7 +509,7 @@ fn a_pad_whose_instrument_is_deleted_lets_go_of_its_key() {
     rig.play_pad(pads, 36, true).unwrap();
     rig.tick();
     assert!(rig.held_keys().eq([36]));
-    rig.edit(|e| e.delete_tracks(&[drums])).unwrap();
+    rig.edit(|e| e.remove_slot(pads)).unwrap();
     rig.play_pad(pads, 36, false).unwrap();
     rig.tick();
     assert!(rig.held_keys().next().is_none());
