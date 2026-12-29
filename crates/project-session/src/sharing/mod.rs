@@ -76,6 +76,10 @@ const CATCHING_UP: Duration = Duration::from_secs(10);
 /// How often it looks whether that is here. It reads folders for that.
 const LOOKING: Duration = Duration::from_millis(100);
 
+/// After the server here has started again, the others are back within this time, and with them
+/// what they have done meanwhile. The longest pause between two tries of a client is 5 seconds.
+const COMING_BACK: Duration = Duration::from_secs(6);
+
 const NOT_UP_TO_DATE: &str = "Not everything has arrived from the others yet. Wait a moment, and \
     try again.";
 
@@ -130,6 +134,8 @@ pub(crate) struct Sharing {
     moving: Option<Move>,
     /// The server, if it runs here.
     host: Option<Arc<LocalServer>>,
+    /// See [`COMING_BACK`].
+    back_at: Option<Instant>,
     /// It connects again by itself after an interruption.
     client: Option<Client>,
     /// Another one for each client, see [`Sharing::calls_through`].
@@ -329,6 +335,7 @@ impl Sharing {
                 self.invite = Some(invite.clone());
             }
             self.host = Some(host);
+            self.back_at = Some(Instant::now() + COMING_BACK);
         }
         self.state.is_host = self.host.is_some();
         self.state.invite = Some(invite.to_string());
@@ -902,9 +909,8 @@ impl Sharing {
         let mut from = None;
         match invite::last_known(folder) {
             Some(invite) if goes_to_server(core, &invite) => {
-                let is_complete = core.editor.is_settled()
-                    && core.editor.awaited().is_empty()
-                    && missing_to_move(core, Some(&invite)).is_empty();
+                let is_complete =
+                    core.editor.is_settled() && missing_to_move(core, Some(&invite)).is_empty();
                 let closed = match is_complete {
                     true => close_here(core, &invite)?,
                     false => None,
@@ -1037,16 +1043,20 @@ impl Sharing {
         }
         // What is too large for any server never gets a number.
         let can_go = |change: &Change| change.to_bytes().len() <= MAX_CHANGE;
-        if !self.waiting.is_empty() || !core.editor.is_settled() || core.editor.unsent().any(can_go)
+        // What others have done while the server was away, nobody knows here before they are back.
+        if self.back_at.is_some_and(|at| Instant::now() < at)
+            || !self.waiting.is_empty()
+            || !core.editor.is_settled()
+            || core.editor.unsent().any(can_go)
         {
             return Some(NOT_UP_TO_DATE.into());
         }
-        // Who still has to take something back does it at once, or after recording. Right after
-        // the start of this Moss, they have to connect again first. Who has not come until it is
-        // late would do it only in their own copy. Who is there then and does not record has
-        // nothing to take back.
-        let may_do_it = |person| !is_late || self.people.is_recording(person);
-        if core.editor.awaited().into_iter().any(may_do_it) {
+        // Who is not there now would do that only in the copy that they have. The others do it
+        // at once, or when they have recorded. If not, there is nothing to take back.
+        let online = self.people.online();
+        let is_busy = |person| !is_late || self.people.is_recording(person);
+        let mut awaited = core.editor.awaited().into_iter();
+        if awaited.any(|person| online.contains(&person) && is_busy(person)) {
             return Some(STILL_CROSSED.into());
         }
         match missing {

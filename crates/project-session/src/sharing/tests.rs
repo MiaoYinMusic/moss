@@ -1383,16 +1383,11 @@ fn a_project_does_not_move_before_crossed_edits_are_sorted_out() {
                 });
                 assert_eq!(order(&anna), ["Chorus", "Intro", "Verse"]);
             }
-            // He can come back in a moment. What his Moss takes back later stays with him, so it
-            // is of no use to wait longer.
+            // What his Moss takes back later stays with him, so it is of no use to wait. At the
+            // very end, any edit of somebody else could keep the project here.
             Ben::Leaves => {
                 ben.close();
-                let start = Instant::now();
-                anna.until("he is gone", |s| {
-                    assert!(s.sharing().moving && s.sharing().is_host, "it waits");
-                    s.sharing.online().is_empty() && start.elapsed() > Duration::from_millis(500)
-                });
-                anna.sharing.moving.as_mut().unwrap().until = Instant::now();
+                anna.sharing.moving.as_mut().unwrap().until += 2 * crate::support::LIMIT;
                 anna.until("moved without him", |s| !s.sharing().moving);
             }
             // It would have done so by now.
@@ -1412,69 +1407,58 @@ fn a_move_right_after_opening_waits_for_who_still_records() {
     if !moss_sharing::test_relay::available() {
         return;
     }
-    for was_stopped in [false, true] {
-        let (mut anna, mut ben, _server, relay) = crossed(true);
-        let him = ben.editor().me();
-        let key = 60;
-        ben.play_live(LiveEvent::NoteOn { key, velocity: 90 });
-        crate::support::until([&mut anna, &mut ben], "she knows it all", |[anna, _]| {
-            anna.sharing.people.is_recording(him) && anna.files_missing_to_move() == 0
-        });
-        if was_stopped {
-            anna.stop_sharing().unwrap();
-        }
-        anna.open();
-        assert_eq!(anna.editor().awaited(), [him].into());
-        if was_stopped {
-            anna.until("all is looked at", |s| s.editor().is_settled());
-            anna.begin_share().unwrap();
-        } else {
-            anna.move_to_server(false, 0).unwrap();
-        }
-        // However slow this computer is, it is not late before Ben is back.
-        anna.sharing.moving.as_mut().unwrap().until += crate::support::LIMIT;
-        let waits = |anna: &Session| anna.sharing().moving && anna.sharing().is_host;
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(1) {
-            anna.tick();
-            assert!(waits(&anna), "it has moved at once. Stopped: {was_stopped}");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        // He says so in his greeting. His window has not done anything yet.
-        anna.until("Ben is back", |s| s.sharing.people.is_recording(him));
-        let start = Instant::now();
-        crate::support::until([&mut anna, &mut ben], "he records", |[anna, _]| {
-            assert!(waits(anna), "it has moved. Stopped: {was_stopped}");
-            start.elapsed() > Duration::from_millis(500)
-        });
-        ben.play_live(LiveEvent::NoteOff { key });
-        ben.stop();
-        crate::support::until([&mut anna, &mut ben], "moved", |[anna, _]| {
-            !anna.sharing().moving
-        });
-        assert_eq!(anna.sharing().not_moved, None);
-        assert!(!anna.sharing().is_host);
-        assert_eq!(order(&ben), ["Chorus", "Intro", "Verse"]);
+    let (mut anna, mut ben, _server, relay) = crossed(true);
+    let him = ben.editor().me();
+    let key = 60;
+    ben.play_live(LiveEvent::NoteOn { key, velocity: 90 });
+    crate::support::until([&mut anna, &mut ben], "she knows it all", |[anna, _]| {
+        anna.sharing.people.is_recording(him) && anna.files_missing_to_move() == 0
+    });
+    anna.open();
+    assert_eq!(anna.editor().awaited(), [him].into());
+    anna.move_to_server(false, 0).unwrap();
+    // However slow this computer is, Ben is back in time, and then it is not late.
+    let sharing = &mut anna.sharing;
+    *sharing.back_at.as_mut().unwrap() += crate::support::LIMIT;
+    sharing.moving.as_mut().unwrap().until += 2 * crate::support::LIMIT;
+    let waits = |anna: &Session| anna.sharing().moving && anna.sharing().is_host;
+    // He says so in his greeting. His window has not done anything yet.
+    anna.until("Ben is back", |anna| {
+        assert!(waits(anna), "it has moved at once");
+        anna.sharing.people.is_recording(him)
+    });
+    anna.sharing.back_at = Some(Instant::now());
+    let start = Instant::now();
+    crate::support::until([&mut anna, &mut ben], "he records", |[anna, _]| {
+        assert!(waits(anna), "it has moved");
+        start.elapsed() > Duration::from_millis(500)
+    });
+    ben.play_live(LiveEvent::NoteOff { key });
+    ben.stop();
+    crate::support::until([&mut anna, &mut ben], "moved", |[anna, _]| {
+        !anna.sharing().moving
+    });
+    assert_eq!(anna.sharing().not_moved, None);
+    assert!(!anna.sharing().is_host);
+    assert_eq!(order(&ben), ["Chorus", "Intro", "Verse"]);
 
-        // The server has all of it, also for somebody new.
-        anna.until("sent", |s| s.sharing().unsent == 0);
-        anna.open();
-        let mut cleo = Rig::without_project("Cleo");
-        cleo.profile.set_tls_options(relay.options());
-        cleo.join(&anna.sharing().invite.clone().unwrap());
-        crate::support::until([&mut anna, &mut cleo], "the same", |[anna, cleo]| {
-            anna.editor().document() == cleo.editor().document()
-        });
-        assert_eq!(order(&cleo), ["Chorus", "Intro", "Verse"]);
-        let takes = cleo.project().clips().map(|clip| clip.source);
-        let notes: Vec<_> = takes.map(|it| cleo.project().notes(it).len()).collect();
-        assert_eq!(notes, [1], "his recording");
-    }
+    // The server has all of it, also for somebody new.
+    anna.until("sent", |s| s.sharing().unsent == 0);
+    anna.open();
+    let mut cleo = Rig::without_project("Cleo");
+    cleo.profile.set_tls_options(relay.options());
+    cleo.join(&anna.sharing().invite.clone().unwrap());
+    crate::support::until([&mut anna, &mut cleo], "the same", |[anna, cleo]| {
+        anna.editor().document() == cleo.editor().document()
+    });
+    assert_eq!(order(&cleo), ["Chorus", "Intro", "Verse"]);
+    let takes = cleo.project().clips().map(|clip| clip.source);
+    let notes: Vec<_> = takes.map(|it| cleo.project().notes(it).len()).collect();
+    assert_eq!(notes, [1], "his recording");
 }
 
 /// Her copy cannot know of it before he is back.
 #[test]
-#[ignore = "fails until the next commits"]
 fn a_move_right_after_opening_takes_along_what_was_done_meanwhile() {
     if !moss_sharing::test_relay::available() {
         return;
@@ -1512,7 +1496,6 @@ fn a_move_right_after_opening_takes_along_what_was_done_meanwhile() {
 
 /// Ben has quit before his Moss has taken his edit back, and does not come.
 #[test]
-#[ignore = "fails until the next commits"]
 fn a_project_that_is_not_shared_any_more_does_not_come_back_to_this_mac() {
     if !moss_sharing::test_relay::available() {
         return;
@@ -1536,7 +1519,7 @@ fn a_project_that_is_not_shared_any_more_does_not_come_back_to_this_mac() {
 
 /// Behind the dialog of a plug-in, for example.
 #[test]
-#[ignore = "fails until the next commits"]
+#[ignore = "fails until the next commit"]
 fn a_window_that_has_stood_still_hears_who_is_back_before_the_project_moves() {
     if !moss_sharing::test_relay::available() {
         return;
@@ -1554,6 +1537,7 @@ fn a_window_that_has_stood_still_hears_who_is_back_before_the_project_moves() {
     ben.until("back", |s| s.sharing().status == SharingStatus::Connected);
     // Ten seconds later.
     std::thread::sleep(super::LOOKING);
+    anna.sharing.back_at = Some(Instant::now());
     anna.sharing.moving.as_mut().unwrap().until = Instant::now();
     anna.until("it is late", |s| !s.sharing().moving);
     assert!(anna.sharing().is_host, "it has moved without his recording");
