@@ -443,12 +443,13 @@ fn two_people_who_take_a_band_hear_one_of_the_two() {
     assert_eq!(left(&mut a).unwrap(), 4);
 }
 
-/// The same with two presets. Each writes also the numbers that it leaves at their default.
+/// The same with two presets. Each writes also the numbers that it finds as it wants them.
 #[test]
 fn two_people_who_load_a_preset_hear_one_of_the_two() {
     let (mut a, mut b) = together();
     let track = add_track(&mut a, "Voice");
     let eq = a.insert_effect(track, Effect::Eq, None).unwrap();
+    a.load_preset(eq, 2).unwrap();
     agree(&mut a, &mut b);
 
     a.close();

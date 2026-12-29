@@ -410,21 +410,23 @@ fn inspect_strip(
             let item = items.next().unwrap();
             assert_eq!(tick(&item["at"], bars), pt.tick);
             assert!(item["target"].is_object());
-            let value = item["value"].as_f64().unwrap();
+            let number = || item["value"].as_f64().unwrap();
             let raw = item["exact"]["raw"].as_f64();
             match lane {
                 moss_project_model::Automated::Pan(_) => {
-                    assert_eq!(raw.unwrap_or(value / 100.), pt.value)
+                    assert_eq!(raw.unwrap_or_else(|| number() / 100.), pt.value)
                 }
                 moss_project_model::Automated::Knob(slot, k) => {
                     let knob =
                         moss_project_session::built_in_parameter(p.slot(slot).unwrap(), k).unwrap();
+                    let choice = item["value"].as_str();
+                    let value = choice.map_or_else(number, |text| knob.parse(text).unwrap());
                     assert_eq!(raw.unwrap_or_else(|| knob.to_unit(value)), pt.value);
                     if raw.is_some() {
                         assert_eq!(value, knob.from_unit(pt.value));
                     }
                 }
-                _ => assert_eq!(value, pt.value),
+                _ => assert_eq!(number(), pt.value),
             }
         }
     }
@@ -655,6 +657,10 @@ fn check_values(bars: &Bars, before: &Value, after: &Value, a: &Value, result: &
                 .unwrap_or_else(|| panic!("missing automation for {a}"));
             let expected = if let Some(v) = a["hold"].as_bool() {
                 f64::from(v)
+            } else if a["line"][0].is_string() {
+                // A choice of a knob, as in "Low Cut".
+                assert_eq!(first["text"], a["line"][0], "{a}");
+                return;
             } else {
                 a["line"][0]
                     .as_f64()
@@ -919,7 +925,6 @@ fn order(r: &mut Random) -> Vec<&'static str> {
         ],
         vec!["set_track_inputs", "monitor_tracks", "arm_tracks"],
         vec!["add_output_bus", "remove_output_bus"],
-        vec!["add_eq_band"],
         vec![
             "add_effect",
             "set_effect",
@@ -1335,8 +1340,10 @@ fn round(seed: u64) -> Counts {
         &mut s,
         json!([{"do":"solo_tracks","tracks":[mic],"on":true}]),
     );
-    let rename = generate("rename", &p.view, &mut r, s.project());
-    p.send(&mut s, rename);
+    for op in ["add_eq_band", "rename"] {
+        let action = generate(op, &p.view, &mut r, s.project());
+        p.send(&mut s, action);
+    }
     p.counts
 }
 
