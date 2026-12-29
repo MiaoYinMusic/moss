@@ -2,11 +2,13 @@
 //! song and go on through the blocks, so a block of any size gives the same sound.
 
 mod banks;
+mod map;
 mod parameters;
 mod read;
 mod tone;
 mod voice;
 
+pub(crate) use map::Changes;
 pub(crate) use parameters::KNOBS;
 pub use read::{loop_gains, room_for_fade};
 
@@ -19,10 +21,10 @@ use crate::{
         step::{Ramp, settle},
     },
 };
+use map::Maps;
 use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
 use moss_sound_kit::{Manual, clean, sample_rate_or_default};
 use parameters::{Knobs, Smooth};
-use read::Take;
 use std::{
     sync::{
         Arc,
@@ -40,7 +42,9 @@ pub(crate) fn create(
     values: &[(u16, f64)],
     samples: Vec<Sample>,
 ) -> (Box<dyn AudioProcessor>, Controls) {
-    let player = Player::new(rate, values, samples);
+    let (maps, changes) = map::connect(samples);
+    let mut player = Player::new(rate, values, maps);
+    player.controls.sampler = Some(Arc::new(changes));
     let controls = player.controls.clone();
     (Box::new(player), controls)
 }
@@ -50,10 +54,11 @@ pub fn preview(
     sample: Sample,
     values: &[(u16, f64)],
 ) -> (Box<dyn AudioProcessor>, Arc<AtomicBool>) {
-    let mut player = Player::new(moss_project_model::SAMPLE_RATE, values, vec![sample]);
-    let playing = Arc::new(AtomicBool::new(!player.takes.is_empty()));
-    if let Some(take) = player.takes.first() {
-        let root = take.sample.0.zone.root;
+    let (maps, _) = map::connect(vec![sample]);
+    let mut player = Player::new(moss_project_model::SAMPLE_RATE, values, maps);
+    let root = (player.maps.now.takes.first()).map(|take| take.sample.0.zone.root);
+    let playing = Arc::new(AtomicBool::new(root.is_some()));
+    if let Some(root) = root {
         player.done = 0;
         player.begin(root, 1., 0);
         player.preview = Some(playing.clone());
@@ -65,14 +70,11 @@ struct Player {
     preview: Option<Arc<AtomicBool>>,
     controls: Controls,
     revisions: [u64; KNOBS.len()],
-    takes: Vec<Take>,
+    maps: Maps,
     patch: Patch,
-    /// How much of its way a [`Smooth`] goes in a step.
-    part: f64,
     bend: Smooth,
     /// From -1 to 1.
     bend_goal: f64,
-    /// The newest is the last.
     voices: Vec<Voice>,
     halves: [Half; 2],
     /// Of the whole sound.
@@ -89,22 +91,20 @@ struct Player {
 }
 
 impl Player {
-    fn new(rate: f64, values: &[(u16, f64)], mut samples: Vec<Sample>) -> Self {
+    fn new(rate: f64, values: &[(u16, f64)], maps: Maps) -> Self {
         banks::build();
         let rate = sample_rate_or_default(rate);
         let controls = Controls {
             knobs: KNOBS.iter().map(|knob| Manual::new(knob, values)).collect(),
             wave: None,
+            sampler: None,
         };
-        samples
-            .retain(|(sound, data)| sound.zone.valid() && sound.zone.end <= data.len() as u64 / 2);
         let knobs = Knobs::new(|i| controls.knobs[i].get());
         Self {
             preview: None,
             controls,
             revisions: [0; _],
-            takes: samples.into_iter().map(Take::new).collect(),
-            part: Smooth::part(rate),
+            maps,
             bend: Smooth::default(),
             bend_goal: 0.,
             voices: Vec::with_capacity(ROOM),
@@ -118,6 +118,7 @@ impl Player {
             has_pedal: false,
             patch: Patch {
                 rate,
+                part: Smooth::part(rate),
                 knobs,
                 bend: 0.,
                 edges: Edges::new(rate),
@@ -133,8 +134,34 @@ impl Player {
             // must not go round a loop after its key.
             for voice in &mut self.voices {
                 if self.keys[usize::from(voice.key)] != voice.note {
-                    voice.key_up(self.has_pedal, &self.takes[voice.take], &self.patch);
+                    voice.key_up(
+                        self.has_pedal,
+                        self.maps.take(voice.is_old, voice.take),
+                        &self.patch,
+                    );
                 }
+            }
+        }
+    }
+
+    /// After an edit. Notes go on with what is still there.
+    fn take_new_map(&mut self) {
+        if !self.maps.take_new() {
+            return;
+        }
+        let now = &self.maps.now.takes;
+        for i in 0..self.voices.len() {
+            let voice = &mut self.voices[i];
+            let old = self.maps.take(true, voice.take);
+            let new = now.iter().position(|take| take.goes_on_from(old));
+            let Some(other) = voice.follow(old, new.map(|new| (new, &now[new]))) else {
+                continue;
+            };
+            if self.voices.len() < ROOM {
+                self.voices.push(other);
+            } else {
+                voice.leave(&mut self.tail);
+                *voice = other;
             }
         }
     }
@@ -161,11 +188,12 @@ impl Player {
             self.arrive();
             return;
         }
-        self.patch.knobs.go(self.part);
-        self.bend.go(self.bend_goal, self.part);
+        let part = self.patch.part;
+        self.patch.knobs.go(part);
+        self.bend.go(self.bend_goal, part);
         self.patch.bend = 2. * self.bend.now();
         for voice in &mut self.voices {
-            voice.next(&self.takes[voice.take], &self.patch);
+            voice.next(self.maps.take(voice.is_old, voice.take), &self.patch);
         }
         self.halves.iter_mut().for_each(Half::settle);
         self.level = self.level.to(self.patch.knobs.now(2014) as f32);
@@ -201,7 +229,7 @@ impl Player {
                 self.has_pedal = value >= 0.5;
                 if !self.has_pedal {
                     for voice in &mut self.voices {
-                        voice.pedal_up(&self.takes[voice.take], &self.patch);
+                        voice.pedal_up(self.maps.take(voice.is_old, voice.take), &self.patch);
                     }
                 }
             }
@@ -227,8 +255,8 @@ impl Player {
         }
         // Zones know the velocities of MIDI.
         let step = (velocity * 127.).round().max(1.) as u8;
-        for i in 0..self.takes.len() {
-            let zone = &self.takes[i].sample.0.zone;
+        for i in 0..self.maps.now.takes.len() {
+            let zone = &self.maps.now.takes[i].sample.0.zone;
             if (zone.keys.0..=zone.keys.1).contains(&key)
                 && (zone.velocities.0..=zone.velocities.1).contains(&step)
             {
@@ -239,11 +267,12 @@ impl Player {
 
     /// A zone of the newest note begins to sound.
     fn begin(&mut self, key: u8, velocity: f64, take: usize) {
-        let group = self.takes[take].sample.0.zone.choke;
+        let group = self.maps.now.takes[take].sample.0.zone.choke;
         if group != 0 {
             // The layers of one note spare each other.
             for voice in self.voices.iter_mut().filter(|it| it.note != self.pressed) {
-                if self.takes[voice.take].sample.0.zone.choke == group {
+                let of = self.maps.take(voice.is_old, voice.take);
+                if of.sample.0.zone.choke == group {
                     voice.end();
                 }
             }
@@ -256,10 +285,11 @@ impl Player {
             take,
             late: (FRAMES - self.done) as u32,
         };
-        let new = &self.takes[take];
+        let new = &self.maps.now.takes[take];
         let mut voice = Voice::new(&start, new, &self.patch);
         let before = self.voices.iter_mut().position(|old| {
-            old.note != voice.note && voice.takes_over(new, old, &self.takes[old.take])
+            old.note != voice.note
+                && voice.takes_over(new, old, self.maps.take(old.is_old, old.take))
         });
         if let Some(before) = before {
             self.voices.remove(before);
@@ -287,10 +317,7 @@ impl Player {
         if self.voices.len() == ROOM {
             let going = self.voices.iter().enumerate();
             let (i, _) = (going.max_by_key(|(_, voice)| voice.gone())).expect("there are many");
-            let voice = self.voices.remove(i);
-            for (tail, last) in self.tail.iter_mut().zip(voice.last) {
-                *tail += last;
-            }
+            self.voices.remove(i).leave(&mut self.tail);
         }
     }
 
@@ -298,7 +325,11 @@ impl Player {
         self.keys[usize::from(key)] = 0;
         if self.has_note_offs() {
             for voice in self.voices.iter_mut().filter(|voice| voice.key == key) {
-                voice.key_up(self.has_pedal, &self.takes[voice.take], &self.patch);
+                voice.key_up(
+                    self.has_pedal,
+                    self.maps.take(voice.is_old, voice.take),
+                    &self.patch,
+                );
             }
         }
     }
@@ -307,7 +338,11 @@ impl Player {
         self.keys.fill(0);
         if self.has_note_offs() {
             for voice in &mut self.voices {
-                voice.key_up(has_pedal, &self.takes[voice.take], &self.patch);
+                voice.key_up(
+                    has_pedal,
+                    self.maps.take(voice.is_old, voice.take),
+                    &self.patch,
+                );
             }
         }
     }
@@ -324,7 +359,7 @@ impl Player {
         let mut twice: Twice = [[0.; _]; 2];
         let mut is_twice = self.halves.iter().any(|half| *half != Half::default());
         for voice in &mut self.voices {
-            let take = &self.takes[voice.take];
+            let take = self.maps.take(voice.is_old, voice.take);
             voice.render(take, &self.patch, self.done, n, &mut plain, &mut twice);
             is_twice |= voice.has_tone();
         }
@@ -380,6 +415,7 @@ impl AudioProcessor for Player {
                 self.turn(i, value);
             }
         }
+        self.take_new_map();
         let (transport, is_elsewhere) = self.clock.begin(transport, left.len(), self.patch.rate);
         let mut at = 0;
         while at < left.len() {
@@ -406,6 +442,9 @@ impl AudioProcessor for Player {
             self.render(&mut left[at..end], &mut right[at..end]);
             self.done += frames;
             at = end;
+        }
+        if self.voices.iter().all(|voice| !voice.is_old) {
+            self.maps.give_back();
         }
         if let Some(playing) = &self.preview
             && self.voices.is_empty()

@@ -2,6 +2,7 @@
 //! backwards. Places are counted in frames of the file from the first that is heard.
 
 use super::banks::{Bank, LONGEST};
+use super::map::Likenesses;
 use crate::Sample;
 
 /// A zone with its file.
@@ -42,7 +43,8 @@ pub fn room_for_fade(file_frames: u64, (start, end): (u64, u64)) -> u64 {
 }
 
 impl Take {
-    pub fn new(sample: Sample) -> Self {
+    /// `before` has what the last map knew, and `known` gets what this one does.
+    pub fn new(sample: Sample, before: &Likenesses, known: &mut Likenesses) -> Self {
         let (sound, data) = &sample;
         let zone = &sound.zone;
         let file = data.len() as i64 / 2;
@@ -59,11 +61,11 @@ impl Take {
             lap: None,
             sample,
         };
-        take.lap = take.find_lap();
+        take.lap = take.find_lap(before, known);
         take
     }
 
-    fn find_lap(&self) -> Option<Lap> {
+    fn find_lap(&self, before: &Likenesses, known: &mut Likenesses) -> Option<Lap> {
         /// So many frames before a turn, a tone of 60 Hz turns at -69 dB of clicks.
         const CORNER: f64 = 48.;
         let (sound, _) = &self.sample;
@@ -87,11 +89,17 @@ impl Take {
             let late = (fade - before).max(0);
             (a, b) = (a + late, b + late);
         }
+        // In frames of the file, because the zone can begin elsewhere now.
+        let places = [a - fade, b - fade].map(|place| self.in_file(place));
+        let of = (zone.file, zone.reverse, [places[0], places[1], fade]);
+        let likeness = before.get(&of).copied();
+        let likeness = likeness.unwrap_or_else(|| self.likeness(a - fade, b - fade, fade));
+        known.insert(of, likeness);
         Some(Lap {
             start: a as f64,
             end: b as f64,
             fade: fade as f64,
-            likeness: self.likeness(a - fade, b - fade, fade),
+            likeness,
             corner: sound.bounce.then(|| CORNER.min((b - a) as f64 * 0.5)),
             is_endless: sound.release == Some(true),
         })
@@ -120,6 +128,12 @@ impl Take {
         }
     }
 
+    /// Whether notes can go on in this one that began in `other`.
+    pub fn goes_on_from(&self, other: &Self) -> bool {
+        let [new, old] = [self, other].map(|take| &take.sample.0);
+        new.id == old.id && new.zone.file == old.zone.file && new.zone.reverse == old.zone.reverse
+    }
+
     /// Where a place in `other`, which plays the same file in the same direction, lies here.
     pub fn from_other(&self, other: &Self, place: f64) -> f64 {
         place + (other.before - self.before) as f64
@@ -130,15 +144,21 @@ impl Take {
         place <= -(self.before as f64)
     }
 
+    /// Which frame of the file is heard at this place.
+    #[inline(always)]
+    fn in_file(&self, place: i64) -> i64 {
+        let zone = &self.sample.0.zone;
+        if zone.reverse {
+            zone.end as i64 - 1 - place
+        } else {
+            zone.start as i64 + place
+        }
+    }
+
     #[inline(always)]
     fn frame(&self, place: i64) -> [f32; 2] {
-        let (sound, data) = &self.sample;
-        let i = if sound.zone.reverse {
-            sound.zone.end as i64 - 1 - place
-        } else {
-            sound.zone.start as i64 + place
-        };
-        let i = 2 * i as usize;
+        let (_, data) = &self.sample;
+        let i = 2 * self.in_file(place) as usize;
         [data[i], data[i + 1]]
     }
 }
@@ -152,6 +172,15 @@ enum Way {
     Turning,
     /// On the way to the end of the zone.
     Out,
+}
+
+/// Where a note is after somebody has edited its zone.
+pub enum Follow {
+    There,
+    /// The loop is another, so the sound jumps.
+    Elsewhere,
+    /// The zone ends before it.
+    Gone,
 }
 
 /// Where a note reads its sample.
@@ -248,6 +277,54 @@ impl Reader {
     /// Whether it is behind the last frame.
     pub fn is_over(&self, take: &Take) -> bool {
         (self.way == Way::Out || take.lap.is_none()) && self.x > (take.frames - 1) as f64
+    }
+
+    /// Whether a loop changes the sound just here.
+    fn is_at_seam(&self, take: &Take) -> bool {
+        let Some(lap) = take.lap.filter(|_| self.fade > 0.) else {
+            return false;
+        };
+        match lap.corner {
+            None => self.x > lap.end - lap.fade,
+            Some(_) => self.x != self.place(take),
+        }
+    }
+
+    /// The same place after somebody has edited the zone.
+    pub fn follow(&mut self, old: &Take, new: &Take) -> Follow {
+        let place = self.place(old);
+        let was_back = place != self.x;
+        let had_seam = self.is_at_seam(old);
+        self.x = new.from_other(old, place);
+        let Some(lap) = new.lap.filter(|_| self.way != Way::Out) else {
+            return if self.is_over(new) {
+                Follow::Gone
+            } else if was_back || had_seam {
+                Follow::Elsewhere
+            } else {
+                Follow::There
+            };
+        };
+        if was_back && lap.corner.is_some() && self.x < lap.end {
+            // It goes on backwards.
+            self.x = 2. * lap.end - self.x;
+        } else if self.x >= lap.end {
+            // As many turns earlier as there are.
+            let length = lap.end - lap.start;
+            self.x -= (((self.x - lap.end) / length).floor() + 1.) * length;
+            self.has_turned = true;
+            return Follow::Elsewhere;
+        }
+        let moved = new.from_other(old, 0.);
+        let is_same = |old: Lap| {
+            let (start, end) = (old.start + moved, old.end + moved);
+            Lap { start, end, ..old } == lap
+        };
+        if old.lap.is_some_and(is_same) || !(had_seam || self.is_at_seam(new)) {
+            Follow::There
+        } else {
+            Follow::Elsewhere
+        }
     }
 
     /// Goes on where `other` is, if that is at most two frames from here in the same file.

@@ -1,6 +1,7 @@
 //! What the Sampler has to sound like. All samples are made here.
 
 mod cuts;
+mod edits;
 mod loops;
 mod reading;
 mod steps;

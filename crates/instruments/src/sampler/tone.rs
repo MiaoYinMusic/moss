@@ -81,6 +81,7 @@ impl Filter {
     }
 }
 
+#[derive(Clone)]
 pub struct Tone {
     up: [Half; 2],
     now: Filter,

@@ -25,6 +25,7 @@ pub struct Controls {
     /// All knobs, and behind them the pairs of the Wave Synth.
     knobs: Arc<[Manual]>,
     wave: Option<Arc<wave::Shared>>,
+    sampler: Option<Arc<sampler::Changes>>,
 }
 
 impl Controls {
@@ -35,6 +36,20 @@ impl Controls {
             if let Some(wave) = &self.wave {
                 wave.has_turned(id);
             }
+        }
+    }
+
+    /// Gives a Sampler other zones. Notes go on, if theirs is still there.
+    pub fn set_samples(&self, samples: Vec<Sample>) {
+        if let Some(sampler) = &self.sampler {
+            sampler.set(samples);
+        }
+    }
+
+    /// Many times in a second, so that the last zones arrive.
+    pub fn tick(&self) {
+        if let Some(sampler) = &self.sampler {
+            sampler.offer();
         }
     }
 
@@ -75,7 +90,11 @@ impl Player {
                 manual
             })
             .collect();
-        let controls = Controls { knobs, wave: None };
+        let controls = Controls {
+            knobs,
+            wave: None,
+            sampler: None,
+        };
         Self {
             kind,
             rate,

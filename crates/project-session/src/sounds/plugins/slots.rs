@@ -98,7 +98,10 @@ impl Slots {
                 }
                 let samples = files.samples_for(core.editor.project().sounds(live.slot));
                 if !(samples.iter().map(|s| s.0)).eq(live.samples.iter().map(|s| s.0)) {
-                    self.leaving.extend(live.stop(Phase::Waiting));
+                    // Notes of the other zones go on.
+                    if let Some(own) = &live.own {
+                        own.controls.set_samples(samples.clone());
+                    }
                     live.samples = samples;
                 }
             }

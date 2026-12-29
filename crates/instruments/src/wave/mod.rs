@@ -83,6 +83,7 @@ pub(crate) fn create(rate: f64, values: &[(u16, f64)]) -> (Box<dyn AudioProcesso
     let controls = Controls {
         knobs: all.map(|knob| Manual::new(knob, values)).collect(),
         wave: Some(shared.clone()),
+        sampler: None,
     };
     let knobs = Values(std::array::from_fn(|i| controls.knobs[i].get()));
     let shapes = tables::build(0).expect("the first table is always there");

@@ -4477,6 +4477,7 @@ dependencies = [
  "moss-media-files",
  "moss-project-model",
  "moss-sound-kit",
+ "rtrb",
 ]
 
 [[package]]

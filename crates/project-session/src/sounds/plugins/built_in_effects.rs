@@ -33,6 +33,18 @@ impl Controls {
             Self::Instrument(c) => c.set(id, v),
         }
     }
+
+    fn tick(&self) {
+        if let Self::Instrument(c) = self {
+            c.tick();
+        }
+    }
+
+    pub fn set_samples(&self, samples: Vec<moss_instruments::Sample>) {
+        if let Self::Instrument(c) = self {
+            c.set_samples(samples);
+        }
+    }
 }
 
 /// What to say if this version cannot play one of Moss's own devices as the song wants it: it
@@ -165,6 +177,7 @@ impl BuiltInEffect {
     }
 
     pub fn tick(&mut self, now: Instant) {
+        self.controls.tick();
         for id in self.taken.keys() {
             if let Some(Some(value)) = self.set.get(id) {
                 self.controls.set(*id, *value);

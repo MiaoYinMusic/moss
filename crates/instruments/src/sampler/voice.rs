@@ -2,8 +2,8 @@
 
 use super::{
     banks::{Bank, bank},
-    parameters::Knobs,
-    read::{Reader, Take},
+    parameters::{Knobs, Smooth},
+    read::{Follow, Reader, Take},
     tone::Tone,
 };
 use crate::{
@@ -25,6 +25,8 @@ pub type Twice = [[f32; STEP]; 2];
 /// What all voices share in a step.
 pub struct Patch {
     pub rate: f64,
+    /// How much of its way a [`Smooth`] goes in a step.
+    pub part: f64,
     pub knobs: Knobs,
     /// The wheel, in semitones.
     pub bend: f64,
@@ -97,12 +99,24 @@ enum Key {
     Up,
 }
 
+/// How a voice begins.
+#[derive(Clone, Copy)]
+enum Rise {
+    /// After so many frames of [`Edges::into`].
+    Edge(usize),
+    /// It goes on elsewhere in its sample, while a copy of it goes away for so many frames.
+    Over(usize),
+    Done,
+}
+
 /// The envelope of the loudness. A release goes round its first corner, or a bass would click.
+#[derive(Clone)]
 struct Amp {
     envelope: Envelope,
     release: Option<Release>,
 }
 
+#[derive(Clone)]
 struct Release {
     /// The level at which the key went up.
     held: f64,
@@ -166,16 +180,22 @@ pub struct Start {
     pub late: u32,
 }
 
+#[derive(Clone)]
 pub struct Voice {
     pub note: u32,
     pub key: u8,
     pub take: usize,
+    /// Whether that is in the map before the last edit. Then it is going.
+    pub is_old: bool,
     velocity: f64,
     state: Key,
     has_sounded: bool,
     reader: Reader,
     speed: Line,
     bank: &'static Bank,
+    /// Those of the zone.
+    zone_gain: Smooth,
+    zone_pan: Smooth,
     gain: Ramp,
     amp: Amp,
     /// Without an attack.
@@ -184,15 +204,15 @@ pub struct Voice {
     late: u32,
     loudness: Ramp,
     sides: [Ramp; 2],
-    /// How many frames of [`Edges`] are over. `out` begins when something ends the voice.
-    into: usize,
+    rise: Rise,
+    /// How many frames of [`Edges::out`] are over, when something has ended the voice.
     out: Option<usize>,
     /// Filter and drive, and for how many frames it has them.
     tone: Option<(Tone, usize)>,
     /// The level of the frame before.
     before: f32,
-    /// The frame before as it came out, for a voice that has to go at once.
-    pub last: [f32; 2],
+    /// The frame before as it came out.
+    last: [f32; 2],
 }
 
 /// Where everything goes in a step.
@@ -233,12 +253,15 @@ impl Voice {
             note,
             key,
             take: start.take,
+            is_old: false,
             velocity,
             state: Key::Down,
             has_sounded: false,
             reader,
             speed: Line::still(1.),
             bank: bank(1.),
+            zone_gain: Smooth::at(db(take.sample.0.zone.gain_db)),
+            zone_pan: Smooth::at(take.sample.0.zone.pan),
             gain: Ramp::default(),
             amp: Amp::new(stages(patch, 2006)),
             rises_at_once: stages(patch, 2006).attack == 0.,
@@ -246,7 +269,10 @@ impl Voice {
             late,
             loudness: Ramp::default(),
             sides: [Ramp::default(); 2],
-            into: if take.is_first(0.) { usize::MAX } else { 0 },
+            rise: match take.is_first(0.) {
+                true => Rise::Done,
+                false => Rise::Edge(0),
+            },
             out: None,
             tone: None,
             before: 0.,
@@ -271,9 +297,9 @@ impl Voice {
         let soft = (1. - self.velocity) * patch.knobs.now(2005) * 0.01;
         Aim {
             speed: moss_project_model::SAMPLE_RATE / patch.rate * octaves(semitones / 12.),
-            gain: db(zone.gain_db) as f32,
+            gain: self.zone_gain.now() as f32,
             loudness: (1. - soft) as f32,
-            sides: balance([1.; 2], zone.pan).map(|x| x as f32),
+            sides: balance([1.; 2], self.zone_pan.now()).map(|x| x as f32),
         }
     }
 
@@ -291,6 +317,9 @@ impl Voice {
         if self.amp.release.is_none() {
             self.amp.envelope.next(stages(patch, 2006));
         }
+        let zone = &take.sample.0.zone;
+        self.zone_gain.go(db(zone.gain_db), patch.part);
+        self.zone_pan.go(zone.pan, patch.part);
         let aim = self.aim(take, patch);
         self.speed = self.speed.to(aim.speed);
         self.bank = bank(aim.speed.max(self.speed.from));
@@ -337,10 +366,17 @@ impl Voice {
                 level *= edge;
                 *out += 1;
             }
-            if let Some(edge) = edges.into.get(self.into) {
-                level *= edge;
-                self.into += 1;
-            }
+            self.rise = match self.rise {
+                Rise::Edge(at) if at < edges.into.len() => {
+                    level *= edges.into[at];
+                    Rise::Edge(at + 1)
+                }
+                Rise::Over(at) if at < edges.out.len() => {
+                    level *= 1. - edges.out[at];
+                    Rise::Over(at + 1)
+                }
+                _ => Rise::Done,
+            };
             levels[i] = level * self.loudness.at(2 * (done + i));
             let gain = self.gain.at(2 * (done + i));
             let frame = self.reader.sound(take, self.bank, is_whole);
@@ -396,6 +432,13 @@ impl Voice {
         is_gone || self.amp.is_over(&patch.edges)
     }
 
+    /// It has to go at once, and only its last frame is left to fade.
+    pub fn leave(&self, tail: &mut [f32; 2]) {
+        for (tail, last) in tail.iter_mut().zip(self.last) {
+            *tail += last;
+        }
+    }
+
     /// Whether its key or the pedal keeps it.
     pub fn is_kept(&self) -> bool {
         self.state != Key::Up
@@ -446,6 +489,32 @@ impl Voice {
         self.out.get_or_insert(0);
     }
 
+    /// After an edit. `new` is its zone in the new map, if it is still there. If the sound has
+    /// to jump, this one goes and another one comes.
+    pub fn follow(&mut self, old: &Take, new: Option<(usize, &Take)>) -> Option<Self> {
+        let mut reader = self.reader;
+        let new = new.filter(|_| !self.is_going());
+        let follow = new.map(|(_, take)| reader.follow(old, take));
+        let (Some((take, _)), Some(Follow::There | Follow::Elsewhere)) = (new, &follow) else {
+            self.is_old = true;
+            self.end();
+            return None;
+        };
+        if let Some(Follow::There) = follow {
+            (self.reader, self.take) = (reader, take);
+            return None;
+        }
+        let other = Self {
+            reader,
+            take,
+            rise: Rise::Over(0),
+            ..self.clone()
+        };
+        self.is_old = true;
+        self.end();
+        Some(other)
+    }
+
     /// Where a slice begins, the one before it may just end. Then the sound goes on in the
     /// file, and no edge is needed. If it is so, this one is heard instead of that one.
     pub fn takes_over(&mut self, take: &Take, old: &mut Self, old_take: &Take) -> bool {
@@ -456,7 +525,7 @@ impl Voice {
             && self.rises_at_once
             && (self.reader).take_over(take, &old.reader, old_take);
         if meets {
-            self.into = usize::MAX;
+            self.rise = Rise::Done;
             self.before = old.before;
             if self.tone.is_some() && old.tone.is_some() {
                 self.tone = old.tone.take();
