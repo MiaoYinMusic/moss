@@ -42,6 +42,7 @@ const REFUSES_TO_LOAD: usize = 3;
 const LOADS_LATER: usize = 4;
 const OCTAVE: usize = 5;
 const HEARS_NOTES: usize = 6;
+const DRAWS_TEXT: usize = 7;
 const WORK_IN_SET_STATE: u8 = b'w';
 const DIE_IN_PROCESS: u8 = 0;
 const HANG_IN_PROCESS: u8 = 1;
@@ -82,7 +83,7 @@ fn main() -> ExitCode {
         env::set_var("MOSS_TEST_HIDDEN_EDITOR", "1");
     }
     let scanned = moss_plugin_host::scan_bundle(&bundle, LONG).unwrap();
-    assert_eq!(scanned.len(), 7);
+    assert_eq!(scanned.len(), 8);
     let plugins = Arc::new(Plugins {
         infos: scanned,
         log,
@@ -164,10 +165,16 @@ fn main() -> ExitCode {
     };
     // Each of them fails until its repair, and then moves up to the others. As with
     // `#[ignore]` in other files, only `--test plugin_process -- --ignored` runs them.
-    let until_the_repair: [Test; 1] = [(
-        "a knob of the window needs no blocks",
-        a_knob_of_the_window_needs_no_blocks,
-    )];
+    let until_the_repair: [Test; 2] = [
+        (
+            "a knob of the window needs no blocks",
+            a_knob_of_the_window_needs_no_blocks,
+        ),
+        (
+            "Space in a drawn text box only types",
+            space_in_a_drawn_text_box_only_types,
+        ),
+    ];
     if env::args().any(|argument| argument == "--ignored") {
         for (name, test) in until_the_repair {
             report(
@@ -971,6 +978,16 @@ fn the_editor_opens_and_closes(plugins: &Plugins) {
     wait_for(rig.process.close_editor(), LONG).unwrap().unwrap();
     assert!(!rig.process.is_editor_open());
     assert_ne!(rig.process.changes(), before);
+}
+
+/// A box that the plug-in draws itself is no text field of macOS.
+fn space_in_a_drawn_text_box_only_types(plugins: &Plugins) {
+    let rig = plugins.load(DRAWS_TEXT).unwrap();
+    wait_for(rig.process.open_editor(), LONG).unwrap().unwrap();
+    let keys = rig.process.take_keys();
+    let keys: Vec<_> = keys.iter().map(|k| k.characters.as_str()).collect();
+    // The last one was pressed without a caret, so it starts and stops the song.
+    assert_eq!(keys, ["r", " "]);
 }
 
 fn a_dying_plugin_falls_silent(plugins: &Plugins) {
