@@ -272,7 +272,7 @@ impl Slots {
                 live.track = track.id;
                 live.track_name.clone_from(&track.name);
                 if live.is_mine && !is_mine {
-                    live.close_window();
+                    live.give_away();
                 }
                 live.is_mine = is_mine;
                 live.bypassed = slot.bypassed;

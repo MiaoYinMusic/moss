@@ -3760,7 +3760,6 @@ fn several_parameters_are_one_request_that_is_undone_together() {
 
 /// A plug-in on a bus goes on running for everybody.
 #[test]
-#[ignore = "fails until the repair"]
 fn knobs_that_wait_end_when_somebody_takes_over() {
     let (mut anna, mut ben) = together();
     let (keys, _) = anna.add_instrument("Organ");

@@ -244,6 +244,12 @@ impl Parameters {
         Ok(false)
     }
 
+    /// What agents have asked for ends here. The hand of the user still has to let go.
+    pub fn forget_agents(&mut self) {
+        self.rest.clear();
+        self.setting.retain(|setting| setting.agent.is_none());
+    }
+
     pub fn waiting_for_agent(&self) -> bool {
         self.setting.front().is_some_and(|s| s.agent.is_some())
     }

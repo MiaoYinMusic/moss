@@ -643,6 +643,17 @@ impl Live {
         Some(format!("“{}” has no window: {why}.", self.device.name()))
     }
 
+    /// Somebody else says from now on how it sounds.
+    pub fn give_away(&mut self) {
+        self.close_window();
+        if let Phase::Running(running) = &mut self.phase {
+            running.parameters.forget_agents();
+            if let Some(keeper) = &mut running.keeper {
+                keeper.take_author();
+            }
+        }
+    }
+
     pub fn close_window(&mut self) {
         if let Phase::Running(running) = &mut self.phase {
             running.opening = None;
