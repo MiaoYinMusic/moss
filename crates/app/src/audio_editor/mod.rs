@@ -20,7 +20,7 @@ use gpui::{
     MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollEvent, TouchPhase, Window,
     point, prelude::*, px, size,
 };
-use moss_media_files::Peaks;
+use moss_media_files::{Channel, Peaks};
 use moss_project_model::{
     Bars, Clip, ClipId, FlexMap, FlexMode, FlexPoint, Recording, TempoMap, Ticks, TrackId,
     flex_room,
@@ -175,8 +175,13 @@ impl AudioRegion {
         (from.min(to).max(first), from.max(to).min(last))
     }
 
-    /// The lowest and the highest sample between two frames of the file.
-    fn range(&self, from: f64, to: f64) -> (f32, f32) {
+    fn is_stereo(&self) -> bool {
+        self.peaks.as_ref().is_some_and(|peaks| peaks.is_stereo())
+    }
+
+    /// The lowest and the highest sample between two frames of the file, of one channel or of
+    /// both together.
+    fn range(&self, channel: Option<Channel>, from: f64, to: f64) -> (f32, f32) {
         const FINEST: f64 = 256.0;
         let (from, to) = (from.min(to).max(0.), from.max(to).max(0.));
         if let Some(samples) = self.frames.as_ref().filter(|_| to - from < FINEST) {
@@ -185,7 +190,9 @@ impl AudioRegion {
             // One more, so that neighbouring columns touch.
             let end = (to.ceil() as usize + 1).clamp(first, last);
             let part = &samples[first * 2..end * 2];
-            return part.iter().fold((0.0_f32, 0.0_f32), |(low, high), sample| {
+            let (skip, step) = channel.map_or((0, 1), |channel| (channel as usize, 2));
+            let part = part.iter().skip(skip).step_by(step);
+            return part.fold((0.0_f32, 0.0_f32), |(low, high), sample| {
                 (low.min(*sample), high.max(*sample))
             });
         }
@@ -196,7 +203,11 @@ impl AudioRegion {
         let rate = peaks.frames() as f64 / self.recording.frames.max(1) as f64;
         let (from, to) = (from * rate, to * rate);
         let level = peaks.level_for((to - from) as usize);
-        peaks.range(level, from as usize..to.ceil() as usize)
+        let frames = from as usize..to.ceil() as usize;
+        match channel {
+            Some(channel) => peaks.range_of(channel, level, frames),
+            None => peaks.range(level, frames),
+        }
     }
 }
 

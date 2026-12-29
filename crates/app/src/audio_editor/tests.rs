@@ -359,11 +359,183 @@ fn a_close_look_reads_the_file_itself(cx: &mut TestAppContext) {
     let mut samples = vec![0.0; 2_000];
     (samples[2 * 500], samples[2 * 501 + 1]) = (0.75, -0.5);
     region.frames = Some(samples.into());
-    assert_eq!(region.range(490.0, 500.0), (0.0, 0.75));
-    assert_eq!(region.range(500.2, 501.0), (-0.5, 0.75));
-    assert_eq!(region.range(502.0, 600.0), (0.0, 0.0));
+    assert_eq!(region.range(None, 490.0, 500.0), (0.0, 0.75));
+    assert_eq!(region.range(None, 500.2, 501.0), (-0.5, 0.75));
+    assert_eq!(region.range(None, 502.0, 600.0), (0.0, 0.0));
     // Behind the end, there is silence.
-    assert_eq!(region.range(5_000.0, 5_010.0), (0.0, 0.0));
+    assert_eq!(region.range(None, 5_000.0, 5_010.0), (0.0, 0.0));
+    let [left, right] = [Channel::Left, Channel::Right].map(Some);
+    assert_eq!(region.range(left, 500.2, 501.0), (0.0, 0.75));
+    assert_eq!(region.range(right, 500.2, 501.0), (-0.5, 0.0));
+}
+
+impl Rig<'_> {
+    /// `loud` has frames and how far each channel swings there. Elsewhere there is silence. Only a
+    /// close look has the file itself.
+    fn hear(&mut self, loud: &[(Range<usize>, [f32; 2])], is_close: bool) {
+        let mut samples = vec![0.0; 2 * 96_000];
+        for (frames, levels) in loud {
+            let frames = samples.as_chunks_mut().0[frames.clone()].iter_mut();
+            for (frame, sign) in frames.zip([1.0, -1.0].into_iter().cycle()) {
+                *frame = levels.map(|level| sign * level);
+            }
+        }
+        let mut peaks = Peaks::new();
+        peaks.append(&samples).unwrap();
+        self.editor.update(self.cx, |editor, cx| {
+            let region = &mut editor.content.as_mut().unwrap().regions[0];
+            region.peaks = Some(Arc::new(peaks));
+            region.frames = is_close.then(|| samples.into());
+            cx.notify();
+        });
+        self.cx.run_until_parked();
+    }
+
+    fn drawn(&mut self, color: impl Fn(&AudioEditor) -> gpui::Hsla) -> Vec<Rect> {
+        let color = self.read(color);
+        self.cx.update(|window, _| {
+            let quads = window.painted_quads();
+            let quads = quads.iter();
+            let quads = quads.filter(|quad| quad.background.as_solid() == Some(color));
+            let quads = quads.map(|quad| quad.bounds.map(|v| px(v.0 / window.scale_factor())));
+            quads.collect()
+        })
+    }
+
+    fn columns(&mut self) -> Vec<Rect> {
+        let mut columns = self.drawn(|e| e.regions()[0].colors.wave);
+        // Not the middle lines.
+        columns.retain(|column| column.size.height > px(2.0) && column.size.width < px(2.0));
+        columns
+    }
+
+    /// The line between the two channels.
+    fn divider(&mut self) -> Option<Pixels> {
+        let middle = self.read(|e| e.waves().center().y);
+        let mut lines = self.drawn(|_| crate::widgets::theme::border());
+        lines.retain(|line| (line.top() - middle).abs() <= px(1.0) && line.size.width > px(100.0));
+        assert!(lines.len() <= 1, "{lines:?}");
+        lines.first().map(|line| line.top())
+    }
+}
+
+#[gpui::test]
+fn a_click_on_the_left_is_only_above_the_divider(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    for is_close in [false, true] {
+        for (levels, is_left) in [([0.8, 0.0], true), ([0.0, 0.8], false)] {
+            rig.hear(&[(24_000..24_400, levels)], is_close);
+            let divider = rig.divider().expect("two waveforms");
+            let columns = rig.columns();
+            assert!(!columns.is_empty(), "{is_close} {levels:?}");
+            for column in columns {
+                let is_above = column.bottom() <= divider;
+                assert_eq!(is_above, is_left, "{column:?}, {divider:?}");
+                assert!(is_above || column.top() >= divider, "{column:?}");
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn a_mono_file_stays_one_waveform(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.hear(&[(24_000..24_400, [0.8, 0.8])], false);
+    assert_eq!(rig.divider(), None);
+    let middle = rig.read(|e| e.waves().center().y);
+    let columns = rig.columns();
+    assert!(!columns.is_empty());
+    // Around the middle of everything.
+    let is_there = |column: &Rect| (column.center().y - middle).abs() <= px(1.0);
+    assert!(columns.iter().all(is_there), "{columns:?}");
+}
+
+/// Also after an edge was moved and with a marker of Flex Time.
+#[gpui::test]
+fn both_channels_begin_and_end_at_the_same_place(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let mut last = None;
+    for step in 0..3 {
+        match step {
+            1 => {
+                let clip = rig.project.project().clip(DRUMS).unwrap().clone();
+                let end = clip.end() - TICKS_PER_QUARTER;
+                rig.project.trim_right(&[(DRUMS, end)]).unwrap();
+            }
+            2 => rig
+                .project
+                .flex(DRUMS, &[FlexPoint::new(24_000, 30_000)], "Flex")
+                .unwrap(),
+            _ => {}
+        }
+        rig.show(&[DRUMS]);
+        rig.hear(&[(0..96_000, [0.4, 0.8])], false);
+        let divider = rig.divider().unwrap();
+        let (above, below): (Vec<_>, Vec<_>) = rig
+            .columns()
+            .into_iter()
+            .partition(|c| c.bottom() <= divider);
+        let edges = |columns: &[Rect]| -> Vec<_> { columns.iter().map(|c| c.left()).collect() };
+        assert!(above.len() > 100);
+        assert_eq!(edges(&above), edges(&below), "step {step}");
+        let right = above.last().unwrap().right();
+        // The edge has moved, and the marker moves nothing there.
+        assert_eq!(last.is_some_and(|last| right < last), step == 1);
+        last = Some(right);
+    }
+}
+
+#[gpui::test]
+fn a_low_window_shows_one_waveform(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.hear(&[(24_000..24_400, [0.8, 0.0])], false);
+    let above = rig.read(|e| e.waves().size.height);
+    assert!(rig.divider().is_some());
+    let low = px(320.0) - above + px(90.0);
+    rig.cx.simulate_resize(size(px(1040.0), low));
+    rig.cx.run_until_parked();
+    assert_eq!(rig.divider(), None);
+    assert!(!rig.columns().is_empty());
+}
+
+/// In Flex Pitch, one waveform lies behind the notes.
+#[gpui::test]
+fn the_notes_of_flex_pitch_have_one_waveform_behind_them(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let track = rig.project.project().clip(DRUMS).unwrap().track;
+    let mode = Some(FlexMode::Pitch);
+    rig.project.set_track_flex(track, mode).unwrap();
+    rig.show(&[DRUMS]);
+    rig.hear(&[(24_000..24_400, [0.8, 0.0])], false);
+    assert_eq!(rig.divider(), None);
+}
+
+#[gpui::test]
+#[ignore = "release benchmark"]
+fn painting_an_hour_of_stereo(cx: &mut TestAppContext) {
+    let rig = Rig::new(cx);
+    rig.cx.simulate_resize(size(px(1400.0), px(320.0)));
+    for (what, right) in [("one waveform", 1.0), ("two waveforms", -0.7)] {
+        let wave = |i: usize| (i as f32 * 0.01).sin() * (i % 96_000) as f32 / 96_000.0;
+        let mut peaks = Peaks::new();
+        for part in 0..3_600 {
+            let frames = (0..48_000).map(|i| wave(part * 48_000 + i));
+            let samples: Vec<_> = frames.flat_map(|x| [x, right * x]).collect();
+            peaks.append(&samples).unwrap();
+        }
+        let peaks = Arc::new(peaks);
+        rig.editor.update(rig.cx, |editor, _| {
+            let region = &mut editor.content.as_mut().unwrap().regions[0];
+            region.recording.frames = 3_600 * 48_000;
+            region.peaks = Some(peaks);
+        });
+        let start = std::time::Instant::now();
+        for _ in 0..200 {
+            rig.editor.update(rig.cx, |_, cx| cx.notify());
+            rig.cx.run_until_parked();
+        }
+        eprintln!("{what}: {:?} for a frame", start.elapsed() / 200);
+    }
 }
 
 #[gpui::test]

@@ -292,7 +292,7 @@ On Linux, Moss cannot read audio files yet. Audio regions are silent there, and 
 | Flex Pitch | Scissors, ⌘J, Delete | Scissors, Ctrl+J, Delete | Split, join or reset selected notes. Right-click to correct pitch, restore original pitch, remove vibrato or convert to MIDI |
 | Flex Pitch | Scale Quantize, Pitch Correction | Same | Choose a root and scale. Pull notes toward the nearest scale tone at 0–100% strength |
 | Audio | Region inspector → Transpose, Fine Tune | Same | Transpose the whole region by ±24 semitones and fine-tune by ±100 cents, even with Flex off |
-| Audio | Double-click a region’s middle or select it and press E | Same | Open the Audio Editor with every region on that track. Dotted lines mark detected transients |
+| Audio | Double-click a region’s middle or select it and press E | Same | Open the Audio Editor with every region on that track. Dotted lines mark detected transients. A stereo recording shows the left channel above the right one. One waveform stands for both if they sound the same, if the editor is low or in Flex Pitch |
 | Audio Editor | Click or drag in the upper half of the waveform | Same | First turn on Flex Time and select only this region. Then a click in its first pass adds a flex marker at the pointer, or on the transient under the pointer if there is one. Drag to stretch or compress audio on both sides up to the next marker or region edge |
 | Audio Editor | Click or drag in the lower half of the waveform | Same | With the same settings, add up to three markers. One goes at the pointer. On each side, Moss anchors the nearest transient before the next marker or region edge, if one exists |
 | Audio Editor | Double-click a marker or click it and press ⌫ | Double-click a marker or click it and press Backspace | Delete the marker |
@@ -384,7 +384,7 @@ Drag an audio or MIDI file over Tracks to see where each region will land and ho
 | Global tracks | Scale a group of tempo points proportionally, smooth or average tempos, drag a cycle range into a marker, copy markers via the clipboard, marker list, number keys to jump to markers, ⌥/ to enter a marker |
 | Snap, LCD and cycle | Tick, frame or sample snap modes, custom displays, dragging backward to create a skip range |
 | Takes | Delete other comps, export takes. For MIDI, comps, packing regions into a folder and unpacking to new tracks |
-| Audio Editor and Drag | File and tempo tabs, separate waveforms for stereo channels, automatic page scrolling during playback, Shuffle L and Shuffle R |
+| Audio Editor and Drag | File and tempo tabs, automatic page scrolling during playback, Shuffle L and Shuffle R |
 | Plug-ins and track stacks | Audio Units side chain inputs, Patch and Smart Controls |
 | MIDI | Activity display in the control bar (see MIDI settings for now), importing program changes, polyphonic key pressure and system exclusive messages |
 
