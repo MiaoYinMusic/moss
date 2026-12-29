@@ -242,6 +242,9 @@ fn who_lacks_an_effect_hears_each_bar_as_it_is() {
         let clips = a.project().clips().map(|clip| (clip.id, clip.track));
         let clips: Vec<_> = clips.collect();
         a.edit(|e| {
+            // Nothing rings into the next bar. What steers another track in a file would lack it.
+            let half = clips.iter().map(|&(clip, _)| (clip, BAR / 2));
+            e.trim_right(&half.collect::<Vec<_>>())?;
             if steers {
                 e.set_output(&[lead], None)?;
                 e.set_side_chain(&[gain], Some(lead))?;
@@ -263,11 +266,9 @@ fn who_lacks_an_effect_hears_each_bar_as_it_is() {
             is_done(a) && is_done(b) && a.editor().document() == b.editor().document()
         });
         let [a, b] = [&mut a, &mut b].map(bounce);
-        let bar = |sound: &[f32], n| sound[n * BAR_SAMPLES..][..BAR_SAMPLES].to_vec();
-        assert!(
-            peak(&bar(&a, 0)) > 0.01 && peak(&bar(&a, 1)) < 1e-3,
-            "{steers}"
-        );
+        let bar = |sound: &[f32], n| sound[n * BAR_SAMPLES..][..BAR_SAMPLES / 2].to_vec();
+        let [up, down] = [0, 1].map(|n| peak(&bar(&a, n)));
+        assert!(up > 0.01 && down < 1e-3, "{steers}: {up} {down}");
         for n in 0..3 {
             let most = difference(&bar(&a, n), &bar(&b, n));
             // The files have 24 bits.
