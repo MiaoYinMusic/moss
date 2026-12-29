@@ -14,7 +14,7 @@ The script runs formatting checks, documentation checks, Clippy, the test suites
 
 The runner picks up new `*.py` and `*.txt` files automatically. Each must run on its own without third-party plug-ins.
 
-On Linux, the runner leaves out the tests and stories named in `scripts/linux-skips.txt`. Each group there has its reason. When Moss learns to do something on Linux, delete the group and see whether its checks pass. A story that is left out can still be tried by name.
+On Linux, the runner leaves out the tests and stories named in `scripts/linux-skips.txt`. Each group there has its reason. When Moss learns to do something on Linux, delete the group and see whether its checks pass. A story that is left out can still be tried by name. `menus` runs only on Linux.
 
 Run all stories with `scripts/test-all.sh stories`, or name a few with `scripts/test-all.sh prints song`. An unknown name gives status 2.
 
@@ -61,10 +61,10 @@ Hidden mode creates no plug-in windows. `state` still reports `window open`. Wit
 MOSS_DRIVE_LANGUAGE=test scripts/test-all.sh stories
 ```
 
-Both launchers start Moss with this `--language`. With `test`, stories run as in English, because the driver takes the marks off before a script sees a text, an ID, a menu or a window title. When a hidden Moss quits, it does two things:
+Both launchers start Moss with this `--language`, except the first player of `languages` and `language-setting`. With `test`, stories run as in English, because the driver takes the marks off before a script sees a text, an ID, a menu or a window title. When a hidden Moss quits, it does two things:
 
 - It fails if marks have reached a place that must stay English. These are IDs, text fields, the project, names proposed for new files, answers to agents and all files in the output directory. `stderr.log` names each place and text.
-- It lists every text that the window showed without marks in `unmarked.txt`, also English values inside a marked sentence. Names of files, plug-ins and people belong there. Anything else has not been marked in the code or has no translation yet. The list alone does not fail a story. But if one of its texts has a translation, the look-up was forgotten. Then the story fails, and `stderr.log` names the text. Names in the song do not count, even if their track was deleted later, nor does what the story types. Labels of a single letter, such as M and S, are not listed.
+- It lists every text that the window showed without marks in `unmarked.txt`, also English values inside a marked sentence. Names of files, plug-ins and people belong there. Anything else has not been marked in the code or has no translation yet. The list alone does not fail a story. But if one of its texts has a translation, the look-up was forgotten. Then the story fails, and `stderr.log` names the text. A name of Moss’s own effects and instruments, such as Gain, is named there, too, but the story passes. Names in the song do not count, even if their track was deleted later, nor does what the story types. Labels of a single letter, such as M and S, are not listed.
 
 With `long`, look at the screenshots for texts that are cut off. This run checks nothing else.
 
@@ -102,9 +102,10 @@ quit
 
 Use UTF-8 and end each command with a newline. Moss skips blank lines and comments starting with `#`. You can write one line, wait for a reply and **append to the same file**. Moss waits at end of file. It flushes standard output after each reply, either `ok number original-command` or `failed number original-command: reason`. For `type`, the reply shows `type [private]` instead of the text. Numbers start at 1. Strict mode exits with status 1 on the first failure. Otherwise the script continues.
 
-- `windows` lists windows on one line. `window 2` selects by list number. You can also use part of a title, `main`, `settings` or `start`. `window` waits up to 15 seconds for a match. When the current window closes, for example when opening a project from the start window, Moss switches to the new one automatically. It waits up to 15 seconds if none is available.
+- `windows` lists windows on one line. `window 2` selects by list number. You can also use part of a title, `main`, `settings`, `start` or `notes`. `window` waits up to 15 seconds for a match. When the current window closes, for example when opening a project from the start window, Moss switches to the new one automatically. It waits up to 15 seconds if none is available.
 - `choose path-or-button` answers the next macOS file dialog or prompt. Put it before or after the command that triggers the dialog. Scripts cannot see these dialogs. `stderr.log` has the text of each question.
 - `menu File > New from Template > Rock` chooses a row of the menu bar at the top of the screen, which scripts cannot see. Write each name as it stands there. It fails if the row is gray.
+- `offer 0.2.7 notes.md` opens the window that offers a new version, with the notes from this file beside the script.
 - `size 1120,620` resizes the content area. `full-screen` goes to full screen and back, only in a visible window.
 - `key cmd-t`, `keydown a` and `keyup a` use GPUI key names. Click a text field first, then use `type some text` to insert the whole string through the input method interface. Use `paste-file file` to paste a file’s contents without showing them in the script or reply. This works only in hidden mode.
 - `drag-file 700,200 loop.wav` holds a file over a place, as a drag from Finder does. `drop-file` lets go of it there, and `exit-file` takes it out of the window again.
@@ -261,12 +262,16 @@ Run one story with `scripts/test-all.sh story-name`. For two-player stories, loo
 | `automation-bend` | Bend a fade in and a fade out, with the dot and with ⌃⇧. Add a point on a bent line, move it, copy a bent line and make one straight. The story checks the points and bends itself. Compare low and high tracks | dots.png, bending.png, bent.png, cut.png, copied.png, low.png, high.png |
 | `automation-regions` | Drag, paste and repeat a region with a volume curve under it. Answer the question, have the answer remembered, and move to a track without the send. The story checks the points that go along and the places of the regions itself | question.png, moved.png, pasted.png, remember.png, repeated.png, menu.png, left-behind.png, settings.png |
 | `autopunch` | Punch into a tone with the pretended microphone, stop before the range, start behind it, record held keys, capture what was played before the range and reopen the song. In punched.wav, only seconds 2 to 6 have the new tone | strip.png, inside.png, punched.png, nothing.png, refused.png, notes.png, captured.png, reopened.png |
+| `capture-midi` | Play without recording, then keep it with ⇧R, also round a cycle as takes. A notice says so if nobody has played | nothing.png, playing.png, menu.png, takes.png |
 | `chain` | Import synthetic kick and bass. Compare bounces with No Output, side-chain compression, solo and Gate | menu.png, compressor.png, solo.png, gate.png |
 | `chords` | Write chords together and check positions after moving sections | chords.png |
+| `drag-preview` | A file that is dragged in changes only the preview until it lands, also with ⌃⇧ | anna/preview.png, exited.png, dropped.png |
 | `everything` | Arrange, correct pitch, choose takes, mix and export with built-in instruments only. Compare wide and narrow windows | arp-1440.png, pitch-1120.png, comp-1120.png, mixer-1440.png, export-1120.png |
 | `export` | Compare track files, edit during a bounce and check that the sound stays the same afterward | dialog.png, bounced.png |
+| `favorites` | B stars a plug-in and puts another one into a new group. A sees neither, and the song stays the same. B has both after a restart, also in Settings | ben/star.png, menu.png, group.png, search.png, settings.png, groups.png, favorites.png |
 | `flexpitch` | Synthesize a monophonic melody. Edit pitch and gain together. Test undo, six handles, moves, trims, split and join, correction, MIDI conversion and whole-region transposition. Compare sample by sample | Both editor.png files for selection and handles, anna/menu.png for the context menu, anna/tracks.png for taller tracks and the region inspector |
 | `freeze` | Freeze a track from the menu, refuse a drag, unfreeze from the message, move the region, and freeze again after an undo | frozen.png, menu.png, refused.png, plug-in.png, moved.png, changed.png, again.png |
+| `gain` | Drag the gain line of a region: two regions together, fine steps, Escape, above full scale, in a loop, in low and high tracks | hover.png, holding.png, together.png, fine.png, pointer.png, loud.png, loop.png, low.png, tall.png |
 | `groups` | A selects a range, creates and renames a group and adds a member while B drags a fader. Check linked region selection and ⇧G, then compare synthetic tones sample by sample | settings.png, membership.png, drag.png, suspended.png |
 | `instruments` | A imports MIDI, opens all three instruments and drags a region to a track header. B edits a filter and adds notes. Both shared.wav files contain sound and match sample by sample | anna/Synth.png, anna/Drums.png, anna/Sampler.png, ben/notes.png |
 | `join` | Record takes, make a comp, flatten and join it, then use Flatten and Merge. Each result is one region “Vocals” with a new file, and Undo returns the parts. Project Audio lists the new file as used and the takes under Unused, and Undo swaps them. At the end, loop the region and join its repetitions from its menu | menu.png, flat.png, joined.png, merged.png, files.png, unused.png, files-small.png, undone.png, looped.png, loops-joined.png |
@@ -274,6 +279,7 @@ Run one story with `scripts/test-all.sh story-name`. For two-player stories, loo
 | `languages` | A’s window is in Chinese, B’s in English. Both edit in turn, undo and redo, and edit without a connection. Both projects are the same, and each window has the history in its own language. A’s refused undo is explained in Chinese | Both history.png |
 | `loops` | Drag a region edge to loop it while the collaborator pastes repeatedly | handle.png, looped.png, pasted.png |
 | `menus` | On Linux, open the menus in the window with F10, walk to File and Edit and close them. Then Space plays and stops the song | closed.png, file.png, edit.png |
+| `midi-takes` | Record notes round a cycle, open the takes, choose another one, open its notes and undo | menu.png, second-pass.png, open.png, take-menu.png, editor.png |
 | `midifx` | A inserts an arpeggiator and selects a preset. B changes rate and adds notes. Start inside a chord, check middle.txt and compare bounces sample by sample. After applying effects, check timing, length, key and velocity of 16 notes, compare shared.wav and written.wav, then undo | anna/Arpeggiator.png, Chord.png, mixer.png, chain.png, inspector.png, ben/notes.png |
 | `mixing` | Buses, sends, effects, solo and automation curves | eq.png, reverb.png, solo.png, curve.png |
 | `monitor` | Simulate input and check monitoring in the track header, strip and settings | header.png, strip.png, settings.png |

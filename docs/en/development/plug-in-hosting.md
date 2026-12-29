@@ -42,7 +42,7 @@ The plug-in process owns the editor window and has no Dock icon. Cmd-Q in the wi
 
   If the user already undid the insertion, Moss skips the save. Rendering waits for the save. For older projects with missing initial settings, Moss waits until the first render, export or parameter edit to save them. Opening the project alone leaves it unchanged.
 
-- **Plug-in windows** run in another process. The code accepts Space, ⇧Space, Return, comma, period, C, K, R, V, ⌘S and `⌘.` from these windows. Hidden mode simulates opening and closing windows by default. `scripts/ui-tests/au.txt` exercised the hidden DLSMusicDevice editor. Key forwarding from a real window remains untested.
+- **Plug-in windows** run in another process. The code accepts Space, ⇧Space, Return, comma, period, C, K, R, ⇧R, V, ⌘S and `⌘.` from these windows. Hidden mode simulates opening and closing windows by default. `scripts/ui-tests/au.txt` exercised the hidden DLSMusicDevice editor. Key forwarding from a real window remains untested.
 
 ## Plug-in processor lifecycle
 
