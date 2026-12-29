@@ -156,6 +156,10 @@ If you do this right after opening the project, or again right after a move that
 - To invite someone to **one project**, click **Share**, then **Copy**, and send the invitation. The other person opens Moss, chooses **Join** and pastes it.
 - To invite someone to **the whole server**, open **Settings → Sharing** and click **Copy Link** next to the server. Anyone with this link can open the listed projects and share new ones on your server. Send it only to people you trust.
 
+**An invitation to a project keeps working** as long as the project is on the server. **Leave…** ends only the connection of your own copy, and **Move to Trash…** moves only your copy. Anyone who has the invitation can still open and edit the project on the server. Moss cannot withdraw an invitation. To go on without those who have it, choose **File → Save As…** and share the new project, which gets an invitation of its own.
+
+**When you share a project from your own Mac** without a server, only other windows and users on this Mac can join. **Stop Sharing…** disconnects your copy. While you share another project from this Mac, the old invitation still opens the last state that was shared. Once you move a project from your Mac to a server, its old invitation no longer works.
+
 Once you connect, the **Share** dialog says whether your Mac has a direct connection to the server. Moss tries to establish a direct connection automatically. If the networks do not allow it, all data goes through the public entry point. Large recordings can take longer to transfer.
 
 ## Good to know
