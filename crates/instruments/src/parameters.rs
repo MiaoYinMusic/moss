@@ -348,11 +348,14 @@ impl Instrument {
         match self {
             Self::Synth => PATCHES.iter().map(|p| p.0).collect(),
             Self::Drums => KITS.iter().map(|p| p.0).collect(),
-            Self::Sampler => vec!["Classic", "One Shot", "Slice"],
+            Self::Sampler => sampler::preset_names(),
             Self::WaveSynth => vec![],
         }
     }
     pub fn preset(self, index: usize) -> Option<Vec<(u16, f64)>> {
+        if self == Self::Sampler {
+            return sampler::preset_knobs(index);
+        }
         self.presets().get(index)?;
         Some(
             self.parameters()
@@ -380,7 +383,6 @@ impl Instrument {
                                 _ => p.default,
                             }
                         }
-                        Self::Sampler if p.id == 2040 => index as f64,
                         _ => p.default,
                     };
                     (p.id, value)

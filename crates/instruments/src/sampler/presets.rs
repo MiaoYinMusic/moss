@@ -1,0 +1,273 @@
+//! The sounds that come with the Sampler. They only turn knobs, so any sample goes with them, and
+//! songs keep what they have when a preset changes later.
+//!
+//! Each is as loud as the plain sound of its Mode with the same sample and the same notes, see
+//! `tests/sampler/presets.rs`. Level makes up for the rest.
+
+use super::KNOBS;
+
+/// What differs from the default, by id.
+type Set = &'static [(u16, f64)];
+
+struct Preset {
+    name: &'static str,
+    /// What it is good for.
+    purpose: &'static str,
+    knobs: Set,
+}
+
+const MODE: u16 = 2040;
+const CLASSIC: f64 = 0.;
+const ONE_SHOT: f64 = 1.;
+const SLICE: f64 = 2.;
+
+const PLAY_MODE: u16 = 2041;
+const MONO: f64 = 1.;
+const LEGATO: f64 = 2.;
+
+const FILTER: u16 = 2000;
+const LOW_PASS: f64 = 0.;
+const BAND_PASS: f64 = 1.;
+const HIGH_PASS: f64 = 2.;
+
+/// Of an LFO.
+const SQUARE: f64 = 4.;
+const FREE: f64 = 0.;
+const EIGHTH: f64 = 10.;
+
+const PRESETS: [Preset; 17] = [
+    Preset {
+        name: "Classic",
+        purpose: "Any sample, played like an instrument",
+        knobs: &[(MODE, CLASSIC)],
+    },
+    Preset {
+        name: "One Shot",
+        purpose: "Drum hits and effects that play to their end",
+        knobs: &[(MODE, ONE_SHOT)],
+    },
+    Preset {
+        name: "Slice",
+        purpose: "Loops cut into pieces",
+        knobs: &[(MODE, SLICE)],
+    },
+    Preset {
+        name: "Velocity Piano",
+        purpose: "Keys with soft and hard recordings",
+        knobs: &[
+            (2005, 100.),
+            (7042, 12.),
+            (7041, 24.),
+            (2048, 16.),
+            (FILTER, LOW_PASS),
+            (2001, 9000.),
+            (2002, 0.),
+            (2003, 0.),
+            (2009, 350.),
+            (2014, 0.),
+        ],
+    },
+    Preset {
+        name: "Sub Slide",
+        purpose: "808 basses that slide from note to note",
+        knobs: &[
+            (MODE, ONE_SHOT),
+            (2046, 1.),
+            (PLAY_MODE, LEGATO),
+            (2042, 90.),
+            (2051, 6.),
+            (2009, 120.),
+            (2014, 0.),
+        ],
+    },
+    Preset {
+        name: "Mono Bass",
+        purpose: "Bass lines with one note at a time",
+        knobs: &[
+            (PLAY_MODE, LEGATO),
+            (2042, 40.),
+            (FILTER, LOW_PASS),
+            (2050, 1.),
+            (2001, 600.),
+            (2003, 30.),
+            (2051, 4.),
+            (2014, 0.),
+        ],
+    },
+    Preset {
+        name: "Vocal Chop",
+        purpose: "Singing cut into pieces, held as long as the key",
+        knobs: &[
+            (MODE, SLICE),
+            (2046, 1.),
+            (PLAY_MODE, MONO),
+            (2009, 60.),
+            (7023, 15.),
+            (2014, 0.),
+        ],
+    },
+    Preset {
+        name: "Tight Break",
+        purpose: "Drum loops with short, clean hits",
+        knobs: &[
+            (MODE, SLICE),
+            (2046, 1.),
+            (PLAY_MODE, MONO),
+            (2009, 25.),
+            (2005, 80.),
+            (2014, 0.),
+        ],
+    },
+    Preset {
+        name: "Crate Break",
+        purpose: "Drum loops like from an old sampler",
+        knobs: &[
+            (MODE, SLICE),
+            (PLAY_MODE, MONO),
+            (2052, 26000.),
+            (2053, 12.),
+            (2051, 5.),
+            (2014, 0.),
+        ],
+    },
+    Preset {
+        name: "Living Hits",
+        purpose: "One drum hit that repeats without sounding like a machine",
+        knobs: &[
+            (MODE, ONE_SHOT),
+            (7020, 0.3),
+            (7021, 5.),
+            (7022, 1.5),
+            (FILTER, LOW_PASS),
+            (2001, 15000.),
+            (2002, 0.),
+            (2003, 0.),
+            (2014, 0.),
+        ],
+    },
+    Preset {
+        name: "Worn Keys",
+        purpose: "Lo-fi keys and melodies",
+        knobs: &[
+            (2052, 18000.),
+            (2053, 11.),
+            (2061, 0.7),
+            (7000, 0.12),
+            (FILTER, LOW_PASS),
+            (2001, 6000.),
+            (2002, 0.),
+            (2003, 0.),
+            (2014, 0.),
+        ],
+    },
+    Preset {
+        name: "Slow Pad",
+        purpose: "Turning any held sound into a wide pad",
+        knobs: &[
+            (2006, 700.),
+            (2009, 2200.),
+            (FILTER, LOW_PASS),
+            (2001, 4000.),
+            (2002, 0.),
+            (2003, 0.),
+            (2061, 0.15),
+            (2064, FREE),
+            (7001, 10.),
+            (2071, 0.11),
+            (2074, FREE),
+            (7013, 35.),
+            (2014, 0.),
+        ],
+    },
+    Preset {
+        name: "Gated Pad",
+        purpose: "Making a rhythm of eighths out of long chords",
+        knobs: &[
+            (2060, SQUARE),
+            (2062, 1.),
+            (2063, EIGHTH),
+            (2064, FREE),
+            (7002, 24.),
+            (2014, 0.),
+        ],
+    },
+    Preset {
+        name: "Glass Pluck",
+        purpose: "Short, bright melodies",
+        knobs: &[
+            (2007, 260.),
+            (2008, 0.),
+            (FILTER, HIGH_PASS),
+            (2001, 300.),
+            (2002, 0.),
+            (2003, 0.),
+            (2056, 12.),
+            (7030, 12.),
+            (2014, 0.),
+        ],
+    },
+    Preset {
+        name: "Riser",
+        purpose: "Building up to the next part",
+        knobs: &[
+            (2006, 3500.),
+            (2055, 4000.),
+            (2057, 100.),
+            (7030, 24.),
+            (7031, 48.),
+            (FILTER, LOW_PASS),
+            (2050, 1.),
+            (2001, 400.),
+            (2003, 0.),
+            (2014, 0.),
+        ],
+    },
+    Preset {
+        name: "Moving Start",
+        purpose: "Textures that begin elsewhere with each note",
+        knobs: &[
+            (2047, 40.),
+            (2061, 0.05),
+            (2064, FREE),
+            (7004, 40.),
+            (2006, 30.),
+            (2009, 900.),
+            (2014, 0.),
+        ],
+    },
+    Preset {
+        name: "Telephone",
+        purpose: "Voices from a small speaker",
+        knobs: &[
+            (2052, 8000.),
+            (2053, 9.),
+            (FILTER, BAND_PASS),
+            (2001, 1400.),
+            (2003, 0.),
+            (2004, 0.),
+            (2051, 9.),
+            (2014, 0.),
+        ],
+    },
+];
+
+pub(crate) fn names() -> Vec<&'static str> {
+    PRESETS.iter().map(|preset| preset.name).collect()
+}
+
+/// What a preset is good for.
+pub fn purpose(index: usize) -> Option<&'static str> {
+    Some(PRESETS.get(index)?.purpose)
+}
+
+/// All knobs, so that nothing stays from the sound before.
+pub(crate) fn knobs(index: usize) -> Option<Vec<(u16, f64)>> {
+    let set = PRESETS.get(index)?.knobs;
+    let value = |id| set.iter().find(|knob| knob.0 == id).map(|knob| knob.1);
+    let knobs = KNOBS.iter();
+    Some(
+        knobs
+            .map(|knob| (knob.id, value(knob.id).unwrap_or(knob.default)))
+            .collect(),
+    )
+}
