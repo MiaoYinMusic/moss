@@ -485,6 +485,22 @@ pub(super) mod tests {
         assert!(highest.max().unwrap() > 29_000);
     }
 
+    /// The lowest one that a Mac allows, as in the test of the export window.
+    #[gpui::test]
+    fn the_bounce_window_fits_into_the_lowest_window(cx: &mut TestAppContext) {
+        let (_parts, _document, _dialog, cx) = open(cx);
+        let lowest = px(480.0 + crate::project_window::layout::TITLE_ROW_HEIGHT);
+        cx.simulate_resize(gpui::size(px(1120.0), lowest));
+        for id in ["bounce-24", "bounce-overload"] {
+            click(cx, id);
+            let panel = cx.debug_bounds("bounce").unwrap();
+            assert!(
+                panel.top() >= px(0.0) && panel.bottom() <= lowest,
+                "{panel:?}"
+            );
+        }
+    }
+
     /// The panel has asked about “Song”, and nobody about “Song.wav”.
     #[gpui::test]
     fn a_changed_ending_never_replaces_a_file(cx: &mut TestAppContext) {
