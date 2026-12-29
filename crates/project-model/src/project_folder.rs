@@ -908,9 +908,9 @@ impl ProjectFolder {
         disk.log = log;
     }
 
-    /// So much of the log is on the disk itself.
-    #[cfg(test)]
-    pub(crate) fn confirmed(&self) -> u64 {
+    /// So much of the log is on the disk itself. For tests.
+    #[doc(hidden)]
+    pub fn confirmed(&self) -> u64 {
         lock_disk(&self.disk).confirmed
     }
 

@@ -211,14 +211,14 @@ impl Recording {
     }
 
     /// Lets the safety copies go that nobody needs any more. See [`SafetyCopies::look`].
-    pub fn look_at_copies(&mut self, core: &mut Core) {
-        self.written.extend(self.copies.look(core));
+    pub fn look_at_copies(&mut self, core: &mut Core, is_shared: bool) {
+        self.written.extend(self.copies.look(core, is_shared));
     }
 
     /// The same, where nobody waits for a tick.
     fn look_at_copies_offline(&mut self, core: &mut Core) {
         if self.copies.answers_at_once(core) {
-            self.look_at_copies(core);
+            self.finish_copies(core, false);
         }
     }
 
@@ -1675,7 +1675,7 @@ impl Recording {
         for take in recovering {
             self.recovered(core, take);
         }
-        self.finish_copies(core);
+        self.finish_copies(core, false);
         let mut unwanted = std::mem::take(&mut self.unwanted);
         unwanted.retain_mut(|take| !take.is_put_away());
         wait_for(&mut unwanted, LAST_RECOVERY);
@@ -1691,9 +1691,10 @@ impl Recording {
         self.copies.disk.as_ref().map_or(Ok(()), |disk| disk.wait())
     }
 
-    /// Before the song closes or goes to another folder, waits until the disk has all takes.
-    pub fn finish_copies(&mut self, core: &mut Core) {
-        self.written.extend(self.copies.finish(core));
+    /// Before the song closes or goes to another folder, waits until the disk has all takes, or
+    /// all edits, which only the others in a shared song wait for.
+    pub fn finish_copies(&mut self, core: &mut Core, for_edits: bool) {
+        self.written.extend(self.copies.finish(core, for_edits));
     }
 
     /// What the disk has refused until the end, with the names of the tracks. It is

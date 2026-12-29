@@ -484,7 +484,7 @@ impl Session {
         }
         self.stop_file();
         // This song stays behind, and nobody asks the disk for it any more.
-        self.recording.finish_copies(&mut self.core);
+        self.finish_copies();
         // If this fails, a take that the disk has refused must still wait here.
         let rest = self.core.editor.outgoing().to_vec();
         let before = self.core.place().map(Path::to_owned);
@@ -554,6 +554,10 @@ impl Session {
         }
         let mut lost = self.recording.lost();
         lost.extend(self.close_sounds());
+        if self.sharing.is_shared() {
+            // What closing has changed comes after what the recording has waited for.
+            self.finish_copies();
+        }
         self.sharing.send_rest(&mut self.core);
         self.sharing.close(Some(&mut self.core));
         if let Some(temporary) = self.core.temporary.take() {
@@ -567,6 +571,12 @@ impl Session {
                 lost.join(", ")
             ))),
         }
+    }
+
+    /// The last edits go to the others when the disk here has them.
+    pub(crate) fn finish_copies(&mut self) {
+        let is_shared = self.sharing.is_shared();
+        self.recording.finish_copies(&mut self.core, is_shared);
     }
 
     /// The folder of the project. `None` if it is not on disk.
@@ -1746,9 +1756,10 @@ impl Session {
         if dirty.time {
             self.sharing.song_changed(core);
         }
-        self.recording.look_at_copies(core);
+        let is_shared = self.sharing.is_shared();
+        self.recording.look_at_copies(core, is_shared);
         let changes = match self.recording.held_back(core) {
-            Some(take) => core.editor.take_outgoing_before(take),
+            Some(edit) => core.editor.take_outgoing_before(edit),
             None => core.editor.take_outgoing(),
         };
         let missing = self.sounds.missing();

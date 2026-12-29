@@ -984,7 +984,8 @@ impl Editor {
         self.outgoing.drain(..place.unwrap_or(0)).collect()
     }
 
-    fn is_written(&self) -> bool {
+    /// Whether all changes are in the log. If the disk has refused some, they are only here.
+    pub fn is_written(&self) -> bool {
         self.folder.as_ref().is_none_or(ProjectFolder::is_written)
     }
 

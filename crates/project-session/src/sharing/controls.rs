@@ -355,6 +355,7 @@ impl Session {
     pub fn stop_sharing(&mut self) -> Result<(), SessionError> {
         // Nobody is heard any more while the last edits go out.
         self.call.close(&mut self.core, &mut self.recording);
+        self.finish_copies();
         self.sharing.stop_sharing(&mut self.core)
     }
 

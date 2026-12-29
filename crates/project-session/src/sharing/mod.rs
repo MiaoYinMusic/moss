@@ -375,12 +375,17 @@ impl Sharing {
         self.state.uploads = None;
     }
 
-    /// What is new since the last tick goes at the end of this one, or later: a take can still
-    /// wait for the disk.
+    /// What is new since the last tick goes at the end of this one, or later: it can still wait
+    /// for the disk.
     fn catch_up(&mut self, core: &mut Core) {
         let new: BTreeSet<_> = core.editor.outgoing().iter().map(|it| it.id).collect();
         let unsent = core.editor.unsent().filter(|it| !new.contains(&it.id));
-        let unsent = unsent.cloned().collect();
+        let unsent: Vec<_> = unsent.cloned().collect();
+        if let Some(folder) = core.editor.folder().filter(|_| !unsent.is_empty()) {
+            // While nobody else had the song, or before a crash, nobody has asked the disk for
+            // these. If it refuses, they go all the same, as after two seconds of an edit.
+            folder.flush_later().run().ok();
+        }
         // The client keeps them until it is connected.
         self.unsent.clear();
         self.send_changes(core, unsent);
