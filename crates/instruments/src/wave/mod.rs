@@ -547,6 +547,15 @@ impl AudioProcessor for Player {
                 self.is_stale = true;
             }
         }
+        // For each block the engine rounds the frame of the song anew, in the middle between two
+        // up or down. From where it began it is counted here, so blocks of every size agree.
+        let is_elsewhere = self.is_elsewhere(transport);
+        let counted = self.next.filter(|_| !is_elsewhere);
+        let position_samples = counted.unwrap_or(transport.position_samples);
+        let transport = &Transport {
+            position_samples,
+            ..*transport
+        };
         self.sound.tempo = Tempo::new(transport, self.sound.rate);
         let mut notes = notes;
         let mut at = 0;
@@ -555,7 +564,7 @@ impl AudioProcessor for Player {
             (now, notes) = notes.split_at(notes.partition_point(|note| note.offset as usize <= at));
             // What a curve says counts for the notes of the same frame, and comes behind them.
             for is_knob in [true, false] {
-                if !is_knob && at == 0 && self.is_elsewhere(transport) {
+                if !is_knob && at == 0 && is_elsewhere {
                     self.start(transport);
                 }
                 for event in now {
