@@ -115,7 +115,7 @@ impl Disk {
         for folder in &self.folders {
             project_file::if_possible(folder.sync_all())?;
         }
-        self.log.sync_data()?;
+        project_file::sync_log(&self.log)?;
         self.folders.clear();
         self.confirmed = until;
         Ok(())

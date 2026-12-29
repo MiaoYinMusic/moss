@@ -181,6 +181,43 @@ pub fn read(path: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Waits until what was written to this file is on the disk itself.
+///
+/// On a Mac, not every disk can be asked for that, such as a folder of another computer. Then
+/// this does what such a disk can do. It is no error of the disk.
+pub(crate) fn sync_log(file: &File) -> io::Result<()> {
+    match file.sync_data() {
+        Err(error) if cfg!(target_os = "macos") && error.kind() == io::ErrorKind::Unsupported => {
+            flush(file)
+        }
+        synced => synced,
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn flush(file: &File) -> io::Result<()> {
+    file.sync_all()
+}
+
+/// `File::sync_all` is F_FULLFSYNC here, and this is only fsync.
+#[cfg(target_os = "macos")]
+fn flush(file: &File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    unsafe extern "C" {
+        fn fsync(file: i32) -> i32;
+    }
+    loop {
+        // SAFETY: The file stays open during the call.
+        if unsafe { fsync(file.as_raw_fd()) } == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
 /// Wait until this file is on the disk. Windows does that only for a file that is open for
 /// writing.
 pub fn sync(path: &Path) -> io::Result<()> {
@@ -503,4 +540,17 @@ fn a_disk_that_cannot_sync_folders_has_not_refused() {
     let strange: Vec<_> = strange.collect();
     assert!(!strange.is_empty());
     strange.into_iter().for_each(|it| if_possible(it).unwrap());
+}
+
+/// As with a folder of another computer. The system makes this one up, and nothing flushes it.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_disk_without_a_full_flush_is_asked_in_another_way() {
+    let folder = File::open("/dev").unwrap();
+    let error = folder.sync_all().unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    sync_log(&folder).unwrap();
+    // An error of the disk stays one.
+    let nothing = File::open("/dev/null").unwrap();
+    assert!(sync_log(&nothing).is_err());
 }
