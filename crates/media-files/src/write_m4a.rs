@@ -18,14 +18,14 @@ use objc2_core_foundation::CFURL;
 
 use crate::decode_audio::pcm_format;
 use crate::record_and_export::validate;
-use crate::{MediaError, Pending, check_rate};
+use crate::{M4A_NOT_WRITTEN, MediaError, Pending, check_rate};
 
 const BITS_PER_SECOND: u32 = 256_000;
 const CHUNK: usize = 16_384;
-const NOT_ENCODED: &str = "Cannot write the M4A file. Check the free space, or choose WAV.";
 
 /// Interleaved stereo. A finished file replaces what is at the path. `go_on` hears how far it is,
-/// and returns false to cancel.
+/// and returns false to cancel. The encoder says nothing if the disk becomes full while it closes
+/// the file, so only who reads that back knows that all is there.
 pub fn write_m4a(
     path: &Path,
     samples: &[f32],
@@ -52,7 +52,7 @@ fn check(status: i32) -> Result<(), MediaError> {
     match status {
         0 => Ok(()),
         _ => Err(MediaError::Decode {
-            reason: NOT_ENCODED,
+            reason: M4A_NOT_WRITTEN,
             status,
         }),
     }
@@ -100,7 +100,7 @@ impl Encoder {
         };
         check(status)?;
         if raw.is_null() {
-            return Err(MediaError::Invalid(NOT_ENCODED));
+            return Err(MediaError::Invalid(M4A_NOT_WRITTEN));
         }
         let encoder = Self(raw);
         encoder.set(

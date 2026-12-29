@@ -20,6 +20,7 @@ pub use write_m4a::write_m4a;
 
 /// Whether [`write_m4a`] works here. The encoder belongs to macOS.
 pub const WRITES_M4A: bool = cfg!(target_os = "macos");
+pub const M4A_NOT_WRITTEN: &str = "Cannot write the M4A file. Check the free space, or choose WAV.";
 
 use std::fmt;
 use std::fs::{self, File};

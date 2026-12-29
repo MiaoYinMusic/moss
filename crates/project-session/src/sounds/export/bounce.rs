@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use moss_audio_engine::{FRAME_EPSILON, Plan, Rendered, SILENCE, Tail, render_offline_with};
 use moss_media_files::{
-    Format, LoopInfo, MediaError, read_chunks, to_44100, write_m4a, write_wav_with,
+    Format, LoopInfo, M4A_NOT_WRITTEN, MediaError, read_chunks, to_44100, write_m4a, write_wav_with,
 };
 use moss_project_model::{
     FreezeKey, LONGEST_TAIL_SECONDS, NewRecording, TICKS_PER_QUARTER, Ticks, TrackId, project_file,
@@ -1001,20 +1001,10 @@ fn write(
     };
     let db = |level: f64| 20.0 * level.log10();
     let true_peak_dbtp = match format {
-        // An encoder moves the peaks. This also shows that the file can be opened.
         FileFormat {
             kind: FileKind::M4a,
             ..
-        } => {
-            let mut meter = TruePeak::default();
-            read_chunks(path, rate, |samples, progress| {
-                for &[left, right] in samples.as_chunks().0 {
-                    meter.add([left.into(), right.into()]);
-                }
-                go_on(progress as f32)
-            })?;
-            db(meter.finish())
-        }
+        } => db(true_peak_of_m4a(path, rate, samples.len() / 2, go_on)?),
         FileFormat {
             rate: FileRate::Hz48000,
             ..
@@ -1026,6 +1016,30 @@ fn write(
         true_peak_dbtp,
     };
     Ok((peak, Some(levels)))
+}
+
+/// Of a file that was just written and should have this many frames. An encoder moves the peaks,
+/// and says nothing if the disk becomes full only while it closes the file.
+fn true_peak_of_m4a(
+    path: &Path,
+    rate: f64,
+    frames: usize,
+    go_on: impl Fn(f32) -> bool,
+) -> Result<f64, MediaError> {
+    let mut meter = TruePeak::default();
+    let mut found = 0;
+    let read = read_chunks(path, rate, |samples, progress| {
+        for &[left, right] in samples.as_chunks().0 {
+            meter.add([left.into(), right.into()]);
+        }
+        found += samples.len() / 2;
+        go_on(progress as f32)
+    });
+    match read {
+        Ok(()) if found == frames => Ok(meter.finish()),
+        Err(MediaError::Cancelled) => Err(MediaError::Cancelled),
+        _ => Err(MediaError::Invalid(M4A_NOT_WRITTEN)),
+    }
 }
 
 /// Returns the highest sample of the result, above 1.0 the file clips, and the gain. For the two
@@ -1405,6 +1419,26 @@ mod tests {
             false
         });
         assert!(matches!(stopped, Err(MediaError::Cancelled)));
+    }
+
+    #[test]
+    fn an_m4a_file_that_ends_early_was_not_written() {
+        let file = TemporaryFile::new("part");
+        let song = tone(&[(-23.0, 5)]);
+        let frames = song.len() / 2;
+        write_m4a(file.path(), &song, SAMPLE_RATE, |_| true).unwrap();
+        let read =
+            |frames, is_wanted| true_peak_of_m4a(file.path(), SAMPLE_RATE, frames, |_| is_wanted);
+        assert!(read(frames, true).is_ok());
+        let stopped = read(frames, false);
+        assert!(matches!(stopped, Err(MediaError::Cancelled)));
+        let says = |frames| read(frames, true).unwrap_err().to_string();
+        assert!(says(frames + 1_024).contains("Check the free space"));
+        let whole = fs::read(file.path()).unwrap();
+        for left in [whole.len() / 2, whole.len() - 100] {
+            fs::write(file.path(), &whole[..left]).unwrap();
+            assert!(says(frames).contains("Check the free space"), "{left}");
+        }
     }
 
     #[test]
