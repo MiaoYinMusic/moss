@@ -9,6 +9,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
@@ -48,6 +49,9 @@ type Scanner = dyn Fn(&Path) -> Outcome + Send + Sync;
 type Lister = dyn Fn() -> Vec<PluginInfo> + Send + Sync;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
+/// macOS names its Audio Units within some 10 ms, unless it is very busy. A song that opens
+/// with Moss would ask the person to install them otherwise.
+const UNITS_AT_START: Duration = Duration::from_millis(200);
 const RECENT: usize = 10;
 const PARALLEL: usize = 2;
 
@@ -189,7 +193,7 @@ pub struct PluginLibrary {
     error: Option<String>,
     list_units: Arc<Lister>,
     /// macOS asks another program for them, which can take most of a minute on a busy Mac.
-    listing: Option<thread::JoinHandle<Vec<PluginInfo>>>,
+    listing: Option<mpsc::Receiver<Vec<PluginInfo>>>,
     registry_revision: Option<u64>,
     apple_only: bool,
 }
@@ -225,7 +229,8 @@ impl PluginLibrary {
     }
 
     fn start_units(&mut self) -> io::Result<()> {
-        self.refresh_units()
+        self.refresh_units()?;
+        self.follow_units(UNITS_AT_START).map(drop)
     }
 
     /// Until [`Self::poll`] has the new list, the old one stays.
@@ -233,17 +238,23 @@ impl PluginLibrary {
         if self.listing.is_none() {
             self.registry_revision = Some(registry::revision());
             let list = self.list_units.clone();
+            let (units, listing) = mpsc::channel();
             let thread = thread::Builder::new().name("Moss Audio Units".into());
-            self.listing = Some(thread.spawn(move || list())?);
+            thread.spawn(move || units.send(list()))?;
+            self.listing = Some(listing);
         }
         Ok(())
     }
 
     /// Returns whether there is a new list of Audio Units.
-    fn follow_units(&mut self) -> io::Result<bool> {
-        if let Some(listing) = self.listing.take_if(|listing| listing.is_finished()) {
-            self.replace_units(listing.join().unwrap_or_default());
-            return Ok(true);
+    fn follow_units(&mut self, patience: Duration) -> io::Result<bool> {
+        if let Some(listing) = &self.listing {
+            let units = listing.recv_timeout(patience);
+            if units != Err(RecvTimeoutError::Timeout) {
+                self.listing = None;
+                self.replace_units(units.unwrap_or_default());
+                return Ok(true);
+            }
         }
         if (self.registry_revision).is_some_and(|known| known != registry::revision()) {
             self.refresh_units()?;
@@ -465,7 +476,7 @@ impl PluginLibrary {
     }
 
     pub fn poll(&mut self) -> bool {
-        let has_units = self.follow_units();
+        let has_units = self.follow_units(Duration::ZERO);
         match has_units.and_then(|updated| Ok(self.advance()? || updated)) {
             Ok(changed) => changed,
             Err(e) => {
