@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 
 use crate::Problem;
 use crate::actions::effects::{param_name, presets, somebody_elses, title};
-use crate::actions::wave_synth::describe;
+use crate::actions::{presets::preset_of, wave_synth::describe};
 use crate::short_ids::{ShortIds, Thing};
 
 /// Turned knobs of one plug-in. Some hundred of them are a sound that a person has
@@ -80,6 +80,11 @@ fn one(s: &Session, names: &mut ShortIds, slot: &Slot) -> Result<Value, Problem>
                 item["preset"] = json!(name);
                 shown = others;
             }
+        }
+        // It does say it for a Wave Synth.
+        if let Some(preset) = preset_of(s, slot) {
+            let values = preset.sound()?.values.iter();
+            shown = turned(&values.map(|(id, value)| (*id, *value)).collect::<Vec<_>>());
         }
         for k in parameters {
             if is_off_point(&slot.device, &slot.knobs, k.id) {

@@ -86,8 +86,14 @@ pub struct Player {
 }
 
 impl Player {
+    /// Osc A plays a sine if the knobs do not say where it stands, because a sine tells most
+    /// about what happens to it.
     pub fn new(knobs: &[(u16, f64)]) -> Self {
-        Self::at(RATE, knobs)
+        let mut knobs = knobs.to_vec();
+        if knobs.iter().all(|(id, _)| *id != 4102) {
+            knobs.push((4102, 0.));
+        }
+        Self::at(RATE, &knobs)
     }
 
     pub fn at(rate: f64, knobs: &[(u16, f64)]) -> Self {

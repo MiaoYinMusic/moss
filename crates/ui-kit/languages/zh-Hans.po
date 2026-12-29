@@ -1011,6 +1011,9 @@ msgstr "请选取一个含有音符的 MIDI 文件。"
 msgid "Choose a built-in instrument or effect."
 msgstr "请选取一个内建乐器或效果。"
 
+msgid "Choose a category for the preset."
+msgstr "请为预置选取一个类别。"
+
 msgid "Choose a file to upload."
 msgstr "请选取要上传的文件。"
 
@@ -1930,6 +1933,9 @@ msgstr "请输入有效的数值。"
 msgid "Enter a name for the plug-in group."
 msgstr "请输入插件组的名称。"
 
+msgid "Enter a name for the preset."
+msgstr "请输入预置的名称。"
+
 msgid "Enter a name for the template."
 msgstr "请输入模板的名称。"
 
@@ -1951,6 +1957,9 @@ msgstr "请为“目标电平”输入一个数字。"
 msgid "Enter a parameter value from 0 to 1."
 msgstr "请输入 0 到 1 之间的参数值。"
 
+msgid "Enter a preset name that does not begin with a period."
+msgstr "请输入不以句点开头的预置名称。"
+
 msgid "Enter a project name."
 msgstr "请输入项目名称。"
 
@@ -1962,6 +1971,9 @@ msgstr "请输入 1 到 128 字节的项目名称，不要含有控制字符。"
 
 msgid "Enter a shorter name. A plug-in group can have up to {n} characters."
 msgstr "请输入更短的名称。插件组的名称最多 {n} 个字符。"
+
+msgid "Enter a shorter preset name."
+msgstr "请输入较短的预置名称。"
 
 msgid "Enter a shorter template name."
 msgstr "请输入较短的模板名称。"
@@ -2975,6 +2987,9 @@ msgstr "载入乐器预置"
 msgid "Load MIDI FX Preset"
 msgstr "载入 MIDI 效果预置"
 
+msgid "Load Preset"
+msgstr "载入预置"
+
 msgid "Load Sample"
 msgstr "载入采样"
 
@@ -3438,6 +3453,9 @@ msgstr "Moss 无法检查 {path}。请选取其他文件夹。{error}"
 msgid "Moss couldn’t read {path}. Check the folder permissions. {error}"
 msgstr "Moss 无法读取 {path}。请检查文件夹的权限。{error}"
 
+msgid "Moss couldn’t read “{name}”. Check the permissions of its file."
+msgstr "Moss 无法读取“{name}”。请检查这个文件的权限。"
+
 msgid "Moss couldn’t remember this folder. Choose a folder with a Unicode name."
 msgstr "Moss 无法记住这个文件夹。请选取名称为 Unicode 的文件夹。"
 
@@ -3790,6 +3808,9 @@ msgstr "名字"
 
 msgid "Name Macro"
 msgstr "给宏命名"
+
+msgid "Name Preset"
+msgstr "给预置命名"
 
 msgid "Name Recording"
 msgstr "给录音命名"
@@ -6391,8 +6412,8 @@ msgstr "最新的插件设置文件和相关更改可能来不及传到服务器
 msgid "The length of a division"
 msgstr "一个等份的长度"
 
-msgid "The list of favorite plug-ins is damaged. Move {path} aside to start a new list."
-msgstr "插件的个人收藏列表已损坏。将 {path} 移到别处，就会开始一个新的列表。"
+msgid "The list of favorites is damaged. Move {path} aside to start a new list."
+msgstr "个人收藏列表已损坏。将 {path} 移到别处，就会开始一个新的列表。"
 
 msgid "The loop ends where the comp changes takes. Move the end of the loop a little, then try again."
 msgstr "循环的结尾正好在合成切换分段的位置。请稍微移动循环的结尾，再试一次。"
@@ -6465,6 +6486,12 @@ msgstr "插件已插入。请检查最近使用的插件列表的权限。{error
 
 msgid "The plug-ins on “{name}” made no sound when its notes were rendered, so others hear nothing there. Check the instrument, and then choose Track > Render Track for Others."
 msgstr "渲染“{name}”的音符时，插件没有发出声音，所以其他人在那里什么也听不到。请检查乐器，然后选取“轨道 > 为其他人渲染轨道”。"
+
+msgid "The preset could not be renamed"
+msgstr "无法给预置重新命名"
+
+msgid "The preset could not be saved"
+msgstr "无法存储预置"
 
 msgid "The process cannot access the file because it is being used by another process. (os error {n})"
 msgstr "另一个程序正在使用这个文件（错误 {n}）"
@@ -6679,6 +6706,9 @@ msgstr "输入不够。请选取编号更小的输入，或减少选中的音频
 msgid "There is already a plug-in group named “{name}”. Enter another name."
 msgstr "已经有名为“{name}”的插件组。请输入其他名称。"
 
+msgid "There is already a preset named “{name}”. Choose another name."
+msgstr "已经有名为“{name}”的预置。请换一个名称。"
+
 msgid "There is already a template named “{name}”. Choose another name."
 msgstr "已经有名为“{name}”的模板。请换一个名称。"
 
@@ -6702,6 +6732,9 @@ msgstr "没有循环范围。请先在标尺中拖出一个。"
 
 msgid "There is no plug-in group named “{name}”."
 msgstr "没有名为“{name}”的插件组。"
+
+msgid "There is no preset named “{name}”."
+msgstr "没有名为“{name}”的预置。"
 
 msgid "There is no sound in it."
 msgstr "其中没有声音。"
@@ -9534,6 +9567,12 @@ msgstr "第 {bar} 小节的“{name}”"
 msgid "“{name}” clipped. Try Overload Protection Only."
 msgstr "“{name}”削波了。请试试“仅过载保护”。"
 
+msgid "“{name}” comes from a newer version of Moss. Update Moss and try again."
+msgstr "“{name}”来自更高版本的 Moss。请更新 Moss，然后再试一次。"
+
+msgid "“{name}” comes with Moss. Save it under another name to change it."
+msgstr "“{name}”是 Moss 自带的。要更改它，请用另一个名称存储。"
+
 msgid "“{name}” could not be prepared in time. Try again."
 msgstr "“{name}”没有及时准备好。请再试一次。"
 
@@ -9606,6 +9645,9 @@ msgstr "“{name}”已损坏"
 
 msgid "“{name}” is damaged or not a Moss project. Moss has left the folder as it is."
 msgstr "“{name}”已损坏，或者不是 Moss 项目。Moss 没有改动这个文件夹。"
+
+msgid "“{name}” is damaged. Move it to the Trash."
+msgstr "“{name}”已损坏。请将它移到废纸篓。"
 
 msgid "“{name}” is frozen already."
 msgstr "“{name}”已经冻结。"

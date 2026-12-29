@@ -1108,6 +1108,9 @@ struct Query {
     #[serde(default)]
     unused: bool,
     group: Option<String>,
+    /// Of presets.
+    category: Option<String>,
+    search: Option<String>,
     #[serde(default)]
     skip: usize,
     limit: Option<usize>,
@@ -1192,6 +1195,11 @@ impl ActionRunner {
         }
         if q.slots.is_some() && !matches!(q.kind.as_str(), "knobs" | "parameters") {
             return Err(Problem::new("Give slots only for kind knobs."));
+        }
+        if q.kind != "presets" && (q.category.is_some() || q.search.is_some()) {
+            return Err(Problem::new(
+                "Give category and search only for kind presets.",
+            ));
         }
         if q.kind != "plugins" && (q.starred || q.group.is_some()) {
             return Err(Problem::new(
@@ -1509,7 +1517,7 @@ impl ActionRunner {
                     && let Some(device) = q.slot.as_deref().and_then(|v| built_in(v.trim()))
                 {
                     return Ok(if q.kind == "presets" {
-                        page(skip, presets(&device).into_iter().map(Value::from))
+                        page(skip, preset_rows(s, &device, q)?)
                     } else {
                         defaults(&device, skip)
                     });
@@ -1526,7 +1534,7 @@ impl ActionRunner {
                     .slot(id)
                     .ok_or_else(|| Problem::new("Read strip and choose a current slot."))?;
                 match q.kind.as_str() {
-                    "presets" => page(skip, presets(&slot.device).into_iter().map(Value::from)),
+                    "presets" => page(skip, preset_rows(s, &slot.device, q)?),
                     "zones" => {
                         if s.instrument(id) != Some(moss_project_session::Instrument::Sampler) {
                             return Err(Problem::new("Choose a Sampler slot."));
@@ -1604,6 +1612,27 @@ impl ActionRunner {
             }
         })
     }
+}
+
+fn preset_rows(
+    s: &Session,
+    device: &moss_project_model::Device,
+    q: &Query,
+) -> Result<Vec<Value>, Problem> {
+    let words = q.search.as_deref().unwrap_or_default();
+    if moss_project_session::wave_synth::is_wave_synth(device) {
+        return crate::actions::presets::rows(s, q.category.as_deref(), words);
+    }
+    if q.category.is_some() {
+        return Err(Problem::new("These presets have no categories."));
+    }
+    let words = words.to_lowercase();
+    let is_found = |name: &&str| {
+        let name = name.to_lowercase();
+        words.split_whitespace().all(|word| name.contains(word))
+    };
+    let names = presets(device).into_iter().filter(is_found);
+    Ok(names.map(Value::from).collect())
 }
 
 fn chord_notes(chord: Chord, key: KeySignature) -> Vec<String> {
@@ -1806,7 +1835,9 @@ fn knobs(s: &Session, id: SlotId, skip: usize) -> Result<Value, Problem> {
                 item
             }),
         );
-        result["presets"] = json!(presets(&slot.device));
+        if !moss_project_session::wave_synth::is_wave_synth(&slot.device) {
+            result["presets"] = json!(presets(&slot.device));
+        }
         knob_notes(&slot.device, &mut result);
         crate::actions::wave_synth::describe(s, slot, &mut result);
         if let moss_project_session::SlotStatus::Crashed(why) = s.slot_state(id).status {

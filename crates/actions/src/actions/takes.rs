@@ -163,6 +163,7 @@ impl ActionRunner {
         };
         let mut names = self.shared.names.borrow_mut();
         names.name_conflicts(session.project());
+        let presets = session.instrument_presets();
         session.edit_with_analysis(|editor, hits, pitches, frames| {
             // Messages call the person by name, not "You".
             editor.set_agent(Some(by));
@@ -175,6 +176,7 @@ impl ActionRunner {
                 known: &self.numbers,
                 numbers: &mut Default::default(),
                 catalog: &Default::default(),
+                presets: &presets,
                 work: &mut None,
                 pointing: &Default::default(),
                 request_pitch: &mut None,

@@ -11,6 +11,7 @@ pub(crate) mod groups;
 mod harmony;
 pub(crate) mod notes;
 pub(crate) mod pitch;
+pub(crate) mod presets;
 mod regions;
 pub(crate) mod sampler;
 mod takes;
@@ -236,6 +237,8 @@ fn related(action: &str) -> &'static str {
         }
         "draw_lfo" => "wobble shape curve modulation steps rhythm",
         "move_effect_inside" => "reorder chain order chorus phaser drive reverb delay",
+        "save_preset" => "store patch sound synth keep",
+        "edit_preset" => "rename star favorite delete patch sound synth",
         "remove_effect" => "delete midi insert",
         "set_strip" => {
             "track mute flex pitch no groups alone quieter louder balance left right silence fader rename colour output"

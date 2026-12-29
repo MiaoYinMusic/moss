@@ -52,7 +52,10 @@ fn synth(s: &mut Session, who: usize) -> Result<(), EditError> {
             .map(drop),
         8 | 9 => {
             let name = ["", "Bright", "Wobble"][number % 3];
-            e.name_macro(slot, number % 4, name)
+            match number % 5 {
+                4 => e.name_preset(slot, name),
+                place => e.name_macro(slot, place, name),
+            }
         }
         10 => e.duplicate_track(track, |_| true).map(drop),
         _ => e.remove_slot(slot),
@@ -61,7 +64,7 @@ fn synth(s: &mut Session, who: usize) -> Result<(), EditError> {
 
 #[test]
 fn everybody_ends_with_the_same_wave_synths() {
-    let mut named = 0;
+    let [mut named, mut loaded] = [0; 2];
     for seed in seed_range(200) {
         let mut session = Session::new(seed);
         session.run_with(synth);
@@ -81,7 +84,8 @@ fn everybody_ends_with_the_same_wave_synths() {
                 assert!(edits.len() < 2, "seed {seed}: {edits:?}");
             }
         }
+        loaded += usize::from(slots.clone().any(|slot| !slot.preset.is_empty()));
         named += usize::from(slots.any(|slot| slot.macro_names.iter().any(|it| !it.is_empty())));
     }
-    assert!(named > 100, "{named} of 200");
+    assert!(named > 100 && loaded > 40, "{named} and {loaded} of 200");
 }

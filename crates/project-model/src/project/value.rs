@@ -172,6 +172,8 @@ impl Field {
     pub const GROUP_AUTOMATION_MODE: Self = Self(116);
     /// What people call the four macros of a Wave Synth.
     pub const MACRO_NAMES: [Self; 4] = [Self(117), Self(118), Self(119), Self(120)];
+    /// The name of the sound that a Wave Synth got last.
+    pub const PRESET: Self = Self(121);
     const PARAMETERS: u16 = 1000;
 
     /// A knob of a built-in effect. Each is a value of its own, so that two people

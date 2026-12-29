@@ -51,7 +51,7 @@ pub fn is_wave_synth(device: &Device) -> bool {
     instrument_of(device) == Some(Instrument::WaveSynth)
 }
 
-fn synth(project: &Project, slot: SlotId) -> Result<&Slot, EditError> {
+pub(crate) fn synth(project: &Project, slot: SlotId) -> Result<&Slot, EditError> {
     let slot = project.slot(slot).ok_or(EditError::NoSuchSlot(slot))?;
     match is_wave_synth(&slot.device) {
         true => Ok(slot),

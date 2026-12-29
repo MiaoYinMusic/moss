@@ -2,7 +2,7 @@
 use crate::{
     ActionRunner, Problem,
     action_context::{ActionContext, Regions, TrackRef},
-    actions::{Act, Action, action},
+    actions::{Act, Action, action, presets::PresetWork},
     musical_input::Position,
     short_ids::Thing,
 };
@@ -138,6 +138,7 @@ pub(crate) enum Work {
     Normalize(Vec<ClipId>, GainTarget),
     Levels(ClipId, std::ops::Range<i64>),
     Parameters(SlotId, Vec<(u32, f64)>),
+    Preset(PresetWork),
     TakeOver(Vec<SlotId>),
     Capture,
     Freeze(Vec<TrackId>),
@@ -519,11 +520,14 @@ fn save_template(s: &mut Session, name: &str, replace: bool) -> Result<SavingTem
     }
 }
 
+type Trash = fn(&Path) -> Result<(), String>;
+
 #[derive(Default)]
 pub(crate) struct Jobs {
     next: u64,
     owners: BTreeMap<u64, (moss_project_model::PersonId, String)>,
     microphone_denied: Option<&'static str>,
+    trash: Option<Trash>,
     finished: std::collections::VecDeque<(u64, Value)>,
     pending: BTreeMap<u64, Pending>,
     /// Who has saved which templates, for the window.
@@ -736,7 +740,10 @@ impl Jobs {
     ) -> Result<Option<u64>, Problem> {
         let owner = (s.editor().me(), by.agent.name.clone());
         if self.pending.len() >= 32
-            && !matches!(work, Work::Local(..) | Work::Parameters(..) | Work::Capture)
+            && !matches!(
+                work,
+                Work::Local(..) | Work::Parameters(..) | Work::Capture | Work::Preset(..)
+            )
         {
             return Err(Problem::new(
                 "Wait for a job to finish before starting another.",
@@ -913,6 +920,14 @@ impl Jobs {
                 let saving = save_template(s, &name, replace)?;
                 return Ok(self.queue(owner, Pending::Template(saving)));
             }
+            Work::Preset(work) => {
+                let nowhere = |_: &Path| Err("There is no Trash here.".into());
+                match self.trash {
+                    Some(trash) => work.run(s, by, trash, report)?,
+                    None => work.run(s, by, nowhere, report)?,
+                }
+                return Ok(None);
+            }
             Work::Measure(mut plan) => {
                 if plan.tracks.contains(&TrackId::OUTPUT) && solo() {
                     plan.remarks
@@ -990,6 +1005,11 @@ impl ActionRunner {
     /// Supply the window's decision for live audio. Offline inputs need no permission.
     pub fn set_microphone_denied(&mut self, reason: Option<&'static str>) {
         self.shared.jobs.borrow_mut().microphone_denied = reason;
+    }
+
+    /// Only the window knows how a file gets into the Trash.
+    pub fn set_trash(&mut self, trash: Trash) {
+        self.shared.jobs.borrow_mut().trash = Some(trash);
     }
 
     /// For a job number that is missing or unknown.

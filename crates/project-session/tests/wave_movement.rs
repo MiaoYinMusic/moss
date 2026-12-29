@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use freezing::*;
 use moss_instruments::wave::{Part, SOURCES, Stage, TARGETS, pair};
-use moss_project_model::{Automated, SlotId, TICKS_PER_QUARTER as BEAT, TrackKind};
+use moss_project_model::{Automated, NewNote, SlotId, TICKS_PER_QUARTER as BEAT, TrackKind};
 use moss_project_session::{BounceRange, Effect, Format, Instrument, SlotStatus, offer_wave_synth};
 use support::{Rig, difference, peak};
 
@@ -235,6 +235,55 @@ fn a_modulation_arrives_in_a_note_that_sounds() {
     let bounced = file(&mut rig, "curve.wav");
     assert_eq!(played, bounced[..played.len()]);
     assert_equal("the curve", &bounced, &frozen(&mut rig, slot));
+}
+
+/// Each of ours while the song plays, in the middle of a chord.
+#[test]
+fn a_new_sound_comes_without_a_gap() {
+    offer_wave_synth();
+    let mut rig = Rig::new("Anna");
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Lead", None))
+        .unwrap();
+    let slot = rig.insert_instrument(track, Instrument::WaveSynth).unwrap();
+    let chord = |start| {
+        [45, 57, 64].map(|key| NewNote {
+            hold: Default::default(),
+            start,
+            length: BEAT / 2,
+            key,
+            velocity: 100,
+        })
+    };
+    let notes: Vec<_> = (0..64).flat_map(|i| chord(i * BEAT / 2)).collect();
+    rig.edit(|editor| {
+        editor.group("New Region", |editor| {
+            let clip = editor.add_midi_clip(track, 0, 32 * BEAT, "Chords")?;
+            let source = editor.project().clip(clip).unwrap().source;
+            editor.add_notes(source, &notes).map(drop)
+        })
+    })
+    .unwrap();
+    until_all_play(&mut rig, track);
+    rig.play_from(0);
+    let mut heard = rig.play_for(Duration::from_millis(620));
+    for preset in rig.instrument_presets().all() {
+        rig.load_instrument_preset(slot, &preset).unwrap();
+        let next = rig.play_for(Duration::from_millis(750));
+        let loud = peak(&next);
+        assert!((0.03..1.).contains(&loud), "{}: {loud}", preset.name);
+        heard.extend(next);
+        // The longest time in which it is 40 dB under the sound.
+        let mut frames = heard[heard.len() - 2 * 48 * 1000..].chunks(2);
+        let mut gap = 0;
+        while frames.len() > 0 {
+            let quiet = frames
+                .by_ref()
+                .take_while(|frame| peak(frame) < 0.01 * loud);
+            gap = gap.max(quiet.count());
+        }
+        assert!(gap < 48 * 20, "{}: {gap} frames", preset.name);
+    }
 }
 
 /// A table that is not there yet sounds like the one before it. No other test here has these.
