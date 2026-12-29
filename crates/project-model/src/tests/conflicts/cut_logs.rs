@@ -260,7 +260,6 @@ fn the_others_get_only_what_the_disk_has() {
 /// Save As leaves the original behind, and with it all that the disk has refused. This does what
 /// `Session::save_as_confirmed` does.
 #[test]
-#[ignore = "fails until the repair"]
 fn save_as_sends_only_what_the_original_has() {
     // Nobody hears that a note is there twice, until somebody moves one of the two.
     let notes = |editor: &Editor| {
@@ -296,7 +295,7 @@ fn save_as_sends_only_what_the_original_has() {
         } else {
             anna.settle_crossings().unwrap();
         }
-        let sent = anna.outgoing().to_vec();
+        let sent = anna.last_outgoing();
         let other_disk = Scratch::new("saved-as");
         anna.save_as(&other_disk.project()).unwrap();
         let log = read_log(&log_of(&scratch)).unwrap().records;

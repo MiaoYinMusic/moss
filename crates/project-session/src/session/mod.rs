@@ -486,7 +486,7 @@ impl Session {
         // This song stays behind, and nobody asks the disk for it any more.
         self.recording.finish_copies(&mut self.core);
         // If this fails, a take that the disk has refused must still wait here.
-        let rest = self.core.editor.outgoing().to_vec();
+        let rest = self.core.editor.last_outgoing();
         let before = self.core.place().map(Path::to_owned);
         self.core.editor.save_as(path)?;
         self.sharing.send_last(&mut self.core, rest);

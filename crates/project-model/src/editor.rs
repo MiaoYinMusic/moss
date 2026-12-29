@@ -980,9 +980,23 @@ impl Editor {
         }
     }
 
-    /// The same, but they stay.
+    /// The same, but they stay. Whoever sends these sends more than the disk has.
     pub fn outgoing(&self) -> &[Change] {
         &self.outgoing
+    }
+
+    /// What [`Self::take_outgoing`] gives, for whoever leaves this folder for good, as
+    /// [`Self::save_as`] does. First it tries once more to write what the disk has refused. They
+    /// stay, because Save As can fail.
+    pub fn last_outgoing(&mut self) -> Vec<Change> {
+        if let Some(folder) = &mut self.folder {
+            // If the disk refuses it again, `is_written` says so.
+            folder.write_waiting().ok();
+        }
+        match self.is_written() {
+            true => self.outgoing.clone(),
+            false => Vec::new(),
+        }
     }
 
     /// The same up to this one. It stays with all that came after it, so that the others get

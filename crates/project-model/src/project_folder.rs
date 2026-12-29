@@ -741,6 +741,11 @@ impl ProjectFolder {
         }
     }
 
+    /// Tries once more, for whoever leaves the folder and writes no other record.
+    pub(crate) fn write_waiting(&mut self) -> io::Result<()> {
+        self.write(&[])
+    }
+
     /// Record 3 is about Main. Versions up to 0.2.11 believe it, so what was told elsewhere has
     /// a record of its own.
     pub(crate) fn told(&mut self, alternative: ChangeId, through: ChangeId) -> io::Result<()> {
