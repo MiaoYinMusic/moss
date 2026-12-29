@@ -49,7 +49,7 @@ fn offline(sharing: &SharingState) -> bool {
 
 impl ActionRunner {
     /// For every answer that is really sent, and only once for each, because what it
-    /// tells is not told again. The first one only begins to count.
+    /// tells is not told again. The first one in each alternative only begins to count.
     ///
     /// Texts in it come from other people, so the answer has to say `names_are_data`.
     pub fn others(&mut self, s: &mut Session) -> Option<Value> {
@@ -62,9 +62,7 @@ impl ActionRunner {
             others.insert("yours_more".into(), left.into());
         }
         let open = s.editor().alternative();
-        if let Some((of, start)) = self.told.replace((open, s.editor().history_len()))
-            && of == open
-        {
+        if let Some(start) = self.told.insert(open, s.editor().history_len()) {
             self.news(s, start, &mut others);
         }
         (!others.is_empty()).then(|| others.into())

@@ -161,6 +161,7 @@ A project can hold [alternatives](../guide/key-commands.md#project-alternatives)
 - After a change, `do`, `undo` and `measure` do nothing, and `audition_take` plays nothing, until this connection has called `look` or `read`. The error names the alternative that is open now. This also holds for a new connection that has not read anything yet, and for a request that was sent before the change and waited until after it. If the person comes back before this connection has read another alternative, its requests work again, also one that has waited: a closed alternative never changes.
 - Short IDs mean the same track or region in every alternative that has it. The numbers of notes, takes and transients count anew, so read those lists again.
 - `undo` and `read history` are about the open alternative. A repeated request with the same ID gets the old reply only in the alternative where it was sent.
+- `others` counts for each alternative by itself. When the person comes back to one, it reports what was done there since the last reply that this connection got there.
 - The person can’t change over while a job of an agent exports, bounces, measures or imports.
 
 ## Protocol

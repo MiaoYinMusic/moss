@@ -124,6 +124,21 @@ fn what_an_agent_remembers_belongs_to_one_alternative() {
     assert_eq!(rows.as_array().unwrap().len(), 1, "{rows}");
 }
 
+/// What the person has done there while the agent was silent is still news when both come back.
+#[test]
+fn an_agent_hears_what_was_done_in_slow_when_it_is_there_again() {
+    let (mut r, mut a) = song();
+    let slow = r.new_alternative("Slow").unwrap();
+    assert_eq!(a.others(&mut r), None, "it begins to count");
+    r.edit(|e| e.add_marker(0, "Chorus")).unwrap();
+    r.open_alternative(ChangeId::MAIN).unwrap();
+    assert_eq!(a.others(&mut r), None, "it begins to count here, too");
+    r.open_alternative(slow).unwrap();
+    let rows = a.others(&mut r).expect("there is news")["rows"].clone();
+    assert_eq!(rows.as_array().unwrap().len(), 1, "{rows}");
+    assert_eq!(a.others(&mut r), None, "it is told only once");
+}
+
 #[test]
 fn numbers_of_another_alternative_stay_forgotten_after_a_reconnect() {
     let (mut r, mut a) = song();
