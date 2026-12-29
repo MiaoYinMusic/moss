@@ -1004,6 +1004,43 @@ mod tests {
         assert!(cx.debug_bounds("slot-11").unwrap().center().x < to.x);
     }
 
+    /// The inspector does this when another track is selected.
+    #[gpui::test]
+    #[ignore = "fails until the repair"]
+    fn a_strip_that_goes_away_lets_go(cx: &mut TestAppContext) {
+        let (mixer, cx) = cx.add_window_view(|_, cx| {
+            let mut mixer = Mixer::default();
+            mixer.set_data(vec![strip(0), strip(1)], cx);
+            mixer
+        });
+        cx.simulate_resize(size(px(240.), px(600.)));
+        let mut events = cx.events(&mixer);
+        // The one of the last strip.
+        let fader = cx.debug_bounds("fader").unwrap().center();
+        let to = fader + point(px(0.), px(20.));
+        cx.simulate_mouse_down(fader, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+        let mut heard = None;
+        while let Ok(StripEvent::SetVolume {
+            track: 1,
+            db,
+            finished: false,
+        }) = events.try_recv()
+        {
+            heard = Some(db);
+        }
+        mixer.update(cx, |mixer, cx| mixer.set_data(vec![strip(0)], cx));
+        cx.run_until_parked();
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+        let kept = StripEvent::SetVolume {
+            track: 1,
+            db: heard.unwrap(),
+            finished: true,
+        };
+        assert_eq!(events.try_recv().ok(), Some(kept));
+        assert!(events.try_recv().is_err(), "only once");
+    }
+
     #[gpui::test]
     fn sixty_channels_keep_their_identity_across_reordering(cx: &mut TestAppContext) {
         let mut data: Vec<_> = (0..60)

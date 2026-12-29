@@ -3,6 +3,8 @@
 use super::*;
 use crate::commands;
 use crate::menus::OpenMenu;
+use crate::mixer::channel_strip::WIDTH;
+use crate::project_window::layout::Lower;
 use crate::settings::MoveAutomation;
 use crate::timeline::automation::{LANE_HEIGHT, Lane, course};
 use crate::timeline::global_tracks::Selected;
@@ -1194,6 +1196,161 @@ fn touch_writes_the_fader_ride_and_returns_to_the_old_line(cx: &mut TestAppConte
     r.press("space", false);
     r.press("cmd-z", false);
     assert_eq!(r.ticks(VOLUME), [0]);
+}
+
+impl Rig<'_> {
+    /// The control in the strip of the first track: at the left in the inspector, or in the
+    /// Mixer if that is open. All strips have the same names, and the last one counts.
+    fn in_first_strip(&mut self, control: &'static str) -> Point<Pixels> {
+        let last = self.center(control);
+        let left = match self
+            .cx
+            .debug_bounds("mixer")
+            .filter(|_| self.mixer_is_open())
+        {
+            Some(mixer) => mixer.left(),
+            None => px(0.),
+        };
+        let strips = ((last.x - left) / px(WIDTH)).floor();
+        last - point(px(strips * WIDTH), px(0.))
+    }
+
+    fn mixer_is_open(&self) -> bool {
+        self.cx
+            .read(|cx| self.shell.read(cx).layout.lower == Some(Lower::Mixer))
+    }
+
+    fn is_held(&self, of: Automated) -> bool {
+        self.cx
+            .read(|cx| self.document.read(cx).session().is_held(of))
+    }
+
+    fn fixed(&mut self, of: Automated) -> f64 {
+        self.project(|p| p.fixed_value(of).unwrap())
+    }
+}
+
+/// The strip is not painted any more when the button comes up: another track is selected, or its
+/// panel is closed. None of these keys waits for the button.
+#[gpui::test]
+#[ignore = "fails until the repair"]
+fn a_fader_keeps_its_level_although_its_strip_goes_away(cx: &mut TestAppContext) {
+    let ways = [
+        ("volume", false, "down"),
+        ("pan", false, "down"),
+        ("send-level", false, "down"),
+        ("volume", false, "i"),
+        ("volume", true, "x"),
+        ("volume", true, "p"),
+        // The Mixer still has it.
+        ("volume", true, "down"),
+    ];
+    let mut wrong = Vec::new();
+    for (control, in_mixer, key) in ways {
+        let mut cx = cx.new_app();
+        let mut r = Rig::new(&mut cx);
+        r.choose(
+            Popup::Sends {
+                track: FIRST,
+                send: None,
+            },
+            "New Bus",
+        );
+        let of = match control {
+            "volume" => VOLUME,
+            "pan" => PAN,
+            _ => Automated::Level(r.project(|p| p.sends(FIRST)[0].id)),
+        };
+        let header = r.header(0, 90., 29.);
+        r.click(header);
+        if in_mixer {
+            r.press("i", false);
+            r.press("x", false);
+        }
+        r.tick();
+        r.frames();
+        assert_eq!(r.selected_track(), FIRST);
+        let steps = r.history_len();
+        let from = r.in_first_strip(control);
+        // A new send is still at the bottom.
+        let way = if control == "send-level" { -30. } else { 30. };
+        let to = from + point(px(0.), px(way));
+        r.drag_moves(from, to, Modifiers::default());
+        r.tick();
+        let heard = r.value(of);
+        assert!(r.is_held(of) && heard != r.fixed(of), "{control} moves");
+
+        r.press(key, false);
+        r.tick();
+        r.frames();
+        r.lift(to);
+        r.tick();
+        let found = (r.fixed(of), r.is_held(of), r.history_len() - steps);
+        if found != (heard, false, 1) {
+            wrong.push(format!(
+                "{control}, then {key}: {heard} is heard, and then (saved, held, steps) is {found:?}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[gpui::test]
+#[ignore = "fails until the repair"]
+fn a_strip_that_was_hidden_does_not_bring_back_its_level(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let header = r.header(0, 90., 29.);
+    r.click(header);
+    r.tick();
+    r.frames();
+    let from = r.in_first_strip("volume");
+    let to = from + point(px(0.), px(30.));
+    r.drag_moves(from, to, Modifiers::default());
+    r.press("i", false);
+    r.tick();
+    r.frames();
+    r.lift(to);
+    r.tick();
+    // The fader in the header is still there.
+    let (a, b) = (r.header(0, 170., 53.), r.header(0, 210., 53.));
+    r.drag(a, b);
+    r.tick();
+    let newer = r.fixed(VOLUME);
+    assert!(!r.is_held(VOLUME) && newer > 0., "{newer}");
+
+    r.press("i", false);
+    r.tick();
+    r.frames();
+    let steps = r.history_len();
+    r.cx.simulate_mouse_move(b, None, Modifiers::default());
+    r.tick();
+    assert_eq!((r.fixed(VOLUME), r.history_len()), (newer, steps));
+}
+
+#[gpui::test]
+#[ignore = "fails until the repair"]
+fn touch_ends_although_the_strip_goes_away(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let header = r.header(0, 90., 29.);
+    r.click(header);
+    r.add_points(VOLUME, &[(0, -6.)]);
+    r.choose(Popup::AutomationMode(FIRST), "Touch");
+    r.press("space", false);
+    r.advance(100);
+    r.frames();
+    let from = r.in_first_strip("volume");
+    let to = from + point(px(0.), px(30.));
+    r.drag_moves(from, to, Modifiers::default());
+    r.advance(100);
+    assert!(r.is_held(VOLUME) && r.value(VOLUME) < -7.);
+    r.press("down", false);
+    r.advance(20);
+    r.lift(to);
+    let end = r.playhead();
+    r.advance(1000);
+    let is_writing = (r.cx).read(|cx| r.document.read(cx).session().is_writing(VOLUME));
+    assert!(!is_writing, "nobody holds it since {end}");
+    close(r.value(VOLUME), -6.);
 }
 
 #[gpui::test]
