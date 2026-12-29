@@ -819,61 +819,6 @@ fn the_lines_between_the_faces_have_the_colour_behind_them(cx: &mut TestAppConte
     check(&mut rig, theme::accent_soft(), "under the light");
 }
 
-/// It fades when I come into it, but it is never around somebody who listens alone.
-#[gpui::test]
-fn the_ring_goes_at_once_when_nobody_is_left_in_it(cx: &mut TestAppContext) {
-    let mut rig = Rig::new(cx);
-    share(&mut rig);
-    for (me, together, is_there) in [
-        (Me::Alone, 1, true),
-        (Me::Here, 1, true),
-        (Me::Alone, 1, true),
-        (Me::Alone, 0, false),
-    ] {
-        for _ in 0..3 {
-            later(&mut rig, 16);
-            invent(&mut rig, me, &["Anna", "Mei"], together);
-        }
-        assert_eq!(rig.is_shown("together-ring"), is_there, "{me:?} {together}");
-    }
-}
-
-/// Somebody leaves, or the bar has no room for what changes.
-#[gpui::test]
-fn what_cannot_be_seen_asks_for_no_frames(cx: &mut TestAppContext) {
-    let mut rig = Rig::new(cx);
-    share(&mut rig);
-    // The clock brings the real people back, so they are invented again after each step.
-    let rest = |rig: &mut Rig, others: &[&str], together| {
-        for _ in 0..40 {
-            later(rig, 16);
-            invent(rig, Me::Alone, others, together);
-        }
-    };
-    rest(&mut rig, &["Anna"], 1);
-    assert!(rig.is_shown("together-ring"));
-    invent(&mut rig, Me::Alone, &[], 0);
-    assert_eq!(asked(&mut rig), 0, "Anna is gone at once");
-
-    // Back a moment later, the ring comes from nothing, not from where nobody has seen it.
-    invent(&mut rig, Me::Alone, &["Anna"], 1);
-    assert!(!rig.is_shown("together-ring"));
-    assert!(asked(&mut rig) > 0, "now it comes");
-
-    (rig.cx).simulate_resize(size(px(700.), WINDOW.height));
-    rest(&mut rig, &["Anna"], 1);
-    for together in [0, 1] {
-        invent(&mut rig, Me::Alone, &["Anna"], together);
-        assert!(!rig.is_shown("together-faces"));
-        assert_eq!(asked(&mut rig), 0, "there are only the halves");
-    }
-}
-
-/// How often the window has asked for another frame, at the same moment.
-fn asked(rig: &mut Rig) -> usize {
-    later(rig, 0)
-}
-
 /// Only a choice slides. When people come, the window gets narrow or a half gets wider for
 /// another reason, the light is there with it.
 #[gpui::test]

@@ -263,12 +263,11 @@ impl Together {
         let has_ring = has_company && !self.is_on();
         let has_people = !matches!(shows, None | Some(Shows::Halves));
         let has_number = self.has_number(shows);
-        let mut glide = |is_seen, id: ElementId, is_on| {
-            // What is not drawn here must not ask for frames.
-            widgets::glide_if(is_seen, id, is_on, window, cx)
-        };
-        let way = glide(true, "light-way".into(), self.is_on());
-        let green = glide(true, "light-green".into(), self.is_with_others());
+        let way = widgets::glide("light-way", self.is_on(), window, cx);
+        let green = widgets::glide("light-green", self.is_with_others(), window, cx);
+        // What is not drawn here must not ask for frames.
+        let mut glide =
+            |is_seen, id: ElementId, is_on| widgets::glide_if(is_seen, id, is_on, window, cx);
         // When nobody is left in it, it is gone at once.
         let ring = glide(has_people && has_company, "light-ring".into(), has_ring);
         let number = glide(has_number, "light-number".into(), has_company);
@@ -684,7 +683,109 @@ impl Together {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use gpui::{Context, TestAppContext, VisualTestContext};
+
     use super::*;
+
+    /// Only the halves, with people who are not in a session.
+    struct Bar {
+        together: Together,
+        shows: Option<Shows>,
+    }
+
+    impl Render for Bar {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let Self { together, shows } = self;
+            let light = together.light(*shows, window, cx);
+            let halves = [false, true].map(|on| together.half(on, *shows, &light, |_, _, _| ()));
+            together.with_light(halves, *shows, &light, window)
+        }
+    }
+
+    /// Draws these people in the next frame, 16 ms later. Says how many more frames it asks for.
+    fn draw(
+        bar: &Entity<Bar>,
+        (me, others, together): (Me, &[&str], usize),
+        cx: &mut VisualTestContext,
+    ) -> usize {
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        bar.update(cx, |bar, cx| {
+            bar.together = Together::pretend(me, others, together);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        // At the same moment, so nothing moves on.
+        cx.update(|window, cx| window.simulate_next_frame(cx))
+    }
+
+    fn bar(shows: Option<Shows>, cx: &mut TestAppContext) -> (Entity<Bar>, &mut VisualTestContext) {
+        cx.add_window_view(|_, _| Bar {
+            together: Together::pretend(Me::Alone, &[], 0),
+            shows,
+        })
+    }
+
+    const RING: &str = "together-ring";
+
+    /// It fades when I come into it, but it is never around somebody who listens alone.
+    #[gpui::test]
+    fn the_ring_goes_at_once_when_nobody_is_left_in_it(cx: &mut TestAppContext) {
+        let (bar, cx) = bar(Some(Shows::All), cx);
+        for (me, together, is_there) in [
+            (Me::Alone, 1, true),
+            (Me::Here, 1, true),
+            (Me::Alone, 1, true),
+            (Me::Alone, 0, false),
+        ] {
+            for _ in 0..3 {
+                draw(&bar, (me, &["Anna", "Mei"], together), cx);
+            }
+            assert_eq!(
+                cx.debug_bounds(RING).is_some(),
+                is_there,
+                "{me:?} {together}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn what_has_gone_at_once_asks_for_no_frames(cx: &mut TestAppContext) {
+        let (bar, cx) = bar(Some(Shows::All), cx);
+        let (with_anna, alone) = ((Me::Alone, &["Anna"][..], 1), (Me::Alone, &[][..], 0));
+        assert!(draw(&bar, with_anna, cx) > 0, "the ring comes");
+        for _ in 0..40 {
+            draw(&bar, with_anna, cx);
+        }
+        assert!(cx.debug_bounds(RING).is_some());
+        assert_eq!(draw(&bar, with_anna, cx), 0, "it rests");
+        assert_eq!(draw(&bar, alone, cx), 0, "Anna is gone");
+        // The ring comes from nothing again, not from where nobody has seen it.
+        assert!(draw(&bar, with_anna, cx) > 0);
+        assert!(cx.debug_bounds(RING).is_none());
+    }
+
+    /// The number is there instead of the faces, and the People panel has neither.
+    #[gpui::test]
+    fn what_a_narrow_bar_leaves_out_asks_for_no_frames(cx: &mut TestAppContext) {
+        let (bar, cx) = bar(None, cx);
+        let others = &["Anna", "Mei"][..];
+        // How many springs move when somebody turns it on.
+        for (shows, springs) in [
+            (None, 0),
+            (Some(Shows::Halves), 0),
+            (Some(Shows::Number), 2),
+            (Some(Shows::ShareIcon), 2),
+        ] {
+            bar.update(cx, |bar, _| bar.shows = shows);
+            for _ in 0..40 {
+                draw(&bar, (Me::Alone, others, 0), cx);
+            }
+            assert_eq!(draw(&bar, (Me::Alone, others, 1), cx), springs, "{shows:?}");
+        }
+    }
 
     fn light(way: f32, green: f32, fades: bool) -> Light {
         Light {
