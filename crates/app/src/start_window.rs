@@ -533,9 +533,15 @@ impl StartWindow {
     }
 
     /// See [`Self::set_songs`].
-    pub fn set_templates(&mut self, templates: Vec<Template>, cx: &mut Context<Self>) {
+    pub fn set_templates(
+        &mut self,
+        templates: Vec<Template>,
+        can_trash: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.template = self.kept(&templates);
         self.data.templates = templates;
+        self.data.can_trash_templates = can_trash;
         self.read_pictures(cx);
         cx.notify();
     }

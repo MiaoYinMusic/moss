@@ -226,7 +226,7 @@ mod tests {
         let path = "Templates/Band".into();
         let name = "Band".into();
         view.update(cx, |it, cx| {
-            it.set_templates(vec![Template { path, name }], cx)
+            it.set_templates(vec![Template { path, name }], true, cx)
         });
         cx.run_until_parked();
         assert_eq!(there(cx), [false, true, true, true]);

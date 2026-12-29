@@ -201,6 +201,10 @@ impl ProjectStore {
         self.trash.is_some() || crate::macos::can_trash(path)
     }
 
+    pub fn can_trash_templates(&self) -> bool {
+        self.can_trash(&Template::folder(&self.profile))
+    }
+
     /// Whatever goes wrong, the folder stays where it is. Call it on the main thread.
     fn move_to_trash(&self, path: &Path) -> Result<(), String> {
         let moved = match &self.trash {
@@ -232,7 +236,7 @@ impl ProjectStore {
         data.reopen_last = list.reopen_last;
         data.copies = self.copies(&data.recents);
         data.templates = Template::all(&self.profile);
-        data.can_trash_templates = self.can_trash(&Template::folder(&self.profile));
+        data.can_trash_templates = self.can_trash_templates();
         Ok(data)
     }
 

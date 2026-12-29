@@ -782,10 +782,11 @@ pub fn refresh_recent(cx: &mut App) {
     let store = cx.global::<Application>().store.clone();
     let lists = cx.background_spawn(async move {
         let templates = Template::all(&store.profile);
-        (store.start_data(None), templates)
+        let can_trash = store.can_trash_templates();
+        (store.start_data(None), templates, can_trash)
     });
     cx.spawn(async move |cx| {
-        let (data, templates) = lists.await;
+        let (data, templates, can_trash) = lists.await;
         cx.update(|cx| {
             let program = cx.global_mut::<Application>();
             // The start window says what is wrong with the list. The other menus still change.
@@ -797,7 +798,9 @@ pub fn refresh_recent(cx: &mut App) {
             let start = program.start.as_ref().map(|start| start.1.clone());
             refresh_menus(cx);
             if let Some(start) = start {
-                start.update(cx, |start, cx| start.set_templates(templates, cx));
+                start.update(cx, |start, cx| {
+                    start.set_templates(templates, can_trash, cx)
+                });
             }
         });
     })
@@ -1655,6 +1658,27 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(checked(cx), ["New Region"]);
         assert!(listed(cx));
+    }
+
+    /// The window comes without the list then, and gets the templates a moment later.
+    #[gpui::test]
+    fn templates_can_go_to_the_trash_when_the_list_is_damaged(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        let rock = template(&rig, "Rock").path;
+        std::fs::create_dir_all(&rock).unwrap();
+        std::fs::write(rock.join("changes.log"), b"").unwrap();
+        std::fs::write(rig.profile.folder().join("recent-v1"), b"broken").unwrap();
+        begin(&rig, &[], cx);
+        let error = start_error(cx);
+        assert!(error.contains("damaged"), "{error}");
+        cx.update(refresh_recent);
+        cx.run_until_parked();
+        let templates = |start: &StartWindow, _: &App| {
+            let data = start.data();
+            (data.templates.len(), data.can_trash_templates)
+        };
+        let window = start_window(cx).unwrap();
+        assert_eq!(window.read_with(cx, templates).unwrap(), (1, true));
     }
 
     #[gpui::test]
