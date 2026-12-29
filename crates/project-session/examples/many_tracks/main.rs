@@ -132,7 +132,8 @@ fn run(options: &Options) -> Result<(), String> {
         }
         "bound" => bound::most(options, &parts, buffer),
         "cost" => {
-            println!("{kind}\t{buffer}\t{:.2}", bound::cost(&parts, buffer)?);
+            let cost = format!("{:.2}", bound::cost(&parts, buffer)?);
+            print_short_row("cost", &parts, buffer, "-", cost, "-");
             Ok(())
         }
         _ => Err(USAGE.to_owned()),
@@ -167,6 +168,22 @@ fn print_row(options: &Options, what: &str, song: &Song, tracks: &[usize], run: 
         song.buffer(),
         all.join(","),
         song.processes(),
+    );
+}
+
+/// Of something that Moss itself does not play.
+fn print_short_row(
+    what: &str,
+    parts: &Parts,
+    buffer: u32,
+    place: &str,
+    result: impl fmt::Display,
+    rounds: &str,
+) {
+    let rest = "\t-".repeat(Run::COLUMNS + 1);
+    println!(
+        "{what}\t{}\t{buffer}\t{place}\t{result}\t{rounds}{rest}",
+        parts.kind
     );
 }
 

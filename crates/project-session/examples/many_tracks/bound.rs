@@ -140,11 +140,12 @@ pub fn most(options: &Options, parts: &Parts, buffer: u32) -> Result<(), String>
         let found = most_with(options, parts, &mut strips, threads, buffer)?;
         let middle = found[found.len() / 2];
         let found: Vec<_> = found.iter().map(usize::to_string).collect();
-        println!(
-            "bound\t{}\t{buffer}\t{threads} threads\t{middle}\t{}",
-            parts.kind,
-            found.join(",")
-        );
+        let what = match options.share {
+            1.0 => "bound".into(),
+            share => format!("bound {:.0}", 100.0 * share),
+        };
+        let place = format!("{threads} threads");
+        crate::print_short_row(&what, parts, buffer, &place, middle, &found.join(","));
     }
     Ok(())
 }

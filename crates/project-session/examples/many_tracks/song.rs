@@ -359,6 +359,8 @@ pub struct Run {
 }
 
 impl Run {
+    pub const COLUMNS: usize = 12;
+
     pub fn is_good(&self) -> bool {
         self.faults.is_empty() && self.loads.last().is_some_and(|most| *most < 1.0)
     }

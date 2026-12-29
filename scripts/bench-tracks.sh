@@ -32,7 +32,7 @@
 # everything on this Mac, and "on fast" the part of the work of Moss that fast cores did, all in
 # percent. "middle" and "worst" are the part of its time that a callback took. "audio" is what the
 # audio thread computed itself, and "waits" how long it waited for plug-ins. "late" counts
-# callbacks without a plug-in, and "by" is after how many microseconds those were done.
+# the blocks that plug-ins missed, and "by" is how many microseconds later they were done.
 # "overloads" were reported by the system, and "too long" took more than all their time. "seen" is
 # for how many seconds the tool saw each callback by itself. On a busy Mac it sees only the worst
 # of several, so "middle" is too high then.
