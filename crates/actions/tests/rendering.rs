@@ -121,6 +121,32 @@ fn an_export_can_choose_its_kind() {
 }
 
 #[test]
+fn an_agent_names_its_stems() {
+    let mut song = Song::new();
+    let mut names = |ask| {
+        let result = song.render(ask);
+        let files = result["files"].as_array().unwrap().clone();
+        let name = |file: &Value| {
+            let path = std::path::Path::new(file.as_str().unwrap());
+            path.file_name().unwrap().to_str().unwrap().to_owned()
+        };
+        files.iter().map(name).collect::<Vec<_>>()
+    };
+    let stem = names(json!({"do":"export","tracks":["Pad"],"name":"{number} {name} Night Drive"}));
+    assert_eq!(stem, ["01 Pad Night Drive.wav"]);
+    let region = names(json!({"do":"export","regions":"r1","name":"Loop {number}/a"}));
+    assert_eq!(region, ["Loop 01-a.wav"]);
+    song.refuse(
+        json!({"do":"export","name":"{number}"}),
+        "always called Mix",
+    );
+    for wrong in ["{date}", "", "{name"] {
+        let ask = json!({"do":"export","tracks":["Pad"],"name":wrong});
+        song.refuse(ask, "{name} and {number}");
+    }
+}
+
+#[test]
 fn an_agent_can_ask_for_the_tempo() {
     let mut song = Song::new();
     for part in [

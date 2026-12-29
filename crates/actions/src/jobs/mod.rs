@@ -10,8 +10,8 @@ use moss_project_model::{ClipId, SlotId, TrackId, TrackKind};
 use moss_project_session::{AgentEdit, FileImport, GainMethod, GainProcess, GainTarget, Joined};
 use moss_project_session::{
     BounceRange, BounceSource, ExportOptions, FileFormat, FileKind, FileRate, FilesPerBounce,
-    Format, InPlaceOptions, JobId, Late, SavingTemplate, Session, SessionError, SourceAction,
-    Template,
+    Format, InPlaceOptions, JobId, Late, NameTemplate, SavingTemplate, Session, SessionError,
+    SourceAction, Template,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -146,7 +146,7 @@ pub(crate) enum Work {
     Local(Vec<TrackId>, Local),
     Join { ids: Vec<ClipId>, flatten: bool },
     Place(BounceSource, InPlaceOptions, bool),
-    Export(Option<BounceSource>, ExportOptions, bool),
+    Export(Option<BounceSource>, ExportOptions, NameTemplate, bool),
     Measure(Box<measure::Plan>),
     Template(String, bool),
 }
@@ -472,6 +472,9 @@ struct Export {
     regions: Option<Regions>,
     from: Option<Position>,
     to: Option<Position>,
+    /// How each file of tracks or regions is called: text, {name} and {number}, the one that a
+    /// person sees beside the track, such as 02. Default {name}.
+    name: Option<String>,
     /// Default wav. m4a is AAC with 256 kbit/s, and only a Mac can write it.
     file: Option<File>,
     /// 16, 24 or 32 (float), only for wav. Default 32.
@@ -528,10 +531,26 @@ impl Act for Export {
             Some(Level::OverloadProtection) => moss_project_session::Normalize::OverloadProtection,
             Some(Level::On) => moss_project_session::Normalize::On,
         };
+        let template = match &self.name {
+            None => NameTemplate::default(),
+            Some(_) if self.tracks.is_none() && self.regions.is_none() => {
+                return Err(Problem::new(
+                    "The mix is always called Mix. Use name with tracks or regions.",
+                ));
+            }
+            Some(name) => name.parse().map_err(|_| {
+                Problem::new("Put name together from your own text, {name} and {number}.")
+            })?,
+        };
         let source = source(s, self.tracks, self.regions, Some((a, b)))?;
         options.render.include_volume_pan = true;
         options.render.include_tail = matches!(source, Some(BounceSource::Tracks(_)));
-        *s.work = Some(Work::Export(source, options, self.without_missing));
+        *s.work = Some(Work::Export(
+            source,
+            options,
+            template,
+            self.without_missing,
+        ));
         Ok(json!({"queued":true}))
     }
 }
@@ -778,10 +797,10 @@ fn render(
     path: &std::path::Path,
     src: Option<BounceSource>,
     options: ExportOptions,
+    template: &NameTemplate,
 ) -> Result<JobId, moss_project_session::SessionError> {
     match src {
-        Some(BounceSource::Tracks(ids)) => s.export_tracks(&ids, path, options),
-        Some(BounceSource::Regions(ids)) => s.export_regions(&ids, path, options),
+        Some(source) => s.export_named(source, path, options, template),
         None => {
             let name = format!("Mix.{}", options.format.extension());
             s.bounce_as(&path.join(name), options)
@@ -834,20 +853,20 @@ impl Jobs {
             Work::Place(src, options, false) => {
                 s.unavailable_for_render(Some(src), BounceRange::Song, Some(options))
             }
-            Work::Export(src, options, false) => {
+            Work::Export(src, options, _, false) => {
                 s.unavailable_for_render(src.as_ref(), options.range, None)
             }
             Work::Slice(id, _, false) => s.unavailable_for_sample(*id),
             _ => Ok(Vec::new()),
         }
         .map_err(|e| Problem::new(format!("{prefix}{e}")))?;
-        if let Work::Export(None, options, _) = &work
+        if let Work::Export(None, options, ..) = &work
             && let BounceRange::Ticks(from, to) = options.range
         {
             missing.retain(|(track, _)| s.project().needed_in_mix(*track, (from, to)));
         }
         let late = match &work {
-            Work::Place(_, _, true) | Work::Export(_, _, true) | Work::Slice(_, _, true) => {
+            Work::Place(_, _, true) | Work::Export(.., true) | Work::Slice(_, _, true) => {
                 Some(Late::GoOn)
             }
             Work::Place(..) | Work::Export(..) | Work::Slice(..) => Some(Late::Refuse(ANYWAY)),
@@ -960,7 +979,7 @@ impl Jobs {
                 notes = RenderNotes::bounce(s.project(), &src, &options, names);
                 s.bounce_in_place_for(src, options, Some(by))
             }
-            Work::Export(src, options, _) => {
+            Work::Export(src, options, template, _) => {
                 if src.is_none() && solo() {
                     notes.remarks.push(SOLO.into());
                 }
@@ -968,7 +987,7 @@ impl Jobs {
                     .path()
                     .ok_or_else(|| Problem::new("save the project before exporting"))?;
                 let dest = folder(base, "Export")?;
-                let result = render(s, &dest, src, options);
+                let result = render(s, &dest, src, options, &template);
                 if let Ok(id) = result {
                     s.remove_empty_render_folder(id, dest);
                 } else {
