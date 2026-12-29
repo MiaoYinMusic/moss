@@ -181,7 +181,7 @@ mod tests {
         assert!(rig.file_overview(file).is_none());
         let frames = rig.file_frames(file).unwrap();
         assert_eq!(frames, 4800);
-        rig.edit(|e| e.add_audio_file(file, frames, e.free_place(frames, None, 0)))
+        rig.edit(|e| e.add_audio_file(file, frames, e.free_place(file, frames, None, 0)))
             .unwrap();
         rig.until("the region", |s| s.frames(file).is_some());
         assert_eq!(rig.file_frames(file), Some(4800));

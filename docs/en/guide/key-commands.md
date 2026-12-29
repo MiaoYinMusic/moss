@@ -76,13 +76,13 @@ On Linux, use the keys in the Linux column: ⌘ becomes Ctrl, ⌃ becomes Ctrl+A
 | Start window | ⌘J / Escape | Ctrl+J / Escape | Join a project / go back one step. **File → Join Project…** does the same from an open project |
 | Project | ⌘S / ⇧⌘S | Ctrl+S / Ctrl+Shift+S | Add a marker in History / save a separate copy |
 | Project | File → Save as Template… / New from Template | Same | Keep the project as a starting point / begin a new project from one. See [Templates](#templates) |
-| Project | File → Project Alternatives | Same | Keep several versions of the song beside each other. See [Project alternatives](#project-alternatives) |
+| Project | File → Project Alternatives (not in 0.2.14) | Same | Keep several versions of the song beside each other. See [Project alternatives](#project-alternatives) |
 | Project | ⌘Z / ⇧⌘Z / ⌃⌥⌘Z | Ctrl+Z / Ctrl+Shift+Z / Ctrl+Alt+Z | Undo / redo / show or hide History. Undo during recording discards the current recording |
 | Window | ⌘, / ⌘Q | Ctrl+, / Ctrl+Q | Open Settings / quit. In Settings, ⌘W closes Settings. ⌘， also opens Settings |
 | Project Audio | F / ⌘F | F / Ctrl+F | Show or hide the file list / open it and select the search text. Search for words in the file name or the person’s name. Unused shows files with no regions or Sampler zones in any alternative |
 | Project Audio | ↑ / ↓, ← / → | Up / Down, Left / Right | Select a file, collapse or expand its uses and takes. Click a region to find it in the song. Selecting a region in the song also selects its file. While the list has the focus, keys such as Delete, ⌘Delete and ⌘R leave regions and tracks alone |
 | Project Audio | ⌥Space / click the large waveform | Ctrl+Alt+Space / click the large waveform | Play or stop the selected file / listen from that point. A take’s button starts at that take and plays through to the end of the file. Space still controls the song |
-| Project Audio | ⌘Return in the list / Add at Playhead | Ctrl+Enter in the list / Add at Playhead | Place the file on the selected audio track. If it won’t fit or you selected another kind of track, Moss creates a track below it. ⌘Z undoes both steps |
+| Project Audio | ⌘Return in the list / Add at Playhead | Ctrl+Enter in the list / Add at Playhead | Place the file on the selected audio track. A recording begins behind its count-in, and dragging the left edge of the region uncovers it. One that came with a template begins with the count-in. If the file won’t fit or you selected another kind of track, Moss creates a track below it. ⌘Z undoes both steps |
 | Project Audio | Drag a file to the Tracks area / + | Same | Reuse the file at the snapped position on an audio track or on a new track at the bottom. As with files from the Finder, you can also drop it on a Sampler, an empty instrument track header or empty space below the headers / import an audio file. You can also drop files from the Finder on the list to import them at the playhead |
 | Window | I / X / P or E | Same | Toggle the inspector / mixer / editor. P and E open the same pane. MIDI selections show the Piano Roll and audio selections show the Audio Editor |
 | Tracks | ⌥⌘N / ⌥⌘A / ⌥⌘S | Ctrl+Alt+N / Ctrl+Alt+Shift+A / Ctrl+Alt+S | Open New Track / create an audio track / create a software instrument track |
@@ -114,6 +114,8 @@ On Linux, use the keys in the Linux column: ⌘ becomes Ctrl, ⌃ becomes Ctrl+A
 - **Reopen Last Project** skips the start window the next time that you open Moss.
 
 ### Project alternatives
+
+Not in Moss 0.2.14 yet. They come with the version that can also share such songs. Until then, a song that already has some opens in Main and keeps the others.
 
 Try another arrangement or mix without a second project. Every project has **Main**, and each alternative has its own tracks, regions, tempo and mix.
 

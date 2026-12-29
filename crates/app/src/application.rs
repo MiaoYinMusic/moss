@@ -26,9 +26,9 @@ use crate::file_dialogs::{self, Wanted};
 use crate::presenters::devices::SessionDevices;
 use crate::presenters::library::Library;
 use crate::presenters::projects::{self, Outcome, ProjectStore};
-use crate::project_window::ProjectWindow;
 use crate::project_window::layout::{BELOW_TITLE_ROW, MENUS_HEIGHT, SavedWindow};
 use crate::project_window::workspace::Workspace;
+use crate::project_window::{ProjectWindow, are_shown};
 use crate::settings::Settings;
 use crate::start_window::{self, BUTTONS, StartData, StartEvent, StartWindow};
 use crate::{
@@ -177,11 +177,17 @@ pub fn install(args: Args, parts: Parts, cx: &mut App) {
     } = parts;
     commands::bind_keys(cx);
     commands::listen(cx);
+    #[cfg(feature = "drive")]
+    if args.without_alternatives {
+        cx.set_global(crate::project_window::Shown(false));
+    }
 
     let devices = Rc::new(SessionDevices::new(profile.clone(), keyboards.clone()));
     let settings = settings_window::install(store.profile.clone(), devices.clone(), cx);
     let mut overlapping = commands::Overlapping::of(settings.read(cx));
-    set_menus(commands::app_menus(&[], &[], &[], None, overlapping), cx);
+    let alternatives = are_shown(cx).then_some(&[][..]);
+    let menus = commands::app_menus(&[], &[], alternatives, None, overlapping);
+    set_menus(menus, cx);
     cx.observe(&settings, move |settings, cx| {
         let now = commands::Overlapping::of(settings.read(cx));
         if std::mem::replace(&mut overlapping, now) != now {
@@ -281,6 +287,7 @@ impl Application {
             keyboards: self.keyboards.clone(),
             preferences,
             output: self.output,
+            only_main: !are_shown(cx),
         }
     }
 
@@ -1023,7 +1030,7 @@ fn refresh_menus(cx: &App) {
     let menus = commands::app_menus(
         &program.recent,
         &program.templates,
-        &program.alternatives,
+        are_shown(cx).then_some(&program.alternatives),
         updates::ready(cx),
         commands::Overlapping::of(program.settings.read(cx)),
     );
@@ -1463,7 +1470,8 @@ mod tests {
 
     use super::*;
     use crate::presenters::support::{Rig, alternatives_of_ben};
-    use crate::ui_tests::alternatives::silent_server;
+    use crate::project_window::Shown;
+    use crate::ui_tests::alternatives::{interrupted_in_slow, silent_server};
     use crate::updates::tests::Place;
 
     /// Moss as it is after the start, without a sound card.
@@ -2716,14 +2724,18 @@ mod tests {
         assert_eq!(open_project_name(cx).as_deref(), Some("Untitled 3"));
     }
 
-    /// The title of the window, and File > Project Alternatives.
-    fn alternatives(cx: &mut TestAppContext) -> (String, Vec<String>) {
+    fn title_of_window(cx: &mut TestAppContext) -> String {
         cx.executor().advance_clock(Duration::from_millis(50));
         cx.run_until_parked();
-        let title = in_project_window(cx).window_title().unwrap_or_else(|| {
+        in_project_window(cx).window_title().unwrap_or_else(|| {
             // The window has opened with this one, and nobody has set another.
             cx.update(|cx| title(project(cx).unwrap().read(cx), cx))
-        });
+        })
+    }
+
+    /// The title of the window, and File > Project Alternatives.
+    fn alternatives(cx: &mut TestAppContext) -> (String, Vec<String>) {
+        let title = title_of_window(cx);
         (title, in_file_menu("Project Alternatives", cx))
     }
 
@@ -2806,6 +2818,87 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(alternatives(cx), shown("Together", &["✓ Main"]));
+    }
+
+    /// Whether somebody meets alternatives in the menu bar or in the window.
+    fn are_met(cx: &mut TestAppContext) -> bool {
+        use gpui::OwnedMenuItem::Submenu;
+        let menus = cx.update(|cx| cx.get_menus()).unwrap();
+        let file = menus.iter().find(|menu| menu.name == "File").unwrap();
+        let mut items = file.items.iter();
+        let has_menu =
+            items.any(|it| matches!(it, Submenu(menu) if menu.name == "Project Alternatives"));
+        let mut window = in_project_window(cx);
+        let mut tabs = ["alternative-tab-0", "add-alternative"].into_iter();
+        let has_tabs = tabs.any(|it| window.debug_bounds(it).is_some());
+        let main = commands::OpenAlternative { id: ChangeId::MAIN };
+        let listens = window.update(|window, cx| {
+            window.is_action_available(&commands::NewAlternative, cx)
+                || window.is_action_available(&commands::EditAlternatives, cx)
+                || window.is_action_available(&main, cx)
+        });
+        has_menu || has_tabs || listens
+    }
+
+    #[gpui::test]
+    fn a_released_moss_opens_a_song_in_main_and_keeps_its_alternatives(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "Low Tide", cx);
+        add_track("Voice", cx);
+        let document = cx.update(|cx| project(cx).unwrap().clone());
+        let make = |w: &mut Workspace| w.session_mut().new_alternative("Slow").unwrap();
+        let slow = document.update(cx, |w, _| make(w));
+        add_track("Pad", cx);
+        assert_eq!(title_of_window(cx), "Low Tide – Slow");
+        assert!(are_met(cx));
+
+        let open_again = |cx: &mut TestAppContext| {
+            cx.update(close_project);
+            cx.run_until_parked();
+            let path = rig.folder().join("Low Tide.moss");
+            perform_and_wait(StartEvent::Open { path }, cx);
+        };
+        cx.update(|cx| cx.set_global(Shown(false)));
+        for _ in 0..2 {
+            open_again(cx);
+            assert_eq!(title_of_window(cx), "Low Tide");
+            assert_eq!(tracks(cx), ["Voice"]);
+            assert_eq!(newest_notice(cx), "");
+            assert!(!are_met(cx));
+        }
+        add_track("Bass", cx);
+
+        cx.update(|cx| cx.set_global(Shown(true)));
+        open_again(cx);
+        let main = shown("Low Tide", &["✓ Main", "Slow"]);
+        assert_eq!(alternatives(cx), main);
+        assert_eq!(tracks(cx), ["Voice", "Bass"]);
+        in_project_window(cx).dispatch_action(commands::OpenAlternative { id: slow });
+        let slow = shown("Low Tide – Slow", &["Main", "✓ Slow"]);
+        assert_eq!(alternatives(cx), slow);
+        assert_eq!(tracks(cx), ["Voice", "Pad"]);
+    }
+
+    /// In “Slow”, nobody would find it again.
+    #[gpui::test]
+    fn a_released_moss_recovers_a_recording_in_main(cx: &mut TestAppContext) {
+        let rig = interrupted_in_slow();
+        cx.update(|cx| cx.set_global(Shown(false)));
+        begin(&rig, &[], cx);
+        let open = StartEvent::Open { path: rig.song() };
+        perform_and_wait(open.clone(), cx);
+        cx.simulate_prompt_answer("Recover");
+        for _ in 0..2 {
+            let title = title_of_window(cx);
+            assert!(!title.contains("Slow"), "{title}");
+            assert_eq!(newest_notice(cx), "");
+            let regions = cx.update(|cx| project(cx).unwrap().read(cx).project().clips().len());
+            assert_eq!(regions, 1);
+            cx.update(close_project);
+            cx.run_until_parked();
+            perform_and_wait(open.clone(), cx);
+        }
     }
 
     /// While it is shared, everybody is in Main, and a share can fail.

@@ -365,6 +365,8 @@ The session [freezes a track, plays its file and unfreezes it](rendering.md#froz
 
 A project can hold several versions of a song beside each other, like the branches of git. A person finds them in **File → Project Alternatives**, see [the guide](../guide/key-commands.md#project-alternatives). Moss does not share alternatives of your own yet, but it keeps and passes on those of others.
 
+Until it does, the released app hides them. `are_shown` in [project_window/alternatives.rs](../../../crates/app/src/project_window/alternatives.rs) decides that for the menu, the tabs and Undo History, and it sets `Setup::only_main`, with which a session opens every song in Main before anything goes on there. So a shared song connects, an interrupted recording and an unfinished import land in Main, and agents meet only Main, too. Tests and builds with the feature `drive` have alternatives, but [`--without-alternatives`](ui-tests.md) hides them there as well.
+
 All alternatives share one `changes.log`, one room and one sequence of server numbers. An `Editor` has one of them open, and its project, history and undo are about that one. Every project has **Main**, which is stored as it always was. Versions up to 0.2.11 know nothing else. [alternatives.rs](../../../crates/project-model/src/alternatives.rs) holds the rule and the format below. Both are permanent.
 
 ### Which change belongs where
