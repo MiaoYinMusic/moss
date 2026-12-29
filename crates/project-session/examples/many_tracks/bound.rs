@@ -2,12 +2,15 @@
 //! that take the next track as soon as they are done with one. No hand-over to other
 //! processes, no mixer and no song around them.
 
+use std::ops::Range;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use moss_audio_engine::{AudioProcessor, AudioThreadGuard, NoteEvent, NoteKind, Transport};
+use moss_audio_engine::{
+    AudioProcessor, AudioThreadGuard, MAX_BLOCK, NoteEvent, NoteKind, Transport,
+};
 use moss_plugin_host::make_realtime;
 use moss_project_session::SAMPLE_RATE;
 
@@ -47,43 +50,58 @@ impl Strip {
         }
     }
 
-    /// Plays the block with this number, as the song does: a chord on every beat.
-    fn play(&mut self, block: usize, deadline: Instant) {
-        let frames = self.sound[0].len();
-        let start = block * frames;
-        let beat = (SAMPLE_RATE / BEATS_PER_SECOND) as usize;
-        let mut notes = Vec::with_capacity(8);
-        let offset = start.next_multiple_of(beat) - start;
-        if offset < frames {
-            for kind in [NoteKind::Off, NoteKind::On { velocity: 0.7 }] {
-                notes.extend(chord(self.number).map(|key| NoteEvent {
-                    offset: offset as u32,
-                    key,
-                    kind,
-                }));
-            }
-        }
-        let beats = start as f64 / beat as f64;
-        let bar = (beats / 4.0).floor();
-        let transport = Transport {
-            playing: true,
-            bpm: 60.0 * BEATS_PER_SECOND,
-            position_beats: beats,
-            time_signature: (4, 4),
-            bar_start_beats: 4.0 * bar,
-            bar: bar as i32,
-            position_samples: start as i64,
-            continuous_samples: start as i64,
-            loop_beats: None,
-        };
+    /// Plays the callback with this number, in blocks as the engine makes them.
+    fn play(&mut self, callback: usize, deadline: Instant) {
+        let mut start = callback * self.sound[0].len();
         let [left, right] = &mut self.sound;
-        left.fill(0.0);
-        right.fill(0.0);
-        let _guard = AudioThreadGuard::enter();
-        for (i, device) in self.devices.iter_mut().enumerate() {
-            let notes = if i == 0 { &notes[..] } else { &[] };
-            device.process(&transport, notes, deadline, left, right);
+        for (left, right) in left.chunks_mut(MAX_BLOCK).zip(right.chunks_mut(MAX_BLOCK)) {
+            let notes = notes_in(self.number, start..start + left.len());
+            let transport = transport_at(start);
+            left.fill(0.0);
+            right.fill(0.0);
+            let _guard = AudioThreadGuard::enter();
+            for (i, device) in self.devices.iter_mut().enumerate() {
+                let notes = if i == 0 { &notes[..] } else { &[] };
+                device.process(&transport, notes, deadline, left, right);
+            }
+            start += left.len();
         }
+    }
+}
+
+const FRAMES_PER_BEAT: usize = (SAMPLE_RATE / BEATS_PER_SECOND) as usize;
+
+/// As in the song: a chord on every beat, which ends shortly before the next one.
+fn notes_in(track: usize, frames: Range<usize>) -> Vec<NoteEvent> {
+    let events = [
+        (0, NoteKind::On { velocity: 0.7 }),
+        (FRAMES_PER_BEAT * 9 / 10, NoteKind::Off),
+    ];
+    let events = events.into_iter().filter_map(|(in_beat, kind)| {
+        let beats = (frames.start + FRAMES_PER_BEAT - 1 - in_beat) / FRAMES_PER_BEAT;
+        let at = beats * FRAMES_PER_BEAT + in_beat;
+        frames
+            .contains(&at)
+            .then(|| ((at - frames.start) as u32, kind))
+    });
+    let notes =
+        events.flat_map(|(offset, kind)| chord(track).map(|key| NoteEvent { offset, key, kind }));
+    notes.collect()
+}
+
+fn transport_at(frame: usize) -> Transport {
+    let beats = frame as f64 / FRAMES_PER_BEAT as f64;
+    let bar = (beats / 4.0).floor();
+    Transport {
+        playing: true,
+        bpm: 60.0 * BEATS_PER_SECOND,
+        position_beats: beats,
+        time_signature: (4, 4),
+        bar_start_beats: 4.0 * bar,
+        bar: bar as i32,
+        position_samples: frame as i64,
+        continuous_samples: frame as i64,
+        loop_beats: None,
     }
 }
 
@@ -218,4 +236,28 @@ fn time_of(mut strip: Strip, buffer: u32) -> f64 {
         times[times.len() / 4].as_secs_f64()
     };
     thread::scope(|scope| scope.spawn(measure).join().expect("it does not panic"))
+}
+
+#[test]
+fn every_beat_starts_and_ends_one_chord() {
+    let mut events = Vec::new();
+    for start in (0..2 * FRAMES_PER_BEAT).step_by(256) {
+        let notes = notes_in(0, start..start + 256);
+        events.extend(
+            notes
+                .iter()
+                .map(|note| (start + note.offset as usize, note.kind)),
+        );
+    }
+    let on = events
+        .iter()
+        .filter(|(_, kind)| matches!(kind, NoteKind::On { .. }));
+    let on: Vec<_> = on.map(|(at, _)| *at).collect();
+    assert_eq!(on, [0, 0, 0, 0, 24000, 24000, 24000, 24000]);
+    let off = events.iter().filter(|(_, kind)| *kind == NoteKind::Off);
+    let off: Vec<_> = off.map(|(at, _)| *at).collect();
+    assert_eq!(
+        off,
+        [21600, 21600, 21600, 21600, 45600, 45600, 45600, 45600]
+    );
 }
