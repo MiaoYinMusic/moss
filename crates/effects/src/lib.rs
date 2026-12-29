@@ -8,6 +8,7 @@ mod eq;
 mod parameter;
 mod reverb;
 
+pub use delay::{Echo, delay_echoes, delay_times};
 pub use dynamics::{TRUE_PEAK_PHASES, compressor_curve};
 pub use eq::eq_response;
 pub use moss_sound_kit::{Kind, Parameter, Unit};

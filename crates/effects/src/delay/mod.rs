@@ -1,6 +1,11 @@
 //! Process delay lines and feedback.
 
+mod echoes;
+#[cfg(test)]
+mod tests;
+
 use crate::{Dsp, Frame, Ramp, Settings, flush, pole};
+pub use echoes::{Echo, delay_echoes, delay_times};
 use std::f64::consts::TAU;
 
 /// Reset by forgetting which samples are valid. The longest synced echo
@@ -187,21 +192,8 @@ impl Dsp for Delay {
         self.phase = 0.;
     }
     fn configure(&mut self, v: &[f64], s: Settings) {
-        let note = v[1] as usize;
-        let beats = (1 << (note / 3)) as f64 / 16. * [2. / 3., 1., 1.5][note % 3];
-        let time = s.rate
-            * if v[0] == 0. {
-                v[2] * 0.001
-            } else {
-                beats * 60. / s.bpm
-            };
-        // Offset shortens one side, leaving the other exactly on the beat.
-        let offset = v[5] * 0.01;
-        self.heads.set(
-            [time * (1. - offset.max(0.)), time * (1. + offset.min(0.))],
-            s.glide,
-            v[9] == 0.,
-        );
+        let times = echoes::times(&|id| v[usize::from(id)], s.bpm, s.rate);
+        self.heads.set(times, s.glide, v[9] == 0.);
         self.controls.set(
             [
                 v[3] * 0.01,

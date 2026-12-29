@@ -48,12 +48,13 @@ impl Panel {
     fn picture(&self, cx: &App, frame: Div) -> Div {
         let values = self.parameters.read(cx).values().clone();
         let delay = self.data.effect == Face::Fx(Effect::Delay);
+        let tempo = self.tempo;
         frame.bg(theme::lcd()).rounded(px(6.)).child(
             canvas(
                 |_, _, _| (),
                 move |b, _, w, cx| {
                     if delay {
-                        echoes(b, &values, w, cx);
+                        echoes(b, &values, tempo, w, cx);
                     } else {
                         tail(b, &values, w, cx);
                     }
@@ -116,58 +117,47 @@ fn tail(b: Rect, v: &BTreeMap<u16, f64>, w: &mut Window, cx: &mut App) {
     }
 }
 
-fn echoes(b: Rect, v: &BTreeMap<u16, f64>, w: &mut Window, cx: &mut App) {
-    // A synced delay is drawn in beats, so no tempo estimate is needed.
-    let synced = v[&0] > 0.;
-    let note = v[&1] as usize;
-    let time = if synced {
-        (1 << (note / 3)) as f64 / 16. * [2. / 3., 1., 1.5][note % 3]
+fn echoes(b: Rect, v: &BTreeMap<u16, f64>, tempo: f64, w: &mut Window, cx: &mut App) {
+    let value = |id| v.get(&id).copied().unwrap_or_default();
+    let is_synced = value(0) > 0.;
+    let times = moss_effects::delay_times(&value, tempo);
+    // Synced echoes are drawn in beats.
+    let unit = if is_synced { 60_000. / tempo } else { 1. };
+    let longest = times[0].max(times[1]) / unit;
+    let span = if is_synced {
+        2f64.powf((longest * 5.).max(1.).log2().ceil())
     } else {
-        v[&2]
+        (longest * 5. / 250.).ceil() * 250.
     };
-    let span = if synced {
-        2f64.powf((time * 5.).max(1.).log2().ceil())
-    } else {
-        (time * 5. / 250.).ceil() * 250.
-    };
-    let offset = v[&5] / 100.;
-    let steps = [time * (1. - offset.max(0.)), time * (1. + offset.min(0.))];
-    let ping = v[&4] != 0.;
     let left = b.left() + px(28.);
     let right = b.right() - px(75.);
-    let x = |t: f64| left + (right - left) * (t / span) as f32;
-    for (channel, name) in ["L", "R"].into_iter().enumerate() {
-        let base = b.top() + px(24. + channel as f32 * 25.);
-        let color = if channel == 0 {
+    let base = |side: usize| b.top() + px(24. + side as f32 * 25.);
+    let color = |side| {
+        if side == 0 {
             theme::mute()
         } else {
             theme::accent()
-        };
+        }
+    };
+    for (side, name) in ["L", "R"].into_iter().enumerate() {
+        let (base, color) = (base(side), color(side));
         label(w, cx, name.into(), b.left() + px(9.), base - px(9.), color);
         paint::horizontal(w, left, right, base, theme::lit());
-        vertical(
-            w,
-            left,
-            base - px(18. * v[&10] as f32 / 100.),
-            base,
-            theme::text_dim(),
-        );
-        let mut t = 0.;
-        let mut level = v[&11] / 100.;
-        for i in 0..96 {
-            let side = if ping { i % 2 } else { channel };
-            t += steps[side];
-            if t > span || level < 0.001 {
-                break;
-            }
-            if side == channel {
-                let h = px(19. * level.min(1.).sqrt() as f32);
-                rect(w, Rect::new(point(x(t), base - h), size(px(3.), h)), color);
-            }
-            level *= v[&3] / 100.;
-        }
+        let dry = px(18. * value(10) as f32 / 100.);
+        vertical(w, left, base - dry, base, theme::text_dim());
     }
-    let span = if synced {
+    for echo in moss_effects::delay_echoes(&value, tempo) {
+        let at = echo.ms / unit;
+        if at > span {
+            break;
+        }
+        let x = left + (right - left) * (at / span) as f32;
+        let level = 10f64.powf(echo.gain_db / 20.).min(1.);
+        let height = px(19. * level.sqrt() as f32);
+        let corner = point(x, base(echo.side) - height);
+        rect(w, Rect::new(corner, size(px(3.), height)), color(echo.side));
+    }
+    let span = if is_synced {
         t!("{span} beats", span)
     } else {
         t!("{span} ms", span)

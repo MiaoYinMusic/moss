@@ -184,18 +184,19 @@ const REVERB: &[Parameter] = &[
     percent(11, "Wet", 25.),
 ];
 
+const NOTES: &[&str] = &[
+    "1/64 T", "1/64", "1/64 D", "1/32 T", "1/32", "1/32 D", "1/16 T", "1/16", "1/16 D", "1/8 T",
+    "1/8", "1/8 D", "1/4 T", "1/4", "1/4 D", "1/2 T", "1/2", "1/2 D", "1/1 T", "1/1", "1/1 D",
+];
+
+/// The beats of a quarter that one of `NOTES` takes.
+pub(super) fn beats(note: usize) -> f64 {
+    (1 << (note / 3)) as f64 / 16. * [2. / 3., 1., 1.5][note % 3]
+}
+
 const DELAY: &[Parameter] = &[
     switch(0, "Sync", true),
-    choice(
-        1,
-        "Note",
-        &[
-            "1/64 T", "1/64", "1/64 D", "1/32 T", "1/32", "1/32 D", "1/16 T", "1/16", "1/16 D",
-            "1/8 T", "1/8", "1/8 D", "1/4 T", "1/4", "1/4 D", "1/2 T", "1/2", "1/2 D", "1/1 T",
-            "1/1", "1/1 D",
-        ],
-        10.,
-    ),
+    choice(1, "Note", NOTES, 10.),
     range(2, "Time", Milliseconds, 1., 250., 2000., 250.),
     range(3, "Feedback", Percent, 0., 55., 110., 35.),
     switch(4, "Ping-Pong", false),

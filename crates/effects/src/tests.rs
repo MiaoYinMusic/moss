@@ -7,8 +7,8 @@ use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 #[global_allocator]
 static ALLOCATOR: CheckedAllocator = CheckedAllocator;
 
-const RATE: f64 = 48000.;
-const TRANSPORT: Transport = Transport {
+pub const RATE: f64 = 48000.;
+pub const TRANSPORT: Transport = Transport {
     playing: true,
     bpm: 120.,
     position_beats: 0.,
@@ -20,10 +20,13 @@ const TRANSPORT: Transport = Transport {
     loop_beats: None,
 };
 
+/// The song begins at the place of `t` and plays on.
 fn process(p: &mut dyn AudioProcessor, t: &Transport, l: &mut [f32], r: &mut [f32]) {
     let deadline = Instant::now();
+    let mut t = *t;
     for (left, right) in l.chunks_mut(512).zip(r.chunks_mut(512)) {
-        p.process(t, &[], deadline, left, right);
+        p.process(&t, &[], deadline, left, right);
+        t.position_samples += left.len() as i64;
     }
 }
 fn render(p: &mut dyn AudioProcessor, x: &[f32]) -> (Vec<f32>, Vec<f32>) {
@@ -37,7 +40,7 @@ fn impulse(n: usize) -> Vec<f32> {
     x[0] = 1.;
     x
 }
-fn noise(n: usize) -> Vec<f32> {
+pub fn noise(n: usize) -> Vec<f32> {
     let mut seed = 1234_u32;
     (0..n)
         .map(|_| {
@@ -46,7 +49,7 @@ fn noise(n: usize) -> Vec<f32> {
         })
         .collect()
 }
-fn event(offset: u32, id: u32, value: f32) -> NoteEvent {
+pub fn event(offset: u32, id: u32, value: f32) -> NoteEvent {
     NoteEvent {
         offset,
         key: 0,
@@ -568,7 +571,11 @@ fn event_stream_is_independent_of_block_size() {
                     n += 1;
                     offset += 157;
                 }
-                p.process(&TRANSPORT, &notes, Instant::now(), left, right);
+                let transport = Transport {
+                    position_samples: (i * block) as i64,
+                    ..TRANSPORT
+                };
+                p.process(&transport, &notes, Instant::now(), left, right);
             }
             (l, r)
         };
@@ -987,7 +994,11 @@ fn effect_samples_match_at_every_block_size() {
                     let note = (start..start + l.len())
                         .contains(&777)
                         .then(|| event((777 - start) as u32, id.into(), 0.79));
-                    p.process(&TRANSPORT, note.as_slice(), now, l, r);
+                    let transport = Transport {
+                        position_samples: start as i64,
+                        ..TRANSPORT
+                    };
+                    p.process(&transport, note.as_slice(), now, l, r);
                 }
                 let mut hash = 0xcbf29ce484222325_u64;
                 for sample in left.into_iter().zip(right).flat_map(|(l, r)| [l, r]) {

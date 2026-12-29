@@ -66,13 +66,8 @@ impl Effects {
             let sound = &self.sound[..frames];
             self.panels.update(cx, |panels, cx| {
                 panels.set_values(slot.raw(), &values, cx);
-                if session.instrument(slot) == Some(moss_project_session::Instrument::Sampler) {
-                    panels.sampler_tempo(
-                        slot.raw(),
-                        session.project().tempo().bpm_at(session.playhead()).get(),
-                        cx,
-                    );
-                }
+                let tempo = session.project().tempo().bpm_at(session.playhead());
+                panels.set_tempo(slot.raw(), tempo.get(), cx);
                 panels.set_meters(slot.raw(), meters, cx);
                 if frames == FRAMES {
                     panels.set_sound(slot.raw(), sound, SAMPLE_RATE, cx);
