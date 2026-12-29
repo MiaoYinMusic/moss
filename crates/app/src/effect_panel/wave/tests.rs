@@ -359,3 +359,45 @@ fn the_bright_line_is_the_heard_frame(cx: &mut TestAppContext) {
     let [set, _] = lines(cx);
     assert!(set != still && set.iter().zip(&heard).all(|(a, b)| near(a, b)));
 }
+
+#[gpui::test]
+fn the_handle_turns_cutoff_and_resonance(cx: &mut TestAppContext) {
+    let (layer, cx) = setup(cx);
+    open(cx, "Filter");
+    let turns = turns(&layer, cx);
+    drag(cx, "filter-curve", point(px(-140.), px(-30.)));
+    let turned = turns.borrow();
+    let (last, _) = turned.last().unwrap();
+    let ids: Vec<_> = last.iter().map(|(id, _)| *id).collect();
+    assert_eq!(ids, [4202, 4203]);
+    // The picture is 560 points wide, and the cutoff was at its right end.
+    let place = parameter(4202).to_unit(last[0].1);
+    assert!((place - 0.75).abs() < 0.01, "{place}");
+    assert!((last[1].1 - 40.).abs() < 0.5, "{last:?}");
+    // One gesture is one step.
+    let ends = turned.iter().filter(|(_, finished)| *finished).count();
+    assert_eq!(ends, 1);
+}
+
+#[gpui::test]
+fn formant_and_comb_have_a_curve(cx: &mut TestAppContext) {
+    let (layer, cx) = setup(cx);
+    open(cx, "Filter");
+    let live = live(&layer, cx);
+    let b = Rect::new(point(px(0.), px(0.)), size(px(560.), px(144.)));
+    for (kind, most) in [(0., 0..=1), (8., 6..=400), (9., 6..=400), (10., 2..=6)] {
+        let data = PanelData {
+            values: [(4201, kind), (4202, 500.), (4203, 60.)].into(),
+            ..data()
+        };
+        layer.update(cx, |layer, cx| layer.set_data(vec![data], cx));
+        cx.run_until_parked();
+        let line = live.read_with(cx, |live, _| live.response(false, b));
+        assert!(line.iter().all(|at| at.y > b.top() && at.y < b.bottom()));
+        let hills = line
+            .windows(3)
+            .filter(|p| p[1].y < p[0].y && p[1].y <= p[2].y);
+        let hills = hills.count();
+        assert!(most.contains(&hills), "{kind}: {hills}");
+    }
+}

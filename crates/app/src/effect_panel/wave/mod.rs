@@ -58,6 +58,8 @@ const HALVES: [Frame; 2] = [(12., 206., 516., 334.), (536., 206., 516., 334.)];
 const FILTER: [Frame; 2] = [(12., 206., 584., 334.), (604., 206., 448., 334.)];
 /// The large picture of a table.
 const TABLE: Frame = (24., 252., 508., 226.);
+/// What the filter lets through.
+const RESPONSE: Frame = (24., 252., 560., 144.);
 /// The last line of a part.
 const LAST: Frame = (12., 624., 1040., 38.);
 
@@ -82,6 +84,7 @@ enum Picture {
     Noise,
     /// Which keys sound.
     Keys,
+    Filter,
     /// Of a part on the first page.
     Tile(usize),
 }
@@ -163,7 +166,7 @@ impl Open {
         };
         let stage = (Picture::Stage, SMALL_STAGE);
         match self.page {
-            Page::Sound => (0..3).map(tiles).chain([(Picture::Stage, STAGE)]).collect(),
+            Page::Sound => (0..4).map(tiles).chain([(Picture::Stage, STAGE)]).collect(),
             Page::Osc(osc) => {
                 let table = self.table().map(|osc| (Picture::Table(osc), TABLE));
                 let unison = (Picture::Unison(osc), (944., 450., 96., 70.));
@@ -174,7 +177,8 @@ impl Open {
                 vec![stage, (Picture::Sub, sub), (Picture::Noise, noise)]
             }
             Page::Voices => vec![stage, (Picture::Keys, (24., 252., 1016., 132.))],
-            Page::Filter | Page::Source(_) => vec![stage],
+            Page::Filter => vec![stage, (Picture::Filter, RESPONSE)],
+            Page::Source(_) => vec![stage],
             Page::Effects | Page::Matrix => Vec::new(),
         }
     }

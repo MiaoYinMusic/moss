@@ -253,6 +253,7 @@ impl Live {
             Picture::Noise => self.noise(picture, b, w),
             Picture::Keys => self.keys(b, w),
             Picture::Tile(part @ (0 | 1)) => self.table(picture, part, b, w),
+            Picture::Filter | Picture::Tile(3) => self.filter(picture, b, w),
             Picture::Tile(_) => {
                 self.noise(picture, b, w);
                 self.sub_wave(picture, b, w);
@@ -371,6 +372,14 @@ pub(super) fn below(points: &[Pos], ground: Pixels, color: impl Into<Background>
     Some((line.build().ok()?, color.into()))
 }
 
+/// A place on a line, with a dark ring around it.
+pub(super) fn dot(w: &mut Window, at: Pos, radius: f32, color: Hsla) {
+    for (radius, color) in [(radius + 1.5, theme::lcd()), (radius, color)] {
+        let b = Rect::centered_at(at, size(px(2. * radius), px(2. * radius)));
+        w.paint_quad(gpui::fill(b, color).corner_radii(px(radius)));
+    }
+}
+
 impl Render for Live {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let live = cx.entity();
@@ -399,6 +408,7 @@ impl Render for Live {
             .children(cards)
             .children(pictures)
             .children(self.open.table().map(|osc| self.positions(osc)))
+            .children((self.open.page == Page::Filter).then(|| self.cutoffs()))
             .children(playing)
     }
 }
