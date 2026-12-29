@@ -649,11 +649,18 @@ impl Workspace {
             self.change(cx, Session::record);
             return;
         };
-        self.with_microphone(cx, move |this, cx| {
-            this.session_mut().arm_track(selected, true);
-            this.armed_by_key = Some(selected);
+        self.with_microphone(cx, self.when_allowed_to_record(selected));
+    }
+
+    fn when_allowed_to_record(
+        &self,
+        track: TrackId,
+    ) -> impl FnOnce(&mut Self, &mut Context<Self>) + use<> {
+        move |this, cx| {
+            this.session_mut().arm_track(track, true);
+            this.armed_by_key = Some(track);
             this.change(cx, Session::record);
-        });
+        }
     }
 
     pub fn discard_recording(&mut self, cx: &mut Context<Self>) {
@@ -1317,6 +1324,31 @@ fn late_permission_does_not_rejoin_a_call(cx: &mut gpui::TestAppContext) {
         let allowed = w.when_allowed_to_talk();
         w.close().unwrap();
         allowed(w, cx);
+    });
+}
+
+/// Nothing in the window has changed while macOS asks, so one clicks again.
+#[gpui::test]
+#[ignore = "fails until the repair"]
+fn late_permission_does_not_end_a_recording(cx: &mut gpui::TestAppContext) {
+    use crate::presenters::support::Rig;
+    use gpui::AppContext;
+    let rig = Rig::without_project("late-permission");
+    let mut e = Editor::in_memory(rig.profile.me().clone());
+    let voice = e.add_track(TrackKind::Audio, "Voice", None).unwrap();
+    let mut session = Session::with_editor(e, rig.setup()).unwrap();
+    let _input = session.use_offline_input(1);
+    let document = cx.new(|_| Workspace::new(session));
+    document.update(cx, |w, cx| {
+        w.select_track(voice, cx);
+        let [first, second] = [(); 2].map(|()| w.when_allowed_to_record(voice));
+        first(w, cx);
+        assert!(w.session().transport().recording);
+        second(w, cx);
+        assert!(w.session().transport().recording);
+        // Once it records, a click ends it.
+        w.record(cx);
+        assert!(!w.session().transport().recording);
     });
 }
 
