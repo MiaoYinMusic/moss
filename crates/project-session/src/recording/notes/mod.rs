@@ -511,6 +511,15 @@ impl NoteTake {
         }
     }
 
+    /// Forgets a last pass that has reached less than one displayed tick into the range.
+    /// `Capture::taken` leaves the same out, so what was played there can still be captured.
+    pub fn drop_short_pass(&mut self) {
+        let left = self.left(self.now.pass);
+        if self.punch.is_some() && (left..left + SHORTEST).contains(&self.now.tick) {
+            self.now.tick = left;
+        }
+    }
+
     /// Leave the completed pass in sight during the gap.
     fn visible_pass(&self) -> usize {
         let pass = self.now.pass;

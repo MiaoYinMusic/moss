@@ -1151,6 +1151,15 @@ mod tests {
         });
         let both = json!({"on":true,"with":["Anna"],"after_recording":false});
         assert_eq!(ask(&mut ben, read.clone()).unwrap()["together"], both);
+        // After a recording he plays on alone. Together is still chosen, and starts nobody.
+        let (track, _) = ben.add_instrument("Keys");
+        ben.select_track(Some(track));
+        ben.record().unwrap();
+        ben.record().unwrap();
+        let plays_on = json!({"on":false,"with":["Anna"],"after_recording":true});
+        assert_eq!(ask(&mut ben, set(true)).unwrap()["together"], plays_on);
+        assert!(ben.transport().playing);
+        ben.stop();
         ask(&mut ben, set(false)).unwrap();
         wait_for_message([&mut anna, &mut ben], "Ben is out", |[anna, _]| {
             anna.people().iter().filter(|it| it.is_following).count() == 1

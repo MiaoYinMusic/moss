@@ -553,7 +553,7 @@ pub(super) fn land(editor: &mut Editor, written: &Written) -> Result<Vec<ClipId>
         return Ok(Vec::new());
     }
     // If somebody has changed the tempo, it still begins where it was sung, and lasts
-    // as long, which is another number of beats now.
+    // as long, which is another number of beats now. A punch still ends at its right edge.
     let tempo = editor.project().tempo();
     let takes = stretches.iter().enumerate().map(|(i, stretch)| {
         // After a dropout, the same pass goes on.
@@ -566,13 +566,19 @@ pub(super) fn land(editor: &mut Editor, written: &Written) -> Result<Vec<ClipId>
                 facts.tempo.frames_between(stretch.start, end),
             ),
         };
+        let end = stretch.start + length.round() as Ticks;
         NewTake {
             start: stretch.start,
-            end: stretch.start + length.round() as Ticks,
+            end: facts.punch.map_or(end, |punch| end.min(punch.right)),
             frame: stretch.frame * SAMPLE_RATE / facts.rate,
         }
     });
-    let takes = takes.filter(|take| take.end - take.start >= TICKS_PER_SHOWN_TICK);
+    let takes: Vec<_> = takes.collect();
+    // The pass that goes on furthest can be stopped although an earlier one is complete.
+    let passes = stretches.iter().zip(&takes);
+    let complete = passes.filter(|(s, _)| facts.punch.is_some() && facts.is_complete(s));
+    let complete_until = complete.map(|(_, take)| take.end).max();
+    let takes = (takes.into_iter()).filter(|take| take.end - take.start >= TICKS_PER_SHOWN_TICK);
     let new = NewTakes {
         file: written.file,
         frames: facts.model_frames(written.frames),
@@ -585,8 +591,14 @@ pub(super) fn land(editor: &mut Editor, written: &Written) -> Result<Vec<ClipId>
     editor.group("Record", |editor| {
         let track = usable_track(editor, facts)?;
         let name = (editor.project().track(track)).map_or(String::new(), |t| t.name.clone());
-        let fixed = facts.punch.is_some() && stretches.iter().any(|s| facts.is_complete(s));
-        editor.place_recording(track, &new, &name, &facts.tempo, facts.overlapping, fixed)
+        editor.place_recording(
+            track,
+            &new,
+            &name,
+            &facts.tempo,
+            facts.overlapping,
+            complete_until,
+        )
     })
 }
 

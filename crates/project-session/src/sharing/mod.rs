@@ -25,7 +25,7 @@ mod presence;
 mod shared_playback;
 mod upload_receipts;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -692,7 +692,7 @@ impl Sharing {
                     );
                 }
                 core.changed.sharing = true;
-                if let Some(person) = self.people.called_by() {
+                if let Some(person) = self.people.called_by(core.editor.alternative()) {
                     self.answer_call(core, person);
                 }
             }
@@ -910,8 +910,10 @@ impl Sharing {
         let mut from = None;
         match invite::last_known(folder) {
             Some(invite) if goes_to_server(core, &invite) => {
-                let is_complete =
-                    core.editor.is_settled() && missing_to_move(core, Some(&invite)).is_empty();
+                // Since Stop Sharing, nobody knows the rendered sounds of other alternatives.
+                let is_complete = core.editor.is_settled()
+                    && self.knows_elsewhere(core)
+                    && self.missing_to_move(core, Some(&invite)).is_empty();
                 let closed = match is_complete {
                     true => close_here(core, &invite)?,
                     false => None,
@@ -1011,7 +1013,7 @@ impl Sharing {
         if server.is_none_or(|server| *server.address() != it.to) {
             return self.stay(core, OTHER_SERVER.into());
         }
-        let missing = missing_to_move(core, Some(invite));
+        let missing = self.missing_to_move(core, Some(invite));
         let count = missing.len();
         self.files.fetch_too(missing);
         let reason = match self.waits_for(core, count.saturating_sub(without), is_late) {
@@ -1041,6 +1043,9 @@ impl Sharing {
         }
         if core.transport.recording {
             return Some(RECORDING.into());
+        }
+        if !is_late && !self.knows_elsewhere(core) {
+            return Some(NOT_UP_TO_DATE.into());
         }
         // What is too large for any server never gets a number.
         let can_go = |change: &Change| change.to_bytes().len() <= MAX_CHANGE;
@@ -1206,6 +1211,13 @@ impl Sharing {
         self.send(core, changes, &[]);
     }
 
+    /// The same after Save As, when `core` has the copy already. These are of the original.
+    pub fn send_last(&mut self, core: &mut Core, changes: Vec<Change>) {
+        if self.is_shared() && self.creating.is_none() {
+            self.send_changes(core, changes);
+        }
+    }
+
     /// The project closes, or is copied with Save As and the copy is not shared.
     /// Afterwards, this is as new.
     pub fn close(&mut self, original: Option<&mut Core>) {
@@ -1254,11 +1266,26 @@ impl Sharing {
         &self.state
     }
 
-    /// Files that the project needs and the store does not have, if there is somebody
+    /// Files that the open song needs and the store does not have, if there is somebody
     /// who can send them.
     pub fn missing(&self, core: &Core) -> BTreeSet<FileHash> {
         match self.is_shared() {
-            true => not_here(core, file_transfers::files_of(core.editor.project())),
+            true => not_here(core, self.files_of_the_open_one(core)),
+            false => BTreeSet::new(),
+        }
+    }
+
+    /// With what the effects of others make of it.
+    fn files_of_the_open_one(&self, core: &Core) -> Vec<FileHash> {
+        let mut files = file_transfers::files_of(core.editor.project());
+        files.extend(self.files.unheard());
+        files
+    }
+
+    /// The same for all alternatives: a copy has all of them.
+    pub fn missing_in_all(&self, core: &Core) -> BTreeSet<FileHash> {
+        match self.is_shared() {
+            true => self.missing_to_move(core, None),
             false => BTreeSet::new(),
         }
     }
@@ -1266,12 +1293,34 @@ impl Sharing {
     /// The same for a project that goes from this Mac to a server, with those that have not
     /// come the last time that it tried.
     pub fn count_missing_to_move(&self, core: &Core) -> usize {
-        if !self.is_shared() {
-            return 0;
-        }
-        let mut missing = missing_to_move(core, None);
+        let mut missing = self.missing_in_all(core);
         missing.extend(self.files.still_wanted());
         missing.len()
+    }
+
+    /// Files that the project needs to go to a server, and that are not here. Those of the other
+    /// alternatives are among them: what somebody still sends would never arrive. With the
+    /// invitation to this Mac, also the others that the server here has got: an undo can bring
+    /// back what they are for.
+    fn missing_to_move(&self, core: &Core, at: Option<&Invite>) -> BTreeSet<FileHash> {
+        let mut files = self.files_of_the_open_one(core);
+        // The thread also knows the rendered sounds, but not yet what came in the last moment. To
+        // read that here takes long in a large song.
+        files.extend(self.files.all_elsewhere());
+        if !self.files.knows_elsewhere(core.editor.alternative()) {
+            files.extend(core.editor.files_elsewhere());
+        }
+        files.extend(
+            at.iter()
+                .flat_map(|it| local_server::files_of(&core.profile, &it.project)),
+        );
+        not_here(core, files)
+    }
+
+    /// Whether the thread has said what the other alternatives need now, if there are any.
+    fn knows_elsewhere(&self, core: &Core) -> bool {
+        let open = core.editor.alternative();
+        self.files.knows_elsewhere(open) || core.editor.alternatives().len() == 1
     }
 
     /// What was chosen the last time for a project that goes to a server: that it is not in
@@ -1310,9 +1359,14 @@ impl Sharing {
         }
     }
 
-    /// Those who are there now, without me.
-    pub fn online(&self) -> BTreeSet<PersonId> {
-        self.people.online()
+    /// Those who are in the alternative that is open here, without me.
+    pub fn here(&self, core: &Core) -> BTreeSet<PersonId> {
+        self.people.here(core.editor.alternative())
+    }
+
+    /// The others who are there now, and where.
+    pub fn elsewhere(&self, core: &Core) -> BTreeMap<PersonId, ChangeId> {
+        self.people.elsewhere(core.editor.alternative())
     }
 
     pub(super) fn people(&self, core: &Core) -> Vec<PersonState> {
@@ -1350,8 +1404,10 @@ impl Sharing {
             core.changed.sharing = true;
             return;
         }
-        if on != self.room.is_following() {
+        let after = std::mem::take(&mut self.room.after_recording);
+        if on != self.room.is_following() || after != AfterRecording::StaysOut {
             self.people.call(on);
+            core.changed.sharing = true;
         }
         self.enter_room(core, on);
     }
@@ -1370,14 +1426,15 @@ impl Sharing {
 
     fn enter_room(&mut self, core: &mut Core, on: bool) {
         let client = connected(&self.client, &self.state);
-        let somebody_plays = self.people.somebody_follows();
+        let somebody_plays = self.people.somebody_follows(core.editor.alternative());
         self.room.follow(core, client, somebody_plays, on);
     }
 
-    pub fn follow_state(&self) -> FollowState {
+    pub fn follow_state(&self, core: &Core) -> FollowState {
         let is_following = self.room.is_following();
+        let somebody_plays = self.people.somebody_follows(core.editor.alternative());
         // The last command stays when everybody who played is gone.
-        let others_play = self.people.somebody_follows() && self.room.plays_without_me();
+        let others_play = somebody_plays && self.room.plays_without_me();
         FollowState {
             is_following,
             comes_back: self.room.after_recording != AfterRecording::StaysOut,
@@ -1412,19 +1469,31 @@ impl Sharing {
 
     /// A recording begins. What the others do does not matter until it ends.
     pub fn leave_for_recording(&mut self, core: &mut Core) {
-        let was_following = self.room.is_following();
+        // Still out if the last one plays on.
+        let after = match self.room.is_following() {
+            true => AfterRecording::ComesBack,
+            false => self.room.after_recording,
+        };
         self.room.leave(core);
-        if was_following {
-            self.room.after_recording = AfterRecording::ComesBack;
-        }
+        self.room.after_recording = after;
     }
 
-    /// The recording has ended, or did not begin.
+    /// The recording has ended, or did not begin. What plays on here is for the room only if that
+    /// starts nobody. Otherwise this computer stays out until it stops, the room plays or nobody
+    /// else is in it. So this is asked in every tick.
     pub fn come_back(&mut self, core: &mut Core) {
-        let after = std::mem::take(&mut self.room.after_recording);
+        let after = self.room.after_recording;
         if after == AfterRecording::StaysOut {
             return;
         }
+        let client = connected(&self.client, &self.state);
+        let somebody_plays = self.people.somebody_follows(core.editor.alternative());
+        let room_plays = client.is_some_and(|client| self.room.plays(client, somebody_plays));
+        let starts_nobody = room_plays || self.people.nobody_else_is_there();
+        if core.transport.playing && !starts_nobody {
+            return;
+        }
+        self.room.after_recording = AfterRecording::StaysOut;
         match core.transport.playing {
             true => self.enter_room(core, true),
             // Who has just pressed stop does not want to hear something else now.
@@ -1475,20 +1544,6 @@ fn close_here(core: &Core, invite: &Invite) -> Result<Option<Closed>, SessionErr
     })?;
     // Something can have come in between.
     Ok((closed.changes() == seen).then_some(closed))
-}
-
-/// Files that the project needs to go to a server, and that are not here. Those of the other
-/// alternatives are among them: what somebody still sends would never arrive. With the
-/// invitation to this Mac, also the others that the server here has got: an undo can bring back
-/// what they are for.
-fn missing_to_move(core: &Core, at: Option<&Invite>) -> BTreeSet<FileHash> {
-    let mut files = file_transfers::files_of(core.editor.project());
-    files.extend(core.editor.files_elsewhere());
-    files.extend(
-        at.iter()
-            .flat_map(|it| local_server::files_of(&core.profile, &it.project)),
-    );
-    not_here(core, files)
 }
 
 fn not_here(core: &Core, files: Vec<FileHash>) -> BTreeSet<FileHash> {

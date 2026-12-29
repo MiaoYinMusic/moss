@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use moss_project_model::{FileHash, PersonId, ProjectFolder, TrackId};
+use moss_project_model::{ChangeId, FileHash, PersonId, ProjectFolder, TrackId};
 use moss_sharing::Address;
 
 use crate::playback_plan::Material;
@@ -100,6 +100,12 @@ pub struct PersonState {
     pub is_me: bool,
     pub is_online: bool,
     /// The rest is only known of people who are online.
+    ///
+    /// Where they are, and where all of this happens. A new alternative can arrive here a moment
+    /// after its people. Tracks have the same ids in all of them.
+    pub alternative: Option<ChangeId>,
+    /// Their Moss cannot go to another one.
+    pub knows_only_main: bool,
     pub selected_track: Option<TrackId>,
     /// The track they are recording on. The instrument, if there is one.
     pub recording: Option<TrackId>,
@@ -117,7 +123,8 @@ pub struct PersonState {
 pub struct FollowState {
     /// This computer plays what the room plays.
     pub is_following: bool,
-    /// A recording is for oneself. This one goes back into the room afterwards.
+    /// A recording is for oneself, and so is what plays on after it if that would start the
+    /// others. This computer goes back into the room afterwards.
     pub comes_back: bool,
     /// The others play already. This computer begins with the next command, for example
     /// after a recording.
@@ -505,7 +512,7 @@ impl Session {
     }
 
     pub fn follow_state(&self) -> FollowState {
-        self.sharing.follow_state()
+        self.sharing.follow_state(&self.core)
     }
 }
 
