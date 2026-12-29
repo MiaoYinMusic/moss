@@ -38,6 +38,8 @@ const LOCAL_HEADER: &[u8; 8] = b"MOSSLOC\x01";
 
 /// Length and checksum.
 const RECORD_HEADER: usize = 8;
+/// So many changes that arrive at once belong together. One damaged place costs the whole group.
+const CHANGES_IN_A_GROUP: usize = 64;
 
 /// An open project folder. Nobody else can open it until this is dropped.
 pub struct ProjectFolder {
@@ -688,18 +690,24 @@ impl ProjectFolder {
 
     /// What has come from the server at once: the number of each change, and the change itself if
     /// it is new here. The log says only by the number right behind it that it was not made here.
+    /// The disk takes all of them or none.
     pub(crate) fn append_received<'a>(
         &mut self,
         changes: impl Iterator<Item = (u64, &'a Change, bool)>,
     ) -> io::Result<()> {
         let mut records = Vec::new();
-        for (number, change, is_new) in changes {
-            if is_new {
-                records.push(record(0, &change.to_bytes())?);
+        let mut changes = changes.peekable();
+        while changes.peek().is_some() {
+            let mut group = Vec::new();
+            for (number, change, is_new) in changes.by_ref().take(CHANGES_IN_A_GROUP) {
+                if is_new {
+                    group.push(record(0, &change.to_bytes())?);
+                }
+                group.push(record(1, &numbered(change.id, number))?);
             }
-            records.push(record(1, &numbered(change.id, number))?);
+            records.extend(together(group)?);
         }
-        self.append_records(records)
+        self.write(&records)
     }
 
     /// Everything from here to [`Self::release`] belongs together.
@@ -800,21 +808,17 @@ impl ProjectFolder {
     }
 
     fn append_record(&mut self, kind: u8, payload: &[u8]) -> io::Result<()> {
-        self.append_records(vec![record(kind, payload)?])
-    }
-
-    /// All of them or none.
-    fn append_records(&mut self, records: Vec<Vec<u8>>) -> io::Result<()> {
+        let record = record(kind, payload)?;
         match &mut self.held {
             Some(held) => {
-                held.extend(records);
+                held.push(record);
                 Ok(())
             }
-            None => self.write(&together(records)?),
+            None => self.write(&[record]),
         }
     }
 
-    /// Writes these behind what still waits.
+    /// Writes these behind what still waits, all of them or none.
     fn write(&mut self, records: &[Vec<u8>]) -> io::Result<()> {
         #[cfg(test)]
         if (REFUSED.get()).is_some_and(|kind| records.iter().any(|it| it[RECORD_HEADER] == kind)) {
