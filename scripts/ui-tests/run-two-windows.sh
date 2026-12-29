@@ -242,8 +242,8 @@ class Player:
             yield self.state()
             time.sleep(.05)
 
-    def until(self, text):
-        for state in self.states():
+    def until(self, text, timeout=45):
+        for state in self.states(timeout):
             if text in state:
                 return state
         raise AssertionError(f"{self.name} never showed {text!r}, but this:\n{local(state)}")
