@@ -8,7 +8,7 @@ use moss_project_session::{Instrument, Session, SlotStatus, wave_synth::is_off_p
 use serde_json::{Map, Value, json};
 
 use crate::Problem;
-use crate::actions::effects::{param_name, presets, somebody_elses, title};
+use crate::actions::effects::{own_effect, param_name, presets, somebody_elses, title};
 use crate::actions::wave_synth::describe;
 use crate::short_ids::{ShortIds, Thing};
 
@@ -185,6 +185,8 @@ fn preset(slot: &Slot, index: usize) -> Vec<(u16, f64)> {
         moss_project_model::Device::Instrument { number, .. } => Instrument::from_number(number)
             .and_then(|i| i.preset(index))
             .unwrap_or_default(),
-        _ => Vec::new(),
+        _ => own_effect(&slot.device)
+            .and_then(|effect| effect.preset(index))
+            .unwrap_or_default(),
     }
 }

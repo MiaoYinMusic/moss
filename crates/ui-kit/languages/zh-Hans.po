@@ -2992,6 +2992,9 @@ msgstr "载入乐器预置"
 msgid "Load MIDI FX Preset"
 msgstr "载入 MIDI 效果预置"
 
+msgid "Load Preset"
+msgstr "载入预置"
+
 msgid "Load Sample"
 msgstr "载入采样"
 
@@ -7927,9 +7930,6 @@ msgstr "请选择大于零的网格和 1–99% 的摇摆"
 msgid "choose a preset in the list"
 msgstr "请选取列表中的预置"
 
-msgid "choose a preset of a built-in instrument"
-msgstr "请选取一个内建乐器的预置"
-
 msgid "choose a root from C to B and a scale with at least one note"
 msgstr "请选择 C 到 B 之间的根音，以及至少有一个音的音阶"
 
@@ -7998,6 +7998,9 @@ msgstr "请选择一个空的乐器轨道，或装有 Sampler 的轨道"
 
 msgid "choose an increasing range within the source time limits"
 msgstr "请在片段内容范围之内从左到右选择"
+
+msgid "choose an instrument or an effect of Moss"
+msgstr "请选取一个 Moss 自带的乐器或效果器"
 
 msgid "choose an instrument with another output"
 msgstr "请选择有其他输出的乐器"

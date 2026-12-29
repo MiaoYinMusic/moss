@@ -8,6 +8,7 @@ mod links;
 #[path = "../../test-support/timing.rs"]
 mod timing;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -23,8 +24,9 @@ use moss_project_model::{
     SongSectionId, StackKind, Stroke, TICKS_PER_QUARTER, TrackId, TrackKind, UndoScope,
 };
 use moss_project_session::{
-    AutomationMode, FileState, Format, JobKind, MidiEffect, MidiEvent, PersonState, Preferences,
-    RegionSound, Session, SharingStatus, SlotStatus, TrackSetup, TracksToAdd, midi_parameters,
+    AutomationMode, Effect, FileState, Format, JobKind, MidiEffect, MidiEvent, PersonState,
+    Preferences, RegionSound, Session, SharingStatus, SlotStatus, TrackSetup, TracksToAdd,
+    midi_parameters,
 };
 use moss_sharing::Invite;
 use support::{Rig, TICK, TempFolder, difference, instrument, peak, until};
@@ -396,6 +398,37 @@ fn chords_and_keys_follow_the_song_across_two_sessions() {
     assert_eq!(b.project().chords(), song.chords());
     assert_eq!(b.project().song_sections(), song.song_sections());
     agree(&mut a, &mut b);
+}
+
+/// Two presets at the same moment. A mixture of both is a sound that nobody has chosen, so each
+/// writes also the numbers that it leaves at their default.
+#[test]
+fn two_people_who_load_a_preset_hear_one_of_the_two() {
+    let (mut a, mut b) = together();
+    let track = add_track(&mut a, "Voice");
+    let delay = a.insert_effect(track, Effect::Delay, None).unwrap();
+    let find = |name| {
+        Effect::Delay
+            .presets()
+            .iter()
+            .position(|it| it.name == name)
+    };
+    let [first, slap, dub] =
+        ["Pad Cloud", "Vocal Slap", "Dub Echo"].map(|name| find(name).unwrap());
+    a.load_preset(delay, first).unwrap();
+    agree(&mut a, &mut b);
+
+    a.close();
+    b.until("Ben notices", is_offline);
+    b.load_preset(delay, slap).unwrap();
+    b.tick();
+    a.open();
+    a.load_preset(delay, dub).unwrap();
+    agree(&mut a, &mut b);
+    let knobs = &a.project().slot(delay).unwrap().knobs;
+    let all = |index| Effect::Delay.preset(index).unwrap().into_iter().collect();
+    let wanted: [BTreeMap<_, _>; 2] = [slap, dub].map(all);
+    assert!(wanted.contains(knobs), "{knobs:?}");
 }
 
 #[test]

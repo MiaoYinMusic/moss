@@ -52,6 +52,26 @@ Moss includes EQ (8 bands), Compressor, Gate, Reverb, Delay, Limiter and Gain. T
 
 Ceiling in Limiter sets the peak limit. On a bus fed only by sends, Reverb and Delay start at Dry 0%, Wet 100% because the original sound already comes through the tracks. Elsewhere they start at Dry 100%, Wet 25%.
 
+### Delay
+
+**Click Presets in the panel and choose by purpose.** There are 12 for voices, guitars, drums, bass, synths and pads. Hold the pointer over one to see what it is good for. On a track, with the sound it is meant for, each is about as loud as the sound without Delay. A preset sets all knobs in one step of the history. A knob with an automation curve goes on following it, and on a bus fed only by sends Dry stays at 0% and Wet at 100%.
+
+| Character | What becomes of an echo |
+| --- | --- |
+| Digital | It stays as it is |
+| Tape | It sways in pitch, saturates, and gets a little darker each time it comes round. Modulation says how worn the machine is |
+
+- With **Dual** the right side has its own time, in Right Note or Right Time. **Ping-Pong** sends each echo to the other side.
+- **Low Cut** and **High Cut** shape every echo, also the first. At 20 Hz and 20 kHz they are off.
+- **Time Change** says what you hear while the time or the tempo changes in Digital. Crossfade goes over to the new time in the same pitch. Glide bends the pitch, as on a tape. The other machines always glide.
+- **Drive** saturates the echoes. How fast they fade away depends only on Feedback. With Feedback above 100% they never end, but they stay below full scale.
+- **Diffusion** washes the echoes, until they become a room.
+- **Ducking** turns the echoes down while something plays, by up to this many decibels, and Ducking Release says how soon they come back. It needs no side chain and no threshold.
+- **Input** says how much of the sound goes into the echo. To throw a single word, draw Input at 0% and raise it to 100% on that word. Its echoes ring on.
+- **Freeze** repeats the last sounds in the echo without an end, and you can play over them. If nothing has just sounded, there is nothing to hold. Stop ends the hold. Switch Freeze off and on again for a new one.
+
+Moss 0.2.13 and older opens such a song and keeps all of these settings, but does not play Character, Drive, Modulation Rate, Diffusion, Dual, Width, Input, Freeze and Ducking.
+
 ## Who can do what in a shared project
 
 | Control | Who can edit it | What your collaborator hears |

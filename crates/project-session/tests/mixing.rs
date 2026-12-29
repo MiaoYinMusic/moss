@@ -7,12 +7,13 @@ use std::time::Duration;
 
 use moss_media_files::{Sound, Store, write_wav};
 use moss_project_model::{
-    Automated, Bend, FileHash, MIN_VOLUME_DB, NewNote, NewRecording, Point,
+    Automated, Bend, Bpm, FileHash, MIN_VOLUME_DB, NewNote, NewRecording, Point,
     TICKS_PER_QUARTER as BEAT, Tap, Ticks, TrackId, TrackKind, UndoScope, fader_decibels,
     fader_position, gain_of,
 };
 use moss_project_session::{
-    AutomationMode, BounceRange, Effect, ExportOptions, FileState, Format, SharingStatus,
+    AutomationMode, BounceRange, Effect, ExportOptions, FileState, Format, Instrument,
+    SharingStatus,
 };
 use support::{Rig, TICK, difference, peak, until};
 
@@ -558,6 +559,102 @@ fn a_reverb_on_a_bus_for_sends_gives_only_its_own_sound() {
     let undone = rig.undo(UndoScope::Everything).unwrap();
     assert_eq!(undone, "Replace with Reverb");
     assert_eq!(rig.project().slots(room)[0].id, first);
+}
+
+#[test]
+fn a_preset_of_an_effect_sets_every_knob_in_one_step() {
+    let mut rig = Rig::new("Anna");
+    let voice = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+    let voice = voice.unwrap();
+    let (_, echo) = rig.edit(|e| e.add_send_to_new_bus(voice, "Echo")).unwrap();
+    let presets = Effect::Delay.presets();
+    let throw = presets.iter().position(|it| it.name == "Vocal Throw");
+    let wanted = Effect::Delay.preset(throw.unwrap()).unwrap();
+
+    let slot = rig.insert_effect(voice, Effect::Delay, None).unwrap();
+    let (offset, input, freeze) = (5, 21, 22);
+    rig.turn_knobs(slot, &[(freeze, Some(1.)), (offset, Some(30.))])
+        .unwrap();
+    let thrown = Automated::Knob(slot, input);
+    rig.edit(|e| e.add_points(thrown, &[(0, 0.)])).unwrap();
+    let before = rig.project().slot(slot).unwrap().knobs.clone();
+    rig.load_preset(slot, throw.unwrap()).unwrap();
+    let knobs = |rig: &Rig, slot| rig.project().slot(slot).unwrap().knobs.clone();
+    assert!(knobs(&rig, slot).into_iter().eq(wanted.iter().copied()));
+    // A curve goes on moving its knob.
+    assert_eq!(rig.project().points(thrown).len(), 1);
+    assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Load Preset");
+    assert_eq!(knobs(&rig, slot), before);
+
+    // The tracks that send to the bus are heard already.
+    let slot = rig.insert_effect(echo, Effect::Delay, None).unwrap();
+    rig.load_preset(slot, throw.unwrap()).unwrap();
+    for (id, value) in &wanted {
+        let is = rig.knob(slot, *id).unwrap();
+        match id {
+            10 => assert_eq!(is, 0.),
+            11 => assert_eq!(is, 100.),
+            _ => assert_eq!(is, *value, "{id}"),
+        }
+    }
+    assert!(rig.load_preset(slot, presets.len()).is_err());
+    let gain = rig.insert_effect(voice, Effect::Gain, None).unwrap();
+    assert!(rig.load_preset(gain, 0).is_err(), "it has none");
+}
+
+/// What the window of a Delay draws: the echoes of its knobs at this tempo, how loud the input is
+/// just now, how far Ducking has turned the echoes down, and whether Freeze holds something.
+#[test]
+fn a_window_sees_what_a_delay_hears_and_does() {
+    let mut rig = Rig::new("Anna");
+    let note = NewNote {
+        start: 0,
+        length: 4 * BAR,
+        key: 57,
+        velocity: 100,
+        hold: Default::default(),
+    };
+    let track = rig.edit(|e| {
+        let track = e.add_track(TrackKind::Instrument, "Organ", None)?;
+        let clip = e.add_midi_clip(track, 0, 4 * BAR, "Note")?;
+        let source = e.project().clip(clip).unwrap().source;
+        e.add_notes(source, &[note])?;
+        Ok(track)
+    });
+    let track = track.unwrap();
+    rig.insert_instrument(track, Instrument::Synth).unwrap();
+    let slot = rig.insert_effect(track, Effect::Delay, None).unwrap();
+    let (feedback, ducking, freeze) = (3, 23, 22);
+    rig.turn_knobs(slot, &[(feedback, Some(50.)), (ducking, Some(9.))])
+        .unwrap();
+    // Freeze goes on in the middle of the note.
+    let of = Automated::Knob(slot, freeze);
+    let points = [(0, 0.), (BAR - 1, 0.), (BAR, 1.)];
+    rig.edit(|e| e.add_points(of, &points)).unwrap();
+    rig.tick();
+
+    let echoes = |rig: &Rig| {
+        let bpm = rig.project().tempo().bpm_at(rig.playhead()).get();
+        moss_effects::delay_echoes(&|id| rig.knob(slot, id).unwrap(), bpm)
+    };
+    let drawn = echoes(&rig);
+    assert_eq!((drawn[0].ms, drawn[1].ms, drawn[2].ms), (250., 250., 500.));
+    assert!((drawn[2].gain_db - drawn[0].gain_db + 6.02).abs() < 0.01);
+    rig.edit(|e| e.set_bpm(Bpm::new(100.).unwrap())).unwrap();
+    assert_eq!(echoes(&rig)[0].ms, 300.);
+
+    rig.play_from(0);
+    rig.play_for(Duration::from_secs(2));
+    let now = rig.effect_meters(slot).unwrap();
+    assert!(now.input.iter().all(|x| *x > 0.01), "{now:?}");
+    assert!((now.reduction - 9.).abs() < 0.1, "{now:?}");
+    assert!(!now.held);
+    rig.play_for(Duration::from_secs(1));
+    assert!(rig.effect_meters(slot).unwrap().held);
+    // Stop ends it, and the switch stands on without holding anything.
+    rig.stop();
+    rig.play_for(Duration::from_millis(500));
+    assert!(!rig.effect_meters(slot).unwrap().held);
 }
 
 #[test]

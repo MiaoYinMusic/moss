@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::actions::{
-    effects::{built_in, info, param_name, presets, somebody_elses, title},
+    effects::{built_in, info, own_effect, param_name, presets, somebody_elses, title},
     groups, pitch as tuning,
     sampler::recording_id,
 };
@@ -1509,7 +1509,7 @@ impl ActionRunner {
                     && let Some(device) = q.slot.as_deref().and_then(|v| built_in(v.trim()))
                 {
                     return Ok(if q.kind == "presets" {
-                        page(skip, presets(&device).into_iter().map(Value::from))
+                        preset_list(&device, skip)
                     } else {
                         defaults(&device, skip)
                     });
@@ -1526,7 +1526,7 @@ impl ActionRunner {
                     .slot(id)
                     .ok_or_else(|| Problem::new("Read strip and choose a current slot."))?;
                 match q.kind.as_str() {
-                    "presets" => page(skip, presets(&slot.device).into_iter().map(Value::from)),
+                    "presets" => preset_list(&slot.device, skip),
                     "zones" => {
                         if s.instrument(id) != Some(moss_project_session::Instrument::Sampler) {
                             return Err(Problem::new("Choose a Sampler slot."));
@@ -1762,6 +1762,28 @@ fn knob_notes(device: &moss_project_model::Device, result: &mut Value) {
             "8× true-peak detection reserves 0.175 dB below Ceiling. Meter peaks can also trigger limiting."
         );
     }
+    if own_effect(device) == Some(moss_effects::Effect::Delay) {
+        result["feedback"] =
+            json!("Above 100 % the echoes never end. They stay below full scale and get dirtier.");
+        result["input"] = json!(
+            "To throw one word into the echo, write a curve on Input: 0 %, then 100 % on the word, then 0 % again. The echoes ring on."
+        );
+        result["freeze"] = json!(
+            "Freeze holds what is in the line when it goes from Off to On while something sounds, so write that change as a curve. Stop ends the hold."
+        );
+    }
+}
+
+fn preset_list(device: &moss_project_model::Device, skip: usize) -> Value {
+    let mut result = page(skip, presets(device).into_iter().map(Value::from));
+    let effect = own_effect(device);
+    if let Some(effect) = effect.filter(|effect| !effect.presets().is_empty()) {
+        let all = effect.presets().iter().skip(skip).take(MOST);
+        result["good_for"] = all
+            .map(|preset| (preset.name.to_owned(), json!(preset.purpose)))
+            .collect();
+    }
+    result
 }
 
 fn defaults(device: &moss_project_model::Device, skip: usize) -> Value {
