@@ -465,10 +465,9 @@ impl Files {
         missing
             .iter()
             .chain(&self.wanted)
-            .chain(&self.elsewhere)
-            .chain(&self.wanted_too)
             .copied()
             .chain(self.requested.into_iter().flatten())
+            .chain(self.elsewhere.iter().chain(&self.wanted_too).copied())
             .find(|file| {
                 !self.here.contains(file)
                     && !self.asked.contains_key(file)
@@ -1257,16 +1256,16 @@ mod tests {
     }
 
     #[test]
-    fn the_open_alternative_comes_first() {
+    fn what_plays_comes_first_and_what_somebody_asks_for_second() {
         let file = |number| FileHash([number; 32]);
         let mut files = Files {
             wanted: vec![file(1)],
-            elsewhere: vec![file(2), file(3)],
-            wanted_too: BTreeSet::from([file(4)]),
-            requested: [Some(file(5)), None],
+            requested: [Some(file(2)), Some(file(3))],
+            elsewhere: vec![file(4), file(5)],
+            wanted_too: BTreeSet::from([file(6)]),
             ..Files::default()
         };
-        for number in 0..=5 {
+        for number in 0..=6 {
             assert_eq!(files.next_download(&[file(0)]), Some(file(number)));
             files.here.insert(file(number));
         }
