@@ -147,7 +147,7 @@ pub(crate) fn rows(s: &Session, of: Option<&str>, words: &str) -> Result<Vec<Val
     all.retain(|it| of.is_none_or(|of| of == it.category()) && it.is_found(words, ""));
     let row = |it: &InstrumentPreset| {
         let mut row = json!({"name":it.name,"category":it.category()});
-        if it.is_own {
+        if it.is_own() {
             row["own"] = json!(true);
         }
         if it.is_starred {

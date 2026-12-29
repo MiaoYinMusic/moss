@@ -3413,6 +3413,9 @@ msgstr "Moss 无法检查 {path}。请选取其他文件夹。{error}"
 msgid "Moss couldn’t read {path}. Check the folder permissions. {error}"
 msgstr "Moss 无法读取 {path}。请检查文件夹的权限。{error}"
 
+msgid "Moss couldn’t read “{name}”. Check the permissions of its file."
+msgstr "Moss 无法读取“{name}”。请检查这个文件的权限。"
+
 msgid "Moss couldn’t remember this folder. Choose a folder with a Unicode name."
 msgstr "Moss 无法记住这个文件夹。请选取名称为 Unicode 的文件夹。"
 

@@ -297,10 +297,14 @@ fn read(path: &Path) -> Result<PluginFavorites, SessionError> {
 /// In two steps, so that a crash leaves the old file or the new one.
 pub(crate) fn write_safely(path: &Path, text: &str) -> io::Result<()> {
     let new = path.with_extension("new");
-    let mut file = File::create(&new)?;
-    file.write_all(text.as_bytes())?;
-    file.sync_all()?;
-    project_file::replace(&new, path)
+    let write = || {
+        let mut file = File::create(&new)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        project_file::replace(&new, path)
+    };
+    // On a full disk only a part of it can be there.
+    write().inspect_err(|_| drop(fs::remove_file(&new)))
 }
 
 #[cfg(test)]
@@ -439,6 +443,16 @@ mod tests {
         fs::remove_dir(&blocked).unwrap();
         file.change(star).unwrap();
         assert!(file.current().is_starred(EQ));
+    }
+
+    #[test]
+    fn what_could_not_be_saved_leaves_no_half_file_behind() {
+        let folder = TempFolder::new("full-disk");
+        // Something is in the way that no file can replace.
+        let path = folder.path().join(FILE);
+        fs::create_dir(&path).unwrap();
+        assert!(write_safely(&path, "end\n").is_err());
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
     }
 
     #[test]

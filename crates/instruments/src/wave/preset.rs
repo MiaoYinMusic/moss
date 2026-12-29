@@ -50,6 +50,8 @@ pub enum Unreadable {
     /// A newer Moss can read it.
     Newer,
     Damaged,
+    /// The disk does not give it to Moss.
+    Closed,
 }
 use Unreadable::{Damaged, Newer};
 

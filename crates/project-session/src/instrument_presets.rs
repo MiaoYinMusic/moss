@@ -5,6 +5,8 @@
 //!  <profile>/Presets/favorites.txt                      the stars
 //!  <profile>/Presets/Wave Synth/My Growl.mosspreset     its name is that of the file
 //! ```
+//!
+//! No file is replaced unless somebody has said so and Moss can read it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -12,9 +14,10 @@ use std::path::{Path, PathBuf};
 
 pub use moss_instruments::wave::preset::{CATEGORIES, values_of};
 use moss_instruments::wave::preset::{Preset, Unreadable, factory};
-use moss_project_model::{Editor, Slot, SlotId, file_name, project_file};
+use moss_project_model::project_file::{self, id_at};
+use moss_project_model::{Editor, Slot, SlotId, file_name};
 
-use crate::plugin_favorites::{FavoritesFile, PluginFavorites, write_safely};
+use crate::plugin_favorites::{FavoritesFile, write_safely};
 use crate::templates::sorting_key;
 use crate::{AgentEdit, Instrument, Session, SessionError, wave_synth};
 
@@ -28,13 +31,18 @@ const MAX_NAME: (usize, usize) = (200, 128);
 #[derive(Clone, Debug, PartialEq)]
 pub struct InstrumentPreset {
     pub name: String,
-    /// Whether it is a file on this computer. The others come with Moss.
-    pub is_own: bool,
     pub is_starred: bool,
+    /// Those that come with Moss have none.
+    file: Option<PathBuf>,
     sound: Result<Preset, Unreadable>,
 }
 
 impl InstrumentPreset {
+    /// Whether it is a file on this computer. The others come with Moss.
+    pub fn is_own(&self) -> bool {
+        self.file.is_some()
+    }
+
     /// One of [`CATEGORIES`].
     pub fn category(&self) -> &'static str {
         let written = self.sound.as_ref().map_or("", |sound| &sound.category);
@@ -51,6 +59,9 @@ impl InstrumentPreset {
                     "“{name}” comes from a newer version of Moss. Update Moss and try again."
                 ),
                 Unreadable::Damaged => format!("“{name}” is damaged. Move it to the Trash."),
+                Unreadable::Closed => {
+                    format!("Moss couldn’t read “{name}”. Check the permissions of its file.")
+                }
             })
         })
     }
@@ -141,20 +152,20 @@ impl InstrumentPresets {
     /// In the order in which they are shown. One that somebody has saved hides one of ours with
     /// the same name.
     pub fn all(&self) -> Vec<InstrumentPreset> {
-        let own = self.own();
-        let names: BTreeSet<_> = own.iter().map(|it| it.0.to_lowercase()).collect();
+        let mut all = self.own();
+        let names: BTreeSet<_> = all.iter().map(|it| it.name.to_lowercase()).collect();
         let ours = factory().iter();
         let ours = ours.filter(|it| !names.contains(&it.name.to_lowercase()));
-        let ours = ours.map(|sound| (sound.name.clone(), Ok(sound.clone()), false));
-        let own = own.into_iter().map(|(name, sound)| (name, sound, true));
+        all.extend(ours.map(|sound| InstrumentPreset {
+            name: sound.name.clone(),
+            is_starred: false,
+            file: None,
+            sound: Ok(sound.clone()),
+        }));
         let stars = self.stars().current();
-        let preset = |(name, sound, is_own): (String, _, _)| InstrumentPreset {
-            is_starred: stars.is_starred(&star_of(&name)),
-            name,
-            is_own,
-            sound,
-        };
-        let mut all: Vec<_> = own.chain(ours).map(preset).collect();
+        for preset in &mut all {
+            preset.is_starred = stars.is_starred(&star_of(&preset.name));
+        }
         all.sort_by_cached_key(|it| {
             let category = CATEGORIES.iter().position(|name| *name == it.category());
             (category, sorting_key(&it.name), it.name.clone())
@@ -162,14 +173,25 @@ impl InstrumentPresets {
         all
     }
 
-    fn own(&self) -> Vec<(String, Result<Preset, Unreadable>)> {
+    /// Without their stars.
+    fn own(&self) -> Vec<InstrumentPreset> {
         let files = fs::read_dir(self.files()).into_iter().flatten();
         let read = |file: std::io::Result<fs::DirEntry>| {
             let path = file.ok()?.path();
-            let name = path.file_name()?.to_str()?.strip_suffix(ENDING)?;
-            let is_shown = !name.starts_with('.') && !name.contains(char::is_control);
-            let file = fs::read(&path).ok().filter(|_| is_shown)?;
-            Some((name.to_owned(), Preset::read(&file)))
+            let name = path.file_name()?.to_str()?;
+            let (name, ending) = name.split_at_checked(name.len().checked_sub(ENDING.len())?)?;
+            // As a song keeps it.
+            let name = name.trim();
+            let is_shown = ending.eq_ignore_ascii_case(ENDING)
+                && !name.is_empty()
+                && !name.starts_with('.')
+                && !name.contains(char::is_control);
+            is_shown.then(|| InstrumentPreset {
+                name: name.to_owned(),
+                is_starred: false,
+                sound: fs::read(&path).map_or(Err(Unreadable::Closed), |it| Preset::read(&it)),
+                file: Some(path.clone()),
+            })
         };
         files.filter_map(read).collect()
     }
@@ -182,9 +204,17 @@ impl InstrumentPresets {
 
     fn find(&self, name: &str) -> Option<InstrumentPreset> {
         let mut all = self.all();
+        // First the file with this name. The disk decides which one that is: many take other
+        // upper and lower case for the same, and accents that are written in another way.
+        let id = id_at(&self.path(name)).ok();
+        let is_there = |it: &InstrumentPreset| {
+            let file = it.file.as_ref().filter(|_| id.is_some());
+            file.is_some_and(|file| id_at(file).ok() == id)
+        };
         let small = name.to_lowercase();
-        let exact = all.iter().position(|it| it.name == name);
-        let at = exact.or_else(|| all.iter().position(|it| it.name.to_lowercase() == small));
+        let at = (all.iter().position(is_there))
+            .or_else(|| all.iter().position(|it| it.name == name))
+            .or_else(|| all.iter().position(|it| it.name.to_lowercase() == small));
         Some(all.swap_remove(at?))
     }
 
@@ -203,6 +233,7 @@ impl InstrumentPresets {
             return Err(SessionError::say("Choose a category for the preset."));
         }
         let from = wave_synth::synth(editor.project(), slot)?;
+        let mut path = self.path(&name);
         let mut unknown = Vec::new();
         if let Some(old) = self.find(&name) {
             // First, because nothing may take the place of what cannot be read.
@@ -211,6 +242,7 @@ impl InstrumentPresets {
                 return Err(is_there(&old.name));
             }
             name = old.name;
+            path = old.file.unwrap_or_else(|| self.path(&name));
         }
         let sound = Preset {
             name: name.clone(),
@@ -223,7 +255,7 @@ impl InstrumentPresets {
             unknown,
         };
         fs::create_dir_all(self.files())
-            .and_then(|()| write_safely(&self.path(&name), &sound.write()))
+            .and_then(|()| write_safely(&path, &sound.write()))
             .map_err(|error| SessionError::Io("The preset could not be saved", error))?;
         editor.name_preset(slot, &name)?;
         Ok(name)
@@ -231,21 +263,23 @@ impl InstrumentPresets {
 
     /// Returns the new name. Songs that have the old one keep it.
     pub fn rename(&self, name: &str, new: &str) -> Result<String, SessionError> {
-        let old = self.own_named(name)?;
+        let (old, file) = self.own_named(name)?;
         old.sound()?;
         let new = checked(new)?;
         // It can also get other upper and lower case.
-        if let Some(other) = self.find(&new).filter(|other| other.name != old.name) {
+        if let Some(other) = self.find(&new).filter(|other| other.file != old.file) {
             return Err(is_there(&other.name));
         }
-        project_file::replace(&self.path(&old.name), &self.path(&new))
-            .map_err(|error| SessionError::Io("The preset could not be renamed", error))?;
+        // First, because nothing has changed yet if this fails.
         if old.is_starred {
-            self.change_stars(|stars| {
-                stars.set_starred(&star_of(&old.name), false);
-                stars.set_starred(&star_of(&new), true);
-            })?;
+            self.set_star(&new, true)?;
         }
+        let renamed = project_file::replace(&file, &self.path(&new));
+        if old.is_starred && new != old.name {
+            let gone = if renamed.is_ok() { &old.name } else { &new };
+            self.forget_star(gone);
+        }
+        renamed.map_err(|error| SessionError::Io("The preset could not be renamed", error))?;
         Ok(new)
     }
 
@@ -255,39 +289,44 @@ impl InstrumentPresets {
         name: &str,
         trash: impl FnOnce(&Path) -> Result<(), String>,
     ) -> Result<(), SessionError> {
-        let old = self.own_named(name)?;
-        trash(&self.path(&old.name)).map_err(|error| {
+        let (old, file) = self.own_named(name)?;
+        trash(&file).map_err(|error| {
             SessionError::say(format!("“{}” is still where it was. {error}", old.name))
         })?;
-        match old.is_starred {
-            true => self.change_stars(|stars| stars.set_starred(&star_of(&old.name), false)),
-            false => Ok(()),
+        if old.is_starred {
+            self.forget_star(&old.name);
         }
+        Ok(())
     }
 
-    fn own_named(&self, name: &str) -> Result<InstrumentPreset, SessionError> {
+    /// With its file.
+    fn own_named(&self, name: &str) -> Result<(InstrumentPreset, PathBuf), SessionError> {
         let preset = self.named(name)?;
-        let name = &preset.name;
-        match preset.is_own {
-            true => Ok(preset),
-            false => Err(SessionError::say(format!(
+        let file = preset.file.clone().ok_or_else(|| {
+            let name = &preset.name;
+            SessionError::say(format!(
                 "“{name}” comes with Moss. Save it under another name to change it."
-            ))),
-        }
+            ))
+        })?;
+        Ok((preset, file))
     }
 
     pub fn star(&self, name: &str, on: bool) -> Result<(), SessionError> {
-        let key = star_of(&self.named(name)?.name);
-        self.change_stars(|stars| stars.set_starred(&key, on))
+        self.set_star(&self.named(name)?.name, on)
     }
 
-    fn change_stars(&self, change: impl FnOnce(&mut PluginFavorites)) -> Result<(), SessionError> {
+    fn set_star(&self, name: &str, on: bool) -> Result<(), SessionError> {
         fs::create_dir_all(&self.folder)
             .map_err(|error| SessionError::Io("Moss couldn’t save the favorites", error))?;
         self.stars().change(|stars| {
-            change(stars);
+            stars.set_starred(&star_of(name), on);
             Ok(())
         })
+    }
+
+    /// Of a name that no preset has any more. If this fails, only a line is left that nobody sees.
+    fn forget_star(&self, name: &str) {
+        self.set_star(name, false).ok();
     }
 }
 

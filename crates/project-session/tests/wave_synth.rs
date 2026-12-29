@@ -3,6 +3,8 @@
 
 #[path = "support/freezing.rs"]
 mod freezing;
+#[path = "../../test-support/links.rs"]
+mod links;
 mod support;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -966,7 +968,7 @@ fn save_quit_and_load() {
     let ben = Rig::new("Ben");
     std::fs::copy(file(&rig, "My Growl"), file(&ben, "From Anna")).unwrap();
     let list = presets(&ben).all();
-    let own: Vec<_> = list.iter().filter(|it| it.is_own).collect();
+    let own: Vec<_> = list.iter().filter(|it| it.is_own()).collect();
     assert_eq!((own.len(), own[0].name.as_str()), (1, "From Anna"));
     assert_eq!(own[0].category(), "Bass");
     assert_eq!(own[0].sound().unwrap().values, saved.0);
@@ -1011,7 +1013,7 @@ fn cmd_z_brings_the_old_sound_back() {
     let ours = presets(&rig)
         .all()
         .into_iter()
-        .find(|it| !it.is_own)
+        .find(|it| !it.is_own())
         .unwrap();
     let before = rig.project().clone();
     let steps = rig.editor().history().len();
@@ -1083,7 +1085,7 @@ fn a_name_that_exists_asks_first() {
     let ours = presets(&rig)
         .all()
         .into_iter()
-        .find(|it| !it.is_own)
+        .find(|it| !it.is_own())
         .unwrap();
     let refused = save(&mut rig, slot, &ours.name, false).unwrap_err();
     assert!(refused.starts_with("There is already a preset named"));
@@ -1119,6 +1121,81 @@ fn a_name_that_exists_asks_first() {
     );
 }
 
+/// How many files there are.
+fn count(rig: &Rig) -> usize {
+    let folder = file(rig, "").parent().unwrap().to_owned();
+    std::fs::read_dir(folder).unwrap().count()
+}
+
+/// A Mac takes an accent for the same, whether it is a part of its letter or behind it, and "ss"
+/// for "ß". On Linux these are two files each.
+#[test]
+fn what_the_disk_takes_for_the_same_name_asks_first() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = lead(&mut rig);
+    growl(&mut rig, slot);
+    save(&mut rig, slot, "Other", false).unwrap();
+    let other = std::fs::read(file(&rig, "Other")).unwrap();
+    rig.turn_knobs(slot, &[(4202, Some(5000.0))]).unwrap();
+    for (there, typed) in [
+        ("Cafe\u{301}", "Caf\u{e9}"),
+        ("\u{1112}\u{1161}\u{11ab}", "\u{d55c}"),
+        ("Groß", "GROSS"),
+        ("Loud", "LOUD"),
+    ] {
+        let path = file(&rig, there);
+        std::fs::write(&path, &other).unwrap();
+        let is_same = file(&rig, typed).exists();
+        let files = count(&rig);
+        let refused = save(&mut rig, slot, typed, false).err();
+        assert_eq!(std::fs::read(&path).unwrap(), other, "{typed}");
+        if !is_same {
+            continue;
+        }
+        let say = format!("There is already a preset named “{there}”. Choose another name.");
+        assert_eq!(refused.as_ref(), Some(&say));
+        let refused = presets(&rig).rename("Other", typed).unwrap_err();
+        assert_eq!(refused.to_string(), say);
+        assert_eq!(std::fs::read(&path).unwrap(), other, "{typed}");
+        assert_eq!(presets(&rig).named(typed).unwrap().name, there);
+
+        assert_eq!(save(&mut rig, slot, typed, true).unwrap(), there);
+        assert_ne!(std::fs::read(&path).unwrap(), other, "{typed}");
+        assert_eq!(count(&rig), files);
+        // Its own name can be written in another way.
+        assert_eq!(presets(&rig).rename(there, typed).unwrap(), typed);
+        assert_eq!(count(&rig), files);
+    }
+}
+
+/// Somebody else has named these files.
+#[test]
+fn a_file_is_the_preset_whatever_is_around_its_name() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = lead(&mut rig);
+    growl(&mut rig, slot);
+    save(&mut rig, slot, "Other", false).unwrap();
+    let other = std::fs::read(file(&rig, "Other")).unwrap();
+    rig.turn_knobs(slot, &[(4202, Some(5000.0))]).unwrap();
+    let files = [("Loud", "Loud.MOSSPRESET"), ("Wide", " Wide .mosspreset")];
+    for (name, written) in files {
+        let path = file(&rig, "").with_file_name(written);
+        std::fs::write(&path, &other).unwrap();
+        load(&mut rig, slot, name);
+        assert_eq!(preset_of(&rig, slot), name);
+        rig.turn_knobs(slot, &[(4202, Some(5000.0))]).unwrap();
+        let refused = save(&mut rig, slot, name, false).unwrap_err();
+        assert!(refused.contains(&format!("already a preset named “{name}”")));
+        assert_eq!(std::fs::read(&path).unwrap(), other);
+        save(&mut rig, slot, name, true).unwrap();
+        assert_ne!(std::fs::read(&path).unwrap(), other);
+        assert_eq!(count(&rig), 2);
+        presets(&rig).rename(name, "New").unwrap();
+        assert!(!path.exists() && count(&rig) == 2);
+        std::fs::remove_file(file(&rig, "New")).unwrap();
+    }
+}
+
 #[test]
 fn a_star_goes_with_its_preset() {
     let mut rig = Rig::new("Anna");
@@ -1129,7 +1206,7 @@ fn a_star_goes_with_its_preset() {
     let ours = presets(&rig)
         .all()
         .into_iter()
-        .find(|it| !it.is_own)
+        .find(|it| !it.is_own())
         .unwrap();
     let starred = |rig: &Rig| {
         let all = presets(rig).all().into_iter();
@@ -1255,7 +1332,7 @@ fn the_list_has_an_order_and_is_searched_by_words() {
         std::fs::write(file(&rig, "Zoo").with_file_name(name), "moss preset 1").unwrap();
     }
     let all = presets(&rig).all();
-    let own: Vec<_> = all.iter().filter(|it| it.is_own).collect();
+    let own: Vec<_> = all.iter().filter(|it| it.is_own()).collect();
     let row = |it: &&InstrumentPreset| (it.name.clone(), it.category());
     let wanted = [
         ("low 9", "Bass"),
@@ -1300,13 +1377,67 @@ fn the_list_has_an_order_and_is_searched_by_words() {
     assert_eq!(found("low fx"), [""; 0]);
 }
 
+/// A disk can be away, or a file can belong to somebody else.
+#[test]
+fn a_file_that_cannot_be_opened_is_listed_and_left_alone() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = lead(&mut rig);
+    save(&mut rig, slot, "Other", false).unwrap();
+    std::fs::create_dir(file(&rig, "Folder")).unwrap();
+    let mut closed = vec!["Folder"];
+    if links::symlink(Path::new("absent"), &file(&rig, "Away")) {
+        closed.push("Away");
+    }
+    for name in closed {
+        let say = format!("Moss couldn’t read “{name}”. Check the permissions of its file.");
+        let all = presets(&rig).all();
+        let preset = all.iter().find(|it| it.name == name).unwrap();
+        assert_eq!(preset.sound().unwrap_err().to_string(), say);
+        let refused = rig.load_instrument_preset(slot, preset).unwrap_err();
+        assert_eq!(refused.to_string(), say);
+        for replace in [false, true] {
+            assert_eq!(save(&mut rig, slot, name, replace).unwrap_err(), say);
+        }
+        assert!(presets(&rig).rename("Other", name).is_err());
+        let kind = file(&rig, name).symlink_metadata().unwrap().file_type();
+        assert!(!kind.is_file());
+    }
+    assert!(file(&rig, "Other").is_file());
+}
+
+/// As on a full disk.
+#[test]
+fn a_preset_whose_star_cannot_move_keeps_its_name() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = lead(&mut rig);
+    save(&mut rig, slot, "Growl", false).unwrap();
+    presets(&rig).star("Growl", true).unwrap();
+    // The list is written into this file first.
+    let new = rig.profile.folder().join("Presets/favorites.new");
+    std::fs::create_dir(&new).unwrap();
+    let refused = presets(&rig).rename("Growl", "Snarl").unwrap_err();
+    assert!(refused.to_string().contains("save the favorites"));
+    assert!(presets(&rig).named("Growl").unwrap().is_starred);
+    assert!(presets(&rig).named("Snarl").is_err());
+
+    std::fs::remove_dir(&new).unwrap();
+    presets(&rig).rename("Growl", "Snarl").unwrap();
+    assert!(presets(&rig).named("Snarl").unwrap().is_starred);
+    let list = rig.profile.folder().join("Presets/favorites.txt");
+    assert!(!std::fs::read_to_string(list).unwrap().contains("Growl"));
+}
+
 /// Each knob is as one of the two wants it, and so is the name.
 #[test]
 fn two_people_load_two_presets() {
     let (mut a, mut b) = together();
     let (track, slot) = lead(&mut a);
     growl(&mut a, slot);
-    let ours = presets(&a).all().into_iter().find(|it| !it.is_own).unwrap();
+    let ours = presets(&a)
+        .all()
+        .into_iter()
+        .find(|it| !it.is_own())
+        .unwrap();
     save(&mut a, slot, "Growl", false).unwrap();
     std::fs::copy(file(&a, "Growl"), file(&b, "Growl")).unwrap();
     // Neither has what is there now.

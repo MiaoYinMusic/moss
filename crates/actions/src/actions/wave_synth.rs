@@ -213,8 +213,9 @@ pub(crate) fn describe(s: &Session, slot: &Slot, item: &mut Value) {
             Some(preset) if preset.differs_from(slot) => item["edited"] = json!(true),
             Some(_) => {}
             None => {
-                item["preset_note"] =
-                    json!("This preset is not here, so compare with the defaults and not with it.");
+                item["preset_note"] = json!(
+                    "This preset is not here or cannot be read, so compare with the defaults and not with it."
+                );
             }
         }
     }
