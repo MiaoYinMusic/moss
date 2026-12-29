@@ -103,12 +103,14 @@ pub(super) struct Files {
     wanted: Vec<FileHash>,
     /// The same for the other alternatives, also deleted ones.
     elsewhere: Vec<FileHash>,
+    /// With those that are here. Somebody can take one out of the folder.
+    all_elsewhere: Vec<FileHash>,
     /// The first and the last change since the thread was asked for that.
     changed: Option<[Instant; 2]>,
     /// It reads the songs now.
     is_looking_elsewhere: bool,
     /// It has answered once. With Main alone, nobody asks.
-    pub(super) has_looked_elsewhere: bool,
+    has_looked_elsewhere: bool,
     /// The alternative that was open in the last tick.
     open: ChangeId,
     pub(super) pace: Pace,
@@ -171,15 +173,15 @@ impl Files {
         matches!(self.asked.get(&file), Some(Asked::Absent))
     }
 
-    /// Whether [`Self::elsewhere`] says what is needed now that this one is open.
+    /// Whether [`Self::all_elsewhere`] says what is needed now that this one is open.
     pub fn knows_elsewhere(&self, open: ChangeId) -> bool {
         let is_new = self.changed.is_none() && !self.is_looking_elsewhere;
         self.has_looked_elsewhere && is_new && self.open == open
     }
 
-    /// What the other alternatives need and is not here, as far as it is known.
-    pub fn elsewhere(&self) -> &[FileHash] {
-        &self.elsewhere
+    /// What the other alternatives need, here or not, as far as it is known.
+    pub fn all_elsewhere(&self) -> &[FileHash] {
+        &self.all_elsewhere
     }
 
     /// What the open one cannot play yet, because it was not here in the last tick.
@@ -265,7 +267,8 @@ impl Files {
                     self.is_looking_elsewhere = false;
                     match result {
                         Ok(files) => {
-                            self.elsewhere = files;
+                            self.elsewhere.clone_from(&files);
+                            self.all_elsewhere = files;
                             self.has_looked_elsewhere = true;
                         }
                         // Perhaps it can be read in a moment.
@@ -321,6 +324,7 @@ impl Files {
         self.here.clear();
 
         self.wanted = files_of(core.editor.project());
+        self.elsewhere.clone_from(&self.all_elsewhere);
         self.needs_downloads = false;
         self.to_send.clear();
         self.to_check.clear();
@@ -1237,7 +1241,7 @@ mod tests {
     fn a_copy_reads_the_other_alternatives_only_if_the_thread_does_not_know_them() {
         let (mut rig, _) = with_two_alternatives();
         assert_eq!(rig.files_on_their_way(), 2);
-        rig.sharing.files.elsewhere.clear();
+        rig.sharing.files.all_elsewhere.clear();
         assert_eq!(rig.files_on_their_way(), 1);
         rig.sharing.files.project_changed();
         assert_eq!(rig.files_on_their_way(), 2);

@@ -904,7 +904,7 @@ impl Sharing {
             Some(invite) if goes_to_server(core, &invite) => {
                 // Since Stop Sharing, nobody knows the rendered sounds of other alternatives.
                 let is_complete = core.editor.is_settled()
-                    && self.has_looked_elsewhere(core)
+                    && self.knows_elsewhere(core)
                     && self.missing_to_move(core, Some(&invite)).is_empty();
                 let closed = match is_complete {
                     true => close_here(core, &invite)?,
@@ -1036,7 +1036,7 @@ impl Sharing {
         if core.transport.recording {
             return Some(RECORDING.into());
         }
-        if !is_late && !self.has_looked_elsewhere(core) {
+        if !is_late && !self.knows_elsewhere(core) {
             return Some(NOT_UP_TO_DATE.into());
         }
         // What is too large for any server never gets a number.
@@ -1262,9 +1262,16 @@ impl Sharing {
     /// who can send them.
     pub fn missing(&self, core: &Core) -> BTreeSet<FileHash> {
         match self.is_shared() {
-            true => not_here(core, file_transfers::files_of(core.editor.project())),
+            true => not_here(core, self.files_of_the_open_one(core)),
             false => BTreeSet::new(),
         }
+    }
+
+    /// With what the effects of others make of it.
+    fn files_of_the_open_one(&self, core: &Core) -> Vec<FileHash> {
+        let mut files = file_transfers::files_of(core.editor.project());
+        files.extend(self.files.unheard());
+        files
     }
 
     /// The same for all alternatives: a copy has all of them.
@@ -1288,11 +1295,10 @@ impl Sharing {
     /// invitation to this Mac, also the others that the server here has got: an undo can bring
     /// back what they are for.
     fn missing_to_move(&self, core: &Core, at: Option<&Invite>) -> BTreeSet<FileHash> {
-        let mut files = file_transfers::files_of(core.editor.project());
-        files.extend(self.files.unheard());
+        let mut files = self.files_of_the_open_one(core);
         // The thread also knows the rendered sounds, but not yet what came in the last moment. To
         // read that here takes long in a large song.
-        files.extend(self.files.elsewhere());
+        files.extend(self.files.all_elsewhere());
         if !self.files.knows_elsewhere(core.editor.alternative()) {
             files.extend(core.editor.files_elsewhere());
         }
@@ -1303,9 +1309,10 @@ impl Sharing {
         not_here(core, files)
     }
 
-    /// Whether the thread has said what the other alternatives need, if there are any.
-    fn has_looked_elsewhere(&self, core: &Core) -> bool {
-        self.files.has_looked_elsewhere || core.editor.alternatives().len() == 1
+    /// Whether the thread has said what the other alternatives need now, if there are any.
+    fn knows_elsewhere(&self, core: &Core) -> bool {
+        let open = core.editor.alternative();
+        self.files.knows_elsewhere(open) || core.editor.alternatives().len() == 1
     }
 
     /// What was chosen the last time for a project that goes to a server: that it is not in

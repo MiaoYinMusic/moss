@@ -227,6 +227,20 @@ fn a_recording_that_only_an_alternative_plays_arrives() {
     });
 }
 
+/// Somebody takes it out of the folder while Moss runs, and nothing else happens.
+#[test]
+fn a_recording_of_an_alternative_that_is_not_in_the_folder_any_more_arrives_again() {
+    let (mut a, mut b, _) = together_and_quick();
+    let (_, take) = make_alternatives(&mut b);
+    until([&mut a, &mut b], "the take is here", |[a, _]| {
+        has(a, take) && a.sharing.files.knows_elsewhere(ChangeId::MAIN)
+    });
+    fs::remove_file(a.core.store.path(&media_hash(take)).unwrap()).unwrap();
+    assert_eq!((a.files_on_their_way(), a.files_missing_to_move()), (1, 1));
+    a.sharing.files.look_again();
+    until([&mut a, &mut b], "it is here again", |[a, _]| has(a, take));
+}
+
 /// Somebody can restore it.
 #[test]
 fn a_recording_that_only_a_deleted_alternative_plays_arrives() {
@@ -504,7 +518,56 @@ fn a_copy_and_a_move_wait_for_what_the_effects_of_others_make() {
         });
         let missing = (a.files_on_their_way(), a.files_missing_to_move());
         assert_eq!(missing, (1, 1), "in Main: {}", open == ChangeId::MAIN);
+        // A template has only the open one.
+        let rock = Template::named(a.profile.folder(), "Rock").unwrap();
+        let copy = a.copy_for(&rock).unwrap();
+        assert_eq!(copy.missing(), usize::from(open == slow));
+        assert!(a.can_complete(&copy));
     }
+}
+
+/// Ben has rendered another verse in “Slow” in this moment. What the thread had said before does
+/// not count any more.
+#[test]
+fn a_move_right_after_a_change_waits_for_its_rendered_sound() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    let (mut a, mut b, _) = together();
+    let bytes = b"a verse of the organ";
+    let sound = b.core.store.put_bytes(bytes, "wav").unwrap();
+    fs::remove_file(b.core.store.path(&sound).unwrap()).unwrap();
+    let file = FileHash(sound.0);
+    let slow = b.core.editor.new_alternative("Slow").unwrap();
+    b.core.editor.open_alternative(ChangeId::MAIN).unwrap();
+    agree([&mut a, &mut b]);
+    until([&mut a, &mut b], "the thread has answered", |[a, _]| {
+        a.sharing.files.knows_elsewhere(ChangeId::MAIN)
+    });
+    let editor = &mut b.core.editor;
+    editor.open_alternative(slow).unwrap();
+    let (keys, slot) = add_keys(editor);
+    let clip = editor.add_midi_clip(keys, 0, 4 * TICKS_PER_QUARTER, "Verse");
+    render(editor, clip.unwrap(), slot, file);
+    editor.open_alternative(ChangeId::MAIN).unwrap();
+    agree([&mut a, &mut b]);
+
+    let server = moss_sharing::Server::start(a.folder().join("relay"), 0).unwrap();
+    let relay = moss_sharing::test_relay::Relay::start(server.address(), false);
+    a.profile.set_tls_options(relay.options());
+    (a.profile.set_server(&relay.address().to_string(), "")).unwrap();
+    a.move_to_server(true, 0).unwrap();
+    // This computer can be slow.
+    a.sharing.moving.as_mut().unwrap().until += crate::support::LIMIT;
+    until([&mut a, &mut b], "she knows of it", |[a, _]| {
+        a.files_missing_to_move() == 1
+    });
+    assert!(a.sharing().moving && a.sharing().is_host, "it has left");
+    b.core.store.put_bytes(bytes, "wav").unwrap();
+    b.sharing.files.look_again();
+    until([&mut a, &mut b], "it moves", |[a, _]| !a.sharing().moving);
+    assert_eq!(a.sharing().not_moved, None);
+    assert!(!a.sharing().is_host && has(&a, file));
 }
 
 /// Stop Sharing has forgotten what the thread had said.
