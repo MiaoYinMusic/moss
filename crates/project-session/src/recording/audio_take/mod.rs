@@ -480,9 +480,10 @@ impl Writer {
         if lock(&self.preview).is_some() {
             return false;
         }
-        // Copied without the lock, so that the main thread does not wait for it.
+        // Copied without the lock, so that the main thread does not wait for it. The Tracks area
+        // draws both channels together.
         let new = (
-            Arc::new(self.recorder.peaks().clone()),
+            Arc::new(self.recorder.peaks().without_channels()),
             self.facts.segments.clone(),
         );
         *lock(&self.preview) = Some(new);

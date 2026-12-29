@@ -77,10 +77,20 @@ impl Peaks {
         self.levels.len()
     }
 
-    /// Whether the two channels sound different anywhere. The header of a file cannot tell: Moss
-    /// stores what was recorded in mono with two channels.
+    /// Whether the two channels sound different anywhere. How many a file has does not tell: a
+    /// bounce of one voice in the middle has two that are the same.
     pub fn is_stereo(&self) -> bool {
         self.sides.is_some()
+    }
+
+    /// Only both channels together, which is a third of the memory.
+    pub fn without_channels(&self) -> Self {
+        Self {
+            frames: self.frames,
+            skipped: self.skipped,
+            levels: self.levels.clone(),
+            sides: None,
+        }
     }
 
     /// At most 4,096 blocks at the finest level and both channels together, only to be drawn.
