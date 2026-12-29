@@ -1,9 +1,8 @@
 //! Add a recording or sample already in the project.
 
-use crate::change::Write;
 use crate::{
-    ClipId, EditError, Editor, Field, FileHash, NewRecording, ObjectId, Recording, SourceKind,
-    Ticks, TrackId, TrackKind, Value,
+    ChangeKind, ClipId, EditError, Editor, Field, FileHash, NewRecording, ObjectId, Recording,
+    SourceKind, Ticks, TrackId, TrackKind, Value,
 };
 
 /// Where a file of the project goes when it is added to the song.
@@ -41,37 +40,32 @@ impl Editor {
             return 0;
         };
         sources.retain(|(made, ..)| *made == first);
-        let writes = (self.history.step(first)).map_or(&[][..], |step| &step.change.writes);
-        let write = |object: ObjectId, field| {
-            let mut writes = writes.iter();
-            writes.find(|write| (write.object, write.field) == (object, field))
+        let step = self.history.step(first).map(|step| &step.change);
+        // A song from a template begins with everything at once, also what came later. That does
+        // not tell what was recorded, so the file is added whole.
+        let Some(change) = step.filter(|it| it.kind == ChangeKind::Edit) else {
+            return 0;
         };
-        let begins = sources.iter().map(|(_, id, recording)| {
-            let is_shown =
-                |write: &&Write| write.field == Field::SOURCE && write.value == Value::Object(*id);
-            // A song from a template begins with one step that has everything. But its values
-            // still say which came together: an edge from later is one that was trimmed.
-            let born = write(*id, Field::BIRTH).and_then(|write| write.origin);
-            let edges = writes.iter().filter(is_shown).filter_map(|shown| {
-                let left = write(shown.object, Field::LEFT);
-                // The edge of a region with takes is that of all of them, so only they count.
-                if write(shown.object, Field::TAKE).is_some()
-                    || left.is_some_and(|left| left.origin != born)
-                {
-                    return None;
-                }
-                Some(match left.map(|left| &left.value) {
-                    Some(Value::Integer(left)) => recording.frame_of(*left),
-                    // All of the file is shown.
-                    _ => 0.,
-                })
-            });
-            // The bar line before the music, if it was trimmed before the template was saved, or
-            // if that is so large that another step has the region.
-            let bar_line = recording.beat_zero as f64;
-            edges.min_by(f64::total_cmp).unwrap_or(bar_line)
+        let value = |object: ObjectId, field| {
+            let mut writes = change.writes.iter();
+            let write = writes.find(|write| (write.object, write.field) == (object, field));
+            write.map(|write| &write.value)
+        };
+        let shown = change.writes.iter().filter(|it| it.field == Field::SOURCE);
+        let begins = shown.filter_map(|write| {
+            let is_shown = |id| write.value == Value::Object(id);
+            let (.., recording) = sources.iter().find(|(_, id, _)| is_shown(*id))?;
+            // The edge of a region with takes is that of all of them, so only they count.
+            if value(write.object, Field::TAKE).is_some() {
+                return None;
+            }
+            Some(match value(write.object, Field::LEFT) {
+                Some(Value::Integer(left)) => recording.frame_of(*left),
+                // All of the file is shown.
+                _ => 0.,
+            })
         });
-        let begin = begins.fold(f64::MAX, f64::min).round();
+        let begin = begins.min_by(f64::total_cmp).unwrap_or(0.).round();
         // Below zero, this is zero.
         Some(begin as u64).filter(|it| it < frames).unwrap_or(0)
     }
