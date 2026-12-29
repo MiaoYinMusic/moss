@@ -3,7 +3,7 @@
 use std::rc::Rc;
 use std::thread;
 use std::time::{Duration, Instant};
-use std::{env, fmt, fs, io, path::PathBuf};
+use std::{env, fmt, fs, path::PathBuf};
 
 use moss_project_model::{NewNote, SlotId, TICKS_PER_QUARTER, TrackId, TrackKind};
 use moss_project_session::{
@@ -38,9 +38,18 @@ pub fn chord(track: usize) -> [u8; 4] {
     [0, 4, 7, 12].map(|key| 48 + (7 * track % 24) as u8 + key)
 }
 
-/// For all files of this process. `main` removes it.
+/// For all files of this process.
 pub fn folder() -> PathBuf {
     env::temp_dir().join(format!("moss-many-tracks-{}", std::process::id()))
+}
+
+/// Removes the folder at the end, also after a panic.
+pub struct RemoveFolder;
+
+impl Drop for RemoveFolder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(folder());
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -313,13 +322,6 @@ impl Song {
 
 fn text(error: impl fmt::Display) -> String {
     error.to_string()
-}
-
-pub fn remove_folder() -> io::Result<()> {
-    match fs::remove_dir_all(folder()) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

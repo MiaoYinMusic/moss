@@ -88,6 +88,7 @@ fn main() {
     // Plug-ins run in processes that start this same program.
     moss_plugin_host::run_child_if_requested();
     moss_plugin_host::raise_file_limit();
+    let folder = song::RemoveFolder;
     let result = match Options::parse(env::args().skip(1)) {
         Some(options) => run(&options),
         None => Err(USAGE.to_owned()),
@@ -95,7 +96,7 @@ fn main() {
     if let Err(error) = &result {
         eprintln!("{error}");
     }
-    let _ = song::remove_folder();
+    drop(folder);
     // The plug-ins of the bound are never closed, and some would crash now.
     std::process::exit(result.is_err().into())
 }
@@ -205,6 +206,7 @@ mod tests {
 
     #[test]
     fn it_plays_and_measures_without_a_sound_card() {
+        let _folder = song::RemoveFolder;
         let kind = "moss".parse().unwrap();
         let parts = Parts::find(kind, 0).unwrap();
         let second = Duration::from_secs(1);
@@ -215,7 +217,5 @@ mod tests {
         assert!(run.middle_load() > 0.0, "{run}");
         song.resize(1).unwrap();
         assert_eq!(song.tracks(), 1);
-        drop(song);
-        song::remove_folder().unwrap();
     }
 }
