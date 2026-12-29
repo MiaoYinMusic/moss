@@ -14,6 +14,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::effects::{nearest, title};
+use super::presets::{EditPreset, SavePreset, preset_of};
 use super::{Act, Action, action, nullable};
 use crate::{Problem, action_context::ActionContext, short_ids::Thing};
 
@@ -33,6 +34,16 @@ pub(super) const ACTIONS: &[Action] = &[
         "move_effect_inside",
         GROUP,
         r#"{"slot":"s1","effect":"Reverb","position":1}"#,
+    ),
+    action::<SavePreset>(
+        "save_preset",
+        GROUP,
+        r#"{"slot":"s1","name":"Slow Wobble","category":"Bass"}"#,
+    ),
+    action::<EditPreset>(
+        "edit_preset",
+        GROUP,
+        r#"{"preset":"Slow Wobble","starred":true}"#,
     ),
 ];
 
@@ -140,7 +151,7 @@ fn assigned(s: &ActionContext, slot: SlotId, to: (usize, usize)) -> Option<Modul
     all.into_iter().find(|it| (it.source, it.target) == to)
 }
 
-fn synth(s: &ActionContext, name: &str) -> Result<SlotId, Problem> {
+pub(super) fn synth(s: &ActionContext, name: &str) -> Result<SlotId, Problem> {
     let slot = s.slot(name)?;
     match wave_synth::is_wave_synth(&slot.device) {
         true => Ok(slot.id),
@@ -196,6 +207,17 @@ fn sentence(project: &Project, slot: SlotId, it: &Modulation) -> String {
 
 /// What `read knobs` says of a Wave Synth beside its knobs.
 pub(crate) fn describe(s: &Session, slot: &Slot, item: &mut Value) {
+    if !slot.preset.is_empty() {
+        item["preset"] = json!(slot.preset);
+        match preset_of(s, slot) {
+            Some(preset) if preset.differs_from(slot) => item["edited"] = json!(true),
+            Some(_) => {}
+            None => {
+                item["preset_note"] =
+                    json!("This preset is not here, so compare with the defaults and not with it.");
+            }
+        }
+    }
     let modulations = wave_synth::modulations(s.project(), slot.id);
     if !modulations.is_empty() {
         item["modulations"] = (modulations.iter())

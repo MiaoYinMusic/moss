@@ -12,7 +12,7 @@
 | [混音组](editing.md#混音组) | `add_group`、`set_group`、`remove_group` |
 | [效果器](editing.md#效果器和路由) | `add_effect`、`set_effect`、`move_effect`、`replace_effect`、`remove_effect`、`set_parameter`、`take_over`、`set_midi_chord`、`apply_midi_effects` |
 | [Sampler](editing.md#sampler) | `add_zone`、`set_zone`、`slice_zone`、`map_zones`、`remove_zone`、`slice_region` |
-| [Wave Synth](editing.md#wave-synth) | `modulate`、`draw_lfo`、`move_effect_inside` |
+| [Wave Synth](editing.md#wave-synth) | `modulate`、`draw_lfo`、`move_effect_inside`、`save_preset`、`edit_preset` |
 | [Flex Pitch](editing.md#flex-pitch) | `correct_pitch`、`set_pitch`、`move_pitch_notes`、`split_pitch_note`、`join_pitch_notes`、`reset_pitch`、`notes_from_audio` |
 | [自动化](editing.md#自动化) | `write_automation`、`delete_automation`、`thin_automation` |
 | [写入片段](editing.md#写入片段) | `add_audio`、`add_region`、`add_notes` |

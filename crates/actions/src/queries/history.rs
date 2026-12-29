@@ -357,6 +357,7 @@ fn field_name(field: moss_project_model::Field) -> String {
         F::GROUP_AUTOMATION_MODE => "group_automation_mode",
         f if F::GROUP_SENDS.contains(&f) => "group_sends",
         f if F::MACRO_NAMES.contains(&f) => "macro_name",
+        F::PRESET => "preset",
         f if f.0 >= 1000 => return format!("knob {}", f.0 - 1000),
         _ => return format!("field {}", field.0),
     }

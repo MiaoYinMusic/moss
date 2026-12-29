@@ -1114,7 +1114,7 @@ fn a_star_goes_with_its_preset() {
     assert_eq!(starred(&rig), wanted);
     let trash = |path: &Path| std::fs::remove_file(path).map_err(|error| error.to_string());
     presets(&rig).delete("Snarl", trash).unwrap();
-    assert_eq!(starred(&rig), [ours.name.clone()]);
+    assert_eq!(starred(&rig), [ours.name.as_str()]);
     save(&mut rig, slot, "Snarl", false).unwrap();
     assert_eq!(starred(&rig), [ours.name]);
 }

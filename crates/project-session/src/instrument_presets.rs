@@ -16,7 +16,7 @@ use moss_project_model::{Editor, Slot, SlotId, file_name, project_file};
 
 use crate::plugin_favorites::{FavoritesFile, PluginFavorites, write_safely};
 use crate::templates::sorting_key;
-use crate::{Instrument, Session, SessionError, wave_synth};
+use crate::{AgentEdit, Instrument, Session, SessionError, wave_synth};
 
 const FOLDER: &str = "Presets";
 const ENDING: &str = ".mosspreset";
@@ -338,6 +338,21 @@ impl Session {
     ) -> Result<String, SessionError> {
         let presets = self.instrument_presets();
         presets.save(&mut self.core.editor, slot, name, category, replace)
+    }
+
+    /// The same for an agent. The history names it.
+    pub fn save_instrument_preset_for(
+        &mut self,
+        slot: SlotId,
+        name: &str,
+        category: &str,
+        replace: bool,
+        by: AgentEdit,
+    ) -> Result<String, SessionError> {
+        self.core.editor.set_agent(Some(by.agent));
+        let saved = self.save_instrument_preset(slot, name, category, replace);
+        self.core.editor.set_agent(None);
+        saved
     }
 
     /// See [`load`].

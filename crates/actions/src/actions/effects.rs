@@ -11,7 +11,7 @@ use crate::{
 };
 use moss_effects::{Effect, Kind, Parameter, Unit};
 use moss_project_model::{Automated, BuiltIn, Device, MidiEffect, SlotId, TrackId};
-use moss_project_session::wave_synth::stored;
+use moss_project_session::wave_synth::{is_wave_synth, stored};
 use moss_project_session::{Instrument, ParameterInfo, Session};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -336,24 +336,30 @@ pub(super) fn apply(
     knobs: Option<&Knobs>,
     new: bool,
 ) -> Result<Vec<&'static Parameter>, Problem> {
-    if let Some(name) = preset {
-        let list = presets(
-            &s.project()
-                .slot(id)
-                .ok_or_else(|| Problem::new("Choose a current slot."))?
-                .device,
-        );
-        let index = list
-            .iter()
-            .position(|n| n.eq_ignore_ascii_case(name.trim()))
-            .ok_or_else(|| {
-                if list.is_empty() {
-                    Problem::new("Choose a built-in instrument, Arpeggiator or Chord for presets.")
-                } else {
-                    Problem::new(format!("Choose a preset from {}", list.join(", ")))
-                }
-            })?;
-        Session::load_preset_in(s.editor, id, index)?;
+    let slot = s.project().slot(id);
+    let device = &slot
+        .ok_or_else(|| Problem::new("Choose a current slot."))?
+        .device;
+    let is_wave_synth = is_wave_synth(device);
+    let list = presets(device);
+    match preset {
+        None => {}
+        Some(name) if is_wave_synth => super::presets::load(s, id, name)?,
+        Some(name) => {
+            let index = list
+                .iter()
+                .position(|n| n.eq_ignore_ascii_case(name.trim()))
+                .ok_or_else(|| {
+                    if list.is_empty() {
+                        Problem::new(
+                            "Choose a built-in instrument, Arpeggiator or Chord for presets.",
+                        )
+                    } else {
+                        Problem::new(format!("Choose a preset from {}", list.join(", ")))
+                    }
+                })?;
+            Session::load_preset_in(s.editor, id, index)?;
+        }
     }
     let slot = s
         .project()
@@ -400,7 +406,8 @@ pub(super) fn apply(
     }
     let is_named = |p: &&Parameter| seen.contains_key(&p.id);
     Ok((parameters.iter())
-        .filter(|p| preset.is_some() || is_named(p))
+        // A Wave Synth has too many for an answer.
+        .filter(|p| preset.is_some() && !is_wave_synth || is_named(p))
         .chain(modulations.iter().filter(is_named))
         .collect())
 }
