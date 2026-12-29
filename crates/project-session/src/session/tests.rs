@@ -1,11 +1,13 @@
 //! Check a session: opening, Save As, undo, transport, track settings, plug-ins and faders.
 
+use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use moss_project_model::{
     Automated, Bpm, ClipId, EditError, Editor, TICKS_PER_QUARTER, TrackKind, UndoScope, gain_of,
 };
 
+use super::free_folder;
 use crate::support::{Rig, TempFolder, difference, effect, instrument, peak};
 use crate::{Session, SessionError};
 
@@ -495,4 +497,17 @@ fn old_loop_edges_are_saved_on_open_and_when_they_reappear() {
     rig.tick();
     rig.open();
     assert_eq!(rig.history().len(), count);
+}
+
+/// A process number comes again some day, on Windows soon.
+#[test]
+fn a_new_song_does_not_take_the_folder_of_a_moss_that_crashed() {
+    let parent = TempFolder::new("crashed");
+    let folder = |next| free_folder(parent.path(), &AtomicU64::new(next));
+    let left = [folder(0), folder(1)];
+    for path in &left {
+        std::fs::create_dir(path).unwrap();
+    }
+    assert_eq!(folder(0), folder(2));
+    assert!(!left.contains(&folder(0)));
 }

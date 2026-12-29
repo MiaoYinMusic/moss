@@ -503,7 +503,9 @@ fn close_blocked_link() -> bool {
     };
     let _stalled = accept(&backend);
     let until = Instant::now() + Duration::from_millis(70);
-    let err = socket.read_until(&mut [0], until).unwrap_err();
+    let err = socket
+        .read_until(&mut [0], until, wire::SILENCE)
+        .unwrap_err();
     assert!(matches!(
         err.kind(),
         io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
@@ -513,7 +515,7 @@ fn close_blocked_link() -> bool {
     }
     let until = Instant::now() + wire::SILENCE;
     thread::scope(|scope| {
-        let reader = scope.spawn(|| socket.read_until(&mut [0], until));
+        let reader = scope.spawn(|| socket.read_until(&mut [0], until, wire::SILENCE));
         let writer = scope.spawn(|| {
             let mut out = socket.as_ref();
             let bytes = vec![5; 65536];

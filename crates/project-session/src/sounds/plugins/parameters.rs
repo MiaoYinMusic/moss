@@ -249,7 +249,12 @@ impl Parameters {
     }
 
     pub fn is_setting(&self) -> bool {
-        !self.setting.is_empty() || !self.rest.is_empty()
+        self.left() != [0, 0]
+    }
+
+    /// Knobs that wait for their turn, and those that the plug-in is turning.
+    pub fn left(&self) -> [usize; 2] {
+        [self.rest.len(), self.setting.len()]
     }
 }
 

@@ -36,7 +36,9 @@ impl TempFolder {
         let number = NEXT.fetch_add(1, Relaxed);
         let name = format!("moss-session-{name}-{}-{number}", std::process::id());
         let path = std::env::temp_dir().join(name);
-        std::fs::create_dir_all(&path).unwrap();
+        // An earlier process with the same number may have left one behind.
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir(&path).unwrap();
         Self(path)
     }
 
@@ -99,6 +101,8 @@ pub struct Rig {
     /// Frames that the engine is behind the clock. Negative if it is ahead: it only
     /// renders whole blocks.
     behind: f64,
+    /// The longest time that the sound card stood still because of a tick, see [`until`].
+    pub stood_still: Duration,
     /// The sharing server of the test that this person uses, see `support/server.rs`. It
     /// runs as long as somebody uses it.
     pub server: Option<Rc<dyn std::any::Any>>,
@@ -150,6 +154,7 @@ impl Rig {
             profile: Rc::new(profile),
             changes: Vec::new(),
             behind: 0.0,
+            stood_still: Duration::ZERO,
             server: None,
             only_main: false,
             folder,
@@ -321,6 +326,9 @@ pub fn wait_for_message<const N: usize>(
 
 /// Ticks several sessions until `done`. Their engines run in real time, as the
 /// clock of the server does. Fails with `what` after [`LIMIT`].
+///
+/// A real sound card also goes on during a tick. Here a start by the clock of the server comes
+/// too early in the music, by as long as its tick has taken until then.
 pub fn until<const N: usize>(
     mut rigs: [&mut Rig; N],
     what: &str,
@@ -335,11 +343,13 @@ pub fn until<const N: usize>(
             rig.let_pass(now - last);
         }
         last = now;
+        now
     };
     loop {
         for i in 0..N {
-            play_on(&mut rigs);
+            let since = play_on(&mut rigs);
             rigs[i].tick();
+            rigs[i].stood_still = rigs[i].stood_still.max(since.elapsed());
         }
         play_on(&mut rigs);
         if done(&mut rigs) {
@@ -530,6 +540,7 @@ impl PluginHost for FakePlugins {
             delay_list: Cell::default(),
             delay_set: Cell::default(),
             slow: Cell::default(),
+            takes: Cell::default(),
             late_snapshot: Cell::default(),
             refuse: Cell::default(),
             keeps_settings: Cell::default(),
@@ -578,6 +589,8 @@ pub struct FakePlugin {
     pub delay_list: Cell<bool>,
     pub delay_set: Cell<bool>,
     pub slow: Cell<bool>,
+    /// How long it thinks before it has turned a knob, and before it tells its settings.
+    pub takes: Cell<Duration>,
     pub late_snapshot: Cell<bool>,
     pub refuse: Cell<bool>,
     /// It does not answer when it is asked for its settings, or gets some.
@@ -743,8 +756,9 @@ impl LoadedPlugin for Loaded {
         }
         let fake = self.0.clone();
         let mut pending = fake.slow.get();
+        let ready = Instant::now() + fake.takes.get();
         Box::pin(future::poll_fn(move |_| {
-            if std::mem::take(&mut pending) || fake.delay_set.get() {
+            if std::mem::take(&mut pending) || fake.delay_set.get() || Instant::now() < ready {
                 return Poll::Pending;
             }
             if fake.refuse.get() {
@@ -816,13 +830,15 @@ impl LoadedPlugin for Loaded {
                 reply.await
             });
         }
-        if !self.0.slow.get() {
+        let takes = self.0.takes.get();
+        if !self.0.slow.get() && takes.is_zero() {
             return reply;
         }
+        let ready = Instant::now() + takes;
         Box::pin(async move {
             let mut pending = true;
             future::poll_fn(|_| {
-                if std::mem::take(&mut pending) {
+                if std::mem::take(&mut pending) || Instant::now() < ready {
                     std::task::Poll::Pending
                 } else {
                     std::task::Poll::Ready(())

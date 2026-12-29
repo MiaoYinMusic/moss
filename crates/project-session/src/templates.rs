@@ -10,14 +10,15 @@
 //! when somebody saved them. `template.rs` in the project model says what that is.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, PoisonError};
 
 use moss_media_files::Store;
 use moss_project_model::{
-    Editor, FileHash, FolderError, Person, PersonId, ProjectFolder, Snapshot, bring_back,
+    Editor, FileHash, FolderError, FolderLock, Person, PersonId, ProjectFolder, Snapshot,
+    bring_back,
 };
 
 use moss_project_model::file_name;
@@ -109,7 +110,7 @@ impl Template {
     }
 
     /// Nobody can open it as a project before this is dropped.
-    pub fn keep_closed(&self) -> Result<File, SessionError> {
+    pub fn keep_closed(&self) -> Result<FolderLock, SessionError> {
         ProjectFolder::keep_closed(&self.path).map_err(|error| self.explain(error))
     }
 

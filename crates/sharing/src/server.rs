@@ -154,7 +154,7 @@ impl Server {
         fs::create_dir_all(&folder)?;
         Self::start_in(
             folder,
-            || TcpListener::bind(address),
+            || bind(address),
             key,
             project.connections,
             |root| project.open(root, max, reserve),
@@ -222,8 +222,7 @@ impl Server {
     ) -> io::Result<Self> {
         let root = folder.as_ref().to_owned();
         let guard = File::create(root.join("server.lock"))?;
-        // A process that is just being started has the lock of a server that has stopped
-        // for a moment, until it runs its own program.
+        // Another process with a server for this folder may just be ending.
         let mut tries = 0;
         while guard.try_lock().is_err() {
             tries += 1;
@@ -250,9 +249,11 @@ impl Server {
         let thread = thread::Builder::new()
             .name("Moss server".into())
             .spawn(move || {
-                let _guard = guard;
                 accept(listener, &projects);
                 drop(projects);
+                // To close the file is not enough: a program that is just being started has
+                // copies of all open files, and with them the lock, until it runs.
+                let _ = guard.unlock();
             })?;
         Ok(Self {
             address,
@@ -363,6 +364,20 @@ impl Drop for Server {
         if let Some(thread) = self.thread.take() {
             thread.thread().unpark();
             let _ = thread.join();
+        }
+    }
+}
+
+/// A program that is just being started has copies of all open files, and with them the port of a
+/// server that has stopped, until it runs. Without its port, a server needs new invitations.
+fn bind(address: SocketAddr) -> io::Result<TcpListener> {
+    let until = Instant::now() + Duration::from_secs(1);
+    loop {
+        match TcpListener::bind(address) {
+            Err(e) if e.kind() == io::ErrorKind::AddrInUse && Instant::now() < until => {
+                thread::sleep(Duration::from_millis(10));
+            }
+            result => return result,
         }
     }
 }
@@ -2138,6 +2153,31 @@ mod tests {
         assert_eq!(start(), "folder acquired");
     }
 
+    /// It has copies of all open files, until it runs.
+    #[cfg(unix)]
+    #[test]
+    fn a_stopped_server_leaves_its_folder_while_a_program_starts() {
+        use std::os::unix::{net::UnixStream, process::CommandExt};
+        let temp = crate::tests::Temp::new();
+        let server = Server::start(&temp.0, 0).unwrap();
+        let (mut here, there) = UnixStream::pair().unwrap();
+        let mut program = std::process::Command::new("true");
+        // SAFETY: before the program runs, this only writes and reads a socket.
+        unsafe {
+            program.pre_exec(move || {
+                (&there).write_all(&[1])?;
+                (&there).read_exact(&mut [0])
+            });
+        }
+        let program = thread::spawn(move || program.status());
+        here.read_exact(&mut [0]).unwrap();
+        drop(server);
+        let again = Server::start(&temp.0, 0).map(drop);
+        here.write_all(&[1]).unwrap();
+        assert!(program.join().unwrap().unwrap().success());
+        again.unwrap();
+    }
+
     #[test]
     fn making_room_resumes_queued_edits_in_order_without_reconnecting() {
         use crate::{Client, Event, tests};
@@ -2347,6 +2387,8 @@ mod tests {
     #[test]
     fn what_arrives_together_waits_for_the_disk_once() {
         let root = std::env::temp_dir().join(format!("moss-batch-{}", std::process::id()));
+        // An earlier process with the same number may have left one behind.
+        let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();

@@ -40,7 +40,7 @@ What macOS asks in the name of Moss, such as for the microphone, stands in `scri
 
 A driven Moss speaks English, whatever the computer or its profile says, so that no story depends on them. `--language zh-Hans` starts it in one language, and `--language settings` in that of its profile.
 
-`MOSS_DRIVE_LANGUAGE=test scripts/test-all.sh stories` plays the [stories](../../../docs/en/development/ui-tests.md#texts-in-other-languages) with invisible marks around each text that was looked up. A story fails if marks reach an id, the song, a file or an agent. `unmarked.txt` beside its pictures lists what the window showed without marks. If one of these texts has a translation, the story fails, too, and `stderr.log` names it. With `long`, texts are 40% longer. Look at the pictures for words that are cut off.
+`MOSS_DRIVE_LANGUAGE=test scripts/test-all.sh stories` plays the [stories](../../../docs/en/development/ui-tests.md#texts-in-other-languages) with invisible marks around each text that was looked up. A story fails if marks reach an id, the song, a file or an agent. `unmarked.txt` beside its pictures lists what the window showed without marks. If one of these texts has a translation, the story fails, too, and `stderr.log` names it. A name of Moss’s own effects and instruments, such as Gain, does not fail it. With `long`, texts are 40% longer. Look at the pictures for words that are cut off.
 
 ## Add a language
 
@@ -132,7 +132,6 @@ Where Apple’s Logic Pro has a word, use it. These have been decided:
 | Thin Out | `精简` |
 | Undo X, Keep X, Take Back X | `撤销“X”`, `保留“X”`, `收回“X”` |
 | Hand Over, Take Over a plug-in | `移交`, `接手` |
-| alternative of a project | `备选` |
 | freeze, unfreeze | `冻结`, `解冻` |
 | join regions, flatten, pack, unpack | `接合`, `展平`, `打包`, `解开` |
 | alias, loop | `替身`, `循环` |

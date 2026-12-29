@@ -2013,6 +2013,8 @@ mod tests {
     #[test]
     fn suggests_the_first_gap_without_creating_a_project() {
         let folder = std::env::temp_dir().join(format!("moss-start-{}", std::process::id()));
+        // An earlier process with the same number may have left one behind.
+        let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir(&folder).unwrap();
         for n in [1, 2, 4] {
             std::fs::create_dir(folder.join(format!("Untitled {n}.moss"))).unwrap();

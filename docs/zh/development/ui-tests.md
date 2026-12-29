@@ -14,7 +14,7 @@ scripts/test-all.sh
 
 新加的 `*.py`、`*.txt` 文件会自动算进去，所以它要能单独跑通，不能依赖别人的插件。
 
-在 Linux 上会跳过 `scripts/linux-skips.txt` 里写的测试和故事，每一组都注明了原因。Moss 在 Linux 上补齐某个功能后，删掉对应的那一组，看看能不能通过。跳过的故事仍然可以点名试跑。
+在 Linux 上会跳过 `scripts/linux-skips.txt` 里写的测试和故事，每一组都注明了原因。Moss 在 Linux 上补齐某个功能后，删掉对应的那一组，看看能不能通过。跳过的故事仍然可以点名试跑。`menus` 只在 Linux 上跑。
 
 只跑故事用 `scripts/test-all.sh stories`。也可以点名跑几项，例如 `scripts/test-all.sh prints song`。名字写错了就返回 2。
 
@@ -51,7 +51,7 @@ scripts/ui-tests/run-one-window.sh target/a a.txt --demo
 
 脚本里的 Moss 从不打开麦克风。它有 8 个输入，录音录到的是静音，`microphone 440` 之后是 440 Hz 的正弦波，后一个输入总比前一个轻一点，`microphone 0` 恢复静音，`microphone off` 则完全没有信号，如同设备没有开。
 
-隐藏时不用声卡，Moss 按时钟离线渲染。电脑卡住一会儿以后，Moss 把缺的声音和麦克风信号一块一块按顺序补上，所以电脑慢也不会把一遍录音切成几段。设了 `MOSS_DRIVE_VISIBLE=1` 就用真实的声卡，这时卡顿可能打断录音。
+隐藏时不用声卡，Moss 离线渲染。歌曲、麦克风、脚本里的等待和画面共用一个时钟。电脑慢的时候，Moss 先丢画面，最多连丢三帧，再慢就整个窗口一起变慢：`wait 3.6` 仍然正好是歌里的 3.6 秒，一遍录音也不会被切成几段。等待某样东西出现的命令，时限按真实时间算。设了 `MOSS_DRIVE_VISIBLE=1` 就用真实的声卡，这时卡顿可能打断录音。
 
 隐藏时不创建插件窗口，`state` 里仍记为 `window open`。设了 `MOSS_TEST_HIDDEN_EDITOR=1` 时，音频单元会真的创建编辑器，但不显示在屏幕上。
 
@@ -61,10 +61,10 @@ scripts/ui-tests/run-one-window.sh target/a a.txt --demo
 MOSS_DRIVE_LANGUAGE=test scripts/test-all.sh stories
 ```
 
-两个启动器都会用这个 `--language` 启动 Moss。设为 `test` 时，故事照英文的写法跑，因为脚本看到的文字、ID、菜单和窗口标题都已去掉标记。隐藏的 Moss 退出时会做两件事：
+两个启动器都会用这个 `--language` 启动 Moss，只有 `languages` 和 `language-setting` 里的甲例外。设为 `test` 时，故事照英文的写法跑，因为脚本看到的文字、ID、菜单和窗口标题都已去掉标记。隐藏的 Moss 退出时会做两件事：
 
 - 标记进了必须保持英文的地方就算失败，包括 ID、文本框、项目、建议的新文件名、给智能体的回答，以及输出目录里的所有文件。`stderr.log` 写明每一处和它的文字。
-- 窗口里没有标记的文字都列在 `unmarked.txt` 里，有标记的句子里填进去的英文也算。文件、插件和人的名字本来就该在里面，其余的是代码里还没标记或还没有译文的。光有这份清单不算失败。但如果其中某段文字已经有译文，就是忘了查，这次运行就算失败，`stderr.log` 会指出是哪段文字。歌曲里的名字不算，轨道后来删掉了也不算；脚本自己输入的文字也不算。M、S 这样只有一个字母的标签不会列出来。
+- 窗口里没有标记的文字都列在 `unmarked.txt` 里，有标记的句子里填进去的英文也算。文件、插件和人的名字本来就该在里面，其余的是代码里还没标记或还没有译文的。光有这份清单不算失败。但如果其中某段文字已经有译文，就是忘了查，这次运行就算失败，`stderr.log` 会指出是哪段文字。Moss 自带效果器和乐器的名字（例如 Gain）也会列在那里，但不算失败。歌曲里的名字不算，轨道后来删掉了也不算；脚本自己输入的文字也不算。M、S 这样只有一个字母的标签不会列出来。
 
 设为 `long` 时，看截图里有没有文字被截断。这时不查别的。
 
@@ -102,9 +102,10 @@ quit
 
 UTF-8，每条命令以换行结束。跳过空行和以 `#` 开头的注释。写完一行即可等回复，再向**同一文件追加**。读到文件末尾会继续等。标准输出立即刷新，回复为 `ok 序号 原命令` 或 `failed 序号 原命令: 原因`，从 1 开始。`type` 的回复不重复文字，只写 `type [private]`。严格模式首次失败返回 1，否则继续。
 
-- `windows` 在同一行列出窗口，`window 2` 按列表编号选窗口，也可用标题片段或 `main`、`settings`、`start`。窗口还没出现时，`window` 最多等 15 秒。当前窗口关掉以后，例如从启动窗口打开了项目，会自动换到新的窗口，没有窗口时最多等 15 秒。
+- `windows` 在同一行列出窗口，`window 2` 按列表编号选窗口，也可用标题片段或 `main`、`settings`、`start`、`notes`。窗口还没出现时，`window` 最多等 15 秒。当前窗口关掉以后，例如从启动窗口打开了项目，会自动换到新的窗口，没有窗口时最多等 15 秒。
 - `choose 路径或按钮` 回答 macOS 的下一个文件面板或提问，写在触发它的命令之前或之后都行。脚本看不到这些面板。每个提问的文字都写在 `stderr.log` 里。
 - `menu File > New from Template > Rock` 选屏幕顶部菜单栏里的一行，脚本看不到那里。名字照菜单上的写。这一行是灰的时会失败。
+- `offer 0.2.7 notes.md` 打开提示新版本的窗口，更新说明取自脚本旁边的这个文件。
 - `size 1120,620` 改变窗口内容的大小。`full-screen` 进入或退出全屏，只能用在看得见的窗口。
 - `key cmd-t`、`keydown a`、`keyup a` 使用 GPUI 键名。先点文本框，`type 一段文字` 通过输入法接口一次插入。只有隐藏运行时才能用 `paste-file 文件` 粘贴文件内容，脚本和回复里都不会出现这些内容。
 - `drag-file 700,200 loop.wav` 把文件拖到某个位置上方停住，和从访达拖过来一样。`drop-file` 在那里松手，`exit-file` 把它拖出窗口。
@@ -113,7 +114,7 @@ UTF-8，每条命令以换行结束。跳过空行和以 `#` 开头的注释。�
 - `click`、`double`、`right`、`move`、`down`、`up` 后接目标。拖动用 `drag 起点 终点 [修饰键] [毫秒]`，默认 160 毫秒。滚动用 `scroll 目标 dx dy`，单位为逻辑像素。修饰键如 `cmd-shift`、`alt`、`ctrl`。
 - 目标可写窗口左上角起算的 `162,250`、`#play` 或 `"General"`（设置窗口）。后两种取中心，可加偏移，如 `#play+3,-2`。用 `text 文件` 查看已登记的控件、文字和左、上、宽、高。自绘时间线等未登记部分用坐标。Retina 截图像素需除以缩放倍数。在 Linux 上，项目窗口和启动窗口最上面 24 点是菜单。坐标从菜单下面算起，`text` 列出的也一样，所以测试脚本里的位置和 Mac 上相同。截图包含菜单，从截图量出的纵坐标要减 24。编号或文字还没出现时，Moss 每一帧再找一次，3 秒后还没有才算失败。
 - `wait 0.5` 等半秒。`wait-for` 和 `wait-gone` 等控件出现或消失，后面写 `"文字"`、`#编号` 或 `#编号 "文字"`，再写最多等几秒，默认 5 秒。文字只要是控件文字的一部分。写 `0` 就只看一次。`wait-state "文字" [秒]` 等 `state` 的输出里有这段文字，默认 15 秒。`wait-state 3 "文字"` 等它至少出现三次，`wait-state 0 "文字"` 等它完全消失。`wait-recorded` 等录音、收尾和恢复工作结束，最多等 15 秒。还要单独检查录下的片段有没有出现在项目里。`wait-idle` 等按键处理完且连续两帧窗口和控件一致，最多 5 秒。后台任务另行检查。
-- `shot 文件.png` 带鼠标箭头。`state 文件` 按固定格式逐行写出当前项目：前半部分是项目名、速度和拍号、调号、和弦、速度点、标记、段落、轨道（最后是总线和主输出）、去向、发送、自动化曲线、插件和自带效果器的旋钮、片段、音符、弯音和踏板等控制器，`transport` 那行起是这台电脑自己的状态，包括不是 Read 的自动化模式（`mode`）、选中的东西、声卡、共享状态（仅在 `MOSS_DRIVE_INCLUDE_INVITE=1` 时包含邀请，双窗口脚本读完即移除）、通话（`call` 和 `caller`）、在线的人、正在做的事、最近的提示，以及窗口的大小和位置（`window`，大小和 `size` 用的一样）。
+- `shot 文件.png` 带鼠标箭头。`state 文件` 按固定格式逐行写出当前项目：前半部分是项目名、速度和拍号、调号、和弦、速度点、标记、段落、轨道（最后是总线和主输出）、去向、发送、自动化曲线、插件和自带效果器的旋钮、片段、音符、弯音和踏板等控制器，`transport` 那行起是这台电脑自己的状态，包括不是 Read 的自动化模式（`mode`）、选中的东西、声卡、共享状态（仅在 `MOSS_DRIVE_INCLUDE_INVITE=1` 时包含邀请，双窗口脚本读完即移除）、通话（`call` 和 `caller`）、在线的人、正在做的事（插件列表还没列完时有一行 `looking for plug-ins`）、最近的提示，以及窗口的大小和位置（`window`，大小和 `size` 用的一样）。
 
   两个人打开同一个项目时，前半部分只有以 `here` 标出的内容可以不同。
 - `clock 文件` 写入本机单调时钟纳秒、播放头位置（tick）和播放状态。`quit` 直接退出。要看退出前的提问，用 `key cmd-q`。
@@ -127,9 +128,9 @@ UTF-8，每条命令以换行结束。跳过空行和以 `#` 开头的注释。�
 scripts/ui-tests/run-two-windows.sh target/mix scripts/ui-tests/mixing.py
 ```
 
-脚本编译发布版，再启动两个隐藏、静音的 Moss。跑 `regions.py` 时还会编译测试程序 `track_renders`。如果已用 `MOSS_REGION_OWNER` 指定它的路径，就省去这一步。除 `server.py` 自己安排连接外，甲（`anna`）把空的演示项目另存后共享，乙（`ben`）在本机加入。每次运行都会在输出目录中新建一个文件夹，路径印在第一行。里面的 `anna/` 和 `ben/` 各有自己的设置、命令、日志、截图和并轨文件。脚本结束或出错时两个进程都会退出。
+脚本编译发布版，再启动两个隐藏、静音的 Moss，第一个有了窗口才启动第二个。跑 `regions.py` 时还会编译测试程序 `track_renders`。如果已用 `MOSS_REGION_OWNER` 指定它的路径，就省去这一步。除 `server.py` 自己安排连接外，甲（`anna`）把空的演示项目另存后共享，乙（`ben`）在本机加入。每次运行都会在输出目录中新建一个文件夹，路径印在第一行。里面的 `anna/` 和 `ben/` 各有自己的设置、命令、日志、截图和并轨文件。脚本结束或出错时两个进程都会退出。
 
-自己写故事时，用 `anna.do("key x")` 操作窗口，`ben.state()` 读本机状态，`together(左边的命令, 右边的命令)` 同时操作。每步用 `agree()` 等两边项目一致，忽略 `here` 和从 `transport` 开始的本机状态（包括 `solo`），45 秒后仍不一致就列出差异。如果一个窗口 45 秒没有回应命令，在 Mac 上脚本会印出它的每个线程当时在做什么。
+自己写故事时，用 `anna.do("key x")` 操作窗口，`ben.state()` 读本机状态，`together(左边的命令, 右边的命令)` 同时操作。每步用 `agree()` 等两边项目一致，忽略 `here` 和从 `transport` 开始的本机状态（包括 `solo`），45 秒后仍不一致就列出差异。`player.plugins()` 等插件列表列完，因为 macOS 有时要将近一分钟才报出有哪些音频单元。如果一个窗口 45 秒没有回应命令，在 Mac 上脚本会试着印出它的每个线程当时在做什么。如果 `player.until(文字)` 或 `player.whole(文件名)` 没有等到，脚本会印出这个窗口的本机状态。
 
 `expect(文字)` 还会检查两边的项目都含有这段文字。导入或录音后用 `player.files(2)` 等状态里至少有两条 `file` 记录且所有这些文件都已传到这台电脑，用 `player.sounds()` 等所有片段都按现在的样子发声。
 
@@ -261,12 +262,16 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `automation-bend` | 用小圆点和 ⌃⇧ 拖弯一段渐强和一段渐弱。在弯的线上加点、移动点，拷贝一条弯的线，再把一条变直。点和弯度由脚本自己核对。比较矮的和高的轨道 | dots.png、bending.png、bent.png、cut.png、copied.png、low.png、high.png |
 | `automation-regions` | 拖动、粘贴、重复一个下面有音量曲线的片段。回答提问，记住回答，再移到没有这个发送的轨道。带走的点和片段的位置由脚本自己核对 | question.png、moved.png、pasted.png、remember.png、repeated.png、menu.png、left-behind.png、settings.png |
 | `autopunch` | 用假的麦克风在一段音里自动插入，没到范围就停，从范围后面开始，录按住的键，把范围之前弹的也留下来，再重新打开这首歌。punched.wav 里只有第 2 到 6 秒是新的音 | strip.png、inside.png、punched.png、nothing.png、refused.png、notes.png、captured.png、reopened.png |
+| `capture-midi` | 不录音弹几个音，再用 ⇧R 留下来，绕着循环时留成几个分段。没有人弹过时，有一条提示说明 | nothing.png、playing.png、menu.png、takes.png |
 | `chain` | 导入合成底鼓和贝斯，比较“没有输出”、侧链压缩、独奏和 Gate 的并轨 | menu.png、compressor.png、solo.png、gate.png |
 | `chords` | 共同写和弦，移动段落后核对位置 | chords.png |
+| `drag-preview` | 拖进来的文件在松手之前只改变预览，按住 ⌃⇧ 时也一样 | anna/preview.png、exited.png、dropped.png |
 | `everything` | 只用自带乐器编曲、校音、选分段、混音和导出，对比宽窄窗口 | arp-1440.png、pitch-1120.png、comp-1120.png、mixer-1440.png、export-1120.png |
 | `export` | 比较分轨文件，并轨中继续编辑，并轨前后声音相同 | dialog.png、bounced.png |
+| `favorites` | 乙给一个插件加星标，把另一个放进新的分组。甲都看不到，歌曲也不变。乙重新启动后两样都在，设置里也有 | ben/star.png、menu.png、group.png、search.png、settings.png、groups.png、favorites.png |
 | `flexpitch` | 合成单声部旋律，同时改音高和增益，撤销、六个把手、移动、修剪、拆分接合、校音、转 MIDI 和整段移调，逐采样比较 | 两边的 editor.png 看选中音和把手，anna/menu.png 看右键菜单，anna/tracks.png 看拉高的轨道和片段检查器 |
 | `freeze` | 从菜单冻结轨道，拖动被拒绝，在提示里解冻，移动片段，撤销后重新冻结 | frozen.png、menu.png、refused.png、plug-in.png、moved.png、changed.png、again.png |
+| `gain` | 拖片段的增益线：两个片段一起、微调、按 Esc、超过满刻度、循环里，以及矮的和高的轨道 | hover.png、holding.png、together.png、fine.png、pointer.png、loud.png、loop.png、low.png、tall.png |
 | `groups` | 甲连选、建组、改名，在乙拖推子时加成员。核对片段联选和 ⇧G，再逐采样比较合成测试音 | settings.png、membership.png、drag.png、suspended.png |
 | `instruments` | 甲导入 MIDI，打开三件乐器，拖片段到轨道头。乙改滤音器、加音符。shared.wav 非静音且逐采样相等 | anna/Synth.png、anna/Drums.png、anna/Sampler.png、ben/notes.png |
 | `join` | 录几遍，拼合成，展平后接合，再用展平并合并。每次都得到一个用新文件的片段 Vocals，撤销后各段恢复。项目音频里新文件显示为已使用，原来的录音归入“未使用”，撤销后两者互换。最后循环这个片段，再从右键菜单把每一遍接成一个 | menu.png、flat.png、joined.png、merged.png、files.png、unused.png、files-small.png、undone.png、looped.png、loops-joined.png |
@@ -274,6 +279,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `languages` | 甲的窗口是中文，乙的是英文。两人轮流编辑、撤销和重做，也在断开时各自编辑。两边的项目完全相同，历史各用各的语言，甲的撤销被拒时用中文说明原因 | 两人的 history.png |
 | `loops` | 拖片段边缘循环，搭档连续粘贴 | handle.png、looped.png、pasted.png |
 | `menus` | 在 Linux 上按 F10 打开窗口里的菜单，走到“文件”和“编辑”，再关上。之后空格仍能播放和停止歌曲 | closed.png、file.png、edit.png |
+| `midi-takes` | 绕着循环录音符，展开分段，改选另一个，打开它的音符，再撤销 | menu.png、second-pass.png、open.png、take-menu.png、editor.png |
 | `midifx` | 甲插琶音器并选预置，乙改速度、加音符。从和弦中间播放查 middle.txt，逐采样比较并轨。写回后检查十六个音的时间、长度、键号、力度，比较 shared.wav 和 written.wav，再撤销 | anna/Arpeggiator.png、Chord.png、mixer.png、chain.png、inspector.png、ben/notes.png |
 | `mixing` | 总线、发送、效果、独奏和自动化曲线 | eq.png、reverb.png、solo.png、curve.png |
 | `monitor` | 模拟输入，核对轨道头、通道条和设置里的监听 | header.png、strip.png、settings.png |

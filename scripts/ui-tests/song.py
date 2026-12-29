@@ -107,7 +107,7 @@ assert bytes.fromhex("00 B0407F 00 903C64 8360 E00050 8360 803C00 00 E00040 00 9
 print("3  Anna gives the lead a synthesizer that Ben does not have")
 # At 1600 x 988 the tracks begin at 158 and are 84 high. Lead is the ninth.
 LEAD, VOCALS = "300,872", "300,704"
-# The list can still be filling.
+anna.plugins()
 anna.do("click " + LEAD, "key enter", 'click "Instrument"',
         "type " + INSTRUMENT, f'wait-for #plugin-choice "{INSTRUMENT}" 30', "key enter")
 slot = f'slot "{INSTRUMENT}" of "Demo"'

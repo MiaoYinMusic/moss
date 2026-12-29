@@ -169,6 +169,43 @@ fn what_is_shared_is_rendered_after_a_rest() {
     assert_eq!(stage.versions(source), count, "once is enough");
 }
 
+/// The first time that a song is shared, all of it has to be rendered. Only the first region
+/// waits until nobody has changed anything for a second.
+#[test]
+fn one_region_after_the_other_is_rendered_without_a_pause() {
+    let mut anna = Rig::new("Anna");
+    let (track, _) = anna.add_instrument("Organ");
+    for region in 0..9 {
+        let added = anna.edit(|editor| editor.add_midi_clip(track, region * BAR, BAR, ""));
+        let source = anna.project().clip(added.unwrap()).unwrap().source;
+        let note = NewNote {
+            hold: Default::default(),
+            start: 0,
+            length: TICKS_PER_QUARTER,
+            key: 50 + region as u8,
+            velocity: 100,
+        };
+        (anna.edit(|editor| editor.add_notes(source, &[note]))).unwrap();
+    }
+    anna.share().unwrap();
+    let rendered = |session: &Session| {
+        let project = session.project();
+        let versions = project.clips().map(|c| project.versions_of(c.source));
+        versions.map(Iterator::count).sum::<usize>()
+    };
+    anna.until("the first one is rendered", |s| rendered(s) > 0);
+    assert!(rendered(&anna) < 9);
+    anna.until("all are rendered", |s| {
+        let count = rendered(s);
+        // Whoever waits between two of them, does nothing in at least one tick.
+        assert!(
+            count == 9 || s.sounds.renders.is_rendering(),
+            "a pause after {count}"
+        );
+        count == 9
+    });
+}
+
 #[test]
 fn the_newest_edit_is_rendered_first() {
     let mut stage = Stage::new();
@@ -1407,6 +1444,25 @@ fn a_copy_that_hangs_or_never_rests_does_not_keep_a_new_build_out() {
     assert_eq!(stage.rig.prepare_plugin_build(&[id], true), Ok(1));
     let (crashes, ..) = stage.rig.plugin_stats(id, ([2; 16], 2));
     assert_eq!(crashes, ["It did not respond."]);
+}
+
+#[test]
+fn closing_waits_for_plugins_that_get_on_and_not_for_ever() {
+    // How long it waits, in tenths of a second, if so much is missing after each of them.
+    let waits = |left: fn(usize) -> [usize; 3]| {
+        let start = Instant::now();
+        let at = |tenth: usize| start + Duration::from_millis(100 * tenth as u64);
+        let mut patience = Patience::new(left(0), start);
+        (1..1000).find(|&tenth| !patience.lasts(left(tenth), at(tenth)))
+    };
+    assert_eq!(waits(|_| [0, 1, 3]), Some(20), "it hangs");
+    assert_eq!(waits(|t| [0, 0, 2 + t % 2]), Some(20), "it is restless");
+    assert_eq!(
+        waits(|t| [1 - t.min(15) / 15, 0, 3]),
+        Some(35),
+        "one answer"
+    );
+    assert_eq!(waits(|t| [100 - t / 10, 0, 3]), Some(100), "many answers");
 }
 
 // ---- Linux and Windows, without decoder or plug-ins --------------------------------------------

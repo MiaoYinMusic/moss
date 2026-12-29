@@ -376,6 +376,8 @@ mod tests {
     fn finds_bundles_in_nested_folders() {
         let dir = TempDir(env::temp_dir().join(format!("moss-host-{}", process::id())));
         let root = &dir.0;
+        // An earlier process with the same number may have left one behind.
+        let _ = fs::remove_dir_all(root);
         for folder in [
             "beta.vst3/Contents/inner.vst3",
             "Vendor/Deep/Alpha.VST3",
