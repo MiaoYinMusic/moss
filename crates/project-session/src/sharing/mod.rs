@@ -428,7 +428,6 @@ impl Sharing {
     /// arrived into `core.store`. Both can be in there when this returns. In the
     /// room, the transport follows.
     pub fn receive(&mut self, core: &mut Core) {
-        self.move_on(core);
         self.new_listing(core);
         self.follow_route(core);
         if self.retry_at.is_some_and(|at| Instant::now() >= at) {
@@ -449,6 +448,7 @@ impl Sharing {
             _ => Vec::new(),
         };
         self.hear(core, events);
+        self.move_on(core);
         self.set_clock(core);
         self.files.collect(core);
         if !core.transport.recording {
@@ -949,7 +949,8 @@ impl Sharing {
     /// everybody with the server's link can see it. `without` is how many files may be
     /// missing.
     ///
-    /// It goes as soon as everything that the others have sent is here. Until the server has
+    /// It goes as soon as everything that the others have sent is here, and after a start of the
+    /// server here, not before they have had the time to come back. Until the new server has
     /// taken it, nothing changes: if that fails, the project is shared on this Mac as before,
     /// and [`SharingState::not_moved`] says why.
     pub fn move_to_server(
@@ -994,7 +995,8 @@ impl Sharing {
         Ok(())
     }
 
-    /// Between two ticks, when the edits that cross those of others are settled.
+    /// Knows who is there now, also after this window has stood still. With edits that have come
+    /// in this tick, it looks again when they are settled.
     fn move_on(&mut self, core: &mut Core) {
         let (Some(invite), Some(it)) = (&self.invite, &mut self.moving) else {
             return;

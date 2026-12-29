@@ -1383,8 +1383,8 @@ fn a_project_does_not_move_before_crossed_edits_are_sorted_out() {
                 });
                 assert_eq!(order(&anna), ["Chorus", "Intro", "Verse"]);
             }
-            // What his Moss takes back later stays with him, so it is of no use to wait. At the
-            // very end, any edit of somebody else could keep the project here.
+            // What his Moss takes back later stays with him, so it is of no use to wait until it
+            // is late.
             Ben::Leaves => {
                 ben.close();
                 anna.sharing.moving.as_mut().unwrap().until += 2 * crate::support::LIMIT;
@@ -1519,7 +1519,6 @@ fn a_project_that_is_not_shared_any_more_does_not_come_back_to_this_mac() {
 
 /// Behind the dialog of a plug-in, for example.
 #[test]
-#[ignore = "fails until the next commit"]
 fn a_window_that_has_stood_still_hears_who_is_back_before_the_project_moves() {
     if !moss_sharing::test_relay::available() {
         return;
