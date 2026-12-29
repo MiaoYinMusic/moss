@@ -164,7 +164,7 @@ scripts/ui-tests/run-two-windows.sh target/instruments/pair scripts/ui-tests/ins
 
 状态里 `slot` 的所有者是 `everybody`，`zone` 后面是文件散列、根音、帧区间和倒转开关。`here sample Ready` 表示这台电脑已经拿到文件。
 
-- `#instrument-slot` 打开面板，`#instrument-presets` 弹出预置，`#preset-0` 是第一项。
+- `#instrument-slot` 打开面板，`#instrument-presets` 弹出预置，`#preset-0` 是第一项。放不下时 `#preset-list` 可以滚动，例如 Sampler 的预置。
 - `#pad-38` 选小军鼓并试听。拖 `#knob-2001` 改截频。
 - `#zone-0` 选第一个区域，`#sample-0` 到 `#sample-4` 依次为开头、结尾、循环开头、循环结尾和交叉渐变长度。后三项要先点 `#sampler-Loop`。上下拖 `#zone-field-0` 到 `#zone-field-8` 调整区域下方从左到右的各项。
 

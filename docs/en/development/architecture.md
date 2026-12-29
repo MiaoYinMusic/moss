@@ -39,7 +39,7 @@ app ──► actions ──► project-session ──► project-model
 | `media-files` | Stores recordings in the project, supplies waveform data and exchanges audio and MIDI files with other software. | Other crates |
 | `time-stretch` | Matches recordings to the project tempo and adjusts the pitch of individual notes. | Other crates |
 | `audio-engine` | Mixes tracks for playback, receives recording input and renders offline. | UI, specific plug-in formats |
-| `sound-kit` | Defines parameters and tracks manual edits. Synth and Sampler share the voice envelopes and filter. The UI kit uses the envelope curve to draw each stage. | GPUI, other Moss crates |
+| `sound-kit` | Defines parameters and tracks manual edits. Holds the voice envelopes and filter of the Synth. The UI kit uses the envelope curve to draw each stage. | GPUI, other Moss crates |
 | `ui-kit` | Shares buttons, menus, text fields, parameter controls and envelope views. Uses the tables and curves from sound-kit. | Moss crates except sound-kit |
 | `instruments` | Plays MIDI notes with the built-in synth, drum machine and sampler. | UI |
 | `effects` | Shapes tone, dynamics, space and loudness with built-in effects. | UI, project |
@@ -183,7 +183,7 @@ Asynchronous file imports, sample slicing and plug-in state saves retain the ini
 
 If `ActionRunner::perform` returns `NotYet`, retry the original request after Session advances. On `Done`, `done` contains individual results. Only actual edits get an undo ID (`step`).
 
-Send each bounce, import, sample file import, slice to Sampler, normalization, export or measurement on its own. The same goes for `flatten_takes` with `merge:true` and for `join_regions` when it needs a new recording. Joins have their own queue. `Session::join_progress` reports progress and `take_finished_job` returns the same result type as a bounce.
+Send each bounce, import, sample file import, slice to Sampler, search in samples, normalization, export or measurement on its own. The same goes for `flatten_takes` with `merge:true` and for `join_regions` when it needs a new recording. Joins have their own queue. `Session::join_progress` reports progress and `take_finished_job` returns the same result type as a bounce.
 
 Once you have a `job`, poll `ActionRunner::job` after `Session::tick` and before the window calls `take_finished`. `SharedRunnerState::collect` continues collecting results when no connection polls. Use `ActionRunner::cancel` to cancel.
 

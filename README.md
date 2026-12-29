@@ -276,7 +276,7 @@ Moss is written in Rust with GPUI. Each plug-in instance runs in its own process
 | `moss-time-stretch` | Time stretching without changing pitch, flex markers, transient detection, pitch analysis and tuning |
 | `moss-effects` | The built-in EQ, compressor, gate, reverb, delay, limiter and gain |
 | `moss-instruments` | The built-in Synth, Drums and Sampler |
-| `moss-sound-kit` | Parameters that built-in instruments and effects share, and the envelopes and filter of Synth and Sampler |
+| `moss-sound-kit` | Parameters that built-in instruments and effects share, and the envelopes and filter of the Synth |
 | `moss-ui-kit` | Controls, icons and drawing tools of the window, and its languages |
 | `moss-actions` | Agent actions that use the same editing operations as the UI |
 | `moss-sharing` | Server and client for project edits, files, presence, shared playback and calls |
