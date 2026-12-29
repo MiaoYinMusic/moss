@@ -66,6 +66,11 @@ msgstr "48 kHz，立体声。电平保持不变，并保留结束位置之后的
 msgid "8 Bars"
 msgstr "8 小节"
 
+# The time of Attack stands behind it. English has only room for the letter.
+msgctxt "attack"
+msgid "A"
+msgstr "起音"
+
 msgid "A change of somebody else is damaged, so this copy gets nothing more from the others. Whoever has the complete project can choose Save As, and share the new copy."
 msgstr "其他人的一项更改已损坏，所以这个副本不会再收到其他人的内容。请让有完整项目的人选取“保存为…”，然后共享新的副本。"
 

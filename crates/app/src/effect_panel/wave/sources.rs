@@ -22,10 +22,12 @@ impl Panel {
             let text = words::text("", name);
             let first = first_id(source);
             let is_synced = source >= ENVELOPES && params.value(first + 2) != 0.;
-            // Attack, or how fast it is.
-            let speed = match source < ENVELOPES {
-                true => format!("A {}", said(params, first)),
-                false => said(params, first + if is_synced { 3 } else { 1 }),
+            // Attack, or how fast it is. A whole word for the A has no room beside “Amp”.
+            let attack = t!("A" as attack);
+            let speed = match source {
+                0 if attack.len() > 1 => said(params, first),
+                0..ENVELOPES => format!("{attack} {}", said(params, first)),
+                _ => said(params, first + if is_synced { 3 } else { 1 }),
             };
             let lit = self.wave.source() == Some(source);
             let face = div()
