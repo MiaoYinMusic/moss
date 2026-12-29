@@ -8,7 +8,9 @@
 
 use std::time::{Duration, Instant};
 
-use moss_project_model::{MAX_TIME, PersonId, Project, TICKS_PER_QUARTER, TempoMap, Ticks};
+use moss_project_model::{
+    ChangeId, MAX_TIME, PersonId, Project, TICKS_PER_QUARTER, TempoMap, Ticks,
+};
 use moss_sharing::{Client, PlaybackCommand as Command};
 
 use crate::SAMPLE_RATE;
@@ -67,6 +69,9 @@ pub(super) struct SharedPlayback {
     tempo_of_others: Option<TempoMap>,
     playing_tempo: Option<TempoMap>,
     needs_anchor: bool,
+    /// The others do not have the tempo of this computer yet, because this edit still waits for
+    /// the disk here.
+    pub waits_for: Option<ChangeId>,
 }
 
 struct Pending {
@@ -237,6 +242,7 @@ impl SharedPlayback {
             self.own_cycle = Some((core.transport.cycle, core.transport.cycle_is_on));
         }
         if let Some(client) = client
+            && self.waits_for.is_none()
             && !(has_tempo && has_cycle)
         {
             self.go_on(core, client);
@@ -404,6 +410,11 @@ impl SharedPlayback {
             } else {
                 core.play_from(tick);
             }
+            return;
+        }
+        if self.waits_for.is_some() {
+            // The room goes on in the old tempo. It comes here when the others have the new one.
+            self.wrong_since = None;
             return;
         }
         let error = ahead(

@@ -1493,6 +1493,22 @@ impl Sharing {
         self.room.seek(core, client, tick)
     }
 
+    /// Call it in each tick, when the edits that go to the others now are out of the editor.
+    /// `is_new` says that the tempo may be another one. The room hears of it only together with
+    /// the edit: if the others counted on with the old one, one of them would take the lead.
+    pub fn look_at_time(&mut self, core: &mut Core, is_new: bool) {
+        let held = core.editor.outgoing();
+        let waits_for = &mut self.room.waits_for;
+        if is_new {
+            *waits_for = held.last().map(|edit| edit.id);
+        } else if waits_for.is_none_or(|edit| held.iter().any(|it| it.id == edit)) {
+            return;
+        } else {
+            *waits_for = None;
+        }
+        self.song_changed(core);
+    }
+
     /// The tempo or the cycle are different, so that the position in the room is
     /// computed differently from now on.
     pub fn song_changed(&mut self, core: &mut Core) {

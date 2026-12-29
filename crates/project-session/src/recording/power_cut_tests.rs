@@ -1299,6 +1299,43 @@ fn a_disk_that_is_well_again_is_soon_asked_for_edits() {
     }
 }
 
+/// Everybody counts the beats with the tempo of the song. If the room had the new one before
+/// the song of the others, one of them would take the lead with the old one, and whoever has
+/// changed it would jump back.
+#[test]
+fn a_new_tempo_waits_for_the_disk_without_a_jump() {
+    let mut player = Player::new(What::Notes, How::Straight);
+    let (_server, mut carla) = share(&mut player);
+    player.rig.follow(true);
+    carla.follow(true);
+    let both = [&mut player.rig, &mut carla];
+    crate::support::until(both, "both are there", |rigs| {
+        rigs.iter().all(|rig| rig.follow_state().is_following)
+    });
+    player.rig.play_from(0);
+    let both = [&mut player.rig, &mut carla];
+    crate::support::until(both, "both play", |rigs| {
+        rigs.iter().all(|rig| rig.playhead() > BEAT as f64)
+    });
+    let bpm = moss_project_model::Bpm::new(200.0).unwrap();
+    player.rig.edit(|e| e.set_bpm(bpm)).unwrap();
+    let me = player.rig.editor().me();
+    let mut last = 0.0;
+    let mut steps_together = 0;
+    let both = [&mut player.rig, &mut carla];
+    crate::support::until(both, "they are together again", |[here, there]| {
+        assert!(here.playhead() >= last, "{} {last}", here.playhead());
+        last = here.playhead();
+        assert_eq!(here.follow_state().leader, Some(me));
+        let is_near = (here.playhead() - there.playhead()).abs() < BEAT as f64 / 4.0;
+        steps_together = match is_near && there.project().bpm() == bpm {
+            true => steps_together + 1,
+            false => 0,
+        };
+        steps_together > 100
+    });
+}
+
 /// A message about an edit must not hide the one about a take.
 #[test]
 fn a_disk_that_has_refused_an_edit_still_says_so_of_a_take() {

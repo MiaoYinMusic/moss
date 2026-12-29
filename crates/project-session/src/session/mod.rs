@@ -1759,15 +1759,13 @@ impl Session {
         self.unseen = core.editor.take_dirty();
         add(&mut dirty, &self.unseen);
 
-        if dirty.time {
-            self.sharing.song_changed(core);
-        }
         let is_shared = self.sharing.is_shared();
         self.recording.look_at_copies(core, is_shared);
         let changes = match self.recording.held_back(core) {
             Some(edit) => core.editor.take_outgoing_before(edit),
             None => core.editor.take_outgoing(),
         };
+        self.sharing.look_at_time(core, dirty.time);
         let missing = self.sounds.missing();
         self.sharing.show_recording(self.recording.main_tracks());
         self.sharing.send(core, changes, &missing);
