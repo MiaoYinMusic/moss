@@ -2902,11 +2902,17 @@ fn a_region_whose_file_is_not_here_says_so(cx: &mut TestAppContext) {
                 )
             })
             .unwrap();
-        let mark = w.sound_mark(w.project().clip(id).unwrap());
-        assert_eq!(
-            mark,
-            Some(crate::project_window::workspace::SoundMark::Waiting)
-        );
+        let clip = w.project().clip(id).unwrap();
+        let label = w.sound_mark(clip).unwrap().label();
+        let hint = w.sound_hint(clip).unwrap();
+        // Linux and Windows can read none, so nobody should wait there.
+        let says = match cfg!(target_os = "macos") {
+            true => ("Waiting for sound · ", "It arrives by itself."),
+            false => ("Can't be read yet · ", "yet."),
+        };
+        assert_eq!(label, says.0);
+        assert!(hint.ends_with(says.1), "{hint}");
+        assert_eq!(hint.contains("can't be read"), !cfg!(target_os = "macos"));
         assert!(w.peaks(file).is_none());
     });
 }

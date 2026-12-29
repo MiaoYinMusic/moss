@@ -113,6 +113,8 @@ struct Entry {
 pub enum SoundMark {
     /// Nothing is heard until its file is here.
     Waiting,
+    /// Nothing is heard, for this reason. Its file may be here.
+    Unsupported(&'static str),
     /// The sound from before the last changes plays.
     Older,
     /// Effects of somebody else are not in it yet.
@@ -120,10 +122,17 @@ pub enum SoundMark {
 }
 
 impl SoundMark {
+    /// Where Moss reads no audio files, no waiting helps.
+    const SILENT: Self = match moss_media_files::CANNOT_READ {
+        Some(reason) => Self::Unsupported(reason),
+        None => Self::Waiting,
+    };
+
     /// In front of the name of the region.
     pub fn label(self) -> &'static str {
         match self {
             Self::Waiting => t!("Waiting for sound · "),
+            Self::Unsupported(_) => t!("Can't be read yet · "),
             Self::Older => t!("Older sound · "),
             Self::WithoutEffects => t!("Without effects · "),
         }
@@ -1093,12 +1102,12 @@ impl Workspace {
         match sound? {
             RegionSound::UpToDate | RegionSound::Pinned => None,
             RegionSound::Older => Some(SoundMark::Older),
-            RegionSound::Loading => Some(SoundMark::Waiting),
+            RegionSound::Loading => Some(SoundMark::SILENT),
             // My own track without an instrument is silent, as in Logic.
             RegionSound::NoSound => self
                 .locked
                 .contains_key(&clip.source)
-                .then_some(SoundMark::Waiting),
+                .then_some(SoundMark::SILENT),
             RegionSound::WithoutEffects => Some(SoundMark::WithoutEffects),
         }
     }
@@ -1110,6 +1119,7 @@ impl Workspace {
                 "Its sound file is not on this {computer} yet. It arrives by itself.",
                 computer = computer!()
             ),
+            SoundMark::Unsupported(reason) => moss_ui_kit::words::text("", reason).to_owned(),
             SoundMark::Older => {
                 t!("You hear it as it was before the last changes. The new sound follows.")
                     .to_owned()
