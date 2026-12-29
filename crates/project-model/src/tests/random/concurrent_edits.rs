@@ -7,10 +7,12 @@ mod places;
 
 use std::collections::BTreeSet;
 
+use super::super::conflicts::{heard, regions};
 use super::super::project_folder::Scratch;
 use super::*;
 use crate::change::Write;
 use crate::project::value::Birth;
+use crate::project_folder::{Logged, read_log};
 use crate::{
     ChangeId, ChangeKind, Chord, ChordId, ChordKind, Clip, EditConflict, Extension, Field,
     KeySignature, Outcome, SongSectionId, Value,
@@ -441,8 +443,8 @@ impl Partners {
         }
     }
 
-    /// Until everybody has everything and has nothing more to say.
-    fn everybody(&mut self) {
+    /// Whoever still records gets everything and stops.
+    fn stop_recording(&mut self) {
         for who in 0..self.editors.len() {
             if self.is_recording(who) {
                 self.connect(who, true);
@@ -450,6 +452,11 @@ impl Partners {
                 self.records.as_mut().unwrap()[who] = false;
             }
         }
+    }
+
+    /// Until everybody has everything and has nothing more to say.
+    fn everybody(&mut self) {
+        self.stop_recording();
         let mut quiet = 0;
         for round in 0.. {
             let before = self.server.len();
@@ -554,6 +561,11 @@ impl Partners {
     }
 
     fn work(&mut self) {
+        self.work_apart();
+        self.everybody();
+    }
+
+    fn work_apart(&mut self) {
         for _ in 0..10 {
             let who = self.below(self.editors.len());
             if self.below(6) == 0 {
@@ -566,7 +578,6 @@ impl Partners {
                 self.connect(who, false);
             }
         }
-        self.everybody();
     }
 
     /// Where and how long every note plays for one of them.
@@ -980,6 +991,105 @@ fn check_closing(name: &str, song: fn(u64) -> Partners, seeds: std::ops::Range<u
         };
         assert!(run(true) == run(false), "{name} {seed}");
     }
+}
+
+/// Moss stops at any moment while one of them gets what the others have done, and looks at it.
+/// After that they hear the same as if the rest had only come a moment later.
+#[test]
+fn cut_logs_end_with_the_same_song() {
+    let songs: [(_, fn(u64) -> Partners); 3] = [
+        ("plain", Partners::new),
+        ("harmony", Partners::with_harmony),
+        ("record", Partners::who_record),
+    ];
+    let seeds = seeds(25);
+    let mut settled = 0;
+    for (name, song) in songs {
+        for seed in seeds.clone() {
+            settled += usize::from(check_cuts(name, song(seed), seed));
+        }
+    }
+    // Otherwise this would show nothing.
+    let count = 3 * seeds.count();
+    assert!(count < 50 || settled * 5 > count, "{settled} of {count}");
+}
+
+/// Returns whether anything had to be settled where the log was cut.
+fn check_cuts(name: &str, partners: Partners, seed: u64) -> bool {
+    let scratch = Scratch::new(&format!("cuts-{name}-{seed}"));
+    let mut partners = partners.on_disk(&scratch);
+    let mut rng = SplitMix64(seed);
+    partners.work();
+    partners.work_apart();
+    partners.stop_recording();
+    let count = partners.editors.len();
+    let who = rng.below(count as u64) as usize;
+    let others = (0..count).filter(|other| *other != who);
+    others.for_each(|other| partners.connect(other, true));
+
+    let log = |who: usize| scratch.0.join(format!("{who}.moss/changes.log"));
+    let read = |who: usize| std::fs::read(log(who)).unwrap();
+    let sent = partners.editors[who].take_outgoing();
+    partners.server.extend(sent);
+    let server = partners.server.clone();
+    let start = read(who).len();
+    let e = &mut partners.editors[who];
+    let missing = || (1..).zip(server.iter().cloned());
+    e.receive(missing().skip(e.seen() as usize)).unwrap();
+    e.settle_crossings().unwrap();
+    let made = e.take_outgoing();
+    let logs: Vec<_> = (0..count).map(read).collect();
+    let end = logs[who].len();
+
+    // Everybody starts again, one of them with so much of the log. `comes` is how many changes
+    // of the others arrive before the first look, and `sent` is what the server has got since.
+    let mut hear = |left: usize, comes: usize, sent: &[Change]| {
+        partners.server = [&server[..], sent].concat();
+        for (i, whole) in logs.iter().enumerate() {
+            partners.editors[i] = editor(i);
+            let (left, comes) = match i == who {
+                true => (&whole[..left], comes),
+                false => (&whole[..], 0),
+            };
+            std::fs::write(log(i), left).unwrap();
+            let (session, clock) = ((500 + i as u64) << 40, Clock::fixed(1_000_000));
+            let path = scratch.0.join(format!("{i}.moss"));
+            let mut e = Editor::open_with(&path, person(i), session, clock)
+                .unwrap()
+                .0;
+            e.receive(missing().skip(e.seen() as usize).take(comes))
+                .unwrap();
+            e.settle_crossings().unwrap();
+            e.take_outgoing();
+            let is_new = |it: &&Change| partners.server.iter().all(|other| other.id != it.id);
+            let unsent: Vec<_> = e.unsent().filter(is_new).cloned().collect();
+            partners.server.extend(unsent);
+            partners.editors[i] = e;
+        }
+        partners.everybody();
+        let e = &partners.editors[0];
+        let tracks = e.project().tracks_in_order().into_iter();
+        let heard: Vec<_> = tracks.map(|track| heard(e, track.id)).collect();
+        (regions(e), heard)
+    };
+    let numbers = |left: usize| {
+        let log = read_log(&logs[who][..left]).unwrap().records;
+        let numbers = log.iter().filter(|it| matches!(it, Logged::Number(..)));
+        numbers.count()
+    };
+    for _ in 0..4 {
+        let cut = start + rng.below((end - start + 1) as u64) as usize;
+        let later = hear(start, numbers(cut) - numbers(start), &[]);
+        for sent in [&[], &made[..]] {
+            let is_same = hear(cut, 0, sent) == later;
+            let count = sent.len();
+            assert!(
+                is_same,
+                "{name} {seed}, {cut} in {start}..{end}, {count} sent"
+            );
+        }
+    }
+    !made.is_empty()
 }
 
 fn check_songs(song: fn(u64) -> Partners) {

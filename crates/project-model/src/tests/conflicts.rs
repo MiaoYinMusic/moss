@@ -93,7 +93,7 @@ impl Way {
     }
 }
 
-fn regions(editor: &Editor) -> Vec<(Ticks, Ticks)> {
+pub(super) fn regions(editor: &Editor) -> Vec<(Ticks, Ticks)> {
     let mut regions: Vec<_> = editor
         .project()
         .clips()
@@ -104,7 +104,7 @@ fn regions(editor: &Editor) -> Vec<(Ticks, Ticks)> {
 }
 
 /// The notes and the parts of files that are played, whatever region they are in.
-fn heard(editor: &Editor, track: TrackId) -> String {
+pub(super) fn heard(editor: &Editor, track: TrackId) -> String {
     let project = editor.project();
     let spans = project.audio_spans(track);
     let spans: Vec<_> = (spans.iter())

@@ -4,6 +4,7 @@
 use super::nothing_is_lost::on_disk;
 use super::*;
 use crate::Clock;
+use crate::project_folder::read_log;
 
 /// How a story goes on when Moss has stopped. It gets the log and where its last part begins,
 /// and says how much of the log is left. If that is `None`, the story ends there.
@@ -115,6 +116,28 @@ fn a_split_that_is_made_again_survives_a_crash() {
     }
 }
 
+/// Versions up to 0.2.13 skip what they do not know: see the end of the `match` in `read_log` of
+/// `project_folder.rs` at the tag v0.2.10. The other records are the same as before.
+#[test]
+fn an_older_moss_skips_what_belongs_together() {
+    let scratch = Scratch::new("groups-and-older");
+    let (mut band, ..) = before_making_again(&scratch);
+    band.editors[0].settle_crossings().unwrap();
+    let log = log_of(&scratch);
+    let old = without_records(&log, &[8]);
+    let kinds = |log: &[u8]| {
+        let ends = ends_of_records(log, 8);
+        let starts = [8].into_iter().chain(ends.clone());
+        let kinds = starts.zip(ends).map(|(start, _)| log[start + 8]);
+        kinds.collect::<Vec<_>>()
+    };
+    let groups = kinds(&log).into_iter().filter(|kind| *kind == 8).count();
+    assert!(groups > 1, "{groups}");
+    let (new, old) = (read_log(&log).unwrap(), read_log(&old).unwrap());
+    assert!(!new.is_damaged && !old.is_damaged);
+    assert_eq!(new.records, old.records);
+}
+
 /// The song shows it already. So it goes to the disk in front of what Anna does next. If she
 /// closes the song before that, the next start makes it again.
 #[test]
@@ -147,11 +170,15 @@ fn a_full_disk_while_settling_loses_no_split() {
             anna.folder_mut().unwrap().mend_log();
             act(anna, keys);
             let project = anna.project().clone();
+            let length = anna.folder().unwrap().log_length() as usize;
             if is_sent {
                 band.server.extend(anna.take_outgoing());
             }
             cut_and_open(&mut band, &scratch, 0, &|log, _| Some(log.len())).unwrap();
-            if log_of(&scratch).len() > before.len() {
+            let written = log_of(&scratch).len();
+            assert_eq!(written > before.len(), does != "closes");
+            if written > before.len() {
+                assert_eq!(written, length, "{does}: only once");
                 assert_eq!(band.editors[0].project(), &project, "{does}");
             }
             let heard = everything_arrives(&mut band, &way, keys);

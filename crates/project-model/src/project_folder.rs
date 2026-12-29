@@ -294,6 +294,7 @@ thread_local! {
 }
 
 /// One record of the log.
+#[derive(Debug, PartialEq)]
 pub(crate) enum Logged {
     Change(Change),
     /// The server has given a change this number.
