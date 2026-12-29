@@ -4,6 +4,8 @@ use moss_effects::{Effect, EqBand, EqChannels, EqType};
 use moss_project_model::{Automated, EditError, Editor, Project, Slot, SlotId};
 
 use crate::effects::effect_of;
+use crate::session::job_edit;
+use crate::{AgentEdit, SAMPLE_RATE, Session, SessionError};
 
 fn is_eq(slot: &Slot) -> bool {
     let effect = slot.device.built_in().and_then(effect_of);
@@ -111,4 +113,96 @@ pub fn take_band(
     });
     editor.set_knobs(slot, &knobs)?;
     Ok(band)
+}
+
+/// Set from Sound: listens to a band while the song plays, and then puts its Threshold where the
+/// loudest moment moves it by its whole Range, if that moment is not shorter than the Attack.
+/// Call [`Self::poll`] after each tick.
+pub struct ThresholdFromSound {
+    slot: SlotId,
+    band: u16,
+    loudest: Option<f32>,
+    /// Where the song was at the last call, and what has played since the first one, in frames.
+    at: f64,
+    played: f64,
+    by: Option<AgentEdit>,
+}
+
+/// Seconds of the song that it listens to.
+const LISTENS: f64 = 3.0;
+
+impl ThresholdFromSound {
+    /// `band` is from 1 to 8.
+    pub fn start(
+        session: &Session,
+        slot: SlotId,
+        band: u16,
+        by: Option<AgentEdit>,
+    ) -> Result<Self, SessionError> {
+        let there = session.project().slot(slot);
+        if !there.is_some_and(is_eq) || !(1..=8).contains(&band) {
+            return Err(SessionError::say("Choose a band of an EQ."));
+        }
+        if !session.transport().playing {
+            return Err(SessionError::say("Play the part first."));
+        }
+        // What it has heard before does not count.
+        session.loudest_in_band(slot, band);
+        Ok(Self {
+            slot,
+            band,
+            loudest: None,
+            at: place(session),
+            played: 0.0,
+            by,
+        })
+    }
+
+    /// From 0 to 1.
+    pub fn progress(&self) -> f32 {
+        (self.played / (LISTENS * SAMPLE_RATE)).min(1.0) as f32
+    }
+
+    /// The new Threshold in dB, as soon as it has heard enough or the song stands still.
+    pub fn poll(&mut self, session: &mut Session) -> Option<Result<f64, SessionError>> {
+        let at = place(session);
+        // A cycle goes back.
+        self.played += (at - self.at).max(0.0);
+        self.at = at;
+        if let Some(level) = session.loudest_in_band(self.slot, self.band) {
+            self.loudest = Some(self.loudest.map_or(level, |loudest| loudest.max(level)));
+        }
+        if self.progress() < 1.0 && session.transport().playing {
+            return None;
+        }
+        let Some(loudest) = self.loudest else {
+            return Some(Err(SessionError::say(
+                "The band has heard nothing. Play a part with sound, while the EQ is on and its track is not frozen.",
+            )));
+        };
+        let ids = EqBand::of(self.band);
+        let Some(there) = session.project().slot(self.slot) else {
+            return Some(Err(EditError::NoSuchSlot(self.slot).into()));
+        };
+        let threshold = threshold_for(loudest, number(there, ids.range));
+        let editor = &mut session.core.editor;
+        let label = "Set Threshold from Sound";
+        let done = job_edit(editor, self.by.as_ref(), label, |e| {
+            e.turn_knobs(self.slot, &[(ids.threshold, Some(threshold))])
+        });
+        Some(done.map(|()| threshold).map_err(Into::into))
+    }
+}
+
+fn place(session: &Session) -> f64 {
+    session.project().tempo().frames_at(session.playhead())
+}
+
+/// Where a band moves by its whole Range at this level: 3:1 behind a soft knee.
+fn threshold_for(loudest: f32, range: f64) -> f64 {
+    let threshold = f64::from(loudest) - f64::max(6.0, 1.5 * range.abs());
+    // Nobody needs more digits than the knob shows.
+    let threshold = (threshold * 10.0).round() / 10.0;
+    let knob = Effect::Eq.parameter(EqBand::of(1).threshold);
+    knob.map_or(threshold, |knob| knob.clamp(threshold))
 }

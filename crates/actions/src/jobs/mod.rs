@@ -7,6 +7,7 @@ use crate::{
     short_ids::Thing,
 };
 use moss_project_model::{ClipId, SlotId, TrackId, TrackKind};
+use moss_project_session::eq_bands::ThresholdFromSound;
 use moss_project_session::{AgentEdit, FileImport, GainMethod, GainProcess, GainTarget, Joined};
 use moss_project_session::{
     BounceRange, BounceSource, ExportOptions, FilesPerBounce, Format, InPlaceOptions, JobId, Late,
@@ -148,6 +149,7 @@ pub(crate) enum Work {
     Export(Option<BounceSource>, BounceRange, bool),
     Measure(Box<measure::Plan>),
     Template(String, bool),
+    Threshold(SlotId, u16),
 }
 
 /// Capture as Recording. Keep what the person played on a MIDI keyboard or with
@@ -536,6 +538,7 @@ enum Pending {
     Import(Box<FileImport>, u64, Option<TrackId>),
     Cancelled,
     Freezing(Freezing),
+    Threshold(Box<ThresholdFromSound>, SlotId, u64),
     Levels(JobId, Option<u64>, String),
     Rendering(
         JobId,
@@ -913,6 +916,11 @@ impl Jobs {
                 let saving = save_template(s, &name, replace)?;
                 return Ok(self.queue(owner, Pending::Template(saving)));
             }
+            Work::Threshold(slot, band) => {
+                let listening = ThresholdFromSound::start(s, slot, band, Some(by))?;
+                let pending = Pending::Threshold(Box::new(listening), slot, step);
+                return Ok(self.queue(owner, pending));
+            }
             Work::Measure(mut plan) => {
                 if plan.tracks.contains(&TrackId::OUTPUT) && solo() {
                     plan.remarks
@@ -1131,6 +1139,17 @@ impl Jobs {
                 };
                 Ok(done(result))
             }
+            Pending::Threshold(mut listening, slot, step) => {
+                let Some(result) = listening.poll(s) else {
+                    let progress = listening.progress();
+                    let pending = Pending::Threshold(listening, slot, step);
+                    self.pending.insert(number, pending);
+                    return Ok(running(Some(progress)));
+                };
+                let slot = names.of(Thing::Slot(slot));
+                let answer = result.map(|db| json!({"step":step, "slot":slot, "threshold_db":db}));
+                Ok(done(answer.map_err(|e| e.to_string())))
+            }
             Pending::Template(saving) => {
                 let Some(result) = saving.poll() else {
                     self.pending.insert(number, Pending::Template(saving));
@@ -1300,7 +1319,7 @@ impl Jobs {
                 state.replace(json!({"finished":true,"error":"Cancelled"}));
                 true
             }
-            Some(Pending::Import(..) | Pending::Sample(..)) => {
+            Some(Pending::Import(..) | Pending::Sample(..) | Pending::Threshold(..)) => {
                 self.pending.insert(number, Pending::Cancelled);
                 true
             }

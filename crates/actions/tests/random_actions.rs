@@ -919,6 +919,7 @@ fn order(r: &mut Random) -> Vec<&'static str> {
         ],
         vec!["set_track_inputs", "monitor_tracks", "arm_tracks"],
         vec!["add_output_bus", "remove_output_bus"],
+        vec!["add_eq_band"],
         vec![
             "add_effect",
             "set_effect",
@@ -1020,6 +1021,7 @@ fn setup(r: &mut Random) -> Value {
         {"do":"add_track","kind":"bus","name":"Room"},
         {"do":"add_effect","track":"keys","effect":"Chord"},
         {"do":"add_effect","track":"bass","effect":"Gain"},
+        {"do":"add_effect","track":"Room","effect":"EQ"},
         phrase(&json!("keys"),"1",r), phrase(&json!("bass"),"1.1.1.20",r),
         phrase(&json!("keys"),"2",r),
         {"do":"add_section","name":"A","length":"2 bars"},
@@ -1088,6 +1090,12 @@ fn generate(op: &str, v: &Value, r: &mut Random, p: &Project) -> Value {
         "set_group" => json!({"do":op,"group":group,"name":name,"colour":colour,"tracks":[mic,t]}),
         "remove_group" => json!({"do":op,"group":group}),
         "add_effect" => json!({"do":op,"track":bass["id"],"effect":"Compressor"}),
+        "add_eq_band" => {
+            let eq = by(&named(v, "Room")["plug_ins"], "name", &json!("EQ"));
+            let kind = r.pick(&["Bell", "Notch", "Low Cut", "High Shelf"]);
+            let hertz = 50 + r.next(9000);
+            json!({"do":op,"slot":eq["id"],"knobs":{"Type":kind,"Frequency":hertz}})
+        }
         "set_effect" => {
             json!({"do":op,"slot":effect["id"],"knobs":{"Threshold":-1-r.next(44) as i32}})
         }
@@ -1430,6 +1438,7 @@ fn random_requests() {
                 | "export"
                 | "measure"
                 | "save_template"
+                | "set_threshold_from_sound"
         ) {
             continue;
         }

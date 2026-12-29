@@ -10,7 +10,7 @@ To audition a take, use [audition_take and stop_audition in transport](mcp.md#lo
 | --- | --- |
 | [Tracks and sends](editing.md#edit-several-channel-strips-at-once) | `add_track`, `set_strip`, `set_output`, `set_track_inputs`, `monitor_tracks`, `arm_tracks`, `solo_tracks`, `freeze_track`, `unfreeze_track`, `delete_track`, `duplicate_track`, `move_tracks`, `create_track_stack`, `flatten_track_stack`, `convert_folder_stack`, `group_into_bus`, `add_send`, `set_send`, `remove_send`, `add_output_bus`, `remove_output_bus` |
 | [Groups](editing.md#groups) | `add_group`, `set_group`, `remove_group` |
-| [Effects](editing.md#effects-and-routing) | `add_effect`, `set_effect`, `move_effect`, `replace_effect`, `remove_effect`, `set_parameter`, `take_over`, `set_midi_chord`, `apply_midi_effects` |
+| [Effects](editing.md#effects-and-routing) | `add_effect`, `set_effect`, `move_effect`, `replace_effect`, `remove_effect`, `set_parameter`, `take_over`, `set_midi_chord`, `apply_midi_effects`, `add_eq_band`, `set_threshold_from_sound` |
 | [Sampler](editing.md#sampler) | `add_zone`, `set_zone`, `slice_zone`, `map_zones`, `remove_zone`, `slice_region` |
 | [Wave Synth](editing.md#wave-synth) | `modulate`, `draw_lfo`, `move_effect_inside` |
 | [Flex Pitch](editing.md#flex-pitch) | `correct_pitch`, `set_pitch`, `move_pitch_notes`, `split_pitch_note`, `join_pitch_notes`, `reset_pitch`, `notes_from_audio` |
