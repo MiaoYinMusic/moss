@@ -897,7 +897,7 @@ impl Inspector {
         cx.notify();
     }
 
-    /// This, too.
+    /// Before that, too. The hand can still be on a fader.
     pub fn let_go(&self, cx: &mut App) {
         self.mixer.update(cx, |mixer, cx| mixer.let_go(cx));
     }
