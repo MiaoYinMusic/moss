@@ -2047,6 +2047,36 @@ fn another_pad_cancels_text_and_finishes_a_drag_before_play(cx: &mut TestAppCont
     }
 }
 
+/// “V” hides all panels, also while the button is down on a pad.
+#[gpui::test]
+#[ignore = "fails until the repair"]
+fn a_panel_that_closes_lets_go_of_its_pad(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut layer = Panels::default();
+        layer.open(
+            PanelData {
+                effect: Face::Instrument(Instrument::Drums),
+                ..data(Effect::Gain)
+            },
+            cx,
+        );
+        layer
+    });
+    cx.simulate_resize(MIN_WINDOW);
+    let mut events = cx.events(&view);
+    let pad = center(cx, "pad-38");
+    cx.simulate_mouse_down(pad, MouseButton::Left, Modifiers::none());
+    assert_eq!(events.try_recv().unwrap(), PanelEvent::Play(7, 38, true));
+    view.update(cx, |panels, cx| panels.close(7, cx));
+    cx.run_until_parked();
+    cx.simulate_mouse_up(pad, MouseButton::Left, Modifiers::none());
+    assert_eq!(
+        events.try_recv().ok(),
+        Some(PanelEvent::Play(7, 38, false)),
+        "the note sounds on"
+    );
+}
+
 #[cfg(feature = "drive")]
 #[gpui::test]
 fn sampler_knobs_precede_their_envelopes(cx: &mut TestAppContext) {
