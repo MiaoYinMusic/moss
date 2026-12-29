@@ -20,6 +20,7 @@
 
 mod automation;
 mod effects;
+pub mod instrument_presets;
 mod voice_chat;
 pub mod wave_synth;
 pub use effects::{

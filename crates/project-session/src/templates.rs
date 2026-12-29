@@ -194,7 +194,7 @@ fn id_of(path: &Path) -> Option<FileId> {
 }
 
 /// As in the Finder, "Rock 9" comes before "rock 10": a number with more digits is larger.
-fn sorting_key(name: &str) -> String {
+pub(crate) fn sorting_key(name: &str) -> String {
     let mut key = String::new();
     let mut rest = name;
     while let Some(start) = rest.find(|c: char| c.is_ascii_digit()) {
