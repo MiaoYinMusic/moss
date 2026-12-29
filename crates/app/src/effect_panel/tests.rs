@@ -2049,7 +2049,6 @@ fn another_pad_cancels_text_and_finishes_a_drag_before_play(cx: &mut TestAppCont
 
 /// “V” hides all panels, also while the button is down on a pad.
 #[gpui::test]
-#[ignore = "fails until the repair"]
 fn a_panel_that_closes_lets_go_of_its_pad(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|_, cx| {
         let mut layer = Panels::default();
