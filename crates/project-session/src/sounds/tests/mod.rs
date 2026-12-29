@@ -15,7 +15,7 @@ use moss_project_model::{
 use super::*;
 use crate::links::symlink;
 use crate::state::{file_hash, media_hash};
-use crate::support::{FakePlugins, LIMIT, Rig, TICK, difference, effect, instrument, peak};
+use crate::support::{FakePlugins, LIMIT, Rig, Saving, TICK, difference, effect, instrument, peak};
 use crate::{BounceRange, JobKind, SAMPLE_RATE, Session, SlotStatus};
 
 const BAR: Ticks = 4 * TICKS_PER_QUARTER;
@@ -1051,6 +1051,26 @@ fn a_new_output_does_not_take_back_a_knob() {
         knob_of_the_next_one(&host, &mut stage, slot)
     });
     assert_eq!(knobs, [9, 9]);
+}
+
+#[test]
+#[ignore = "fails until the repair"]
+fn a_plugin_that_cannot_be_saved_goes_on_without_a_new_side_chain() {
+    let (host, mut stage) = moody();
+    let (slot, key) = effect_with_a_key(&mut stage);
+    let first = host.fakes.running().remove(0);
+    first.saving.set(Saving::Refused);
+    first.turn_knob(9);
+    stage.until("Moss says so", |session| {
+        let notices = &session.core.changed.notices;
+        notices.iter().any(|it| it.text.contains("cannot be saved"))
+    });
+    (stage.rig.edit(|e| e.set_side_chain(&[slot], Some(key)))).unwrap();
+    stage.rest(1_300);
+    assert_eq!(host.fakes.loads.get(), 1, "its settings are only in there");
+    first.saving.set(Saving::Works);
+    drop(first);
+    assert_eq!(knob_of_the_next_one(&host, &mut stage, slot), 9);
 }
 
 mod flex;
