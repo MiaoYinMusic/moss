@@ -67,6 +67,8 @@ pub(super) struct SharedPlayback {
     tempo_of_others: Option<TempoMap>,
     playing_tempo: Option<TempoMap>,
     needs_anchor: bool,
+    /// I am in the room, but whether somebody plays there is not known yet. See [`Self::decide`].
+    is_undecided: bool,
 }
 
 struct Pending {
@@ -111,9 +113,15 @@ impl SharedPlayback {
         Some(PersonId::from_bytes(command.controller))
     }
 
-    /// Enters or leaves the room. If somebody plays there, so does this computer
-    /// then; otherwise what I play goes to the room.
-    pub fn follow(&mut self, core: &mut Core, client: Option<&Client>, others: bool, on: bool) {
+    /// Enters or leaves the room. `others` is whether somebody else plays there, and `None`
+    /// until the server has said so.
+    pub fn follow(
+        &mut self,
+        core: &mut Core,
+        client: Option<&Client>,
+        others: Option<bool>,
+        on: bool,
+    ) {
         if on == self.is_following || (on && core.transport.recording) {
             return;
         }
@@ -131,12 +139,24 @@ impl SharedPlayback {
         }
         self.is_following = true;
         let Some(client) = client else { return };
+        self.is_undecided = true;
+        if let Some(others) = others {
+            self.decide(core, client, others);
+        }
+        client.set_in_room(self.needs_priority());
+    }
+
+    /// If somebody plays in the room, so does this computer now; otherwise what I play goes
+    /// there. Until the server has said who is there and what time it is, this has to wait.
+    pub fn decide(&mut self, core: &mut Core, client: &Client, others: bool) {
+        if !std::mem::take(&mut self.is_undecided) {
+            return;
+        }
         if self.plays(client, others) {
             self.obey(core, client.server_time_us(), None);
         } else if core.transport.playing {
             self.go_on(core, client);
         }
-        client.set_in_room(self.needs_priority());
     }
 
     fn needs_priority(&self) -> bool {
@@ -201,6 +221,7 @@ impl SharedPlayback {
     }
 
     fn tell(&mut self, core: &Core, client: Option<&Client>, playing: bool, tick: Ticks) -> bool {
+        self.is_undecided = false;
         let client = client.filter(|_| self.is_following && !core.transport.recording);
         if let Some(client) = client {
             let wait = if playing { lead_time(client) } else { 0 };
@@ -275,6 +296,21 @@ impl SharedPlayback {
 
     // ---- what the room does -------------------------------------------------
 
+    /// The last command, however old, which the server repeats to whoever connects before it says
+    /// who is there. Nobody starts for it before [`Self::decide`].
+    pub fn handle_repeated(&mut self, core: &mut Core, client: &Client, command: Command) {
+        let has_to_wait = match core.transport.playing {
+            // Who has been in the room before goes where it has gone meanwhile.
+            true => self.is_undecided,
+            false => self.is_following && command.playing,
+        };
+        if self.command == Some(command) || !has_to_wait {
+            return self.handle(core, client, command);
+        }
+        (self.command, self.is_in_step, self.is_undecided) = (Some(command), false, true);
+        core.changed.sharing = true;
+    }
+
     /// A command from the server, also each of mine.
     pub fn handle(&mut self, core: &mut Core, client: &Client, command: Command) {
         // After an interruption, the server repeats the last one. Meanwhile I may
@@ -282,6 +318,7 @@ impl SharedPlayback {
         if self.command == Some(command) {
             return;
         }
+        self.is_undecided = false;
         let is_mine = PersonId::from_bytes(command.controller) == core.editor.me();
         let old = self.command.replace(command).filter(|_| self.is_in_step);
         core.changed.sharing = true;
@@ -647,6 +684,133 @@ mod tests {
         pending.until = Instant::now();
         room.tick(&mut session.core, Some(client), true);
         assert!(room.pending.is_none());
+    }
+
+    /// Ben is back. The server has repeated a Play that is ten seconds old, but has not said yet
+    /// who is there.
+    #[test]
+    fn what_happens_before_the_server_says_who_is_there_counts() {
+        use moss_sharing::{Event, Person};
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Then {
+            Nothing,
+            LosesTheLineAgain,
+            ChoosesTogetherAgain,
+            ChoosesAlone,
+            JumpsHere,
+            PressesPlay,
+            StopComes,
+            NewPlayComes,
+        }
+        use Then::*;
+        let all = [
+            Nothing,
+            LosesTheLineAgain,
+            ChoosesTogetherAgain,
+            ChoosesAlone,
+            JumpsHere,
+            PressesPlay,
+            StopComes,
+            NewPlayComes,
+        ];
+        // In Main, with Together on, and playing. See `Status` in `presence.rs`.
+        let status = vec![0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0];
+        let anna = Person {
+            id: [1; 16],
+            name: "Anna".into(),
+            colour: 0,
+            status,
+        };
+        for (then, is_played) in all.into_iter().flat_map(|it| [(it, false), (it, true)]) {
+            let case = (then, is_played);
+            let mut rig = crate::support::Rig::new("Ben");
+            rig.share().unwrap();
+            rig.follow(true);
+            rig.until("the server has answered", |session| {
+                session.sharing.others_play(&session.core).is_some()
+            });
+            let session: &mut crate::Session = &mut rig;
+            let hear = |session: &mut crate::Session, event| {
+                session.sharing.handle(&mut session.core, event);
+            };
+            let now = session.sharing.client.as_ref().unwrap().server_time_us();
+            let play = Command {
+                server_time_us: now - 10 * SECOND,
+                ..playing_at(100.)
+            };
+            let come_back = |session: &mut crate::Session| {
+                let reason = "cut".into();
+                for event in [
+                    Event::Disconnected { reason },
+                    Event::Connected,
+                    Event::Room(play),
+                ] {
+                    hear(session, event);
+                }
+            };
+            come_back(session);
+            match then {
+                Nothing => {}
+                LosesTheLineAgain => come_back(session),
+                ChoosesTogetherAgain => {
+                    session.follow(false);
+                    session.follow(true);
+                }
+                ChoosesAlone => session.follow(false),
+                JumpsHere => session.seek(ticks(8.)),
+                PressesPlay => session.play_from(ticks(8.)),
+                StopComes => {
+                    let playing = false;
+                    let stop = Command { playing, ..play };
+                    hear(session, Event::Room(stop));
+                }
+                NewPlayComes => {
+                    let server_time_us = now + SECOND;
+                    let next = Command {
+                        server_time_us,
+                        ..playing_at(200.)
+                    };
+                    hear(session, Event::Room(next));
+                }
+            }
+            let state = session.follow_state();
+            assert!(!session.transport().playing && !state.waits, "{case:?}");
+            assert_eq!(state.leader, Some(PersonId::from_bytes([1; 16])));
+
+            let people = if is_played {
+                vec![anna.clone()]
+            } else {
+                vec![]
+            };
+            hear(session, Event::People(people));
+            let others = session.sharing.others_play(&session.core);
+            assert_eq!(others, Some(is_played));
+            let (sharing, core) = (&mut session.sharing, &mut session.core);
+            let client = sharing.client.as_ref().unwrap();
+            sharing.room.decide(core, client, is_played);
+            sharing.room.tick(core, Some(client), true);
+
+            let starts = match then {
+                Nothing | LosesTheLineAgain | ChoosesTogetherAgain | JumpsHere => is_played,
+                // The server has not answered yet.
+                PressesPlay => false,
+                ChoosesAlone | StopComes => false,
+                NewPlayComes => true,
+            };
+            let is_told = session.sharing.room.pending.is_some();
+            assert_eq!(is_told, then == PressesPlay, "{case:?}");
+            assert_eq!(session.transport().playing, starts, "{case:?}");
+            let beat = session.playhead() / BEAT;
+            match then {
+                // Ten seconds behind beat 100.
+                _ if starts && then != NewPlayComes => {
+                    assert!((119.0..125.0).contains(&beat), "{case:?}: {beat}");
+                }
+                JumpsHere => assert_eq!(beat, 8., "{case:?}"),
+                StopComes => assert_eq!(beat, 100., "{case:?}"),
+                _ => assert_eq!(beat, 0., "{case:?}"),
+            }
+        }
     }
 
     /// In a shared song that rests, somebody listens to a take.

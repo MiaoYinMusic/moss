@@ -459,6 +459,9 @@ impl Sharing {
         if !core.transport.recording {
             self.come_back(core);
         }
+        if let (Some(client), Some(others)) = (&self.client, self.others_play(core)) {
+            self.room.decide(core, client, others);
+        }
         let is_connected = self.is_connected();
         self.room.tick(core, self.client.as_ref(), is_connected);
     }
@@ -706,7 +709,10 @@ impl Sharing {
             }
             Event::Room(command) => {
                 if let Some(client) = &self.client {
-                    self.room.handle(core, client, command);
+                    match self.others_play(core) {
+                        Some(_) => self.room.handle(core, client, command),
+                        None => self.room.handle_repeated(core, client, command),
+                    }
                 }
             }
             file => self.files.handle(core, file),
@@ -1440,15 +1446,21 @@ impl Sharing {
 
     fn enter_room(&mut self, core: &mut Core, on: bool) {
         let client = connected(&self.client, &self.state);
-        let somebody_plays = self.people.somebody_follows(core.editor.alternative());
-        self.room.follow(core, client, somebody_plays, on);
+        self.room.follow(core, client, self.others_play(core), on);
+    }
+
+    /// Whether somebody else plays in the room. `None` until the server has said who is there and
+    /// what time it is: by a wrong clock, an old command can look new.
+    fn others_play(&self, core: &Core) -> Option<bool> {
+        self.client.as_ref()?.clock_correction()?;
+        let play = || self.people.somebody_follows(core.editor.alternative());
+        self.people.is_known().then(play)
     }
 
     pub fn follow_state(&self, core: &Core) -> FollowState {
         let is_following = self.room.is_following();
-        let somebody_plays = self.people.somebody_follows(core.editor.alternative());
         // The last command stays when everybody who played is gone.
-        let others_play = somebody_plays && self.room.plays_without_me();
+        let others_play = self.others_play(core) == Some(true) && self.room.plays_without_me();
         FollowState {
             is_following,
             comes_back: self.room.after_recording != AfterRecording::StaysOut,
@@ -1510,7 +1522,7 @@ impl Sharing {
         self.room.after_recording = AfterRecording::StaysOut;
         match core.transport.playing {
             // With the answer from above: asked again, the clock could say something else.
-            true => self.room.follow(core, client, room_plays, true),
+            true => self.room.follow(core, client, Some(room_plays), true),
             // Who has just pressed stop does not want to hear something else now.
             false => self.room.wait(core),
         }

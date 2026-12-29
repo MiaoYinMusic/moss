@@ -152,6 +152,10 @@ impl People {
         self.told = None;
     }
 
+    pub fn is_known(&self) -> bool {
+        self.is_known
+    }
+
     /// In any alternative.
     pub fn online(&self) -> BTreeSet<PersonId> {
         self.others.keys().copied().collect()
