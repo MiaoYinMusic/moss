@@ -475,6 +475,25 @@ fn sub_aim(values: &Values, sound: &Sound, pitch: f64) -> Aim {
     }
 }
 
+/// The unison voices of an oscillator for the window, from the lowest to the highest: how many
+/// cents above the note, and how loud on the left and on the right. The knobs are in their units.
+pub fn unison(voices: usize, detune: f64, blend: f64, width: f64) -> Vec<(f64, [f32; 2])> {
+    let count = voices.clamp(1, UNISON);
+    let unison = Unison::new(
+        count,
+        UnisonKnobs {
+            detune,
+            blend: blend * 0.01,
+            width: width * 0.01,
+        },
+    );
+    let voice = |u: usize| {
+        let cents = 1200. * unison.ratio[u].log2();
+        (cents, [unison.left[u], unison.right[u]])
+    };
+    (0..count).map(voice).collect()
+}
+
 /// The unison voices of an oscillator: how much higher than the note, and how loud.
 #[derive(Clone, Copy)]
 struct Unison {

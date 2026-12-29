@@ -4,7 +4,7 @@
 pub use super::envelope::Stage;
 use super::parameters::TARGETS;
 use std::sync::atomic::{
-    AtomicBool, AtomicU32,
+    AtomicBool, AtomicU32, AtomicU64,
     Ordering::{Acquire, Relaxed, Release},
 };
 
@@ -19,6 +19,8 @@ pub struct View {
     pub lfos: [f32; 4],
     /// How many notes sound.
     pub voices: usize,
+    /// A bit for the key of each of them.
+    pub keys: u128,
 }
 
 /// Where an envelope is.
@@ -41,6 +43,7 @@ pub struct Shown {
     levels: Numbers<3>,
     lfos: Numbers<4>,
     voices: AtomicU32,
+    keys: [AtomicU64; 2],
 }
 
 impl Shown {
@@ -61,6 +64,8 @@ impl Shown {
             }),
             lfos: self.lfos.read(),
             voices: self.voices.load(Relaxed) as usize,
+            keys: (self.keys.iter())
+                .fold(0, |all, half| all << 64 | u128::from(half.load(Relaxed))),
         })
     }
 
@@ -79,6 +84,9 @@ impl Shown {
         (self.levels).write(&view.envelopes.map(|envelope| envelope.level));
         self.lfos.write(&view.lfos);
         self.voices.store(view.voices as u32, Relaxed);
+        for (half, shift) in self.keys.iter().zip([64, 0]) {
+            half.store((view.keys >> shift) as u64, Relaxed);
+        }
         self.is_there.store(true, Release);
     }
 
@@ -125,6 +133,7 @@ mod tests {
             envelopes: [passing; 3],
             lfos: [1.; 4],
             voices: 1,
+            keys: !0,
         };
         for _ in 0..3000 {
             let shown = Shown::default();

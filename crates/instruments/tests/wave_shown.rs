@@ -4,8 +4,9 @@ mod player;
 
 use moss_audio_engine::NoteKind::On;
 use moss_instruments::Instrument;
+use moss_instruments::wave::{CATEGORIES, filter_response, filtered, lfo_value, table_picture};
 use moss_instruments::wave::{Part, SOURCES, Stage, TARGETS, View, Wave, cycle, pair};
-use moss_instruments::wave::{lfo_value, table_picture};
+use moss_instruments::wave::{table_sketch, unison};
 use player::*;
 use std::f64::consts::TAU;
 
@@ -61,17 +62,18 @@ fn the_window_sees_the_newest_voice() {
     assert!(is_near(first.lfos[0], 0.1 + 0.2));
 
     let both = see(7200, &[loud]);
-    assert_eq!(both.voices, 2);
+    assert_eq!((both.voices, both.keys), (2, 1 << 60 | 1 << 64));
     assert!(is_near(both.moved[target(PAN)], 0.75));
     // Its own envelopes are 50 ms old, and those of the other note 150.
     assert!(is_near(both.envelopes[0].level, 0.25));
     assert!(is_near(both.envelopes[1].level, 0.5) && is_near(both.lfos[0], 0.2));
     // The newest one ends before the other.
     let one = see(9600, &[off(0, 64)]);
-    assert_eq!(one.voices, 1);
+    assert_eq!((one.voices, one.keys), (1, 1 << 60));
     assert!(is_near(one.moved[target(PAN)], 0.25));
     let none = see(9600, &[off(0, 60)]);
     assert_eq!((none.voices, none.envelopes[0].stage), (0, Stage::Over));
+    assert_eq!(none.keys, 0);
     // The sources of the last one go on, because the effects still hear them.
     assert!(is_near(none.lfos[0], (0.1 + 2. * 0.65_f32).fract()));
     // An instrument of the old kind has nothing of all this.
@@ -167,4 +169,73 @@ fn a_picture_of_a_table_has_its_frames() {
     assert!(same.by_ref().count() > 110);
     // One that only a newer Moss has looks as it sounds, like the first.
     assert_eq!(table_picture(99, 4, 128), picture);
+}
+
+/// How much two waves are alike, whatever their loudness: 1 is the same.
+fn alike(a: &[f32], b: &[f32]) -> f32 {
+    let sum = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>();
+    sum(a, b) / (sum(a, a) * sum(b, b)).sqrt()
+}
+
+/// A few of them have more harmonics than such a small picture can show.
+#[test]
+fn a_sketch_looks_like_its_table() {
+    let mut total = 0.;
+    for table in 0..40 {
+        let sketch = table_sketch(table, 50., 64);
+        let wave = Wave {
+            table,
+            position: 50.,
+            pitch: 0.,
+        };
+        let same = alike(&sketch, &cycle(wave, 0, 0., wave, 64));
+        assert!(same > 0.8, "{table}: {same}");
+        total += same / 40.;
+        let loudest = sketch.iter().fold(0_f32, |most, x| most.max(x.abs()));
+        assert!((loudest - 1.).abs() < 1e-6);
+    }
+    assert!(total > 0.95, "{total}");
+    assert_eq!(table_sketch(99, 50., 64), table_sketch(0, 50., 64));
+    let tables = Instrument::WaveSynth.parameter(4101).unwrap();
+    let names = tables.items().unwrap();
+    let first = CATEGORIES.map(|(_, first)| names[first]);
+    assert_eq!(
+        first,
+        ["Basic Shapes", "Sync Saw", "Vowels", "Glass", "Bow"]
+    );
+}
+
+#[test]
+fn a_filtered_cycle_has_the_loudness_of_the_curve() {
+    let wave = Wave {
+        table: 0,
+        position: 200. / 3.,
+        pitch: 0.,
+    };
+    let saw = cycle(wave, 0, 0., wave, 128);
+    let before = partials(&saw);
+    for (kind, cutoff, resonance) in [
+        (1, 500., 40.),
+        (2, 2000., 10.),
+        (8, 700., 80.),
+        (10, 900., 60.),
+    ] {
+        let after = partials(&filtered(&saw, kind, cutoff, resonance, 131.));
+        for k in 1..40 {
+            let gain = 10_f64.powf(filter_response(kind, cutoff, resonance, 131. * k as f64) / 20.);
+            assert!((after[k] - before[k] * gain).abs() < 1e-4, "{kind} {k}");
+        }
+    }
+}
+
+#[test]
+fn the_window_draws_the_unison_that_sounds() {
+    assert_eq!(unison(1, 30., 100., 50.), [(0., [1.; 2])]);
+    let voices = unison(5, 30., 50., 100.);
+    assert_eq!(voices.len(), 5);
+    assert!((voices[0].0 + 30.).abs() < 1e-6 && (voices[4].0 - 30.).abs() < 1e-6);
+    // The middle one is twice as loud, and the outermost are on different sides.
+    let loud = |(_, [left, right]): (f64, [f32; 2])| left.hypot(right);
+    assert!((loud(voices[2]) - 2. * loud(voices[0])).abs() < 1e-5);
+    assert!(voices[0].1[1] < 1e-6 && voices[4].1[0] < 1e-6);
 }

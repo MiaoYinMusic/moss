@@ -22,8 +22,10 @@ pub use filter::filter_response;
 pub use lfo::{Points, lfo_value};
 pub(crate) use parameters::{KNOBS, parameter};
 pub use parameters::{Part, SOURCES, TARGETS, pair, pair_parameters, unpair};
-pub use picture::{Wave, cycle, table_picture};
+pub use picture::{Wave, cycle, filtered, table_picture, table_sketch};
 pub use shown::{Passing, Stage, View};
+pub use tables::CATEGORIES;
+pub use voice::unison;
 
 use crate::{Controls, db, plain};
 use effects::Effects;
@@ -457,11 +459,13 @@ impl Player {
         let amp = self.voices.last().map(Voice::passing);
         let ([second, third], lfos) = self.newest.passing(&self.sound);
         let voices = self.voices.iter().filter(|voice| !voice.is_replaced());
+        let keys = voices.clone().map(|voice| 1_u128 << voice.mover.key);
         shown.write(&View {
             moved: self.matrix.places(),
             envelopes: [amp.unwrap_or(SILENT), second, third],
             lfos,
             voices: voices.count(),
+            keys: keys.fold(0, |all, key| all | key),
         });
     }
 

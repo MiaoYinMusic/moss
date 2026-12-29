@@ -13,7 +13,12 @@ use std::{
 };
 
 pub fn make(name: &str) -> Table {
-    let recipe: fn(f64) -> Spectrum = match name {
+    Table::new(recipe(name))
+}
+
+/// The harmonics of a table at a position.
+pub fn recipe(name: &str) -> fn(f64) -> Spectrum {
+    match name {
         // Analog
         // Sine, triangle, saw and square, at 0, 21, 42 and 63.
         "Basic Shapes" => |m| {
@@ -211,8 +216,7 @@ pub fn make(name: &str) -> Table {
             })
         },
         _ => unreachable!("{name} has no recipe"),
-    };
-    Table::new(recipe)
+    }
 }
 
 fn mix(from: f64, to: f64, part: f64) -> f64 {
