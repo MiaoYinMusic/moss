@@ -53,7 +53,8 @@ fn together() -> (Rig, Rig) {
         |rigs| {
             rigs.iter_mut().all(|rig| {
                 rig.tick();
-                moss_sharing::test_relay::clock_error() < Duration::from_millis(5)
+                let error = moss_sharing::test_relay::clock_error();
+                error.is_some_and(|it| it < Duration::from_millis(5))
             })
         },
     );
@@ -949,7 +950,8 @@ fn take_port(invitation: &str) -> TcpListener {
     let moss_sharing::Address::Local(port) = invitation.parse::<Invite>().unwrap().address else {
         panic!("expected local")
     };
-    let soon = Instant::now() + support::LIMIT;
+    // Longer, and it would not find a server that goes on.
+    let soon = Instant::now() + Duration::from_secs(5);
     loop {
         match TcpListener::bind(port) {
             Ok(listener) => return listener,
