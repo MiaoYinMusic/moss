@@ -687,10 +687,11 @@ pub fn listen(cx: &mut App) {
 pub fn bind_keys(cx: &mut App) {
     let predicate = |text| Rc::new(KeyBindingContextPredicate::parse(text).expect("valid"));
     let in_window = predicate("Daw && !TextField");
-    let tracks = predicate("Daw && !TextField && !PianoRoll && !AudioList");
-    let outside_the_list = predicate("Daw && !TextField && !AudioList");
+    let tracks = predicate("Daw && !TextField && !PianoRoll && !AudioList && !PanelKeys");
+    let outside_the_list = predicate("Daw && !TextField && !AudioList && !PanelKeys");
     // In an empty song these keys are for the cards of New Track.
-    let neighbours = predicate("Daw && !TextField && !PianoRoll && !AudioList && !FirstTrack");
+    let neighbours =
+        predicate("Daw && !TextField && !PianoRoll && !AudioList && !FirstTrack && !PanelKeys");
     // Only tells the menus which key to show: nothing has this context.
     let in_menus = predicate("MenuHint");
     let bindings: Vec<_> = COMMANDS
@@ -739,7 +740,7 @@ pub fn bind_keys(cx: &mut App) {
         alias(
             "delete",
             Box::new(DeleteSelection),
-            "Daw && !TextField && !PianoRoll",
+            "Daw && !TextField && !PianoRoll && !PanelKeys",
         ),
         alias(
             "cmd-delete",

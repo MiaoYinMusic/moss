@@ -1,5 +1,5 @@
 //! The menu of the tables: a column for each category, and a small picture of each table. The one of
-//! the drawings that an LFO can begin with.
+//! the drawings that an LFO can begin with, and those of the Matrix.
 
 use super::lfo::DRAWINGS;
 use super::stage::curve;
@@ -22,6 +22,8 @@ pub(super) enum Of {
     Table(u16),
     /// The shape of an LFO, for its drawings.
     Drawing(u16),
+    /// What the Matrix chooses, and where the menu is.
+    Matrix(matrix::Cell, Pos),
 }
 
 pub(in crate::effect_panel) struct WaveMenu {
@@ -102,6 +104,7 @@ impl Panel {
         let (cells, columns) = match menu.of {
             Of::Table(_) => (tables(), CATEGORIES.len()),
             Of::Drawing(_) => ((0..DRAWINGS.len()).map(Some).collect(), 1),
+            Of::Matrix(cell, _) => cell.items(),
         };
         let enabled: Vec<_> = cells.iter().map(Option::is_some).collect();
         match menu.keys.press_in_columns(event, &enabled, columns) {
@@ -127,6 +130,7 @@ impl Panel {
                     self.draw_lfo(lfo, lfo::drawing(item), cx);
                 }
             }
+            Of::Matrix(cell, _) => self.choose_cell(cell, item, cx),
         }
         cx.notify();
     }

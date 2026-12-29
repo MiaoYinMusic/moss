@@ -164,6 +164,28 @@ pub fn unassign(
     })
 }
 
+/// Gives a modulation another source or another target. The amount and what turns it up go along,
+/// and with another source the directions that are usual for it. Its curves go.
+pub fn reassign(
+    editor: &mut Editor,
+    slot: SlotId,
+    old: (usize, usize),
+    new: (usize, usize),
+) -> Result<(), EditError> {
+    let all = modulations(editor.project(), slot);
+    let of = |pair| all.iter().find(|m| (m.source, m.target) == pair);
+    let name = pair_name(synth(editor.project(), slot)?, new.0, new.1)?;
+    let moved = *of(old).ok_or(NO_PAIR)?;
+    if of(new).is_some() {
+        return Err(EditError::Impossible("this source already moves this knob"));
+    }
+    let both = (old.0 == new.0).then_some(moved.both);
+    editor.group(&format!("Assign {name}"), |editor| {
+        unassign(editor, slot, old)?;
+        assign(editor, slot, new, moved.amount, both, moved.via)
+    })
+}
+
 /// Whether a source usually moves a knob around where it is, and not away from it.
 pub fn is_centred(source: usize) -> bool {
     parameter(pair(source, 0, Part::BothDirections)).is_some_and(|knob| knob.default != 0.0)

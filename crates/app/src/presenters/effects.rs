@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use gpui::{App, AppContext, Entity};
 use moss_project_model::{Automated, SAMPLE_RATE, SlotId};
-use moss_project_session::wave_synth::{LFO_POINTS, assign, draw_lfo, modulations, unassign};
+use moss_project_session::wave_synth::{
+    LFO_POINTS, assign, draw_lfo, modulations, reassign, unassign,
+};
 use moss_project_session::{Changed, Session, SessionError};
 
 use crate::effect_panel::{Face, PanelData, PanelEvent, Panels, WaveView, ZoneView};
@@ -153,6 +155,10 @@ impl Effects {
                 PanelEvent::Unassign { slot, pair } => {
                     let slot = SlotId::from_raw(*slot);
                     Ok(session.edit(|e| unassign(e, slot, *pair)).map(drop)?)
+                }
+                PanelEvent::Reassign { slot, old, new } => {
+                    let slot = SlotId::from_raw(*slot);
+                    Ok(session.edit(|e| reassign(e, slot, *old, *new)).map(drop)?)
                 }
                 PanelEvent::LetGo { slot, knob } => {
                     session.cancel_hold(Automated::Knob(SlotId::from_raw(*slot), *knob));

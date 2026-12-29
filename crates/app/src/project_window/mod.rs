@@ -1680,10 +1680,18 @@ impl ProjectWindow {
                 && (self.mixing.inspector).update(cx, |i, cx| i.menu_key(event, window, cx))
             || (self.timeline.read(cx).new_track_form().cloned())
                 .is_some_and(|form| form.update(cx, |form, cx| form.menu_key(event, cx)))
-            || event.keystroke.key == "escape" && self.close_together_help(cx);
+            || event.keystroke.key == "escape" && self.close_together_help(cx)
+            || self.panel_key(event, window, cx);
         if is_taken {
             cx.stop_propagation();
         }
+    }
+
+    /// The keys of an open page of a Wave Synth, but not while somebody types.
+    fn panel_key(&self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let mut around = window.context_stack().into_iter();
+        !around.any(|it| it.contains("TextField"))
+            && (self.effects.panels).update(cx, |p, cx| p.page_key(event, window, cx))
     }
 
     /// A command that comes while a menu is open is from the menu bar. As everywhere
@@ -2058,6 +2066,7 @@ impl Render for ProjectWindow {
             .key_context(match keeps_keys {
                 true => "Daw TextField",
                 false if is_empty_song => "Daw FirstTrack",
+                false if self.effects.panels.read(cx).takes_keys(cx) => "Daw PanelKeys",
                 false => "Daw",
             })
             .track_focus(&self.focus)

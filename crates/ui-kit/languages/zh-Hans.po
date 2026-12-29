@@ -603,7 +603,7 @@ msgstr "蓝色"
 msgid "Border"
 msgstr "边界"
 
-msgid "Both Directions"
+msgid "Both Ways"
 msgstr "双向"
 
 msgid "Bounce"
@@ -1714,6 +1714,9 @@ msgstr "数码"
 
 msgid "Direct connection to the server."
 msgstr "与服务器直接连接。"
+
+msgid "Direction"
+msgstr "方向"
 
 msgid "Disc quota exceeded (os error {n})"
 msgstr "磁盘配额已用完（错误 {n}）"
@@ -4267,6 +4270,9 @@ msgctxt "preset"
 msgid "One Shot"
 msgstr "单次"
 
+msgid "One Way"
+msgstr "单向"
+
 msgid "One bus mixes all tracks."
 msgstr "一条总线混合所有轨道。"
 
@@ -5042,6 +5048,9 @@ msgstr "移除 {name}"
 
 msgid "Remove {n} Sections"
 msgstr "移除 {n} 个段落"
+
+msgid "Remove {pair}"
+msgstr "移除 {pair}"
 
 msgid "Rename"
 msgstr "重新命名"
@@ -6187,6 +6196,9 @@ msgstr "铃鼓"
 
 msgid "Tape"
 msgstr "磁带"
+
+msgid "Target"
+msgstr "目标"
 
 msgid "Target Level"
 msgstr "目标电平"
@@ -8917,6 +8929,9 @@ msgstr "这个发送已移除"
 
 msgid "this slot needs a newer Moss"
 msgstr "这个插槽需要更高版本的 Moss"
+
+msgid "this source already moves this knob"
+msgstr "这个来源已经在控制这个旋钮"
 
 msgid "this step is not in the history of the project"
 msgstr "项目的历史记录中没有这个步骤"

@@ -60,7 +60,7 @@ impl ProjectWindow {
             vec![
                 heading(format!("{name}   {}", amount_text(m.amount))),
                 change(
-                    t!("Both Directions"),
+                    t!("Both Ways"),
                     m.both,
                     PanelEvent::Assign {
                         slot,

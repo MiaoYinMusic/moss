@@ -608,6 +608,49 @@ fn only_what_is_there_can_be_assigned_drawn_and_moved() {
 }
 
 #[test]
+fn another_source_takes_the_amount_along_in_one_step() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = lead(&mut rig);
+    let of = |source| places(source, "Filter Cutoff");
+    let velocity = Some(places("Velocity", "Filter Cutoff").0);
+    rig.edit(|e| wave_synth::assign(e, slot, of("LFO 1"), 40.0, Some(false), velocity))
+        .unwrap();
+    rig.edit(|e| wave_synth::assign(e, slot, of("Env 2"), 10.0, None, None))
+        .unwrap();
+    let all = |rig: &Rig| wave_synth::modulations(rig.project(), slot);
+    let before = all(&rig);
+    let count = rig.editor().history().len();
+
+    // Another LFO usually moves around the knob.
+    rig.edit(|e| wave_synth::reassign(e, slot, of("LFO 1"), of("LFO 2")))
+        .unwrap();
+    let (source, target) = of("LFO 2");
+    let moved = Modulation {
+        source,
+        target,
+        amount: 40.0,
+        both: true,
+        via: velocity,
+    };
+    assert_eq!(all(&rig), [before[0], moved]);
+    assert_eq!(rig.editor().history().len(), count + 1);
+    // Another target changes nothing else.
+    let pitch = (source, places("LFO 2", "Osc A Position").1);
+    rig.edit(|e| wave_synth::assign(e, slot, (source, target), 40.0, Some(false), velocity))
+        .unwrap();
+    rig.edit(|e| wave_synth::reassign(e, slot, (source, target), pitch))
+        .unwrap();
+    let there = all(&rig);
+    let there = there.iter().find(|m| (m.source, m.target) == pitch);
+    assert!(there.is_some_and(|m| !m.both && m.amount == 40.0));
+    // Not where another one is.
+    let taken = |e: &mut Editor| wave_synth::reassign(e, slot, pitch, of("Env 2"));
+    let now = all(&rig);
+    assert!(rig.edit(taken).is_err());
+    assert_eq!(all(&rig), now);
+}
+
+#[test]
 fn two_people_assign_two_pairs_and_keep_both() {
     let (mut a, mut b) = together();
     let (_, slot) = lead(&mut a);

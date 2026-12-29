@@ -241,6 +241,12 @@ fn target(id: u16) -> usize {
     targets.position(|target| *target == id).unwrap()
 }
 
+/// Also shows what comes of it.
+fn click(r: &mut Rig, id: &'static str) {
+    r.click_and_draw(id);
+    r.tick();
+}
+
 /// Moves the pointer over several frames, as a hand does.
 fn pull(r: &mut Rig, from: Point<Pixels>, to: Point<Pixels>) {
     for n in 1..=4 {
@@ -371,14 +377,14 @@ fn the_menu_does_the_same_without_a_drag(cx: &mut TestAppContext) {
     assert_eq!(all(&mut r), [first]);
     let labels = [
         "Env 2   +25 %",
-        "Both Directions",
+        "Both Ways",
         "Via",
         "Remove",
         "Modulate With",
         "Show Automation",
     ];
     assert_eq!(r.labels(knob), labels);
-    r.choose(knob, "Both Directions");
+    r.choose(knob, "Both Ways");
     r.choose(knob, "Via");
     r.frames();
     r.click_and_draw("Velocity");
@@ -396,6 +402,126 @@ fn the_menu_does_the_same_without_a_drag(cx: &mut TestAppContext) {
     // No source can move a macro.
     let of_macro = Popup::Knob(Automated::Knob(slot, 4010));
     assert_eq!(r.labels(of_macro), ["Show Automation"]);
+}
+
+#[gpui::test]
+fn a_new_row_a_new_source_and_remove(cx: &mut TestAppContext) {
+    if !has_wave_synth("wave_synth::a_new_row_a_new_source_and_remove", &["en"]) {
+        return;
+    }
+    let (mut r, slot) = opened(cx);
+    let all = |r: &mut Rig| r.project(|p| modulations(p, slot));
+    click(&mut r, "wave-Matrix");
+    // The last line chooses both and then makes the pair.
+    click(&mut r, "matrix-source-0");
+    click(&mut r, "item-3");
+    click(&mut r, "matrix-last-0");
+    assert_eq!(all(&mut r), []);
+    click(&mut r, "matrix-target-0");
+    let cutoff: &str = format!("item-{}", target(4202)).leak();
+    click(&mut r, cutoff);
+    click(&mut r, "matrix-last-0");
+    let first = Modulation {
+        source: 3,
+        target: target(4202),
+        amount: 25.,
+        both: true,
+        via: None,
+    };
+    assert_eq!(all(&mut r), [first]);
+
+    // The bar goes over all amounts within 200 points.
+    let bar = r.center("matrix-amount-0");
+    r.cx.simulate_mouse_down(bar, MouseButton::Left, Modifiers::none());
+    pull(&mut r, bar, bar - point(px(65.), px(0.)));
+    r.cx.simulate_mouse_up(bar, MouseButton::Left, Modifiers::none());
+    r.tick();
+    let now = all(&mut r)[0].amount;
+    assert!((now + 40.).abs() < 0.01, "{now}");
+    click(&mut r, "matrix-direction-0");
+    click(&mut r, "matrix-via-0");
+    click(&mut r, "item-8");
+    let changed = Modulation {
+        amount: now,
+        both: false,
+        via: Some(7),
+        ..first
+    };
+    assert_eq!(all(&mut r), [changed]);
+
+    // Another source is one step, and takes the rest along.
+    click(&mut r, "matrix-source-0");
+    click(&mut r, "item-1");
+    let of_envelope = Modulation {
+        source: 1,
+        ..changed
+    };
+    assert_eq!(all(&mut r), [of_envelope]);
+    r.press("cmd-z", false);
+    r.tick();
+    assert_eq!(all(&mut r), [changed]);
+
+    // The keys do the same: the source of the first line, and then its last place.
+    for key in ["up", "up", "enter"] {
+        r.press(key, false);
+        r.tick();
+    }
+    assert!(r.is_shown("item-1"));
+    for key in ["left", "down", "enter"] {
+        r.press(key, false);
+        r.tick();
+    }
+    let source = all(&mut r)[0].source;
+    assert_eq!(source, 1, "one to the left and one down from LFO 1");
+    for key in ["right", "right", "right", "right", "right", "enter"] {
+        r.press(key, false);
+        r.tick();
+    }
+    assert_eq!(all(&mut r), []);
+    r.press("cmd-z", false);
+    r.tick();
+    r.press("up", false);
+    r.press("backspace", false);
+    r.tick();
+    assert_eq!(all(&mut r), []);
+}
+
+#[gpui::test]
+fn a_pair_that_exists_is_not_made_twice(cx: &mut TestAppContext) {
+    if !has_wave_synth("wave_synth::a_pair_that_exists_is_not_made_twice", &["en"]) {
+        return;
+    }
+    let (mut r, slot) = opened(cx);
+    let all = |r: &mut Rig| r.project(|p| modulations(p, slot));
+    r.document.update(r.cx, |w, cx| {
+        for (source, amount) in [(1, 50.), (3, -30.)] {
+            let pair = (source, target(4202));
+            let assign = |e: &mut _| wave_synth::assign(e, slot, pair, amount, None, None);
+            w.edit(cx, assign).unwrap();
+        }
+    });
+    r.tick();
+    let before = all(&mut r);
+    assert_eq!(before.len(), 2);
+    let marked = |r: &mut Rig| {
+        let panels = r.shell(|s| s.effects.panels.clone());
+        panels.read_with(r.cx, |panels, cx| panels.marked_pair(slot.raw(), cx))
+    };
+    click(&mut r, "wave-Matrix");
+    // As a new one.
+    click(&mut r, "matrix-source-2");
+    click(&mut r, "item-3");
+    click(&mut r, "matrix-target-2");
+    let cutoff: &str = format!("item-{}", target(4202)).leak();
+    click(&mut r, cutoff);
+    click(&mut r, "matrix-last-2");
+    assert_eq!(marked(&mut r), Some((3, target(4202))));
+    assert_eq!(all(&mut r), before);
+    // And as another source of the one that is there.
+    click(&mut r, "matrix-source-1");
+    click(&mut r, "item-1");
+    assert_eq!(marked(&mut r), Some((1, target(4202))));
+    assert_eq!(all(&mut r), before);
 }
 
 #[test]

@@ -7,6 +7,7 @@ mod envelope;
 mod filter;
 mod lfo;
 mod macros;
+mod matrix;
 mod menus;
 mod modulation;
 mod oscillator;
@@ -25,6 +26,7 @@ use crate::widgets::words::{self, Text};
 #[cfg(all(feature = "offscreen", feature = "capture"))]
 pub(crate) use bench::measure;
 use gpui::{FontWeight, Stateful};
+pub(super) use matrix::Matrix;
 pub(super) use menus::{TABLES, WaveMenu};
 pub(super) use modulation::{amounts, amounts_of};
 use moss_effects::{Kind, Unit};
@@ -411,6 +413,34 @@ impl Panel {
         true
     }
 
+    /// Whether the plain keys are for this page.
+    pub(super) fn takes_keys(&self) -> bool {
+        self.wave.page == Page::Matrix
+    }
+
+    /// What the keys do while the last press was in this window. Returns false if the key is for
+    /// somebody else.
+    pub(super) fn page_key(
+        &mut self,
+        event: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = &event.keystroke;
+        // As the tabs in other windows of the Mac.
+        if key.key == "tab" && key.modifiers.control && self.is_wave() {
+            let pages = [Page::Sound, Page::Effects, Page::Matrix];
+            let now = pages.iter().position(|page| *page == self.wave.page);
+            let on = if key.modifiers.shift { 2 } else { 1 };
+            self.go(self.wave.at(pages[(now.unwrap_or(0) + on) % 3]), cx);
+            return true;
+        }
+        match self.wave.page {
+            Page::Matrix => self.matrix_key(event, w, cx),
+            _ => false,
+        }
+    }
+
     /// The pictures show what the controls say.
     pub(super) fn follow(&self, cx: &mut Context<Self>) {
         if let Some(live) = &self.live {
@@ -541,8 +571,9 @@ impl Panel {
         let body = div().absolute().inset_0();
         match self.wave.page {
             Page::Sound => self.sound(body, cx),
-            // Part 7 fills them.
-            Page::Effects | Page::Matrix => body,
+            Page::Matrix => self.matrix(body, cx),
+            // Part 7 fills it.
+            Page::Effects => body,
             page => {
                 let body = self.part(body, cx);
                 let params = self.parameters.read(cx);

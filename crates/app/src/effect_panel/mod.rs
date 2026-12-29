@@ -160,6 +160,12 @@ pub enum PanelEvent {
         slot: u128,
         pair: (usize, usize),
     },
+    /// Gives a pair another source or target.
+    Reassign {
+        slot: u128,
+        old: (usize, usize),
+        new: (usize, usize),
+    },
     /// What a hand was turning is gone.
     LetGo {
         slot: u128,
@@ -337,10 +343,26 @@ impl Panels {
         })
     }
 
+    fn front_in_hand(&self) -> Option<&Floating> {
+        self.in_hand.and_then(|slot| self.get(slot))
+    }
+
+    /// Whether the plain keys are for the open page of a Wave Synth. The last press was there.
+    pub fn takes_keys(&self, cx: &App) -> bool {
+        let front = self.front_in_hand();
+        front.is_some_and(|front| front.panel.read(cx).takes_keys())
+    }
+
+    /// Returns false if the key is for somebody else.
+    pub fn page_key(&self, event: &KeyDownEvent, window: &mut Window, cx: &mut App) -> bool {
+        let front = self.front_in_hand().map(|front| front.panel.clone());
+        front.is_some_and(|panel| panel.update(cx, |p, cx| p.page_key(event, window, cx)))
+    }
+
     /// Puts back what a hand has taken from a Wave Synth, or closes its open part, or its window.
     /// Returns false if the last press was somewhere else.
     pub fn escape(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(front) = self.in_hand.and_then(|slot| self.get(slot)) else {
+        let Some(front) = self.front_in_hand() else {
             return false;
         };
         let (slot, panel) = (front.slot, front.panel.clone());
@@ -378,6 +400,13 @@ impl Panels {
     pub fn on_arc(&self, slot: u128, pair: (usize, usize), cx: &App) -> Pos {
         let panel = self.get(slot).unwrap().panel.read(cx);
         panel.rings.as_ref().unwrap().read(cx).on_arc(pair)
+    }
+
+    /// The pair whose line has the mark in the Matrix.
+    #[cfg(test)]
+    pub fn marked_pair(&self, slot: u128, cx: &App) -> Option<(usize, usize)> {
+        let panel = self.get(slot).unwrap().panel.read(cx);
+        panel.matrix.marked_pair()
     }
 
     /// In stacking order, with the front panel last.
@@ -544,7 +573,9 @@ impl Render for Panels {
                 .occlude()
                 .capture_any_mouse_down(cx.listener(move |this, e: &MouseDownEvent, w, cx| {
                     this.raise(slot, cx);
-                    this.in_hand = Some(slot);
+                    if this.in_hand.replace(slot) != Some(slot) {
+                        cx.notify();
+                    }
                     let local = e.position - at;
                     if e.button == MouseButton::Left
                         && local.y < px(TITLE)
@@ -555,8 +586,10 @@ impl Render for Panels {
                     }
                     w.prevent_default();
                 }))
-                .on_mouse_down_out(cx.listener(move |this, _, _, _| {
-                    this.in_hand.take_if(|it| *it == slot);
+                .on_mouse_down_out(cx.listener(move |this, _, _, cx| {
+                    if this.in_hand.take_if(|it| *it == slot).is_some() {
+                        cx.notify();
+                    }
                 }))
                 .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
                 .on_scroll(|_, _, cx| cx.stop_propagation());
@@ -621,6 +654,7 @@ struct Panel {
     rings: Option<Entity<wave::Rings>>,
     /// How far each source moves each knob.
     amounts: Option<Entity<Parameters>>,
+    matrix: wave::Matrix,
     menu: Option<wave::WaveMenu>,
     /// Why the last press did nothing.
     refused: Option<&'static str>,
@@ -724,6 +758,7 @@ impl Panel {
             live,
             rings,
             amounts,
+            matrix: wave::Matrix::default(),
             menu: None,
             refused: None,
         };
