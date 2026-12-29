@@ -56,11 +56,14 @@ crates/app/src/args.rs
 crates/app/src/benchmark/mod.rs
 crates/app/src/issue_report.rs
 crates/app/src/macos_linux.rs ", "
+crates/app/src/macos_linux.rs ".trashinfo"
 crates/app/src/macos_linux.rs "DISPLAY"
+crates/app/src/macos_linux.rs "DeletionDate={date}"
 crates/app/src/macos_linux.rs "Install the Vulkan driver for your graphics card."
 crates/app/src/macos_linux.rs "Moss found no Vulkan GPU to draw with. {ADVICE}"
 crates/app/src/macos_linux.rs "Moss found no Vulkan GPU, only {} drawing on the CPU. {ADVICE}"
 crates/app/src/macos_linux.rs "Moss needs a Wayland or X11 desktop, and none of {} is set."
+crates/app/src/macos_linux.rs "[Trash Info]\nPath="
 crates/ui-kit/src/words/plural.rs
 
 # Drawings, and the names of places where keys work.
