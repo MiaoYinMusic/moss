@@ -10,6 +10,7 @@ mod macros;
 mod oscillator;
 mod sources;
 mod stage;
+mod tables;
 #[cfg(test)]
 mod tests;
 mod voices;
@@ -25,6 +26,7 @@ use gpui::{FontWeight, Stateful};
 use moss_effects::{Kind, Unit};
 use moss_project_session::wave_synth::{Modulation, SOURCES, TARGETS, View};
 pub(super) use stage::Live;
+pub(super) use tables::{TABLES, TableMenu};
 use widgets::parameters::{Movement, button, name_of, value_of};
 
 /// How wide and high the window is.
@@ -54,6 +56,8 @@ const WHOLE: Frame = (12., 206., 1040., 334.);
 const OSC: [Frame; 2] = [(12., 206., 532., 334.), (552., 206., 500., 334.)];
 const HALVES: [Frame; 2] = [(12., 206., 516., 334.), (536., 206., 516., 334.)];
 const FILTER: [Frame; 2] = [(12., 206., 584., 334.), (604., 206., 448., 334.)];
+/// The large picture of a table.
+const TABLE: Frame = (24., 252., 508., 226.);
 /// The last line of a part.
 const LAST: Frame = (12., 624., 1040., 38.);
 
@@ -70,6 +74,16 @@ fn placed((x, y, w, h): Frame) -> Div {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Picture {
     Stage,
+    /// The table of an oscillator.
+    Table(usize),
+    /// The voices of an oscillator.
+    Unison(usize),
+    Sub,
+    Noise,
+    /// Which keys sound.
+    Keys,
+    /// Of a part on the first page.
+    Tile(usize),
 }
 
 /// What is open. An envelope or LFO is a place in [`SOURCES`].
@@ -143,10 +157,33 @@ impl Open {
     }
 
     fn pictures(self) -> Vec<(Picture, Frame)> {
+        let tiles = |n| {
+            let (x, y, ..) = tile(n);
+            (Picture::Tile(n), (x + 104., y + 30., 88., 44.))
+        };
+        let stage = (Picture::Stage, SMALL_STAGE);
         match self.page {
-            Page::Sound => vec![(Picture::Stage, STAGE)],
+            Page::Sound => (0..3).map(tiles).chain([(Picture::Stage, STAGE)]).collect(),
+            Page::Osc(osc) => {
+                let table = self.table().map(|osc| (Picture::Table(osc), TABLE));
+                let unison = (Picture::Unison(osc), (944., 450., 96., 70.));
+                [stage, unison].into_iter().chain(table).collect()
+            }
+            Page::Sub => {
+                let [sub, noise] = HALVES.map(|(x, y, w, _)| (x + 12., y + 46., w - 24., 144.));
+                vec![stage, (Picture::Sub, sub), (Picture::Noise, noise)]
+            }
+            Page::Voices => vec![stage, (Picture::Keys, (24., 252., 1016., 132.))],
+            Page::Filter | Page::Source(_) => vec![stage],
             Page::Effects | Page::Matrix => Vec::new(),
-            _ => vec![(Picture::Stage, SMALL_STAGE)],
+        }
+    }
+
+    /// The oscillator whose table is open, if nothing covers it.
+    fn table(self) -> Option<usize> {
+        match (self.page, self.cover) {
+            (Page::Osc(osc), None) => Some(osc),
+            _ => None,
         }
     }
 
@@ -311,6 +348,7 @@ impl Panel {
             cx.emit(PanelEvent::edit(self.data.slot, edit));
         }
         self.wave = open;
+        self.tables = None;
         self.follow(cx);
         cx.notify();
     }

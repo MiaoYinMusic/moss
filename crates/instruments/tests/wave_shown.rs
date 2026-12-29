@@ -6,7 +6,7 @@ use moss_audio_engine::NoteKind::On;
 use moss_instruments::Instrument;
 use moss_instruments::wave::{CATEGORIES, filter_response, filtered, lfo_value, table_picture};
 use moss_instruments::wave::{Part, SOURCES, Stage, TARGETS, View, Wave, cycle, pair};
-use moss_instruments::wave::{table_sketch, unison};
+use moss_instruments::wave::{noise, table_sketch, unison};
 use player::*;
 use std::f64::consts::TAU;
 
@@ -238,4 +238,16 @@ fn the_window_draws_the_unison_that_sounds() {
     let loud = |(_, [left, right]): (f64, [f32; 2])| left.hypot(right);
     assert!((loud(voices[2]) - 2. * loud(voices[0])).abs() < 1e-5);
     assert!(voices[0].1[1] < 1e-6 && voices[4].1[0] < 1e-6);
+}
+
+/// The darker a noise, the less it changes from one point to the next.
+#[test]
+fn a_picture_of_noise_shows_its_color() {
+    let [white, pink, brown] = [0, 1, 2].map(|color| {
+        let noise = noise(color, 4096);
+        alike(&noise[1..], &noise[..4095])
+    });
+    assert!(white.abs() < 0.05, "{white}");
+    assert!((0.3..0.95).contains(&pink), "{pink}");
+    assert!(brown > 0.99, "{brown}");
 }

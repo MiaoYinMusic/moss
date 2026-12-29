@@ -101,7 +101,7 @@ use crate::project_window::layout::BELOW_TITLE_ROW;
 use crate::{widgets, widgets::theme};
 use paint::Monitor;
 use spectrum::Spectrum;
-use widgets::parameters::{Edit, Parameters, area, centered};
+use widgets::parameters::{Edit, OwnList, Parameters, area, centered};
 use widgets::{Menus, inside};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -293,7 +293,7 @@ impl Panels {
     /// Whether the presets of a panel are open, or the list of a parameter.
     pub fn has_menu(&self, cx: &App) -> bool {
         let mut panels = self.stack.iter().map(|f| f.panel.read(cx));
-        panels.any(|p| p.has_menu(cx) || p.parameters.read(cx).has_menu())
+        panels.any(|p| p.has_menu(cx) || p.tables.is_some() || p.parameters.read(cx).has_menu())
     }
 
     /// Returns false if none is. Then the key is for somebody else.
@@ -302,6 +302,7 @@ impl Panels {
         panels.any(|panel| {
             panel.update(cx, |p, cx| {
                 p.menu_key(event, window, cx)
+                    || p.tables_key(event, cx)
                     || p.parameters.update(cx, |p, cx| p.menu_key(event, cx))
             })
         })
@@ -318,6 +319,7 @@ impl Panels {
         for f in &self.stack {
             f.panel.update(cx, |p, cx| {
                 p.close_menu(window, cx);
+                p.close_tables(cx);
                 p.parameters.update(cx, |p, cx| p.close_menu(cx));
             });
         }
@@ -556,6 +558,7 @@ struct Panel {
     selection: Selection,
     wave: wave::Open,
     live: Option<Entity<wave::Live>>,
+    tables: Option<wave::TableMenu>,
 }
 
 impl EventEmitter<PanelEvent> for Panel {}
@@ -594,8 +597,15 @@ impl Panel {
                 cx,
             );
             data.sync_parameters(&mut p);
+            if data.effect == Face::Instrument(Instrument::WaveSynth) {
+                p.set_own_lists(wave::TABLES);
+            }
             p
         });
+        cx.subscribe(&parameters, |p, _, list: &OwnList, cx| {
+            p.open_tables(list.0, cx)
+        })
+        .detach();
         cx.subscribe(&parameters, |this, _, edit: &Edit, cx| {
             this.changed(cx);
             cx.emit(PanelEvent::edit(this.data.slot, edit.clone()));
@@ -628,6 +638,7 @@ impl Panel {
             selection: Selection::default(),
             wave,
             live,
+            tables: None,
         }
     }
 

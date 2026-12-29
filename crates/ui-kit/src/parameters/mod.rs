@@ -19,6 +19,9 @@ pub enum Edit {
     Menu { id: u16, at: Pos },
 }
 
+/// A click on a choice that shows a list of its own.
+pub struct OwnList(pub u16);
+
 struct Editing {
     id: u16,
     editor: widgets::Editor,
@@ -60,10 +63,12 @@ pub struct Parameters {
     choices: Option<Choices>,
     watching: bool,
     choice_position: Option<ChoicePosition>,
+    own_lists: &'static [u16],
     view: gpui::WeakEntity<Self>,
 }
 
 impl EventEmitter<Edit> for Parameters {}
+impl EventEmitter<OwnList> for Parameters {}
 
 /// The name of a parameter of Moss in the language of the window. A plug-in of another maker
 /// can have the same one, but keeps its own words.
@@ -140,6 +145,7 @@ impl Parameters {
             choices: None,
             watching: false,
             choice_position,
+            own_lists: &[],
             view: cx.weak_entity(),
         }
     }
@@ -266,7 +272,7 @@ impl Parameters {
     fn release(&mut self, cx: &mut Context<Self>) {
         let Some(d) = &self.drag else { return };
         if d.key.is_none() && d.turns.is_empty() && self.parameter(d.id).items().is_some() {
-            self.open_choices(d.id);
+            self.open_choices(d.id, cx);
         }
         if let Some(edit) = self.finish() {
             cx.emit(edit);
@@ -274,12 +280,23 @@ impl Parameters {
         cx.notify();
     }
 
-    fn open_choices(&mut self, id: u16) {
+    fn open_choices(&mut self, id: u16, cx: &mut Context<Self>) {
+        if self.own_lists.contains(&id) {
+            cx.emit(OwnList(id));
+            return;
+        }
         let keys = MenuKeys::at(self.value(id) as usize);
         self.choices = Some(Choices { id, keys });
     }
 
-    fn choose(&mut self, id: u16, item: usize, cx: &mut Context<Self>) {
+    /// For these choices the owner shows the list when [`OwnList`] comes, and calls
+    /// [`Self::choose`].
+    pub fn set_own_lists(&mut self, ids: &'static [u16]) {
+        self.own_lists = ids;
+    }
+
+    /// Panics for an unknown parameter ID.
+    pub fn choose(&mut self, id: u16, item: usize, cx: &mut Context<Self>) {
         self.choices = None;
         self.turn(vec![(id, item as f64)], true, cx);
     }

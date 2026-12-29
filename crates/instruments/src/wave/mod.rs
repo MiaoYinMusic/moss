@@ -22,7 +22,7 @@ pub use filter::filter_response;
 pub use lfo::{Points, lfo_value};
 pub(crate) use parameters::{KNOBS, parameter};
 pub use parameters::{Part, SOURCES, TARGETS, pair, pair_parameters, unpair};
-pub use picture::{Wave, cycle, filtered, table_picture, table_sketch};
+pub use picture::{Wave, cycle, filtered, noise, table_picture, table_sketch};
 pub use shown::{Passing, Stage, View};
 pub use tables::CATEGORIES;
 pub use voice::unison;

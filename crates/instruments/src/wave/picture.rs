@@ -3,6 +3,7 @@
 
 use super::{
     filter::filter_response,
+    noise::Noise,
     osc::{Aim, Oscillator, Room, UNISON, Warp},
     step::STEP,
     tables::{self, FRAMES, Table},
@@ -77,6 +78,12 @@ pub fn table_picture(table: usize, frames: usize, points: usize) -> Vec<Vec<f32>
 /// loudest point is 1, and the number of points has to be a power of two.
 pub fn table_sketch(table: usize, position: f64, points: usize) -> Vec<f32> {
     tables::sketch(table, position * 0.01, points)
+}
+
+/// The noise of a voice in so many points. `color` is the place in the menu.
+pub fn noise(color: usize, points: usize) -> Vec<f32> {
+    let mut noise = Noise::new(5);
+    (0..points).map(|_| noise.sample(color)).collect()
 }
 
 /// What the filter makes of a cycle that comes so many times in a second. The number of its

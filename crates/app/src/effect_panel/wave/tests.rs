@@ -2,9 +2,9 @@
 
 use super::*;
 use crate::application::WINDOW;
-use gpui::{Modifiers, TestAppContext, VisualTestContext};
-use moss_project_session::wave_synth::{Passing, Stage};
-use std::cell::Cell;
+use gpui::{KeyDownEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext};
+use moss_project_session::wave_synth::{CATEGORIES, Passing, Stage};
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -231,4 +231,131 @@ fn ten_open_windows_move_in_turn(cx: &mut TestAppContext) {
     }
     let [behind @ .., front] = counts.map(|count| count.get());
     assert_eq!((front, behind), (20, [2; 9]));
+}
+
+fn live(layer: &Entity<Panels>, cx: &mut VisualTestContext) -> Entity<Live> {
+    layer.read_with(cx, |layer, cx| {
+        let panel = layer.get(SLOT).unwrap().panel.read(cx);
+        panel.live.clone().unwrap()
+    })
+}
+
+/// The values that hands have turned knobs to, and whether each was the end of a gesture.
+fn turns(layer: &Entity<Panels>, cx: &mut VisualTestContext) -> Rc<RefCell<Vec<Turned>>> {
+    let turns = Rc::<RefCell<Vec<Turned>>>::default();
+    let all = turns.clone();
+    layer.update(cx, |_, cx| {
+        cx.subscribe(&cx.entity(), move |_, _, event, _| {
+            if let PanelEvent::Turn {
+                knobs, finished, ..
+            } = event
+            {
+                all.borrow_mut().push((knobs.clone(), *finished));
+            }
+        })
+        .detach();
+    });
+    turns
+}
+
+type Turned = (Vec<(u16, f64)>, bool);
+
+/// Presses in the middle of something, and moves so far with some steps.
+fn drag(cx: &mut VisualTestContext, id: &str, by: Pos) {
+    let from = find(cx, id)
+        .unwrap_or_else(|| panic!("missing {id}"))
+        .center();
+    drag_from(cx, from, by, Modifiers::none());
+}
+
+fn drag_from(cx: &mut VisualTestContext, from: Pos, by: Pos, modifiers: Modifiers) {
+    cx.simulate_mouse_down(from, MouseButton::Left, modifiers);
+    for n in 1..=4 {
+        cx.simulate_mouse_move(from + by * (n as f32 / 4.), MouseButton::Left, modifiers);
+    }
+    cx.simulate_mouse_up(from + by, MouseButton::Left, modifiers);
+}
+
+#[gpui::test]
+fn a_drag_in_the_picture_turns_position(cx: &mut TestAppContext) {
+    let (layer, cx) = setup(cx);
+    open(cx, "Osc B");
+    let turns = turns(&layer, cx);
+    // Half of the way from the lowest line to the highest.
+    drag(cx, "table-1", point(px(0.), px(-0.26 * 226.)));
+    let turned = turns.borrow();
+    let (last, finished) = turned.last().unwrap();
+    assert_eq!((last[0].0, *finished), (4132, true));
+    assert!((last[0].1 - 50.).abs() < 0.5, "{last:?}");
+    assert!(turned.iter().rev().skip(1).all(|(_, finished)| !finished));
+}
+
+#[gpui::test]
+fn the_table_menu_has_all_categories_and_keys(cx: &mut TestAppContext) {
+    let (layer, cx) = setup(cx);
+    open(cx, "Osc A");
+    let turns = turns(&layer, cx);
+    let has_menu = |cx: &mut VisualTestContext| layer.read_with(cx, |l, cx| l.has_menu(cx));
+    let press = |key: &'static str, cx: &mut VisualTestContext| {
+        let event = KeyDownEvent {
+            keystroke: Keystroke::parse(key).unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        assert!(cx.update(|w, cx| layer.update(cx, |layer, cx| layer.menu_key(&event, w, cx))));
+        cx.run_until_parked();
+    };
+    click(cx, "knob-4101");
+    assert!(has_menu(cx));
+    let panel = find(cx, format!("effect-{SLOT}")).unwrap();
+    let places: Vec<_> = (0..40)
+        .map(|table| find(cx, format!("wavetable-{table}")).unwrap_or_else(|| panic!("{table}")))
+        .collect();
+    assert!(places.iter().all(|place| place.is_contained_within(&panel)));
+    // Each category begins a column of its own.
+    let first = CATEGORIES.map(|(_, table)| places[table]);
+    assert!(first.is_sorted_by(|a, b| a.right() < b.left() && a.top() == b.top()));
+    assert_eq!(places[8].left(), first[0].left());
+
+    // Down, and to the next category.
+    for key in ["down", "right", "down", "enter"] {
+        press(key, cx);
+    }
+    assert_eq!(turns.take(), [(vec![(4101, 11.)], true)]);
+    assert!(!has_menu(cx));
+
+    click(cx, "knob-4101");
+    press("escape", cx);
+    assert!(!has_menu(cx));
+    click(cx, "knob-4101");
+    click(cx, "wavetable-26");
+    assert_eq!(turns.take(), [(vec![(4101, 26.)], true)]);
+    assert!(!has_menu(cx));
+}
+
+#[gpui::test]
+fn the_bright_line_is_the_heard_frame(cx: &mut TestAppContext) {
+    let (layer, cx) = setup(cx);
+    open(cx, "Osc A");
+    let live = live(&layer, cx);
+    let b = Rect::new(point(px(0.), px(0.)), size(px(508.), px(226.)));
+    let lines = |cx: &mut VisualTestContext| {
+        live.read_with(cx, |live, _| [live.set_line(0, b), live.heard_line(0, b)])
+    };
+    let [set, heard] = lines(cx);
+    assert_eq!(set, heard);
+    hear(&layer, Some(view(&[(4102, 0.6)])), cx);
+    let [still, heard] = lines(cx);
+    assert_eq!(still, set);
+    // Where the line of that frame is once somebody turns the knob to it.
+    hear(&layer, None, cx);
+    let data = PanelData {
+        values: [(4102, 60.)].into(),
+        ..data()
+    };
+    layer.update(cx, |layer, cx| layer.set_data(vec![data], cx));
+    cx.run_until_parked();
+    let near = |a: &Pos, b: &Pos| (a.y - b.y).abs() < px(0.01) && a.x == b.x;
+    let [set, _] = lines(cx);
+    assert!(set != still && set.iter().zip(&heard).all(|(a, b)| near(a, b)));
 }

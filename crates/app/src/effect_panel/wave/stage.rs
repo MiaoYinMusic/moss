@@ -36,7 +36,8 @@ pub(in crate::effect_panel) struct Live {
     waves: VecDeque<Vec<f32>>,
     /// Counts the changes of `waves`.
     moment: u32,
-    kept: HashMap<Picture, Kept>,
+    /// What stays the same while a note sounds, and beside it what does not.
+    kept: HashMap<(Picture, bool), Kept>,
 }
 
 impl Live {
@@ -68,7 +69,7 @@ impl Live {
         }
         self.values = values;
         self.modulations.clone_from(&wave.modulations);
-        if self.open != open {
+        if !is_same {
             self.kept.clear();
         }
         self.open = open;
@@ -125,22 +126,41 @@ impl Live {
         self.set(id) != 0.
     }
 
-    /// What an oscillator reads, so much further in its table.
-    pub(super) fn reads(&self, osc: usize, at: impl Fn(u16) -> f64, further: f64) -> Wave {
-        let id = oscillator_id(osc);
-        Wave {
-            table: at(id + 1) as usize,
-            position: (at(id + 2) + further).clamp(0., 100.),
-            pitch: 12. * at(id + 5) + at(id + 6) + 0.01 * at(id + 7),
+    /// As it is heard or as it is set.
+    pub(super) fn at(&self, id: u16, is_heard: bool) -> f64 {
+        if is_heard {
+            self.heard(id)
+        } else {
+            self.set(id)
         }
+    }
+
+    /// The semitones of an oscillator above the note.
+    fn pitch(&self, osc: usize, is_heard: bool) -> f64 {
+        let id = oscillator_id(osc);
+        let at = |id| self.at(id, is_heard);
+        12. * at(id + 5) + at(id + 6) + 0.01 * at(id + 7)
+    }
+
+    /// A cycle of an oscillator at a position of its table.
+    pub(super) fn cycle(&self, osc: usize, position: f64, is_heard: bool) -> Vec<f32> {
+        let [own, other] = [osc, 1 - osc].map(|osc| Wave {
+            table: self.set(oscillator_id(osc) + 1) as usize,
+            position: self.at(oscillator_id(osc) + 2, is_heard),
+            pitch: self.pitch(osc, is_heard),
+        });
+        let id = oscillator_id(osc);
+        let own = Wave { position, ..own };
+        let warp = self.set(id + 3) as usize;
+        cycle(own, warp, self.at(id + 4, is_heard), other, POINTS)
     }
 
     /// A cycle of all that sounds together, as loud as each part is, through the filter.
     fn wave(&self, further: f64) -> Vec<f32> {
-        let waves = [0, 1].map(|osc| self.reads(osc, |id| self.heard(id), further));
+        let pitches = [0, 1].map(|osc| self.pitch(osc, true));
         let is_on = [0, 1].map(|osc| self.is_on(oscillator_id(osc)));
         // The window is one cycle of the first that sounds.
-        let pitch = waves[usize::from(!is_on[0] && is_on[1])].pitch;
+        let pitch = pitches[usize::from(!is_on[0] && is_on[1])];
         let has_filter = self.is_on(4200);
         let (mut dry, mut wet) = (vec![0.; POINTS], vec![0.; POINTS]);
         let mut add = |cycle: Vec<f32>, semitones: f64, level: f64, switch: u16| {
@@ -159,10 +179,10 @@ impl Live {
         for osc in 0..2 {
             let id = oscillator_id(osc);
             if is_on[osc] {
-                let warp = self.set(id + 3) as usize;
-                let wave = cycle(waves[osc], warp, self.heard(id + 4), waves[1 - osc], POINTS);
+                let position = (self.heard(id + 2) + further).min(100.);
+                let wave = self.cycle(osc, position, true);
                 let level = self.heard(id + 15);
-                add(wave, waves[osc].pitch - pitch, level, 4207 + osc as u16);
+                add(wave, pitches[osc] - pitch, level, 4207 + osc as u16);
             }
         }
         if self.is_on(4160) {
@@ -203,7 +223,7 @@ impl Live {
     /// shows is another one.
     pub(super) fn keep(
         &mut self,
-        picture: Picture,
+        picture: (Picture, bool),
         b: Rect,
         of: Vec<f64>,
         w: &mut Window,
@@ -225,7 +245,17 @@ impl Live {
         match picture {
             Picture::Stage => {
                 let of = vec![self.moment.into()];
-                self.keep(picture, b, of, w, |live| live.stage(b));
+                self.keep((picture, true), b, of, w, |live| live.stage(b));
+            }
+            Picture::Table(osc) => self.table(picture, osc, b, w),
+            Picture::Unison(osc) => self.unison(picture, osc, b, w),
+            Picture::Sub => self.sub_wave(picture, b, w),
+            Picture::Noise => self.noise(picture, b, w),
+            Picture::Keys => self.keys(b, w),
+            Picture::Tile(part @ (0 | 1)) => self.table(picture, part, b, w),
+            Picture::Tile(_) => {
+                self.noise(picture, b, w);
+                self.sub_wave(picture, b, w);
             }
         }
     }
@@ -252,9 +282,7 @@ impl Live {
                         )
                 })
                 .collect();
-            let ground = [points[POINTS - 1], points[0]].map(|end| point(end.x, b.bottom()));
-            let below = points.iter().copied().chain(ground);
-            shapes.extend(surface(below, theme::lcd().opacity(0.82)));
+            shapes.extend(below(&points, b.bottom(), theme::lcd().opacity(0.82)));
             let hue = (155. - 65. * near) / 360.;
             let color = gpui::hsla(hue, 0.62, 0.42 + 0.28 * near, 0.3 + 0.6 * near);
             if n + 1 < WAVES {
@@ -332,14 +360,13 @@ pub(super) fn curve(points: &[Pos], width: f32, color: impl Into<Background>) ->
     Some((line.build().ok()?, color.into()))
 }
 
-pub(super) fn surface(
-    points: impl IntoIterator<Item = Pos>,
-    color: impl Into<Background>,
-) -> Option<Shape> {
-    let mut points = points.into_iter();
+/// The surface between a line and the ground.
+pub(super) fn below(points: &[Pos], ground: Pixels, color: impl Into<Background>) -> Option<Shape> {
+    let (first, last) = (points.first()?, points.last()?);
     let mut line = PathBuilder::fill();
-    line.move_to(points.next()?);
-    points.for_each(|point| line.line_to(point));
+    line.move_to(point(first.x, ground));
+    points.iter().for_each(|point| line.line_to(*point));
+    line.line_to(point(last.x, ground));
     line.close();
     Some((line.build().ok()?, color.into()))
 }
@@ -371,6 +398,7 @@ impl Render for Live {
             .line_height(px(16.))
             .children(cards)
             .children(pictures)
+            .children(self.open.table().map(|osc| self.positions(osc)))
             .children(playing)
     }
 }

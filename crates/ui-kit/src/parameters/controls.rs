@@ -85,7 +85,7 @@ impl Parameters {
                 true
             });
         } else if p.items().is_some() && self.choice_position.is_none() {
-            self.open_choices(id);
+            self.open_choices(id, cx);
             cx.notify();
         } else {
             let (key, held, movement): (_, _, Box<Movement>) = if let Target::Handle(h) = target {
