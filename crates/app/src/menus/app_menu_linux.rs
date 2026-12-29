@@ -101,6 +101,8 @@ fn bind_menu_keys(cx: &mut App) {
 struct Keys {
     /// The key that went down last, until it comes up, and when it last came.
     down: Option<(String, Instant)>,
+    /// Those that went down before it and have not come up either.
+    before: Vec<String>,
     /// That key has opened or closed a menu or a question. It repeats, and what has the keys by then
     /// must not get it: Enter is also Go to Beginning.
     is_used: bool,
@@ -129,14 +131,27 @@ impl Keys {
         let is_repeat = (self.down.as_ref())
             .is_some_and(|(last, seen)| last == key && now.duration_since(*seen) < Self::PAUSE);
         self.is_used &= is_repeat;
-        self.down = Some((key.to_owned(), now));
+        self.before.retain(|older| older != key);
+        let last = self.down.replace((key.to_owned(), now));
+        (self.before).extend(last.map(|(last, _)| last).filter(|last| last != key));
         is_repeat
     }
 
-    /// Whether the key that came up was a used one.
+    /// Whether the key that came up was a used one. X11 names a key by the modifiers of the moment:
+    /// with Shift let go first, the French “.” comes up as “;”. So the last key is over with any
+    /// name but that of an older one. A used one is Enter, Escape or
+    /// F10, which have only one name.
     fn end(key: &str, cx: &mut App) -> bool {
         let keys = cx.default_global::<Self>();
-        keys.down.take_if(|(last, _)| last == key).is_some() && std::mem::take(&mut keys.is_used)
+        if let Some(older) = keys.before.iter().position(|older| older == key) {
+            keys.before.remove(older);
+            return false;
+        }
+        let is_last = keys.down.as_ref().is_some_and(|(last, _)| last == key);
+        if is_last || !keys.is_used {
+            keys.down = None;
+        }
+        is_last && std::mem::take(&mut keys.is_used)
     }
 }
 

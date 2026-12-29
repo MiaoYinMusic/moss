@@ -43,6 +43,27 @@ fn a_held_key_runs_its_command_once_on_x11(cx: &mut TestAppContext) {
     rig.press("space", false);
     rig.press("c", false);
     assert!(rig.is_cycling() && !rig.is_playing());
+    // The older one comes up, and C is still down.
+    release(&mut rig, "space");
+    rig.press("c", false);
+    assert!(rig.is_cycling());
+}
+
+/// On a French keyboard the dot is the key of the semicolon with Shift, and Shift comes up first.
+/// Then that key has another name when it comes up.
+#[gpui::test]
+fn a_sign_with_shift_counts_each_time_on_x11(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    as_on_x11(&mut rig);
+    let mut places = vec![rig.playhead()];
+    for _ in 0..3 {
+        rig.press(".", false);
+        places.push(rig.playhead());
+        release(&mut rig, ";");
+        rig.cx.executor().advance_clock(Duration::from_millis(300));
+    }
+    places.dedup();
+    assert_eq!(places.len(), 4, "{places:?}");
 }
 
 /// There, an input method can send a letter without telling that it comes up.
