@@ -6,7 +6,7 @@ macro 1 Brightness
 macro 2 Motion
 macro 3 Vowel
 macro 4 Space
-4000 -6.8
+4000 -7.1
 4101 22
 4102 24
 4105 1
@@ -44,7 +44,7 @@ macro 4 Space
 6100 1
 6102 0.35
 6103 45
-6105 12
+6105 30
 6400 1
 6404 4.2
 6407 250
