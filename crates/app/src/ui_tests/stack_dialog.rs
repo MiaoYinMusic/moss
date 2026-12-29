@@ -576,3 +576,17 @@ fn a_stack_waits_for_the_end_of_a_drag(cx: &mut TestAppContext) {
         assert!(r.project(|p| p.stack_kind(stack).is_none()));
     }
 }
+
+/// macOS says then that nothing is held, until the pointer moves again.
+#[gpui::test]
+fn a_drag_goes_on_outside_of_the_window(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let none = Modifiers::default();
+    let (track, start) = r.clip(DRUMS);
+    let [from, to] = [0, BAR].map(|way| r.at(start + BAR / 8 + way, 1));
+    r.drag_moves(from, to, none);
+    r.leaves_the_window();
+    r.makes_none(|r| r.press("shift-cmd-h", false));
+    r.cx.simulate_mouse_up(to, MouseButton::Left, none);
+    assert_eq!(r.clip(DRUMS), (track, start + BAR));
+}

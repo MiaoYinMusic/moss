@@ -151,7 +151,9 @@ impl ProjectWindow {
 
     /// Says so if somebody still drags something.
     pub(crate) fn is_free_of_drags(&self, cx: &mut Context<Self>) -> bool {
-        let is_free = self.buttons_down.get() == 0 && !cx.has_active_drag();
+        // When the pointer leaves the window, macOS says that nothing is held.
+        let is_dragging = cx.has_active_drag() || self.timeline.read(cx).gesture.is_some();
+        let is_free = self.buttons_down.get() == 0 && !is_dragging;
         if !is_free {
             self.complain(n!("Let go of what you are dragging first.").0, cx);
         }
