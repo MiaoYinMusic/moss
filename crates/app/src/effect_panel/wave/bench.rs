@@ -58,7 +58,8 @@ pub(crate) fn measure() -> ExitCode {
             let mut times: Vec<_> = times[60..].iter().map(|time| time[k]).collect();
             times.sort_by(f64::total_cmp);
             let [middle, late] = [50, 95].map(|percent| times[times.len() * percent / 100]);
-            row += &format!(", {name} ms p50 {middle:.2} p95 {late:.2}");
+            let best = times[0];
+            row += &format!(", {name} ms best {best:.2} p50 {middle:.2} p95 {late:.2}");
         }
         println!("{row}");
     }
