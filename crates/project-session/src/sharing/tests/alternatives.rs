@@ -500,6 +500,11 @@ fn a_copy_and_a_move_wait_for_what_the_effects_of_others_make() {
         });
         let missing = (a.files_on_their_way(), a.files_missing_to_move());
         assert_eq!(missing, (1, 1), "in Main: {}", open == ChangeId::MAIN);
+        // A template has only the open one.
+        let rock = Template::named(a.profile.folder(), "Rock").unwrap();
+        let copy = a.copy_for(&rock).unwrap();
+        assert_eq!(copy.missing(), usize::from(open == slow));
+        assert!(a.can_complete(&copy));
     }
 }
 
