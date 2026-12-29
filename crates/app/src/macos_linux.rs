@@ -63,7 +63,7 @@ pub(crate) fn trash(path: &Path) -> Result<(), String> {
     let trash = home_trash().ok_or(n!("Moss cannot find your home folder.").0)?;
     move_into(&trash, path).map_err(|error| match error.kind() {
         ErrorKind::CrossesDevices => {
-            n!("It is on another disk than the Trash. Choose Show in Files and delete it there.")
+            n!("It is on another disk than the Trash, so you have to delete it yourself.")
                 .0
                 .into()
         }

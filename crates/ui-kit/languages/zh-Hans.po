@@ -2501,8 +2501,8 @@ msgstr "它已作为未完成的录音保留。下次打开项目时，你可以
 msgid "It is not installed on this {computer}, so you hear the bus without it."
 msgstr "这台 {computer} 上没有安装它，所以你听到的总线不含它的效果。"
 
-msgid "It is on another disk than the Trash. Choose Show in Files and delete it there."
-msgstr "它和废纸篓不在同一个磁盘上。请选“在‘文件’中显示”，在那里删除它。"
+msgid "It is on another disk than the Trash, so you have to delete it yourself."
+msgstr "它和废纸篓不在同一个磁盘上，需要你自己删除。"
 
 msgid "It is too loud: {db} dB over 0 dB."
 msgstr "声音太大，比 0 dB 高出 {db} dB。"
