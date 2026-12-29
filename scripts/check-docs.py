@@ -11,6 +11,8 @@ from urllib.parse import unquote, urlsplit
 
 LINK = re.compile(r'\[([^\]]*)\]\((<[^>]+>|(?:[^()\s]|\([^()]*\))+)(?:\s+"[^"]*")?\)')
 HTML = re.compile(r'(?:href|src)=["\']([^"\']+)["\']')
+# The rules for agents. They are read at the start of every session, so there is only one edition.
+ONLY_ENGLISH = Path('AGENTS.md')
 HAN = re.compile(r'[\u3400-\u9fff\uf900-\ufaff\U00020000-\U000323af]')
 
 
@@ -104,7 +106,8 @@ def inspect(path, errors):
                 continue
             dest = Path(os.path.normpath(path.parent / unquote(u.path))) if u.path else path
             document = dest.suffix == '.md' or dest.parts[:2] in [('docs', 'en'), ('docs', 'zh')]
-            if document and lang and language(dest) not in (None, lang) and not switch:
+            foreign = language(dest) not in (None, lang) and dest != ONLY_ENGLISH
+            if document and lang and foreign and not switch:
                 errors.append(f'{where}: wrong language {dest}')
             links.append((where, dest, unquote(u.fragment)))
     if fence:
@@ -189,7 +192,8 @@ def self_test():
             put(f'docs/{lang}/agents/action-list.md', '`edit` `export`')
         zh = Path('docs/zh')
         en = Path('docs/en')
-        put(zh / 'a.md', '# 歌！\n\n# 歌！\n[歌](#歌-1)')
+        put(zh / 'a.md', '# 歌！\n\n# 歌！\n[歌](#歌-1) [规则](../../AGENTS.md#rules)')
+        rules = put('AGENTS.md', '# Rules')
         page = put(en / 'a.md', '# Song!\n\n# Song!\n[s](#song-1) `歌`\n[中文](../zh/a.md)')
         for d in (zh, en):
             put(d / 'b.md', '~~~rust\n**\n~~~\n\n**one\ntwo** `**`\n\n| Name |\n| --- |\n| one |')
@@ -206,6 +210,7 @@ def self_test():
             (page, '![image](a.md)', 'images'), (page, '[bad](bad.md)', 'missing docs'),
             (page, '[bad](#song-2)', '#song-2'), (page, '[bad](../zh/a.md)', 'wrong language'),
             (zh / 'a.md', '[坏](#歌-2)', '#歌-2'),
+            (rules, '[bad](bad.md)', 'missing bad.md'), (rules, '[bad](README.zh-CN.md)', 'wrong language'),
             (page, '歌', 'Chinese'), (code, 'action::<Add>("new",', 'missing action'),
             (en / 'agents/action-list.md', '`other`', 'unknown action'),
             (zh / 'agents/action-list.md', '`edit`', 'duplicate action'),
