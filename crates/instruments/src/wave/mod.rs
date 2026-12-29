@@ -221,8 +221,13 @@ impl Player {
         self.sound.free = [0; 4];
         self.newest = nobody(&self.sound, &mut self.matrix);
         let gone = transport.position_samples.rem_euclid(FRAMES as i64);
-        // Who still sounds would jump with the steps.
-        let is_silent = self.voices.is_empty();
+        // What still sounds would jump with the steps. After silence all begins anew, so that a
+        // knob does not glide from where it was before.
+        let is_silent = self.voices.is_empty() && self.effects.is_silent();
+        if is_silent {
+            self.cut();
+            self.level = None;
+        }
         let at = if is_silent { -gone } else { self.left() };
         let samples = transport.position_samples + at;
         for (free, speed) in self.sound.free.iter_mut().zip(self.newest.speeds) {

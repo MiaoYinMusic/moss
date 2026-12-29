@@ -1,6 +1,6 @@
 //! The effects that the synth has from the mixer. They sound the same here as there.
 
-use super::{Effect, Moment};
+use super::{super::step::FRAMES, Effect, Moment};
 use moss_audio_engine::{AudioProcessor, Transport};
 use moss_effects::{Controls, Effect as Kind, create};
 use std::time::Instant;
@@ -10,7 +10,8 @@ pub struct Borrowed {
     controls: Controls,
     /// The knobs of the synth, each with the one that it turns.
     knobs: &'static [(u16, u16)],
-    /// Each second step takes the knobs. They glide for 20 ms anyway.
+    /// Whether the next step takes the knobs. Each second one does, and always the same ones of
+    /// a song. They glide for 20 ms anyway.
     is_due: bool,
     /// They have no use for the time.
     deadline: Instant,
@@ -86,7 +87,10 @@ impl Effect for Borrowed {
                 }
             }
         }
-        self.is_due = !self.is_due;
+        self.is_due = match now.song {
+            Some(frame) => frame.div_euclid(FRAMES as i64) % 2 != 0,
+            None => !self.is_due,
+        };
     }
 
     fn run(&mut self, transport: &Transport, _: usize, left: &mut [f32], right: &mut [f32]) {

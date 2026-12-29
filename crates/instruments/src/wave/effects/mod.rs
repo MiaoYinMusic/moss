@@ -66,6 +66,8 @@ pub struct Effects {
     knobs: Values,
     /// So many steps are 10 ms. In 5 ms the switch of an effect was heard 9 dB more.
     fade: u32,
+    /// How many frames a second has.
+    second: usize,
     /// From the block in which this step began.
     transport: Option<Transport>,
 }
@@ -85,6 +87,8 @@ struct Link {
     amount: Ramp,
     /// The loudest that lately came in, and that went out.
     peaks: [f32; 2],
+    /// For how many frames nothing has gone in and nothing has come out, at any Mix.
+    quiet: usize,
     /// How much softer the effect makes the sound.
     softer: f32,
     /// Makes it as much softer while the effect is away for a new order or type. It stays where
@@ -106,6 +110,7 @@ impl Effects {
             input: Ramp::default(),
             amount: Ramp::default(),
             peaks: [0.; 2],
+            quiet: usize::MAX,
             softer: 1.,
             stand_in: Ramp::still(1.),
             behind: COUNT,
@@ -130,6 +135,7 @@ impl Effects {
             places: [0.; COUNT],
             knobs: Values([0.; _]),
             fade: (0.01 * rate / FRAMES as f64).ceil() as u32,
+            second: rate as usize,
             transport: None,
         }
     }
@@ -218,9 +224,15 @@ impl Effects {
         (self.links.iter()).any(|link| link.runs && link.effect.has_pending_echo())
     }
 
+    /// Whether nothing rings any more, also what nobody hears because the Mix is at 0.
+    pub fn is_silent(&self) -> bool {
+        let is_over = |link: &Link| link.quiet > self.second && !link.effect.has_pending_echo();
+        self.links.iter().all(|link| !link.runs || is_over(link))
+    }
+
     pub fn silence(&mut self) {
         for link in &mut self.links {
-            (link.runs, link.there) = (false, 0);
+            (link.runs, link.there, link.quiet) = (false, 0, usize::MAX);
             (link.softer, link.stand_in) = (1., Ramp::still(1.));
         }
         self.transport = None;
@@ -299,11 +311,15 @@ impl Link {
         if !is_silent || !self.effect.is_empty() {
             self.effect.run(transport, done, left, right);
         }
+        self.quiet = self.quiet.saturating_add(n);
         let [before, after] = &mut self.peaks;
         for (wet, side) in wet.iter().zip(sides) {
             for (i, (wet, x)) in wet.iter().zip(side).enumerate() {
                 let amount = self.amount.at(2 * (done + i));
                 *before = before.max(x.abs());
+                if x.abs().max(wet.abs()) > 1e-9 {
+                    self.quiet = 0;
+                }
                 *x = *x * (1. - amount) + wet * amount;
                 *after = after.max(x.abs());
             }
