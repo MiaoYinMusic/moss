@@ -125,6 +125,7 @@ impl Render for Panel {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(rings) = &self.rings {
             rings.read(cx).forget();
+            self.move_on(w, cx);
         }
         let body = if self.data.effect == Face::Fx(Effect::Eq) {
             self.eq(cx)

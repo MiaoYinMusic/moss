@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use moss_effects::Parameter;
 use moss_project_model::{Automated, Project, Slot, SlotId};
+use moss_project_session::instrument_presets::Sound;
 use moss_project_session::wave_synth::{
     self, LFO_POINTS, LFOS, LfoPoint, Modulation, Part, SOURCES, TARGETS, pair,
 };
@@ -210,7 +211,7 @@ pub(crate) fn describe(s: &Session, slot: &Slot, item: &mut Value) {
     if !slot.preset.is_empty() {
         item["preset"] = json!(slot.preset);
         match preset_of(s, slot) {
-            Some(preset) if preset.differs_from(slot) => item["edited"] = json!(true),
+            Some(preset) if preset.differs_from(&Sound::of(slot)) => item["edited"] = json!(true),
             Some(_) => {}
             None => {
                 item["preset_note"] = json!(

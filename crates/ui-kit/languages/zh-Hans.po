@@ -16,6 +16,9 @@ msgctxt "list"
 msgid " and "
 msgstr "、"
 
+msgid "(Edited)"
+msgstr "（已编辑）"
+
 msgid "(you)"
 msgstr "（你）"
 
@@ -571,6 +574,10 @@ msgstr "每小节的拍数和一拍的音符时值：7/8"
 msgid "Beats per minute, from 20 to 400"
 msgstr "每分钟的拍数，从 20 到 400"
 
+msgctxt "category"
+msgid "Bell"
+msgstr "钟铃"
+
 msgid "Bell Groups"
 msgstr "钟群"
 
@@ -637,6 +644,10 @@ msgstr "琴弓"
 msgctxt "preset"
 msgid "Bowed Strings"
 msgstr "弓奏弦乐"
+
+msgctxt "category"
+msgid "Brass"
+msgstr "铜管"
 
 msgctxt "preset"
 msgid "Bright Club"
@@ -1160,6 +1171,9 @@ msgstr "节拍器"
 
 msgid "Click the star of a plug-in to add it here."
 msgstr "点按插件旁的星标，把它添加到这里。"
+
+msgid "Click the star of a preset to add it here."
+msgstr "点按预置旁的星标，把它添加到这里。"
 
 msgid "Click waveform to split"
 msgstr "点按波形来拆分"
@@ -2106,6 +2120,10 @@ msgstr "FM 2:1"
 msgid "FM Feedback"
 msgstr "FM 反馈"
 
+msgctxt "category"
+msgid "FX"
+msgstr "效果音"
+
 msgid "Fade"
 msgstr "渐变"
 
@@ -2864,6 +2882,10 @@ msgstr "键盘移调，用于 MIDI 键盘和音乐键入。连按可还原"
 msgid "Keys"
 msgstr "按键"
 
+msgctxt "category"
+msgid "Keys"
+msgstr "键盘"
+
 msgid "Kick"
 msgstr "底鼓"
 
@@ -2910,6 +2932,10 @@ msgstr "超时 · {name}"
 
 msgid "Later"
 msgstr "稍后"
+
+msgctxt "category"
+msgid "Lead"
+msgstr "主音"
 
 msgid "Leading · {who}"
 msgstr "上次播放操作：{who}"
@@ -3697,6 +3723,9 @@ msgstr "请将音符往前移，使其不超出项目范围。"
 msgid "Move the playhead to the start of the MIDI region or later."
 msgstr "请将播放头移到 MIDI 片段的开头或之后。"
 
+msgid "Move the preset “{name}” to the Trash?"
+msgstr "要将预置“{name}”移到废纸篓吗？"
+
 msgid "Move the project “{name}” to the Trash?"
 msgstr "要将项目“{name}”移到废纸篓吗？"
 
@@ -3814,6 +3843,9 @@ msgstr "并轨结果中没有来源最新的声音，所以只将来源静音，
 
 msgid "My Info"
 msgstr "我的简介"
+
+msgid "My Presets"
+msgstr "我的预置"
 
 msgid "Name"
 msgstr "名称"
@@ -3950,6 +3982,9 @@ msgstr "最新的在前"
 msgid "New…"
 msgstr "新建…"
 
+msgid "Next Preset"
+msgstr "下一个预置"
+
 msgid "No Input Device"
 msgstr "没有输入设备"
 
@@ -4025,6 +4060,9 @@ msgstr "没有匹配的插件"
 
 msgid "No matching plug-ins."
 msgstr "没有匹配的插件。"
+
+msgid "No matching presets"
+msgstr "没有匹配的预置"
 
 msgid "No notes found. Try a solo voice or bass, or transpose the whole region."
 msgstr "没有找到音符。请换成单独的人声或贝斯，或者对整个片段移调。"
@@ -4421,6 +4459,10 @@ msgstr "振荡器"
 msgid "Other"
 msgstr "其他"
 
+msgctxt "category"
+msgid "Other"
+msgstr "其他"
+
 msgid "Other takes"
 msgstr "其他分段"
 
@@ -4466,6 +4508,10 @@ msgstr "仅过载保护"
 
 msgid "Pack Take Folder"
 msgstr "打包分段文件夹"
+
+msgctxt "category"
+msgid "Pad"
+msgstr "铺底"
 
 msgid "Pan"
 msgstr "声像"
@@ -4696,6 +4742,10 @@ msgstr "正在单独播放"
 msgid "Playing together"
 msgstr "正在一起播放"
 
+msgctxt "category"
+msgid "Pluck"
+msgstr "弹拨"
+
 msgctxt "controller"
 msgid "Plug-in Parameter"
 msgstr "插件参数"
@@ -4771,6 +4821,9 @@ msgstr "{key} 的压力（{pressure}）"
 
 msgid "Preview   ·   {file}    {duration}    ·    Drop to load"
 msgstr "预览   ·   {file}    {duration}    ·    松开以载入"
+
+msgid "Previous Preset"
+msgstr "上一个预置"
 
 msgid "Process"
 msgstr "处理方式"
@@ -5161,6 +5214,9 @@ msgstr "替换"
 msgid "Replace the linked file with a private copy."
 msgstr "请将链接的文件换成单独的副本。"
 
+msgid "Replace the preset “{name}”?"
+msgstr "要替换预置“{name}”吗？"
+
 msgid "Replace the symbolic link with a regular file to share it."
 msgstr "要共享它，请将符号链接换成普通文件。"
 
@@ -5332,6 +5388,9 @@ msgstr "仍要保存为新项目吗？"
 msgid "Save As…"
 msgstr "保存为…"
 
+msgid "Save Preset"
+msgstr "保存预置"
+
 msgid "Save as Template"
 msgstr "保存为模板"
 
@@ -5407,6 +5466,9 @@ msgstr "搜索参数"
 
 msgid "Search Plug-ins"
 msgstr "搜索插件"
+
+msgid "Search Presets"
+msgstr "搜索预置"
 
 msgid "Search Project Audio"
 msgstr "搜索项目音频"
@@ -5910,6 +5972,9 @@ msgstr "有人在用旧版本的 Moss。使用新功能前，请让对方先更�
 msgid "Song"
 msgstr "整首歌曲"
 
+msgid "Songs that use it keep their sound."
+msgstr "使用它的歌曲不受影响。"
+
 msgid "Sostenuto pedal down ({value})"
 msgstr "踩下持音踏板（{value}）"
 
@@ -6077,6 +6142,10 @@ msgstr "拉伸"
 msgctxt "job"
 msgid "Stretched Audio"
 msgstr "伸展后的音频"
+
+msgctxt "category"
+msgid "Strings"
+msgstr "弦乐"
 
 msgctxt "preset"
 msgid "Studio"
@@ -7545,6 +7614,9 @@ msgstr "显示屏显示的内容"
 
 msgid "What this track records from"
 msgstr "这个轨道的录音来源"
+
+msgid "What you save with Save As… is here."
+msgstr "用“保存为…”保存的预置在这里。"
 
 msgid "What's New in Moss"
 msgstr "Moss 新功能"

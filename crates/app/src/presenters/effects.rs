@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use gpui::{App, AppContext, Entity};
 use moss_project_model::{Automated, SAMPLE_RATE, SlotId};
+use moss_project_session::instrument_presets::Sound;
 use moss_project_session::wave_synth::{
     LFO_POINTS, assign, draw_lfo, modulations, move_inside, reassign, unassign,
 };
@@ -170,6 +171,27 @@ impl Effects {
                         .edit(|e| move_inside(e, slot, effect, *place))
                         .map(drop)?)
                 }
+                PanelEvent::LoadPreset { slot, preset } => {
+                    session.load_instrument_preset(SlotId::from_raw(*slot), preset)
+                }
+                PanelEvent::PutSound { slot, sound } => {
+                    session.put_instrument_sound(SlotId::from_raw(*slot), sound)
+                }
+                PanelEvent::SavePreset {
+                    slot,
+                    name,
+                    category,
+                    replace,
+                } => {
+                    let slot = SlotId::from_raw(*slot);
+                    session
+                        .save_instrument_preset(slot, name, category, *replace)
+                        .map(drop)
+                }
+                PanelEvent::NamePreset { slot, name } => {
+                    let slot = SlotId::from_raw(*slot);
+                    Ok(session.edit(|e| e.name_preset(slot, name)).map(drop)?)
+                }
                 PanelEvent::LetGo { slot, knob } => {
                     session.cancel_hold(Automated::Knob(SlotId::from_raw(*slot), *knob));
                     Ok(())
@@ -245,7 +267,7 @@ fn panel(session: &Session, slot: SlotId) -> Option<PanelData> {
         values: values(session, slot),
         automated,
         wave: WaveView {
-            macros: found.macro_names.clone(),
+            sound: Sound::of(found),
             modulations: modulations(project, slot),
         },
     })

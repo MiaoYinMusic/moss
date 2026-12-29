@@ -423,6 +423,7 @@ impl ProjectWindow {
             w.tick(cx)
         });
         crate::favorites::refresh(cx);
+        crate::effect_panel::refresh_presets(cx);
         // The session has now posted the omissions from successful imports.
         if !self.import_errors.is_empty() {
             self.complain(self.import_errors.join(" "), cx);
@@ -1687,11 +1688,11 @@ impl ProjectWindow {
         }
     }
 
-    /// The keys of an open page of a Wave Synth, but not while somebody types.
+    /// The keys of an open page of a Wave Synth.
     fn panel_key(&self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let mut around = window.context_stack().into_iter();
-        !around.any(|it| it.contains("TextField"))
-            && (self.effects.panels).update(cx, |p, cx| p.page_key(event, window, cx))
+        let is_typing = around.any(|it| it.contains("TextField"));
+        (self.effects.panels).update(cx, |p, cx| p.page_key(event, is_typing, window, cx))
     }
 
     /// A command that comes while a menu is open is from the menu bar. As everywhere

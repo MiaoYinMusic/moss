@@ -11,6 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub use moss_instruments::wave::preset::{CATEGORIES, values_of};
 use moss_instruments::wave::preset::{Preset, Unreadable, factory};
@@ -27,6 +28,33 @@ const STARS: &str = "favorites.txt";
 /// In bytes, as for templates, and in characters. A song keeps no more of a name.
 const MAX_NAME: (usize, usize) = (200, 128);
 
+/// Grows with each change that this Moss makes in the files.
+static CHANGES: AtomicU64 = AtomicU64::new(0);
+
+/// The list is still the same as long as this is, unless somebody has changed a file by hand.
+pub fn changes() -> u64 {
+    CHANGES.load(Ordering::Relaxed)
+}
+
+/// All that a preset sets in a slot.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Sound {
+    /// Of the preset that it had last.
+    pub name: String,
+    pub macros: [String; 4],
+    pub knobs: BTreeMap<u16, f64>,
+}
+
+impl Sound {
+    pub fn of(slot: &Slot) -> Self {
+        Self {
+            name: slot.preset.clone(),
+            macros: slot.macro_names.clone(),
+            knobs: slot.knobs.clone(),
+        }
+    }
+}
+
 /// One in the list. No two have the same name.
 #[derive(Clone, Debug, PartialEq)]
 pub struct InstrumentPreset {
@@ -41,6 +69,10 @@ impl InstrumentPreset {
     /// Whether it is a file on this computer. The others come with Moss.
     pub fn is_own(&self) -> bool {
         self.file.is_some()
+    }
+
+    pub fn file(&self) -> Option<&Path> {
+        self.file.as_deref()
     }
 
     /// One of [`CATEGORIES`].
@@ -74,11 +106,11 @@ impl InstrumentPreset {
         words.split_whitespace().all(|word| text.contains(word))
     }
 
-    /// Whether somebody has changed the sound of this slot since it got this one.
-    pub fn differs_from(&self, slot: &Slot) -> bool {
+    /// Whether somebody has changed the sound since a slot got this one.
+    pub fn differs_from(&self, now: &Sound) -> bool {
         let is_same = |sound: &Preset| {
-            sound.macros == slot.macro_names
-                && values_of(&slot.knobs).is_some_and(|values| values == sound.values)
+            sound.macros == now.macros
+                && values_of(&now.knobs).is_some_and(|values| values == sound.values)
         };
         !self.sound.as_ref().is_ok_and(is_same)
     }
@@ -86,11 +118,11 @@ impl InstrumentPreset {
 
 /// The next one of these, or the one before, that can be loaded. After the last comes the first.
 pub fn next_to<'a>(
-    shown: &'a [InstrumentPreset],
+    shown: impl IntoIterator<Item = &'a InstrumentPreset>,
     name: &str,
     back: bool,
 ) -> Option<&'a InstrumentPreset> {
-    let all: Vec<_> = shown.iter().filter(|it| it.sound.is_ok()).collect();
+    let all: Vec<_> = shown.into_iter().filter(|it| it.sound.is_ok()).collect();
     let last = all.len().checked_sub(1)?;
     let at = match (all.iter().position(|it| it.name == name), back) {
         (Some(at), false) if at < last => at + 1,
@@ -109,16 +141,26 @@ pub fn load(
     preset: &InstrumentPreset,
 ) -> Result<(), SessionError> {
     let sound = preset.sound()?;
+    let sound = Sound {
+        name: preset.name.clone(),
+        macros: sound.macros.clone(),
+        knobs: sound.values.clone(),
+    };
+    put(editor, slot, &sound)
+}
+
+/// The same with a sound that a slot had.
+pub fn put(editor: &mut Editor, slot: SlotId, sound: &Sound) -> Result<(), SessionError> {
     let old = wave_synth::synth(editor.project(), slot)?;
     let mut knobs: BTreeMap<_, _> = old.knobs.keys().map(|id| (*id, None)).collect();
-    knobs.extend(sound.values.iter().map(|(id, value)| (*id, Some(*value))));
+    knobs.extend(sound.knobs.iter().map(|(id, value)| (*id, Some(*value))));
     let knobs: Vec<_> = knobs.into_iter().collect();
     editor.group("Load Preset", |editor| {
         editor.turn_knobs(slot, &knobs)?;
         for (number, name) in sound.macros.iter().enumerate() {
             editor.name_macro(slot, number, name)?;
         }
-        editor.name_preset(slot, &preset.name)
+        editor.name_preset(slot, &sound.name)
     })?;
     Ok(())
 }
@@ -257,6 +299,7 @@ impl InstrumentPresets {
         fs::create_dir_all(self.files())
             .and_then(|()| write_safely(&path, &sound.write()))
             .map_err(|error| SessionError::Io("The preset could not be saved", error))?;
+        changed();
         editor.name_preset(slot, &name)?;
         Ok(name)
     }
@@ -280,6 +323,7 @@ impl InstrumentPresets {
             self.forget_star(gone);
         }
         renamed.map_err(|error| SessionError::Io("The preset could not be renamed", error))?;
+        changed();
         Ok(new)
     }
 
@@ -293,6 +337,7 @@ impl InstrumentPresets {
         trash(&file).map_err(|error| {
             SessionError::say(format!("“{}” is still where it was. {error}", old.name))
         })?;
+        changed();
         if old.is_starred {
             self.forget_star(&old.name);
         }
@@ -321,13 +366,19 @@ impl InstrumentPresets {
         self.stars().change(|stars| {
             stars.set_starred(&star_of(name), on);
             Ok(())
-        })
+        })?;
+        changed();
+        Ok(())
     }
 
     /// Of a name that no preset has any more. If this fails, only a line is left that nobody sees.
     fn forget_star(&self, name: &str) {
         self.set_star(name, false).ok();
     }
+}
+
+fn changed() {
+    CHANGES.fetch_add(1, Ordering::Relaxed);
 }
 
 /// Another instrument may get presets, too.
@@ -342,7 +393,7 @@ fn is_there(name: &str) -> SessionError {
 }
 
 /// A name that a file can have, as for templates.
-fn checked(name: &str) -> Result<String, SessionError> {
+pub fn checked(name: &str) -> Result<String, SessionError> {
     let name = name.trim();
     let name = name.strip_suffix(ENDING).unwrap_or(name).trim();
     if name.is_empty() {
@@ -401,5 +452,14 @@ impl Session {
         preset: &InstrumentPreset,
     ) -> Result<(), SessionError> {
         load(&mut self.core.editor, slot, preset)
+    }
+
+    /// See [`put`].
+    pub fn put_instrument_sound(
+        &mut self,
+        slot: SlotId,
+        sound: &Sound,
+    ) -> Result<(), SessionError> {
+        put(&mut self.core.editor, slot, sound)
     }
 }

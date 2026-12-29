@@ -9,7 +9,7 @@ use moss_project_session::wave_synth::{Modulation, modulations, unassign};
 use moss_project_session::{Instrument, wave_synth};
 
 /// What the last picture of the window says to a screen reader.
-fn said(r: &mut Rig) -> String {
+pub(super) fn said(r: &mut Rig) -> String {
     r.cx.simulate_accessibility_activation();
     r.cx.update(|window, cx| {
         window.refresh();
@@ -19,7 +19,7 @@ fn said(r: &mut Rig) -> String {
 }
 
 /// A window with a Wave Synth on the first track, and its panel open.
-fn opened<'a>(cx: &'a mut TestAppContext) -> (Rig<'a>, moss_project_model::SlotId) {
+pub(super) fn opened<'a>(cx: &'a mut TestAppContext) -> (Rig<'a>, moss_project_model::SlotId) {
     let mut r = Rig::new(cx);
     let slot = r.wave_synth();
     r.pick(0, Modifiers::default());

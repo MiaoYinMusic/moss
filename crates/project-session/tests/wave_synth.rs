@@ -17,7 +17,7 @@ use moss_project_model::{
     SlotId, TICKS_PER_QUARTER, TrackId, TrackKind, UndoScope,
 };
 use moss_project_session::instrument_presets::{
-    CATEGORIES, InstrumentPreset, InstrumentPresets, next_to, values_of,
+    CATEGORIES, InstrumentPreset, InstrumentPresets, Sound, changes, next_to, values_of,
 };
 use moss_project_session::wave_synth::{self, LfoPoint, Modulation, Part, SOURCES, TARGETS, pair};
 use moss_project_session::{
@@ -957,6 +957,10 @@ fn sound(rig: &Rig, slot: SlotId) -> (BTreeMap<u16, f64>, [String; 4]) {
     (values_of(&slot.knobs).unwrap(), slot.macro_names.clone())
 }
 
+fn sound_of(rig: &Rig, slot: SlotId) -> Sound {
+    Sound::of(rig.project().slot(slot).unwrap())
+}
+
 fn preset_of(rig: &Rig, slot: SlotId) -> &str {
     &rig.project().slot(slot).unwrap().preset
 }
@@ -1079,7 +1083,7 @@ fn the_name_stays_when_a_knob_is_turned() {
     growl(&mut rig, slot);
     save(&mut rig, slot, "Growl", false).unwrap();
     let preset = presets(&rig).named("growl").unwrap();
-    let is_edited = |rig: &Rig| preset.differs_from(rig.project().slot(slot).unwrap());
+    let is_edited = |rig: &Rig| preset.differs_from(&sound_of(rig, slot));
     load(&mut rig, slot, "Growl");
     assert!(!is_edited(&rig));
     rig.turn_knobs(slot, &[(4205, Some(20.0))]).unwrap();
@@ -1089,6 +1093,29 @@ fn the_name_stays_when_a_knob_is_turned() {
     assert!(!is_edited(&rig));
     rig.edit(|e| e.name_macro(slot, 0, "Other")).unwrap();
     assert!(is_edited(&rig));
+}
+
+/// Also what only a newer Moss knows.
+#[test]
+fn a_sound_comes_back_as_it_was_in_one_step() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = lead(&mut rig);
+    growl(&mut rig, slot);
+    let changed = changes();
+    save(&mut rig, slot, "Growl", false).unwrap();
+    assert!(changes() > changed);
+    let of_newer = 6900;
+    let knobs = [(4205, Some(20.0)), (of_newer, Some(1.0))];
+    rig.edit(|e| e.turn_knobs(slot, &knobs)).unwrap();
+    let before = sound_of(&rig, slot);
+    assert_eq!(before.name, "Growl");
+    let ours = presets(&rig).all().into_iter().find(|it| !it.is_own());
+    load(&mut rig, slot, &ours.unwrap().name);
+    assert_ne!(sound_of(&rig, slot), before);
+    let steps = rig.editor().history().len();
+    rig.put_instrument_sound(slot, &before).unwrap();
+    assert_eq!(sound_of(&rig, slot), before);
+    assert_eq!(rig.editor().history().len(), steps + 1);
 }
 
 #[test]

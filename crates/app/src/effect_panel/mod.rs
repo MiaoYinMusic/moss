@@ -6,13 +6,14 @@ mod controls;
 mod instrument;
 mod preview;
 pub use preview::SamplePreview;
-pub use wave::WaveView;
 #[cfg(all(feature = "offscreen", feature = "capture"))]
 pub(crate) use wave::measure as measure_wave_synth;
+pub use wave::{WaveView, install_presets, refresh_presets};
 mod midi;
 use instrument::Selection;
 use moss_project_model::MidiEffect;
 use moss_project_session::Instrument;
+use moss_project_session::instrument_presets::{InstrumentPreset, Sound};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Face {
@@ -171,6 +172,26 @@ pub enum PanelEvent {
         slot: u128,
         effect: &'static str,
         place: usize,
+    },
+    LoadPreset {
+        slot: u128,
+        preset: Box<InstrumentPreset>,
+    },
+    /// Gives a Wave Synth a sound that it had.
+    PutSound {
+        slot: u128,
+        sound: Box<Sound>,
+    },
+    SavePreset {
+        slot: u128,
+        name: String,
+        category: &'static str,
+        replace: bool,
+    },
+    /// The preset of the slot has another name now.
+    NamePreset {
+        slot: u128,
+        name: String,
     },
     /// What a hand was turning is gone.
     LetGo {
@@ -343,7 +364,7 @@ impl Panels {
         panels.any(|panel| {
             panel.update(cx, |p, cx| {
                 p.menu_key(event, window, cx)
-                    || p.wave_menu_key(event, cx)
+                    || p.wave_menu_key(event, window, cx)
                     || p.parameters.update(cx, |p, cx| p.menu_key(event, cx))
             })
         })
@@ -359,10 +380,25 @@ impl Panels {
         front.is_some_and(|front| front.panel.read(cx).takes_keys())
     }
 
-    /// Returns false if the key is for somebody else.
-    pub fn page_key(&self, event: &KeyDownEvent, window: &mut Window, cx: &mut App) -> bool {
+    /// Puts the cursor into the search of the presets. Returns false if they are not open, or the
+    /// last press was somewhere else.
+    pub fn search(&self, window: &mut Window, cx: &mut App) -> bool {
         let front = self.front_in_hand().map(|front| front.panel.clone());
-        front.is_some_and(|panel| panel.update(cx, |p, cx| p.page_key(event, window, cx)))
+        front.is_some_and(|panel| panel.update(cx, |p, cx| p.search(window, cx)))
+    }
+
+    /// Returns false if the key is for somebody else.
+    pub fn page_key(
+        &self,
+        event: &KeyDownEvent,
+        is_typing: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let front = self.front_in_hand().map(|front| front.panel.clone());
+        let press =
+            |p: &mut Panel, cx: &mut Context<Panel>| p.page_key(event, is_typing, window, cx);
+        front.is_some_and(|panel| panel.update(cx, press))
     }
 
     /// Puts back what a hand has taken from a Wave Synth, or closes its open part, or its window.
@@ -664,6 +700,7 @@ struct Panel {
     amounts: Option<Entity<Parameters>>,
     matrix: wave::Matrix,
     moved: Option<wave::Moved>,
+    browser: wave::Browser,
     menu: Option<wave::WaveMenu>,
     /// Why the last press did nothing.
     refused: Option<&'static str>,
@@ -728,6 +765,7 @@ impl Panel {
         let live = (data.effect == Face::Instrument(Instrument::WaveSynth))
             .then(|| cx.new(|cx| wave::Live::new(parameters.read(cx).values(), wave, &data.wave)));
         let rings = live.clone().map(|live| {
+            wave::watch_presets(cx);
             let places = parameters.update(cx, |p, _| {
                 p.set_own_lists(wave::TABLES);
                 p.say_places()
@@ -769,6 +807,7 @@ impl Panel {
             amounts,
             matrix: wave::Matrix::default(),
             moved: None,
+            browser: wave::Browser::default(),
             menu: None,
             refused: None,
         };

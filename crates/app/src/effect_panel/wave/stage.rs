@@ -406,6 +406,26 @@ pub(super) fn curve(points: &[Pos], width: f32, color: impl Into<Background>) ->
     Some((line.build().ok()?, color.into()))
 }
 
+/// A cycle of a sound, small in a list.
+pub(super) fn sketch(cycle: &[f32], color: Hsla) -> gpui::Canvas<()> {
+    let last = cycle.len().saturating_sub(1).max(1) as f32;
+    let cycle = cycle.iter().enumerate();
+    let places: Vec<_> = cycle
+        .map(|(n, y)| (n as f32 / last, 0.5 - 0.42 * y))
+        .collect();
+    canvas(
+        |_, _, _| (),
+        move |b: Rect, (), w, _| {
+            let place =
+                |(x, y): &(f32, f32)| b.origin + point(b.size.width * *x, b.size.height * *y);
+            let points: Vec<_> = places.iter().map(place).collect();
+            if let Some((path, color)) = curve(&points, 1.2, color) {
+                w.paint_path(path, color);
+            }
+        },
+    )
+}
+
 /// A line that keeps its corners.
 pub(super) fn straight(points: &[Pos], width: f32, color: impl Into<Background>) -> Option<Shape> {
     let (first, rest) = points.split_first()?;

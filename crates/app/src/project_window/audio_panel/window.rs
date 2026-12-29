@@ -67,6 +67,11 @@ impl ProjectWindow {
     }
 
     pub(crate) fn search_audio(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The presets of a Wave Synth have a search of their own.
+        let panels = self.effects.panels.clone();
+        if panels.update(cx, |panels, cx| panels.search(window, cx)) {
+            return;
+        }
         if self.layout.side != Some(Side::Audio) {
             self.toggle_side(Side::Audio, window, cx);
         }

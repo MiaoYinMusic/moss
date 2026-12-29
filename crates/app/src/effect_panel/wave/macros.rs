@@ -19,23 +19,25 @@ impl Panel {
         });
         let macros = (0..4).map(|n| {
             let cell = area(width * n as f32, 0., width, frame.3);
-            cell.child(self.one_macro(n, is_large, cx))
+            cell.child(self.one_macro(n, width, cx))
         });
         body.child(card(frame, t!("Macros")).children(lines).children(macros))
     }
 
-    fn one_macro(&self, n: usize, is_large: bool, cx: &Context<Self>) -> Div {
+    /// In a cell so wide.
+    pub(super) fn one_macro(&self, n: usize, width: f32, cx: &Context<Self>) -> Div {
+        let is_large = width > 200.;
         let params = self.parameters.read(cx);
         let id = 4010 + n as u16;
         let name = self.macro_name(n);
         let field = NAMES + n as u16;
         let title = match params.editor(field) {
-            Some(editor) => div().w(px(150.)).child(editor),
+            Some(editor) => div().w(px(150_f32.min(width - 6.))).child(editor),
             None => {
                 let text = name.clone();
                 let title = div()
                     .px(px(8.))
-                    .max_w(px(170.))
+                    .max_w(px(170_f32.min(width - 10.)))
                     .rounded(px(4.))
                     .cursor_text();
                 let title = title.child(div().truncate().child(name.clone()));
@@ -112,7 +114,7 @@ impl Panel {
     }
 
     fn macro_name(&self, n: usize) -> String {
-        let given = &self.data.wave.macros[n];
+        let given = &self.data.wave.sound.macros[n];
         match given.is_empty() {
             true => name_of(parameter(4010 + n as u16)).into(),
             false => given.clone(),

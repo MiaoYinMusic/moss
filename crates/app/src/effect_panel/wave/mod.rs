@@ -7,11 +7,13 @@ mod effects;
 mod envelope;
 mod filter;
 mod lfo;
+mod library;
 mod macros;
 mod matrix;
 mod menus;
 mod modulation;
 mod oscillator;
+mod presets;
 mod rings;
 mod sources;
 mod stage;
@@ -28,11 +30,15 @@ use crate::widgets::words::{self, Text};
 pub(crate) use bench::measure;
 pub(super) use effects::Moved;
 use gpui::{FontWeight, Stateful};
+pub(super) use library::watch as watch_presets;
+pub use library::{install as install_presets, refresh as refresh_presets};
 pub(super) use matrix::Matrix;
 pub(super) use menus::{TABLES, WaveMenu};
 pub(super) use modulation::{amounts, amounts_of};
 use moss_effects::{Kind, Unit};
+use moss_project_session::instrument_presets::Sound;
 use moss_project_session::wave_synth::{Modulation, SOURCES, TARGETS, View};
+pub(super) use presets::Browser;
 pub(super) use rings::Rings;
 pub(super) use stage::Live;
 use widgets::parameters::{Movement, button, name_of, value_of};
@@ -49,8 +55,7 @@ const LEVEL: f32 = 820.;
 /// Of the project, beside the values of the knobs.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WaveView {
-    /// The names that somebody gave them. Empty for none.
-    pub macros: [String; 4],
+    pub sound: Sound,
     pub modulations: Vec<Modulation>,
 }
 
@@ -121,6 +126,7 @@ enum Page {
     Source(usize),
     Effects,
     Matrix,
+    Presets,
 }
 
 /// What somebody has open, which stays for the next time.
@@ -133,6 +139,8 @@ pub(super) struct Open {
     cover: Option<usize>,
     /// The effect that is open on the page Effects.
     effect: usize,
+    /// What the list of the presets has. The arrows go through it.
+    shelf: presets::Shelf,
 }
 
 impl Default for Open {
@@ -142,6 +150,7 @@ impl Default for Open {
             filter: 1,
             cover: None,
             effect: 0,
+            shelf: presets::Shelf::default(),
         }
     }
 }
@@ -156,12 +165,15 @@ impl Open {
     }
 
     fn is_part(self) -> bool {
-        !matches!(self.page, Page::Sound | Page::Effects | Page::Matrix)
+        !matches!(
+            self.page,
+            Page::Sound | Page::Effects | Page::Matrix | Page::Presets
+        )
     }
 
     /// Whether the Stage and the macros are small, to leave room for the page.
     fn has_small_stage(self) -> bool {
-        self.is_part() || self.page == Page::Effects
+        self.is_part() || matches!(self.page, Page::Effects | Page::Presets)
     }
 
     /// Whether the tiles of the envelopes and LFOs are on this page.
@@ -187,6 +199,7 @@ impl Open {
                 let tiles = (0..7).map(effects::tile);
                 return tiles.chain([SMALL_MACROS, effects::CARD]).collect();
             }
+            Page::Presets => return vec![SMALL_MACROS, presets::CARD],
             Page::Matrix => return Vec::new(),
         };
         let around = self.is_part().then_some([SMALL_MACROS, LAST]);
@@ -228,6 +241,7 @@ impl Open {
             Page::Voices => vec![stage, (Picture::Keys, (24., 252., 1016., 132.))],
             Page::Filter => vec![stage, (Picture::Filter, RESPONSE)],
             Page::Source(_) => vec![stage],
+            Page::Presets => return vec![stage],
             Page::Effects => {
                 let tiles = (0..7).map(|n| (Picture::EffectTile(n), effects::picture(n)));
                 let large = (Picture::Effect(self.effect), effects::PICTURE);
@@ -250,7 +264,7 @@ impl Open {
     fn playing(self) -> Option<Frame> {
         match self.page {
             Page::Sound => Some((512., 58., 500., 20.)),
-            Page::Effects | Page::Matrix => None,
+            Page::Effects | Page::Matrix | Page::Presets => None,
             _ => Some((600., 171., 446., 20.)),
         }
     }
@@ -409,6 +423,7 @@ impl Panel {
             edit.into_iter().for_each(|edit| self.turned(&edit, cx));
         }
         self.wave = open;
+        self.browser = Browser::default();
         self.menu = None;
         self.refused = None;
         self.follow(cx);
@@ -418,6 +433,9 @@ impl Panel {
     /// What Escape does: first it uncovers the picture of an oscillator, then it goes back to the
     /// page Sound. Returns false if that one is open.
     pub(super) fn close_part(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.wave.page == Page::Presets && self.cancel_presets(cx) {
+            return true;
+        }
         let next = match self.wave {
             Open {
                 page: Page::Sound, ..
@@ -438,7 +456,7 @@ impl Panel {
 
     /// Whether the plain keys are for this page.
     pub(super) fn takes_keys(&self) -> bool {
-        matches!(self.wave.page, Page::Effects | Page::Matrix)
+        matches!(self.wave.page, Page::Effects | Page::Matrix | Page::Presets)
     }
 
     /// What the keys do while the last press was in this window. Returns false if the key is for
@@ -446,10 +464,16 @@ impl Panel {
     pub(super) fn page_key(
         &mut self,
         event: &KeyDownEvent,
+        is_typing: bool,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let key = &event.keystroke;
+        if is_typing {
+            // These do nothing in a text.
+            let is_free = matches!(key.key.as_str(), "up" | "down") && !key.modifiers.modified();
+            return is_free && self.browser.has_focus(w, cx) && self.preset_key(event, w, cx);
+        }
         // As the tabs in other windows of the Mac.
         if key.key == "tab" && key.modifiers.control && self.is_wave() {
             let pages = [Page::Sound, Page::Effects, Page::Matrix];
@@ -461,8 +485,14 @@ impl Panel {
         match self.wave.page {
             Page::Effects => self.effect_key(event, cx),
             Page::Matrix => self.matrix_key(event, w, cx),
+            Page::Presets => self.preset_key(event, w, cx),
             _ => false,
         }
+    }
+
+    /// Before each picture.
+    pub(super) fn move_on(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.browser.look(w, cx);
     }
 
     /// The pictures show what the controls say.
@@ -532,7 +562,7 @@ impl Panel {
         let width = (TABS.end - TABS.start - 6.) / 3.;
         let tabs = tabs.into_iter().map(|(text, of, sign)| {
             let lit = match of {
-                Page::Sound => page == of || self.wave.is_part(),
+                Page::Sound => page == of || page == Page::Presets || self.wave.is_part(),
                 _ => page == of,
             };
             let color = if lit { theme::accent() } else { theme::text() };
@@ -594,10 +624,13 @@ impl Panel {
 
     pub(super) fn wave_page(&self, cx: &Context<Self>) -> Div {
         let body = div().absolute().inset_0();
+        let title = (self.wave.page != Page::Matrix).then(|| self.stage_title(cx));
+        let body = body.children(title);
         match self.wave.page {
             Page::Sound => self.sound(body, cx),
             Page::Matrix => self.matrix(body, cx),
             Page::Effects => self.effects(body, cx),
+            Page::Presets => self.preset_page(body, cx),
             page => {
                 let body = self.part(body, cx);
                 let params = self.parameters.read(cx);

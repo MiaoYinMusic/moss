@@ -1,10 +1,11 @@
 //! The menu of the tables: a column for each category, and a small picture of each table. The one of
-//! the drawings that an LFO can begin with, and those of the Matrix.
+//! the drawings that an LFO can begin with, and those of the Matrix and the presets.
 
 use super::lfo::DRAWINGS;
-use super::stage::curve;
+use super::stage::sketch;
 use super::*;
 use gpui::{Deferred, deferred};
+use moss_project_session::instrument_presets;
 use moss_project_session::wave_synth::{CATEGORIES, table_sketch};
 use widgets::{MenuKey, MenuKeys};
 
@@ -24,13 +25,17 @@ pub(super) enum Of {
     Drawing(u16),
     /// What the Matrix chooses, and where the menu is.
     Matrix(matrix::Cell, Pos),
+    /// The preset at this place in the library, and where the menu is.
+    Preset(usize, Pos),
+    /// Of a preset that is saved.
+    Category,
 }
 
 pub(in crate::effect_panel) struct WaveMenu {
     pub(super) of: Of,
     /// Of the cells, row by row.
     pub(super) keys: MenuKeys,
-    pictures: Vec<std::rc::Rc<[f32]>>,
+    pictures: Vec<Vec<f32>>,
 }
 
 pub(super) fn names() -> &'static [&'static str] {
@@ -80,7 +85,7 @@ impl Panel {
             of,
             keys: marked.map_or_else(MenuKeys::default, MenuKeys::at),
             pictures: (0..count)
-                .map(|table| table_sketch(table, 50., 32).into())
+                .map(|table| table_sketch(table, 50., 32))
                 .collect(),
         });
         cx.notify();
@@ -96,6 +101,7 @@ impl Panel {
     pub(in crate::effect_panel) fn wave_menu_key(
         &mut self,
         event: &KeyDownEvent,
+        w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(menu) = &self.menu else {
@@ -105,12 +111,19 @@ impl Panel {
             Of::Table(_) => (tables(), CATEGORIES.len()),
             Of::Drawing(_) => ((0..DRAWINGS.len()).map(Some).collect(), 1),
             Of::Matrix(cell, _) => cell.items(),
+            Of::Preset(n, _) => ((0..self.count_commands(n, cx)).map(Some).collect(), 1),
+            Of::Category => (
+                (0..instrument_presets::CATEGORIES.len())
+                    .map(Some)
+                    .collect(),
+                1,
+            ),
         };
         let enabled: Vec<_> = cells.iter().map(Option::is_some).collect();
         match menu.keys.press_in_columns(event, &enabled, columns) {
             Some(MenuKey::Choose(cell)) => {
                 if let Some(item) = cells[cell] {
-                    self.choose_item(item, cx);
+                    self.choose_item(item, w, cx);
                 }
             }
             Some(MenuKey::Close) => self.close_wave_menu(cx),
@@ -119,7 +132,7 @@ impl Panel {
         true
     }
 
-    fn choose_item(&mut self, item: usize, cx: &mut Context<Self>) {
+    fn choose_item(&mut self, item: usize, w: &mut Window, cx: &mut Context<Self>) {
         let Some(menu) = self.menu.take() else { return };
         match menu.of {
             Of::Table(id) => (self.parameters).update(cx, |p, cx| p.choose(id, item, cx)),
@@ -131,6 +144,8 @@ impl Panel {
                 }
             }
             Of::Matrix(cell, _) => self.choose_cell(cell, item, cx),
+            Of::Preset(n, _) => self.use_command(n, item, w, cx),
+            Of::Category => self.choose_category(item, cx),
         }
         cx.notify();
     }
@@ -169,7 +184,7 @@ impl Panel {
             .aria_label(name)
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |p, _, _, cx| p.choose_item(item, cx)),
+                cx.listener(move |p, _, w, cx| p.choose_item(item, w, cx)),
             )
     }
 
@@ -207,29 +222,14 @@ impl Panel {
         let lines = names().iter().enumerate().map(|(table, name)| {
             let (column, row) = place(table);
             let name = words::text("", name);
-            let picture = menu.pictures[table].clone();
             let color = match table == chosen {
                 true => theme::accent(),
                 false => theme::text(),
             };
-            let sketch = canvas(
-                |_, _, _| (),
-                move |b: Rect, (), w, _| {
-                    let last = (picture.len() - 1) as f32;
-                    let place = |(i, y): (usize, &f32)| {
-                        let (x, y) = (i as f32 / last, 0.5 - 0.42 * y);
-                        b.origin + point(b.size.width * x, b.size.height * y)
-                    };
-                    let points: Vec<_> = picture.iter().enumerate().map(place).collect();
-                    if let Some((path, color)) = curve(&points, 1.2, color) {
-                        w.paint_path(path, color);
-                    }
-                },
-            );
             let line = self
                 .menu_line(format!("wavetable-{table}"), name, table, cx)
                 .text_color(color)
-                .child(sketch.w(px(44.)).h(px(16.)))
+                .child(sketch(&menu.pictures[table], color).w(px(44.)).h(px(16.)))
                 .child(div().truncate().child(name));
             let (x, y) = (6. + COLUMN * column as f32, 32. + LINE * row as f32);
             area(x, y, COLUMN - 4., LINE - 1.).child(menu.keys.line(cell(table), line))

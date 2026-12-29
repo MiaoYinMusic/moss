@@ -23,6 +23,7 @@ mod stacks;
 mod takes;
 mod title_row;
 mod together;
+mod wave_presets;
 mod wave_synth;
 pub(crate) mod zoom;
 
@@ -126,6 +127,7 @@ impl<'a> Rig<'a> {
             devices.attach(&document);
             settings_window::install(parts.folder().into(), Rc::new(devices), cx);
             crate::favorites::install(parts.profile.clone(), cx);
+            crate::effect_panel::install_presets(&parts.profile, cx);
             Library::new(Rc::default(), cx)
         });
         let (shell, cx) = cx.add_window_view(|window, cx| {
