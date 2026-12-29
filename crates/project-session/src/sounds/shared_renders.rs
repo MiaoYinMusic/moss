@@ -1195,4 +1195,59 @@ mod tests {
             .unwrap();
         assert!(!work.is_current(rig.project()));
     }
+
+    /// The others get the song from such a file. The region is longer than its notes.
+    #[test]
+    fn a_file_has_all_that_is_played_live_behind_the_notes() {
+        use moss_project_model::MidiEffect::Arpeggiator;
+        const LATCH: (u16, Option<f64>) = (3005, Some(1.0));
+        for has_arpeggio in [false, true] {
+            let mut rig = Rig::new("Anna");
+            let (track, _) = rig.add_instrument("Organ");
+            let clip = rig.edit(|e| {
+                let clip = e.add_midi_clip(track, 0, BAR, "Verse")?;
+                let source = e.project().clip(clip).unwrap().source;
+                let note = moss_project_model::NewNote {
+                    hold: Default::default(),
+                    start: 0,
+                    length: BAR / 2,
+                    key: 60,
+                    velocity: 100,
+                };
+                e.add_notes(source, &[note])?;
+                let kinds = [(0, 64), (2 * BAR, 11)];
+                let controls =
+                    kinds.map(|(tick, n)| NewControl::new(tick, ControlKind::Controller(n), 0.5));
+                e.add_controls(source, &controls)?;
+                if has_arpeggio {
+                    let slot = e.insert_midi_effect(track, Arpeggiator, None)?;
+                    e.turn_knobs(slot, &[LATCH])?;
+                }
+                e.trim_right(&[(clip, 4 * BAR)])?;
+                Ok(clip)
+            });
+            let project = rig.project();
+            let clip = project.clip(clip.unwrap()).unwrap();
+            let job = project.render_jobs_at(clip, 0).next().unwrap();
+            assert_eq!((job.cut, job.length), (Some((0, 4 * BAR)), 4 * BAR));
+            let rendered = plan(project, &job).unwrap();
+            let live = project.performance(track);
+            let notes = |notes: &[moss_audio_engine::PlanNote]| {
+                notes
+                    .iter()
+                    .map(|n| (n.start, n.end, n.key))
+                    .collect::<Vec<_>>()
+            };
+            let file = notes(&rendered.tracks[0].notes);
+            assert_eq!(file, notes(&plan_notes(&live)));
+            assert_eq!(file.last().unwrap().1 > 3 * BAR, has_arpeggio);
+            // An arpeggio has taken the pedal for itself.
+            let controls = rendered.tracks[0].controls.iter().map(|c| c.tick);
+            let expected = match has_arpeggio {
+                true => vec![2 * BAR],
+                false => vec![0, 2 * BAR, 4 * BAR],
+            };
+            assert!(controls.eq(expected));
+        }
+    }
 }
