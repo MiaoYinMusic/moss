@@ -1,0 +1,46 @@
+# scripts/ui-tests/run-one-window.sh target/bounce-kinds scripts/ui-tests/bounce-kinds.txt --demo --clips 8
+# Each kind of file of the bounce window, and what Moss says about its levels.
+window main
+size 1440,928
+wait-idle
+click #instrument-slot
+type Synth
+key enter
+wait-for #effect-close
+click #effect-close
+key cmd-b
+wait-for #bounce-ok
+wait-idle
+shot wav-24.png
+click #bounce-16
+click #bounce-44
+click #bounce-on
+wait-idle
+shot wav-16.png
+choose Song 16.wav
+click #bounce-ok
+wait-state "Bounced to “Song 16.wav”. Loudness" 60
+wait-state "true peak 0.0 dBTP"
+
+key cmd-b
+wait-for #bounce-ok
+click #bounce-m4a
+wait-idle
+# AAC has no resolution to choose.
+wait-gone #bounce-16
+shot m4a.png
+choose Song.m4a
+click #bounce-ok
+wait-state "Bounced to “Song.m4a”. Loudness" 60
+move 20,888
+wait-idle
+shot done.png
+
+# The window remembers nothing that would make the next file louder than the song.
+key cmd-b
+wait-for #bounce-ok
+wait-idle
+shot again.png
+key escape
+wait-gone #bounce-ok
+quit
