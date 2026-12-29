@@ -332,6 +332,11 @@ impl Player {
             } => {
                 self.keys.fill(0);
                 self.cut();
+                if self.done < STEP {
+                    // The next note does not wait for a step.
+                    let at = i64::from(event.offset) - self.done as i64 / 2;
+                    (self.effects).next(self.matrix.last(), transport, at);
+                }
             }
             NoteKind::Control {
                 controller: 123, ..
