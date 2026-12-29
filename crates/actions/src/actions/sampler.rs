@@ -3,12 +3,12 @@ use super::{Act, Action, action};
 use crate::{
     Problem,
     action_context::ActionContext,
-    jobs::{Work, check_path},
+    jobs::{Search, Work, check_path},
     musical_input::{Pitch, check, pitch, seconds},
     short_ids::Thing,
 };
 use moss_project_model::{
-    Device, FileHash, SliceEdit, SliceMapping, Zone, ZoneId, free_slice_keys,
+    Device, FileHash, SliceEdit, SliceMapping, SlotId, Zone, ZoneId, free_slice_keys,
 };
 use moss_project_session::{Instrument, SAMPLE_RATE, Session, sampler::room_for_fade};
 use schemars::JsonSchema;
@@ -19,6 +19,7 @@ use std::path::PathBuf;
 const GROUP: &str = "Sampler";
 pub(super) const ACTIONS: &[Action] = &[
     action::<Add>("add_zone", GROUP, r#"{"slot":"s5","region":"r3"}"#),
+    action::<Turn>("add_round_robin", GROUP, r#"{"zone":"z1","region":"r4"}"#),
     action::<Slice>(
         "slice_zone",
         GROUP,
@@ -31,9 +32,12 @@ pub(super) const ACTIONS: &[Action] = &[
     ),
     action::<Remove>("remove_zone", GROUP, r#"{"zone":"z1"}"#),
     action::<Map>("map_zones", GROUP, r#"{"slot":"s5","first":"C1"}"#),
+    action::<ByPitch>("map_by_pitch", GROUP, r#"{"slot":"s5"}"#),
+    action::<FindLoop>("find_loop", GROUP, r#"{"zone":"z1"}"#),
 ];
 
 /// Add a whole source recording to a Sampler slot, or import a sample file. Give only one source.
+/// An imported file gets the root and cents of its pitch, and loses the silence in front of a single hit.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Add {
@@ -49,14 +53,46 @@ struct Add {
 }
 impl Act for Add {
     fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
-        let slot = s.slot(&self.slot)?;
-        if !matches!(slot.device,Device::Instrument{number,..} if number==Instrument::Sampler.number())
-        {
-            return Err(Problem::new("Choose a Sampler slot from read strip."));
-        }
-        let slot = slot.id;
+        let slot = sampler(s, &self.slot)?;
         let target = s.name_of(Thing::Slot(slot));
-        let (zone, name) = match (self.region, self.recording, self.path) {
+        let from = Source {
+            region: self.region,
+            recording: self.recording,
+            path: self.path.filter(|_| self.r#as.is_none()),
+        };
+        let Some((zone, name)) = from.read(s, &target, slot, None)? else {
+            return Ok(json!({"queued":true}));
+        };
+        let id = s.editor.add_named_zone(slot, zone, &name)?;
+        Ok(json!({"zone":s.made(Thing::Zone(id),self.r#as.as_deref())?}))
+    }
+}
+
+fn sampler(s: &ActionContext, slot: &str) -> Result<SlotId, Problem> {
+    let slot = s.slot(slot)?;
+    match slot.device {
+        Device::Instrument { number, .. } if number == Instrument::Sampler.number() => Ok(slot.id),
+        _ => Err(Problem::new("Choose a Sampler slot from read strip.")),
+    }
+}
+
+/// Where a sample comes from. Exactly one of them.
+struct Source {
+    region: Option<String>,
+    recording: Option<String>,
+    path: Option<PathBuf>,
+}
+
+impl Source {
+    /// The whole file with its name, or nothing if it has to be imported first.
+    fn read(
+        self,
+        s: &mut ActionContext,
+        target: &str,
+        slot: SlotId,
+        turn_of: Option<ZoneId>,
+    ) -> Result<Option<(Zone, String)>, Problem> {
+        match (self.region, self.recording, self.path) {
             (Some(region), None, None) => {
                 let c = s.region(&region)?;
                 let id = s.name_of(Thing::Region(c.id));
@@ -64,23 +100,57 @@ impl Act for Add {
                     Problem::new(format!("{id}: choose an audio recording for {target}."))
                 })?;
                 let name = s.editor.recording_file_name(c.source).unwrap_or(&c.name);
-                (Zone::new(r.file, r.frames), name.to_owned())
+                Ok(Some((Zone::new(r.file, r.frames), name.to_owned())))
             }
-            (None, Some(hash), None) => recording(s, &target, &hash)?,
-            (None, None, Some(path)) if self.r#as.is_none() => {
+            (None, Some(hash), None) => recording(s, target, &hash).map(Some),
+            (None, None, Some(path)) => {
                 check_path(&path)?;
-                *s.work = Some(Work::Sample(path, slot));
-                return Ok(json!({"queued":true}));
+                *s.work = Some(Work::Sample(path, slot, turn_of));
+                Ok(None)
             }
-            _ => {
-                return Err(Problem::new(format!(
-                    "{target}: give region, recording, or path alone without an alias."
-                )));
-            }
-        };
-        let id = s.editor.add_named_zone(slot, zone, &name)?;
-        Ok(json!({"zone":s.made(Thing::Zone(id),self.r#as.as_deref())?}))
+            _ => Err(Problem::new(format!(
+                "{target}: give region, recording, or path alone without an alias."
+            ))),
+        }
     }
+}
+
+/// Add another recording of what a zone plays. Repeated notes take turns between them in random order, at most 16.
+/// Its root, cents, gain and pan start as those of the zone. Its keys, velocities and choke group always follow the zone.
+/// Give one source as for add_zone. Change or remove it with set_zone and remove_zone. Slices cannot be cut further while they have one.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Turn {
+    zone: String,
+    /// Audio region ID. Uses its full original file without effects or trims.
+    region: Option<String>,
+    /// Recording ID from read zones or read details. Uses the whole project recording.
+    recording: Option<String>,
+    /// Absolute audio file path given by the person. Send alone and poll job for the zone.
+    path: Option<PathBuf>,
+}
+impl Act for Turn {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
+        let id = zone(s, &self.zone)?;
+        let first = s.project().sound(id).ok_or_else(gone)?;
+        let (slot, _) = s.project().zone(id).ok_or_else(gone)?;
+        let target = s.name_of(Thing::Zone(id));
+        let from = Source {
+            region: self.region,
+            recording: self.recording,
+            path: self.path,
+        };
+        let Some((zone, name)) = from.read(s, &target, slot, Some(id))? else {
+            return Ok(json!({"queued":true}));
+        };
+        let turn = first.zone.taking_turns(zone);
+        let turn = s.editor.add_round_robin(id, turn, &name)?;
+        Ok(json!({"zone":s.name_of(Thing::Zone(turn))}))
+    }
+}
+
+fn gone() -> Problem {
+    Problem::new("Read zones again.")
 }
 
 /// The beginning of the hash. The whole would be most of what an agent reads of
@@ -157,9 +227,13 @@ struct Set {
     #[serde(default, deserialize_with = "super::nullable")]
     #[schemars(inner(range(min = 0)))]
     loop_seconds: Option<Option<[f64; 2]>>,
-    /// At most half the loop.
+    /// At most half the loop, and at most what the file has outside of the loop.
     #[schemars(range(min = 0))]
     crossfade_seconds: Option<f64>,
+    /// Whether the loop goes on after the key is up. Off plays on to the end of the zone.
+    loop_in_release: Option<bool>,
+    /// Whether the loop runs back and forth. It needs no crossfade.
+    back_and_forth: Option<bool>,
     /// -96 to 24 dB.
     #[schemars(range(min = -96, max = 24))]
     gain_db: Option<f64>,
@@ -176,10 +250,8 @@ struct Set {
 impl Act for Set {
     fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let id = zone(s, &self.zone)?;
-        let (slot, &original) = s
-            .project()
-            .zone(id)
-            .ok_or_else(|| Problem::new("Read zones again."))?;
+        let (slot, &original) = s.project().zone(id).ok_or_else(gone)?;
+        let sound = s.project().sound(id).ok_or_else(gone)?;
         let edits = [
             self.key
                 .as_ref()
@@ -200,6 +272,8 @@ impl Act for Set {
                 || self.end_seconds.is_some()
                 || self.loop_seconds.is_some()
                 || self.crossfade_seconds.is_some()
+                || self.loop_in_release.is_some()
+                || self.back_and_forth.is_some()
                 || self.gain_db.is_some()
                 || self.pan.is_some()
                 || self.cents.is_some()
@@ -211,6 +285,15 @@ impl Act for Set {
             return slices(s, id, edit);
         }
         let mut z = original;
+        let name = s.name_of(Thing::Zone(id));
+        if let Some(first) = sound.turn_of
+            && (self.keys.is_some() || self.velocities.is_some() || self.choke.is_some())
+        {
+            let first = s.name_of(Thing::Zone(first));
+            return Err(Problem::new(format!(
+                "{name} takes turns with {first} and follows its keys, velocities and choke group. Change {first}."
+            )));
+        }
         if let Some(k) = self.root {
             z.root = k.read()?;
         }
@@ -220,7 +303,6 @@ impl Act for Set {
         if let Some([a, b]) = self.velocities {
             z.velocities = (a, b);
         }
-        let name = s.name_of(Thing::Zone(id));
         let length = (s.frames)(original.file).or_else(|| {
             s.project()
                 .clips()
@@ -288,7 +370,13 @@ impl Act for Set {
                 "{name}: set crossfade_seconds to at most half the loop, or zero without a loop."
             )));
         }
-        let is_new = s.project().sound(id).is_some_and(|it| it.release.is_some());
+        let is_switched = [self.loop_in_release, self.back_and_forth].contains(&Some(true));
+        if is_switched && z.sustain.is_none() {
+            return Err(Problem::new(format!(
+                "{name}: give loop_seconds first, or let find_loop look for one."
+            )));
+        }
+        let is_new = sound.release.is_some() || self.loop_in_release.is_some();
         if is_new
             && let (Some(frames), Some(bounds)) = (length, z.sustain)
             && z.crossfade > room_for_fade(frames, bounds)
@@ -300,13 +388,19 @@ impl Act for Set {
         }
         let slicing = super::effects::heard(s, slot, 2040) == Some(2.);
         Session::change_zone_in(s.editor, id, z, slicing)?;
+        if let Some(on) = self.loop_in_release {
+            s.editor.set_loop_release(id, on)?;
+        }
+        if let Some(on) = self.back_and_forth {
+            s.editor.set_loop_bounce(id, on)?;
+        }
         Ok(
             json!({"zone":s.name_of(Thing::Zone(id)),"root":pitch(z.root),"start_seconds":seconds(z.start,z.end),"end_seconds":seconds(z.end,z.end)}),
         )
     }
 }
 
-/// Remove one sample from a Sampler without deleting the recording.
+/// Remove one sample from a Sampler without deleting the recording. Recordings that take turns with it go too.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Remove {
@@ -338,6 +432,36 @@ impl Act for Map {
             .map(|(id, z)| json!([s.names.of(Thing::Zone(id)), pitch(z.root)]))
             .collect::<Vec<_>>();
         Ok(json!({"zones":keys}))
+    }
+}
+
+/// Listen to all samples of a Sampler. Each with a steady pitch gets its root and cents, and plays as far as the middle to the next root.
+/// The others keep their keys. Send alone and poll job.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ByPitch {
+    slot: String,
+}
+impl Act for ByPitch {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
+        let slot = sampler(s, &self.slot)?;
+        *s.work = Some(Work::Search(Search::Pitches(slot)));
+        Ok(json!({"queued":true}))
+    }
+}
+
+/// Look for a loop with its crossfade in the steady part of a sample, and set it. It is heard in Classic mode.
+/// Send alone and poll job.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct FindLoop {
+    zone: String,
+}
+impl Act for FindLoop {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
+        let id = zone(s, &self.zone)?;
+        *s.work = Some(Work::Search(Search::Loop(id)));
+        Ok(json!({"queued":true}))
     }
 }
 

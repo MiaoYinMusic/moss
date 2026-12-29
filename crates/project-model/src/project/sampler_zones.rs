@@ -44,6 +44,18 @@ impl Zone {
             choke: 0,
         }
     }
+    /// Another recording of what this one plays, as it takes turns with it: `turn` says which file
+    /// and which part of it.
+    pub fn taking_turns(self, turn: Self) -> Self {
+        Self {
+            root: self.root,
+            cents: self.cents,
+            gain_db: self.gain_db,
+            pan: self.pan,
+            reverse: self.reverse,
+            ..turn
+        }
+    }
     pub fn valid(&self) -> bool {
         self.root <= 127
             && self.keys.0 <= self.keys.1

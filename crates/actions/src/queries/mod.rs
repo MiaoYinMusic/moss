@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::actions::{
-    effects::{built_in, info, param_name, presets, somebody_elses, title},
+    effects::{built_in, info, param_name, presets, purposes, somebody_elses, title},
     groups, pitch as tuning,
     sampler::recording_id,
 };
@@ -1509,7 +1509,7 @@ impl ActionRunner {
                     && let Some(device) = q.slot.as_deref().and_then(|v| built_in(v.trim()))
                 {
                     return Ok(if q.kind == "presets" {
-                        page(skip, presets(&device).into_iter().map(Value::from))
+                        preset_list(&device, skip)
                     } else {
                         defaults(&device, skip)
                     });
@@ -1526,20 +1526,15 @@ impl ActionRunner {
                     .slot(id)
                     .ok_or_else(|| Problem::new("Read strip and choose a current slot."))?;
                 match q.kind.as_str() {
-                    "presets" => page(skip, presets(&slot.device).into_iter().map(Value::from)),
+                    "presets" => preset_list(&slot.device, skip),
                     "zones" => {
                         if s.instrument(id) != Some(moss_project_session::Instrument::Sampler) {
                             return Err(Problem::new("Choose a Sampler slot."));
                         }
-                        page(skip,p.zones(id).map(|(id,z)|json!({
-                            "id":self.names().of(Thing::Zone(id)),
-                            "recording":recording_id(z.file),
-                            "file":s.editor().zone_name(id).map(str::to_owned).unwrap_or_else(||recording_id(z.file)),
-                            "root":pitch(z.root),"keys":[pitch(z.keys.0),pitch(z.keys.1)],"velocities":z.velocities,
-                            "start_seconds":seconds(z.start,z.end),"end_seconds":seconds(z.end,z.end),
-                            "loop_seconds":z.sustain.map(|(a,b)|[seconds(a,z.end),seconds(b,z.end)]),"crossfade_seconds":seconds(z.crossfade,z.end),
-                            "gain_db":z.gain_db,"pan":percent(z.pan),"cents":z.cents,"choke":z.choke,"reverse":z.reverse
-                        })))
+                        let sounds = p
+                            .zones(id)
+                            .flat_map(|(id, _)| p.sound(id).into_iter().chain(p.turns_of(id)));
+                        page(skip, sounds.map(|sound| zone(s, &mut self.names(), &sound)))
                     }
                     _ => knobs(s, id, skip)?,
                 }
@@ -1748,6 +1743,46 @@ fn mixer(s: &Session, names: &mut ShortIds, t: &Track, skip: usize) -> Value {
         value["instrument_owner"] = json!(i.owner.map(|o| s.editor().name_of(o)));
     }
     value
+}
+
+/// A recording of a Sampler. One that takes turns with a zone comes behind that.
+fn zone(s: &Session, names: &mut ShortIds, sound: &moss_project_model::Sound) -> Value {
+    let z = &sound.zone;
+    let name = s.editor().zone_name(sound.id).map(str::to_owned);
+    let mut row = json!({
+        "id": names.of(Thing::Zone(sound.id)),
+        "recording": recording_id(z.file),
+        "file": name.unwrap_or_else(|| recording_id(z.file)),
+        "root": pitch(z.root),
+        "keys": [pitch(z.keys.0), pitch(z.keys.1)],
+        "velocities": z.velocities,
+        "start_seconds": seconds(z.start, z.end),
+        "end_seconds": seconds(z.end, z.end),
+        "loop_seconds": z.sustain.map(|(a, b)| [seconds(a, z.end), seconds(b, z.end)]),
+        "crossfade_seconds": seconds(z.crossfade, z.end),
+        "gain_db": z.gain_db,
+        "pan": percent(z.pan),
+        "cents": z.cents,
+        "choke": z.choke,
+        "reverse": z.reverse
+    });
+    if z.sustain.is_some() {
+        row["loop_in_release"] = json!(sound.release == Some(true));
+        row["back_and_forth"] = json!(sound.bounce);
+    }
+    if let Some(first) = sound.turn_of {
+        row["round_robin_of"] = json!(names.of(Thing::Zone(first)));
+    }
+    row
+}
+
+fn preset_list(device: &moss_project_model::Device, skip: usize) -> Value {
+    let mut result = page(skip, presets(device).into_iter().map(Value::from));
+    let good_for = purposes(device);
+    if !good_for.is_null() {
+        result["good_for"] = good_for;
+    }
+    result
 }
 
 fn knob_notes(device: &moss_project_model::Device, result: &mut Value) {

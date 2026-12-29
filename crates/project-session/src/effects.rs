@@ -180,7 +180,8 @@ impl Session {
                     "choose a preset of a built-in instrument",
                 ))?;
         let knobs: Vec<_> = patch.into_iter().map(|(id, v)| (id, Some(v))).collect();
-        editor.group("Load Instrument Preset", |e| e.turn_knobs(slot, &knobs))
+        // Two people who load two presets at once hear one of them and no mixture.
+        editor.group("Load Instrument Preset", |e| e.set_knobs(slot, &knobs))
     }
 
     /// Initial knob settings for the routing in this snapshot.

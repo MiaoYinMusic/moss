@@ -364,6 +364,7 @@ impl FileImport {
         &self,
         session: &mut crate::Session,
         slot: moss_project_model::SlotId,
+        turn_of: Option<moss_project_model::ZoneId>,
     ) -> Option<Result<moss_project_model::ZoneId, SessionError>> {
         let content = self.task.poll()?;
         Some(content.and_then(|content| {
@@ -383,7 +384,14 @@ impl FileImport {
                 &mut session.core.editor,
                 Some(&self.by),
                 "Load Sample",
-                |e| e.add_named_zone(slot, zone, &file_name(&path)),
+                |e| match turn_of {
+                    Some(first) => {
+                        let sound = e.project().sound(first);
+                        let turn = sound.map_or(zone, |sound| sound.zone.taking_turns(zone));
+                        e.add_round_robin(first, turn, &file_name(&path))
+                    }
+                    None => e.add_named_zone(slot, zone, &file_name(&path)),
+                },
             )?;
             session.sounds.files.insert(audio.file, audio.sound);
             Ok(id)

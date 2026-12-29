@@ -5,7 +5,9 @@ mod edits;
 mod layers;
 mod loops;
 mod moving;
+mod music;
 mod playing;
+mod presets;
 mod reading;
 mod shaping;
 mod steps;
@@ -25,7 +27,6 @@ use std::{f64::consts::TAU, time::Instant};
 static ALLOCATOR: CheckedAllocator = CheckedAllocator;
 
 const RATE: f64 = 48000.;
-const BPM: f64 = 120.;
 
 /// Knobs by their numbers, with values in their units.
 type Knobs<'a> = &'a [(u16, f64)];
@@ -87,6 +88,7 @@ struct Player {
     rate: f64,
     block: usize,
     playing: bool,
+    bpm: f64,
     /// How far the song is.
     frame: usize,
 }
@@ -104,6 +106,7 @@ impl Player {
             rate,
             block: 512,
             playing: true,
+            bpm: 120.,
             frame: 0,
         }
     }
@@ -123,8 +126,8 @@ impl Player {
             let frame = self.frame + if self.playing { start } else { 0 };
             let transport = Transport {
                 playing: self.playing,
-                bpm: BPM,
-                position_beats: frame as f64 * BPM / (60. * self.rate),
+                bpm: self.bpm,
+                position_beats: frame as f64 * self.bpm / (60. * self.rate),
                 time_signature: (4, 4),
                 bar_start_beats: 0.,
                 bar: 0,
