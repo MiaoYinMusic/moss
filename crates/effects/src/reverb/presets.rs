@@ -71,7 +71,7 @@ pub const PRESETS: &[Preset] = &[
             (TYPE, CHAMBER),
             (SIZE, 80.),
             (DECAY, 1.1),
-            (PRE_DELAY, 20.),
+            (PRE_DELAY, 30.),
             (DISTANCE, 45.),
             (LOW_DECAY, 80.),
             (LOW_CUT, 200.),
@@ -123,7 +123,6 @@ pub const PRESETS: &[Preset] = &[
             (LOW_CUT, 150.),
             (HIGH_CUT, 12000.),
             (DIFFUSION, 100.),
-            (WET, 25.),
         ],
     },
     Preset {
@@ -170,7 +169,7 @@ pub const PRESETS: &[Preset] = &[
             (LOW_CUT, 250.),
             (HIGH_CUT, 5000.),
             (WIDTH, 60.),
-            (WET, 12.),
+            (WET, 20.),
         ],
     },
     Preset {
@@ -207,7 +206,6 @@ pub const PRESETS: &[Preset] = &[
         knobs: &[
             (TYPE, FOIL),
             (SIZE, 110.),
-            (DECAY, 2.4),
             (SYNC, 1.),
             (NOTE, 7.),
             (DISTANCE, 75.),
@@ -276,7 +274,7 @@ pub const PRESETS: &[Preset] = &[
             (LOW_DECAY, 120.),
             (HIGH_CUT, 7000.),
             (WIDTH, 130.),
-            (WET, 28.),
+            (WET, 16.),
         ],
     },
     Preset {

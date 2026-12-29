@@ -496,6 +496,30 @@ fn it_sleeps_when_nothing_rings_and_wakes_like_a_new_one() {
     }
 }
 
+/// The tail in the panel is that of the space, wherever Dry and Wet stand.
+#[test]
+fn the_picture_shows_the_space_and_not_the_mix() {
+    let sound = noise(24000);
+    let watched = |knobs: &[(u16, f64)]| {
+        let (mut p, controls) = wet(HALL, knobs, RATE);
+        controls.recent(&mut []);
+        let played = play(&mut *p, [sound.clone(), vec![0.; 24000]]);
+        let mut seen = [0.; 512];
+        assert_eq!(controls.recent(&mut seen), 512);
+        (played, seen)
+    };
+    let ([l, r], seen) = watched(&[]);
+    assert!(seen.iter().any(|x| x.abs() > 1e-3));
+    let end = 24000 - 512;
+    for (i, seen) in seen.iter().enumerate() {
+        let middle = 0.5 * (l[end + i] + r[end + i]);
+        assert!((seen - middle).abs() < 1e-6, "{i}: {seen} {middle}");
+    }
+    let ([dry, _], in_a_mix) = watched(&[(10, 100.), (11, 0.)]);
+    assert!(dry == sound);
+    assert!(in_a_mix == seen);
+}
+
 #[test]
 fn a_grown_type_is_reached_by_a_curve() {
     let (mut p, controls) = wet(HALL, &[], RATE);

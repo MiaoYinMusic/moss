@@ -563,7 +563,8 @@ fn a_reverb_on_a_bus_for_sends_gives_only_its_own_sound() {
 #[test]
 fn a_preset_of_an_effect_sets_every_knob_in_one_step() {
     let mut rig = Rig::new("Anna");
-    let voice = steady(&mut rig, "Voice");
+    let voice = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+    let voice = voice.unwrap();
     let (_, room) = rig.edit(|e| e.add_send_to_new_bus(voice, "Room")).unwrap();
     let presets = Effect::Reverb.presets();
     let hall = presets.iter().position(|it| it.name == "Vocal Hall");

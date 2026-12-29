@@ -61,6 +61,11 @@ fn settled(knobs: &[(u16, f64)], sound: &[[f64; 2]]) -> Music {
     through(&mut *p, sound)
 }
 
+/// The level between two pitches.
+fn between(sound: &Music, low: f64, high: f64) -> f64 {
+    10. * band(&spectrum(&side(sound), 1 << 16), RATE, low, high).log10()
+}
+
 fn in_mono(sound: &[[f64; 2]]) -> Music {
     sound.iter().map(|[l, r]| [0.5 * (l + r); 2]).collect()
 }
@@ -76,15 +81,16 @@ fn a_preset_is_as_loud_as_the_sound_without_it() {
         let louder = clips::loudness(&played) - clips::loudness(&sound);
         let mono = clips::loudness(&in_mono(&played)) - clips::loudness(&in_mono(&sound));
         let peak = clips::peak(&played);
-        let wet = with(knobs.clone(), &[(DRY, 0.)]);
-        let wet = clips::loudness(&settled(&wet, &sound)) - clips::loudness(&sound);
+        // Low notes would hide how much of the space there is.
+        let wet = settled(&with(knobs.clone(), &[(DRY, 0.)]), &sound);
+        let wet = between(&wet, 300., 12_000.) - between(&sound, 300., 12_000.);
         let bus = clips::loudness(&settled(&only_wet(knobs), &sound)) - clips::loudness(&sound);
         println!(
             "{:16} {louder:+.2} dB, mono {mono:+.2}, peak {peak:.1} dBFS, wet {wet:.1}, on a bus {bus:.1}",
             preset.name
         );
         let is_good =
-            louder.abs() <= 0.5 && mono.abs() <= 1. && peak <= 0. && (-28. ..=-8.).contains(&wet);
+            louder.abs() <= 0.5 && mono.abs() <= 1. && peak <= 0. && (-26. ..=-4.).contains(&wet);
         if !is_good {
             wrong.push(preset.name);
         }
@@ -103,11 +109,14 @@ fn a_preset_names_only_knobs_that_the_reverb_has() {
             let knob = reverb.parameter(*id);
             let knob = knob.unwrap_or_else(|| panic!("{name}: {id}"));
             assert_eq!(knob.clamp(*value), *value, "{name}: {}", knob.name);
-            assert_ne!(knob.default, *value, "{name}: {} is so anyway", knob.name);
+            // The space stands there even if it is the usual one.
+            let is_named = knob.default != *value || *id == TYPE;
+            assert!(is_named, "{name}: {} is so anyway", knob.name);
             let is_twice = preset.knobs[..i].iter().any(|(other, _)| other == id);
             assert!(!is_twice, "{name}: {}", knob.name);
         }
         assert!(!preset.purpose.is_empty());
+        assert_eq!(preset.knobs[0].0, TYPE, "{}", preset.name);
     }
     assert_eq!(reverb.preset(reverb.presets().len()), None);
 }
@@ -138,12 +147,8 @@ fn the_presets_do_what_they_are_for() {
     }
     // Low notes stay dry.
     let bass = music::bass();
-    let below = |sound: &Music| {
-        let power = spectrum(&side(sound), 1 << 16);
-        10. * band(&power, RATE, 30., 130.).log10()
-    };
     let wet = settled(&with(preset("Bass Room"), &[(DRY, 0.)]), &bass);
-    let low = below(&wet) - below(&bass);
+    let low = between(&wet, 30., 130.) - between(&bass, 30., 130.);
     println!("Bass Room: {low:.1} dB of the low notes");
     assert!(low < -30.);
     // No tail, and one that is gone before the next beat.

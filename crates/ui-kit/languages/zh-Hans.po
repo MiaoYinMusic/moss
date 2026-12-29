@@ -1778,11 +1778,11 @@ msgstr "鼓"
 
 msgctxt "preset"
 msgid "Drum Ambience"
-msgstr "鼓环境声"
+msgstr "鼓组环境声"
 
 msgctxt "preset"
 msgid "Drum Room"
-msgstr "鼓房间"
+msgstr "鼓组房间"
 
 msgid "Drums"
 msgstr "鼓组"
