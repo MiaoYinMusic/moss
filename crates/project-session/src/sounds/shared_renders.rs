@@ -10,8 +10,8 @@ use moss_audio_engine::{
 };
 use moss_media_files::{Format, Store, write_wav};
 use moss_project_model::{
-    Bars, Bpm, Device, EditError, FileHash, Loop, NewPrint, NewVersion, PersonId, PrintJob,
-    Project, RenderJob, SlotId, SourceKind, Ticks, TrackId, TrackKind,
+    Bars, Bpm, ChangeId, Device, EditError, FileHash, Loop, NewPrint, NewVersion, PersonId,
+    PrintJob, Project, RenderJob, SlotId, SourceKind, Ticks, TrackId, TrackKind,
 };
 
 use super::background_task::{Signals, Task};
@@ -62,7 +62,8 @@ pub(super) struct Renders {
     /// What goes into the effects of the queue and is not here yet.
     inputs: BTreeSet<FileHash>,
     pub(super) is_shared: bool,
-    online: BTreeSet<PersonId>,
+    here: BTreeSet<PersonId>,
+    elsewhere: BTreeMap<PersonId, ChangeId>,
     /// Files that are in the store now.
     pub made: Vec<FileHash>,
     /// Tracks with work, for which the project does not know all settings.
@@ -234,18 +235,27 @@ impl Renders {
         self.waiting_for_keys = missing;
     }
 
-    pub fn online(&self) -> &BTreeSet<PersonId> {
-        &self.online
+    /// Who makes the sound of their own plug-ins now.
+    pub fn here(&self) -> &BTreeSet<PersonId> {
+        &self.here
+    }
+
+    /// Who works in another alternative meanwhile.
+    pub fn elsewhere(&self) -> &BTreeMap<PersonId, ChangeId> {
+        &self.elsewhere
     }
 
     /// Notes what has happened since the last tick.
     fn look_around(&mut self, core: &Core, around: &Surroundings, now: Instant) {
         let dirty = around.dirty;
         let project = core.editor.project();
-        let is_new = (self.is_shared, &self.online) != (around.is_shared, around.online);
+        let is_new = (self.is_shared, &self.here) != (around.is_shared, around.here);
         if is_new {
             self.is_shared = around.is_shared;
-            self.online.clone_from(around.online);
+            self.here.clone_from(around.here);
+        }
+        if self.elsewhere != *around.elsewhere {
+            self.elsewhere.clone_from(around.elsewhere);
         }
         for file in around.arrived {
             self.missing.remove(file);
@@ -335,7 +345,7 @@ impl Renders {
             Device::BuiltIn(effect) => effect_of(effect).is_some(),
             Device::Instrument { number, .. } => crate::Instrument::from_number(*number).is_some(),
         };
-        let is_online = |person| self.online.contains(&person);
+        let is_here = |person| self.here.contains(&person);
         let asked = self.asked.iter().filter(|(_, asked)| asked.has_notes);
         let mut notes: Vec<_> = asked
             .flat_map(|(id, it)| again(project, *id, it))
@@ -348,13 +358,13 @@ impl Renders {
         // My own plug-ins have been updated, and I know it. The sound of somebody else
         // must not change because they are away.
         notes.extend(project.render_jobs(me, is_installed, |_| true));
-        notes.extend(project.render_jobs(me, has_same_version, is_online));
+        notes.extend(project.render_jobs(me, has_same_version, is_here));
         let is_wanted_again = |track, recipe: &RecipeHash| {
             let asked = self.asked.get(&track);
             asked.is_some_and(|asked| !asked.done.contains(recipe))
         };
         let mut effects = project.print_jobs(me, is_installed, |_| true, is_wanted_again);
-        let others = project.print_jobs(me, has_same_version, is_online, is_wanted_again);
+        let others = project.print_jobs(me, has_same_version, is_here, is_wanted_again);
         effects.extend(others);
         let notes = notes.into_iter().map(Work::Notes);
         let matches_build = |id: &SlotId| {
@@ -670,7 +680,7 @@ impl Renders {
     fn why_not(&self, core: &Core, slot: SlotId) -> Option<WhyNot> {
         let why = why_not_here(core, slot)?;
         let slot = core.editor.project().slot(slot)?;
-        let is_away = slot.owner.is_none_or(|owner| !self.online.contains(&owner));
+        let is_away = slot.owner.is_none_or(|owner| !self.here.contains(&owner));
         let plugin = slot.device.plugin();
         // Somebody who is not there leaves it to whoever has the same plug-in.
         let can_stand_in =

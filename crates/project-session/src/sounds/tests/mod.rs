@@ -25,6 +25,7 @@ struct Stage {
     rig: Rig,
     is_shared: bool,
     online: BTreeSet<PersonId>,
+    elsewhere: BTreeMap<PersonId, ChangeId>,
     needs: Vec<Need>,
 }
 
@@ -38,6 +39,7 @@ impl Stage {
             rig,
             is_shared: false,
             online: BTreeSet::new(),
+            elsewhere: BTreeMap::new(),
             needs: Vec::new(),
         }
     }
@@ -51,7 +53,8 @@ impl Stage {
             arrived,
             is_shared: self.is_shared,
             sharing: &session.sharing,
-            online: &self.online,
+            here: &self.online,
+            elsewhere: &self.elsewhere,
             is_recording: false,
         };
         let news = session.sounds.tick(&mut session.core, &around);
@@ -1192,6 +1195,49 @@ fn the_file_from_before_a_knob_change_is_not_printed_while_the_new_one_is_on_its
         why.ends_with("Ben, who is not connected. Do it anyway."),
         "{why}"
     );
+}
+
+#[test]
+fn it_says_in_which_alternative_the_owner_of_a_plugin_is() {
+    let mut stage = Stage::new();
+    let ben = ben(&mut stage);
+    let slow = stage.rig.new_alternative("Slow").unwrap();
+    stage.rig.open_alternative(ChangeId::MAIN).unwrap();
+    let (track, slot, _) = stage.add_song("Keys", 1);
+    (stage.rig.edit(|editor| editor.hand_over_slot(slot, ben))).unwrap();
+    stage.rig.plugins.uninstall(&instrument());
+    let mut whose = |alternative| {
+        stage.elsewhere = [(ben, alternative)].into();
+        stage.tick(&[]);
+        let why = stage.rig.why_not_heard(slot).unwrap();
+        why.split_once("comes from ").expect(&why).1.to_owned()
+    };
+    assert_eq!(whose(slow), "Ben, who is in “Slow” now.");
+    // His Moss has told where he is before the alternative itself has come.
+    let mut unknown = slow.to_bytes();
+    unknown[15] ^= 1;
+    let unknown = ChangeId::from_bytes(unknown);
+    assert_eq!(whose(unknown), "Ben, who is in another alternative now.");
+    assert_eq!(whose(ChangeId::MAIN), "Ben, who is in Main now.");
+
+    // A window that shows only Main has no “Slow” to look for.
+    stage.rig.core.only_main = true;
+    stage.elsewhere = [(ben, slow)].into();
+    stage.tick(&[]);
+    let why = stage.rig.why_not_heard(slot).unwrap();
+    assert!(
+        why.ends_with("Ben, who is working on something else now."),
+        "{why}"
+    );
+
+    // Nothing is on its way, so a bounce does not wait for it.
+    let place = (stage.rig)
+        .bounce_in_place(BounceSource::Tracks(vec![track]), Default::default())
+        .unwrap();
+    stage.until("the bounce", |s| s.bounce_jobs().next().is_none());
+    let result = stage.rig.take_finished_job(place).unwrap().unwrap();
+    let remarks = result.remarks.concat();
+    assert!(remarks.contains("the sound is missing here"), "{remarks}");
 }
 
 #[test]

@@ -3656,6 +3656,48 @@ fn a_partner_deletes_one_layer_mid_pass_and_receives_the_whole_recording() {
     assert!(b.project().track(pad).is_none());
 }
 
+/// He sings while he plays the piano. An effect on his voice is as busy as the piano.
+#[test]
+fn a_second_track_that_is_recorded_blocks_take_over() {
+    let mut anna = Rig::new("Anna");
+    anna.share().unwrap();
+    anna.until("ready to invite", |s| {
+        s.sharing().status == moss_project_session::SharingStatus::Connected
+            && s.sharing().unsent == 0
+    });
+    let mut ben = Rig::without_project("Ben");
+    ben.join(anna.sharing().invite.as_deref().unwrap());
+    let mut ben = Singer::on(ben);
+    let effect = support::effect();
+    let gain = ben.rig.insert_plugin(ben.track, effect, None).unwrap();
+    let (piano, organ) = ben.rig.add_instrument("Piano");
+    ben.rig.select_track(Some(piano));
+    ben.rig.record().unwrap();
+    support::until(
+        [&mut anna, &mut ben.rig],
+        "Anna sees both recordings",
+        |[anna, ben]| {
+            let people = anna.people().into_iter();
+            let mut both = people.map(|person| person.recording.zip(person.also_recording));
+            both.any(|both| both.is_some()) && ben.sharing().unsent == 0
+        },
+    );
+    for (slot, track) in [(organ, "Piano"), (gain, "Voice")] {
+        let refused = anna.take_over_plugins(&[slot]);
+        let why = refused.expect_err(track).to_string();
+        assert!(why.contains(&format!("is recording on “{track}”")), "{why}");
+    }
+
+    ben.rig.stop();
+    ben.listen(4 * TICK);
+    support::until([&mut anna, &mut ben.rig], "he is done", |[anna, _]| {
+        anna.people()
+            .iter()
+            .all(|person| person.recording.is_none())
+    });
+    anna.take_over_plugins(&[organ, gain]).unwrap();
+}
+
 #[test]
 fn two_people_each_record_a_duet_and_receive_the_other_performance() {
     let mut anna = Rig::new("Anna");

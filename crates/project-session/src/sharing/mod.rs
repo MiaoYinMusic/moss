@@ -25,7 +25,7 @@ mod presence;
 mod shared_playback;
 mod upload_receipts;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -688,7 +688,7 @@ impl Sharing {
                     );
                 }
                 core.changed.sharing = true;
-                if let Some(person) = self.people.called_by() {
+                if let Some(person) = self.people.called_by(core.editor.alternative()) {
                     self.answer_call(core, person);
                 }
             }
@@ -1309,9 +1309,14 @@ impl Sharing {
         }
     }
 
-    /// Those who are there now, without me.
-    pub fn online(&self) -> BTreeSet<PersonId> {
-        self.people.online()
+    /// Those who are in the alternative that is open here, without me.
+    pub fn here(&self, core: &Core) -> BTreeSet<PersonId> {
+        self.people.here(core.editor.alternative())
+    }
+
+    /// The others who are there now, and where.
+    pub fn elsewhere(&self, core: &Core) -> BTreeMap<PersonId, ChangeId> {
+        self.people.elsewhere(core.editor.alternative())
     }
 
     pub(super) fn people(&self, core: &Core) -> Vec<PersonState> {
@@ -1371,14 +1376,15 @@ impl Sharing {
 
     fn enter_room(&mut self, core: &mut Core, on: bool) {
         let client = connected(&self.client, &self.state);
-        let somebody_plays = self.people.somebody_follows();
+        let somebody_plays = self.people.somebody_follows(core.editor.alternative());
         self.room.follow(core, client, somebody_plays, on);
     }
 
-    pub fn follow_state(&self) -> FollowState {
+    pub fn follow_state(&self, core: &Core) -> FollowState {
         let is_following = self.room.is_following();
+        let somebody_plays = self.people.somebody_follows(core.editor.alternative());
         // The last command stays when everybody who played is gone.
-        let others_play = self.people.somebody_follows() && self.room.plays_without_me();
+        let others_play = somebody_plays && self.room.plays_without_me();
         FollowState {
             is_following,
             comes_back: self.room.after_recording != AfterRecording::StaysOut,
@@ -1431,8 +1437,8 @@ impl Sharing {
             return;
         }
         let client = connected(&self.client, &self.state);
-        let room_plays =
-            client.is_some_and(|client| self.room.plays(client, self.people.somebody_follows()));
+        let somebody_plays = self.people.somebody_follows(core.editor.alternative());
+        let room_plays = client.is_some_and(|client| self.room.plays(client, somebody_plays));
         let starts_nobody = room_plays || self.people.nobody_else_is_there();
         if core.transport.playing && !starts_nobody {
             return;

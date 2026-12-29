@@ -49,6 +49,26 @@ The server has six jobs.
 
 Each Mac merges documents and renders audio locally.
 
+## Who is where
+
+Each Moss tells the others what its person is doing: the selected track, up to two tracks that are recorded, the playhead, Play Together, and which changes it can read. The server passes these bytes on without looking at them. `Status` in [presence.rs](../../../crates/project-session/src/sharing/presence.rs) is their format.
+
+- **Outside Main, the last field says it.** `elsewhere` holds the ID of the alternative and what the person does there. All fields in front of it are empty then, because an older Moss takes them for Main, where the same tracks have the same IDs. Only `formats` stays: with 0, versions 0.2.7 to 0.2.13 would say that somebody is using an older Moss.
+- **Whoever sends a status without that field knows only Main.** Versions up to 0.2.13 end in front of it, and skip it when they receive it. Moss leaves it out, too, as long as it [hides alternatives](project-model.md#project-alternatives), so that nobody expects it in another one. `PersonState::knows_only_main` says so.
+- **One person has one place.** The server passes on one status for each person, the newest. Whoever opens copies of the same song on two computers is one person, so their place changes with each status if the two are in different alternatives.
+- A new field has to come behind the last one, and `Status::read` has to supply it where it is missing.
+
+Two questions about the others look alike:
+
+| Question | Who counts | What asks it |
+| --- | --- | --- |
+| `People::online` | Everybody who is connected, in any alternative | What all alternatives share: audio files, and edits that somebody has to settle |
+| `People::here` | Only those in the alternative that is open here | What belongs to one song: who renders, and for whom a bounce waits |
+
+The playheads in the tracks area and Take Over look at the alternative in the same way. Take Over refuses only while the owner records on that track in the same alternative.
+
+**Play Together knows only Main.** Outside it, the status does not say that somebody plays together, and nobody there is brought in by somebody in Main. But the command of [the room](#listening-together) names no alternative. Moss cannot open another one in a shared song yet. When it can, it has to switch Play Together off first. Otherwise Play and Stop would move the others in Main, and whoever switches it on elsewhere would bring them in after coming back.
+
 ## Changes and files
 
 **Offline editing works.** Each computer has the full document and the audio it has used. Edits queue while offline and merge automatically on reconnect. A project starts as a local folder. Uploads start only when you share it.

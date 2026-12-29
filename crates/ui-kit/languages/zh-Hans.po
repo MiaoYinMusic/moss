@@ -9169,8 +9169,20 @@ msgstr "“{name}”已不再处于冻结状态。{error}"
 msgid "“{name}” is not frozen."
 msgstr "“{name}”没有冻结。"
 
+msgid "“{name}” is not heard here. Its sound comes from {who}, who is in Main now."
+msgstr "这里听不到“{name}”。它的声音来自 {who}，而对方现在在主版本中。"
+
+msgid "“{name}” is not heard here. Its sound comes from {who}, who is in another alternative now."
+msgstr "这里听不到“{name}”。它的声音来自 {who}，而对方现在在另一个备选中。"
+
+msgid "“{name}” is not heard here. Its sound comes from {who}, who is in “{there}” now."
+msgstr "这里听不到“{name}”。它的声音来自 {who}，而对方现在在“{there}”中。"
+
 msgid "“{name}” is not heard here. Its sound comes from {who}, who is not connected."
 msgstr "这里听不到“{name}”。它的声音来自 {who}，而对方没有连接。"
+
+msgid "“{name}” is not heard here. Its sound comes from {who}, who is working on something else now."
+msgstr "这里听不到“{name}”。它的声音来自 {who}，而对方现在在做别的。"
 
 msgid "“{name}” is not heard yet. Its sound is on its way, try again in a few seconds."
 msgstr "现在还听不到“{name}”。它的声音正在传来，请过几秒再试。"
