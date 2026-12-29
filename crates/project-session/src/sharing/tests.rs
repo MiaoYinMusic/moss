@@ -9,8 +9,8 @@ use moss_project_model::{Agent, Change, Editor, Loop, TICKS_PER_QUARTER, TrackKi
 use moss_sharing::{ClockCorrection, Event};
 
 use super::{Others, Sent, SharingStatus};
-use crate::Session;
 use crate::support::{Rig, until};
+use crate::{LiveEvent, Session};
 
 mod alternatives;
 
@@ -1293,6 +1293,62 @@ fn the_place_that_the_project_has_left_is_closed_at_the_next_start() {
     });
 }
 
+/// Anna shares from this Mac and has chosen a server. She and Ben have moved the sections at the
+/// same moment. His edit has to go, and his Moss waits with that as long as he records.
+fn crossed(
+    records: bool,
+) -> (
+    Rig,
+    Rig,
+    moss_sharing::Server,
+    moss_sharing::test_relay::Relay,
+) {
+    let mut anna = shared();
+    let mut ben = Rig::without_project("Ben");
+    ben.join(&anna.sharing().invite.clone().unwrap());
+    let (track, _) = ben.add_instrument("Keys");
+    let parts = anna.edit(|e| {
+        let names = ["Intro", "Verse", "Chorus"];
+        (names.iter())
+            .map(|name| e.add_song_section(name, 4 * TICKS_PER_QUARTER))
+            .collect::<Result<Vec<_>, _>>()
+    });
+    let parts = parts.unwrap();
+    crate::support::until([&mut anna, &mut ben], "the same", |[anna, ben]| {
+        anna.sharing().unsent == 0
+            && ben.sharing().unsent == 0
+            && anna.editor().document() == ben.editor().document()
+    });
+    let server = moss_sharing::Server::start(anna.folder().join("relay"), 0).unwrap();
+    let relay = moss_sharing::test_relay::Relay::start(server.address(), false);
+    anna.profile.set_tls_options(relay.options());
+    (anna.profile)
+        .set_server(&relay.address().to_string(), "")
+        .unwrap();
+
+    if records {
+        ben.core.preferences.count_in_bars = 0;
+        ben.select_track(Some(track));
+        ben.record().unwrap();
+    } else {
+        ben.core.transport.recording = true;
+    }
+    anna.edit(|e| e.move_song_sections(&[parts[2]], Some(parts[0])))
+        .unwrap();
+    anna.until("the server has hers", |s| s.sharing().unsent == 0);
+    ben.edit(|e| e.move_song_sections(&[parts[0]], None))
+        .unwrap();
+    crate::support::until([&mut anna, &mut ben], "both are there", |[anna, ben]| {
+        ben.sharing().unsent == 0 && anna.editor().seen() == ben.editor().seen()
+    });
+    (anna, ben, server, relay)
+}
+
+fn order(session: &Session) -> Vec<String> {
+    let sections = session.project().song_sections().iter();
+    sections.map(|section| section.name.clone()).collect()
+}
+
 /// Only Ben's Moss can take back what he has done, and it waits until he has recorded.
 #[test]
 fn a_project_does_not_move_before_crossed_edits_are_sorted_out() {
@@ -1306,47 +1362,7 @@ fn a_project_does_not_move_before_crossed_edits_are_sorted_out() {
         DoesNothing,
     }
     for what in [Ben::Records, Ben::Leaves, Ben::DoesNothing] {
-        let mut anna = shared();
-        let mut ben = Rig::without_project("Ben");
-        ben.join(&anna.sharing().invite.clone().unwrap());
-        let (track, _) = ben.add_instrument("Keys");
-        let parts = anna.edit(|e| {
-            let names = ["Intro", "Verse", "Chorus"];
-            (names.iter())
-                .map(|name| e.add_song_section(name, 4 * TICKS_PER_QUARTER))
-                .collect::<Result<Vec<_>, _>>()
-        });
-        let parts = parts.unwrap();
-        crate::support::until([&mut anna, &mut ben], "the same", |[anna, ben]| {
-            anna.sharing().unsent == 0
-                && ben.sharing().unsent == 0
-                && anna.editor().document() == ben.editor().document()
-        });
-        let server = moss_sharing::Server::start(anna.folder().join("relay"), 0).unwrap();
-        let relay = moss_sharing::test_relay::Relay::start(server.address(), false);
-        anna.profile.set_tls_options(relay.options());
-        (anna.profile)
-            .set_server(&relay.address().to_string(), "")
-            .unwrap();
-
-        if what == Ben::Records {
-            ben.select_track(Some(track));
-            ben.record().unwrap();
-        } else {
-            ben.core.transport.recording = true;
-        }
-        anna.edit(|e| e.move_song_sections(&[parts[2]], Some(parts[0])))
-            .unwrap();
-        anna.until("the server has hers", |s| s.sharing().unsent == 0);
-        ben.edit(|e| e.move_song_sections(&[parts[0]], None))
-            .unwrap();
-        crate::support::until([&mut anna, &mut ben], "both are there", |[anna, ben]| {
-            ben.sharing().unsent == 0 && anna.editor().seen() == ben.editor().seen()
-        });
-        let order = |s: &Session| -> Vec<_> {
-            let sections = s.project().song_sections().iter();
-            sections.map(|section| section.name.clone()).collect()
-        };
+        let (mut anna, mut ben, _server, _relay) = crossed(what == Ben::Records);
         anna.move_to_server(false, 0).unwrap();
         for _ in 0..100 {
             anna.tick();
@@ -1367,9 +1383,11 @@ fn a_project_does_not_move_before_crossed_edits_are_sorted_out() {
                 });
                 assert_eq!(order(&anna), ["Chorus", "Intro", "Verse"]);
             }
-            // What his Moss takes back later stays with him, so it is of no use to wait.
+            // What his Moss takes back later stays with him, so it is of no use to wait until it
+            // is late.
             Ben::Leaves => {
                 ben.close();
+                anna.sharing.moving.as_mut().unwrap().until += 2 * crate::support::LIMIT;
                 anna.until("moved without him", |s| !s.sharing().moving);
             }
             // It would have done so by now.
@@ -1381,6 +1399,149 @@ fn a_project_does_not_move_before_crossed_edits_are_sorted_out() {
         assert_eq!(anna.sharing().not_moved, None);
         assert!(!anna.sharing().is_host);
     }
+}
+
+/// After the start, nobody is online before the others have tried again.
+#[test]
+fn a_move_right_after_opening_waits_for_who_still_records() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    let (mut anna, mut ben, _server, relay) = crossed(true);
+    let him = ben.editor().me();
+    let key = 60;
+    ben.play_live(LiveEvent::NoteOn { key, velocity: 90 });
+    crate::support::until([&mut anna, &mut ben], "she knows it all", |[anna, _]| {
+        anna.sharing.people.is_recording(him) && anna.files_missing_to_move() == 0
+    });
+    anna.open();
+    assert_eq!(anna.editor().awaited(), [him].into());
+    anna.move_to_server(false, 0).unwrap();
+    // However slow this computer is, Ben is back in time, and then it is not late.
+    let sharing = &mut anna.sharing;
+    *sharing.back_at.as_mut().unwrap() += crate::support::LIMIT;
+    sharing.moving.as_mut().unwrap().until += 2 * crate::support::LIMIT;
+    let waits = |anna: &Session| anna.sharing().moving && anna.sharing().is_host;
+    // He says so in his greeting. His window has not done anything yet.
+    anna.until("Ben is back", |anna| {
+        assert!(waits(anna), "it has moved at once");
+        anna.sharing.people.is_recording(him)
+    });
+    anna.sharing.back_at = Some(Instant::now());
+    let start = Instant::now();
+    crate::support::until([&mut anna, &mut ben], "he records", |[anna, _]| {
+        assert!(waits(anna), "it has moved");
+        start.elapsed() > Duration::from_millis(500)
+    });
+    ben.play_live(LiveEvent::NoteOff { key });
+    ben.stop();
+    crate::support::until([&mut anna, &mut ben], "moved", |[anna, _]| {
+        !anna.sharing().moving
+    });
+    assert_eq!(anna.sharing().not_moved, None);
+    assert!(!anna.sharing().is_host);
+    assert_eq!(order(&ben), ["Chorus", "Intro", "Verse"]);
+
+    // The server has all of it, also for somebody new.
+    anna.until("sent", |s| s.sharing().unsent == 0);
+    anna.open();
+    let mut cleo = Rig::without_project("Cleo");
+    cleo.profile.set_tls_options(relay.options());
+    cleo.join(&anna.sharing().invite.clone().unwrap());
+    crate::support::until([&mut anna, &mut cleo], "the same", |[anna, cleo]| {
+        anna.editor().document() == cleo.editor().document()
+    });
+    assert_eq!(order(&cleo), ["Chorus", "Intro", "Verse"]);
+    let takes = cleo.project().clips().map(|clip| clip.source);
+    let notes: Vec<_> = takes.map(|it| cleo.project().notes(it).len()).collect();
+    assert_eq!(notes, [1], "his recording");
+}
+
+/// Her copy cannot know of it before he is back.
+#[test]
+fn a_move_right_after_opening_takes_along_what_was_done_meanwhile() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    let (mut anna, mut ben, _server, _relay) = crossed(false);
+    ben.core.transport.recording = false;
+    crate::support::until([&mut anna, &mut ben], "settled", |[anna, ben]| {
+        anna.editor().awaited().is_empty()
+            && anna.editor().document() == ben.editor().document()
+            && ben.sharing().unsent == 0
+            && anna.files_missing_to_move() == 0
+    });
+    anna.close();
+    ben.until("alone", |s| {
+        matches!(s.sharing().status, SharingStatus::Offline(_))
+    });
+    ben.edit(|e| e.add_track(TrackKind::Audio, "Meanwhile", None))
+        .unwrap();
+    // Until then he has tried a few times, and waits longer before the next time.
+    let closed = Instant::now();
+    ben.until("a moment", |_| {
+        closed.elapsed() > Duration::from_millis(700)
+    });
+    anna.open();
+    anna.move_to_server(false, 0).unwrap();
+    crate::support::until([&mut anna, &mut ben], "moved", |[anna, _]| {
+        !anna.sharing().moving
+    });
+    assert_eq!(anna.sharing().not_moved, None);
+    assert!(!anna.sharing().is_host);
+    let tracks = anna.project().tracks_in_order();
+    let names: Vec<_> = tracks.iter().map(|track| track.name.as_str()).collect();
+    assert!(names.contains(&"Meanwhile"), "{names:?}");
+}
+
+/// Ben has quit before his Moss has taken his edit back, and does not come.
+#[test]
+fn a_project_that_is_not_shared_any_more_does_not_come_back_to_this_mac() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    let (mut anna, mut ben, server, _relay) = crossed(false);
+    crate::support::until([&mut anna, &mut ben], "she knows it all", |[anna, _]| {
+        anna.files_missing_to_move() == 0
+    });
+    ben.close();
+    anna.stop_sharing().unwrap();
+    assert_eq!(anna.editor().awaited().len(), 1);
+    drop(server);
+    anna.begin_share().unwrap();
+    anna.until("the server does not answer", |s| {
+        assert!(!s.sharing().is_host, "shared on this Mac again");
+        matches!(s.sharing().status, SharingStatus::Refused(_))
+    });
+    anna.open();
+    assert_eq!(anna.sharing().status, SharingStatus::NotShared);
+}
+
+/// Behind the dialog of a plug-in, for example.
+#[test]
+fn a_window_that_has_stood_still_hears_who_is_back_before_the_project_moves() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    let (mut anna, mut ben, _server, _relay) = crossed(true);
+    crate::support::until([&mut anna, &mut ben], "she knows it all", |[anna, _]| {
+        anna.files_missing_to_move() == 0
+    });
+    anna.open();
+    anna.until("connected", |s| {
+        s.sharing().status == SharingStatus::Connected
+    });
+    anna.move_to_server(false, 0).unwrap();
+    anna.tick();
+    ben.until("back", |s| s.sharing().status == SharingStatus::Connected);
+    // Ten seconds later.
+    std::thread::sleep(super::LOOKING);
+    anna.sharing.back_at = Some(Instant::now());
+    anna.sharing.moving.as_mut().unwrap().until = Instant::now();
+    anna.until("it is late", |s| !s.sharing().moving);
+    assert!(anna.sharing().is_host, "it has moved without his recording");
+    let reason = anna.sharing().not_moved.clone().unwrap();
+    assert!(reason.contains("who is recording"), "{reason}");
 }
 
 /// A server can close the connection and then refuse it, within one tick.

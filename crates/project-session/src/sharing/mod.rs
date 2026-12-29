@@ -76,6 +76,10 @@ const CATCHING_UP: Duration = Duration::from_secs(10);
 /// How often it looks whether that is here. It reads folders for that.
 const LOOKING: Duration = Duration::from_millis(100);
 
+/// After the server here has started again, the others are back within this time, and with them
+/// what they have done meanwhile. The longest pause between two tries of a client is 5 seconds.
+const COMING_BACK: Duration = Duration::from_secs(6);
+
 const NOT_UP_TO_DATE: &str = "Not everything has arrived from the others yet. Wait a moment, and \
     try again.";
 
@@ -130,6 +134,8 @@ pub(crate) struct Sharing {
     moving: Option<Move>,
     /// The server, if it runs here.
     host: Option<Arc<LocalServer>>,
+    /// See [`COMING_BACK`].
+    back_at: Option<Instant>,
     /// It connects again by itself after an interruption.
     client: Option<Client>,
     /// Another one for each client, see [`Sharing::calls_through`].
@@ -329,6 +335,7 @@ impl Sharing {
                 self.invite = Some(invite.clone());
             }
             self.host = Some(host);
+            self.back_at = Some(Instant::now() + COMING_BACK);
         }
         self.state.is_host = self.host.is_some();
         self.state.invite = Some(invite.to_string());
@@ -421,7 +428,6 @@ impl Sharing {
     /// arrived into `core.store`. Both can be in there when this returns. In the
     /// room, the transport follows.
     pub fn receive(&mut self, core: &mut Core) {
-        self.move_on(core);
         self.new_listing(core);
         self.follow_route(core);
         if self.retry_at.is_some_and(|at| Instant::now() >= at) {
@@ -442,6 +448,7 @@ impl Sharing {
             _ => Vec::new(),
         };
         self.hear(core, events);
+        self.move_on(core);
         self.set_clock(core);
         self.files.collect(core);
         if !core.transport.recording {
@@ -944,7 +951,8 @@ impl Sharing {
     /// everybody with the server's link can see it. `without` is how many files may be
     /// missing.
     ///
-    /// It goes as soon as everything that the others have sent is here. Until the server has
+    /// It goes as soon as everything that the others have sent is here, and after a start of the
+    /// server here, not before they have had the time to come back. Until the new server has
     /// taken it, nothing changes: if that fails, the project is shared on this Mac as before,
     /// and [`SharingState::not_moved`] says why.
     pub fn move_to_server(
@@ -989,7 +997,8 @@ impl Sharing {
         Ok(())
     }
 
-    /// Between two ticks, when the edits that cross those of others are settled.
+    /// Knows who is there now, also after this window has stood still. With edits that have come
+    /// in this tick, it looks again when they are settled.
     fn move_on(&mut self, core: &mut Core) {
         let (Some(invite), Some(it)) = (&self.invite, &mut self.moving) else {
             return;
@@ -1041,7 +1050,11 @@ impl Sharing {
         }
         // What is too large for any server never gets a number.
         let can_go = |change: &Change| change.to_bytes().len() <= MAX_CHANGE;
-        if !self.waiting.is_empty() || !core.editor.is_settled() || core.editor.unsent().any(can_go)
+        // What others have done while the server was away, nobody knows here before they are back.
+        if self.back_at.is_some_and(|at| Instant::now() < at)
+            || !self.waiting.is_empty()
+            || !core.editor.is_settled()
+            || core.editor.unsent().any(can_go)
         {
             return Some(NOT_UP_TO_DATE.into());
         }
