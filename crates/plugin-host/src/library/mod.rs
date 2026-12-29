@@ -9,6 +9,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
@@ -45,8 +46,12 @@ pub(crate) mod registry {
 
 type Outcome = Result<Vec<PluginInfo>, ScanError>;
 type Scanner = dyn Fn(&Path) -> Outcome + Send + Sync;
+type Lister = dyn Fn() -> Vec<PluginInfo> + Send + Sync;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
+/// macOS names its Audio Units within some 10 ms, unless it is very busy. A song that opens
+/// with Moss would ask the person to install them otherwise.
+const UNITS_AT_START: Duration = Duration::from_millis(200);
 const RECENT: usize = 10;
 const PARALLEL: usize = 2;
 
@@ -186,6 +191,9 @@ pub struct PluginLibrary {
     lock: Option<ScanLock>,
     other_copy: bool,
     error: Option<String>,
+    list_units: Arc<Lister>,
+    /// macOS asks another program for them, which can take most of a minute on a busy Mac.
+    listing: Option<mpsc::Receiver<Vec<PluginInfo>>>,
     registry_revision: Option<u64>,
     apple_only: bool,
 }
@@ -201,7 +209,7 @@ impl PluginLibrary {
     pub fn open(file: impl Into<PathBuf>, folders: Vec<PathBuf>) -> io::Result<Self> {
         let mut library =
             Self::open_with_scanner(file, folders, |path| scan_bundle(path, TIMEOUT))?;
-        library.refresh_units();
+        library.start_units()?;
         Ok(library)
     }
 
@@ -215,14 +223,49 @@ impl PluginLibrary {
             Self::open_with_scanner(file, folders, |path| scan_bundle(path, TIMEOUT))?;
         if apple_units {
             library.apple_only = true;
-            library.refresh_units();
+            library.start_units()?;
         }
         Ok(library)
     }
 
-    fn refresh_units(&mut self) {
-        self.registry_revision = Some(registry::revision());
-        self.replace_units(registry::audio_units());
+    fn start_units(&mut self) -> io::Result<()> {
+        self.refresh_units()?;
+        self.follow_units(UNITS_AT_START).map(drop)
+    }
+
+    /// Until [`Self::poll`] has the new list, the old one stays.
+    fn refresh_units(&mut self) -> io::Result<()> {
+        if self.listing.is_none() {
+            self.registry_revision = Some(registry::revision());
+            let list = self.list_units.clone();
+            let (units, listing) = mpsc::channel();
+            let thread = thread::Builder::new().name("Moss Audio Units".into());
+            thread.spawn(move || units.send(list()))?;
+            self.listing = Some(listing);
+        }
+        Ok(())
+    }
+
+    /// Returns whether there is a new list of Audio Units.
+    fn follow_units(&mut self, patience: Duration) -> io::Result<bool> {
+        if let Some(listing) = &self.listing {
+            let units = listing.recv_timeout(patience);
+            if units != Err(RecvTimeoutError::Timeout) {
+                self.listing = None;
+                self.replace_units(units.unwrap_or_default());
+                return Ok(true);
+            }
+        }
+        if (self.registry_revision).is_some_and(|known| known != registry::revision()) {
+            self.refresh_units()?;
+        }
+        Ok(false)
+    }
+
+    /// To keep them while the rest is read again.
+    fn units(&self) -> Vec<PluginInfo> {
+        let units = self.bundles().iter().filter(|b| b.unit().is_some());
+        units.flat_map(Bundle::classes).cloned().collect()
     }
 
     fn replace_units(&mut self, units: Vec<PluginInfo>) {
@@ -268,6 +311,8 @@ impl PluginLibrary {
             other_copy: lock.is_none(),
             lock,
             error: None,
+            list_units: Arc::new(registry::audio_units),
+            listing: None,
             registry_revision: None,
             apple_only: false,
         };
@@ -329,8 +374,11 @@ impl PluginLibrary {
     }
 
     pub fn progress(&self) -> ScanProgress {
+        // The list of the Audio Units counts like one bundle.
+        let listing = usize::from(self.listing.is_some());
         let mut progress = ScanProgress {
-            total: self.bundles().len(),
+            total: self.bundles().len() + listing,
+            scanning: listing,
             paused: self.cache.paused,
             other_copy: self.other_copy,
             ..Default::default()
@@ -390,9 +438,11 @@ impl PluginLibrary {
             return Err(io::Error::other("Wait for the current scan to finish."));
         }
         self.begin_edit()?;
+        let units = self.units();
         self.cache.discover(&self.folders);
+        self.replace_units(units);
         if self.registry_revision.is_some() {
-            self.refresh_units();
+            self.refresh_units()?;
         }
         for bundle in &mut self.cache.bundles {
             if matches!(bundle.state(), Waiting | NeedsAttention { .. }) {
@@ -426,14 +476,9 @@ impl PluginLibrary {
     }
 
     pub fn poll(&mut self) -> bool {
-        let updated = self
-            .registry_revision
-            .is_some_and(|v| v != registry::revision());
-        if updated {
-            self.refresh_units();
-        }
-        match self.advance() {
-            Ok(changed) => changed || updated,
+        let has_units = self.follow_units(Duration::ZERO);
+        match has_units.and_then(|updated| Ok(self.advance()? || updated)) {
+            Ok(changed) => changed,
             Err(e) => {
                 self.error = Some(format!("Check permissions on {}. {e}", self.file.display()));
                 if self.jobs.is_empty() {
@@ -452,11 +497,10 @@ impl PluginLibrary {
             };
             self.lock = Some(lock);
             self.other_copy = false;
+            let units = self.units();
             self.cache = Cache::read(&self.file, true)?;
             self.cache.discover(&self.folders);
-            if self.registry_revision.is_some() {
-                self.refresh_units();
-            }
+            self.replace_units(units);
             self.schedule(false)?;
             return Ok(true);
         }
@@ -1106,7 +1150,7 @@ mod tests {
 
     fn finish(library: &mut PluginLibrary) {
         let deadline = Instant::now() + Duration::from_secs(30);
-        while !library.jobs.is_empty() || library.progress().other_copy {
+        while library.progress().scanning > 0 || library.progress().other_copy {
             assert!(Instant::now() < deadline);
             if !library.poll() {
                 thread::sleep(Duration::from_millis(1));
@@ -1148,6 +1192,59 @@ mod tests {
         assert_eq!(library.find(local.id), Some(&local));
         assert_eq!(library.plugins().len(), 3);
         assert_eq!(rig.calls(), 0);
+    }
+
+    fn unit(number: u8) -> PluginInfo {
+        PluginInfo {
+            path: format!("au:{number}").into(),
+            id: PluginId::audio_unit([number; 16]),
+            clap_id: String::new(),
+            name: "Unit".into(),
+            vendor: "Example".into(),
+            version: "1.0.0".into(),
+            categories: "Fx|Audio Units".into(),
+        }
+    }
+
+    /// Its slots would ask the person to install them.
+    #[test]
+    fn a_song_that_opens_with_moss_finds_the_audio_units() {
+        let rig = Rig::new();
+        let mut library = rig.open();
+        library.list_units = Arc::new(|| vec![unit(1)]);
+        library.start_units().unwrap();
+        assert_eq!(library.find(unit(1).id), Some(&unit(1)));
+    }
+
+    /// Another program of macOS knows them. On a busy Mac it did not answer for most of a
+    /// minute, and until then no window of Moss did anything.
+    #[test]
+    fn moss_goes_on_while_macos_lists_the_audio_units() {
+        let rig = Rig::new();
+        let mut library = rig.open();
+        let (macos, answers) = std::sync::mpsc::channel();
+        let answers = std::sync::Mutex::new(answers);
+        library.list_units = Arc::new(move || {
+            let answer = answers.lock().unwrap().recv_timeout(TIMEOUT / 10);
+            answer.unwrap_or_default()
+        });
+        let answer = |library: &mut PluginLibrary, units: Vec<PluginInfo>| {
+            assert_eq!(library.progress().scanning, 1, "It has waited for macOS.");
+            assert!(!library.poll());
+            macos.send(units).unwrap();
+            finish(library);
+        };
+
+        library.start_units().unwrap();
+        answer(&mut library, vec![unit(1)]);
+        assert_eq!(library.find(unit(1).id), Some(&unit(1)));
+
+        // What was there stays until the new list comes.
+        library.scan_new_and_failed().unwrap();
+        assert_eq!(library.find(unit(1).id), Some(&unit(1)));
+        answer(&mut library, vec![unit(2)]);
+        assert_eq!(library.find(unit(1).id), None);
+        assert_eq!(library.find(unit(2).id), Some(&unit(2)));
     }
 
     #[test]

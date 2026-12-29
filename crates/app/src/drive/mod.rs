@@ -127,7 +127,8 @@ const INPUTS: usize = 8;
 struct Microphone {
     phase: f32,
     input: OfflineInput,
-    start: Instant,
+    /// How far a hidden window has come since the project was opened.
+    time: Duration,
 }
 
 struct Device {
@@ -150,7 +151,7 @@ impl Microphone {
         Self {
             phase: 0.0,
             input: session.use_offline_input(INPUTS as u16),
-            start: Instant::now(),
+            time: Duration::ZERO,
         }
     }
 
@@ -168,8 +169,8 @@ impl Microphone {
         self.input.feed(&samples, at);
     }
 
-    /// Only the offline engine sets timestamps. Wall time tells us how many
-    /// whole blocks to render before the next event, even after a late wake.
+    /// Only the offline engine sets timestamps. Renders as many whole blocks as
+    /// are due before the next event.
     fn advance(&mut self, session: &mut Session, pitch: Option<f32>, elapsed: Duration) {
         let due = host_time_from_nanos(elapsed.as_nanos() as u64);
         while session.host_time() < due {
@@ -180,14 +181,43 @@ impl Microphone {
     }
 }
 
-fn advance_audio(cx: &mut App) {
+fn advance_audio(step: Duration, cx: &mut App) {
     if let Some(project) = application::project(cx).cloned() {
         project.update(cx, |w, cx| {
             let device = cx.global::<Device>();
             if let Some(mic) = device.microphone.borrow_mut().as_mut() {
-                mic.advance(w.session_mut(), device.pitch.get(), mic.start.elapsed());
+                mic.time += step;
+                mic.advance(w.session_mut(), device.pitch.get(), mic.time);
             }
         });
+    }
+}
+
+/// Moves a hidden window on after so much real time: its song, its timers and its picture,
+/// which was drawn `unseen` ago. TestPlatform has a manual clock and no display link.
+///
+/// The song and the timers go from frame to frame together. A slow computer drops pictures,
+/// but no more than three in a row, and is slow as a whole beyond that. If it caught up, a late
+/// turn would have more to do than the one before it, end later still, and so on.
+fn turn(cx: &mut HeadlessAppContext, passed: Duration, unseen: &mut Duration) {
+    let mut left = passed.min(4 * FRAME);
+    while !left.is_zero() {
+        let step = left.min(FRAME);
+        cx.update(|cx| advance_audio(step, cx));
+        cx.advance_clock(step);
+        left -= step;
+        *unseen += step;
+    }
+    if *unseen >= FRAME {
+        *unseen = Duration::ZERO;
+        let handles = cx.update(|cx| cx.windows());
+        for handle in handles {
+            let _ = cx.update_window(handle, |_, window, cx| {
+                window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+            });
+        }
+        cx.update(|cx| marks::note_names(cx));
     }
 }
 
@@ -300,7 +330,7 @@ pub fn run(options: Options, args: Args) -> ExitCode {
         );
         cx.update(open);
         let mut last = Instant::now();
-        let mut frame = last;
+        let mut unseen = Duration::ZERO;
         loop {
             cx.run_until_parked();
             if let Some(code) = outcome.get() {
@@ -308,23 +338,10 @@ pub fn run(options: Options, args: Args) -> ExitCode {
                 drop(cx);
                 return marks::report(&folder, code);
             }
-            // TestPlatform has a manual clock and no display link.
             std::thread::sleep(Duration::from_millis(4));
             let now = Instant::now();
-            cx.update(advance_audio);
-            cx.advance_clock(now - last);
+            turn(&mut cx, now - last, &mut unseen);
             last = now;
-            if now.duration_since(frame) >= FRAME {
-                frame = now;
-                let handles = cx.update(|cx| cx.windows());
-                for handle in handles {
-                    let _ = cx.update_window(handle, |_, window, cx| {
-                        window.simulate_next_frame(cx);
-                        window.draw(cx).clear(cx);
-                    });
-                }
-                cx.update(|cx| marks::note_names(cx));
-            }
         }
     }
     gpui_platform::application()
@@ -1243,12 +1260,14 @@ impl Driver {
         let [from, to] = self.positions([from, to], cx).await?;
         self.move_to(from, mods, cx)?;
         self.button(from, MouseButton::Left, true, 1, mods, cx)?;
-        let start = Instant::now();
+        // Like the song, by the clock of the window.
+        let clock = cx.background_executor().clone();
+        let start = clock.now();
         let steps = (duration.as_millis().div_ceil(16) as u32).max(4);
         for i in 1..=steps {
             let t = i as f32 / steps as f32;
             // Also when it is late, the sound goes on between two steps.
-            let delay = duration.mul_f32(t).saturating_sub(start.elapsed());
+            let delay = duration.mul_f32(t).saturating_sub(clock.now() - start);
             pause(delay.max(Duration::from_millis(5)), cx).await;
             self.move_to(from + (to - from) * t, mods, cx)?;
         }
@@ -1790,25 +1809,29 @@ mod tests {
         assert_eq!(image[(0, 0)].0, [0; 4]);
     }
 
-    #[test]
-    fn hidden_script_plays_moves_undoes_and_types_in_settings() {
+    fn script_folder(name: &str) -> PathBuf {
+        let name = format!("moss-drive-test-{name}-{}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        // An earlier process with the same number may have left one behind.
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir(&folder).unwrap();
+        folder
+    }
+
+    /// Follows the file `commands` in this folder.
+    fn hidden_window(folder: &std::path::Path) -> (HeadlessAppContext, Outcome) {
         // The real Mac text system must be created on the main thread.
         let mut cx = HeadlessAppContext::with_platform(
             Arc::new(gpui::NoopTextSystem::new()),
             Arc::new(()),
             gpui_platform::current_headless_renderer,
         );
-        let folder = std::env::temp_dir().join(format!("moss-drive-test-{}", std::process::id()));
-        // An earlier process with the same number may have left one behind.
-        let _ = fs::remove_dir_all(&folder);
-        fs::create_dir(&folder).unwrap();
         let path = folder.join("commands");
-        fs::write(&path, "# pause at EOF\nclick #play\nclock ").unwrap();
         let outcome = Rc::new(Cell::new(None));
         let script = Script {
             lines: BufReader::new(File::open(&path).unwrap()),
             options: Options {
-                path: path.clone(),
+                path,
                 hidden: true,
                 strict: true,
             },
@@ -1816,7 +1839,7 @@ mod tests {
         };
         let args = ["--mute", "--demo", "--clips", "40"].map(OsString::from);
         let args = Args::parse(args.into_iter()).unwrap();
-        let (profile, _) = moss_project_session::Profile::open(&folder).unwrap();
+        let (profile, _) = moss_project_session::Profile::open(folder).unwrap();
         let key = "ab".repeat(32);
         profile.set_server("relay.moss.test:8443", &key).unwrap();
         let parts = Parts {
@@ -1826,12 +1849,84 @@ mod tests {
             system: Rc::default(),
             output: moss_project_session::Output::Offline,
             store: crate::presenters::projects::ProjectStore {
-                profile: folder.clone(),
+                profile: folder.to_owned(),
                 projects: folder.join("Projects"),
                 trash: None,
             },
         };
         cx.update(|cx| open(script, args, parts, None, cx));
+        (cx, outcome)
+    }
+
+    /// Waits a second and drags for another one, while each turn takes so long. Returns the
+    /// number of turns and of pictures.
+    fn wait_and_drag(name: &str, late: impl Fn(usize) -> Duration) -> (usize, usize) {
+        let folder = script_folder(name);
+        let dir = folder.display();
+        fs::write(
+            folder.join("commands"),
+            format!(
+                "click #play\nclock {dir}/from\nwait 1\nclock {dir}/to\n\
+                 drag 500,560 540,560 1000\nclock {dir}/dragged\nquit\n"
+            ),
+        )
+        .unwrap();
+        let (mut cx, outcome) = hidden_window(&folder);
+        let (pictures, mut turns, mut unseen) = (Rc::new(Cell::new(0)), 0, Duration::ZERO);
+        while outcome.get().is_none() {
+            assert!(turns < 1000, "The script never ended.");
+            let window = cx.update(|cx| cx.windows()).first().copied();
+            let _ = window.map(|window| {
+                let pictures = pictures.clone();
+                cx.update_window(window, |_, window, _| {
+                    window.on_next_frame(move |_, _| pictures.set(pictures.get() + 1));
+                })
+            });
+            turn(&mut cx, late(turns), &mut unseen);
+            turns += 1;
+        }
+        let playhead = |name: &str| -> f64 {
+            let clock = fs::read_to_string(folder.join(name)).unwrap();
+            clock.split(' ').nth(3).unwrap().parse().unwrap()
+        };
+        for (from, to) in [("from", "to"), ("to", "dragged")] {
+            let beats =
+                (playhead(to) - playhead(from)) / moss_project_model::TICKS_PER_QUARTER as f64;
+            // Two beats are a second at 120 bpm.
+            assert!((beats - 2.0).abs() < 0.1, "{beats} beats {from} {to}");
+        }
+        assert_eq!(outcome.get(), Some(ExitCode::SUCCESS));
+        fs::remove_dir_all(folder).unwrap();
+        (turns, pictures.get())
+    }
+
+    /// Otherwise a slow computer gives the script many waits and the window one picture.
+    /// Whatever comes with the next picture, as a menu does, then comes too late.
+    #[test]
+    fn a_late_hidden_window_waits_for_its_own_song_and_pictures() {
+        // Now and then it stands still.
+        let late = |turn| match turn % 50 {
+            49 => Duration::from_millis(700),
+            _ => FRAME,
+        };
+        let (_, pictures) = wait_and_drag("late", late);
+        assert!(pictures >= 100, "{pictures} pictures in two seconds");
+    }
+
+    /// Without a graphics card one picture takes longer than a frame.
+    #[test]
+    fn a_hidden_window_drops_pictures_before_it_plays_slowly() {
+        let (turns, _) = wait_and_drag("slow", |_| 3 * FRAME);
+        assert!(turns < 60, "{turns} turns of 48 ms for two seconds");
+    }
+
+    #[test]
+    fn hidden_script_plays_moves_undoes_and_types_in_settings() {
+        let folder = script_folder("typing");
+        let path = folder.join("commands");
+        fs::write(&path, "# pause at EOF\nclick #play\nclock ").unwrap();
+        let (mut cx, outcome) = hidden_window(&folder);
+        let key = "ab".repeat(32);
         for _ in 0..5 {
             cx.advance_clock(FRAME);
             cx.run_until_parked();
