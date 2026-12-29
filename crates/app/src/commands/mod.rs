@@ -531,6 +531,12 @@ impl Command {
             && (matches!(key.as_str(), "space" | "enter") || key.chars().count() == 1)
     }
 
+    /// Whether one press runs it once, however long the key is held. It is no key binding either:
+    /// each repeat would put the new stack into another one.
+    fn once(&self) -> bool {
+        matches!(self.key, "shift-cmd-h" | "shift-cmd-g")
+    }
+
     /// The key as menus write it, such as ⇧⌘Z.
     pub fn key_hint(&self) -> String {
         match self.key {
@@ -585,7 +591,7 @@ pub(crate) use keys_linux::as_mac;
 #[cfg(target_os = "linux")]
 pub use keys_linux::{held, written};
 
-/// The command of a key that types a character.
+/// The command of a key that types a character or must not repeat.
 pub fn plain_command(keystroke: &Keystroke) -> Option<&'static Command> {
     // What Chinese keyboards type instead.
     let key = match keystroke.key.as_str() {
@@ -597,7 +603,7 @@ pub fn plain_command(keystroke: &Keystroke) -> Option<&'static Command> {
         key => key,
     };
     COMMANDS.iter().find(|command| {
-        command.is_plain()
+        (command.is_plain() || command.once())
             && Keystroke::parse_with_os(&bound(command.key), gpui::OperatingSystem::Mac)
                 .is_ok_and(|wanted| wanted.key == key && wanted.modifiers == keystroke.modifiers)
     })
@@ -693,7 +699,7 @@ pub fn bind_keys(cx: &mut App) {
         .map(|command| {
             let context = match command.key {
                 "cmd-q" | "cmd-," | "cmd-n" | "cmd-o" | "cmd-m" => None,
-                _ if command.is_plain() => Some(in_menus.clone()),
+                _ if command.is_plain() || command.once() => Some(in_menus.clone()),
                 "left" | "right" | "down" => Some(neighbours.clone()),
                 _ if command.regions_only() => Some(tracks.clone()),
                 key if key.ends_with("backspace") => Some(outside_the_list.clone()),

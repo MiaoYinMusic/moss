@@ -1565,8 +1565,8 @@ impl ProjectWindow {
         }
     }
 
-    /// Key commands that are plain characters. Not key bindings, because those
-    /// also fire when a held key repeats and while typing in a text field.
+    /// Key commands that are plain characters or must not repeat. Not key bindings, because
+    /// those also fire when a held key repeats and while typing in a text field.
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.keystroke.key == "escape" && self.cancel_file_drag(window, cx) {
             return cx.stop_propagation();
@@ -2059,7 +2059,8 @@ impl Render for ProjectWindow {
             }))
             .capture_key_down(cx.listener(Self::capture_key))
             .on_key_down(cx.listener(Self::key_down))
-            .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
+            // Before a text field, which keeps the release of a key that went down elsewhere.
+            .capture_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
                 this.typing_key(event, cx);
             }));
         #[cfg(target_os = "linux")]
