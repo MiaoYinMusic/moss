@@ -308,24 +308,29 @@ impl Editor {
         }
         let mut numbers = vec![None; passes.len()];
         // As in `add_takes`: the two halves of a split folder share a take, copies do not.
-        let mut made: BTreeMap<_, Vec<(usize, f64)>> = BTreeMap::new();
+        let mut made = BTreeMap::new();
         for place in &hosts {
             let clip = &place.clip;
             let folder = clip.chosen.map(|it| it.folder).ok_or(clip.id);
-            let made = made.entry(folder).or_default();
+            let (last, made) = made.entry(folder).or_insert_with(|| {
+                let of_each_pass: Vec<Vec<(usize, f64)>> = vec![Vec::new(); passes.len()];
+                (self.project.takes_ever(clip), of_each_pass)
+            });
             for (pass, &range) in passes.iter().enumerate() {
                 if !place.is_reached_by(range) {
                     continue;
                 }
                 let at = clip.source_at(clip.start, range.0 as f64);
-                let is_same = |it: &(usize, f64)| {
-                    it.0 == pass && (it.1 - at).abs() < TICKS_PER_SHOWN_TICK as f64
+                let made = &mut made[pass];
+                let is_same = |it: &&(usize, f64)| (it.1 - at).abs() < TICKS_PER_SHOWN_TICK as f64;
+                let number = match made.iter().find(is_same) {
+                    Some((number, _)) => *number,
+                    None => {
+                        *last += 1;
+                        made.push((*last, at));
+                        *last
+                    }
                 };
-                let index = made.iter().position(is_same).unwrap_or_else(|| {
-                    made.push((pass, at));
-                    made.len() - 1
-                });
-                let number = self.project.takes_ever(clip) + index + 1;
                 numbers[pass] = numbers[pass].max(Some(number));
             }
         }
