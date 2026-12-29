@@ -292,6 +292,9 @@ impl Drop for Server {
         if check(&self.path, true).is_ok() {
             let _ = fs::remove_file(&self.path);
         }
+        // To close the file is not enough: a program that is just being started has copies of
+        // all open files, and with them the lock, until it runs.
+        let _ = self.lock.unlock();
     }
 }
 
