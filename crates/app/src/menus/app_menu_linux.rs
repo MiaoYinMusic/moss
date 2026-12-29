@@ -15,7 +15,7 @@ use gpui::{
 
 use crate::commands::{COMMANDS, Command};
 use crate::widgets::text_field::EndComposition;
-use crate::widgets::{self, Floating, theme};
+use crate::widgets::{self, Floating, Repeats, theme};
 
 actions!(
     app_menu,
@@ -81,6 +81,8 @@ fn bind_menu_keys(cx: &mut App) {
         return;
     }
     cx.set_global(Bound);
+    let is_x11 = cx.compositor_name() == "X11";
+    cx.default_global::<Keys>().is_x11 = is_x11;
     let open = Some(MENU_OPEN);
     cx.bind_keys([
         KeyBinding::new(MENU_KEY, ToggleMenus, None),
@@ -104,21 +106,31 @@ struct Keys {
     is_used: bool,
     /// The key that goes down now is for the strip alone.
     has_taken: bool,
+    /// X11 sends each repeat as a new press. Wayland says what repeats, but an input method there
+    /// can send a letter without telling that it comes up.
+    is_x11: bool,
 }
 impl gpui::Global for Keys {}
 
 impl Keys {
-    /// Longer than the wait before the first repeat. A window without a strip does not tell when
-    /// the key comes up, so after this pause it counts as a new press.
+    /// Longer than the wait before the first repeat. The key may come up in another program, so
+    /// after this pause it counts as a new press.
     const PAUSE: Duration = Duration::from_secs(1);
 
-    /// Whether this press is a repeat of a key that is used. X11 does not say so itself. Only the
+    /// GPUI reports one that is tapped as a key, too. It does not end the repeats of the last key.
+    const MODIFIERS: [&str; 5] = ["shift", "control", "alt", "platform", "function"];
+
+    /// Whether this press is a repeat, as far as nobody has heard that the key came up. Only the
     /// last key repeats, so another one ends it.
     fn repeats(&mut self, key: &str, now: Instant) -> bool {
-        self.is_used &= (self.down.as_ref())
+        if Self::MODIFIERS.contains(&key) {
+            return false;
+        }
+        let is_repeat = (self.down.as_ref())
             .is_some_and(|(last, seen)| last == key && now.duration_since(*seen) < Self::PAUSE);
+        self.is_used &= is_repeat;
         self.down = Some((key.to_owned(), now));
-        self.is_used
+        is_repeat
     }
 
     /// Whether the key that came up was a used one.
@@ -137,6 +149,13 @@ pub fn use_up_key(cx: &mut App) {
 /// way to what has the keys even then, so that one has to know.
 pub fn has_taken_key(cx: &App) -> bool {
     cx.try_global::<Keys>().is_some_and(|keys| keys.has_taken)
+}
+
+/// A test has no desktop. Whatever the computer has, this is X11 now.
+#[cfg(test)]
+pub fn pretend_x11(cx: &mut App) {
+    bind_menu_keys(cx);
+    cx.default_global::<Keys>().is_x11 = true;
 }
 
 /// See [`widgets::without_menu_key`].
@@ -162,9 +181,13 @@ fn only_menu_keys(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
     let key = &event.keystroke.key;
     let now = cx.background_executor().now();
     let keys = cx.default_global::<Keys>();
-    let is_repeat = keys.repeats(key, now);
-    keys.has_taken = is_open || is_repeat;
-    if !keys.has_taken {
+    let is_held = keys.repeats(key, now);
+    let is_used = is_held && keys.is_used;
+    keys.has_taken = is_open || is_used;
+    let has_taken = keys.has_taken;
+    let is_unnamed = is_held && keys.is_x11;
+    cx.set_global(Repeats(is_unnamed));
+    if !has_taken {
         return;
     }
     let keymap = cx.key_bindings();
@@ -172,7 +195,7 @@ fn only_menu_keys(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
         (keymap.borrow()).bindings_for_input(std::slice::from_ref(&event.keystroke), stack);
     let menu_action = bindings
         .iter()
-        .filter(|_| !is_repeat)
+        .filter(|_| !is_used)
         .find(|binding| binding.action().name().starts_with("app_menu::"))
         .map(|binding| binding.action().boxed_clone());
     // The context of the menu is only on the way to what has the keys.

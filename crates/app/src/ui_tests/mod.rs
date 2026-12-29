@@ -12,6 +12,8 @@ mod file_drag;
 mod freeze;
 mod gain;
 mod global_tracks;
+#[cfg(target_os = "linux")]
+mod held_keys;
 mod loops;
 mod menus;
 mod new_track;

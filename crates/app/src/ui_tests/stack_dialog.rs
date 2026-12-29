@@ -475,6 +475,10 @@ fn a_held_key_makes_one_stack_on_x11(cx: &mut TestAppContext) {
 
 fn hold_the_keys_for_stacks(says_it_repeats: bool, cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
+    #[cfg(target_os = "linux")]
+    if !says_it_repeats {
+        super::held_keys::as_on_x11(&mut r);
+    }
     for (key, (_, _, kind, name)) in ["shift-cmd-h", "shift-cmd-g"].into_iter().zip(KINDS) {
         let hold = |r: &mut Rig| {
             r.press(key, false);

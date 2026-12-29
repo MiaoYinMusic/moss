@@ -416,6 +416,27 @@ pub(super) fn click_at_once(
     window.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
 }
 
+/// Enter is also Go to Beginning.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn a_held_enter_adds_one_track_on_x11(cx: &mut TestAppContext) {
+    use super::held_keys::{as_on_x11, hold};
+
+    let mut r = Rig::new(cx);
+    as_on_x11(&mut r);
+    r.press(".", false);
+    let playhead = r.playhead();
+    assert_ne!(playhead, 0.0);
+    for place in PLACES {
+        r.open_cards(place);
+        r.makes_one(|r| hold(r, "enter"));
+        assert_eq!(r.playhead(), playhead, "{place:?}");
+        super::question::release(&mut r, "enter");
+    }
+    r.press("enter", false);
+    assert_eq!(r.playhead(), 0.0, "a new press counts");
+}
+
 /// A key that repeats, and a second click before the next frame.
 #[gpui::test]
 fn what_creates_a_track_does_nothing_more(cx: &mut TestAppContext) {
