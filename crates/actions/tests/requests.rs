@@ -3369,7 +3369,8 @@ fn every_builtin_knob_and_choice_is_addressable_by_its_display_name() {
                     let answer = perform(&mut desk, &mut rig, &request(json!([edit]))).unwrap();
                     let set = &answer["done"][0]["knobs"][slot.as_str().unwrap()][key];
                     assert_eq!(set["text"], *label, "{name} {key}");
-                    assert_eq!(set["fixed"], i as f64, "{name} {key}");
+                    let fixed = &set["fixed"];
+                    assert!(*fixed == i as f64 || fixed == label, "{name} {key}");
                 }
             }
             let v = knob["choices"]
@@ -3392,11 +3393,10 @@ fn every_builtin_knob_and_choice_is_addressable_by_its_display_name() {
         .unwrap();
         let updated = read(&mut desk, &mut rig, query);
         for knob in updated["items"].as_array().unwrap() {
-            assert_eq!(
-                knob["fixed"].as_f64(),
-                knob["range"][1].as_f64(),
-                "{name} {knob}"
-            );
+            let last = knob["choices"].as_array().and_then(|v| v.last());
+            let is_last = Some(&knob["text"]) == last;
+            let is_most = knob["fixed"].as_f64() == knob["range"][1].as_f64();
+            assert!(is_last || is_most, "{name} {knob}");
         }
     }
 }

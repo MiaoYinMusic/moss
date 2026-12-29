@@ -24,6 +24,8 @@ pub struct Parameter {
     pub kind: Kind,
     /// Plain units, like all values outside this crate except knob positions.
     pub default: f64,
+    /// The value of each item of a choice, if that is not its place, see [`Parameter::stored`].
+    pub values: &'static [f64],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -84,6 +86,7 @@ pub const fn range(
             unit,
         },
         default,
+        values: &[],
     }
 }
 pub const fn switch(id: u16, name: &'static str, on: bool) -> Parameter {
@@ -93,6 +96,7 @@ pub const fn switch(id: u16, name: &'static str, on: bool) -> Parameter {
         group: "",
         kind: Kind::Switch,
         default: if on { 1. } else { 0. },
+        values: &[],
     }
 }
 pub const fn choice(
@@ -114,6 +118,7 @@ pub const fn choice(
         group: "",
         kind: Kind::Choice(options),
         default,
+        values: &[],
     }
 }
 pub const fn list(
@@ -142,6 +147,42 @@ fn choice_label(text: &str) -> String {
 }
 
 impl Parameter {
+    /// For a choice that has got new items between those that are in songs. Each item has the
+    /// value that songs and curves hold for it, and the nearest one counts, so the old items keep
+    /// theirs, and an older Moss, which rounds, plays a new one as its nearest old one. A curve
+    /// holds the share of the greatest value. `default` was the place of an item.
+    pub const fn stored(mut self, values: &'static [f64]) -> Self {
+        let Kind::Choice(items) = self.kind else {
+            panic!("only a choice has items");
+        };
+        assert!(items.len() == values.len(), "each item needs one value");
+        self.default = values[self.default as usize];
+        self.values = values;
+        self
+    }
+
+    /// Where the item of this value stands in the menu.
+    pub fn item(&self, value: f64) -> usize {
+        let value = self.clamp(value);
+        match self.values {
+            [] => value as usize,
+            values => (values.iter().position(|it| *it == value)).unwrap_or_default(),
+        }
+    }
+
+    /// The value of the item in this place of the menu.
+    pub fn value_of(&self, item: usize) -> f64 {
+        self.values.get(item).copied().unwrap_or(item as f64)
+    }
+
+    /// How far the values of a choice go.
+    fn most(&self, items: usize) -> f64 {
+        match self.values {
+            [] => (items - 1) as f64,
+            values => values.iter().copied().fold(0., f64::max),
+        }
+    }
+
     /// The last setting for this ID wins.
     fn initial(&self, values: &[(u16, f64)]) -> f64 {
         values
@@ -167,11 +208,12 @@ impl Parameter {
         }
     }
 
-    /// A number could mean either the label or its position in the menu.
-    pub fn has_numeric_choices(&self) -> bool {
+    /// A number could mean either the label or its position in the menu, or a value that nobody
+    /// sees.
+    pub fn needs_text(&self) -> bool {
         self.items().is_some_and(|items| {
             let mut labels = items.iter().map(|item| choice_label(item));
-            labels.all(|label| label.parse::<f64>().is_ok())
+            !self.values.is_empty() || labels.all(|label| label.parse::<f64>().is_ok())
         })
     }
 
@@ -182,7 +224,21 @@ impl Parameter {
         match self.kind {
             Kind::Range { min, max, .. } => plain.clamp(min, max),
             Kind::Switch => plain.round().clamp(0., 1.),
-            Kind::Choice(items) => plain.round().clamp(0., (items.len() - 1) as f64),
+            Kind::Choice(items) if self.values.is_empty() => {
+                plain.round().clamp(0., (items.len() - 1) as f64)
+            }
+            Kind::Choice(items) => {
+                let plain = plain.clamp(0., self.most(items.len()));
+                let nearer = |a: f64, b: f64| {
+                    let (to_a, to_b) = ((a - plain).abs(), (b - plain).abs());
+                    if to_b < to_a || to_b == to_a && b < a {
+                        b
+                    } else {
+                        a
+                    }
+                };
+                self.values.iter().copied().fold(f64::INFINITY, nearer)
+            }
             Kind::List { room, .. } => plain.round().clamp(0., f64::from(room - 1)),
         }
     }
@@ -200,7 +256,7 @@ impl Parameter {
                     ((fraction * (ratio * ratio - 1.)).ln_1p() / (2. * ratio.ln())).clamp(0., 1.)
                 }
             }
-            Kind::Choice(items) => v / (items.len() - 1) as f64,
+            Kind::Choice(items) => v / self.most(items.len()),
             Kind::List { room, .. } => v / f64::from(room - 1),
             Kind::Switch => v,
         }
@@ -230,7 +286,7 @@ impl Parameter {
                 };
                 min + (max - min) * fraction
             }
-            Kind::Choice(items) => t * (items.len() - 1) as f64,
+            Kind::Choice(items) => t * self.most(items.len()),
             Kind::List { room, .. } => t * f64::from(room - 1),
             Kind::Switch => t,
         })
@@ -240,7 +296,7 @@ impl Parameter {
         let v = self.clamp(plain);
         match self.kind {
             Kind::Switch => if v == 0. { "Off" } else { "On" }.into(),
-            Kind::Choice(items) => items[v as usize].into(),
+            Kind::Choice(items) => items[self.item(v)].into(),
             Kind::List { items, .. } => {
                 (items.get(v as usize)).map_or_else(|| v.to_string(), |item| (*item).into())
             }
@@ -288,9 +344,9 @@ impl Parameter {
                     .iter()
                     .position(|item| choice_label(item).eq_ignore_ascii_case(&label))
                 {
-                    return Some(i as f64);
+                    return Some(self.value_of(i));
                 }
-                if self.has_numeric_choices() {
+                if self.needs_text() {
                     return None;
                 }
             }

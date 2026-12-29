@@ -137,7 +137,7 @@ impl Target {
 impl Lane {
     fn plain(&self, s: &ActionContext, value: f64) -> Value {
         if let Some((_, knob)) = &self.knob
-            && knob.has_numeric_choices()
+            && knob.needs_text()
         {
             let plain = knob.from_unit(value);
             return if knob.to_unit(plain) == value {

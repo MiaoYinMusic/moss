@@ -84,7 +84,7 @@ pub fn value_of(p: &Parameter, value: f64) -> String {
     match p.kind {
         Kind::Range { .. } => p.text(value),
         Kind::Choice(items) | Kind::List { items, .. } => {
-            let item = items.get(p.clamp(value) as usize);
+            let item = items.get(p.item(value));
             item.map_or_else(|| p.text(value), |item| item_of(p, item).into())
         }
         Kind::Switch if p.clamp(value) == 0. => crate::t!("Off").into(),
@@ -103,7 +103,7 @@ fn item_of(p: &Parameter, item: &'static str) -> &'static str {
 /// What somebody types for a value, in English or as `value_of` says it.
 fn typed(p: &Parameter, text: &str) -> Option<f64> {
     let shown = || (p.items()?.iter()).position(|item| item_of(p, item) == text);
-    p.parse(text).or_else(|| Some(shown()? as f64))
+    p.parse(text).or_else(|| Some(p.value_of(shown()?)))
 }
 
 /// A long list of choices stands in columns.
@@ -275,13 +275,13 @@ impl Parameters {
     }
 
     fn open_choices(&mut self, id: u16) {
-        let keys = MenuKeys::at(self.value(id) as usize);
+        let keys = MenuKeys::at(self.parameter(id).item(self.value(id)));
         self.choices = Some(Choices { id, keys });
     }
 
     fn choose(&mut self, id: u16, item: usize, cx: &mut Context<Self>) {
         self.choices = None;
-        self.turn(vec![(id, item as f64)], true, cx);
+        self.turn(vec![(id, self.parameter(id).value_of(item))], true, cx);
     }
 
     /// Whether the list of a choice is open. It does not take the focus, so the owner
@@ -394,7 +394,8 @@ impl Parameters {
         }
         let value = self.value(id);
         let next = if let Some(items) = p.items() {
-            (value + f64::from(dy / px(1.)).signum()).clamp(0., (items.len() - 1) as f64)
+            let next = p.item(value) as f64 + f64::from(dy / px(1.)).signum();
+            p.value_of(next.clamp(0., (items.len() - 1) as f64) as usize)
         } else {
             let travel = px(if e.modifiers.shift { 6000. } else { 600. });
             p.from_unit(p.to_unit(value) + f64::from(dy / travel))

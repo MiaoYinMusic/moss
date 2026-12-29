@@ -22,6 +22,9 @@ fn built_in_parameter_tables_keep_their_order_and_values() {
                 Kind::List { items, room } => write!(table, "list {room} {items:?}"),
             }
             .unwrap();
+            if !p.values.is_empty() {
+                write!(table, " {:?}", p.values).unwrap();
+            }
             writeln!(table, "|{}", p.default).unwrap();
         }
     };

@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::actions::{
-    effects::{built_in, info, param_name, presets, somebody_elses, title},
+    effects::{built_in, info, param_name, presets, shown, somebody_elses, title},
     groups, pitch as tuning,
     sampler::recording_id,
 };
@@ -1800,8 +1800,8 @@ fn knobs(s: &Session, id: SlotId, skip: usize) -> Result<Value, Problem> {
                 let v = s.knob(id, k.id).unwrap_or(k.default);
                 let mut item = info(k);
                 item["name"] = json!(title(k));
-                item["value"] = json!(v);
-                item["fixed"] = json!(slot.knobs.get(&k.id).copied().unwrap_or(k.default));
+                item["value"] = shown(k, v);
+                item["fixed"] = shown(k, slot.knobs.get(&k.id).copied().unwrap_or(k.default));
                 item["text"] = json!(k.text(v));
                 item
             }),
@@ -1952,7 +1952,7 @@ fn automation(s: &Session, names: &mut ShortIds, t: &Track, skip: usize) -> Valu
                         && let Some(knob) = moss_project_session::built_in_parameter(slot, k)
                     {
                         let v = crate::musical_input::tidy(knob_value(knob, stored));
-                        if knob.has_numeric_choices() {
+                        if knob.needs_text() {
                             (json!(knob.text(v)), knob.to_unit(v) == stored)
                         } else if slot.device.midi_effect().is_some() && v.fract() != 0. {
                             // MIDI effect edits require whole numbers, but an

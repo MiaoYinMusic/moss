@@ -1115,11 +1115,12 @@ fn generate(op: &str, v: &Value, r: &mut Random, p: &Project) -> Value {
             let knobs = list(&slot["knobs"]);
             assert!(!knobs.is_empty(), "{op}: {slot}");
             let knob = r.pick(knobs);
-            automate(
-                json!({"slot":slot["id"],"knob":knob["name"]}),
-                knob["range"][0].clone(),
-                knob["range"][1].clone(),
-            )
+            let ends = knob["choices"].as_array().map_or_else(
+                || [knob["range"][0].clone(), knob["range"][1].clone()],
+                |items| [0, items.len() - 1].map(|i| items[i].clone()),
+            );
+            let [first, last] = ends;
+            automate(json!({"slot":slot["id"],"knob":knob["name"]}), first, last)
         }
         "thin_automation" | "delete_automation" => {
             let points: Vec<_> = tracks(v).iter().flat_map(|t| list(&t["points"])).collect();

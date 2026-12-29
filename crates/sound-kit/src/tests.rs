@@ -51,7 +51,7 @@ fn text_accepts_units_spacing_and_choice_labels() {
     assert_eq!(note.parse("1/8 t"), Some(1.));
     assert_eq!(note.parse("1/8T"), Some(1.));
     let octave = choice(2, "Octave", &["−2", "−1", "0", "+1"], 2.);
-    assert!(octave.has_numeric_choices());
+    assert!(octave.needs_text());
     assert_eq!(octave.parse("-1"), Some(1.));
     assert_eq!(octave.parse("3"), None);
 }
@@ -76,6 +76,43 @@ fn a_list_keeps_its_positions_when_it_grows() {
         [Some(1.), Some(1.), None]
     );
     assert_eq!(today.clamp(f64::INFINITY), 127.);
+}
+
+const SLOPE: Parameter = choice(
+    1,
+    "Slope",
+    &["6 dB", "12 dB", "18 dB", "24 dB", "36 dB", "48 dB"],
+    1.,
+)
+.stored(&[0.2, 0., 0.4, 1., 1.4, 2.]);
+
+#[test]
+fn a_choice_with_new_items_between_the_old_ones_keeps_the_old_values() {
+    let old = choice(1, "Slope", &["12 dB", "24 dB", "48 dB"], 0.);
+    assert_eq!(SLOPE.default, 0.);
+    for item in 0..6 {
+        let value = SLOPE.value_of(item);
+        assert_eq!(SLOPE.item(value), item);
+        assert_eq!(SLOPE.clamp(value), value);
+        assert_eq!(SLOPE.from_unit(SLOPE.to_unit(value)), value);
+        assert_eq!(SLOPE.parse(&SLOPE.text(value)), Some(value));
+        // The engine passes positions as f32.
+        assert_eq!(SLOPE.from_unit(SLOPE.to_unit(value) as f32 as f64), value);
+    }
+    for (value, text) in [(0., "12 dB"), (1., "24 dB"), (2., "48 dB")] {
+        assert_eq!([SLOPE.text(value), old.text(value)], [text, text]);
+        assert_eq!(SLOPE.to_unit(value), old.to_unit(value));
+    }
+    // What released versions make of the new ones.
+    let heard = [0.2, 0.4, 1.4].map(|value| old.text(old.clamp(value)));
+    assert_eq!(heard, ["12 dB", "12 dB", "24 dB"]);
+    assert_eq!(
+        [-1., 0.1, 0.35, 0.69, 9.].map(|v| SLOPE.clamp(v)),
+        [0., 0., 0.4, 0.4, 2.]
+    );
+    // A bare number could mean a slope or an item.
+    assert_eq!(["2", "18"].map(|text| SLOPE.parse(text)), [None; 2]);
+    assert!(std::panic::catch_unwind(|| old.stored(&[0., 1.])).is_err());
 }
 
 #[test]

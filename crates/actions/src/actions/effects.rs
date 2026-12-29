@@ -168,6 +168,15 @@ pub(crate) fn built_in(name: &str) -> Option<Device> {
 pub(crate) fn title(p: &Parameter) -> String {
     format!("{} {}", p.group, p.name).trim().into()
 }
+/// A knob as an agent reads it and can write it again. The stored numbers of some choices tell
+/// nothing, so those have their text.
+pub(crate) fn shown(p: &Parameter, value: f64) -> Value {
+    if p.values.is_empty() {
+        json!(value)
+    } else {
+        json!(p.text(value))
+    }
+}
 pub(crate) fn info(p: &Parameter) -> Value {
     match p.kind {
         Kind::Range { min, max, unit, .. } => {
@@ -186,6 +195,7 @@ pub(crate) fn info(p: &Parameter) -> Value {
             };
             json!({"range":[min,max],"unit":unit})
         }
+        Kind::Choice(items) if !p.values.is_empty() => json!({"choices":items,"unit":"choice"}),
         Kind::Choice(items) | Kind::List { items, .. } => {
             json!({"choices":items,"range":[0,items.len()-1],"unit":"choice"})
         }
@@ -274,7 +284,7 @@ pub(super) fn knob(device: &Device, name: &str) -> Result<&'static Parameter, Pr
         })
 }
 pub(super) fn plain(device: &Device, p: &Parameter, value: &Value) -> Result<f64, Problem> {
-    if value.is_number() && p.has_numeric_choices() {
+    if value.is_number() && p.needs_text() {
         let example = p.parse("1").unwrap_or(p.default);
         return Err(Problem::new(format!(
             "{}: give the choice as text, such as \"{}\".",
@@ -422,10 +432,10 @@ fn settings(
             })?;
         for p in changed {
             let fixed = Session::knob_in(s.project(), id, p.id, None).unwrap_or(p.default);
-            let mut item = json!({"fixed":fixed,"text":p.text(fixed)});
+            let mut item = json!({"fixed":shown(p, fixed),"text":p.text(fixed)});
             let of = Automated::Knob(id, p.id);
             if s.project().heard_curve(of).is_some() || s.catalog.held.contains_key(&of) {
-                item["heard"] = json!(heard(s, id, p.id));
+                item["heard"] = heard(s, id, p.id).map_or(Value::Null, |v| shown(p, v));
             }
             report.entry(name.clone()).or_insert_with(|| json!({}))[title(p)] = item;
         }
