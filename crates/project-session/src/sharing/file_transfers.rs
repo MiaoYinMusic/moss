@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use moss_media_files::Store;
 use moss_project_model::{
-    AllSongs, ChangeId, Editor, FileHash, FolderError, PersonId, Project, project_file,
+    AllSongs, ChangeId, Editor, FileHash, FolderError, PersonId, Project, SlotId, project_file,
 };
 use moss_sharing::{Client, Event};
 
@@ -759,6 +759,7 @@ fn files_elsewhere(
     song: &Path,
     open: ChangeId,
     me: PersonId,
+    is_here: impl Fn(FileHash) -> bool,
 ) -> Result<Vec<FileHash>, FolderError> {
     let all = AllSongs::read(song)?;
     let closed = all.last_changes().filter(|(id, _)| *id != open);
@@ -767,7 +768,7 @@ fn files_elsewhere(
     for (id, _) in closed {
         if let Some(project) = all.song(id) {
             files.extend(files_of(&project));
-            files.extend(prints_of(&project, me));
+            files.extend(prints_of(&project, me, &is_here));
         }
     }
     Ok(each_once(files))
@@ -777,8 +778,13 @@ fn files_elsewhere(
 /// playback plan asks for it.
 ///
 /// Behind those there can be effects of mine. Their files are usually here, where they were made.
-/// If not, this is another computer of mine, where a plug-in can be missing.
-fn prints_of(project: &Project, me: PersonId) -> Vec<FileHash> {
+/// If not, this is another computer of mine, where a plug-in can be missing. Then also one with
+/// other settings is better than nothing.
+fn prints_of(
+    project: &Project,
+    me: PersonId,
+    is_here: &impl Fn(FileHash) -> bool,
+) -> Vec<FileHash> {
     let is_mine = |owner: Option<PersonId>| owner.is_none_or(|owner| owner == me);
     let must_fit = |slot| (project.slot(slot)).is_some_and(|slot| is_mine(slot.owner));
     let mut files = Vec::new();
@@ -790,11 +796,18 @@ fn prints_of(project: &Project, me: PersonId) -> Vec<FileHash> {
         for passage in project.passages(track.id) {
             for segment in segments.iter().rev() {
                 let exact = project.exact_print(&passage, segment);
-                // An older one stands in until there is a new one.
-                let older = || project.older_print(&passage, segment, must_fit, |_| true);
+                // An older one stands in until there is a new one, first of all one that is here.
+                let older = |must_fit: &dyn Fn(SlotId) -> bool| {
+                    let newest = project.older_print(&passage, segment, must_fit, |_| true)?;
+                    let here = project.older_print(&passage, segment, must_fit, is_here);
+                    Some(here.unwrap_or(newest))
+                };
                 let found = match exact {
                     Some(print) => vec![print.file],
-                    None => (older().iter().flatten().map(|part| part.file)).collect(),
+                    None => {
+                        let parts = older(&must_fit).or_else(|| older(&|_| false));
+                        parts.iter().flatten().map(|part| part.file).collect()
+                    }
                 };
                 let has_all = !found.is_empty() && !is_mine(segment.owner);
                 files.extend(found);
@@ -879,7 +892,10 @@ impl Worker {
                 let result = match task {
                     Task::Look(folder) => Done::Looked(files_in(&folder)),
                     Task::Elsewhere(song, open, me) => {
-                        Done::Elsewhere(files_elsewhere(&song, open, me))
+                        let here: HashSet<_> =
+                            store.list().unwrap_or_default().into_iter().collect();
+                        let is_here = |file| here.contains(&media_hash(file));
+                        Done::Elsewhere(files_elsewhere(&song, open, me, is_here))
                     }
                     Task::Keep(file, path) => Done::Kept(file, keep(&store, file, &path)),
                     Task::Remember(file, outcome) => {
@@ -1104,7 +1120,7 @@ mod tests {
         // Hers can play in Main, too, but perhaps not on her other computer.
         let look = |editor: &Editor| {
             let song = editor.folder().unwrap().path();
-            let files = files_elsewhere(song, ChangeId::MAIN, editor.me()).unwrap();
+            let files = files_elsewhere(song, ChangeId::MAIN, editor.me(), |_| false).unwrap();
             files.iter().map(|it| it.0[0]).collect::<Vec<_>>()
         };
         assert_eq!((look(&anna), look(&ben)), (vec![1, 12, 11], vec![1, 12]));
@@ -1115,6 +1131,36 @@ mod tests {
         ben.trim_right(&[edge]).unwrap();
         send(&mut ben, &mut anna);
         assert_eq!((look(&anna), look(&ben)), (vec![1, 12, 11], vec![1, 12]));
+    }
+
+    /// He has turned his effect twice since, and nobody has rendered the last one yet. It is the
+    /// same on another computer of his, where the plug-in can be missing.
+    #[test]
+    fn an_older_print_that_is_here_is_enough() {
+        let folder = TempFolder::new("older-prints");
+        let mut ben = create(&folder, "Ben.moss");
+        let track = ben.add_track(TrackKind::Audio, "Voice", None).unwrap();
+        ben.new_alternative("Slow").unwrap();
+        let effect = Device::Plugin(crate::support::effect());
+        let slot = ben.add_slot(track, effect, None, None).unwrap();
+        record(&mut ben, track, 1);
+        for settings in [21, 22] {
+            print(&mut ben, settings - 10);
+            ben.set_slot_state(slot, FileHash([settings; 32])).unwrap();
+        }
+        ben.open_alternative(ChangeId::MAIN).unwrap();
+
+        let song = ben.folder().unwrap().path();
+        for me in [PersonId::from_raw(1), ben.me()] {
+            let look = |here: &[u8]| {
+                let is_here = |file: FileHash| here.contains(&file.0[0]);
+                let files = files_elsewhere(song, ChangeId::MAIN, me, is_here).unwrap();
+                files.iter().map(|it| it.0[0]).collect::<Vec<_>>()
+            };
+            assert_eq!(look(&[]), [22, 1, 12]);
+            assert_eq!(look(&[11]), [22, 1, 11]);
+            assert_eq!(look(&[11, 12]), [22, 1, 12]);
+        }
     }
 
     /// Ben has made them. The last one he has edited with a newer Moss.
