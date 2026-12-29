@@ -286,6 +286,79 @@ fn sixteen_bits_are_written_with_an_even_noise() {
     }
 }
 
+/// Every byte as Moss 0.2.13 wrote it.
+#[test]
+fn without_a_tempo_a_wav_file_is_the_same_as_before() {
+    let tmp = Temp::new();
+    let path = tmp.path("four.wav");
+    let samples = [0.0, 0.5, -0.5, 1.0];
+    write_wav(&path, &samples, RATE, 1, Format::Pcm24).unwrap();
+    let pcm24 =
+        b"RIFF\x30\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\xbb\0\0\x80\x32\x02\0\x03\0\x18\0\
+        data\x0c\0\0\0\0\0\0\0\0\x40\0\0\xc0\xff\xff\x7f";
+    assert_eq!(fs::read(&path).unwrap(), pcm24);
+    write_wav(&path, &samples, RATE, 1, Format::Float32).unwrap();
+    let float =
+        b"RIFF\x42\0\0\0WAVEfmt \x12\0\0\0\x03\0\x01\0\x80\xbb\0\0\0\xee\x02\0\x04\0\x20\0\0\0\
+        fact\x04\0\0\0\x04\0\0\0data\x10\0\0\0\0\0\0\0\0\0\0\x3f\0\0\0\xbf\0\0\x80\x3f";
+    assert_eq!(fs::read(&path).unwrap(), float);
+}
+
+/// The names of the chunks and what is in them.
+fn chunks(wav: &[u8]) -> Vec<(&[u8], &[u8])> {
+    assert_eq!((&wav[..4], &wav[8..12]), (&b"RIFF"[..], &b"WAVE"[..]));
+    let size = |at: usize| u32::from_le_bytes(wav[at..at + 4].try_into().unwrap()) as usize;
+    assert_eq!(size(4), wav.len() - 8);
+    let (mut at, mut chunks) = (12, Vec::new());
+    while at < wav.len() {
+        let end = at + 8 + size(at + 4);
+        chunks.push((&wav[at..at + 4], &wav[at + 8..end]));
+        at = end.next_multiple_of(2);
+    }
+    chunks
+}
+
+#[test]
+fn a_wav_file_can_say_its_tempo() {
+    let tmp = Temp::new();
+    let path = tmp.path("loop.wav");
+    // Two beats at 120 BPM are one second. One more frame makes it no loop.
+    for (frames, one_shot) in [(48_000, 0), (48_001, 0), (48_002, 1), (47_000, 1)] {
+        let song = music(frames, RATE);
+        for (format, before) in [
+            (Format::Pcm16, vec!["fmt "]),
+            (Format::Pcm24, vec!["fmt "]),
+            (Format::Float32, vec!["fmt ", "fact"]),
+        ] {
+            write_wav(&path, &song, RATE, 2, format).unwrap();
+            let without = fs::read(&path).unwrap();
+            let info = LoopInfo {
+                bpm: 120.0,
+                beats: 2,
+                signature: (6, 8),
+            };
+            write_wav_with(&path, &song, RATE, 2, format, Some(info)).unwrap();
+            let with = fs::read(&path).unwrap();
+            let names: Vec<_> = chunks(&with).iter().map(|(name, _)| *name).collect();
+            let expected: Vec<_> = before.iter().chain(&["acid", "data"]).collect();
+            let expected: Vec<_> = expected.iter().map(|name| name.as_bytes()).collect();
+            assert_eq!(names, expected, "{format:?}");
+            let mut acid = vec![
+                one_shot, 0, 0, 0, 0, 0, 0, 0x80, 0, 0, 0, 0, 2, 0, 0, 0, 8, 0, 6, 0,
+            ];
+            acid.extend_from_slice(&120.0_f32.to_le_bytes());
+            let mut others = chunks(&with);
+            let (_, found) = others.remove(before.len());
+            assert_eq!(found, acid, "{frames} frames");
+            assert_eq!(others, chunks(&without), "{format:?}");
+        }
+    }
+    // Moss passes over it.
+    if cfg!(target_os = "macos") {
+        assert_eq!(load(&path).samples.len(), 2 * 47_000);
+    }
+}
+
 /// Two tones and a little noise, for which an encoder needs its bits.
 fn music(frames: usize, rate: f64) -> Vec<f32> {
     let mut seed = 1_u32;

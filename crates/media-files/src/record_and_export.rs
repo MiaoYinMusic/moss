@@ -144,16 +144,40 @@ pub enum Format {
     Pcm16,
 }
 
-/// Replace the destination atomically. Returns the number of individual
-/// samples outside [-1, 1] for whole numbers, or zero for unclipped float output.
-/// Both full-scale endpoints are accepted. Half steps round away from zero. 16 bits get a
-/// triangular noise of one step, as rounding alone would turn quiet tones into distortion.
+/// What a loop says about itself, in the `acid` chunk. The makers of ACID thought it out, and other
+/// programs read it, too.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LoopInfo {
+    /// Quarter notes in a minute.
+    pub bpm: f32,
+    /// How many quarter notes.
+    pub beats: u32,
+    /// 6/8 is (6, 8).
+    pub signature: (u16, u16),
+}
+
+/// See [`write_wav_with`].
 pub fn write_wav(
     path: impl AsRef<Path>,
     samples: &[f32],
     sample_rate: f64,
     channels: usize,
     format: Format,
+) -> Result<usize, MediaError> {
+    write_wav_with(path, samples, sample_rate, channels, format, None)
+}
+
+/// Replace the destination atomically. Returns the number of individual
+/// samples outside [-1, 1] for whole numbers, or zero for unclipped float output.
+/// Both full-scale endpoints are accepted. Half steps round away from zero. 16 bits get a
+/// triangular noise of one step, as rounding alone would turn quiet tones into distortion.
+pub fn write_wav_with(
+    path: impl AsRef<Path>,
+    samples: &[f32],
+    sample_rate: f64,
+    channels: usize,
+    format: Format,
+    info: Option<LoopInfo>,
 ) -> Result<usize, MediaError> {
     check_rate(sample_rate)?;
     validate(samples, channels)?;
@@ -174,7 +198,26 @@ pub fn write_wav(
     let byte_rate = rate.checked_mul(align.into()).ok_or(bad_format)?;
     let data_size = samples.len() as u64 * u64::from(width);
     let pad = data_size % 2;
-    let riff_size = u32::try_from(36 + extra + data_size + pad)
+    let acid = info.map(|info| {
+        let length = samples.len() as f64 / channels as f64;
+        let expected = f64::from(info.beats) * 60.0 / f64::from(info.bpm) * sample_rate;
+        // Who takes a file for a loop finds the tempo from its beats and its length. One with a
+        // tail is a “one shot”. Two times rounding can make a difference of a frame and a half.
+        let is_loop = (length - expected).abs() <= 1.5;
+        let mut acid = Vec::with_capacity(32);
+        acid.extend_from_slice(b"acid\x18\0\0\0");
+        acid.extend_from_slice(&u32::from(!is_loop).to_le_bytes());
+        // No root note, and what others write into the next two fields.
+        acid.extend_from_slice(&[0, 0, 0, 0x80, 0, 0, 0, 0]);
+        acid.extend_from_slice(&info.beats.to_le_bytes());
+        // The lower number of the signature comes first.
+        acid.extend_from_slice(&info.signature.1.to_le_bytes());
+        acid.extend_from_slice(&info.signature.0.to_le_bytes());
+        acid.extend_from_slice(&info.bpm.to_le_bytes());
+        acid
+    });
+    let acid = acid.unwrap_or_default();
+    let riff_size = u32::try_from(36 + extra + acid.len() as u64 + data_size + pad)
         .map_err(|_| MediaError::Invalid("WAV exceeds 4 GB. Export a shorter selection."))?;
 
     let path = path.as_ref();
@@ -200,6 +243,8 @@ pub fn write_wav(
         out.write_all(&4_u32.to_le_bytes())?;
         out.write_all(&((samples.len() / channels) as u32).to_le_bytes())?;
     }
+    // In front of the audio, so that a program finds it without reading all of that.
+    out.write_all(&acid)?;
     out.write_all(b"data")?;
     out.write_all(&(data_size as u32).to_le_bytes())?;
     let mut clipped = 0;
