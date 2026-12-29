@@ -196,6 +196,16 @@ impl Parameters {
 
     /// Panics for an unknown parameter ID.
     pub fn control(&self, id: u16, compact: bool) -> Div {
+        self.sized(id, compact, 42.)
+    }
+
+    /// A knob whose ring is so wide, with its name and its value.
+    /// Panics for an unknown parameter ID.
+    pub fn dial(&self, id: u16, ring: f32) -> Div {
+        self.sized(id, false, ring)
+    }
+
+    fn sized(&self, id: u16, compact: bool, width: f32) -> Div {
         let p = self.parameter(id);
         let value = self.value(id);
         let root = centered().relative().size_full().flex_col();
@@ -267,7 +277,10 @@ impl Parameters {
                     .cursor(CursorStyle::ResizeUpDown)
                     .gap(px(2.))
                     .child(label())
-                    .child(canvas(|_, _, _| (), move |b, _, w, _| ring(b, unit, w)).size(px(42.)))
+                    .child(
+                        canvas(|_, _, _| (), move |b, _, w, _| ring(b, unit, 3., w))
+                            .size(px(width)),
+                    )
                     .child(
                         div()
                             .text_size(px(12.))
@@ -413,12 +426,19 @@ pub fn circle(w: &mut Window, at: Pos, r: f32, color: Hsla) {
     w.paint_quad(fill(b, color).corner_radii(px(r)));
 }
 
-fn ring(b: Rect, unit: f32, w: &mut Window) {
-    let at = |t: f32, r: f32| {
-        let (s, cos) = (std::f32::consts::PI * (0.75 + 1.5 * t)).sin_cos();
-        b.center() + point(px(r * cos), px(r * s))
-    };
-    circle(w, b.center(), 15., theme::control());
+/// Where something is around the middle of a knob, from 0 at the bottom left to 1 at the bottom
+/// right.
+pub fn around(b: Rect, unit: f32, radius: f32) -> Pos {
+    let (sin, cos) = (std::f32::consts::PI * (0.75 + 1.5 * unit)).sin_cos();
+    b.center() + point(px(radius * cos), px(radius * sin))
+}
+
+/// A knob as wide as `b` with an arc as thick as `line`.
+pub fn ring(b: Rect, unit: f32, line: f32, w: &mut Window) {
+    let at = |t: f32, r: f32| around(b, t, r);
+    let radius = f32::from(b.size.width) * 0.5 - line * 0.5 - 1.;
+    let body = radius - line * 0.5 - 2.;
+    circle(w, b.center(), body, theme::control());
     for (end, color) in [
         (1., theme::text_dim().opacity(0.38)),
         (unit, theme::accent()),
@@ -426,13 +446,14 @@ fn ring(b: Rect, unit: f32, w: &mut Window) {
         if end > 0. {
             path(
                 w,
-                (0..=48).map(|i| at(end * i as f32 / 48., 18.5)),
-                3.,
+                (0..=48).map(|i| at(end * i as f32 / 48., radius)),
+                line,
                 color,
             );
         }
     }
-    path(w, [at(unit, 6.), at(unit, 14.)], 2., theme::text());
+    let hand = [at(unit, body * 0.4), at(unit, body - 1.)];
+    path(w, hand, line * 2. / 3., theme::text());
 }
 
 pub fn area(x: f32, y: f32, w: f32, h: f32) -> Div {

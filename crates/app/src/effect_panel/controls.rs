@@ -74,6 +74,7 @@ impl Panel {
                     ),
             )
             .children(self.preset_button(cx))
+            .children(self.wave_header(cx).into_iter().flatten())
             .when(
                 matches!(
                     self.data.effect,

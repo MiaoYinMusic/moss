@@ -1,0 +1,509 @@
+//! The window of the Wave Synth: a page for the whole sound, one for each part of it, and what
+//! belongs to all of them.
+
+mod envelope;
+mod filter;
+mod lfo;
+mod macros;
+mod oscillator;
+mod sources;
+mod stage;
+#[cfg(test)]
+mod tests;
+mod voices;
+
+use super::instrument::named;
+use super::*;
+use crate::widgets::icons::{Icon, icon};
+use crate::widgets::words::{self, Text};
+use gpui::{FontWeight, Stateful};
+use moss_effects::{Kind, Unit};
+use moss_project_session::wave_synth::SOURCES;
+use widgets::parameters::{Movement, button, name_of, value_of};
+
+/// How wide and high the window is.
+pub(super) const SIZE: (f32, f32) = (1064., 672.);
+/// Where the tabs in the title are.
+const TABS: std::ops::Range<f32> = 379.0..685.;
+/// Where Level begins.
+const LEVEL: f32 = 820.;
+
+/// What is open. An envelope or LFO is a place in [`SOURCES`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Page {
+    #[default]
+    Sound,
+    /// A is 0.
+    Osc(usize),
+    Sub,
+    Filter,
+    Voices,
+    Source(usize),
+    Effects,
+    Matrix,
+}
+
+/// What somebody has open, which stays for the next time.
+#[derive(Clone, Copy)]
+pub(super) struct Open {
+    page: Page,
+    /// The envelope or LFO beside the filter, where nothing else belongs.
+    filter: usize,
+    /// The one that lies on the picture of an oscillator, beside its knobs.
+    cover: Option<usize>,
+}
+
+impl Default for Open {
+    fn default() -> Self {
+        Self {
+            page: Page::Sound,
+            filter: 1,
+            cover: None,
+        }
+    }
+}
+
+impl Open {
+    fn at(self, page: Page) -> Self {
+        Self {
+            page,
+            cover: None,
+            ..self
+        }
+    }
+
+    fn is_part(self) -> bool {
+        !matches!(self.page, Page::Sound | Page::Effects | Page::Matrix)
+    }
+
+    /// The envelope or LFO that can be edited.
+    fn source(self) -> Option<usize> {
+        match self.page {
+            Page::Source(source) => Some(source),
+            Page::Filter => Some(self.filter),
+            Page::Osc(_) => self.cover,
+            _ => None,
+        }
+    }
+
+    /// What is open after a click on an envelope or LFO: it goes beside the part, if there is
+    /// room for it. A second click uncovers the picture of an oscillator.
+    fn with_source(self, source: usize) -> Self {
+        match self.page {
+            Page::Filter => Self {
+                filter: source,
+                ..self
+            },
+            Page::Osc(_) => Self {
+                cover: (self.cover != Some(source)).then_some(source),
+                ..self
+            },
+            _ => self.at(Page::Source(source)),
+        }
+    }
+}
+
+/// Whether the title is free here, so that it moves the window.
+pub(super) fn holds_panel(x: Pixels) -> bool {
+    x > px(42.) && x < px(LEVEL) && !(px(TABS.start)..px(TABS.end)).contains(&x)
+}
+
+fn parameter(id: u16) -> &'static Parameter {
+    let found = Instrument::WaveSynth.parameter(id);
+    found.unwrap_or_else(|| panic!("no knob {id}"))
+}
+
+/// The value of a knob in words.
+fn said(params: &Parameters, id: u16) -> String {
+    value_of(parameter(id), params.value(id))
+}
+
+/// The ids of an oscillator begin here. A is 0.
+fn oscillator_id(osc: usize) -> u16 {
+    4100 + 30 * osc as u16
+}
+
+/// The group of a knob in the language of the window, such as “Osc A”.
+fn group_of(id: u16) -> &'static str {
+    words::text("", parameter(id).group)
+}
+
+/// The colour of an envelope or LFO, wherever it is.
+fn source_color(source: usize) -> Hsla {
+    theme::track([6, 2, 7, 0, 4, 3, 1][source]).wave
+}
+
+/// Holds what belongs together. A screen reader says its name.
+fn card(x: f32, y: f32, w: f32, h: f32, name: &'static str) -> Stateful<Div> {
+    area(x, y, w, h)
+        .rounded(px(7.))
+        .bg(theme::card())
+        .id(gpui::SharedString::from(format!("card-{name}")))
+        .role(gpui::Role::Group)
+        .aria_label(name)
+}
+
+fn heading(text: impl Into<gpui::SharedString>) -> Div {
+    div()
+        .flex_none()
+        .text_size(px(13.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(text.into())
+}
+
+/// The switch of a part.
+fn power(params: &Parameters, id: u16) -> Stateful<Div> {
+    let on = params.value(id) != 0.;
+    let (color, behind) = match on {
+        true => (theme::accent(), theme::accent_soft()),
+        false => (theme::text_dim(), theme::control()),
+    };
+    let face = centered().relative().flex_none().size(px(22.));
+    let face = face.rounded_full().cursor_pointer().bg(behind);
+    let name = format!("{} {}", group_of(id), name_of(parameter(id)));
+    let switch = params.knob(face.child(icon(Icon::Power, 15., color)), id);
+    switch.aria_label(name)
+}
+
+/// The first line of a card: its switch, if it has one, and its name.
+fn first_line(params: &Parameters, switch: u16) -> Div {
+    let line = area(12., 10., 200., 24.).flex().items_center().gap(px(8.));
+    (line.child(power(params, switch))).child(heading(group_of(switch)))
+}
+
+/// A number or a choice in a field of its own, below its name.
+fn field(params: &Parameters, id: u16) -> Div {
+    let name = div().text_size(px(11.)).text_color(theme::text_dim());
+    let value = div().w(px(78.)).max_w_full().h(px(26.));
+    centered()
+        .size_full()
+        .flex_col()
+        .gap(px(9.))
+        .child(name.child(name_of(parameter(id))))
+        .child(value.child(params.control(id, true)))
+}
+
+/// Knobs and fields beside each other.
+fn row(params: &Parameters, frame: Div, ids: &[u16]) -> Div {
+    frame.flex().children(ids.iter().map(|&id| {
+        let cell = div().flex_1().min_w_0().h_full();
+        cell.child(match parameter(id).kind {
+            // Few steps, which one reads and not sees.
+            Kind::Range {
+                unit: Unit::Factor | Unit::Semitones,
+                ..
+            }
+            | Kind::Choice(_)
+            | Kind::List { .. } => field(params, id),
+            Kind::Switch => {
+                let switch = div().w(px(78.)).h(px(26.)).child(params.control(id, true));
+                centered().size_full().child(switch)
+            }
+            Kind::Range { .. } => params.control(id, false),
+        })
+    }))
+}
+
+impl Panel {
+    fn is_wave(&self) -> bool {
+        self.data.effect == Face::Instrument(Instrument::WaveSynth)
+    }
+
+    /// Opens a page. What somebody was turning on the last one is done.
+    fn go(&mut self, open: Open, cx: &mut Context<Self>) {
+        let ids = (self.data.effect.parameters().iter()).map(|p| p.id);
+        let ids: Vec<_> = ids.collect();
+        let edit = self
+            .parameters
+            .update(cx, |p, cx| p.finish_hidden(&ids, cx));
+        if let Some(edit) = edit {
+            cx.emit(PanelEvent::edit(self.data.slot, edit));
+        }
+        self.wave = open;
+        cx.notify();
+    }
+
+    /// Something that opens a page.
+    fn opens(
+        &self,
+        element: Div,
+        name: &str,
+        text: &'static str,
+        open: Open,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        named(element, format!("wave-{name}"), text).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |p, _, _, cx| p.go(open, cx)),
+        )
+    }
+
+    fn page_button(&self, name: Text, page: Page, lit: bool, cx: &Context<Self>) -> Stateful<Div> {
+        let text = name.look_up();
+        let open = self.wave.at(page);
+        self.opens(button(text, lit), name.0, text, open, cx)
+            .role(gpui::Role::Tab)
+            .aria_selected(lit)
+            .when(!lit, |d| d.hover(|s| s.bg(theme::control_hover())))
+    }
+
+    pub(super) fn wave_header(&self, cx: &Context<Self>) -> Option<[Div; 2]> {
+        if !self.is_wave() {
+            return None;
+        }
+        let page = self.wave.page;
+        let tabs = [
+            (n!("Sound"), Page::Sound, Icon::Wave),
+            (n!("Effects"), Page::Effects, Icon::Mixer),
+            (n!("Matrix"), Page::Matrix, Icon::Globals),
+        ];
+        let width = (TABS.end - TABS.start - 6.) / 3.;
+        let tabs = tabs.into_iter().map(|(name, of, sign)| {
+            let lit = match of {
+                Page::Sound => page == of || self.wave.is_part(),
+                _ => page == of,
+            };
+            let color = if lit { theme::accent() } else { theme::text() };
+            let text = name.look_up();
+            let face = button("", lit)
+                .gap(px(6.))
+                .child(icon(sign, 15., color))
+                .child(text);
+            let open = self.wave.at(of);
+            let tab = self.opens(face, name.0, text, open, cx);
+            let tab = tab.role(gpui::Role::Tab).aria_selected(lit);
+            let tab = tab.font_weight(FontWeight::SEMIBOLD);
+            div().w(px(width)).h_full().child(tab)
+        });
+        let tabs = area(TABS.start, 5., TABS.end - TABS.start, 24.)
+            .flex()
+            .gap(px(3.))
+            .children(tabs);
+        Some([tabs, self.level(cx)])
+    }
+
+    fn level(&self, cx: &Context<Self>) -> Div {
+        let params = self.parameters.read(cx);
+        let id = 4000;
+        let unit = parameter(id).to_unit(params.value(id)) as f32;
+        let slider = area(42., 6., 104., 22.).cursor_pointer().child(
+            area(5., 9., 94., 4.).rounded_full().bg(theme::lcd()).child(
+                area(0., 0., 94. * unit, 4.)
+                    .rounded_full()
+                    .bg(theme::accent()),
+            ),
+        );
+        let thumb = area(94. * unit - 1., 5., 12., 12.);
+        let pull = Pull::new(format!("knob-{id}"), Some((id, 94.)), None);
+        let slider = params.handle(slider.child(thumb.rounded_full().bg(theme::text())), pull);
+        let value = match params.editor(id) {
+            Some(editor) => editor,
+            None => div()
+                .text_right()
+                .whitespace_nowrap()
+                .child(said(params, id)),
+        };
+        area(LEVEL, 0., 208., TITLE)
+            .child(
+                area(0., 9., 40., 16.)
+                    .text_color(theme::text_dim())
+                    .child(name_of(parameter(id))),
+            )
+            .child(slider)
+            .children(params.mark(id))
+            .child(
+                area(148., 4., 52., 26.)
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .child(value),
+            )
+    }
+
+    pub(super) fn wave_page(&self, cx: &Context<Self>) -> Div {
+        let body = div().absolute().inset_0();
+        match self.wave.page {
+            Page::Sound => self.sound(body, cx),
+            // Part 7 fills them.
+            Page::Effects | Page::Matrix => body,
+            page => {
+                let body = self.part(body, cx);
+                let params = self.parameters.read(cx);
+                match page {
+                    Page::Osc(osc) => self.oscillator(body, osc, cx),
+                    Page::Sub => self.sub(body, params),
+                    Page::Filter => self.filter(body, cx),
+                    Page::Voices => self.voices(body, params),
+                    Page::Source(source) => body.child(self.source(
+                        card(12., 206., 1040., 334., words::text("", SOURCES[source])),
+                        1040.,
+                        source,
+                        cx,
+                    )),
+                    _ => body,
+                }
+            }
+        }
+    }
+
+    /// The whole sound: the Stage, the macros, and a tile for each part.
+    fn sound(&self, body: Div, cx: &Context<Self>) -> Div {
+        let body = body
+            .child(area(12., 44., 1040., 296.).rounded(px(7.)).bg(theme::lcd()))
+            .child(area(880., 56., 160., 24.).child(self.page_button(
+                n!("Voices"),
+                Page::Voices,
+                false,
+                cx,
+            )));
+        self.modulators(self.tiles(self.macros(body, true, cx), cx), 594., cx)
+    }
+
+    /// What all parts have around them.
+    fn part(&self, body: Div, cx: &Context<Self>) -> Div {
+        let page = self.wave.page;
+        let back = self.opens(
+            button("", false)
+                .gap(px(4.))
+                .child(icon(Icon::Back, 13., theme::text()))
+                .child(t!("Sound")),
+            "back",
+            t!("Back"),
+            self.wave.at(Page::Sound),
+            cx,
+        );
+        let names = [
+            (n!("Osc A"), Page::Osc(0)),
+            (n!("Osc B"), Page::Osc(1)),
+            (n!("Sub + Noise"), Page::Sub),
+            (n!("Filter"), Page::Filter),
+            (n!("Voices"), Page::Voices),
+        ];
+        let parts = names.into_iter().map(|(name, of)| {
+            let part = self.page_button(name, of, page == of, cx);
+            div().h_full().child(part.px(px(12.)))
+        });
+        let line = area(12., 169., 700., 24.).flex().gap(px(4.));
+        let line = line.child(div().w(px(82.)).h_full().child(back));
+        let line = line.child(
+            div()
+                .w(px(1.))
+                .h(px(16.))
+                .mx(px(6.))
+                .my(px(4.))
+                .bg(theme::divider()),
+        );
+        let body = body
+            .child(area(12., 44., 332., 112.).rounded(px(7.)).bg(theme::lcd()))
+            .child(line.children(parts));
+        self.modulators(self.macros(body, false, cx), 548., cx)
+    }
+
+    /// A tile for each part of the sound. It shows what matters most and opens the part.
+    fn tiles(&self, body: Div, cx: &Context<Self>) -> Div {
+        let params = self.parameters.read(cx);
+        let off = |id| (params.value(id) == 0.).then(|| t!("Off").to_owned());
+        let osc = |osc| {
+            let id = oscillator_id(osc);
+            let position = format!("{} {}", name_of(parameter(id + 2)), said(params, id + 2));
+            [said(params, id + 1), off(id).unwrap_or(position)]
+        };
+        let sub = off(4160).map_or_else(
+            || said(params, 4161),
+            |off| format!("{} {off}", group_of(4160)),
+        );
+        let noise = off(4170).map_or_else(
+            || said(params, 4171),
+            |off| format!("{} {off}", group_of(4170)),
+        );
+        let filter = [
+            said(params, 4201),
+            off(4200).unwrap_or_else(|| said(params, 4202)),
+        ];
+        let tiles = [
+            (n!("Osc A"), Page::Osc(0), osc(0)),
+            (n!("Osc B"), Page::Osc(1), osc(1)),
+            (n!("Sub + Noise"), Page::Sub, [sub, noise]),
+            (n!("Filter"), Page::Filter, filter),
+            (n!("Effects"), Page::Effects, [String::new(), String::new()]),
+        ];
+        body.children(
+            tiles
+                .into_iter()
+                .enumerate()
+                .map(|(i, (name, page, lines))| {
+                    let text = name.look_up();
+                    // The tab in the title has the name of the last one.
+                    let id = if page == Page::Effects {
+                        "All Effects"
+                    } else {
+                        name.0
+                    };
+                    let open = self.wave.at(page);
+                    let [first, second] = lines;
+                    let line = |y, line| area(10., y, 92., 16.).truncate().child(line);
+                    let face = div()
+                        .rounded(px(7.))
+                        .bg(theme::card())
+                        .cursor_pointer()
+                        .child(area(10., 8., 160., 16.).child(heading(text)))
+                        .child(area(178., 8., 16., 16.).child(icon(
+                            Icon::ChevronRight,
+                            16.,
+                            theme::text_dim(),
+                        )))
+                        .child(line(34., first))
+                        .child(line(53., second).text_color(theme::text_dim()));
+                    let tile = self.opens(face, id, text, open, cx);
+                    area(12. + 209.4 * i as f32, 504., 202.4, 82.)
+                        .child(tile.hover(|s| s.bg(theme::raised())))
+                }),
+        )
+    }
+}
+
+/// Something in a picture that a hand pulls. Each of the two ways can turn a knob, over its whole
+/// range within so many points.
+struct Pull {
+    key: String,
+    ids: Vec<u16>,
+    ways: [Option<(u16, f32)>; 2],
+}
+
+impl Pull {
+    /// To the right and up, the value grows.
+    fn new(key: String, across: Option<(u16, f32)>, up: Option<(u16, f32)>) -> Self {
+        let ways = [across, up.map(|(id, travel)| (id, -travel))];
+        let ids = ways.iter().flatten().map(|way| way.0).collect();
+        Self { key, ids, ways }
+    }
+}
+
+impl widgets::parameters::Handle for Pull {
+    fn key(&self) -> String {
+        self.key.clone()
+    }
+    fn ids(&self) -> &[u16] {
+        &self.ids
+    }
+    fn drag(&self) -> Box<Movement> {
+        let ways = self.ways;
+        let mut units = [None; 2];
+        Box::new(move |params, delta, _, held| {
+            let mut turns = held.to_vec();
+            for ((way, unit), delta) in ways.iter().zip(&mut units).zip([delta.x, delta.y]) {
+                let Some((id, travel)) = *way else { continue };
+                if delta == px(0.) && unit.is_none() {
+                    continue;
+                }
+                let knob = parameter(id);
+                let from = unit.unwrap_or_else(|| knob.to_unit(params.value(id)));
+                let to = (from + f64::from(delta / px(travel))).clamp(0., 1.);
+                *unit = Some(to);
+                turns.retain(|turn| turn.0 != id);
+                turns.push((id, knob.from_unit(to)));
+            }
+            turns
+        })
+    }
+}

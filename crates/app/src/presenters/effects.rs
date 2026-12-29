@@ -133,7 +133,6 @@ impl Effects {
 }
 
 /// `None` if it is none of Moss's own effects, or has been removed, or its track is frozen.
-/// The Wave Synth has no panel yet.
 fn panel(session: &Session, slot: SlotId) -> Option<PanelData> {
     let found = session.project().slot(slot)?;
     if session.editor().is_frozen(found.track) {
@@ -143,8 +142,7 @@ fn panel(session: &Session, slot: SlotId) -> Option<PanelData> {
         .effect(slot)
         .map(Face::Fx)
         .or_else(|| session.midi_effect(slot).map(Face::Midi))
-        .or_else(|| session.instrument(slot).map(Face::Instrument))
-        .filter(|face| *face != Face::Instrument(moss_project_session::Instrument::WaveSynth))?;
+        .or_else(|| session.instrument(slot).map(Face::Instrument))?;
     let is_sampler = matches!(
         effect,
         Face::Instrument(moss_project_session::Instrument::Sampler)

@@ -23,6 +23,7 @@ mod stacks;
 mod takes;
 mod title_row;
 mod together;
+mod wave_synth;
 pub(crate) mod zoom;
 
 use std::rc::Rc;

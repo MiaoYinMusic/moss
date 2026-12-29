@@ -141,7 +141,7 @@ impl Rig<'_> {
     }
 
     /// Instead of the instrument that the first track has.
-    fn wave_synth(&mut self) -> moss_project_model::SlotId {
+    pub(super) fn wave_synth(&mut self) -> moss_project_model::SlotId {
         self.document.update(self.cx, |w, cx| {
             let insert = |s: &mut Session| {
                 s.insert_instrument(FIRST, moss_project_session::Instrument::WaveSynth)
@@ -165,9 +165,9 @@ impl Rig<'_> {
     }
 }
 
-/// Runs a test of this file again in a process for each language, where the Wave Synth is
+/// Runs a test of the window again in a process for each language, where the Wave Synth is
 /// offered: the other tests must not see it. Returns whether this is such a process.
-fn has_wave_synth(test: &str, languages: &[&str]) -> bool {
+pub(super) fn has_wave_synth(test: &str, languages: &[&str]) -> bool {
     const CHILD: &str = "MOSS_TEST_WAVE_SYNTH";
     if let Ok(language) = std::env::var(CHILD) {
         moss_project_session::offer_wave_synth();
@@ -176,7 +176,7 @@ fn has_wave_synth(test: &str, languages: &[&str]) -> bool {
     }
     for language in languages {
         let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([&format!("ui_tests::automation::{test}"), "--exact"])
+            .args([&format!("ui_tests::{test}"), "--exact"])
             .env(CHILD, language)
             .output()
             .unwrap();
@@ -196,7 +196,7 @@ fn close(a: f64, b: f64) {
 /// The list has room for tables of later versions, which nobody can choose here.
 #[gpui::test]
 fn the_top_of_the_lane_is_the_last_table(cx: &mut TestAppContext) {
-    if !has_wave_synth("the_top_of_the_lane_is_the_last_table", &["en"]) {
+    if !has_wave_synth("automation::the_top_of_the_lane_is_the_last_table", &["en"]) {
         return;
     }
     let mut r = Rig::new(cx);
@@ -228,7 +228,10 @@ fn the_top_of_the_lane_is_the_last_table(cx: &mut TestAppContext) {
 /// another knob stop at the last table that is known here.
 #[gpui::test]
 fn copied_points_keep_the_tables_of_a_newer_moss(cx: &mut TestAppContext) {
-    if !has_wave_synth("copied_points_keep_the_tables_of_a_newer_moss", &["en"]) {
+    if !has_wave_synth(
+        "automation::copied_points_keep_the_tables_of_a_newer_moss",
+        &["en"],
+    ) {
         return;
     }
     let mut r = Rig::new(cx);
@@ -274,7 +277,10 @@ fn copied_points_keep_the_tables_of_a_newer_moss(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn an_amount_has_a_name_everywhere(cx: &mut TestAppContext) {
-    if !has_wave_synth("an_amount_has_a_name_everywhere", &["en", "zh-Hans"]) {
+    if !has_wave_synth(
+        "automation::an_amount_has_a_name_everywhere",
+        &["en", "zh-Hans"],
+    ) {
         return;
     }
     let is_english = words::is_english();

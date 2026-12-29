@@ -75,6 +75,7 @@ mod eq;
 mod layout;
 mod paint;
 mod spectrum;
+mod wave;
 
 #[cfg(feature = "capture")]
 mod capture;
@@ -167,6 +168,8 @@ pub struct Panels {
     // Back to front. The empty part of the layer has no hitbox.
     stack: Vec<Floating>,
     moving: Option<(u128, Pos)>,
+    /// What was open in the windows of Wave Synths that are closed.
+    left: BTreeMap<u128, wave::Open>,
 }
 
 struct Floating {
@@ -204,7 +207,8 @@ impl Panels {
             }
             self.close(slot, cx);
         }
-        let panel = cx.new(|cx| Panel::new(data, cx));
+        let open = self.left.remove(&slot).unwrap_or_default();
+        let panel = cx.new(|cx| Panel::new(data, open, cx));
         cx.subscribe(&panel, |this, _, event, cx| {
             if let PanelEvent::Close { slot } = event {
                 this.close(*slot, cx);
@@ -244,6 +248,7 @@ impl Panels {
             if self.moving.is_some_and(|m| m.0 == slot) {
                 self.moving = None;
             }
+            self.left.insert(slot, view.panel.read(cx).wave);
             if let Some(event) = view
                 .panel
                 .update(cx, |p, cx| p.parameters.update(cx, |p, _| p.finish()))
@@ -388,7 +393,8 @@ fn dimensions(effect: Face) -> Size<Pixels> {
         Face::Midi(MidiEffect::Arpeggiator) => (576., 300.),
         Face::Midi(MidiEffect::Chord) => (612., 296.),
         Face::Midi(_) => (492., 202.),
-        Face::Instrument(Instrument::Synth | Instrument::WaveSynth) => (900., 520.),
+        Face::Instrument(Instrument::Synth) => (900., 520.),
+        Face::Instrument(Instrument::WaveSynth) => wave::SIZE,
         Face::Instrument(Instrument::Drums) => (610., 438.),
         Face::Instrument(Instrument::Sampler) => (900., 664.),
         Face::Fx(Effect::Eq) => (740., 474.),
@@ -403,6 +409,16 @@ fn dimensions(effect: Face) -> Size<Pixels> {
 }
 
 const TITLE: f32 = 34.;
+
+/// Whether a press here in the title moves the panel. Its buttons are beside.
+fn holds_panel(effect: Face, x: Pixels) -> bool {
+    let end = match effect {
+        Face::Instrument(Instrument::WaveSynth) => return wave::holds_panel(x),
+        Face::Instrument(_) | Face::Midi(_) => 250.,
+        Face::Fx(_) => 38.,
+    };
+    x > px(42.) && x < dimensions(effect).width - px(end)
+}
 
 /// Below the title of the window. A panel that is higher scrolls.
 fn room(window: &Window) -> Pixels {
@@ -423,7 +439,7 @@ impl Render for Panels {
             );
             let at = inside(f.origin.unwrap_or(initial), extent, viewport);
             f.origin = Some(at);
-            let instrument = matches!(f.effect, Face::Instrument(_) | Face::Midi(_));
+            let effect = f.effect;
             let frame = div()
                 .absolute()
                 .left(at.x)
@@ -443,8 +459,7 @@ impl Render for Panels {
                     let local = e.position - at;
                     if e.button == MouseButton::Left
                         && local.y < px(TITLE)
-                        && local.x > px(42.)
-                        && local.x < extent.width - px(if instrument { 250. } else { 38. })
+                        && holds_panel(effect, local.x)
                     {
                         this.moving = Some((slot, local));
                         cx.notify();
@@ -508,6 +523,7 @@ struct Panel {
     curves: eq::Curves,
 
     selection: Selection,
+    wave: wave::Open,
 }
 
 impl EventEmitter<PanelEvent> for Panel {}
@@ -538,7 +554,7 @@ impl PanelEvent {
 }
 
 impl Panel {
-    fn new(mut data: PanelData, cx: &mut Context<Self>) -> Self {
+    fn new(mut data: PanelData, wave: wave::Open, cx: &mut Context<Self>) -> Self {
         let parameters = cx.new(|cx| {
             let mut p = Parameters::new(
                 data.effect.parameters(),
@@ -576,6 +592,7 @@ impl Panel {
             curves,
             parameters,
             selection: Selection::default(),
+            wave,
         }
     }
 

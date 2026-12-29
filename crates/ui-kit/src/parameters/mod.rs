@@ -458,7 +458,7 @@ impl Parameters {
 }
 
 mod controls;
-pub use controls::{Handle, area, button, centered, circle};
+pub use controls::{Handle, area, around, button, centered, circle, ring};
 
 mod envelope;
 
