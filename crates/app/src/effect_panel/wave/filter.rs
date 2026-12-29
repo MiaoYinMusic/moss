@@ -3,7 +3,6 @@
 use super::super::paint::horizontal;
 use super::stage::{below, curve, dot};
 use super::*;
-use moss_project_session::wave_synth::filter_response;
 use widgets::editor_paint::vertical;
 
 /// What the picture shows, in decibels.
@@ -61,14 +60,13 @@ impl Live {
     /// How loud each tone comes out of the filter, as it is heard or set. Where a knob for the
     /// cutoff has its places, the picture has the same tones.
     pub(super) fn response(&self, is_heard: bool, b: Rect) -> Vec<Pos> {
-        let [cutoff, resonance] = [4202, 4203].map(|id| self.at(id, is_heard));
-        let kind = self.set(4201) as usize;
+        let filter = self.filter_as(is_heard);
         // The teeth of a comb are narrow.
         let points = (f32::from(b.size.width) / 1.5) as usize;
         let place = |n| {
             let x = n as f32 / points as f32;
             let hertz = parameter(4202).from_unit(x.into());
-            let loud = filter_response(kind, cutoff, resonance, hertz) as f32;
+            let loud = filter.at(hertz) as f32;
             let y = (LOUD.0 - loud) / (LOUD.0 - LOUD.1);
             b.origin + point(b.size.width * x, b.size.height * y.clamp(0.02, 0.98))
         };
@@ -88,9 +86,12 @@ impl Live {
                 horizontal(w, b.left(), b.right(), y, line);
             }
         }
-        let knobs = [4200, 4201, 4202, 4203];
-        let set: Vec<_> = knobs.iter().map(|id| self.set(*id)).collect();
-        let heard: Vec<_> = knobs.iter().map(|id| self.heard(*id)).collect();
+        let [set, heard] = [false, true].map(|is_heard| {
+            let f = self.filter_as(is_heard);
+            let kind = [self.set(4200), f.kind as f64];
+            let knobs = [f.cutoff, f.resonance, f.key_track * f.up, f.mix];
+            [&kind[..], &knobs].concat()
+        });
         let differs = set != heard;
         self.keep((picture, true), b, heard, w, |live| {
             let line = live.response(true, b);
@@ -128,7 +129,7 @@ impl Live {
         const WIDTH: f32 = 72.;
         let knob = parameter(4202);
         let [set, heard] = [false, true].map(|is_heard| {
-            let value = self.at(4202, is_heard);
+            let value = self.filter_as(is_heard).heard_cutoff();
             let middle = RESPONSE.2 * knob.to_unit(value) as f32;
             let left = (middle - WIDTH * 0.5).clamp(4., RESPONSE.2 - WIDTH - 4.);
             (left, value_of(knob, value))

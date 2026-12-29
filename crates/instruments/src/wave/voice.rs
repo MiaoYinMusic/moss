@@ -419,7 +419,7 @@ fn through(values: &Values) -> [f32; 4] {
 }
 
 /// Of all that sounds, in semitones.
-fn above_c3(values: &Values, sound: &Sound, pitch: f64) -> f64 {
+pub fn above_c3(values: &Values, sound: &Sound, pitch: f64) -> f64 {
     pitch + shift(values, sound) - 60.
 }
 

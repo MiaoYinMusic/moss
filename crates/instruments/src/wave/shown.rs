@@ -17,6 +17,8 @@ pub struct View {
     pub envelopes: [Passing; 3],
     /// How much of its cycle each LFO has behind it, from 0 to 1.
     pub lfos: [f32; 4],
+    /// How many semitones it is above C3 while it glides and bends. The filter follows it.
+    pub up: f32,
     /// How many notes sound.
     pub voices: usize,
     /// A bit for the key of each of them.
@@ -42,6 +44,7 @@ pub struct Shown {
     ways: Numbers<3>,
     levels: Numbers<3>,
     lfos: Numbers<4>,
+    up: Numbers<1>,
     voices: AtomicU32,
     keys: [AtomicU64; 2],
 }
@@ -63,6 +66,7 @@ impl Shown {
                 level: levels[i],
             }),
             lfos: self.lfos.read(),
+            up: self.up.read()[0],
             voices: self.voices.load(Relaxed) as usize,
             keys: (self.keys.iter())
                 .fold(0, |all, half| all << 64 | u128::from(half.load(Relaxed))),
@@ -83,6 +87,7 @@ impl Shown {
             .write(&view.envelopes.map(|envelope| envelope.way));
         (self.levels).write(&view.envelopes.map(|envelope| envelope.level));
         self.lfos.write(&view.lfos);
+        self.up.write(&[view.up]);
         self.voices.store(view.voices as u32, Relaxed);
         for (half, shift) in self.keys.iter().zip([64, 0]) {
             half.store((view.keys >> shift) as u64, Relaxed);
@@ -133,6 +138,7 @@ mod tests {
             moved: [1.; _],
             envelopes: [passing; 3],
             lfos: [1.; 4],
+            up: 1.,
             voices: 1,
             keys: !0,
         };

@@ -6,15 +6,17 @@ use super::*;
 use crate::piano_roll::key_name;
 use crate::widgets::editor_paint::rect;
 use gpui::{Background, Path, PathBuilder};
-use moss_project_session::wave_synth::{Modulation, TARGETS, View, Wave, cycle, filtered};
+use moss_project_session::wave_synth::{
+    Modulation, Response, TARGETS, View, Wave, cycle, filtered,
+};
 use std::collections::{HashMap, VecDeque};
 
 /// How many waves the Stage has. Each new one pushes the others back.
 const WAVES: usize = 40;
 /// The points of a wave.
 pub(super) const POINTS: usize = 128;
-/// Of the note that the pictures of still sounds show, C3.
-const HERTZ: f64 = 130.81;
+/// Of C3, the note that the pictures of still sounds show.
+const HERTZ: f64 = 261.63;
 
 /// A line or a surface of a picture.
 pub(super) type Shape = (Path, Background);
@@ -136,6 +138,19 @@ impl Live {
         }
     }
 
+    /// The filter as it is heard for the newest note, or as it is set for a note on C3.
+    pub(super) fn filter_as(&self, is_heard: bool) -> Response {
+        let at = |id| self.at(id, is_heard);
+        Response {
+            kind: self.set(4201) as usize,
+            cutoff: at(4202),
+            resonance: at(4203),
+            key_track: at(4205),
+            mix: at(4206),
+            up: (self.view.filter(|_| is_heard)).map_or(0., |view| view.up.into()),
+        }
+    }
+
     /// The semitones of an oscillator above the note.
     fn pitch(&self, osc: usize, is_heard: bool) -> f64 {
         let id = oscillator_id(osc);
@@ -191,13 +206,10 @@ impl Live {
             add(self.sub(), octave - pitch, self.heard(4163), 4209);
         }
         if wet.iter().any(|x| *x != 0.) {
-            let [cutoff, resonance] = [4202, 4203].map(|id| self.heard(id));
-            let hertz = HERTZ * 2_f64.powf(pitch / 12.);
-            let kind = self.set(4201) as usize;
-            let through = filtered(&wet, kind, cutoff, resonance, hertz);
-            let mix = (self.heard(4206) * 0.01) as f32;
-            for ((sum, wet), through) in dry.iter_mut().zip(wet).zip(through) {
-                *sum += wet + (through - wet) * mix;
+            let filter = self.filter_as(true);
+            let hertz = HERTZ * 2_f64.powf((filter.up + pitch) / 12.);
+            for (sum, wet) in dry.iter_mut().zip(filtered(&wet, &filter, hertz)) {
+                *sum += wet;
             }
         }
         dry

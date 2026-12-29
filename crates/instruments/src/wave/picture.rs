@@ -2,7 +2,7 @@
 //! table, so not on the audio thread.
 
 use super::{
-    filter::filter_response,
+    filter::Response,
     noise::Noise,
     osc::{Aim, Oscillator, Room, UNISON, Warp},
     step::STEP,
@@ -87,13 +87,13 @@ pub fn noise(color: usize, points: usize) -> Vec<f32> {
 }
 
 /// What the filter makes of a cycle that comes so many times in a second. The number of its
-/// points has to be a power of two. The other numbers are those of [`filter_response`].
-pub fn filtered(cycle: &[f32], kind: usize, cutoff: f64, resonance: f64, hertz: f64) -> Vec<f32> {
+/// points has to be a power of two.
+pub fn filtered(cycle: &[f32], filter: &Response, hertz: f64) -> Vec<f32> {
     let points = cycle.len();
     let mut wave: Vec<_> = cycle.iter().map(|x| [f64::from(*x), 0.]).collect();
     transform(&mut wave, -1.);
     for k in 0..=points / 2 {
-        let loud = filter_response(kind, cutoff, resonance, hertz * k as f64);
+        let loud = filter.at(hertz * k as f64);
         let gain = octaves(loud / (20. * std::f64::consts::LOG10_2)) / points as f64;
         wave[k] = wave[k].map(|x| x * gain);
         if k > 0 && k < points / 2 {

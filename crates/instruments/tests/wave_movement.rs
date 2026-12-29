@@ -3,7 +3,7 @@
 mod player;
 
 use moss_instruments::Instrument::WaveSynth;
-use moss_instruments::wave::{Points, filter_response, lfo_value};
+use moss_instruments::wave::{Points, lfo_value};
 use player::*;
 use std::ops::Range;
 
@@ -167,7 +167,7 @@ fn the_picture_is_the_filter() {
             let knobs = filter(kind, cutoff, resonance, &[]);
             let [mut loudest, mut softest] = [f64::MIN, f64::MAX];
             for (key, plain) in keys().zip(&plain) {
-                let picture = filter_response(kind, cutoff, resonance, hertz(key));
+                let picture = filter_of(kind, cutoff, resonance).at(hertz(key));
                 let heard = decibels(tone(&knobs, key) / plain);
                 (loudest, softest) = (loudest.max(heard), softest.min(heard));
                 // What is that soft lies in the noise of the numbers.
@@ -187,7 +187,7 @@ fn combs_ring_at_cutoff() {
     for (kind, peaks) in [(COMB, [1., 2., 3.]), (COMB_MINUS, [1., 3., 5.])] {
         for cutoff in [110., 440., 1760.] {
             let level = |cents: f64, times: f64| {
-                filter_response(kind, cutoff, 90., cutoff * times * (cents / 1200.).exp2())
+                filter_of(kind, cutoff, 90.).at(cutoff * times * (cents / 1200.).exp2())
             };
             for times in peaks {
                 let there = level(0., times);
@@ -289,9 +289,10 @@ fn key_track_follows_the_note() {
     for key in [36., 48., 72., 84.] {
         assert!(decibels(level(key, 100.) / middle).abs() < 0.1, "{key}");
         // Half of the way.
-        let half = filter_response(LOW_24, hertz(60.), 50., hertz(60. + (key - 60.) * 0.5));
+        let filter = filter_of(LOW_24, hertz(60.), 50.);
+        let half = filter.at(hertz(60. + (key - 60.) * 0.5));
         let there = decibels(level(key, 50.) / middle);
-        let there = there + filter_response(LOW_24, hertz(60.), 50., hertz(60.));
+        let there = there + filter.at(hertz(60.));
         assert!((there - half).abs() < 0.2, "{key}: {there} and {half}");
     }
     // C3 is where it stands still.
@@ -387,7 +388,7 @@ fn formants_follow_cutoff() {
         (1., 300.),
     ] {
         let cutoff = WaveSynth.parameter(4202).unwrap().from_unit(position);
-        let level = |hz| filter_response(FORMANT, cutoff, 80., hz);
+        let level = |hz| filter_of(FORMANT, cutoff, 80.).at(hz);
         let there =
             (100..1000).max_by(|a, b| level(f64::from(*a)).total_cmp(&level(f64::from(*b))));
         let there = f64::from(there.unwrap());

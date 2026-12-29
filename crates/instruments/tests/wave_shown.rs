@@ -4,7 +4,7 @@ mod player;
 
 use moss_audio_engine::NoteKind::On;
 use moss_instruments::Instrument;
-use moss_instruments::wave::{CATEGORIES, filter_response, filtered, lfo_value, table_picture};
+use moss_instruments::wave::{CATEGORIES, Response, filtered, lfo_value, table_picture};
 use moss_instruments::wave::{Part, SOURCES, Stage, TARGETS, View, Wave, cycle, pair};
 use moss_instruments::wave::{noise, table_sketch, unison};
 use player::*;
@@ -220,22 +220,29 @@ fn a_filtered_cycle_has_the_loudness_of_the_curve() {
         (8, 700., 80.),
         (10, 900., 60.),
     ] {
-        let after = partials(&filtered(&saw, kind, cutoff, resonance, 131.));
+        let filter = filter_of(kind, cutoff, resonance);
+        let after = partials(&filtered(&saw, &filter, 131.));
         for k in 1..40 {
-            let gain = 10_f64.powf(filter_response(kind, cutoff, resonance, 131. * k as f64) / 20.);
+            let gain = 10_f64.powf(filter.at(131. * k as f64) / 20.);
             assert!((after[k] - before[k] * gain).abs() < 1e-4, "{kind} {k}");
         }
     }
 }
 
-/// What a window draws for a note: how loud a tone comes out of the filter.
-fn drawn(knobs: &[(u16, f64)], view: &View, hertz: f64) -> f64 {
-    let kind = knobs.iter().find(|(id, _)| *id == 4201).unwrap().1;
+/// The filter as a window draws it for a note.
+fn drawn(knobs: &[(u16, f64)], view: &View) -> Response {
     let heard = |id: u16| {
         let knob = Instrument::WaveSynth.parameter(id).unwrap();
         knob.from_unit(view.moved[target(id)].into())
     };
-    filter_response(kind as usize, heard(4202), heard(4203), hertz)
+    Response {
+        kind: knobs.iter().find(|(id, _)| *id == 4201).unwrap().1 as usize,
+        cutoff: heard(4202),
+        resonance: heard(4203),
+        key_track: heard(4205),
+        mix: heard(4206),
+        up: view.up.into(),
+    }
 }
 
 /// How strong a tone is, in decibels.
@@ -282,7 +289,7 @@ fn the_curve_is_what_the_filter_does_to_the_note() {
         let first = 440. * ((f64::from(key) + 3. - 69.) / 12.).exp2();
         for hertz in [1., 3., 5., 7.].map(|k| k * first) {
             let heard = tone(&filtered, hertz) - tone(&plain, hertz);
-            let drawn = drawn(&knobs, &view, hertz);
+            let drawn = drawn(&knobs, &view).at(hertz);
             assert!(
                 (heard - drawn).abs() < 0.2,
                 "{kind} at {key}, Key Track {key_track}, Mix {mix}: {hertz:.0} Hz is heard at \

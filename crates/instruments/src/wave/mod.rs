@@ -19,7 +19,7 @@ mod transform;
 mod voice;
 
 pub use envelope::envelope_level;
-pub use filter::filter_response;
+pub use filter::Response;
 pub use lfo::{Points, lfo_value};
 pub(crate) use parameters::{KNOBS, parameter};
 pub use parameters::{Part, SOURCES, TARGETS, pair, pair_parameters, unpair};
@@ -51,7 +51,7 @@ use std::{
     time::Instant,
 };
 use step::{FRAMES, Ramp, STEP};
-use voice::{Sound, Start, Voice, scatter};
+use voice::{Sound, Start, Voice, above_c3, scatter};
 
 /// The knobs that choose a table.
 pub const TABLES: [u16; 2] = [4101, 4131];
@@ -479,7 +479,9 @@ impl Player {
             shown.end();
             return;
         }
-        let amp = self.voices.last().map(Voice::passing);
+        let newest = self.voices.last();
+        let amp = newest.map(Voice::passing);
+        let up = |voice: &Voice| above_c3(self.matrix.last(), &self.sound, voice.pitch);
         let ([second, third], lfos) = self.newest.passing(&self.sound);
         let voices = self.voices.iter().filter(|voice| !voice.is_replaced());
         let keys = voices.clone().map(|voice| 1_u128 << voice.mover.key);
@@ -487,6 +489,7 @@ impl Player {
             moved: self.matrix.places(),
             envelopes: [amp.unwrap_or(SILENT), second, third],
             lfos,
+            up: newest.map_or(0., up) as f32,
             voices: voices.count(),
             keys: keys.fold(0, |all, key| all | key),
         });

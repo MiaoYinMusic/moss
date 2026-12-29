@@ -6,7 +6,7 @@ use moss_audio_engine::{
     NoteKind::{self, *},
     Transport,
 };
-use moss_instruments::wave::{Part, SOURCES, TARGETS, pair};
+use moss_instruments::wave::{Part, Response, SOURCES, TARGETS, pair};
 use moss_instruments::{Controls, Instrument, create};
 use std::time::Instant;
 
@@ -58,6 +58,18 @@ pub fn both(from: &str, to: u16, is_on: bool) -> (u16, f64) {
 }
 pub fn via(from: &str, to: u16, other: &str) -> (u16, f64) {
     (id(from, to, Part::Via), 1. + source(other) as f64)
+}
+
+/// The filter alone, for a note on C3.
+pub fn filter_of(kind: usize, cutoff: f64, resonance: f64) -> Response {
+    Response {
+        kind,
+        cutoff,
+        resonance,
+        key_track: 0.,
+        mix: 100.,
+        up: 0.,
+    }
 }
 
 /// A Wave Synth in a song, on the audio thread.

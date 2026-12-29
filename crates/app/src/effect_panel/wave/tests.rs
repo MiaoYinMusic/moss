@@ -168,6 +168,7 @@ fn view(moved: &[(u16, f32)]) -> View {
         moved: places,
         envelopes: [passing; 3],
         lfos: [0.25; 4],
+        up: 0.,
         voices: 1,
         keys: 1 << 60,
     }
@@ -414,20 +415,41 @@ fn show(layer: &Entity<Panels>, values: &[(u16, f64)], cx: &mut VisualTestContex
 }
 
 #[gpui::test]
-fn the_bright_curve_has_the_mix_of_the_filter(cx: &mut TestAppContext) {
+fn the_bright_curve_has_key_track_and_mix(cx: &mut TestAppContext) {
     let (layer, cx) = setup(cx);
     let live = live(&layer, cx);
     let b = Rect::new(point(px(0.), px(0.)), size(px(560.), px(144.)));
-    let mut lowest = |mix: f64| {
+    let mut highest = |mix: f64| {
         let knobs = [(4200, 1.), (4201, 1.), (4202, 500.), (4206, mix)];
         show(&layer, &knobs, cx);
         let line = live.read_with(cx, |live, _| live.response(true, b));
-        f32::from(line.iter().map(|at| at.y).max().unwrap())
+        f32::from(line.last().unwrap().y)
     };
-    // The picture goes from 24 to -36 dB.
-    assert!(lowest(100.) > 140.);
-    assert!((lowest(50.) - 144. * 30. / 60.).abs() < 1.);
-    assert!((lowest(0.) - 144. * 24. / 60.).abs() < 0.1);
+    // The picture goes from 24 to -36 dB, and of the highest tone half is 6 dB less.
+    assert!(highest(100.) > 140.);
+    assert!((highest(50.) - 144. * 30. / 60.).abs() < 0.5);
+    assert!((highest(0.) - 144. * 24. / 60.).abs() < 0.1);
+    // A note an octave above C3 moves the bright curve, and the other stays.
+    let mut curves = |cutoff: f64, key_track: f64, up: f32| {
+        let knobs = [(4200, 1.), (4201, 1.), (4202, cutoff), (4205, key_track)];
+        show(&layer, &knobs, cx);
+        let places = knobs.map(|(id, value)| (id, parameter(id).to_unit(value) as f32));
+        let view = View {
+            up,
+            ..view(&places[2..])
+        };
+        hear(&layer, Some(view), cx);
+        live.read_with(cx, |live, _| {
+            let cutoff = live.filter_as(true).heard_cutoff();
+            ([false, true].map(|heard| live.response(heard, b)), cutoff)
+        })
+    };
+    let ([set, heard], cutoff) = curves(500., 100., 12.);
+    let ([still, higher], _) = curves(1000., 0., 12.);
+    let is_near =
+        |a: &[Pos], b: &[Pos]| (a.iter().zip(b)).all(|(a, b)| (a.y - b.y).abs() < px(0.1));
+    assert!(is_near(&heard, &higher) && is_near(&higher, &still) && !is_near(&set, &heard));
+    assert!((cutoff - 1000.).abs() < 1.);
 }
 
 /// Level is a square law, so at 50 % a sound has a quarter of its height.
