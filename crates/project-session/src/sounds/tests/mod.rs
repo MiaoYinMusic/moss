@@ -1234,6 +1234,46 @@ fn the_file_from_before_a_knob_change_is_not_printed_while_the_new_one_is_on_its
     );
 }
 
+/// A second bounce goes on without what is late, because somebody asks for the same again. In
+/// another alternative, it is another song.
+#[test]
+fn a_bounce_in_another_alternative_waits_again() {
+    let mut stage = Stage::new();
+    let other = ben(&mut stage);
+    let (track, slot, source) = stage.add_song("Keys", 1);
+    stage.rig.render_track(track).unwrap();
+    stage.until("the first file", |s| {
+        s.project().versions_of(source).count() == 1
+    });
+    (stage.rig)
+        .edit(|e| {
+            e.set_slot_state(slot, FileHash([77; 32]))?;
+            e.hand_over_slot(slot, other)
+        })
+        .unwrap();
+    let slow = stage.rig.new_alternative("Slow").unwrap();
+    stage.rig.open_alternative(ChangeId::MAIN).unwrap();
+    stage.online.insert(other);
+    stage.rig.plugins.uninstall(&instrument());
+    let bounce = |stage: &mut Stage| {
+        // Ben is there. The stage knows this, and the session does not.
+        stage.tick(&[]);
+        let source = BounceSource::Tracks(vec![track]);
+        let place = (stage.rig).bounce_in_place(source, Default::default());
+        stage.until("the bounce", |s| s.bounce_jobs().next().is_none());
+        let result = stage.rig.take_finished_job(place.unwrap()).unwrap();
+        result.map(|result| result.remarks.concat())
+    };
+    let is_refused = |result: Result<String, String>| {
+        let why = result.unwrap_err();
+        assert!(why.contains("on its way"), "{why}");
+    };
+    is_refused(bounce(&mut stage));
+    stage.rig.open_alternative(slow).unwrap();
+    is_refused(bounce(&mut stage));
+    assert!(bounce(&mut stage).is_ok(), "he asks for the same again");
+}
+
 #[test]
 fn it_says_in_which_alternative_the_owner_of_a_plugin_is() {
     let mut stage = Stage::new();
