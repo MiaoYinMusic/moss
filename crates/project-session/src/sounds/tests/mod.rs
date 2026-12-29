@@ -962,6 +962,72 @@ fn a_plugin_that_cannot_save_says_so_once() {
     assert!(jobs.iter().all(|job| job.kind != JobKind::Bouncing));
 }
 
+/// A VST3 effect on a voice, with its window open, and a track that can be its side chain.
+fn effect_with_a_key(stage: &mut Stage) -> (SlotId, TrackId) {
+    let [voice, key] = ["Voice", "Key"].map(|name| {
+        let track = stage
+            .rig
+            .edit(|e| e.add_track(TrackKind::Audio, name, None));
+        track.unwrap()
+    });
+    let slot = stage.rig.insert_plugin(voice, effect(), None).unwrap();
+    stage.until("it has started", |session| {
+        is_ready(session, slot) && state(session, slot).is_some()
+    });
+    stage.rig.open_plugin_window(slot).unwrap();
+    stage.tick(&[]);
+    (slot, key)
+}
+
+/// A VST3 has to start again for a side chain.
+#[test]
+fn a_new_side_chain_waits_until_a_knob_is_saved() {
+    let (host, mut stage) = moody();
+    let (slot, key) = effect_with_a_key(&mut stage);
+    host.fakes.running()[0].turn_knob(9);
+    stage.tick(&[]);
+    (stage.rig.edit(|e| e.set_side_chain(&[slot], Some(key)))).unwrap();
+    stage.until("another one is there", |session| {
+        host.fakes.loads.get() == 2 && is_ready(session, slot)
+    });
+    assert_eq!(host.fakes.running()[0].knob(), 9);
+}
+
+/// Somebody tries a knob and puts it back, and sets it to 9 later. A plug-in that says all
+/// the time that something has changed is saved only every ten seconds.
+fn turn_a_knob_to_nine(host: &MoodyHost, stage: &mut Stage, reports_all_the_time: bool) {
+    let plugin = host.fakes.running().remove(0);
+    plugin.turn_knob(5);
+    stage.tick(&[]);
+    plugin.turn_knob(0);
+    stage.rest(1_300);
+    host.mood.is_restless.set(reports_all_the_time);
+    plugin.turn_knob(9);
+    drop(plugin);
+    stage.rest(if reports_all_the_time { 3_000 } else { 300 });
+}
+
+/// The knob of the instance that has taken the place of the first one.
+fn knob_of_the_next_one(host: &MoodyHost, stage: &mut Stage, slot: SlotId) -> u8 {
+    stage.until("another one is there", |session| {
+        host.fakes.loads.get() == 2 && is_ready(session, slot)
+    });
+    host.fakes.running()[0].knob()
+}
+
+#[test]
+#[ignore = "fails until the repair"]
+fn a_new_side_chain_does_not_take_back_a_knob() {
+    let knobs = [false, true].map(|reports_all_the_time| {
+        let (host, mut stage) = moody();
+        let (slot, key) = effect_with_a_key(&mut stage);
+        turn_a_knob_to_nine(&host, &mut stage, reports_all_the_time);
+        (stage.rig.edit(|e| e.set_side_chain(&[slot], Some(key)))).unwrap();
+        knob_of_the_next_one(&host, &mut stage, slot)
+    });
+    assert_eq!(knobs, [9, 9]);
+}
+
 mod flex;
 mod tempo;
 
