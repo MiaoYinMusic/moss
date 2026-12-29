@@ -4,15 +4,19 @@
 mod player;
 
 use moss_audio_engine::{
-    AudioThreadGuard, NoteEvent,
+    AudioProcessor, AudioThreadGuard, Engine, NoteEvent as Event,
     NoteKind::{Control, On},
-    allocation_violations,
+    Plan, PlanNote, PlanTrack, Tail, TrackKey, Transport, allocation_violations,
+    render_offline_with,
 };
 use moss_instruments::{
     Instrument::WaveSynth,
+    create,
     wave::{Part, SOURCES, TARGETS, pair},
 };
+use moss_project_model::TICKS_PER_QUARTER as BEAT;
 use player::*;
+use std::time::{Duration, Instant};
 
 const DRIVE: u16 = 6000;
 const CHORUS: u16 = 6100;
@@ -61,7 +65,7 @@ fn between(a: &Sound, b: &Sound) -> f32 {
     frames.fold(0., |most, (a, b)| most.max((a - b).abs()))
 }
 
-fn join(mut a: Vec<NoteEvent>, b: &[NoteEvent]) -> Vec<NoteEvent> {
+fn join(mut a: Vec<Event>, b: &[Event]) -> Vec<Event> {
     a.extend(b);
     a.sort_by_key(|event| event.offset);
     a
@@ -191,6 +195,78 @@ fn each_start_sounds_alike() {
             ] {
                 let off = between(&sound(player), &first);
                 assert_eq!(off, 0., "{} {mode} {sync} {what}", name_of(target));
+            }
+        }
+    }
+}
+
+/// Some plug-ins want to hear the song play before the first note.
+struct Cold;
+
+impl AudioProcessor for Cold {
+    fn lead_in(&self) -> Duration {
+        Duration::from_millis(50)
+    }
+
+    fn process(&mut self, _: &Transport, _: &[Event], _: Instant, _: &mut [f32], _: &mut [f32]) {}
+}
+
+/// With the engine of Moss. The effects ring behind the last note, and the source moves on.
+#[test]
+fn a_bounce_sounds_as_it_is_played() {
+    let note = |(start, end, key)| PlanNote {
+        start,
+        end,
+        key,
+        velocity: 1.,
+    };
+    let notes = [(0, BEAT / 2, 45), (BEAT, BEAT * 3 / 2, 57)].map(note);
+    let track = |key, notes: &[PlanNote]| PlanTrack {
+        key,
+        is_instrument: true,
+        notes: PlanNote::sorted(notes.iter().copied()),
+        ..Default::default()
+    };
+    let plan = Plan {
+        tracks: vec![track(1, &notes), track(2, &[])],
+        ..Default::default()
+    };
+    for (mode, sync) in [(FREE, 0.), (FREE, 1.), (1., 0.)] {
+        for target in [6103, 6203, 6204, 6304, DELAY_MIX, 6403, 6408, 6502, 6606] {
+            let lfo = [(4401, 3.3), (4402, sync), (4404, mode)];
+            let route = route("LFO 1", target, 60.);
+            // They all ring for longer than the song.
+            let echo = [(DELAY, 1.), (6302, 0.), (6305, 60.)];
+            let knobs = [&echo[..], &around(target), &lfo, &[route]].concat();
+            let processors = |has_cold: bool| {
+                let (synth, _) = create(WaveSynth, RATE, &knobs, vec![]);
+                let mut all: Vec<(TrackKey, usize, Box<dyn AudioProcessor>)> = vec![(1, 0, synth)];
+                if has_cold {
+                    all.push((2, 0, Box::new(Cold)));
+                }
+                all
+            };
+            let mut engine = Engine::offline(plan.clone(), RATE);
+            for (track, slot, processor) in processors(false) {
+                engine.set_processor(track, slot, Some(processor));
+            }
+            engine.advance(Duration::from_millis(105));
+            engine.play();
+            let live = engine.advance(Duration::from_secs(3));
+            let tail = Tail::Playing { may_return: false };
+            for (tail, has_cold) in [(tail, false), (Tail::Stopped, false), (Tail::Stopped, true)] {
+                let processors = processors(has_cold);
+                let file =
+                    render_offline_with(&plan, processors, 0..2 * BEAT, tail, RATE, |_| true)
+                        .samples;
+                assert!(file.len() > 2 * 72000);
+                let same = file.iter().zip(&live).take_while(|(a, b)| a == b).count();
+                assert!(
+                    same >= live.len().min(file.len()),
+                    "{} {mode} {sync} {tail:?} {has_cold}: until frame {}",
+                    name_of(target),
+                    same / 2
+                );
             }
         }
     }
