@@ -31,7 +31,7 @@ struct Kept {
 pub(in crate::effect_panel) struct Live {
     /// As set, or as a curve of the song has it.
     values: BTreeMap<u16, f64>,
-    open: Open,
+    pub(super) open: Open,
     pub(super) modulations: Vec<Modulation>,
     /// What a note does now. `None` while nothing sounds.
     pub(super) view: Option<View>,
@@ -223,6 +223,10 @@ impl Live {
             pitch: 0.,
         };
         cycle(wave, 0, 0., wave, POINTS)
+    }
+
+    pub(super) fn modulation(&self, source: usize, target: usize) -> Option<Modulation> {
+        modulation::find(&self.modulations, source, target)
     }
 
     /// The colour of what moves a knob most.

@@ -2,7 +2,10 @@
 
 use super::automation::has_wave_synth;
 use super::*;
+use crate::menus::Popup;
 use crate::widgets::parameters::value_of;
+use moss_project_model::Automated;
+use moss_project_session::wave_synth::{Modulation, modulations, unassign};
 use moss_project_session::{Instrument, wave_synth};
 
 /// What the last picture of the window says to a screen reader.
@@ -230,6 +233,169 @@ fn escape_closes_the_part_and_then_the_window(cx: &mut TestAppContext) {
     r.press("escape", false);
     r.tick();
     assert!(r.is_shown(panel));
+}
+
+/// The number of a target in `TARGETS`.
+fn target(id: u16) -> usize {
+    let mut targets = wave_synth::TARGETS.iter();
+    targets.position(|target| *target == id).unwrap()
+}
+
+/// Moves the pointer over several frames, as a hand does.
+fn pull(r: &mut Rig, from: Point<Pixels>, to: Point<Pixels>) {
+    for n in 1..=4 {
+        let at = from + (to - from) * (n as f32 / 4.);
+        r.cx.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
+        r.tick();
+    }
+}
+
+#[gpui::test]
+fn a_drag_assigns_and_cmd_z_takes_it_off(cx: &mut TestAppContext) {
+    if !has_wave_synth("wave_synth::a_drag_assigns_and_cmd_z_takes_it_off", &["en"]) {
+        return;
+    }
+    let (mut r, slot) = opened(cx);
+    let all = |r: &mut Rig| r.project(|p| modulations(p, slot));
+    r.click_and_draw("wave-Osc-A");
+    let [grip, knob] = ["grip-3", "knob-4102"].map(|it| r.center(it));
+    r.cx.simulate_mouse_down(grip, MouseButton::Left, Modifiers::none());
+    pull(&mut r, grip, knob);
+    // Nothing is in the song before the hand lets go.
+    assert_eq!(all(&mut r), []);
+    pull(&mut r, knob, knob - point(px(0.), px(15.)));
+    r.cx.simulate_mouse_up(knob, MouseButton::Left, Modifiers::none());
+    r.tick();
+    let lfo = Modulation {
+        source: 3,
+        target: target(4102),
+        amount: 40.,
+        both: true,
+        via: None,
+    };
+    assert_eq!(all(&mut r), [lfo]);
+    assert!(said(&mut r).contains("Modulate with LFO 1"));
+    r.press("cmd-z", false);
+    r.tick();
+    assert_eq!(all(&mut r), []);
+}
+
+#[gpui::test]
+fn another_person_removes_it_while_i_drag(cx: &mut TestAppContext) {
+    if !has_wave_synth(
+        "wave_synth::another_person_removes_it_while_i_drag",
+        &["en"],
+    ) {
+        return;
+    }
+    let (mut r, slot) = opened(cx);
+    let pair = (1, target(4102));
+    let assign = |r: &mut Rig| {
+        r.document.update(r.cx, |w, cx| {
+            let assign = |e: &mut _| wave_synth::assign(e, slot, pair, 50., None, None);
+            w.edit(cx, assign).unwrap();
+        });
+        r.tick();
+    };
+    let amount = Automated::Knob(
+        slot,
+        wave_synth::pair(pair.0, pair.1, wave_synth::Part::Amount),
+    );
+    assign(&mut r);
+    r.click_and_draw("wave-Osc-A");
+    // On the arc, which goes from two thirds of the way to its end.
+    let knob = r.center("knob-4102");
+    let ring = r.shell(|s| s.effects.panels.clone());
+    let at = ring.read_with(r.cx, |panels, cx| panels.on_arc(slot.raw(), pair, cx));
+    assert!((at - knob).magnitude() > 20.);
+    let amounts = |r: &mut Rig| {
+        r.project(|p| modulations(p, slot))
+            .iter()
+            .map(|m| m.amount)
+            .collect::<Vec<_>>()
+    };
+    let is_held = |r: &mut Rig| (r.document).read_with(r.cx, |w, _| w.session().is_held(amount));
+
+    // Alone, it turns the amount: over the whole range within 160 points.
+    r.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    pull(&mut r, at, at - point(px(0.), px(16.)));
+    assert!(is_held(&mut r));
+    assert_eq!(amounts(&mut r), [50.]);
+    r.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    r.tick();
+    let now = amounts(&mut r)[0];
+    assert!((now - 70.).abs() < 0.01, "{now}");
+
+    let at = ring.read_with(r.cx, |panels, cx| panels.on_arc(slot.raw(), pair, cx));
+    r.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    pull(&mut r, at, at + point(px(0.), px(8.)));
+    assert!(is_held(&mut r));
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| unassign(e, slot, pair)).unwrap();
+    });
+    r.tick();
+    assert!(!is_held(&mut r));
+    pull(&mut r, at, at + point(px(0.), px(20.)));
+    r.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    r.tick();
+    assert!(amounts(&mut r).is_empty());
+}
+
+#[gpui::test]
+fn the_menu_does_the_same_without_a_drag(cx: &mut TestAppContext) {
+    if !has_wave_synth("wave_synth::the_menu_does_the_same_without_a_drag", &["en"]) {
+        return;
+    }
+    let (mut r, slot) = opened(cx);
+    let all = |r: &mut Rig| r.project(|p| modulations(p, slot));
+    let knob = Popup::Knob(Automated::Knob(slot, 4202));
+    let modulate = Popup::Modulate {
+        slot,
+        target: target(4202),
+    };
+    r.click_and_draw("wave-Filter");
+    let at = r.center("knob-4202");
+    r.right_click(at);
+    r.frames();
+    assert_eq!(r.shell(|s| s.open_popup), Some(knob));
+    r.click_and_draw("Modulate With");
+    assert_eq!(r.shell(|s| s.open_popup), Some(modulate));
+    r.click_and_draw("Env 2");
+    let first = Modulation {
+        source: 1,
+        target: target(4202),
+        amount: 25.,
+        both: false,
+        via: None,
+    };
+    assert_eq!(all(&mut r), [first]);
+    let labels = [
+        "Env 2   +25 %",
+        "Both Directions",
+        "Via",
+        "Remove",
+        "Modulate With",
+        "Show Automation",
+    ];
+    assert_eq!(r.labels(knob), labels);
+    r.choose(knob, "Both Directions");
+    r.choose(knob, "Via");
+    r.frames();
+    r.click_and_draw("Velocity");
+    let turned_up = Modulation {
+        both: true,
+        via: Some(11),
+        ..first
+    };
+    assert_eq!(all(&mut r), [turned_up]);
+    assert_eq!(r.labels(knob)[2], "Via: Velocity");
+    r.choose(knob, "Remove");
+    assert_eq!(all(&mut r), []);
+    r.press("cmd-z", false);
+    assert_eq!(all(&mut r), [turned_up]);
+    // No source can move a macro.
+    let of_macro = Popup::Knob(Automated::Knob(slot, 4010));
+    assert_eq!(r.labels(of_macro), ["Show Automation"]);
 }
 
 #[test]

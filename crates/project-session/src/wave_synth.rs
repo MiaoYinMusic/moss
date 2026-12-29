@@ -164,6 +164,11 @@ pub fn unassign(
     })
 }
 
+/// Whether a source usually moves a knob around where it is, and not away from it.
+pub fn is_centred(source: usize) -> bool {
+    parameter(pair(source, 0, Part::BothDirections)).is_some_and(|knob| knob.default != 0.0)
+}
+
 const NO_PAIR: EditError = EditError::OutOfRange("choose a source and a target of the Wave Synth");
 
 fn pair_name(slot: &Slot, source: usize, target: usize) -> Result<String, EditError> {

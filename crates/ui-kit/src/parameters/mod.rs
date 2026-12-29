@@ -5,12 +5,16 @@ use gpui::{
     MouseMoveEvent, Pixels, Point, Window, canvas, div, prelude::*, px,
 };
 use moss_sound_kit::{Kind, Parameter};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 type Pos = Point<Pixels>;
 type Values = BTreeMap<u16, f64>;
 type ChoicePosition = fn(u16, f32) -> (f32, f32);
 type Changes = Vec<(u16, f64)>;
+/// Where the rings and the fields of numbers were drawn last, for somebody who draws on them.
+pub type Places = Rc<RefCell<BTreeMap<u16, gpui::Bounds<Pixels>>>>;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
@@ -64,6 +68,7 @@ pub struct Parameters {
     watching: bool,
     choice_position: Option<ChoicePosition>,
     own_lists: &'static [u16],
+    places: Option<Places>,
     view: gpui::WeakEntity<Self>,
 }
 
@@ -150,6 +155,7 @@ impl Parameters {
             watching: false,
             choice_position,
             own_lists: &[],
+            places: None,
             view: cx.weak_entity(),
         }
     }
@@ -273,6 +279,17 @@ impl Parameters {
         })
     }
 
+    /// What a hand turns.
+    pub fn in_hand(&self) -> Option<u16> {
+        self.drag.as_ref().map(|drag| drag.id)
+    }
+
+    /// Somebody else has taken away what a hand turns. Nothing more comes of it.
+    pub fn let_go(&mut self, cx: &mut Context<Self>) {
+        self.drag = None;
+        cx.notify();
+    }
+
     fn release(&mut self, cx: &mut Context<Self>) {
         let Some(d) = &self.drag else { return };
         if d.key.is_none() && d.turns.is_empty() && self.parameter(d.id).items().is_some() {
@@ -297,6 +314,24 @@ impl Parameters {
     /// [`Self::choose`].
     pub fn set_own_lists(&mut self, ids: &'static [u16]) {
         self.own_lists = ids;
+    }
+
+    /// From now on each knob says where it is, and has room around its ring. The owner takes out
+    /// those that are not drawn any more.
+    pub fn say_places(&mut self) -> Places {
+        self.places.get_or_insert_default().clone()
+    }
+
+    /// Lies on something that turns this knob, and says where that is.
+    pub fn place(&self, id: u16) -> Option<gpui::Canvas<()>> {
+        let places = self.places.clone()?;
+        let note = canvas(
+            |_, _, _| (),
+            move |b, (), _, _| {
+                places.borrow_mut().insert(id, b);
+            },
+        );
+        Some(note.absolute().inset_0())
     }
 
     /// Panics for an unknown parameter ID.

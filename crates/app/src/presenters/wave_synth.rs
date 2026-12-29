@@ -2,7 +2,9 @@
 
 use moss_project_model::Slot;
 use moss_project_session::Instrument;
-use moss_project_session::wave_synth::{Part, SOURCES, TARGETS, called, is_effect_inside, unpair};
+use moss_project_session::wave_synth::{
+    Part, SOURCES, TARGETS, called, is_effect_inside, pair, unpair,
+};
 use moss_ui_kit::{parameters, t, words};
 
 /// Such as "Filter Cutoff" or "LFO 1 to Filter Cutoff". `None` for what no Wave Synth has. A
@@ -17,16 +19,9 @@ pub fn knob_name(slot: &Slot, id: u16) -> Option<String> {
             Some(given.into())
         };
     };
-    let own = SOURCES[source];
-    let given = called(slot, own);
-    let source = if given == own {
-        words::text("", own)
-    } else {
-        given
-    };
     let name = t!(
         "{source} to {target}",
-        source,
+        source = source_name(slot, source),
         target = knob_title(TARGETS[target])?
     );
     Some(match part {
@@ -34,6 +29,29 @@ pub fn knob_name(slot: &Slot, id: u16) -> Option<String> {
         Part::BothDirections => t!("{name} Both Directions", name),
         Part::Via => t!("{name} Via", name),
     })
+}
+
+/// How far a source moves a knob when somebody brings them together, in percent.
+pub const FIRST_AMOUNT: f64 = 25.0;
+
+/// Such as “LFO 1”, or the name that somebody gave a macro.
+pub fn source_name(slot: &Slot, source: usize) -> String {
+    let own = SOURCES[source];
+    match called(slot, own) {
+        given if given == own => words::text("", own).into(),
+        given => given.into(),
+    }
+}
+
+/// How far a source moves a knob, such as “+25 %”.
+pub fn amount_text(amount: f64) -> String {
+    let knob = Instrument::WaveSynth.parameter(pair(0, 0, Part::Amount));
+    let text = knob.map_or_else(String::new, |knob| knob.text(amount));
+    if amount > 0. {
+        format!("+{text}")
+    } else {
+        text
+    }
 }
 
 /// With its group, such as “Filter Cutoff”.

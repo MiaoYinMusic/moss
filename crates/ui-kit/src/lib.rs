@@ -673,7 +673,8 @@ fn follow_pointer(
     });
 }
 
-fn follow_drag(
+/// The same with the whole event, such as its modifiers. Call it while something is painted.
+pub fn follow_drag(
     window: &mut Window,
     on_change: impl Fn(Option<&MouseMoveEvent>, &mut Window, &mut App) + 'static,
 ) {

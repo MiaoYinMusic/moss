@@ -8,7 +8,9 @@ mod filter;
 mod lfo;
 mod macros;
 mod menus;
+mod modulation;
 mod oscillator;
+mod rings;
 mod sources;
 mod stage;
 #[cfg(test)]
@@ -24,8 +26,10 @@ use crate::widgets::words::{self, Text};
 pub(crate) use bench::measure;
 use gpui::{FontWeight, Stateful};
 pub(super) use menus::{TABLES, WaveMenu};
+pub(super) use modulation::{amounts, amounts_of};
 use moss_effects::{Kind, Unit};
 use moss_project_session::wave_synth::{Modulation, SOURCES, TARGETS, View};
+pub(super) use rings::Rings;
 pub(super) use stage::Live;
 use widgets::parameters::{Movement, button, name_of, value_of};
 
@@ -142,6 +146,11 @@ impl Open {
 
     fn is_part(self) -> bool {
         !matches!(self.page, Page::Sound | Page::Effects | Page::Matrix)
+    }
+
+    /// Whether the tiles of the envelopes and LFOs are on this page.
+    fn has_modulators(self) -> bool {
+        self.page == Page::Sound || self.is_part()
     }
 
     /// The tile of an envelope or LFO.
@@ -364,13 +373,15 @@ impl Panel {
 
     /// Opens a page. What somebody was turning on the last one is done.
     fn go(&mut self, open: Open, cx: &mut Context<Self>) {
-        let ids = (self.data.effect.parameters().iter()).map(|p| p.id);
-        let ids: Vec<_> = ids.collect();
-        let edit = self
-            .parameters
-            .update(cx, |p, cx| p.finish_hidden(&ids, cx));
+        let ids = |all: &[Parameter]| all.iter().map(|p| p.id).collect::<Vec<_>>();
+        let knobs = ids(self.data.effect.parameters());
+        let edit = (self.parameters).update(cx, |p, cx| p.finish_hidden(&knobs, cx));
         if let Some(edit) = edit {
             cx.emit(self.event(edit, cx));
+        }
+        if let Some(pairs) = self.amounts.clone() {
+            let edit = pairs.update(cx, |p, cx| p.finish_hidden(&ids(amounts()), cx));
+            edit.into_iter().for_each(|edit| self.turned(&edit, cx));
         }
         self.wave = open;
         self.menu = None;
@@ -428,7 +439,17 @@ impl Panel {
     ) -> Stateful<Div> {
         // The driver takes an ID without spaces only.
         let id = format!("wave-{}", name.replace(" + ", "-").replace(' ', "-"));
-        named(element, id, text).on_mouse_down(
+        let marks = self
+            .rings
+            .as_ref()
+            .map(|rings| rings.read(cx).marks.clone());
+        let door = marks.map(|marks| {
+            let note = move |b: Rect, (), _: &mut Window, _: &mut App| {
+                marks.doors.borrow_mut().push((b, open));
+            };
+            canvas(|_, _, _| (), note).absolute().inset_0()
+        });
+        named(element.children(door), id, text).on_mouse_down(
             MouseButton::Left,
             cx.listener(move |p, _, _, cx| p.go(open, cx)),
         )
@@ -489,6 +510,7 @@ impl Panel {
             ),
         );
         let thumb = area(94. * unit - 1., 5., 12., 12.);
+        let slider = slider.child(area(5., 9., 94., 6.).children(params.place(id)));
         let pull = Pull::new(format!("knob-{id}"), Some((id, 94.)), None);
         let slider = params.handle(slider.child(thumb.rounded_full().bg(theme::text())), pull);
         let value = match params.editor(id) {
@@ -590,10 +612,11 @@ impl Panel {
         );
         let last = card(LAST, t!("Modulation"))
             .child(
-                area(14., 11., 300., 16.)
+                area(14., 11., 90., 16.)
                     .text_color(theme::text_dim())
                     .child(t!("Modulation")),
             )
+            .child(self.other_sources(cx))
             .child(area(950., 7., 80., 24.).child({
                 let text = t!("Matrix");
                 let face =

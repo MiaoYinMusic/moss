@@ -8,6 +8,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+mod modulation;
+mod rings;
+
 const SLOT: u128 = 7;
 
 fn data() -> PanelData {
@@ -25,9 +28,16 @@ fn data() -> PanelData {
 }
 
 fn setup(cx: &mut TestAppContext) -> (Entity<Panels>, &mut VisualTestContext) {
+    setup_with(data(), cx)
+}
+
+fn setup_with(
+    data: PanelData,
+    cx: &mut TestAppContext,
+) -> (Entity<Panels>, &mut VisualTestContext) {
     let (view, cx) = cx.add_window_view(|_, cx| {
         let mut layer = Panels::default();
-        layer.open(data(), cx);
+        layer.open(data, cx);
         layer
     });
     cx.simulate_resize(WINDOW);

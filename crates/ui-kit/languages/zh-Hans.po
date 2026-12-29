@@ -603,6 +603,9 @@ msgstr "蓝色"
 msgid "Border"
 msgstr "边界"
 
+msgid "Both Directions"
+msgstr "双向"
+
 msgid "Bounce"
 msgstr "并轨"
 
@@ -3321,6 +3324,12 @@ msgstr "模式"
 msgctxt "music"
 msgid "Mode"
 msgstr "调式"
+
+msgid "Modulate With"
+msgstr "调制源"
+
+msgid "Modulate with {source}"
+msgstr "用“{source}”调制"
 
 msgid "Modulation"
 msgstr "调制"
@@ -7375,6 +7384,12 @@ msgstr "版本"
 
 msgid "Version {number}"
 msgstr "版本 {number}"
+
+msgid "Via"
+msgstr "经由"
+
+msgid "Via: {name}"
+msgstr "经由：{name}"
 
 msgid "Vibrato  {percent}%"
 msgstr "颤音  {percent}%"

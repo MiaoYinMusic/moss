@@ -358,7 +358,7 @@ impl Panel {
             .child(icon(Icon::TriangleDown, 12., theme::text_dim()));
         let drawings = named(drawings, "lfo-drawings".into(), t!("Drawings")).on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |p, _, _, cx| p.open_menu(first, cx)),
+            cx.listener(move |p, _, _, cx| p.open_menu(menus::Of::Drawing(first), None, cx)),
         );
         let ids = [first, speed, first + 2, first + 4, first + 5];
         vec![

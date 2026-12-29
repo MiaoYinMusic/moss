@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use gpui::{App, AppContext, Entity};
 use moss_project_model::{Automated, SAMPLE_RATE, SlotId};
-use moss_project_session::wave_synth::{LFO_POINTS, draw_lfo, modulations};
+use moss_project_session::wave_synth::{LFO_POINTS, assign, draw_lfo, modulations, unassign};
 use moss_project_session::{Changed, Session, SessionError};
 
 use crate::effect_panel::{Face, PanelData, PanelEvent, Panels, WaveView, ZoneView};
@@ -143,6 +143,21 @@ impl Effects {
                         .edit(|e| draw_lfo(e, slot, *lfo, points))
                         .map(drop)?)
                 }
+                PanelEvent::Assign { slot, modulation } => {
+                    let slot = SlotId::from_raw(*slot);
+                    let m = *modulation;
+                    let pair = (m.source, m.target);
+                    let assign = |e: &mut _| assign(e, slot, pair, m.amount, Some(m.both), m.via);
+                    Ok(session.edit(assign).map(drop)?)
+                }
+                PanelEvent::Unassign { slot, pair } => {
+                    let slot = SlotId::from_raw(*slot);
+                    Ok(session.edit(|e| unassign(e, slot, *pair)).map(drop)?)
+                }
+                PanelEvent::LetGo { slot, knob } => {
+                    session.cancel_hold(Automated::Knob(SlotId::from_raw(*slot), *knob));
+                    Ok(())
+                }
                 PanelEvent::Bypass { slot, bypassed } => {
                     session.bypass_plugin(SlotId::from_raw(*slot), *bypassed)
                 }
@@ -195,7 +210,12 @@ fn panel(session: &Session, slot: SlotId) -> Option<PanelData> {
     let ids = parameters(session, slot)
         .iter()
         .map(|parameter| parameter.id);
-    let automated: BTreeSet<_> = ids.filter(has_curve).collect();
+    let mut automated: BTreeSet<_> = ids.filter(has_curve).collect();
+    // Also those of pairs.
+    automated.extend(project.automated_knobs(slot).filter_map(|of| match of {
+        Automated::Knob(_, id) => Some(id),
+        _ => None,
+    }));
     Some(PanelData {
         slot: slot.raw(),
         effect,

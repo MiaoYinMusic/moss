@@ -150,6 +150,21 @@ pub enum PanelEvent {
         lfo: usize,
         points: Vec<moss_project_session::wave_synth::LfoPoint>,
     },
+    /// Lets a source of a Wave Synth move a knob, or gives the pair other values.
+    Assign {
+        slot: u128,
+        modulation: moss_project_session::wave_synth::Modulation,
+    },
+    /// Takes the source off the target. Both as in `Modulation`.
+    Unassign {
+        slot: u128,
+        pair: (usize, usize),
+    },
+    /// What a hand was turning is gone.
+    LetGo {
+        slot: u128,
+        knob: u16,
+    },
     Bypass {
         slot: u128,
         bypassed: bool,
@@ -276,6 +291,11 @@ impl Panels {
             }) {
                 cx.emit(event);
             }
+            let amounts = view.panel.read(cx).amounts.clone();
+            let edit = amounts.and_then(|p| p.update(cx, |p, _| p.finish()));
+            if let Some(edit) = edit {
+                cx.emit(PanelEvent::edit(slot, edit));
+            }
             cx.notify();
         }
     }
@@ -317,15 +337,18 @@ impl Panels {
         })
     }
 
-    /// Closes the open part of a Wave Synth, and then its window. Returns false if the last press
-    /// was somewhere else.
+    /// Puts back what a hand has taken from a Wave Synth, or closes its open part, or its window.
+    /// Returns false if the last press was somewhere else.
     pub fn escape(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(front) = self.in_hand.and_then(|slot| self.get(slot)) else {
             return false;
         };
         let (slot, panel) = (front.slot, front.panel.clone());
-        if panel.read(cx).live.is_none() {
+        let Some(rings) = panel.read(cx).rings.clone() else {
             return false;
+        };
+        if rings.update(cx, |rings, cx| rings.put_back(cx)) {
+            return true;
         }
         if !panel.update(cx, |p, cx| p.close_part(cx)) {
             self.close(slot, cx);
@@ -348,6 +371,13 @@ impl Panels {
                 p.parameters.update(cx, |p, cx| p.close_menu(cx));
             });
         }
+    }
+
+    /// A place on the arc that shows how far a source moves a target of a Wave Synth.
+    #[cfg(test)]
+    pub fn on_arc(&self, slot: u128, pair: (usize, usize), cx: &App) -> Pos {
+        let panel = self.get(slot).unwrap().panel.read(cx);
+        panel.rings.as_ref().unwrap().read(cx).on_arc(pair)
     }
 
     /// In stacking order, with the front panel last.
@@ -543,12 +573,13 @@ impl Render for Panels {
             });
             // Keep live displays in a sibling cache unless they must scroll with the controls.
             let full = StyleRefinement::default().size_full();
+            let has_room = extent.height <= room(window);
+            let panel = f.panel.read(cx);
             layer = layer.child(
                 frame
-                    .when(extent.height <= room(window), |d| {
-                        d.child(f.panel.read(cx).displays())
-                    })
-                    .child(f.panel.clone().cached(full)),
+                    .when(has_room, |d| d.child(panel.displays()))
+                    .child(f.panel.clone().cached(full))
+                    .children(panel.above().filter(|_| has_room)),
             );
         }
         if let Some((slot, offset)) = self.moving {
@@ -587,6 +618,9 @@ struct Panel {
     selection: Selection,
     wave: wave::Open,
     live: Option<Entity<wave::Live>>,
+    rings: Option<Entity<wave::Rings>>,
+    /// How far each source moves each knob.
+    amounts: Option<Entity<Parameters>>,
     menu: Option<wave::WaveMenu>,
     /// Why the last press did nothing.
     refused: Option<&'static str>,
@@ -628,13 +662,10 @@ impl Panel {
                 cx,
             );
             data.sync_parameters(&mut p);
-            if data.effect == Face::Instrument(Instrument::WaveSynth) {
-                p.set_own_lists(wave::TABLES);
-            }
             p
         });
         cx.subscribe(&parameters, |p, _, list: &OwnList, cx| {
-            p.open_menu(list.0, cx)
+            p.open_tables(list.0, cx)
         })
         .detach();
         cx.subscribe(&parameters, |this, _, edit: &Edit, cx| {
@@ -653,12 +684,34 @@ impl Panel {
             (data.effect == Face::Fx(Effect::Eq)).then(|| cx.new(|_| Spectrum::default()));
         let live = (data.effect == Face::Instrument(Instrument::WaveSynth))
             .then(|| cx.new(|cx| wave::Live::new(parameters.read(cx).values(), wave, &data.wave)));
+        let rings = live.clone().map(|live| {
+            let places = parameters.update(cx, |p, _| {
+                p.set_own_lists(wave::TABLES);
+                p.say_places()
+            });
+            cx.observe_self(|p, cx| p.follow_rings(cx)).detach();
+            let rings = cx.new(|cx| wave::Rings::new(live, places, cx));
+            cx.subscribe(&rings, |p, _, carried, cx| p.carried(carried, cx))
+                .detach();
+            rings
+        });
+        let amounts = rings.is_some().then(|| {
+            let amounts = cx.new(|cx| {
+                let mut p = Parameters::new(wave::amounts(), None, cx);
+                p.sync(&wave::amounts_of(&data.wave), &data.automated);
+                p
+            });
+            cx.subscribe(&amounts, |p, _, edit: &Edit, cx| p.turned(edit, cx))
+                .detach();
+            cx.observe(&amounts, |_, _, cx| cx.notify()).detach();
+            amounts
+        });
         let rate = 48000.;
         let mut curves = eq::Curves::default();
         if spectrum.is_some() {
             curves.update(parameters.read(cx).values(), rate);
         }
-        Self {
+        let panel = Self {
             data,
             preview: None,
             rate,
@@ -669,9 +722,13 @@ impl Panel {
             selection: Selection::default(),
             wave,
             live,
+            rings,
+            amounts,
             menu: None,
             refused: None,
-        }
+        };
+        panel.follow_rings(cx);
+        panel
     }
 
     fn event(&self, edit: Edit, cx: &App) -> PanelEvent {
@@ -717,11 +774,19 @@ impl Panel {
             })
     }
 
+    /// What lies above the controls.
+    fn above(&self) -> Option<Div> {
+        let rings = self.rings.clone()?;
+        let full = StyleRefinement::default().size_full();
+        Some(div().absolute().inset_0().child(rings.cached(full)))
+    }
+
     fn value(&self, id: u16, cx: &App) -> f64 {
         self.parameters.read(cx).value(id)
     }
 
     fn sync(&mut self, mut data: PanelData, cx: &mut Context<Self>) {
+        self.sync_amounts(&mut data, cx);
         let changed = self.parameters.update(cx, |p, _| data.sync_parameters(p));
         if self.data != data || changed {
             self.sync_zones(&data.zones);

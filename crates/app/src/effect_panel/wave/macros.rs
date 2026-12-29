@@ -59,6 +59,9 @@ impl Panel {
                                 cx.notify();
                             }),
                         );
+                // Beside the name, which stays in the middle.
+                let grip = area(-8., 4., 7., 12.).child(self.own_grip(7 + n, cx));
+                let title = div().relative().child(title).child(grip);
                 div().flex().justify_center().child(title)
             }
         };
@@ -116,10 +119,25 @@ impl Panel {
         }
     }
 
-    fn source_name(&self, source: usize) -> String {
+    pub(super) fn source_name(&self, source: usize) -> String {
         let is_it = |n: &usize| SOURCES[source] == parameter(4010 + *n as u16).name;
         let of_macro = (0..4).find(is_it).map(|n| self.macro_name(n));
         of_macro.unwrap_or_else(|| words::text("", SOURCES[source]).into())
+    }
+
+    /// What lies above the controls follows them.
+    pub(in crate::effect_panel) fn follow_rings(&self, cx: &mut Context<Self>) {
+        let Some(rings) = &self.rings else { return };
+        let names = (0..SOURCES.len()).map(|source| self.source_name(source));
+        let names = names.collect();
+        let amounts = self.amounts.as_ref();
+        let turned = amounts.and_then(|amounts| amounts.read(cx).in_hand());
+        // The Matrix shows each amount.
+        let turned = turned.filter(|_| self.wave.page != Page::Matrix);
+        rings.update(cx, |rings, cx| {
+            (rings.names, rings.turned) = (names, turned);
+            cx.notify();
+        });
     }
 
     /// What a macro moves, such as “Filter Cutoff and 2 more”.

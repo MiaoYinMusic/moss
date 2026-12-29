@@ -123,6 +123,9 @@ impl Panel {
 
 impl Render for Panel {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(rings) = &self.rings {
+            rings.read(cx).forget();
+        }
         let body = if self.data.effect == Face::Fx(Effect::Eq) {
             self.eq(cx)
         } else {
@@ -136,6 +139,9 @@ impl Render for Panel {
             .read(cx)
             .panel(body, extent)
             .children(preview.map(|v| v.wave(self.data.zones.is_empty())));
+        if let Some(amounts) = &self.amounts {
+            body = amounts.read(cx).panel(body, extent);
+        }
         if height > room(w) {
             let content = div().relative().w_full().h(height - px(TITLE)).child(
                 div()
@@ -144,7 +150,8 @@ impl Render for Panel {
                     .w_full()
                     .h(height)
                     .child(self.displays())
-                    .child(body),
+                    .child(body)
+                    .children(self.above()),
             );
             body = div().absolute().inset_0().top(px(TITLE)).child(
                 div()
@@ -160,6 +167,13 @@ impl Render for Panel {
             .text_size(px(12.))
             .text_color(theme::text())
             .line_height(px(16.))
+            .when(self.amounts.is_some(), |d| {
+                d.capture_any_mouse_down(cx.listener(|p, e, w, cx| {
+                    if p.press_arc(e, w, cx) {
+                        cx.stop_propagation();
+                    }
+                }))
+            })
             .child(self.title(cx))
             .child(body)
             .children(self.preset_menu(cx))

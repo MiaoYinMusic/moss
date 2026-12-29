@@ -47,7 +47,9 @@ impl Panel {
                         .child(
                             div()
                                 .flex()
+                                .items_center()
                                 .gap(px(5.))
+                                .child(self.own_grip(source, cx))
                                 .child(heading(text))
                                 .children(amp(source)),
                         )
@@ -68,6 +70,7 @@ impl Panel {
     ) -> Stateful<Div> {
         let params = self.parameters.read(cx);
         let title = area(12., 10., 200., 24.).flex().items_center().gap(px(8.));
+        let title = title.child(self.grip("open", source, cx));
         let title = title.child(heading(words::text("", SOURCES[source])));
         let card = card.child(title.children(amp(source)));
         let parts = match source < ENVELOPES {

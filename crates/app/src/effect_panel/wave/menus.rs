@@ -1,9 +1,10 @@
-//! The menu of the tables: a column for each category, and a small picture of each table. And the
-//! one of the drawings that an LFO can begin with.
+//! The menu of the tables: a column for each category, and a small picture of each table. The one of
+//! the drawings that an LFO can begin with.
 
 use super::lfo::DRAWINGS;
 use super::stage::curve;
 use super::*;
+use gpui::{Deferred, deferred};
 use moss_project_session::wave_synth::{CATEGORIES, table_sketch};
 use widgets::{MenuKey, MenuKeys};
 
@@ -14,11 +15,19 @@ pub(in crate::effect_panel) const TABLES: &[u16] = &[4101, 4131];
 const COLUMN: f32 = 180.;
 const LINE: f32 = 26.;
 
+/// What a menu is about.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Of {
+    /// The knob of a table.
+    Table(u16),
+    /// The shape of an LFO, for its drawings.
+    Drawing(u16),
+}
+
 pub(in crate::effect_panel) struct WaveMenu {
-    /// The knob of a table, or the shape of an LFO for its drawings.
-    id: u16,
+    pub(super) of: Of,
     /// Of the cells, row by row.
-    keys: MenuKeys,
+    pub(super) keys: MenuKeys,
     pictures: Vec<std::rc::Rc<[f32]>>,
 }
 
@@ -52,17 +61,22 @@ fn tables() -> Vec<Option<usize>> {
 }
 
 impl Panel {
-    pub(in crate::effect_panel) fn open_menu(&mut self, id: u16, cx: &mut Context<Self>) {
-        let is_table = TABLES.contains(&id);
-        let count = if is_table { names().len() } else { 0 };
+    /// The tables of this knob.
+    pub(in crate::effect_panel) fn open_tables(&mut self, id: u16, cx: &mut Context<Self>) {
         // One that only a newer Moss has is not in the menu.
         let table = (self.value(id, cx) as usize).min(names().len() - 1);
+        self.open_menu(Of::Table(id), Some(cell(table)), cx);
+    }
+
+    /// With a mark on this cell.
+    pub(super) fn open_menu(&mut self, of: Of, marked: Option<usize>, cx: &mut Context<Self>) {
+        let count = match of {
+            Of::Table(_) => names().len(),
+            _ => 0,
+        };
         self.menu = Some(WaveMenu {
-            id,
-            keys: match is_table {
-                true => MenuKeys::at(cell(table)),
-                false => MenuKeys::default(),
-            },
+            of,
+            keys: marked.map_or_else(MenuKeys::default, MenuKeys::at),
             pictures: (0..count)
                 .map(|table| table_sketch(table, 50., 32).into())
                 .collect(),
@@ -85,9 +99,9 @@ impl Panel {
         let Some(menu) = &self.menu else {
             return false;
         };
-        let (cells, columns) = match TABLES.contains(&menu.id) {
-            true => (tables(), CATEGORIES.len()),
-            false => ((0..DRAWINGS.len()).map(Some).collect(), 1),
+        let (cells, columns) = match menu.of {
+            Of::Table(_) => (tables(), CATEGORIES.len()),
+            Of::Drawing(_) => ((0..DRAWINGS.len()).map(Some).collect(), 1),
         };
         let enabled: Vec<_> = cells.iter().map(Option::is_some).collect();
         match menu.keys.press_in_columns(event, &enabled, columns) {
@@ -104,20 +118,20 @@ impl Panel {
 
     fn choose_item(&mut self, item: usize, cx: &mut Context<Self>) {
         let Some(menu) = self.menu.take() else { return };
-        let mut lfos = sources::ENVELOPES..sources::TILES;
-        match lfos.find(|source| sources::first_id(*source) == menu.id) {
-            Some(source) => {
-                self.refused = None;
-                self.draw_lfo(source, lfo::drawing(item), cx);
+        match menu.of {
+            Of::Table(id) => (self.parameters).update(cx, |p, cx| p.choose(id, item, cx)),
+            Of::Drawing(id) => {
+                let mut lfos = sources::ENVELOPES..sources::TILES;
+                if let Some(lfo) = lfos.find(|source| sources::first_id(*source) == id) {
+                    self.refused = None;
+                    self.draw_lfo(lfo, lfo::drawing(item), cx);
+                }
             }
-            None => self
-                .parameters
-                .update(cx, |p, cx| p.choose(menu.id, item, cx)),
         }
         cx.notify();
     }
 
-    fn menu_box(&self, frame: Frame, cx: &Context<Self>) -> Div {
+    pub(super) fn menu_box(&self, frame: Frame, cx: &Context<Self>) -> Div {
         placed(frame)
             .occlude()
             .bg(theme::panel())
@@ -128,15 +142,15 @@ impl Panel {
             .on_mouse_down_out(cx.listener(|p, _, _, cx| p.close_wave_menu(cx)))
     }
 
-    fn menu_line(
+    pub(super) fn menu_line(
         &self,
         id: String,
-        name: &'static str,
+        name: impl Into<gpui::SharedString>,
         item: usize,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let selector = id.clone();
-        widgets::findable(div().relative(), id.clone(), name)
+        let (selector, name) = (id.clone(), name.into());
+        widgets::findable(div().relative(), id.clone(), name.clone())
             .size_full()
             .px(px(8.))
             .flex()
@@ -156,8 +170,11 @@ impl Panel {
     }
 
     /// The drawings for the LFO with this shape, below their button in a card so wide.
-    pub(super) fn drawing_menu(&self, id: u16, width: f32, cx: &Context<Self>) -> Option<Div> {
-        let menu = self.menu.as_ref().filter(|menu| menu.id == id)?;
+    pub(super) fn drawing_menu(&self, id: u16, width: f32, cx: &Context<Self>) -> Option<Deferred> {
+        let menu = self
+            .menu
+            .as_ref()
+            .filter(|menu| menu.of == Of::Drawing(id))?;
         let lines = DRAWINGS.iter().enumerate().map(|(n, name)| {
             let name = words::text("drawing", name.0);
             let line = self.menu_line(format!("drawing-{n}"), name, n, cx);
@@ -166,12 +183,12 @@ impl Panel {
         });
         let height = LINE * DRAWINGS.len() as f32 + 11.;
         let frame = (width - 142., 38., 130., height);
-        Some(self.menu_box(frame, cx).children(lines))
+        Some(deferred(self.menu_box(frame, cx).children(lines)))
     }
 
     /// The menu of this knob, if it is open.
-    pub(super) fn table_menu(&self, id: u16, cx: &Context<Self>) -> Option<Div> {
-        let menu = self.menu.as_ref().filter(|menu| menu.id == id)?;
+    pub(super) fn table_menu(&self, id: u16, cx: &Context<Self>) -> Option<Deferred> {
+        let menu = self.menu.as_ref().filter(|menu| menu.of == Of::Table(id))?;
         let chosen = self.value(id, cx) as usize;
         let rows = tables().len().div_ceil(CATEGORIES.len());
         let size = (
@@ -215,6 +232,8 @@ impl Panel {
         });
         // Below its button, over the whole oscillator.
         let frame = (24., 246., size.0, size.1);
-        Some(self.menu_box(frame, cx).children(titles).children(lines))
+        Some(deferred(
+            self.menu_box(frame, cx).children(titles).children(lines),
+        ))
     }
 }
