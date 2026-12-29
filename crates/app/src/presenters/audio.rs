@@ -16,11 +16,15 @@ use crate::timeline::takes::piece;
 
 const STILL_LISTENING: Text =
     n!("Moss is still looking for the hits in this recording. Try again in a moment.");
-const NOT_HERE: Text = n!(concat!(
-    "The sound file of this recording is not on this ",
-    computer!(),
-    " yet, so Moss cannot look for the hits in it."
-));
+/// Where Moss reads no audio files, the file may well be here.
+const NO_HITS: Text = match moss_media_files::CANNOT_READ {
+    Some(reason) => Text(reason),
+    None => n!(concat!(
+        "The sound file of this recording is not on this ",
+        computer!(),
+        " yet, so Moss cannot look for the hits in it."
+    )),
+};
 
 /// Where a region can be cut.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -277,7 +281,7 @@ fn suggested(
     match clips.iter().any(|clip| is_listening(session, clip)) {
         _ if clips.is_empty() => Ok(FlexMode::Polyphonic),
         true => Err(SessionError::Say(STILL_LISTENING.0.into())),
-        false => Err(SessionError::Say(NOT_HERE.0.into())),
+        false => Err(SessionError::Say(NO_HITS.0.into())),
     }
 }
 
@@ -300,7 +304,7 @@ fn struck(session: &Session, clips: &[ClipId]) -> Result<Vec<(Clip, Arc<Analysis
         .filter_map(|clip| Some(((*clip).clone(), analysis(session, clip)?)))
         .collect();
     match known.is_empty() && !audio.is_empty() {
-        true => Err(SessionError::Edit(EditError::Impossible(NOT_HERE.0))),
+        true => Err(SessionError::Edit(EditError::Impossible(NO_HITS.0))),
         false => Ok(known),
     }
 }
@@ -402,5 +406,44 @@ fn at_least_one<T>(
     match problem {
         Some(problem) if !is_done => Err(problem),
         _ => Ok(()),
+    }
+}
+
+/// Linux and Windows read no audio files yet, so no hits ever come.
+#[cfg(all(test, not(target_os = "macos")))]
+mod tests {
+    use moss_media_files::{Format, Store, write_wav};
+    use moss_project_model::{FileHash, NewRecording};
+    use moss_project_session::SAMPLE_RATE;
+
+    use super::*;
+    use crate::presenters::support::Rig;
+
+    #[test]
+    fn a_recording_that_is_here_is_not_called_absent() {
+        let mut rig = Rig::new("Anna");
+        let path = rig.folder().join("Take.wav");
+        write_wav(&path, &[0.25; 96_000], SAMPLE_RATE, 1, Format::Float32).unwrap();
+        let store = Store::open(rig.song().join("files")).unwrap();
+        let file = FileHash(store.put_file(&path).unwrap().0);
+        let recording = NewRecording {
+            file,
+            frames: 96_000,
+            beat_zero: 0,
+            bpm: None,
+            follow_tempo: false,
+        };
+        let track = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+        let track = track.unwrap();
+        let clip = rig.edit(|e| e.add_recording(track, recording, 0, 0, "Take"));
+        let clip = clip.unwrap();
+        rig.until("Moss has tried to read it", |s| {
+            matches!(s.file_state(file), FileState::Unsupported(_))
+        });
+        let quantize = quantizing(&rig, &[clip], 960, Default::default());
+        let flex = edit(&mut rig, track, &[], &AudioEvent::ToggleFlex);
+        for why in [quantize.err().unwrap(), flex.unwrap_err()] {
+            assert!(why.to_string().contains("can't be read"), "{why}");
+        }
     }
 }
