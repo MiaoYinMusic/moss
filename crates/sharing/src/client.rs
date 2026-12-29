@@ -317,6 +317,8 @@ pub(crate) struct Shared {
     offset: AtomicI64,
     correction: Mutex<Option<ClockCorrection>>,
     rtt: AtomicI64,
+    // Of the last connection, see Client::answer_time_us.
+    greeting: AtomicI64,
     in_room: AtomicBool,
     // The last voice frame in either direction, in the time of wire::now().
     spoke: AtomicI64,
@@ -624,6 +626,13 @@ impl Client {
     pub fn rtt_us(&self) -> Option<i64> {
         let rtt = self.shared.rtt.load(Ordering::Relaxed);
         (rtt > 0).then_some(rtt)
+    }
+
+    /// How long the server may take to answer. Until a ping has come back alone, that is what
+    /// it took while greeting. Its own work is in there, so this is rather too long.
+    pub fn answer_time_us(&self) -> i64 {
+        let greeting = || self.shared.greeting.load(Ordering::Relaxed);
+        self.rtt_us().unwrap_or_else(greeting)
     }
 
     /// Replaces the last snapshot. Intermediate updates may be skipped.
@@ -961,6 +970,7 @@ impl Worker {
             self.status = status;
         }
         let config = &self.config;
+        let start = now();
         let welcome = wire::greet(
             socket,
             &Hello {
@@ -983,6 +993,9 @@ impl Worker {
             Reply::Refused(reason) => return self.refused(reason),
             _ => return Err(invalid("Expected a Moss welcome.")),
         }
+        // Two questions with an answer each.
+        let greeting = (now() - start) / 2;
+        self.shared.greeting.store(greeting, Ordering::Relaxed);
         thread::scope(|scope| {
             let (tx, rx) = mpsc::sync_channel(4);
             let worker = thread::current();

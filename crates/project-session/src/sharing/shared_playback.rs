@@ -32,9 +32,8 @@ fn lead_time(client: &Client) -> i64 {
     if !client.is_remote() {
         return AHEAD;
     }
-    // Before the first clean ping, allow for a 400 ms internet round trip.
     // Leave some time for a listener with a longer route than the leader.
-    (2 * client.rtt_us().unwrap_or(400_000) + 100_000).clamp(400_000, 2_000_000)
+    (2 * client.answer_time_us() + 100_000).clamp(400_000, 2_000_000)
 }
 
 type Cycle = Option<(Ticks, Ticks)>;
