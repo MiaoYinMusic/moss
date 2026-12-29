@@ -801,7 +801,8 @@ impl Sharing {
         }
         let client = connected(&self.client, &self.state);
         self.files.tick(core, client, Some(missing));
-        if let Some(client) = client {
+        // Also without a line, because the next greeting repeats what was told last.
+        if let Some(client) = &self.client {
             self.people.tell(core, client, self.room.is_following());
         }
         if let Some(errors) = self.files.take_errors() {
