@@ -491,16 +491,20 @@ impl PluginLibrary {
                 "Wait for the other copy of Moss to finish scanning.",
             ));
         }
-        self.error = None;
         Ok(())
+    }
+
+    fn keep(&mut self, error: &io::Error) {
+        let file = self.file.display();
+        self.error = Some(format!("Check permissions on {file}. {error}"));
     }
 
     pub fn poll(&mut self) -> bool {
         let has_units = self.follow_units(Duration::ZERO);
         match has_units.and_then(|updated| Ok(self.advance()? || updated)) {
             Ok(changed) => changed,
-            Err(e) => {
-                self.error = Some(format!("Check permissions on {}. {e}", self.file.display()));
+            Err(error) => {
+                self.keep(&error);
                 if self.jobs.is_empty() {
                     self.lock = None;
                 }
@@ -571,6 +575,11 @@ impl PluginLibrary {
 
     fn schedule(&mut self, save: bool) -> io::Result<()> {
         let result = self.dispatch(save);
+        // Whoever asked for this can miss it, and nothing goes on after it.
+        match &result {
+            Ok(()) => self.error = None,
+            Err(error) => self.keep(error),
+        }
         if self.jobs.is_empty() {
             self.lock = None;
         }
@@ -1308,6 +1317,11 @@ mod tests {
             [false; 3],
             "the index cannot be written"
         );
+        // Somebody tries again, and it still cannot be written.
+        library.scan_new_and_failed().unwrap_err();
+        assert!(!library.poll());
+        assert_eq!(searching(&library), [false; 3], "nothing goes on");
+        assert!(library.error().is_some(), "Settings still says why");
     }
 
     /// Another program of macOS knows them. On a busy Mac it did not answer for most of a
