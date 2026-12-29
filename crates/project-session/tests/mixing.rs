@@ -11,8 +11,10 @@ use moss_project_model::{
     TICKS_PER_QUARTER as BEAT, Tap, Ticks, TrackId, TrackKind, UndoScope, fader_decibels,
     fader_position, gain_of,
 };
+use moss_project_session::eq_bands::take_band;
 use moss_project_session::{
-    AutomationMode, BounceRange, Effect, ExportOptions, FileState, Format, SharingStatus,
+    AutomationMode, BounceRange, Effect, EqBand, EqChannels, EqType, ExportOptions, FileState,
+    Format, SharingStatus,
 };
 use support::{Rig, TICK, difference, peak, until};
 
@@ -574,6 +576,82 @@ fn a_bad_knob_leaves_automation_untouched() {
         );
         assert!(!rig.is_held(of));
     }
+}
+
+#[test]
+fn a_new_type_of_a_band_brings_its_q() {
+    let mut rig = Rig::new("Anna");
+    let voice = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+    let voice = voice.unwrap();
+    let eq = rig.insert_effect(voice, Effect::Eq, None).unwrap();
+    let band = EqBand::of(3);
+    let usual = EqType::LowCut.usual_q();
+    let [bell, cut] = [EqType::Bell, EqType::LowCut].map(|kind| f64::from(kind as u8));
+    rig.turn_knobs(eq, &[(band.q, Some(8.))]).unwrap();
+    // A narrow bell would ring as a cut.
+    rig.turn_knobs(eq, &[(band.kind, Some(cut))]).unwrap();
+    assert_eq!(rig.knob(eq, band.q), Some(usual));
+    rig.undo(UndoScope::Everything).unwrap();
+    assert_eq!(rig.knob(eq, band.kind), Some(bell));
+    assert_eq!(rig.knob(eq, band.q), Some(8.));
+    // The same type again changes nothing, and who gives a Q gets it.
+    rig.turn_knobs(eq, &[(band.kind, Some(bell))]).unwrap();
+    assert_eq!(rig.knob(eq, band.q), Some(8.));
+    rig.turn_knobs(eq, &[(band.kind, Some(cut)), (band.q, Some(2.))])
+        .unwrap();
+    assert_eq!(rig.knob(eq, band.q), Some(2.));
+    rig.undo(UndoScope::Everything).unwrap();
+
+    // By hand, through some types and back to the first one. A knob in a hand is a little off.
+    let is_q = |rig: &Rig, wanted: f64| (rig.knob(eq, band.q).unwrap() - wanted).abs() < 1e-5;
+    let notch = f64::from(EqType::Notch as u8);
+    rig.turn_by_hand(eq, &[(band.kind, cut)], false).unwrap();
+    assert!(is_q(&rig, usual));
+    rig.turn_by_hand(eq, &[(band.kind, notch)], false).unwrap();
+    assert!(is_q(&rig, EqType::Notch.usual_q()));
+    rig.turn_by_hand(eq, &[(band.kind, bell)], true).unwrap();
+    assert_eq!(rig.knob(eq, band.kind), Some(bell));
+    assert!(is_q(&rig, 8.));
+}
+
+#[test]
+fn a_new_band_takes_one_that_nobody_hears() {
+    let mut rig = Rig::new("Anna");
+    let voice = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+    let voice = voice.unwrap();
+    let eq = rig.insert_effect(voice, Effect::Eq, None).unwrap();
+    let take = |rig: &mut Rig, kind: EqType, channels: EqChannels| {
+        rig.edit(|e| take_band(e, eq, kind, channels, |band| vec![(band.gain, 3.)]))
+            .ok()
+    };
+    // Each has the place that it had up to 0.2.13, also for somebody who has that version.
+    assert_eq!(take(&mut rig, EqType::HighCut, EqChannels::Stereo), Some(8));
+    assert_eq!(
+        take(&mut rig, EqType::LowShelf, EqChannels::Stereo),
+        Some(2)
+    );
+    // A curve would move it as soon as it plays.
+    let of = Automated::Knob(eq, EqBand::of(3).frequency);
+    rig.edit(|e| e.add_points(of, &[(0, 0.5)])).unwrap();
+    assert_eq!(take(&mut rig, EqType::Bell, EqChannels::Stereo), Some(4));
+    // That version would cut both channels with the first band.
+    assert_eq!(take(&mut rig, EqType::LowCut, EqChannels::Side), Some(5));
+    assert_eq!(take(&mut rig, EqType::HighShelf, EqChannels::Left), Some(7));
+    assert_eq!(take(&mut rig, EqType::Notch, EqChannels::Stereo), Some(6));
+    // The last one is only a cut of both.
+    assert_eq!(take(&mut rig, EqType::LowCut, EqChannels::Mid), None);
+    assert_eq!(take(&mut rig, EqType::LowCut, EqChannels::Stereo), Some(1));
+    let before = rig.project().slot(eq).unwrap().knobs.clone();
+    assert_eq!(take(&mut rig, EqType::Bell, EqChannels::Stereo), None);
+    assert_eq!(rig.project().slot(eq).unwrap().knobs, before);
+    // One that is off is free again, and keeps nothing of what it was.
+    let shelf = EqBand::of(7);
+    rig.turn_knobs(eq, &[(shelf.on, Some(0.)), (shelf.range, Some(6.))])
+        .unwrap();
+    assert_eq!(take(&mut rig, EqType::Bell, EqChannels::Stereo), Some(7));
+    let numbers = [shelf.on, shelf.kind, shelf.channels, shelf.range, shelf.q];
+    let numbers = numbers.map(|id| rig.knob(eq, id).unwrap());
+    assert_eq!(numbers, [1., 0., 0., 0., 1.]);
 }
 
 #[test]

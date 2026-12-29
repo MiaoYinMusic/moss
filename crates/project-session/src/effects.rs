@@ -6,7 +6,7 @@ use moss_project_model::{
 };
 
 use crate::wave_synth::stored;
-use crate::{Session, SessionError};
+use crate::{Session, SessionError, eq_bands};
 
 /// `None` if a newer Moss has put it there.
 pub(crate) fn effect_of(device: &BuiltIn) -> Option<Effect> {
@@ -278,6 +278,7 @@ impl Session {
         let Some(there) = self.project().slot(slot) else {
             return Err(SessionError::say("Choose a built-in instrument or effect."));
         };
+        let knobs = eq_bands::with_usual_q(there, knobs);
         let limited = knobs.iter().map(|(id, value)| {
             let parameter = parameter(there, *id);
             let parameter = parameter.ok_or_else(|| SessionError::say("There is no such knob."))?;
@@ -301,7 +302,16 @@ impl Session {
         finished: bool,
     ) -> Result<(), SessionError> {
         let mut limited = Vec::with_capacity(knobs.len());
-        for &(id, value) in knobs {
+        let there = self.project().slot(slot);
+        let with_type = knobs.iter().filter_map(|&(id, value)| {
+            let there = there?;
+            let (q, value) = eq_bands::q_of_type(there, id, value)?;
+            // Also when somebody has gone through other types and comes back to the first one.
+            let is_other = Self::knob_in(self.project(), slot, q, None) != Some(value);
+            (is_other || self.is_held(Automated::Knob(slot, q))).then_some((q, value))
+        });
+        let knobs: Vec<_> = knobs.iter().copied().chain(with_type).collect();
+        for (id, value) in knobs {
             let there = self.project().slot(slot);
             let (there, parameter) = there
                 .and_then(|slot| Some((slot, parameter(slot, id)?)))
@@ -357,6 +367,34 @@ impl Session {
     pub fn effect_output(&self, slot: SlotId, into: &mut [f32]) -> usize {
         let controls = self.sounds.controls(slot);
         controls.map_or(0, |controls| controls.recent(into))
+    }
+
+    /// The same for what comes into an EQ. Ask for both one after the other.
+    pub fn effect_input(&self, slot: SlotId, into: &mut [f32]) -> usize {
+        let controls = self.sounds.controls(slot);
+        controls.map_or(0, |controls| controls.recent_input(into))
+    }
+
+    /// What each band of an EQ hears and how far that moves its gain now, in dB. `None` while
+    /// it does not run.
+    pub fn eq_bands(&self, slot: SlotId) -> Option<[(f32, f32); 8]> {
+        self.sounds.controls(slot).map(|controls| controls.bands())
+    }
+
+    /// The highest level that a band of an EQ, from 1 to 8, has heard since the last call. The
+    /// first call makes it listen, for a second.
+    pub fn loudest_in_band(&self, slot: SlotId, band: u16) -> Option<f32> {
+        let band = usize::from(band.checked_sub(1)?);
+        self.sounds.controls(slot)?.loudest(band)
+    }
+
+    /// Lets this person alone hear only what a band of an EQ, from 1 to 8, works on. It ends a
+    /// second after the last call, so call it again while it should go on. `None` ends it now.
+    pub fn listen_to_band(&self, slot: SlotId, band: Option<u16>) {
+        let band = band.and_then(|band| band.checked_sub(1)).map(usize::from);
+        if let Some(controls) = self.sounds.controls(slot) {
+            controls.listen(band);
+        }
     }
 }
 

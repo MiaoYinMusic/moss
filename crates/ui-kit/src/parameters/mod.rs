@@ -93,10 +93,14 @@ pub fn value_of(p: &Parameter, value: f64) -> String {
 }
 
 fn item_of(p: &Parameter, item: &'static str) -> &'static str {
-    // What a warp does to a wave, and not to a pitch.
-    match p.name == "Warp" && item == "Bend" {
-        true => crate::t!("Bend" as warp),
-        false => words::text("", item),
+    let is_channel = p.name == "Channels";
+    match () {
+        // What a warp does to a wave, and not to a pitch.
+        () if p.name == "Warp" && item == "Bend" => crate::t!("Bend" as warp),
+        // Not the arrows on the keyboard.
+        () if is_channel && item == "Left" => crate::t!("Left" as channel),
+        () if is_channel && item == "Right" => crate::t!("Right" as channel),
+        () => words::text("", item),
     }
 }
 

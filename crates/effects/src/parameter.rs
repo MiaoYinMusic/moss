@@ -73,61 +73,145 @@ const GAIN: &[Parameter] = &[
     switch(6, "Swap Channels", false),
 ];
 
-const EQ: [Parameter; 33] = {
-    let mut params = [range(0, "Output Gain", Decibels, -24., 0., 24., 0.); 33];
+/// How steep the cuts of the EQ are: the number of poles, by the item of a Slope.
+pub(crate) const EQ_POLES: [usize; 6] = [1, 2, 3, 4, 6, 8];
+/// 12, 24 and 48 dB/oct are older than the others.
+const EQ_SLOPES: [f64; 6] = [0.2, 0., 0.4, 1., 1.4, 2.];
+
+/// The ids of one band of the EQ, from 1 to 8.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EqBand {
+    pub on: u16,
+    pub kind: u16,
+    pub frequency: u16,
+    pub gain: u16,
+    pub q: u16,
+    pub slope: u16,
+    pub channels: u16,
+    pub range: u16,
+    pub threshold: u16,
+    pub attack: u16,
+    pub release: u16,
+}
+
+impl EqBand {
+    pub const fn of(band: u16) -> Self {
+        let id = band * 100;
+        // Up to 0.2.13, these were cuts and had a slope where the others had a gain.
+        let is_end = band == 1 || band == 8;
+        let (gain, slope) = if is_end { (4, 2) } else { (2, 6) };
+        Self {
+            on: id,
+            kind: id + 5,
+            frequency: id + 1,
+            gain: id + gain,
+            q: id + 3,
+            slope: id + slope,
+            channels: id + 7,
+            range: id + 8,
+            threshold: id + 9,
+            attack: id + 10,
+            release: id + 11,
+        }
+    }
+    /// The one to which a number belongs, from 1 to 8.
+    pub fn number_of(id: u16) -> Option<u16> {
+        (matches!(id, 100..900) && id % 100 < 12).then_some(id / 100)
+    }
+    /// In the order of the table.
+    pub const fn ids(self) -> [u16; 11] {
+        [
+            self.on,
+            self.kind,
+            self.frequency,
+            self.gain,
+            self.q,
+            self.slope,
+            self.channels,
+            self.range,
+            self.threshold,
+            self.attack,
+            self.release,
+        ]
+    }
+}
+
+/// The numbers of a band follow each other as in `eq::band::Knobs::of`.
+static EQ: [Parameter; 91] = {
+    let mut params = [range(0, "Output Gain", Decibels, -24., 0., 24., 0.); 91];
+    params[89] = switch(1, "Auto Gain", false);
+    params[90] = range(2, "Amount", Percent, 0., 100., 200., 100.);
     let groups = [
-        "Low Cut",
-        "Low Shelf",
-        "Band 3",
-        "Band 4",
-        "Band 5",
-        "Band 6",
-        "High Shelf",
-        "High Cut",
+        "Band 1", "Band 2", "Band 3", "Band 4", "Band 5", "Band 6", "Band 7", "Band 8",
     ];
+    let types = [3., 1., 0., 0., 0., 0., 2., 4.];
     let frequencies = [30., 100., 250., 600., 1500., 3500., 8000., 18000.];
     let mut i = 0;
     while i < 8 {
-        let id = (i as u16 + 1) * 100;
-        let cut = i == 0 || i == 7;
-        let start = i * 4;
-        params[start] = switch(id, "On", !cut);
-        params[start + 1] = range(
-            id + 1,
-            "Frequency",
-            Hertz,
-            20.,
-            1000.,
-            20000.,
-            frequencies[i],
-        );
-        params[start + 2] = if cut {
-            choice(
-                id + 2,
-                "Slope",
-                &["12 dB/oct", "24 dB/oct", "48 dB/oct"],
-                0.,
-            )
+        let id = EqBand::of(i as u16 + 1);
+        let is_end = i == 0 || i == 7;
+        let q = if i >= 2 && i <= 5 {
+            1.
         } else {
-            range(id + 2, "Gain", Decibels, -24., 0., 24., 0.)
+            std::f64::consts::FRAC_1_SQRT_2
         };
-        params[start + 3] = range(
-            id + 3,
-            "Q",
-            Factor,
-            0.1,
-            2.,
-            100.,
-            if i >= 2 && i <= 5 {
-                1.
-            } else {
-                std::f64::consts::FRAC_1_SQRT_2
-            },
-        );
-        let mut j = 0;
-        while j < 4 {
-            params[start + j].group = groups[i];
-            j += 1;
+        let band = [
+            switch(id.on, "On", !is_end),
+            choice(
+                id.kind,
+                "Type",
+                &[
+                    "Bell",
+                    "Low Shelf",
+                    "High Shelf",
+                    "Low Cut",
+                    "High Cut",
+                    "Notch",
+                    "Tilt",
+                ],
+                types[i],
+            ),
+            range(
+                id.frequency,
+                "Frequency",
+                Hertz,
+                20.,
+                1000.,
+                20000.,
+                frequencies[i],
+            ),
+            range(id.gain, "Gain", Decibels, -24., 0., 24., 0.),
+            range(id.q, "Q", Factor, 0.1, 2., 100., q),
+            choice(
+                id.slope,
+                "Slope",
+                &[
+                    "6 dB/oct",
+                    "12 dB/oct",
+                    "18 dB/oct",
+                    "24 dB/oct",
+                    "36 dB/oct",
+                    "48 dB/oct",
+                ],
+                1.,
+            )
+            .stored(&EQ_SLOPES),
+            choice(
+                id.channels,
+                "Channels",
+                &["Stereo", "Left", "Right", "Mid", "Side"],
+                0.,
+            ),
+            range(id.range, "Range", Decibels, -24., 0., 24., 0.),
+            range(id.threshold, "Threshold", Decibels, -60., -30., 0., -24.),
+            range(id.attack, "Attack", Milliseconds, 1., 20., 200., 10.),
+            range(id.release, "Release", Milliseconds, 10., 200., 2000., 120.),
+        ];
+        let mut k = 0;
+        while k < band.len() {
+            params[i * 11 + k] = band[k];
+            params[i * 11 + k].group = groups[i];
+            k += 1;
         }
         i += 1;
     }

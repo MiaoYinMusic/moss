@@ -85,19 +85,34 @@ struct Section {
     t: Frame,
 }
 
+/// a·b + c. Apple silicon does it at once, and each section waits for the one before it: this
+/// is a third of the time of a band. Without hardware for it, `mul_add` is the call of a
+/// function.
+#[inline(always)]
+fn mul_add(a: f64, b: f64, c: f64) -> f64 {
+    if cfg!(any(target_arch = "aarch64", target_feature = "fma")) {
+        a.mul_add(b, c)
+    } else {
+        a * b + c
+    }
+}
+
 impl Section {
-    /// Plain products and sums: without hardware for it, `mul_add` is the call of a function.
     #[inline(always)]
     fn tick(&mut self, x: Frame) -> Frame {
         let [a, c, d, m, n, p] = self.now;
         let (s, t) = (self.s, self.t);
-        let e = [x[0] - t[0], x[1] - t[1]];
-        self.s = [a * s[0] + c * e[0], a * s[1] + c * e[1]];
-        self.t = [c * s[0] + (d * e[0] + t[0]), c * s[1] + (d * e[1] + t[1])];
-        [
-            m * x[0] + (n * s[0] + p * t[0]),
-            m * x[1] + (n * s[1] + p * t[1]),
-        ]
+        let lane = |i: usize| {
+            let e = x[i] - t[i];
+            let new_s = mul_add(a, s[i], c * e);
+            let new_t = mul_add(c, s[i], mul_add(d, e, t[i]));
+            let y = mul_add(m, x[i], mul_add(n, s[i], p * t[i]));
+            (new_s, new_t, y)
+        };
+        let [l, r] = [lane(0), lane(1)];
+        self.s = [l.0, r.0];
+        self.t = [l.1, r.1];
+        [l.2, r.2]
     }
 }
 

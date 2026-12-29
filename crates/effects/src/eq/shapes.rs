@@ -319,12 +319,15 @@ pub(super) fn filters(
     })
 }
 
-/// How much of the power at `hz` the band lets through, by its analogue filter.
-pub(super) fn power(shape: Shape, own: f64, q: f64, gain: f64, hz: f64) -> f64 {
-    let pairs = (0..shape.pairs()).map(|k| {
-        let (num, den, factor) = analogue(shape, k, 1., q, gain);
-        let w = hz / own;
-        factor * factor * num.analog(w) / den.analog(w)
-    });
-    pairs.product()
+/// How much power the analogue filters of a band let through, at a multiple of its frequency.
+pub(super) fn power(shape: Shape, q: f64, gain: f64) -> impl Fn(f64) -> f64 {
+    let pairs: [_; 4] =
+        std::array::from_fn(|k| (k < shape.pairs()).then(|| analogue(shape, k, 1., q, gain)));
+    move |w| {
+        let pairs = pairs.iter().flatten();
+        let power = |(num, den, factor): &(Poly, Poly, f64)| {
+            factor * factor * num.analog(w) / den.analog(w)
+        };
+        pairs.map(power).product()
+    }
 }

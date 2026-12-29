@@ -22,9 +22,11 @@ use moss_project_model::{
     KeySignature, NewControl, NewNote, NewRecording, NewTake, NewTakes, PersonId, Section,
     SongSectionId, StackKind, Stroke, TICKS_PER_QUARTER, TrackId, TrackKind, UndoScope,
 };
+use moss_project_session::eq_bands::take_band;
 use moss_project_session::{
-    AutomationMode, FileState, Format, JobKind, MidiEffect, MidiEvent, PersonState, Preferences,
-    RegionSound, Session, SharingStatus, SlotStatus, TrackSetup, TracksToAdd, midi_parameters,
+    AutomationMode, Effect, EqBand, EqChannels, EqType, FileState, Format, JobKind, MidiEffect,
+    MidiEvent, PersonState, Preferences, RegionSound, Session, SharingStatus, SlotStatus,
+    TrackSetup, TracksToAdd, midi_parameters,
 };
 use moss_sharing::Invite;
 use support::{Rig, TICK, TempFolder, difference, instrument, peak, until};
@@ -396,6 +398,48 @@ fn chords_and_keys_follow_the_song_across_two_sessions() {
     assert_eq!(b.project().chords(), song.chords());
     assert_eq!(b.project().song_sections(), song.song_sections());
     agree(&mut a, &mut b);
+}
+
+/// Each takes a band while they do not hear of each other. A mixture of two filters is a sound
+/// that nobody wanted, such as a cut with the Q of a narrow bell.
+#[test]
+fn two_people_who_take_a_band_hear_one_of_the_two() {
+    let (mut a, mut b) = together();
+    let track = add_track(&mut a, "Voice");
+    let eq = a.insert_effect(track, Effect::Eq, None).unwrap();
+    agree(&mut a, &mut b);
+
+    a.close();
+    b.until("Ben notices", is_offline);
+    // The first free bell is number 3 for both.
+    let left = |rig: &mut Rig| {
+        rig.edit(|e| {
+            take_band(e, eq, EqType::Notch, EqChannels::Left, |band| {
+                vec![(band.frequency, 50.), (band.q, 30.)]
+            })
+        })
+    };
+    let stereo = |rig: &mut Rig| {
+        rig.edit(|e| {
+            take_band(e, eq, EqType::Bell, EqChannels::Stereo, |band| {
+                vec![(band.frequency, 3000.), (band.gain, 6.), (band.range, -4.)]
+            })
+        })
+    };
+    let numbers = |rig: &Rig| {
+        let band = EqBand::of(3);
+        band.ids().map(|id| rig.knob(eq, id).unwrap())
+    };
+    assert_eq!(left(&mut b).unwrap(), 3);
+    b.tick();
+    a.open();
+    assert_eq!(stereo(&mut a).unwrap(), 3);
+    let both = [numbers(&a), numbers(&b)];
+    agree(&mut a, &mut b);
+    assert_eq!(numbers(&a), numbers(&b));
+    assert!(both.contains(&numbers(&a)), "{:?} of {both:?}", numbers(&a));
+    // The next one is another band.
+    assert_eq!(left(&mut a).unwrap(), 4);
 }
 
 #[test]

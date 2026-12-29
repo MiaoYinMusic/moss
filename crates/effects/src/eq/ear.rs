@@ -155,6 +155,9 @@ impl Ear {
         let energy = std::mem::take(&mut self.energy);
         10. * (energy / frames as f64 + 1e-12).log10()
     }
+    pub fn forget(&mut self) {
+        self.energy = 0.;
+    }
     pub fn is_silent(&self) -> bool {
         !self.is_open() || self.rows.iter().all(Row::is_silent)
     }

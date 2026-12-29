@@ -22,6 +22,13 @@ const TRANSPORT: Transport = Transport {
     continuous_samples: 0,
     loop_beats: None,
 };
+/// The song plays and has come to this frame.
+fn at(frame: usize) -> Transport {
+    Transport {
+        position_samples: frame as i64,
+        ..TRANSPORT
+    }
+}
 
 fn process(p: &mut dyn AudioProcessor, t: &Transport, l: &mut [f32], r: &mut [f32]) {
     let deadline = Instant::now();
@@ -572,7 +579,7 @@ fn event_stream_is_independent_of_block_size() {
                     n += 1;
                     offset += 157;
                 }
-                p.process(&TRANSPORT, &notes, Instant::now(), left, right);
+                p.process(&at(i * block), &notes, Instant::now(), left, right);
             }
             (l, r)
         };
@@ -963,7 +970,7 @@ fn effect_samples_match_at_every_block_size() {
     let input = noise(32768);
     for (effect, id, expected) in [
         (Gain, 0, [0xf3a65dbf4e2a63b2u64, 0x32275ebc034ec8fb]),
-        (Eq, 402, [0xec8047900b13d2a4u64, 0x458d871cfd8bc428]),
+        (Eq, 402, [0x84e8b748d0175f3fu64, 0x72246fee7ece5293]),
         (Compressor, 0, [0x8fcfd3c35b6b4356u64, 0x55ade9d0b9873874]),
         (Reverb, 11, [0xef5d837d21b28e18u64, 0xc6444355424c9583]),
         (Delay, 3, [0x48556ccb9fdc8750u64, 0x9285e0bbc56c0d39]),
@@ -992,7 +999,7 @@ fn effect_samples_match_at_every_block_size() {
                     let note = (start..start + l.len())
                         .contains(&777)
                         .then(|| event((777 - start) as u32, id.into(), 0.79));
-                    p.process(&TRANSPORT, note.as_slice(), now, l, r);
+                    p.process(&at(start), note.as_slice(), now, l, r);
                 }
                 let mut hash = 0xcbf29ce484222325_u64;
                 for sample in left.into_iter().zip(right).flat_map(|(l, r)| [l, r]) {

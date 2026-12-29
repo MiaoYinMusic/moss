@@ -262,11 +262,29 @@ pub(super) fn knob(device: &Device, name: &str) -> Result<&'static Parameter, Pr
             }
             let short = |name: &str| name.to_ascii_lowercase().replace([' ', '-', '_'], "");
             // A high pass is a low cut. Its name alone is nearer to the high cut.
-            let hint = short(name)
-                .replace("highpass", "lowcut")
-                .replace("hpf", "lowcut")
-                .replace("lowpass", "highcut")
-                .replace("lpf", "highcut");
+            let mut hint = short(name);
+            for (other, usual) in [
+                ("highpass", "lowcut"),
+                ("hpf", "lowcut"),
+                ("lowpass", "highcut"),
+                ("lpf", "highcut"),
+            ] {
+                hint = hint.replace(other, usual);
+            }
+            if device
+                .built_in()
+                .is_some_and(|it| it.effect == Effect::Eq.number())
+            {
+                // What its bands do at first, and what they were called up to 0.2.13.
+                for (role, band) in [
+                    ("lowcut", "band1"),
+                    ("lowshelf", "band2"),
+                    ("highshelf", "band7"),
+                    ("highcut", "band8"),
+                ] {
+                    hint = hint.replace(role, band);
+                }
+            }
             let has_it = |p: &&Parameter| short(&title(p)).contains(&hint);
             let nearest = list
                 .iter()
@@ -405,10 +423,15 @@ pub(super) fn apply(
         values.retain(|(id, _)| *id != p.id);
         values.push((p.id, value));
     }
+    let asked = values.len();
+    let values = moss_project_session::eq_bands::with_usual_q(slot, &values);
     if !values.is_empty() {
         s.editor.turn_knobs(id, &values)?;
     }
-    let is_named = |p: &&Parameter| seen.contains_key(&p.id);
+    let is_named = |p: &&Parameter| {
+        let has_come_along = values[asked..].iter().any(|(id, _)| *id == p.id);
+        seen.contains_key(&p.id) || has_come_along
+    };
     Ok((parameters.iter())
         .filter(|p| preset.is_some() || is_named(p))
         .chain(modulations.iter().filter(is_named))
@@ -535,7 +558,7 @@ struct Set {
     #[schemars(length(min = 1))]
     slots: Option<Vec<String>>,
     bypass: Option<bool>,
-    /// Track or bus feeding the detector of a Compressor, Gate or plug-in. Null disconnects it.
+    /// Track or bus feeding the detector of a Compressor, Gate, EQ or plug-in. Null disconnects it.
     #[serde(default, deserialize_with = "super::nullable")]
     side_chain: Option<Option<TrackRef>>,
     /// Name from read presets. Load before turning knobs.
@@ -585,7 +608,7 @@ impl Act for Set {
                     .device;
                 if input.is_some() && !device.accepts_side_chain() {
                     return Err(Problem::new(format!(
-                        "{} has no side chain. Choose a Compressor, Gate or plug-in.",
+                        "{} has no side chain. Choose a Compressor, Gate, EQ or plug-in.",
                         s.name_of(Thing::Slot(id))
                     )));
                 }

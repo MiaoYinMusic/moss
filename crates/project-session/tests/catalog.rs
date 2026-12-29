@@ -50,5 +50,5 @@ fn built_in_parameter_tables_keep_their_order_and_values() {
         }
     }
     assert_eq!(lines.next(), None, "extra parameter after {device}");
-    assert_eq!(hash, 0x8c50d2264770a97b);
+    assert_eq!(hash, 0x3c5cacfca4e1dbc0);
 }

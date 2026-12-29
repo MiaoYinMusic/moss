@@ -407,9 +407,7 @@ fn click_through_and_project_space_except_during_entry(cx: &mut TestAppContext) 
 #[cfg(feature = "drive")]
 #[gpui::test]
 fn every_parameter_has_a_label_and_separate_space_at_minimum_size(cx: &mut TestAppContext) {
-    for &effect in Effect::ALL {
-        let (_, cx) = cx.add_window_view(|_, cx| capture::example(effect, cx));
-        cx.simulate_resize(MIN_WINDOW);
+    let shown = |effect: Effect, cx: &mut VisualTestContext| {
         let controls = cx.update(|w, cx| {
             cx.set_global(widgets::Registry::default());
             w.refresh();
@@ -419,27 +417,49 @@ fn every_parameter_has_a_label_and_separate_space_at_minimum_size(cx: &mut TestA
         let frame = cx.debug_bounds("effect-1").unwrap();
         let screen = Rect::new(Pos::default(), MIN_WINDOW);
         assert_eq!(screen.intersect(&frame), frame);
-        let mut seen = vec![];
-        for param in effect.parameters() {
-            let id = format!("knob-{}", param.id);
-            let control = controls
-                .iter()
-                .find(|c| c.id.as_ref() == id)
-                .unwrap_or_else(|| panic!("{effect:?} missing {id}"));
-            assert_eq!(control.text.as_ref(), param.name);
+        let mut seen: Vec<(u16, Rect)> = vec![];
+        for control in controls {
+            let id = control.id.strip_prefix("knob-");
+            let Some(id) = id.and_then(|id| id.parse().ok()) else {
+                continue;
+            };
+            assert_eq!(control.text, effect.parameter(id).unwrap().name);
             let b = control.bounds;
             assert_eq!(b.intersect(&frame), b);
             assert!(
                 b.size.width >= px(70.) && b.size.height >= px(20.),
-                "{effect:?} {id} {b:?}"
+                "{id} {b:?}"
             );
             for (other, bounds) in &seen {
-                assert!(
-                    b.intersect(bounds).is_empty(),
-                    "{effect:?} {id} intersects {other}"
-                );
+                assert!(b.intersect(bounds).is_empty(), "{id} intersects {other}");
             }
             seen.push((id, b));
+        }
+        seen
+    };
+    for &effect in Effect::ALL {
+        let (view, cx) = cx.add_window_view(|_, cx| capture::example(effect, cx));
+        cx.simulate_resize(MIN_WINDOW);
+        let mut ids = BTreeSet::new();
+        let mut look = |cx: &mut VisualTestContext| {
+            ids.extend(shown(effect, cx).into_iter().map(|(id, _)| id));
+        };
+        look(cx);
+        if effect == Effect::Eq {
+            // The knobs that a band has only as this type, and only while it is chosen.
+            for kind in [0., 3.] {
+                let kinds = (1..=8).map(|band| (moss_effects::EqBand::of(band).kind, kind));
+                let kinds: BTreeMap<u16, f64> = kinds.collect();
+                view.update(cx, |v, cx| v.set_values(1, &kinds, cx));
+                for band in 1..=8 {
+                    let at = center(cx, format!("band-{band}").leak()) - point(px(300.), px(0.));
+                    cx.simulate_click(at, Modifiers::none());
+                    look(cx);
+                }
+            }
+        }
+        for param in effect.parameters() {
+            assert!(ids.contains(&param.id), "{effect:?} {param:?}");
         }
     }
 }
@@ -483,6 +503,49 @@ fn cut_slope_accepts_double_click_after_opening_its_menu(cx: &mut TestAppContext
     cx.simulate_keystrokes("enter");
     assert_eq!(events.try_recv().unwrap(), turn(102, 2., true));
     assert!(events.try_recv().is_err());
+}
+
+#[gpui::test]
+fn a_touched_band_shows_the_knobs_of_its_type(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx, Effect::Eq);
+    let is_shown = |cx: &mut VisualTestContext, id| cx.debug_bounds(id).is_some();
+    assert!(is_shown(cx, "knob-305") && !is_shown(cx, "knob-505"));
+    click(cx, "knob-501");
+    assert!(is_shown(cx, "knob-505") && !is_shown(cx, "knob-305"));
+    assert!(is_shown(cx, "knob-502") && is_shown(cx, "knob-508"));
+
+    let mut events = cx.events(&view);
+    click(cx, "knob-505");
+    click(cx, "option-3");
+    assert_eq!(events.try_recv().unwrap(), turn(505, 3., true));
+    // A cut has a slope instead of a gain, and does not follow the sound.
+    let cut = BTreeMap::from([(505, 3.)]);
+    view.update(cx, |v, cx| v.set_values(7, &cut, cx));
+    cx.run_until_parked();
+    assert!(is_shown(cx, "knob-506") && !is_shown(cx, "knob-502"));
+    assert!(!is_shown(cx, "knob-508") && is_shown(cx, "knob-507"));
+
+    // Its point has no gain either, and turns the Q.
+    let mut events = cx.events(&view);
+    let start = center(cx, "point-500");
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    let up = start - point(px(0.), px(20.));
+    cx.simulate_mouse_move(up, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(up, MouseButton::Left, Modifiers::none());
+    let mut last = None;
+    while let Ok(event) = events.try_recv() {
+        last = Some(event);
+    }
+    let Some(PanelEvent::Turn {
+        knobs, finished, ..
+    }) = last
+    else {
+        panic!("{last:?}");
+    };
+    assert!(finished);
+    let q = knobs.iter().find(|knob| knob.0 == 503).unwrap().1;
+    assert!(q > 1.5, "{q}");
+    assert!(knobs.iter().all(|knob| knob.0 != 502));
 }
 
 fn sampler_panel(cx: &mut TestAppContext, start: u64) -> (Entity<Panels>, &mut VisualTestContext) {

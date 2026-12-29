@@ -20,6 +20,7 @@
 
 mod automation;
 mod effects;
+pub mod eq_bands;
 mod voice_chat;
 pub mod wave_synth;
 pub use effects::{
@@ -78,7 +79,8 @@ pub use moss_audio_engine::{
     DeviceInfo, Meters, OfflineInput, OutputInfo, input_devices, output_devices,
 };
 pub use moss_effects::{
-    Effect, Kind, Meters as EffectMeters, Parameter, Unit, compressor_curve, eq_response,
+    Effect, EqBand, EqChannels, EqCurve, EqType, Kind, Meters as EffectMeters, Parameter, Unit,
+    compressor_curve,
 };
 pub use moss_media_files::{FileFacts, Format, Peaks};
 pub use moss_midi_input::{InputId, InputInfo, MidiEvent};

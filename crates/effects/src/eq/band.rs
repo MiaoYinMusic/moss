@@ -2,8 +2,10 @@
 
 use super::ear::{Ear, movement};
 use super::section::Row;
-use super::shapes::{EqChannels, MOST, Places, Shape, angle, filters};
+use super::shapes::{EqChannels, EqType, MOST, Places, Shape, angle, filters};
+use super::shown::SILENCE;
 use crate::Frame;
+use crate::parameter::{EQ_POLES, Effect};
 
 /// The numbers of a band.
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -22,16 +24,60 @@ pub(super) struct Knobs {
 }
 
 impl Knobs {
+    /// Of a band that has these numbers in the table. `amount` multiplies what it does.
+    pub fn of(v: &[f64; 11], amount: f64) -> Self {
+        let [
+            on,
+            kind,
+            hz,
+            gain,
+            q,
+            slope,
+            channels,
+            range,
+            threshold,
+            attack,
+            release,
+        ] = *v;
+        let kind = EqType::of(kind);
+        let slopes = Effect::Eq.parameters()[5];
+        let shape = Shape {
+            kind,
+            poles: if kind.is_cut() {
+                EQ_POLES[slopes.item(slope)]
+            } else {
+                0
+            },
+            channels: EqChannels::of(channels),
+        };
+        let part = |number: f64, is_there: bool| {
+            let number = if is_there { number * amount } else { 0. };
+            number.clamp(-MOST, MOST)
+        };
+        Self {
+            shape: (on != 0.).then_some(shape),
+            hz,
+            q,
+            gain: part(gain, kind.has_gain()),
+            range: part(range, kind.can_move()),
+            threshold,
+            attack,
+            release,
+        }
+    }
     /// What moves in a straight line while the sound steers the band: the frequency in
     /// octaves, the gain in dB and Q in octaves.
     fn point(&self) -> [f64; 3] {
         [self.hz.log2(), self.gain, self.q.log2()]
     }
-    /// Whether it changes nothing, whatever it hears.
-    pub fn is_resting(&self) -> bool {
-        let is_flat = self.gain == 0. && self.range == 0.;
+    /// Whether it changes nothing while it does not move.
+    pub fn is_flat(&self) -> bool {
         self.shape
-            .is_none_or(|shape| shape.kind.has_gain() && is_flat)
+            .is_none_or(|shape| shape.kind.has_gain() && self.gain == 0.)
+    }
+    /// Whether it changes nothing, whatever it hears.
+    fn is_resting(&self) -> bool {
+        self.is_flat() && self.range == 0.
     }
 }
 
@@ -89,6 +135,7 @@ pub(super) struct Band {
     now: [f64; 3],
     left: usize,
     ear: Ear,
+    /// What it has last heard, in dB.
     pub level: f64,
     /// How far the sound has moved the gain, in dB.
     pub moved: f64,
@@ -114,11 +161,12 @@ impl Band {
         self.begin(room);
     }
 
+    pub fn newest(&self) -> &Knobs {
+        &self.newest
+    }
     pub fn follow(&mut self, room: &Room, knobs: Knobs) {
-        if self.newest != knobs {
-            self.newest = knobs;
-            self.update(room);
-        }
+        self.newest = knobs;
+        self.update(room);
     }
 
     fn update(&mut self, room: &Room) {
@@ -171,6 +219,18 @@ impl Band {
         if !self.knobs.is_resting() {
             self.make_still(room, 0);
         }
+        if let Some(shape) = shape.filter(|shape| shape.kind.can_move())
+            && self.knobs.range != 0.
+        {
+            self.ear.open(shape.channels);
+            self.tune(room, shape);
+        }
+    }
+
+    fn tune(&mut self, room: &Room, shape: Shape) {
+        let [hz, _, q] = self.now;
+        let w = angle(hz.exp2(), room.rate);
+        self.ear.tune(shape.kind, w, q.exp2());
     }
 
     fn make_still(&mut self, room: &Room, frames: usize) {
@@ -221,9 +281,7 @@ impl Band {
                 self.ear.open(shape.channels);
             }
             self.level = self.ear.level(gone);
-            let [hz, _, q] = self.now;
-            let w = angle(hz.exp2(), room.rate);
-            self.ear.tune(shape.kind, w, q.exp2());
+            self.tune(room, shape);
         } else {
             self.ear.close();
         }
@@ -305,9 +363,28 @@ impl Band {
     pub fn hears(&self) -> bool {
         self.ear.is_open()
     }
+    /// In dB, for a picture.
+    pub fn level_now(&self) -> f64 {
+        if self.hears() {
+            self.level
+        } else {
+            SILENCE.into()
+        }
+    }
+    /// Its shape, and its frequency in radians for each frame and its Q as they glide.
+    pub fn place(&self, room: &Room) -> Option<(Shape, f64, f64)> {
+        let [hz, _, q] = self.now;
+        let shape = self.knobs.shape?;
+        Some((shape, angle(hz.exp2(), room.rate), q.exp2()))
+    }
     #[inline(always)]
     pub fn listen(&mut self, chains: &[Frame; 2]) {
         self.ear.listen(chains);
+    }
+
+    /// What it has heard since the last step.
+    pub fn forget(&mut self) {
+        self.ear.forget();
     }
 
     pub fn is_silent(&self) -> bool {

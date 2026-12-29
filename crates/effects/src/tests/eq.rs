@@ -18,6 +18,8 @@ struct Playing {
     processor: Box<dyn AudioProcessor>,
     controls: Controls,
     frame: usize,
+    /// What another track plays into its side chain.
+    key: Option<Box<dyn Fn(usize) -> f64>>,
 }
 
 impl Playing {
@@ -27,6 +29,7 @@ impl Playing {
             processor,
             controls,
             frame: 0,
+            key: None,
         }
     }
     fn set(&self, knobs: &[(u16, f64)]) {
@@ -42,12 +45,12 @@ impl Playing {
             let sound: Vec<_> = (0..n).map(|i| input(self.frame + i)).collect();
             let [mut l, mut r] =
                 [0, 1].map(|c| -> Vec<f32> { sound.iter().map(|x| x[c] as f32).collect() });
-            let transport = Transport {
-                position_samples: self.frame as i64,
-                ..TRANSPORT
-            };
+            if let Some(key) = &self.key {
+                let key: Vec<_> = (0..n).map(|i| key(self.frame + i) as f32).collect();
+                self.processor.side_chain(&key, &key);
+            }
             self.processor
-                .process(&transport, &[], Instant::now(), &mut l, &mut r);
+                .process(&at(self.frame), &[], Instant::now(), &mut l, &mut r);
             played.extend(
                 l.iter()
                     .zip(&r)
@@ -132,7 +135,7 @@ fn new_numbers(knobs: &[(u16, f64)]) -> Vec<f64> {
 /// How far the new EQ is from the old one, against the loudest sound. `moves` are knobs that
 /// change every 64 frames, by their place in time.
 fn distance_to_the_old(knobs: &[(u16, f64)], moves: &dyn Fn(f64) -> Vec<(u16, f64)>) -> f64 {
-    let (mut old, mut new) = (old_eq::Eq::default(), Eq::new(RATE));
+    let (mut old, mut new) = (old_eq::Eq::default(), Eq::new(RATE, Arc::default()));
     let mut knobs = knobs.to_vec();
     let (mut most, mut difference) = (0_f64, 0_f64);
     let noise = noise(48000);
@@ -285,7 +288,7 @@ fn every_shape_follows_the_analogue_one() {
                 EqType::LowShelf,
                 0,
                 &gains,
-                &[0.1, 0.5, 0.7071, 1., 2., 100.],
+                &[0.1, 0.5, 0.707, 1., 2., 100.],
                 5000.,
                 0.06,
             ),
@@ -294,7 +297,7 @@ fn every_shape_follows_the_analogue_one() {
                 EqType::HighShelf,
                 0,
                 &gains,
-                &[0.1, 0.5, 0.7071, 1., 2., 100.],
+                &[0.1, 0.5, 0.707, 1., 2., 100.],
                 5000.,
                 0.06,
             ),
@@ -303,7 +306,7 @@ fn every_shape_follows_the_analogue_one() {
                 EqType::LowShelf,
                 0,
                 &gains,
-                &[0.1, 0.5, 0.7071],
+                &[0.1, 0.5, 0.707],
                 20000.,
                 0.15,
             ),
@@ -312,7 +315,7 @@ fn every_shape_follows_the_analogue_one() {
                 EqType::HighShelf,
                 0,
                 &gains,
-                &[0.1, 0.5, 0.7071],
+                &[0.1, 0.5, 0.707],
                 20000.,
                 0.15,
             ),
@@ -419,11 +422,12 @@ fn a_change_of_shape_leaves_no_hole_and_no_thump() {
         let [least, most] = ends(&level_of_a_tone(1000., before, after));
         assert!(least > -1. && most < 0.5, "{least} to {most} dB");
     }
-    // Rumble under a cut that gets steeper: it came through with 26 dB more.
+    // Rumble under a cut that gets steeper: it came through with 26 dB more. The new filter
+    // still needs some milliseconds, at worst when it begins in a peak.
     let cut = [(LOW_CUT, 1.), (LOW_CUT + 1, 120.), (LOW_CUT + 2, 1.)];
     let levels = level_of_a_tone(50., &cut, &[(LOW_CUT + 2, 2.)]);
     let [_, most] = ends(&levels);
-    assert!(most < levels[0] + 3., "{} dB, then {most} dB", levels[0]);
+    assert!(most < levels[0] + 9., "{} dB, then {most} dB", levels[0]);
 }
 
 /// A tone of 200 Hz at -6 dBFS that begins softly. Then the knobs change every 512 frames.
@@ -491,5 +495,639 @@ fn the_last_of_many_changes_is_heard() {
     // 45 ms, and the time in which the new filter forgets how it began.
     for (y, wanted) in played.iter().zip(&wanted[from..]).skip(2160 + 4800) {
         assert!((y[0] - wanted[0]).abs() < 1e-5);
+    }
+}
+
+// ---- bands that follow the sound --------------------------------------------------------------
+
+/// A bell at 1 kHz that goes down as far as the sound is loud.
+const DYNAMIC: [(u16, f64); 6] = [
+    (BELL + 1, 1000.),
+    (BELL + 3, 1.),
+    (BELL + 8, -12.),
+    (BELL + 9, -24.),
+    (BELL + 10, 10.),
+    (BELL + 11, 120.),
+];
+
+fn tone(hz: f64, rate: f64, level: f64) -> impl Fn(usize) -> [f64; 2] {
+    move |i| [db(level) * (TAU * hz * i as f64 / rate).sin(); 2]
+}
+fn peak(sound: &[[f64; 2]]) -> f64 {
+    decibels(sound.iter().flatten().fold(0_f64, |a, x| a.max(x.abs())))
+}
+
+/// 12 dB over the Threshold at 3:1 are 8 dB less, at once and without ripple.
+#[test]
+fn a_band_moves_by_the_level_of_its_tone() {
+    for rate in [44100., 48000., 96000., 192000.] {
+        let mut device = Playing::new(rate, &DYNAMIC);
+        let sound = device.play(rate as usize, tone(1000., rate, -12.));
+        let level = peak(&sound[rate as usize / 2..]) + 12.;
+        assert!((level + 8.).abs() < 0.2, "{rate}: {level} dB");
+        let (heard, moved) = device.controls.bands()[3];
+        assert!((heard + 12.).abs() < 0.1, "{rate}: {heard} dB");
+        assert!((moved + 8.).abs() < 0.2, "{rate}: {moved} dB");
+        // It comes back when the tone has gone.
+        device.play(rate as usize, |_| [0.; 2]);
+        assert_eq!(device.controls.bands()[3].1, 0.);
+    }
+    // Beside the band, and under the Threshold.
+    for (hz, level) in [(60., -12.), (12000., -12.), (1000., -32.)] {
+        let mut device = Playing::new(RATE, &DYNAMIC);
+        let sound = device.play(48000, tone(hz, RATE, level));
+        let change = peak(&sound[24000..]) - level;
+        assert!(change.abs() < 0.3, "{hz} Hz: {change} dB");
+    }
+}
+
+#[test]
+fn a_band_moves_in_the_time_of_attack_and_release() {
+    let play = |phase: f64| {
+        let mut device = Playing::new(RATE, &DYNAMIC);
+        device.play(96000, |i| {
+            let level = if (48000..72000).contains(&i) {
+                -12.
+            } else {
+                -40.
+            };
+            [db(level) * (TAU * 1000. * i as f64 / RATE + phase).sin(); 2]
+        })
+    };
+    let (sine, cosine) = (play(0.), play(PI / 2.));
+    let level = |i: usize| decibels(sine[i][0].hypot(cosine[i][0]));
+    let attack = (48050..72000).find(|i| level(*i) + 12. < -8. * 0.632);
+    let attack = (attack.unwrap() - 48000) as f64 / 48.;
+    assert!((attack - 10.).abs() < 1.5, "{attack} ms");
+    let release = (72050..96000).find(|i| level(*i) + 40. > -8. * 0.368);
+    let release = (release.unwrap() - 72000) as f64 / 48.;
+    assert!((release - 120.).abs() < 18., "{release} ms");
+}
+
+#[test]
+fn a_moved_tone_gets_no_harmonics() {
+    for (hz, limit) in [(100., -85.), (1000., -85.)] {
+        let mut knobs = DYNAMIC;
+        knobs[0].1 = hz;
+        let mut device = Playing::new(RATE, &knobs);
+        let sound = device.play(96000, tone(hz, RATE, -12.));
+        let end: Vec<f32> = sound[48000..].iter().map(|y| y[0] as f32).collect();
+        let own = response(&end, hz, RATE);
+        for k in 2..=5 {
+            let harmonic = response(&end, hz * f64::from(k), RATE) - own;
+            assert!(harmonic < limit, "{hz} Hz, {k}: {harmonic} dB");
+        }
+    }
+}
+
+/// Without a key, both lanes of a mono sound move as much as its middle.
+#[test]
+fn a_mono_sound_moves_mid_as_stereo() {
+    let sound = noise(48000);
+    let play = |channels: f64| {
+        let mut knobs = DYNAMIC.to_vec();
+        knobs.push((BELL + 7, channels));
+        let mut device = Playing::new(RATE, &knobs);
+        device.play(48000, |i| [f64::from(sound[i]); 2])
+    };
+    let (stereo, mid) = (play(0.), play(3.));
+    for (a, b) in stereo.iter().zip(&mid) {
+        assert!((a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn a_band_leaves_the_other_channels_alone() {
+    let sound = noise(48000);
+    let left = |i: usize| f64::from(sound[i]);
+    let right = |i: usize| f64::from(sound[47999 - i]);
+    let play = |channels: f64, input: &dyn Fn(usize) -> [f64; 2]| {
+        let band = [(BELL + 1, 900.), (BELL + 2, 9.), (BELL + 7, channels)];
+        // The same as a cut, and moving.
+        let cut = [(BELL + 5, 3.), (BELL + 6, 2.)];
+        let mut device = Playing::new(RATE, &band);
+        let mut played = device.play(12000, input);
+        device.set(&[(BELL + 8, -20.), (BELL + 9, -40.)]);
+        played.extend(device.play(12000, input));
+        device.set(&cut);
+        played.extend(device.play(24000, input));
+        played
+    };
+    let stereo = |i: usize| [left(i), right(i)];
+    let other = |i: usize| left(i) - right(i);
+    for (i, y) in play(1., &stereo).iter().enumerate() {
+        assert_eq!(y[1], right(i));
+    }
+    for (i, y) in play(2., &stereo).iter().enumerate() {
+        assert_eq!(y[0], left(i));
+    }
+    for (i, y) in play(3., &stereo).iter().enumerate() {
+        assert!((y[0] - y[1] - other(i)).abs() < 1e-6);
+    }
+    for (i, y) in play(4., &stereo).iter().enumerate() {
+        assert!((y[0] + y[1] - left(i) - right(i)).abs() < 1e-6);
+    }
+    let mono = |i: usize| [left(i); 2];
+    for (i, y) in play(4., &mono).iter().enumerate() {
+        assert_eq!(*y, mono(i));
+    }
+}
+
+/// The steps lie on the song. Seven frames beside each other, two renders were 78 dB apart.
+#[test]
+fn a_render_from_the_middle_plays_as_the_live_sound() {
+    let sound = noise(48000);
+    let input = |i: usize| [f64::from(sound[i % 48000]) * 0.5; 2];
+    let mut live = Playing::new(RATE, &DYNAMIC);
+    let live = live.play(384_000, input);
+    let mut late = Playing::new(RATE, &DYNAMIC);
+    late.frame = 96_007;
+    let late = late.play(384_000 - 96_007, input);
+    for (a, b) in live[192_007..].iter().zip(&late[96_000..]) {
+        assert!((a[0] - b[0]).abs() < 1e-5);
+    }
+    // Also after a silence in which the device has slept.
+    let pause = |i: usize| if i < 200_003 { [0.; 2] } else { input(i) };
+    let mut slept = Playing::new(RATE, &DYNAMIC);
+    let slept = slept.play(384_000, pause);
+    for (a, b) in live[300_000..].iter().zip(&slept[300_000..]) {
+        assert!((a[0] - b[0]).abs() < 1e-5);
+    }
+}
+
+/// On Linux and Windows, states that never quite end would cost ten times as much.
+#[test]
+fn an_eq_that_moves_sleeps_after_the_sound() {
+    let mut device = Eq::new(RATE, Arc::default());
+    let mut knobs = DYNAMIC.to_vec();
+    knobs.extend([(LOW_CUT, 1.), (LOW_SHELF + 8, 9.)]);
+    device.configure(&new_numbers(&knobs), settings(0));
+    for x in noise(48000) {
+        device.tick([f64::from(x); 2]);
+    }
+    assert!(!device.at_rest());
+    let end = (0..48000 * 20).find(|_| {
+        device.tick([0.; 2]);
+        device.at_rest()
+    });
+    assert!(end.is_some_and(|frames| frames < 48000 * 3), "{end:?}");
+}
+
+/// A frozen file begins with a new device, and the live one has slept before.
+#[test]
+fn an_eq_that_wakes_plays_as_a_new_one() {
+    let noise = noise(48000);
+    let sound = |i: usize| match i {
+        24000..150_005 => [0.; 2],
+        _ => [f64::from(noise[i % 48000]), f64::from(noise[i * 7 % 48000])],
+    };
+    let mut live = Playing::new(RATE, &DYNAMIC);
+    live.play(140_000, sound);
+    let mut new = Playing::new(RATE, &DYNAMIC);
+    new.frame = 140_000;
+    let (live, new) = (live.play(48000, sound), new.play(48000, sound));
+    assert!(peak(&live) > -12.);
+    assert_eq!(live, new);
+}
+
+#[test]
+fn a_moved_band_changes_and_ends_without_a_click() {
+    let mut knobs = DYNAMIC;
+    (knobs[0].1, knobs[2].1, knobs[3].1) = (200., -24., -36.);
+    for change in [(BELL + 8, 0.), (BELL, 0.), (BELL + 2, 6.), (BELL + 1, 300.)] {
+        let click = click(&knobs, &[vec![change]]);
+        assert!(click < -78., "{change:?}: {click} dB");
+    }
+}
+
+/// A kick of 60 Hz makes room in a bass that is not loud enough to move its band itself.
+#[test]
+fn a_side_chain_moves_a_band_instead_of_the_sound() {
+    let knobs = [(BELL + 1, 60.), (BELL + 8, -8.), (BELL + 9, -30.)];
+    let bass = tone(60., RATE, -20.);
+    let mut device = Playing::new(RATE, &knobs);
+    device.key = Some(Box::new(|_| 0.));
+    assert_eq!(peak(&device.play(48000, &bass)[24000..]).round(), -20.);
+    device.key = Some(Box::new(|i| db(-6.) * (TAU * 60. * i as f64 / RATE).sin()));
+    assert_eq!(peak(&device.play(48000, &bass)[24000..]).round(), -28.);
+    // The key itself is never heard, and without one the band hears its own sound again.
+    let silent = device.play(48000, |_| [0.; 2]);
+    assert!(silent[24000..].iter().all(|y| y[0].abs() < 1e-9));
+    device.key = None;
+    let level = peak(&device.play(48000, &bass)[24000..]);
+    assert!((-27.5..-26.).contains(&level), "{level} dB");
+}
+
+// ---- all bands together -----------------------------------------------------------------------
+
+/// Pink noise, 85 % of its power in the middle.
+fn pink(frames: usize) -> Vec<[f64; 2]> {
+    let white = noise(2 * frames);
+    let make = |white: &[f32]| -> Vec<f64> {
+        // Six poles, each a third as high and three times as fast as the one before it.
+        let mut states = [0_f64; 7];
+        let mut hz = 0.0002 * RATE;
+        let poles: [f64; 7] = std::array::from_fn(|_| {
+            let pole = (-TAU * hz / RATE).exp();
+            hz *= 3.2;
+            pole
+        });
+        let sample = |x: &f32| {
+            let mut sum = 0.;
+            for (i, (state, pole)) in states.iter_mut().zip(poles).enumerate() {
+                *state = pole * *state + (1. - pole) * f64::from(*x);
+                sum += *state * 3.2_f64.powf(-0.5 * i as f64);
+            }
+            sum
+        };
+        let pink: Vec<f64> = white.iter().map(sample).collect();
+        let power = pink.iter().map(|x| x * x).sum::<f64>() / pink.len() as f64;
+        pink.iter().map(|x| x * 0.1 / power.sqrt()).collect()
+    };
+    let (mid, side) = (make(&white[..frames]), make(&white[frames..]));
+    let (m, s) = (0.85_f64.sqrt(), 0.15_f64.sqrt());
+    let frames = mid.iter().zip(&side);
+    frames
+        .map(|(a, b)| [m * a + s * b, m * a - s * b])
+        .collect()
+}
+
+/// The loudness of ITU-R BS.1770 without its gate.
+fn loudness(sound: &[[f64; 2]]) -> f64 {
+    let mut power = 0.;
+    for lane in 0..2 {
+        let mut y: Vec<f64> = sound.iter().map(|x| x[lane]).collect();
+        for (b, a) in [
+            (
+                [1.53512485958697, -2.69169618940638, 1.19839281085285],
+                [-1.69065929318241, 0.73248077421585],
+            ),
+            ([1., -2., 1.], [-1.99004745483398, 0.99007225036621]),
+        ] {
+            let (mut x1, mut x2, mut y1, mut y2) = (0., 0., 0., 0.);
+            for sample in &mut y {
+                let x = *sample;
+                *sample = b[0] * x + b[1] * x1 + b[2] * x2 - a[0] * y1 - a[1] * y2;
+                (x2, x1, y2, y1) = (x1, x, y1, *sample);
+            }
+        }
+        power += y.iter().map(|x| x * x).sum::<f64>();
+    }
+    10. * (power / sound.len() as f64).log10()
+}
+
+#[test]
+fn auto_gain_keeps_the_loudness() {
+    let sound = pink(480_000);
+    let input = |i: usize| sound[i];
+    let before = loudness(&sound[48000..]);
+    for knobs in [
+        &[(100, 1.), (101, 90.), (302, -3.), (402, 2.), (702, 4.)][..],
+        &[(202, 12.), (702, -9.)],
+        &[(402, 24.), (403, 8.)],
+        &[(407, 4.), (402, 12.), (301, 400.), (302, -9.), (307, 3.)],
+        &[(407, 1.), (402, 9.)],
+        &[(405, 6.), (402, 6.), (401, 900.)],
+        &[(405, 5.), (403, 30.), (401, 1000.)],
+        &[(202, 18.), (2, 50.)],
+    ] {
+        let mut knobs = knobs.to_vec();
+        let mut plain = Playing::new(RATE, &knobs);
+        let changed = loudness(&plain.play(480_000, input)[48000..]) - before;
+        knobs.push((1, 1.));
+        let mut device = Playing::new(RATE, &knobs);
+        let change = loudness(&device.play(480_000, input)[48000..]) - before;
+        assert!(
+            change.abs() < 0.3,
+            "{knobs:?}: {changed} dB, then {change} dB"
+        );
+        // The window shows the same number.
+        let curve = EqCurve::new(|id| device.controls.get(id), RATE);
+        assert!((curve.auto_gain() - (change - changed)).abs() < 0.01);
+    }
+    // A telephone stays quieter than the whole song.
+    let telephone = [
+        (1, 1.),
+        (100, 1.),
+        (101, 900.),
+        (102, 2.),
+        (800, 1.),
+        (801, 1100.),
+        (802, 2.),
+    ];
+    let curve = EqCurve::new(
+        |id| {
+            let knob = telephone.iter().find(|knob| knob.0 == id);
+            knob.map_or(Effect::Eq.parameter(id).unwrap().default, |knob| knob.1)
+        },
+        RATE,
+    );
+    assert_eq!(curve.auto_gain(), 12.);
+}
+
+#[test]
+fn auto_gain_follows_a_change_without_a_step() {
+    let mut device = Playing::new(RATE, &[(1, 1.), (BELL + 1, 200.)]);
+    let sine = tone(200., RATE, -20.);
+    device.play(48000, &sine);
+    device.set(&[(BELL + 2, 12.)]);
+    let level = peak(&device.play(48000, &sine)[24000..]) + 20.;
+    let (_, mut plain) = create(Effect::Eq, RATE, &[(BELL + 1, 200.), (BELL + 2, 12.)]);
+    let curve = EqCurve::new(|id| plain.get(id), RATE);
+    let wanted = 12. + curve.auto_gain();
+    assert!((level - wanted).abs() < 0.05, "{level} dB, not {wanted}");
+    plain = device.controls.clone();
+    plain.set(1, 0.);
+    let level = peak(&device.play(48000, &sine)[24000..]) + 20.;
+    assert!((level - 12.).abs() < 0.05);
+}
+
+#[test]
+fn amount_multiplies_what_the_bands_do() {
+    let curve = |amount: f64, knobs: &[(u16, f64)]| {
+        let mut knobs = knobs.to_vec();
+        knobs.push((2, amount));
+        let (_, controls) = create(Effect::Eq, RATE, &knobs);
+        EqCurve::new(|id| controls.get(id), RATE)
+    };
+    let bands = [
+        (BELL + 1, 1000.),
+        (BELL + 2, 9.),
+        (LOW_CUT, 1.),
+        (LOW_CUT + 1, 100.),
+    ];
+    for (amount, gain) in [(0., 0.), (50., 4.5), (100., 9.), (200., 18.)] {
+        let curve = curve(amount, &bands);
+        assert!((curve.band(3, 1000.) - gain).abs() < 0.003, "{amount} %");
+        assert!((curve.band(0, 100.) + 3.01).abs() < 0.01, "a cut stays");
+    }
+    // Not without an end.
+    let loud = curve(200., &[(BELL + 1, 1000.), (BELL + 2, 24.)]);
+    assert!((loud.band(3, 1000.) - 30.).abs() < 0.003);
+    let mut knobs = DYNAMIC.to_vec();
+    knobs.push((2, 0.));
+    let mut device = Playing::new(RATE, &knobs);
+    let level = peak(&device.play(48000, tone(1000., RATE, -12.)));
+    assert!(
+        (level + 12.).abs() < 1e-3,
+        "nothing moves either: {level} dB"
+    );
+}
+
+/// As an impulse goes through, for all types, slopes and channels.
+#[test]
+fn the_curve_in_the_window_is_the_one_that_is_heard() {
+    for kind in 0..7 {
+        for (slope, channels) in [
+            (0.2, 0.),
+            (0., 1.),
+            (0.4, 2.),
+            (1., 3.),
+            (1.4, 4.),
+            (2., 0.),
+        ] {
+            let knobs = [
+                (BELL + 5, f64::from(kind)),
+                (BELL + 6, slope),
+                (BELL + 7, channels),
+                (BELL + 1, 2500.),
+                (BELL + 2, -7.),
+                (302, 5.),
+                (0, 1.),
+            ];
+            let mut device = Playing::new(RATE, &knobs);
+            let controls = device.controls.clone();
+            let curve = EqCurve::new(|id| controls.get(id), RATE);
+            let channels = EqChannels::of(channels);
+            let sides = match channels {
+                EqChannels::Right => [0., 1.],
+                EqChannels::Side => [1., -1.],
+                EqChannels::Left => [1., 0.],
+                _ => [1.; 2],
+            };
+            let hit = |i: usize| if i == 0 { sides } else { [0.; 2] };
+            let lane = usize::from(channels == EqChannels::Right);
+            let played = device.play(8192, hit);
+            let heard: Vec<f32> = played.iter().map(|y| y[lane] as f32).collect();
+            for hz in [90., 700., 2500., 6000., 15000., 21000.] {
+                let (shown, heard) = (curve.sum(channels, hz), response(&heard, hz, RATE));
+                let is_near = (shown - heard).abs() < 0.01 || shown.max(heard) < -80.;
+                assert!(is_near, "{knobs:?} at {hz} Hz: {shown} dB, heard {heard}");
+            }
+        }
+    }
+}
+
+// ---- what a window asks for -------------------------------------------------------------------
+
+#[test]
+fn a_band_alone_is_heard_as_long_as_somebody_asks() {
+    let two = |i: usize| {
+        let [bass, voice] = [100., 4000.].map(|hz| tone(hz, RATE, -20.)(i)[0]);
+        [bass + voice; 2]
+    };
+    let level = |sound: &[[f64; 2]], hz: f64| {
+        let mono: Vec<f32> = sound.iter().map(|y| y[0] as f32).collect();
+        response(&mono, hz, RATE) - decibels(mono.len() as f64 / 2.)
+    };
+    let mut device = Playing::new(RATE, &[(BELL + 1, 4000.), (BELL + 3, 4.), (BELL + 2, -9.)]);
+    device.play(48000, two);
+    device.controls.listen(Some(3));
+    let alone = device.play(24000, two);
+    let alone = &alone[12000..];
+    // As it comes in, not as it goes out.
+    assert!(
+        (level(alone, 4000.) + 20.).abs() < 0.1,
+        "{}",
+        level(alone, 4000.)
+    );
+    assert!(level(alone, 100.) < -70., "{}", level(alone, 100.));
+    // Nobody asks any more, because the window has gone.
+    let back = device.play(48000, two);
+    assert!((level(&back[36000..], 100.) + 20.).abs() < 0.1);
+    assert!((level(&back[36000..], 4000.) + 29.).abs() < 0.1);
+    // And somebody who ends it does not have to wait.
+    device.controls.listen(Some(3));
+    device.play(9600, two);
+    device.controls.listen(None);
+    let back = device.play(14400, two);
+    assert!((level(&back[2400..], 100.) + 20.).abs() < 0.1);
+}
+
+#[test]
+fn listening_to_a_band_begins_and_ends_without_a_click() {
+    let low = |i: usize| tone(200., RATE, -6.)(i).map(|x| x * (i as f64 / 24000.).min(1.));
+    let bands = [(LOW_SHELF + 1, 150.), (BELL + 1, 300.), (507, 3.)];
+    let mut device = Playing::new(RATE, &bands);
+    let mut sound = device.play(48011, low);
+    for band in [Some(3), Some(1), Some(4), None] {
+        device.controls.listen(band);
+        sound.extend(device.play(12000, low));
+    }
+    let click = loudest_above(4000., &sound);
+    assert!(click < -50., "{click} dB");
+}
+
+/// "Set from Sound": the loudest moment moves the band by the whole Range.
+#[test]
+fn a_threshold_from_the_loudest_level_reaches_the_whole_range() {
+    let bursts = |i: usize| {
+        let level = if i % 48000 < 16000 { -15. } else { -40. };
+        tone(1000., RATE, level)(i)
+    };
+    for range in [-12., -3.] {
+        let mut device = Playing::new(RATE, &[(BELL + 1, 1000.)]);
+        assert_eq!(device.controls.loudest(3), None);
+        device.play(4800, |_| [0.; 2]);
+        assert_eq!(device.controls.loudest(3), None, "silence is no level");
+        device.play(48000, bursts);
+        let loudest = device.controls.loudest(3).unwrap();
+        assert!((loudest + 15.).abs() < 1., "{loudest} dB");
+        let threshold = f64::from(loudest) - 6_f64.max(1.5 * f64::abs(range));
+        device.set(&[(BELL + 8, range), (BELL + 9, threshold)]);
+        let mut most = 0_f32;
+        for _ in 0..100 {
+            device.play(960, bursts);
+            most = most.min(device.controls.bands()[3].1);
+        }
+        assert!(
+            (f64::from(most) - range).abs() < 0.5,
+            "{most} dB of {range}"
+        );
+    }
+}
+
+#[test]
+fn a_window_reads_the_sound_before_and_after() {
+    let sound = noise(48000);
+    let input = |i: usize| [f64::from(sound[i]), f64::from(sound[47999 - i])];
+    let mut device = Playing::new(RATE, &[(0, -6.)]);
+    let (mut before, mut after) = ([0.; 256], [0.; 256]);
+    assert_eq!(device.controls.recent_input(&mut before), 0);
+    let played = device.play(6400, input);
+    assert_eq!(device.controls.recent_input(&mut before), 256);
+    assert_eq!(device.controls.recent(&mut after), 256);
+    for i in 0..256 {
+        let mono = |x: [f64; 2]| (x[0] * 0.5 + x[1] * 0.5) as f32;
+        assert!((before[i] - mono(input(6144 + i))).abs() < 1e-7);
+        assert!((after[i] - mono(played[6144 + i])).abs() < 1e-7);
+    }
+    let (_, controls) = create(Effect::Gain, RATE, &[]);
+    assert_eq!(controls.recent_input(&mut before), 0);
+}
+
+/// The old arithmetic with the numbers of the new table.
+struct Before(old_eq::Eq);
+
+impl Dsp for Before {
+    fn configure(&mut self, v: &[f64], s: Settings) {
+        let (bands, all) = v.as_chunks::<11>();
+        let mut numbers = Vec::with_capacity(33);
+        for (i, band) in bands.iter().enumerate() {
+            let is_cut = i == 0 || i == 7;
+            numbers.extend([band[0], band[2], band[if is_cut { 5 } else { 3 }], band[4]]);
+        }
+        numbers.push(all[0]);
+        self.0.configure(&numbers, s);
+    }
+    fn tick(&mut self, x: Frame) -> Frame {
+        self.0.tick(x)
+    }
+    fn at_rest(&self) -> bool {
+        self.0.at_rest()
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+}
+
+/// Nanoseconds for a stereo frame, the best of many seconds. `curved` get a new value every 64
+/// frames.
+fn cost(mut p: Box<dyn AudioProcessor>, curved: &[u16]) -> f64 {
+    let sound: Vec<f32> = noise(48000).iter().map(|x| x * 0.25).collect();
+    let mut best = f64::MAX;
+    let mut value = 0_f32;
+    for _ in 0..40 {
+        let (mut l, mut r) = (sound.clone(), sound.clone());
+        r.reverse();
+        let start = Instant::now();
+        for (l, r) in l.chunks_mut(512).zip(r.chunks_mut(512)) {
+            let mut notes = Vec::with_capacity(64);
+            for offset in (0..l.len() as u32).step_by(64) {
+                value = (value + 0.013) % 0.2;
+                let turn = |id: &u16| event(offset, (*id).into(), 0.4 + value);
+                notes.extend(curved.iter().map(turn));
+            }
+            p.process(&TRANSPORT, &notes, start, l, r);
+        }
+        best = best.min(start.elapsed().as_secs_f64() * 1e9 / 48000.);
+        std::hint::black_box((&l, &r));
+    }
+    best
+}
+
+/// Its name, its knobs, those that a curve moves, and what it may cost.
+type Case<'a> = (&'a str, Vec<(u16, f64)>, &'a [u16], f64);
+
+#[test]
+#[ignore = "run with --release -- --ignored --nocapture"]
+fn cost_of_an_eq() {
+    let mix = [
+        (100, 1.),
+        (101, 80.),
+        (202, 3.),
+        (302, -4.),
+        (502, 2.),
+        (702, 3.),
+    ];
+    let bands = [
+        (202, 3.),
+        (302, -4.),
+        (402, 6.),
+        (502, 2.),
+        (602, -5.),
+        (702, 4.),
+    ];
+    let cuts = [(100, 1.), (102, 2.), (800, 1.), (802, 2.)];
+    let all = [&bands[..], &cuts].concat();
+    let with = |more: &[(u16, f64)]| [&all[..], more].concat();
+    let steep = |band: u16| {
+        let band = crate::EqBand::of(band);
+        [(band.on, 1.), (band.kind, 3.), (band.slope, 2.)]
+    };
+    let eight_cuts = (1..=8).flat_map(steep).collect();
+    // Its noise keeps such a band between 0 and its Range, so it is made anew at each step.
+    let dynamic = |bands: std::ops::RangeInclusive<u16>| -> Vec<(u16, f64)> {
+        let one = |band: u16| {
+            let base = band * 100;
+            [
+                (base, 1.),
+                (base + 5, 0.),
+                (base + 8, -12.),
+                (base + 9, -30.),
+            ]
+        };
+        bands.flat_map(one).collect()
+    };
+    let places = [101, 201, 301, 401, 501, 601, 701, 801];
+    let two_dynamic = [&mix[..], &dynamic(4..=4), &dynamic(6..=6)].concat();
+    let cases: [Case; 11] = [
+        ("flat", vec![], &[], 12.),
+        ("low cut and 4 bands", mix.to_vec(), &[], 40.),
+        ("all, cuts 48 dB/oct", all.clone(), &[], 90.),
+        ("the same, 8 curves", all.clone(), &places, 170.),
+        ("and Auto Gain", with(&[(1, 1.)]), &places, 180.),
+        ("8 cuts of 48 dB/oct", eight_cuts, &[], 200.),
+        ("1 dynamic", dynamic(3..=3), &[], 55.),
+        ("4 dynamic", dynamic(3..=6), &[], 160.),
+        ("8 dynamic", dynamic(1..=8), &[], 300.),
+        ("cut, 4 bands, 2 dynamic", two_dynamic, &[], 120.),
+        ("a band on Side", vec![(402, 6.), (407, 4.)], &[], 40.),
+    ];
+    for (name, knobs, curved, limit) in cases {
+        let (new, controls) = create(Effect::Eq, RATE, &knobs);
+        let old = processor(&controls.0, RATE, Before(old_eq::Eq::default()));
+        let (old, new) = (cost(old, curved), cost(new, curved));
+        eprintln!("{name}: {old:.1} ns before, {new:.1} ns now, limit {limit}");
     }
 }

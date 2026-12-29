@@ -487,6 +487,12 @@ msgstr "平衡"
 msgid "Band"
 msgstr "频段"
 
+msgid "Band 1"
+msgstr "频段 1"
+
+msgid "Band 2"
+msgstr "频段 2"
+
 msgid "Band 3"
 msgstr "频段 3"
 
@@ -498,6 +504,12 @@ msgstr "频段 5"
 
 msgid "Band 6"
 msgstr "频段 6"
+
+msgid "Band 7"
+msgstr "频段 7"
+
+msgid "Band 8"
+msgstr "频段 8"
 
 msgid "Band Pass"
 msgstr "带通"
@@ -556,6 +568,9 @@ msgstr "每小节的拍数和一拍的音符时值：7/8"
 
 msgid "Beats per minute, from 20 to 400"
 msgstr "每分钟的拍数，从 20 到 400"
+
+msgid "Bell"
+msgstr "钟形"
 
 msgid "Bell Groups"
 msgstr "钟群"
@@ -899,6 +914,9 @@ msgstr "通道压力"
 
 msgid "Channel Strip"
 msgstr "通道条"
+
+msgid "Channels"
+msgstr "声道"
 
 msgid "Character"
 msgstr "特性"
@@ -2897,6 +2915,10 @@ msgctxt "project"
 msgid "Leave…"
 msgstr "离开…"
 
+msgctxt "channel"
+msgid "Left"
+msgstr "左"
+
 msgctxt "key"
 msgid "Left"
 msgstr "←"
@@ -3183,6 +3205,9 @@ msgstr "麦克风"
 
 msgid "Microphone On/Off in Call"
 msgstr "开/关通话麦克风"
+
+msgid "Mid"
+msgstr "中间"
 
 msgid "Mid Frequency"
 msgstr "中频频率"
@@ -4054,6 +4079,9 @@ msgstr "这里未使用"
 
 msgid "Not with the last edits, because their sound has not arrived: {items}."
 msgstr "以下内容不包含最近的编辑，因为它们的新声音还没有传到：{items}。"
+
+msgid "Notch"
+msgstr "陷波"
 
 msgid "Notch 12"
 msgstr "陷波 12"
@@ -5171,6 +5199,10 @@ msgstr "倒回"
 msgid "Ride"
 msgstr "骑钹"
 
+msgctxt "channel"
+msgid "Right"
+msgstr "右"
+
 msgctxt "key"
 msgid "Right"
 msgstr "→"
@@ -5649,6 +5681,9 @@ msgstr "显示/隐藏力度和控制器"
 msgctxt "preset"
 msgid "Shuffle"
 msgstr "摇摆"
+
+msgid "Side"
+msgstr "侧边"
 
 msgid "Side Chain"
 msgstr "侧链"
@@ -7671,6 +7706,9 @@ msgstr "拍号不能放在项目范围之外"
 msgid "a track"
 msgstr "某个轨道"
 
+msgid "all bands are in use; turn one off first"
+msgstr "所有频段都在使用；请先关闭一个"
+
 msgid "an alternative needs a name"
 msgstr "备选需要名称"
 
@@ -7878,6 +7916,9 @@ msgstr "请选择这个片段的一个版本"
 
 msgid "choose a visible take"
 msgstr "请选择能看到的分段"
+
+msgid "choose an EQ"
+msgstr "请选择一个 EQ"
 
 msgid "choose an additional output between 2 and 16"
 msgstr "请选择 2 到 16 之间的附加输出"
