@@ -823,7 +823,7 @@ fn a_long_name_of_a_track_ends_before_the_tabs(cx: &mut TestAppContext) {
         };
         layer.update(cx, |layer, cx| layer.set_data(vec![data], cx));
         cx.run_until_parked();
-        find(cx, "track-name").unwrap()
+        find(cx, "title-track").unwrap()
     };
     let short = name("Lead");
     let long = name("Lead double, second verse, take three, wider than the one of the chorus");

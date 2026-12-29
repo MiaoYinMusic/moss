@@ -79,7 +79,7 @@ impl Panel {
                     .child(
                         div()
                             .truncate()
-                            .debug_selector(|| "track-name".into())
+                            .debug_selector(|| "title-track".into())
                             .text_color(theme::text_dim())
                             .child(self.data.track.clone()),
                     ),
