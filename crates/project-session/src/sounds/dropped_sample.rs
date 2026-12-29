@@ -105,7 +105,11 @@ mod tests {
             }),
             ("closed hi-hat", &|t| 0.5 * burst(t, 70.)),
             ("open hi-hat", &|t| 0.5 * burst(t, 9.)),
-            ("clap", &|t| 0.6 * burst(t % 0.011, 300.) * (-t * 25.).exp()),
+            ("clap", &|t| {
+                // Several hands after each other, and never the same noise.
+                let since = if t < 0.033 { t % 0.011 } else { t - 0.022 };
+                0.6 * noise(t) * (-since * 60.).exp()
+            }),
             ("short kick", &|t| {
                 0.9 * sweep(45., 400., 25., t) * (-t * 25.).exp()
             }),

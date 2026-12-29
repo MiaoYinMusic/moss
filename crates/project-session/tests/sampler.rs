@@ -323,9 +323,10 @@ fn a_new_instrument_track_has_no_samples() {
 #[test]
 fn of_two_presets_at_once_one_is_there_whole() {
     let [mut anna, mut ben] = [Rig::new("Anna"), Rig::without_project("Ben")];
-    let path = tone(&anna, "One.wav", 57., 1.);
-    load(&mut anna, SampleTarget::New, &[path]);
-    let (_, slot) = sampler(&anna).unwrap();
+    let track = anna
+        .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+        .unwrap();
+    let slot = anna.insert_instrument(track, Instrument::Sampler).unwrap();
     anna.share().unwrap();
     anna.until("Anna can copy the invitation", |anna| {
         anna.sharing().status == SharingStatus::Connected && anna.sharing().unsent == 0

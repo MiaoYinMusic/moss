@@ -17,8 +17,10 @@ const STEP: usize = 960;
 /// The longest that fits into the steady part of a sample. If that has a pitch, `period` is one
 /// cycle of it in frames. The samples are in interleaved stereo.
 pub fn find_loop(samples: &[f32], steady: Range<usize>, period: Option<f64>) -> Option<Loop> {
-    /// How many pairs of a start and an end it tries, and with how many it goes on.
+    /// How many pairs of a start and an end it tries, and with how many it goes on. The steady
+    /// part may already fall a little at its end, so it also looks 100 and 200 ms before that.
     const ENDS: usize = 4;
+    const BACK: [usize; 3] = [0, 4800, 9600];
     const LENGTHS: usize = 50;
     const BEST: usize = 10;
     // A chord has no period, but it is alike more often than not.
@@ -34,10 +36,15 @@ pub fn find_loop(samples: &[f32], steady: Range<usize>, period: Option<f64>) -> 
         (alike - 0.05 * louder - 0.1 * shorter, alike)
     };
     let mut found = Vec::new();
-    for i in 0..ENDS {
-        let end = high - (i as f64 * reach / 2.) as usize;
+    let ends = BACK.into_iter().flat_map(|back| {
+        (0..ENDS).filter_map(move |i| high.checked_sub(back + (i as f64 * reach / 2.) as usize))
+    });
+    for end in ends {
+        let most = end.saturating_sub(low) as f64;
+        if most < shortest {
+            continue;
+        }
         for j in 0..LENGTHS {
-            let most = (end.saturating_sub(low)) as f64;
             let length = most - (most - shortest) * j as f64 / (LENGTHS - 1) as f64;
             let length = period.map_or(length, |it| (length / it).floor() * it);
             if length >= shortest {

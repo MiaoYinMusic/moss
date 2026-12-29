@@ -8,7 +8,7 @@ use std::f64::consts::TAU;
 use std::path::PathBuf;
 
 use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request, find};
-use moss_project_model::Zone;
+use moss_project_model::{FileHash, NewRecording, TrackKind, Zone};
 use moss_project_session::{Format, Instrument, SAMPLE_RATE};
 use serde_json::{Value, json};
 use support::Rig;
@@ -75,12 +75,43 @@ fn tone(s: &Rig, name: &str, key: f64) -> PathBuf {
     path
 }
 
-/// A Sampler with these files.
-fn start(keys: &[f64]) -> Band {
+fn sampler() -> Band {
     let mut band = (ActionRunner::new("Band"), Rig::new("Anna"));
     let add =
         json!([{"do":"add_track","kind":"instrument","instrument":"Sampler","name":"Samples"}]);
     act(&mut band, add).unwrap();
+    band
+}
+
+/// Two recordings of three seconds in the song, r1 and r2, and the first one in a Sampler.
+fn start() -> Band {
+    let mut band = sampler();
+    let edit = band.1.edit(|e| {
+        let track = e.add_track(TrackKind::Audio, "Takes", None)?;
+        for (n, name) in [(1, "One"), (2, "Other")] {
+            let recording = NewRecording {
+                file: FileHash([n; 32]),
+                frames: 144_000,
+                beat_zero: 0,
+                bpm: None,
+                follow_tempo: false,
+            };
+            e.add_recording(track, recording, i64::from(n) * 100_000, 0, name)?;
+        }
+        Ok(())
+    });
+    edit.unwrap();
+    act(
+        &mut band,
+        json!([{"do":"add_zone","slot":"s1","region":"r1"}]),
+    )
+    .unwrap();
+    band
+}
+
+/// A Sampler with files of these tones, which Moss has listened to.
+fn listened(keys: &[f64]) -> Band {
+    let mut band = sampler();
     for key in keys {
         let path = tone(&band.1, &format!("{key}.wav"), *key);
         let done = job(&mut band, json!({"do":"add_zone","slot":"s1","path":path}));
@@ -91,7 +122,7 @@ fn start(keys: &[f64]) -> Band {
 
 #[test]
 fn an_agent_lets_recordings_take_turns() {
-    let mut band = start(&[57.]);
+    let mut band = start();
     let words = "the repeated snare sounds like a machine gun";
     assert!(find(words).iter().any(|it| it.name == "add_round_robin"));
     act(
@@ -99,12 +130,8 @@ fn an_agent_lets_recordings_take_turns() {
         json!([{"do":"set_zone","zone":"z1","root":"C2","keys":["C2","E2"],"gain_db":-3}]),
     )
     .unwrap();
-    let path = tone(&band.1, "Other.wav", 64.);
-    let done = job(
-        &mut band,
-        json!({"do":"add_round_robin","zone":"z1","path":path}),
-    );
-    assert_eq!(done["result"]["zone"], "z2", "{done}");
+    let more = json!([{"do":"add_round_robin","zone":"z1","region":"r2"}]);
+    assert_eq!(act(&mut band, more).unwrap()["done"][0]["zone"], "z2");
     let same = zones(&mut band)[0]["recording"].clone();
     let more = json!([{"do":"add_round_robin","zone":"z1","recording":same}]);
     assert_eq!(act(&mut band, more).unwrap()["done"][0]["zone"], "z3");
@@ -123,8 +150,8 @@ fn an_agent_lets_recordings_take_turns() {
     assert_eq!(ids, ["z1", "z2", "z3", "z4"]);
     assert_eq!(all[1]["round_robin_of"], "z1");
     assert!(all[0]["round_robin_of"].is_null() && all[3]["round_robin_of"].is_null());
-    assert_eq!(all[1]["file"], "Other.wav");
-    // It is played like the first one, not by its own pitch.
+    assert_eq!(all[1]["file"], "Other");
+    // It is played like the first one.
     for (field, value) in [
         ("root", json!("C2")),
         ("gain_db", json!(-3.)),
@@ -151,7 +178,7 @@ fn an_agent_lets_recordings_take_turns() {
 
 #[test]
 fn a_file_that_takes_turns_comes_and_goes_in_one_step() {
-    let mut band = start(&[57.]);
+    let mut band = listened(&[57.]);
     let before = zones(&mut band);
     let path = tone(&band.1, "Other.wav", 64.);
     let done = job(
@@ -167,7 +194,7 @@ fn a_file_that_takes_turns_comes_and_goes_in_one_step() {
 
 #[test]
 fn an_agent_lets_moss_find_a_loop() {
-    let mut band = start(&[57.]);
+    let mut band = listened(&[57.]);
     let words = "make the sample play as long as I hold the key";
     assert!(find(words).iter().any(|it| it.name == "find_loop"));
     let done = job(&mut band, json!({"do":"find_loop","zone":"z1"}));
@@ -197,7 +224,7 @@ fn an_agent_lets_moss_find_a_loop() {
 
 #[test]
 fn an_agent_spreads_samples_by_their_pitch() {
-    let mut band = start(&[48., 55., 62.]);
+    let mut band = listened(&[48., 55., 62.]);
     let found = find("detect the root of each sample and spread them over the keyboard");
     assert!(found.iter().any(|it| it.name == "map_by_pitch"));
     let done = job(&mut band, json!({"do":"map_by_pitch","slot":"s1"}));
@@ -217,7 +244,7 @@ fn an_agent_spreads_samples_by_their_pitch() {
 
 #[test]
 fn a_search_that_is_stopped_changes_nothing() {
-    let mut band = start(&[57.]);
+    let mut band = listened(&[57.]);
     let before = zones(&mut band);
     let queued = act(&mut band, json!([{"do":"find_loop","zone":"z1"}])).unwrap();
     let number = queued["job"].as_u64().unwrap();
@@ -232,7 +259,7 @@ fn a_search_that_is_stopped_changes_nothing() {
 
 #[test]
 fn an_agent_says_what_a_loop_does_after_the_key() {
-    let mut band = start(&[57.]);
+    let mut band = start();
     refused(
         &mut band,
         json!({"do":"set_zone","zone":"z1","back_and_forth":true}),
@@ -264,7 +291,7 @@ fn an_agent_says_what_a_loop_does_after_the_key() {
 
 #[test]
 fn a_new_loop_has_room_for_the_most_that_the_answer_names() {
-    let mut band = start(&[57.]);
+    let mut band = start();
     let set = json!({"do":"set_zone","zone":"z1","loop_seconds":[0.1,2.9],"crossfade_seconds":0.5,"loop_in_release":true});
     refused(&mut band, set.clone(), &["0.2 seconds"]);
     let mut set = set;
@@ -275,7 +302,7 @@ fn a_new_loop_has_room_for_the_most_that_the_answer_names() {
 /// 79 knobs would fill the answer.
 #[test]
 fn a_preset_of_the_sampler_is_told_by_what_differs() {
-    let mut band = start(&[]);
+    let mut band = sampler();
     let all = read(&mut band, json!({"kind":"presets","slot":"s1"}));
     assert_eq!(all["items"], json!(Instrument::Sampler.presets()));
     let good_for = all["good_for"].as_object().unwrap();
@@ -314,7 +341,7 @@ fn a_preset_of_the_sampler_is_told_by_what_differs() {
 /// As with the zones of an older song, whose fades may have no room.
 #[test]
 fn an_old_loop_keeps_its_fade_while_something_else_changes() {
-    let mut band = start(&[57.]);
+    let mut band = start();
     let (_, s) = &mut band;
     let (id, zone) = {
         let project = s.project();
