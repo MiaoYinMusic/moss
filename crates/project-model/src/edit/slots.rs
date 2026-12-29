@@ -572,6 +572,25 @@ impl Editor {
         slot: SlotId,
         knobs: &[(u16, Option<f64>)],
     ) -> Result<(), EditError> {
+        self.change_knobs(slot, knobs, false)
+    }
+
+    /// The same, and it writes values that are there already, too. Of two people who set the
+    /// same knobs at the same time, one has it their way, and nobody gets a mixture.
+    pub fn set_knobs(
+        &mut self,
+        slot: SlotId,
+        knobs: &[(u16, Option<f64>)],
+    ) -> Result<(), EditError> {
+        self.change_knobs(slot, knobs, true)
+    }
+
+    fn change_knobs(
+        &mut self,
+        slot: SlotId,
+        knobs: &[(u16, Option<f64>)],
+        is_whole: bool,
+    ) -> Result<(), EditError> {
         let old = self.find_slot(slot)?;
         if let Some(fx) = old.device.midi_effect() {
             self.check_slot(&old)?;
@@ -607,6 +626,8 @@ impl Editor {
                 }
                 if value != old.knobs.get(knob).copied() {
                     editor.put(slot, field, value);
+                } else if is_whole {
+                    editor.put_again(slot.into(), field, value.into());
                 }
             }
             Ok(())
