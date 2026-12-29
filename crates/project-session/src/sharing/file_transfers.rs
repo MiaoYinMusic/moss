@@ -107,6 +107,8 @@ pub(super) struct Files {
     changed: Option<[Instant; 2]>,
     /// It reads the songs now.
     is_looking_elsewhere: bool,
+    /// It has answered once. With Main alone, nobody asks.
+    has_looked_elsewhere: bool,
     /// The alternative that was open in the last tick.
     open: ChangeId,
     pub(super) pace: Pace,
@@ -166,10 +168,10 @@ impl Files {
         matches!(self.asked.get(&file), Some(Asked::Absent))
     }
 
-    /// Whether [`Self::elsewhere`] says what is needed now.
-    #[cfg(test)]
-    pub fn knows_elsewhere(&self) -> bool {
-        self.changed.is_none() && !self.is_looking_elsewhere
+    /// Whether [`Self::elsewhere`] says what is needed now that this one is open.
+    pub fn knows_elsewhere(&self, open: ChangeId) -> bool {
+        let is_new = self.changed.is_none() && !self.is_looking_elsewhere;
+        self.has_looked_elsewhere && is_new && self.open == open
     }
 
     /// What the other alternatives need and is not here, as far as it is known.
@@ -254,7 +256,10 @@ impl Files {
                 Done::Elsewhere(result) => {
                     self.is_looking_elsewhere = false;
                     match result {
-                        Ok(files) => self.elsewhere = files,
+                        Ok(files) => {
+                            self.elsewhere = files;
+                            self.has_looked_elsewhere = true;
+                        }
                         // Perhaps it can be read in a moment.
                         Err(_) => self.project_changed(),
                     }
@@ -693,7 +698,7 @@ impl Transfer {
     fn new(editor: &Editor, file: FileHash) -> Self {
         let name = name_of(editor, file).or_else(|| {
             editor
-                .audio_files()
+                .named_audio_files()
                 .into_iter()
                 .find(|row| row.file == file)
                 .map(|row| row.name)
@@ -1155,7 +1160,7 @@ mod tests {
         record(editor, track, 2);
         rig.until("both are known", |s| {
             let is_sent = s.sharing().unsent == 0 && s.sharing().uploads == Some(0);
-            is_sent && s.sharing.files.knows_elsewhere()
+            is_sent && s.sharing.files.knows_elsewhere(ChangeId::MAIN)
         });
         (rig, slow)
     }
@@ -1171,6 +1176,17 @@ mod tests {
         assert_eq!(lists(&rig), [vec![2], vec![1]]);
         rig.core.editor.open_alternative(slow).unwrap();
         rig.until("the lists have changed", |s| lists(s) == [vec![1], vec![2]]);
+    }
+
+    /// It reads the whole history, which takes too long for the thread of the window.
+    #[test]
+    fn a_copy_reads_the_other_alternatives_only_if_the_thread_does_not_know_them() {
+        let (mut rig, _) = with_two_alternatives();
+        assert_eq!(rig.files_on_their_way(), 2);
+        rig.sharing.files.elsewhere.clear();
+        assert_eq!(rig.files_on_their_way(), 1);
+        rig.sharing.files.project_changed();
+        assert_eq!(rig.files_on_their_way(), 2);
     }
 
     #[test]

@@ -345,7 +345,7 @@ fn after_a_switch_without_a_connection_everything_sounds() {
     b.sharing.files.pace.quiet = Duration::from_millis(50);
     agree([&mut a, &mut b]);
     until([&mut a, &mut b], "nothing is on its way", |[_, b]| {
-        b.sharing.files.knows_elsewhere() && b.files_on_their_way() == 0
+        b.sharing.files.knows_elsewhere(ChangeId::MAIN) && b.files_on_their_way() == 0
     });
     a.close();
     b.until("he is alone", |s| {

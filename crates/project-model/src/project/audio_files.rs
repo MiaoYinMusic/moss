@@ -131,15 +131,22 @@ struct PastRegion<'a> {
 impl Editor {
     /// One row per file, newest first.
     pub fn audio_files(&self) -> Vec<AudioFile> {
+        let mut rows = self.named_audio_files();
+        if rows.iter().any(|row| row.uses() == 0) {
+            self.add_uses_elsewhere(&mut rows);
+        }
+        rows
+    }
+
+    /// The same without [`AudioFile::alternatives`]. To find those can take reading the whole
+    /// history.
+    pub fn named_audio_files(&self) -> Vec<AudioFile> {
         let mut files = self.recordings();
         self.add_samples(&mut files);
         let mut tracks = HashMap::new();
         self.project.audio_regions(&mut files, &mut tracks);
         if files.values().any(|row| row.name.is_empty()) {
             self.past_names(&mut files, &mut tracks);
-        }
-        if files.values().any(|row| row.uses() == 0) {
-            self.add_uses_elsewhere(&mut files);
         }
 
         let mut rows: Vec<_> = files.into_values().collect();
