@@ -336,12 +336,13 @@ On Linux, Moss cannot read audio files yet. Audio regions are silent there, and 
 | Sampler | Drag waveform handles or drag zone values vertically | Same | Trim, loop, crossfade, change pitch, velocity range or choke group |
 | Audio region | Right-click → Convert to New Sampler Track | Not on Linux yet | Choose Hits or Flex Markers. Moss mutes the original and creates a MIDI region on a new track to trigger slices at their original positions |
 | Mixer | + / − beside a multi-output instrument slot | Same | Connect the next available output pair to a new bus / remove the last output bus |
-| Mixer | Side Chain | Same | Choose a track, bus or None in the Compressor or Gate header or in the slot menu of a VST3 or CLAP effect with a side chain input |
+| Mixer | Side Chain | Same | Choose a track, bus or None in the Compressor, Gate or EQ header or in the slot menu of a VST3 or CLAP effect with a side chain input |
 | Mixer | Output slot → No Output | Same | Turn off direct output while keeping sends and side chains |
 | Mixer | Audio FX slot | Same | Built-in EQ, Compressor, Gate, Reverb, Delay, Limiter and Gain come first, followed by Audio Units, VST3 and CLAP. Buses and Stereo Out accept these too |
 | Plug-in slot menu | Click the star / ⌘D | Click the star / Ctrl+D | Add the plug-in, or the highlighted one, to your [favorites](../features/instruments-and-routing.md#favorites-and-plug-in-groups) at the top of the menu, or remove it |
 | Plug-in slot menu | Right-click a plug-in / a group of your own | Same | Choose its groups or make a new one / rename, move or delete the group |
 | Built-in effects | Drag a knob or EQ point / ⇧-drag / ⌥-click / double-click | Drag a knob or EQ point / Shift-drag / Alt-click / double-click | Adjust / fine-tune / reset to default / type a value. Double-clicking an EQ point turns off that band |
+| EQ panel header | Click Presets, then point at a line | Same | Load settings for a purpose, or see what a preset is good for |
 | Built-in effects | Right-click a knob | Same | Show or delete its automation |
 
 ## Import, export and bounce

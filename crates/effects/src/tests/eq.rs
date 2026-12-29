@@ -1,5 +1,7 @@
 //! The EQ against the analogue filters, against the one before it, and while its knobs move.
 
+mod presets;
+
 use super::old_eq;
 use super::*;
 use crate::eq::Eq;
@@ -968,6 +970,56 @@ fn listening_to_a_band_begins_and_ends_without_a_click() {
     assert!(click < -50., "{click} dB");
 }
 
+/// Every number of the EQ jumps to anywhere in its range, again and again. Then all go back, and
+/// nothing of that is left.
+#[test]
+fn random_knobs_over_noise_stay_finite() {
+    let parameters = Effect::Eq.parameters();
+    let mut seed = 7_u32;
+    let mut random = move || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        seed >> 8
+    };
+    for rate in [44100., 192000.] {
+        let (mut device, controls) = create(Effect::Eq, rate, &[]);
+        let noise = noise(1 << 18);
+        let mut play = |events: &[NoteEvent], block: &[f32]| {
+            let (mut l, mut r) = (block.to_vec(), block.to_vec());
+            device.process(&TRANSPORT, events, Instant::now(), &mut l, &mut r);
+            [l, r]
+        };
+        let mut peak = 0_f32;
+        for block in noise.chunks(512) {
+            let mut events = vec![];
+            let mut offset = 0;
+            while offset < 512 {
+                let id = parameters[random() as usize % parameters.len()].id;
+                let value = match random() % 4 {
+                    0 => 0.,
+                    1 => 1.,
+                    _ => random() as f32 / (1 << 24) as f32,
+                };
+                events.push(event(offset, id.into(), value));
+                offset += random() % 24;
+            }
+            for x in play(&events, block).into_iter().flatten() {
+                assert!(x.is_finite());
+                peak = peak.max(x.abs());
+            }
+        }
+        // Three bands on top of each other and the Output Gain, with 24 dB each.
+        assert!(f64::from(peak) < db(96.), "{rate} Hz: {peak}");
+        for p in parameters {
+            controls.set(p.id, p.default);
+        }
+        let mut same = false;
+        for block in noise.chunks(512) {
+            same = play(&[], block).iter().all(|side| side == block);
+        }
+        assert!(same, "{rate} Hz: it does not give back its input");
+    }
+}
+
 /// "Set from Sound": the loudest moment moves the band by the whole Range.
 #[test]
 fn a_threshold_from_the_loudest_level_reaches_the_whole_range() {
@@ -1017,6 +1069,7 @@ fn a_window_reads_the_sound_before_and_after() {
 }
 
 /// The old arithmetic with the numbers of the new table.
+#[derive(Default)]
 struct Before(old_eq::Eq);
 
 impl Dsp for Before {

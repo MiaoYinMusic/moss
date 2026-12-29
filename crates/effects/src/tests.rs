@@ -5,6 +5,7 @@ use moss_audio_engine::{AudioThreadGuard, CheckedAllocator, allocation_violation
 use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 
 mod eq;
+pub mod music;
 mod old_eq;
 
 #[global_allocator]
@@ -61,6 +62,27 @@ fn event(offset: u32, id: u32, value: f32) -> NoteEvent {
         offset,
         key: 0,
         kind: NoteKind::Parameter { id, value },
+    }
+}
+
+#[test]
+fn a_preset_names_only_numbers_that_its_effect_has() {
+    for &effect in Effect::ALL {
+        for (index, preset) in effect.presets().iter().enumerate() {
+            let all = effect.preset(index).unwrap();
+            assert_eq!(all.len(), effect.parameters().len());
+            for (i, (id, value)) in preset.knobs.iter().enumerate() {
+                let name = preset.name;
+                let knob = effect.parameter(*id);
+                let knob = knob.unwrap_or_else(|| panic!("{name}: {id}"));
+                assert_eq!(knob.clamp(*value), *value, "{name}: {id}");
+                assert!(all.contains(&(*id, *value)), "{name}: {id}");
+                let is_twice = preset.knobs[..i].iter().any(|(other, _)| other == id);
+                assert!(!is_twice, "{name}: {id}");
+            }
+            assert!(!preset.purpose.is_empty());
+        }
+        assert_eq!(effect.preset(effect.presets().len()), None);
     }
 }
 

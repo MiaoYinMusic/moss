@@ -8,6 +8,7 @@ mod links;
 #[path = "../../test-support/timing.rs"]
 mod timing;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -440,6 +441,27 @@ fn two_people_who_take_a_band_hear_one_of_the_two() {
     assert!(both.contains(&numbers(&a)), "{:?} of {both:?}", numbers(&a));
     // The next one is another band.
     assert_eq!(left(&mut a).unwrap(), 4);
+}
+
+/// The same with two presets. Each writes also the numbers that it leaves at their default.
+#[test]
+fn two_people_who_load_a_preset_hear_one_of_the_two() {
+    let (mut a, mut b) = together();
+    let track = add_track(&mut a, "Voice");
+    let eq = a.insert_effect(track, Effect::Eq, None).unwrap();
+    agree(&mut a, &mut b);
+
+    a.close();
+    b.until("Ben notices", is_offline);
+    b.load_preset(eq, 0).unwrap();
+    b.tick();
+    a.open();
+    a.load_preset(eq, 1).unwrap();
+    agree(&mut a, &mut b);
+    let knobs = &a.project().slot(eq).unwrap().knobs;
+    let all = |index| Effect::Eq.preset(index).unwrap().into_iter().collect();
+    let [first, second]: [BTreeMap<_, _>; 2] = [0, 1].map(all);
+    assert!([first, second].contains(knobs), "{knobs:?}");
 }
 
 #[test]

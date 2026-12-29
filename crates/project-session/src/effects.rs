@@ -173,6 +173,13 @@ impl Session {
         if device.midi_effect().is_some() {
             return editor.load_midi_preset(slot, index);
         }
+        if let Some(effect) = device.built_in().and_then(effect_of) {
+            let preset = effect.preset(index).ok_or(EditError::WrongKind(
+                "choose one of the presets of this effect",
+            ))?;
+            let knobs: Vec<_> = preset.into_iter().map(|(id, v)| (id, Some(v))).collect();
+            return editor.group("Load Preset", |e| e.set_knobs(slot, &knobs));
+        }
         let patch =
             instrument_of(device)
                 .and_then(|i| i.preset(index))

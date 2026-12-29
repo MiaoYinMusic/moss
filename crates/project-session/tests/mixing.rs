@@ -13,8 +13,8 @@ use moss_project_model::{
 };
 use moss_project_session::eq_bands::take_band;
 use moss_project_session::{
-    AutomationMode, BounceRange, Effect, EqBand, EqChannels, EqType, ExportOptions, FileState,
-    Format, SharingStatus,
+    AutomationMode, BounceRange, Effect, EqBand, EqChannels, EqCurve, EqType, ExportOptions,
+    FileState, Format, SharingStatus,
 };
 use support::{Rig, TICK, difference, peak, until};
 
@@ -28,15 +28,18 @@ const LEVEL: f32 = 0.25;
 /// A track with a sound that is the same everywhere, for 16 bars. Whatever the
 /// mixer does with it can be read from a single frame.
 fn steady(rig: &mut Rig, name: &str) -> TrackId {
-    let frames = 16 * 96_000;
-    let samples = vec![LEVEL; 2 * frames];
+    track_with(rig, name, &vec![LEVEL; 2 * 16 * 96_000])
+}
+
+/// A track with these samples from the beginning, left and right in turn.
+fn track_with(rig: &mut Rig, name: &str, samples: &[f32]) -> TrackId {
     let path = rig.folder().join("steady.wav");
-    write_wav(&path, &samples, 48_000.0, 2, Format::Float32).unwrap();
+    write_wav(&path, samples, 48_000.0, 2, Format::Float32).unwrap();
     let store = Store::open(rig.song().join("files")).unwrap();
     let file = FileHash(store.put_file(&path).unwrap().0);
     let recording = NewRecording {
         file,
-        frames: frames as u64,
+        frames: samples.len() as u64 / 2,
         beat_zero: 0,
         bpm: None,
         follow_tempo: false,
@@ -652,6 +655,85 @@ fn a_new_band_takes_one_that_nobody_hears() {
     let numbers = [shelf.on, shelf.kind, shelf.channels, shelf.range, shelf.q];
     let numbers = numbers.map(|id| rig.knob(eq, id).unwrap());
     assert_eq!(numbers, [1., 0., 0., 0., 1.]);
+}
+
+#[test]
+fn a_preset_of_an_eq_is_one_step_and_leaves_its_side_chain_and_its_curves() {
+    let mut rig = Rig::new("Anna");
+    let track =
+        |e: &mut moss_project_model::Editor, name| e.add_track(TrackKind::Audio, name, None);
+    let bass = rig.edit(|e| track(e, "Bass")).unwrap();
+    let kick = rig.edit(|e| track(e, "Kick")).unwrap();
+    let eq = rig.insert_effect(bass, Effect::Eq, None).unwrap();
+    rig.edit(|e| e.set_side_chain(&[eq], Some(kick))).unwrap();
+    let volume = Automated::Knob(eq, 0);
+    rig.edit(|e| e.add_points(volume, &[(0, 0.75)])).unwrap();
+    rig.turn_knobs(eq, &[(EqBand::of(5).gain, Some(9.))])
+        .unwrap();
+    let before = rig.project().slot(eq).unwrap().clone();
+
+    let presets = Effect::Eq.presets();
+    let index = presets.iter().position(|p| p.name == "Room for the Kick");
+    rig.load_preset(eq, index.unwrap()).unwrap();
+    let after = rig.project().slot(eq).unwrap().clone();
+    let all = Effect::Eq.preset(index.unwrap()).unwrap();
+    assert_eq!(after.knobs, all.into_iter().collect());
+    assert_eq!(after.knobs[&EqBand::of(5).gain], 0.);
+    assert_eq!(after.knobs[&EqBand::of(3).range], -8.);
+    assert_eq!(after.side_chain, Some(kick));
+    assert_eq!(rig.project().points(volume).len(), 1);
+
+    assert_eq!(rig.undo(UndoScope::Everything).unwrap(), "Load Preset");
+    assert_eq!(rig.project().slot(eq), Some(&before));
+    assert!(rig.load_preset(eq, presets.len()).is_err());
+    let gain = rig.insert_effect(bass, Effect::Gain, None).unwrap();
+    assert!(rig.load_preset(gain, 0).is_err(), "it has none");
+}
+
+/// What the window of an EQ draws: the curve that the sound goes through just now, and the sound
+/// before and after it.
+#[test]
+fn a_window_sees_what_an_eq_hears_and_does() {
+    let mut rig = Rig::new("Anna");
+    let tone = |i: usize| 0.5 * (std::f32::consts::TAU * (i / 2) as f32 / 48.).sin();
+    let samples: Vec<f32> = (0..2 * 4 * 96_000).map(tone).collect();
+    let voice = track_with(&mut rig, "Voice", &samples);
+    let eq = rig.insert_effect(voice, Effect::Eq, None).unwrap();
+    let band = EqBand::of(4);
+    let numbers = [(band.frequency, 1000.), (band.gain, 3.), (band.range, -9.)];
+    rig.turn_knobs(eq, &numbers.map(|(id, value)| (id, Some(value))))
+        .unwrap();
+    rig.tick();
+    assert_eq!(rig.loudest_in_band(eq, 4), None, "nothing plays yet");
+
+    rig.play();
+    let (mut before, mut after) = ([0.; 2048], [0.; 2048]);
+    let mut frames = (0, 0);
+    for _ in 0..20 {
+        rig.play_for(Duration::from_millis(50));
+        frames = (
+            rig.effect_input(eq, &mut before),
+            rig.effect_output(eq, &mut after),
+        );
+    }
+    assert_eq!(frames, (2048, 2048));
+    assert!((peak(&before) - 0.5).abs() < 0.01, "{}", peak(&before));
+    let bands = rig.eq_bands(eq).unwrap();
+    let moved = bands.map(|(_, moved)| f64::from(moved));
+    assert!((-9.0..-6.).contains(&moved[3]), "{moved:?}");
+    assert!((0..8).all(|i| i == 3 || moved[i] == 0.), "{moved:?}");
+    let curve = EqCurve::new(|id| rig.knob(eq, id).unwrap(), 48_000.).moved(moved);
+    let drawn = curve.sum(EqChannels::Stereo, 1000.);
+    let heard = 20. * f64::from(peak(&after) / peak(&before)).log10();
+    assert!((drawn - heard).abs() < 0.1, "{drawn} dB, not {heard}");
+    let loudest = rig.loudest_in_band(eq, 4).unwrap();
+    assert!((loudest + 6.).abs() < 1., "{loudest} dBFS");
+
+    // Only the low band is heard, and not for longer than the window asks.
+    rig.listen_to_band(eq, Some(2));
+    let alone = peak(&rig.play_for(Duration::from_millis(500))[24_000..]);
+    let all = peak(&rig.play_for(Duration::from_secs(1))[72_000..]);
+    assert!(alone < 0.1 * all, "{alone} of {all}");
 }
 
 #[test]

@@ -91,6 +91,9 @@ msgstr[0] "其他人还有 {n} 个文件没有传到。"
 msgid "A file with the same name appeared during export. Export again to choose a free name."
 msgstr "导出时出现了同名的文件。请重新导出，Moss 会选用没有被占用的名称。"
 
+msgid "A little brighter and wider"
+msgstr "更明亮、更宽一点"
+
 msgctxt "why"
 msgid "A new build of {name} arrived"
 msgstr "{name} 有了新的构建版本"
@@ -148,6 +151,10 @@ msgstr "收到的确认与项目的历史记录不一致。"
 
 msgid "Acknowledgement out of order."
 msgstr "收到的确认顺序不对。"
+
+msgctxt "preset"
+msgid "Acoustic Guitar"
+msgstr "木吉他"
 
 msgid "Add"
 msgstr "添加"
@@ -258,6 +265,9 @@ msgstr "所有轨道为音频文件…"
 
 msgid "All changes sent"
 msgstr "所有更改都已发送"
+
+msgid "All drums together"
+msgstr "整组鼓"
 
 msgid "All its recordings go with it. Until you empty the Trash, you can put it back."
 msgstr "项目里的所有录音也会一起移走。清空废纸篓之前，你都可以把它放回原处。"
@@ -551,6 +561,16 @@ msgctxt "category"
 msgid "Bass"
 msgstr "贝斯"
 
+msgctxt "preset"
+msgid "Bass Even"
+msgstr "均匀贝斯"
+
+msgid "Bass with notes that boom"
+msgstr "个别音轰鸣的贝斯"
+
+msgid "Bass. Choose the kick as Side Chain"
+msgstr "贝斯。请选取底鼓作为侧链"
+
 msgid "Beat"
 msgstr "节拍"
 
@@ -600,6 +620,9 @@ msgstr "融合"
 
 msgid "Blue"
 msgstr "蓝色"
+
+msgid "Boomy body, more strings"
+msgstr "箱体声过重，琴弦更清楚"
 
 msgid "Border"
 msgstr "边界"
@@ -1012,6 +1035,9 @@ msgstr "选“一起”，其他人会自动加入，正在播放或录音的人
 msgid "Choose a MIDI file with notes in it."
 msgstr "请选取一个含有音符的 MIDI 文件。"
 
+msgid "Choose a band of an EQ."
+msgstr "请选取 EQ 的一个频段。"
+
 msgid "Choose a built-in instrument or effect."
 msgstr "请选取一个内建乐器或效果。"
 
@@ -1152,6 +1178,9 @@ msgstr "清空段落"
 
 msgid "Clear {n} Sections"
 msgstr "清空 {n} 个段落"
+
+msgid "Clearer in a full mix"
+msgstr "在饱满的混音里更清楚"
 
 msgid "Click"
 msgstr "节拍器"
@@ -1509,6 +1538,9 @@ msgstr "循环"
 msgid "Cycle Mode"
 msgstr "循环模式"
 
+msgid "Cymbals with less of the drums"
+msgstr "突出镲片，减少鼓声"
+
 msgid "Damaged"
 msgstr "已损坏"
 
@@ -1827,6 +1859,10 @@ msgstr "中断"
 msgid "Drum"
 msgstr "鼓"
 
+msgctxt "preset"
+msgid "Drum Bus"
+msgstr "鼓组总线"
+
 msgid "Drums"
 msgstr "鼓组"
 
@@ -1899,6 +1935,10 @@ msgstr "编辑采样"
 
 msgid "Editor"
 msgstr "编辑器"
+
+msgctxt "preset"
+msgid "Electric Guitar"
+msgstr "电吉他"
 
 msgid "Empty"
 msgstr "空"
@@ -2485,6 +2525,20 @@ msgstr "如何设置共享服务器"
 msgid "Hr"
 msgstr "时"
 
+msgctxt "preset"
+msgid "Hum 50 Hz"
+msgstr "去除 50 Hz 哼声"
+
+msgctxt "preset"
+msgid "Hum 60 Hz"
+msgstr "去除 60 Hz 哼声"
+
+msgid "Hum where the mains have 50 Hz, as in Europe and China"
+msgstr "市电为 50 Hz 的地方的哼声，例如中国和欧洲"
+
+msgid "Hum where the mains have 60 Hz, as in North America"
+msgstr "市电为 60 Hz 的地方的哼声，例如北美"
+
 msgid "Hysteresis"
 msgstr "迟滞"
 
@@ -2839,6 +2893,10 @@ msgstr "按键"
 msgid "Kick"
 msgstr "底鼓"
 
+msgctxt "preset"
+msgid "Kick Punch"
+msgstr "底鼓冲击"
+
 msgid "Kind"
 msgstr "类型"
 
@@ -2882,6 +2940,9 @@ msgstr "超时 · {name}"
 
 msgid "Later"
 msgstr "稍后"
+
+msgid "Lead voice in a mix"
+msgstr "混音里的主唱"
 
 msgid "Leading · {who}"
 msgstr "上次播放操作：{who}"
@@ -2966,6 +3027,9 @@ msgstr "载入乐器预置"
 msgid "Load MIDI FX Preset"
 msgstr "载入 MIDI 效果预置"
 
+msgid "Load Preset"
+msgstr "载入预置"
+
 msgid "Load Sample"
 msgstr "载入采样"
 
@@ -3017,6 +3081,9 @@ msgstr "循环片段"
 msgid "Loop Regions"
 msgstr "循环片段"
 
+msgid "Loud guitars beside a voice"
+msgstr "人声旁边响亮的吉他"
+
 msgid "Loudness"
 msgstr "响度"
 
@@ -3049,6 +3116,9 @@ msgstr "低音嗵嗵鼓"
 
 msgid "Low Voice"
 msgstr "低声"
+
+msgid "Low notes in the middle"
+msgstr "让低音留在中间"
 
 msgid "MIDI"
 msgstr "MIDI"
@@ -3276,6 +3346,10 @@ msgstr "混合"
 msgid "Mix B"
 msgstr "B 混合"
 
+msgctxt "preset"
+msgid "Mix Gentle"
+msgstr "温和混音"
+
 msgid "Mixer"
 msgstr "混音器"
 
@@ -3311,11 +3385,18 @@ msgstr "监听已静音，因为 Mac 的麦克风和扬声器之间可能产生�
 msgid "Mono"
 msgstr "单声道"
 
+msgctxt "preset"
+msgid "Mono Bass"
+msgstr "单声道低音"
+
 msgid "More"
 msgstr "更多"
 
 msgid "More Tracks"
 msgstr "增加轨道"
+
+msgid "More body and click"
+msgstr "更厚实，敲击更清楚"
 
 msgid "Moss Server"
 msgstr "Moss 服务器"
@@ -4394,6 +4475,10 @@ msgstr "输出增益"
 msgid "Output {n}"
 msgstr "输出 {n}"
 
+msgctxt "preset"
+msgid "Overheads"
+msgstr "吊顶话筒"
+
 msgid "Overlap"
 msgstr "重叠"
 
@@ -4408,6 +4493,9 @@ msgstr "仅过载保护"
 
 msgid "Pack Take Folder"
 msgstr "打包分段文件夹"
+
+msgid "Pads and guitars. Choose the voice as Side Chain"
+msgstr "铺底和吉他。请选取人声作为侧链"
 
 msgid "Pan"
 msgstr "声像"
@@ -4523,6 +4611,10 @@ msgstr "相位锯齿波"
 msgid "Piano"
 msgstr "钢琴"
 
+msgctxt "preset"
+msgid "Piano"
+msgstr "钢琴"
+
 msgid "Piano Roll"
 msgstr "钢琴卷帘"
 
@@ -4614,6 +4706,9 @@ msgstr "播放或停止"
 msgid "Play or Stop Selected Audio File"
 msgstr "播放或停止所选音频文件"
 
+msgid "Play the part first."
+msgstr "请先播放这一段。"
+
 msgid "Play together after this recording"
 msgstr "录完后一起播放"
 
@@ -4644,6 +4739,9 @@ msgstr "插件库不可用。"
 
 msgid "Plug-ins"
 msgstr "插件"
+
+msgid "Podcast and narration"
+msgstr "播客和旁白"
 
 msgid "Point {n} {what}"
 msgstr "点 {n} {what}"
@@ -5217,6 +5315,14 @@ msgstr "渐起铜管"
 msgid "Room"
 msgstr "房间"
 
+msgctxt "preset"
+msgid "Room for the Kick"
+msgstr "为底鼓让位"
+
+msgctxt "preset"
+msgid "Room for the Voice"
+msgstr "为人声让位"
+
 msgid "Root"
 msgstr "根音"
 
@@ -5515,6 +5621,9 @@ msgstr "设定片段颜色"
 msgid "Set Rounded Locators by Selection and Enable Cycle"
 msgstr "按所选内容设定取整定位符并启用循环"
 
+msgid "Set Threshold from Sound"
+msgstr "根据声音设定阈值"
+
 msgid "Set Up Server…"
 msgstr "设置服务器…"
 
@@ -5586,6 +5695,9 @@ msgstr "共享"
 
 msgid "Sharing settings are not saved. In Settings → Sharing, enter a valid server or select This {computer} only."
 msgstr "共享设置没有保存。请在“设置 > 共享”中输入有效的服务器，或选取“仅这台 {computer}”。"
+
+msgid "Sharp voice and loud S sounds"
+msgstr "刺耳的人声和过重的齿音"
 
 msgid "Shift first, then round to the nearest scale tone."
 msgstr "先移调，再对齐到音阶中最近的音。"
@@ -5743,6 +5855,9 @@ msgctxt "preset"
 msgid "Slow Air Pad"
 msgstr "舒缓气息背景音"
 
+msgid "Small speaker as an effect"
+msgstr "小喇叭效果"
+
 msgid "Smart"
 msgstr "敏捷"
 
@@ -5757,6 +5872,10 @@ msgstr "吸附到网格"
 
 msgid "Snare"
 msgstr "小军鼓"
+
+msgctxt "preset"
+msgid "Snare Body"
+msgstr "军鼓厚度"
 
 msgid "So it is for one other thing."
 msgid_plural "So it is for {n} other things."
@@ -5867,6 +5986,10 @@ msgstr "空格键"
 
 msgid "Spatial"
 msgstr "空间"
+
+msgctxt "preset"
+msgid "Speech"
+msgstr "语音"
 
 msgid "Split Notes"
 msgstr "拆分音符"
@@ -6107,6 +6230,10 @@ msgstr "磁带"
 msgid "Target Level"
 msgstr "目标电平"
 
+msgctxt "preset"
+msgid "Telephone"
+msgstr "电话"
+
 msgid "Templates"
 msgstr "模板"
 
@@ -6160,6 +6287,9 @@ msgstr "音频文件已损坏。请换成完整的副本。"
 
 msgid "The audio in it could not be read."
 msgstr "其中的音频无法读取。"
+
+msgid "The band has heard nothing. Play a part with sound, while the EQ is on and its track is not frozen."
+msgstr "这个频段没有听到声音。请打开 EQ，确认轨道没有冻结，再播放一段有声音的部分。"
 
 msgid "The bounce could not be finished."
 msgstr "并轨未能完成。"
@@ -6709,6 +6839,9 @@ msgstr "精简控制器事件"
 
 msgid "Thin Out {controller}"
 msgstr "精简 {controller} 事件"
+
+msgid "Thin snare"
+msgstr "单薄的军鼓"
 
 msgid "This MIDI file is incomplete or damaged. Try exporting it again as format 0 or 1."
 msgstr "这个 MIDI 文件不完整或已损坏。请重新导出为格式 0 或 1，然后再试一次。"
@@ -7291,6 +7424,14 @@ msgstr "颤音  {percent}%"
 
 msgid "View"
 msgstr "显示"
+
+msgctxt "preset"
+msgid "Vocal Clear"
+msgstr "清晰人声"
+
+msgctxt "preset"
+msgid "Vocal Less Harsh"
+msgstr "柔化人声"
 
 msgid "Vocals"
 msgstr "人声"
@@ -7964,6 +8105,9 @@ msgstr "请选择要打包的录音"
 
 msgid "choose notes inside this recording and region"
 msgstr "请选择这个录音和片段之内的音符"
+
+msgid "choose one of the presets of this effect"
+msgstr "请选取这个效果器的一个预置"
 
 msgid "choose ordered, non-overlapping notes from this recording"
 msgstr "请从这个录音中依次选择不重叠的音符"

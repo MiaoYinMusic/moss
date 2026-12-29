@@ -120,7 +120,7 @@
   哪个线程来查，就在自己的线程局部缓存（`thread_local`）里按轨道留着合并后的演奏，按起点把音符分给覆盖它且结束最晚的窗口。片段位置、源音符、控制器或效果链变化时重算。`Editor::apply_midi_effects` 为替身分离音符，写回所选片段并旁通轨道上的效果，合为一次撤销。
 - 操作都用明确的轨道、插槽或片段编号。`Session` 和 `Editor` 提供 `insert_midi_effect`、`turn_knobs`、`set_midi_chord` 和 `apply_midi_effects`。
 
-  移动、旁通、移除沿用插槽操作。预置从零编号，调用 `Session::load_preset` 或 `Editor::load_midi_preset`。`Editor::quantize_notes_with` 的摇摆和强度用比例，范围用内部 tick，界面上的一个 tick 相当于 16 个内部 tick。
+  移动、旁通、移除沿用插槽操作。预置从零编号，调用 `Session::load_preset` 或 `Editor::load_midi_preset`。效果器的预置和效果器放在一起，例如 [EQ](../../../crates/effects/src/eq/presets.rs)，`Effect::preset` 给出它的所有数值。`Editor::set_knobs` 全部写入，没变的也写，所以两个人同时载入两个预置时，两边听到的都是其中一个，不会混在一起。`Editor::quantize_notes_with` 的摇摆和强度用比例，范围用内部 tick，界面上的一个 tick 相当于 16 个内部 tick。
 
 ## 时间
 
@@ -229,7 +229,7 @@ Flex Pitch 轨道和显式请求才触发文件的单音分析。Files 在分析
 
   没有附加输出时沿用原配方。
 - **渲染好的片段。** `PlanTrack::prints` 按 `before` 分组，在指定的插槽之前汇入信号，`MAX_SLOTS` 表示在所有效果器之后。每组先按普通片段的方式播放和交叉渐变，再等上游总线、乐器和前面各插槽的声音到齐。
-- **自带效果器**实现同一个 `AudioProcessor`，但在音频线程里直接运行，不用另外的进程。它们的编号、旋钮的单位和算法都算项目格式的一部分，不能改，只能加新的。
+- **自带效果器**实现同一个 `AudioProcessor`，但在音频线程里直接运行，不用另外的进程。它们的编号、旋钮的单位和算法都算项目格式的一部分，不能改，只能加新的，见[项目模型](project-model.md)。
 
 Limiter 的“上限”是峰值上限。现在用八倍过采样。最高频率的波峰恰在两个检测点之间时，最近的读数只有峰值的 cos(π/16)。向下取到 98%，留约 0.175 dB。也检查测量表用的四倍插值滤音器，取两者中较高的读数来限幅。持续限幅的 1 kHz 正弦波比上限低约 0.18 dB。
 

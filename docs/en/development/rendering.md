@@ -121,7 +121,7 @@ Built-in instruments treat All Notes Off (CC 123) as releasing every key. The pe
   Each thread that asks for these notes keeps the merged performance per track in a cache of its own (`thread_local`). If several regions cover the start of a note, Moss assigns it to the one that ends last. Changes to region positions, source notes, controllers or the effect chain trigger recomputation. `Editor::apply_midi_effects` separates alias notes, writes results to selected regions and bypasses the track’s effects in one undo step.
 - Operations require explicit track, slot or region IDs. `Session` and `Editor` provide `insert_midi_effect`, `turn_knobs`, `set_midi_chord` and `apply_midi_effects`.
 
-  Move, bypass and remove use existing slot operations. Presets use zero-based indexes. Call `Session::load_preset` or `Editor::load_midi_preset`. `Editor::quantize_notes_with` takes swing and strength as ratios and range in internal ticks. One displayed tick equals 16 internal ticks.
+  Move, bypass and remove use existing slot operations. Presets use zero-based indexes. Call `Session::load_preset` or `Editor::load_midi_preset`. A preset of an effect stands beside the effect, such as [the EQ](../../../crates/effects/src/eq/presets.rs), and `Effect::preset` gives all its numbers. `Editor::set_knobs` writes them all, also those that stay as they were, so two people who load two presets at the same time both hear one of the two and no mixture. `Editor::quantize_notes_with` takes swing and strength as ratios and range in internal ticks. One displayed tick equals 16 internal ticks.
 
 ## Time
 
@@ -230,7 +230,7 @@ See [Mixing](../features/mixing.md) for design and behavior. This section covers
 
   Without extra outputs, the original recipe still applies.
 - **Printed regions.** `PlanTrack::prints` groups inputs by `before` and mixes them in before the specified slot. `MAX_SLOTS` means after all effects. Each group plays and crossfades like ordinary regions, then waits for upstream buses, the instrument and preceding slots to catch up.
-- **Built-in effects** implement the same `AudioProcessor` and run directly on the audio thread in the app process. IDs, knob units and algorithms form part of the project format. Add new ones without changing existing ones.
+- **Built-in effects** implement the same `AudioProcessor` and run directly on the audio thread in the app process. IDs, knob units and algorithms form part of the project format. Add new ones without changing existing ones, see [the project model](project-model.md).
 
 Ceiling in Limiter sets a peak limit. The detector uses eightfold oversampling. If a peak at the highest frequency falls halfway between observations, the nearest reading is only cos(π/16) times the peak. Rounding down to 98% leaves about 0.175 dB of headroom. The limiter also checks the meter’s fourfold interpolation filter and uses the higher reading. Under continuous limiting, a 1 kHz sine wave sits about 0.18 dB below the ceiling.
 

@@ -5,12 +5,14 @@ mod auto_gain;
 mod band;
 mod curve;
 mod ear;
+mod presets;
 mod section;
 mod shapes;
 mod shown;
 mod solo;
 
 pub use curve::EqCurve;
+pub use presets::PRESETS;
 pub use shapes::{EqChannels, EqType};
 pub(crate) use shown::Shown;
 

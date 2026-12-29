@@ -91,8 +91,17 @@ impl Panel {
         match self.data.effect {
             Face::Instrument(i) => i.presets(),
             Face::Midi(fx) => fx.presets(),
-            _ => Vec::new(),
+            Face::Fx(fx) => fx.presets().iter().map(|preset| preset.name).collect(),
         }
+    }
+
+    /// What the preset is good for.
+    fn purpose(&self, index: usize) -> Option<&'static str> {
+        let Face::Fx(fx) = self.data.effect else {
+            return None;
+        };
+        let preset = fx.presets().get(index)?;
+        Some(widgets::words::text("", preset.purpose))
     }
 
     fn choose_preset(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -131,19 +140,25 @@ impl Panel {
             ),
         )
     }
-    pub(super) fn preset_menu(&self, cx: &Context<Self>) -> Option<Div> {
+    pub(super) fn preset_menu(&self, cx: &Context<Self>) -> Option<gpui::Stateful<Div>> {
         let names = self.presets();
         if names.is_empty() || !self.selection.menu {
             return None;
         }
 
+        let panel = dimensions(self.data.effect);
+        let room = f32::from(panel.height) - 38.;
         Some(
             area(
-                f32::from(dimensions(self.data.effect).width) - 229.,
+                f32::from(panel.width) - 229.,
                 32.,
                 194.,
-                10. + 26. * names.len() as f32,
+                (10. + 26. * names.len() as f32).min(room),
             )
+            .id("preset-list")
+            .debug_selector(|| "preset-list".into())
+            .overflow_y_scroll()
+            .track_scroll(&self.selection.menu_keys.scroll)
             .bg(theme::panel())
             .rounded(px(6.))
             .border_1()
@@ -162,6 +177,7 @@ impl Panel {
                     .items_center()
                     .cursor_pointer()
                     .id(("preset", i))
+                    .when_some(self.purpose(i), |row, text| row.tooltip(widgets::tip(text)))
                     .debug_selector(move || format!("preset-{i}"))
                     .accessibility_id(format!("preset-{i}"))
                     .rounded(px(4.))
