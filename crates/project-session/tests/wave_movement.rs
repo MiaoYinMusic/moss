@@ -91,6 +91,32 @@ fn the_window_sees_the_newest_note() {
     assert_eq!(rig.instrument_shown(gain), None);
 }
 
+/// The engine leaves out what is off, so the player itself cannot say that its notes are over.
+#[test]
+fn the_window_sees_no_note_of_a_synth_that_is_off() {
+    let mut rig = Rig::new("Anna");
+    let slot = wave_synth(&mut rig);
+    rig.until("the synth plays", |rig| {
+        rig.slot_state(slot).status == SlotStatus::Ready
+    });
+    let voices = |rig: &Rig| rig.instrument_shown(slot).map_or(0, |view| view.voices);
+    rig.play_from(0);
+    voices(&rig);
+    rig.play_for(Duration::from_millis(400));
+    assert_eq!(voices(&rig), 1);
+    rig.bypass_plugin(slot, true).unwrap();
+    rig.play_for(Duration::from_millis(100));
+    assert_eq!(voices(&rig), 0);
+    rig.stop();
+    rig.play_for(Duration::from_millis(100));
+    assert_eq!(voices(&rig), 0);
+    // And it is back with the next note.
+    rig.bypass_plugin(slot, false).unwrap();
+    rig.play_from(0);
+    rig.play_for(Duration::from_millis(400));
+    assert_eq!(voices(&rig), 1);
+}
+
 // ---- the effects inside, moved -------------------------------------------------------
 
 fn turn(rig: &mut Rig, slot: SlotId, knobs: &[(u16, f64)]) {

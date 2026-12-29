@@ -177,14 +177,17 @@ impl Live {
             if is_small && knobs[0] == 0. {
                 return Vec::new();
             }
-            let twice = [live.sub(), live.sub()].concat();
-            let loud = 0.44 * knobs[2] as f32 * 0.01;
-            let points = live.across(&twice, b, 4., |y| 0.5 - loud * y);
             let width = if is_small { 1.5 } else { 2.4 };
-            curve(&points, width, lit(knobs[0] != 0.))
-                .into_iter()
-                .collect()
+            let line = curve(&live.sub_line(b), width, lit(knobs[0] != 0.));
+            line.into_iter().collect()
         });
+    }
+
+    /// Two cycles, as high as they are loud.
+    pub(super) fn sub_line(&self, b: Rect) -> Vec<Pos> {
+        let loud = 0.44 * self.heard(4163) as f32 * 0.01;
+        let twice = [self.sub(), self.sub()].concat();
+        self.across(&twice, b, 4., |y| 0.5 - loud * y)
     }
 
     pub(super) fn noise(&mut self, picture: Picture, b: Rect, w: &mut Window) {
@@ -194,15 +197,19 @@ impl Live {
             if is_small && knobs[0] == 0. {
                 return Vec::new();
             }
-            let noise = noise(knobs[1] as usize, if is_small { 88 } else { 492 });
-            let loud = 0.44 * knobs[2] as f32 * 0.01;
-            let points = live.across(&noise, b, 4., |y| 0.5 - loud * y.clamp(-1., 1.));
             let color = match is_small {
                 true => theme::text_dim(),
                 false => lit(knobs[0] != 0.),
             };
-            curve(&points, 1., color).into_iter().collect()
+            curve(&live.noise_line(b), 1., color).into_iter().collect()
         });
+    }
+
+    pub(super) fn noise_line(&self, b: Rect) -> Vec<Pos> {
+        let loud = 0.44 * self.heard(4172) as f32 * 0.01;
+        // One for each point of the picture.
+        let noise = noise(self.set(4171) as usize, f32::from(b.size.width) as usize);
+        self.across(&noise, b, 4., |y| 0.5 - loud * y.clamp(-1., 1.))
     }
 }
 

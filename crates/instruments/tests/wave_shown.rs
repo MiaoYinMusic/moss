@@ -228,6 +228,70 @@ fn a_filtered_cycle_has_the_loudness_of_the_curve() {
     }
 }
 
+/// What a window draws for a note: how loud a tone comes out of the filter.
+fn drawn(knobs: &[(u16, f64)], view: &View, hertz: f64) -> f64 {
+    let kind = knobs.iter().find(|(id, _)| *id == 4201).unwrap().1;
+    let heard = |id: u16| {
+        let knob = Instrument::WaveSynth.parameter(id).unwrap();
+        knob.from_unit(view.moved[target(id)].into())
+    };
+    filter_response(kind as usize, heard(4202), heard(4203), hertz)
+}
+
+/// How strong a tone is, in decibels.
+fn tone(sound: &[f32], hertz: f64) -> f64 {
+    let last = sound.len() as f64;
+    let sum = (sound.iter().enumerate()).fold([0.; 2], |[x, y], (i, sample)| {
+        let slope = 0.5 - 0.5 * (TAU * i as f64 / last).cos();
+        let angle = TAU * hertz * i as f64 / RATE;
+        let sample = slope * f64::from(*sample);
+        [x + sample * angle.cos(), y + sample * angle.sin()]
+    });
+    20. * (sum[0].hypot(sum[1]) / last).log10()
+}
+
+/// Also when it follows the key, or lets a part of the sound pass as it is.
+#[test]
+fn the_curve_is_what_the_filter_does_to_the_note() {
+    const COMB: f64 = 8.;
+    const FORMANT: f64 = 10.;
+    for (kind, key, key_track, mix) in [
+        (1., 60, 0., 100.),
+        (1., 96, 100., 100.),
+        (1., 36, 100., 100.),
+        (3., 72, 50., 100.),
+        (1., 60, 0., 0.),
+        (1., 60, 0., 50.),
+        (2., 60, 0., 40.),
+        (5., 48, 0., 70.),
+        (6., 48, 0., 30.),
+        (COMB, 53, 100., 60.),
+        (FORMANT, 48, 60., 50.),
+    ] {
+        // A square, three semitones above its key.
+        let mut knobs = vec![(4102, 100.), (4201, kind), (4202, 500.), (4203, 30.)];
+        knobs.extend([(4205, key_track), (4206, mix), (4006, 3.)]);
+        let hear = |is_on: f64| {
+            let mut player = Player::new(&[&knobs[..], &[(4200, is_on)]].concat());
+            player.play(24000, &[on(0, key)]);
+            player.controls.shown();
+            let sound = player.left(24000, &[]);
+            (sound, player.controls.shown().unwrap())
+        };
+        let [(plain, _), (filtered, view)] = [0., 1.].map(hear);
+        let first = 440. * ((f64::from(key) + 3. - 69.) / 12.).exp2();
+        for hertz in [1., 3., 5., 7.].map(|k| k * first) {
+            let heard = tone(&filtered, hertz) - tone(&plain, hertz);
+            let drawn = drawn(&knobs, &view, hertz);
+            assert!(
+                (heard - drawn).abs() < 0.2,
+                "{kind} at {key}, Key Track {key_track}, Mix {mix}: {hertz:.0} Hz is heard at \
+                 {heard:.1} dB and drawn at {drawn:.1}"
+            );
+        }
+    }
+}
+
 #[test]
 fn the_window_draws_the_unison_that_sounds() {
     assert_eq!(unison(1, 30., 100., 50.), [(0., [1.; 2])]);

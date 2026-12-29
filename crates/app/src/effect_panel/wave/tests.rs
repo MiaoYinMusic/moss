@@ -405,6 +405,61 @@ fn the_handle_turns_cutoff_and_resonance(cx: &mut TestAppContext) {
     assert_eq!(ends, 1);
 }
 
+/// The song with these knobs.
+fn show(layer: &Entity<Panels>, values: &[(u16, f64)], cx: &mut VisualTestContext) {
+    let values = values.iter().copied().collect();
+    let data = PanelData { values, ..data() };
+    layer.update(cx, |layer, cx| layer.set_data(vec![data], cx));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_bright_curve_has_the_mix_of_the_filter(cx: &mut TestAppContext) {
+    let (layer, cx) = setup(cx);
+    let live = live(&layer, cx);
+    let b = Rect::new(point(px(0.), px(0.)), size(px(560.), px(144.)));
+    let mut lowest = |mix: f64| {
+        let knobs = [(4200, 1.), (4201, 1.), (4202, 500.), (4206, mix)];
+        show(&layer, &knobs, cx);
+        let line = live.read_with(cx, |live, _| live.response(true, b));
+        f32::from(line.iter().map(|at| at.y).max().unwrap())
+    };
+    // The picture goes from 24 to -36 dB.
+    assert!(lowest(100.) > 140.);
+    assert!((lowest(50.) - 144. * 30. / 60.).abs() < 1.);
+    assert!((lowest(0.) - 144. * 24. / 60.).abs() < 0.1);
+}
+
+/// Level is a square law, so at 50 % a sound has a quarter of its height.
+#[gpui::test]
+fn a_level_is_drawn_as_it_is_heard(cx: &mut TestAppContext) {
+    let (layer, cx) = setup(cx);
+    let live = live(&layer, cx);
+    for (switch, level) in [(4100, 4115), (4130, 4145), (4160, 4163)] {
+        let mut height = |percent: f64| {
+            let others = [4100, 4130, 4160].map(|id| (id, f64::from(u8::from(id == switch))));
+            show(&layer, &[&others[..], &[(level, percent)]].concat(), cx);
+            let wave = live.read_with(cx, |live, _| live.wave(0.));
+            wave.iter().fold(0_f32, |most, x| most.max(x.abs()))
+        };
+        let part = height(50.) / height(100.);
+        assert!((part - 0.25).abs() < 1e-3, "{level}: {part}");
+    }
+    let b = Rect::new(point(px(0.), px(0.)), size(px(492.), px(144.)));
+    let mut heights = |percent: f64| {
+        show(&layer, &[(4163, percent), (4172, percent)], cx);
+        let lines = live.read_with(cx, |live, _| [live.sub_line(b), live.noise_line(b)]);
+        lines.map(|line| {
+            let ys = line.iter().map(|at| f32::from(at.y - b.center().y).abs());
+            ys.fold(0_f32, f32::max)
+        })
+    };
+    let [half, whole] = [50., 100.].map(&mut heights);
+    for (half, whole) in half.into_iter().zip(whole) {
+        assert!((half / whole - 0.25).abs() < 1e-3, "{half} of {whole}");
+    }
+}
+
 #[gpui::test]
 fn formant_and_comb_have_a_curve(cx: &mut TestAppContext) {
     let (layer, cx) = setup(cx);
@@ -619,6 +674,129 @@ fn a_dot_runs_along_envelopes_and_lfos(cx: &mut TestAppContext) {
         // A quarter of a sine from 0 up to its top.
         assert!((lfo.x - px(5. + 114. / 4.)).abs() < px(0.01) && lfo.y < px(5.1));
     }
+}
+
+/// A note hears one level for a whole cycle, and nobody knows the next.
+#[gpui::test]
+fn random_has_one_level_in_a_cycle(cx: &mut TestAppContext) {
+    let (layer, cx) = setup(cx);
+    show(&layer, &[(4500, 5.)], cx);
+    let live = live(&layer, cx);
+    let b = Rect::new(point(px(0.), px(0.)), size(px(832.), px(178.)));
+    let line = live.read_with(cx, |live, _| live.lfo_line(4, b));
+    assert!(line.iter().all(|at| at.y == line[0].y), "{line:?}");
+    // So it has one as points, too.
+    open(cx, "LFO 2");
+    let drawn = drawn(&layer, cx);
+    let at = in_lfo(cx, 70., 80.);
+    double_click(cx, at);
+    assert_eq!(rounded(&drawn.take()), [[0, 50, 100], [70, 80, 0]]);
+}
+
+/// The menus and the field for a value close with any press beside them.
+#[gpui::test]
+fn a_press_in_the_picture_of_an_lfo_closes_what_is_open(cx: &mut TestAppContext) {
+    let (layer, cx) = setup(cx);
+    show_points(&layer, &lfo::drawing(0), cx);
+    open(cx, "LFO 2");
+    let is_typed = |cx: &mut VisualTestContext| {
+        layer.read_with(cx, |layer, cx| {
+            let panel = layer.get(SLOT).unwrap().panel.read(cx);
+            panel.parameters.read(cx).editor(4501).is_some()
+        })
+    };
+    // Beside the lines and points, and on a point.
+    for (time, level) in [(12., 30.), (0., 100.)] {
+        for menu in ["lfo-drawings", "knob-4500"] {
+            click(cx, menu);
+            assert!(layer.read_with(cx, |layer, cx| layer.has_menu(cx)));
+            let at = in_lfo(cx, time, level);
+            cx.simulate_click(at, Modifiers::none());
+            cx.run_until_parked();
+            assert!(
+                !layer.read_with(cx, |layer, cx| layer.has_menu(cx)),
+                "{menu} at {time}"
+            );
+        }
+        let rate = find(cx, "knob-4501").unwrap().center();
+        double_click(cx, rate);
+        cx.run_until_parked();
+        assert!(is_typed(cx));
+        let at = in_lfo(cx, time, level);
+        cx.simulate_click(at, Modifiers::none());
+        cx.run_until_parked();
+        assert!(!is_typed(cx), "at {time}");
+    }
+}
+
+/// Somebody else chooses a shape from the menu while a point is in the hand.
+#[gpui::test]
+fn a_drag_of_a_point_keeps_the_drawing(cx: &mut TestAppContext) {
+    let (layer, cx) = setup(cx);
+    let steps = lfo::drawing(0);
+    show_points(&layer, &steps, cx);
+    open(cx, "LFO 2");
+    let drawn = drawn(&layer, cx);
+    let from = find(cx, "point-4514").unwrap().center();
+    let none = Modifiers::none();
+    cx.simulate_mouse_down(from, MouseButton::Left, none);
+    let to = from + (in_lfo(cx, 35., 40.) - in_lfo(cx, 25., 50.));
+    cx.simulate_mouse_move(to, MouseButton::Left, none);
+    let mut values = BTreeMap::from([(4500, 1.)]);
+    for (n, point) in steps.iter().enumerate() {
+        let id = 4510 + 4 * n as u16;
+        values.extend((id..).zip([1., point.time, point.level, point.curve]));
+    }
+    let values: Vec<_> = values.into_iter().collect();
+    show(&layer, &values, cx);
+    cx.simulate_mouse_up(to, MouseButton::Left, none);
+    let moved = [[0, 100, 100], [35, 40, 100], [50, 75, 100], [75, 25, 100]];
+    assert_eq!(rounded(&drawn.take()), moved);
+}
+
+/// A shape from the menu becomes a drawing as soon as somebody changes it.
+#[gpui::test]
+fn a_shape_from_the_menu_can_be_bent(cx: &mut TestAppContext) {
+    let (layer, cx) = setup(cx);
+    // A triangle, and the points of a drawing from before.
+    let old = [(4500, 1.), (4514, 1.), (4515, 80.), (4526, 1.), (4527, 90.)];
+    show(&layer, &old, cx);
+    open(cx, "LFO 2");
+    let (drawn, turns) = (drawn(&layer, cx), turns(&layer, cx));
+    let line = in_lfo(cx, 20., 50.);
+    let up = point(px(0.), px(-20.));
+    drag_from(cx, line, up, Modifiers::none());
+    assert!(turns.borrow().is_empty() && drawn.borrow().is_empty());
+    drag_from(cx, line, up, Modifiers::shift());
+    assert_eq!(rounded(&drawn.take()), [[0, 0, 20], [50, 100, 0]]);
+    // One hears it from the first move on, and the end is one drawing.
+    let turned = turns.take();
+    assert!(turned.iter().all(|(_, finished)| !finished));
+    let first: BTreeMap<_, _> = turned[0].0.iter().copied().collect();
+    assert_eq!(
+        [4500, 4510, 4514, 4526].map(|id| first[&id]),
+        [6., 1., 1., 0.]
+    );
+}
+
+/// The tabs lie on the title of all panels.
+#[gpui::test]
+fn a_long_name_of_a_track_ends_before_the_tabs(cx: &mut TestAppContext) {
+    let (layer, cx) = setup(cx);
+    let mut name = |track: &str| {
+        let data = PanelData {
+            track: track.into(),
+            ..data()
+        };
+        layer.update(cx, |layer, cx| layer.set_data(vec![data], cx));
+        cx.run_until_parked();
+        find(cx, "track-name").unwrap()
+    };
+    let short = name("Lead");
+    let long = name("Lead double, second verse, take three, wider than the one of the chorus");
+    let tab = find(cx, "wave-Sound").unwrap();
+    assert!(long.right() < tab.left(), "{long:?} and {tab:?}");
+    assert!(long.left() == short.left() && long.size.width > px(150.));
 }
 
 /// Role, name and value of each control in the last picture, as a screen reader gets them.

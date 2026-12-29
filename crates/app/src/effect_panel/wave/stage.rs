@@ -157,7 +157,7 @@ impl Live {
     }
 
     /// A cycle of all that sounds together, as loud as each part is, through the filter.
-    fn wave(&self, further: f64) -> Vec<f32> {
+    pub(super) fn wave(&self, further: f64) -> Vec<f32> {
         let pitches = [0, 1].map(|osc| self.pitch(osc, true));
         let is_on = [0, 1].map(|osc| self.is_on(oscillator_id(osc)));
         // The window is one cycle of the first that sounds.
