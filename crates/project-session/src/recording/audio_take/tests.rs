@@ -688,7 +688,7 @@ fn sung_before_a_tempo_change(
 }
 
 /// Nobody has sung over what follows, so it stays on top and gets no take, whichever comes first.
-/// The recording keeps its full length all the same.
+/// The recording keeps its full length all the same. The punch goes on for four bars more.
 #[test]
 fn a_tempo_change_before_or_after_the_landing_sounds_the_same() {
     use moss_project_model::OverlappingAudio;
@@ -706,13 +706,18 @@ fn a_tempo_change_before_or_after_the_landing_sounds_the_same() {
     ];
     for (name, change, end) in changes {
         for mode in OverlappingAudio::ALL {
-            for cycle in [None, Some((0, 8 * BAR))] {
+            for (cycle, right) in [
+                (None, None),
+                (Some((0, 8 * BAR)), None),
+                (None, Some(12 * BAR)),
+            ] {
                 let choose = |facts: &mut Facts| {
                     facts.overlapping = mode;
                     facts.cycle = cycle;
+                    facts.punch = right.map(|right| Punch { left: 0, right });
                 };
                 for until in [None, Some(20 * BAR)] {
-                    let what = format!("{name}, {mode:?}, {cycle:?}, {until:?}");
+                    let what = format!("{name}, {mode:?}, {cycle:?}, {right:?}, {until:?}");
                     let run = |is_landed| {
                         sung_before_a_tempo_change(is_landed, 8 * BAR, until, change, choose)
                     };
@@ -726,10 +731,23 @@ fn a_tempo_change_before_or_after_the_landing_sounds_the_same() {
                 // The last bar was sung over this one.
                 if mode == OverlappingAudio::TakeFolder && end > 8 * BAR {
                     let takes = 2 + usize::from(cycle.is_some());
+                    // Of this one it was too little: somebody stopped a little late.
+                    let late = 8 * BAR - BAR / 4;
+                    for (begins, takes) in [(7 * BAR, takes), (late, 0)] {
+                        for is_landed in [false, true] {
+                            let found =
+                                sung_before_a_tempo_change(is_landed, begins, None, change, choose);
+                            let what = format!("{name}, {cycle:?}, {right:?}, from {begins}");
+                            assert_eq!(found.2, takes, "{what}, landed {is_landed}");
+                        }
+                    }
+                    // A loop goes on where nobody has sung, so a punch does not silence it.
                     for is_landed in [false, true] {
+                        let until = Some(9 * BAR);
                         let found =
-                            sung_before_a_tempo_change(is_landed, 7 * BAR, None, change, choose);
-                        assert_eq!(found.2, takes, "{name}, {cycle:?}, landed {is_landed}");
+                            sung_before_a_tempo_change(is_landed, 4 * BAR, until, change, choose);
+                        let what = format!("{name}, {cycle:?}, {right:?}, landed {is_landed}");
+                        assert_eq!(found.1.muted, right.is_none(), "{what}");
                     }
                 }
             }

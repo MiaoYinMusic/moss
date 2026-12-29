@@ -574,6 +574,7 @@ pub(super) fn land(editor: &mut Editor, written: &Written) -> Result<Vec<ClipId>
         }
     });
     let takes: Vec<_> = takes.collect();
+    let sung_until = stretches.iter().map(|it| it.end).max().unwrap_or(0);
     // The pass that goes on furthest can be stopped although an earlier one is complete.
     let passes = stretches.iter().zip(&takes);
     let complete = passes.filter(|(s, _)| facts.punch.is_some() && facts.is_complete(s));
@@ -599,6 +600,7 @@ pub(super) fn land(editor: &mut Editor, written: &Written) -> Result<Vec<ClipId>
             &name,
             &facts.tempo,
             facts.overlapping,
+            sung_until,
             complete_until,
         )
     })

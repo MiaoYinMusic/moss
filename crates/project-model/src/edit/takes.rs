@@ -212,12 +212,17 @@ impl Editor {
         tempo: &crate::TempoMap,
         overlapping: OverlappingAudio,
     ) -> Result<Vec<ClipId>, EditError> {
-        self.place_recording(track, new, name, tempo, overlapping, None)
+        self.place_recording(track, new, name, tempo, overlapping, MAX_TIME, None)
     }
 
+    /// `sung_until` is where the passes ended by the clock that ran. If the song has become
+    /// faster since, they reach over what nobody sang over. That stays as it is and on top, as
+    /// if the tempo had changed a moment later.
+    ///
     /// Of a punch, `complete_until` is how far the passes go that were not stopped, or the left
     /// edge if there is none. What they overlap was intended, however short it is, and nothing
     /// behind the recording changes.
+    #[expect(clippy::too_many_arguments, reason = "only the recording knows them")]
     pub fn place_recording(
         &mut self,
         track: TrackId,
@@ -225,6 +230,7 @@ impl Editor {
         name: &str,
         tempo: &crate::TempoMap,
         overlapping: OverlappingAudio,
+        sung_until: Ticks,
         complete_until: Option<Ticks>,
     ) -> Result<Vec<ClipId>, EditError> {
         self.edit(ChangeKind::Edit, "Record", |editor| {
@@ -248,13 +254,10 @@ impl Editor {
                 ));
             }
             let end = end.min(MAX_TIME);
-            let reach = match complete_until {
-                None => editor.end_of_singing(new, tempo).min(end),
-                Some(_) => end,
-            };
+            let reach = end.min(sung_until);
             if overlapping == OverlappingAudio::NewRegion
                 || complete_until.is_some()
-                    && editor.punch_has_no_host(track, (start, end), complete_until)
+                    && editor.punch_has_no_host(track, (start, reach), complete_until)
             {
                 let others = editor.project.clips_on(track).filter(|clip| !clip.muted);
                 let starts = others.map(|clip| clip.start);
@@ -271,23 +274,6 @@ impl Editor {
             }
             editor.add_takes(&places, new)
         })
-    }
-
-    /// Where the passes ended by the clock that ran. If the song has become faster since, they
-    /// reach over what nobody sang over. That stays as it is and on top, as if the tempo had
-    /// changed a moment later. Only a punch has a right edge to end at instead.
-    fn end_of_singing(&self, new: &NewTakes, tempo: &crate::TempoMap) -> Ticks {
-        let song = self.project.tempo();
-        let ends = new.takes.iter().map(|take| {
-            let frames = song.frames_between(take.start, take.end);
-            let end = take.start + tempo.after_frames(take.start, frames).round() as Ticks;
-            // Less comes from rounding.
-            match end + TICKS_PER_SHOWN_TICK < take.end {
-                true => end,
-                false => take.end,
-            }
-        });
-        ends.max().unwrap_or(MAX_TIME)
     }
 
     /// Adds regions that have nothing to do with the others: a take folder for passes that
@@ -470,9 +456,9 @@ impl Editor {
             && end - clip.start < bar
     }
 
-    /// Which regions get a recording that goes from `start` to `end`: all that it overlaps up to
-    /// `reach`, but for one that has just begun when it stops. Together they cover all of it. A
-    /// region of something else that is in the way of a pass is muted.
+    /// Which regions get a recording that goes from `start` to `end`: all that it overlaps,
+    /// but for one that has just begun when it stops, at `reach`. Together they cover all of it.
+    /// A region of something else that is in the way of a pass is muted.
     fn places(
         &mut self,
         track: TrackId,
@@ -482,7 +468,7 @@ impl Editor {
         complete_until: Option<Ticks>,
     ) -> Result<Vec<Place>, EditError> {
         let is_under = |clip: &&Clip| {
-            let until = clip.repeats_until.max(clip.end()).min(reach);
+            let until = clip.repeats_until.max(clip.end()).min(end);
             // Less can be left by rounding, and nobody would see it.
             !clip.muted && until - clip.start.max(start) >= TICKS_PER_SHOWN_TICK
         };
