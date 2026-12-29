@@ -119,9 +119,11 @@ Built-in instruments treat All Notes Off (CC 123) as releasing every key. The pe
 - The instrument recipe records notes after MIDI effects, timed from the region’s own zero, plus whether the chain has an arpeggiator. It omits effect settings and absolute placement, so copies and passes with identical results share a file. Placement can affect the resulting notes, so Moss still checks versions per pass.
 
   Each thread that asks for these notes keeps the merged performance per track in a cache of its own (`thread_local`). If several regions cover the start of a note, Moss assigns it to the one that ends last. Changes to region positions, source notes, controllers or the effect chain trigger recomputation. `Editor::apply_midi_effects` separates alias notes, writes results to selected regions and bypasses the track’s effects in one undo step.
-- Operations require explicit track, slot or region IDs. `Session` and `Editor` provide `insert_midi_effect`, `turn_knobs`, `set_midi_chord` and `apply_midi_effects`.
+- Operations require explicit track, slot or region IDs. `Session` and `Editor` provide `insert_midi_effect`, `turn_knobs`, `set_midi_chord` and `apply_midi_effects`. The steps of an Arpeggiator pattern are fields of the slot, one per step and lane (`StepLane`), so two people can draw different steps at once. Write them with `Editor::set_midi_steps`, or `Session::draw_midi_steps` while somebody drags.
 
-  Move, bypass and remove use existing slot operations. Presets use zero-based indexes. Call `Session::load_preset` or `Editor::load_midi_preset`. `Editor::quantize_notes_with` takes swing and strength as ratios and range in internal ticks. One displayed tick equals 16 internal ticks.
+  Move, bypass and remove use existing slot operations. Presets use zero-based indexes. Call `Session::load_preset` or `Editor::load_midi_preset`. They stand in `midi_effects/presets.rs`. A preset writes every field of its effect, even those that don’t change (`Editor::set_knobs`), so of two presets loaded at once, one wins whole. A new preset needs a purpose, and the tests hold its level. A window draws notes with `Session::midi_preview`, which runs the player over one effect with the knobs as they stand under the hand. `Session::midi_lights` is a ring without locks that the engine fills with each strike and release. Every window reads it with a cursor of its own.
+
+  `Editor::quantize_notes_with` takes swing and strength as ratios and range in internal ticks. One displayed tick equals 16 internal ticks.
 
 ## Time
 

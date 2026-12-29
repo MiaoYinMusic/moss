@@ -282,3 +282,90 @@ fn the_preview_is_what_plays() {
     let organ = p.slots(track)[0].id;
     assert_eq!(p.midi_preview(organ, nothing_held, None, &[], BAR), None);
 }
+
+/// What a slot has of the numbers that a preset sets.
+fn standing(e: &Editor, slot: SlotId, like: &[(u16, f64)]) -> Vec<(u16, f64)> {
+    let knobs = &e.project().slot(slot).unwrap().knobs;
+    let value = |id: &u16| knobs.get(id).copied().unwrap_or(f64::NAN);
+    like.iter().map(|(id, _)| (*id, value(id))).collect()
+}
+
+#[test]
+fn of_two_presets_at_once_one_is_there_whole() {
+    for (effect, one, two) in [
+        // The first one is that with which every slot begins.
+        (Arpeggiator, 0, 13),
+        (Arpeggiator, 13, 15),
+        (Chord, 0, 14),
+        (Transposer, 4, 7),
+        (Randomizer, 0, 11),
+    ] {
+        let mut band = Band::new(2);
+        let (track, slots) = keys_with(&mut band.editors[0], &[effect]);
+        band.sync_all();
+        band.editors[0].load_midi_preset(slots[0], one).unwrap();
+        band.editors[1].load_midi_preset(slots[0], two).unwrap();
+        band.sync_all();
+        let presets = [one, two].map(|index| effect.preset(index).unwrap());
+        let now = standing(&band.editors[0], slots[0], &presets[0]);
+        assert!(presets.contains(&now), "{}: {now:?}", effect.name());
+        let sound = |e: &Editor| e.project().performance(track).notes;
+        assert_eq!(sound(&band.editors[0]), sound(&band.editors[1]));
+    }
+}
+
+#[test]
+fn a_preset_takes_the_place_of_what_was_there() {
+    let mut e = editor(0);
+    let (track, slots) = keys_with(&mut e, &[Arpeggiator]);
+    e.load_midi_preset(slots[0], 0).unwrap();
+    let fresh = e.project().performance(track).notes;
+    e.set_midi_steps(&steps(slots[0], StepLane::Kind, 0, &[1; MIDI_STEPS]))
+        .unwrap();
+    e.set_midi_steps(&steps(slots[0], StepLane::Hits, 3, &[8]))
+        .unwrap();
+    let silent = e.project().clone();
+    e.load_midi_preset(slots[0], 0).unwrap();
+    assert_eq!(e.project().performance(track).notes, fresh);
+    e.undo(UndoScope::Everything).unwrap();
+    assert_eq!(*e.project(), silent);
+    check(&e);
+}
+
+#[test]
+fn a_preset_leaves_the_root_and_the_chords_of_single_keys() {
+    let mut e = editor(0);
+    let (_, slots) = keys_with(&mut e, &[Transposer, Chord]);
+    e.turn_knobs(slots[0], &[(3022, Some(7.))]).unwrap();
+    e.set_midi_chord(slots[1], 60, &[36, 72]).unwrap();
+    let of_the_key = crate::midi_effects::chord_start(60)..crate::midi_effects::chord_start(61);
+    let kept = |e: &Editor| {
+        let [root, chord] = [0, 1].map(|i| e.project().slot(slots[i]).unwrap().knobs.clone());
+        let chord = of_the_key.clone().map(|id| chord.get(&id).copied());
+        (root.get(&3022).copied(), chord.collect::<Vec<_>>())
+    };
+    let before = kept(&e);
+    assert_eq!(before.0, Some(7.));
+    assert_eq!(before.1[..3], [Some(36.), Some(72.), None]);
+    e.load_midi_preset(slots[0], 5).unwrap();
+    e.load_midi_preset(slots[1], 3).unwrap();
+    assert_eq!(kept(&e), before);
+}
+
+/// A pattern has many numbers, and all of them go to everybody.
+#[test]
+fn a_preset_is_a_small_change() {
+    let mut e = editor(0);
+    let (_, slots) = keys_with(&mut e, &[Arpeggiator, Chord]);
+    let mut size = |slot, index| {
+        e.take_outgoing();
+        e.load_midi_preset(slot, index).unwrap();
+        let sent = e.take_outgoing();
+        sent.iter()
+            .map(|change| change.to_bytes().len())
+            .sum::<usize>()
+    };
+    let sizes = [size(slots[0], 13), size(slots[1], 13)];
+    println!("bytes of a pattern and of a chord: {sizes:?}");
+    assert!(sizes[0] < 8192 && sizes[1] < 1024, "{sizes:?}");
+}

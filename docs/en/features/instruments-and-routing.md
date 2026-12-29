@@ -82,12 +82,43 @@ Only Moss’s built-in MIDI effects can go before an instrument, up to eight of 
 
 | Effect | What it does |
 | --- | --- |
-| Arpeggiator | Choose order (up, down, up and down, random or as played), rate (1/4 to 1/32 including triplets and dotted values), octaves, length, Swing and Latch |
-| Chord | Play a chord with one key and transpose it as a unit, or store a different chord for each key |
-| Transposer | Transpose up to ±24 semitones, then fit notes to a scale |
-| Velocity | Scale velocity, set a fixed value or limits, or vary it by pitch |
-| Note Repeater | Create echoes with controls for repeat count, interval and successive velocity and pitch changes |
-| Randomizer | Randomize pitch, velocity and timing with a seed |
+| Arpeggiator | Choose order, rate (1/4 to 1/32 including triplets and dotted values), octaves, length, Swing and Latch. Variation reorders the notes, for example with a pedal note or each one twice. A pattern of up to 32 steps sets rhythm, accents and pitch |
+| Chord | Play a chord with one key and transpose it as a unit, or store a different chord for each key. Voicing moves the voices close together or apart. Strum spreads them like a guitar |
+| Transposer | Transpose up to ±24 semitones, then fit notes to the key of the song, one of 19 scales or notes of your own. Scale Steps moves along the scale, for a second voice |
+| Velocity | Curve fits a keyboard that is too hard or too soft. Dynamics brings all notes closer to Center or further away. Also scale, fix or limit velocity, or vary it by pitch |
+| Note Repeater | Create echoes with controls for repeat count, interval and successive velocity and pitch changes. Velocity Ratio lets them fade evenly. Spacing speeds them up or slows them down |
+| Randomizer | Human Timing and Human Velocity vary notes as a player does: errors drift, and a chord stays together. Chance leaves out notes. Pitch, velocity and timing also vary at random, with a seed |
+
+Low Key and High Key limit Chord, Velocity, Note Repeater and Randomizer to a part of the keyboard. Notes outside pass unchanged. So the left hand can play chords and the right hand a melody, or only the hi-hat of a kit changes.
+
+A good order is Chord, Arpeggiator, Note Repeater, Transposer, Velocity, Randomizer. Chord before a Transposer with Song Key plays the chords of the key. If nobody has [chosen a key](global-tracks.md#key-signatures), Song Key means C major.
+
+### Patterns and presets
+
+Every effect has presets, from 12 to 20. Hold the pointer over one in the menu to see what it’s good for. A preset replaces all settings of the effect and the whole pattern. Root of the Transposer and the chords for single keys stay.
+
+A pattern of the Arpeggiator has six lanes. Each step plays the next note, a rest, a tie, the whole chord, the lowest or the highest note. The other lanes set its velocity, length, pitch, number of hits and chance. Steps sets the length of the pattern. Velocity Steps and Pitch Steps give these lanes a length of their own, so accents move against the rhythm.
+
+Restart decides when a pattern begins again: at each bar, every 2, 4 or 8 bars, never (Song), or with each new chord.
+
+Catch helps hands that aren’t exactly on the beat. A chord that comes a little after a step still plays this step. A chord that begins a little before one waits up to 8 ms for its other keys. Catch 0 turns both off. Latch keeps the notes after you release the keys.
+
+Human Timing can only delay notes, so the whole track plays later: by about twice its value in ticks on average. Two Randomizers with the same Seed on two tracks drift together, like one player. Choose another Seed for a second player. Put a Randomizer after an Arpeggiator, or its delays only change which step a chord reaches.
+
+### Older songs and versions
+
+Songs from version 0.2.13 and earlier sound the same, except here:
+
+| What changed | The old way |
+| --- | --- |
+| Transposer with a scale: a key midway between two notes of the scale goes down | Outside Notes: Up |
+| Arpeggiator: a chord that comes slightly late or early plays its step | Catch: 0 |
+| Two Randomizers, or two Arpeggiators in random order, on one track no longer draw the same numbers | None |
+| Octaves above the highest key, and echoes too quiet to hear, no longer leave holes or silence a track | None |
+
+**Update together.** Versions up to 0.2.13 keep the new settings but play without them: a straight arpeggio instead of the pattern, chords without a strum, and notes without the scale if you chose it in More Scales. If someone applies the effects to a region there, the notes in the song lose the pattern for everyone.
+
+### Results stay the same
 
 Apply MIDI Effects to Region writes the result as ordinary notes for further editing and bypasses the effects. If you held a key or the pedal from one recorded region into the next, select both. The arpeggiator uses the sustain pedal to hold the input chord. When applying it, Moss removes pedal events inside the region so they won’t sustain every step.
 

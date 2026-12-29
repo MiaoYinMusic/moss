@@ -1450,3 +1450,202 @@ fn after_a_stop_or_a_jump_the_lights_say_what_sounds() {
     assert_eq!(seen(&mut player, BAR, true), (7, chord));
     assert_eq!(seen(&mut player, BAR + 1, true), (1, vec![]));
 }
+
+fn loaded(effect: MidiEffect, index: usize) -> Stage {
+    let fields = effect.preset(index).unwrap().into_iter().collect();
+    Stage::new(effect, fields, Vec::new(), 0)
+}
+
+/// What a person would try a preset with: two bars of chords, or single strokes on a key that the
+/// preset does not leave alone.
+fn tried(effect: MidiEffect, preset: &MidiPreset, velocity: u8) -> (Vec<PlayNote>, Ticks) {
+    if effect == Arpeggiator {
+        let bars = [[60, 64, 67, 71], [57, 60, 64, 69]].into_iter().enumerate();
+        let notes = bars.flat_map(|(bar, keys)| {
+            let start = bar as Ticks * BAR;
+            keys.map(|key| note(start, start + BAR, key, velocity))
+        });
+        return (notes.collect(), 2 * BAR);
+    }
+    let key = match preset.name {
+        "Snare Roll" => 38,
+        "Hat Doubles" | "Living Hi-Hat" => 42,
+        "Left-Hand Chords" => 48,
+        _ => 60,
+    };
+    let (count, apart) = match effect {
+        Randomizer => (512, Q / 4),
+        _ => (1, 5 * BAR),
+    };
+    let strokes = (0..count).map(|i| note(i * apart, i * apart + 600, key, velocity));
+    (strokes.collect(), count * apart + BAR)
+}
+
+/// The number of strikes, their mean, lowest and highest velocity and the lowest and highest key.
+fn measured(effect: MidiEffect, index: usize, velocity: u8) -> [usize; 6] {
+    let (notes, end) = tried(effect, &effect.presets()[index], velocity);
+    let played = chain(vec![loaded(effect, index)]).score(&music(notes), [end]);
+    let played = played.notes();
+    let count = played.len().max(1);
+    let velocities = played.iter().map(|n| usize::from(n.velocity));
+    let keys = played.iter().map(|n| usize::from(n.key));
+    [
+        played.len(),
+        (velocities.clone().sum::<usize>() + count / 2) / count,
+        velocities.clone().min().unwrap_or(0),
+        velocities.max().unwrap_or(0),
+        keys.clone().min().unwrap_or(0),
+        keys.max().unwrap_or(0),
+    ]
+}
+
+#[test]
+fn every_preset_names_every_number() {
+    for effect in MidiEffect::ALL {
+        let mut names = std::collections::BTreeSet::new();
+        let mut contents = std::collections::BTreeSet::new();
+        for (index, preset) in effect.presets().iter().enumerate() {
+            let name = preset.name;
+            assert!(names.insert(name), "two are called {name}");
+            assert!(preset.purpose.len() > 3, "{name} says nothing");
+            let fields: BTreeMap<_, _> = effect.preset(index).unwrap().into_iter().collect();
+            for knob in effect.knobs() {
+                // The key of the song belongs to whoever chose it.
+                let value = fields.get(&knob.id);
+                assert_eq!(value.is_none(), knob.id == 3022, "{name}: {}", knob.name);
+                let range = f64::from(knob.min)..=f64::from(knob.max);
+                assert!(value.is_none_or(|v| range.contains(v)), "{name}");
+            }
+            let steps = fields.keys().filter(|id| StepLane::of(**id).is_some());
+            let expected = if effect == Arpeggiator { 6 * 32 } else { 0 };
+            assert_eq!(steps.count(), expected, "{name}");
+            for (id, value) in &fields {
+                if let Some((lane, _)) = StepLane::of(*id) {
+                    assert!(lane.range().contains(&(*value as i32)), "{name}");
+                }
+            }
+            let content: Vec<_> = fields.iter().map(|(id, v)| (*id, *v as i32)).collect();
+            assert!(contents.insert(content), "{name} is there twice");
+        }
+        assert!(names.len() >= 12, "{}", effect.name());
+        assert!(effect.preset(names.len()).is_none());
+    }
+}
+
+/// Somebody who tries one preset after the other does not reach for the fader.
+#[test]
+fn every_preset_keeps_the_level() {
+    println!("effect,preset,strikes,mean,lowest,highest,lowest key,highest key,at 127");
+    for effect in MidiEffect::ALL {
+        for (index, preset) in effect.presets().iter().enumerate() {
+            let name = preset.name;
+            let [strikes, mean, least, most, low, high] = measured(effect, index, 100);
+            let hard = measured(effect, index, 127);
+            println!(
+                "{},\"{name}\",{strikes},{mean},{least},{most},{low},{high},{}",
+                effect.name(),
+                hard[1]
+            );
+            assert!(strikes > 0, "{name} is silent");
+            let range = match (effect, name) {
+                // These have it in their names.
+                (Velocity, "Pad Bed") => 70..=76,
+                (Velocity, _) => 78..=112,
+                (Randomizer, _) => 97..=103,
+                // The key itself stays, and its echoes are never louder.
+                (NoteRepeater, _) => {
+                    assert_eq!(most, 100, "{name}");
+                    1..=100
+                }
+                _ => 75..=100,
+            };
+            assert!(range.contains(&mean), "{name} plays at {mean}");
+            // The accents are still there when somebody plays hard.
+            if effect == Arpeggiator {
+                assert_eq!((most, hard[3]), (100, 127), "{name}");
+                assert!(least == 100 || hard[2] < 105, "{name} at {}", hard[2]);
+            }
+        }
+    }
+}
+
+/// The numbers come from a model of the rules that was written before this code.
+#[test]
+fn the_presets_play_what_was_designed() {
+    let expected = [
+        (Arpeggiator, "Triplet Climb", [48, 100, 100, 100, 57, 95]),
+        (Arpeggiator, "Pulse Chords", [88, 81, 70, 100, 57, 71]),
+        (Arpeggiator, "Off-Beat Bass", [8, 100, 100, 100, 57, 60]),
+        (Arpeggiator, "Canter", [24, 81, 65, 100, 57, 71]),
+        (Arpeggiator, "Three Three Two", [12, 88, 78, 100, 57, 71]),
+        (Arpeggiator, "Long Threes", [32, 75, 63, 100, 57, 71]),
+        (Arpeggiator, "Rubber Line", [20, 82, 67, 100, 45, 83]),
+        (Arpeggiator, "Deep Thumb", [32, 78, 65, 100, 57, 71]),
+        (Arpeggiator, "Found Riff", [20, 86, 70, 100, 57, 95]),
+        (Arpeggiator, "Parade Turn", [42, 100, 100, 100, 57, 83]),
+        (Arpeggiator, "Lantern Rain", [14, 100, 100, 100, 60, 95]),
+        (Arpeggiator, "Harp Sweep", [64, 100, 100, 100, 57, 107]),
+        (
+            Arpeggiator,
+            "Left Hand, Right Hand",
+            [40, 77, 73, 100, 57, 71],
+        ),
+        (Randomizer, "Steady Drummer", [512, 101, 87, 116, 60, 60]),
+        (Randomizer, "Loose Drummer", [512, 102, 76, 127, 60, 60]),
+        (Randomizer, "Living Hi-Hat", [512, 102, 69, 127, 42, 42]),
+        (Randomizer, "Drop a Few", [469, 100, 100, 100, 60, 60]),
+        (Randomizer, "Half of Them", [280, 100, 100, 100, 60, 60]),
+        (Randomizer, "Two-Bar Luck", [416, 100, 100, 100, 60, 60]),
+    ];
+    let place = |effect: MidiEffect, name| {
+        let mut all = effect.presets().iter();
+        all.position(|preset| preset.name == name).unwrap()
+    };
+    for (effect, name, numbers) in expected {
+        assert_eq!(
+            measured(effect, place(effect, name), 100),
+            numbers,
+            "{name}"
+        );
+    }
+    // The echoes, where the last one is in hundredths of a beat, and its velocity.
+    for (name, echoes, at, velocity) in [
+        ("Dotted Echo", 4, 300, 24),
+        ("Quarter Echo", 3, 300, 22),
+        ("Slapback", 1, 25, 75),
+        ("Triple Stroke", 2, 17, 49),
+        ("Snare Roll", 8, 100, 52),
+        ("Dropped Ball", 14, 260, 17),
+        ("Slowing Wheel", 7, 220, 31),
+        ("Falling Fifths", 3, 100, 51),
+        ("Dub Luck", 3, 600, 26),
+    ] {
+        let index = place(NoteRepeater, name);
+        let (notes, end) = tried(NoteRepeater, &NoteRepeater.presets()[index], 100);
+        let played = chain(vec![loaded(NoteRepeater, index)]).score(&music(notes), [end]);
+        let played = played.notes();
+        let last = played.iter().max_by_key(|n| n.start).unwrap();
+        assert_eq!(played.len(), echoes + 1, "{name}");
+        assert_eq!((last.start * 100 + Q / 2) / Q, at, "{name}");
+        assert_eq!(last.velocity, velocity, "{name}");
+    }
+}
+
+/// Each of them says "before a Transposer with Song Key" in its purpose.
+#[test]
+fn chords_before_a_transposer_stay_in_the_key() {
+    let song_key = || loaded(Transposer, 0);
+    for (index, preset) in Chord.presets().iter().enumerate() {
+        if !preset.purpose.contains("before a Transposer") {
+            continue;
+        }
+        let voices = play(vec![loaded(Chord, index)]).len();
+        for key in [60, 62, 64, 65, 67, 69, 71] {
+            let played = keyed(vec![loaded(Chord, index), song_key()], key, 100);
+            assert_eq!(played.len(), voices, "{} on {key}", preset.name);
+            // Nobody has chosen a key, so it is C major.
+            let is_white = |n: &PlayNote| [0, 2, 4, 5, 7, 9, 11].contains(&(n.key % 12));
+            assert!(played.iter().all(is_white), "{} on {key}", preset.name);
+        }
+    }
+}

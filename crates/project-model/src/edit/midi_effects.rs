@@ -58,7 +58,8 @@ impl Editor {
         let knobs = effect
             .preset(index)
             .ok_or(EditError::OutOfRange("choose a preset in the list"))?;
-        self.group("Load MIDI FX Preset", |e| e.turn_knobs(slot, &knobs))
+        let knobs: Vec<_> = knobs.into_iter().map(|(id, v)| (id, Some(v))).collect();
+        self.group("Load MIDI FX Preset", |e| e.set_knobs(slot, &knobs))
     }
 
     /// Absolute pitches for one input key in Chord's Per Key mode.

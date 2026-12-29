@@ -5,8 +5,10 @@ mod lights;
 mod mapping;
 mod numbers;
 mod playback;
+mod presets;
 pub use lights::{MidiLight, MidiLightKind, MidiLights};
 pub use playback::{MidiInput, MidiPlayer, MidiScore};
+pub use presets::MidiPreset;
 
 use crate::{Automated, Bars, Curve, Device, Keys, Project, Slot, SlotId, Ticks, TrackId};
 use serde::{Deserialize, Serialize};
@@ -157,6 +159,7 @@ pub enum StepLane {
 
 /// Choices of [`StepLane::KINDS`].
 mod step {
+    pub const NOTE: i32 = 0;
     pub const REST: i32 = 1;
     pub const TIE: i32 = 2;
     pub const CHORD: i32 = 3;
@@ -174,6 +177,8 @@ impl StepLane {
         Self::Chance,
     ];
     pub const KINDS: [&str; 6] = ["Note", "Rest", "Tie", "Chord", "Low", "High"];
+    /// The same as one letter each, to write a rhythm as a word such as `x.xxC-LH`.
+    pub const LETTERS: &str = "x.-CLH";
 
     pub fn name(self) -> &'static str {
         match self {
@@ -184,6 +189,11 @@ impl StepLane {
             Self::Hits => "Hits",
             Self::Chance => "Chance",
         }
+    }
+
+    /// The kind of step with this letter.
+    pub fn kind(letter: char) -> Option<i32> {
+        Some(Self::LETTERS.find(letter)? as i32)
     }
 
     /// What a step can have.
@@ -216,6 +226,17 @@ impl StepLane {
     pub fn id(self, step: usize) -> u16 {
         debug_assert!(step < MIDI_STEPS);
         self.first() + step as u16
+    }
+
+    /// The number of the arpeggiator that says how long all lanes are, and the one that says it
+    /// for this lane alone, if there is one. At zero it says nothing.
+    pub fn lengths(self) -> (u16, Option<u16>) {
+        let own = match self {
+            Self::Velocity => Some(4006),
+            Self::Pitch => Some(4008),
+            _ => None,
+        };
+        (4005, own)
     }
 
     /// The lane and the step that a field of the arpeggiator belongs to.
@@ -469,27 +490,6 @@ mod random {
     pub const HALF: Ticks = 1920;
 }
 
-const ARPEGGIOS: [(&str, [i32; 7]); 8] = [
-    ("Ascending", [0, 7, 1, 80, 50, 0, 1]),
-    ("Falling Eighths", [1, 4, 2, 70, 50, 0, 1]),
-    ("Pendulum", [2, 7, 2, 90, 50, 0, 1]),
-    ("Skipping Stones", [3, 5, 2, 44, 50, 0, 73]),
-    ("In Order", [4, 4, 1, 100, 50, 0, 1]),
-    ("Shuffle", [0, 7, 2, 66, 62, 0, 1]),
-    ("Triplet Climb", [0, 8, 3, 76, 50, 0, 1]),
-    ("Held Pulse", [2, 10, 2, 58, 50, 1, 1]),
-];
-const CHORDS: [(&str, [i32; 6]); 8] = [
-    ("Major", [0, 4, 7, 25, 25, 25]),
-    ("Minor", [0, 3, 7, 25, 25, 25]),
-    ("Major Seventh", [0, 4, 7, 11, 25, 25]),
-    ("Minor Seventh", [0, 3, 7, 10, 25, 25]),
-    ("Dominant Seventh", [0, 4, 7, 10, 25, 25]),
-    ("Suspended Fourth", [0, 5, 7, 25, 25, 25]),
-    ("Open Fifth", [0, 7, 12, 25, 25, 25]),
-    ("Minor Ninth", [0, 3, 7, 10, 14, 25]),
-];
-
 impl MidiEffect {
     pub const ALL: [Self; 6] = [
         Self::Arpeggiator,
@@ -542,32 +542,6 @@ impl MidiEffect {
             Self::Randomizer => Some(random::LOW_KEY),
             Self::Arpeggiator | Self::Transposer => None,
         }
-    }
-    pub fn presets(self) -> Vec<&'static str> {
-        match self {
-            Self::Arpeggiator => ARPEGGIOS.iter().map(|p| p.0).collect(),
-            Self::Chord => CHORDS.iter().map(|p| p.0).collect(),
-            _ => vec![],
-        }
-    }
-    /// Every number of the effect, without the pitches of Chord for single keys. `None` puts it
-    /// back where it was at first.
-    pub fn preset(self, index: usize) -> Option<Vec<(u16, Option<f64>)>> {
-        let mut values = [0; 7];
-        match self {
-            Self::Arpeggiator => values = ARPEGGIOS.get(index)?.1,
-            Self::Chord => values[1..].copy_from_slice(&CHORDS.get(index)?.1),
-            _ => return None,
-        }
-        let knobs = self.knobs().iter().map(|k| k.id);
-        let values = values.map(|v| Some(v.into())).into_iter();
-        let mut preset: Vec<_> = knobs.zip(values.chain(std::iter::repeat(None))).collect();
-        if self == Self::Arpeggiator {
-            // Without this, the preset would play what somebody has drawn before.
-            let steps = StepLane::ALL.map(|lane| (0..MIDI_STEPS).map(move |i| lane.id(i)));
-            preset.extend(steps.into_iter().flatten().map(|id| (id, None)));
-        }
-        Some(preset)
     }
 }
 

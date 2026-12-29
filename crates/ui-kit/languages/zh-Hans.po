@@ -91,9 +91,30 @@ msgstr[0] "其他人还有 {n} 个文件没有传到。"
 msgid "A file with the same name appeared during export. Export again to choose a free name."
 msgstr "导出时出现了同名的文件。请重新导出，Moss 会选用没有被占用的名称。"
 
+msgid "A keyboard with stiff keys"
+msgstr "适合琴键偏硬的键盘"
+
+msgid "A light hand on a keyboard that is too loud"
+msgstr "让太响的键盘弹起来更轻"
+
+msgid "A lower voice, before a Transposer with Song Key"
+msgstr "下方声部，后面接设为“歌曲调”的 Transposer"
+
+msgid "A melody on top of its chords"
+msgstr "让旋律浮在和弦之上"
+
+msgid "A mono synth with Glide"
+msgstr "带“滑音”的单音合成器"
+
 msgctxt "why"
 msgid "A new build of {name} arrived"
 msgstr "{name} 有了新的构建版本"
+
+msgid "A new, sparse rhythm from a full one"
+msgstr "从密集的节奏里得到稀疏的新节奏"
+
+msgid "A plain start for a pattern of your own"
+msgstr "从这里画自己的音型"
 
 msgid "A plug-in is a program that can read and change everything you can."
 msgstr "插件是一种程序。凡是你能读取和更改的内容，它都能读取和更改。"
@@ -106,6 +127,15 @@ msgstr "正在恢复一个录音。请稍后再试。"
 
 msgid "A region is pinned to a version. Set its Version to Automatic before joining."
 msgstr "有片段固定了版本。请先将它的“版本”设为“自动”，再接合。"
+
+msgid "A second voice above, on a track of its own"
+msgstr "上方的第二声部，放在单独的轨道上"
+
+msgid "A second voice below, on a track of its own"
+msgstr "下方的第二声部，放在单独的轨道上"
+
+msgid "A second voice, before a Transposer with Song Key"
+msgstr "第二声部，后面接设为“歌曲调”的 Transposer"
 
 msgid "A selected region lies outside the range. Choose Song or adjust the cycle."
 msgstr "有选中的片段在范围之外。请选取“整首歌曲”，或调整循环范围。"
@@ -130,6 +160,9 @@ msgstr "无法连接到网络（错误 {n}）"
 
 msgid "A song with alternatives cannot be shared yet, even after you delete them. A later version of Moss will share them."
 msgstr "有备选的歌曲目前还不能共享，删除备选后也不行。以后的 Moss 版本会支持。"
+
+msgid "A strong left hand"
+msgstr "有力的左手"
 
 msgid "A subtrack feeds “{name}” outside the stack. Bounce the subtracks separately, export the stack, or leave the sources for a muted print."
 msgstr "有一个子轨道把声音送到堆栈之外的“{name}”。请单独并轨各个子轨道、导出堆栈，或保留来源（并轨结果会静音）。"
@@ -487,6 +520,9 @@ msgstr "返回"
 msgid "Balance"
 msgstr "平衡"
 
+msgid "Ballads, and chords behind a voice"
+msgstr "抒情歌，以及人声后面的和弦"
+
 msgid "Band"
 msgstr "频段"
 
@@ -530,6 +566,12 @@ msgctxt "category"
 msgid "Bass"
 msgstr "贝斯"
 
+msgid "Bass and chord from one hand"
+msgstr "一只手弹出低音与和弦"
+
+msgid "Bass and lead"
+msgstr "贝斯和主音"
+
 msgid "Beat"
 msgstr "节拍"
 
@@ -548,6 +590,15 @@ msgstr "每小节的拍数和一拍的音符时值：7/8"
 msgid "Beats per minute, from 20 to 400"
 msgstr "每分钟的拍数，从 20 到 400"
 
+msgid "Bells and ambient"
+msgstr "铃声和氛围音乐"
+
+msgid "Bells and synths"
+msgstr "铃声和合成器"
+
+msgid "Bells, before a Transposer with Song Key"
+msgstr "铃声，后面接设为“歌曲调”的 Transposer"
+
 msgid "Bend"
 msgstr "弯音"
 
@@ -563,6 +614,13 @@ msgstr "黑键"
 
 msgid "Blue"
 msgstr "蓝色"
+
+msgctxt "preset"
+msgid "Blues"
+msgstr "布鲁斯"
+
+msgid "Blues and funk"
+msgstr "布鲁斯和放克"
 
 msgid "Border"
 msgstr "边界"
@@ -597,8 +655,19 @@ msgid "Bowed Strings"
 msgstr "弓奏弦乐"
 
 msgctxt "preset"
+msgid "Breath"
+msgstr "呼吸"
+
+msgctxt "preset"
 msgid "Bright Club"
 msgstr "明亮俱乐部"
+
+msgctxt "preset"
+msgid "Bright Highs"
+msgstr "明亮高音"
+
+msgid "Bright melodies. Set Root"
+msgstr "明亮的旋律。请设定“根音”"
 
 msgid "Bring the others in"
 msgstr "带其他人一起播放"
@@ -606,11 +675,17 @@ msgstr "带其他人一起播放"
 msgid "Broken pipe (os error {n})"
 msgstr "连接已断开（错误 {n}）"
 
+msgid "Build-ups and fills at the end of a bar"
+msgstr "小节末尾的推进和加花"
+
 msgid "Built-in"
 msgstr "内建"
 
 msgid "Bus"
 msgstr "总线"
+
+msgid "Busy hi-hats and arpeggios"
+msgstr "太密的踩镲和琶音"
 
 msgid "By hand"
 msgstr "手动"
@@ -677,6 +752,9 @@ msgstr "CPU"
 msgid "Call Input"
 msgstr "通话输入"
 
+msgid "Calm keys and bells"
+msgstr "安静的键盘和铃声"
+
 msgid "Cancel"
 msgstr "取消"
 
@@ -718,6 +796,10 @@ msgstr "无法保存设置。请检查 {folder} 的权限。{error}"
 
 msgid "Cannot save the listing. Ask the owner to check the server folder and its permissions."
 msgstr "无法保存“在服务器的共享项目列表中显示”这项设置。请让服务器的所有者检查服务器上的文件夹及其权限。"
+
+msgctxt "preset"
+msgid "Canter"
+msgstr "小跑"
 
 msgid "Capture as Recording"
 msgstr "采集为录音"
@@ -1089,6 +1171,12 @@ msgstr "和弦"
 msgid "Chord at {position}"
 msgstr "位于 {position} 的和弦"
 
+msgid "Chords below middle C, a melody above"
+msgstr "中央 C 以下弹和弦，以上弹旋律"
+
+msgid "Chords that want to move on"
+msgstr "想继续往前走的和弦"
+
 msgid "Chromatic"
 msgstr "半音阶"
 
@@ -1120,12 +1208,20 @@ msgstr "点按插件旁的星标，把它添加到这里。"
 msgid "Click waveform to split"
 msgstr "点按波形来拆分"
 
+msgctxt "preset"
+msgid "Climbing Octaves"
+msgstr "攀升八度"
+
 msgid "Close"
 msgstr "关闭"
 
 msgctxt "voicing"
 msgid "Close"
 msgstr "密集"
+
+msgctxt "preset"
+msgid "Close Hands"
+msgstr "紧靠的手"
 
 msgid "Close Project"
 msgstr "关闭项目"
@@ -1474,6 +1570,9 @@ msgstr "项目日志已损坏。请用备份恢复服务器。"
 msgid "Damping"
 msgstr "阻尼"
 
+msgid "Dark melodies. Set Root"
+msgstr "暗色的旋律。请设定“根音”"
+
 msgctxt "month"
 msgid "Dec"
 msgstr "12月"
@@ -1491,6 +1590,13 @@ msgstr "拒绝"
 msgctxt "preset"
 msgid "Deep Room"
 msgstr "深邃房间"
+
+msgctxt "preset"
+msgid "Deep Thumb"
+msgstr "拇指低音"
+
+msgid "Deep house and ballads"
+msgstr "Deep House 和抒情歌"
 
 msgid "Default"
 msgstr "默认"
@@ -1660,6 +1766,10 @@ msgstr "设备已断开（错误 {n}）"
 msgid "Devices"
 msgstr "设备"
 
+msgctxt "preset"
+msgid "Dice"
+msgstr "骰子"
+
 msgid "Diffusion"
 msgstr "扩散"
 
@@ -1700,6 +1810,10 @@ msgid "Do not hear {who}"
 msgstr "不听 {who} 说话"
 
 msgctxt "preset"
+msgid "Dominant Desert"
+msgstr "沙漠属音"
+
+msgctxt "preset"
 msgid "Dominant Seventh"
 msgstr "属七和弦"
 
@@ -1718,12 +1832,24 @@ msgstr "不再询问"
 msgid "Dorian"
 msgstr "多利安调式"
 
+msgctxt "preset"
+msgid "Dotted Echo"
+msgstr "附点回声"
+
+msgctxt "preset"
+msgid "Double Stroke"
+msgstr "双击"
+
 msgid "Down"
 msgstr "向下"
 
 msgctxt "key"
 msgid "Down"
 msgstr "↓"
+
+msgctxt "preset"
+msgid "Down a Sixth"
+msgstr "下移六度"
 
 msgid "Download checksum failed. Check the server copy and retry."
 msgstr "下载的文件未通过校验。请检查服务器上的副本，然后再试一次。"
@@ -1753,17 +1879,28 @@ msgctxt "label"
 msgid "Draw {controller}"
 msgstr "绘制 {controller} 事件"
 
+msgid "Dream scenes and effects. Set Root"
+msgstr "梦境和音效。请设定“根音”"
+
 msgid "Drift In"
 msgstr "起始漂移"
 
 msgid "Drift Out"
 msgstr "结尾漂移"
 
+msgctxt "preset"
+msgid "Drop a Few"
+msgstr "漏掉几个"
+
 msgid "Drop an audio file or region here to load a sample"
 msgstr "将音频文件或片段拖到这里来载入采样"
 
 msgid "Dropouts"
 msgstr "中断"
+
+msgctxt "preset"
+msgid "Dropped Ball"
+msgstr "落球"
 
 msgid "Drum"
 msgstr "鼓"
@@ -1781,6 +1918,10 @@ msgstr "干声"
 msgctxt "preset"
 msgid "Dry Pocket"
 msgstr "干爽律动"
+
+msgctxt "preset"
+msgid "Dub Luck"
+msgstr "碰运气"
 
 msgid "Duplicate Part"
 msgstr "复制一段歌曲"
@@ -1841,6 +1982,9 @@ msgstr "编辑采样"
 msgid "Editor"
 msgstr "编辑器"
 
+msgid "Effects: echoes that come closer and closer"
+msgstr "音效：越来越密的回声"
+
 msgid "Empty"
 msgstr "空"
 
@@ -1850,6 +1994,9 @@ msgstr "空项目"
 
 msgid "End"
 msgstr "结束"
+
+msgid "Endings: echoes that slow down"
+msgstr "结尾：越来越慢的回声"
 
 msgid "Enter Tempo…"
 msgstr "输入速度…"
@@ -1932,6 +2079,17 @@ msgstr "包络深度"
 msgid "Equal"
 msgstr "等分"
 
+msgctxt "preset"
+msgid "Even Drums"
+msgstr "均匀鼓组"
+
+msgctxt "preset"
+msgid "Even Piano"
+msgstr "均匀钢琴"
+
+msgid "Every note in the key of the song"
+msgstr "每个音都在歌曲的调内"
+
 msgid "Everybody hears “{name}” already: there is no plug-in on it that belongs to one person."
 msgstr "所有人都能听到“{name}”：上面没有只属于某个人的插件。"
 
@@ -1949,6 +2107,9 @@ msgstr "这不是 Moss 共享服务器。请检查地址和端口。"
 
 msgid "Expected a Moss welcome."
 msgstr "服务器的响应不符合预期。"
+
+msgid "Experiments: every note has its own velocity"
+msgstr "实验：每个音符都有自己的力度"
 
 msgid "Export"
 msgstr "导出"
@@ -2013,6 +2174,13 @@ msgctxt "preset"
 msgid "Falling Eighths"
 msgstr "下行八分音符"
 
+msgctxt "preset"
+msgid "Falling Fifths"
+msgstr "下行五度"
+
+msgid "Fast lines that go on without your hands"
+msgstr "松手后继续的快速音型"
+
 msgid "Favorites"
 msgstr "个人收藏"
 
@@ -2029,6 +2197,9 @@ msgstr "反馈"
 
 msgid "Fewer Tracks"
 msgstr "减少轨道"
+
+msgid "Figures that run over the bar line"
+msgstr "跨过小节线的音型"
 
 msgid "File"
 msgstr "文件"
@@ -2084,11 +2255,18 @@ msgstr "起始键"
 msgid "Fit height"
 msgstr "适合高度"
 
+msgctxt "preset"
+msgid "Five Notes"
+msgstr "五个音"
+
 msgid "Fixed"
 msgstr "固定"
 
 msgid "Fixed at 0 uses Scale. Key Track pivots at C3."
 msgstr "“固定”为 0 时使用“缩放”。“按键跟踪”以 C3 为中心。"
+
+msgid "Flamenco and metal lines. Set Root"
+msgstr "弗拉门戈和金属乐的旋律。请设定“根音”"
 
 msgid "Flatten Take Folder"
 msgstr "展平分段文件夹"
@@ -2160,6 +2338,10 @@ msgstr "格式"
 msgid "Forward"
 msgstr "前进"
 
+msgctxt "preset"
+msgid "Found Riff"
+msgstr "拾来的乐句"
+
 msgid "Freeze Again"
 msgstr "重新冻结"
 
@@ -2214,6 +2396,10 @@ msgstr "通用"
 
 msgid "Generator"
 msgstr "发生器"
+
+msgctxt "preset"
+msgid "Gentle Top"
+msgstr "柔和上限"
 
 msgid "GitHub could not find the latest Moss release. Check https://github.com/{repository}/releases."
 msgstr "GitHub 找不到最新的 Moss 版本。请查看 https://github.com/{repository}/releases。"
@@ -2294,6 +2480,16 @@ msgstr "组…"
 msgid "Guitar"
 msgstr "吉他"
 
+msgid "Guitars"
+msgstr "吉他"
+
+msgid "Guitars and big synths"
+msgstr "吉他和宽厚的合成器"
+
+msgctxt "preset"
+msgid "Half of Them"
+msgstr "留一半"
+
 msgid "Half-Whole"
 msgstr "半全减音阶"
 
@@ -2304,8 +2500,24 @@ msgctxt "label"
 msgid "Hand Over {name}"
 msgstr "移交 {name}"
 
+msgctxt "preset"
+msgid "Harder Touch"
+msgstr "更重的触键"
+
 msgid "Harmonic Minor"
 msgstr "和声小调"
+
+msgctxt "preset"
+msgid "Harmonic Minor"
+msgstr "和声小调"
+
+msgctxt "preset"
+msgid "Harp Sweep"
+msgstr "竖琴扫弦"
+
+msgctxt "preset"
+msgid "Hat Doubles"
+msgstr "踩镲加倍"
 
 msgid "Hear the call"
 msgstr "收听通话"
@@ -2316,6 +2528,9 @@ msgstr "听 {who} 说话"
 msgctxt "preset"
 msgid "Held Pulse"
 msgstr "持续脉动"
+
+msgid "Hi-hats on keys 42 to 46. The toms on 43 and 45 of Drums change, too"
+msgstr "42 到 46 号键的踩镲。Drums 在 43 和 45 上的嗵嗵鼓也会变"
 
 msgid "Hide Track"
 msgstr "隐藏轨道"
@@ -2363,8 +2578,17 @@ msgctxt "preset"
 msgid "Hollow Keys"
 msgstr "空洞键盘"
 
+msgid "Hooks. Turn Seed until you like one"
+msgstr "记忆点：转动“种子”，直到喜欢为止"
+
 msgid "Host is down (os error {n})"
 msgstr "对方的电脑没有响应（错误 {n}）"
+
+msgid "House and soul chords"
+msgstr "House 和灵魂乐的和弦"
+
+msgid "House bass between the kicks"
+msgstr "底鼓之间的 House 贝斯"
 
 msgid "How to allow real-time audio"
 msgstr "如何允许实时音频"
@@ -2508,6 +2732,9 @@ msgstr "乐器已旁通。"
 
 msgid "Interval"
 msgstr "间隔"
+
+msgid "Intros and endings"
+msgstr "前奏和结尾"
 
 msgid "Invalid audio file path."
 msgstr "音频文件的路径无效。"
@@ -2738,11 +2965,20 @@ msgstr "键盘移调，用于 MIDI 键盘和音乐键入。连按可还原"
 msgid "Keys"
 msgstr "按键"
 
+msgid "Keys that move little from chord to chord"
+msgstr "和弦之间移动很小的键盘"
+
+msgid "Keys with room between the notes"
+msgstr "音符之间留有空隙的键盘"
+
 msgid "Kick"
 msgstr "底鼓"
 
 msgid "Kind"
 msgstr "类型"
+
+msgid "Kits that sound programmed"
+msgstr "听起来像编程的鼓组"
 
 msgid "Knee"
 msgstr "拐点"
@@ -2756,6 +2992,10 @@ msgstr "LFO 目标"
 # With the English word, for whoever has chosen Chinese by mistake.
 msgid "Language"
 msgstr "语言 (Language)"
+
+msgctxt "preset"
+msgid "Lantern Rain"
+msgstr "灯雨"
 
 msgid "Last Touched: {name}"
 msgstr "上次触碰：{name}"
@@ -2775,6 +3015,12 @@ msgstr "稍后"
 
 msgid "Leading · {who}"
 msgstr "上次播放操作：{who}"
+
+msgid "Leads and doubled lines"
+msgstr "主音和叠加的旋律"
+
+msgid "Leads over three octaves"
+msgstr "跨三个八度的主音"
 
 msgid "Leapfrog"
 msgstr "蛙跳"
@@ -2815,6 +3061,14 @@ msgctxt "key"
 msgid "Left"
 msgstr "←"
 
+msgctxt "preset"
+msgid "Left Hand, Right Hand"
+msgstr "左手右手"
+
+msgctxt "preset"
+msgid "Left-Hand Chords"
+msgstr "左手和弦"
+
 msgid "Legato"
 msgstr "连奏"
 
@@ -2851,6 +3105,10 @@ msgstr "自己单独听"
 
 msgid "Listen on your own. The others keep playing together."
 msgstr "自己单独听。其他人继续一起播放。"
+
+msgctxt "preset"
+msgid "Living Hi-Hat"
+msgstr "有生命的踩镲"
 
 msgid "Load Instrument Preset"
 msgstr "载入乐器预置"
@@ -2897,6 +3155,10 @@ msgstr "由 {who} 锁定 · {title}"
 msgid "Locrian"
 msgstr "洛克里亚调式"
 
+msgctxt "preset"
+msgid "Long Threes"
+msgstr "长三步"
+
 msgid "Loop"
 msgstr "循环"
 
@@ -2911,6 +3173,10 @@ msgstr "循环片段"
 
 msgid "Loop Regions"
 msgstr "循环片段"
+
+msgctxt "preset"
+msgid "Loose Drummer"
+msgstr "松弛鼓手"
 
 msgid "Loudness"
 msgstr "响度"
@@ -2935,6 +3201,9 @@ msgstr "低频搁架"
 
 msgid "Low Tom"
 msgstr "低音嗵嗵鼓"
+
+msgid "Low lines and basses"
+msgstr "低声部和贝斯"
 
 msgid "Low to High"
 msgstr "从低到高"
@@ -2997,8 +3266,15 @@ msgid "Major Pentatonic"
 msgstr "大调五声音阶"
 
 msgctxt "preset"
+msgid "Major Scale"
+msgstr "大调"
+
+msgctxt "preset"
 msgid "Major Seventh"
 msgstr "大七和弦"
+
+msgid "Major chords, or those of a key before a Transposer with Song Key"
+msgstr "大三和弦。后面接设为“歌曲调”的 Transposer时是调内和弦"
 
 msgid "Make Alias of Region"
 msgstr "给片段创建替身"
@@ -3068,6 +3344,15 @@ msgstr "媒体文件出错：{error}"
 msgid "Melodic Minor"
 msgstr "旋律小调"
 
+msgid "Melodies in the order in which you press the keys"
+msgstr "按下琴键的顺序就是旋律"
+
+msgid "Melodies with few notes"
+msgstr "音符不多的旋律"
+
+msgid "Melodies, before a Transposer with Song Key"
+msgstr "旋律，后面接设为“歌曲调”的 Transposer"
+
 msgid "Members"
 msgstr "成员"
 
@@ -3125,8 +3410,15 @@ msgid "Minor Pentatonic"
 msgstr "小调五声音阶"
 
 msgctxt "preset"
+msgid "Minor Scale"
+msgstr "小调"
+
+msgctxt "preset"
 msgid "Minor Seventh"
 msgstr "小七和弦"
+
+msgid "Minor chords for each key"
+msgstr "每个键都是小三和弦"
 
 msgid "Mint"
 msgstr "薄荷色"
@@ -3190,6 +3482,10 @@ msgstr "单声道"
 
 msgid "More"
 msgstr "更多"
+
+msgctxt "preset"
+msgid "More Contrast"
+msgstr "更多对比"
 
 msgid "More Scales"
 msgstr "更多音阶"
@@ -3762,6 +4058,10 @@ msgstr "最新的在前"
 msgid "New…"
 msgstr "新建…"
 
+msgctxt "preset"
+msgid "Ninth in Key"
+msgstr "调内九和弦"
+
 msgid "No Input Device"
 msgstr "没有输入设备"
 
@@ -3795,6 +4095,10 @@ msgstr "没有模板"
 
 msgid "No Tracks"
 msgstr "没有轨道"
+
+msgctxt "preset"
+msgid "No Whispers"
+msgstr "不要太轻"
 
 msgid "No agents connected."
 msgstr "没有已连接的智能体。"
@@ -4020,8 +4324,20 @@ msgstr "B 八度"
 msgid "Octave C{octave}"
 msgstr "八度 C{octave}"
 
+msgctxt "preset"
+msgid "Octave Down"
+msgstr "降八度"
+
+msgctxt "preset"
+msgid "Octave Up"
+msgstr "升八度"
+
 msgid "Octaves"
 msgstr "八度"
+
+msgctxt "preset"
+msgid "Octaves"
+msgstr "八度叠加"
 
 msgctxt "month"
 msgid "October"
@@ -4032,6 +4348,10 @@ msgstr "关"
 
 msgid "Off for Everybody"
 msgstr "对所有人关闭"
+
+msgctxt "preset"
+msgid "Off-Beat Bass"
+msgstr "反拍贝斯"
 
 msgid "Offline"
 msgstr "离线"
@@ -4082,8 +4402,15 @@ msgid "One file of this project has not arrived from the others yet, and would b
 msgid_plural "{n} files of this project have not arrived from the others yet, and would be missing in the copy. Wait until everything is here, and save the copy then."
 msgstr[0] "其他人还有 {n} 个文件没有传到，副本中会缺少它们。请等全部传到后再保存副本。"
 
+msgid "One level for every key"
+msgstr "每个键一样响"
+
 msgid "One of its audio files is damaged."
 msgstr "它的一个音频文件已损坏。"
+
+msgctxt "preset"
+msgid "Only Song Notes"
+msgstr "只留调内音"
 
 msgid "Only audio tracks have an input."
 msgstr "只有音频轨道有输入。"
@@ -4096,6 +4423,9 @@ msgstr "只有收到邀请的人才能加入。"
 
 msgid "Only people you share a project with see your name and color. If you choose none, you get one that nobody else has."
 msgstr "只有和你共享项目的人才能看到你的名字和颜色。如果不选颜色，你会得到一种别人都没有的颜色。"
+
+msgid "Only the snares on keys 38 to 40"
+msgstr "只作用于 38 到 40 号键的小军鼓"
 
 msgid "Only you can edit this track’s notes now. Others hear your rendered instrument."
 msgstr "现在只有你能编辑这个轨道的音符。其他人听到的是你渲染好的乐器声音。"
@@ -4174,6 +4504,9 @@ msgstr "请打开一个项目来测试麦克风。"
 msgid "Open and Bass"
 msgstr "开放加低音"
 
+msgid "Open chords that are neither major nor minor"
+msgstr "不分大小调的开放和弦"
+
 msgid "Open in Audio Editor"
 msgstr "在音频编辑器中打开"
 
@@ -4203,6 +4536,10 @@ msgstr "橙色"
 
 msgid "Order"
 msgstr "顺序"
+
+msgctxt "preset"
+msgid "Organ"
+msgstr "管风琴"
 
 msgid "Osc A"
 msgstr "振荡器 A"
@@ -4307,12 +4644,29 @@ msgstr "自定音"
 msgid "Pack Take Folder"
 msgstr "打包分段文件夹"
 
+msgctxt "preset"
+msgid "Pad Bed"
+msgstr "铺底"
+
+msgid "Pads and strings with a bass"
+msgstr "带低音的背景音和弦乐"
+
+msgid "Pads and trance"
+msgstr "背景音和 Trance"
+
+msgid "Pads under a voice"
+msgstr "人声下面的背景音"
+
 msgid "Pan"
 msgstr "声像"
 
 msgctxt "controller"
 msgid "Pan"
 msgstr "声像"
+
+msgctxt "preset"
+msgid "Parade Turn"
+msgstr "行进转折"
 
 msgid "Parameter {id} is unavailable."
 msgstr "参数 {id} 不可用。"
@@ -4400,6 +4754,9 @@ msgstr "每个轨道一个"
 msgid "Per Track Equally"
 msgstr "按轨道统一"
 
+msgid "Percussion that repeats every two bars"
+msgstr "每两小节重复一次的打击乐"
+
 msgid "Permission denied (os error {n})"
 msgstr "没有权限（错误 {n}）"
 
@@ -4415,8 +4772,18 @@ msgstr "弗里几亚属音阶"
 msgid "Piano"
 msgstr "钢琴"
 
+msgctxt "preset"
+msgid "Piano Hands"
+msgstr "钢琴双手"
+
 msgid "Piano Roll"
 msgstr "钢琴卷帘"
+
+msgid "Piano and plucks"
+msgstr "钢琴和拨弦"
+
+msgid "Piano behind a voice"
+msgstr "人声后面的钢琴"
 
 msgid "Ping-Pong"
 msgstr "来回"
@@ -4521,6 +4888,12 @@ msgstr "正在单独播放"
 msgid "Playing together"
 msgstr "正在一起播放"
 
+msgid "Plucks and short leads"
+msgstr "拨弦和短促的主音"
+
+msgid "Plucks with a swing"
+msgstr "带摇摆的拨弦"
+
 msgctxt "controller"
 msgid "Plug-in Parameter"
 msgstr "插件参数"
@@ -4588,6 +4961,9 @@ msgstr "处理方式"
 msgid "Program {number}"
 msgstr "音色 {number}"
 
+msgid "Programmed kits that jump out"
+msgstr "太突出的编程鼓组"
+
 msgid "Project Access"
 msgstr "项目访问权限"
 
@@ -4617,6 +4993,10 @@ msgstr "请在 Contents/Info.plist 中提供 AudioComponents 数组。"
 
 msgid "Pulse"
 msgstr "脉冲波"
+
+msgctxt "preset"
+msgid "Pulse Chords"
+msgstr "脉冲和弦"
 
 msgid "Purple"
 msgstr "紫色"
@@ -4666,8 +5046,19 @@ msgstr "时间量化"
 msgid "Quantize {n} Notes"
 msgstr "量化 {n} 个音符"
 
+msgid "Quantized piano. Chords stay together"
+msgstr "量化过的钢琴，和弦仍然整齐"
+
+msgctxt "preset"
+msgid "Quarter Echo"
+msgstr "四分回声"
+
 msgid "Quick Swipe Comping"
 msgstr "快速扫动合成"
+
+msgctxt "preset"
+msgid "Quieter Ghosts"
+msgstr "更轻的装饰音"
 
 msgid "Quit"
 msgstr "退出"
@@ -5071,6 +5462,12 @@ msgstr "倒转片段"
 msgid "Rewind"
 msgstr "倒回"
 
+msgid "Rhythm guitar: every second 1/8 goes up again"
+msgstr "节奏吉他：每隔一个八分音符向上扫"
+
+msgid "Rich chords, before a Transposer with Song Key"
+msgstr "丰富的和弦，后面接设为“歌曲调”的 Transposer"
+
 msgid "Ride"
 msgstr "骑钹"
 
@@ -5084,6 +5481,9 @@ msgstr "鼓边"
 msgctxt "preset"
 msgid "Rising Brass"
 msgstr "渐起铜管"
+
+msgid "Rolling bass"
+msgstr "滚动的贝斯"
 
 msgid "Room"
 msgstr "房间"
@@ -5102,8 +5502,15 @@ msgctxt "preset"
 msgid "Rubber Bass"
 msgstr "橡胶贝斯"
 
+msgctxt "preset"
+msgid "Rubber Line"
+msgstr "橡皮线"
+
 msgid "Run one command in Terminal, then restart the client."
 msgstr "请在“终端”中运行其中一条命令，然后重新打开客户端。"
+
+msgid "Runs into the next part"
+msgstr "引向下一段的快速上行"
 
 msgid "Sample"
 msgstr "采样"
@@ -5114,6 +5521,9 @@ msgstr "采样器"
 msgctxt "search"
 msgid "Sampler"
 msgstr "采样器"
+
+msgid "Samples that are harsh when you play hard"
+msgstr "弹重了就刺耳的采样"
 
 msgid "Save"
 msgstr "保存"
@@ -5450,8 +5860,15 @@ msgid "Shift first, then round to the nearest scale tone."
 msgstr "先移调，再对齐到音阶中最近的音。"
 
 msgctxt "preset"
+msgid "Shimmer"
+msgstr "微光"
+
+msgctxt "preset"
 msgid "Short Wire"
 msgstr "短钢弦"
+
+msgid "Short plucks in triplets. Seed chooses their order"
+msgstr "三连音的短拨弦，顺序由“种子”决定"
 
 msgid "Show Automation"
 msgstr "显示自动化"
@@ -5559,6 +5976,14 @@ msgstr "无声"
 msgid "Sine"
 msgstr "正弦波"
 
+msgctxt "preset"
+msgid "Six Strings"
+msgstr "六根弦"
+
+msgctxt "preset"
+msgid "Sixth Below in Key"
+msgstr "调内下六度"
+
 msgid "Size"
 msgstr "大小"
 
@@ -5568,6 +5993,10 @@ msgstr "已跳过 {files}。请检查权限，或重新添加原来的插件包�
 msgctxt "preset"
 msgid "Skipping Stones"
 msgstr "打水漂"
+
+msgctxt "preset"
+msgid "Slapback"
+msgstr "短回声"
 
 msgid "Slice"
 msgstr "切片"
@@ -5605,6 +6034,17 @@ msgctxt "preset"
 msgid "Slow Air Pad"
 msgstr "舒缓气息背景音"
 
+msgctxt "preset"
+msgid "Slow Harp"
+msgstr "慢竖琴"
+
+msgid "Slow beats and lo-fi"
+msgstr "慢节拍和 Lo-Fi"
+
+msgctxt "preset"
+msgid "Slowing Wheel"
+msgstr "减速的轮"
+
 msgid "Smart"
 msgstr "敏捷"
 
@@ -5620,6 +6060,19 @@ msgstr "吸附到网格"
 msgid "Snare"
 msgstr "小军鼓"
 
+msgctxt "preset"
+msgid "Snare Roll"
+msgstr "小军鼓滚奏"
+
+msgid "Snare, three strokes for one"
+msgstr "小军鼓：一击变三击"
+
+msgid "Snare, two strokes for one"
+msgstr "小军鼓：一击变两击"
+
+msgid "Snares: soft strokes step back, accents stay"
+msgstr "小军鼓：轻击退后，重音不变"
+
 msgid "So it is for one other thing."
 msgid_plural "So it is for {n} other things."
 msgstr[0] "另外 {n} 处也是这样。"
@@ -5632,11 +6085,21 @@ msgctxt "preset"
 msgid "Soft Tape"
 msgstr "柔和磁带"
 
+msgid "Soft notes that get lost in the mix"
+msgstr "在混音里听不见的轻音"
+
 msgid "Soft pedal down ({value})"
 msgstr "踩下弱音踏板（{value}）"
 
 msgid "Soft pedal up ({value})"
 msgstr "松开弱音踏板（{value}）"
+
+msgid "Soft synths, up and down again"
+msgstr "柔和的合成器，上去再下来"
+
+msgctxt "preset"
+msgid "Softer Touch"
+msgstr "更轻的触键"
 
 msgid "Software Instrument"
 msgstr "软件乐器"
@@ -5649,6 +6112,12 @@ msgstr "连接中断了（错误 {n}）"
 
 msgid "Solo"
 msgstr "独奏"
+
+msgid "Solos over a blues. Set Root"
+msgstr "布鲁斯上的独奏。请设定“根音”"
+
+msgid "Solos without a wrong note. Set Root"
+msgstr "不会弹错的独奏。请设定“根音”"
 
 msgid "Some automation was skipped because there was no MIDI region there. Add a MIDI region or choose a time inside one."
 msgstr "有些自动化已略过，因为那里没有 MIDI 片段。请添加 MIDI 片段，或选择 MIDI 片段之内的时间。"
@@ -5699,6 +6168,10 @@ msgstr "有人在用旧版本的 Moss。使用新功能前，请让对方先更�
 msgid "Song"
 msgstr "整首歌曲"
 
+msgid "Song Key"
+msgstr "歌曲调"
+
+msgctxt "preset"
 msgid "Song Key"
 msgstr "歌曲调"
 
@@ -5760,6 +6233,9 @@ msgstr "拆分 Flex Pitch 音符（I）"
 msgid "Spread"
 msgstr "展开"
 
+msgid "Stabs that never echo twice the same"
+msgstr "每次回声都不一样的短和弦"
+
 msgid "Star {plugin}"
 msgstr "收藏 {plugin}"
 
@@ -5774,6 +6250,10 @@ msgstr "保持离线"
 
 msgid "Stay alone after this recording"
 msgstr "录完后继续单独听"
+
+msgctxt "preset"
+msgid "Steady Drummer"
+msgstr "稳健鼓手"
 
 msgid "Step"
 msgstr "步进"
@@ -5858,11 +6338,22 @@ msgctxt "job"
 msgid "Stretched Audio"
 msgstr "伸展后的音频"
 
+msgctxt "preset"
+msgid "String Section"
+msgstr "弦乐组"
+
+msgid "Strings and pads"
+msgstr "弦乐和背景音"
+
 msgid "Strum"
 msgstr "扫弦"
 
 msgid "Strum Direction"
 msgstr "扫弦方向"
+
+msgctxt "preset"
+msgid "Strummed Eighths"
+msgstr "八分扫弦"
 
 msgctxt "preset"
 msgid "Studio"
@@ -5877,6 +6368,10 @@ msgstr "总和堆栈"
 msgctxt "preset"
 msgid "Suspended Fourth"
 msgstr "挂四和弦"
+
+msgctxt "preset"
+msgid "Suspended Second"
+msgstr "挂二和弦"
 
 msgctxt "controller"
 msgid "Sustain"
@@ -5949,6 +6444,9 @@ msgstr "从 {who} 接手“{name}”"
 msgid "Takes"
 msgstr "分段"
 
+msgid "Takes that sound flat"
+msgstr "听起来平淡的演奏"
+
 msgid "Talk with the others. Wear headphones. Your microphone is off"
 msgstr "和其他人通话。请戴上耳机。你的麦克风关着"
 
@@ -5969,6 +6467,9 @@ msgstr "速度"
 
 msgid "Tempo from {position}"
 msgstr "从 {position} 起的速度"
+
+msgid "Tension before the end of a phrase. Set Root"
+msgstr "乐句结束前的张力。请设定“根音”"
 
 msgid "Test Input"
 msgstr "测试输入"
@@ -6567,6 +7068,10 @@ msgstr "精简控制器事件"
 msgid "Thin Out {controller}"
 msgstr "精简 {controller} 事件"
 
+msgctxt "preset"
+msgid "Third in Key"
+msgstr "调内三度"
+
 msgid "This MIDI file is incomplete or damaged. Try exporting it again as format 0 or 1."
 msgstr "这个 MIDI 文件不完整或已损坏。请重新导出为格式 0 或 1，然后再试一次。"
 
@@ -6765,6 +7270,10 @@ msgstr "仅这台 {computer}"
 msgid "Those who have joined on this {computer} need the new one, too. What they have not sent yet stays only in their own copies."
 msgstr "在这台 {computer} 上加入的人也需要新的邀请。他们还没有发送的内容只会留在各自的副本里。"
 
+msgctxt "preset"
+msgid "Three Three Two"
+msgstr "三三二"
+
 msgid "Threshold"
 msgstr "阈值"
 
@@ -6914,6 +7423,10 @@ msgid "Trim {n} Regions"
 msgstr "修剪 {n} 个片段"
 
 msgctxt "preset"
+msgid "Triple Stroke"
+msgstr "三连击"
+
+msgctxt "preset"
 msgid "Triplet Climb"
 msgstr "三连音攀升"
 
@@ -6959,6 +7472,10 @@ msgstr "请先关闭这个轨道上的“倒转”，再打开 Flex。"
 
 msgid "Twice"
 msgstr "各两次"
+
+msgctxt "preset"
+msgid "Two-Bar Luck"
+msgstr "两小节的运气"
 
 msgid "Type"
 msgstr "类型"
@@ -7069,6 +7586,10 @@ msgstr "↑"
 
 msgid "Up & Down"
 msgstr "向上与向下"
+
+msgctxt "preset"
+msgid "Up a Third"
+msgstr "上移三度"
 
 msgid "Up to date"
 msgstr "已是最新"
@@ -7268,8 +7789,23 @@ msgid "Waiting for the render or effect print of “{track}” to print “{name
 msgstr "正在等待“{track}”的渲染，以便渲染带侧链的“{name}”。"
 
 msgctxt "preset"
+msgid "Wandering Tune"
+msgstr "漫游旋律"
+
+msgctxt "preset"
+msgid "Warm Open"
+msgstr "温暖开放"
+
+msgctxt "preset"
 msgid "Warm Pulse Pad"
 msgstr "温暖脉冲背景音"
+
+msgid "Warm keys, also before a Transposer with Song Key"
+msgstr "温暖的键盘，也可以后面接设为“歌曲调”的 Transposer"
+
+msgctxt "preset"
+msgid "Weighty Lows"
+msgstr "厚重低音"
 
 msgid "Welcome to\nMoss"
 msgstr "欢迎使用\nMoss"
@@ -7302,6 +7838,10 @@ msgstr "白键"
 msgid "Whole Tone"
 msgstr "全音阶"
 
+msgctxt "preset"
+msgid "Whole Tones"
+msgstr "全音"
+
 msgid "Width"
 msgstr "宽度"
 
@@ -7310,6 +7850,9 @@ msgstr "窗口"
 
 msgid "Windows keeps this name for itself. Enter another one."
 msgstr "Windows 保留了这个名称。请输入其他名称。"
+
+msgid "Winds and voices"
+msgstr "管乐和人声"
 
 msgid "With {who}"
 msgstr "在 {who} 那里"
@@ -7343,6 +7886,9 @@ msgstr "写入和弦"
 
 msgid "Write Tempo"
 msgstr "写入速度"
+
+msgid "Wrong keys stay silent"
+msgstr "调外的键不出声"
 
 msgid "X-Fade"
 msgstr "交叉渐变"

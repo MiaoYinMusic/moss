@@ -30,7 +30,7 @@ mod project_folder;
 mod template;
 pub use midi_effects::{
     CHORD_KEYS, DrawnSteps, MAX_MIDI_FX, MIDI_STEPS, MidiChain, MidiEffect, MidiInput, MidiKnob,
-    MidiLight, MidiLightKind, MidiLights, MidiPlayer, MidiScore, StepLane, chord_start,
+    MidiLight, MidiLightKind, MidiLights, MidiPlayer, MidiPreset, MidiScore, StepLane, chord_start,
 };
 mod playback;
 mod project;

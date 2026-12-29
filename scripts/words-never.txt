@@ -423,3 +423,8 @@ crates/project-model/src/file_name.rs "LPT"
 crates/project-model/src/file_name.rs "NUL"
 crates/project-model/src/file_name.rs "PRN"
 crates/project-model/src/project_file.rs ".moss-aside-"
+
+# The steps of a pattern, one letter for each.
+crates/project-model/src/midi_effects/mod.rs "x.-CLH"
+crates/project-model/src/midi_effects/presets.rs "C.CC.CC.C.CC.CCC"
+crates/project-model/src/midi_effects/presets.rs "LCHC"

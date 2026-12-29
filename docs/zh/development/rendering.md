@@ -118,9 +118,11 @@
 - 乐器渲染的配方记的是经过这些效果以后的音符，时间从片段自己的零点算起，另记有没有琶音器。效果怎么设、片段放在哪里都不进配方，所以结果相同的副本和各圈共用一份文件。哪些音会变取决于位置，因此仍逐圈查版本。
 
   哪个线程来查，就在自己的线程局部缓存（`thread_local`）里按轨道留着合并后的演奏，按起点把音符分给覆盖它且结束最晚的窗口。片段位置、源音符、控制器或效果链变化时重算。`Editor::apply_midi_effects` 为替身分离音符，写回所选片段并旁通轨道上的效果，合为一次撤销。
-- 操作都用明确的轨道、插槽或片段编号。`Session` 和 `Editor` 提供 `insert_midi_effect`、`turn_knobs`、`set_midi_chord` 和 `apply_midi_effects`。
+- 操作都用明确的轨道、插槽或片段编号。`Session` 和 `Editor` 提供 `insert_midi_effect`、`turn_knobs`、`set_midi_chord` 和 `apply_midi_effects`。Arpeggiator 音型的每一步、每一行都是插槽的一个字段（`StepLane`），两个人可以同时画不同的步。用 `Editor::set_midi_steps` 写入，拖动时用 `Session::draw_midi_steps`。
 
-  移动、旁通、移除沿用插槽操作。预置从零编号，调用 `Session::load_preset` 或 `Editor::load_midi_preset`。`Editor::quantize_notes_with` 的摇摆和强度用比例，范围用内部 tick，界面上的一个 tick 相当于 16 个内部 tick。
+  移动、旁通、移除沿用插槽操作。预置从零编号，调用 `Session::load_preset` 或 `Editor::load_midi_preset`，内容在 `midi_effects/presets.rs`。载入预置会写效果的每一个字段，没变的也写（`Editor::set_knobs`），所以两个人同时载入两个预置时，留下的是完整的一个。新预置要写明用途，测试会检查它的音量。窗口用 `Session::midi_preview` 画音符：它用播放器本身算一个效果，旋钮取手上正在拧的值。`Session::midi_lights` 是一个无锁的环形缓冲区，引擎把每次按键和松键写进去，每个窗口用自己的读取位置。
+
+  `Editor::quantize_notes_with` 的摇摆和强度用比例，范围用内部 tick，界面上的一个 tick 相当于 16 个内部 tick。
 
 ## 时间
 
