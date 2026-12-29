@@ -838,8 +838,8 @@ msgstr "已改动"
 msgid "Changed since you allowed it. Let it ask again in Settings → Agents."
 msgstr "在你允许之后有了改动。请在“设置 > 智能体”中允许它再次询问。"
 
-msgid "Changed since you allowed it. Open a song, and Moss asks you about it."
-msgstr "在你允许之后有了改动。打开一首歌曲，Moss 就会询问你。"
+msgid "Changed since you allowed it. Moss asks you about it in the window of a song."
+msgstr "在你允许之后有了改动。Moss 会在歌曲的窗口中询问你。"
 
 msgid "Change…"
 msgstr "更改…"

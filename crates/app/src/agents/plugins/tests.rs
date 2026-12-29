@@ -672,7 +672,7 @@ fn a_bundle_that_cannot_be_read_is_named_in_settings(cx: &mut gpui::TestAppConte
     cx.read(|cx| {
         let (state, detail) = tab.read(cx).shown()[0];
         assert_eq!(state, "Changed");
-        assert!(detail.contains("Open a song"));
+        assert!(detail.contains("asks you about it in the window of a song"));
     });
     cx.update(|cx| {
         queue.answer(&asked.unwrap(), false, cx);
@@ -711,7 +711,7 @@ fn settings_tells_a_change_while_no_song_is_open(cx: &mut gpui::TestAppContext) 
         assert_eq!(rows.is_empty(), cfg!(not(target_os = "macos")));
         for (state, detail) in rows {
             assert_eq!(state, "Changed");
-            assert!(detail.contains("Open a song"), "{detail}");
+            assert!(detail.contains("in the window of a song"), "{detail}");
         }
     });
     // The question still comes, once a song is open.

@@ -210,7 +210,7 @@ impl Home {
         Some(match blocked {
             Blocked::Changed => (
                 n!("Changed"),
-                n!("Changed since you allowed it. Open a song, and Moss asks you about it."),
+                n!("Changed since you allowed it. Moss asks you about it in the window of a song."),
             ),
             Blocked::Declined => (
                 n!("Changed"),
