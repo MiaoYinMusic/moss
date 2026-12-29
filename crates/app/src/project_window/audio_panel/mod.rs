@@ -22,6 +22,8 @@ use super::workspace::Workspace;
 use crate::commands::as_mac;
 use crate::widgets::text_field::{TextField, TextFieldEvent};
 use crate::widgets::{self, MenuKey, MenuKeys};
+#[cfg(test)]
+pub(crate) use draw::problem;
 
 #[derive(Clone, Copy)]
 pub(super) enum Request {
