@@ -1302,3 +1302,151 @@ fn every_chain_plays_the_same_in_all_blocks_and_after_a_jump() {
     }
     assert!(strikes > 3000, "{strikes} strikes");
 }
+
+#[test]
+fn a_light_comes_out_as_it_went_in() {
+    for tick in [-300, 0, 1, 61440 * 3000, (1 << 39) - 1] {
+        for (passed, kind) in [
+            (0, MidiLightKind::Step(0)),
+            (0, MidiLightKind::Clear),
+            (7, MidiLightKind::Step(MIDI_STEPS - 1)),
+            (
+                8,
+                MidiLightKind::Note {
+                    key: 127,
+                    velocity: 127,
+                },
+            ),
+            (
+                3,
+                MidiLightKind::Note {
+                    key: 0,
+                    velocity: 0,
+                },
+            ),
+        ] {
+            let lights = MidiLights::default();
+            let light = MidiLight { tick, passed, kind };
+            lights.show(light);
+            let mut seen = Vec::new();
+            lights.read(&mut 0, |light| seen.push(light));
+            assert_eq!(seen, [light]);
+        }
+    }
+}
+
+/// Each window reads for itself, and one that opens late begins with what comes then.
+#[test]
+fn two_windows_read_every_strike() {
+    let score = chain(vec![
+        stage(Transposer, &[(3020, 12)]),
+        stage(Arpeggiator, &drawn("x.")),
+    ]);
+    let score = score.score(&music(held_chord(2 * BAR).to_vec()), [2 * BAR]);
+    let lights = MidiLights::default();
+    let mut player = MidiPlayer::default();
+    let (mut often, mut seldom, mut late) = (0, 0, 0);
+    let mut seen = [vec![], vec![], vec![]];
+    let mut heard = Vec::new();
+    for beat in 1..=8 {
+        player.run_lit(&score, beat * Q, true, &[], Some(&lights), |at, key, v| {
+            heard.push((at, key, v));
+        });
+        lights.read(&mut often, |light| seen[0].push(light));
+        if beat % 2 == 0 {
+            lights.read(&mut seldom, |light| seen[1].push(light));
+        }
+        match beat {
+            4 => late = lights.now(),
+            8 => lights.read(&mut late, |light| seen[2].push(light)),
+            _ => {}
+        }
+    }
+    assert_eq!(seen[0], seen[1]);
+    let is_late = |light: &&MidiLight| light.tick >= BAR;
+    assert!(seen[0].iter().filter(is_late).eq(&seen[2]));
+    let notes = |passed| {
+        let notes = seen[0].iter().filter(move |light| light.passed == passed);
+        notes.filter_map(|light| match light.kind {
+            MidiLightKind::Note { key, velocity } => Some((light.tick, key, velocity)),
+            MidiLightKind::Step(_) | MidiLightKind::Clear => None,
+        })
+    };
+    // What goes in, what the first one makes of it, and what one hears.
+    assert_eq!(
+        notes(0).take(3).map(|n| n.1).collect::<Vec<_>>(),
+        [60, 64, 67]
+    );
+    assert_eq!(
+        notes(1).take(3).map(|n| n.1).collect::<Vec<_>>(),
+        [72, 76, 79]
+    );
+    assert_eq!(notes(2).collect::<Vec<_>>(), heard);
+    let steps = seen[0].iter().filter_map(|light| match light.kind {
+        MidiLightKind::Step(step) => Some((light.tick, light.passed, step)),
+        MidiLightKind::Note { .. } | MidiLightKind::Clear => None,
+    });
+    let expected = (0..32).map(|i| (i * S, 1, i as usize % 16));
+    assert_eq!(steps.collect::<Vec<_>>(), expected.collect::<Vec<_>>());
+}
+
+/// A window that was away for a while gets only what is still there, and nothing wrong.
+#[test]
+fn old_lights_are_left_out() {
+    let lights = MidiLights::default();
+    let light = |tick| MidiLight {
+        tick,
+        passed: 1,
+        kind: MidiLightKind::Step(3),
+    };
+    let mut cursor = 0;
+    (0..1000).for_each(|tick| lights.show(light(tick)));
+    let mut seen = Vec::new();
+    lights.read(&mut cursor, |light| seen.push(light));
+    assert_eq!(seen, (745..1000).map(light).collect::<Vec<_>>());
+    lights.read(&mut cursor, |_| panic!("nothing is new"));
+}
+
+/// No window shows a key as held whose release never comes.
+#[test]
+fn after_a_stop_or_a_jump_the_lights_say_what_sounds() {
+    let score = chain(vec![stage(Transposer, &[(3020, 12)])]);
+    let score = score.score(&music(held_chord(BAR).to_vec()), [BAR]);
+    let lights = MidiLights::default();
+    let mut player = MidiPlayer::default();
+    let mut cursor = 0;
+    let mut held = Vec::new();
+    // How many lights have come, and what a window shows after them.
+    let mut seen = |player: &mut MidiPlayer, until, playing| {
+        player.run_lit(&score, until, playing, &[], Some(&lights), |_, _, _| {});
+        let mut count = 0;
+        lights.read(&mut cursor, |light| {
+            count += 1;
+            match light.kind {
+                MidiLightKind::Clear => held.clear(),
+                MidiLightKind::Note { key, velocity } if velocity != 0 => {
+                    held.push((light.passed, key));
+                }
+                MidiLightKind::Note { key, .. } => {
+                    held.retain(|note| *note != (light.passed, key));
+                }
+                MidiLightKind::Step(_) => {}
+            }
+        });
+        held.sort_unstable();
+        (count, held.clone())
+    };
+    let chord = vec![(0, 60), (0, 64), (0, 67), (1, 72), (1, 76), (1, 79)];
+    assert_eq!(seen(&mut player, Q, true), (7, chord.clone()));
+    // The song goes on, and nothing is new.
+    assert_eq!(seen(&mut player, 2 * Q, true), (0, chord.clone()));
+    let sounding = player.live_output(&score);
+    player.position(&score, 3 * Q, true, Some(2 * Q), sounding);
+    assert_eq!(seen(&mut player, 3 * Q + 9, true), (7, chord.clone()));
+    player.position(&score, 0, false, Some(3 * Q + 9), sounding);
+    assert_eq!(seen(&mut player, 9, false), (1, vec![]));
+    // A region ends without a release.
+    player.position(&score, Q, true, Some(9), sounding);
+    assert_eq!(seen(&mut player, BAR, true), (7, chord));
+    assert_eq!(seen(&mut player, BAR + 1, true), (1, vec![]));
+}

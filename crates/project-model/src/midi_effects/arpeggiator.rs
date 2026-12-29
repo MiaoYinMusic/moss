@@ -223,7 +223,7 @@ impl MidiPlayer {
     }
 
     /// Strikes the line at `at`, if there is one. Returns which step of the pattern it is.
-    pub(super) fn step(&mut self, chain: &MidiChain, i: usize, at: Ticks) {
+    pub(super) fn step(&mut self, chain: &MidiChain, i: usize, at: Ticks) -> Option<usize> {
         let s = &chain.stages[i];
         let p = |n| s.value(n, at);
         self.keys.next[i] = None;
@@ -245,12 +245,12 @@ impl MidiPlayer {
         }
         // A note that is tied over the next lines ends with its key, also with the last one.
         if n == 0 && (s.pattern.is_none() || !self.sounds(i + 1)) {
-            return;
+            return None;
         }
         let strike = self.strike(chain, i, at);
         if strike != at {
             self.keys.next[i] = Some(strike);
-            return;
+            return None;
         }
         let lines = chain.lines(i, at, at);
         let (line, number) = lines.before(at);
@@ -262,21 +262,22 @@ impl MidiPlayer {
         }
         self.keys.count[i] += 1;
         self.keys.next[i] = Some(self.strike(chain, i, at + 1));
+        let shown = Some(step.rem_euclid(p(arp::STEPS).into()) as usize);
 
         let kind = s.lane(StepLane::Kind, step, at) as i32;
         if kind == step::TIE {
             self.end_tied(i, at);
-            return;
+            return shown;
         }
         let loudness = s.lane(StepLane::Velocity, step, at);
         if n == 0 || kind == step::REST || loudness == 0 {
-            return;
+            return shown;
         }
         let luck = s.luck(arp::SEED, at);
         let chance = s.lane(StepLane::Chance, step, at) * i64::from(p(arp::CHANCE));
         let number_of_chance = StepLane::Chance.first();
         if below(luck.draw(line, 0, number_of_chance, 0), 10_000) >= chance {
-            return;
+            return shown;
         }
 
         let (low, high) = (keys[0], keys[n - 1]);
@@ -374,6 +375,7 @@ impl MidiPlayer {
                 self.schedule(end, i + 1, pitch as u8, 0, token, owner);
             }
         }
+        shown
     }
 
     /// On a line that is tied to the one before, the notes end whose key nobody holds any more.

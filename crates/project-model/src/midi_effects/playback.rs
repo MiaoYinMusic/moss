@@ -1,6 +1,8 @@
 //! Process MIDI effects during playback.
 
-use super::{MAX_MIDI_FX, MidiChain, MidiEffect, arp, chord, transpose};
+use super::{
+    MAX_MIDI_FX, MidiChain, MidiEffect, MidiLight, MidiLightKind, MidiLights, arp, chord, transpose,
+};
 use crate::{ControlKind, Performance, PlayNote, Ticks};
 use std::{
     cmp::Reverse,
@@ -137,6 +139,8 @@ pub struct MidiPlayer {
     /// The keyboard is played again at this tick, for a new chain. In these stages, that is no
     /// new chord.
     goes_on: Option<(Ticks, u8)>,
+    /// Whether voices have gone or come without an edge, so that the windows do not know it.
+    is_unseen: bool,
     // Scratch for moving just the keyboard across a discontinuity.
     saved_voices: Vec<[Voice; 2]>,
     saved_edges: BinaryHeap<Reverse<Edge>>,
@@ -173,7 +177,7 @@ impl MidiChain {
                 score.checkpoints.push(player.snapshot(at));
                 work = 0;
             }
-            work += player.process(&score, at, true, &[], &mut |_, _, _| {});
+            work += player.process(&score, at, true, &[], None, &mut |_, _, _| {});
         }
         score
     }
@@ -299,6 +303,7 @@ impl Default for MidiPlayer {
             chase: None,
             carried: None,
             goes_on: None,
+            is_unseen: true,
             saved_voices: vec![[Voice::default(); 2]; 128 * (MAX_MIDI_FX + 1)],
             saved_edges: BinaryHeap::with_capacity(CAPACITY),
         }
@@ -328,6 +333,7 @@ impl MidiPlayer {
         self.chase = None;
         self.carried = None;
         self.goes_on = None;
+        self.is_unseen = true;
     }
 
     /// For a player that takes the place of `old` with another chain, on the same clock.
@@ -583,9 +589,27 @@ impl MidiPlayer {
         score: &MidiScore,
         until: Ticks,
         playing: bool,
+        live: &[(Ticks, MidiInput)],
+        emit: impl FnMut(Ticks, u8, u8),
+    ) {
+        self.run_lit(score, until, playing, live, None, emit);
+    }
+
+    /// The same, and shows the windows what happens.
+    pub fn run_lit(
+        &mut self,
+        score: &MidiScore,
+        until: Ticks,
+        playing: bool,
         mut live: &[(Ticks, MidiInput)],
+        lights: Option<&MidiLights>,
         mut emit: impl FnMut(Ticks, u8, u8),
     ) {
+        if self.is_unseen && lights.is_some() {
+            let first = live.first().map_or(until, |e| e.0.min(until));
+            let first = first.min(self.next(score, playing));
+            self.show_all(score, self.chase.map_or(first, |c| c.0), lights);
+        }
         // Include releases due exactly at the seek point before chasing.
         // Otherwise a jump to the end of a gate would strike it again.
         if let Some((from, held, replay)) = self.chase.filter(|(t, ..)| *t < until) {
@@ -593,11 +617,18 @@ impl MidiPlayer {
             let count = live.partition_point(|e| e.0 <= from);
             let mut attacks = [0; 128];
             if self.next(score, playing) == from || count != 0 || self.overflow {
-                self.process(score, from, playing, &live[..count], &mut |_, k, v| {
-                    if v != 0 {
-                        attacks[k as usize] = v;
-                    }
-                });
+                self.process(
+                    score,
+                    from,
+                    playing,
+                    &live[..count],
+                    lights,
+                    &mut |_, k, v| {
+                        if v != 0 {
+                            attacks[k as usize] = v;
+                        }
+                    },
+                );
                 live = &live[count..];
             }
             let mut gone = held;
@@ -637,8 +668,25 @@ impl MidiPlayer {
                 return;
             }
             let count = live.partition_point(|e| e.0 <= tick);
-            self.process(score, tick, playing, &live[..count], &mut emit);
+            self.process(score, tick, playing, &live[..count], lights, &mut emit);
             live = &live[count..];
+        }
+    }
+
+    /// After a jump and the like.
+    fn show_all(&mut self, score: &MidiScore, tick: Ticks, lights: Option<&MidiLights>) {
+        let Some(lights) = lights.filter(|_| std::mem::take(&mut self.is_unseen)) else {
+            return;
+        };
+        let show = |passed, kind| lights.show(MidiLight { tick, passed, kind });
+        show(0, MidiLightKind::Clear);
+        let voices = &self.voices[..(score.chain.stages.len() + 1) * 128];
+        for (i, pair) in voices.iter().enumerate() {
+            let velocity = latest(pair).velocity;
+            if velocity != 0 {
+                let key = (i % 128) as u8;
+                show(i / 128, MidiLightKind::Note { key, velocity });
+            }
         }
     }
 
@@ -648,6 +696,7 @@ impl MidiPlayer {
         at: Ticks,
         playing: bool,
         live: &[(Ticks, MidiInput)],
+        lights: Option<&MidiLights>,
         emit: &mut impl FnMut(Ticks, u8, u8),
     ) -> usize {
         // Resolve fan-out before it reaches an instrument. In particular,
@@ -663,6 +712,15 @@ impl MidiPlayer {
                 release |= bit;
             }
             touched |= bit;
+        };
+        let show = |passed, kind| {
+            if let Some(lights) = lights {
+                lights.show(MidiLight {
+                    tick: at,
+                    passed,
+                    kind,
+                });
+            }
         };
         let mut work = 1;
         if playing {
@@ -687,20 +745,26 @@ impl MidiPlayer {
                 && !self.overflow
             {
                 if let Some(Reverse(edge)) = self.pending.pop() {
-                    self.edge(score, edge, &mut collect);
+                    if self.edge(score, edge, &mut collect) {
+                        let (key, velocity) = (edge.key, edge.velocity);
+                        show(index, MidiLightKind::Note { key, velocity });
+                    }
                     work += 1;
                     if work > CAPACITY * 4 {
                         self.overflow = true;
                     }
                 }
             }
-            if self.keys.next.get(index) == Some(&Some(at)) {
-                self.step(&score.chain, index, at);
+            if self.keys.next.get(index) == Some(&Some(at))
+                && let Some(step) = self.step(&score.chain, index, at)
+            {
+                show(index, MidiLightKind::Step(step));
             }
         }
         if self.overflow {
             self.release(score, at, &mut collect);
         }
+        self.show_all(score, at, lights);
         let base = score.chain.stages.len() * 128;
         while touched != 0 {
             let key = touched.trailing_zeros() as u8;
@@ -751,6 +815,7 @@ impl MidiPlayer {
                     }
                     pair[PLAN].velocity = 0;
                 }
+                self.is_unseen = true;
                 self.count_owed();
                 for i in 0..score.chain.stages.len() {
                     if !self.holds(LIVE, i..i + 2) {
@@ -824,12 +889,13 @@ impl MidiPlayer {
         }
     }
 
-    fn edge(&mut self, score: &MidiScore, e: Edge, emit: &mut impl FnMut(Ticks, u8, u8)) {
+    /// Whether it means anything: a release can belong to a strike that is gone.
+    fn edge(&mut self, score: &MidiScore, e: Edge, emit: &mut impl FnMut(Ticks, u8, u8)) -> bool {
         let i = e.stage;
         let pos = i * 128 + e.key as usize;
         let old = self.voices[pos][e.owner];
         if !e.strike && (old.velocity == 0 || old.token != e.token) {
-            return;
+            return false;
         }
         let s = score.chain.stages.get(i);
         let arp = s.is_some_and(|s| s.effect == MidiEffect::Arpeggiator);
@@ -863,7 +929,7 @@ impl MidiPlayer {
             } else {
                 self.keys.down[e.owner][i] &= !bit;
                 if self.keys.pedal[e.owner] || s.is_some_and(|s| s.value(arp::LATCH, e.at) != 0) {
-                    return;
+                    return true;
                 }
             }
         } else if s.is_some() {
@@ -889,6 +955,7 @@ impl MidiPlayer {
             }
         }
         self.voices[pos][e.owner] = voice;
+        true
     }
 }
 

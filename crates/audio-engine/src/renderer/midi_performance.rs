@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use moss_project_model::{MidiInput, MidiPlayer, MidiScore, TICKS_PER_QUARTER, Ticks};
+use moss_project_model::{MidiInput, MidiLights, MidiPlayer, MidiScore, TICKS_PER_QUARTER, Ticks};
 
 // TrackState can inherit the player across note edits. Only a different
 // chain needs a fresh player and a replay of the keyboard.
@@ -490,7 +490,7 @@ impl Performance {
         live: &[NoteEvent],
         scratch: &mut Scratch,
         block: &crate::renderer::track::Block,
-        (score, player): (&MidiScore, &mut MidiPlayer),
+        (score, player, lights): (&MidiScore, &mut MidiPlayer, &MidiLights),
     ) {
         let playing = window.is_some();
         if self.release_plan || self.midi_until.is_none() {
@@ -654,7 +654,7 @@ impl Performance {
             let i = self.events.partition_point(|e| e.offset <= at);
             self.events.insert(i, event(at, key, kind));
         };
-        player.run(score, until, playing, &input[..due], send);
+        player.run_lit(score, until, playing, &input[..due], Some(lights), send);
     }
 
     /// Takes down the events of a block. `window` is `None` while nothing plays.

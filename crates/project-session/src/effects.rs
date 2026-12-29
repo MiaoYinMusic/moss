@@ -2,8 +2,8 @@
 
 use moss_effects::Effect;
 use moss_project_model::{
-    Automated, BuiltIn, Device, DrawnSteps, EditError, Editor, PlayNote, Project, Slot, SlotId,
-    Ticks, TrackId, TrackKind,
+    Automated, BuiltIn, Device, DrawnSteps, EditError, Editor, MidiLights, PlayNote, Project, Slot,
+    SlotId, Ticks, TrackId, TrackKind,
 };
 use std::collections::BTreeMap;
 
@@ -428,6 +428,10 @@ impl Session {
         let preview = self.project();
         let preview = preview.midi_preview(slot, held, mix.drawn.as_ref(), notes, until);
         preview.unwrap_or_default()
+    }
+    /// What the MIDI effects of a track do just now. See [`Project::midi_place`].
+    pub fn midi_lights(&self, track: TrackId) -> Option<&MidiLights> {
+        self.core.engine.midi_lights(crate::state::key_of(track))
     }
     pub fn apply_midi_effects(
         &mut self,

@@ -322,6 +322,8 @@ pub(crate) struct Track {
     /// The latency of all processors together, as of this callback.
     pub latency: usize,
     meter: Arc<PeakMeter>,
+    /// What the windows of the MIDI effects show.
+    pub midi_lights: Arc<moss_project_model::MidiLights>,
     slots: [Slot; MAX_SLOTS],
     // Keep the hot loop over slots compact, including on strips without inserts.
     detectors: [Detector; MAX_SLOTS],
@@ -378,6 +380,7 @@ impl Track {
             is_leaving: false,
             latency: 0,
             meter,
+            midi_lights: Arc::default(),
             slots: Default::default(),
             detectors: Default::default(),
             note_ports: Default::default(),
@@ -763,7 +766,7 @@ impl Track {
                     live,
                     scratch,
                     block,
-                    (score, player),
+                    (score, player, &self.midi_lights),
                 );
             } else {
                 self.performance.prepare(

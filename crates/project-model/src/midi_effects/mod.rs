@@ -1,9 +1,11 @@
 //! MIDI inserts use song ticks everywhere, including when an instrument is
 //! rendered from a source whose own clock starts at zero.
 mod arpeggiator;
+mod lights;
 mod mapping;
 mod numbers;
 mod playback;
+pub use lights::{MidiLight, MidiLightKind, MidiLights};
 pub use playback::{MidiInput, MidiPlayer, MidiScore};
 
 use crate::{Automated, Bars, Curve, Device, Keys, Project, Slot, SlotId, Ticks, TrackId};
@@ -793,8 +795,8 @@ impl Project {
         Some(music.notes)
     }
 
-    /// How many active effects stand before this one, or `None` if it is off
-    /// itself.
+    /// How many active effects stand before this one, as [`MidiLight`] counts them. `None` if
+    /// it is off itself.
     pub fn midi_place(&self, slot: SlotId) -> Option<usize> {
         let slot = self.slot(slot).filter(|slot| !slot.bypassed)?;
         let active = self.midi_slots(slot.track).iter().filter(|s| !s.bypassed);
