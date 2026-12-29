@@ -369,8 +369,8 @@ impl Dialog {
                             false => BounceRange::Song,
                         },
                         format: match self.float {
-                            true => Format::Float32,
-                            false => Format::Pcm24,
+                            true => Format::Float32.into(),
+                            false => Format::Pcm24.into(),
                         },
                         render,
                     };
