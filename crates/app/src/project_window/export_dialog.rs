@@ -858,6 +858,16 @@ impl Render for Dialog {
                             ),
                         )
                     })
+                    .when(self.chosen.is_some(), |p| {
+                        p.child(
+                            widgets::button("audio-folder", t!("Another Folder…")).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.name_again(cx);
+                                    this.submit(cx);
+                                }),
+                            ),
+                        )
+                    })
                     .child(div().flex_1())
                     .child(
                         widgets::button("audio-cancel", t!("Cancel"))
@@ -1303,6 +1313,25 @@ mod names {
         let names = stage.cx.read(|cx| stage.dialog.read(cx).names.clone());
         assert!(names.unwrap_err().contains("are gone"));
         assert_eq!((stage.problem().as_str(), stage.jobs()), ("", 0));
+    }
+
+    /// Other names are not the only way out if some are taken.
+    #[gpui::test]
+    fn another_folder_can_be_chosen_if_names_are_taken(cx: &mut TestAppContext) {
+        let mut stage = Stage::new(cx);
+        let folder = stage.folder.clone();
+        std::fs::write(folder.join("Voice.wav"), "old").unwrap();
+        assert!(stage.cx.debug_bounds("audio-folder").is_none());
+        stage.export_to(&folder);
+        stage.click("audio-folder");
+        assert_eq!(stage.shown()[..2], ["Voice.wav", "Voice 2.wav"]);
+        stage.folder = folder.join("Empty");
+        std::fs::create_dir(&stage.folder).unwrap();
+        let empty = stage.folder.clone();
+        stage.choose(&empty);
+        let mut shown = stage.shown();
+        shown.sort();
+        assert_eq!(stage.written(), shown);
     }
 
     /// The list of names gives way, and the buttons stay.
