@@ -118,6 +118,7 @@ UTF-8，每条命令以换行结束。跳过空行和以 `#` 开头的注释。�
   两个人打开同一个项目时，前半部分只有以 `here` 标出的内容可以不同。
 - `clock 文件` 写入本机单调时钟纳秒、播放头位置（tick）和播放状态。`quit` 直接退出。要看退出前的提问，用 `key cmd-q`。
 - 单独检查窄面板可用 `target/release/moss --mute --show controls --capture controls.png 0`。`--show audio` 用虚构的文件画出项目音频的各种状态，例如正在接收或缺失。`audio-open`、`audio-unused` 和 `audio-small` 分别画出展开、筛选，以及最小窗口配很长的名字。
+- `cargo run --release -p moss --features offscreen,capture -- --mute --show wave-synth` 测量有音符发声时画一次 Wave Synth 的窗口要多久，分别打开一个和十个窗口。
 
 ## 两个人
 
