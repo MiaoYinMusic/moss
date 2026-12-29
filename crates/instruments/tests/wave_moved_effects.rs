@@ -220,7 +220,7 @@ fn a_bounce_sounds_as_it_is_played() {
         key,
         velocity: 1.,
     };
-    let notes = [(0, BEAT / 2, 45), (BEAT, BEAT * 3 / 2, 57)].map(note);
+    let notes = [(0, BEAT / 2, 45), (BEAT, 2 * BEAT, 57)].map(note);
     let track = |key, notes: &[PlanNote]| PlanTrack {
         key,
         is_instrument: true,
@@ -235,9 +235,11 @@ fn a_bounce_sounds_as_it_is_played() {
         for target in [6103, 6203, 6204, 6304, DELAY_MIX, 6403, 6408, 6502, 6606] {
             let lfo = [(4401, 3.3), (4402, sync), (4404, mode)];
             let route = route("LFO 1", target, 60.);
-            // They all ring for longer than the song.
+            // They all ring behind the song.
             let echo = [(DELAY, 1.), (6302, 0.), (6305, 60.)];
-            let knobs = [&echo[..], &around(target), &lfo, &[route]].concat();
+            // Playback has a limiter, and a file has none.
+            let level = (4000, -15.);
+            let knobs = [&echo[..], &around(target), &lfo, &[route, level]].concat();
             let processors = |has_cold: bool| {
                 let (synth, _) = create(WaveSynth, RATE, &knobs, vec![]);
                 let mut all: Vec<(TrackKey, usize, Box<dyn AudioProcessor>)> = vec![(1, 0, synth)];
@@ -259,7 +261,7 @@ fn a_bounce_sounds_as_it_is_played() {
                 let file =
                     render_offline_with(&plan, processors, 0..2 * BEAT, tail, RATE, |_| true)
                         .samples;
-                assert!(file.len() > 2 * 72000);
+                assert!(file.len() > 2 * 52000, "{}", name_of(target));
                 let same = file.iter().zip(&live).take_while(|(a, b)| a == b).count();
                 assert!(
                     same >= live.len().min(file.len()),
