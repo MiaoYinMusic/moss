@@ -1288,8 +1288,8 @@ fn an_effect_with_a_new_algorithm_gets_another_recipe_and_the_others_keep_theirs
     for (effect, heard, is_new) in [
         (EQ, false, false),
         (REVERB, true, false),
-        (DELAY, false, false),
-        (DELAY, true, false),
+        (DELAY, false, true),
+        (DELAY, true, true),
     ] {
         let (band, ..) = behind(effect, heard);
         let job = jobs(&band.editors[1]).remove(0);
@@ -1311,5 +1311,34 @@ fn an_effect_with_a_new_algorithm_gets_another_recipe_and_the_others_keep_theirs
         for (now, old) in now.into_iter().zip(old) {
             assert_eq!(now != old, is_new, "{effect:?} {}", FileHash(now));
         }
+    }
+}
+
+/// Anna does not have Ben's plug-in. Its last print has gone through the old Delay, but
+/// without it she would not hear his plug-in at all.
+#[test]
+fn an_old_print_stands_in_until_there_is_a_new_one() {
+    for heard in [false, true] {
+        let (mut band, track, delay) = behind(DELAY, heard);
+        let mut job = jobs(&band.editors[1]).remove(0);
+        let old = hashes_of_0_2_13(DELAY.0, heard);
+        (job.recipe, job.effects[0].1) = (old[0], old[1]);
+        publish(&mut band.editors[1], &job, 100);
+        band.sync_all();
+        let anna = &band.editors[0];
+        assert_eq!(exact(anna, track), [0], "it is another sound");
+        let file = |parts: Option<Vec<Printed>>| parts.map(|parts| parts[0].file);
+        assert_eq!(file(older(anna, track)), Some(hash(100)));
+
+        // Ben's Moss makes a new one.
+        assert_eq!(print(&mut band.editors[1], 101), 1);
+        band.sync_all();
+        assert_eq!(exact(&band.editors[0], track), [101]);
+
+        // With other settings, neither is right.
+        let anna = &mut band.editors[0];
+        anna.turn_knobs(delay, &[(1, Some(51.0))]).unwrap();
+        assert_eq!(exact(anna, track), [0]);
+        assert_eq!(file(older(anna, track)), None);
     }
 }

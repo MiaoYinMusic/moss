@@ -1,0 +1,99 @@
+//! Straight lines within a cell. They are asked by the index of a frame, so no bit depends on
+//! where the callback cuts a cell.
+
+/// The settings of the device move on a grid of this many frames.
+pub(super) const CELL: usize = 64;
+
+/// One of them in the song.
+#[derive(Clone, Copy)]
+pub(super) struct Cell {
+    /// Less than the others have, if the song jumped into it.
+    pub frames: usize,
+    /// Its place in the song in seconds. While the song stands, the time goes on.
+    pub from: f64,
+    pub to: f64,
+    /// The song starts here, or it was somewhere else before.
+    pub is_elsewhere: bool,
+}
+
+/// What one number does within a cell.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Slope {
+    pub from: f64,
+    pub step: f64,
+}
+
+impl Slope {
+    pub fn new(from: f64, to: f64, frames: usize) -> Self {
+        Self {
+            from,
+            step: (to - from) / frames as f64,
+        }
+    }
+
+    pub fn still(at: f64) -> Self {
+        Self { from: at, step: 0. }
+    }
+
+    #[inline(always)]
+    pub fn at(self, frame: f64) -> f64 {
+        self.from + self.step * frame
+    }
+}
+
+/// Knobs that go to a new value together and arrive at the end of a cell.
+pub(super) struct Glide<const N: usize> {
+    pub slopes: [Slope; N],
+    pub is_moving: bool,
+    now: [f64; N],
+    goal: [f64; N],
+    /// Frames until the goal, from the next cell on.
+    left: usize,
+}
+
+impl<const N: usize> Default for Glide<N> {
+    fn default() -> Self {
+        Self {
+            slopes: [Slope::default(); N],
+            is_moving: false,
+            now: [0.; N],
+            goal: [0.; N],
+            left: 0,
+        }
+    }
+}
+
+impl<const N: usize> Glide<N> {
+    /// Counts from the next cell. 0 frames mean at once.
+    pub fn set(&mut self, goal: [f64; N], frames: usize) {
+        if goal != self.goal || frames == 0 {
+            self.goal = goal;
+            self.left = frames;
+        }
+        if frames == 0 {
+            self.now = goal;
+        }
+    }
+
+    /// At the end of this cell.
+    pub fn now(&self) -> [f64; N] {
+        self.now
+    }
+
+    pub fn is_still(&self) -> bool {
+        self.left == 0
+    }
+
+    pub fn begin_cell(&mut self, frames: usize) {
+        self.is_moving = self.left != 0;
+        let from = self.now;
+        if self.left <= frames {
+            self.now = self.goal;
+        } else {
+            let share = frames as f64 / self.left as f64;
+            self.now = std::array::from_fn(|i| from[i] + (self.goal[i] - from[i]) * share);
+        }
+        self.left = self.left.saturating_sub(frames);
+        self.slopes = std::array::from_fn(|i| Slope::new(from[i], self.now[i], frames));
+    }
+}

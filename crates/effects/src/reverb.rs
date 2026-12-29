@@ -2,7 +2,7 @@
 //! The normalized Hadamard transform conserves energy. Each return loses
 //! 60 dB per decay time, in proportion to the distance that line travelled.
 
-use crate::delay::{Heads, Line, Tone};
+use crate::delay::old::{Heads, Line, Tone};
 use crate::{Dsp, Frame, Ramp, Settings, flush, pole};
 use std::f64::consts::{FRAC_1_SQRT_2, TAU};
 

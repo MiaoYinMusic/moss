@@ -16,11 +16,15 @@ pub(super) enum Algorithms {
 /// these settings: then no recipe changes. `knob` gives what is stored, `curved` says whether a
 /// curve moves it.
 fn algorithm_of(
-    _effect: u16,
+    effect: u16,
     _knob: impl Fn(u16) -> Option<f64>,
     _curved: impl Fn(u16) -> bool,
 ) -> Option<u8> {
-    None
+    match effect {
+        // Delay: the cuts count for every echo, and all of it moves in cells.
+        4 => Some(2),
+        _ => None,
+    }
 }
 
 impl Project {
