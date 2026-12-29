@@ -460,6 +460,31 @@ fn an_agent_finds_loads_changes_and_saves() {
     assert_eq!(item["knobs"]["Env 1 Attack"], "250 ms");
 }
 
+/// A preset replaces the whole sound, and what else the action says comes on top of it.
+#[test]
+fn an_agent_loads_a_sound_and_names_its_macros_in_one_action() {
+    let (mut d, mut s) = start();
+    let slot = act(&mut d, &mut s, add()).unwrap()["slot"].clone();
+    let one = |d: &mut ActionRunner, s: &mut Rig| {
+        read(d, s, json!({"kind":"knobs","slots":[slot]}))["items"][0].clone()
+    };
+    let bass = presets(&mut d, &mut s, json!({"category":"Bass"})).remove(0);
+    let load = json!({"do":"set_effect","slot":slot,"preset":bass["name"]});
+    act(&mut d, &mut s, load.clone()).unwrap();
+    let mut names = one(&mut d, &mut s)["macro_names"].clone();
+    assert_ne!(names["Macro 1"], "Haze");
+
+    let mut action = load;
+    action["macro_names"] = json!({"Macro 1":"Haze","Macro 4":""});
+    action["knobs"] = json!({"Macro 2":"35 %"});
+    act(&mut d, &mut s, action).unwrap();
+    names["Macro 1"] = json!("Haze");
+    names.as_object_mut().unwrap().remove("Macro 4").unwrap();
+    let item = one(&mut d, &mut s);
+    assert_eq!(item["macro_names"], names);
+    assert_eq!(item["knobs"], json!({"Macro 2":"35 %"}));
+}
+
 #[test]
 fn an_agent_renames_stars_and_deletes() {
     let (mut d, mut s) = start();

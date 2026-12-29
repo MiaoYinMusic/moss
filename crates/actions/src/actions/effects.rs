@@ -595,12 +595,14 @@ impl Act for Set {
                 s.editor.bypass_slot(id, b)?;
             }
         }
+        let result = settings(s, &ids, self.preset, self.knobs)?;
+        // The preset has brought names of its own.
         if let Some(names) = self.macro_names {
             for &id in &ids {
                 super::wave_synth::name_macros(s, id, &names)?;
             }
         }
-        settings(s, &ids, self.preset, self.knobs)
+        Ok(result)
     }
 }
 
