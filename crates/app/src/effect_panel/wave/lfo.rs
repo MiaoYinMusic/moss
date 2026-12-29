@@ -10,7 +10,7 @@ use widgets::parameters::Movement;
 
 /// The place of Drawn in the menu Shape, and of the one that is new in each cycle.
 const DRAWN: usize = 6;
-const RANDOM: usize = 5;
+pub(super) const RANDOM: usize = 5;
 /// Around the curve in a large picture and in a small one.
 const PADS: [f32; 2] = [16., 5.];
 /// A line that is bent so far holds its level and then jumps.

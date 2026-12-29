@@ -20,15 +20,7 @@ impl Panel {
         body.children((0..TILES).map(|source| {
             let name = SOURCES[source];
             let text = words::text("", name);
-            let first = first_id(source);
-            let is_synced = source >= ENVELOPES && params.value(first + 2) != 0.;
-            // Attack, or how fast it is. A whole word for the A has no room beside “Amp”.
-            let attack = t!("A" as attack);
-            let speed = match source {
-                0 if attack.len() > 1 => said(params, first),
-                0..ENVELOPES => format!("{attack} {}", said(params, first)),
-                _ => said(params, first + if is_synced { 3 } else { 1 }),
-            };
+            let speed = speed(params, source);
             let lit = self.wave.source() == Some(source);
             let face = div()
                 .rounded(px(7.))
@@ -84,6 +76,33 @@ impl Panel {
         let menu = self.drawing_menu(first_id(source), width, cx);
         card.children(parts).children(refused).children(menu)
     }
+}
+
+/// What a tile says beside the name: Attack, or how fast an LFO is.
+pub(super) fn speed(params: &Parameters, source: usize) -> String {
+    let first = first_id(source);
+    if source < ENVELOPES {
+        // Neither the A beside “Amp” nor a whole word for it has room.
+        let (attack, time) = (t!("A" as attack), short(params, first));
+        return match (source, attack.len()) {
+            (1.., 1) => format!("{attack} {time}"),
+            _ => time,
+        };
+    }
+    let is_synced = params.value(first + 2) != 0.;
+    match params.value(first) as usize {
+        // Its picture is a flat line until a note sounds.
+        lfo::RANDOM => said(params, first),
+        _ if is_synced => said(params, first + 3),
+        _ => short(params, first + 1),
+    }
+}
+
+/// The value of a knob with three digits.
+fn short(params: &Parameters, id: u16) -> String {
+    let value = params.value(id);
+    let step = 10_f64.powf(value.abs().max(0.1).log10().floor() - 2.);
+    value_of(parameter(id), (value / step).round() * step)
 }
 
 /// What the first envelope does, whatever else it moves.
