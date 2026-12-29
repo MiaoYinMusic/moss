@@ -8,7 +8,7 @@ You do not need a separate computer. Moss includes the server from version 0.2.6
 
 | The server runs on | Others reach it through | Choose this if |
 |---|---|---|
-| Your Mac | [Tailscale](#use-tailscale) | You want the easiest way and to leave your router settings alone. |
+| Your Mac | [Tailscale](#use-tailscale) | You want the easiest way, without changing your router settings. |
 | Your Mac | [Your own domain (DDNS) and port forwarding](#use-your-own-domain-ddns) | You have a public IP address and do not want to use Tailscale. |
 | A Linux computer that is always on | Tailscale | You want others to sync while your Mac is off. See the [Linux guide](sharing-server-linux.md). |
 
