@@ -211,9 +211,12 @@ impl AudioProcessor for RemoteProcessor {
             self.output.release();
         }
         // Offline each missing block matters, even after a crash.
-        if self.offline_timeout.is_some() {
-            self.link.process.timing.late.fetch_add(1, Relaxed);
-        }
+        let timing = &self.link.process.timing;
+        let missing = match self.offline_timeout {
+            Some(_) => &timing.late,
+            None => &timing.silent,
+        };
+        missing.fetch_add(1, Relaxed);
         left.fill(0.0);
         right.fill(0.0);
         true
@@ -479,6 +482,8 @@ pub struct Timing {
     /// except if it just finished and nothing comes after it. Offline this
     /// counts failed blocks, including any sent after the process died.
     pub late: u64,
+    /// Blocks of playback that are missing: the plugin was not done, or has ended.
+    pub silent: u64,
     /// Blocks that were finished after all, but too late to be heard, and how long after
     /// their deadlines, all together.
     pub finished_late: u64,
@@ -500,6 +505,7 @@ pub struct Timing {
 pub struct TimingCounters {
     blocks: AtomicU64,
     late: AtomicU64,
+    silent: AtomicU64,
     finished_late: AtomicU64,
     late_nanos: AtomicU64,
     refused: AtomicU64,
@@ -531,6 +537,7 @@ impl TimingCounters {
         Timing {
             blocks,
             late: self.late.load(Relaxed),
+            silent: self.silent.load(Relaxed),
             finished_late: self.finished_late.load(Relaxed),
             lateness: Duration::from_nanos(self.late_nanos.load(Relaxed)),
             refused: self.refused.load(Relaxed),
