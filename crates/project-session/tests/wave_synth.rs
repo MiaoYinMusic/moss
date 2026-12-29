@@ -1153,6 +1153,9 @@ fn an_unreadable_file_is_left_alone() {
         // It is no step on the way from one to the next.
         let next = |name, back| next_to(&all, name, back).unwrap().name.as_str();
         assert_eq!([next("A", false), next("C", true)], ["C", "A"]);
+        for it in &all {
+            assert!(next(&it.name, false) != "B" && next(&it.name, true) != "B");
+        }
     }
     // Somebody can have broken the list of stars, and all sounds are there without it.
     let list = rig.profile.folder().join("Presets/favorites.txt");
