@@ -447,24 +447,23 @@ impl Panel {
         }
         let page = self.wave.page;
         let tabs = [
-            (n!("Sound"), Page::Sound, Icon::Wave),
-            (n!("Effects"), Page::Effects, Icon::Mixer),
-            (n!("Matrix"), Page::Matrix, Icon::Globals),
+            (t!("Sound" as synth), Page::Sound, Icon::Wave),
+            (t!("Effects"), Page::Effects, Icon::Mixer),
+            (t!("Matrix"), Page::Matrix, Icon::Globals),
         ];
         let width = (TABS.end - TABS.start - 6.) / 3.;
-        let tabs = tabs.into_iter().map(|(name, of, sign)| {
+        let tabs = tabs.into_iter().map(|(text, of, sign)| {
             let lit = match of {
                 Page::Sound => page == of || self.wave.is_part(),
                 _ => page == of,
             };
             let color = if lit { theme::accent() } else { theme::text() };
-            let text = name.look_up();
             let face = button("", lit)
                 .gap(px(6.))
                 .child(icon(sign, 15., color))
                 .child(text);
             let open = self.wave.at(of);
-            let tab = self.opens(face, name.0, text, open, cx);
+            let tab = self.opens(face, &format!("{of:?}"), text, open, cx);
             let tab = tab.role(gpui::Role::Tab).aria_selected(lit);
             let tab = tab.font_weight(FontWeight::SEMIBOLD);
             div().w(px(width)).h_full().child(tab)
@@ -560,7 +559,7 @@ impl Panel {
             button("", false)
                 .gap(px(4.))
                 .child(icon(Icon::Back, 13., theme::text()))
-                .child(t!("Sound")),
+                .child(t!("Sound" as synth)),
             "back",
             t!("Back"),
             self.wave.at(Page::Sound),
