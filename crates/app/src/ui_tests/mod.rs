@@ -3369,6 +3369,14 @@ fn a_bounce_asks_before_it_replaces_a_file(cx: &mut TestAppContext) {
         assert!(!r.is_shown("bounce"), "{whole}");
         assert!(std::fs::read(&file).unwrap().starts_with(b"RIFF"));
     }
+    // A link to a disk that is not there now is an earlier mix, too.
+    let (link, away) = (folder.join("Away.wav"), folder.join("not there.wav"));
+    if crate::links::symlink(&away, &link) {
+        bounce_as(&mut r, "Away");
+        if std::fs::read_link(&link).ok() != Some(away) {
+            replaced.push(("Away", r.is_shown("bounce")));
+        }
+    }
     // A name that nobody has used needs no question.
     bounce_as(&mut r, "Mix 3");
     assert!(folder.join("Mix 3.wav").exists());

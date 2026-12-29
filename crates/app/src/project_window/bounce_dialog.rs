@@ -104,8 +104,9 @@ impl BounceDialog {
             let _ = this.update(cx, |this, cx| match result {
                 Ok(Some(chosen)) => {
                     let path = with_extension(&chosen, "wav", &[]);
-                    // The panel has only asked about the name that was typed.
-                    if path != chosen && path.exists() {
+                    // The panel has only asked about the name that was typed. A link to a disk
+                    // that is not there now would be replaced, too.
+                    if path != chosen && path.symlink_metadata().is_ok() {
                         let text =
                             t!("That WAV file already exists. Choose its full name to replace it.");
                         this.problem = Some(text.into());
