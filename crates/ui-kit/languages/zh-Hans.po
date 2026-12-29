@@ -3244,8 +3244,14 @@ msgstr "Moss 已经在使用 {path} 这个配置文件夹运行。请使用那�
 msgid "Moss is still copying it or waiting for files of the others. It tells you when the template is saved."
 msgstr "Moss 还在拷贝模板，或者在等其他人的文件。保存好以后会告诉你。"
 
+msgid "Moss is still looking for plug-ins."
+msgstr "Moss 仍在查找插件。"
+
 msgid "Moss is still looking for the hits in this recording. Try again in a moment."
 msgstr "Moss 仍在这个录音中查找瞬变。请稍后再试。"
+
+msgid "Moss is still looking for “{plugin}”. Try again in a moment."
+msgstr "Moss 仍在查找“{plugin}”。请稍后再试。"
 
 msgid "Moss is still starting the share."
 msgstr "共享还没有准备好。"

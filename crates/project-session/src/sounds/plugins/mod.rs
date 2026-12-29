@@ -57,6 +57,11 @@ pub trait PluginHost {
     /// plugins goes on.
     fn is_installed(&self, plugin: &Device) -> bool;
 
+    /// Whether the search can still find it. Only asked for one that is not installed.
+    fn is_searching(&self, _plugin: &Device) -> bool {
+        false
+    }
+
     /// Whether it is installed in the very version that the project names. Another
     /// one may sound different, so it must not render in the name of somebody who is
     /// not there.
@@ -229,6 +234,7 @@ pub struct SystemPlugins {
     builds: RefCell<HashMap<PluginId, ([u8; 16], u64)>>,
     revision: std::cell::Cell<u64>,
     installed: RefCell<HashMap<PluginId, PluginInfo>>,
+    searching: RefCell<Vec<Format>>,
     check: RefCell<Option<Rc<Check>>>,
 }
 
@@ -285,6 +291,11 @@ impl SystemPlugins {
     pub fn refresh(&self, found: impl IntoIterator<Item = PluginInfo>) {
         self.installed.borrow_mut().clear();
         self.add(found);
+    }
+
+    /// The formats of which more can still be found.
+    pub fn set_searching(&self, formats: impl IntoIterator<Item = Format>) {
+        self.searching.replace(formats.into_iter().collect());
     }
 
     /// As a project remembers it.
@@ -350,6 +361,10 @@ impl PluginHost for SystemPlugins {
 
     fn is_installed(&self, plugin: &Device) -> bool {
         identity(plugin).is_some_and(|id| self.installed.borrow().contains_key(&id))
+    }
+
+    fn is_searching(&self, plugin: &Device) -> bool {
+        identity(plugin).is_some_and(|id| self.searching.borrow().contains(&id.format))
     }
 
     fn has_same_version(&self, plugin: &Device) -> bool {

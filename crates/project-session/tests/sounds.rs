@@ -446,6 +446,41 @@ fn a_plugin_that_is_not_installed_starts_once_it_is_found() {
     rig.until("it is ready", |session| is_ready(session, slot));
 }
 
+const LOOKING: &str = "Moss is still looking for “Fake Organ”. Try again in a moment.";
+
+/// macOS can take most of a minute to name its plug-ins, and a scan of many takes longer.
+#[test]
+fn a_slot_says_that_moss_is_still_looking() {
+    for is_found in [true, false] {
+        let mut rig = Rig::new("Anna");
+        rig.plugins.uninstall(&instrument());
+        rig.plugins.is_searching.set(true);
+        let (track, slot) = rig.add_instrument("Keys");
+        rest(&mut rig, MOMENT);
+        assert_eq!(rig.slot_state(slot).status, SlotStatus::Searching);
+        assert_eq!(rig.why_not_heard(slot).unwrap(), LOOKING);
+        let errors = [rig.open_plugin_window(slot), rig.render_track(track)];
+        for error in errors {
+            assert_eq!(error.unwrap_err().to_string(), LOOKING);
+        }
+
+        rig.changes.clear();
+        if is_found {
+            rig.plugins.install(&instrument());
+        }
+        rig.plugins.is_searching.set(false);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !rig.tick().slots.contains(&slot) {
+            assert!(Instant::now() < deadline, "the window is not told");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        match is_found {
+            true => rig.until("it plays by itself", |session| is_ready(session, slot)),
+            false => assert_eq!(rig.slot_state(slot).status, SlotStatus::NotInstalled),
+        }
+    }
+}
+
 #[test]
 fn a_bypassed_effect_lets_the_sound_pass() {
     let mut rig = Rig::new("Anna");

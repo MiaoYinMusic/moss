@@ -422,6 +422,8 @@ pub struct FakePlugins {
     pub stats: RefCell<Option<PathBuf>>,
     removed: RefCell<BTreeSet<moss_project_model::PluginKey>>,
     updated: RefCell<BTreeSet<moss_project_model::PluginKey>>,
+    /// The search goes on, so what is not installed can still be found.
+    pub is_searching: Cell<bool>,
     started: RefCell<Vec<Weak<FakePlugin>>>,
     /// How many have been started, also offline ones.
     pub loads: Cell<usize>,
@@ -499,6 +501,10 @@ impl PluginHost for FakePlugins {
                 .removed
                 .borrow()
                 .contains(&plugin.plugin_key().unwrap())
+    }
+
+    fn is_searching(&self, _plugin: &moss_project_model::Device) -> bool {
+        self.is_searching.get()
     }
 
     fn has_same_version(&self, plugin: &moss_project_model::Device) -> bool {

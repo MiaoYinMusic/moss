@@ -1834,6 +1834,11 @@ fn knobs(s: &Session, id: SlotId, skip: usize) -> Result<Value, Problem> {
             return Err(problem);
         }
         match s.slot_state(id).status {
+            moss_project_session::SlotStatus::Searching => {
+                return Err(Problem::early(
+                    "Moss is still looking for plug-ins. Read the parameters again in a moment.",
+                ));
+            }
             moss_project_session::SlotStatus::NotInstalled => {
                 return Err(Problem::new(concat!(
                     "Install the plug-in on this ",

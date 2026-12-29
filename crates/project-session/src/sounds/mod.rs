@@ -72,6 +72,7 @@ pub use import::FileImport;
 use import::Imports;
 pub use plugins::slots::BuildWait;
 use plugins::slots::Slots;
+pub(crate) use plugins::slots::still_looking_for;
 use shared_renders::Renders;
 
 /// What a [`Sounds::tick`] has to know from elsewhere.
@@ -336,8 +337,10 @@ impl Sounds {
         if slot.device.needs_update() {
             return format!("“{name}” needs a newer Moss.");
         }
-        if let SlotStatus::Crashed(why) = self.slot_state(core, slot.id).status {
-            return format!("“{name}” failed. {why}");
+        match self.slot_state(core, slot.id).status {
+            SlotStatus::Crashed(why) => return format!("“{name}” failed. {why}"),
+            SlotStatus::Searching => return still_looking_for(name),
+            _ => {}
         }
         let gone = format!(
             "“{name}” is missing here and cannot be heard on this {computer}.",
