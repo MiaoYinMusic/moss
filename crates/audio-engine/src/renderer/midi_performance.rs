@@ -496,8 +496,22 @@ impl Performance {
         if self.release_plan || self.midi_until.is_none() {
             self.free_tick = block.transport.position_beats * TICKS_PER_QUARTER as f64;
         }
-        let first = self.free_tick;
         let step = block.transport.bpm * TICKS_PER_QUARTER as f64 / (60. * block.stretch.rate);
+        // While the song stands still, an arpeggio begins with its chord. Nobody hears the
+        // clock for which it would have to wait.
+        let strike = |e: &&NoteEvent| matches!(e.kind, NoteKind::On { .. });
+        let place = block.transport.position_beats * TICKS_PER_QUARTER as f64;
+        if block.is_stopped
+            && self.keyboard.down == 0
+            && self.deferred.is_empty()
+            && player.is_idle()
+            && let Some(strike) = live.iter().find(strike)
+            && let Some(start) = score.free_start(place as Ticks)
+        {
+            // Half a tick less, because a tick is rounded up.
+            self.free_tick = start as f64 - f64::from(strike.offset) * step - 0.5;
+        }
+        let first = self.free_tick;
         self.free_tick += block.frames as f64 * step;
         let from = window.as_ref().map_or(first, |w| w.from).ceil() as Ticks;
         let until = window.as_ref().map_or(self.free_tick, |w| w.until).ceil() as Ticks;
@@ -505,7 +519,8 @@ impl Performance {
         // The first playing window still has to position the score.
         let moved_clock =
             self.release_plan || self.running != playing || self.midi_until != Some(from);
-        let rebuild = self.restart || self.release_live;
+        let is_released = self.release_live;
+        let rebuild = self.restart || is_released;
         let previous = self.midi_until.filter(|_| !rebuild);
         self.restart = false;
         self.running = playing;
@@ -595,6 +610,9 @@ impl Performance {
         self.by_plan |= keep;
         self.chase_take |= wait;
         if rebuild || moved_clock {
+            if moved_clock || is_released {
+                player.begin_anew();
+            }
             player.position(score, from, playing, previous, self.by_plan);
         } else if self.follow_score && playing {
             player.follow(score, from, self.by_plan);

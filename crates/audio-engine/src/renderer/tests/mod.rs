@@ -2674,8 +2674,54 @@ fn offline_output_pairs_dont_pass_through_the_main_inserts() {
 }
 
 fn midi_fx_plan() -> Plan {
+    midi_plan(&[(moss_project_model::MidiEffect::Arpeggiator, &[])], &[])
+}
+
+/// A plan with everything that a MIDI effect can calculate while it plays.
+fn busy_midi_plan() -> Plan {
+    use moss_project_model::{MidiEffect::*, StepLane};
+    let mut steps = vec![(StepLane::Kind, 1, 2), (StepLane::Kind, 2, 3)];
+    steps.extend([(StepLane::Hits, 0, 3), (StepLane::Pitch, 3, 12)]);
+    let chord = [(4256, 60.), (4257, 2.), (4258, 40.), (4259, 4.)];
+    let arpeggiator = [
+        (3002, 2.),
+        (3004, 60.),
+        (4000, 7.),
+        (4001, 5.),
+        (4003, 30.),
+        (4004, 90.),
+        (4005, 6.),
+    ];
+    let transposer = [(4289, 1.), (4290, 2.), (4288, 1.)];
+    let velocity = [(4320, 40.), (4321, 150.)];
+    let repeater = [
+        (3040, 2.),
+        (3041, 10.),
+        (4352, 70.),
+        (4353, 80.),
+        (4354, 90.),
+    ];
+    let randomizer = [(3050, 3.), (3052, 30.), (4385, 20.), (4386, 9.), (4387, 1.)];
+    midi_plan(
+        &[
+            (Chord, &chord),
+            (Arpeggiator, &arpeggiator),
+            (Transposer, &transposer),
+            (Velocity, &velocity),
+            (NoteRepeater, &repeater),
+            (Randomizer, &randomizer),
+        ],
+        &steps,
+    )
+}
+
+/// Two held notes that go through these effects. The steps are for all arpeggiators.
+fn midi_plan(
+    effects: &[(moss_project_model::MidiEffect, &[(u16, f64)])],
+    steps: &[(moss_project_model::StepLane, usize, i32)],
+) -> Plan {
     use moss_project_model::{
-        Editor, MidiEffect, Performance, Person, PersonId, PlayNote, TrackKind,
+        DrawnSteps, Editor, MidiEffect, Performance, Person, PersonId, PlayNote, TrackKind,
     };
     let mut e = Editor::in_memory(Person {
         id: PersonId::from_raw(1),
@@ -2683,8 +2729,18 @@ fn midi_fx_plan() -> Plan {
         colour: None,
     });
     let id = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
-    e.insert_midi_effect(id, MidiEffect::Arpeggiator, None)
-        .unwrap();
+    for (effect, knobs) in effects {
+        let slot = e.insert_midi_effect(id, *effect, None).unwrap();
+        let knobs: Vec<_> = knobs.iter().map(|(id, v)| (*id, Some(*v))).collect();
+        e.turn_knobs(slot, &knobs).unwrap();
+        if *effect == MidiEffect::Arpeggiator {
+            for &(lane, step, value) in steps {
+                let values = [(step, value)].into();
+                e.set_midi_steps(&DrawnSteps { slot, lane, values })
+                    .unwrap();
+            }
+        }
+    }
     e.set_signature(BEAT * 5 / 4, TimeSignature::new(3, 4))
         .unwrap();
     let music = Performance {
@@ -2755,7 +2811,12 @@ fn midi_fx_steps_follow_tempo_and_signature_and_chase_across_loop() {
 
 #[test]
 fn midi_fx_do_not_allocate_during_changes_loops_or_stopped_input() {
-    let plan = midi_fx_plan();
+    for plan in [midi_fx_plan(), busy_midi_plan()] {
+        play_without_allocating(plan);
+    }
+}
+
+fn play_without_allocating(plan: Plan) {
     let mut rig = Rig::new(plan.clone());
     rig.insert(0, Some(Box::new(TestSynth::new(RATE))));
     rig.listen(&[TRACK]);
@@ -3078,6 +3139,119 @@ fn midi_fx_latch_and_pedal_survive_a_cycle_seek_and_knob_move() {
         rig.take_log();
         rig.run(FRAMES_PER_BEAT, 256);
         assert_eq!(rig.take_log(), []);
+    }
+}
+
+/// The strikes that the keyboard gets out of an arpeggiator.
+fn strikes(rig: &Rig) -> Vec<(i64, u8)> {
+    let log = rig.take_log().into_iter();
+    log.filter(|x| x.2).map(|x| (x.0, x.1)).collect()
+}
+
+/// A 1/16.
+const LINE: i64 = FRAMES_PER_BEAT as i64 / 4;
+
+#[test]
+fn a_chord_plays_at_once_while_the_song_stands() {
+    use moss_project_model::MidiEffect::Arpeggiator;
+    // Also without Catch, and with a pattern that is longer than a bar.
+    for knobs in [vec![], vec![(4002, Some(0.))], vec![(4001, Some(4.))]] {
+        let mut rig = fx_rig(fx_plan(Arpeggiator, &knobs, &[]));
+        rig.send(Message::Seek(BEAT + 1000));
+        for wait in [1000, 7777] {
+            rig.run(wait, 100);
+            let start = rig.frames as i64;
+            for key in [67, 60, 64] {
+                rig.play_live(HIT, key);
+                rig.run(100, 100);
+            }
+            rig.run(2 * LINE as usize, 311);
+            let heard = strikes(&rig);
+            // It waits for 256 ticks, in which a hand puts down its keys.
+            let first = start + 384;
+            assert!((first - 2..=first + 2).contains(&heard[0].0), "{heard:?}");
+            let expected = [60, 64].iter().zip(0..);
+            let expected = expected.map(|(key, i)| (heard[0].0 + i * LINE, *key));
+            assert_eq!(heard[..2], expected.collect::<Vec<_>>());
+            for key in [67, 60, 64] {
+                rig.play_live(NoteKind::Off, key);
+            }
+            rig.run(2 * LINE as usize, 100);
+            rig.take_log();
+        }
+    }
+}
+
+#[test]
+fn a_count_in_keeps_its_clock() {
+    use moss_project_model::MidiEffect::Arpeggiator;
+    let mut rig = fx_rig(fx_plan(Arpeggiator, &[(4002, Some(0.))], &[]));
+    rig.send(Message::Record(4 * BEAT, 1));
+    rig.run(1000, 100);
+    rig.play_live(HIT, 60);
+    rig.run(3 * LINE as usize, 100);
+    let heard: Vec<_> = strikes(&rig).iter().map(|x| x.0 % LINE).collect();
+    assert_eq!(heard.len(), 3);
+    assert!(
+        heard.iter().all(|off| *off < 2 || *off > LINE - 2),
+        "{heard:?}"
+    );
+}
+
+#[test]
+fn a_latched_arpeggio_runs_on() {
+    use moss_project_model::MidiEffect::Arpeggiator;
+    let mut rig = fx_rig(fx_plan(
+        Arpeggiator,
+        &[(3005, Some(1.)), (4002, Some(0.))],
+        &[],
+    ));
+    rig.run(500, 100);
+    rig.play_live(HIT, 60);
+    rig.run(2000, 100);
+    rig.play_live(NoteKind::Off, 60);
+    rig.run(LINE as usize, 100);
+    let first = strikes(&rig)[0].0;
+    rig.play_live(HIT, 72);
+    rig.run(3 * LINE as usize, 100);
+    let heard = strikes(&rig);
+    let on_line = |x: &&(i64, u8)| (x.0 - first + 1) % LINE < 3;
+    assert_eq!(heard.iter().filter(on_line).count(), heard.len());
+    assert!(
+        heard.len() >= 3 && heard.iter().all(|x| x.1 == 72),
+        "{heard:?}"
+    );
+}
+
+#[test]
+fn a_knob_in_the_hand_does_not_strike_again() {
+    // With Restart at Chord, the step also depends on how many there have been.
+    for restart in [0., 5.] {
+        let arp = |length| {
+            let knobs = [(3003, Some(length)), (4001, Some(restart))];
+            fx_plan(moss_project_model::MidiEffect::Arpeggiator, &knobs, &[])
+        };
+        let play = |is_turned: bool| {
+            let mut rig = fx_rig(arp(80.));
+            rig.send(Message::Play);
+            // Behind the line, but soon enough to be caught.
+            rig.run(400, 100);
+            for key in [60, 64, 67] {
+                rig.play_live(HIT, key);
+            }
+            for i in 0..FRAMES_PER_BEAT / 100 {
+                if is_turned {
+                    // Two can come before the next block.
+                    rig.set_plan(arp(60. + (i % 7) as f64));
+                    rig.set_plan(arp(61. + (i % 7) as f64));
+                }
+                rig.run(100, 100);
+            }
+            strikes(&rig)
+        };
+        let expected = play(false);
+        assert_eq!(expected.len(), 4, "{expected:?}");
+        assert_eq!(play(true), expected, "Restart {restart}");
     }
 }
 

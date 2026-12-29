@@ -50,6 +50,8 @@ pub(crate) struct Block<'a> {
     pub stretch: &'a Stretch,
     /// The place of the block in `stretch`, if it is playing.
     pub from: Option<u64>,
+    /// Nobody hears a clock: no count-in, and no silence before a bounce either.
+    pub is_stopped: bool,
     pub fades: Fades,
 }
 

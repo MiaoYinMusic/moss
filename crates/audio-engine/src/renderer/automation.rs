@@ -147,6 +147,10 @@ impl TrackState {
     pub fn inherit(&mut self, new: &PlanTrack, old: &mut Self, previous: &PlanTrack) {
         if crate::renderer::midi_performance::same_score(new, previous) {
             std::mem::swap(&mut self.midi, &mut old.midi);
+        } else if let (Some(player), Some(old)) = (&mut self.midi, &old.midi)
+            && let (Some(score), Some(before)) = (&new.midi_fx, &previous.midi_fx)
+        {
+            player.carry_on(score, old, before);
         }
         for (value, extra) in self.residual.iter_mut().zip(old.residual) {
             *value += extra;
