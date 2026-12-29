@@ -12,8 +12,8 @@
 # the column "others" tells whether that was so. A block has 128 frames when Moss is new.
 #
 # Plug-ins tell macOS their deadline, so that it gives them its fast cores: "on fast" is about
-# 90. If it is far below, that does not work on this Mac. macOS then moves them there only when
-# they have much to do, so 30 tracks can lose a block where 60 lose none.
+# 90 for load:3. If it is far below, that does not work on this Mac. macOS then moves them there
+# only when they have much to do, so 30 tracks can lose a block where 60 lose none.
 #
 # Kinds of tracks:
 #   load:P    our own CLAP test plug-in, which computes for P % of the time of a fast core. A
