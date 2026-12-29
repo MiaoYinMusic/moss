@@ -120,8 +120,19 @@ pub(crate) struct Call {
     output: Option<Arc<Mutex<VoiceOut>>>,
     line: Option<Line>,
     has_failed: bool,
+    find_codec: FindCodec,
     /// What the window knows.
     shown: CallState,
+}
+
+/// The first codec of a program waits until macOS has told it which ones there are.
+#[derive(Clone, Copy)]
+struct FindCodec(fn());
+
+impl Default for FindCodec {
+    fn default() -> Self {
+        Self(|| drop(Encoder::new()))
+    }
 }
 
 /// The call of one client. It ends with that.
@@ -210,9 +221,13 @@ impl Call {
             me: core.editor.me(),
         });
         let on_thread = shared.clone();
+        let FindCodec(find_codec) = self.find_codec;
         let thread = std::thread::Builder::new()
             .name("moss call".into())
-            .spawn(move || Talk::new(output).run(&on_thread));
+            .spawn(move || {
+                find_codec();
+                Talk::new(output).run(&on_thread);
+            });
         match thread {
             Ok(thread) => {
                 self.line = Some(Line {
