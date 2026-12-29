@@ -403,8 +403,7 @@ impl PluginLibrary {
         }
         let has_ended = self.error.is_some() && self.jobs.is_empty();
         let mut bundles = self.bundles().iter().filter(|bundle| {
-            let is_clap = crate::library::scan::is_clap(&bundle.path);
-            bundle.unit().is_none() && is_clap == (format == Format::Clap)
+            crate::library::scan::is_clap(&bundle.path) == (format == Format::Clap)
         });
         bundles.any(|bundle| match bundle.state() {
             Scanning => true,
@@ -1274,6 +1273,13 @@ mod tests {
         macos.send(vec![unit(1)]).unwrap();
         finish(&mut library);
         assert_eq!(searching(&library), [false; 3], "everything is known");
+
+        // Another program has installed an Audio Unit.
+        library.registry_revision = Some(registry::revision() + 1);
+        assert!(library.poll(), "the window has to hear that it goes on");
+        assert_eq!(searching(&library), [true, false, false]);
+        macos.send(vec![unit(1)]).unwrap();
+        finish(&mut library);
 
         // Each one is too slow, so the scan pauses with some that wait.
         for name in ["slow1", "slow2", "slow3"] {
