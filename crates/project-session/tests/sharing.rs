@@ -2486,6 +2486,28 @@ fn nobody_starts_where_nobody_is() {
     assert_eq!(wrong, [], "they play alone");
 }
 
+/// Anna has pressed Stop without a line. When she is back, her window is busy and says nothing.
+#[test]
+fn nobody_follows_who_has_stopped_without_a_line() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    let mut far = FarAway::new(Duration::ZERO);
+    let mut b = far.ben_is_cut_off();
+    far.anna_plays();
+    far.her_line.cut(true);
+    far.a.until("Anna notices", is_offline);
+    far.a.stop();
+    pass_time([&mut far.a]);
+    far.her_line.cut(false);
+    far.line.cut(false);
+    b.until("both are back", |b| {
+        is_connected(b) && person(b, "Anna").is_online
+    });
+    pass_time([&mut b]);
+    assert!(!person(&b, "Anna").is_playing && !b.transport().playing);
+}
+
 /// The computer of Ben has slept, and its clock with it. What the server said about the time
 /// before that is wrong now, and an old command would look new.
 #[test]
