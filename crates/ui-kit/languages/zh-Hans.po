@@ -7746,8 +7746,8 @@ msgstr "你监听的输入不经过此插件。录好的片段会使用其所有
 msgid "You monitor this input without {items}. Only recorded regions can use another person’s plug-ins."
 msgstr "你监听的输入不经过{items}。只有录好的片段才能使用其他人的插件。"
 
-msgid "You moved {thing} into {stack}"
-msgstr "你后来将 {thing} 移到了 {stack:thing} 中"
+msgid "You moved {track} into {stack}"
+msgstr "你后来将 {track:thing} 移到了 {stack:thing} 中"
 
 msgid "You play on alone. You join at the next start."
 msgstr "你在单独继续播放。下次播放时你会加入。"
@@ -9616,8 +9616,8 @@ msgstr "{who} 接手了“{track}”上的{items}。"
 msgid "{who} is recording on “{track}”. Wait until the recording is finished."
 msgstr "{who} 正在“{track}”上录音。请等录音结束。"
 
-msgid "{who} moved {thing} into {stack}"
-msgstr "{who} 后来将 {thing} 移到了 {stack:thing} 中"
+msgid "{who} moved {track} into {stack}"
+msgstr "{who} 后来将 {track:thing} 移到了 {stack:thing} 中"
 
 msgctxt "moved"
 msgid "{who} removed its section"
