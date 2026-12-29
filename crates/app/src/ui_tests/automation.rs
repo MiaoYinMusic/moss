@@ -1294,6 +1294,44 @@ fn a_fader_keeps_its_level_although_its_strip_goes_away(cx: &mut TestAppContext)
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Cmd-W and Cmd-Q do not wait for the button either. As in `close_session`, all of it is one
+/// update, and what a view emits meanwhile arrives when there is no song any more.
+#[gpui::test]
+fn a_song_that_closes_keeps_the_level_in_the_hand(cx: &mut TestAppContext) {
+    let mut wrong = Vec::new();
+    for control in ["volume in the inspector", "volume in the header"] {
+        let mut cx = cx.new_app();
+        let mut r = alternatives::song(&[], &mut cx);
+        let of = Automated::Volume(r.project(|p| p.tracks_in_order()[0].id));
+        let header = r.header(0, 90., 29.);
+        r.click(header);
+        r.tick();
+        r.frames();
+        let (from, to) = match control {
+            "volume in the header" => (r.header(0, 170., 53.), r.header(0, 190., 53.)),
+            _ => {
+                let from = r.in_first_strip("volume");
+                (from, from + point(px(0.), px(30.)))
+            }
+        };
+        r.drag_moves(from, to, Modifiers::default());
+        let heard = r.value(of);
+        assert!(r.is_held(of) && heard != r.fixed(of), "{control} moves");
+        let (shell, document) = (r.shell.clone(), r.document.clone());
+        let closed = r.cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| shell.put_away(window, cx));
+            document.update(cx, |w, _| w.close())
+        });
+        closed.unwrap();
+        let (again, _) = Session::open(&r.parts.song(), r.parts.setup()).unwrap();
+        let saved = again.project().fixed_value(of).unwrap();
+        if saved != heard {
+            wrong.push(format!("{control}: {heard} is heard, and {saved} is saved"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[gpui::test]
 fn a_strip_that_was_hidden_does_not_bring_back_its_level(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);

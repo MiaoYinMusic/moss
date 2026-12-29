@@ -4,7 +4,8 @@ use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use moss_project_model::{
-    Automated, Bpm, ClipId, EditError, Editor, TICKS_PER_QUARTER, TrackKind, UndoScope, gain_of,
+    Automated, Bpm, ChangeId, ClipId, EditError, Editor, TICKS_PER_QUARTER, TrackKind, UndoScope,
+    gain_of,
 };
 
 use super::free_folder;
@@ -207,6 +208,39 @@ fn a_fader_in_a_hand_stays_there_whatever_happens_around_it() {
     rig.release(volume).unwrap();
     rig.hold(volume, 0.0);
     assert!(rig.core.mix.held.is_empty() && rig.value_of(volume).is_none());
+}
+
+/// Cmd-W and Cmd-Q do not wait until the button comes up.
+#[test]
+fn a_song_that_is_left_keeps_what_is_in_a_hand() {
+    let close = |rig: &mut Rig| rig.open();
+    let open_another = |rig: &mut Rig| {
+        rig.new_alternative("Slow").unwrap();
+        rig.open_alternative(ChangeId::MAIN).unwrap();
+    };
+    for leave in [close as fn(&mut Rig), open_another] {
+        let mut rig = Rig::new("Anna");
+        let [voice, room, keys] = ["Voice", "Room", "Keys"].map(|name| {
+            let track = rig.edit(|e| e.add_track(TrackKind::Audio, name, None));
+            Automated::Volume(track.unwrap())
+        });
+        let pair = [voice, room];
+        let tracks = pair.map(|of| rig.project().track_of(of).unwrap());
+        rig.edit(|e| e.add_group("Pair", 1, &tracks)).unwrap();
+        // This one goes back to its curve as soon as nobody holds it.
+        rig.edit(|e| e.add_points(keys, &[(0, -6.0)])).unwrap();
+        rig.hold(voice, -12.0);
+        rig.hold(keys, -20.0);
+        let heard = pair.map(|of| rig.value_of(of));
+        assert_eq!(heard, [Some(-12.0); 2]);
+
+        leave(&mut rig);
+        assert_eq!(pair.map(|of| rig.project().fixed_value(of)), heard);
+        assert_eq!(rig.value_of(keys), Some(-6.0));
+        let steps = rig.history();
+        let steps = steps.iter().filter(|step| step.label == "Change Volume");
+        assert_eq!(steps.count(), 1);
+    }
 }
 
 #[test]

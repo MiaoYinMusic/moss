@@ -254,12 +254,16 @@ impl Automation {
 
     /// Writes everything, because the song closes. If the disk has no room, all rides go on.
     pub fn close(&mut self, core: &mut Core) -> Result<(), SessionError> {
-        let finished = self.rides.iter().filter_map(|(of, ride)| {
-            let pass = ride.pass.clone()?;
-            let last = pass.last();
-            Some((*of, pass, End::At(last)))
-        });
-        match commit(core, finished.collect(), Vec::new(), None) {
+        let (mut finished, mut held) = (Vec::new(), Vec::new());
+        for (of, ride) in &self.rides {
+            if let Some(pass) = &ride.pass {
+                finished.push((*of, pass.clone(), End::At(pass.last())));
+            } else if let Some(value) = core.mix.held.get(of) {
+                // The button is still down, and nobody will hear that it comes up.
+                held.push((*of, *value));
+            }
+        }
+        match commit(core, finished, held, None) {
             Err(error @ EditError::Disk(_)) => return Err(error.into()),
             // Another try would not help, as with a knob that only somebody else can write.
             Err(error) => core.notice(SessionError::from(error).to_string()),
