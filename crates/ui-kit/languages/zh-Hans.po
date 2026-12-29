@@ -6419,6 +6419,9 @@ msgstr "最新的插件设置文件和相关更改可能来不及传到服务器
 msgid "The length of a division"
 msgstr "一个等份的长度"
 
+msgid "The list of favorite plug-ins is damaged. Move {path} aside to start a new list."
+msgstr "插件的个人收藏列表已损坏。将 {path} 移到别处，就会开始一个新的列表。"
+
 msgid "The list of favorites is damaged. Move {path} aside to start a new list."
 msgstr "个人收藏列表已损坏。将 {path} 移到别处，就会开始一个新的列表。"
 
