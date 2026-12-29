@@ -137,9 +137,8 @@ impl SharedPlayback {
             }
             return;
         }
-        self.is_following = true;
+        (self.is_following, self.is_undecided) = (true, true);
         let Some(client) = client else { return };
-        self.is_undecided = true;
         if let Some(others) = others {
             self.decide(core, client, others);
         }
