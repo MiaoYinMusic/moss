@@ -344,7 +344,6 @@ impl SharedPlayback {
             // An earlier echo may still be on its way when I press Stop.
             return;
         }
-        self.pending = None;
         if self.is_following && !core.transport.recording {
             self.obey(core, client.server_time_us(), old);
         }
@@ -353,6 +352,8 @@ impl SharedPlayback {
     /// `old` is the command that was followed until now.
     fn obey(&mut self, core: &mut Core, now: i64, old: Option<Command>) {
         let Some(command) = self.command else { return };
+        // It is the answer to what I have sent, or comes instead of it.
+        self.pending = None;
         (self.needs_anchor, self.is_undecided) = (false, false);
         self.playing_tempo = Some(core.editor.project().tempo().clone());
         (self.is_in_step, self.wrong_since) = (true, None);
