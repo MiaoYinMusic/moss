@@ -229,8 +229,8 @@ impl PluginLibrary {
         if self.listing.is_none() {
             self.registry_revision = Some(registry::revision());
             let list = self.list_units.clone();
-            let name = "Moss Audio Units".to_owned();
-            self.listing = Some(thread::Builder::new().name(name).spawn(move || list())?);
+            let thread = thread::Builder::new().name("Moss Audio Units".into());
+            self.listing = Some(thread.spawn(move || list())?);
         }
         Ok(())
     }
