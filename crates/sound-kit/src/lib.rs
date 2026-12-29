@@ -50,6 +50,42 @@ pub enum Unit {
     Degrees,
     Semitones,
     Beats,
+    /// 960 in a quarter note.
+    Ticks,
+    /// A key of the keyboard, 60 is C3.
+    Key,
+}
+
+/// The names of the keys in an octave, as the piano roll shows them.
+const KEYS: [&str; 12] = [
+    "C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B",
+];
+
+/// Reads “G2”, “f#3” or “Bb-1”, already in small letters.
+fn key_of(text: &str) -> Option<f64> {
+    let mut rest = text.chars();
+    let step = match rest.next()? {
+        'c' => 0,
+        'd' => 2,
+        'e' => 4,
+        'f' => 5,
+        'g' => 7,
+        'a' => 9,
+        'b' => 11,
+        _ => return None,
+    };
+    let sign = match rest.clone().next()? {
+        '#' | '♯' => 1,
+        'b' | '♭' => -1,
+        _ => 0,
+    };
+    if sign != 0 {
+        rest.next();
+    }
+    let octave: i32 = rest.as_str().trim().parse().ok()?;
+    Some(f64::from(
+        octave.checked_add(2)?.checked_mul(12)? + step + sign,
+    ))
 }
 
 pub const fn range(
@@ -199,6 +235,11 @@ impl Parameter {
         match self.kind {
             Kind::Switch => if v == 0. { "Off" } else { "On" }.into(),
             Kind::Choice(items) => items[v as usize].into(),
+            Kind::Range { unit: Key, .. } => {
+                let key = v.round() as i32;
+                let name = KEYS[key.rem_euclid(12) as usize];
+                format!("{name}{}", key.div_euclid(12) - 2).replace('-', "−")
+            }
             Kind::Range { unit, .. } => {
                 let (number, suffix, precision) = match unit {
                     Hertz if v >= 1000. => (v / 1000., " kHz", 3),
@@ -212,6 +253,8 @@ impl Parameter {
                     Degrees => (v, "°", 1),
                     Semitones => (v, " st", 2),
                     Beats => (v, " beats", 3),
+                    Ticks => (v, " ticks", 1),
+                    Key => (v, "", 0),
                 };
                 let s = format!("{number:.precision$}");
                 let s = s.trim_end_matches('0').trim_end_matches('.');
@@ -249,6 +292,11 @@ impl Parameter {
                 }
             }
             Kind::Range { unit, .. } => {
+                if unit == Key
+                    && let Some(key) = key_of(value)
+                {
+                    return Some(key);
+                }
                 let suffix = match unit {
                     Hertz => {
                         value = value.strip_suffix("hz").unwrap_or(value).trim_end();
@@ -274,6 +322,8 @@ impl Parameter {
                     Degrees => "°",
                     Semitones => "st",
                     Beats => "beats",
+                    Ticks => "ticks",
+                    Key => "",
                 };
                 value = value.strip_suffix(suffix).unwrap_or(value);
             }

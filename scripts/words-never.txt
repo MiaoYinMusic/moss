@@ -116,6 +116,7 @@ crates/sound-kit/src/lib.rs " dB"
 crates/sound-kit/src/lib.rs " kHz"
 crates/sound-kit/src/lib.rs " ms"
 crates/sound-kit/src/lib.rs " st"
+crates/sound-kit/src/lib.rs " ticks"
 
 # Ids, and what a search for a format finds.
 crates/app/src/effect_panel/waveform.rs "sampler-Slice"

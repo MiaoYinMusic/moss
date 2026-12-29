@@ -181,6 +181,8 @@ pub(crate) fn info(p: &Parameter) -> Value {
                 Unit::Degrees => "°",
                 Unit::Semitones => "st",
                 Unit::Beats => "beats",
+                Unit::Ticks => "ticks, 960 in a quarter note",
+                Unit::Key => "key, 60 is C3",
             };
             json!({"range":[min,max],"unit":unit})
         }
