@@ -675,6 +675,59 @@ fn a_drag_to_a_track_that_is_deleted_moves_nothing(cx: &mut TestAppContext) {
     r.frames();
     assert_eq!(r.clip(DRUMS), before);
     assert_eq!(r.told(), None);
+    // Of a region that goes with its track, nobody has chosen another track.
+    let to = r.at(BAR + BAR / 8, 1);
+    r.drag_moves(from, to, Modifiers::default());
+    ben_edits(&mut r, |e| e.delete_tracks(&[before.0]).unwrap());
+    assert!(r.timeline(|t| t.gesture.is_none() && t.preview.is_empty()));
+    assert_eq!(r.told(), None);
+}
+
+/// What else is selected can lie in a closed stack, which moves only in time.
+#[gpui::test]
+fn select_all_does_not_keep_a_region_on_its_track(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    stack(&mut r, 3, 3);
+    super::question::release(&mut r, "shift-cmd-g");
+    let arrow = r.header(3, 15., 39.);
+    r.click(arrow);
+    let (from, to) = (r.at(BAR / 8, 1), r.at(BAR / 8, 2));
+    r.drag_moves(from, to, Modifiers::default());
+    r.press("cmd-a", false);
+    let is_hidden = |w: &crate::project_window::workspace::Workspace, id: &ClipId| {
+        let track = w.project().clip(*id).unwrap().track;
+        w.session().visible_parent(track, false) != track
+    };
+    let ids = r.selected();
+    let hidden = (r.document).read_with(r.cx, |w, _| ids.iter().any(|id| is_hidden(w, id)));
+    assert!(hidden, "nothing of the closed stack is selected");
+    r.cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+    r.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    r.frames();
+    assert_eq!(r.clip(DRUMS).0, r.project(|p| p.tracks_in_order()[2].id));
+}
+
+/// Nobody has moved the mouse or let go of the key when the drag is worked out again.
+#[gpui::test]
+fn a_copy_stays_a_copy_when_the_rows_change(cx: &mut TestAppContext) {
+    let option = Modifiers {
+        alt: true,
+        ..Default::default()
+    };
+    let mut r = Rig::new(cx);
+    let before = places(&mut r);
+    let (from, to) = (r.at(BAR / 8, 1), r.at(BAR / 8, 2));
+    r.drag_moves(from, to, option);
+    ben_edits(&mut r, |e| {
+        let new = e.add_track(moss_project_model::TrackKind::Audio, "Ben", None);
+        let first = e.project().tracks_in_order()[0].id;
+        e.move_tracks(&[new.unwrap()], Some(first)).unwrap();
+    });
+    r.cx.simulate_mouse_up(to, MouseButton::Left, option);
+    r.frames();
+    let after = places(&mut r);
+    assert_eq!(after.len(), before.len() + 1);
+    assert!(before.iter().all(|(id, place)| after[id] == *place));
 }
 
 /// The lanes of its takes go with a track, and what lies below comes up by more than a row.
