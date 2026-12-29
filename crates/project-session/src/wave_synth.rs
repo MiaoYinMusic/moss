@@ -9,7 +9,7 @@ pub use moss_instruments::wave::{Part, SOURCES, TARGETS, pair, unpair};
 // What the window draws comes from the code that sounds.
 pub use moss_instruments::wave::{
     CATEGORIES, Passing, Points, Response, Stage, View, Wave, cycle, envelope_level, filtered,
-    lfo_value, noise, table_sketch, unison,
+    level_gain, lfo_value, noise, table_sketch, unison,
 };
 use moss_project_model::{Automated, Device, EditError, Editor, Project, Slot, SlotId};
 

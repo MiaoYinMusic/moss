@@ -2,7 +2,7 @@
 
 use super::stage::{Shape, curve};
 use super::*;
-use moss_project_session::wave_synth::{CATEGORIES, noise, unison};
+use moss_project_session::wave_synth::{CATEGORIES, level_gain, noise, unison};
 
 impl Panel {
     pub(super) fn oscillator(&self, body: Div, osc: usize, cx: &Context<Self>) -> Div {
@@ -185,7 +185,7 @@ impl Live {
 
     /// Two cycles, as high as they are loud.
     pub(super) fn sub_line(&self, b: Rect) -> Vec<Pos> {
-        let loud = 0.44 * self.heard(4163) as f32 * 0.01;
+        let loud = 0.44 * level_gain(self.heard(4163)) as f32;
         let twice = [self.sub(), self.sub()].concat();
         self.across(&twice, b, 4., |y| 0.5 - loud * y)
     }
@@ -206,7 +206,7 @@ impl Live {
     }
 
     pub(super) fn noise_line(&self, b: Rect) -> Vec<Pos> {
-        let loud = 0.44 * self.heard(4172) as f32 * 0.01;
+        let loud = 0.44 * level_gain(self.heard(4172)) as f32;
         // One for each point of the picture.
         let noise = noise(self.set(4171) as usize, f32::from(b.size.width) as usize);
         self.across(&noise, b, 4., |y| 0.5 - loud * y.clamp(-1., 1.))

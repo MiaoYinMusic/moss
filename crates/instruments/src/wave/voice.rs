@@ -389,10 +389,15 @@ fn loudness(values: &Values, sound: &Sound, velocity: f64) -> f32 {
     ((1. - (1. - velocity) * values.of(4005) * 0.01) * level) as f32
 }
 
-/// Level is a square law, and nothing while the switch is off.
+/// How loud a Level in percent makes a sound: a square law, and 1 at 100 %.
+pub fn level_gain(level: f64) -> f64 {
+    let level = level * 0.01;
+    level * level
+}
+
+/// Nothing while the switch is off.
 fn level(values: &Values, switch: u16, level: u16) -> f32 {
-    let level = values.of(level) * 0.01;
-    (values.of(switch) * level * level) as f32
+    (values.of(switch) * level_gain(values.of(level))) as f32
 }
 
 /// How much of an oscillator goes to the left and to the right.

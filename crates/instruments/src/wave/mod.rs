@@ -26,7 +26,7 @@ pub use parameters::{Part, SOURCES, TARGETS, pair, pair_parameters, unpair};
 pub use picture::{Wave, cycle, filtered, noise, table_picture, table_sketch};
 pub use shown::{Passing, Stage, View};
 pub use tables::CATEGORIES;
-pub use voice::unison;
+pub use voice::{level_gain, unison};
 
 use crate::{Controls, db, plain};
 use effects::Effects;

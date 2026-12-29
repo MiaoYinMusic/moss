@@ -7,7 +7,7 @@ use crate::piano_roll::key_name;
 use crate::widgets::editor_paint::rect;
 use gpui::{Background, Path, PathBuilder};
 use moss_project_session::wave_synth::{
-    Modulation, Response, TARGETS, View, Wave, cycle, filtered,
+    Modulation, Response, TARGETS, View, Wave, cycle, filtered, level_gain,
 };
 use std::collections::{HashMap, VecDeque};
 
@@ -189,7 +189,7 @@ impl Live {
                 let at = i as f64 * speed;
                 let (from, part) = (at as usize, at.fract() as f32);
                 let [a, b] = [from, from + 1].map(|i| cycle[i % POINTS]);
-                *sum += (a + (b - a) * part) * (level * 0.01) as f32;
+                *sum += (a + (b - a) * part) * level_gain(level) as f32;
             }
         };
         for osc in 0..2 {
