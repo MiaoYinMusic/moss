@@ -6,7 +6,10 @@ use moss_project_session::wave_synth;
 use std::time::Duration;
 
 /// All that the window has said since.
-fn events(layer: &Entity<Panels>, cx: &mut VisualTestContext) -> Rc<RefCell<Vec<PanelEvent>>> {
+pub(super) fn events(
+    layer: &Entity<Panels>,
+    cx: &mut VisualTestContext,
+) -> Rc<RefCell<Vec<PanelEvent>>> {
     let events = Rc::<RefCell<Vec<PanelEvent>>>::default();
     let all = events.clone();
     layer.update(cx, |_, cx| {
@@ -18,22 +21,22 @@ fn events(layer: &Entity<Panels>, cx: &mut VisualTestContext) -> Rc<RefCell<Vec<
     events
 }
 
-fn middle(cx: &mut VisualTestContext, id: &str) -> Pos {
+pub(super) fn middle(cx: &mut VisualTestContext, id: &str) -> Pos {
     find(cx, id)
         .unwrap_or_else(|| panic!("missing {id}"))
         .center()
 }
 
-fn lift(cx: &mut VisualTestContext, id: &str) {
+pub(super) fn lift(cx: &mut VisualTestContext, id: &str) {
     let grip = middle(cx, id);
     cx.simulate_mouse_down(grip, MouseButton::Left, Modifiers::none());
 }
 
-fn to(cx: &mut VisualTestContext, at: Pos) {
+pub(super) fn to(cx: &mut VisualTestContext, at: Pos) {
     cx.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
 }
 
-fn drop_at(cx: &mut VisualTestContext, at: Pos) {
+pub(super) fn drop_at(cx: &mut VisualTestContext, at: Pos) {
     cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
 }
 

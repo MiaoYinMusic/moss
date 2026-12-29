@@ -10,7 +10,7 @@ const NAMES: u16 = 1;
 impl Panel {
     /// Below the Stage, or small beside it.
     pub(super) fn macros(&self, body: Div, cx: &Context<Self>) -> Div {
-        let is_large = !self.wave.is_part();
+        let is_large = !self.wave.has_small_stage();
         let frame = if is_large { MACROS } else { SMALL_MACROS };
         let width = frame.2 / 4.;
         let lines = (1..4).map(|n| {

@@ -524,6 +524,72 @@ fn a_pair_that_exists_is_not_made_twice(cx: &mut TestAppContext) {
     assert_eq!(all(&mut r), before);
 }
 
+#[gpui::test]
+fn an_effect_moves_and_one_step_takes_it_back(cx: &mut TestAppContext) {
+    if !has_wave_synth(
+        "wave_synth::an_effect_moves_and_one_step_takes_it_back",
+        &["en"],
+    ) {
+        return;
+    }
+    let (mut r, slot) = opened(cx);
+    let order = |r: &mut Rig| r.project(|p| wave_synth::effects_inside(p, slot).join(" "));
+    let first = "Drive Chorus Phaser EQ Compressor Delay Reverb";
+    r.click_and_draw("wave-Effects");
+    let [reverb, drive] = ["wave-effect-6400", "wave-effect-6000"].map(|it| r.center(it));
+    r.cx.simulate_mouse_down(reverb, MouseButton::Left, Modifiers::none());
+    pull(&mut r, reverb, drive);
+    assert_eq!(order(&mut r), first);
+    r.cx.simulate_mouse_up(drive, MouseButton::Left, Modifiers::none());
+    r.tick();
+    let moved = "Reverb Drive Chorus Phaser EQ Compressor Delay";
+    assert_eq!(order(&mut r), moved);
+    assert!(r.center("wave-effect-6400").x < r.center("wave-effect-6000").x);
+    r.press("cmd-z", false);
+    r.tick();
+    assert_eq!(order(&mut r), first);
+}
+
+#[gpui::test]
+fn keys_move_it_as_well(cx: &mut TestAppContext) {
+    if !has_wave_synth("wave_synth::keys_move_it_as_well", &["en"]) {
+        return;
+    }
+    let (mut r, slot) = opened(cx);
+    let order = |r: &mut Rig| r.project(|p| wave_synth::effects_inside(p, slot).join(" "));
+    let press = |r: &mut Rig, keys: &[&'static str]| {
+        for key in keys {
+            r.press(key, false);
+            r.tick();
+        }
+    };
+    // As the tabs in other windows, and then from Drive to the Chorus.
+    press(&mut r, &["ctrl-tab", "right"]);
+    assert!(r.is_shown("knob-6102"));
+    press(&mut r, &["alt-right", "alt-right"]);
+    assert_eq!(
+        order(&mut r),
+        "Drive Phaser EQ Chorus Compressor Delay Reverb"
+    );
+    // It stays open, and at the ends nothing happens.
+    assert!(r.is_shown("knob-6102"));
+    press(&mut r, &["left", "left", "left", "left", "alt-left"]);
+    assert!(r.is_shown("knob-6003"));
+    assert_eq!(
+        order(&mut r),
+        "Drive Phaser EQ Chorus Compressor Delay Reverb"
+    );
+    press(&mut r, &["cmd-z", "cmd-z"]);
+    assert_eq!(
+        order(&mut r),
+        "Drive Chorus Phaser EQ Compressor Delay Reverb"
+    );
+    // After a press somewhere else, the arrows are for the regions again.
+    r.cx.simulate_click(point(px(300.), px(880.)), Modifiers::none());
+    press(&mut r, &["right"]);
+    assert!(r.is_shown("knob-6003"));
+}
+
 #[test]
 fn one_note_at_a_time_is_no_channel() {
     if !has_wave_synth("wave_synth::one_note_at_a_time_is_no_channel", &["zh-Hans"]) {

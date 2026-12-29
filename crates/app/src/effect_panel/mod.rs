@@ -166,6 +166,12 @@ pub enum PanelEvent {
         old: (usize, usize),
         new: (usize, usize),
     },
+    /// Puts an effect inside a Wave Synth at this place among all.
+    MoveEffect {
+        slot: u128,
+        effect: &'static str,
+        place: usize,
+    },
     /// What a hand was turning is gone.
     LetGo {
         slot: u128,
@@ -369,7 +375,9 @@ impl Panels {
         let Some(rings) = panel.read(cx).rings.clone() else {
             return false;
         };
-        if rings.update(cx, |rings, cx| rings.put_back(cx)) {
+        let was_held = rings.update(cx, |rings, cx| rings.put_back(cx))
+            || panel.update(cx, |p, cx| p.put_effect_back(cx));
+        if was_held {
             return true;
         }
         if !panel.update(cx, |p, cx| p.close_part(cx)) {
@@ -655,6 +663,7 @@ struct Panel {
     /// How far each source moves each knob.
     amounts: Option<Entity<Parameters>>,
     matrix: wave::Matrix,
+    moved: Option<wave::Moved>,
     menu: Option<wave::WaveMenu>,
     /// Why the last press did nothing.
     refused: Option<&'static str>,
@@ -759,6 +768,7 @@ impl Panel {
             rings,
             amounts,
             matrix: wave::Matrix::default(),
+            moved: None,
             menu: None,
             refused: None,
         };

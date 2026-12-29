@@ -317,7 +317,7 @@ pub(super) fn find(all: &[Modulation], source: usize, target: usize) -> Option<M
 }
 
 /// Six dots, as on everything that one can carry somewhere else.
-fn dots(color: Hsla) -> Div {
+pub(super) fn dots(color: Hsla) -> Div {
     let dots = canvas(
         |_, _, _| (),
         move |b: Rect, (), w, _| {

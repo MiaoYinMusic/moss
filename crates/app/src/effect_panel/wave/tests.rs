@@ -8,6 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+mod effects;
 mod modulation;
 mod rings;
 
@@ -142,8 +143,17 @@ fn every_knob_is_on_some_page(cx: &mut TestAppContext) {
         });
         for page in PAGES {
             open(cx, page);
-            for (id, _) in knobs(cx) {
-                missing.remove(&id);
+            let tiles: Vec<_> = match page {
+                "Effects" => (6000..6700).step_by(100).collect(),
+                _ => vec![0],
+            };
+            for tile in tiles {
+                if tile != 0 {
+                    click(cx, format!("wave-effect-{tile}"));
+                }
+                for (id, _) in knobs(cx) {
+                    missing.remove(&id);
+                }
             }
             for on in (4410..4800).filter(|id| id % 100 >= 10) {
                 if find(cx, format!("point-{on}")).is_some() {
@@ -155,8 +165,8 @@ fn every_knob_is_on_some_page(cx: &mut TestAppContext) {
             }
         }
     }
-    // What is on the page Effects.
-    missing.retain(|id| *id < 6000);
+    // An effect has its place by its tile.
+    missing.retain(|id| Instrument::WaveSynth.parameter(*id).unwrap().name != "Place");
     assert_eq!(missing, BTreeSet::new());
 }
 

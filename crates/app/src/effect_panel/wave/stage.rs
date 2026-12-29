@@ -30,7 +30,7 @@ struct Kept {
 
 pub(in crate::effect_panel) struct Live {
     /// As set, or as a curve of the song has it.
-    values: BTreeMap<u16, f64>,
+    pub(super) values: BTreeMap<u16, f64>,
     pub(super) open: Open,
     pub(super) modulations: Vec<Modulation>,
     /// What a note does now. `None` while nothing sounds.
@@ -272,7 +272,7 @@ impl Live {
         self.kept.insert(picture, kept);
     }
 
-    fn paint(&mut self, picture: Picture, b: Rect, w: &mut Window, _: &mut App) {
+    fn paint(&mut self, picture: Picture, b: Rect, w: &mut Window, cx: &mut App) {
         match picture {
             Picture::Stage => {
                 let of = vec![self.moment.into()];
@@ -285,6 +285,16 @@ impl Live {
             Picture::Keys => self.keys(b, w),
             Picture::Tile(part @ (0 | 1)) => self.table(picture, part, b, w),
             Picture::Filter | Picture::Tile(3) => self.filter(picture, b, w),
+            Picture::Tile(4) => {
+                if let Some(effect) = self.last_effect() {
+                    self.effect(picture, effect, b, w, cx);
+                }
+            }
+            Picture::EffectTile(place) => {
+                let effect = self.effect_at(place);
+                self.effect(picture, effect, b, w, cx);
+            }
+            Picture::Effect(effect) => self.effect(picture, effect, b, w, cx),
             Picture::Tile(_) => {
                 self.noise(picture, b, w);
                 self.sub_wave(picture, b, w);

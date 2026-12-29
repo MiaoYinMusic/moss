@@ -3,6 +3,7 @@
 
 #[cfg(all(feature = "offscreen", feature = "capture"))]
 mod bench;
+mod effects;
 mod envelope;
 mod filter;
 mod lfo;
@@ -25,6 +26,7 @@ use crate::widgets::icons::{Icon, icon};
 use crate::widgets::words::{self, Text};
 #[cfg(all(feature = "offscreen", feature = "capture"))]
 pub(crate) use bench::measure;
+pub(super) use effects::Moved;
 use gpui::{FontWeight, Stateful};
 pub(super) use matrix::Matrix;
 pub(super) use menus::{TABLES, WaveMenu};
@@ -100,6 +102,10 @@ enum Picture {
     /// Of an envelope or LFO, on its tile and beside a part.
     Source(usize),
     Large(usize),
+    /// Of the effect at this place.
+    EffectTile(usize),
+    /// Of the effect that is open.
+    Effect(usize),
 }
 
 /// What is open. An envelope or LFO is a place in [`SOURCES`].
@@ -125,6 +131,8 @@ pub(super) struct Open {
     filter: usize,
     /// The one that lies on the picture of an oscillator, beside its knobs.
     cover: Option<usize>,
+    /// The effect that is open on the page Effects.
+    effect: usize,
 }
 
 impl Default for Open {
@@ -133,6 +141,7 @@ impl Default for Open {
             page: Page::Sound,
             filter: 1,
             cover: None,
+            effect: 0,
         }
     }
 }
@@ -148,6 +157,11 @@ impl Open {
 
     fn is_part(self) -> bool {
         !matches!(self.page, Page::Sound | Page::Effects | Page::Matrix)
+    }
+
+    /// Whether the Stage and the macros are small, to leave room for the page.
+    fn has_small_stage(self) -> bool {
+        self.is_part() || self.page == Page::Effects
     }
 
     /// Whether the tiles of the envelopes and LFOs are on this page.
@@ -169,7 +183,11 @@ impl Open {
             Page::Sub => HALVES.to_vec(),
             Page::Filter => FILTER.to_vec(),
             Page::Voices | Page::Source(_) => vec![WHOLE],
-            Page::Effects | Page::Matrix => return Vec::new(),
+            Page::Effects => {
+                let tiles = (0..7).map(effects::tile);
+                return tiles.chain([SMALL_MACROS, effects::CARD]).collect();
+            }
+            Page::Matrix => return Vec::new(),
         };
         let around = self.is_part().then_some([SMALL_MACROS, LAST]);
         let modulators = (0..sources::TILES).map(|source| self.modulator(source));
@@ -197,7 +215,7 @@ impl Open {
             (Picture::Large(source), frame)
         });
         let own: Vec<_> = match self.page {
-            Page::Sound => (0..4).map(tiles).chain([(Picture::Stage, STAGE)]).collect(),
+            Page::Sound => (0..5).map(tiles).chain([(Picture::Stage, STAGE)]).collect(),
             Page::Osc(osc) => {
                 let table = self.table().map(|osc| (Picture::Table(osc), TABLE));
                 let unison = (Picture::Unison(osc), (944., 450., 96., 70.));
@@ -210,7 +228,12 @@ impl Open {
             Page::Voices => vec![stage, (Picture::Keys, (24., 252., 1016., 132.))],
             Page::Filter => vec![stage, (Picture::Filter, RESPONSE)],
             Page::Source(_) => vec![stage],
-            Page::Effects | Page::Matrix => return Vec::new(),
+            Page::Effects => {
+                let tiles = (0..7).map(|n| (Picture::EffectTile(n), effects::picture(n)));
+                let large = (Picture::Effect(self.effect), effects::PICTURE);
+                return tiles.chain([stage, large]).collect();
+            }
+            Page::Matrix => return Vec::new(),
         };
         own.into_iter().chain(sources).chain(large).collect()
     }
@@ -415,7 +438,7 @@ impl Panel {
 
     /// Whether the plain keys are for this page.
     pub(super) fn takes_keys(&self) -> bool {
-        self.wave.page == Page::Matrix
+        matches!(self.wave.page, Page::Effects | Page::Matrix)
     }
 
     /// What the keys do while the last press was in this window. Returns false if the key is for
@@ -436,6 +459,7 @@ impl Panel {
             return true;
         }
         match self.wave.page {
+            Page::Effects => self.effect_key(event, cx),
             Page::Matrix => self.matrix_key(event, w, cx),
             _ => false,
         }
@@ -444,7 +468,8 @@ impl Panel {
     /// The pictures show what the controls say.
     pub(super) fn follow(&self, cx: &mut Context<Self>) {
         if let Some(live) = &self.live {
-            let values = self.parameters.read(cx).values().clone();
+            let mut values = self.parameters.read(cx).values().clone();
+            self.with_moved(&mut values, cx);
             live.update(cx, |live, cx| {
                 live.follow(values, self.wave, &self.data.wave, cx)
             });
@@ -572,8 +597,7 @@ impl Panel {
         match self.wave.page {
             Page::Sound => self.sound(body, cx),
             Page::Matrix => self.matrix(body, cx),
-            // Part 7 fills it.
-            Page::Effects => body,
+            Page::Effects => self.effects(body, cx),
             page => {
                 let body = self.part(body, cx);
                 let params = self.parameters.read(cx);
@@ -688,7 +712,7 @@ impl Panel {
             (n!("Osc B"), Page::Osc(1), osc(1)),
             (n!("Sub + Noise"), Page::Sub, [sub, noise]),
             (n!("Filter"), Page::Filter, filter),
-            (n!("Effects"), Page::Effects, [String::new(), String::new()]),
+            (n!("Effects"), Page::Effects, self.effects_said(params)),
         ];
         body.children(
             tiles
