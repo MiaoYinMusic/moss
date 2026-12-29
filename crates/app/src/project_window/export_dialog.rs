@@ -1031,15 +1031,7 @@ fn the_export_window_orders_a_tempo(cx: &mut gpui::TestAppContext) {
             cx.simulate_click(at, gpui::Modifiers::default());
         }
         dialog.update(cx, |d, cx| d.start(Some(&folder), cx));
-        for () in support::attempts() {
-            document.update(cx, |w, cx| {
-                w.with_session(cx, |session| drop(session.tick()))
-            });
-            if cx.read(|cx| document.read(cx).session().bounce_jobs().count()) == 0 {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
+        super::bounce_dialog::tests::finish_jobs(&document, cx);
         let file = std::fs::read_dir(&folder).unwrap().next().unwrap().unwrap();
         let bytes = std::fs::read(file.path()).unwrap();
         // Behind the 12 bytes of the file and the 24 of its format.
@@ -1051,6 +1043,7 @@ fn the_export_window_orders_a_tempo(cx: &mut gpui::TestAppContext) {
 mod names {
     use super::*;
     use crate::presenters::support;
+    use crate::project_window::bounce_dialog::tests::finish_jobs;
     use gpui::{Modifiers, TestAppContext, VisualTestContext, size};
 
     /// The first three tracks of the example, two of them with the same name.
@@ -1109,10 +1102,27 @@ mod names {
             problem.unwrap_or_default()
         }
 
-        fn start(&mut self, folder: &Path) {
-            let start =
-                |dialog: &mut Dialog, cx: &mut Context<Dialog>| dialog.start(Some(folder), cx);
-            self.dialog.update(self.cx, start);
+        /// In the panel that the window has opened.
+        fn choose(&mut self, folder: &Path) {
+            let folder = folder.to_owned();
+            self.cx
+                .simulate_path_prompt_response(|_| Some(vec![folder]));
+            self.cx.run_until_parked();
+        }
+
+        fn export_to(&mut self, folder: &Path) {
+            self.click("audio-ok");
+            self.choose(folder);
+        }
+
+        fn rename(&mut self, old: &str, new: &str) {
+            let rename = |e: &mut moss_project_model::Editor| {
+                let strips = e.project().strips_in_order();
+                let track = strips.iter().find(|t| t.name == old).unwrap().id;
+                e.rename_track(track, new)
+            };
+            let edit = |w: &mut Workspace, cx: &mut Context<Workspace>| w.edit(cx, rename);
+            self.document.update(self.cx, edit).unwrap();
             self.cx.run_until_parked();
         }
 
@@ -1124,15 +1134,7 @@ mod names {
         /// The files that are there in the end.
         fn written(&mut self) -> Vec<String> {
             assert_eq!(self.jobs(), 1);
-            for () in support::attempts() {
-                self.document.update(self.cx, |w, cx| {
-                    w.with_session(cx, |session| drop(session.tick()))
-                });
-                if self.jobs() == 0 {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(2));
-            }
+            finish_jobs(&self.document, self.cx);
             let files = std::fs::read_dir(&self.folder).unwrap();
             let name = |file: std::io::Result<std::fs::DirEntry>| file.unwrap().file_name();
             let mut names: Vec<_> = files.map(|f| name(f).into_string().unwrap()).collect();
@@ -1156,7 +1158,7 @@ mod names {
         assert!(shown[0].ends_with(" Voice.wav"), "{shown:?}");
         assert!(stage.cx.debug_bounds("audio-names").is_some());
         let folder = stage.folder.clone();
-        stage.start(&folder);
+        stage.export_to(&folder);
         shown.sort();
         assert_eq!(stage.written(), shown);
     }
@@ -1171,7 +1173,7 @@ mod names {
             });
             stage.click("audio-ok");
             assert!(stage.problem().contains("your own text"));
-            assert!(!stage.cx.did_prompt_for_new_path());
+            assert!(!stage.cx.did_prompt_for_paths());
             assert_eq!(stage.jobs(), 0);
         }
     }
@@ -1181,24 +1183,16 @@ mod names {
         let mut stage = Stage::new(cx);
         let folder = stage.folder.clone();
         std::fs::write(folder.join("Voice.wav"), "old").unwrap();
-        stage.start(&folder);
+        stage.export_to(&folder);
         assert_eq!(stage.jobs(), 0);
         assert!(stage.problem().contains("were taken"));
         assert_eq!(stage.shown()[..2], ["Voice 2.wav", "Voice 3.wav"]);
         // Somebody renames a track, so the folder has to be chosen again.
-        let track = stage.cx.read(|cx| {
-            let project = stage.document.read(cx).project();
-            let strips = project.strips_in_order();
-            strips.iter().find(|t| t.name == "Voice").unwrap().id
-        });
-        stage.document.update(stage.cx, |w, cx| {
-            w.edit(cx, |e| e.rename_track(track, "Choir")).unwrap()
-        });
-        stage.cx.run_until_parked();
+        stage.rename("Voice", "Choir");
         assert_eq!(stage.shown()[..2], ["Choir.wav", "Voice.wav"]);
         assert_eq!(stage.problem(), "");
         assert!(stage.cx.read(|cx| stage.dialog.read(cx).folder.is_none()));
-        stage.start(&folder);
+        stage.export_to(&folder);
         assert_eq!(stage.jobs(), 0);
         let mut shown = stage.shown();
         assert_eq!(shown[..2], ["Choir.wav", "Voice 2.wav"]);
@@ -1215,7 +1209,7 @@ mod names {
         let mut stage = Stage::new(cx);
         let folder = stage.folder.clone();
         std::fs::write(folder.join("Voice.wav"), "old").unwrap();
-        stage.start(&folder);
+        stage.export_to(&folder);
         std::fs::remove_dir_all(&folder).unwrap();
         stage.click("audio-ok");
         assert!(stage.problem().contains("existing folder"));
@@ -1235,7 +1229,7 @@ mod names {
             stage.cx.simulate_resize(size(px(1120.0), px(height)));
             for has_problem in [false, true] {
                 if has_problem {
-                    stage.start(&folder);
+                    stage.export_to(&folder);
                     assert!(stage.problem().contains("were taken"));
                 } else {
                     stage.dialog.update(stage.cx, |d, cx| d.name_again(cx));
@@ -1253,35 +1247,37 @@ mod names {
 
     #[gpui::test]
     #[ignore = "a measurement"]
-    fn names_of_300_regions(cx: &mut TestAppContext) {
+    fn names_of_two_thousand_regions(cx: &mut TestAppContext) {
         let stage = Stage::new(cx);
-        let ids = stage.document.update(stage.cx, |w, cx| {
-            let track = w.project().clips().next().unwrap().track;
-            let add = |e: &mut moss_project_model::Editor| {
-                let end = e.project().end();
-                (0..300).try_for_each(|i| {
-                    let at = end + 1_000 * i;
-                    e.add_midi_clip(track, at, 1_000, "夜").map(drop)
-                })
+        let ids: Vec<_> = stage.document.update(stage.cx, |w, cx| {
+            let (first, end) = (w.project().clips().next(), w.project().end());
+            let track = first.unwrap().track;
+            let mut places = (0..2_000).map(|i| end + 1_000 * i);
+            w.edit(cx, |e| {
+                places.try_for_each(|at| e.add_midi_clip(track, at, 1_000, "夜").map(drop))
+            })
+            .unwrap();
+            w.project().clips_on(track).map(|c| c.id).collect()
+        });
+        let (source, template) = (BounceSource::Regions(ids), NameTemplate::default());
+        for what in ["no folder", "a folder", "the same export waits"] {
+            let measure = |session: &mut moss_project_session::Session| {
+                let options = ExportOptions::default();
+                if what == "the same export waits" {
+                    let source = source.clone();
+                    (session.export_named(source, &stage.folder, options, &template)).unwrap();
+                }
+                let place = (what != "no folder").then_some(&*stage.folder);
+                let start = std::time::Instant::now();
+                let names =
+                    session.export_names(&source, options.range, place, &template, options.format);
+                eprintln!(
+                    "{} names, {what}: {:?}",
+                    names.unwrap().len(),
+                    start.elapsed()
+                );
             };
-            w.edit(cx, add).unwrap();
-            w.project()
-                .clips_on(track)
-                .map(|c| c.id)
-                .collect::<Vec<_>>()
-        });
-        stage.cx.read(|cx| {
-            let session = stage.document.read(cx).session();
-            let source = BounceSource::Regions(ids);
-            let start = std::time::Instant::now();
-            let names = session.export_names(
-                &source,
-                BounceRange::Song,
-                Some(stage.folder.as_path()),
-                &NameTemplate::default(),
-                Format::Pcm24.into(),
-            );
-            eprintln!("{} names: {:?}", names.unwrap().len(), start.elapsed());
-        });
+            (stage.document).update(stage.cx, |w, cx| w.with_session(cx, measure));
+        }
     }
 }

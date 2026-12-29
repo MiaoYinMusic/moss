@@ -363,7 +363,7 @@ fn read(text: &str, proposed: Ticks, bars: &Bars, bpm: &TempoMap) -> Option<Tick
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
@@ -435,6 +435,20 @@ mod tests {
         cx.read(|cx| document.read(cx).session().bounce_jobs().count())
     }
 
+    /// Until all files are there.
+    pub fn finish_jobs(document: &Entity<Workspace>, cx: &mut VisualTestContext) {
+        for () in support::attempts() {
+            document.update(cx, |w, cx| {
+                w.with_session(cx, |session| drop(session.tick()))
+            });
+            if jobs(document, cx) == 0 {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        panic!("waited for too long: the files");
+    }
+
     #[gpui::test]
     fn the_bounce_window_orders_what_it_shows(cx: &mut TestAppContext) {
         let (parts, document, dialog, cx) = open(cx);
@@ -456,15 +470,7 @@ mod tests {
         let path = parts.folder().join("Song.wav");
         cx.simulate_new_path_selection(|_| Some(path.with_extension("")));
         cx.run_until_parked();
-        for () in support::attempts() {
-            document.update(cx, |w, cx| {
-                w.with_session(cx, |session| drop(session.tick()))
-            });
-            if jobs(&document, cx) == 0 {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
+        finish_jobs(&document, cx);
         // The rate and the bits of a sample.
         let file = std::fs::read(&path).unwrap();
         assert_eq!(file[24..28], 44_100_u32.to_le_bytes());
