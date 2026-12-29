@@ -1500,7 +1500,8 @@ impl Sharing {
         }
         self.room.after_recording = AfterRecording::StaysOut;
         match core.transport.playing {
-            true => self.enter_room(core, true),
+            // With the answer from above: asked again, the clock could say something else.
+            true => self.room.follow(core, client, room_plays, true),
             // Who has just pressed stop does not want to hear something else now.
             false => self.room.wait(core),
         }
