@@ -140,6 +140,7 @@ fn compare(samples: &[f32], a: usize, b: usize, half: usize, stride: usize) -> (
 #[cfg(test)]
 mod tests {
     use super::*;
+    use moss_project_model::SAMPLE_RATE;
     use std::f64::consts::TAU;
 
     fn sound(seconds: f64, f: impl Fn(f64) -> f64) -> Vec<f32> {
