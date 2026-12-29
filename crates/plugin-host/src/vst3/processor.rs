@@ -745,6 +745,24 @@ pub(crate) mod tests {
         assert!(fixture.plugin.script().seen_points.is_empty());
     }
 
+    /// A bypassed plug-in gets no blocks, and its window stays open.
+    #[test]
+    #[ignore = "fails until the repair"]
+    fn a_knob_of_the_window_reaches_an_idle_processor() {
+        let mut fixture = Fixture::new(&[MAIN_STEREO], &[MAIN_STEREO]);
+        let edits = &fixture.instance.handler.edits;
+        edits.record(1001, 0.25);
+        edits.send(&mut fixture.edits);
+        let before = ALLOCATIONS.get();
+        fixture.processor.flush_if_idle();
+        assert_eq!(ALLOCATIONS.get(), before);
+        assert_eq!(fixture.plugin.script().seen_points, [(1001, 0, 0.25)]);
+        assert!(!edits.waiting());
+        fixture.plugin.script().seen_points.clear();
+        fixture.processor.flush_if_idle();
+        assert!(fixture.plugin.script().seen_points.is_empty(), "only once");
+    }
+
     #[test]
     fn mapped_controls_share_edit_queues_without_allocating_or_losing_pedal_up() {
         let mut fixture = Fixture::new(&[], &[MAIN_STEREO]);
