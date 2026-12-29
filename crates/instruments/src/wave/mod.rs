@@ -539,6 +539,8 @@ impl AudioProcessor for Player {
         self.started = 0;
         self.sound.free = [0; 4];
         self.newest = nobody(&self.sound, &mut self.matrix);
+        // While its slot is off, no block comes that would tell a window that nothing sounds.
+        self.shared.shown.end();
     }
 
     fn reset(&mut self) {

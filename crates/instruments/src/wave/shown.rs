@@ -90,7 +90,8 @@ impl Shown {
         self.is_there.store(true, Release);
     }
 
-    /// Nobody has looked for a while, and the next one shall not see what is old.
+    /// The next one who looks shall not see what is old: nobody has looked for a while, or nothing
+    /// is written for some time.
     pub fn end(&self) {
         self.is_there.store(false, Relaxed);
     }
