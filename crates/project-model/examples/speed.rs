@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use moss_project_model::{
-    AllSongs, Bpm, ChangeId, ClipId, ClipTarget, Clock, Device, Editor, FileHash, NewNote,
+    AllSongs, Bpm, Change, ChangeId, ClipId, ClipTarget, Clock, Device, Editor, FileHash, NewNote,
     NewRecording, NoteId, Person, PersonId, Plugin, Project, TICKS_PER_QUARTER, TICKS_PER_WHOLE,
     TrackId, TrackKind, UndoScope,
 };
@@ -19,6 +19,7 @@ fn main() {
     measure_audio_files();
     measure_long_log(0);
     measure_long_log(10);
+    measure_received();
 }
 
 fn measure_audio_files() {
@@ -43,6 +44,52 @@ fn measure_audio_files() {
         "{:40} {time:>10.1?}",
         "list 500 audio files in 5,000 regions"
     );
+}
+
+/// The same number of changes, but somebody else has made all of them. While two people work,
+/// they come one by one, and in a song that is new here, the server sends 64 at once.
+fn measure_received() {
+    const CHANGES: usize = 100_000;
+    let [anna, ben] = [(7, "Anna"), (8, "Ben")].map(|(id, name)| Person {
+        id: PersonId::from_raw(id),
+        name: name.into(),
+        colour: None,
+    });
+    let mut maker = Editor::in_memory(ben);
+    let (tracks, _) = fill(&mut maker, 10);
+    for i in maker.history_len()..CHANGES {
+        let volume = (i % 5_000 + 1) as f64 / -100.0;
+        let done = maker.set_volume(tracks[i % tracks.len()], volume);
+        done.expect("a valid edit");
+    }
+    let changes = maker.take_outgoing();
+    for at_once in [1, 64] {
+        let count = changes.len();
+        println!("\n{count} changes of somebody else, {at_once} at once");
+        measure_arrival(&anna, &changes, at_once);
+    }
+}
+
+fn measure_arrival(anna: &Person, changes: &[Change], at_once: usize) {
+    let path = std::env::temp_dir().join(format!("moss-received-{}.moss", std::process::id()));
+    let mut editor = Editor::create(&path, anna.clone()).expect("a new folder");
+    let (done, time) = timed(|| {
+        let mut changes = (1..).zip(changes.iter().cloned()).peekable();
+        while changes.peek().is_some() {
+            editor.receive(changes.by_ref().take(at_once))?;
+        }
+        editor.settle_crossings()
+    });
+    done.expect("the disk has room");
+    println!("{:40} {time:>10.1?}", "receive all");
+    drop(editor);
+    let length = std::fs::metadata(path.join("changes.log")).expect("it is there");
+    println!("{:40} {:>10}", "bytes of the log", length.len());
+    let open = || Editor::open(&path, anna.clone()).expect("it was just made");
+    let mut times: Vec<_> = (0..15).map(|_| timed(open).1).collect();
+    times.sort_unstable();
+    println!("{:40} {:>10.1?} median", "open the folder", times[7]);
+    std::fs::remove_dir_all(path).expect("it was just made");
 }
 
 /// A shared song with 100 000 changes, half of them in Main and the others spread over so many

@@ -213,6 +213,12 @@ impl Session {
                     }
                 }
             }
+            // The song shows it already. What their authors should know comes in the next tick.
+            Err(EditError::Disk(error)) => self.core.notice(format!(
+                "Somebody else has edited the song at the same moment as you. Moss has put both \
+                 together, but could not save that yet: {error}. Check that the disk is connected \
+                 and has free space. The others get it after your next edit."
+            )),
             Err(error) => self.core.notice(format!(
                 "Somebody else has edited the song at the same moment as you, and Moss could \
                  not put both together: {error}. Check that the music is where it belongs."
