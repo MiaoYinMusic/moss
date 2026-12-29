@@ -124,7 +124,7 @@ Moss 的界面有英文和简体中文两种，默认跟随电脑：首选语言
 
 ## 报告问题
 
-选 **Moss → 报告问题…**，浏览器会打开一个新的 [issue](https://github.com/MiaoYinMusic/moss/issues)，Moss 和 macOS 的版本已经填好。不只是崩溃，用着不顺手的地方也可以写。
+选 **Moss → 报告问题…**，浏览器会打开一个新的 [issue](https://github.com/MiaoYinMusic/moss/issues)，Moss 和系统的版本已经填好。不只是崩溃，用着不顺手的地方也可以写。
 
 也可以让智能体在终端里提交。请写清楚发生了什么、本来应该怎样、怎么重现，并附上第一条命令的输出。
 

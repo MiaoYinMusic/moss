@@ -64,6 +64,7 @@ On Linux, use the keys in the Linux column: ⌘ becomes Ctrl, ⌃ becomes Ctrl+A
 | Dragging | Press ⌃ / ⌃⇧ after starting the drag | Press Ctrl / Ctrl+Shift after starting the drag | Snap to a division or a finer step / snap to a single displayed tick. Holding ⌃ before clicking opens a menu, and holding ⌃⌥ gives the Zoom tool |
 | Shortcut menus | Two-finger click, right-click or ⌃-click | Two-finger click, right-click or Ctrl-click | Open menus on track headers, regions, empty track space, the Piano Roll, channel strips and plug-in slots. Clicking an unselected item selects it first. Clicking a selected item keeps the full selection |
 | Open menus | ↑ / ↓, Return, Esc | Up / Down, Enter, Esc | Mark an item, choose it, close the menu. ← / → also move the mark in a list with several columns. Until the menu closes, key commands do not reach the project |
+| Menus of the window | Only on Linux. A Mac has them at the top of the screen | F10, then Left / Right, Up / Down, Enter, Esc | Open the first menu, go to another menu, mark a command, run it, close. F10 also closes them |
 
 ## Projects, windows and tracks
 
@@ -81,9 +82,9 @@ On Linux, use the keys in the Linux column: ⌘ becomes Ctrl, ⌃ becomes Ctrl+A
 | Window | ⌘, / ⌘Q | Ctrl+, / Ctrl+Q | Open Settings / quit. In Settings, ⌘W closes Settings. ⌘， also opens Settings |
 | Project Audio | F / ⌘F | F / Ctrl+F | Show or hide the file list / open it and select the search text. Search for words in the file name or the person’s name. Unused shows files with no regions or Sampler zones in any alternative |
 | Project Audio | ↑ / ↓, ← / → | Up / Down, Left / Right | Select a file, collapse or expand its uses and takes. Click a region to find it in the song. Selecting a region in the song also selects its file. While the list has the focus, keys such as Delete, ⌘Delete and ⌘R leave regions and tracks alone |
-| Project Audio | ⌥Space / click the large waveform | Ctrl+Alt+Space / click the large waveform | Play or stop the selected file / listen from that point. A take’s button starts at that take and plays through to the end of the file. Space still controls the song |
+| Project Audio | ⌥Space / click the large waveform | Not on Linux yet | Play or stop the selected file / listen from that point. A take’s button starts at that take and plays through to the end of the file. Space still controls the song |
 | Project Audio | ⌘Return in the list / Add at Playhead | Ctrl+Enter in the list / Add at Playhead | Place the file on the selected audio track. A recording begins behind its count-in, and dragging the left edge of the region uncovers it. One that came with a template begins with the count-in. If the file won’t fit or you selected another kind of track, Moss creates a track below it. ⌘Z undoes both steps |
-| Project Audio | Drag a file to the Tracks area / + | Same | Reuse the file at the snapped position on an audio track or on a new track at the bottom. As with files from the Finder, you can also drop it on a Sampler, an empty instrument track header or empty space below the headers / import an audio file. You can also drop files from the Finder on the list to import them at the playhead |
+| Project Audio | Drag a file to the Tracks area / + | Same / not on Linux yet | Reuse the file at the snapped position on an audio track or on a new track at the bottom. As with files from the Finder, you can also drop it on a Sampler, an empty instrument track header or empty space below the headers / import an audio file. You can also drop files from the Finder on the list to import them at the playhead |
 | Window | I / X / P or E | Same | Toggle the inspector / mixer / editor. P and E open the same pane. MIDI selections show the Piano Roll and audio selections show the Audio Editor |
 | Tracks | ⌥⌘N / ⌥⌘A / ⌥⌘S | Ctrl+Alt+N / Ctrl+Alt+Shift+A / Ctrl+Alt+S | Open New Track / create an audio track / create a software instrument track |
 | New Track | S / A / B | Same | Create a software instrument track / an audio track / a bus. A song without tracks shows the same cards in the Tracks area, and the keys work there too. While Musical Typing is open, its letters play notes |
@@ -271,6 +272,8 @@ If a recording is too quiet, turn up the region with the Gain tool, Gain in the 
 
 The waveform is as high as the region’s Gain makes it. A red line along its lower edge shows where the gain lifts the sound above full scale (0 dBFS).
 
+On Linux, Moss cannot read audio files yet. Audio regions are silent there, and Flex cannot analyze them.
+
 | Area | Key or gesture | Linux | Result |
 | --- | --- | --- | --- |
 | Audio | ⇧⌘I | Not on Linux yet | Import an audio file at the playhead |
@@ -330,9 +333,9 @@ The waveform is as high as the region’s Gain makes it. A red line along its lo
 | Mixer | Click a send slot / drag the adjacent knob | Same | Select or create a bus. Choose Post Pan, Post Fader or Pre Fader / set the level. ⌥-click the name to bypass or the knob to return to 0 dB |
 | Mixer | Click the output slot | Same | Route to Stereo Out, a bus or a new bus |
 | Channel strip | Instrument slot | Same | Find Synth, Drums and Sampler under Moss. Click Presets or the current preset name in the panel header to change sounds |
-| Sampler | Drag a file or audio region | Same | Drop on the panel, an empty instrument track header or empty space below the headers. Regions include track effects |
+| Sampler | Drag a file or audio region | Not on Linux yet | Drop on the panel, an empty instrument track header or empty space below the headers. Regions include track effects |
 | Sampler | Drag waveform handles or drag zone values vertically | Same | Trim, loop, crossfade, change pitch, velocity range or choke group |
-| Audio region | Right-click → Convert to New Sampler Track | Same | Choose Hits or Flex Markers. Moss mutes the original and creates a MIDI region on a new track to trigger slices at their original positions |
+| Audio region | Right-click → Convert to New Sampler Track | Not on Linux yet | Choose Hits or Flex Markers. Moss mutes the original and creates a MIDI region on a new track to trigger slices at their original positions |
 | Mixer | + / − beside a multi-output instrument slot | Same | Connect the next available output pair to a new bus / remove the last output bus |
 | Mixer | Side Chain | Same | Choose a track, bus or None in the Compressor or Gate header or in the slot menu of a VST3 or CLAP effect with a side chain input |
 | Mixer | Output slot → No Output | Same | Turn off direct output while keeping sends and side chains |

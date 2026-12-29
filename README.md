@@ -124,7 +124,7 @@ Click **Allow** only for a client you started. It can read and edit the project 
 
 ## Report a problem
 
-Choose **Moss → Report a Problem…** to open a new [issue](https://github.com/MiaoYinMusic/moss/issues) in your browser. Moss fills in the app and macOS versions. Report anything that feels wrong, including crashes.
+Choose **Moss → Report a Problem…** to open a new [issue](https://github.com/MiaoYinMusic/moss/issues) in your browser. Moss fills in its own version and that of your system. Report anything that feels wrong, including crashes.
 
 An agent can also file a report from Terminal. Include what happened, what you expected, how to reproduce it and the first command’s output.
 
