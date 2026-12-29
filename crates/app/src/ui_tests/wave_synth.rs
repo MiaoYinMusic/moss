@@ -131,6 +131,53 @@ fn one_gesture_is_one_step(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_shape_is_bent_in_one_step(cx: &mut TestAppContext) {
+    if !has_wave_synth("wave_synth::a_shape_is_bent_in_one_step", &["en"]) {
+        return;
+    }
+    let (mut r, slot) = opened(cx);
+    let knobs = |r: &mut Rig| r.project(|p| p.slot(slot).unwrap().knobs.clone());
+    let heard = |r: &mut Rig, id| {
+        let of = moss_project_model::Automated::Knob(slot, id);
+        let session = |w: &Workspace| (w.session().value_of(of).unwrap(), w.session().is_held(of));
+        r.document.read_with(r.cx, |w, _| session(w))
+    };
+    r.document.update(r.cx, |w, cx| {
+        let triangle = |e: &mut moss_project_model::Editor| e.turn_knobs(slot, &[(4400, Some(1.))]);
+        w.edit(cx, triangle).unwrap();
+    });
+    r.tick();
+    let before = knobs(&mut r);
+    r.click_and_draw("wave-LFO-1");
+    // A press belongs to the line that begins at its first corner.
+    let from = r.cx.debug_bounds("line-4410").unwrap().center();
+    let shift = Modifiers::shift();
+    r.cx.simulate_mouse_down(from, MouseButton::Left, shift);
+    for n in 1..=5 {
+        let to = from + point(px(0.), px(-10. * n as f32));
+        r.cx.simulate_mouse_move(to, MouseButton::Left, shift);
+        r.tick();
+    }
+    // It is heard at once, but not yet in the song.
+    assert_eq!(heard(&mut r, 4400), (6., true));
+    assert_eq!(knobs(&mut r), before);
+    let to = from + point(px(0.), px(-50.));
+    r.cx.simulate_mouse_up(to, MouseButton::Left, shift);
+    r.tick();
+    let points = r.project(|p| wave_synth::lfo_points(p, slot, 0));
+    let points: Vec<_> = (points.iter())
+        .map(|it| [it.time, it.level, it.curve.round()])
+        .collect();
+    assert_eq!(points, [[0., 0., 50.], [50., 100., 0.]]);
+    r.press("cmd-z", false);
+    r.tick();
+    assert_eq!(knobs(&mut r), before);
+    for (id, value) in [(4400, 1.), (4410, 0.), (4413, 0.)] {
+        assert_eq!(heard(&mut r, id), (value, false), "{id}");
+    }
+}
+
+#[gpui::test]
 fn escape_closes_the_part_and_then_the_window(cx: &mut TestAppContext) {
     if !has_wave_synth(
         "wave_synth::escape_closes_the_part_and_then_the_window",
