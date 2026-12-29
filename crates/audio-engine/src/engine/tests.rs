@@ -506,4 +506,12 @@ mod without_a_sink {
         drop(engine.poll());
         assert_eq!(engine.problem(), Some(no_output().as_str()));
     }
+
+    #[test]
+    fn an_input_beside_any_output_is_a_risk() {
+        let _host = test_host::install(&[MIC, SINK]);
+        let engine = start(None);
+        let input = engine.open_input(None).unwrap();
+        assert!(engine.feedback_risk(&input));
+    }
 }
