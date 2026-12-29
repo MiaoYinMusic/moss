@@ -160,8 +160,9 @@ impl<Function> Block<Function> {
 const KEY_UP: u64 = 11;
 const COMMAND: u64 = 1 << 20;
 
-/// AppKit does not tell a window that a key has come up while ⌘ is down. A note of Musical
-/// Typing would sound on, so the window gets that from here. To be called once.
+/// AppKit is said to keep it from a window that a key has come up while ⌘ is down, and only a real
+/// key can show it. A note of Musical Typing would sound on, so the window gets that from here.
+/// To be called once.
 pub fn hear_keys_that_come_up_under_command() {
     // SAFETY: +addLocalMonitorForEventsMatchingMask:handler: takes an NSEventMask and a block that
     // gets an NSEvent and returns one. AppKit keeps the monitor that it returns.
