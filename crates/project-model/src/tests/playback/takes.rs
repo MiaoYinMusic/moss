@@ -595,8 +595,9 @@ fn a_new_region_lies_on_top_at_any_tempo() {
             let start = 2 * BAR + 1_237 * start;
             let old = e.add_recording(track, two_bars(1), start, start, "");
             let old = e.project().clip(old.unwrap()).unwrap().start;
-            // Somebody has changed the tempo since it was recorded, at 120.
-            e.record_apart(track, &passes(2, &[(1.0, 6.0)]));
+            // Somebody has changed the tempo since five bars were recorded, at 120.
+            let end = 1.0 + 5.0 * (bpm / 120.0_f64).max(1.0);
+            e.record_apart(track, &passes(2, &[(1.0, end)]));
             let spans = e.project().audio_spans(track);
             let heard = spans.iter().find(|s| (s.start..s.end).contains(&(old + 9)));
             assert_eq!(heard.unwrap().file, hash(2), "{bpm} bpm, from {old}");

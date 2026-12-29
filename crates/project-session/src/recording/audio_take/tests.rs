@@ -645,6 +645,98 @@ fn a_faster_tempo_does_not_carry_a_punch_past_its_end() {
     }
 }
 
+/// Eight bars were sung at 120, and somebody else changes the tempo shortly before they land or
+/// shortly after it. An older region of three bars begins at `begins`. Returns what is heard, the
+/// older region, how many takes it has, and where the recording ends.
+fn sung_before_a_tempo_change(
+    is_landed: bool,
+    begins: Ticks,
+    repeats_until: Option<Ticks>,
+    change: fn(&mut Editor),
+    choose: impl Fn(&mut Facts),
+) -> (Vec<(Ticks, Ticks, bool)>, Clip, usize, Ticks) {
+    let (mut editor, track) = editor();
+    let old = add_old(&mut editor, track, begins, 3);
+    if let Some(until) = repeats_until {
+        let until = moss_project_model::Loop::Until(until);
+        editor.loop_clips(&[old], until).unwrap();
+    }
+    let mut take = written(track, 0, 8 * BAR_FRAMES);
+    choose(&mut take.facts);
+    if take.facts.cycle.is_some() {
+        take.frames *= 2;
+        let jump = Segment {
+            frame: 8 * BAR_FRAMES,
+            tick: 0.,
+            pass: 1,
+            ..take.facts.segments[0]
+        };
+        take.facts.segments.push(jump);
+    }
+    if !is_landed {
+        change(&mut editor);
+    }
+    let new = land(&mut editor, &take).unwrap();
+    if is_landed {
+        change(&mut editor);
+    }
+    let end = new.iter().map(|id| clip(&editor, *id).end()).max();
+    let old = clip(&editor, old);
+    let takes = editor.project().takes_of(&old);
+    let takes = takes.map_or(0, |folder| folder.takes.len());
+    (heard(&editor, track), old, takes, end.unwrap())
+}
+
+/// Nobody has sung over what follows, so it stays on top and gets no take, whichever comes first.
+/// The recording keeps its full length all the same.
+#[test]
+fn a_tempo_change_before_or_after_the_landing_sounds_the_same() {
+    use moss_project_model::OverlappingAudio;
+
+    let faster: fn(&mut Editor) = |e| e.set_bpm(Bpm::new(160.).unwrap()).unwrap();
+    let slower: fn(&mut Editor) = |e| e.set_bpm(Bpm::new(60.).unwrap()).unwrap();
+    let later: fn(&mut Editor) = |e| {
+        let tempo = moss_project_model::Automated::Tempo;
+        e.add_points(tempo, &[(4 * BAR, 160.)]).unwrap();
+    };
+    let changes = [
+        ("160", faster, 8 * BAR * 4 / 3),
+        ("60", slower, 4 * BAR),
+        ("160 from bar 5 on", later, 4 * BAR + 4 * BAR * 4 / 3),
+    ];
+    for (name, change, end) in changes {
+        for mode in OverlappingAudio::ALL {
+            for cycle in [None, Some((0, 8 * BAR))] {
+                let choose = |facts: &mut Facts| {
+                    facts.overlapping = mode;
+                    facts.cycle = cycle;
+                };
+                for until in [None, Some(20 * BAR)] {
+                    let what = format!("{name}, {mode:?}, {cycle:?}, {until:?}");
+                    let run = |is_landed| {
+                        sung_before_a_tempo_change(is_landed, 8 * BAR, until, change, choose)
+                    };
+                    let (heard, old, takes, length) = run(false);
+                    assert_eq!(heard, run(true).0, "{what}");
+                    assert_eq!(heard[0], (0, end.min(8 * BAR), true), "{what}");
+                    assert!(heard[1..].iter().all(|(.., is_new)| !is_new), "{what}");
+                    assert_eq!((old.start, old.muted, takes), (8 * BAR, false, 0), "{what}");
+                    assert!((length - end).abs() <= 1, "{what}: {length}");
+                }
+                // The last bar was sung over this one.
+                if mode == OverlappingAudio::TakeFolder && end > 8 * BAR {
+                    let takes = 2 + usize::from(cycle.is_some());
+                    for is_landed in [false, true] {
+                        let found =
+                            sung_before_a_tempo_change(is_landed, 7 * BAR, None, change, choose);
+                        assert_eq!(found.2, takes, "{name}, {cycle:?}, landed {is_landed}");
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_count_in_before_bar_one_is_kept_out_of_the_comp() {
     let (mut editor, track) = editor();

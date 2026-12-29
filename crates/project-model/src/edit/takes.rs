@@ -248,24 +248,46 @@ impl Editor {
                 ));
             }
             let end = end.min(MAX_TIME);
+            let reach = match complete_until {
+                None => editor.end_of_singing(new, tempo).min(end),
+                Some(_) => end,
+            };
             if overlapping == OverlappingAudio::NewRegion
                 || complete_until.is_some()
                     && editor.punch_has_no_host(track, (start, end), complete_until)
             {
                 let others = editor.project.clips_on(track).filter(|clip| !clip.muted);
-                let starts: BTreeSet<_> = others.map(|clip| clip.start).collect();
+                let starts = others.map(|clip| clip.start);
+                let starts: BTreeSet<_> = starts.filter(|start| *start < reach).collect();
                 let mut clips = Vec::new();
                 for clip in editor.add_apart(track, new, name, tempo)? {
                     clips.extend(editor.bring_to_front(clip, &starts)?);
                 }
                 return Ok(clips);
             }
-            let places = editor.places(track, new, (start, end), complete_until)?;
+            let places = editor.places(track, new, (start, end), reach, complete_until)?;
             if places.is_empty() {
                 return editor.add_apart(track, new, name, tempo);
             }
             editor.add_takes(&places, new)
         })
+    }
+
+    /// Where the passes ended by the clock that ran. If the song has become faster since, they
+    /// reach over what nobody sang over. That stays as it is and on top, as if the tempo had
+    /// changed a moment later. Only a punch has a right edge to end at instead.
+    fn end_of_singing(&self, new: &NewTakes, tempo: &crate::TempoMap) -> Ticks {
+        let song = self.project.tempo();
+        let ends = new.takes.iter().map(|take| {
+            let frames = song.frames_between(take.start, take.end);
+            let end = take.start + tempo.after_frames(take.start, frames).round() as Ticks;
+            // Less comes from rounding.
+            match end + TICKS_PER_SHOWN_TICK < take.end {
+                true => end,
+                false => take.end,
+            }
+        });
+        ends.max().unwrap_or(MAX_TIME)
     }
 
     /// Adds regions that have nothing to do with the others: a take folder for passes that
@@ -448,18 +470,19 @@ impl Editor {
             && end - clip.start < bar
     }
 
-    /// Which regions get a recording that goes from `start` to `end`: all that it overlaps,
-    /// but for one that has just begun when it stops. Together they cover all of it. A
+    /// Which regions get a recording that goes from `start` to `end`: all that it overlaps up to
+    /// `reach`, but for one that has just begun when it stops. Together they cover all of it. A
     /// region of something else that is in the way of a pass is muted.
     fn places(
         &mut self,
         track: TrackId,
         new: &NewTakes,
         (start, end): (Ticks, Ticks),
+        reach: Ticks,
         complete_until: Option<Ticks>,
     ) -> Result<Vec<Place>, EditError> {
         let is_under = |clip: &&Clip| {
-            let until = clip.repeats_until.max(clip.end()).min(end);
+            let until = clip.repeats_until.max(clip.end()).min(reach);
             // Less can be left by rounding, and nobody would see it.
             !clip.muted && until - clip.start.max(start) >= TICKS_PER_SHOWN_TICK
         };
@@ -471,7 +494,7 @@ impl Editor {
         let mut places: Vec<Place> = Vec::new();
         let mut hidden = Vec::new();
         for clip in under {
-            if self.has_just_begun(&clip, (start, end), complete_until) {
+            if self.has_just_begun(&clip, (start, reach), complete_until) {
                 continue;
             }
             let separate = !clip.can_hold_takes();
