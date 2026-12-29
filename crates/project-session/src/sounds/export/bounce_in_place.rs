@@ -424,6 +424,7 @@ impl Snapshot {
                     .collect::<Vec<_>>()
             };
             self.same_slots(now, id)
+                && (before.keys() == now.keys() || !now.can_hear_key(id))
                 && old.input == new.input
                 && (!mix
                     || (old.volume_db, old.pan, old.output) == (new.volume_db, new.pan, new.output)
