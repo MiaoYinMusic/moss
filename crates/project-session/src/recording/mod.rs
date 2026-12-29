@@ -121,8 +121,8 @@ pub(crate) struct Recording {
     input_is_fed: bool,
     /// Why there is none, as the user was told.
     input_problem: Option<String>,
-    /// Unplugged while it was needed. It is opened again when it comes back. Arming, monitoring
-    /// and recording never take another one for it. That is a choice for the settings.
+    /// Unplugged while it was needed. It is opened again when it comes back. Arming, monitoring,
+    /// recording and a test never take another one for it. That is a choice for the settings.
     lost: Option<Lost>,
     is_testing: bool,
     talking: Option<Talking>,
@@ -1427,8 +1427,10 @@ impl Recording {
         if self.input.as_ref().is_some_and(AudioInput::is_connected) {
             return Ok(());
         }
-        if self.lost.is_some() && (!core.mix.armed.is_empty() || self.has_monitors()) {
-            // The default input is another microphone by now, and nobody has chosen that.
+        // The default input is another microphone by now, and nobody has chosen that. Only a click
+        // on the microphone of a call takes it, while no track needs the input.
+        let is_for_call = core.mix.armed.is_empty() && !self.has_monitors() && !self.is_testing;
+        if self.lost.is_some() && !is_for_call {
             return match self.bring_back(core, find_input) {
                 true => Ok(()),
                 false => Err(SessionError::say(DISCONNECTED)),

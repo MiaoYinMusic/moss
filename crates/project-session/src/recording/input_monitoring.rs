@@ -481,6 +481,19 @@ mod tests {
         assert!(rig.recording.lost.is_none());
     }
 
+    /// What it shows must be what the next recording uses.
+    #[test]
+    fn an_input_test_opens_no_other_input_for_a_lost_one() {
+        let (mut rig, track, mut mic) = setup();
+        rig.arm_track(track, true);
+        mic.disconnect();
+        rig.tick();
+        rig.disarm_tracks();
+        let said = rig.test_input(true).unwrap_err().to_string();
+        assert_eq!(said, DISCONNECTED);
+        assert!(rig.recording.lost.is_some());
+    }
+
     /// Settings goes on showing Stop Test after the input has gone.
     #[test]
     fn the_end_of_an_input_test_opens_no_input() {
