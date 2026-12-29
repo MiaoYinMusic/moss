@@ -14,7 +14,7 @@ use crate::{
     EditError, NEWEST_FORMAT, NewControl, Outcome, UndoScope,
 };
 
-fn session(index: usize) -> u64 {
+pub(super) fn session(index: usize) -> u64 {
     (100 + index as u64) << 40
 }
 
@@ -36,12 +36,12 @@ fn labels(e: &Editor) -> Vec<String> {
 }
 
 /// One on which everybody can play.
-fn plain_track(e: &mut Editor) -> TrackId {
+pub(super) fn plain_track(e: &mut Editor) -> TrackId {
     e.add_track(TrackKind::Instrument, "", None).unwrap()
 }
 
 /// People with folders, so that they can have alternatives.
-fn band(scratch: &Scratch, size: usize) -> Band {
+pub(super) fn band(scratch: &Scratch, size: usize) -> Band {
     let create = |i| create(&scratch.0.join(format!("{i}.moss")), i);
     Band {
         editors: (0..size).map(create).collect(),
@@ -797,7 +797,7 @@ fn joined(scratch: &Scratch) -> (Band, ChangeId) {
 }
 
 /// Where regions begin and end.
-fn spans(e: &Editor, id: ChangeId) -> Vec<(Ticks, Ticks)> {
+pub(super) fn spans(e: &Editor, id: ChangeId) -> Vec<(Ticks, Ticks)> {
     let there = e.look_into(id).unwrap();
     let clips = there.project().clips();
     let mut spans: Vec<_> = clips.map(|clip| (clip.start, clip.end())).collect();
