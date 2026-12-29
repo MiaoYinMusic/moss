@@ -838,6 +838,37 @@ fn the_ring_goes_at_once_when_nobody_is_left_in_it(cx: &mut TestAppContext) {
     }
 }
 
+/// Somebody leaves, or the bar has no room for what changes.
+#[gpui::test]
+fn what_cannot_be_seen_asks_for_no_frames(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    share(&mut rig);
+    let rest = |rig: &mut Rig| {
+        for _ in 0..40 {
+            later(rig, 16);
+        }
+    };
+    invent(&mut rig, Me::Alone, &["Anna"], 1);
+    rest(&mut rig);
+    assert!(rig.is_shown("together-ring"));
+    invent(&mut rig, Me::Alone, &[], 0);
+    assert_eq!(later(&mut rig, 16), 0, "Anna is gone at once");
+
+    // Back a moment later, the ring comes from nothing, not from where it has not been seen.
+    invent(&mut rig, Me::Alone, &["Anna"], 1);
+    assert!(!rig.is_shown("together-ring"));
+    assert!(later(&mut rig, 16) > 0);
+    assert!(rig.is_shown("together-ring"));
+
+    (rig.cx).simulate_resize(size(px(700.), WINDOW.height));
+    rest(&mut rig);
+    for together in [0, 1] {
+        invent(&mut rig, Me::Alone, &["Anna"], together);
+        assert!(!rig.is_shown("together-faces"));
+        assert_eq!(later(&mut rig, 16), 0, "there are only the halves");
+    }
+}
+
 /// Only a choice slides. When people come, the window gets narrow or a half gets wider for
 /// another reason, the light is there with it.
 #[gpui::test]
