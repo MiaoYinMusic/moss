@@ -350,7 +350,8 @@ fn copy_and(from: &Path, to: &Path, then: Then) -> io::Result<()> {
 /// What is done with a copy before it gets its name.
 type Then = fn(&File) -> io::Result<()>;
 
-/// Copies those of these files that are there. Their names begin with their hash.
+/// Copies those of these files that are there. Their names begin with their hash. The disk gets
+/// all of them, and has them after the next flush of a log there.
 pub(crate) fn copy_named(
     from: &Path,
     to: &Path,
@@ -364,10 +365,10 @@ pub(crate) fn copy_named(
             .to_str()
             .and_then(|name| name.split('.').next()?.parse().ok());
         if hash.is_some_and(|hash| wanted.contains(&hash)) {
-            copy(&file.path(), &to.join(name))?;
+            copy_to_disk(&file.path(), &to.join(name))?;
         }
     }
-    Ok(())
+    if_possible(sync_folder(to))
 }
 
 /// Gives a folder another name. Windows refuses that while somebody has a file in it open.
