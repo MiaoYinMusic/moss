@@ -1024,3 +1024,17 @@ fn a_new_project_does_not_open_the_folder_around_it() {
     );
     fs::remove_dir_all(around).unwrap();
 }
+
+/// A program that is just being started has copies of all open files, until it runs.
+#[cfg(unix)]
+#[test]
+fn a_closed_project_can_be_opened_while_a_program_starts() {
+    let path = std::env::temp_dir().join(ulid::Ulid::generate().to_string());
+    let folder = ProjectFolder::create(&path, PersonId::generate()).unwrap();
+    let _copy = folder._lock.try_clone().unwrap();
+    drop(folder);
+    let again = ProjectFolder::open(&path, PersonId::generate());
+    let problem = again.map(drop).err().map(|error| error.to_string());
+    fs::remove_dir_all(path).unwrap();
+    assert_eq!(problem, None);
+}
