@@ -1,7 +1,7 @@
 //! An envelope: its curve, and the dot that runs along it.
 
 use super::sources::first_id;
-use super::stage::{below, curve, dot};
+use super::stage::{below, dot, straight};
 use super::*;
 use moss_project_session::wave_synth::{Passing, Stage, envelope_level};
 use widgets::envelope::Envelope;
@@ -45,10 +45,14 @@ impl Panel {
         let shape = shape(source, extent, |id| params.value(id));
         let ids = [first, first + 2, first + 3, first + 4];
         let handles = params.envelope_handles(shape, ids, Some(first + 1), source_color(source));
-        let knobs = (first..first + 5).map(|id| div().flex_1().h_full().child(field(params, id)));
+        let cell = |id| div().flex_1().min_w_0().h_full().child(field(params, id));
+        let knobs = (first..first + 5).map(cell);
         vec![
             area(12., 46., width, SOURCE_HEIGHT).children(handles),
-            area(12., 234., width, 90.).flex().children(knobs),
+            area(12., 234., width, 90.)
+                .flex()
+                .gap(px(6.))
+                .children(knobs),
         ]
     }
 }
@@ -106,6 +110,46 @@ pub(super) fn surface_and_line(line: &[Pos], b: Rect, color: Hsla) -> Vec<stage:
     let surface = below(line, ground, color.opacity(0.16));
     surface
         .into_iter()
-        .chain(curve(line, line_width, color))
+        .chain(straight(line, line_width, color))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use widgets::envelope::Handle;
+
+    /// Where the pieces of a shape begin. GPUI shows them only as a text.
+    fn places(shape: &stage::Shape) -> Vec<Pos> {
+        let text = format!("{:?}", shape.0);
+        let pieces = text.split("p0: Point { x: ").skip(1);
+        let place = |piece: &str| {
+            let (x, rest) = piece.split_once(", y: ")?;
+            let (y, _) = rest.split_once(' ')?;
+            Some(point(px(x.parse().ok()?), px(y.parse().ok()?)))
+        };
+        pieces.filter_map(place).collect()
+    }
+
+    #[test]
+    fn the_line_goes_through_every_dot() {
+        let b = Rect::new(Pos::default(), size(px(424.), px(178.)));
+        let set = [300., 200., 2500., 40., 600.];
+        let shape = shape(1, b.size, |id| set[(id - first_id(1)) as usize]);
+        let shapes = surface_and_line(&shape.curve(), b, theme::text());
+        let line = places(&shapes[1]);
+        let handles = [
+            Handle::Attack,
+            Handle::Hold,
+            Handle::Decay,
+            Handle::Sustain,
+            Handle::Release,
+        ];
+        for handle in handles {
+            let dot = shape.position(handle);
+            let far = line.iter().map(|at| (*at - dot).magnitude());
+            let nearest = far.fold(f64::MAX, f64::min);
+            assert!(nearest < 2.5, "{handle:?} is {nearest} away");
+        }
+    }
 }

@@ -83,14 +83,22 @@ fn knobs(cx: &mut VisualTestContext) -> Vec<(u16, Rect)> {
 /// A screen reader finds each one once, or else GPUI panics, and none lies on another.
 #[gpui::test]
 fn every_knob_of_a_page_exists_once(cx: &mut TestAppContext) {
-    let (_, cx) = setup(cx);
+    let (layer, cx) = setup(cx);
     cx.simulate_accessibility_activation();
-    let frame = find(cx, format!("effect-{SLOT}")).unwrap();
+    let corner = find(cx, format!("effect-{SLOT}")).unwrap().origin;
     for page in PAGES {
         open(cx, page);
         let shown = knobs(cx);
+        let cards = layer.read_with(cx, |layer, cx| {
+            layer.get(SLOT).unwrap().panel.read(cx).wave.cards()
+        });
         for (i, (id, bounds)) in shown.iter().enumerate() {
-            let is_inside = !bounds.is_empty() && bounds.intersect(&frame) == *bounds;
+            let holds = |&(x, y, w, h): &Frame| {
+                let card = Rect::new(corner + point(px(x), px(y)), size(px(w), px(h)));
+                !bounds.is_empty() && bounds.intersect(&card) == *bounds
+            };
+            // The level of all is beside the tabs.
+            let is_inside = *id == 4000 || cards.iter().any(holds);
             assert!(is_inside, "{page}: {id} at {bounds:?}");
             for (other, under) in &shown[..i] {
                 let both = bounds.intersect(under);

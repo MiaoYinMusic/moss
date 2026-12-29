@@ -52,7 +52,7 @@ pub(crate) fn measure() -> ExitCode {
             let gpu = gpu.ok().and_then(|stats| stats.frame_times.last().copied());
             times.push([cpu, gpu.unwrap_or_default()].map(|time| time.as_secs_f64() * 1e3));
         }
-        let mut row = format!("{slots:2} x {page:?}");
+        let mut row = format!("{slots:2} x {page:?}, first {:.1} ms", times[0][0]);
         for (k, name) in ["cpu", "gpu"].into_iter().enumerate() {
             // The first ones build the tables and the shaders.
             let mut times: Vec<_> = times[60..].iter().map(|time| time[k]).collect();

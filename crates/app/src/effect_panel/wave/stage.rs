@@ -374,6 +374,15 @@ pub(super) fn curve(points: &[Pos], width: f32, color: impl Into<Background>) ->
     Some((line.build().ok()?, color.into()))
 }
 
+/// A line that keeps its corners.
+pub(super) fn straight(points: &[Pos], width: f32, color: impl Into<Background>) -> Option<Shape> {
+    let (first, rest) = points.split_first()?;
+    let mut line = PathBuilder::stroke(px(width));
+    line.move_to(*first);
+    rest.iter().for_each(|point| line.line_to(*point));
+    Some((line.build().ok()?, color.into()))
+}
+
 /// The surface between a line and the ground.
 pub(super) fn below(points: &[Pos], ground: Pixels, color: impl Into<Background>) -> Option<Shape> {
     let (first, last) = (points.first()?, points.last()?);
