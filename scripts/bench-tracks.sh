@@ -9,7 +9,7 @@
 # adds tracks until something is missing, and takes the middle of three results. A number of
 # tracks plays if for 30 seconds every block of every plug-in was heard, no callback took longer
 # than its block, and the system reported no overload. The Mac should have nothing else to do:
-# the column "others" tells whether that was so. A block has 128 frames when Moss is new.
+# then the column "others" shows 30 to 50 on an M4. A block has 128 frames when Moss is new.
 #
 # Rounds of plug-ins can differ by much. macOS moves plug-ins to its fast cores only when they
 # have much to do, so 30 tracks can lose a block where 60 lose none. Another program that keeps
@@ -30,8 +30,9 @@
 #   most      the largest number of tracks that plays, and how that went
 #   above     an eighth more tracks, to see what goes wrong first
 #   fill      so many tracks would fill all fast cores if there were nothing but the devices,
-#             and how many percent of a fast core each track needs. Computed from two tracks that
-#             play alone in one process. "most" divided by it is what Moss makes of this Mac
+#             and in the column "rounds" how many percent of a fast core each track needs.
+#             Computed from two tracks that play alone in one process. "most" divided by it is
+#             what Moss makes of this Mac
 #
 # Columns: "place" is whether Moss is the app in front or behind another one, because macOS
 # then gives its plug-ins other cores. "fast" and "slow" are how busy those cores are, with
@@ -43,7 +44,7 @@
 # long" took more than all their time. "seen" is for how many seconds the tool saw each callback
 # by itself. On a busy Mac it sees only the worst of several, so "middle" is too high then.
 # "others" is what was computed besides, in percent of one core, by other programs and by macOS
-# itself. An M4 without other work shows 30 to 50.
+# itself.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -59,9 +60,15 @@ tool=${CARGO_TARGET_DIR:-target}/release/examples/many_tracks
 mkdir -p "$(dirname "$out")"
 
 pid=
+# The tool removes its folder itself, but not when a signal ends it.
+clean() {
+    rm -rf "${TMPDIR:-/tmp}/moss-many-tracks-$pid"
+    pid=
+}
 finish() {
-    [ -z "$pid" ] || kill "$pid" 2>/dev/null || true
-    [ -z "$pid" ] || rm -rf "${TMPDIR:-/tmp}/moss-many-tracks-$pid"
+    [ -n "$pid" ] || return 0
+    kill "$pid" 2>/dev/null || true
+    clean
 }
 trap finish EXIT
 trap 'exit 130' INT TERM
@@ -75,7 +82,7 @@ run() {
     "$tool" --rounds $rounds --seconds $seconds --steps "$steps" "$@" >"$lines" &
     pid=$!
     wait $pid || echo "FAILED: $*" >&2
-    pid=
+    clean
     # The load average looks back for a minute. Moss itself is in the second number.
     sed "s|$|"$'\t'"$before, $(load)|" "$lines" | tee -a "$out"
     rm "$lines"

@@ -166,7 +166,7 @@ fn print_row(options: &Options, what: &str, song: &Song, tracks: &[usize], run: 
         song.kind(),
         song.buffer(),
         all.join(","),
-        song.processes(),
+        song.processes(middle),
     );
 }
 

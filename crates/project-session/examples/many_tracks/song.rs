@@ -144,9 +144,9 @@ impl Song {
         self.tracks.len()
     }
 
-    /// How many plug-ins run in processes of their own.
-    pub fn processes(&self) -> usize {
-        let parts = (0..self.tracks()).flat_map(|track| self.parts.of_track(track));
+    /// How many plug-ins run in processes of their own with so many tracks.
+    pub fn processes(&self, tracks: usize) -> usize {
+        let parts = (0..tracks).flat_map(|track| self.parts.of_track(track));
         let plugins = parts.filter(|part| matches!(part, Part::Plugin(_)));
         plugins.count() + self.output.len()
     }

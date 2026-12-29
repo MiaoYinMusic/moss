@@ -164,7 +164,8 @@ impl Session {
         self.sounds.slot_state(&self.core, slot)
     }
 
-    /// How each device that runs has kept up since it was started.
+    /// How each device that runs has kept up since it was started. Moss's own devices have no
+    /// process that could be late, so theirs stays zero.
     pub fn plugin_timings(&self) -> impl Iterator<Item = moss_plugin_host::Timing> {
         self.sounds.plugin_timings()
     }
