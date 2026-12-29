@@ -916,23 +916,27 @@ fn the_server_comes_back_on_the_same_port() {
     assert_eq!(a.notices(), [""; 0]);
 }
 
+/// The server of a closed song stops on a thread of its own. Until then one can still join.
+fn take_port(invitation: &str) -> TcpListener {
+    let moss_sharing::Address::Local(port) = invitation.parse::<Invite>().unwrap().address else {
+        panic!("expected local")
+    };
+    let soon = Instant::now() + support::LIMIT;
+    loop {
+        match TcpListener::bind(port) {
+            Ok(listener) => return listener,
+            Err(error) => assert!(Instant::now() < soon, "{error}"),
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
 #[test]
 fn a_port_that_is_taken_gives_a_new_invitation() {
     let (mut a, mut b) = together();
     let old = invite(&a);
-    let moss_sharing::Address::Local(port) = old.parse::<Invite>().unwrap().address else {
-        panic!("expected local")
-    };
     a.close();
-    // The server stops on a thread of its own, so the port is not free at once.
-    let soon = Instant::now() + support::LIMIT;
-    let other_program = loop {
-        match TcpListener::bind(port) {
-            Ok(listener) => break listener,
-            Err(error) => assert!(Instant::now() < soon, "{error}"),
-        }
-        thread::sleep(Duration::from_millis(2));
-    };
+    let other_program = take_port(&old);
     a.open();
     a.until("the server is there", is_connected);
     let new = invite(&a);
@@ -1089,6 +1093,7 @@ fn a_wrong_invitation_says_what_is_wrong() {
     assert_eq!(why, moss_sharing::UNENCRYPTED);
 
     a.close();
+    drop(take_port(&good));
     let why = refusal(&good);
     assert!(why.contains("Open the project there"), "{why}");
 
