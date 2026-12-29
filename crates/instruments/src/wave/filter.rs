@@ -106,14 +106,14 @@ fn vowel(cutoff: f64) -> f64 {
 }
 
 /// A filter in steps of time bends the spectrum by a tangent. This takes it back.
-fn warped(hz: f64, rate: f64) -> f64 {
+pub(crate) fn warped(hz: f64, rate: f64) -> f64 {
     let angle = (hz / (2. * rate)).clamp(1e-5, 0.46) * 0.5;
     sine(angle) / sine(0.25 + angle)
 }
 
 /// Two in a row are damped differently, so that only one of them resonates.
 #[inline(always)]
-fn damping(stage: usize, stages: usize, damping: f32) -> f32 {
+pub(crate) fn damping(stage: usize, stages: usize, damping: f32) -> f32 {
     if stage + 1 < stages {
         1.1 + 0.4 * damping
     } else {
@@ -302,7 +302,7 @@ impl Core {
 /// One sample of a state-variable filter: its band pass and its low pass. It stays calm while
 /// its frequency moves, because it adds up as a trapezoid.
 #[inline(always)]
-fn resonate(state: &mut [[f32; 2]], x: [f32; 2], g: f32, k: f32) -> [[f32; 2]; 2] {
+pub(crate) fn resonate(state: &mut [[f32; 2]], x: [f32; 2], g: f32, k: f32) -> [[f32; 2]; 2] {
     let a = 1. / (1. + g * (g + k));
     let [mut band, mut low] = [[0.; 2]; 2];
     for c in 0..2 {

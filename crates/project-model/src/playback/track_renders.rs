@@ -181,6 +181,10 @@ pub(super) struct Piece {
     flex: Option<[u8; 32]>,
 }
 
+/// Goes up with each change of how the Sampler sounds, so that no file that was rendered before
+/// stands in for it.
+const SAMPLER_SOUND: u16 = 1;
+
 impl Project {
     /// The effects of a track behind its instrument that need somebody who has
     /// them, and who that is. Empty if everybody can do all of them.
@@ -808,6 +812,10 @@ impl Project {
             Device::Instrument { number, .. } => {
                 hash.update(b"moss instrument");
                 hash.update(number.to_le_bytes());
+                if *number == 2 {
+                    hash.update(b"sampler");
+                    hash.update(SAMPLER_SOUND.to_le_bytes());
+                }
                 hash.update(hash_of(&slot.knobs).0);
                 for sound in self.sounds(slot.id) {
                     hash.update(postcard::to_stdvec(&sound.zone).ok()?);

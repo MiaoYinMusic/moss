@@ -159,7 +159,12 @@ fn a4_level_release_and_stealing() {
         let x = run(&mut *p, 26000, 257, &[on(0, key), off]);
         assert!((1200. * (pitch(&x[..18000]) / 440.).log2()).abs() < 1.);
         assert!((rms(&x[..19200]) - std::f64::consts::FRAC_1_SQRT_2).abs() < 0.001);
-        assert!((rms(&x[22100..22700]) - 0.354).abs() < 0.01);
+        // The Synth falls along a straight line and the Sampler like a discharge.
+        let half_way = match kind {
+            Instrument::Synth => 0.354,
+            _ => 0.0537,
+        };
+        assert!((rms(&x[22100..22700]) - half_way).abs() < 0.01);
         assert_eq!(rms(&x[24801..]), 0.);
         p.silence();
         let x = run(&mut *p, 450, 128, &[on(0, key), on(298, key)]);
@@ -171,8 +176,11 @@ fn full_scale_sample_at_a_voice_steal_has_no_step() {
     let mut sample = tone(440.);
     sample.1 = vec![0.7; 96000].into();
     let (mut p, _) = create(Instrument::Sampler, RATE, &[(2015, 1.)], vec![sample]);
-    let x = run(&mut *p, 600, 64, &[on(0, 60), on(300, 60)]);
+    let mut x = run(&mut *p, 600, 64, &[on(0, 60), on(300, 60)]);
+    // The new note begins as its file does, so without a fade.
+    x[300..].iter_mut().for_each(|x| *x -= 0.7);
     assert!(x[299..].windows(2).all(|w| (w[1] - w[0]).abs() < 0.03));
+    assert!(x[540..].iter().all(|x| x.abs() < 1e-6));
 }
 
 #[test]
@@ -200,6 +208,7 @@ fn loop_reverse_velocity_one_shot_and_release() {
     z.crossfade = 2;
     z.velocities = (110, 127);
     let data: Arc<[f32]> = (1..=8).flat_map(|i| [i as f32; 2]).collect();
+    // A zone as 0.2.13 makes it: the loop is shorter by its fade.
     let mut event = on(0, 60);
     let (mut p, _) = create(
         Instrument::Sampler,
@@ -209,10 +218,11 @@ fn loop_reverse_velocity_one_shot_and_release() {
     );
     event.kind = NoteKind::On { velocity: 0.25 };
     assert_eq!(rms(&run(&mut *p, 10, 1, &[event])), 0.);
-    assert_eq!(
-        run(&mut *p, 10, 4, &[on(0, 60)]),
-        [8., 7., 6., 5., 4., 3., 4., 5., 4., 3.]
-    );
+    let x = run(&mut *p, 10, 4, &[on(0, 60)]);
+    // In the middle of the fade it is a little louder, because the two sides are not the same.
+    assert!((4. ..4.01).contains(&x[6]));
+    let whole = [&x[..6], &x[7..]].concat();
+    assert_eq!(whole, [8., 7., 6., 5., 4., 3., 5., 4., 3.]);
     let (mut p, _) = create(
         Instrument::Sampler,
         RATE,
@@ -221,10 +231,9 @@ fn loop_reverse_velocity_one_shot_and_release() {
     );
     let mut off = on(2, 60);
     off.kind = NoteKind::Off;
-    assert_eq!(
-        run(&mut *p, 10, 4, &[on(0, 60), off]),
-        [8., 7., 6., 5., 4., 3., 2., 1., 0., 0.]
-    );
+    let x = run(&mut *p, 260, 4, &[on(0, 60), off]);
+    assert_eq!(x[..8], [8., 7., 6., 5., 4., 3., 2., 1.]);
+    assert_eq!(rms(&x[248..]), 0.);
 }
 
 #[test]
@@ -352,6 +361,11 @@ fn measure_pads() {
     std::fs::write(dir.join("Drums.csv"), table).unwrap();
 }
 
+/// How many frames a note has left when all sound has to stop.
+fn cut(kind: Instrument) -> usize {
+    if kind == Instrument::Sampler { 240 } else { 0 }
+}
+
 #[test]
 fn reset_releases_voices_but_silence_cuts_them() {
     let before = allocation_violations();
@@ -378,7 +392,7 @@ fn reset_releases_voices_but_silence_cuts_them() {
             },
         };
         let x = run(&mut *p, 1024, 128, &[on(0, key), mute]);
-        assert_eq!(rms(&x[512..]), 0.);
+        assert_eq!(rms(&x[512 + cut(kind)..]), 0.);
     }
     assert_eq!(before, allocation_violations());
 }
@@ -411,7 +425,7 @@ fn all_notes_off_is_key_up_even_with_the_pedal_and_wheels_held() {
     ] {
         let control = |controller, value| NoteKind::Control { controller, value };
         let play = |release| {
-            let (mut p, _) = create(kind, RATE, &[(2016, mode)], vec![tone(440.)]);
+            let (mut p, _) = create(kind, RATE, &[(2040, mode)], vec![tone(440.)]);
             let event = |offset, kind| NoteEvent {
                 offset,
                 key: 60,
@@ -437,7 +451,7 @@ fn all_notes_off_is_key_up_even_with_the_pedal_and_wheels_held() {
         let expected = play(NoteKind::Off);
         assert!(rms(&expected[700..1100]) > 0.001);
         assert!(play(control(123, 0.)) == expected, "{kind:?}, mode {mode}");
-        assert_eq!(rms(&expected[5500..]), 0.);
+        assert_eq!(rms(&expected[5500 + cut(kind)..]), 0.);
     }
 }
 

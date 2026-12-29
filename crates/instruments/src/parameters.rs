@@ -7,7 +7,7 @@ use moss_sound_kit::{
 };
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-use crate::wave;
+use crate::{sampler, wave};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u16)]
@@ -99,21 +99,6 @@ const SYNTH: [Parameter; 32] = [
     knob(2030, "Bend", Semitones, 0., 24., 2.),
     percent(2031, "Vel Filter", 40.),
 ];
-const SAMPLER: [Parameter; 17] = {
-    let mut p = [SYNTH[0]; 17];
-    let mut i = 0;
-    while i < 16 {
-        p[i] = SYNTH[i];
-        i += 1;
-    }
-    p[0].default = 3.;
-    p[6].default = 0.;
-    p[8].default = 100.;
-    p[14].default = 0.;
-    p[15] = knob(2015, "Voices", Factor, 1., 64., 64.);
-    p[16] = choice(2040, "Mode", &["Classic", "One Shot", "Slice"], 0.);
-    p
-};
 const DRUMS: [Parameter; 80] = {
     let mut p = [SYNTH[0]; 80];
     let mut i = 0;
@@ -348,7 +333,7 @@ impl Instrument {
         match self {
             Self::Synth => &SYNTH,
             Self::Drums => &DRUMS,
-            Self::Sampler => &SAMPLER,
+            Self::Sampler => &sampler::KNOBS,
             Self::WaveSynth => &wave::KNOBS,
         }
     }

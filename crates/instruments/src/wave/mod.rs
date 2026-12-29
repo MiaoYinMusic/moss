@@ -2,10 +2,10 @@
 //! twice the rate of the song, in steps of 32 frames that go on through the blocks.
 
 mod effects;
-mod envelope;
-mod filter;
-mod half;
-mod lfo;
+pub(crate) mod envelope;
+pub(crate) mod filter;
+pub(crate) mod half;
+pub(crate) mod lfo;
 mod matrix;
 mod mover;
 mod noise;
@@ -13,10 +13,10 @@ mod osc;
 mod parameters;
 mod picture;
 mod shown;
-mod step;
+pub(crate) mod step;
 mod tables;
 mod transform;
-mod voice;
+pub(crate) mod voice;
 
 pub use filter::filter_response;
 pub use lfo::{Points, lfo_value};

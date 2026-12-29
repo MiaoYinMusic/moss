@@ -1,0 +1,190 @@
+//! How notes end. Nobody hears a click.
+
+use super::*;
+
+/// 60 Hz at 0.7, which lies a long way under a click.
+fn bass() -> Sample {
+    tone(60., 96000, 0.7)
+}
+
+#[test]
+fn a_note_that_has_to_go_does_not_click() {
+    let quiet = |id: u8, key: u8| {
+        let mut zone = sample(id, 48000, |_| 0.);
+        zone.0.zone.keys = (key, key);
+        zone
+    };
+    let mut choked = bass();
+    choked.0.zone.choke = 1;
+    choked.0.zone.keys = (60, 60);
+    let mut choke = quiet(2, 62);
+    choke.0.zone.choke = 1;
+    let mut low = bass();
+    low.0.zone.keys = (60, 60);
+    let cases: [(&str, Vec<(u16, f64)>, Vec<Sample>, NoteEvent); 7] = [
+        ("choke", vec![], vec![choked, choke], on(20200, 62)),
+        (
+            "stolen",
+            vec![(2015, 1.)],
+            vec![low, quiet(2, 62)],
+            on(20200, 62),
+        ),
+        (
+            "all sound off",
+            vec![],
+            vec![bass()],
+            control(20200, 120, 0.),
+        ),
+        (
+            "release 0 ms",
+            vec![(2009, 0.)],
+            vec![bass()],
+            off(20200, 60),
+        ),
+        (
+            "release 5 ms",
+            vec![(2009, 5.)],
+            vec![bass()],
+            off(20200, 60),
+        ),
+        (
+            "release 25 ms",
+            vec![(2009, 25.)],
+            vec![bass()],
+            off(20200, 60),
+        ),
+        ("release 240 ms", vec![], vec![bass()], off(20200, 60)),
+    ];
+    for (name, knobs, samples, end) in cases {
+        let x = play(&knobs, samples, 40000, &[on(0, 60), end]);
+        assert!(peak(&x[..20000]) > 0.69);
+        let click = click(&x, 10000, RATE);
+        assert!(click <= -70., "{name}: {click:.1} dB");
+        assert!(x[33000..].iter().all(|x| *x == 0.), "{name} goes on");
+    }
+}
+
+#[test]
+fn a_release_ends_on_time() {
+    for (ms, frames) in [(0., 240), (5., 240), (25., 1200), (400., 19200)] {
+        let steady = sample(1, 96000, |_| 0.5);
+        let x = play(
+            &[(2009, ms)],
+            vec![steady],
+            40000,
+            &[on(0, 60), off(9000, 60)],
+        );
+        assert!(x[9000 + frames - 100] > 0., "{ms} ms");
+        assert!(x[9000 + frames..].iter().all(|x| *x == 0.), "{ms} ms");
+    }
+}
+
+#[test]
+fn the_end_of_a_zone_does_not_click() {
+    for (semitones, limit) in [(0, -63.), (24, -45.)] {
+        let mut zone = tone(60., 96000, 0.7);
+        // At the top of the wave.
+        zone.0.zone.end = 40200;
+        let x = play(&[], vec![zone], 48000, &[on(0, 60 + semitones)]);
+        let click = click(&x, 5000, RATE);
+        assert!(click <= limit, "{semitones} st: {click:.1} dB");
+    }
+}
+
+/// A break: a hit at each eighth, and each a little louder than the one before.
+fn hits() -> Sample {
+    let grains = noise(96000, 11);
+    sample(1, 96000, |i| {
+        let (hit, since) = (i / 6000, i % 6000);
+        grains[i] * (0.4 + hit as f64 * 0.08) * (-(since as f64) / 1100.).exp()
+    })
+}
+
+fn slices(file: &Sample) -> Vec<Sample> {
+    let slice = |n: u64| {
+        let mut slice = file.clone();
+        slice.0.id = ZoneId::from_raw(100 + u128::from(n));
+        let zone = &mut slice.0.zone;
+        (zone.start, zone.end) = (n * 6000, (n + 1) * 6000);
+        zone.root = 36 + n as u8;
+        zone.keys = (zone.root, zone.root);
+        slice
+    };
+    (0..16).map(slice).collect()
+}
+
+#[test]
+fn slices_in_order_are_the_file() {
+    let file = hits();
+    let notes: Vec<_> = (0..16).map(|n| on(n * 6000, 36 + n as u8)).collect();
+    for knobs in [vec![(2040, 2.)], vec![(2040, 2.), (2015, 1.)]] {
+        let x = play(&knobs, slices(&file), 96000, &notes);
+        let whole: Vec<_> = file.1.chunks(2).map(|x| f64::from(x[0])).collect();
+        let rest = db(peak(&difference(&x, &whole)));
+        assert!(rest <= -120., "{rest:.1} dB");
+        // A song rounds each note to a frame, so a slice can be one early or late.
+        let shaken = |(n, note): (usize, &NoteEvent)| NoteEvent {
+            offset: (note.offset + [1, 0, 2][n % 3]).saturating_sub(1),
+            ..*note
+        };
+        let notes: Vec<_> = notes.iter().enumerate().map(shaken).collect();
+        let x = play(&knobs, slices(&file), 96000, &notes);
+        let over = db(peak(&x) / peak(&whole));
+        assert!(over <= 1., "{over:.2} dB over the file");
+    }
+}
+
+#[test]
+fn a_slice_alone_does_not_play_the_next_hit() {
+    let file = hits();
+    for n in 0..15 {
+        let x = play(&[(2040, 2.)], slices(&file), 9000, &[on(0, 36 + n)]);
+        let [before, behind] = [&x[5760..6000], &x[6000..]].map(peak);
+        // Turned over it can be up to three times as loud. The next hit would be 200 times.
+        let louder = db(behind / before);
+        assert!(louder <= 10., "slice {n}: {louder:.1} dB");
+    }
+}
+
+#[test]
+fn layers_of_one_note_spare_each_other() {
+    let layer = |id: u8, level: f64| {
+        let mut zone = sample(id, 48000, |_| level);
+        zone.0.zone.choke = 3;
+        zone
+    };
+    let both = vec![layer(1, 0.25), layer(2, 0.5)];
+    let x = play(&[], both, 4000, &[on(0, 60), on(2000, 60)]);
+    assert_eq!((x[1000], x[3000]), (0.75, 0.75));
+}
+
+#[test]
+fn more_keys_than_voices_neither_click_nor_stop() {
+    // 16 keys each time, so 64 play and 16 fade.
+    let bass = |id| {
+        let mut zone = sample(id, 96000, |i| 0.02 * wave(60., i));
+        zone.0.zone.keys = (id, id);
+        zone.0.zone.root = id;
+        zone
+    };
+    let samples = (0..112).map(bass).collect();
+    let keys = (0..112).map(|key| on(1000 + 3000 * (key / 16), key as u8));
+    let x = play(&[(2006, 50.)], samples, 30000, &keys.collect::<Vec<_>>());
+    let click = click(&x, 12000, RATE);
+    assert!(click <= -60., "{click:.1} dB");
+    // 64 of them are there in the end.
+    assert!(rms(&x[24000..]) > 0.1);
+}
+
+#[test]
+fn what_is_cut_by_a_bypass_does_not_come_back() {
+    let mut player = Player::new(&[(2000, 0.)], vec![bass()]);
+    player.left(9600, &[on(0, 60), on(0, 64), on(0, 67)]);
+    player.device.silence();
+    player.frame += 48000;
+    assert!(player.left(9600, &[]).iter().all(|x| *x == 0.));
+    // Not a rest of it is in the next note either.
+    let x = player.left(9600, &[on(0, 60)]);
+    let fresh = play(&[(2000, 0.)], vec![bass()], 9600, &[on(0, 60)]);
+    assert_eq!(x, fresh);
+}
