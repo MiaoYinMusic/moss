@@ -170,7 +170,7 @@ fn reverbs_of_0_2_13_keep_every_knob_and_curve() {
     rig.tick();
     assert!(rig.notices().is_empty(), "{:?}", rig.notices());
     let reverb = |rig: &Rig, name: &str| -> SlotId {
-        let tracks = rig.project().tracks_in_order();
+        let tracks = rig.project().strips_in_order();
         let track = tracks.iter().find(|t| t.name == name).unwrap().id;
         let mut slots = rig.project().slots(track).iter();
         let slot = slots.find(|slot| rig.effect(slot.id) == Some(Effect::Reverb));
