@@ -47,8 +47,8 @@ fn a_question_takes_the_keys_and_covers_the_song(cx: &mut TestAppContext) {
     assert!(r.is_playing(), "the song has its keys again");
 }
 
-fn release(r: &mut Rig, key: &'static str) {
-    let keystroke = Keystroke::parse(key).unwrap();
+pub(super) fn release(r: &mut Rig, key: &'static str) {
+    let keystroke = crate::commands::pressed_keystroke(key);
     r.cx.simulate_event(gpui::KeyUpEvent { keystroke });
     r.frames();
 }

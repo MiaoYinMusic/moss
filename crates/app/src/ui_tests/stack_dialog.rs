@@ -4,6 +4,7 @@ use super::*;
 use crate::project_window::track_dialogs::Dialog;
 use crate::timeline::Tool;
 use crate::ui_tests::new_track::click_at_once;
+use crate::ui_tests::question::release;
 use crate::ui_tests::stacks::{ben_edits, command, shift, stack};
 use crate::widgets::theme;
 use gpui::EntityInputHandler;
@@ -77,7 +78,7 @@ impl Rig<'_> {
         let to = self.at(start + BAR + BAR / 8, row);
         self.drag_moves(from, from + (to - from) * 0.5, none);
         self.press(key, false);
-        self.frames();
+        release(self, key);
         let told = self.told();
         self.cx.simulate_mouse_move(to, MouseButton::Left, none);
         self.cx.simulate_mouse_up(to, MouseButton::Left, none);
@@ -454,12 +455,25 @@ fn the_two_commands_ask_nothing(cx: &mut TestAppContext) {
 /// before.
 #[gpui::test]
 fn a_held_key_makes_one_stack(cx: &mut TestAppContext) {
+    hold_the_keys_for_stacks(true, cx);
+}
+
+/// It sends each repeat as a new press. Only the release tells them from the next one.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn a_held_key_makes_one_stack_on_x11(cx: &mut TestAppContext) {
+    hold_the_keys_for_stacks(false, cx);
+}
+
+fn hold_the_keys_for_stacks(says_it_repeats: bool, cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     for (key, (_, _, kind, name)) in ["shift-cmd-h", "shift-cmd-g"].into_iter().zip(KINDS) {
         let hold = |r: &mut Rig| {
-            for is_held in [false, true, true, true] {
-                r.press(key, is_held);
+            r.press(key, false);
+            for _ in 0..3 {
+                r.press(key, says_it_repeats);
             }
+            release(r, key);
         };
         let steps = r.steps().len();
         r.pick(1, Modifiers::default());
@@ -553,6 +567,7 @@ fn a_stack_waits_for_the_end_of_a_drag(cx: &mut TestAppContext) {
         let mut r = Rig::new(cx);
         r.makes_none(|r| r.press_during_a_drag(key, 1));
         let stack = r.makes_one(|r| r.press(key, false));
+        release(&mut r, key);
 
         let flatten = "shift-cmd-u";
         r.press_during_a_drag(flatten, 2);
