@@ -6,6 +6,7 @@ use moss_audio_engine::{
     NoteKind::{self, *},
     Transport,
 };
+use moss_instruments::wave::{Part, SOURCES, TARGETS, pair};
 use moss_instruments::{Controls, Instrument, create};
 use std::time::Instant;
 
@@ -36,6 +37,27 @@ pub fn turn(frame: usize, id: u32, value: f32) -> NoteEvent {
 pub fn pedal(frame: usize, value: f32) -> NoteEvent {
     let controller = 64;
     event(frame, 0, Control { controller, value })
+}
+
+pub fn source(name: &str) -> usize {
+    SOURCES.iter().position(|source| *source == name).unwrap()
+}
+pub fn id(from: &str, to: u16, part: Part) -> u16 {
+    let target = TARGETS.iter().position(|target| *target == to).unwrap();
+    pair(source(from), target, part)
+}
+/// How much of a knob's travel a source moves, in percent.
+pub fn route(from: &str, to: u16, amount: f64) -> (u16, f64) {
+    (id(from, to, Part::Amount), amount)
+}
+pub fn both(from: &str, to: u16, is_on: bool) -> (u16, f64) {
+    (
+        id(from, to, Part::BothDirections),
+        f64::from(u8::from(is_on)),
+    )
+}
+pub fn via(from: &str, to: u16, other: &str) -> (u16, f64) {
+    (id(from, to, Part::Via), 1. + source(other) as f64)
 }
 
 /// A Wave Synth in a song, on the audio thread.

@@ -21,26 +21,6 @@ const DRAWN: f64 = 6.;
 const FREE: f64 = 0.;
 const ONCE: f64 = 2.;
 
-fn source(name: &str) -> usize {
-    SOURCES.iter().position(|source| *source == name).unwrap()
-}
-fn id(from: &str, to: u16, part: Part) -> u16 {
-    let target = TARGETS.iter().position(|target| *target == to).unwrap();
-    pair(source(from), target, part)
-}
-/// How much of a knob's travel a source moves, in percent.
-fn route(from: &str, to: u16, amount: f64) -> (u16, f64) {
-    (id(from, to, Part::Amount), amount)
-}
-fn both(from: &str, to: u16, is_on: bool) -> (u16, f64) {
-    (
-        id(from, to, Part::BothDirections),
-        f64::from(u8::from(is_on)),
-    )
-}
-fn via(from: &str, to: u16, other: &str) -> (u16, f64) {
-    (id(from, to, Part::Via), 1. + source(other) as f64)
-}
 fn wheel(frame: usize, value: f32) -> NoteEvent {
     let controller = 1;
     event(frame, 0, Control { controller, value })
@@ -625,7 +605,7 @@ fn every_target_answers() {
     };
     let plain = sound(&[], &[]);
     for target in TARGETS {
-        // The effects do not sound yet. What reaches them is in `matrix.rs`.
+        // They are off here. See `wave_moved_effects.rs`.
         let is_effect = (6000..7000).contains(&target);
         let knob = WaveSynth.parameter(target).unwrap();
         let set = all_on().into_iter().rfind(|(id, _)| *id == target);
