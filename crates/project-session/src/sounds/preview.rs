@@ -130,6 +130,7 @@ impl Session {
         let problem = match self.file_state(file) {
             FileState::Ready | FileState::Loading(_) | FileState::OnDisk => return Ok(()),
             FileState::Damaged => "The file is damaged. Replace it with a good copy.",
+            FileState::Unsupported(reason) => reason,
             FileState::Missing if !self.is_with_others(file) => MISSING,
             FileState::Missing | FileState::Downloading(_) => {
                 self.fetch_file(Some(file));
@@ -186,7 +187,7 @@ impl Sounds {
         match self.files.state(file) {
             FileState::Missing => core.notice(MISSING),
             // The cache has said so.
-            FileState::Damaged => (),
+            FileState::Damaged | FileState::Unsupported(_) => (),
             _ => return,
         }
         core.end_preview();

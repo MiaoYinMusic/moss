@@ -883,6 +883,9 @@ impl Render {
                             let why = "One of its audio files is damaged.";
                             return Err(Problem::Failed(why.to_owned()));
                         }
+                        crate::FileState::Unsupported(why) => {
+                            return Err(Problem::Failed(why.to_owned()));
+                        }
                         crate::FileState::Missing => return Err(Problem::Missing(need.file)),
                         _ => return Ok(None),
                     }

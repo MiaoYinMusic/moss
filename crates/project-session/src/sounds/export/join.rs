@@ -287,7 +287,7 @@ impl Group {
                 continue;
             }
             let state = sounds.files.state(s.file);
-            if state == FileState::Damaged
+            if matches!(state, FileState::Damaged | FileState::Unsupported(_))
                 || (!sounds.files.is_here(s.file) && !core.store.contains(&media_hash(s.file)))
             {
                 let c = core

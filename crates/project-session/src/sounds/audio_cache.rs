@@ -23,6 +23,18 @@ const READERS: usize = 3;
 /// somebody has put it back by hand.
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
 
+/// What a file is that lies on the disk, and what one is that Moss has tried to read in vain.
+/// Where it can read none, that is known before, and nobody can tell which of them are damaged.
+const ON_DISK: FileState = or_unsupported(FileState::OnDisk);
+const UNREADABLE: FileState = or_unsupported(FileState::Damaged);
+
+const fn or_unsupported(state: FileState) -> FileState {
+    match moss_media_files::CANNOT_READ {
+        Some(reason) => FileState::Unsupported(reason),
+        None => state,
+    }
+}
+
 /// Sounds that nothing plays any more stay this long, because an undo may bring
 /// them back: 22 minutes in stereo.
 const MOST_UNUSED_BYTES: usize = 500_000_000;
@@ -882,14 +894,14 @@ impl Files {
         match self.files.get(&hash).map(|file| &file.content) {
             Some(Content::Loading(task, _)) => FileState::Loading(task.progress()),
             Some(Content::Ready(_)) => FileState::Ready,
-            Some(Content::Damaged) => FileState::Damaged,
+            Some(Content::Damaged) => UNREADABLE,
             Some(Content::Missing) => FileState::Missing,
             // It waits for its turn.
             None if self.wanted.contains(&hash) || self.listened == Some(hash) => {
                 FileState::Loading(0.0)
             }
-            None if self.unreadable.contains(&hash) => FileState::Damaged,
-            None if self.is_here(hash) => FileState::OnDisk,
+            None if self.unreadable.contains(&hash) => UNREADABLE,
+            None if self.is_here(hash) => ON_DISK,
             None => FileState::Missing,
         }
     }

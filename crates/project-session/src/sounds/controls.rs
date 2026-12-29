@@ -60,6 +60,9 @@ pub enum FileState {
     Missing,
     /// Moss cannot read it.
     Damaged,
+    /// Moss reads no audio files on this system yet, and this is the sentence that says so. The
+    /// file may be fine, so nobody should replace it.
+    Unsupported(&'static str),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

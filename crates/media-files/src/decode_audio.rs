@@ -19,6 +19,9 @@ use objc2_core_foundation::CFURL;
 
 use crate::{FileFacts, MediaError, Peaks, check_rate};
 
+/// Why no audio file can be read on this system, if that is so.
+pub const CANNOT_READ: Option<&str> = None;
+
 const CHUNK: usize = 16_384;
 const TRUNCATED: MediaError =
     MediaError::Invalid("The audio file ends early. Restore a complete copy.");
