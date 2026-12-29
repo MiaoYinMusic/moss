@@ -77,7 +77,7 @@ impl Panel {
             .when(
                 matches!(
                     self.data.effect,
-                    Face::Fx(Effect::Compressor | Effect::Gate)
+                    Face::Fx(Effect::Compressor | Effect::Gate | Effect::Eq)
                 ),
                 |header| {
                     let name = self.data.side_chain.as_deref().unwrap_or(t!("None"));

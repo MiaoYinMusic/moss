@@ -724,6 +724,7 @@ fn slot_data(session: &Session, slot: &Slot) -> SlotData {
                     Some(
                         moss_project_session::Effect::Compressor
                             | moss_project_session::Effect::Gate
+                            | moss_project_session::Effect::Eq
                     )
                 )),
         midi: slot.device.midi_effect().is_some(),
