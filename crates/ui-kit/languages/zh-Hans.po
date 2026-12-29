@@ -659,6 +659,9 @@ msgstr "CPU"
 msgid "Call Input"
 msgstr "通话输入"
 
+msgid "Can't be read yet"
+msgstr "还不能读取"
+
 msgid "Cancel"
 msgstr "取消"
 

@@ -590,6 +590,7 @@ fn a_file_that_is_not_here_says_so_and_cannot_be_added(cx: &mut TestAppContext) 
         ("Vocal Idea", "Wait for the file to arrive"),
         ("Vinyl", "The file is missing"),
         ("Chorus Low", "The file is damaged"),
+        ("Ad-lib", "Audio files can't be read on Linux yet."),
     ] {
         r.press("cmd-f", false);
         r.frames();
@@ -602,6 +603,7 @@ fn a_file_that_is_not_here_says_so_and_cannot_be_added(cx: &mut TestAppContext) 
             panel.destination().to_owned()
         });
         assert_eq!(hint, says, "{name}");
+        assert_eq!(r.cx.debug_bounds("file-listen-0"), None, "{name}");
         r.press("cmd-enter", false);
         assert_eq!(r.project(|p| p.clips().count()), regions, "{name}");
         r.press("cmd-f", false);

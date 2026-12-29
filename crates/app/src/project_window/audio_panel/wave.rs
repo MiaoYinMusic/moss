@@ -123,7 +123,7 @@ impl Waves {
                     .items_center()
                     .child(label(t!("With {who}", who = row.who)));
             }
-            FileState::Missing | FileState::Damaged => {
+            FileState::Missing | FileState::Damaged | FileState::Unsupported(_) => {
                 return area.child(canvas(|_, _, _| (), |b, _, w, _| dashed(b, w)).size_full());
             }
             FileState::Downloading(done) => {

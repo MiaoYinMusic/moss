@@ -74,7 +74,10 @@ fn badge(row: &Row, w: &Workspace, size: f32) -> Div {
 fn is_playable(w: &Workspace, file: FileHash) -> bool {
     !matches!(
         w.file_state(file),
-        FileState::Damaged | FileState::Missing | FileState::Downloading(_)
+        FileState::Damaged
+            | FileState::Unsupported(_)
+            | FileState::Missing
+            | FileState::Downloading(_)
     )
 }
 
@@ -127,6 +130,7 @@ fn facts(w: &Workspace, file: FileHash) -> String {
     let Some(overview) = w.session().file_overview(file) else {
         return match w.file_state(file) {
             FileState::Damaged => t!("Damaged"),
+            FileState::Unsupported(_) => t!("Can't be read yet"),
             FileState::Missing if !w.is_with_others(file) => t!("Missing"),
             _ => "",
         }
@@ -404,6 +408,7 @@ impl AudioPanel {
         let file = audio.file;
         let problem = match w.file_state(file) {
             FileState::Damaged => Some(t!("Damaged")),
+            FileState::Unsupported(_) => Some(t!("Can't be read yet")),
             FileState::Missing if !w.is_with_others(file) => Some(t!("Missing")),
             _ => None,
         };

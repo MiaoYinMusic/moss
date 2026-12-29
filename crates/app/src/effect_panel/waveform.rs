@@ -634,6 +634,7 @@ impl Panel {
                 FileState::OnDisk => t!("Loading sample   {percent}%", percent = 0),
                 FileState::Loading(v) => t!("Loading sample   {percent}%", percent = percent(v)),
                 FileState::Damaged => t!("Unreadable sample · Load another file").into(),
+                FileState::Unsupported(reason) => widgets::words::text("", reason).into(),
                 _ => t!("Waiting for sample · This zone is silent").into(),
             };
             display = display.child(area(100., 70., 678., 22.).text_center().child(status));

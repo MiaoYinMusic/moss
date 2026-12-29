@@ -161,6 +161,9 @@ pub(crate) fn song() -> Result<(Editor, Vec<ClipId>), EditError> {
     Ok((song.editor(0, NOW)?, unused))
 }
 
+/// What a Moss says that reads no audio files yet.
+const CANNOT_READ: &str = "Audio files can't be read on Linux yet.";
+
 pub(crate) fn invent_states(w: &mut Workspace) {
     let files = w.session().editor().audio_files();
     let states = [
@@ -168,6 +171,11 @@ pub(crate) fn invent_states(w: &mut Workspace) {
         ("Guitar Idea", FileState::Missing, true),
         ("Vinyl Crackle.aif", FileState::Missing, false),
         ("Harmony Chorus Low", FileState::Damaged, false),
+        (
+            "Lead Vocal Ad-lib",
+            FileState::Unsupported(CANNOT_READ),
+            false,
+        ),
     ];
     for (name, state, with_others) in states {
         if let Some(file) = files.iter().find(|f| f.name == name) {
