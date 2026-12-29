@@ -6,6 +6,7 @@ pub(super) mod bounce_in_place;
 pub(super) mod bounce_plan;
 pub(super) mod join;
 pub(super) mod levels;
+mod names;
 pub(super) mod offline_plugins;
 pub(super) mod true_peak;
 
@@ -14,10 +15,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use moss_media_files::{Format, WRITES_M4A};
-use moss_project_model::{ClipId, FileHash, MAX_TIME, Project, Ticks, TrackId, file_name};
+use moss_project_model::{ClipId, FileHash, MAX_TIME, Project, Ticks, TrackId};
 use serde::{Deserialize, Serialize};
 
 use crate::{BounceRange, Session, SessionError};
+pub use names::NameTemplate;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct JobId(pub(super) u64);
@@ -560,12 +562,8 @@ impl Session {
         folder: &Path,
         options: ExportOptions,
     ) -> Result<JobId, SessionError> {
-        self.export(
-            BounceSource::Tracks(tracks.to_vec()),
-            folder,
-            options,
-            Purpose::Export,
-        )
+        let source = BounceSource::Tracks(tracks.to_vec());
+        self.export_named(source, folder, options, &NameTemplate::default())
     }
 
     pub fn export_regions(
@@ -574,48 +572,22 @@ impl Session {
         folder: &Path,
         options: ExportOptions,
     ) -> Result<JobId, SessionError> {
-        self.export(
-            BounceSource::Regions(regions.to_vec()),
-            folder,
-            options,
-            Purpose::Export,
-        )
+        let source = BounceSource::Regions(regions.to_vec());
+        self.export_named(source, folder, options, &NameTemplate::default())
     }
 
-    fn export(
+    /// Writes the files that [`Session::export_names`] tells for the same folder.
+    pub fn export_named(
         &mut self,
         source: BounceSource,
         folder: &Path,
         options: ExportOptions,
-        purpose: Purpose,
+        template: &NameTemplate,
     ) -> Result<JobId, SessionError> {
         options.format.check()?;
-        if !folder.is_dir() {
-            return Err(SessionError::say(
-                "Choose an existing folder for the audio files.",
-            ));
-        }
+        names::check_folder(folder)?;
         let (mut pieces, skipped_muted) = self.export_pieces(&source, options.range)?;
-        let extension = options.format.extension();
-        let mut used = BTreeSet::new();
-        for piece in &mut pieces {
-            let base = safe_name(&piece.name);
-            for number in 1.. {
-                let name = if number == 1 {
-                    format!("{base}.{extension}")
-                } else {
-                    format!("{base} {number}.{extension}")
-                };
-                let path = folder.join(&name);
-                if used.insert(file_key(&path))
-                    && path.symlink_metadata().is_err()
-                    && !self.sounds.reserved(&path)
-                {
-                    piece.path = Some(path);
-                    break;
-                }
-            }
-        }
+        self.name_files(&mut pieces, Some(folder), template, options.format);
         if matches!(source, BounceSource::Tracks(_))
             && pieces.len() > 1
             && options.render.include_tail
@@ -634,7 +606,7 @@ impl Session {
             render: options.render,
             format: options.format,
             include_tempo: options.include_tempo,
-            purpose,
+            purpose: Purpose::Export,
         })
     }
 
@@ -971,18 +943,6 @@ pub(super) fn file_key(path: &Path) -> PathBuf {
     match path.file_name().and_then(|n| n.to_str()) {
         Some(name) => path.with_file_name(name.to_lowercase()),
         None => path.into(),
-    }
-}
-
-fn safe_name(name: &str) -> String {
-    let name = file_name::cleaned(name, '-').replace('\\', "-");
-    let name = name.trim().trim_matches('.').trim();
-    // Leave space for a sequence number and extension, also for UTF-8 names.
-    let end = name.floor_char_boundary(name.len().min(230));
-    if end == 0 {
-        "Untitled".into()
-    } else {
-        name[..end].to_owned()
     }
 }
 

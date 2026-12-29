@@ -59,10 +59,10 @@ pub use sounds::{
     Analysis, BounceRange, BounceResult, BounceSource, BuildWait, Destination, ExportOptions,
     FileFormat, FileImport, FileKind, FileLevels, FileOverview, FileRate, FileState,
     FilesPerBounce, FreezeState, GainMethod, GainProcess, GainTarget, InPlaceOptions, JobId,
-    Joined, Late, LevelResult, Listening, LoadedPlugin, Meter as LevelMeter, Normalize, Pitches,
-    PluginHost, RegionLevels, RenderOptions, Reply, SampleTarget, SliceAt, SliceBy, SlotState,
-    SlotStatus, SourceAction, SystemPlugins, UnavailableAudio, has_regions, recorded_tempos,
-    slice_tempo,
+    Joined, Late, LevelResult, Listening, LoadedPlugin, Meter as LevelMeter, NameTemplate,
+    Normalize, Pitches, PluginHost, RegionLevels, RenderOptions, Reply, SampleTarget, SliceAt,
+    SliceBy, SlotState, SlotStatus, SourceAction, SystemPlugins, UnavailableAudio, has_regions,
+    recorded_tempos, slice_tempo,
 };
 pub use state::{
     Changed, FinishedRecording, InputMonitoring, Job, JobKind, KEYBOARD_TRANSPOSE, Notice, Offer,
