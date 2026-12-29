@@ -6,8 +6,8 @@
 
 use moss_media_files::{Format, Sound, write_wav};
 use moss_project_model::{
-    AllSongs, Alternative, ChangeId, Clip, ClipTarget, Device, FileHash, NewNote, NewRecording,
-    NewVersion, Project, Ticks, TrackId,
+    AllSongs, Alternative, ChangeId, Clip, ClipId, ClipTarget, Device, FileHash, NewMidiTake,
+    NewNote, NewRecording, NewVersion, Project, SlotId, Ticks, TrackId,
 };
 
 use super::*;
@@ -256,6 +256,16 @@ fn a_busy_song_fetches_the_files_of_alternatives_as_well() {
     });
 }
 
+fn note(key: u8) -> NewNote {
+    NewNote {
+        hold: Default::default(),
+        start: 0,
+        length: TICKS_PER_QUARTER,
+        key,
+        velocity: 100,
+    }
+}
+
 /// Two seconds of a tone, from this bar on.
 fn sing(rig: &mut Rig, track: TrackId, bar: Ticks, hertz: f32) {
     let wave = |frame: usize| (frame as f32 / 48_000.0 * hertz * std::f32::consts::TAU).sin();
@@ -315,14 +325,7 @@ fn after_a_switch_without_a_connection_everything_sounds() {
     a.edit(|e| {
         let clip = e.add_midi_clip(keys, 4 * TICKS_PER_QUARTER, 4 * TICKS_PER_QUARTER, "Line")?;
         let source = e.project().clip(clip).unwrap().source;
-        let note = NewNote {
-            hold: Default::default(),
-            start: 0,
-            length: TICKS_PER_QUARTER,
-            key: 60,
-            velocity: 100,
-        };
-        e.add_notes(source, &[note])
+        e.add_notes(source, &[note(60)])
     })
     .unwrap();
     // Her window refuses that so far.
@@ -416,24 +419,23 @@ fn a_copy_waits_for_a_recording_that_only_an_alternative_plays() {
     }
 }
 
-/// Whoever does not have the plug-in hears nothing without them.
-#[test]
-fn a_copy_and_a_move_wait_for_the_rendered_sounds_of_alternatives() {
-    let (mut a, mut b, _) = together_and_quick();
-    let editor = &mut b.core.editor;
-    editor.new_alternative("Slow").unwrap();
+/// An instrument of Ben’s.
+fn add_keys(editor: &mut Editor) -> (TrackId, SlotId) {
     let keys = (editor.add_track(TrackKind::Instrument, "Keys", None)).unwrap();
     let organ = Device::Plugin(instrument());
-    let slot = editor.add_slot(keys, organ, None, None).unwrap();
-    let clip = editor.add_midi_clip(keys, 0, 4 * TICKS_PER_QUARTER, "Verse");
+    (keys, editor.add_slot(keys, organ, None, None).unwrap())
+}
+
+/// He has sent that there is a file with the sound, but not yet the file.
+fn render(editor: &mut Editor, clip: ClipId, slot: SlotId, file: u8) {
     let project = editor.project();
-    let clip = project.clip(clip.unwrap()).unwrap();
+    let clip = project.clip(clip).unwrap();
     let version = NewVersion {
         source: clip.source,
         is_cut: false,
         slots: vec![slot],
         recipe: project.recipe_for(clip).unwrap(),
-        file: FileHash([7; 32]),
+        file: FileHash([file; 32]),
         gain: 1.0,
         bpm: project.bpm(),
         beat_zero: 0,
@@ -441,22 +443,48 @@ fn a_copy_and_a_move_wait_for_the_rendered_sounds_of_alternatives() {
         length: 4 * TICKS_PER_QUARTER,
     };
     editor.publish_version(version).unwrap();
+}
+
+/// Whoever does not have the plug-in hears nothing without them.
+#[test]
+fn a_copy_and_a_move_wait_for_the_rendered_sounds_of_alternatives() {
+    let (mut a, mut b, _) = together_and_quick();
+    let editor = &mut b.core.editor;
+    editor.new_alternative("Slow").unwrap();
+    let (keys, slot) = add_keys(editor);
+    let clip = editor.add_midi_clip(keys, 0, 4 * TICKS_PER_QUARTER, "Verse");
+    render(editor, clip.unwrap(), slot, 7);
     editor.open_alternative(ChangeId::MAIN).unwrap();
     until([&mut a, &mut b], "she waits for it", |[a, _]| {
         (a.files_on_their_way(), a.files_missing_to_move()) == (1, 1)
     });
 }
 
-/// It holds only the open song.
+/// It holds only the open song. That also names the sound of the first take, but only “Slow”
+/// plays it.
 #[test]
 fn a_template_does_not_wait_for_other_alternatives() {
     let (mut a, mut b, _) = together_and_quick();
-    record_without_the_file(&mut b);
-    agree([&mut a, &mut b]);
-    assert_eq!(a.files_on_their_way(), 1);
+    let editor = &mut b.core.editor;
+    let (keys, slot) = add_keys(editor);
+    let take = |key| NewMidiTake {
+        start: 0,
+        end: 4 * TICKS_PER_QUARTER,
+        notes: vec![note(key)],
+        ..Default::default()
+    };
+    let clip = (editor.record_midi_takes(keys, None, &[take(60)], Some(0))).unwrap();
+    render(editor, clip, slot, 7);
+    editor.new_alternative("Slow").unwrap();
+    editor.open_alternative(ChangeId::MAIN).unwrap();
+    (editor.record_midi_takes(keys, Some(clip), &[take(72)], Some(0))).unwrap();
+    render(editor, clip, slot, 8);
+    until([&mut a, &mut b], "a copy waits for both", |[a, _]| {
+        a.files_on_their_way() == 2
+    });
     let rock = Template::named(a.profile.folder(), "Rock").unwrap();
     let copy = a.copy_for(&rock).unwrap();
-    assert!(copy.missing() == 0 && a.can_complete(&copy));
+    assert!(copy.missing() == 1 && a.can_complete(&copy));
 }
 
 /// A region that somebody has moved to an empty track goes on with its instrument, also when the
