@@ -4,7 +4,8 @@
 use super::*;
 use crate::application::WINDOW;
 use crate::benchmark::offscreen::{SharedRenderer, WithoutReadback};
-use moss_project_session::wave_synth::{Passing, Stage};
+use moss_project_session::Profile;
+use moss_project_session::wave_synth::{Modulation, Passing, Stage};
 use std::{cell::RefCell, process::ExitCode, rc::Rc, sync::Arc, time::Instant};
 
 pub(crate) fn measure() -> ExitCode {
@@ -20,15 +21,30 @@ pub(crate) fn measure() -> ExitCode {
         Arc::new(()),
         move || Ok(Some(Box::new(WithoutReadback(for_window.clone())))),
     );
-    for (page, slots) in [
-        (Page::Sound, 0),
-        (Page::Sound, 1),
-        (Page::Osc(0), 1),
-        (Page::Filter, 1),
-        (Page::Source(3), 1),
-        (Page::Sound, 10),
+    let folder = std::env::temp_dir().join(format!("moss-bench-{}", std::process::id()));
+    match Profile::open(&folder) {
+        Ok((profile, _)) => cx.update(|cx| {
+            library::install(&profile, cx);
+            library::read(cx);
+        }),
+        Err(error) => eprintln!("Without presets: {error}"),
+    }
+    cx.run_until_parked();
+    let _ = std::fs::remove_dir_all(&folder);
+    for (page, slots, pairs) in [
+        (Page::Sound, 0, 0),
+        (Page::Sound, 1, 0),
+        (Page::Sound, 1, 40),
+        (Page::Osc(0), 1, 40),
+        (Page::Filter, 1, 40),
+        (Page::Source(3), 1, 40),
+        (Page::Effects, 1, 40),
+        (Page::Matrix, 1, 40),
+        (Page::Presets, 1, 40),
+        (Page::Sound, 10, 0),
+        (Page::Sound, 10, 40),
     ] {
-        let window = cx.open_window(WINDOW, |_, cx| cx.new(|cx| panels(page, slots, cx)));
+        let window = cx.open_window(WINDOW, |_, cx| cx.new(|cx| panels(page, slots, pairs, cx)));
         let window = window.expect("a window without a screen opens");
         let mut times = Vec::new();
         for n in 0..300 {
@@ -52,7 +68,10 @@ pub(crate) fn measure() -> ExitCode {
             let gpu = gpu.ok().and_then(|stats| stats.frame_times.last().copied());
             times.push([cpu, gpu.unwrap_or_default()].map(|time| time.as_secs_f64() * 1e3));
         }
-        let mut row = format!("{slots:2} x {page:?}, first {:.1} ms", times[0][0]);
+        let mut row = format!(
+            "{slots:2} x {page:?} with {pairs} modulations, first {:.1} ms",
+            times[0][0]
+        );
         for (k, name) in ["cpu", "gpu"].into_iter().enumerate() {
             // The first ones build the tables and the shaders.
             let mut times: Vec<_> = times[60..].iter().map(|time| time[k]).collect();
@@ -66,7 +85,7 @@ pub(crate) fn measure() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn panels(page: Page, slots: u128, cx: &mut Context<Panels>) -> Panels {
+fn panels(page: Page, slots: u128, pairs: usize, cx: &mut Context<Panels>) -> Panels {
     let mut layer = Panels::default();
     for slot in 0..slots {
         let data = PanelData {
@@ -78,7 +97,10 @@ fn panels(page: Page, slots: u128, cx: &mut Context<Panels>) -> Panels {
             bypassed: false,
             values: [(4130, 1.), (4160, 1.), (4200, 1.)].into(),
             automated: BTreeSet::new(),
-            wave: WaveView::default(),
+            wave: WaveView {
+                modulations: modulations(pairs),
+                ..WaveView::default()
+            },
         };
         layer.open(data, cx);
         if let Some(open) = layer.get(slot) {
@@ -87,6 +109,18 @@ fn panels(page: Page, slots: u128, cx: &mut Context<Panels>) -> Panels {
         }
     }
     layer
+}
+
+/// Each source moves some knobs, and the first eight knobs two or three of them.
+fn modulations(count: usize) -> Vec<Modulation> {
+    let one = |n: usize| Modulation {
+        source: n % 11,
+        target: if n < 20 { n % 8 } else { n },
+        amount: 20. + n as f64,
+        both: n.is_multiple_of(2),
+        via: (n.is_multiple_of(5)).then_some(13),
+    };
+    (0..count).map(one).collect()
 }
 
 /// A note that moves half of the knobs.
