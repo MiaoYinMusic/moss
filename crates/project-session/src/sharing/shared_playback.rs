@@ -851,6 +851,44 @@ mod tests {
         }
     }
 
+    /// The server says what time it is before it answers to Play. But that does not count if
+    /// somebody has set the clock of this computer meanwhile, and the next time comes later.
+    #[test]
+    fn an_early_answer_to_play_starts_only_once() {
+        for is_told in [true, false] {
+            let mut rig = connected();
+            rig.follow(true);
+            let session: &mut crate::Session = &mut rig;
+            let play = an_old_play(session, 100.);
+            come_back(session);
+            hear(session, Event::Room(play));
+            session.play_from(ticks(8.));
+            let asked = session.sharing.room.pending.as_ref().unwrap();
+            let answer = Command {
+                controller: session.core.editor.me().to_bytes(),
+                server_time_us: asked.server_time_us,
+                ..playing_at(8.)
+            };
+            hear(session, Event::Room(answer));
+            assert!(!session.transport().playing, "the time is not known");
+            if is_told {
+                hear_who_is_there(session, None);
+                assert!(session.transport().playing);
+            }
+            // The answer has not come later than it may.
+            if let Some(pending) = &mut session.sharing.room.pending {
+                pending.until = Instant::now();
+            }
+            let (sharing, core) = (&mut session.sharing, &mut session.core);
+            let starts = core.starts;
+            sharing.room.tick(core, sharing.client.as_ref(), true);
+            assert!(core.transport.playing);
+            // Nobody waits for ever: without the time, he plays alone.
+            assert_eq!(core.starts == starts, is_told, "he starts again");
+            assert_eq!(sharing.room.plays_without_me(), !is_told);
+        }
+    }
+
     /// Ben has always been in the room and goes where it has gone meanwhile, as if the line had not
     /// been broken. Or he plays alone and chooses Together now, or already without a line. Then an
     /// old command does not count, and he brings in what he plays.
