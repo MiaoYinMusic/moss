@@ -11,6 +11,7 @@ use moss_project_session::SessionError;
 use moss_project_session::instrument_presets::{
     CATEGORIES, InstrumentPreset, InstrumentPresets, Sound, checked, next_to,
 };
+use moss_project_session::wave_synth::{is_prepared, prepare};
 
 /// The card with all of them, below the Stage.
 pub(super) const CARD: Frame = (12., 164., 1040., 496.);
@@ -239,12 +240,39 @@ impl Panel {
 
     /// The keys go back to the song, so the space bar plays it.
     fn load_preset(&mut self, preset: &InstrumentPreset, w: &mut Window, cx: &mut Context<Self>) {
+        self.loading = None;
         self.browser.problem = match preset.sound() {
-            Ok(_) => {
-                cx.emit(PanelEvent::LoadPreset {
+            Ok(sound) => {
+                let event = PanelEvent::LoadPreset {
                     slot: self.data.slot,
                     preset: Box::new(preset.clone()),
-                });
+                };
+                let knobs = sound.values.iter().map(|(id, value)| (*id, *value));
+                let is_missing = |knob: &(u16, f64)| !is_prepared(knob.0, knob.1);
+                let missing: Vec<_> = knobs.filter(is_missing).collect();
+                let tables = if missing.is_empty() {
+                    cx.emit(event);
+                    None
+                } else {
+                    // The old sound plays on, because the first time a table takes longer than
+                    // a picture of the window.
+                    let tables = cx.background_spawn(async move {
+                        for (id, value) in missing {
+                            prepare(id, value);
+                        }
+                    });
+                    Some(cx.spawn(async move |panel, cx| {
+                        tables.await;
+                        let load = |p: &mut Self, cx: &mut Context<Self>| {
+                            if let Some((_, tables)) = &mut p.loading {
+                                *tables = None;
+                            }
+                            cx.emit(event);
+                        };
+                        panel.update(cx, load).ok();
+                    }))
+                };
+                self.loading = Some((preset.name.clone(), tables));
                 None
             }
             Err(why) => Some(words::say(&why.to_string())),
@@ -260,7 +288,9 @@ impl Panel {
         let all = library::list(cx);
         let shown = self.shown(&all, cx);
         let presets = shown.iter().map(|n| &all[*n].preset);
-        let next = next_to(presets, &self.data.wave.sound.name, back);
+        let coming = self.loading.as_ref().map(|(name, _)| name);
+        let now = coming.unwrap_or(&self.data.wave.sound.name);
+        let next = next_to(presets, now, back);
         if let Some(next) = next {
             self.load_preset(next, w, cx);
             let is_next = |n: &usize| all[*n].preset.name == next.name;
@@ -295,6 +325,7 @@ impl Panel {
             cx.notify();
             return true;
         }
+        self.loading = None;
         let before = self.browser.before.take();
         let before = before.filter(|before| *before != self.data.wave.sound);
         if let Some(before) = before {

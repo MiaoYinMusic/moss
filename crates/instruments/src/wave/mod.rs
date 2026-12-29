@@ -64,6 +64,11 @@ pub fn prepare(id: u16, value: f64) {
     }
 }
 
+/// Whether [`prepare`] has nothing to build for it.
+pub fn is_prepared(id: u16, value: f64) -> bool {
+    !TABLES.contains(&id) || tables::ready(value as usize).is_some()
+}
+
 /// What the player and those who turn its knobs both know.
 #[derive(Default)]
 pub(crate) struct Shared {

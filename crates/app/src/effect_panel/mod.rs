@@ -701,6 +701,9 @@ struct Panel {
     matrix: wave::Matrix,
     moved: Option<wave::Moved>,
     browser: wave::Browser,
+    /// The name of the last preset that somebody chose here, until `data` has it. The task builds
+    /// its tables.
+    loading: Option<(String, Option<gpui::Task<()>>)>,
     motion: wave::Motion,
     menu: Option<wave::WaveMenu>,
     /// Why the last press did nothing.
@@ -812,6 +815,7 @@ impl Panel {
             matrix: wave::Matrix::default(),
             moved: None,
             browser: wave::Browser::default(),
+            loading: None,
             motion,
             menu: None,
             refused: None,
@@ -876,6 +880,7 @@ impl Panel {
 
     fn sync(&mut self, mut data: PanelData, cx: &mut Context<Self>) {
         self.sync_amounts(&mut data, cx);
+        self.loading.take_if(|(_, tables)| tables.is_none());
         let changed = self.parameters.update(cx, |p, _| data.sync_parameters(p));
         if self.data != data || changed {
             self.sync_zones(&data.zones);

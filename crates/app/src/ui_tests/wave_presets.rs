@@ -4,7 +4,8 @@ use super::automation::has_wave_synth;
 use super::wave_synth::{opened, said};
 use super::*;
 use moss_project_model::SlotId;
-use moss_project_session::instrument_presets::{InstrumentPresets, Sound};
+use moss_project_session::instrument_presets::{InstrumentPreset, InstrumentPresets, Sound};
+use moss_project_session::wave_synth;
 
 fn files(r: &Rig) -> InstrumentPresets {
     InstrumentPresets::of(r.parts.profile.folder())
@@ -290,4 +291,43 @@ fn everything_about_a_preset_works_with_keys(cx: &mut TestAppContext) {
     assert!(r.is_shown("preset-name"));
     assert_eq!(name(&mut r), "Yours");
     assert!(all.iter().all(|it| files(&r).named(it).is_ok()));
+}
+
+/// The first time, a table takes longer than a picture of the window.
+#[gpui::test]
+fn the_old_sound_stays_until_the_tables_of_the_next_are_there(cx: &mut TestAppContext) {
+    // Each table is built once in a process, and other tests need some of them.
+    let test = "wave_presets::the_old_sound_stays_until_the_tables_of_the_next_are_there";
+    if !has_wave_synth(test, &["en"]) {
+        return;
+    }
+    let (mut r, slot) = opened(cx);
+    let is_there = |preset: &InstrumentPreset| {
+        let mut knobs = preset.sound().unwrap().values.iter();
+        knobs.all(|(id, value)| wave_synth::is_prepared(*id, *value))
+    };
+    let next = files(&r).all().into_iter().find(|it| !is_there(it));
+    let next = next.unwrap();
+    click(&mut r, "preset-name");
+    r.cx.simulate_input(&next.name);
+    let before = sound(&mut r, slot);
+    let enter = gpui::Keystroke::parse("enter").unwrap();
+    r.cx.update(|w, cx| w.dispatch_keystroke(enter, cx));
+    assert!(sound(&mut r, slot) == before && !is_there(&next));
+    r.cx.run_until_parked();
+    assert_eq!(sound(&mut r, slot).name, next.name);
+    assert!(is_there(&next));
+
+    // Who is faster than that goes on from the one that is still to come.
+    r.press("cmd-f", false);
+    r.press("cmd-a", false);
+    r.press("backspace", false);
+    let all = files(&r).all();
+    let place = all.iter().position(|it| it.name == next.name).unwrap();
+    let down = gpui::Keystroke::parse("down").unwrap();
+    for _ in 0..3 {
+        r.cx.update(|w, cx| w.dispatch_keystroke(down.clone(), cx));
+    }
+    r.cx.run_until_parked();
+    assert_eq!(sound(&mut r, slot).name, all[(place + 3) % all.len()].name);
 }
