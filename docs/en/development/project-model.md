@@ -448,6 +448,8 @@ If both edits of a pair are of one person, it is in the list as well. Moss does 
 
 All new changes of others that arrive in the same moment are one group, each with its number. A change that comes alone costs 17 bytes more that way, and each further one 8. If the disk refuses the group, none of them counts, and they come again. Moss also writes one for each look at crossed edits that has made a change, and none if a look has only noted something. Edits of the person themselves have none, because each is one record. If the disk refuses the group of a look, the song shows its result already, so Moss keeps it in memory and writes it in front of the next record, both at once. If nothing is written any more before Moss quits, the next start decides again.
 
+One fault remains. After a power cut, or if the disk was full, the server can have what Moss made in a look while the log here does not. If changes that Moss had looked at are missing, too, the next look can decide something else under the same ID, and then two people keep different songs. A crash of Moss alone does not do this, because it writes before it sends.
+
 Versions up to 0.2.13 skip record 8 and read the others as before. A later version must never give it another meaning, and it must not hold back anything that is not written in the same moment.
 
 ### Opening, copying and sharing
