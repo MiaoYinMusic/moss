@@ -7,10 +7,12 @@ mod links;
 mod support;
 
 use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request, all, find};
-use moss_project_model::{ClipId, TICKS_PER_QUARTER, Ticks};
-use moss_project_session::{Format, FreezeState, SharingStatus, SlotStatus, catalog_key};
+use moss_project_model::{ClipId, TICKS_PER_QUARTER, Ticks, TrackKind};
+use moss_project_session::{
+    BounceRange, Format, FreezeState, SharingStatus, SlotStatus, catalog_key,
+};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use support::{Rig, Saving, until};
 
 const BEAT: Ticks = TICKS_PER_QUARTER;
@@ -3754,6 +3756,58 @@ fn several_parameters_are_one_request_that_is_undone_together() {
             (plugin.knob(), plugin.other()) == (0, 0)
         });
     }
+}
+
+/// A plug-in on a bus goes on running for everybody.
+#[test]
+#[ignore = "fails until the repair"]
+fn knobs_that_wait_end_when_somebody_takes_over() {
+    let (mut anna, mut ben) = together();
+    let (keys, _) = anna.add_instrument("Organ");
+    (anna.edit(|e| e.add_midi_clip(keys, 0, 4 * BEAT, "Verse"))).unwrap();
+    let bus = (anna.edit(|e| e.add_track(TrackKind::Bus, "Room", None))).unwrap();
+    let slot = anna.insert_plugin(bus, support::effect(), None).unwrap();
+    anna.until("the effect runs", |s| s.plugin_parameters(slot).is_some());
+    two_knobs(&mut anna, slot);
+    anna.until("how it has started", |s| {
+        s.project().slot(slot).unwrap().state.is_some()
+    });
+    agree(&mut anna, &mut ben);
+    let mut desk = ActionRunner::new("Band");
+    desk.look(&anna, &Pointing::default());
+
+    // The plug-in still turns the first one, and the second one waits.
+    let plugin = anna.plugin();
+    plugin.delay_set.set(true);
+    let values = json!({"Cutoff":0.8,"Resonance":0.2});
+    let set = request(json!([{"do":"set_parameter","slot":"s2","parameters":values}]));
+    let step = perform(&mut desk, &mut anna, &set).unwrap()["pending_step"]
+        .as_u64()
+        .unwrap();
+    ben.take_over_plugins(&[slot]).unwrap();
+    agree(&mut anna, &mut ben);
+    plugin.delay_set.set(false);
+    for _ in 0..100 {
+        anna.tick();
+    }
+    let is_pending = anna.parameter_edit_pending(slot, step);
+
+    let path = anna.folder().join("Song.wav");
+    (anna.bounce(&path, BounceRange::Song, Format::Pcm24)).unwrap();
+    let start = Instant::now();
+    let mut is_late = false;
+    anna.until("it is bounced", |s| {
+        is_late = start.elapsed() > Duration::from_secs(5);
+        is_late || s.jobs().is_empty()
+    });
+
+    let before = plugin.sets.borrow().len();
+    anna.take_over_plugins(&[slot]).unwrap();
+    for _ in 0..100 {
+        anna.tick();
+    }
+    let turned = plugin.sets.borrow()[before..].to_vec();
+    assert_eq!((is_pending, is_late, turned), (false, false, vec![]));
 }
 
 #[test]
