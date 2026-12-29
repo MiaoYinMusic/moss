@@ -364,16 +364,20 @@ impl Together {
         let [alone, together] = self.widths(shows);
         let sides = [alone * light.way, alone + together * light.way];
         let [left, right] = sides.map(|x| window.pixel_snap(px(x)));
-        let words = [false, true].map(|on| {
-            let half = div().flex_none().flex().items_center().whitespace_nowrap();
-            self.with_words(half.child(label(on)), on, shows, light)
-        });
-        let color = light.color();
         let id = if shows.is_some() {
             "play-light"
         } else {
             "people-light"
         };
+        let words = [false, true].map(|on| {
+            let half = div().flex_none().flex().items_center().whitespace_nowrap();
+            let half = half.debug_selector(|| {
+                let word = if on { "together" } else { "alone" };
+                format!("{id}-{word}")
+            });
+            self.with_words(half.child(label(on)), on, shows, light)
+        });
+        let color = light.color();
         let slides = div()
             .debug_selector(|| id.to_owned())
             .absolute()
@@ -541,6 +545,7 @@ fn track(shows: Option<Shows>) -> Hsla {
 /// So many play together without me. Their faces lie over it.
 fn ring(count: usize, opacity: f32) -> Div {
     div()
+        .debug_selector(|| "together-ring".to_owned())
         .absolute()
         .left(px(-2.0 * EDGE))
         .w(px(hand_width(count) + 4.0 * EDGE))

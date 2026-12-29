@@ -679,9 +679,9 @@ fn the_light_slides_between_alone_and_together(cx: &mut TestAppContext) {
         // Turned round on its way back. No side makes a step that is larger than all others.
         choose(&mut rig, alone);
         let mut last = b;
-        let mut steps = |rig: &mut Rig, count: usize| {
+        let mut steps = |rig: &mut Rig, count: usize, millis: u64| {
             for _ in 0..count {
-                later(rig, 16);
+                later(rig, millis);
                 let now = sides(rig, light);
                 for side in [0, 1] {
                     let (step, way) = (now[side] - last[side], b[side] - a[side]);
@@ -692,17 +692,48 @@ fn the_light_slides_between_alone_and_together(cx: &mut TestAppContext) {
             }
             last
         };
-        let middle = steps(&mut rig, 6);
+        let middle = steps(&mut rig, 6, 16);
         assert!(
             is_near(middle, on_its_way(1.0 - 0.694)),
             "{light} {middle:?}"
         );
         choose(&mut rig, together);
         assert_eq!(sides(&mut rig, light), middle, "{light} turns where it is");
-        assert_eq!(steps(&mut rig, 40), b, "{light} is back");
+        // As fast as before, so that it still goes on for some milliseconds.
+        for part in [0.718, 0.709, 0.68] {
+            let now = steps(&mut rig, 1, 8);
+            let way = on_its_way(1.0 - part);
+            assert!(is_near(now, way), "{light} {part}: {now:?}, not {way:?}");
+        }
+        assert_eq!(steps(&mut rig, 40, 16), b, "{light} is back");
 
         choose(&mut rig, alone);
-        steps(&mut rig, 40);
+        steps(&mut rig, 40, 16);
+    }
+}
+
+/// The light covers them and has a copy of both, which lies exactly on them.
+#[gpui::test]
+fn the_words_stay_where_they_are_while_the_light_passes(cx: &mut TestAppContext) {
+    let mut rig = with_lights(cx);
+    let words = [
+        ["play-alone", "play-light-alone"],
+        ["play-together", "play-light-together"],
+        ["people-alone", "people-light-alone"],
+        ["people-together", "people-light-together"],
+    ];
+    let before = words.map(|[word, _]| rig.cx.debug_bounds(word).unwrap());
+    for half in ["play-together", "play-alone"] {
+        choose(&mut rig, half);
+        for frame in 0..25 {
+            for (ids, before) in words.iter().zip(before) {
+                for id in ids {
+                    let now = rig.cx.debug_bounds(id).unwrap();
+                    assert_eq!(now, before, "{id} in frame {frame} after {half}");
+                }
+            }
+            later(&mut rig, 16);
+        }
     }
 }
 
@@ -786,6 +817,25 @@ fn the_lines_between_the_faces_have_the_colour_behind_them(cx: &mut TestAppConte
     }
     three_come(&mut rig, Me::Here);
     check(&mut rig, theme::accent_soft(), "under the light");
+}
+
+/// It fades when I come into it, but it is never around somebody who listens alone.
+#[gpui::test]
+fn the_ring_goes_at_once_when_nobody_is_left_in_it(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    share(&mut rig);
+    for (me, together, is_there) in [
+        (Me::Alone, 1, true),
+        (Me::Here, 1, true),
+        (Me::Alone, 1, true),
+        (Me::Alone, 0, false),
+    ] {
+        for _ in 0..3 {
+            later(&mut rig, 16);
+            invent(&mut rig, me, &["Anna", "Mei"], together);
+        }
+        assert_eq!(rig.is_shown("together-ring"), is_there, "{me:?} {together}");
+    }
 }
 
 /// Only a choice slides. When people come, the window gets narrow or a half gets wider for
