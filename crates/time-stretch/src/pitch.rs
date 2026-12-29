@@ -90,7 +90,8 @@ pub fn steady_pitch(samples: &[f32], mut progress: impl FnMut(f32) -> bool) -> O
 
 /// The middle of a curve that stays where it is while one can hear the sound.
 fn steady(curve: &[f32], sound: &[f32]) -> Option<f64> {
-    let loud = || sound.chunks_exact(HOP).map(|part| dot(part, part));
+    let (parts, _) = sound.as_chunks::<HOP>();
+    let loud = || parts.iter().map(|part| dot(part, part));
     // 50 dB under the loudest part.
     let least = 1e-5 * loud().fold(0f32, f32::max);
     let heard = || (curve.iter().zip(loud())).filter(|(_, loud)| *loud > least);

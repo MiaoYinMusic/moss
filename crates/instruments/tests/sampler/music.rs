@@ -87,8 +87,10 @@ pub fn piano() -> Vec<Sample> {
                     let level = n.powf(if is_hard { -1.1 } else { -1.9 })
                         * (-t * (0.7 + 0.45 * n)).exp()
                         * (0.4 + 0.6 * (2.3 * n).sin().abs());
-                    sides[0] += level * sin(of * t);
-                    sides[1] += level * sin(of * 1.0007 * t + 0.1 * n);
+                    // Not all partials have their peak at once.
+                    let turned = 0.37 * n * n;
+                    sides[0] += level * sin(of * t + turned);
+                    sides[1] += level * sin(of * 1.0007 * t + turned + 0.1 * n);
                 }
                 let [_, thud, _] = knock.next(chance.next(), 700., 0.8);
                 let thud = 0.35 * thud * (-t * 70.).exp();
@@ -226,10 +228,8 @@ pub fn drum_loop(bpm: f64) -> Vec<Sample> {
         room[0][i] = 0.3 * dull + 0.62 * b;
         room[1][j] = 0.3 * dull - 0.62 * a;
         at += 1;
-        [
-            0.62 * (drums + 1.2 * hat + 0.55 * a),
-            0.62 * (drums + 0.8 * hat + 0.55 * b),
-        ]
+        // Pressed together, as a finished loop is.
+        [drums + 1.2 * hat + 0.55 * a, drums + 0.8 * hat + 0.55 * b].map(|x| 0.7 * (1.6 * x).tanh())
     });
     slices(whole, 16)
 }
@@ -309,13 +309,13 @@ impl Piece {
         let mut events: Vec<_> = (self.notes.iter())
             .flat_map(|&(at, length, key, velocity)| {
                 let velocity = f32::from(velocity) / 127.;
-                // A key goes up before the next one goes down, but not in Legato.
                 [
                     event(frame(at), key, On { velocity }),
                     event(frame(at + length), key, Off),
                 ]
             })
             .collect();
+        // At the same frame a key goes up before the next one goes down.
         events.sort_by_key(|event| (event.offset, matches!(event.kind, On { .. })));
         let mut player = Player::new(knobs, self.samples.clone());
         player.bpm = self.bpm;
@@ -370,7 +370,10 @@ pub fn piece(preset: &str) -> Piece {
                 (6., 79, 100),
             ];
             let mut notes = steps(&row, 0.45);
-            notes.extend(chords(&[(0., &[48, 55, 64]), (4., &[45, 57, 60])], 3.8));
+            // A pluck plays the melody alone.
+            if preset != "Glass Pluck" {
+                notes.extend(chords(&[(0., &[48, 55, 64]), (4., &[45, 57, 60])], 3.8));
+            }
             (piano(), notes, 96., 9.)
         }
         "Sub Slide" => (

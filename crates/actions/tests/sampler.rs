@@ -21,7 +21,7 @@ fn act((d, s): &mut Band, actions: Value) -> Result<Value, Problem> {
         match d.perform(s, &Pointing::default(), &request)? {
             Outcome::Done(answer) => return Ok(answer),
             Outcome::NotYet(_) => s.tick(),
-        }
+        };
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     panic!("it never got what it waits for");
