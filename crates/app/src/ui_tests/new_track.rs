@@ -428,7 +428,20 @@ fn a_held_enter_adds_one_track_on_x11(cx: &mut TestAppContext) {
     let playhead = r.playhead();
     assert_ne!(playhead, 0.0);
     for place in PLACES {
+        // The one that chooses a line of a menu does not go on to the cards.
         r.open_cards(place);
+        r.click_and_draw("new-output");
+        assert!(r.is_shown("new-output-0"));
+        r.press("down", false);
+        r.makes_none(|r| hold(r, "enter"));
+        assert!(!r.is_shown("new-output-0"));
+        assert_eq!(
+            r.chosen_card(),
+            Some(2),
+            "{place:?}: the bus is still there"
+        );
+        super::question::release(&mut r, "enter");
+
         r.makes_one(|r| hold(r, "enter"));
         assert_eq!(r.playhead(), playhead, "{place:?}");
         super::question::release(&mut r, "enter");
