@@ -94,7 +94,7 @@ fn presets_are_equally_loud() {
     });
 }
 
-/// And it stays under full scale, wherever it stands. So does the wheel.
+/// And the music above stays under full scale, wherever one of them stands. So does the wheel.
 #[test]
 fn each_macro_changes_the_sound() {
     check(|preset| {
@@ -133,23 +133,33 @@ fn report(is_right: bool, line: String) -> Vec<String> {
     if is_right { vec![] } else { vec![line] }
 }
 
-/// On a low key of each: E0 for a bass, G2 for a lead, C1 for the others. What differs between
-/// the sides down there gets lost in many rooms.
+/// What differs between the sides down there gets lost in many rooms. So a bass keeps it in the
+/// middle from E0 to G1, also with the wheel up. The others do so on one key, C1 or G2 for a lead:
+/// on some low keys their sides are only 8 dB softer. A macro that widens a sound widens that, too.
 #[test]
-fn the_lows_are_in_the_middle() {
+fn the_lows_of_a_bass_are_in_the_middle() {
     check(|preset| {
-        let key = match preset.category.as_str() {
-            "Bass" => 28,
-            "Lead" => 55,
-            _ => 36,
+        let apart = |key, value| {
+            let controller = 1;
+            let mut events = vec![event(0, 0, Control { controller, value })];
+            events.extend(note(0, 2 * BAR - 1, key));
+            let [left, right] = with(preset, &[]).play(2 * BAR, &events);
+            let of = |sign: f32| {
+                let sum = left.iter().zip(&right).map(|(l, r)| l + sign * r);
+                rms(&lows(sum.collect()))
+            };
+            db(of(-1.), of(1.))
         };
-        let [left, right] = with(preset, &[]).play(2 * BAR, &note(0, 2 * BAR - 1, key));
-        let of = |sign: f32| {
-            let sum = left.iter().zip(&right).map(|(l, r)| l + sign * r);
-            rms(&lows(sum.collect()))
+        let notes = match preset.category.as_str() {
+            "Bass" => [28, 33, 36, 40, 43]
+                .map(|key| [(key, 0.), (key, 1.)])
+                .concat(),
+            "Lead" => vec![(55, 0.)],
+            _ => vec![(36, 0.)],
         };
-        let apart = db(of(-1.), of(1.));
-        report(apart < -14., format!("{}: {apart:.1} dB", preset.name))
+        let most = notes.iter().map(|(key, wheel)| apart(*key, *wheel));
+        let most = most.fold(f64::NEG_INFINITY, f64::max);
+        report(most < -14., format!("{}: {most:.1} dB", preset.name))
     });
 }
 
