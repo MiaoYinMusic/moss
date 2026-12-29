@@ -345,11 +345,15 @@ impl Capture {
             return Vec::new();
         };
         let first = self.starts_at.pass;
-        // The log begins with what is played first. The punch has recorded since its entry.
+        // The log begins with what is played first. The punch has recorded since its entry, or
+        // since this pass has begun. The cycle can have moved since then.
         let start = match first.cmp(&entry.0) {
             Ordering::Less => self.starts_at.tick,
             Ordering::Equal => entry.1,
-            Ordering::Greater => self.first_cycle.map_or(0., |(start, _)| start as f64),
+            Ordering::Greater => {
+                let start = self.first_cycle.map_or(0., |(start, _)| start as f64);
+                start.min(self.starts_at.tick)
+            }
         };
         let mut passes = vec![(start, f64::INFINITY)];
         let mut last = self.first_cycle;
