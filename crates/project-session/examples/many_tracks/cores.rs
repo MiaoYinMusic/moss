@@ -115,7 +115,7 @@ fn ticks() -> Vec<[u64; 2]> {
             return Vec::new();
         }
         let all = std::slice::from_raw_parts(info.cast::<u32>(), count as usize);
-        let each = all.chunks_exact(4).map(|core| {
+        let each = all.as_chunks::<4>().0.iter().map(|core| {
             let all: u64 = core.iter().map(|ticks| u64::from(*ticks)).sum();
             [all - u64::from(core[libc::CPU_STATE_IDLE as usize]), all]
         });
