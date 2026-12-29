@@ -4,10 +4,10 @@ name: Windows
 
 on:
   pull_request:
-    paths-ignore: ['docs/**', 'README*.md', 'THIRD_PARTY_NOTICES.md', 'crates/README*.md', 'crates/*/README*.md']
+    paths-ignore: ['docs/**', 'README*.md', 'AGENTS.md', 'CLAUDE.md', 'THIRD_PARTY_NOTICES.md', 'crates/README*.md', 'crates/*/README*.md']
   push:
     branches: [main]
-    paths-ignore: ['docs/**', 'README*.md', 'THIRD_PARTY_NOTICES.md', 'crates/README*.md', 'crates/*/README*.md']
+    paths-ignore: ['docs/**', 'README*.md', 'AGENTS.md', 'CLAUDE.md', 'THIRD_PARTY_NOTICES.md', 'crates/README*.md', 'crates/*/README*.md']
 
 permissions:
   contents: read
