@@ -718,7 +718,7 @@ impl Rig<'_> {
         self.lets_pass(time)
     }
 
-    fn leaves_the_window(&mut self) {
+    pub(super) fn leaves_the_window(&mut self) {
         self.cx.simulate_event(gpui::MouseExitEvent {
             position: point(px(-1.0), px(10.0)),
             pressed_button: None,

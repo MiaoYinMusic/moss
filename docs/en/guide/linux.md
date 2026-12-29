@@ -71,6 +71,10 @@ Mouse gestures that use Command on a Mac use the Super key (the Windows or logo 
 
 Many desktops reserve Super for their own shortcuts, so these gestures may not reach Moss. Use Shift-click to select a range, and choose Pencil in the Piano Roll toolbar to draw.
 
+## Held keys on X11
+
+X11 does not tell Moss that a held key repeats. Keys that type a character, such as R for Record or Space for Play, act again as long as you hold them, so press them briefly. On Wayland, they act once. Ctrl+Shift+H and Ctrl+Shift+G make one track stack on both.
+
 ## Check by hand
 
 These checks cover what the automatic tests on Linux cannot. Run them after you build a new version.

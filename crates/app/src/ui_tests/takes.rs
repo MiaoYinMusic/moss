@@ -10,7 +10,7 @@ use moss_project_session::{AuditionedTake, Instrument, OfflineInput};
 use super::*;
 use crate::commands::{
     CaptureRecording, Command, OVERLAPPING_AUDIO, OVERLAPPING_MIDI, RenameTake,
-    SetOverlappingAudio, SetOverlappingMidi, app_menus,
+    SetOverlappingAudio, SetOverlappingMidi, UnpackTakesToTracks, app_menus,
 };
 use crate::timeline::takes::{Button, TAKE_HEIGHT};
 
@@ -1479,6 +1479,22 @@ fn the_dialog_for_the_name_of_a_take_waits_for_the_end_of_a_drag(cx: &mut TestAp
     f.rig.cx.dispatch_action(RenameTake);
     f.rig.frames();
     assert!(f.rig.timeline(|t| t.dialog.is_some()));
+}
+
+/// The new tracks would come between the others.
+#[gpui::test]
+fn unpacking_to_new_tracks_waits_for_the_end_of_a_drag(cx: &mut TestAppContext) {
+    let mut f = Folder::new(cx);
+    let [from, to] = [0, BAR].map(|way| f.rig.at(f.start + BEAT + way, f.row));
+    let tracks = |f: &mut Folder| f.rig.project(|p| p.tracks_in_order().len());
+    let before = tracks(&mut f);
+    f.rig.drag_moves(from, to, Modifiers::default());
+    f.rig.cx.dispatch_action(UnpackTakesToTracks);
+    assert_eq!(tracks(&mut f), before);
+    (f.rig.cx).simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    assert_eq!(f.rig.clip(f.clip).1, f.start + BAR);
+    f.rig.cx.dispatch_action(UnpackTakesToTracks);
+    assert!(tracks(&mut f) > before);
 }
 
 pub(super) fn record_after_drums(cx: &mut TestAppContext, bars: f64) -> (Rig<'_>, ClipId) {

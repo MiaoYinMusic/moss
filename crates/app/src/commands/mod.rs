@@ -533,7 +533,7 @@ impl Command {
 
     /// Whether one press runs it once, however long the key is held. It is no key binding either:
     /// each repeat would put the new stack into another one.
-    fn once(&self) -> bool {
+    pub fn once(&self) -> bool {
         matches!(self.key, "shift-cmd-h" | "shift-cmd-g")
     }
 
