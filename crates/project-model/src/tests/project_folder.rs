@@ -265,6 +265,52 @@ fn a_group_counts_whole_or_not_at_all() {
     }
 }
 
+/// One change in a group costs 17 bytes, and each further one 8. The disk takes all or none.
+#[test]
+fn what_arrives_together_is_one_group() {
+    let scratch = Scratch::new("group-of-many");
+    let path = scratch.project();
+    let mut e = Editor::create(&path, person(0)).unwrap();
+    let mine = e.take_outgoing();
+    let mut ben = editor(1);
+    ben.audio_track();
+    let of_ben = ben.take_outgoing();
+    // The server tells Anna about her own ones, too, and after a break it can repeat itself.
+    let all: Vec<_> = [&mine[..], &of_ben, &of_ben[..1]].concat();
+    let numbers = (1..=(mine.len() + of_ben.len()) as u64).chain([mine.len() as u64 + 1]);
+    let all: Vec<_> = numbers.zip(all).collect();
+
+    let start = e.folder().unwrap().log_length() as usize;
+    let (project, seen) = (e.project().clone(), e.seen());
+    e.folder_mut().unwrap().break_log();
+    let refused = e.receive(all.clone());
+    assert!(matches!(refused, Err(EditError::Disk(_))), "{refused:?}");
+    assert_eq!((e.project(), e.seen()), (&project, seen));
+    e.folder_mut().unwrap().mend_log();
+    assert_eq!(e.folder().unwrap().log_length() as usize, start);
+
+    e.receive(all.clone()).unwrap();
+    assert_eq!(e.project().tracks.len(), 1);
+    assert_eq!(e.seen(), all.len() as u64 - 1);
+    let log = fs::read(path.join("changes.log")).unwrap();
+    let ends = ends_of_records(&log, start);
+    let starts = [start].into_iter().chain(ends.iter().copied());
+    let kinds: Vec<_> = starts.zip(&ends).map(|(start, _)| log[start + 8]).collect();
+    let of_mine = mine.iter().map(|_| 1);
+    let of_ben = of_ben.iter().flat_map(|_| [0, 1]);
+    let wanted: Vec<_> = [8]
+        .into_iter()
+        .chain(of_mine)
+        .chain(of_ben)
+        .chain([1])
+        .collect();
+    assert_eq!(kinds, wanted);
+    assert_eq!(ends[0] - start, 9 + 4 * (kinds.len() - 1));
+    let project = e.project().clone();
+    drop(e);
+    assert_eq!(*open(&path).project(), project);
+}
+
 /// Moss has crashed within a group, and then an older version has opened the project, which knows
 /// nothing of groups. It has read what was there and worked on.
 #[test]

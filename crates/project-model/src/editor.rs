@@ -1028,29 +1028,26 @@ impl Editor {
     /// Adds changes of others, with the numbers that the server gave them. Those
     /// that are known already, such as one's own, only get their number.
     ///
-    /// After an error, what came before it in the list has been added. Connect
-    /// again with [`Self::seen`] to get the rest once more.
+    /// After an error, none of them has been added. Connect again with [`Self::seen`] to get
+    /// them once more.
     pub fn receive(
         &mut self,
         changes: impl IntoIterator<Item = (u64, Change)>,
     ) -> Result<(), EditError> {
         assert!(self.draft.is_none(), "received a change within an edit");
+        let changes: Vec<_> = changes.into_iter().collect();
+        let mut new = HashSet::new();
+        let is_new = |(_, change): &(u64, Change)| !self.has(change.id) && new.insert(change.id);
+        let are_new: Vec<_> = changes.iter().map(is_new).collect();
+        if let Some(folder) = &mut self.folder {
+            let all = changes.iter().zip(&are_new);
+            let all = all.map(|((number, change), is_new)| (*number, change, *is_new));
+            folder.append_received(all).map_err(EditError::Disk)?;
+        }
         let mut touched = Vec::new();
         let mut rebuild = false;
-        let mut result = Ok(());
-        for (number, change) in changes {
+        for ((number, change), is_new) in changes.into_iter().zip(are_new) {
             let id = change.id;
-            let is_new = !self.has(id);
-            if let Some(folder) = &mut self.folder {
-                let written = match is_new {
-                    true => folder.append_received(&change, number),
-                    false => folder.append_number(id, number),
-                };
-                if let Err(error) = written {
-                    result = Err(EditError::Disk(error));
-                    break;
-                }
-            }
             if is_new {
                 rebuild |= self.add(change, &mut touched);
                 self.arrived(id);
@@ -1058,7 +1055,7 @@ impl Editor {
             self.number(id, number);
         }
         self.show(touched, rebuild);
-        result
+        Ok(())
     }
 
     /// Adds changes of mine that are older than the newest one.

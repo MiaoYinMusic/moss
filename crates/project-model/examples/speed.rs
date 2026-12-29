@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use moss_project_model::{
-    AllSongs, Bpm, ChangeId, ClipId, ClipTarget, Clock, Device, Editor, FileHash, NewNote,
+    AllSongs, Bpm, Change, ChangeId, ClipId, ClipTarget, Clock, Device, Editor, FileHash, NewNote,
     NewRecording, NoteId, Person, PersonId, Plugin, Project, TICKS_PER_QUARTER, TICKS_PER_WHOLE,
     TrackId, TrackKind, UndoScope,
 };
@@ -46,7 +46,8 @@ fn measure_audio_files() {
     );
 }
 
-/// The same number of changes, but somebody else has made all of them.
+/// The same number of changes, but somebody else has made all of them. While two people work,
+/// they come one by one, and in a song that is new here, the server sends 64 at once.
 fn measure_received() {
     const CHANGES: usize = 100_000;
     let [anna, ben] = [(7, "Anna"), (8, "Ben")].map(|(id, name)| Person {
@@ -62,19 +63,25 @@ fn measure_received() {
         done.expect("a valid edit");
     }
     let changes = maker.take_outgoing();
-    println!("\n{} changes of somebody else", changes.len());
+    for at_once in [1, 64] {
+        let count = changes.len();
+        println!("\n{count} changes of somebody else, {at_once} at once");
+        measure_arrival(&anna, &changes, at_once);
+    }
+}
 
+fn measure_arrival(anna: &Person, changes: &[Change], at_once: usize) {
     let path = std::env::temp_dir().join(format!("moss-received-{}.moss", std::process::id()));
     let mut editor = Editor::create(&path, anna.clone()).expect("a new folder");
     let (done, time) = timed(|| {
-        // As they come while two people work, each by itself.
-        for (number, change) in (1..).zip(changes) {
-            editor.receive([(number, change)])?;
+        let mut changes = (1..).zip(changes.iter().cloned()).peekable();
+        while changes.peek().is_some() {
+            editor.receive(changes.by_ref().take(at_once))?;
         }
         editor.settle_crossings()
     });
     done.expect("the disk has room");
-    println!("{:40} {time:>10.1?}", "receive all, one by one");
+    println!("{:40} {time:>10.1?}", "receive all");
     drop(editor);
     let length = std::fs::metadata(path.join("changes.log")).expect("it is there");
     println!("{:40} {:>10}", "bytes of the log", length.len());

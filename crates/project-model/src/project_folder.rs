@@ -686,13 +686,20 @@ impl ProjectFolder {
         self.append_record(0, &change.to_bytes())
     }
 
-    /// A change that comes from the server, with its number. The log says only by the number
-    /// right behind it that it was not made here.
-    pub(crate) fn append_received(&mut self, change: &Change, number: u64) -> io::Result<()> {
-        self.append_records(vec![
-            record(0, &change.to_bytes())?,
-            record(1, &numbered(change.id, number))?,
-        ])
+    /// What has come from the server at once: the number of each change, and the change itself if
+    /// it is new here. The log says only by the number right behind it that it was not made here.
+    pub(crate) fn append_received<'a>(
+        &mut self,
+        changes: impl Iterator<Item = (u64, &'a Change, bool)>,
+    ) -> io::Result<()> {
+        let mut records = Vec::new();
+        for (number, change, is_new) in changes {
+            if is_new {
+                records.push(record(0, &change.to_bytes())?);
+            }
+            records.push(record(1, &numbered(change.id, number))?);
+        }
+        self.append_records(records)
     }
 
     /// Everything from here to [`Self::release`] belongs together.

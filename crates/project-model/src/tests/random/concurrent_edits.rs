@@ -1037,7 +1037,12 @@ fn check_cuts(name: &str, partners: Partners, seed: u64) -> bool {
     let start = read(who).len();
     let e = &mut partners.editors[who];
     let missing = || (1..).zip(server.iter().cloned());
-    e.receive(missing().skip(e.seen() as usize)).unwrap();
+    let mut missing_here = missing().skip(e.seen() as usize).peekable();
+    while missing_here.peek().is_some() {
+        // So many come at once.
+        let count = 1 + rng.below(3) as usize;
+        e.receive(missing_here.by_ref().take(count)).unwrap();
+    }
     e.settle_crossings().unwrap();
     let is_settled = !e.take_outgoing().is_empty();
     let logs: Vec<_> = (0..count).map(read).collect();
