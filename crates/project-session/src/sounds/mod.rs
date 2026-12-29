@@ -121,8 +121,8 @@ pub(crate) struct Sounds {
     shown: Vec<Job>,
 }
 
-/// How long a project that closes waits for the last settings of its plugins, and
-/// for an import.
+/// How long a project that closes waits for the next answer of its plugins about their last
+/// settings, and for an import.
 const LAST_WORDS: Duration = Duration::from_secs(2);
 
 impl Sounds {
@@ -521,9 +521,9 @@ fn unset_slots(project: &Project) -> BTreeSet<SlotId> {
 }
 
 impl crate::Session {
-    /// The project closes. Fetches settings that a plugin has not told yet, for a
-    /// second or two at most, and writes them into the project. Returns what could
-    /// not be imported any more, nor be kept for the next time.
+    /// The project closes. Fetches settings that a plugin has not told yet, as long as they go
+    /// on answering, and writes them into the project. Returns what could not be imported any
+    /// more, nor be kept for the next time.
     pub(crate) fn close_sounds(&mut self) -> Vec<String> {
         self.sounds.bouncing.clear();
         self.sounds.joins = Default::default();
@@ -543,9 +543,10 @@ impl crate::Session {
     pub(crate) fn finish_settings(&mut self, closing: bool) -> bool {
         self.sounds.slots.hurry();
         let mut changed = false;
-        let start = Instant::now();
+        // One of them may be slow, and another one may never answer.
+        let (mut least, mut since) = (self.sounds.slots.unsaved(), Instant::now());
         while (!self.sounds.slots.is_saved() || (closing && !self.sounds.imports.is_empty()))
-            && start.elapsed() < LAST_WORDS
+            && since.elapsed() < LAST_WORDS
         {
             if self.sounds.slots.is_setting() {
                 self.sounds.tick_parameters(&mut self.core, closing);
@@ -556,6 +557,10 @@ impl crate::Session {
             changed |= self.sounds.slots.save(&mut self.core);
             if closing {
                 self.sounds.imports.tick(&mut self.core);
+            }
+            let left = self.sounds.slots.unsaved();
+            if left < least {
+                (least, since) = (left, Instant::now());
             }
             thread::sleep(Duration::from_millis(1));
         }
