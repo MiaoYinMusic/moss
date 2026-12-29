@@ -5,8 +5,10 @@ mod support;
 use std::fs;
 
 use moss_project_model::{
-    Change, ChangeKind, ClipId, Clock, Editor, Loop, TICKS_PER_WHOLE, TrackKind,
+    Automated, Bend, Change, ChangeKind, ClipId, Clock, Editor, Loop, SlotId, TICKS_PER_WHOLE,
+    TrackId, TrackKind,
 };
+use moss_project_session::{Effect, SlotStatus};
 use support::Rig;
 
 fn old_loop() -> (Rig, ClipId, Change) {
@@ -151,4 +153,144 @@ fn undoing_a_move_from_0_2_3_reunites_the_section_and_its_chords() {
     assert_eq!(rig.project().clip(clip).unwrap().start, bar);
     assert_eq!(rig.project().chords()[0].start, bar);
     assert_eq!(rig.project().keys().chosen_at(bar), key);
+}
+
+/// The numbers that dynamics.log has on its track Bass, for all four devices.
+const TURNED: [(Effect, &[(u16, f64)]); 4] = [
+    (
+        Effect::Compressor,
+        &[
+            (0, -31.5),
+            (1, 6.5),
+            (2, 9.),
+            (3, 2.5),
+            (4, 80.),
+            (5, 1.),
+            (6, 4.5),
+            (7, 1.),
+            (8, 70.),
+            (10, 1.),
+            (11, 40.),
+            (12, 90.),
+            (20, 1.),
+            (21, 1.),
+            (22, 140.),
+            (23, 1.),
+        ],
+    ),
+    (Effect::Limiter, &[(0, 5.5), (1, -2.), (2, 45.), (3, 0.)]),
+    (
+        Effect::Gate,
+        &[
+            (0, -52.),
+            (1, 5.),
+            (2, 0.4),
+            (3, 25.),
+            (4, 210.),
+            (5, 36.),
+            (21, 2.),
+            (22, 7000.),
+            (23, 1.),
+        ],
+    ),
+    (
+        Effect::Gain,
+        &[
+            (0, -4.5),
+            (1, -30.),
+            (2, 140.),
+            (3, 1.),
+            (4, 1.),
+            (5, 1.),
+            (6, 1.),
+        ],
+    ),
+];
+
+/// The log was written with the libraries at v0.2.13: three tracks with a Synth. On Bass every
+/// number is turned, on Keys a curve goes through each one, on Kick and the master they are as
+/// they come.
+#[test]
+fn dynamics_of_0_2_13_keep_every_knob_and_curve() {
+    let mut rig = Rig::without_project("Ben");
+    let old = fs::read("tests/fixtures/0.2.13/dynamics.log").unwrap();
+    let log = rig.song().join("changes.log");
+    fs::create_dir_all(rig.song()).unwrap();
+    fs::write(&log, &old).unwrap();
+    rig.open();
+    rig.tick();
+    assert!(rig.notices().is_empty(), "{:?}", rig.notices());
+    let project = rig.project();
+    let track = |name: &str| {
+        let tracks = project.tracks_in_order();
+        tracks.iter().find(|t| t.name == name).unwrap().id
+    };
+    let devices = |track: TrackId| -> Vec<(SlotId, Effect)> {
+        let slots = project.slots(track).iter();
+        slots
+            .filter_map(|slot| Some((slot.id, rig.effect(slot.id)?)))
+            .collect()
+    };
+    let [kick, bass, keys] = ["Kick", "Bass", "Keys"].map(track);
+
+    let turned = devices(bass);
+    assert_eq!(turned.len(), 4);
+    for ((slot, effect), (wanted, knobs)) in turned.into_iter().zip(TURNED) {
+        assert_eq!(effect, wanted);
+        let slot = project.slot(slot).unwrap();
+        assert!(
+            slot.knobs
+                .iter()
+                .map(|(id, v)| (*id, *v))
+                .eq(knobs.iter().copied())
+        );
+        for (id, value) in knobs {
+            assert_eq!(rig.knob(slot.id, *id), Some(*value), "{effect:?} {id}");
+        }
+        let is_keyed = matches!(effect, Effect::Compressor | Effect::Gate);
+        assert_eq!(slot.side_chain, is_keyed.then_some(kick));
+    }
+
+    let moved = devices(keys);
+    assert_eq!(moved.len(), 4);
+    for ((slot, effect), (wanted, knobs)) in moved.into_iter().zip(TURNED) {
+        assert_eq!(effect, wanted);
+        for (i, (id, _)) in knobs.iter().enumerate() {
+            let knob = effect.parameter(*id).unwrap();
+            let points = project.points(Automated::Knob(slot, *id));
+            let first = i as i64 * 960;
+            let ticks = [0, TICKS_PER_WHOLE, 2 * TICKS_PER_WHOLE];
+            let found: Vec<_> = points.iter().map(|p| (p.tick, p.value)).collect();
+            assert_eq!(
+                found,
+                [
+                    (first, 0.),
+                    (ticks[1] + first, 1.),
+                    (ticks[2], 1.),
+                    (ticks[2] + 1, knob.to_unit(knob.default)),
+                    (3 * TICKS_PER_WHOLE, 0.35)
+                ],
+                "{effect:?} {id}"
+            );
+            assert_eq!(points[0].bend == Bend::default(), i != 0);
+        }
+    }
+    // What an end of the curve meant, also for a choice that has more items now.
+    let character = Effect::Compressor.parameter(20).unwrap();
+    assert_eq!(
+        [0., 1.].map(|at| character.text(character.from_unit(at))),
+        ["Digital", "Opto"]
+    );
+
+    let plain = [devices(kick), devices(TrackId::OUTPUT)].concat();
+    let effects: Vec<_> = plain.iter().map(|(_, effect)| *effect).collect();
+    assert_eq!(effects, [Effect::Compressor, Effect::Gate, Effect::Limiter]);
+    for (slot, effect) in plain {
+        assert!(project.slot(slot).unwrap().knobs.is_empty());
+        for knob in effect.parameters() {
+            assert_eq!(rig.knob(slot, knob.id), Some(knob.default));
+        }
+        assert_eq!(rig.slot_state(slot).status, SlotStatus::Ready);
+    }
+    assert!(fs::read(&log).unwrap().starts_with(&old));
 }
