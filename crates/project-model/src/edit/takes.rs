@@ -119,6 +119,28 @@ struct Place {
     until: Ticks,
 }
 
+impl Place {
+    fn is_reached_by(&self, (start, end): (Ticks, Ticks)) -> bool {
+        start < self.until && self.from < end
+    }
+}
+
+/// What becomes of the passes of a recording.
+struct Places {
+    /// The regions that get them as takes. If there are none, the passes lie apart.
+    hosts: Vec<Place>,
+    /// Regions of something else that have to be muted for that.
+    in_the_way: Vec<ClipId>,
+    /// They lie apart in front of all others, which stay as they are.
+    is_in_front: bool,
+}
+
+/// Whether nothing was played twice.
+fn lie_apart(mut passes: Vec<(Ticks, Ticks)>) -> bool {
+    passes.sort_unstable();
+    passes.windows(2).all(|pair| pair[0].1 <= pair[1].0)
+}
+
 /// A take of a recording that a region has got already.
 struct MadeTake {
     folder: TakeFolderId,
@@ -228,12 +250,9 @@ impl Editor {
     ) -> Result<Vec<ClipId>, EditError> {
         self.edit(ChangeKind::Edit, "Record", |editor| {
             check_kind(editor.find_track(track)?, TrackKind::Audio)?;
-            let (Some(start), Some(end)) = (
-                new.takes.iter().map(|take| take.start).min(),
-                new.takes.iter().map(|take| take.end).max(),
-            ) else {
+            if new.takes.is_empty() {
                 return Err(EditError::OutOfRange("the recording is empty"));
-            };
+            }
             if new.frames == 0
                 || new.takes.iter().any(|t| {
                     !(0..MAX_TIME).contains(&t.start)
@@ -246,11 +265,11 @@ impl Editor {
                     "check the length and start of the recording",
                 ));
             }
-            let end = end.min(MAX_TIME);
-            if overlapping == OverlappingAudio::NewRegion
-                || complete_until.is_some()
-                    && editor.punch_has_no_host(track, (start, end), complete_until)
-            {
+            let passes: Vec<_> = (new.takes.iter())
+                .map(|take| (take.start, take.end))
+                .collect();
+            let places = editor.places(track, &passes, overlapping, complete_until);
+            if places.is_in_front {
                 let others = editor.project.clips_on(track).filter(|clip| !clip.muted);
                 let starts: BTreeSet<_> = others.map(|clip| clip.start).collect();
                 let mut clips = Vec::new();
@@ -259,12 +278,58 @@ impl Editor {
                 }
                 return Ok(clips);
             }
-            let places = editor.places(track, new, (start, end), complete_until)?;
-            if places.is_empty() {
+            for clip in places.in_the_way {
+                editor.mute_clips(&[clip], true)?;
+            }
+            if places.hosts.is_empty() {
                 return editor.add_apart(track, new, name, tempo);
             }
-            editor.add_takes(&places, new)
+            editor.add_takes(&places.hosts, new)
         })
+    }
+
+    /// The numbers that these passes will have as takes if the recording stops now, each from its
+    /// start to its end. `None` for one that gets a region without takes. The others are those of
+    /// [`Self::place_recording`].
+    pub fn take_numbers(
+        &self,
+        track: TrackId,
+        passes: &[(Ticks, Ticks)],
+        overlapping: OverlappingAudio,
+        complete_until: Option<Ticks>,
+    ) -> Vec<Option<usize>> {
+        let hosts = self
+            .places(track, passes, overlapping, complete_until)
+            .hosts;
+        if hosts.is_empty() {
+            let is_folder = !lie_apart(passes.to_vec());
+            let numbers = 1..=passes.len();
+            return numbers.map(|it| is_folder.then_some(it)).collect();
+        }
+        let mut numbers = vec![None; passes.len()];
+        // As in `add_takes`: the two halves of a split folder share a take, copies do not.
+        let mut made: BTreeMap<_, Vec<(usize, f64)>> = BTreeMap::new();
+        for place in &hosts {
+            let clip = &place.clip;
+            let folder = clip.chosen.map(|it| it.folder).ok_or(clip.id);
+            let made = made.entry(folder).or_default();
+            for (pass, &range) in passes.iter().enumerate() {
+                if !place.is_reached_by(range) {
+                    continue;
+                }
+                let at = clip.source_at(clip.start, range.0 as f64);
+                let is_same = |it: &(usize, f64)| {
+                    it.0 == pass && (it.1 - at).abs() < TICKS_PER_SHOWN_TICK as f64
+                };
+                let index = made.iter().position(is_same).unwrap_or_else(|| {
+                    made.push((pass, at));
+                    made.len() - 1
+                });
+                let number = self.project.takes_ever(clip) + index + 1;
+                numbers[pass] = numbers[pass].max(Some(number));
+            }
+        }
+        numbers
     }
 
     /// Adds regions that have nothing to do with the others: a take folder for passes that
@@ -278,8 +343,7 @@ impl Editor {
     ) -> Result<Vec<ClipId>, EditError> {
         let mut takes = new.takes.clone();
         takes.sort_by_key(|take| take.start);
-        if takes.windows(2).all(|pair| pair[0].end <= pair[1].start) {
-            // Nothing was played twice.
+        if lie_apart(takes.iter().map(|take| (take.start, take.end)).collect()) {
             let takes = takes.iter();
             return takes
                 .map(|t| self.add_take(track, new, t, name, tempo))
@@ -447,16 +511,30 @@ impl Editor {
             && end - clip.start < bar
     }
 
-    /// Which regions get a recording that goes from `start` to `end`: all that it overlaps,
-    /// but for one that has just begun when it stops. Together they cover all of it. A
-    /// region of something else that is in the way of a pass is muted.
+    /// Which regions get the passes of a recording: all that it overlaps, but for one that has
+    /// just begun when it stops. Together they cover all of it. Changes nothing, because the
+    /// window also asks while the recording goes on.
     fn places(
-        &mut self,
+        &self,
         track: TrackId,
-        new: &NewTakes,
-        (start, end): (Ticks, Ticks),
+        passes: &[(Ticks, Ticks)],
+        overlapping: OverlappingAudio,
         complete_until: Option<Ticks>,
-    ) -> Result<Vec<Place>, EditError> {
+    ) -> Places {
+        let mut in_the_way = Vec::new();
+        let start = passes.iter().map(|pass| pass.0).min().unwrap_or(0);
+        let end = passes.iter().map(|pass| pass.1).max().unwrap_or(0);
+        let end = end.min(MAX_TIME);
+        if overlapping == OverlappingAudio::NewRegion
+            || complete_until.is_some()
+                && self.punch_has_no_host(track, (start, end), complete_until)
+        {
+            return Places {
+                hosts: Vec::new(),
+                in_the_way,
+                is_in_front: true,
+            };
+        }
         let is_under = |clip: &&Clip| {
             let until = clip.repeats_until.max(clip.end()).min(end);
             // Less can be left by rounding, and nobody would see it.
@@ -476,9 +554,9 @@ impl Editor {
             let separate = !clip.can_hold_takes();
             if separate && clip.start > start {
                 // It can lie between a pass that began late and one that stopped early.
-                let mut passes = new.takes.iter();
-                if passes.any(|p| p.start < clip.repeats_until && clip.start < p.end) {
-                    self.mute_clips(&[clip.id], true)?;
+                let mut passes = passes.iter();
+                if passes.any(|&(from, to)| from < clip.repeats_until && clip.start < to) {
+                    in_the_way.push(clip.id);
                 }
                 continue;
             }
@@ -515,7 +593,11 @@ impl Editor {
             }
             places.splice(0..0, stack);
         }
-        Ok(places)
+        Places {
+            hosts: places,
+            in_the_way,
+            is_in_front: false,
+        }
     }
 
     /// Adds takes to regions, which grow if necessary, and lets them play the last
@@ -526,8 +608,8 @@ impl Editor {
         for place in places {
             // Between the passes of a recording that began late in the cycle, there can be
             // regions that none of them has reached.
-            let is_in = |take: &NewTake| take.start < place.until && place.from < take.end;
-            if new.takes.iter().any(is_in) {
+            let mut passes = new.takes.iter().map(|take| (take.start, take.end));
+            if passes.any(|pass| place.is_reached_by(pass)) {
                 self.add_takes_to(place, new, below, &mut made)?;
                 clips.push(place.clip.id);
             }
