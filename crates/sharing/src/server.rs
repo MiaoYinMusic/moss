@@ -54,6 +54,17 @@ impl ProjectLimits {
     }
 }
 
+/// Nobody else can serve the folder until this is dropped.
+struct FolderLock(File);
+
+impl Drop for FolderLock {
+    fn drop(&mut self) {
+        // To close the file is not enough: a program that is just being started has copies of
+        // all open files, and with them the lock, until it runs.
+        let _ = self.0.unlock();
+    }
+}
+
 pub struct Server {
     address: SocketAddr,
     projects: Weak<Projects>,
@@ -221,10 +232,10 @@ impl Server {
         open_space: impl FnOnce(&Path) -> io::Result<StorageLimits>,
     ) -> io::Result<Self> {
         let root = folder.as_ref().to_owned();
-        let guard = File::create(root.join("server.lock"))?;
+        let guard = FolderLock(File::create(root.join("server.lock"))?);
         // Another process with a server for this folder may just be ending.
         let mut tries = 0;
-        while guard.try_lock().is_err() {
+        while guard.0.try_lock().is_err() {
             tries += 1;
             if tries > 20 {
                 let error = "Close the other Moss server using this folder.";
@@ -251,9 +262,7 @@ impl Server {
             .spawn(move || {
                 accept(listener, &projects);
                 drop(projects);
-                // To close the file is not enough: a program that is just being started has
-                // copies of all open files, and with them the lock, until it runs.
-                let _ = guard.unlock();
+                drop(guard);
             })?;
         Ok(Self {
             address,
@@ -2153,13 +2162,10 @@ mod tests {
         assert_eq!(start(), "folder acquired");
     }
 
-    /// It has copies of all open files, until it runs.
+    /// Starts a program that has copies of all open files, until this is called.
     #[cfg(unix)]
-    #[test]
-    fn a_stopped_server_leaves_its_folder_while_a_program_starts() {
+    fn begin_program() -> impl FnOnce() {
         use std::os::unix::{net::UnixStream, process::CommandExt};
-        let temp = crate::tests::Temp::new();
-        let server = Server::start(&temp.0, 0).unwrap();
         let (mut here, there) = UnixStream::pair().unwrap();
         let mut program = std::process::Command::new("true");
         // SAFETY: before the program runs, this only writes and reads a socket.
@@ -2171,10 +2177,38 @@ mod tests {
         }
         let program = thread::spawn(move || program.status());
         here.read_exact(&mut [0]).unwrap();
+        move || {
+            here.write_all(&[1]).unwrap();
+            assert!(program.join().unwrap().unwrap().success());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stopped_server_leaves_its_folder_while_a_program_starts() {
+        let temp = crate::tests::Temp::new();
+        let server = Server::start(&temp.0, 0).unwrap();
+        let go_on = begin_program();
         drop(server);
         let again = Server::start(&temp.0, 0).map(drop);
-        here.write_all(&[1]).unwrap();
-        assert!(program.join().unwrap().unwrap().success());
+        go_on();
+        again.unwrap();
+    }
+
+    /// If its port is taken, Moss starts it again at once, with another one.
+    #[cfg(unix)]
+    #[test]
+    fn a_server_without_its_port_leaves_its_folder_while_a_program_starts() {
+        let temp = crate::tests::Temp::new();
+        let mut go_on = None;
+        let taken = || {
+            go_on = Some(begin_program());
+            Err(io::ErrorKind::AddrInUse.into())
+        };
+        let space = |root: &Path| StorageLimits::open(root, u64::MAX, 0, u64::MAX);
+        assert!(Server::start_in(&temp.0, taken, None, 8, space).is_err());
+        let again = Server::start(&temp.0, 0).map(drop);
+        go_on.unwrap()();
         again.unwrap();
     }
 

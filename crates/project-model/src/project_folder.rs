@@ -57,14 +57,14 @@ pub struct ProjectFolder {
     _lock: FolderLock,
 }
 
-/// Nobody can open the project before this is dropped. The system releases it even if Moss
+/// Nobody else can lock the file before this is dropped. The system releases it even if Moss
 /// crashes.
-pub struct FolderLock(File);
+pub struct FolderLock(pub File);
 
 impl Drop for FolderLock {
     fn drop(&mut self) {
         // To close the file is not enough: a program that is just being started has copies of
-        // all open files, and with them the lock, until it runs. Not on Windows, where this
+        // all open files, and with them the lock, until it runs. For a project on Windows, this
         // does nothing.
         let _ = self.0.unlock();
     }

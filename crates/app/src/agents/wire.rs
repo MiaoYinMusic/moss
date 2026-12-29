@@ -1,9 +1,10 @@
 //! The helper speaks MCP. Only this small, versioned protocol crosses the socket.
+use moss_project_model::FolderLock;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 #[cfg(target_os = "macos")]
 use std::ffi::CString;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::Shutdown;
 #[cfg(unix)]
@@ -209,10 +210,10 @@ fn create_private(dir: &Path) -> io::Result<()> {
 }
 
 #[cfg(unix)]
-fn lock(dir: &Path) -> io::Result<File> {
-    let lock = File::open(dir)?;
+fn lock(dir: &Path) -> io::Result<FolderLock> {
+    let lock = fs::File::open(dir)?;
     lock.try_lock()?;
-    Ok(lock)
+    Ok(FolderLock(lock))
 }
 
 #[cfg(unix)]
@@ -282,7 +283,7 @@ pub fn connect(profile: &Path) -> io::Result<UnixStream> {
 
 pub struct Server {
     path: PathBuf,
-    lock: File,
+    _lock: FolderLock,
     listener: UnixListener,
     waiting: Vec<Peer>,
 }
@@ -292,9 +293,6 @@ impl Drop for Server {
         if check(&self.path, true).is_ok() {
             let _ = fs::remove_file(&self.path);
         }
-        // To close the file is not enough: a program that is just being started has copies of
-        // all open files, and with them the lock, until it runs.
-        let _ = self.lock.unlock();
     }
 }
 
@@ -319,7 +317,7 @@ impl Server {
         listener.set_nonblocking(true)?;
         Ok(Self {
             path,
-            lock,
+            _lock: lock,
             listener,
             waiting: vec![],
         })
@@ -475,7 +473,7 @@ mod tests {
     fn a_closed_folder_can_be_opened_while_a_program_starts() {
         let folder = TempFolder::new("agent");
         let server = Server::open(folder.path()).unwrap();
-        let _copy = server.lock.try_clone().unwrap();
+        let _copy = server._lock.0.try_clone().unwrap();
         drop(server);
         let again = Server::open(folder.path());
         assert_eq!(again.err().map(|error| error.to_string()), None);
