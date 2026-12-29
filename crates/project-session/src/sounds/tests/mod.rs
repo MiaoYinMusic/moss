@@ -1234,10 +1234,10 @@ fn it_says_in_which_alternative_the_owner_of_a_plugin_is() {
     let place = (stage.rig)
         .bounce_in_place(BounceSource::Tracks(vec![track]), Default::default())
         .unwrap();
-    stage.rig.set_late(place, Late::Refuse("Do it anyway."));
     stage.until("the bounce", |s| s.bounce_jobs().next().is_none());
-    let why = stage.rig.take_finished_job(place).unwrap().unwrap_err();
-    assert!(why.ends_with("something else now. Do it anyway."), "{why}");
+    let result = stage.rig.take_finished_job(place).unwrap().unwrap();
+    let remarks = result.remarks.concat();
+    assert!(remarks.contains("the sound is missing here"), "{remarks}");
 }
 
 #[test]

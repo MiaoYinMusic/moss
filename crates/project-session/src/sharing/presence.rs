@@ -196,8 +196,8 @@ impl People {
 
     /// Who has switched on Play Together since the last call of this. Of several, who was
     /// first. Only who pressed the button counts. Otherwise two people could bring each
-    /// other back for ever. Whoever is in another alternative than `here` cannot come along,
-    /// and is not brought in later either.
+    /// other back for ever. A call from another alternative than `here` is not answered, and
+    /// not later either, when I go there.
     pub fn called_by(&mut self, here: ChangeId) -> Option<PersonId> {
         let mut calls = Vec::new();
         for (id, Other { status, .. }) in &self.others {
@@ -492,32 +492,34 @@ mod tests {
         }
     }
 
-    /// Play Together is for those in one alternative. The bars of another one can be elsewhere.
+    /// The bars of another alternative can be at other places.
     #[test]
-    fn nobody_plays_together_with_somebody_elsewhere() {
+    fn a_call_from_main_is_not_answered_elsewhere_and_not_later_either() {
         let slow = sent_elsewhere().place().alternative;
         let in_main = Status {
             is_following: true,
             ..sent()
         };
-        let in_slow = Status {
-            is_following: true,
-            called_at: 2_000_000,
-            ..sent_elsewhere()
-        };
         let mut people = People::default();
-        let mut set = |status| {
-            let bytes = postcard::to_stdvec(&status).unwrap();
+        let mut seen_from = |alternative, status: &Status| {
+            let bytes = postcard::to_stdvec(status).unwrap();
             people.set(ben(&bytes), PersonId::from_raw(1));
-            let mut with = |alternative| {
-                let is_called = people.called_by(alternative).is_some();
-                (people.somebody_follows(alternative), is_called)
-            };
-            // The second time, a call has been heard, also one from elsewhere.
-            [with(ChangeId::MAIN), with(slow)]
+            let is_called = people.called_by(alternative).is_some();
+            (people.somebody_follows(alternative), is_called)
         };
-        assert_eq!(set(in_slow), [(false, false), (true, false)]);
-        assert_eq!(set(in_main), [(true, true), (false, false)]);
+        assert_eq!(seen_from(slow, &in_main), (false, false));
+        assert_eq!(seen_from(ChangeId::MAIN, &in_main), (true, false));
+        assert_eq!(seen_from(ChangeId::MAIN, &sent_elsewhere()), (false, false));
+    }
+
+    /// A song that moves to another server waits for them, and takes all alternatives along.
+    #[test]
+    fn a_recording_counts_in_any_alternative() {
+        for status in [SENT, SENT_ELSEWHERE] {
+            let mut people = People::default();
+            people.set(ben(status), PersonId::from_raw(1));
+            assert!(people.is_recording(PersonId::from_raw(2)));
+        }
     }
 
     #[test]
