@@ -40,8 +40,7 @@
 # many microseconds later they were done. "overloads" were reported by the system, and "too
 # long" took more than all their time. "seen" is for how many seconds the tool saw each callback
 # by itself. On a busy Mac it sees only the worst of several, so "middle" is too high then.
-# "others" is what all other programs computed, in percent of one core. With more than 50 the
-# result is too low to be compared.
+# "others" is what all other programs computed, in percent of one core. It should be near 0.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
