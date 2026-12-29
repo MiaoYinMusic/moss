@@ -1240,7 +1240,7 @@ fn it_says_in_which_alternative_the_owner_of_a_plugin_is() {
     let ben = ben(&mut stage);
     let slow = stage.rig.new_alternative("Slow").unwrap();
     stage.rig.open_alternative(ChangeId::MAIN).unwrap();
-    let (track, slot, _) = stage.add_song("Keys", 1);
+    let (_, slot, _) = stage.add_song("Keys", 1);
     (stage.rig.edit(|editor| editor.hand_over_slot(slot, ben))).unwrap();
     stage.rig.plugins.uninstall(&instrument());
     let mut whose = |alternative| {
@@ -1268,11 +1268,12 @@ fn it_says_in_which_alternative_the_owner_of_a_plugin_is() {
     );
 
     // Nothing is on its way, so a bounce does not wait for it.
-    let place = (stage.rig)
-        .bounce_in_place(BounceSource::Tracks(vec![track]), Default::default())
+    let path = stage.rig.folder().join("Song.wav");
+    let job = (stage.rig)
+        .bounce(&path, BounceRange::Song, Format::Float32)
         .unwrap();
     stage.until("the bounce", |s| s.bounce_jobs().next().is_none());
-    let result = stage.rig.take_finished_job(place).unwrap().unwrap();
+    let result = stage.rig.take_finished_job(job).unwrap().unwrap();
     let remarks = result.remarks.concat();
     assert!(remarks.contains("the sound is missing here"), "{remarks}");
 }
@@ -1535,6 +1536,24 @@ mod linux {
             panic!("one file is silent");
         };
         assert_eq!(audio.message(), silent);
+    }
+
+    /// Its source would be muted for a print that is silent.
+    #[test]
+    fn a_bounce_in_place_that_nobody_can_hear_is_refused() {
+        let mut rig = Rig::new("Anna");
+        let track = rig.edit(|e| e.add_track(TrackKind::Instrument, "Beat", None));
+        let track = track.unwrap();
+        rig.insert_instrument(track, crate::Instrument::Drums)
+            .unwrap();
+        let clip = rig.edit(|e| e.add_midi_clip(track, 0, BAR, "Beat"));
+        let source = BounceSource::Regions(vec![clip.unwrap()]);
+        let why = rig.bounce_in_place(source, Default::default()).unwrap_err();
+        assert_eq!(
+            why.to_string(),
+            format!("Bounce in Place is not available on {SYSTEM} yet. Export to a file instead.")
+        );
+        assert!(rig.bounce_jobs().next().is_none());
     }
 
     #[test]

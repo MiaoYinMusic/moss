@@ -19,6 +19,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::{BounceRange, Session, SessionError};
 
+/// Why nothing can be bounced in place on this system, if that is so. The new region would be
+/// silent, and what it was made from muted.
+pub const NO_BOUNCE_IN_PLACE: Option<&str> = match moss_media_files::CANNOT_READ {
+    None => None,
+    Some(_) if cfg!(windows) => {
+        Some("Bounce in Place is not available on Windows yet. Export to a file instead.")
+    }
+    Some(_) => Some("Bounce in Place is not available on Linux yet. Export to a file instead."),
+};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct JobId(pub(super) u64);
 
@@ -605,6 +615,9 @@ impl Session {
         options: InPlaceOptions,
         by: Option<crate::AgentEdit>,
     ) -> Result<JobId, SessionError> {
+        if let Some(why) = NO_BOUNCE_IN_PLACE {
+            return Err(SessionError::say(why));
+        }
         let tracks = matches!(source, BounceSource::Tracks(_));
         let (mut pieces, skipped_muted) = source.pieces(self.project(), options.files, true)?;
         if options.changes_sources() {

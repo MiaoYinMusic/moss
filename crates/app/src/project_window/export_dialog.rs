@@ -251,7 +251,9 @@ impl Dialog {
             method: 0,
             cycle: false,
             float: false,
-            problem: None,
+            problem: (moss_project_session::NO_BOUNCE_IN_PLACE)
+                .filter(|_| action.in_place())
+                .map(words::say),
             _subscription: subscription,
         }
     }
@@ -748,6 +750,25 @@ fn export_all_uses_the_tracks_at_submit(cx: &mut gpui::TestAppContext) {
             "New"
         )
     });
+}
+
+/// Not only after somebody has filled in the dialog.
+#[cfg(all(test, not(target_os = "macos")))]
+#[gpui::test]
+fn bounce_in_place_says_when_it_opens_that_it_is_not_available(cx: &mut gpui::TestAppContext) {
+    use crate::presenters::support;
+    let parts = support::Rig::without_project("in-place");
+    let song = moss_project_model::demo::editor(1, 7);
+    let session = moss_project_session::Session::with_editor(song, parts.setup()).unwrap();
+    let document = cx.new(|_| Workspace::new(session));
+    for (action, is_refused) in [(Action::PlaceTrack, true), (Action::Track, false)] {
+        let (dialog, cx) =
+            cx.add_window_view(|window, cx| Dialog::new(document.clone(), action, window, cx));
+        dialog.read_with(cx, |d, _| {
+            let says = d.problem.as_deref().unwrap_or_default();
+            assert_eq!(says.contains("not available on"), is_refused, "{says}");
+        });
+    }
 }
 
 #[cfg(test)]
