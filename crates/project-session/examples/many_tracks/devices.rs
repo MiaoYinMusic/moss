@@ -138,7 +138,7 @@ impl Parts {
 }
 
 impl Part {
-    /// For the bound: it works in this process.
+    /// Into this process, to see what it costs by itself.
     pub fn load(&self, buffer: u32) -> Result<Box<dyn AudioProcessor>, String> {
         match self {
             Self::Plugin(plugin) => plugins::load_here(plugin, buffer),
@@ -154,7 +154,7 @@ impl Part {
 pub fn steps_for_one_percent() -> Result<usize, String> {
     const STEPS: usize = 1000;
     let plugins = plugins::with_load(STEPS)?;
-    let seconds = crate::bound::time_of_block(vec![plugins::load_here(&plugins[0], 256)?], 256);
+    let seconds = crate::cost::time_of_block(vec![plugins::load_here(&plugins[0], 256)?], 256);
     let of_a_step = seconds / 256.0 / STEPS as f64;
     Ok((0.01 / SAMPLE_RATE / of_a_step).round() as usize)
 }

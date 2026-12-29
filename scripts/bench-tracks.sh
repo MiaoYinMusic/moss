@@ -28,11 +28,9 @@
 # Lines of the table:
 #   most      the largest number of tracks that plays, and how that went
 #   above     an eighth more tracks, to see what goes wrong first
-#   bound     the same plug-ins without Moss: all in one process, on a thread for each fast
-#             core. To compare with, but not the most that this Mac can do. Believe it only if
-#             its rounds agree
-#   bound 75  the same, if it has to be done after 75 % of the time, as Moss demands
-#   cost      how many percent of a fast core one track needs
+#   fill      so many tracks would fill all fast cores if there were nothing but the devices,
+#             and how many percent of a fast core each track needs. Computed from two tracks that
+#             play alone in one process. "most" divided by it is what Moss makes of this Mac
 #
 # Columns: "place" is whether Moss is the app in front or behind another one, because macOS
 # then gives its plug-ins other cores. "fast" and "slow" are how busy those cores are, with
@@ -115,9 +113,6 @@ most load:3 256
 most apple 256
 most moss 256
 --behind most load:3 256
-bound load:3 128
-bound moss 128
-bound load:3 256
 most load:1 128
 most load:10 128
 most load:3x4 128
@@ -125,5 +120,5 @@ most load:3 1024
 most moss 1024
 most empty 128
 LIST
-for kind in load:3 apple moss; do run cost $kind 128; done
+for kind in load:3 apple moss; do run fill $kind 128; done
 echo "Saved in $out" >&2

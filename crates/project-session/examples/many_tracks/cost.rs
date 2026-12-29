@@ -1,10 +1,7 @@
-//! What this computer does without Moss: the same devices, all in this process, on a thread for
-//! each fast core. Each takes the next track as soon as it is done with one. No hand-over to
-//! other processes, no mixer and no song around them.
+//! What the devices of a track need by themselves: all in this process, with no hand-over to
+//! others, no mixer and no song around them.
 
 use std::ops::Range;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -14,14 +11,8 @@ use moss_audio_engine::{
 use moss_plugin_host::make_realtime;
 use moss_project_session::SAMPLE_RATE;
 
-use crate::Options;
-use crate::devices::{Kind, Parts};
-use crate::search::{self, Start};
+use crate::devices::Parts;
 use crate::song::{BEATS_PER_SECOND, chord};
-
-/// Far more than any computer plays, so that the search ends.
-const MOST: usize = 4096;
-const GLANCE: Duration = Duration::from_secs(2);
 
 /// The devices of one track, one behind the other.
 struct Strip {
@@ -109,84 +100,8 @@ fn length_of(buffer: u32) -> Duration {
     Duration::from_secs_f64(f64::from(buffer) / SAMPLE_RATE)
 }
 
-/// Whether so many threads get these strips done in this `share` of every block.
-fn plays(strips: &[Mutex<Strip>], threads: usize, buffer: u32, time: Duration, share: f64) -> bool {
-    let length = length_of(buffer);
-    let blocks = (time.as_secs_f64() / length.as_secs_f64()) as usize;
-    // The next strip of each block that nobody has taken yet.
-    let next: Vec<_> = (0..blocks).map(|_| AtomicUsize::new(0)).collect();
-    let is_late = AtomicBool::new(false);
-    let begin = Instant::now() + Duration::from_millis(50);
-    thread::scope(|scope| {
-        for _ in 0..threads {
-            scope.spawn(|| {
-                make_realtime(length);
-                for (block, next) in next.iter().enumerate() {
-                    let start = begin + length.mul_f64(block as f64);
-                    let deadline = start + length.mul_f64(share);
-                    thread::sleep(start.saturating_duration_since(Instant::now()));
-                    let mut has_worked = false;
-                    while let Some(strip) = strips.get(next.fetch_add(1, Relaxed)) {
-                        has_worked = true;
-                        strip.lock().expect("nothing panics").play(block, deadline);
-                    }
-                    // The first blocks of a device can take longer.
-                    let counts = start > begin + Duration::from_millis(500);
-                    if counts && has_worked && Instant::now() > deadline {
-                        is_late.store(true, Relaxed);
-                    }
-                    if is_late.load(Relaxed) {
-                        return;
-                    }
-                }
-            });
-        }
-    });
-    !is_late.into_inner()
-}
-
-/// As many threads as there are fast cores. macOS keeps urgent threads that have much to do on
-/// those, where more of them only get into each other's way.
-pub fn most(options: &Options, parts: &Parts, buffer: u32) -> Result<(), String> {
-    if matches!(parts.kind, Kind::Apple | Kind::Song) {
-        return Err("A process with more than 64 of Apple's instruments crashes.".into());
-    }
-    let all = thread::available_parallelism().map_or(1, usize::from);
-    let threads = all - crate::cores::slow_cores().unwrap_or(0);
-    let mut strips = Vec::new();
-    let mut found: Vec<usize> = Vec::new();
-    for _ in 0..options.rounds {
-        let start = Start::after(found.last().copied(), options.first);
-        let mut play = |tracks: usize, time| {
-            while strips.len() < tracks {
-                strips.push(Mutex::new(Strip::load(parts, strips.len(), buffer)?));
-            }
-            let plays = plays(&strips[..tracks], threads, buffer, time, options.share);
-            eprintln!("{threads} threads, {tracks} tracks: {plays}");
-            Ok::<_, String>(plays)
-        };
-        let mut tracks = search::most(&start, MOST, |tracks| {
-            Ok(play(tracks, GLANCE)? || play(tracks, GLANCE)?)
-        })?;
-        while tracks > 0 && !play(tracks, options.seconds)? {
-            tracks -= search::precision(tracks);
-        }
-        found.push(tracks);
-    }
-    found.sort();
-    let middle = found[found.len() / 2];
-    let found: Vec<_> = found.iter().map(usize::to_string).collect();
-    let what = match options.share {
-        1.0 => "bound".into(),
-        share => format!("bound {:.0}", 100.0 * share),
-    };
-    let place = format!("{threads} threads");
-    crate::print_short_row(&what, parts, buffer, &place, middle, &found.join(","));
-    Ok(())
-}
-
 /// How many percent of a fast core one track needs. Two tracks, because they can differ.
-pub fn cost(parts: &Parts, buffer: u32) -> Result<f64, String> {
+pub fn of_track(parts: &Parts, buffer: u32) -> Result<f64, String> {
     let mut seconds = 0.0;
     for number in 0..2 {
         seconds += time_of(Strip::load(parts, number, buffer)?, buffer);

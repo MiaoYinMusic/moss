@@ -10,9 +10,9 @@
 //! target/release/examples/many_tracks most load:3 256
 //! ```
 
-mod bound;
 #[cfg_attr(not(target_os = "macos"), path = "cores_elsewhere.rs")]
 mod cores;
+mod cost;
 mod devices;
 mod search;
 mod song;
@@ -26,9 +26,8 @@ use song::{Clock, Run, Song};
 
 const USAGE: &str = "usage: many_tracks [options] COMMAND KIND BUFFER [TRACKS]
   most     finds how many tracks play, with Moss
-  bound    the same with the plug-ins in one process, on a thread for each fast core
   at       plays TRACKS tracks and tells how it went
-  cost     how many percent of a fast core one track needs
+  fill     how many tracks would fill all fast cores with their devices alone
 many_tracks steps: finds the number for --steps
 KIND: empty, load:PERCENT, load:PERCENTxPLUGINS, apple, moss, or song
 BUFFER: frames
@@ -36,7 +35,6 @@ options:
   --seconds N   how long it has to play without a fault (30)
   --rounds N    how often to search; the middle result counts (3)
   --first N     where to begin (24)
-  --share N     the part of the time in which the bound has to be done, in percent (100)
   --steps N     the work that is one percent of a fast core, for the kinds with a load
   --behind      as if another app were in front
   --own-clock   a clock of its own instead of the sound card. Blocks have 256 frames then";
@@ -47,7 +45,6 @@ struct Options {
     seconds: Duration,
     rounds: usize,
     first: usize,
-    share: f64,
     steps: Option<usize>,
     clock: Clock,
     words: Vec<String>,
@@ -59,7 +56,6 @@ impl Options {
             seconds: Duration::from_secs(30),
             rounds: 3,
             first: 24,
-            share: 1.0,
             steps: None,
             clock: Clock::SoundCard,
             is_behind: false,
@@ -72,7 +68,6 @@ impl Options {
                 "--seconds" => options.seconds = Duration::from_secs_f64(number()?),
                 "--rounds" => options.rounds = number()? as usize,
                 "--first" => options.first = number()? as usize,
-                "--share" => options.share = number()? / 100.0,
                 "--steps" => options.steps = Some(number()? as usize),
                 "--own-clock" => options.clock = Clock::Own,
                 "--behind" => options.is_behind = true,
@@ -97,7 +92,7 @@ fn main() {
         eprintln!("{error}");
     }
     drop(folder);
-    // The plug-ins of the bound are never closed, and some would crash now.
+    // Plug-ins that were loaded into this process are never closed, and some would crash now.
     std::process::exit(result.is_err().into())
 }
 
@@ -131,10 +126,13 @@ fn run(options: &Options) -> Result<(), String> {
             print_row(options, "at", &song, &[song.tracks()], &run);
             Ok(())
         }
-        "bound" => bound::most(options, &parts, buffer),
-        "cost" => {
-            let cost = format!("{:.2}", bound::cost(&parts, buffer)?);
-            print_short_row("cost", &parts, buffer, "-", cost, "-");
+        "fill" => {
+            let cost = cost::of_track(&parts, buffer)?;
+            let all = std::thread::available_parallelism().map_or(1, usize::from);
+            let fast = all - cores::slow_cores().unwrap_or(0);
+            let rest = "\t-".repeat(Run::COLUMNS + 1);
+            let tracks = (100.0 * fast as f64 / cost) as usize;
+            println!("fill\t{kind}\t{buffer}\t-\t{tracks}\t{cost:.2} % each{rest}");
             Ok(())
         }
         _ => Err(USAGE.to_owned()),
@@ -169,22 +167,6 @@ fn print_row(options: &Options, what: &str, song: &Song, tracks: &[usize], run: 
         song.buffer(),
         all.join(","),
         song.processes(),
-    );
-}
-
-/// Of something that Moss itself does not play.
-fn print_short_row(
-    what: &str,
-    parts: &Parts,
-    buffer: u32,
-    place: &str,
-    result: impl fmt::Display,
-    rounds: &str,
-) {
-    let rest = "\t-".repeat(Run::COLUMNS + 1);
-    println!(
-        "{what}\t{}\t{buffer}\t{place}\t{result}\t{rounds}{rest}",
-        parts.kind
     );
 }
 
