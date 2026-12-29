@@ -12,6 +12,17 @@ pub fn list_windows_in(_title: &str) {}
 
 pub fn colour_title_bar(_window: &Window, _color: Hsla) {}
 
+/// Settings > Accessibility > Visual effects > Animation effects, which is on at first.
+pub fn reduces_motion() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
+    };
+    let mut animates = 1_i32;
+    // SAFETY: this action writes one BOOL to where the pointer shows, and nothing after a failure.
+    unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut animates).cast(), 0) };
+    animates == 0
+}
+
 pub const LOOP_POINTER: CursorStyle = CursorStyle::IBeamCursorForVerticalLayout;
 
 pub fn draw_loop_pointer() {}

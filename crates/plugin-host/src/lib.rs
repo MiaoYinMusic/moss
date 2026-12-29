@@ -64,6 +64,21 @@ pub use process::{
     Health, KeyPress, PluginError, PluginProcess, RetiredPlugin, Timing, make_realtime, wait_for,
 };
 
+/// Loads a plug-in into this process, which it can take down. Moss never does that. The
+/// tool behind `scripts/bench-tracks.sh` does, to see what processes of their own cost. The
+/// plug-in stays until the end.
+#[cfg(target_os = "macos")]
+#[doc(hidden)]
+pub fn load_unprotected(
+    info: &PluginInfo,
+    config: AudioConfig,
+) -> Result<Box<dyn moss_audio_engine::AudioProcessor>, String> {
+    let (plugin, processor) =
+        hosted::load(info, config, false, false, 0).map_err(|error| error.to_string())?;
+    std::mem::forget(plugin);
+    Ok(processor)
+}
+
 /// Must be the first call in `main()` of every program that scans or loads
 /// plugins.
 ///

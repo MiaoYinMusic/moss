@@ -99,7 +99,7 @@ fn main() -> ExitCode {
             settings_wait_until_sounds_are_loaded,
         ),
     ];
-    let tests: [Test; 29] = [
+    let tests: [Test; 30] = [
         ("in-process AU registration", audio_units::fixture),
         ("Apple Audio Units", audio_units::apple),
         ("plug-ins speak English", audio_units::plugins_speak_english),
@@ -142,6 +142,10 @@ fn main() -> ExitCode {
             a_copy_of_a_dead_plugin_changes_nothing,
         ),
         ("a late plugin catches up", a_late_plugin_catches_up),
+        (
+            "a sound that is fetched late is heard",
+            a_sound_that_is_fetched_late_is_heard,
+        ),
         (
             "a plugin without time is left alone",
             a_plugin_without_time_is_left_alone,
@@ -231,6 +235,18 @@ impl Plugins {
     }
 }
 
+const TRANSPORT: Transport = Transport {
+    time_signature: (4, 4),
+    bar_start_beats: 0.0,
+    bar: 0,
+    playing: true,
+    bpm: 120.0,
+    position_beats: 0.0,
+    position_samples: 0,
+    continuous_samples: 0,
+    loop_beats: None,
+};
+
 /// A loaded plugin, played by this thread instead of an audio thread.
 struct Rig {
     process: PluginProcess,
@@ -255,21 +271,10 @@ impl Rig {
     }
 
     fn block(&mut self, deadline: Instant, notes: &[NoteEvent]) -> ([f32; FRAMES], [f32; FRAMES]) {
-        let transport = Transport {
-            time_signature: (4, 4),
-            bar_start_beats: 0.0,
-            bar: 0,
-            playing: true,
-            bpm: 120.0,
-            position_beats: 0.0,
-            position_samples: 0,
-            continuous_samples: 0,
-            loop_beats: None,
-        };
         let (mut left, mut right) = ([self.input; FRAMES], [self.input; FRAMES]);
         let _guard = AudioThreadGuard::enter();
         self.processor
-            .process(&transport, notes, deadline, &mut left, &mut right);
+            .process(&TRANSPORT, notes, deadline, &mut left, &mut right);
         (left, right)
     }
 
@@ -1020,11 +1025,13 @@ fn a_late_plugin_catches_up(plugins: &Plugins) {
         &[note(64, false), note(60, false), note(60, true)],
     );
     assert_eq!(rig.hear(&[]).0, 0.125);
-    let late = rig.process.timing().late;
+    let before = rig.process.timing();
+    let late = before.late;
     // A callback of several blocks is late once.
     let (hold, deadline) = hold_block(plugins, &mut rig);
     rig.play_until(deadline, &[]);
     assert_eq!(rig.process.timing().late, late + 1);
+    assert_eq!(rig.process.timing().silent, before.silent + 2);
     // It misses this, and is told later.
     let missed = [note(60, false), note(64, true), note(67, true)];
     assert_eq!(rig.play_until(Instant::now() + LONG, &missed), (0.0, 0.0));
@@ -1051,6 +1058,29 @@ fn a_late_plugin_catches_up(plugins: &Plugins) {
     let (left, right) = block.unwrap();
     assert_eq!(left[0], 0.75);
     assert_eq!(right[0], 1.5 + 2.25);
+    let timing = rig.process.timing();
+    assert_eq!(timing.finished_late, 1, "the stalled block");
+    assert!(timing.lateness > Duration::ZERO);
+}
+
+fn a_sound_that_is_fetched_late_is_heard(plugins: &Plugins) {
+    let mut rig = plugins.load(OBEDIENT).unwrap();
+    rig.hear(&[note(60, true)]);
+    wait_until("a sound that waits", || {
+        let before = rig.process.timing();
+        let (mut left, mut right) = ([0.0; FRAMES], [0.0; FRAMES]);
+        let deadline = Instant::now() + BLOCK_TIME;
+        rig.processor
+            .begin(&TRANSPORT, &[], deadline, &left, &right);
+        // The audio thread has something else to do.
+        thread::sleep(2 * BLOCK_TIME);
+        rig.processor.finish(deadline, &mut left, &mut right);
+        let now = rig.process.timing();
+        assert_eq!(now.late, before.late + 1);
+        let is_heard = left[FRAMES - 1] == 0.125;
+        assert_eq!(now.silent - before.silent, u64::from(!is_heard));
+        is_heard
+    });
 }
 
 fn a_plugin_without_time_is_left_alone(plugins: &Plugins) {

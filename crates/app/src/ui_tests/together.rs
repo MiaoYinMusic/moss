@@ -1,8 +1,11 @@
 //! Alone and Together in the control bar, and what hangs below them.
 //! `presenters/together.rs` has the words.
 
+use gpui::{Hsla, Rgba};
+
 use super::*;
 use crate::project_window::together_popup::TogetherPopup;
+use crate::widgets::theme;
 
 /// It is there as soon as the project is shared, without opening a panel.
 pub(super) fn share(rig: &mut Rig) {
@@ -86,8 +89,11 @@ pub(super) fn faces_fit(rig: &mut Rig) {
     let has_help = rig.cx.debug_bounds("play-together-help").is_some();
     assert_eq!(faces.is_some(), has_help);
     if let Some(faces) = faces {
-        let is_inside = faces.left() >= half.left() && faces.right() <= half.right();
-        assert!(is_inside, "{faces:?} in {half:?}");
+        let more = rig.cx.debug_bounds("together-more");
+        for it in [faces].into_iter().chain(more) {
+            let is_inside = it.left() >= half.left() && it.right() <= half.right();
+            assert!(is_inside, "{it:?} in {half:?}");
+        }
     }
 }
 
@@ -599,4 +605,315 @@ fn the_bubble_waits_behind_a_dialog_and_hides_no_other_words(cx: &mut TestAppCon
     let above = tops(&mut ben);
     assert!(!ben.is_shown(BUBBLE));
     assert!(above[0] < below[0] && above[1] < below[1]);
+}
+
+// ---- the light --------------------------------------------------------------
+
+/// The light, Alone and Together, in the control bar and in the People panel.
+const LIGHTS: [[&str; 3]; 2] = [
+    ["play-light", "play-alone", "play-together"],
+    ["people-light", "people-alone", "people-together"],
+];
+
+/// The window with both.
+fn with_lights(cx: &mut TestAppContext) -> Rig<'_> {
+    let mut rig = Rig::new(cx);
+    share(&mut rig);
+    rig.click_and_draw("side-people");
+    rig.tick();
+    rig.frames();
+    rig
+}
+
+/// The left and the right side.
+fn sides(rig: &mut Rig, id: &'static str) -> [f32; 2] {
+    let bounds = rig.cx.debug_bounds(id);
+    let bounds = bounds.unwrap_or_else(|| panic!("missing {id}"));
+    [bounds.left(), bounds.right()].map(f32::from)
+}
+
+/// Draws the window as it is so many milliseconds later. Says how often it has asked for that.
+fn later(rig: &mut Rig, millis: u64) -> usize {
+    (rig.cx.executor()).advance_clock(Duration::from_millis(millis));
+    let asked = (rig.cx).update(|window, cx| window.simulate_next_frame(cx));
+    rig.cx.run_until_parked();
+    asked
+}
+
+#[gpui::test]
+fn the_light_slides_between_alone_and_together(cx: &mut TestAppContext) {
+    let mut rig = with_lights(cx);
+    for [light, alone, together] in LIGHTS {
+        let [a, b] = [alone, together].map(|id| sides(&mut rig, id));
+        // Both sides are as far on their way.
+        let on_its_way = |part: f32| [0, 1].map(|side| a[side] + (b[side] - a[side]) * part);
+        let is_near = |one: [f32; 2], other: [f32; 2]| {
+            (one.iter().zip(other)).all(|(one, other)| (one - other).abs() <= 0.5)
+        };
+        assert_eq!(
+            sides(&mut rig, light),
+            a,
+            "{light} is there when it appears"
+        );
+        choose(&mut rig, together);
+        assert_eq!(sides(&mut rig, light), a, "{light} begins where it was");
+
+        // Whatever the frame rate, this is the way of the spring in the design.
+        let frames = [
+            (17, 0.069),
+            (16, 0.202),
+            (17, 0.358),
+            (50, 0.715),
+            (100, 0.96),
+        ];
+        for (millis, part) in frames {
+            later(&mut rig, millis);
+            let now = sides(&mut rig, light);
+            assert!(is_near(now, on_its_way(part)), "{light} {part}: {now:?}");
+        }
+        for _ in 0..20 {
+            later(&mut rig, 16);
+        }
+        assert_eq!(sides(&mut rig, light), b, "{light} has arrived");
+
+        // Turned round on its way back. No side makes a step that is larger than all others.
+        choose(&mut rig, alone);
+        let mut last = b;
+        let mut steps = |rig: &mut Rig, count: usize, millis: u64| {
+            for _ in 0..count {
+                later(rig, millis);
+                let now = sides(rig, light);
+                for side in [0, 1] {
+                    let (step, way) = (now[side] - last[side], b[side] - a[side]);
+                    assert!(step.abs() <= 0.15 * way + 0.5, "{light} jumps by {step}");
+                    assert!((a[side]..=b[side]).contains(&now[side]), "{light} {now:?}");
+                }
+                last = now;
+            }
+            last
+        };
+        let middle = steps(&mut rig, 6, 16);
+        assert!(
+            is_near(middle, on_its_way(1.0 - 0.694)),
+            "{light} {middle:?}"
+        );
+        choose(&mut rig, together);
+        assert_eq!(sides(&mut rig, light), middle, "{light} turns where it is");
+        // As fast as before, so that it still goes on for some milliseconds.
+        for part in [0.718, 0.709, 0.68] {
+            let now = steps(&mut rig, 1, 8);
+            let way = on_its_way(1.0 - part);
+            assert!(is_near(now, way), "{light} {part}: {now:?}, not {way:?}");
+        }
+        assert_eq!(steps(&mut rig, 40, 16), b, "{light} is back");
+
+        choose(&mut rig, alone);
+        steps(&mut rig, 40, 16);
+    }
+}
+
+/// The light covers them and has a copy of both, which lies exactly on them.
+#[gpui::test]
+fn the_words_stay_where_they_are_while_the_light_passes(cx: &mut TestAppContext) {
+    let mut rig = with_lights(cx);
+    let words = [
+        ["play-alone", "play-light-alone"],
+        ["play-together", "play-light-together"],
+        ["people-alone", "people-light-alone"],
+        ["people-together", "people-light-together"],
+    ];
+    let before = words.map(|[word, _]| rig.cx.debug_bounds(word).unwrap());
+    for half in ["play-together", "play-alone"] {
+        choose(&mut rig, half);
+        for frame in 0..25 {
+            for (ids, before) in words.iter().zip(before) {
+                for id in ids {
+                    let now = rig.cx.debug_bounds(id).unwrap();
+                    assert_eq!(now, before, "{id} in frame {frame} after {half}");
+                }
+            }
+            later(&mut rig, 16);
+        }
+    }
+}
+
+/// The colour of the half Together, or of the light over it. The two lines between three faces, each
+/// a circle behind a face, have the same.
+fn behind_the_faces(rig: &mut Rig) -> Rgba {
+    let half = rig.cx.debug_bounds("play-together").unwrap();
+    let line = size(px(21.), px(21.));
+    let mut shapes: Vec<(_, Rgba)> = rig.cx.update(|window, _| {
+        let quads = window.painted_quads().into_iter().filter_map(|quad| {
+            let bounds = quad.bounds.map(|v| px(v.0 / window.scale_factor()));
+            let is_line = bounds.size == line && half.contains(&bounds.center());
+            let color = quad.background.as_solid()?;
+            (bounds == half || is_line).then(|| (bounds, color.into()))
+        });
+        quads.collect()
+    });
+    // Each of them is painted in several parts.
+    shapes.dedup();
+    let [.., (_, behind), one, other] = shapes[..] else {
+        panic!("not enough: {shapes:?}");
+    };
+    for (bounds, color) in [one, other] {
+        assert_eq!(bounds.size, line);
+        assert!(is_same(color, behind), "{color:?} on {behind:?}");
+    }
+    behind
+}
+
+fn is_same(one: impl Into<Rgba>, other: impl Into<Rgba>) -> bool {
+    let [one, other] = [one.into(), other.into()].map(|it| [it.r, it.g, it.b]);
+    (one.iter().zip(other)).all(|(one, other)| (one - other).abs() < 0.002)
+}
+
+/// So many others are there, and the first `together` of them play together. Draws them at once.
+fn invent(rig: &mut Rig, me: Me, others: &[&str], together: usize) {
+    rig.shell.update(rig.cx, |shell, cx| {
+        (shell.people).pretend(Together::pretend(me, others, together));
+        cx.notify();
+    });
+    rig.cx.run_until_parked();
+}
+
+/// Also while the button is down, and when the pointer goes elsewhere with it.
+#[gpui::test]
+fn the_lines_between_the_faces_have_the_colour_behind_them(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    share(&mut rig);
+    let three_come = |rig: &mut Rig, me| {
+        invent(rig, me, &["Anna", "Mei", "Ben"], 0);
+        ["play-together", "cycle"].map(|id| rig.center(id))
+    };
+    let check = |rig: &mut Rig, color: Hsla, when| {
+        let behind = behind_the_faces(rig);
+        assert!(is_same(behind, color), "{when}: {behind:?}, not {color:?}");
+    };
+    let (left, none) = (MouseButton::Left, Modifiers::default());
+
+    let [half, beside] = three_come(&mut rig, Me::Alone);
+    check(&mut rig, theme::panel(), "at rest");
+    rig.cx.simulate_mouse_move(half, None, none);
+    check(&mut rig, theme::control_hover(), "under the pointer");
+    rig.cx.simulate_mouse_down(half, left, none);
+    check(&mut rig, theme::control_press(), "pressed");
+    rig.cx.simulate_mouse_move(beside, left, none);
+    check(&mut rig, theme::control_press(), "still pressed");
+    rig.cx.simulate_mouse_up(beside, left, none);
+    check(&mut rig, theme::panel(), "not chosen");
+
+    // It is lit, but the light is still on its way.
+    let [half, _] = three_come(&mut rig, Me::Here);
+    rig.cx.simulate_mouse_move(half, None, none);
+    rig.cx.simulate_mouse_down(half, left, none);
+    check(&mut rig, theme::control_hover(), "a press on what is lit");
+    rig.cx.simulate_mouse_up(half, left, none);
+
+    three_come(&mut rig, Me::Alone);
+    choose(&mut rig, "play-together");
+    for _ in 0..40 {
+        later(&mut rig, 16);
+    }
+    three_come(&mut rig, Me::Here);
+    check(&mut rig, theme::accent_soft(), "under the light");
+}
+
+/// It fades when I come into it, but it is never around somebody who listens alone.
+#[gpui::test]
+fn the_ring_goes_at_once_when_nobody_is_left_in_it(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    share(&mut rig);
+    for (me, together, is_there) in [
+        (Me::Alone, 1, true),
+        (Me::Here, 1, true),
+        (Me::Alone, 1, true),
+        (Me::Alone, 0, false),
+    ] {
+        for _ in 0..3 {
+            later(&mut rig, 16);
+            invent(&mut rig, me, &["Anna", "Mei"], together);
+        }
+        assert_eq!(rig.is_shown("together-ring"), is_there, "{me:?} {together}");
+    }
+}
+
+/// Only a choice slides. When people come, the window gets narrow or a half gets wider for
+/// another reason, the light is there with it.
+#[gpui::test]
+fn the_light_follows_its_half_at_once(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    share(&mut rig);
+    let names = ["Anna", "Mei", "Ben", "Cleo", "Dora"];
+    for (me, half) in [(Me::Alone, "play-alone"), (Me::Here, "play-together")] {
+        choose(&mut rig, half);
+        for _ in 0..40 {
+            later(&mut rig, 16);
+        }
+        for width in [1440., 1120.] {
+            (rig.cx).simulate_resize(size(px(width), WINDOW.height));
+            for online in [1, 2, 5, 3, 0] {
+                rig.shell.update(rig.cx, |shell, cx| {
+                    let together = Together::pretend(me, &names[..online], 0);
+                    shell.people.pretend(together);
+                    cx.notify();
+                });
+                rig.cx.run_until_parked();
+                let [light, half] = ["play-light", half].map(|id| sides(&mut rig, id));
+                assert_eq!(light, half, "{me:?} {online} in {width}");
+            }
+        }
+    }
+}
+
+/// As the pictures of a script need it.
+#[gpui::test]
+fn without_motion_the_end_shows_at_once(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_global(crate::widgets::Still));
+    let mut rig = with_lights(cx);
+    for [light, alone, together] in LIGHTS {
+        for half in [together, alone] {
+            choose(&mut rig, half);
+            assert_eq!(sides(&mut rig, light), sides(&mut rig, half));
+            assert_eq!(later(&mut rig, 16), 0, "no frame was asked for");
+        }
+    }
+}
+
+#[gpui::test]
+fn a_light_at_rest_asks_for_no_frames(cx: &mut TestAppContext) {
+    let mut rig = with_lights(cx);
+    assert_eq!(later(&mut rig, 16), 0, "before the first choice");
+    for half in ["play-together", "play-alone"] {
+        choose(&mut rig, half);
+        // Both views draw each frame of the way, which takes 367 ms.
+        for _ in 0..22 {
+            assert!(later(&mut rig, 16) >= 2, "{half}");
+        }
+        later(&mut rig, 32);
+        for _ in 0..5 {
+            assert_eq!(later(&mut rig, 16), 0, "{half} is lit and rests");
+        }
+    }
+}
+
+#[gpui::test]
+fn with_reduce_motion_the_light_fades_in_its_place(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let mut rig = with_lights(cx);
+    let halves = LIGHTS
+        .map(|[_, alone, together]| [alone, together])
+        .concat();
+    let places = |rig: &mut Rig| -> Vec<_> { halves.iter().map(|id| sides(rig, id)).collect() };
+    let before = places(&mut rig);
+    for half in ["play-together", "play-alone"] {
+        choose(&mut rig, half);
+        for _ in 0..22 {
+            assert!(later(&mut rig, 16) >= 2, "{half} fades");
+            assert!(LIGHTS.iter().all(|[light, ..]| !rig.is_shown(light)));
+            assert_eq!(places(&mut rig), before);
+        }
+        later(&mut rig, 32);
+        assert_eq!(later(&mut rig, 16), 0, "{half} is lit and rests");
+    }
 }
