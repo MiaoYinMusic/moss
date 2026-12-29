@@ -738,3 +738,22 @@ fn without_motion_the_end_shows_at_once(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui::test]
+fn a_light_at_rest_asks_for_no_frames(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    share(&mut rig);
+    rig.click_and_draw("side-people");
+    assert_eq!(later(&mut rig, 16), 0, "before the first choice");
+    for half in ["play-together", "play-alone"] {
+        choose(&mut rig, half);
+        // Both views draw each frame of the way, which takes 367 ms.
+        for _ in 0..22 {
+            assert!(later(&mut rig, 16) >= 2, "{half}");
+        }
+        later(&mut rig, 32);
+        for _ in 0..5 {
+            assert_eq!(later(&mut rig, 16), 0, "{half} is lit and rests");
+        }
+    }
+}

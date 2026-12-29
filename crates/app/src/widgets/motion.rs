@@ -5,6 +5,8 @@ use gpui::{App, ElementId, Global, SpringConfig, SpringState, Window};
 
 /// It looks finished after a quarter of a second, and it never goes too far.
 const SPRING: SpringConfig = SpringConfig::new(631.655, 50.2655, 1.0);
+/// So little is left of the way when it is there, after 367 ms.
+const REST: f32 = 0.001;
 
 /// While this is there, everything is at its goal at once. The pictures of a script must not
 /// catch something on its way.
@@ -39,7 +41,7 @@ pub fn glide(id: impl Into<ElementId>, is_on: bool, window: &mut Window, cx: &mu
         // The goal was the old one until now.
         let time = now.duration_since(glide.at).as_secs_f32();
         glide.spring = SPRING.step(glide.spring, glide.goal, time);
-        if is_still {
+        if is_still || SPRING.is_settled(glide.spring, goal, REST) {
             glide.spring = at_goal;
         }
         (glide.goal, glide.at) = (goal, now);
