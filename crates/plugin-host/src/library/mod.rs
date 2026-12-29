@@ -205,7 +205,7 @@ impl PluginLibrary {
     pub fn open(file: impl Into<PathBuf>, folders: Vec<PathBuf>) -> io::Result<Self> {
         let mut library =
             Self::open_with_scanner(file, folders, |path| scan_bundle(path, TIMEOUT))?;
-        library.refresh_units()?;
+        library.start_units()?;
         Ok(library)
     }
 
@@ -219,9 +219,13 @@ impl PluginLibrary {
             Self::open_with_scanner(file, folders, |path| scan_bundle(path, TIMEOUT))?;
         if apple_units {
             library.apple_only = true;
-            library.refresh_units()?;
+            library.start_units()?;
         }
         Ok(library)
+    }
+
+    fn start_units(&mut self) -> io::Result<()> {
+        self.refresh_units()
     }
 
     /// Until [`Self::poll`] has the new list, the old one stays.
@@ -1179,13 +1183,8 @@ mod tests {
         assert_eq!(rig.calls(), 0);
     }
 
-    /// Another program of macOS knows them. On a busy Mac it did not answer for most of a
-    /// minute, and until then no window of Moss did anything.
-    #[test]
-    fn moss_goes_on_while_macos_lists_the_audio_units() {
-        let rig = Rig::new();
-        let mut library = rig.open();
-        let unit = |number| PluginInfo {
+    fn unit(number: u8) -> PluginInfo {
+        PluginInfo {
             path: format!("au:{number}").into(),
             id: PluginId::audio_unit([number; 16]),
             clap_id: String::new(),
@@ -1193,7 +1192,25 @@ mod tests {
             vendor: "Example".into(),
             version: "1.0.0".into(),
             categories: "Fx|Audio Units".into(),
-        };
+        }
+    }
+
+    /// Its slots would ask the person to install them.
+    #[test]
+    fn a_song_that_opens_with_moss_finds_the_audio_units() {
+        let rig = Rig::new();
+        let mut library = rig.open();
+        library.list_units = Arc::new(|| vec![unit(1)]);
+        library.start_units().unwrap();
+        assert_eq!(library.find(unit(1).id), Some(&unit(1)));
+    }
+
+    /// Another program of macOS knows them. On a busy Mac it did not answer for most of a
+    /// minute, and until then no window of Moss did anything.
+    #[test]
+    fn moss_goes_on_while_macos_lists_the_audio_units() {
+        let rig = Rig::new();
+        let mut library = rig.open();
         let (macos, answers) = std::sync::mpsc::channel();
         let answers = std::sync::Mutex::new(answers);
         library.list_units = Arc::new(move || {
@@ -1207,7 +1224,7 @@ mod tests {
             finish(library);
         };
 
-        library.refresh_units().unwrap();
+        library.start_units().unwrap();
         answer(&mut library, vec![unit(1)]);
         assert_eq!(library.find(unit(1).id), Some(&unit(1)));
 
