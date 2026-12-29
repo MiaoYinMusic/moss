@@ -710,21 +710,29 @@ mod tests {
         session.sharing.handle(&mut session.core, event);
     }
 
-    /// The line breaks, and the server does not know yet who is there.
-    fn come_back(session: &mut crate::Session) {
+    fn lose_the_line(session: &mut crate::Session) {
         let reason = "cut".into();
         hear(session, Event::Disconnected { reason });
+    }
+
+    /// The line breaks, and the server does not know yet who is there.
+    fn come_back(session: &mut crate::Session) {
+        lose_the_line(session);
         hear(session, Event::Connected);
     }
 
-    /// The server says that Anna plays in the room, or that nobody else is there.
+    /// The server says that Anna plays what [`an_old_play`] from beat 100 says, or that nobody
+    /// else is there.
     fn hear_who_is_there(session: &mut crate::Session, anna_plays: bool) {
+        // In Main, playing and with Together on. See `Status` in `presence.rs`.
+        let mut status = vec![0, 0, 1, 1];
+        status.extend((120. * BEAT).to_le_bytes());
+        status.extend([0, 0, 4, 0]);
         let anna = moss_sharing::Person {
             id: [1; 16],
             name: "Anna".into(),
             colour: 0,
-            // In Main, with Together on, and playing. See `Status` in `presence.rs`.
-            status: vec![0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0],
+            status,
         };
         let people = if anna_plays { vec![anna] } else { vec![] };
         hear(session, Event::People(people));
@@ -742,6 +750,7 @@ mod tests {
             Nothing,
             LosesTheLineAgain,
             ChoosesTogetherAgain,
+            ChoosesTogetherWithoutALine,
             ChoosesAlone,
             JumpsHere,
             PressesPlay,
@@ -753,6 +762,7 @@ mod tests {
             (Nothing, [false, true]),
             (LosesTheLineAgain, [false, true]),
             (ChoosesTogetherAgain, [false, true]),
+            (ChoosesTogetherWithoutALine, [false, true]),
             (ChoosesAlone, [false, false]),
             (JumpsHere, [false, true]),
             // The server has not answered yet.
@@ -777,6 +787,13 @@ mod tests {
                     ChoosesTogetherAgain => {
                         session.follow(false);
                         session.follow(true);
+                    }
+                    ChoosesTogetherWithoutALine => {
+                        session.follow(false);
+                        lose_the_line(session);
+                        session.follow(true);
+                        hear(session, Event::Connected);
+                        hear(session, Event::Room(play));
                     }
                     ChoosesAlone => session.follow(false),
                     JumpsHere => session.seek(ticks(8.)),
@@ -817,8 +834,8 @@ mod tests {
     }
 
     /// Ben has always been in the room and goes where it has gone meanwhile, as if the line had not
-    /// been broken. Or he plays alone and chooses Together now. Then an old command does not count,
-    /// and he brings in what he plays.
+    /// been broken. Or he plays alone and chooses Together now, or already without a line. Then an
+    /// old command does not count, and he brings in what he plays.
     #[test]
     fn who_plays_when_the_server_repeats_a_command_goes_on() {
         for (was_in, playing, anna_plays) in [
@@ -829,25 +846,74 @@ mod tests {
             (false, true, true),
             (false, false, false),
         ] {
-            let case = (was_in, playing, anna_plays);
-            let mut rig = connected();
-            rig.follow(was_in);
-            rig.play();
-            rig.until("Ben plays", |session| session.playhead() > 0.);
-            let session: &mut crate::Session = &mut rig;
-            let play = an_old_play(session, 100.);
-            come_back(session);
-            session.follow(true);
-            hear(session, Event::Room(Command { playing, ..play }));
-            hear_who_is_there(session, anna_plays);
+            for has_a_line in [true, false] {
+                let case = (was_in, playing, anna_plays, has_a_line);
+                let mut rig = connected();
+                rig.follow(was_in);
+                rig.play();
+                rig.until("Ben plays", |session| session.playhead() > 0.);
+                let session: &mut crate::Session = &mut rig;
+                let play = an_old_play(session, 100.);
+                lose_the_line(session);
+                session.follow(was_in || !has_a_line);
+                hear(session, Event::Connected);
+                session.follow(true);
+                hear(session, Event::Room(Command { playing, ..play }));
+                hear_who_is_there(session, anna_plays);
 
-            let obeys = was_in || anna_plays;
-            assert_eq!(session.transport().playing, playing || !obeys, "{case:?}");
-            let is_told = session.sharing.room.pending.is_some();
-            assert_eq!(is_told, !obeys, "{case:?}");
-            let beat = session.playhead() / BEAT;
-            assert_eq!(beat >= 100., obeys, "{case:?}: {beat}");
+                let obeys = was_in || anna_plays;
+                assert_eq!(session.transport().playing, playing || !obeys, "{case:?}");
+                let is_told = session.sharing.room.pending.is_some();
+                assert_eq!(is_told, !obeys, "{case:?}");
+                let beat = session.playhead() / BEAT;
+                assert_eq!(beat >= 100., obeys, "{case:?}: {beat}");
+            }
         }
+    }
+
+    /// Ben has just chosen Together, and what the server says arrives all at once. Its last command
+    /// was Stop, but then Anna has pressed Play, and that was long on its way.
+    #[test]
+    fn who_follows_a_late_play_takes_nobody_away() {
+        let mut rig = connected();
+        let session: &mut crate::Session = &mut rig;
+        let play = an_old_play(session, 100.);
+        come_back(session);
+        session.follow(true);
+        let stop = Command {
+            playing: false,
+            ..playing_at(8.)
+        };
+        hear(session, Event::Room(stop));
+        hear(session, Event::People(vec![]));
+        hear(session, Event::Room(play));
+        hear_who_is_there(session, false);
+        assert!(session.transport().playing);
+        assert!(session.sharing.room.pending.is_none(), "a new command");
+    }
+
+    /// Ben was in the room, and does not follow what the server repeats.
+    #[test]
+    fn who_waits_has_a_cycle_of_their_own_again() {
+        let mut rig = connected();
+        rig.set_cycle(Some((0, ticks(4.))), true);
+        rig.follow(true);
+        let session: &mut crate::Session = &mut rig;
+        let play = an_old_play(session, 100.);
+        let stop = Command {
+            playing: false,
+            ..playing_at(8.)
+        };
+        hear(session, Event::Room(stop));
+        assert_eq!(session.transport().active_cycle(), None);
+        come_back(session);
+        hear(session, Event::Room(play));
+        hear_who_is_there(session, false);
+        assert_eq!(session.transport().active_cycle(), Some((0, ticks(4.))));
+        let next = Some((ticks(8.), ticks(12.)));
+        session.set_cycle(next, true);
+        session.follow(false);
+        assert_eq!(session.transport().active_cycle(), next);
     }
 
     /// In a shared song that rests, somebody listens to a take.

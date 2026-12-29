@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -151,6 +151,8 @@ struct Wish {
     /// How many more bytes may go to the server.
     room: AtomicU64,
     held: Mutex<Option<Held>>,
+    /// The clock of the server is so late, in microseconds.
+    late: AtomicI64,
     is_cut: AtomicBool,
     stop: AtomicBool,
 }
@@ -217,6 +219,7 @@ impl Relay {
         let wish = Arc::new(Wish {
             room: AtomicU64::new(u64::MAX),
             held: Mutex::new(None),
+            late: AtomicI64::new(late),
             is_cut: AtomicBool::new(false),
             stop: AtomicBool::new(false),
         });
@@ -236,6 +239,7 @@ impl Relay {
                     let ours = &ours;
                     scope.spawn(move || {
                         thread::sleep(delay);
+                        let late = ours.late.load(Ordering::Acquire);
                         let _ = forward(socket, tls, backend, latency, ns_per_byte, late, ours);
                     });
                 }
@@ -257,6 +261,13 @@ impl Relay {
     /// Holds this back from whoever connects after the first call, until this says something else.
     pub fn hold(&self, held: Option<Held>) {
         *self.wish.held.lock().unwrap() = held;
+    }
+
+    /// For whoever connects from now on, the clock of the server is so fast. It is the same if
+    /// their computers have slept meanwhile, and their clocks with them.
+    pub fn set_clock(&self, fast: Duration) {
+        let late = -(fast.as_micros() as i64);
+        self.wish.late.store(late, Ordering::Release);
     }
 
     /// Everybody loses the line, and nobody comes back before this says `false`.
