@@ -664,6 +664,76 @@ impl Together {
 mod tests {
     use super::*;
 
+    fn light(way: f32, green: f32, fades: bool) -> Light {
+        Light {
+            way,
+            green,
+            ring: 0.0,
+            room: 0.0,
+            faces: vec![],
+            number: 0.0,
+            moves: true,
+            fades,
+        }
+    }
+
+    /// 0xRRGGBB
+    fn hex(color: impl Into<Rgba>) -> u32 {
+        let Rgba { r, g, b, .. } = color.into();
+        let parts = [r, g, b].map(|part| (part * 255.0).round() as u32);
+        parts.iter().fold(0, |hex, part| hex << 8 | part)
+    }
+
+    /// The numbers are those of the design, after 0, 33, 67 and 100 ms and at rest: if nobody else
+    /// is in it, and if somebody is, so that both springs begin at the click.
+    #[test]
+    fn the_light_changes_its_colour_on_the_way() {
+        const WHITE: u32 = 0xffffff;
+        const BLACK: u32 = 0x111311;
+        for (way, waits, plays, ink) in [
+            (0.0, 0x575c60, 0x575c60, WHITE),
+            (0.20181, 0x525a56, 0x555f58, WHITE),
+            (0.50174, 0x495648, 0x5e7454, WHITE),
+            (0.71542, 0x44543e, 0x6d9156, BLACK),
+            (1.0, 0x3c5130, 0x8cc860, BLACK),
+        ] {
+            assert_eq!(hex(light(way, 0.0, false).color()), waits, "{way}");
+            let color = light(way, way, false).color();
+            assert_eq!(
+                [hex(color), hex(theme::on_moving(color))],
+                [plays, ink],
+                "{way}"
+            );
+        }
+
+        // At rest it is that of the picture in the help.
+        for (me, together) in [(Me::Alone, 1), (Me::Here, 0), (Me::Here, 1)] {
+            let it = Together::pretend(me, &["Anna"], together);
+            let [way, green] = [it.is_on(), it.is_with_others()].map(|is| f32::from(u8::from(is)));
+            let color = light(way, green, false).color();
+            assert_eq!(hex(color), hex(it.color(it.is_on()).unwrap()), "{me:?}");
+        }
+    }
+
+    /// Then each half has a light of its own, and its word is always readable.
+    #[test]
+    fn with_reduce_motion_one_half_fades_out_and_the_other_in() {
+        let under = |way, fades| {
+            let light = light(way, 1.0, fades);
+            [false, true].map(|on| light.under(on, theme::panel()))
+        };
+        let colors = |halves: [(Rgba, Hsla); 2]| halves.map(|(color, ink)| [hex(color), hex(ink)]);
+        let unlit = [0x242627, 0xe8eaea];
+        assert_eq!(colors(under(0.0, true)), [[0x575c60, 0xffffff], unlit]);
+        assert_eq!(
+            colors(under(0.5, true)),
+            [[0x3e4144, 0xffffff], [0x587744, 0xffffff]]
+        );
+        assert_eq!(colors(under(1.0, true)), [unlit, [0x8cc860, 0x111311]]);
+        // What slides lies over the halves, which stay as they are.
+        assert_eq!(colors(under(0.5, false)), [unlit, unlit]);
+    }
+
     #[test]
     fn each_state_says_what_is_so_and_what_a_click_does() {
         const COMES_BACK: Me = Me::Recording { comes_back: true };

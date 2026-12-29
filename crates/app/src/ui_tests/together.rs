@@ -612,6 +612,16 @@ const LIGHTS: [[&str; 3]; 2] = [
     ["people-light", "people-alone", "people-together"],
 ];
 
+/// The window with both.
+fn with_lights(cx: &mut TestAppContext) -> Rig<'_> {
+    let mut rig = Rig::new(cx);
+    share(&mut rig);
+    rig.click_and_draw("side-people");
+    rig.tick();
+    rig.frames();
+    rig
+}
+
 /// The left and the right side.
 fn sides(rig: &mut Rig, id: &'static str) -> [f32; 2] {
     let bounds = rig.cx.debug_bounds(id);
@@ -629,9 +639,7 @@ fn later(rig: &mut Rig, millis: u64) -> usize {
 
 #[gpui::test]
 fn the_light_slides_between_alone_and_together(cx: &mut TestAppContext) {
-    let mut rig = Rig::new(cx);
-    share(&mut rig);
-    rig.click_and_draw("side-people");
+    let mut rig = with_lights(cx);
     for [light, alone, together] in LIGHTS {
         let [a, b] = [alone, together].map(|id| sides(&mut rig, id));
         // Both sides are as far on their way.
@@ -727,9 +735,7 @@ fn the_light_follows_its_half_at_once(cx: &mut TestAppContext) {
 #[gpui::test]
 fn without_motion_the_end_shows_at_once(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_global(crate::widgets::Still));
-    let mut rig = Rig::new(cx);
-    share(&mut rig);
-    rig.click_and_draw("side-people");
+    let mut rig = with_lights(cx);
     for [light, alone, together] in LIGHTS {
         for half in [together, alone] {
             choose(&mut rig, half);
@@ -741,9 +747,7 @@ fn without_motion_the_end_shows_at_once(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_light_at_rest_asks_for_no_frames(cx: &mut TestAppContext) {
-    let mut rig = Rig::new(cx);
-    share(&mut rig);
-    rig.click_and_draw("side-people");
+    let mut rig = with_lights(cx);
     assert_eq!(later(&mut rig, 16), 0, "before the first choice");
     for half in ["play-together", "play-alone"] {
         choose(&mut rig, half);
@@ -755,5 +759,26 @@ fn a_light_at_rest_asks_for_no_frames(cx: &mut TestAppContext) {
         for _ in 0..5 {
             assert_eq!(later(&mut rig, 16), 0, "{half} is lit and rests");
         }
+    }
+}
+
+#[gpui::test]
+fn with_reduce_motion_the_light_fades_in_its_place(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let mut rig = with_lights(cx);
+    let halves = LIGHTS
+        .map(|[_, alone, together]| [alone, together])
+        .concat();
+    let places = |rig: &mut Rig| -> Vec<_> { halves.iter().map(|id| sides(rig, id)).collect() };
+    let before = places(&mut rig);
+    for half in ["play-together", "play-alone"] {
+        choose(&mut rig, half);
+        for _ in 0..22 {
+            assert!(later(&mut rig, 16) >= 2, "{half} fades");
+            assert!(LIGHTS.iter().all(|[light, ..]| !rig.is_shown(light)));
+            assert_eq!(places(&mut rig), before);
+        }
+        later(&mut rig, 32);
+        assert_eq!(later(&mut rig, 16), 0, "{half} is lit and rests");
     }
 }
