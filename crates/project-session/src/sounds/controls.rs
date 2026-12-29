@@ -164,6 +164,11 @@ impl Session {
         self.sounds.slot_state(&self.core, slot)
     }
 
+    /// How each device that runs has kept up since it was started.
+    pub fn plugin_timings(&self) -> impl Iterator<Item = moss_plugin_host::Timing> {
+        self.sounds.plugin_timings()
+    }
+
     /// Opens the window of a plugin, or brings it to the front.
     pub fn open_plugin_window(&mut self, slot: SlotId) -> Result<(), SessionError> {
         self.sounds.open_window(&mut self.core, slot)

@@ -4532,6 +4532,7 @@ dependencies = [
 name = "moss-project-session"
 version = "0.2.13"
 dependencies = [
+ "libc",
  "moss-audio-engine",
  "moss-effects",
  "moss-instruments",
