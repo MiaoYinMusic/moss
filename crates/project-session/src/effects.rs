@@ -351,6 +351,11 @@ impl Session {
         self.sounds.instrument_shown(slot)
     }
 
+    /// The same for the Drums: which pads were hit, how loud they are, and what the kit does.
+    pub fn drums_shown(&self, slot: SlotId) -> Option<moss_instruments::drums::View> {
+        self.sounds.drums_shown(slot)
+    }
+
     /// What comes out of one of Moss's own effects, for a spectrum: the last frames,
     /// mono, the oldest first. Returns how many there are. The first call may find
     /// none, because nobody keeps them until somebody asks.
