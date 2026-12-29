@@ -3,7 +3,7 @@
 //! Most rows that are not tested here are tested in `conflicts.rs`.
 
 use super::*;
-use crate::{Agent, ClipTarget, EditError, TimeSignature, UndoScope};
+use crate::{Agent, ClipTarget, EditError, Loop, TimeSignature, UndoScope};
 
 /// Anna has a region on a track of her own, and Ben has seen it.
 fn band() -> (Band, TrackId, ClipId) {
@@ -239,6 +239,45 @@ fn an_instrument_belongs_to_whoever_added_it() {
         band.editors[0].set_slot_state(synth, hash(1)),
         Err(EditError::Locked { .. })
     ));
+}
+
+/// The new region has no sound before her computer has rendered it.
+#[test]
+#[ignore = "fails until the repair"]
+fn nobody_joins_notes_that_somebody_elses_instrument_plays() {
+    let (mut band, track, clip) = band();
+    let anna = &mut band.editors[0];
+    let next = anna.chords(track, 5 * BAR, BAR);
+    let looped = anna.chords(track, 8 * BAR, BAR);
+    anna.loop_clips(&[looped], Loop::Until(11 * BAR)).unwrap();
+    band.sync_all();
+
+    let ben = &mut band.editors[1];
+    // Two halves of one region still show the notes that they have shown before.
+    let half = ben.split_clips(&[clip], 2 * BAR).unwrap()[0];
+    assert_eq!(ben.join_clips(&[clip, half]).unwrap(), clip);
+    let before = ben.document().clone();
+    for clips in [&[clip, next][..], &[looped]] {
+        let error = ben.join_clips(clips).unwrap_err();
+        assert!(matches!(error, EditError::Locked { .. }), "{error}");
+        assert!(error.to_string().contains("Anna"), "{error}");
+    }
+    assert_eq!(*ben.document(), before);
+
+    band.sync_all();
+    let anna = &mut band.editors[0];
+    anna.join_clips(&[clip, next]).unwrap();
+    anna.join_clips(&[looped]).unwrap();
+    // The instruments of Moss are everybody's.
+    let synth = (anna.add_track(TrackKind::Instrument, "Synth", None)).unwrap();
+    let built_in = Device::Instrument {
+        number: 1,
+        name: "Synth".into(),
+    };
+    anna.add_slot(synth, built_in, None, None).unwrap();
+    let pair = [0, 2 * BAR].map(|start| anna.chords(synth, start, BAR));
+    band.sync_all();
+    band.editors[1].join_clips(&pair).unwrap();
 }
 
 #[test]
