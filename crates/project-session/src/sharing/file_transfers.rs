@@ -15,7 +15,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use moss_media_files::Store;
-use moss_project_model::{Editor, FileHash, Project, project_file};
+use moss_project_model::{
+    AllSongs, ChangeId, Editor, FileHash, FolderError, PersonId, Project, SlotId, project_file,
+};
 use moss_sharing::{Client, Event};
 
 use super::upload_receipts::{History, Log, Upload};
@@ -33,6 +35,23 @@ fn linked(name: &str) -> String {
 
 fn is_linked(reason: &str) -> bool {
     reason.ends_with(" is linked to another file and was not shared.")
+}
+
+/// When to ask what the other alternatives need. That reads the whole song, so not at each change.
+pub(super) struct Pace {
+    /// So long after the last change.
+    pub quiet: Duration,
+    /// At the latest so long after the first one. In a busy song it is never quiet.
+    pub latest: Duration,
+}
+
+impl Default for Pace {
+    fn default() -> Self {
+        Self {
+            quiet: Duration::from_secs(2),
+            latest: Duration::from_secs(30),
+        }
+    }
 }
 
 struct Retry {
@@ -82,6 +101,20 @@ pub(super) struct Files {
     sending: Option<Transfer>,
     /// What the project needs and is not here, the first one first.
     wanted: Vec<FileHash>,
+    /// The same for the other alternatives, also deleted ones.
+    elsewhere: Vec<FileHash>,
+    /// The first and the last change since the thread was asked for that.
+    changed: Option<[Instant; 2]>,
+    /// It reads the songs now.
+    is_looking_elsewhere: bool,
+    /// It has answered once. With Main alone, nobody asks.
+    pub(super) has_looked_elsewhere: bool,
+    /// The alternative that was open in the last tick.
+    open: ChangeId,
+    pub(super) pace: Pace,
+    /// What was not here to hear the open one, in the last tick. Unlike [`Self::wanted`], it has
+    /// what the effects of others make.
+    unheard: Vec<FileHash>,
     /// What it does not need now, but should have before it leaves the server.
     wanted_too: BTreeSet<FileHash>,
     /// What the song does not need: first what an edit waits for, then what somebody
@@ -117,6 +150,8 @@ impl Files {
 
     pub fn project_changed(&mut self) {
         self.needs_downloads = true;
+        let now = Instant::now();
+        self.changed = Some([self.changed.map_or(now, |[first, _]| first), now]);
     }
 
     /// Asked in every frame, so the same one again changes nothing.
@@ -134,6 +169,22 @@ impl Files {
     /// Whether the server has said that it does not have it.
     pub fn is_absent(&self, file: FileHash) -> bool {
         matches!(self.asked.get(&file), Some(Asked::Absent))
+    }
+
+    /// Whether [`Self::elsewhere`] says what is needed now that this one is open.
+    pub fn knows_elsewhere(&self, open: ChangeId) -> bool {
+        let is_new = self.changed.is_none() && !self.is_looking_elsewhere;
+        self.has_looked_elsewhere && is_new && self.open == open
+    }
+
+    /// What the other alternatives need and is not here, as far as it is known.
+    pub fn elsewhere(&self) -> &[FileHash] {
+        &self.elsewhere
+    }
+
+    /// What the open one cannot play yet, because it was not here in the last tick.
+    pub fn unheard(&self) -> &[FileHash] {
+        &self.unheard
     }
 
     /// The server has them. They come after what the project needs.
@@ -189,6 +240,7 @@ impl Files {
         self.receiving = None;
         self.looked_at = None;
         self.look_again();
+        self.project_changed();
     }
 
     /// Files that others have sent since the last call. The store has them.
@@ -209,6 +261,17 @@ impl Files {
                     "Moss could not remember which files it has sent. Check your settings folder. {error}"
                 )),
                 Done::Looked(result) => self.scanned(core, result),
+                Done::Elsewhere(result) => {
+                    self.is_looking_elsewhere = false;
+                    match result {
+                        Ok(files) => {
+                            self.elsewhere = files;
+                            self.has_looked_elsewhere = true;
+                        }
+                        // Perhaps it can be read in a moment.
+                        Err(_) => self.project_changed(),
+                    }
+                }
                 Done::Kept(file, Ok(())) => {
                     self.here.insert(file);
                     self.arrived.push(file);
@@ -221,6 +284,7 @@ impl Files {
             }
             let here = &self.here;
             self.wanted.retain(|file| !here.contains(file));
+            self.elsewhere.retain(|file| !here.contains(file));
             self.wanted_too.retain(|file| !here.contains(file));
             self.asked.retain(|file, _| !here.contains(file));
             // It can also have been put there by hand, which nobody else has noticed.
@@ -321,6 +385,10 @@ impl Files {
             self.needs_downloads = false;
             self.looked_at = Some(Instant::now());
         }
+        if let Some(missing) = missing {
+            self.unheard = missing.to_vec();
+            self.look_elsewhere(core);
+        }
         let Some(client) = client else { return };
         if self.scan_error.is_some() {
             return;
@@ -369,13 +437,37 @@ impl Files {
         }
     }
 
+    /// Asks what the other alternatives need, if something has changed and it is time. If
+    /// somebody goes to another one meanwhile, the answer still counts until the next one.
+    fn look_elsewhere(&mut self, core: &Core) {
+        let open = core.editor.alternative();
+        if self.open != open {
+            self.open = open;
+            self.project_changed();
+        }
+        let Some([first, last]) = self.changed else {
+            return;
+        };
+        let is_quiet = last.elapsed() >= self.pace.quiet;
+        if self.is_looking_elsewhere || !is_quiet && first.elapsed() < self.pace.latest {
+            return;
+        }
+        self.changed = None;
+        let song = core.editor.folder().map(|folder| folder.path().to_owned());
+        if let Some(song) = song.filter(|_| core.editor.alternatives().len() > 1) {
+            self.is_looking_elsewhere = true;
+            self.worker(&core.store, &song.join("incoming"))
+                .look_elsewhere(song, open, core.editor.me());
+        }
+    }
+
     fn next_download(&self, missing: &[FileHash]) -> Option<FileHash> {
         missing
             .iter()
             .chain(&self.wanted)
-            .chain(&self.wanted_too)
             .copied()
             .chain(self.requested.into_iter().flatten())
+            .chain(self.elsewhere.iter().chain(&self.wanted_too).copied())
             .find(|file| {
                 !self.here.contains(file)
                     && !self.asked.contains_key(file)
@@ -556,7 +648,7 @@ impl Files {
         if let Some(transfer) = self.receiving.as_ref().filter(|it| it.file == file) {
             return Some(FileState::Downloading(transfer.fraction));
         }
-        let is_wanted = is_missed || self.wanted.contains(&file);
+        let is_wanted = is_missed || self.wanted.contains(&file) || self.elsewhere.contains(&file);
         match self.asked.get(&file) {
             Some(Asked::Arrived) => Some(FileState::Downloading(1.0)),
             Some(Asked::Absent) if is_alone || !is_wanted => None,
@@ -614,7 +706,7 @@ impl Transfer {
     fn new(editor: &Editor, file: FileHash) -> Self {
         let name = name_of(editor, file).or_else(|| {
             editor
-                .audio_files()
+                .named_audio_files()
                 .into_iter()
                 .find(|row| row.file == file)
                 .map(|row| row.name)
@@ -657,6 +749,77 @@ pub(super) fn files_of(project: &Project) -> Vec<FileHash> {
         }
     }
     files.extend(hidden);
+    each_once(files)
+}
+
+/// What the other alternatives need than the open one, Main first. Also the deleted ones, which
+/// can come back. One that a newer Moss has edited cannot say it.
+fn files_elsewhere(
+    song: &Path,
+    open: ChangeId,
+    me: PersonId,
+    is_here: impl Fn(FileHash) -> bool,
+) -> Result<Vec<FileHash>, FolderError> {
+    let all = AllSongs::read(song)?;
+    let closed = all.last_changes().filter(|(id, _)| *id != open);
+    let mut files = Vec::new();
+    // One at a time, because a large one needs a lot of memory.
+    for (id, _) in closed {
+        if let Some(project) = all.song(id) {
+            files.extend(files_of(&project));
+            files.extend(prints_of(&project, me, &is_here));
+        }
+    }
+    Ok(each_once(files))
+}
+
+/// What the effects of others make of the regions, which do not run here. For the open song, the
+/// playback plan asks for it.
+///
+/// Behind those there can be effects of mine. Their files are usually here, where they were made.
+/// If not, this is another computer of mine, where a plug-in can be missing. Then also one with
+/// other settings is better than nothing.
+fn prints_of(
+    project: &Project,
+    me: PersonId,
+    is_here: &impl Fn(FileHash) -> bool,
+) -> Vec<FileHash> {
+    let is_mine = |owner: Option<PersonId>| owner.is_none_or(|owner| owner == me);
+    let must_fit = |slot| (project.slot(slot)).is_some_and(|slot| is_mine(slot.owner));
+    let mut files = Vec::new();
+    for track in project.tracks_in_order() {
+        let segments = project.segments(track.id);
+        if segments.is_empty() {
+            continue;
+        }
+        for passage in project.passages(track.id) {
+            for segment in segments.iter().rev() {
+                let exact = project.exact_print(&passage, segment);
+                // An older one stands in until there is a new one, first of all one that is here.
+                let older = |must_fit: &dyn Fn(SlotId) -> bool| {
+                    let newest = project.older_print(&passage, segment, must_fit, |_| true)?;
+                    let here = project.older_print(&passage, segment, must_fit, is_here);
+                    Some(here.unwrap_or(newest))
+                };
+                let found = match exact {
+                    Some(print) => vec![print.file],
+                    None => {
+                        let parts = older(&must_fit).or_else(|| older(&|_| false));
+                        parts.iter().flatten().map(|part| part.file).collect()
+                    }
+                };
+                let has_all = !found.is_empty() && !is_mine(segment.owner);
+                files.extend(found);
+                if has_all {
+                    break;
+                }
+            }
+        }
+    }
+    files
+}
+
+fn each_once(mut files: Vec<FileHash>) -> Vec<FileHash> {
     let mut known = HashSet::new();
     files.retain(|file| known.insert(*file));
     files
@@ -691,6 +854,9 @@ struct Worker {
 
 enum Task {
     Look(PathBuf),
+    /// What the other alternatives of this song play than the open one, on a computer of this
+    /// person.
+    Elsewhere(PathBuf, ChangeId, PersonId),
     Remember(FileHash, Option<Upload>),
     Keep(FileHash, PathBuf),
 }
@@ -699,6 +865,7 @@ enum Done {
     Known(History),
     LogError(io::Error),
     Looked(io::Result<Scan>),
+    Elsewhere(Result<Vec<FileHash>, FolderError>),
     Kept(FileHash, Result<(), String>),
 }
 
@@ -723,6 +890,12 @@ impl Worker {
             for task in todo {
                 let result = match task {
                     Task::Look(folder) => Done::Looked(files_in(&folder)),
+                    Task::Elsewhere(song, open, me) => {
+                        let here: HashSet<_> =
+                            store.list().unwrap_or_default().into_iter().collect();
+                        let is_here = |file| here.contains(&media_hash(file));
+                        Done::Elsewhere(files_elsewhere(&song, open, me, is_here))
+                    }
                     Task::Keep(file, path) => Done::Kept(file, keep(&store, file, &path)),
                     Task::Remember(file, outcome) => {
                         let Some(log) = &log else { continue };
@@ -745,6 +918,10 @@ impl Worker {
     fn look(&self, folder: PathBuf) {
         // The thread only ends after `self`.
         let _ = self.tasks.send(Task::Look(folder));
+    }
+
+    fn look_elsewhere(&self, song: PathBuf, open: ChangeId, me: PersonId) {
+        let _ = self.tasks.send(Task::Elsewhere(song, open, me));
     }
 
     fn keep(&self, file: FileHash, path: PathBuf) {
@@ -849,6 +1026,7 @@ mod tests {
     use super::*;
     use crate::links::symlink;
     use crate::support::TempFolder;
+    use moss_project_model::{Change, Device, NewPrint, NewRecording, Person, TrackId, TrackKind};
 
     #[test]
     fn a_file_without_a_name_gets_the_right_one() {
@@ -870,6 +1048,228 @@ mod tests {
         let path = folder.path().join("wrong");
         fs::write(&path, b"something else").unwrap();
         assert!(keep(&store, FileHash([7; 32]), &path).is_err());
+    }
+
+    /// A file that is only a number, at a place of its own.
+    fn record(editor: &mut Editor, track: TrackId, file: u8) {
+        let recording = NewRecording {
+            file: FileHash([file; 32]),
+            frames: 1_000,
+            beat_zero: 0,
+            bpm: None,
+            follow_tempo: false,
+        };
+        let start = i64::from(file) * 1_000;
+        (editor.add_recording(track, recording, start, 0, "Take")).unwrap();
+    }
+
+    fn create(folder: &TempFolder, name: &str) -> Editor {
+        let me = Person {
+            id: PersonId::from_raw(name.len() as u128),
+            name: name.into(),
+            colour: None,
+        };
+        Editor::create(&folder.path().join(name), me).unwrap()
+    }
+
+    /// The files that her computer made of what goes through her effect.
+    fn print(editor: &mut Editor, file: u8) {
+        let (project, me) = (editor.project(), editor.me());
+        let jobs = project.print_jobs(me, |_| true, |_| true, |_, _| false);
+        let [job] = &jobs[..] else {
+            panic!("{jobs:?}");
+        };
+        let new = NewPrint {
+            job: job.clone(),
+            file: FileHash([file; 32]),
+            gain: 1.0,
+            bpm: project.tempo().bpm_at(0.0),
+            frames: 1_000,
+        };
+        editor.publish_print(&new).unwrap();
+    }
+
+    /// Ben records in “Slow”. It goes through his effect, and then through Anna’s.
+    #[test]
+    fn the_thread_says_which_prints_closed_alternatives_play() {
+        let folder = TempFolder::new("prints");
+        let (mut anna, mut ben) = (create(&folder, "Anna.moss"), create(&folder, "Ben.moss"));
+        let mut seen = 0;
+        let mut send = |from: &mut Editor, to: &mut Editor| {
+            let changes = from.take_outgoing();
+            seen += changes.len() as u64;
+            let numbers = seen + 1 - changes.len() as u64..;
+            to.receive(numbers.clone().zip(changes.clone())).unwrap();
+            from.receive(numbers.zip(changes)).unwrap();
+        };
+        let track = ben.add_track(TrackKind::Audio, "Voice", None).unwrap();
+        let effect = || Device::Plugin(crate::support::effect());
+        ben.add_slot(track, effect(), None, None).unwrap();
+        send(&mut ben, &mut anna);
+        anna.add_slot(track, effect(), None, None).unwrap();
+        send(&mut anna, &mut ben);
+        let slow = ben.new_alternative("Slow").unwrap();
+        record(&mut ben, track, 1);
+        print(&mut ben, 11);
+        send(&mut ben, &mut anna);
+        anna.open_alternative(slow).unwrap();
+        print(&mut anna, 12);
+        send(&mut anna, &mut ben);
+
+        // Hers can play in Main, too, but perhaps not on her other computer.
+        let look = |editor: &Editor| {
+            let song = editor.folder().unwrap().path();
+            let files = files_elsewhere(song, ChangeId::MAIN, editor.me(), |_| false).unwrap();
+            files.iter().map(|it| it.0[0]).collect::<Vec<_>>()
+        };
+        assert_eq!((look(&anna), look(&ben)), (vec![1, 12, 11], vec![1, 12]));
+
+        // The old ones stand in, until there are new ones.
+        let clip = ben.project().clips().next().unwrap();
+        let edge = (clip.id, (clip.start + clip.repeats_until) / 2);
+        ben.trim_right(&[edge]).unwrap();
+        send(&mut ben, &mut anna);
+        assert_eq!((look(&anna), look(&ben)), (vec![1, 12, 11], vec![1, 12]));
+    }
+
+    /// He has turned his effect twice since, and nobody has rendered the last one yet. It is the
+    /// same on another computer of his, where the plug-in can be missing.
+    #[test]
+    fn an_older_print_that_is_here_is_enough() {
+        let folder = TempFolder::new("older-prints");
+        let mut ben = create(&folder, "Ben.moss");
+        let track = ben.add_track(TrackKind::Audio, "Voice", None).unwrap();
+        ben.new_alternative("Slow").unwrap();
+        let effect = Device::Plugin(crate::support::effect());
+        let slot = ben.add_slot(track, effect, None, None).unwrap();
+        record(&mut ben, track, 1);
+        for settings in [21, 22] {
+            print(&mut ben, settings - 10);
+            ben.set_slot_state(slot, FileHash([settings; 32])).unwrap();
+        }
+        ben.open_alternative(ChangeId::MAIN).unwrap();
+
+        let song = ben.folder().unwrap().path();
+        for me in [PersonId::from_raw(1), ben.me()] {
+            let look = |here: &[u8]| {
+                let is_here = |file: FileHash| here.contains(&file.0[0]);
+                let files = files_elsewhere(song, ChangeId::MAIN, me, is_here).unwrap();
+                files.iter().map(|it| it.0[0]).collect::<Vec<_>>()
+            };
+            assert_eq!(look(&[]), [22, 1, 12]);
+            assert_eq!(look(&[11]), [22, 1, 11]);
+            assert_eq!(look(&[11, 12]), [22, 1, 12]);
+        }
+    }
+
+    /// Ben has made them. The last one he has edited with a newer Moss.
+    #[test]
+    fn the_thread_says_what_closed_alternatives_play() {
+        let folder = TempFolder::new("elsewhere");
+        let (mut anna, mut ben) = (create(&folder, "Anna.moss"), create(&folder, "Ben.moss"));
+        let track = ben.add_track(TrackKind::Audio, "Voice", None).unwrap();
+        record(&mut ben, track, 1);
+        for (name, file) in [("Slow", 3), ("Gone", 2), ("Newer", 4)] {
+            ben.new_alternative(name).unwrap();
+            record(&mut ben, track, file);
+            ben.open_alternative(ChangeId::MAIN).unwrap();
+        }
+        let all: Vec<_> = ben.alternatives().into_iter().map(|it| it.id).collect();
+        ben.delete_alternative(all[2]).unwrap();
+        record(&mut ben, track, 5);
+        let mut changes = ben.take_outgoing();
+        // The real change is packed into it, and begins with the same format and date.
+        let newer = changes.iter_mut().rfind(|it| it.label.contains("Settings"));
+        let newer = newer.unwrap();
+        let mut bytes = newer.to_bytes();
+        let inside = bytes.windows(8).rposition(|it| *it == bytes[..8]).unwrap();
+        bytes[inside] = 99;
+        *newer = Change::from_bytes(&bytes).unwrap();
+        anna.receive((1..).zip(changes)).unwrap();
+        assert!(anna.alternatives()[3].needs_update);
+
+        let store = Store::open(folder.path().join("files")).unwrap();
+        let worker = Worker::start(store, &folder.path().join("incoming"), None);
+        let song = anna.folder().unwrap().path();
+        for (open, expected) in [(0, &[1, 3, 2][..]), (1, &[1, 5, 2])] {
+            worker.look_elsewhere(song.to_owned(), all[open], anna.me());
+            let Ok(Done::Elsewhere(Ok(files))) = worker.results.recv() else {
+                panic!("it did not look");
+            };
+            assert!(files.iter().map(|it| &it.0[0]).eq(expected), "{files:?}");
+        }
+    }
+
+    /// Anna has shared a song, and everything in it plays files that nobody has: 1 in “Slow”, and
+    /// 2 in Main.
+    fn with_two_alternatives() -> (crate::support::Rig, ChangeId) {
+        let mut rig = crate::support::Rig::new("Anna");
+        rig.share().unwrap();
+        rig.sharing.files.pace.quiet = Duration::from_millis(50);
+        let editor = &mut rig.core.editor;
+        let track = editor.add_track(TrackKind::Audio, "Voice", None).unwrap();
+        let slow = editor.new_alternative("Slow").unwrap();
+        record(editor, track, 1);
+        editor.open_alternative(ChangeId::MAIN).unwrap();
+        record(editor, track, 2);
+        rig.until("both are known", |s| {
+            let is_sent = s.sharing().unsent == 0 && s.sharing().uploads == Some(0);
+            is_sent && s.sharing.files.knows_elsewhere(ChangeId::MAIN)
+        });
+        (rig, slow)
+    }
+
+    #[test]
+    fn whoever_goes_to_another_alternative_gets_the_files_of_the_one_before() {
+        let (mut rig, slow) = with_two_alternatives();
+        let lists = |s: &crate::Session| {
+            let files = &s.sharing.files;
+            [&files.wanted, &files.elsewhere]
+                .map(|list| list.iter().map(|it| it.0[0]).collect::<Vec<_>>())
+        };
+        assert_eq!(lists(&rig), [vec![2], vec![1]]);
+        rig.core.editor.open_alternative(slow).unwrap();
+        rig.until("the lists have changed", |s| lists(s) == [vec![1], vec![2]]);
+    }
+
+    /// It reads the whole history, which takes too long for the thread of the window.
+    #[test]
+    fn a_copy_reads_the_other_alternatives_only_if_the_thread_does_not_know_them() {
+        let (mut rig, _) = with_two_alternatives();
+        assert_eq!(rig.files_on_their_way(), 2);
+        rig.sharing.files.elsewhere.clear();
+        assert_eq!(rig.files_on_their_way(), 1);
+        rig.sharing.files.project_changed();
+        assert_eq!(rig.files_on_their_way(), 2);
+    }
+
+    #[test]
+    fn a_song_with_main_alone_asks_for_nothing_else() {
+        let mut rig = crate::support::Rig::new("Anna");
+        rig.share().unwrap();
+        rig.sharing.files.pace.quiet = Duration::ZERO;
+        (rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None))).unwrap();
+        rig.until("it has arrived", |s| {
+            assert!(!s.sharing.files.is_looking_elsewhere);
+            s.sharing().unsent == 0 && s.sharing.files.changed.is_none()
+        });
+    }
+
+    #[test]
+    fn what_plays_comes_first_and_what_somebody_asks_for_second() {
+        let file = |number| FileHash([number; 32]);
+        let mut files = Files {
+            wanted: vec![file(1)],
+            requested: [Some(file(2)), Some(file(3))],
+            elsewhere: vec![file(4), file(5)],
+            wanted_too: BTreeSet::from([file(6)]),
+            ..Files::default()
+        };
+        for number in 0..=6 {
+            assert_eq!(files.next_download(&[file(0)]), Some(file(number)));
+            files.here.insert(file(number));
+        }
+        assert_eq!(files.next_download(&[file(0)]), None);
     }
 
     #[test]
