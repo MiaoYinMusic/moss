@@ -615,6 +615,17 @@ mod tests {
     use super::*;
     use crate::support::TempFolder;
 
+    /// It has copies of all open files, until it runs.
+    #[test]
+    fn a_closed_profile_can_be_opened_while_a_program_starts() {
+        let folder = TempFolder::new("profile");
+        let (profile, _) = Profile::open(folder.path()).unwrap();
+        let _copy = profile._lock.try_clone().unwrap();
+        drop(profile);
+        let again = Profile::open(folder.path());
+        assert_eq!(again.err().map(|error| error.to_string()), None);
+    }
+
     #[test]
     fn a_profile_remembers_who_works_here() {
         let folder = TempFolder::new("profile");

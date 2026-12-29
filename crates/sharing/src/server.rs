@@ -2138,6 +2138,31 @@ mod tests {
         assert_eq!(start(), "folder acquired");
     }
 
+    /// It has copies of all open files, until it runs.
+    #[cfg(unix)]
+    #[test]
+    fn a_stopped_server_leaves_its_folder_while_a_program_starts() {
+        use std::os::unix::{net::UnixStream, process::CommandExt};
+        let temp = crate::tests::Temp::new();
+        let server = Server::start(&temp.0, 0).unwrap();
+        let (mut here, there) = UnixStream::pair().unwrap();
+        let mut program = std::process::Command::new("true");
+        // SAFETY: before the program runs, this only writes and reads a socket.
+        unsafe {
+            program.pre_exec(move || {
+                (&there).write_all(&[1])?;
+                (&there).read_exact(&mut [0])
+            });
+        }
+        let program = thread::spawn(move || program.status());
+        here.read_exact(&mut [0]).unwrap();
+        drop(server);
+        let again = Server::start(&temp.0, 0).map(drop);
+        here.write_all(&[1]).unwrap();
+        assert!(program.join().unwrap().unwrap().success());
+        again.unwrap();
+    }
+
     #[test]
     fn making_room_resumes_queued_edits_in_order_without_reconnecting() {
         use crate::{Client, Event, tests};
