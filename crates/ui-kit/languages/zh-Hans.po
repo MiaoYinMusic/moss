@@ -66,6 +66,10 @@ msgstr "48 kHz，立体声。电平保持不变，并保留结束位置之后的
 msgid "8 Bars"
 msgstr "8 小节"
 
+msgctxt "preset"
+msgid "80s pop"
+msgstr "80 年代流行"
+
 msgid "A change of somebody else is damaged, so this copy gets nothing more from the others. Whoever has the complete project can choose Save As, and share the new copy."
 msgstr "其他人的一项更改已损坏，所以这个副本不会再收到其他人的内容。请让有完整项目的人选取“保存为…”，然后共享新的副本。"
 
@@ -340,6 +344,10 @@ msgstr "这些片段之间还有其他片段。请一并选中，或将它移开
 msgid "Another region would sound different. Select it too, or move it away."
 msgstr "另一个片段的声音会因此改变。请一并选中，或将它移开。"
 
+msgctxt "preset"
+msgid "Any song"
+msgstr "任何歌曲"
+
 msgid "Anyone can play, stop, jump or set the cycle for everyone."
 msgstr "每个人都能为大家播放、停止、跳转或设定循环。"
 
@@ -484,6 +492,10 @@ msgstr "返回"
 msgid "Balance"
 msgstr "平衡"
 
+msgctxt "preset"
+msgid "Ballads and jazz"
+msgstr "抒情与爵士"
+
 msgid "Band"
 msgstr "频段"
 
@@ -592,6 +604,10 @@ msgstr "蓝色"
 msgid "Body"
 msgstr "主体"
 
+msgctxt "preset"
+msgid "Boom bap"
+msgstr "Boom bap 说唱"
+
 msgid "Border"
 msgstr "边界"
 
@@ -645,6 +661,10 @@ msgstr "褐色"
 
 msgid "Brush"
 msgstr "鼓刷"
+
+msgctxt "preset"
+msgid "Brush Room"
+msgstr "鼓刷房间"
 
 msgid "Built-in"
 msgstr "内建"
@@ -828,6 +848,9 @@ msgstr "更改静音"
 msgid "Change Output"
 msgstr "更改输出"
 
+msgid "Change Pad"
+msgstr "更改鼓垫"
+
 msgid "Change Pan"
 msgstr "更改声像"
 
@@ -978,6 +1001,10 @@ msgstr "正在检查 {address}…"
 msgctxt "preset"
 msgid "Chiming Bell"
 msgstr "清脆铃铛"
+
+msgctxt "preset"
+msgid "Chiptune and small sounds"
+msgstr "芯片音乐与小巧音色"
 
 msgid "Choir"
 msgstr "合唱团"
@@ -1866,6 +1893,10 @@ msgid "Duplicate {n} Track"
 msgid_plural "Duplicate {n} Tracks"
 msgstr[0] "复制 {n} 个轨道"
 
+msgctxt "preset"
+msgid "Dusty Crate"
+msgstr "旧唱片箱"
+
 msgid "Dynamics"
 msgstr "动态"
 
@@ -1902,6 +1933,10 @@ msgstr "编辑采样"
 
 msgid "Editor"
 msgstr "编辑器"
+
+msgctxt "preset"
+msgid "Electro"
+msgstr "电子放克"
 
 msgid "Empty"
 msgstr "空"
@@ -2293,6 +2328,10 @@ msgstr "已冻结"
 msgid "Functions"
 msgstr "功能"
 
+msgctxt "preset"
+msgid "Funk and soul"
+msgstr "放克与灵魂乐"
+
 msgid "Gain"
 msgstr "增益"
 
@@ -2312,6 +2351,10 @@ msgstr "增益工具。上下拖移音频片段来更改它的音量"
 msgctxt "search"
 msgid "Gate"
 msgstr "噪声门 门限"
+
+msgctxt "preset"
+msgid "Gated Hall"
+msgstr "门限大厅"
 
 msgid "General"
 msgstr "通用"
@@ -2416,6 +2459,10 @@ msgstr "吉他"
 msgid "Hall"
 msgstr "礼堂"
 
+msgctxt "preset"
+msgid "Hand Drums"
+msgstr "手鼓"
+
 msgctxt "label"
 msgid "Hand Over {name}"
 msgstr "移交 {name}"
@@ -2472,6 +2519,10 @@ msgstr "高音合成嗵嗵鼓"
 msgid "High Tom"
 msgstr "高音嗵嗵鼓"
 
+msgctxt "preset"
+msgid "Hip-hop"
+msgstr "嘻哈"
+
 msgid "History"
 msgstr "历史记录"
 
@@ -2487,6 +2538,10 @@ msgstr "空洞键盘"
 
 msgid "Host is down (os error {n})"
 msgstr "对方的电脑没有响应（错误 {n}）"
+
+msgctxt "preset"
+msgid "House"
+msgstr "浩室"
 
 msgid "How to allow real-time audio"
 msgstr "如何允许实时音频"
@@ -3012,6 +3067,10 @@ msgstr "由 {who} 锁定"
 
 msgid "Locked by {who} · {title}"
 msgstr "由 {who} 锁定 · {title}"
+
+msgctxt "preset"
+msgid "Long Low"
+msgstr "悠长低音"
 
 msgid "Loop"
 msgstr "循环"
@@ -4519,6 +4578,10 @@ msgstr "每个轨道一个"
 msgid "Per Track Equally"
 msgstr "按轨道统一"
 
+msgctxt "preset"
+msgid "Percussion beside another kit"
+msgstr "在另一套鼓之外加入打击乐"
+
 msgid "Permission denied (os error {n})"
 msgstr "没有权限（错误 {n}）"
 
@@ -5236,6 +5299,10 @@ msgctxt "preset"
 msgid "Rising Brass"
 msgstr "渐起铜管"
 
+msgctxt "preset"
+msgid "Rock"
+msgstr "摇滚"
+
 msgid "Room"
 msgstr "房间"
 
@@ -5871,6 +5938,10 @@ msgstr "有人在用旧版本的 Moss。使用新功能前，请让对方先更�
 msgid "Song"
 msgstr "整首歌曲"
 
+msgctxt "preset"
+msgid "Songwriters"
+msgstr "唱作人"
+
 msgid "Sostenuto pedal down ({value})"
 msgstr "踩下持音踏板（{value}）"
 
@@ -6036,6 +6107,10 @@ msgstr "录音室小军鼓"
 msgid "Sub"
 msgstr "低音"
 
+msgctxt "preset"
+msgid "Sub Trap"
+msgstr "超低音陷阱"
+
 msgid "Summing Stack"
 msgstr "总和堆栈"
 
@@ -6149,6 +6224,10 @@ msgstr "磁带"
 
 msgid "Target Level"
 msgstr "目标电平"
+
+msgctxt "preset"
+msgid "Techno"
+msgstr "铁克诺"
 
 msgid "Templates"
 msgstr "模板"
@@ -7090,6 +7169,10 @@ msgctxt "search"
 msgid "Transposer"
 msgstr "移调"
 
+msgctxt "preset"
+msgid "Trap"
+msgstr "陷阱"
+
 msgid "Triangle"
 msgstr "三角波"
 
@@ -7447,6 +7530,10 @@ msgstr "正在等待声音 · "
 msgid "Waiting for the render or effect print of “{track}” to print “{name}” with its side chain."
 msgstr "正在等待“{track}”的渲染，以便渲染带侧链的“{name}”。"
 
+msgctxt "preset"
+msgid "Warehouse"
+msgstr "仓库"
+
 msgid "Warm Clip"
 msgstr "温暖削波"
 
@@ -7666,6 +7753,10 @@ msgstr "你的编辑现在不在歌曲里：{why}。如果 {who} 撤销那项更
 msgid "Yours was not changed, but the song around it was: {why} Move it if it belongs somewhere else."
 msgstr "你的编辑没有改变，但它周围的歌曲变了：{why}如果它应该在别的位置，请移动它。"
 
+msgctxt "preset"
+msgid "Zap Electro"
+msgstr "激光电子"
+
 msgid "Zoom Horizontal   {out} {closer} or {minus} {plus}. Hold {keys} and drag around an area, or click to go back"
 msgstr "水平缩放   {out} {closer} 或 {minus} {plus}。按住 {keys} 拖出一个区域来放大，点按则返回"
 
@@ -7830,6 +7921,9 @@ msgstr "请检查按键、力度和采样的范围。循环必须在采样之内
 msgid "check the length and start of the recording"
 msgstr "请检查录音的长度和起点"
 
+msgid "choose Drums"
+msgstr "请选取鼓机"
+
 msgid "choose Flex Pitch on the audio track first"
 msgstr "请先在音频轨道上选取 Flex Pitch"
 
@@ -7887,6 +7981,9 @@ msgstr "请选择要转换的文件夹堆栈"
 
 msgid "choose a group setting"
 msgstr "请选择一项组设置"
+
+msgid "choose a kit in the list"
+msgstr "请在列表中选取一套音色"
 
 msgid "choose a knob of this MIDI effect"
 msgstr "请选择这个 MIDI 效果的旋钮"
@@ -8013,6 +8110,9 @@ msgstr "请选择要打包的录音"
 
 msgid "choose notes inside this recording and region"
 msgstr "请选择这个录音和片段之内的音符"
+
+msgid "choose one of the 16 pads"
+msgstr "请在 16 个鼓垫中选取一个"
 
 msgid "choose ordered, non-overlapping notes from this recording"
 msgstr "请从这个录音中依次选择不重叠的音符"

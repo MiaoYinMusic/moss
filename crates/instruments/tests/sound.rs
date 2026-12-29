@@ -522,7 +522,7 @@ fn instrument_samples_match_at_every_block_size() {
         (Synth, 0, [0x452dc40aed80eb81u64, 0xc3708d9c846bc205]),
         (Synth, 1, [0xe6e9ff54a4b62361u64, 0xf3c8d168770b37a5]),
         (Synth, 3, [0xec1167c1ed283d52u64, 0xabd17a0392c900eb]),
-        (Drums, 2, [0x13f73fa010e44bfdu64, 0xf9c6ae3d0dd3efb4]),
+        (Drums, 0, [0xf84f93d5a8e9e4ecu64, 0x622ef2f2a192b7a4]),
         (Sampler, 0, [0x28f4fdba3b38f4a2u64, 0xe88a6d652b28aed7]),
         (Sampler, 1, [0x2ff210e235df4348u64, 0x48334d5bb0105537]),
         (Sampler, 2, [0xacdaef64c24d41fdu64, 0xe8320a32d807409f]),

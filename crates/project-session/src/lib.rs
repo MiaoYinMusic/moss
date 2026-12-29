@@ -19,6 +19,7 @@
 //! `session/mod.rs` calls them in order and gives each what it needs from another.
 
 mod automation;
+pub mod drums;
 mod effects;
 mod voice_chat;
 pub mod wave_synth;

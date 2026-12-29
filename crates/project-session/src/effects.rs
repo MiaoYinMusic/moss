@@ -173,6 +173,9 @@ impl Session {
         if device.midi_effect().is_some() {
             return editor.load_midi_preset(slot, index);
         }
+        if instrument_of(device) == Some(crate::Instrument::Drums) {
+            return crate::drums::load_kit(editor, slot, index);
+        }
         let patch =
             instrument_of(device)
                 .and_then(|i| i.preset(index))

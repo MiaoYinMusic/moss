@@ -281,11 +281,7 @@ impl Phrase {
                 if *number == moss_project_session::Instrument::Drums.number());
         for (drum, pattern) in self.drums {
             let key = drum_key(&drum, kit)?;
-            if kit
-                && !moss_project_session::PADS.iter().any(|(k, _)| *k == key)
-                // General MIDI aliases also played by the built-in kit.
-                && !matches!(key, 35 | 43 | 47 | 48 | 53 | 57 | 59 | 70)
-            {
+            if kit && moss_project_session::Instrument::drum_pad(key).is_none() {
                 return Err(Problem::new(format!(
                     "Drums has no {drum} pad. Read strip and use one of its pads."
                 )));

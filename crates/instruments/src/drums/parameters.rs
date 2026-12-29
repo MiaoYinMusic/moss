@@ -175,12 +175,31 @@ pub static KNOBS: [Parameter; COUNT] = {
 
 /// The knob of a pad in [`KNOBS`].
 pub const fn of(pad: usize, of: Of) -> usize {
-    let k = of as usize;
+    nth(pad, of as usize)
+}
+
+const fn nth(pad: usize, k: usize) -> usize {
     if k < OLD {
         pad * OLD + k
     } else {
         FIRST_ONES + KIT + pad * NEW + k - OLD
     }
+}
+
+/// The knob of the kit in [`KNOBS`].
+pub const fn of_all(of: All) -> usize {
+    FIRST_ONES + of as usize
+}
+
+/// The ids of all knobs of a pad, for each pad in the same order.
+pub fn knobs_of_pad(pad: usize) -> [u16; OLD + NEW] {
+    std::array::from_fn(|k| KNOBS[nth(pad, k)].id)
+}
+
+/// The Drums of 0.2.14 and before have none of these. If a song has one that is missing here, a
+/// newer Moss has made it.
+pub fn is_newer(id: u16) -> bool {
+    (KIT_ID..3000).contains(&id)
 }
 
 /// Where a knob stands in [`KNOBS`]. Without a search, because the audio thread asks for each
@@ -230,39 +249,12 @@ impl Knobs {
     }
 
     pub fn kit(&self, knob: All) -> f64 {
-        self.values[FIRST_ONES + knob as usize]
+        self.values[of_all(knob)]
     }
 
     pub fn changes(&self, pad: usize) -> u32 {
         self.changes[pad]
     }
-}
-
-const KITS: [(&str, f64, f64, f64); 6] = [
-    ("Studio", 0., 100., 50.),
-    ("Dry Pocket", -1., 58., 38.),
-    ("Bright Club", 2., 90., 82.),
-    ("Deep Room", -4., 154., 37.),
-    ("Tin Roof", 5., 69., 93.),
-    ("Soft Tape", -2., 113., 15.),
-];
-
-pub fn kit_names() -> Vec<&'static str> {
-    KITS.iter().map(|kit| kit.0).collect()
-}
-
-/// Knobs with their values. The kits still know only the first ones.
-pub fn kit(index: usize) -> Option<Vec<(u16, f64)>> {
-    let (_, tune, decay, tone) = *KITS.get(index)?;
-    let knobs = KNOBS[..FIRST_ONES].iter().enumerate();
-    let value = |i: usize, default| match i % OLD {
-        0 if i == 0 => tune * 0.6,
-        0 => tune,
-        1 => decay,
-        2 => tone,
-        _ => default,
-    };
-    Some(knobs.map(|(i, p)| (p.id, value(i, p.default))).collect())
 }
 
 #[cfg(test)]

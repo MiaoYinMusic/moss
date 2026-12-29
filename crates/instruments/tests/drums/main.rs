@@ -1,7 +1,9 @@
 //! Check how the Drums sound.
 
+mod clips;
 mod hits;
 mod kit;
+mod kits;
 mod measure;
 mod song;
 mod sounds;

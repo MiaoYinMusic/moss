@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::actions::{
-    effects::{built_in, info, param_name, presets, somebody_elses, title},
+    effects::{built_in, info, param_name, presets, purposes, somebody_elses, title},
     groups, pitch as tuning,
     sampler::recording_id,
 };
@@ -1193,9 +1193,13 @@ impl ActionRunner {
         if q.slots.is_some() && !matches!(q.kind.as_str(), "knobs" | "parameters") {
             return Err(Problem::new("Give slots only for kind knobs."));
         }
-        if q.kind != "plugins" && (q.starred || q.group.is_some()) {
+        if q.kind != "plugins" && q.starred {
+            return Err(Problem::new("Give starred only for kind plugins."));
+        }
+        let one_device = q.slot.is_some() && matches!(q.kind.as_str(), "knobs" | "parameters");
+        if q.kind != "plugins" && !one_device && q.group.is_some() {
             return Err(Problem::new(
-                "Give starred and group only for kind plugins.",
+                "Give group only for kind plugins, or for knobs with slot.",
             ));
         }
         let skip = q.skip;
@@ -1508,11 +1512,11 @@ impl ActionRunner {
                 if matches!(q.kind.as_str(), "knobs" | "presets")
                     && let Some(device) = q.slot.as_deref().and_then(|v| built_in(v.trim()))
                 {
-                    return Ok(if q.kind == "presets" {
-                        page(skip, presets(&device).into_iter().map(Value::from))
+                    return if q.kind == "presets" {
+                        Ok(preset_names(&device, skip))
                     } else {
-                        defaults(&device, skip)
-                    });
+                        defaults(&device, q.group.as_deref(), skip)
+                    };
                 }
                 let Some(Thing::Slot(id)) = self
                     .names()
@@ -1526,7 +1530,7 @@ impl ActionRunner {
                     .slot(id)
                     .ok_or_else(|| Problem::new("Read strip and choose a current slot."))?;
                 match q.kind.as_str() {
-                    "presets" => page(skip, presets(&slot.device).into_iter().map(Value::from)),
+                    "presets" => preset_names(&slot.device, skip),
                     "zones" => {
                         if s.instrument(id) != Some(moss_project_session::Instrument::Sampler) {
                             return Err(Problem::new("Choose a Sampler slot."));
@@ -1541,7 +1545,7 @@ impl ActionRunner {
                             "gain_db":z.gain_db,"pan":percent(z.pan),"cents":z.cents,"choke":z.choke,"reverse":z.reverse
                         })))
                     }
-                    _ => knobs(s, id, skip)?,
+                    _ => knobs(s, id, q.group.as_deref(), skip)?,
                 }
             }
             "automation" if q.track.is_none() => {
@@ -1729,6 +1733,13 @@ fn mixer(s: &Session, names: &mut ShortIds, t: &Track, skip: usize) -> Value {
                 .into_iter()
                 .map(|(k, name)| (name.to_lowercase(), json!(pitch(k))))
                 .collect();
+            let sounds = moss_project_session::built_in_parameters(&i.device).unwrap_or_default();
+            value["pad_sounds"] = (sounds.iter().filter(|knob| knob.name == "Sound"))
+                .map(|knob| {
+                    let sound = i.knobs.get(&knob.id).copied().unwrap_or(knob.default);
+                    (knob.group.to_lowercase(), json!(knob.text(sound)))
+                })
+                .collect();
         }
         value["output_pairs"] = i
             .output_names
@@ -1764,39 +1775,91 @@ fn knob_notes(device: &moss_project_model::Device, result: &mut Value) {
     }
 }
 
-fn defaults(device: &moss_project_model::Device, skip: usize) -> Value {
-    let parameters = moss_project_session::built_in_parameters(device).unwrap_or_default();
-    let none = Default::default();
-    let parameters = parameters.iter();
-    let mut result = page(
-        skip,
-        parameters
-            .filter(|k| !is_off_point(device, &none, k.id))
-            .map(|k| {
-                let spec = info(k);
-                let name = title(k);
-                if spec["choices"].is_array() {
-                    json!([name, spec["choices"], k.text(k.default)])
-                } else {
-                    let default = (k.default * 1e6).round() / 1e6;
-                    json!([name, spec["range"], default, spec["unit"]])
-                }
-            }),
-    );
-    result["columns"] = json!(["name", "range or choices", "default", "unit if numeric"]);
-    knob_notes(device, &mut result);
+fn preset_names(device: &moss_project_model::Device, skip: usize) -> Value {
+    let mut result = page(skip, presets(device).into_iter().map(Value::from));
+    let purposes = purposes(device);
+    if !purposes.is_null() {
+        result["purposes"] = purposes;
+    }
     result
 }
 
-fn knobs(s: &Session, id: SlotId, skip: usize) -> Result<Value, Problem> {
+/// The knobs that are asked for. Of a device with more than a page of them, a reader usually needs
+/// one group, so the answer says which there are.
+fn of_group<'a>(
+    all: Vec<&'a moss_effects::Parameter>,
+    group: Option<&str>,
+) -> Result<(Vec<&'a moss_effects::Parameter>, Value), Problem> {
+    let mut groups: Vec<_> = Vec::new();
+    for knob in &all {
+        if !groups.contains(&knob.group) {
+            groups.push(knob.group);
+        }
+    }
+    let Some(group) = group.map(str::trim) else {
+        let names = if all.len() > MOST {
+            json!(groups)
+        } else {
+            Value::Null
+        };
+        return Ok((all, names));
+    };
+    if !groups.iter().any(|it| it.eq_ignore_ascii_case(group)) {
+        let names: Vec<_> = groups.iter().map(|it| format!("“{it}”")).collect();
+        return Err(Problem::new(format!(
+            "There is no group “{group}”. Choose from {}.",
+            names.join(", ")
+        )));
+    }
+    let of_it = all
+        .into_iter()
+        .filter(|knob| knob.group.eq_ignore_ascii_case(group));
+    Ok((of_it.collect(), Value::Null))
+}
+
+fn defaults(
+    device: &moss_project_model::Device,
+    group: Option<&str>,
+    skip: usize,
+) -> Result<Value, Problem> {
+    let parameters = moss_project_session::built_in_parameters(device).unwrap_or_default();
+    let none = Default::default();
+    let shown = parameters
+        .iter()
+        .filter(|k| !is_off_point(device, &none, k.id));
+    let (shown, groups) = of_group(shown.collect(), group)?;
+    let mut result = page(
+        skip,
+        shown.into_iter().map(|k| {
+            let spec = info(k);
+            let name = title(k);
+            if spec["choices"].is_array() {
+                json!([name, spec["choices"], k.text(k.default)])
+            } else {
+                let default = (k.default * 1e6).round() / 1e6;
+                json!([name, spec["range"], default, spec["unit"]])
+            }
+        }),
+    );
+    result["columns"] = json!(["name", "range or choices", "default", "unit if numeric"]);
+    if !groups.is_null() {
+        result["groups"] = groups;
+    }
+    knob_notes(device, &mut result);
+    Ok(result)
+}
+
+fn knobs(s: &Session, id: SlotId, group: Option<&str>, skip: usize) -> Result<Value, Problem> {
     if let Some(slot) = s.project().slot(id)
         && let Some(parameters) = moss_project_session::built_in_parameters(&slot.device)
     {
         let is_shown =
             |k: &&moss_effects::Parameter| !is_off_point(&slot.device, &slot.knobs, k.id);
+        let shown = parameters.iter().filter(is_shown).collect();
+        let (shown, groups) = of_group(shown, group)?;
         let mut result = page(
             skip,
-            parameters.iter().filter(is_shown).map(|k| {
+            shown.into_iter().map(|k| {
                 let v = s.knob(id, k.id).unwrap_or(k.default);
                 let mut item = info(k);
                 item["name"] = json!(title(k));
@@ -1806,6 +1869,9 @@ fn knobs(s: &Session, id: SlotId, skip: usize) -> Result<Value, Problem> {
                 item
             }),
         );
+        if !groups.is_null() {
+            result["groups"] = groups;
+        }
         result["presets"] = json!(presets(&slot.device));
         knob_notes(&slot.device, &mut result);
         crate::actions::wave_synth::describe(s, slot, &mut result);
@@ -1824,6 +1890,11 @@ fn knobs(s: &Session, id: SlotId, skip: usize) -> Result<Value, Problem> {
                 .collect();
         }
         return Ok(result);
+    }
+    if group.is_some() {
+        return Err(Problem::new(
+            "Only Moss's own devices have groups. Leave group out.",
+        ));
     }
     if s.project()
         .slot(id)

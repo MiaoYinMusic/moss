@@ -105,6 +105,8 @@ A print enters partway through the channel strip. It skips effects already in th
 
 Built-in instruments treat All Notes Off (CC 123) as releasing every key. The pedal still applies, modulation wheel and pitch bend keep their values and One Shot and Slice play to the end. All Sound Off (CC 120) silences them immediately.
 
+**Drums vary with the place in the bar.** Pitch, level and noise of a hit differ a little by Vary. The numbers come from the pad and the place of the note in its bar, counted in 1/64 of a beat, and not from the clock or chance. So all computers, playback and each bounce agree, and a region that moves by whole bars keeps its print. The recipe carries an algorithm number for the Drums (`algorithm_of`). It goes up when the same knobs sound different after a release. Then old prints and frozen tracks no longer fit and Moss makes them again.
+
 ## MIDI effects
 
 - `Device::MidiFx(MidiEffect)` follows the existing device variants. `Project::midi_slots` sorts MIDI slots separately, keeping the instrument first in the audio rack. Parameter IDs start at 3000 and reuse `Automated::Knob`. MIDI effects have no owner. Editing rights follow the notes.

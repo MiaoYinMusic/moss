@@ -171,11 +171,19 @@
 ## 效果器和路由
 
 - `add_effect` 的 `effect` 可给生产企业和格式，如 `"Acme Echo (AU)"`。同名会列出选项。`set_effect` 给 `slot` 或 `slots`。
-- `add_effect` 和 `set_effect` 的结果 `knobs` 只列出给定的旋钮，给了 `preset` 则列出全部。按插槽编号和旋钮名给出设定值 `fixed` 和显示文字 `text`。有自动化或正在拧动时，另给实际值 `heard`。同一旋钮只写一次。
+- `add_effect` 和 `set_effect` 的结果 `knobs` 只列出给定的旋钮。给了 `preset` 则列出全部，旋钮超过 100 个的乐器只列出和默认值不同的。按插槽编号和旋钮名给出设定值 `fixed` 和显示文字 `text`。有自动化或正在拧动时，另给实际值 `heard`。同一旋钮只写一次。
 - 移动效果器时，目标要有空位。同轨换序或移除效果器，保留的曲线跟着各自的实例。带参数曲线的插件跨轨移动时，涉及乐器轨就拒绝。`replace_effect` 换到 Compressor、Gate 或第三方效果时保留侧链，换到没有侧链的自带效果时用 `lost_side_chains` 列出原连接。
 - `set_effect` 的 `side_chain` 给轨道或总线编号，给 `null` 断开。`set_strip` 可给 `output:"No Output"`。多输出乐器的第 1 对留在原通道，`add_output_bus`、`remove_output_bus` 选 `pair` 或 `all:true`。要删的总线有子轨道时，先展平，整次请求都不删。
 - MIDI 效果用同一组效果操作，位置从 1 单独计数。例：`{"do":"add_effect","track":"Bass","effect":"Arpeggiator","knobs":{"Rate":"1/16","Swing":"60%"}}`。`set_midi_chord` 给 Chord 的 `slot`、输入音名 `key` 和至多六个音名 `notes`。
 - `apply_midi_effects` 写入指定的 `regions`，并旁通该轨上的 MIDI 效果。静音和发声的片段分开处理。重叠片段的音符各归原片段，跨拆分处的长音仍是一个音，录音时跨过两个片段边界按着的键也是。只指定其中一个片段时，琶音、回声和随机的音会被拒绝，请两个都指定。只有踏板跨过边界时也一样，否则回声到边界为止。琶音器一起处理和弦。
+
+### Drums
+
+- `set_pad` 给一个鼓垫换上另一种声音，连同它的 20 个旋钮：`{"do":"set_pad","slot":"s1","pad":"Snare","kit":"Long Low"}`。`kit` 是预置名。`from` 指定取哪个鼓垫的声音，给了 `kit` 就取那套里的，没给就取本插槽的。Studio 里每个鼓垫都和新建的 Drums 一样。其他鼓垫和管整套鼓的旋钮不变。
+- 结果的 `knobs` 列出 Sound 和与默认值不同的旋钮。曲线继续有效，并且盖过新的值，`automated` 列出这个鼓垫上有曲线的旋钮。不再合适的曲线用 `delete_automation` 删除。
+- 整套更换时给 `set_effect` 的 `preset`。[`read presets`](reading.md) 的 `purposes` 说明每套适合什么。
+- 单个旋钮用 `set_effect`，例如 `{"Snare Sound":"Brush","Kick Sweep":"12 st","Room Decay":"0.8 s"}`。鼓垫的旋钮名以鼓垫名开头，管整套鼓的八个没有前缀。只改 Sound 时，这个鼓垫的其他旋钮不变。
+- 要让一套鼓适合一首歌，先载入最接近的一套，再换个别鼓垫，最后只拧几个旋钮。动手前读 `{"kind":"knobs","slot":"s1","group":"Snare"}`，因为 Drums 的全部旋钮有四页。
 
 ### Wave Synth
 

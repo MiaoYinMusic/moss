@@ -171,11 +171,19 @@ For `add_group` and `set_group`, give the full membership in `tracks` and only t
 ## Effects and routing
 
 - In `add_effect`, `effect` can include a vendor and format, as in `"Acme Echo (AU)"`. If names match more than one device, Moss lists the choices. Give `set_effect` a `slot` or `slots`.
-- In replies to `add_effect` and `set_effect`, `knobs` lists only the knobs you supplied, or all knobs if you gave a `preset`. Each slot ID and knob name leads to the stored setting `fixed` and display `text`. During automation or a manual adjustment, `heard` gives the actual value too. Specify each knob only once.
+- In replies to `add_effect` and `set_effect`, `knobs` lists only the knobs you supplied. With a `preset` it lists all knobs, or for an instrument with more than 100 those that differ from the default. Each slot ID and knob name leads to the stored setting `fixed` and display `text`. During automation or a manual adjustment, `heard` gives the actual value too. Specify each knob only once.
 - To move an effect, leave space at the destination. When you reorder or remove effects on one track, remaining curves follow their instances. Moss refuses to move a plug-in with parameter curves between tracks if either is an instrument track. `replace_effect` keeps the side chain for Compressor, Gate and third-party effects. For a built-in effect without a side chain, `lost_side_chains` lists the old connections.
 - In `set_effect`, set `side_chain` to a track or bus ID, or to `null` to disconnect it. `set_strip` accepts `output:"No Output"`. Output pair 1 of a multi-output instrument stays on the original strip. Give `add_output_bus` or `remove_output_bus` a `pair` or `all:true`. If a bus you want to remove has subtracks, unpack it first. Otherwise the request removes nothing.
 - Use the same effect actions for MIDI effects. Their positions count separately from 1. For example, send `{"do":"add_effect","track":"Bass","effect":"Arpeggiator","knobs":{"Rate":"1/16","Swing":"60%"}}`. Give `set_midi_chord` the Chord `slot`, an input note name in `key` and up to six note names in `notes`.
 - `apply_midi_effects` writes notes into the specified `regions` and bypasses the track’s MIDI effects. Moss processes muted and audible regions separately. Notes in overlapping regions stay with their original regions. A sustained note across a split remains one note, and so does a key held over the edge of two recorded regions. If you name only one of those, steps, echoes and random notes are refused. Name both, also if only the pedal was held there. Otherwise echoes end at the edge. The arpeggiator processes chord notes together.
+
+### Drums
+
+- `set_pad` gives one pad another sound with all its 20 knobs: `{"do":"set_pad","slot":"s1","pad":"Snare","kit":"Long Low"}`. `kit` is a preset. `from` names another pad to take, of that kit or without `kit` of this slot. The kit Studio has each pad as in new Drums. The other pads and the knobs of the whole kit stay.
+- The reply lists in `knobs` the Sound and what differs from the default. Curves go on and win over the new values, so `automated` lists the knobs of this pad that have one. Use `delete_automation` if they no longer fit.
+- To load a whole kit, give `set_effect` a `preset`. [`read presets`](reading.md) gives in `purposes` what each one is good for.
+- For single knobs use `set_effect`, as in `{"Snare Sound":"Brush","Kick Sweep":"12 st","Room Decay":"0.8 s"}`. The knobs of a pad begin with its name, the eight for the whole kit have none. Changing only Sound keeps the other knobs of the pad.
+- To make a kit fit a song, load the nearest one, swap single pads, then turn few knobs. Read `{"kind":"knobs","slot":"s1","group":"Snare"}` before that, because all knobs of Drums are four pages.
 
 ### Wave Synth
 
