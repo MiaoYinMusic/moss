@@ -8,6 +8,7 @@ use std::io::{self, Read, Write};
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 // O_NOFOLLOW from <fcntl.h>. The model has no libc dependency.
@@ -200,7 +201,7 @@ fn ask() -> io::Result<()> {
 
 /// Gives the disk all of this file. On a Mac, the disk can still have it only in a memory of its
 /// own, and [`sync_log`] of any file there empties that. So this is for many files with one of
-/// those at the end, which is a lot faster than to wait for each of them.
+/// those at the end. Elsewhere, it waits until the disk has the file, see [`copy_all`].
 pub(crate) fn hand_over(file: &File) -> io::Result<()> {
     #[cfg(test)]
     ask()?;
@@ -347,6 +348,31 @@ fn copy_and(from: &Path, to: &Path, then: Then) -> io::Result<()> {
     copy_via(open(from)?, temporary(to), to, then)
 }
 
+/// How many files wait for the disk at the same time. The system writes them down together, which
+/// is several times faster than one after the other. On a Mac, none has to wait.
+const AT_ONCE: usize = if cfg!(target_os = "macos") { 1 } else { 16 };
+
+/// The same for many files, each with its new place.
+pub(crate) fn copy_all(files: &[(PathBuf, PathBuf)]) -> io::Result<()> {
+    let threads = files.len().min(AT_ONCE);
+    #[cfg(test)]
+    let threads = if REFUSED.get().is_some() { 1 } else { threads };
+    let next = AtomicUsize::new(0);
+    let copy = || -> io::Result<()> {
+        while let Some((from, to)) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
+            // The others need not go on then.
+            copy_to_disk(from, to).inspect_err(|_| next.store(files.len(), Ordering::Relaxed))?;
+        }
+        Ok(())
+    };
+    std::thread::scope(|scope| {
+        let others: Vec<_> = (1..threads).map(|_| scope.spawn(copy)).collect();
+        let copied = copy();
+        let others = others.into_iter().map(|it| it.join().expect("no panic"));
+        others.fold(copied, io::Result::and)
+    })
+}
+
 /// What is done with a copy before it gets its name.
 type Then = fn(&File) -> io::Result<()>;
 
@@ -358,6 +384,7 @@ pub(crate) fn copy_named(
     wanted: &BTreeSet<crate::FileHash>,
 ) -> io::Result<()> {
     check_directory(from)?;
+    let mut files = Vec::new();
     for file in fs::read_dir(from)? {
         let file = file?;
         let name = file.file_name();
@@ -365,9 +392,10 @@ pub(crate) fn copy_named(
             .to_str()
             .and_then(|name| name.split('.').next()?.parse().ok());
         if hash.is_some_and(|hash| wanted.contains(&hash)) {
-            copy_to_disk(&file.path(), &to.join(name))?;
+            files.push((file.path(), to.join(name)));
         }
     }
+    copy_all(&files)?;
     if_possible(sync_folder(to))
 }
 
@@ -594,6 +622,33 @@ fn a_disk_that_cannot_sync_folders_has_not_refused() {
     let strange: Vec<_> = strange.collect();
     assert!(!strange.is_empty());
     strange.into_iter().for_each(|it| if_possible(it).unwrap());
+}
+
+#[test]
+fn many_files_are_copied_or_the_first_error_is_told() {
+    let folder = std::env::temp_dir().join(format!("moss-many-files-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(folder.join("from")).unwrap();
+    fs::create_dir(folder.join("to")).unwrap();
+    let place = |nth: usize| ["from", "to"].map(|it| folder.join(it).join(nth.to_string()));
+    let files = (0..100).map(|nth| {
+        let [from, to] = place(nth);
+        fs::write(&from, nth.to_string()).unwrap();
+        (from, to)
+    });
+    let files: Vec<_> = files.collect();
+    copy_all(&files).unwrap();
+    copy_all(&[]).unwrap();
+    for (nth, (_, to)) in files.iter().enumerate() {
+        assert_eq!(fs::read_to_string(to).unwrap(), nth.to_string());
+    }
+    for missing in [0, 57, 99] {
+        fs::rename(&files[missing].0, folder.join("away")).unwrap();
+        let error = copy_all(&files).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound, "{missing}");
+        fs::rename(folder.join("away"), &files[missing].0).unwrap();
+    }
+    fs::remove_dir_all(&folder).unwrap();
 }
 
 /// As with a folder of another computer. The system makes this one up, and nothing flushes it.

@@ -1002,6 +1002,7 @@ fn lock(path: &Path) -> Result<FolderLock, FolderError> {
 /// The disk gets all of them with their names, and has them after the next flush of a log there.
 fn copy_files(from: &Path, to: &Path) -> io::Result<()> {
     project_file::check_directory(from)?;
+    let mut files = Vec::new();
     for file in fs::read_dir(from)? {
         let file = file?;
         let name = file.file_name();
@@ -1014,9 +1015,10 @@ fn copy_files(from: &Path, to: &Path) -> io::Result<()> {
             fs::create_dir(&to)?;
             copy_files(&file.path(), &to)?;
         } else {
-            project_file::copy_to_disk(&file.path(), &to)?;
+            files.push((file.path(), to));
         }
     }
+    project_file::copy_all(&files)?;
     project_file::if_possible(project_file::sync_folder(to))
 }
 
