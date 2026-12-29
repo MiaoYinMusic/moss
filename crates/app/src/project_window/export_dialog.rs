@@ -667,7 +667,8 @@ impl Render for Dialog {
                 if !this.action.in_place() {
                     match event.keystroke.key.as_str() {
                         "escape" => cx.emit(DismissEvent),
-                        "enter" => this.submit(cx),
+                        // The key that has chosen the folder can still be down.
+                        "enter" if !event.is_held => this.submit(cx),
                         _ => {}
                     }
                 }
@@ -1215,6 +1216,24 @@ mod names {
         assert!(stage.problem().contains("existing folder"));
         assert!(stage.cx.read(|cx| stage.dialog.read(cx).folder.is_none()));
         assert_eq!(stage.jobs(), 0);
+    }
+
+    /// The key that has chosen the folder in the panel can still be down.
+    #[gpui::test]
+    fn a_held_key_does_not_confirm_the_new_names(cx: &mut TestAppContext) {
+        let mut stage = Stage::new(cx);
+        let folder = stage.folder.clone();
+        std::fs::write(folder.join("Voice.wav"), "old").unwrap();
+        stage.export_to(&folder);
+        for (is_held, jobs) in [(true, 0), (false, 1)] {
+            stage.cx.simulate_event(KeyDownEvent {
+                keystroke: gpui::Keystroke::parse("enter").unwrap(),
+                is_held,
+                prefer_character_input: false,
+            });
+            stage.cx.run_until_parked();
+            assert_eq!(stage.jobs(), jobs);
+        }
     }
 
     /// The list of names gives way, and the buttons stay.
