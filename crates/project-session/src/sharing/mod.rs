@@ -1282,6 +1282,7 @@ impl Sharing {
     /// back what they are for.
     fn missing_to_move(&self, core: &Core, at: Option<&Invite>) -> BTreeSet<FileHash> {
         let mut files = file_transfers::files_of(core.editor.project());
+        files.extend(self.files.unheard());
         // The thread also knows the rendered sounds, but not yet what came in the last moment. To
         // read that here takes long in a large song.
         files.extend(self.files.elsewhere());

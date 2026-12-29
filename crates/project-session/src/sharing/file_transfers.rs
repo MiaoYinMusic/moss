@@ -112,6 +112,9 @@ pub(super) struct Files {
     /// The alternative that was open in the last tick.
     open: ChangeId,
     pub(super) pace: Pace,
+    /// What was not here to hear the open one, in the last tick. Unlike [`Self::wanted`], it has
+    /// what the effects of others make.
+    unheard: Vec<FileHash>,
     /// What it does not need now, but should have before it leaves the server.
     wanted_too: BTreeSet<FileHash>,
     /// What the song does not need: first what an edit waits for, then what somebody
@@ -177,6 +180,11 @@ impl Files {
     /// What the other alternatives need and is not here, as far as it is known.
     pub fn elsewhere(&self) -> &[FileHash] {
         &self.elsewhere
+    }
+
+    /// What the open one cannot play yet, because it was not here in the last tick.
+    pub fn unheard(&self) -> &[FileHash] {
+        &self.unheard
     }
 
     /// The server has them. They come after what the project needs.
@@ -377,7 +385,8 @@ impl Files {
             self.needs_downloads = false;
             self.looked_at = Some(Instant::now());
         }
-        if missing.is_some() {
+        if let Some(missing) = missing {
+            self.unheard = missing.to_vec();
             self.look_elsewhere(core);
         }
         let Some(client) = client else { return };

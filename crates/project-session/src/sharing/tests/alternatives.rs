@@ -7,7 +7,7 @@
 use moss_media_files::{Format, Sound, write_wav};
 use moss_project_model::{
     AllSongs, Alternative, ChangeId, Clip, ClipId, ClipTarget, Device, FileHash, NewMidiTake,
-    NewNote, NewRecording, NewVersion, Project, SlotId, Ticks, TrackId,
+    NewNote, NewPrint, NewRecording, NewVersion, Project, SlotId, Ticks, TrackId,
 };
 
 use super::*;
@@ -458,6 +458,49 @@ fn a_copy_and_a_move_wait_for_the_rendered_sounds_of_alternatives() {
     until([&mut a, &mut b], "she waits for it", |[a, _]| {
         (a.files_on_their_way(), a.files_missing_to_move()) == (1, 1)
     });
+}
+
+/// Ben has sent that his effect has rendered his voice, but not yet the file. It counts, whether
+/// the alternative is open here or not.
+#[test]
+fn a_copy_and_a_move_wait_for_what_the_effects_of_others_make() {
+    let (mut a, mut b, voice) = together_and_quick();
+    a.plugins.uninstall(&effect());
+    // His Moss would send the real file.
+    b.plugins.uninstall(&effect());
+    let recorded = FileHash(b.core.store.put_bytes(b"a voice", "wav").unwrap().0);
+    let editor = &mut b.core.editor;
+    let slow = editor.new_alternative("Slow").unwrap();
+    (editor.add_slot(voice, Device::Plugin(effect()), None, None)).unwrap();
+    let take = NewRecording {
+        file: recorded,
+        frames: 48_000,
+        beat_zero: 0,
+        bpm: None,
+        follow_tempo: false,
+    };
+    editor.add_recording(voice, take, 0, 0, "Take").unwrap();
+    let jobs = (editor.project()).print_jobs(editor.me(), |_| true, |_| true, |_, _| false);
+    let print = NewPrint {
+        job: jobs[0].clone(),
+        file: FileHash([7; 32]),
+        gain: 1.0,
+        bpm: editor.project().bpm(),
+        frames: 48_000,
+    };
+    editor.publish_print(&print).unwrap();
+    editor.open_alternative(ChangeId::MAIN).unwrap();
+    b.sharing.files.look_again();
+    agree([&mut a, &mut b]);
+    for open in [ChangeId::MAIN, slow] {
+        a.core.editor.open_alternative(open).unwrap();
+        a.sharing.files.project_changed();
+        until([&mut a, &mut b], "the lists are new", |[a, _]| {
+            has(a, recorded) && a.sharing.files.knows_elsewhere(open)
+        });
+        let missing = (a.files_on_their_way(), a.files_missing_to_move());
+        assert_eq!(missing, (1, 1), "in Main: {}", open == ChangeId::MAIN);
+    }
 }
 
 /// Stop Sharing has forgotten what the thread had said.
