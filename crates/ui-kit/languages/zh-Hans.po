@@ -4577,6 +4577,9 @@ msgstr "录音"
 msgid "Recording Delay"
 msgstr "录音延迟"
 
+msgid "Recording audio is not available on Linux yet."
+msgstr "在 Linux 上还不能录制音频。"
+
 msgid "Recording audio is not available on Windows yet."
 msgstr "在 Windows 上还不能录制音频。"
 

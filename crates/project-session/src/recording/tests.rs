@@ -841,18 +841,27 @@ fn the_microphone_is_closed_after_the_last_recording() {
 }
 
 /// Moss could not play there what it has recorded.
-#[cfg(windows)]
+#[cfg(not(target_os = "macos"))]
 #[test]
-fn audio_is_not_recorded_on_windows_yet() {
+fn audio_is_recorded_only_on_the_mac_yet() {
     let mut rig = Rig::new("Anna");
     let voice = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+    let why = match cfg!(windows) {
+        true => "Recording audio is not available on Windows yet.",
+        false => "Recording audio is not available on Linux yet.",
+    };
+    // This asks for no device in a test. If it is not refused, end here: the rest would open one.
+    let refused = rig.test_input(true).map_err(|error| error.to_string());
+    assert_eq!(refused, Err(why.to_owned()));
+    // As in the app, where arming says at once why it will not work.
+    rig.core.is_offline = false;
     rig.arm_track(voice.unwrap(), true);
-    let why = "Recording audio is not available on Windows yet.";
+    rig.play_for(BAR_TIME / 4);
+    assert_eq!(rig.notices(), [why]);
     let refused = rig.record().map_err(|error| error.to_string());
     assert_eq!(refused, Err(why.to_owned()));
     assert!(!rig.transport().recording && !rig.transport().playing);
-    let refused = rig.test_input(true).map_err(|error| error.to_string());
-    assert_eq!(refused, Err(why.to_owned()));
+    assert!(!rig.song().join("unfinished").exists());
 }
 
 #[test]
