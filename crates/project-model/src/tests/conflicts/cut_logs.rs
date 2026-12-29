@@ -231,7 +231,6 @@ fn a_full_disk_while_settling_does_not_hide_what_was_taken_back() {
 
 /// If they did, and Moss crashed, the next start could decide something else.
 #[test]
-#[ignore = "Moss sends what the disk has refused"]
 fn the_others_get_only_what_the_disk_has() {
     let scratch = Scratch::new("full-and-sent");
     let (mut band, way, _) = taken_back_on_a_full_disk(&scratch);
@@ -251,6 +250,23 @@ fn the_others_get_only_what_the_disk_has() {
     band.server.extend(sent);
     way.settle(&mut band);
     assert_eq!(band.editors[1].project().name(), "After");
+}
+
+/// Then only what says how far Anna's Moss has looked is not on the disk.
+#[test]
+fn a_full_disk_does_not_hold_back_what_it_has() {
+    let scratch = Scratch::new("full-and-noted");
+    let mut band = Band::new(2);
+    on_disk(&mut band, 0, &scratch);
+    band.sync_all();
+    band.editors[1].audio_track();
+    band.sync(1);
+    band.sync(0);
+    let anna = &mut band.editors[0];
+    anna.rename_project("Saved").unwrap();
+    anna.folder_mut().unwrap().break_log();
+    assert_eq!(anna.settle_crossings().unwrap(), []);
+    assert_eq!(anna.take_outgoing().len(), 1);
 }
 
 /// Ben joins the first two of three regions, and Anna the last two. She gets his join, and works

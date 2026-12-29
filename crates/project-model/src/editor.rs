@@ -970,8 +970,14 @@ impl Editor {
     /// Changes that were made here since the last call, to be sent. They are as others get
     /// them: what was made outside Main is packed, and says nothing of what it is. For that,
     /// ask the history.
+    ///
+    /// None as long as the disk has not got all of them. If the others had more than the log
+    /// here, the next start could decide something else than they have got.
     pub fn take_outgoing(&mut self) -> Vec<Change> {
-        std::mem::take(&mut self.outgoing)
+        match self.is_written() {
+            true => std::mem::take(&mut self.outgoing),
+            false => Vec::new(),
+        }
     }
 
     /// The same, but they stay.
@@ -983,7 +989,12 @@ impl Editor {
     /// them in the same order. If it is gone already, all the rest came after it.
     pub fn take_outgoing_before(&mut self, change: ChangeId) -> Vec<Change> {
         let place = self.outgoing.iter().position(|it| it.id == change);
+        let place = place.filter(|_| self.is_written());
         self.outgoing.drain(..place.unwrap_or(0)).collect()
+    }
+
+    fn is_written(&self) -> bool {
+        self.folder.as_ref().is_none_or(ProjectFolder::is_written)
     }
 
     /// Changes without a number from the server, in the order in which they were

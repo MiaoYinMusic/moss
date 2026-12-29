@@ -319,7 +319,9 @@ fn damage_does_not_cost_all_that_arrived_with_it() {
     let scratch = Scratch::new("damaged-arrival");
     let path = scratch.project();
     let mut ben = editor(1);
-    (0..500).for_each(|_| drop(ben.audio_track()));
+    for _ in 0..500 {
+        ben.audio_track();
+    }
     let mut e = Editor::create(&path, person(0)).unwrap();
     let of_all = [e.take_outgoing(), ben.take_outgoing()].concat();
     e.receive((1..).zip(of_all)).unwrap();

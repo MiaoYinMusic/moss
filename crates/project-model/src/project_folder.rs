@@ -48,7 +48,7 @@ pub struct ProjectFolder {
     held: Option<Vec<Vec<u8>>>,
     /// What the song shows already, but the disk has refused. It goes in front of the next
     /// record.
-    waiting: Vec<u8>,
+    waiting: Vec<Vec<u8>>,
     disk: Arc<Mutex<Disk>>,
     session: Option<u64>,
     local: Local,
@@ -714,11 +714,10 @@ impl ProjectFolder {
         let Err(error) = self.write(&records) else {
             return Ok(());
         };
-        self.waiting.extend(records.concat());
-        // Without a change, it says only how far this computer has looked.
-        match records.iter().any(|it| is_change(it)) {
-            true => Err(error),
-            false => Ok(()),
+        self.waiting.extend(records);
+        match self.is_written() {
+            true => Ok(()),
+            false => Err(error),
         }
     }
 
@@ -756,7 +755,13 @@ impl ProjectFolder {
 
     /// Grows with everything that is written, or still has to be.
     pub(crate) fn log_length(&self) -> u64 {
-        self.log_length + self.waiting.len() as u64
+        self.log_length + self.waiting.iter().map(Vec::len).sum::<usize>() as u64
+    }
+
+    /// Whether the disk has all changes that the song shows. Anything else that waits says only
+    /// how far this computer has looked.
+    pub(crate) fn is_written(&self) -> bool {
+        !self.waiting.iter().any(|it| is_change(it))
     }
 
     /// The log again as it is now.
@@ -768,7 +773,7 @@ impl ProjectFolder {
         // The next record goes there.
         log.seek(SeekFrom::Start(self.log_length))?;
         read?;
-        bytes.extend(&self.waiting);
+        bytes.extend(self.waiting.concat());
         match read_log(&bytes) {
             Ok(log) if log.length == bytes.len() && bytes.starts_with(LOG_HEADER) => {
                 Ok(log.records)
@@ -815,7 +820,7 @@ impl ProjectFolder {
         if (REFUSED.get()).is_some_and(|kind| records.iter().any(|it| it[RECORD_HEADER] == kind)) {
             return Err(io::ErrorKind::StorageFull.into());
         }
-        let bytes = [&self.waiting[..], &records.concat()].concat();
+        let bytes = [self.waiting.concat(), records.concat()].concat();
         if let Err(error) = self.log.write_all(&bytes) {
             // Half a record would hide everything that is written after it. If
             // this fails, too, the next write starts at the same place.
