@@ -122,6 +122,16 @@ impl Tank {
         }
     }
 
+    /// The loudest sample that went into the lines in the cell before `clock`.
+    pub fn loudest(&self, clock: usize, age: usize) -> f32 {
+        let peaks = self.rings.iter().map(|ring| {
+            let mut last = [0.; CELL];
+            ring.get(clock, CELL, age, &mut last);
+            crate::peak(&last)
+        });
+        peaks.fold(0., f32::max)
+    }
+
     fn is_turning(&self) -> bool {
         self.turning.is_moving || self.turning.now[0] != 0.
     }

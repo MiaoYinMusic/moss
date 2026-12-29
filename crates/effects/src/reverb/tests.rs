@@ -1,8 +1,8 @@
 //! Measure the Reverb. The limits are what a listener would begin to notice.
 
-use super::{SPACES, reverb_cuts, reverb_decay, reverb_echoes};
+use super::{Reverb, SPACES, reverb_cuts, reverb_decay, reverb_echoes};
 use crate::tests::{RATE, TRANSPORT, event, noise};
-use crate::{Controls, Effect, create};
+use crate::{Controls, Dsp, Effect, create};
 use moss_audio_engine::{AudioProcessor, Transport};
 use std::f64::consts::{PI, TAU};
 use std::time::Instant;
@@ -625,14 +625,16 @@ fn a_note_that_is_too_long_is_halved() {
 
 #[test]
 fn the_picture_shows_the_first_reflections_where_they_are_heard() {
-    let set = [(TYPE, ROOM as f64), (3, 30.), (8, 0.), (DISTANCE, 0.)];
-    let echoes = reverb_echoes(&knobs(&set), 120.);
-    let sound = impulse(ROOM, &set, [1.; 2], 0.2);
-    for (ear, first) in sound.iter().zip(echoes.first) {
-        let start = first.iter().map(|it| it.0).fold(f64::MAX, f64::min);
-        let heard = ear.iter().position(|x| x.abs() > 1e-3).unwrap() as f64 / 48.;
-        // The two allpasses in front of the reflections only delay them at Diffusion 0.
-        check("first reflection, ms late", ROOM, heard - start, 4.0..=4.3);
+    for size in [100., 175.] {
+        let set = [(3, 30.), (8, 0.), (DISTANCE, 0.), (SIZE, size)];
+        let echoes = reverb_echoes(&knobs(&[&set[..], &[(TYPE, ROOM as f64)]].concat()), 120.);
+        let sound = impulse(ROOM, &set, [1.; 2], 0.2);
+        for (ear, first) in sound.iter().zip(echoes.first) {
+            let start = first.iter().map(|it| it.0).fold(f64::MAX, f64::min);
+            let heard = ear.iter().position(|x| x.abs() > 1e-3).unwrap() as f64 / 48.;
+            // The two allpasses in front of the reflections only delay them at Diffusion 0.
+            check("first reflection, ms late", ROOM, heard - start, 4.0..=4.3);
+        }
     }
     assert!(
         reverb_echoes(&knobs(&[(TYPE, PLATE as f64)]), 120.)
@@ -691,6 +693,18 @@ fn silence_shows_no_reduction() {
     assert_eq!(controls.meters().reduction, 0.);
 }
 
+#[test]
+fn the_song_wakes_it_only_for_a_note_value_or_a_hold() {
+    let listens = |set: &[(u16, f64)]| {
+        let value = knobs(set);
+        let all: Vec<_> = Effect::Reverb.parameters().iter().collect();
+        Reverb::new(RATE).listens(&all.iter().map(|p| value(p.id)).collect::<Vec<_>>())
+    };
+    assert!(!listens(&[]));
+    assert!(listens(&[(16, 1.)]));
+    assert!(listens(&[(FREEZE, 1.)]));
+}
+
 /// Plays `seconds` of silence.
 fn rest(p: &mut dyn AudioProcessor, seconds: f64) -> [Vec<f64>; 2] {
     let n = (seconds * RATE) as usize;
@@ -700,7 +714,8 @@ fn rest(p: &mut dyn AudioProcessor, seconds: f64) -> [Vec<f64>; 2] {
 #[test]
 fn a_held_tail_keeps_its_level_and_its_highs() {
     for space in ALL {
-        let (mut p, controls) = wet(space, &[(DECAY, 3.), (DISTANCE, 100.)], RATE);
+        let set = [(DECAY, 3.), (DISTANCE, 100.), (SHIMMER, 100.)];
+        let (mut p, controls) = wet(space, &set, RATE);
         play(&mut *p, [noise(48_000), noise(48_000)]);
         controls.set(FREEZE, 1.);
         rest(&mut *p, 1.);
@@ -721,6 +736,17 @@ fn a_held_tail_keeps_its_level_and_its_highs() {
         };
         let change = decibels(high(&end) / high(&start));
         check("the same at 8 kHz, dB", space, change, -1. ..=1.);
+        // Without a change it would ring at the same few pitches for ever.
+        let [a, b] = [&start, &end].map(|x| {
+            let power = spectrum(&x[0], 1 << 18);
+            let step = RATE / 2. / power.len() as f64;
+            let bins = &power[(500. / step) as usize..(1000. / step) as usize];
+            let mean = bins.iter().sum::<f64>() / bins.len() as f64;
+            bins.iter().map(|x| x - mean).collect::<Vec<_>>()
+        });
+        let len = a.len();
+        let same = correlation(&[a, b], 0..len);
+        check("pitches as a minute before", space, same, -1. ..=0.5);
         // It rings on like any other tail when it is let go.
         controls.set(FREEZE, 0.);
         rest(&mut *p, 4.);
@@ -730,21 +756,41 @@ fn a_held_tail_keeps_its_level_and_its_highs() {
 }
 
 #[test]
-fn a_song_that_starts_frozen_still_has_a_reverb() {
+fn only_what_rings_can_be_held() {
     let usual = level(&impulse(HALL, &[], [1.; 2], 3.));
-    let frozen = level(&impulse(HALL, &[(FREEZE, 1.)], [1.; 2], 3.));
-    assert_eq!(usual, frozen);
-    // The same after a jump, which empties the tank.
+    let tail = |p: &mut dyn AudioProcessor| {
+        let mut sound = [vec![0.; 144_000], vec![0.; 144_000]];
+        (sound[0][0], sound[1][0]) = (1., 1.);
+        level(&play(p, sound).map(|x| x.into_iter().map(f64::from).collect()))
+    };
+    let check = |what: &str, p: &mut dyn AudioProcessor| {
+        check(what, HALL, tail(p) - usual, -0.5..=0.5);
+    };
+    check(
+        "a song that starts frozen, dB",
+        &mut *wet(HALL, &[(FREEZE, 1.)], RATE).0,
+    );
+
+    let (mut p, controls) = wet(HALL, &[], RATE);
+    rest(&mut *p, 0.1);
+    controls.set(FREEZE, 1.);
+    rest(&mut *p, 0.1);
+    check("switched on in silence, dB", &mut *p);
+
+    let (mut p, controls) = wet(HALL, &[], RATE);
+    let faint: Vec<_> = noise(512).iter().map(|x| x * 1e-8).collect();
+    play(&mut *p, [faint.clone(), faint]);
+    controls.set(FREEZE, 1.);
+    rest(&mut *p, 3.);
+    check("too soft to be heard, dB", &mut *p);
+
+    // A jump empties the tank.
     let (mut p, controls) = wet(HALL, &[], RATE);
     play(&mut *p, [noise(24_000), noise(24_000)]);
     controls.set(FREEZE, 1.);
     rest(&mut *p, 1.);
     p.silence();
-    let mut sound = [vec![0.; 48_000], vec![0.; 48_000]];
-    (sound[0][0], sound[1][0]) = (1., 1.);
-    let [tail, _] = play(&mut *p, sound);
-    let tail: Vec<f64> = tail.into_iter().map(f64::from).collect();
-    assert!(energy(&tail[24_000..]) > 1e-4);
+    check("after a jump, dB", &mut *p);
 }
 
 #[test]
@@ -826,10 +872,10 @@ fn every_knob_does_something_in_every_space() {
 
 /// How much a held note moves in level (dB) and in pitch (cents).
 fn wander(space: usize, hz: f64) -> [f64; 2] {
-    let tone: Vec<f32> = (0..5 * 48_000)
+    let tone: Vec<f32> = (0..7 * 48_000 + 24_000)
         .map(|i| (0.3 * (TAU * hz * f64::from(i) / RATE).sin()) as f32)
         .collect();
-    let [x, _] = play(&mut *wet(space, &[], RATE).0, [tone.clone(), tone]);
+    let [x, _] = play(&mut *wet(space, &[], RATE).0, [tone.clone(), tone.clone()]);
     // Against the tone itself, in the mean over whole windows of 1/12 s.
     let at = |i: usize| {
         let (mut re, mut im) = (0., 0.);
@@ -841,7 +887,8 @@ fn wander(space: usize, hz: f64) -> [f64; 2] {
         }
         (decibels(re * re + im * im), im.atan2(re))
     };
-    let steps: Vec<_> = (2 * 48_000..5 * 48_000 - 4000)
+    // Before that, one still hears that the note began.
+    let steps: Vec<_> = (4 * 48_000..tone.len() - 4000)
         .step_by(480)
         .map(at)
         .collect();
@@ -868,10 +915,10 @@ fn a_held_note_stays_steady() {
         let median = |k: usize| {
             let mut all: Vec<_> = notes.iter().map(|it| it[k]).collect();
             all.sort_by(f64::total_cmp);
-            all[6]
+            (all[5] + all[6]) / 2.
         };
         check("a held note, dB", space, median(0), 0. ..=3.);
-        check("a held note, cents", space, median(1), 0. ..=1.5);
+        check("a held note, cents", space, median(1), 0. ..=1.);
     }
 }
 
@@ -908,6 +955,22 @@ fn shimmer_climbs_by_octaves_and_always_dies_away() {
         -200. ..=-40.,
     );
     check("the same with Shimmer 60", HALL, octave(60.), -15. ..=5.);
+    // Grains that do not fade into each other rustle between the octaves of a note.
+    let (mut p, _) = wet(HALL, &[(DISTANCE, 100.), (SHIMMER, 100.)], RATE);
+    let tone = (0..4 * 48_000).map(|i| (0.3 * (TAU * 500. * f64::from(i) / RATE).sin()) as f32);
+    let tone: Vec<f32> = tone.collect();
+    let [x, _] = play(&mut *p, [tone.clone(), tone]);
+    let x = &x[2 * 48_000..];
+    let faded = x.iter().enumerate();
+    let faded = faded.map(|(i, x)| f64::from(*x) * (PI * i as f64 / 96_000.).sin().powi(2));
+    let power = spectrum(&faded.collect::<Vec<_>>(), 1 << 17);
+    let rustle = band(&power, RATE, 2500., 3500.) / band(&power, RATE, 480., 4020.);
+    check(
+        "between the octaves, dB",
+        HALL,
+        decibels(rustle),
+        -200. ..=-60.,
+    );
     for space in ALL {
         let (mut p, _) = wet(
             space,

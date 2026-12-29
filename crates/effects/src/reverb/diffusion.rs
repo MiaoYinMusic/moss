@@ -137,3 +137,43 @@ fn mix(lines: &mut Block, frames: usize, angle: impl Fn(usize) -> (f32, f32)) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f64::consts::TAU;
+
+    #[test]
+    fn highs_run_ahead_by_the_same_time_at_every_rate() {
+        // How long a frequency takes: how fast its phase turns when the frequency goes up.
+        let delay = |rate: f64, hz: f64| {
+            let mut diffusion = Diffusion::new([64.; 3], rate);
+            let mut phase = [(0., 0.); 2];
+            for start in (0..rate as usize / 4).step_by(CELL) {
+                let mut sound = [[0.; CELL]; 2];
+                sound[0][0] = if start == 0 { 1. } else { 0. };
+                diffusion.chirp(&mut sound, CELL);
+                for (i, x) in sound[0].iter().enumerate() {
+                    for (k, (re, im)) in phase.iter_mut().enumerate() {
+                        let turn = TAU * (hz + k as f64) * (start + i) as f64 / rate;
+                        *re += f64::from(*x) * turn.cos();
+                        *im += f64::from(*x) * turn.sin();
+                    }
+                }
+            }
+            let [a, b] = phase.map(|(re, im)| im.atan2(re) / TAU);
+            1000. * (b - a).rem_euclid(1.)
+        };
+        for hz in [250., 1000., 4000.] {
+            let usual = delay(48000., hz);
+            for rate in [44100., 96000., 192_000.] {
+                let other = delay(rate, hz);
+                assert!(
+                    (other - usual).abs() < 0.05 * usual,
+                    "{hz} {rate}: {other} {usual}"
+                );
+            }
+        }
+        assert!(delay(48000., 250.) > 3. * delay(48000., 4000.));
+    }
+}

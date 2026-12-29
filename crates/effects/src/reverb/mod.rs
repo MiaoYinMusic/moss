@@ -357,6 +357,15 @@ impl Reverb {
         SPACES[space].shape(size, pre_delay, self.rate)
     }
 
+    /// Whether something is in the tank that can be heard. Only between two cells.
+    fn rings(&self) -> bool {
+        self.cell.is_some_and(|cell| {
+            let clock = (cell + 1) * CELL as u64;
+            let age = clock - self.origin;
+            self.tank.loudest(clock as usize, age as usize) > SILENCE
+        })
+    }
+
     /// The longest way through the device, in frames.
     fn longest_way(&self) -> usize {
         let longest = |of: &[usize]| of.iter().copied().max().unwrap_or_default();
@@ -417,12 +426,12 @@ impl Dsp for Reverb {
         let has_changed = |knobs: &[usize]| s.glide == 0 || knobs.iter().any(|i| old[*i] != v[*i]);
         let share = |i: usize| v[i] * 0.01;
 
-        // Only turning the switch on begins a hold, and only of something that rings: a song
-        // that starts with it on would hold an empty tank.
+        // Only turning the switch on begins a hold, and only of something that rings: an empty
+        // tank would stay empty, and the song would have no tail.
         let was_held = self.is_held;
         let has_stopped = self.was_playing && !s.playing;
         self.is_held &= v[knob::FREEZE] != 0. && !has_stopped;
-        self.is_held |= v[knob::FREEZE] != 0. && old[knob::FREEZE] == 0. && self.cell.is_some();
+        self.is_held |= v[knob::FREEZE] != 0. && old[knob::FREEZE] == 0. && self.rings();
         self.was_playing = s.playing;
         // To move the lines would cost a part of the tail that never comes back.
         let (kind, size) = match self.is_held {
@@ -558,8 +567,7 @@ impl Dsp for Reverb {
     }
 
     fn at_rest(&self) -> bool {
-        !self.is_held
-            && self.still * CELL > self.longest_way()
+        self.still * CELL > self.longest_way()
             && self.fading.is_none()
             && self.taken == self.wanted
             && self.tank.is_steady()
