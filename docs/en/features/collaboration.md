@@ -60,6 +60,8 @@ If someone else has already built on that work, both operations stand. Moss tell
 
 ⌘Z skips static mixer volume, pan and mute changes and plug-in edits, including adding and removing plug-ins. ⌘Z does undo Take Over and sample changes in Sampler. It also undoes instrument replacement if either instrument is built in. Press ⌃⌥⌘Z to open Undo History, filter by author, hover over the step and click Undo.
 
+History names the track of a volume, pan, mute or send level change, with the old and the new value. If one person moves the same control several times within a short while, History shows one line from the first value to the last, such as “4 changes”. Click that to see each step. Undo on the line takes back all of them. If someone mutes a track and soon unmutes it, History leaves both steps out. Any other edit, a save, a conflict or a step by someone else in between keeps the steps apart. Everything stays in the project either way.
+
 An agent counts as a separate author. ⌘Z skips its edits. In History you can undo a specific step by you or an agent you authorized. Moss also undoes your later changes that depend on it. If another member has edited that work, Moss refuses.
 
 Moss saves as you work. Press ⌘S to mark a point in History or ⇧⌘S to save a separate copy. Go Back to Here returns the whole song to that step, including other people’s work. History records the rollback and you can undo it.

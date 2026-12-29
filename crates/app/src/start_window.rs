@@ -1627,7 +1627,7 @@ pub(crate) mod preview {
     use crate::args::Args;
     use crate::musical_typing::MusicalTyping;
     use crate::presenters::together::{Me, Together};
-    use crate::project_window::history_panel::{HistoryLine, HistoryPanel};
+    use crate::project_window::history_panel::{Detail, Fold, HistoryLine, HistoryPanel};
     use crate::project_window::people_panel::{
         CallData, PeopleData, PeoplePanel, PersonData, Transfer, TransferKind, VoiceData,
     };
@@ -1825,7 +1825,7 @@ pub(crate) mod preview {
                                     "Saved Project",
                                     "Recorded Vocals",
                                     "Changed tempo to 104 BPM",
-                                    "Split a region",
+                                    "Change Volume",
                                 ][i % 4]
                                     .into(),
                                 time: UNIX_EPOCH
@@ -1836,6 +1836,14 @@ pub(crate) mod preview {
                                 can_undo: i % 4 != 0 && i % 3 == 0,
                                 by_agent: false,
                                 is_elsewhere: false,
+                                detail: (i % 4 == 3).then(|| Detail {
+                                    of: "Bass".into(),
+                                    value: "-6.0 → -3.5 dB".into(),
+                                }),
+                                fold: (i == 3).then_some(Fold::Whole {
+                                    id: [3; 16],
+                                    steps: 4,
+                                }),
                             })
                             .collect();
                         view.set_data(lines, cx);

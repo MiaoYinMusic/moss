@@ -2130,3 +2130,58 @@ fn clap_births_and_restored_addresses_require_format_three() {
     e.undo(UndoScope::Everything).unwrap();
     assert_eq!(version(&e), 3);
 }
+
+#[test]
+fn the_history_says_from_where_and_to_where_a_fader_went() {
+    use crate::{Automated, MixerEdit};
+    let mut band = Band::new(2);
+    let track = band.editors[0].audio_track();
+    band.sync_all();
+    let volume = |e: &Editor| {
+        let all = e.mixer_edits();
+        let steps = e.history();
+        let steps = steps.iter().filter_map(|step| all.get(&step.id));
+        let edits = steps.flatten().inspect(|it| {
+            assert_eq!(it.of, Automated::Volume(track));
+        });
+        edits.map(|it| (it.from, it.to)).collect::<Vec<_>>()
+    };
+    band.editors[0].set_volume(track, -3.0).unwrap();
+    band.editors[0].set_volume(track, -6.0).unwrap();
+    // Without a connection. Neither has seen what the other one does.
+    band.editors[1].set_volume(track, -9.0).unwrap();
+    band.editors[1].set_volume(track, -12.0).unwrap();
+    let before = [(0.0, -3.0), (-3.0, -6.0)];
+    assert_eq!(volume(&band.editors[0]), before);
+    band.sync_all();
+    let both = [before[0], before[1], (0.0, -9.0), (-9.0, -12.0)];
+    for e in &band.editors {
+        assert_eq!(volume(e), both);
+    }
+    // Now both know which one counts.
+    let now = band.editors[0].project().track(track).unwrap().volume_db;
+    band.editors[0].set_volume(track, 2.0).unwrap();
+    band.editors[0].undo(UndoScope::Everything).unwrap();
+    band.sync_all();
+    for e in &band.editors {
+        assert_eq!(volume(e)[4..], [(now, 2.0), (2.0, now)]);
+    }
+
+    // Neither a region nor a new track is a move of a control.
+    let e = &mut band.editors[0];
+    let midi = e.synth_track("Serum");
+    let clip = e.chords(midi, 0, BAR);
+    e.mute_clips(&[clip], true).unwrap();
+    assert_eq!(volume(e).len(), 6);
+    e.mute_tracks(&[track, midi], true).unwrap();
+    let last = e.history().last().unwrap().id;
+    let mute = |track| MixerEdit {
+        of: Automated::Mute(track),
+        from: 0.0,
+        to: 1.0,
+    };
+    assert_eq!(e.mixer_edits()[&last], [mute(track), mute(midi)]);
+    e.rename_track(track, "Voice").unwrap();
+    e.delete_tracks(&[track]).unwrap();
+    assert_eq!(e.names_of_control(Automated::Mute(track)), ["Voice"]);
+}

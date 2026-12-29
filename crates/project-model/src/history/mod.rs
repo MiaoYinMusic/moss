@@ -16,11 +16,13 @@ use crate::{
 
 mod change_queries;
 mod dependencies;
+mod mixer_edits;
 mod partial_undo;
 mod single_actions;
 
 use single_actions::{ANOTHER_ACTION, unchecked};
 
+pub use mixer_edits::MixerEdit;
 pub use partial_undo::LeftOut;
 pub use single_actions::StepAction;
 

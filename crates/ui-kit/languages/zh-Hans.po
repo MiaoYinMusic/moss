@@ -8816,6 +8816,10 @@ msgid "{n} bar shorter"
 msgid_plural "{n} bars shorter"
 msgstr[0] "短 {n} 小节"
 
+msgid "{n} change"
+msgid_plural "{n} changes"
+msgstr[0] "{n} 次更改"
+
 msgid "{n} change waiting to send"
 msgid_plural "{n} changes waiting to send"
 msgstr[0] "{n} 项更改等待发送"
@@ -8968,6 +8972,9 @@ msgstr "{tonic}小调"
 
 msgid "{track} selected"
 msgstr "已选择 {track}"
+
+msgid "{track}, send to {bus}"
+msgstr "{track}，发送到 {bus}"
 
 msgid "{who} and {n} other"
 msgid_plural "{who} and {n} others"
