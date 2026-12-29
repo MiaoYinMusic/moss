@@ -102,9 +102,17 @@ impl BounceDialog {
         cx.spawn(async move |this, cx| {
             let result = file.await;
             let _ = this.update(cx, |this, cx| match result {
-                Ok(Some(path)) => {
+                Ok(Some(chosen)) => {
+                    let path = with_extension(&chosen, "wav", &[]);
+                    // The panel has only asked about the name that was typed.
+                    if path != chosen && path.exists() {
+                        let text =
+                            t!("That WAV file already exists. Choose its full name to replace it.");
+                        this.problem = Some(text.into());
+                        return cx.notify();
+                    }
                     let range = BounceRange::Ticks(start, end);
-                    this.bounce(&with_extension(&path, "wav", &[]), range, format, cx);
+                    this.bounce(&path, range, format, cx);
                 }
                 Ok(None) => {}
                 Err(problem) => {

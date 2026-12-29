@@ -3325,7 +3325,6 @@ fn bounce_asks_for_a_range_and_gives_the_keys_back(cx: &mut TestAppContext) {
 
 /// The save panel can only ask about the name that is typed. Moss adds the ending after that.
 #[gpui::test]
-#[ignore = "fails until the repair"]
 fn a_bounce_asks_before_it_replaces_a_file(cx: &mut TestAppContext) {
     const EARLIER: &[u8] = b"the earlier mix";
     let mut r = alternatives::song(&[], cx);
