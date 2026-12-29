@@ -180,10 +180,10 @@ struct Dialog {
     /// Of the new regions, or the template for the names of files, or the level of Normalize.
     name: Entity<TextField>,
     proposed: String,
-    /// What the files will be called, or why there can be none.
+    /// What the files will be called if no name is taken, or why there can be none.
     names: Result<Vec<String>, String>,
-    /// Chosen, but some names were taken there. The next click writes the ones that are shown.
-    folder: Option<PathBuf>,
+    /// The folder that was chosen, but its names are others. The next click writes these.
+    chosen: Option<(PathBuf, Vec<String>)>,
     choices: Choices,
     process: usize,
     method: usize,
@@ -257,9 +257,10 @@ impl Dialog {
             TextFieldEvent::Confirmed => this.submit(cx),
             TextFieldEvent::Changed => this.name_again(cx),
         });
-        // Others can rename a track while this is open.
+        // Others can rename a track while this is open. The names in the folder have to wait for
+        // the click: each step of a dragged fader comes here, and a disk can be slow.
         let changed = cx.subscribe(&document, |this, _, _: &ProjectChanged, cx| {
-            if this.action.exports() && this.names_in(this.folder.as_deref(), cx) != this.names {
+            if this.action.exports() && this.names_now(cx) != this.names {
                 this.name_again(cx);
             }
         });
@@ -279,7 +280,7 @@ impl Dialog {
             tempo: false,
             problem: None,
             names: Ok(Vec::new()),
-            folder: None,
+            chosen: None,
             _subscriptions: [typed, changed],
         };
         dialog.name_again(cx);
@@ -304,27 +305,30 @@ impl Dialog {
         self.name.read(cx).text().parse()
     }
 
-    fn names_in(&self, folder: Option<&Path>, cx: &App) -> Result<Vec<String>, String> {
+    fn names_now(&self, cx: &App) -> Result<Vec<String>, String> {
         let session = self.document.read(cx).session();
         let names = || {
             let (source, template) = (self.source(session.project())?, self.template(cx)?);
-            session.export_names(
-                &source,
-                self.range(),
-                folder,
-                &template,
-                self.format().into(),
-            )
+            let format = self.format().into();
+            session.export_names(&source, self.range(), None, &template, format)
         };
         names().map_err(|error: SessionError| words::say(&error.to_string()))
+    }
+
+    /// The names in the list.
+    fn shown(&self) -> Result<&[String], &String> {
+        match &self.chosen {
+            Some((_, names)) => Ok(names),
+            None => self.names.as_deref(),
+        }
     }
 
     /// For something else than what is shown, the folder has to be chosen again.
     fn name_again(&mut self, cx: &mut Context<Self>) {
         if self.action.exports() {
-            self.folder = None;
+            self.chosen = None;
             self.problem = None;
-            self.names = self.names_in(None, cx);
+            self.names = self.names_now(cx);
             cx.notify();
         }
     }
@@ -374,20 +378,23 @@ impl Dialog {
         if self.action.in_place() {
             return self.start(None, cx);
         }
-        if let Err(problem) = &self.names {
-            self.problem = Some(problem.clone());
-            return cx.notify();
+        if self.chosen.is_some() {
+            return self.start(self.chosen.clone(), cx);
         }
-        if let Some(folder) = self.folder.clone() {
-            return self.start(Some(&folder), cx);
-        }
+        let shown = match &self.names {
+            Ok(names) => names.clone(),
+            Err(problem) => {
+                self.problem = Some(problem.clone());
+                return cx.notify();
+            }
+        };
         let folder = file_dialogs::open(file_dialogs::Wanted::Folder, cx);
         cx.spawn(async move |this, cx| {
             let result = folder.await;
             let _ = this.update(cx, |this, cx| match result {
                 Ok(paths) => {
-                    if let Some(path) = paths.first() {
-                        this.start(Some(path), cx);
+                    if let Some(path) = paths.into_iter().next() {
+                        this.start(Some((path, shown)), cx);
                     }
                 }
                 Err(error) => this.complain(&error, cx),
@@ -432,7 +439,8 @@ impl Dialog {
         ))
     }
 
-    fn start(&mut self, folder: Option<&Path>, cx: &mut Context<Self>) {
+    /// An export has a folder and the names that somebody has seen. Others are only shown.
+    fn start(&mut self, export: Option<(PathBuf, Vec<String>)>, cx: &mut Context<Self>) {
         let c = self.choices;
         let name = self.name.read(cx).text().trim().to_owned();
         let template = self.template(cx);
@@ -449,20 +457,20 @@ impl Dialog {
                         _ => Normalize::Off,
                     },
                 };
-                if let Some(folder) = folder {
-                    let export = ExportOptions {
+                if let Some((folder, seen)) = &export {
+                    let options = ExportOptions {
                         range: self.range(),
                         format: self.format().into(),
                         include_tempo: self.tempo,
                         render,
                     };
-                    let (template, place, format) = (template?, Some(folder), export.format);
+                    let (template, place, format) = (template?, Some(&**folder), options.format);
                     let names =
-                        session.export_names(&source, export.range, place, &template, format)?;
-                    if self.names.as_ref() != Ok(&names) {
-                        return Ok(Some(names));
+                        session.export_names(&source, options.range, place, &template, format)?;
+                    if names != *seen {
+                        return Ok(Some((folder.clone(), names)));
                     }
-                    session.export_named(source, folder, export, &template)?;
+                    session.export_named(source, folder, options, &template)?;
                 } else {
                     let is_chosen = name != self.proposed || c.files == 0;
                     let place = InPlaceOptions {
@@ -490,11 +498,13 @@ impl Dialog {
             })
         });
         match result {
-            Ok(Some(names)) => {
-                self.names = Ok(names);
-                self.folder = folder.map(Path::to_owned);
-                self.problem =
-                    Some(t!("Some names were taken. Click Export to write these.").into());
+            Ok(Some((folder, names))) => {
+                let problem = match self.names.as_ref() == Ok(&names) {
+                    true => t!("The names have changed. Click Export to write these."),
+                    false => t!("Some names were taken. Click Export to write these."),
+                };
+                self.problem = Some(problem.into());
+                self.chosen = Some((folder, names));
                 cx.notify();
             }
             Ok(None) => {
@@ -568,7 +578,7 @@ impl Dialog {
     /// What will be written, or why nothing can be.
     fn file_names(&self, cx: &Context<Self>) -> Div {
         let place = div().ml(px(LABELS)).text_xs();
-        let count = match &self.names {
+        let count = match self.shown() {
             Ok(names) => names.len(),
             Err(problem) => return place.text_color(theme::alarm()).child(problem.clone()),
         };
@@ -576,7 +586,7 @@ impl Dialog {
             "audio-names",
             count,
             cx.processor(|this, range: Range<usize>, _, _| {
-                let names = this.names.as_deref().unwrap_or_default();
+                let names = this.shown().unwrap_or_default();
                 let names = names.get(range).unwrap_or_default();
                 let name = |name: &String| {
                     let line = div().h(px(NAME_HEIGHT)).truncate();
@@ -861,7 +871,7 @@ impl Render for Dialog {
                                 t!("Normalize")
                             } else if place {
                                 t!("Bounce")
-                            } else if self.folder.is_some() {
+                            } else if self.chosen.is_some() {
                                 t!("Export")
                             } else {
                                 t!("Export…")
@@ -907,7 +917,8 @@ fn export_all_uses_the_tracks_at_submit(cx: &mut gpui::TestAppContext) {
         .unwrap();
     });
     dialog.update(cx, |d, cx| {
-        d.start(Some(parts.folder()), cx);
+        let shown = d.names.clone().unwrap();
+        d.start(Some((parts.folder().to_owned(), shown)), cx);
         assert_eq!(d.problem, None);
     });
     cx.read(|cx| {
@@ -1031,7 +1042,10 @@ fn the_export_window_orders_a_tempo(cx: &mut gpui::TestAppContext) {
             let at = cx.debug_bounds("audio-tempo").unwrap().center();
             cx.simulate_click(at, gpui::Modifiers::default());
         }
-        dialog.update(cx, |d, cx| d.start(Some(&folder), cx));
+        dialog.update(cx, |d, cx| {
+            let shown = d.names.clone().unwrap();
+            d.start(Some((folder.clone(), shown)), cx);
+        });
         super::bounce_dialog::tests::finish_jobs(&document, cx);
         let file = std::fs::read_dir(&folder).unwrap().next().unwrap().unwrap();
         let bytes = std::fs::read(file.path()).unwrap();
@@ -1094,8 +1108,8 @@ mod names {
         }
 
         fn shown(&mut self) -> Vec<String> {
-            let names = self.cx.read(|cx| self.dialog.read(cx).names.clone());
-            names.unwrap()
+            let names = |cx: &App| self.dialog.read(cx).shown().unwrap().to_vec();
+            self.cx.read(names)
         }
 
         fn problem(&mut self) -> String {
@@ -1192,7 +1206,7 @@ mod names {
         stage.rename("Voice", "Choir");
         assert_eq!(stage.shown()[..2], ["Choir.wav", "Voice.wav"]);
         assert_eq!(stage.problem(), "");
-        assert!(stage.cx.read(|cx| stage.dialog.read(cx).folder.is_none()));
+        assert!(stage.cx.read(|cx| stage.dialog.read(cx).chosen.is_none()));
         stage.export_to(&folder);
         assert_eq!(stage.jobs(), 0);
         let mut shown = stage.shown();
@@ -1214,8 +1228,29 @@ mod names {
         std::fs::remove_dir_all(&folder).unwrap();
         stage.click("audio-ok");
         assert!(stage.problem().contains("existing folder"));
-        assert!(stage.cx.read(|cx| stage.dialog.read(cx).folder.is_none()));
+        assert!(stage.cx.read(|cx| stage.dialog.read(cx).chosen.is_none()));
         assert_eq!(stage.jobs(), 0);
+    }
+
+    /// A folder on a slow server would hold up the window for each step of a fader that somebody
+    /// drags. The click on Export looks at it again.
+    #[gpui::test]
+    fn a_change_of_the_song_does_not_ask_the_disk(cx: &mut TestAppContext) {
+        let mut stage = Stage::new(cx);
+        let folder = stage.folder.clone();
+        std::fs::write(folder.join("Voice.wav"), "old").unwrap();
+        stage.export_to(&folder);
+        std::fs::write(folder.join("Voice 2.wav"), "new").unwrap();
+        stage.document.update(stage.cx, |w, cx| {
+            let track = w.project().clips().next().unwrap().track;
+            w.edit(cx, |e| e.set_volume(track, -3.0)).unwrap()
+        });
+        stage.cx.run_until_parked();
+        assert_eq!(stage.shown()[..2], ["Voice 2.wav", "Voice 3.wav"]);
+        assert!(stage.problem().contains("were taken"));
+        stage.click("audio-ok");
+        assert_eq!(stage.jobs(), 0);
+        assert_eq!(stage.shown()[..2], ["Voice 3.wav", "Voice 4.wav"]);
     }
 
     /// The key that has chosen the folder in the panel can still be down.
@@ -1234,6 +1269,23 @@ mod names {
             stage.cx.run_until_parked();
             assert_eq!(stage.jobs(), jobs);
         }
+    }
+
+    /// Somebody else renames a track while the folder panel is open.
+    #[gpui::test]
+    fn names_that_changed_behind_the_panel_are_shown_first(cx: &mut TestAppContext) {
+        let mut stage = Stage::new(cx);
+        let folder = stage.folder.clone();
+        stage.click("audio-ok");
+        stage.rename("Voice", "Choir");
+        stage.choose(&folder);
+        assert_eq!(stage.jobs(), 0);
+        assert!(stage.problem().contains("have changed"));
+        let mut shown = stage.shown();
+        assert_eq!(shown[..2], ["Choir.wav", "Voice.wav"]);
+        stage.click("audio-ok");
+        shown.sort();
+        assert_eq!(stage.written(), shown);
     }
 
     /// The list of names gives way, and the buttons stay.

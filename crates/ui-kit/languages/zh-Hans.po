@@ -6040,6 +6040,9 @@ msgstr "媒体文件夹是一个符号链接。请换成真正的 files 文件�
 msgid "The media is write protected. (os error {n})"
 msgstr "磁盘是只读的（错误 {n}）"
 
+msgid "The names have changed. Click Export to write these."
+msgstr "名称已更改。点按“导出”写入这些文件。"
+
 msgid "The new Sampler strip starts at 0 dB, centered, with Stereo Out and no sends. It does not copy the original volume, pan, mute, output, sends or effects. The samples include the rendered effects."
 msgstr "新的 Sampler 通道条从 0 dB 开始，声像居中，输出为 Stereo Out，没有发送。它不会拷贝原来的音量、声像、静音、输出、发送或效果。采样中已包含渲染好的效果。"
 
