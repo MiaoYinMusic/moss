@@ -339,7 +339,7 @@ impl SharedPlayback {
     /// `old` is the command that was followed until now.
     fn obey(&mut self, core: &mut Core, now: i64, old: Option<Command>) {
         let Some(command) = self.command else { return };
-        self.needs_anchor = false;
+        (self.needs_anchor, self.is_undecided) = (false, false);
         self.playing_tempo = Some(core.editor.project().tempo().clone());
         (self.is_in_step, self.wrong_since) = (true, None);
         let own = (core.transport.cycle, core.transport.cycle_is_on);
