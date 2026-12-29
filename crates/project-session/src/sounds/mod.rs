@@ -16,10 +16,12 @@
 //! * `file_overviews.rs`: waveforms and facts for the files in view.
 //! * `shared_renders.rs` makes files for collaborators. `export/mod.rs` queues mixes, stems
 //!   and in-place audio for `export/bounce.rs`. Both use copies from `export/offline_plugins.rs`.
-//! * `import.rs`: audio files, from anywhere into the project.
+//! * `import.rs`: audio files, from anywhere into the project. `dropped_sample.rs` listens to those
+//!   for a Sampler, and `sample_search.rs` finds loops and keys later.
 
 mod availability;
 mod controls;
+mod dropped_sample;
 pub use availability::UnavailableAudio;
 pub(crate) use background_task::Task;
 pub(crate) use export::bounce::remove_old_measurements;
@@ -31,6 +33,7 @@ mod frozen_tracks;
 mod import;
 mod plugins;
 mod preview;
+mod sample_search;
 mod sampler;
 mod shared_renders;
 pub use sampler::{SampleTarget, SliceAt, SliceBy, recorded_tempos, slice_tempo};
@@ -72,6 +75,7 @@ pub use import::FileImport;
 use import::Imports;
 pub use plugins::slots::BuildWait;
 use plugins::slots::Slots;
+pub use sample_search::SampleSearch;
 use shared_renders::Renders;
 
 /// What a [`Sounds::tick`] has to know from elsewhere.

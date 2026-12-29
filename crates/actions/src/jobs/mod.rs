@@ -845,7 +845,7 @@ impl Jobs {
                 s.slice_region_for(clip, at, Some(by))
             }
             Work::Sample(path, slot) => {
-                let job = FileImport::start(s, path, None, 0, false, by);
+                let job = FileImport::start_sample(s, path, by);
                 return Ok(self.queue(owner, Pending::Sample(Box::new(job), slot, step)));
             }
             Work::Import(paths, track, at, midi) => {

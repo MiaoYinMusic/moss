@@ -7,9 +7,10 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use moss_media_files::{Format, Sound, Store, write_wav};
-use moss_project_model::{FileHash, NewRecording, TrackId, TrackKind, project_file};
+use moss_project_model::{FileHash, NewRecording, TrackId, TrackKind, Zone, project_file};
 
 use super::background_task::{Signals, Task};
+use super::dropped_sample;
 use super::temporary_file::TemporaryFile;
 use crate::sounds::{SampleTarget, controls::Import};
 use crate::state::{Core, extension_of, file_hash};
@@ -26,6 +27,17 @@ pub(super) struct Imports {
 struct Imported {
     file: FileHash,
     sound: Sound,
+    /// How a Sampler plays it.
+    zone: Zone,
+}
+
+impl Imported {
+    /// For a Sampler. What the file says itself, nobody has to set by hand.
+    fn look(mut self, signals: &Signals) -> Self {
+        let progress = |p| signals.report(0.9 + 0.1 * p);
+        self.zone = dropped_sample::zone(self.file, &self.sound.samples, progress);
+        self
+    }
 }
 
 impl Imports {
@@ -120,10 +132,17 @@ impl Imports {
         {
             let (path, store) = (import.path.clone(), core.store.clone());
             let rest = import.rest.clone();
+            let is_sample = import.sample.is_some();
             let task = Task::start(move |signals| {
                 std::iter::once(path)
                     .chain(rest)
-                    .map(|path| fetch(&path, &store, signals, false))
+                    .map(|path| {
+                        let imported = fetch(&path, &store, signals, false)?;
+                        Ok(match is_sample {
+                            true => imported.look(signals),
+                            false => imported,
+                        })
+                    })
                     .collect()
             });
             self.current = Some((import, task));
@@ -154,11 +173,7 @@ impl Imports {
                             .chain(&import.rest)
                             .zip(&imported)
                         {
-                            let zone = moss_project_model::Zone::new(
-                                item.file,
-                                item.sound.samples.len() as u64 / 2,
-                            );
-                            e.add_chromatic_zone(slot, zone, &file_name(path))?;
+                            e.add_chromatic_zone(slot, item.zone, &file_name(path))?;
                         }
                         Ok(())
                     })?;
@@ -211,6 +226,13 @@ pub struct FileImport {
     _is_under_way: Rc<()>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum What {
+    Audio,
+    Midi,
+    Sample,
+}
+
 enum Content {
     Audio(Vec<(PathBuf, Imported)>),
     Midi(PathBuf, moss_media_files::midi_file::Song),
@@ -240,6 +262,24 @@ impl FileImport {
         midi: bool,
         by: crate::AgentEdit,
     ) -> Self {
+        let what = if midi { What::Midi } else { What::Audio };
+        Self::start_as(session, paths, track, at, what, by)
+    }
+
+    /// For [`Self::poll_zone`].
+    pub fn start_sample(session: &crate::Session, path: PathBuf, by: crate::AgentEdit) -> Self {
+        Self::start_as(session, vec![path], None, 0, What::Sample, by)
+    }
+
+    fn start_as(
+        session: &crate::Session,
+        paths: Vec<PathBuf>,
+        track: Option<TrackId>,
+        at: i64,
+        what: What,
+        by: crate::AgentEdit,
+    ) -> Self {
+        let midi = what == What::Midi;
         let store = session.core.store.clone();
         let project = session.path();
         let task = Task::start(move |signals| {
@@ -301,7 +341,11 @@ impl FileImport {
                 if !signals.report(0.9 + 0.1 * audio.len() as f32 / count) {
                     return Err(SessionError::say("Import cancelled."));
                 }
-                audio.push((path, store_sound(copy.path(), &store, sound, true)?));
+                let mut imported = store_sound(copy.path(), &store, sound, true)?;
+                if what == What::Sample {
+                    imported = imported.look(signals);
+                }
+                audio.push((path, imported));
             }
             Ok(Content::Audio(audio))
         });
@@ -334,8 +378,7 @@ impl FileImport {
             let Some((path, audio)) = files.pop().filter(|_| files.is_empty()) else {
                 return Err(SessionError::say("Choose one sample."));
             };
-            let zone =
-                moss_project_model::Zone::new(audio.file, audio.sound.samples.len() as u64 / 2);
+            let zone = audio.zone;
             let id = crate::session::job_edit(
                 &mut session.core.editor,
                 Some(&self.by),
@@ -605,8 +648,10 @@ fn store_sound(
         }
         store.put_file(copy.path())?
     };
+    let file = file_hash(hash);
     Ok(Imported {
-        file: file_hash(hash),
+        file,
+        zone: Zone::new(file, sound.samples.len() as u64 / 2),
         sound,
     })
 }
