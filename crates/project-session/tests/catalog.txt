@@ -138,6 +138,11 @@
 4|Invert Left||switch|0
 5|Invert Right||switch|0
 6|Swap Channels||switch|0
+7|Channel||choice ["Stereo", "Left", "Right"]|0
+8|Mid Level||range -96 -12 24 Decibels|0
+9|Side Level||range -96 -12 24 Decibels|0
+10|Bass Mono||range 0 120 500 Hertz|0
+11|DC Filter||switch|0
 [EQ]
 100|On|Low Cut|switch|0
 101|Frequency|Low Cut|range 20 1000 20000 Hertz|30
@@ -185,10 +190,14 @@
 10|Detector||choice ["Peak", "RMS"]|0
 11|Stereo Link||range 0 50 100 Percent|100
 12|Detector Low Cut||range 0 100 1000 Hertz|0
-20|Character||choice ["Digital", "Opto"]|0
+20|Character||choice ["Digital", "Opto", "VCA"]|0|at [0.0, 1.0, 0.3333333333333333]
 21|Filter||choice ["Off", "Low Cut", "High Cut"]|0
 22|Frequency||range 20 1000 20000 Hertz|100
 23|Listen||switch|0
+24|Range||range 0 12 60 Decibels|60
+25|Hold||range 0 50 500 Milliseconds|0
+26|Lookahead||choice ["Off", "1 ms", "5 ms"]|0|fixed
+28|Delta||switch|0
 [Reverb]
 0|Type||choice ["Room", "Hall", "Plate"]|1
 1|Size||range 25 100 175 Percent|100
@@ -220,6 +229,8 @@
 1|Ceiling||range -24 -6 0 Decibels|-1
 2|Release||range 5 100 3000 Milliseconds|100
 3|Auto Release||switch|1
+26|Lookahead||choice ["2 ms", "6 ms"]|0|fixed
+28|Delta||switch|0
 [Gate]
 0|Threshold||range -90 -45 0 Decibels|-40
 1|Hysteresis||range 0 10 30 Decibels|3
@@ -230,6 +241,9 @@
 21|Filter||choice ["Off", "Low Cut", "High Cut"]|0
 22|Frequency||range 20 1000 20000 Hertz|100
 23|Listen||switch|0
+12|Detector Low Cut||range 0 100 1000 Hertz|0
+24|Mode||choice ["Gate", "Duck"]|0
+26|Lookahead||choice ["Off", "1 ms", "5 ms"]|0|fixed
 [Arpeggiator]
 3000|Order||choice ["Up", "Down", "Up & Down", "Random", "As Played"]|0
 3001|Rate||choice ["1/4.", "1/4", "1/4T", "1/8.", "1/8", "1/8T", "1/16.", "1/16", "1/16T", "1/32.", "1/32", "1/32T"]|7

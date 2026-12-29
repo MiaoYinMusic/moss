@@ -8,7 +8,7 @@ use moss_project_model::{
     TrackId, UndoScope,
 };
 use moss_project_session::{
-    AutomationMode, LiveEvent,
+    AutomationMode, Effect, LiveEvent,
     ParameterEdit::{Moved, Released, Touched},
 };
 use std::time::Duration;
@@ -19,6 +19,9 @@ const KNOB: ControlKind = ControlKind::Parameter {
     nth: 0,
     parameter: 7,
 };
+
+/// At 120 bpm.
+const BAR: Duration = Duration::from_secs(2);
 
 fn song(mode: AutomationMode, length: Ticks) -> (Rig, TrackId, SlotId, SourceId) {
     let mut rig = Rig::new("Anna");
@@ -805,5 +808,72 @@ fn a_punched_knob_leaves_a_bent_line_outside_the_range() {
             assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Record");
             assert_eq!(line(&rig), before);
         }
+    }
+}
+
+/// VCA came later than Opto and lies between the others, so a line may not lose it.
+#[test]
+fn a_latch_ride_through_every_item_is_heard_as_played() {
+    use moss_project_model::Automated;
+    let mut rig = Rig::new("Anna");
+    let (track, _) = rig.add_instrument("Organ");
+    let slot = rig.insert_effect(track, Effect::Compressor, None).unwrap();
+    let of = Automated::Knob(slot, 20);
+    rig.set_automation_mode(&[track], AutomationMode::Latch);
+    rig.play_from(0);
+    let played = [0., 2., 1., 2., 0., 1.];
+    for item in played {
+        rig.turn_by_hand(slot, &[(20, item)], true).unwrap();
+        rig.play_for(BAR / 2);
+        assert_eq!(rig.knob(slot, 20), Some(item));
+    }
+    rig.stop();
+    rig.tick();
+    rig.set_automation_mode(&[track], AutomationMode::Read);
+    rig.play_from(0);
+    for item in played {
+        rig.play_for(BAR / 4);
+        assert_eq!(
+            rig.knob(slot, 20),
+            Some(item),
+            "{:?}",
+            rig.project().points(of)
+        );
+        rig.play_for(BAR / 4);
+    }
+}
+
+/// Lookahead is the latency, and a bounce cuts that off only once.
+#[test]
+fn a_fixed_choice_ignores_curves() {
+    use moss_project_model::Automated;
+    let mut rig = Rig::new("Anna");
+    let (track, _) = rig.add_instrument("Organ");
+    let slot = rig.insert_effect(track, Effect::Compressor, None).unwrap();
+    let latency = |rig: &Rig| rig.slot_state(slot).latency;
+    let of = Automated::Knob(slot, 26);
+    // Another program has written this.
+    rig.edit(|e| e.add_points(of, &[(0, 1.), (4 * BEAT, 0.5)]))
+        .unwrap();
+    for mode in [AutomationMode::Read, AutomationMode::Write] {
+        rig.set_automation_mode(&[track], mode);
+        rig.play_from(0);
+        rig.play_for(BAR);
+        assert_eq!((rig.knob(slot, 26), latency(&rig)), (Some(0.), 0));
+        // A hand does, and nothing of it becomes a point.
+        for finished in [false, true] {
+            rig.turn_by_hand(slot, &[(26, 2.)], finished).unwrap();
+            rig.play_for(BAR / 100);
+            assert_eq!((rig.knob(slot, 26), latency(&rig)), (Some(2.), 240));
+        }
+        rig.play_for(BAR);
+        rig.stop();
+        rig.tick();
+        let points = rig.project().points(of);
+        assert!(points.iter().map(|point| point.value).eq([1., 0.5]));
+        assert_eq!(rig.project().slot(slot).unwrap().knobs[&26], 2.);
+        rig.turn_knobs(slot, &[(26, None)]).unwrap();
+        rig.tick();
+        assert_eq!(latency(&rig), 0);
     }
 }

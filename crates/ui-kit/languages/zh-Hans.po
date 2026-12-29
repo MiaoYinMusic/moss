@@ -512,6 +512,9 @@ msgctxt "category"
 msgid "Bass"
 msgstr "贝斯"
 
+msgid "Bass Mono"
+msgstr "低频单声道"
+
 msgid "Beat"
 msgstr "节拍"
 
@@ -843,6 +846,9 @@ msgstr "在你允许之后有了改动。请在“设置 > 智能体”中允许
 
 msgid "Change…"
 msgstr "更改…"
+
+msgid "Channel"
+msgstr "声道"
 
 msgctxt "controller"
 msgid "Channel Pressure"
@@ -1427,6 +1433,9 @@ msgstr "循环"
 msgid "Cycle Mode"
 msgstr "循环模式"
 
+msgid "DC Filter"
+msgstr "直流滤波"
+
 msgid "Damaged"
 msgstr "已损坏"
 
@@ -1595,6 +1604,9 @@ msgstr "删除“{name}”"
 msgid "Deleted Alternatives"
 msgstr "已删除的备选"
 
+msgid "Delta"
+msgstr "差值"
+
 msgid "Depth"
 msgstr "深度"
 
@@ -1743,6 +1755,9 @@ msgstr "干声"
 msgctxt "preset"
 msgid "Dry Pocket"
 msgstr "干爽律动"
+
+msgid "Duck"
+msgstr "闪避"
 
 msgid "Duplicate Part"
 msgstr "复制一段歌曲"
@@ -2166,6 +2181,9 @@ msgstr "增益 / 斜率"
 
 msgid "Gain tool. Drag an audio region up or down to change its volume"
 msgstr "增益工具。上下拖移音频片段来更改它的音量"
+
+msgid "Gate"
+msgstr "门"
 
 msgctxt "search"
 msgid "Gate"
@@ -2814,6 +2832,9 @@ msgstr "由 {who} 锁定"
 msgid "Locked by {who} · {title}"
 msgstr "由 {who} 锁定 · {title}"
 
+msgid "Lookahead"
+msgstr "预读"
+
 msgid "Loop"
 msgstr "循环"
 
@@ -2990,6 +3011,9 @@ msgstr "麦克风"
 
 msgid "Microphone On/Off in Call"
 msgstr "开/关通话麦克风"
+
+msgid "Mid Level"
+msgstr "中间电平"
 
 msgid "Mid Tom"
 msgstr "中音嗵嗵鼓"
@@ -5360,6 +5384,9 @@ msgstr "摇摆"
 msgid "Side Chain"
 msgstr "侧链"
 
+msgid "Side Level"
+msgstr "两侧电平"
+
 msgid "Signature"
 msgstr "拍号/调号"
 
@@ -6893,6 +6920,9 @@ msgstr "“Plug-ins”必须是一个真正的文件夹。"
 
 msgid "Use your computer keyboard ({key})."
 msgstr "请使用电脑键盘（{key}）。"
+
+msgid "VCA"
+msgstr "VCA"
 
 msgid "Vel Filter"
 msgstr "力度滤音"

@@ -1,18 +1,21 @@
 //! Built-in effects. The parameter tables, knob laws and DSP are part of the song format.
 //! Values are plain except for normalized engine events. Meters show block peaks in
-//! linear units and the greatest gain reduction in dB during that block.
+//! linear units and the greatest gain reduction in dB during that block. [`Slice`]s show the
+//! same over time.
 
 mod delay;
 mod dynamics;
 mod eq;
+mod gain;
 mod parameter;
 mod reverb;
 
-pub use dynamics::{TRUE_PEAK_PHASES, compressor_curve};
+pub use dynamics::{Loudness, TRUE_PEAK_PHASES, compressor_curve, side_filter_response};
 pub use eq::eq_response;
-pub use moss_sound_kit::{Kind, Parameter, Unit};
+pub use moss_sound_kit::{Kind, Parameter, Unit, level::KFilter, level::lufs};
 pub use parameter::Effect;
 
+use dynamics::Board;
 use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
 use moss_sound_kit::{Manual, sample_rate_or_default};
 use std::sync::{
@@ -20,6 +23,7 @@ use std::sync::{
     atomic::{
         AtomicBool, AtomicU32, AtomicU64,
         Ordering::{Acquire, Relaxed, Release},
+        fence,
     },
 };
 use std::time::Instant;
@@ -31,8 +35,32 @@ pub struct Controls(Arc<Shared>);
 pub struct Meters {
     pub input: [f32; 2],
     pub output: [f32; 2],
+    /// What the detector has found, after its filters. For a Compressor it is the level that
+    /// its curve sees.
+    pub level: f32,
     /// dB, positive for attenuation.
     pub reduction: f32,
+}
+
+/// The highest values of [`Slice::FRAMES`] frames of a Compressor, Gate or Limiter, in the
+/// units of [`Meters`]. The input is that of now, the output comes later by the latency.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Slice {
+    pub input: f32,
+    pub output: f32,
+    pub level: f32,
+    pub reduction: f32,
+}
+
+impl Slice {
+    pub const FRAMES: usize = 256;
+
+    fn merge(&mut self, other: Self) {
+        self.input = self.input.max(other.input);
+        self.output = self.output.max(other.output);
+        self.level = self.level.max(other.level);
+        self.reduction = self.reduction.max(other.reduction);
+    }
 }
 
 struct Knob {
@@ -43,14 +71,24 @@ struct Knob {
 const HISTORY: usize = 16384;
 // Keep a whole unpublished block outside the reader's window.
 const RING: usize = HISTORY + moss_audio_engine::MAX_BLOCK;
+/// 5.5 seconds at 48 kHz.
+const SLICES: usize = 1024;
 
 struct Shared {
     effect: Effect,
     knobs: Box<[Knob]>,
-    peaks: [AtomicU32; 5],
+    rate: f64,
+    peaks: [AtomicU32; 6],
     requested: AtomicBool,
     history: Box<[AtomicU32]>,
+    /// Half of the difference of both sides beside `history`, only for a Gain.
+    sides: Box<[AtomicU32]>,
     written: AtomicU64,
+    /// Only for a Compressor, a Gate and a Limiter.
+    slices: Box<[[AtomicU32; 4]]>,
+    sliced: AtomicU64,
+    /// Only for a Limiter.
+    loudness: Option<Arc<Board>>,
 }
 
 impl Controls {
@@ -72,7 +110,7 @@ impl Controls {
             .map_or(0., |k| f64::from_bits(k.heard.load(Relaxed)))
     }
     pub fn meters(&self) -> Meters {
-        let [l, r, a, b, reduction] = self
+        let [l, r, a, b, level, reduction] = self
             .0
             .peaks
             .each_ref()
@@ -80,23 +118,93 @@ impl Controls {
         Meters {
             input: [l, r],
             output: [a, b],
+            level,
             reduction,
+        }
+    }
+    /// How many frames late the sound is, with the knobs of now.
+    pub fn latency(&self) -> u32 {
+        self.0.latency()
+    }
+    /// What has happened since the `seen` slices that a reader knows. Gives how many there are
+    /// now, for the next call, and fills in the newest of the others, the oldest first: as many
+    /// as are new, as there is room for and as are kept, which is 1023.
+    pub fn since(&self, seen: u64, into: &mut [Slice]) -> u64 {
+        let slices = &self.0.slices;
+        let kept = slices.len().saturating_sub(1) as u64;
+        loop {
+            let end = self.0.sliced.load(Acquire);
+            let n = (end.saturating_sub(seen)).min(kept).min(into.len() as u64);
+            for (i, slice) in (end - n..end).zip(into.iter_mut()) {
+                let of = &slices[(i % SLICES as u64) as usize];
+                let [input, output, level, reduction] =
+                    of.each_ref().map(|v| f32::from_bits(v.load(Relaxed)));
+                *slice = Slice {
+                    input,
+                    output,
+                    level,
+                    reduction,
+                };
+            }
+            // Read again if the writer has come round to the oldest of them.
+            fence(Acquire);
+            if self.0.sliced.load(Relaxed) - (end - n) <= kept {
+                return end;
+            }
+        }
+    }
+    /// How loud a Limiter's sound has been since playing began.
+    pub fn loudness(&self) -> Option<Loudness> {
+        Some(self.0.loudness.as_ref()?.read())
+    }
+    /// Lets the loudness count anew.
+    pub fn restart_loudness(&self) {
+        if let Some(board) = &self.0.loudness {
+            board.restart();
         }
     }
     /// Request one second of capture and read the latest available mono frames, oldest first.
     /// The first request after inactivity may return zero. A slow reader can miss a block.
     pub fn recent(&self, into: &mut [f32]) -> usize {
+        self.read(into.len(), |i, mono, _| into[i] = mono)
+    }
+    /// The same for both sides of a Gain. Others give nothing.
+    pub fn recent_pair(&self, left: &mut [f32], right: &mut [f32]) -> usize {
+        if self.0.sides.is_empty() {
+            return 0;
+        }
+        self.read(left.len().min(right.len()), |i, mono, side| {
+            (left[i], right[i]) = (mono + side, mono - side);
+        })
+    }
+
+    fn read(&self, most: usize, mut put: impl FnMut(usize, f32, f32)) -> usize {
         self.0.requested.store(true, Relaxed);
         let end = self.0.written.load(Acquire);
-        let n = into.len().min(HISTORY).min(end as usize);
-        for (i, out) in into[..n].iter_mut().enumerate() {
-            *out = f32::from_bits(self.0.history[(end as usize - n + i) % RING].load(Relaxed));
+        let n = most.min(HISTORY).min(end as usize);
+        for i in 0..n {
+            let at = (end as usize - n + i) % RING;
+            let get = |ring: &[AtomicU32]| {
+                let value = ring.get(at).map_or(0, |v| v.load(Relaxed));
+                f32::from_bits(value)
+            };
+            put(i, get(&self.0.history), get(&self.0.sides));
         }
         if self.0.written.load(Acquire) != end {
             0
         } else {
             n
         }
+    }
+}
+
+impl Shared {
+    fn latency(&self) -> u32 {
+        let knob = |id| {
+            let of = self.knobs.iter().find(|k| k.manual.param.id == id);
+            of.map_or(0., |k| k.manual.get())
+        };
+        dynamics::latency(self.effect, knob, self.rate) as u32
     }
 }
 
@@ -120,22 +228,32 @@ pub fn create(
             }
         })
         .collect();
+    let has_slices = matches!(effect, Effect::Compressor | Effect::Gate | Effect::Limiter);
+    let ring = |frames| (0..frames).map(|_| AtomicU32::new(0)).collect();
+    let loudness = Arc::new(Board::default());
     let shared = Arc::new(Shared {
         effect,
         knobs,
+        rate,
         peaks: Default::default(),
         requested: AtomicBool::new(false),
-        history: (0..RING).map(|_| AtomicU32::new(0)).collect(),
+        history: ring(RING),
+        sides: ring(if effect == Effect::Gain { RING } else { 0 }),
         written: AtomicU64::new(0),
+        slices: (0..if has_slices { SLICES } else { 0 })
+            .map(|_| Default::default())
+            .collect(),
+        sliced: AtomicU64::new(0),
+        loudness: (effect == Effect::Limiter).then(|| loudness.clone()),
     });
     let processor = match effect {
-        Effect::Gain => processor(&shared, rate, Gain::default()),
+        Effect::Gain => processor(&shared, rate, gain::Gain::default()),
         Effect::Eq => processor(&shared, rate, eq::Eq::default()),
-        Effect::Gate => processor(&shared, rate, dynamics::Gate::default()),
-        Effect::Compressor => processor(&shared, rate, dynamics::Compressor::default()),
+        Effect::Gate => processor(&shared, rate, dynamics::Gate::new(rate)),
+        Effect::Compressor => processor(&shared, rate, dynamics::Compressor::new(rate)),
         Effect::Reverb => processor(&shared, rate, reverb::Reverb::new(rate)),
         Effect::Delay => processor(&shared, rate, delay::Delay::new(rate)),
-        Effect::Limiter => processor(&shared, rate, dynamics::Limiter::new(rate)),
+        Effect::Limiter => processor(&shared, rate, dynamics::Limiter::new(rate, loudness)),
     };
     (processor, Controls(shared))
 }
@@ -162,12 +280,19 @@ trait Dsp: Send {
     fn has_pending_echo(&self) -> bool {
         false
     }
-    fn latency(&self) -> u32 {
-        0
+    /// The song begins to play.
+    fn begin(&mut self) {}
+    /// The highest values since the last call.
+    fn seen(&mut self) -> Seen {
+        Seen::default()
     }
-    fn reduction(&self) -> f32 {
-        0.
-    }
+}
+
+/// See [`Meters`].
+#[derive(Clone, Copy, Default)]
+struct Seen {
+    level: f32,
+    reduction: f32,
 }
 
 struct Processor<D> {
@@ -177,6 +302,10 @@ struct Processor<D> {
     settings: Settings,
     capture: usize,
     quiet: usize,
+    playing: bool,
+    /// The frames of the slice so far, and its values.
+    frames: usize,
+    slice: Slice,
     detector: Option<Box<[[f32; moss_audio_engine::MAX_BLOCK]; 2]>>,
     connected: bool,
     dsp: D,
@@ -197,6 +326,9 @@ fn processor<D: Dsp + 'static>(shared: &Arc<Shared>, rate: f64, dsp: D) -> Box<d
         connected: false,
         capture: 0,
         quiet: 0,
+        playing: false,
+        frames: 0,
+        slice: Slice::default(),
         dsp,
     })
 }
@@ -230,7 +362,7 @@ impl<D: Dsp> Processor<D> {
             return false;
         };
         let v = params[i].from_unit(value.into());
-        if v == self.values[i] {
+        if params[i].fixed || v == self.values[i] {
             return false;
         }
         self.values[i] = v;
@@ -248,8 +380,11 @@ impl<D: Dsp> Processor<D> {
         let n = l.len().min(self.capture);
         let start = self.shared.written.load(Relaxed) as usize;
         for i in 0..n {
-            self.shared.history[(start + i) % RING]
-                .store((l[i] * 0.5 + r[i] * 0.5).to_bits(), Relaxed);
+            let at = (start + i) % RING;
+            self.shared.history[at].store((l[i] * 0.5 + r[i] * 0.5).to_bits(), Relaxed);
+            if let Some(side) = self.shared.sides.get(at) {
+                side.store((l[i] * 0.5 - r[i] * 0.5).to_bits(), Relaxed);
+            }
         }
         self.capture -= n;
         self.shared.written.store(
@@ -261,6 +396,36 @@ impl<D: Dsp> Processor<D> {
             Release,
         );
     }
+
+    /// Takes a piece of a block, which ends with it or with a slice, into both.
+    fn close(&mut self, frames: usize, [l, r, a, b]: [f32; 4], block: &mut [f32; 6]) {
+        let Seen { level, reduction } = self.dsp.seen();
+        for (most, now) in block.iter_mut().zip([l, r, a, b, level, reduction]) {
+            *most = most.max(now);
+        }
+        if self.shared.slices.is_empty() {
+            return;
+        }
+        self.slice.merge(Slice {
+            input: l.max(r),
+            output: a.max(b),
+            level,
+            reduction,
+        });
+        self.frames += frames;
+        if self.frames < Slice::FRAMES {
+            return;
+        }
+        self.frames = 0;
+        let slice = std::mem::take(&mut self.slice);
+        let end = self.shared.sliced.load(Relaxed);
+        let place = &self.shared.slices[(end % SLICES as u64) as usize];
+        let values = [slice.input, slice.output, slice.level, slice.reduction];
+        for (place, value) in place.iter().zip(values) {
+            place.store(value.to_bits(), Relaxed);
+        }
+        self.shared.sliced.store(end + 1, Release);
+    }
 }
 
 impl<D: Dsp> AudioProcessor for Processor<D> {
@@ -268,7 +433,7 @@ impl<D: Dsp> AudioProcessor for Processor<D> {
         self.dsp.has_pending_echo()
     }
     fn latency(&self) -> u32 {
-        self.dsp.latency()
+        self.shared.latency()
     }
     /// The knobs stay where a curve has put them. The engine only tells changes.
     fn silence(&mut self) {
@@ -299,8 +464,21 @@ impl<D: Dsp> AudioProcessor for Processor<D> {
     ) {
         let mut dirty = self.update(t.bpm);
         let connected = std::mem::take(&mut self.connected);
-        let mut peaks = [0f32; 5];
+        if t.playing && !self.playing {
+            self.dsp.begin();
+        }
+        self.playing = t.playing;
+        let mut block = [0f32; 6];
+        let mut piece = [0f32; 4];
+        // Where this piece begins, and where its slice is full.
+        let mut start = 0;
+        let mut full = Slice::FRAMES - self.frames;
         for i in 0..l.len() {
+            if i == full {
+                self.close(i - start, piece, &mut block);
+                piece = [0.; 4];
+                (start, full) = (i, i + Slice::FRAMES);
+            }
             while let Some((note, rest)) = notes.split_first() {
                 if note.offset as usize > i {
                     break;
@@ -344,13 +522,13 @@ impl<D: Dsp> AudioProcessor for Processor<D> {
             .map(|v| clean(v as f32));
             l[i] = y[0];
             r[i] = y[1];
-            peaks[0] = peaks[0].max(x[0].abs());
-            peaks[1] = peaks[1].max(x[1].abs());
-            peaks[2] = peaks[2].max(y[0].abs());
-            peaks[3] = peaks[3].max(y[1].abs());
-            peaks[4] = peaks[4].max(self.dsp.reduction());
+            piece[0] = piece[0].max(x[0].abs());
+            piece[1] = piece[1].max(x[1].abs());
+            piece[2] = piece[2].max(y[0].abs());
+            piece[3] = piece[3].max(y[1].abs());
         }
-        for (p, v) in self.shared.peaks.iter().zip(peaks) {
+        self.close(l.len() - start, piece, &mut block);
+        for (p, v) in self.shared.peaks.iter().zip(block) {
             p.store(v.to_bits(), Relaxed);
         }
         self.capture(l, r);
@@ -369,6 +547,9 @@ fn flush(x: f64) -> f64 {
 }
 fn db(x: f64) -> f64 {
     (x * std::f64::consts::LOG2_10 / 20.).exp2()
+}
+fn millis(ms: f64, rate: f64) -> usize {
+    (ms * 0.001 * rate).round() as usize
 }
 fn pole(hz: f64, rate: f64) -> f64 {
     1. - (-std::f64::consts::TAU * hz / rate).exp()
@@ -416,33 +597,6 @@ impl<const N: usize> Ramp<N> {
             }
         }
         &self.value
-    }
-}
-
-#[derive(Default)]
-struct Gain(Ramp<4>);
-
-impl Dsp for Gain {
-    fn reset(&mut self) {}
-    fn configure(&mut self, v: &[f64], s: Settings) {
-        let gain = if v[0] <= -96. { 0. } else { db(v[0]) };
-        let balance = v[1] * 0.01;
-        let width = v[2] * 0.01 * (1. - v[3]) * (1. - 2. * v[6]);
-        let l = gain * (1. - balance.max(0.)) * (1. - 2. * v[4]) * 0.5;
-        let r = gain * (1. + balance.min(0.)) * (1. - 2. * v[5]) * 0.5;
-        self.0.set(
-            [
-                l * (1. + width),
-                l * (1. - width),
-                r * (1. - width),
-                r * (1. + width),
-            ],
-            s.glide,
-        );
-    }
-    fn tick(&mut self, [l, r]: Frame) -> Frame {
-        let &[a, b, c, d] = self.0.next();
-        [a * l + b * r, c * l + d * r]
     }
 }
 

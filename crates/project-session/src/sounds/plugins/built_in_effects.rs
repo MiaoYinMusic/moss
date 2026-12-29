@@ -13,7 +13,7 @@ use moss_project_model::{Automated, Device, Slot, SlotId};
 use super::live_instance::Loaded;
 use super::{LoadedPlugin, Reply};
 use crate::SAMPLE_RATE;
-use crate::effects::{effect_of, instrument_of};
+use crate::effects::{effect_of, instrument_of, moving_curve};
 use crate::state::Core;
 
 /// The engine may play by an old plan for this long.
@@ -48,7 +48,10 @@ pub(in crate::sounds) fn load(
         return Err(format!("Update Moss to use “{}”.", device.name()));
     };
     let plugin = Own {
-        latency: processor.latency(),
+        effect: match &controls {
+            Controls::Effect(c) => Some(c.clone()),
+            Controls::Instrument(_) => None,
+        },
     };
     let own = BuiltInEffect {
         parameters,
@@ -75,7 +78,7 @@ impl BuiltInEffect {
     pub fn follow(&mut self, core: &Core, slot: &Slot, now: Instant) {
         let project = core.editor.project();
         let has_curve: BTreeSet<_> = (project.automated(slot.track).into_iter())
-            .filter(|of| project.heard_curve(*of).is_some())
+            .filter(|of| moving_curve(project, *of).is_some())
             .collect();
         for parameter in self.parameters {
             let of = Automated::Knob(slot.id, parameter.id);
@@ -110,8 +113,9 @@ impl BuiltInEffect {
     }
 }
 
+/// Instruments are never late, and some effects are late by one of their knobs.
 struct Own {
-    latency: u32,
+    effect: Option<moss_effects::Controls>,
 }
 
 fn reply<T: 'static>(value: T) -> Reply<T> {
@@ -157,7 +161,7 @@ impl LoadedPlugin for Own {
     }
 
     fn latency(&self) -> u32 {
-        self.latency
+        self.effect.as_ref().map_or(0, |effect| effect.latency())
     }
 
     fn timing(&self) -> Timing {

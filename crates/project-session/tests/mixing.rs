@@ -1026,3 +1026,42 @@ fn one_undo_restores_both_knobs_after_a_drag_or_reset() {
         }
     }
 }
+
+/// The other track has no device, so it shows whether the latency is known from the first
+/// frame on: a bounce cuts it off at its end, and what came before would stay late.
+#[test]
+fn a_bounce_with_lookahead_begins_at_the_same_frame() {
+    let mut rig = Rig::new("Anna");
+    let voice = steady(&mut rig, "Voice");
+    let plain = steady(&mut rig, "Plain");
+    rig.edit(|e| e.set_volume(voice, MIN_VOLUME_DB)).unwrap();
+    let bounce = |rig: &mut Rig| {
+        let path = rig.folder().join("Mix.wav");
+        let _ = std::fs::remove_file(&path);
+        rig.bounce(&path, BounceRange::Ticks(0, BAR), Format::Float32)
+            .unwrap();
+        rig.until("the bounce", |s| s.jobs().is_empty());
+        samples(&path)
+    };
+    let dry = bounce(&mut rig);
+    assert!(peak(&dry) > 0.9 * LEVEL);
+    for effect in [Effect::Compressor, Effect::Gate, Effect::Limiter] {
+        let slot = rig.insert_effect(voice, effect, None).unwrap();
+        let last = effect.parameter(26).unwrap().clamp(f64::MAX);
+        rig.turn_knobs(slot, &[(26, Some(last))]).unwrap();
+        for times in 0..2 {
+            let wet = bounce(&mut rig);
+            assert_eq!(wet.len(), dry.len());
+            assert!(difference(&wet, &dry) < 1e-4, "{effect:?} {times}");
+            rig.bypass_plugin(slot, true).unwrap();
+            assert!(difference(&bounce(&mut rig), &dry) < 1e-4);
+            rig.bypass_plugin(slot, false).unwrap();
+        }
+        rig.remove_plugin(slot).unwrap();
+    }
+    // In front of the other track, it is as late as everything else.
+    let slot = rig.insert_effect(plain, Effect::Compressor, None).unwrap();
+    rig.turn_knobs(slot, &[(26, Some(2.)), (0, Some(0.))])
+        .unwrap();
+    assert!(difference(&bounce(&mut rig), &dry) < 1e-4);
+}

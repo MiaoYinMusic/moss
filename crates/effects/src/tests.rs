@@ -1,5 +1,8 @@
 //! Check effect responses and side chains.
 
+mod dynamics;
+mod gain;
+
 use super::*;
 use moss_audio_engine::{AudioThreadGuard, CheckedAllocator, allocation_violations};
 use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
@@ -89,7 +92,7 @@ fn catalog_and_knob_laws() {
             for k in 0..=256 {
                 let pos = k as f64 / 256.;
                 let x = p.from_unit(pos);
-                assert!(x >= prev);
+                assert!(x >= prev || !p.positions.is_empty());
                 prev = x;
                 let u = p.to_unit(x);
                 assert!((0.0..=1.).contains(&u));
@@ -278,31 +281,6 @@ fn cuts_follow_butterworth_slopes() {
             }
         }
     }
-}
-
-#[test]
-fn compressor_static_curve_and_time_constants() {
-    for level in [-24., -20., -18., -15., -9., 0.] {
-        let (mut p, c) = create(Effect::Compressor, RATE, &[]);
-        let x = db(level) as f32;
-        let y = render(&mut *p, &[x; 9600]).0[9599];
-        let actual = 20. * f64::from(y).log10();
-        let panel = compressor_curve(&|i| c.get(i), level);
-        assert!((actual - panel).abs() < 0.001);
-        if level >= -15. {
-            assert!((actual - (-18. + (level + 18.) * 0.25)).abs() < 0.001);
-        }
-        if level <= -21. {
-            assert!((actual - level).abs() < 0.001);
-        }
-        assert!((f64::from(c.meters().reduction) - (level - actual)).abs() < 0.001);
-    }
-    let (mut p, _) = create(Effect::Compressor, RATE, &[(2, 0.), (4, 50.)]);
-    let step = render(&mut *p, &[1.; 9600]).0;
-    let release = render(&mut *p, &[0.01; 2400]).0;
-    let e = (-1_f64).exp();
-    assert!((20. * f64::from(step[479]).log10() + 13.5 * (1. - e)).abs() < 0.001);
-    assert!((20. * f64::from(release[2399]).log10() + 40. + 13.5 * e).abs() < 0.001);
 }
 
 #[test]
@@ -738,12 +716,18 @@ fn changing_taps_and_level_controls_are_continuous() {
 #[test]
 fn compressor_link_detector_and_side_chain() {
     // A strong left channel ducks the quiet right only when linked.
+    let tone = |gain: f64| -> Vec<f32> {
+        (0..12000)
+            .map(|i| (gain * (TAU * 1000. * i as f64 / RATE).sin()) as f32)
+            .collect()
+    };
+    let ends = |x: &[f32]| x[11000..].iter().fold(0f32, |a, b| a.max(b.abs()));
     for link in [0., 100.] {
         let (mut p, _) = create(Effect::Compressor, RATE, &[(11, link)]);
-        let (mut l, mut r) = ([1.; 9000], [0.01; 9000]);
+        let (mut l, mut r) = (tone(1.), tone(0.01));
         process(&mut *p, &TRANSPORT, &mut l, &mut r);
-        let expected = if link == 0. { 0.01 } else { 0.01 * l[8999] };
-        assert!((r[8999] - expected).abs() < 1e-6);
+        let expected = if link == 0. { 0.01 } else { 0.01 * ends(&l) };
+        assert!((ends(&r) - expected).abs() < 1e-6);
     }
     // A sparse pulse train has much lower RMS than peak level.
     let pulses: Vec<f32> = (0..24000)
@@ -755,10 +739,13 @@ fn compressor_link_detector_and_side_chain() {
         c.meters().reduction
     };
     assert!(amount(0.) > amount(1.) + 6.);
-    let (mut p, c) = create(Effect::Compressor, RATE, &[(12, 150.), (4, 10.)]);
-    assert!((render(&mut *p, &[0.8; 12000]).0[11999] - 0.8).abs() < 1e-5);
+    let (mut p, c) = create(Effect::Compressor, RATE, &[(12, 1000.), (4, 10.)]);
+    let low: Vec<f32> = (0..12000)
+        .map(|i| 0.8 * (TAU * 50. * f64::from(i) / RATE).sin() as f32)
+        .collect();
+    assert_eq!(ends(&render(&mut *p, &low).0), 0.8);
     c.set(12, 0.);
-    assert!(render(&mut *p, &[0.8; 12000]).0[11999] < 0.3);
+    assert!(ends(&render(&mut *p, &low).0) < 0.3);
 }
 
 #[test]
@@ -898,7 +885,8 @@ fn every_knob_can_cross_its_range_in_one_sample() {
             }
             assert!(peak < 1_000_000., "{rate} {effect:?} peak {peak}");
             for p in effect.parameters() {
-                assert_eq!(controls.heard(p.id), p.from_unit(1.));
+                let wanted = if p.fixed { p.default } else { p.from_unit(1.) };
+                assert_eq!(controls.heard(p.id), wanted);
             }
         }
     }
@@ -909,35 +897,46 @@ fn side_chain_listens_filters_and_returns_to_the_internal_detector() {
     for effect in [Effect::Gate, Effect::Compressor] {
         for mode in 0..=2 {
             let (mut p, _) = create(effect, RATE, &[(21, mode.into()), (22, 1500.), (23, 1.)]);
+            // Longer than the filter rings.
+            for _ in 0..4 {
+                p.side_chain(&[0.25; 512], &[-0.5; 512]);
+                render(&mut *p, &[0.; 512]);
+            }
+            let gain = if mode == 1 { 0. } else { 1. };
             p.side_chain(&[0.25; 512], &[-0.5; 512]);
             let (l, r) = render(&mut *p, &[0.; 512]);
-            let gain = if mode == 1 { 0. } else { 1. };
             assert!((l[511] - gain * 0.25).abs() < 1e-6);
             assert!((r[511] + gain * 0.5).abs() < 1e-6);
-            if mode == 2 {
-                assert!(l[0] < 0.25);
-            }
-            let (l, _) = render(&mut *p, &[0.5; 512]);
-            assert!((l[511] - gain * 0.5).abs() < 1e-6);
+            let (l, _) = render(&mut *p, &[0.5; 2048]);
+            assert!((l[2047] - gain * 0.5).abs() < 1e-6);
         }
     }
 }
 
 #[test]
 fn side_chain_gate_hold_hysteresis_and_range() {
-    let (mut p, c) = create(
-        Effect::Gate,
-        RATE,
-        &[(0, -20.), (1, 6.), (2, 0.1), (3, 2.), (4, 1.), (5, 40.)],
-    );
-    let mut key = [0.; 512];
-    key[..60].fill(1.);
-    key[60..140].fill(0.075);
-    p.side_chain(&key, &[0.; 512]);
-    let (l, _) = render(&mut *p, &[1.; 512]);
-    assert!(l[235] > 0.999 && l[236] < 0.99);
-    assert!((l[511] - 0.01).abs() < 0.004);
-    assert!(c.meters().reduction > 35.);
+    // A Hold of 2 ms lasts one period of the lowest notes.
+    for (hold, frames) in [(2., 1200), (50., 2400)] {
+        let (mut p, c) = create(
+            Effect::Gate,
+            RATE,
+            &[(0, -20.), (1, 6.), (2, 0.1), (3, hold), (4, 1.), (5, 40.)],
+        );
+        let mut found = vec![];
+        for block in 0..8 {
+            let mut key = [0.; 512];
+            if block == 0 {
+                key[..60].fill(1.);
+                key[60..140].fill(0.075);
+            }
+            p.side_chain(&key, &[0.; 512]);
+            found.extend(render(&mut *p, &[1.; 512]).0);
+        }
+        let end = 139 + frames;
+        assert!(found[end] > 0.999 && found[end + 1] < 1. && found[end + 24] < 0.8);
+        assert!((found[4095] - 0.01).abs() < 0.004);
+        assert!(c.meters().reduction > 35.);
+    }
 }
 
 #[test]
@@ -959,11 +958,11 @@ fn effect_samples_match_at_every_block_size() {
     for (effect, id, expected) in [
         (Gain, 0, [0xf3a65dbf4e2a63b2u64, 0x32275ebc034ec8fb]),
         (Eq, 402, [0xec8047900b13d2a4u64, 0x458d871cfd8bc428]),
-        (Compressor, 0, [0x8fcfd3c35b6b4356u64, 0x55ade9d0b9873874]),
+        (Compressor, 0, [0x2cc2a341af9da1d4u64, 0xd5fc108861576c6c]),
         (Reverb, 11, [0xef5d837d21b28e18u64, 0xc6444355424c9583]),
         (Delay, 3, [0x48556ccb9fdc8750u64, 0x9285e0bbc56c0d39]),
-        (Limiter, 0, [0x11c646deb5b319aeu64, 0x95f6e71944e724ba]),
-        (Gate, 0, [0x5a0cb63ccbdf3f09u64, 0x2ad80b5bc1aadf22]),
+        (Limiter, 0, [0x0caaef52cfbcd22du64, 0xcb8b5521107f3b63]),
+        (Gate, 0, [0x49dbad2e9cef7b66u64, 0x28f96dfba67ba343]),
     ] {
         for (rate, reference) in [44100., 48000.].into_iter().zip(expected) {
             for block in [1, 64, 512] {

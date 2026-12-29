@@ -71,6 +71,11 @@ const GAIN: &[Parameter] = &[
     switch(4, "Invert Left", false),
     switch(5, "Invert Right", false),
     switch(6, "Swap Channels", false),
+    choice(7, "Channel", &["Stereo", "Left", "Right"], 0.),
+    range(8, "Mid Level", Decibels, -96., -12., 24., 0.),
+    range(9, "Side Level", Decibels, -96., -12., 24., 0.),
+    range(10, "Bass Mono", Hertz, 0., 120., 500., 0.),
+    switch(11, "DC Filter", false),
 ];
 
 const EQ: [Parameter; 33] = {
@@ -137,6 +142,11 @@ const EQ: [Parameter; 33] = {
 const FILTER: Parameter = choice(21, "Filter", &["Off", "Low Cut", "High Cut"], 0.);
 const FREQUENCY: Parameter = range(22, "Frequency", Hertz, 20., 1000., 20000., 100.);
 const LISTEN: Parameter = switch(23, "Listen", false);
+const DETECTOR_LOW_CUT: Parameter = range(12, "Detector Low Cut", Hertz, 0., 100., 1000., 0.);
+const LOOKAHEAD: Parameter = choice(26, "Lookahead", &["Off", "1 ms", "5 ms"], 0.).fixed();
+const DELTA: Parameter = switch(28, "Delta", false);
+
+// The DSP reads these tables by place, so new rows go to their ends.
 
 const GATE: &[Parameter] = &[
     range(0, "Threshold", Decibels, -90., -45., 0., -40.),
@@ -148,6 +158,9 @@ const GATE: &[Parameter] = &[
     FILTER,
     FREQUENCY,
     LISTEN,
+    DETECTOR_LOW_CUT,
+    choice(24, "Mode", &["Gate", "Duck"], 0.),
+    LOOKAHEAD,
 ];
 
 const COMPRESSOR: &[Parameter] = &[
@@ -162,11 +175,15 @@ const COMPRESSOR: &[Parameter] = &[
     percent(8, "Mix", 100.),
     choice(10, "Detector", &["Peak", "RMS"], 0.),
     percent(11, "Stereo Link", 100.),
-    range(12, "Detector Low Cut", Hertz, 0., 100., 1000., 0.),
-    choice(20, "Character", &["Digital", "Opto"], 0.),
+    DETECTOR_LOW_CUT,
+    choice(20, "Character", &["Digital", "Opto", "VCA"], 0.).at(&[0., 1., 1. / 3.]),
     FILTER,
     FREQUENCY,
     LISTEN,
+    range(24, "Range", Decibels, 0., 12., 60., 60.),
+    range(25, "Hold", Milliseconds, 0., 50., 500., 0.),
+    LOOKAHEAD,
+    DELTA,
 ];
 
 const REVERB: &[Parameter] = &[
@@ -213,4 +230,6 @@ const LIMITER: &[Parameter] = &[
     range(1, "Ceiling", Decibels, -24., -6., 0., -1.),
     range(2, "Release", Milliseconds, 5., 100., 3000., 100.),
     switch(3, "Auto Release", true),
+    choice(26, "Lookahead", &["2 ms", "6 ms"], 0.).fixed(),
+    DELTA,
 ];
