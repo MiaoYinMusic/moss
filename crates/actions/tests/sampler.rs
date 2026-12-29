@@ -277,10 +277,10 @@ fn an_agent_says_what_a_loop_does_after_the_key() {
     let zone = zones(&mut band)[0].clone();
     assert_eq!(zone["loop_in_release"], true);
     assert_eq!(zone["back_and_forth"], true);
-    // The file is three seconds long, so there is nothing to fade with at its end.
+    // This loop is the whole file, so there is nothing to fade with.
     refused(
         &mut band,
-        json!({"do":"set_zone","zone":"z1","loop_seconds":[1,3],"crossfade_seconds":0.2}),
+        json!({"do":"set_zone","zone":"z1","loop_seconds":[0,3],"crossfade_seconds":0.2}),
         &["z1", "crossfade_seconds"],
     );
     // One cut is one action.
@@ -339,9 +339,9 @@ fn a_preset_of_the_sampler_is_told_by_what_differs() {
     }
 }
 
-/// As with the zones of an older song, whose fades may have no room.
+/// The other ways to change a zone do not ask how much room its fade has.
 #[test]
-fn an_old_loop_keeps_its_fade_while_something_else_changes() {
+fn a_loop_without_room_keeps_its_fade_while_something_else_changes() {
     let mut band = start();
     let (_, s) = &mut band;
     let (id, zone) = {
@@ -354,12 +354,12 @@ fn an_old_loop_keeps_its_fade_while_something_else_changes() {
         let (id, zone) = project.zones(slot.id).next().unwrap();
         (id, *zone)
     };
-    let old = Zone {
+    let looped = Zone {
         sustain: Some((0, zone.end)),
         crossfade: 4800,
         ..zone
     };
-    s.edit(|e| e.change_zone(id, old)).unwrap();
+    s.edit(|e| e.change_zone(id, looped)).unwrap();
     act(
         &mut band,
         json!([{"do":"set_zone","zone":"z1","gain_db":-2}]),

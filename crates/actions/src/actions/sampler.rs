@@ -377,7 +377,12 @@ impl Act for Set {
             )));
         }
         let is_new = sound.release.is_some() || self.loop_in_release.is_some();
+        // A fade that is there already may have too little room. Then something else can change.
+        let is_asked = self.loop_seconds.is_some()
+            || self.crossfade_seconds.is_some()
+            || self.loop_in_release.is_some();
         if is_new
+            && is_asked
             && let (Some(frames), Some(bounds)) = (length, z.sustain)
             && z.crossfade > room_for_fade(frames, bounds)
         {
