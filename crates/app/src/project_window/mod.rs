@@ -23,6 +23,7 @@ pub mod workspace;
 
 mod cards;
 mod export_dialog;
+mod missing_files;
 pub mod new_stack;
 pub mod new_track;
 mod template_dialog;
@@ -48,8 +49,8 @@ use moss_project_model::{
     Automated, OverlappingAudio, OverlappingMidi, SendId, SlotId, Ticks, TrackId, TrackKind,
 };
 use moss_project_session::{
-    Audition, Changed, KEYBOARD_TRANSPOSE, Meters, Notice, Offer, Session, ShareTarget,
-    SharingStatus,
+    Audition, Changed, KEYBOARD_TRANSPOSE, Meters, MissingFiles, Notice, Offer, Session,
+    ShareTarget, SharingStatus,
 };
 use moss_ui_kit::words;
 
@@ -100,8 +101,6 @@ const DROPOUTS_SHOWN: Duration = Duration::from_secs(10);
 const BANNER_TOP: f32 = BARS_HEIGHT + 84.0;
 /// The state of the window is kept at most this often.
 const SAVE_INTERVAL: Duration = Duration::from_secs(1);
-/// How often a copy that waits for files looks whether they are here.
-const FILES_EVERY: Duration = Duration::from_millis(500);
 
 enum ImportFrom {
     Panel(file_dialogs::Wanted),
@@ -1118,22 +1117,9 @@ impl ProjectWindow {
                     return;
                 }
             };
-            let Ok(question) = this.update_in(cx, Self::ask_about_files) else {
+            let Some(without) = missing_files::wait(&this, cx).await else {
                 return;
             };
-            let answer = match question {
-                Some(answer) => answer.await,
-                None => Some(0),
-            };
-            let as_it_is = match answer {
-                Some(0) => false,
-                Some(1) => true,
-                _ => return,
-            };
-            let is_waiting = |this: &Self, cx: &App| !as_it_is && this.files_on_their_way(cx) > 0;
-            while this.read_with(cx, is_waiting).unwrap_or(false) {
-                cx.background_executor().timer(FILES_EVERY).await;
-            }
             // Edits and uploads can start while we wait for incoming files.
             let Ok(document) = this.read_with(cx, |this, _| this.document.clone()) else {
                 return;
@@ -1144,7 +1130,13 @@ impl ProjectWindow {
                 }
                 application::ask_to_leave(application::Leaving::SaveAs, cx, move |cx| {
                     document.update(cx, |w, cx| {
-                        let save = |s: &mut Session| s.save_as_confirmed(&path, as_it_is);
+                        let save = |s: &mut Session| {
+                            // Another one can have gone missing while the question was open.
+                            let MissingFiles { coming, nobody, .. } = s.missing_files();
+                            let mut missing = coming.union(&nobody);
+                            let as_it_is = missing.all(|file| without.contains(file));
+                            s.save_as_confirmed(&path, as_it_is)
+                        };
                         if !w.is_closed() && w.change(cx, save).is_some() {
                             application::remember(w.session(), cx);
                         }
@@ -1162,27 +1154,6 @@ impl ProjectWindow {
         let document = self.document.clone();
         let dialog = cx.new(|cx| TemplateDialog::new(document, window, cx));
         self.show_bounce(dialog, previous, window, cx);
-    }
-
-    fn files_on_their_way(&self, cx: &App) -> usize {
-        let w = self.document.read(cx);
-        match w.is_closed() {
-            true => 0,
-            false => w.session().files_on_their_way(),
-        }
-    }
-
-    fn ask_about_files(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Task<Option<usize>>> {
-        let files = self.files_on_their_way(cx);
-        let detail = t!(
-            "Without them, their regions stay silent in the copy for good. \
-             Moss can wait, and then save the copy by itself."
-        );
-        (files > 0).then(|| ask_to_wait(files, detail, window, cx))
     }
 
     /// Onto the selected audio track, or else a new one.
