@@ -215,7 +215,7 @@
 9|Time Change||choice ["Glide", "Crossfade"]|1
 10|Dry||range 0 50 100 Percent|100
 11|Wet||range 0 50 100 Percent|25
-12|Character||list 16 ["Digital", "Tape"]|0
+12|Character||list 16 ["Digital", "Tape", "Analog"]|0
 13|Drive||range 0 12 24 Decibels|0
 14|Modulation Rate||range 0.05 0.6 8 Hertz|0.37
 15|Diffusion||range 0 50 100 Percent|0

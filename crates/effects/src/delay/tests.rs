@@ -641,6 +641,7 @@ fn no_knob_of_time_and_space_clicks() {
 
 const DIGITAL: (u16, f64) = (12, 0.);
 const TAPE: (u16, f64) = (12, 1.);
+const ANALOG: (u16, f64) = (12, 2.);
 
 /// The amplitude of a tone in a steady sound.
 fn amplitude(sound: &[f32], hz: f64) -> f64 {
@@ -657,7 +658,7 @@ fn amplitude(sound: &[f32], hz: f64) -> f64 {
 
 #[test]
 fn a_quiet_echo_loses_what_feedback_says_whatever_the_drive() {
-    for character in [DIGITAL, TAPE] {
+    for character in [DIGITAL, TAPE, ANALOG] {
         for (drive, levels) in [(0., &[-60., -40., -26.][..]), (24., &[-60.])] {
             for level in levels {
                 let knobs = [(0, 0.), (2, 250.), (3, 50.), (13, drive), character];
@@ -666,8 +667,10 @@ fn a_quiet_echo_loses_what_feedback_says_whatever_the_drive() {
                 let [heard, _] = Song::new(&knobs).play(&sound);
                 let echo = |n: usize| rms(&heard[n * 12000 + 4000..n * 12000 + 9000]);
                 let lost = decibels(echo(4) / echo(1));
+                // Between two echoes, Analog comes to rest: it never has more.
+                let least = if character == ANALOG { -0.6 } else { -0.1 };
                 assert!(
-                    (lost + 18.06).abs() < 0.1,
+                    (least..0.1).contains(&(lost + 18.06)),
                     "{character:?} {drive} {level}: {lost}"
                 );
             }
@@ -677,7 +680,7 @@ fn a_quiet_echo_loses_what_feedback_says_whatever_the_drive() {
 
 #[test]
 fn the_picture_says_how_dark_an_echo_is() {
-    for character in [DIGITAL, TAPE] {
+    for character in [DIGITAL, TAPE, ANALOG] {
         for cuts in [[80., 12000.], [200., 5000.], [20., 20000.]] {
             let knobs = [(3, 60.), (6, cuts[0]), (7, cuts[1]), character];
             let mut song = Song::new(&knobs);
@@ -704,7 +707,7 @@ fn the_picture_says_how_dark_an_echo_is() {
 /// Also with what keeps the numbers in its filters from getting too small.
 #[test]
 fn every_machine_comes_to_rest() {
-    for character in [DIGITAL, TAPE] {
+    for character in [DIGITAL, TAPE, ANALOG] {
         let knobs = [character, (13, 6.), (0, 0.), (2, 20.)];
         let value = |p: &Parameter| {
             let turned = knobs.iter().find(|(id, _)| *id == p.id);
@@ -797,7 +800,7 @@ fn voice(level: f64, frames: usize) -> Vec<f32> {
 #[test]
 fn an_echo_of_a_voice_keeps_its_level_at_every_drive() {
     let voice = voice(-20., 4 * SECOND);
-    for character in [DIGITAL, TAPE] {
+    for character in [DIGITAL, TAPE, ANALOG] {
         for drive in [0., 6., 12., 18., 24.] {
             let mut song = Song::new(&[(0, 0.), (2, 20.), (3, 0.), (13, drive), character]);
             let heard = &song.play(&voice)[0][960..];
@@ -810,7 +813,7 @@ fn an_echo_of_a_voice_keeps_its_level_at_every_drive() {
 #[test]
 fn a_loop_ends_below_one_hundred_and_stays_below_full_scale_above() {
     let voice = voice(-20., 2 * SECOND);
-    for character in [DIGITAL, TAPE] {
+    for character in [DIGITAL, TAPE, ANALOG] {
         let mut song = Song::new(&[(3, 95.), character]);
         song.play(&voice);
         song.play(&vec![0.; 58 * SECOND]);
@@ -844,7 +847,7 @@ fn a_loop_ends_below_one_hundred_and_stays_below_full_scale_above() {
 #[test]
 fn every_character_is_on_the_beat() {
     for rate in [44100., 48000., 88200., 96000., 192000.] {
-        for (character, drive) in [(DIGITAL, 6.), (TAPE, 0.)] {
+        for (character, drive) in [(DIGITAL, 6.), (TAPE, 0.), (ANALOG, 0.)] {
             let frames = (rate * 0.05) as usize;
             let mut sound: Vec<_> = (0..frames)
                 .map(|i| {
@@ -892,6 +895,10 @@ fn characters_change_without_a_click() {
         ("Drive on", none, &[(13, 12.)], &[1000.]),
         ("Drive off", &[(13, 12.)], &[(13, 0.)], &[1000.]),
         ("Drive in Tape", &[TAPE], &[(13, 12.)], &[1000.]),
+        ("to Analog", none, &[ANALOG], &[]),
+        ("Tape to Analog", &[TAPE], &[ANALOG], &[]),
+        ("Analog to Digital", &[ANALOG], &[DIGITAL], &[]),
+        ("Time in Analog", &[ANALOG], &[(2, 120.)], &[1000., 5000.]),
         ("Feedback to 110", none, &[(3, 110.)], &[1000.]),
     ] {
         assert_no_click(name, before, after, skipped);
@@ -1122,7 +1129,7 @@ fn quiet_noise(frames: usize) -> Vec<f32> {
 
 #[test]
 fn a_hold_keeps_the_same_bits_for_ever() {
-    for character in [DIGITAL, TAPE] {
+    for character in [DIGITAL, TAPE, ANALOG] {
         for ping_pong in [0., 1.] {
             let knobs = [
                 (0, 0.),
@@ -1263,5 +1270,35 @@ fn random_knobs_and_jumps_stay_below_full_scale() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn analog_is_never_louder_than_its_loop() {
+    for hz in [100., 1000., 2500.] {
+        for level in [-60., -40., -30., -20., -12., -6.] {
+            let mut sound = tone(hz, level, 9600);
+            sound.resize(60_000, 0.);
+            let knobs = [(0, 0.), (2, 250.), (3, 90.), ANALOG];
+            let [heard, _] = Song::new(&knobs).play(&sound);
+            let echo = |n: usize| rms(&heard[n * 12000 + 2000..n * 12000 + 11000]);
+            for n in 2..5 {
+                let lost = decibels(echo(n) / echo(n - 1));
+                assert!(lost < -0.9, "{hz} Hz at {level}, echo {n}: {lost:.2}");
+            }
+        }
+    }
+}
+
+#[test]
+fn longer_is_darker() {
+    let mut before = f64::MAX;
+    for ms in [100., 250., 400., 600.] {
+        let mut song = Song::new(&[(0, 0.), (2, ms), (3, 0.), ANALOG]);
+        let sound: Vec<_> = click(SECOND).iter().map(|x| x * 0.001).collect();
+        let heard = &song.play(&sound)[0];
+        let level = response(heard, 5000.) - response(heard, 500.);
+        assert!(level < before - 1., "{ms} ms: {level:.1} dB");
+        before = level;
     }
 }

@@ -207,7 +207,7 @@ const DELAY: &[Parameter] = &[
     choice(9, "Time Change", &["Glide", "Crossfade"], 1.),
     percent(10, "Dry", 100.),
     percent(11, "Wet", 25.),
-    list(12, "Character", &["Digital", "Tape"], 16, 0.),
+    list(12, "Character", &["Digital", "Tape", "Analog"], 16, 0.),
     range(13, "Drive", Decibels, 0., 12., 24., 0.),
     // Until 0.2.13 it always was as the default.
     range(14, "Modulation Rate", Hertz, 0.05, 0.6, 8., 0.37),

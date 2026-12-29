@@ -319,6 +319,9 @@ msgstr "对方中断了连接（错误 {n}）"
 msgid "An invitation opens one song."
 msgstr "一个邀请对应一首歌曲。"
 
+msgid "Analog"
+msgstr "模拟"
+
 msgid "Analysing pitch…"
 msgstr "正在分析音高…"
 

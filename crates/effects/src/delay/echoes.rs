@@ -54,7 +54,7 @@ pub fn delay_echoes(value: &dyn Fn(u16) -> f64, bpm: f64) -> Vec<Echo> {
                 break;
             }
             let rounds = number + 1;
-            let [low_hz, high_hz] = corners(value(6), value(7), character, rounds);
+            let [low_hz, high_hz] = corners(value(6), value(7), character, times, rounds);
             echoes.push(Echo {
                 ms,
                 side,
@@ -72,7 +72,7 @@ pub fn delay_echoes(value: &dyn Fn(u16) -> f64, bpm: f64) -> Vec<Echo> {
 
 /// Where a sound has lost 3 dB after so many rounds. The level of a cut at a frequency is
 /// 1 / √(1 + x⁴), with x as the frequency by its corner.
-fn corners(low: f64, high: f64, character: Character, rounds: usize) -> [f64; 2] {
+fn corners(low: f64, high: f64, character: Character, times: [f64; 2], rounds: usize) -> [f64; 2] {
     // As a power, and after one of them.
     let half = 2_f64.powf(1. / rounds as f64);
     let low = if low > 20. {
@@ -86,7 +86,7 @@ fn corners(low: f64, high: f64, character: Character, rounds: usize) -> [f64; 2]
         } else {
             1.
         };
-        cut * character.darkens(hz)
+        cut * character.darkens(hz, times)
     };
     let (mut below, mut above) = (100_f64, 20000.);
     if falls(above) > half {

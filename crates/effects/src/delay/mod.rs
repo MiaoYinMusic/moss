@@ -16,13 +16,14 @@ mod sway;
 mod tests;
 
 use crate::{Dsp, Frame, Settings, ducker::Ducker};
-use cuts::{Cuts, Filter};
+use cuts::{Cuts, Filter, Keeps};
 use diffusion::Diffusion;
 pub use echoes::{Echo, delay_echoes, delay_times};
 use glide::{CELL, Cell, Glide, Slope};
 use heads::Heads;
 use line::Line;
 use stage::{Character, Stage};
+use std::f64::consts::FRAC_1_SQRT_2;
 use sway::{Movement, Sway};
 
 /// Below this, −300 dB, there is no useful tail left to go around again. Smaller numbers would
@@ -174,7 +175,11 @@ impl Delay {
             sway: Sway::new(rate),
             diffusion: Diffusion::new(rate, glide),
             levels: Glide::new(glide),
-            cuts: Cuts::new(rate, glide),
+            cuts: Cuts::new(
+                rate,
+                glide,
+                [Keeps::Highs, Keeps::Lows].map(|keeps| (keeps, FRAC_1_SQRT_2)),
+            ),
             filters: Default::default(),
             constant: [0.; 2],
             follows: crate::pole(5., rate),
@@ -251,8 +256,8 @@ impl Delay {
         }
         self.levels.set(knobs.levels(self.hold == Hold::On), is_new);
         self.cuts.set(knobs.cuts, is_new);
-        self.stage
-            .set(knobs.character, knobs.drive, knobs.feedback, is_new);
+        self.stage.set(knobs.character, knobs.times, is_new);
+        self.stage.turn(knobs.drive, knobs.feedback, is_new);
         let late = self.stage.frames();
         self.heads.set(times.map(|frames| (frames - late).max(2.)));
         if is_new {

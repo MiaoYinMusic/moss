@@ -9,7 +9,7 @@ use super::{
     SILENCE,
     glide::{Glide, Slope},
 };
-use std::f64::consts::{FRAC_1_SQRT_2, TAU};
+use std::f64::consts::TAU;
 
 /// The factors of the input, now and one and two frames ago, and of the last two outputs.
 pub(super) type Factors = [f64; 5];
@@ -71,11 +71,13 @@ impl Filter {
     }
 }
 
+/// Two filters in a row.
 pub(super) struct Cuts {
     rate: f64,
-    /// Of Low Cut and High Cut in octaves. Halfway between the factors of two filters lies one
-    /// that raises the level by up to 9 dB, so the corners move and each cell gets filters of
-    /// its own.
+    /// What each of them keeps, and its resonance.
+    kinds: [(Keeps, f64); 2],
+    /// In octaves. Halfway between the factors of two filters lies one that raises the level by
+    /// up to 9 dB, so the corners move and each cell gets filters of its own.
     corners: Glide<2>,
     /// At the end of the cell.
     pub now: [Factors; 2],
@@ -84,9 +86,10 @@ pub(super) struct Cuts {
 }
 
 impl Cuts {
-    pub fn new(rate: f64, way: usize) -> Self {
+    pub fn new(rate: f64, way: usize, kinds: [(Keeps, f64); 2]) -> Self {
         Self {
             rate,
+            kinds,
             corners: Glide::new(way),
             now: [[0.; 5]; 2],
             slopes: Default::default(),
@@ -103,9 +106,11 @@ impl Cuts {
     }
 
     fn factors(&self) -> [Factors; 2] {
-        let [low, high] = self.corners.now().map(f64::exp2);
-        [(Keeps::Highs, low), (Keeps::Lows, high)]
-            .map(|(keeps, hz)| matched(keeps, hz, FRAC_1_SQRT_2, self.rate))
+        let corners = self.corners.now().map(f64::exp2);
+        [0, 1].map(|i| {
+            let (keeps, q) = self.kinds[i];
+            matched(keeps, corners[i], q, self.rate)
+        })
     }
 
     pub fn begin_cell(&mut self, frames: usize) {
