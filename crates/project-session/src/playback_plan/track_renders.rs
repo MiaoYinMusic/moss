@@ -496,8 +496,10 @@ impl PrintPlan {
                     ..end + project.tempo().after_frames(end, 0.05 * SAMPLE_RATE).ceil() as Ticks,
             });
         }
-        // It begins in the first bar, wherever it is, so that a copy sounds the same.
-        let first = project.bars().at(passage.start);
+        // It begins in the first bar, wherever it is, so that a copy sounds the same. What goes
+        // with the song stays where it is.
+        let is_there = project.goes_with_the_song(passage);
+        let first = (project.bars()).at(if is_there { 0 } else { passage.start });
         let tempo = project.tempo().from(first.start, passage.end);
         for clip in &mut clips {
             clip.start -= first.start;
@@ -514,7 +516,7 @@ impl PrintPlan {
         let mut bars = Bars::default();
         bars.set(0, Some(first.signature));
         for (start, signature) in project.bars().signatures() {
-            if (passage.start + 1..passage.end).contains(&start) {
+            if (first.start + 1..passage.end).contains(&start) {
                 bars.set(start - first.start, Some(signature));
             }
         }
