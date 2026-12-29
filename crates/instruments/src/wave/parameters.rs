@@ -187,13 +187,17 @@ const DRIVE: [Parameter; 6] = [
     percent(6004, "Tone", 50.),
     percent(6005, "Mix", 100.),
 ];
-const CHORUS: [Parameter; 6] = [
+const CHORUS: [Parameter; 7] = [
     switch(6100, "On", false),
     place(6101, 20.),
     slow(6102),
     percent(6103, "Depth", 40.),
     percent(6104, "Feedback", 0.),
     percent(6105, "Mix", 50.),
+    // There the echoes are half as loud. At a Mix of 100 % the sides of a bass are 17 dB softer
+    // than its middle under 120 Hz, and 11 dB if Depth is at 100 %, too. With 200 Hz these would
+    // be 20 and 13, but a low chord would lose more of its width.
+    range(6106, "Low Cut", Hertz, 20., 240., 2000., 160.),
 ];
 const PHASER: [Parameter; 7] = [
     switch(6200, "On", false),
@@ -265,8 +269,8 @@ const fn put(
 }
 
 /// In the order of their ids.
-pub static KNOBS: [Parameter; 410] = {
-    let mut all = [GLOBAL[0]; 410];
+pub static KNOBS: [Parameter; 411] = {
+    let mut all = [GLOBAL[0]; 411];
     let mut at = put(&mut all, 0, "", &GLOBAL);
     at = put(&mut all, at, "Osc A", &oscillator(4100, true));
     at = put(&mut all, at, "Osc B", &oscillator(4130, false));
@@ -352,7 +356,7 @@ pub const SOURCES: [&str; 17] = [
 
 /// The knobs that a source can move. There is room for 256.
 #[rustfmt::skip]
-pub const TARGETS: [u16; 84] = [
+pub const TARGETS: [u16; 85] = [
     4000, 4003, 4006,
     4102, 4104, 4107, 4109, 4110, 4111, 4114, 4115, // Osc A
     4132, 4134, 4137, 4139, 4140, 4141, 4144, 4145, // Osc B
@@ -370,6 +374,7 @@ pub const TARGETS: [u16; 84] = [
     6502, 6503, 6504, 6505, 6506, 6507,
     6602, 6603, 6604, 6605, 6606, 6607,
     4405, 4505, 4605, 4705, // Where the LFOs begin
+    6106,
 ];
 
 /// The three values of a pair.

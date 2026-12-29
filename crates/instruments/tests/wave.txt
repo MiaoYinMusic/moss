@@ -366,6 +366,7 @@
 6103|Depth|Chorus|range 0 50 100 Percent|40
 6104|Feedback|Chorus|range 0 50 100 Percent|0
 6105|Mix|Chorus|range 0 50 100 Percent|50
+6106|Low Cut|Chorus|range 20 240 2000 Hertz|160
 6200|On|Phaser|switch|0
 6201|Place|Phaser|range 0 50 100 Factor|30
 6202|Rate|Phaser|range 0 0.5 8.5 Hertz|0.5
@@ -493,6 +494,7 @@
 81|4505|LFO 2 Phase
 82|4605|LFO 3 Phase
 83|4705|LFO 4 Phase
+84|6106|Chorus Low Cut
 [Sources, each with its way to the first target]
 0|Env 1
 16384|Env 1 to Level||range -100 0 100 Percent|0

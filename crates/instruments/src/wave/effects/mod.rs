@@ -16,6 +16,7 @@ use chorus::Chorus;
 use drive::Drive;
 use mixer::Borrowed;
 use moss_audio_engine::Transport;
+use moss_sound_kit::{log2, octaves};
 use phaser::Phaser;
 
 /// The first frame of a step.
@@ -46,6 +47,12 @@ trait Effect: Send {
     fn has_pending_echo(&self) -> bool {
         false
     }
+}
+
+/// Where a frequency goes in a step, on its way to where its knob is. It glides as the
+/// [`GLIDING`] knobs do, but in octaves. A jump would be loud.
+fn closer(hz: f64, knob: f64) -> f64 {
+    hz * octaves(0.125 * log2(knob / hz))
 }
 
 const COUNT: usize = 7;

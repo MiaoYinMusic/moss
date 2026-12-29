@@ -636,6 +636,15 @@ fn loud_feedback_stays_in_bounds() {
 /// Alike on both sides, and with nothing in it that beats.
 const MONO: [(u16, f64); 3] = [(4000, 0.), (4102, 200. / 3.), (4113, 0.)];
 
+fn middle_and_difference([left, right]: &Sound) -> Sound {
+    [1., -1.].map(|sign| {
+        let sides = left.iter().zip(right);
+        sides
+            .map(|(left, right)| 0.5 * (left + sign * right))
+            .collect()
+    })
+}
+
 #[test]
 fn chorus_is_wide_and_mono_safe() {
     let dry = play(&MONO, 10 * RATE, &chord(10 * RATE));
@@ -643,13 +652,7 @@ fn chorus_is_wide_and_mono_safe() {
     for (depth, feedback) in [(40., 0.), (100., 0.), (40., 100.), (100., 100.)] {
         let own = [(CHORUS, 1.), (6103, depth), (6104, feedback)];
         let sound = play(&[&MONO[..], &own].concat(), 10 * RATE, &chord(10 * RATE));
-        let both = |sign: f32| -> Vec<f32> {
-            let sides = sound[0].iter().zip(&sound[1]);
-            sides
-                .map(|(left, right)| 0.5 * (left + sign * right))
-                .collect()
-        };
-        let [middle, difference] = [both(1.), both(-1.)];
+        let [middle, difference] = middle_and_difference(&sound);
         let wide = decibels(rms(&difference) / rms(&middle));
         // A tenth of a second at a time.
         let parts = middle.chunks(RATE / 10).zip(dry[0].chunks(RATE / 10));
@@ -658,6 +661,29 @@ fn chorus_is_wide_and_mono_safe() {
         let name = format!("{depth} % {feedback} %");
         assert!(lost > -6., "{name}: {lost:.1} dB");
         assert!(wide > -10., "{name}: {wide:.1} dB");
+    }
+}
+
+/// What differs between the sides down there gets lost in many rooms. So a bass stays in the
+/// middle on all its keys, and about as loud as it is.
+#[test]
+fn chorus_leaves_the_lows_in_the_middle() {
+    // A sine on each key, up to 117 Hz.
+    let heard = |key, knobs: Knobs| {
+        let sound = play(&[&TONE[..], knobs].concat(), 4 * RATE, &[on(0, key)]);
+        middle_and_difference(&sound).map(|part| rms(&part))
+    };
+    for (depth, softer) in [(40., 13.), (100., 7.)] {
+        let strong = [(CHORUS, 1.), (6103, depth), (6105, 100.)];
+        for key in 28..=46 {
+            let [[dry, _], [middle, difference]] = [heard(key, &[]), heard(key, &strong)];
+            let [wide, louder] = [decibels(difference / middle), decibels(middle / dry)];
+            let name = format!("{depth} %, key {key}");
+            assert!(wide < -softer, "{name}: {wide:.1} dB");
+            assert!(louder.abs() < 4., "{name}: {louder:.1} dB");
+        }
+        let [middle, difference] = heard(72, &strong);
+        assert!(decibels(difference / middle) > -6., "{depth} %");
     }
 }
 
