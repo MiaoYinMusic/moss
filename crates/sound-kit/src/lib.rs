@@ -24,7 +24,12 @@ pub struct Parameter {
     pub kind: Kind,
     /// Plain units, like all values outside this crate except knob positions.
     pub default: f64,
+    /// How many items of a choice the curves in songs knew first, see [`Parameter::grown`].
+    pub first_items: usize,
 }
+
+/// Room for this many items between the first and the second position of a grown choice.
+const LATER_ITEMS: f64 = 1024.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
@@ -77,6 +82,7 @@ pub const fn range(
             unit,
         },
         default,
+        first_items: 0,
     }
 }
 pub const fn switch(id: u16, name: &'static str, on: bool) -> Parameter {
@@ -86,6 +92,7 @@ pub const fn switch(id: u16, name: &'static str, on: bool) -> Parameter {
         group: "",
         kind: Kind::Switch,
         default: if on { 1. } else { 0. },
+        first_items: 0,
     }
 }
 pub const fn choice(
@@ -107,6 +114,7 @@ pub const fn choice(
         group: "",
         kind: Kind::Choice(options),
         default,
+        first_items: options.len(),
     }
 }
 pub const fn percent(id: u16, name: &'static str, default: f64) -> Parameter {
@@ -122,6 +130,19 @@ fn choice_label(text: &str) -> String {
 }
 
 impl Parameter {
+    /// A choice that began with `first` items and has got more at its end. A curve holds the
+    /// position from 0 to 1, so the first items keep theirs. The later ones sit right beside 0
+    /// and count only where a curve hits them, so a line from one of the old positions to
+    /// another plays as it did. A Moss without these items takes such a position for the first.
+    pub const fn grown(mut self, first: usize) -> Self {
+        let Kind::Choice(items) = self.kind else {
+            panic!("only a choice can grow");
+        };
+        assert!(first >= 2 && first < items.len() && items.len() - first < 100);
+        self.first_items = first;
+        self
+    }
+
     /// The last setting for this ID wins.
     fn initial(&self, values: &[(u16, f64)]) -> f64 {
         values
@@ -160,7 +181,10 @@ impl Parameter {
                     ((fraction * (ratio * ratio - 1.)).ln_1p() / (2. * ratio.ln())).clamp(0., 1.)
                 }
             }
-            Kind::Choice(items) => v / (items.len() - 1) as f64,
+            Kind::Choice(_) if v >= self.first_items as f64 => {
+                (v - self.first_items as f64 + 1.) / LATER_ITEMS
+            }
+            Kind::Choice(_) => v / (self.first_items - 1) as f64,
             Kind::Switch => v,
         }
     }
@@ -189,7 +213,16 @@ impl Parameter {
                 };
                 min + (max - min) * fraction
             }
-            Kind::Choice(items) => t * (items.len() - 1) as f64,
+            Kind::Choice(items) => {
+                let later = (t * LATER_ITEMS).round();
+                let is_hit = (t - later / LATER_ITEMS).abs() < 1e-6;
+                if is_hit && later >= 1. && later <= (items.len() - self.first_items) as f64 {
+                    self.first_items as f64 - 1. + later
+                } else {
+                    // The first items only, also between two of them.
+                    (t * (self.first_items - 1) as f64).round()
+                }
+            }
             Kind::Switch => t,
         })
     }

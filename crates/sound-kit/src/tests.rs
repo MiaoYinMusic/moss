@@ -42,6 +42,33 @@ fn text_accepts_units_spacing_and_choice_labels() {
 }
 
 #[test]
+fn a_grown_choice_keeps_old_positions() {
+    const OLD: Parameter = choice(0, "Type", &["Room", "Hall", "Plate"], 1.);
+    const NEW: Parameter =
+        choice(0, "Type", &["Room", "Hall", "Plate", "Bloom", "Foil"], 1.).grown(3);
+    for item in 0..3 {
+        assert_eq!(NEW.to_unit(item.into()), OLD.to_unit(item.into()));
+    }
+    for item in 0..5 {
+        let position = NEW.to_unit(item.into());
+        assert_eq!(NEW.from_unit(position), f64::from(item));
+        // The engine sends it as an `f32`.
+        assert_eq!(NEW.from_unit(f64::from(position as f32)), f64::from(item));
+        // What an older version hears in place of a new item.
+        if item >= 3 {
+            assert_eq!(OLD.from_unit(position), 0.);
+        }
+    }
+    // A line between two of the first items meets no new one, but for the moment it hits it.
+    for i in 0..=4096 {
+        let position = (f64::from(i) + 0.5) / 4097.;
+        assert_eq!(NEW.from_unit(position), OLD.from_unit(position));
+    }
+    assert_eq!(NEW.parse("foil"), Some(4.));
+    assert_eq!(NEW.clamp(9.), 4.);
+}
+
+#[test]
 fn the_last_matching_value_is_clamped() {
     assert_eq!(LEVEL.initial(&[(1, 75.)]), 25.);
     assert_eq!(LEVEL.initial(&[(2, 50.), (2, 123.), (1, 90.)]), 100.);

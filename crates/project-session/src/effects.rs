@@ -361,6 +361,7 @@ pub fn midi_parameters(fx: crate::MidiEffect) -> &'static [moss_effects::Paramet
                         group: "",
                         kind,
                         default: k.default.into(),
+                        first_items: k.choices.len(),
                     }
                 })
                 .collect()

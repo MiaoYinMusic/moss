@@ -1,6 +1,7 @@
 //! What is heard when: the notes and the audio of a track, with regions, loops
 //! and overlaps worked out.
 
+mod algorithms;
 pub(super) mod freeze_key;
 pub(crate) mod heard;
 pub(super) mod instrument_renders;
