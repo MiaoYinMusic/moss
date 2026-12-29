@@ -293,13 +293,9 @@ impl Bouncing {
         &mut self.snapshot.late
     }
 
-    pub fn reserved(&self, path: &Path) -> bool {
-        let key = file_key(path);
-        self.request
-            .pieces
-            .iter()
-            .filter_map(|p| p.path.as_deref())
-            .any(|p| file_key(p) == key)
+    pub fn reserved(&self) -> impl Iterator<Item = PathBuf> {
+        let paths = self.request.pieces.iter();
+        paths.filter_map(|piece| piece.path.as_deref().map(file_key))
     }
 
     pub fn job(&self) -> Job {

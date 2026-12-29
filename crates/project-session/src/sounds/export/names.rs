@@ -1,6 +1,6 @@
 //! How the files of an export are called.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::str::FromStr;
 
@@ -99,27 +99,50 @@ impl Session {
         let strips = self.project().track_order();
         // As many digits as the highest number has, so that the files sort like the tracks.
         let digits = strips.len().to_string().len().max(2);
-        let extension = format.extension();
-        let mut used = BTreeSet::new();
-        for piece in pieces {
+        let base_of = |piece: &Piece| {
             let place = strips.iter().position(|strip| piece.tracks[0] == strip.id);
             let place = place.map_or(0, |place| place + 1);
-            let base = safe_name(&template.fill(&piece.name, &format!("{place:0digits$}")));
-            for number in 1.. {
-                let name = if number == 1 {
-                    format!("{base}.{extension}")
-                } else {
-                    format!("{base} {number}.{extension}")
-                };
-                let path = folder.unwrap_or(Path::new("")).join(&name);
-                let is_taken = || path.symlink_metadata().is_ok() || self.sounds.reserved(&path);
-                if used.insert(file_key(&path)) && !(folder.is_some() && is_taken()) {
-                    piece.path = Some(path);
-                    break;
-                }
-            }
+            safe_name(&template.fill(&piece.name, &format!("{place:0digits$}")))
+        };
+        let bases: Vec<_> = pieces.iter().map(base_of).collect();
+        let mut used = match folder {
+            Some(_) => self.sounds.reserved(),
+            None => BTreeSet::new(),
+        };
+        let parent = folder.unwrap_or(Path::new(""));
+        let names = free_names(&bases, format.extension(), |name| {
+            let path = parent.join(name);
+            used.insert(file_key(&path)) && (folder.is_none() || path.symlink_metadata().is_err())
+        });
+        for (piece, name) in pieces.iter_mut().zip(names) {
+            piece.path = Some(parent.join(name));
         }
     }
+}
+
+/// Gives a number to what is called like one before. `take` says whether a name was free, and
+/// from then on it is not.
+fn free_names(
+    bases: &[String],
+    extension: &str,
+    mut take: impl FnMut(&str) -> bool,
+) -> Vec<String> {
+    // The next number of each. All the lower ones are taken, and there can be thousands.
+    let mut next = BTreeMap::new();
+    let name_of = |base| {
+        let next = next.entry(base).or_insert(1);
+        loop {
+            let name = match *next {
+                1 => format!("{base}.{extension}"),
+                number => format!("{base} {number}.{extension}"),
+            };
+            *next += 1;
+            if take(&name) {
+                return name;
+            }
+        }
+    };
+    bases.iter().map(name_of).collect()
 }
 
 pub(super) fn check_folder(folder: &Path) -> Result<(), SessionError> {
@@ -146,6 +169,24 @@ fn safe_name(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn many_equal_names_are_found_without_trying_all_again() {
+        let mut tries = 0;
+        let mut used = BTreeSet::from(["Voice 3.wav".to_owned()]);
+        let bases = [vec!["Voice".to_owned(); 500], vec!["Voice 2".to_owned(); 2]].concat();
+        let names = free_names(&bases, "wav", |name| {
+            tries += 1;
+            used.insert(name.to_owned())
+        });
+        assert_eq!(names[..3], ["Voice.wav", "Voice 2.wav", "Voice 4.wav"]);
+        assert_eq!(
+            names[499..],
+            ["Voice 501.wav", "Voice 2 2.wav", "Voice 2 3.wav"]
+        );
+        // One for each name, and one more for each that was taken.
+        assert_eq!(tries, 502 + 2);
+    }
 
     #[test]
     fn a_template_has_only_the_parts_that_moss_knows() {
