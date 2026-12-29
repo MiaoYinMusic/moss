@@ -986,8 +986,9 @@ fn space_in_a_drawn_text_box_only_types(plugins: &Plugins) {
     wait_for(rig.process.open_editor(), LONG).unwrap().unwrap();
     let keys = rig.process.take_keys();
     let keys: Vec<_> = keys.iter().map(|k| k.characters.as_str()).collect();
-    // The last one was pressed without a caret, so it starts and stops the song.
-    assert_eq!(keys, ["r", " "]);
+    // In a view as JUCE has it now, and then in one as in its older versions. After R,
+    // Space was pressed without a caret, so it starts and stops the song.
+    assert_eq!(keys, ["r", " ", "r", " "]);
 }
 
 fn a_dying_plugin_falls_silent(plugins: &Plugins) {

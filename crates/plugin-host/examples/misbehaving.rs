@@ -12,6 +12,7 @@ use std::cell::Cell;
 use std::ffi::{CStr, c_char, c_void};
 use std::fs::OpenOptions;
 use std::io::Write;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, AtomicPtr, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
@@ -26,7 +27,7 @@ use objc2_app_kit::{
 use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
 use objc2_foundation::{
     NSArray, NSAttributedString, NSNotFound, NSObjectProtocol, NSPoint, NSRange, NSRangePointer,
-    NSRect, NSString,
+    NSRect, NSSize, NSString,
 };
 use vst3::Steinberg::Vst::BusDirections_::kInput;
 use vst3::Steinberg::Vst::BusInfo_::BusFlags_::kDefaultActive;
@@ -751,11 +752,12 @@ fn try_keys(window: &NSWindow, parent: &NSView) -> bool {
 }
 
 define_class!(
-    /// Draws its own text and has the caret in it, or shows none and swallows the keys.
+    /// Draws its own text and has the caret in it, or shows none and swallows the keys. It
+    /// answers as JUCE does since 7.0.5.
     // SAFETY: NSView is subclassable. Everything stays on the main thread.
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
-    #[ivars = TextBox]
+    #[ivars = Rc<TextBox>]
     #[name = "MisbehavingTextBox"]
     struct TextView;
 
@@ -770,8 +772,7 @@ define_class!(
 
         #[unsafe(method(keyDown:))]
         fn key_down(&self, _event: &NSEvent) {
-            let typed = &self.ivars().typed;
-            typed.set(typed.get() + u32::from(self.ivars().has_caret.get()));
+            self.ivars().key_down();
         }
     }
 
@@ -833,21 +834,72 @@ define_class!(
     }
 );
 
+define_class!(
+    /// The same as JUCE has answered up to 7.0.2: only selected text has a range there, and
+    /// it knows just the older NSTextInput. While somebody types, the box has a place.
+    // SAFETY: NSView is subclassable. Everything stays on the main thread.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = Rc<TextBox>]
+    #[name = "MisbehavingOlderTextBox"]
+    struct OlderTextView;
+
+    impl OlderTextView {
+        #[unsafe(method(acceptsFirstResponder))]
+        fn accepts_first_responder(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, _event: &NSEvent) {
+            self.ivars().key_down();
+        }
+
+        #[unsafe(method(selectedRange))]
+        fn selected_range(&self) -> NSRange {
+            NSRange::new(NSNotFound as usize, 0)
+        }
+
+        #[unsafe(method(firstRectForCharacterRange:))]
+        fn first_rect(&self, _range: NSRange) -> NSRect {
+            match self.ivars().has_caret.get() {
+                true => NSRect::new(NSPoint::new(20.0, 20.0), NSSize::new(100.0, 20.0)),
+                false => NSRect::ZERO,
+            }
+        }
+    }
+);
+
 #[derive(Default)]
 struct TextBox {
     has_caret: Cell<bool>,
     typed: Cell<u32>,
 }
 
+impl TextBox {
+    fn key_down(&self) {
+        let typed = u32::from(self.has_caret.get());
+        self.typed.set(self.typed.get() + typed);
+    }
+}
+
+fn try_text_boxes(window: &NSWindow, parent: &NSView) -> bool {
+    let (mtm, frame) = (parent.mtm(), parent.bounds());
+    let [new, older] = [(); 2].map(|()| Rc::new(TextBox::default()));
+    let view = TextView::alloc(mtm).set_ivars(new.clone());
+    // SAFETY: this is the initializer of NSView.
+    let view: Retained<TextView> = unsafe { msg_send![super(view), initWithFrame: frame] };
+    let old_view = OlderTextView::alloc(mtm).set_ivars(older.clone());
+    // SAFETY: as above.
+    let old_view: Retained<OlderTextView> =
+        unsafe { msg_send![super(old_view), initWithFrame: frame] };
+    type_text(window, parent, &view, &new) && type_text(window, parent, &old_view, &older)
+}
+
 /// Types Space into a text box, then R into the window, and then presses Space in the
 /// same view without a caret. So the order says which Space Moss has heard.
-fn type_text(window: &NSWindow, parent: &NSView) -> bool {
-    let mtm = parent.mtm();
-    let view = TextView::alloc(mtm).set_ivars(TextBox::default());
-    // SAFETY: this is the initializer of NSView.
-    let view: Retained<TextView> =
-        unsafe { msg_send![super(view), initWithFrame: parent.bounds()] };
-    parent.addSubview(&view);
+fn type_text(window: &NSWindow, parent: &NSView, view: &NSView, text: &TextBox) -> bool {
+    parent.addSubview(view);
     let plain = NSEventModifierFlags::empty();
     let (Some(space), Some(letter)) = (
         key_down(window, 49, " ", plain),
@@ -855,14 +907,14 @@ fn type_text(window: &NSWindow, parent: &NSView) -> bool {
     ) else {
         return false;
     };
-    view.ivars().has_caret.set(true);
-    if !window.makeFirstResponder(Some(&view)) {
+    text.has_caret.set(true);
+    if !window.makeFirstResponder(Some(view)) {
         return false;
     }
     window.sendEvent(&space);
-    let is_typed = view.ivars().typed.get() == 1;
+    let is_typed = text.typed.get() == 1;
     window.keyDown(&letter);
-    view.ivars().has_caret.set(false);
+    text.has_caret.set(false);
     window.sendEvent(&space);
     window.makeFirstResponder(None);
     view.removeFromSuperview();
@@ -887,7 +939,7 @@ impl IPlugViewTrait for View {
         if let Some(window) = parent.window()
             && (window.isVisible()
                 || !match self.0 == DRAWS_TEXT {
-                    true => type_text(&window, parent),
+                    true => try_text_boxes(&window, parent),
                     false => try_keys(&window, parent),
                 })
         {
