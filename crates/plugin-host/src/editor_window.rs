@@ -8,9 +8,12 @@ use objc2::runtime::ProtocolObject;
 use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSApplication, NSAutoresizingMaskOptions, NSBackingStoreType, NSEvent, NSEventModifierFlags,
-    NSEventType, NSText, NSTextField, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSEventType, NSResponder, NSText, NSTextField, NSTextInputClient, NSView, NSWindow,
+    NSWindowDelegate, NSWindowStyleMask,
 };
-use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{
+    NSNotFound, NSObject, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString,
+};
 
 use crate::process::{KeyPress, KeyQueue};
 
@@ -63,6 +66,7 @@ define_class!(
                 && !event.isARepeat() // isARepeat raises for other event types
                 && !self.firstResponder().is_some_and(|responder| {
                     responder.isKindOfClass(NSText::class()) || responder.isKindOfClass(NSTextField::class())
+                        || has_caret(&responder)
                 });
             // SAFETY: forwards the original event to NSWindow exactly once.
             unsafe { let _: () = msg_send![super(self), sendEvent: event]; }
@@ -86,6 +90,25 @@ impl PluginWindow {
             self.ivars().queue.push(&key);
         }
     }
+}
+
+/// Whether somebody types into a text box that the view draws itself.
+fn has_caret(responder: &NSResponder) -> bool {
+    let is_new = <dyn NSTextInputClient as objc2::ProtocolType>::protocol()
+        .is_some_and(|protocol| responder.conformsToProtocol(protocol));
+    if is_new {
+        // SAFETY: it conforms to the protocol that has this method.
+        let range: NSRange = unsafe { msg_send![responder, selectedRange] };
+        return range.location != NSNotFound as usize;
+    }
+    // JUCE up to 7.0.2 adopts the older NSTextInput, and gives a range only for selected text.
+    if !responder.respondsToSelector(objc2::sel!(firstRectForCharacterRange:)) {
+        return false;
+    }
+    let none = NSRange::new(0, 0);
+    // SAFETY: only NSTextInput has a method of this name.
+    let place: NSRect = unsafe { msg_send![responder, firstRectForCharacterRange: none] };
+    place != NSRect::ZERO
 }
 
 fn key_press(event: &NSEvent) -> KeyPress {

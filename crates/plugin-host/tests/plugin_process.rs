@@ -100,7 +100,7 @@ fn main() -> ExitCode {
             settings_wait_until_sounds_are_loaded,
         ),
     ];
-    let tests: [Test; 30] = [
+    let tests: [Test; 31] = [
         ("in-process AU registration", audio_units::fixture),
         ("Apple Audio Units", audio_units::apple),
         ("plug-ins speak English", audio_units::plugins_speak_english),
@@ -135,6 +135,10 @@ fn main() -> ExitCode {
         ("sound and state go through", sound_and_state_go_through),
         ("the editor opens and closes", the_editor_opens_and_closes),
         (
+            "Space in a drawn text box only types",
+            space_in_a_drawn_text_box_only_types,
+        ),
+        (
             "a dying plugin only falls silent",
             a_dying_plugin_falls_silent,
         ),
@@ -167,24 +171,6 @@ fn main() -> ExitCode {
         println!("test {name} ... {}", if passed { "ok" } else { "FAILED" });
         all_passed &= passed;
     };
-    // Each of them fails until its repair, and then moves up to the others. As with
-    // `#[ignore]` in other files, only `--test plugin_process -- --ignored` runs them.
-    let until_the_repair: [Test; 1] = [(
-        "Space in a drawn text box only types",
-        space_in_a_drawn_text_box_only_types,
-    )];
-    if env::args().any(|argument| argument == "--ignored") {
-        for (name, test) in until_the_repair {
-            report(
-                name,
-                catch_unwind(AssertUnwindSafe(|| test(&plugins))).is_ok(),
-            );
-        }
-        return match all_passed {
-            true => ExitCode::SUCCESS,
-            false => ExitCode::FAILURE,
-        };
-    }
     for (name, test) in first {
         report(
             name,
