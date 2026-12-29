@@ -1473,7 +1473,7 @@ mod linux {
     use std::path::Path;
 
     use moss_plugin_host::{PluginError, PluginLibrary, default_plugin_dirs};
-    use moss_project_model::NewRecording;
+    use moss_project_model::{NewRecording, NewTake, NewTakes};
 
     use super::*;
     use crate::support::TempFolder;
@@ -1573,6 +1573,35 @@ mod linux {
         let why = format!("Not in it: “Take”. {}", cannot_read());
         assert!(remarks.contains(&why), "{remarks}");
         assert!(!remarks.contains("missing"), "{remarks}");
+    }
+
+    #[test]
+    fn a_take_that_cannot_be_read_here_is_not_called_damaged() {
+        let mut rig = Rig::new("Anna");
+        let file = store(&rig, 0.25).file;
+        let track = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+        let track = track.unwrap();
+        let takes = [0., 24_000.].map(|frame| NewTake {
+            start: 0,
+            end: BAR / 4,
+            frame,
+        });
+        let takes = NewTakes {
+            file,
+            frames: 48_000,
+            bpm: rig.project().bpm(),
+            takes: takes.into(),
+        };
+        rig.edit(|e| e.record_takes(track, &takes, "Take")).unwrap();
+        rig.until("Moss has tried to read it", |s| {
+            matches!(s.file_state(file), FileState::Unsupported(_))
+        });
+        let clip = rig.project().clips_on(track).next().unwrap();
+        let take = rig.project().takes_of(clip).unwrap().takes[0].id;
+        let clip = clip.id;
+        let why = rig.audition_take(clip, take, None, true).unwrap_err();
+        let silent = format!("is silent. {}", cannot_read());
+        assert!(why.to_string().ends_with(&silent), "{why}");
     }
 
     #[test]
