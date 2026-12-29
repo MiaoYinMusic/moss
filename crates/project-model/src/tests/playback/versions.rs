@@ -159,6 +159,128 @@ fn nothing_is_cut_where_notes_go_on_or_end() {
     assert_eq!(wanted(&e), [source_part, None]);
 }
 
+/// The end of the source is the end of its last bar with notes. A region whose right edge is dragged
+/// further plays on until there, and with it all that somebody has drawn behind the notes.
+#[test]
+#[ignore = "fails until the repair"]
+fn what_sounds_behind_the_notes_gets_a_file_of_its_own() {
+    use crate::ControlKind::{Controller, PitchBend};
+    const END: Ticks = 4 * BAR;
+    let draw = |e: &mut Editor, clip, kind, range, steps: &[(Ticks, f64)]| {
+        let source = e.project().clip(clip).unwrap().source;
+        let steps = steps
+            .iter()
+            .map(|&(t, value)| (t, value, Default::default()));
+        let steps: Vec<_> = steps.collect();
+        e.draw_controls(source, kind, range, &steps).unwrap();
+    };
+    let pedal = |e: &mut Editor, clip| draw(e, clip, Controller(64), 0..BAR, &[(0, 1.0)]);
+    let drag = |e: &mut Editor, clip| {
+        e.trim_right(&[(clip, END)]).unwrap();
+    };
+    let nothing = |_: &mut Editor, _: ClipId| ();
+    type Act<'a> = &'a dyn Fn(&mut Editor, ClipId);
+    // What Anna does before the first file is made, what she does after it, and whether more than
+    // the notes is heard then.
+    let cases: [(&str, Act, Act, bool); 7] = [
+        ("the pedal over the bar, then the edge", &pedal, &drag, true),
+        (
+            "the pedal over all four bars",
+            &drag,
+            &|e, clip| draw(e, clip, Controller(64), 0..END, &[(0, 1.0)]),
+            true,
+        ),
+        (
+            "a bend in the third bar",
+            &drag,
+            &|e, clip| draw(e, clip, PitchBend, 2 * BAR..3 * BAR, &[(2 * BAR, 0.5)]),
+            true,
+        ),
+        (
+            "expression in the third bar",
+            &drag,
+            &|e, clip| draw(e, clip, Controller(11), 2 * BAR..3 * BAR, &[(2 * BAR, 0.5)]),
+            true,
+        ),
+        (
+            "a knob of the plug-in in the third bar",
+            &drag,
+            &|e, clip| {
+                let source = e.project().clip(clip).unwrap().source;
+                let line = [super::knob(0, 0.0), super::knob(2 * BAR, 0.5)];
+                e.add_controls(source, &line).unwrap();
+            },
+            true,
+        ),
+        (
+            "a pedal that goes up with the last note",
+            &|e, clip| {
+                draw(
+                    e,
+                    clip,
+                    Controller(64),
+                    0..BAR,
+                    &[(0, 1.0), (3 * BEAT, 0.0)],
+                )
+            },
+            &drag,
+            false,
+        ),
+        ("nothing but notes", &nothing, &drag, false),
+    ];
+    let mut wrong = Vec::new();
+    for (name, before, after, is_more) in cases {
+        let mut e = editor(0);
+        let track = e.synth_track("Piano");
+        let clip = e.chords(track, 0, BAR);
+        before(&mut e, clip);
+        render(&mut e, 1);
+        after(&mut e, clip);
+        let (jobs, first) = (wanted(&e), heard(&e, clip));
+        // Then everybody has all the files that Anna's Moss makes.
+        render(&mut e, 2);
+        let (version, fit) = (e.project().version_for(e.project().clip(clip).unwrap())).unwrap();
+        let found = (jobs.contains(&Some((0, END))), first, (version.length, fit));
+        let expected = match is_more {
+            true => (true, Some((1, Fit::Outdated)), (END, Fit::Exact)),
+            false => (false, Some((1, Fit::Exact)), (BAR, Fit::Exact)),
+        };
+        if found != expected {
+            let controls = e.project().performance(track).controls;
+            let live: Vec<_> = controls.iter().map(|c| (c.tick, c.amount)).collect();
+            wrong.push(format!("{name}: {found:?}, but Anna hears {live:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The notes ring on through it, so their file has to be another one.
+#[test]
+#[ignore = "fails until the repair"]
+fn a_change_of_tempo_behind_the_notes_counts_while_the_pedal_is_down() {
+    for (is_down, expected) in [(false, vec![]), (true, vec![Some((0, 4 * BAR))])] {
+        let mut e = editor(0);
+        let track = e.synth_track("Piano");
+        let clip = e.chords(track, 0, BAR);
+        if is_down {
+            let source = e.project().clip(clip).unwrap().source;
+            let pedal = crate::NewControl::new(0, crate::ControlKind::Controller(64), 1.0);
+            e.add_controls(source, &[pedal]).unwrap();
+        }
+        e.trim_right(&[(clip, 4 * BAR)]).unwrap();
+        render(&mut e, 1);
+        assert_eq!(heard(&e, clip), Some((1, Fit::Exact)));
+        assert!(wanted(&e).is_empty());
+        let bpm = e.project().bpm().get();
+        e.add_points(
+            crate::Automated::Tempo,
+            &[(0, bpm), (2 * BAR, bpm), (2 * BAR + 1, bpm / 2.0)],
+        )
+        .unwrap();
+        assert_eq!(wanted(&e), expected, "{is_down}");
+    }
+}
+
 /// Effects hear a region with the same notes, files and end as the ears do.
 #[test]
 fn what_goes_through_effects_is_cut_in_the_same_way() {
