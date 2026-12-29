@@ -7172,6 +7172,9 @@ msgstr "你监听的输入不经过{items}。只有录好的片段才能使用�
 msgid "You moved {thing} into {stack}"
 msgstr "你后来将 {thing} 移到了 {stack:thing} 中"
 
+msgid "You play on alone. You join at the next start."
+msgstr "你在单独继续播放。下次播放时你会加入。"
+
 msgid "You played for so long that only the newest part was captured."
 msgstr "你弹奏得太久，只采集到了最近的部分。"
 

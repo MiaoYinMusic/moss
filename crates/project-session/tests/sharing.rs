@@ -2080,7 +2080,8 @@ fn the_end_of_a_recording_starts_nobody() {
         pass_time([&mut a, &mut b]);
         pass_time([&mut a, &mut b]);
         assert!(!a.transport().recording && a.transport().playing);
-        assert!(a.follow_state().is_following);
+        assert_eq!(is_in(&a), ben == Ben::Plays, "{ben:?}");
+        assert_eq!(a.follow_state().comes_back, ben != Ben::Plays, "{ben:?}");
         assert_eq!(b.transport().playing, ben == Ben::Plays, "{ben:?}");
         if ben == Ben::Plays {
             play_together(&mut a, &mut b, BAR, 10 * BAR);
@@ -2111,6 +2112,145 @@ fn after_a_recording_alone_in_the_room_the_next_one_joins() {
     assert!(a.transport().playing && !b.transport().playing);
     b.follow(true);
     play_together(&mut a, &mut b, 4 * BAR, 8 * BAR);
+}
+
+/// Both are in the room and can record. Anna presses R twice at the beginning and plays on, while
+/// Ben stands still. If they `have_played`, the last command of the room still says play from bar
+/// 41, though nobody does.
+fn anna_plays_on_alone(have_played: bool) -> (Rig, Rig) {
+    let (mut a, mut b) = together();
+    for rig in [&mut a, &mut b] {
+        let (track, _) = rig.add_instrument("Keys");
+        rig.select_track(Some(track));
+        let preferences = Preferences {
+            count_in_bars: 0,
+            ..rig.preferences().clone()
+        };
+        rig.set_preferences(preferences).unwrap();
+    }
+    agree(&mut a, &mut b);
+    a.follow(true);
+    until([&mut a, &mut b], "Ben is in", |[_, b]| is_in(b));
+    if have_played {
+        a.play_from(40 * BAR);
+        play_together(&mut a, &mut b, 40 * BAR, 42 * BAR);
+        b.record().unwrap();
+        pass_time([&mut a, &mut b]);
+        b.stop();
+        a.record().unwrap();
+        pass_time([&mut a, &mut b]);
+        a.stop();
+        a.seek(0);
+        pass_time([&mut a, &mut b]);
+    }
+    a.record().unwrap();
+    pass_time([&mut a, &mut b]);
+    a.record().unwrap();
+    pass_time([&mut a, &mut b]);
+    assert!(a.transport().playing && !b.transport().playing);
+    (a, b)
+}
+
+/// What the room played long ago is no place to go to, and who hears nothing does not take her
+/// away from where she is.
+#[test]
+fn who_comes_while_a_recorder_plays_on_alone_joins_her_or_stands_still() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Then {
+        CleoComes,
+        BenChoosesTogetherAgain,
+        BenRecords,
+        BenJumps,
+        AnnaJumps,
+    }
+    for (have_played, then) in [
+        (true, Then::CleoComes),
+        (true, Then::BenChoosesTogetherAgain),
+        (true, Then::BenRecords),
+        (false, Then::BenRecords),
+        (false, Then::BenJumps),
+        (false, Then::AnnaJumps),
+    ] {
+        let (mut a, mut b) = anna_plays_on_alone(have_played);
+        let mut here = 0;
+        match then {
+            Then::CleoComes => {
+                let mut c = Rig::without_project("Cleo");
+                c.join(&invite(&a));
+                until(
+                    [&mut a, &mut b, &mut c],
+                    "Cleo is connected",
+                    |[_, _, c]| is_connected(c),
+                );
+                c.follow(true);
+                pass_time([&mut a, &mut b, &mut c]);
+                assert!(!c.transport().playing, "she plays at {}", c.playhead());
+            }
+            Then::BenChoosesTogetherAgain => {
+                b.follow(false);
+                pass_time([&mut a, &mut b]);
+                b.follow(true);
+            }
+            Then::BenRecords => {
+                b.record().unwrap();
+                pass_time([&mut a, &mut b]);
+                b.record().unwrap();
+            }
+            Then::BenJumps => b.seek(8 * BAR),
+            Then::AnnaJumps => {
+                here = 8 * BAR;
+                a.seek(here);
+            }
+        }
+        match then {
+            Then::BenChoosesTogetherAgain | Then::BenRecords => {
+                play_together(&mut a, &mut b, 0, 8 * BAR);
+            }
+            _ => {
+                pass_time([&mut a, &mut b]);
+                assert!(!b.transport().playing, "{then:?}");
+            }
+        }
+        let place = here as f64..(here + 8 * BAR) as f64;
+        assert!(a.transport().playing, "{then:?}");
+        assert!(place.contains(&a.playhead()), "{then:?}: {}", a.playhead());
+    }
+}
+
+/// Until then, the choice between the two halves is still hers.
+#[test]
+fn who_plays_on_after_a_recording_is_in_the_room_when_she_stops() {
+    let plays_on = |a: &Rig| a.transport().playing && !is_in(a) && a.follow_state().comes_back;
+    let (mut a, mut b) = anna_plays_on_alone(false);
+    assert!(plays_on(&a));
+    // Another recording changes nothing.
+    a.record().unwrap();
+    pass_time([&mut a, &mut b]);
+    a.record().unwrap();
+    pass_time([&mut a, &mut b]);
+    assert!(plays_on(&a) && !b.transport().playing);
+    a.stop();
+    pass_time([&mut a, &mut b]);
+    assert!(is_in(&a) && !a.follow_state().comes_back);
+    assert_eq!(b.playhead(), 0., "her Stop was for herself");
+    b.play_from(30 * BAR);
+    play_together(&mut a, &mut b, 30 * BAR, 32 * BAR);
+
+    // With Together, Ben hears her.
+    let (mut a, mut b) = anna_plays_on_alone(false);
+    a.follow(true);
+    play_together(&mut a, &mut b, 0, 8 * BAR);
+    assert!(!a.follow_state().comes_back);
+
+    // With Alone, she stays out.
+    let (mut a, mut b) = anna_plays_on_alone(false);
+    a.follow(false);
+    assert!(!a.follow_state().comes_back);
+    b.play_from(30 * BAR);
+    pass_time([&mut a, &mut b]);
+    a.stop();
+    pass_time([&mut a, &mut b]);
+    assert!(!is_in(&a) && !a.transport().playing && b.transport().playing);
 }
 
 /// Play Together was switched on by somebody else while she recorded.

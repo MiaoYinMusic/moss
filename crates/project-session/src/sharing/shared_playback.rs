@@ -39,7 +39,7 @@ fn lead_time(client: &Client) -> i64 {
 
 type Cycle = Option<(Ticks, Ticks)>;
 
-/// Who records is out of the room until the recording ends.
+/// Who records is out of the room until the recording ends. See [`super::Sharing::come_back`].
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum AfterRecording {
     #[default]

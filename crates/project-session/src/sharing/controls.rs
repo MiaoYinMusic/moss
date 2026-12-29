@@ -117,7 +117,8 @@ pub struct PersonState {
 pub struct FollowState {
     /// This computer plays what the room plays.
     pub is_following: bool,
-    /// A recording is for oneself. This one goes back into the room afterwards.
+    /// A recording is for oneself, and so is what plays on after it if that would start the
+    /// others. This computer goes back into the room afterwards.
     pub comes_back: bool,
     /// The others play already. This computer begins with the next command, for example
     /// after a recording.

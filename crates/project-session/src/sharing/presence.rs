@@ -19,6 +19,8 @@ const SOMETIMES: Duration = Duration::from_millis(250);
 pub(super) struct People {
     /// Those who are connected, without me.
     others: BTreeMap<PersonId, Other>,
+    /// The server has told who is connected, which it does a moment after the connection.
+    is_known: bool,
     /// What they know of me.
     told: Option<(Instant, Status)>,
     /// The tracks on which I am recording notes and audio.
@@ -96,13 +98,14 @@ impl People {
                 },
             );
         }
-        self.others = others;
+        (self.others, self.is_known) = (others, true);
         older_joined
     }
 
     /// The connection is gone. A new one has to be told everything again.
     pub fn forget(&mut self) {
         self.others.clear();
+        self.is_known = false;
         self.told = None;
     }
 
@@ -115,9 +118,9 @@ impl People {
         other.is_some_and(|other| other.status.recording.is_some())
     }
 
-    /// Somebody else is in the room, also if they only wait for the next command.
-    pub fn somebody_is_there(&self) -> bool {
-        self.others.values().any(|other| other.status.is_following)
+    /// For sure, nobody else is in the room, not even to wait for the next command.
+    pub fn nobody_else_is_there(&self) -> bool {
+        self.is_known && !self.others.values().any(|other| other.status.is_following)
     }
 
     /// Somebody else is listening to what the room plays.
@@ -261,6 +264,16 @@ mod tests {
         assert!(!people.set(vec![], me));
         other.status.push(newest);
         assert!(!people.set(vec![other], me));
+    }
+
+    #[test]
+    fn nobody_is_there_only_when_the_server_has_said_so() {
+        let mut people = People::default();
+        assert!(!people.nobody_else_is_there());
+        people.set(vec![], PersonId::from_raw(1));
+        assert!(people.nobody_else_is_there());
+        people.forget();
+        assert!(!people.nobody_else_is_there());
     }
 
     #[test]

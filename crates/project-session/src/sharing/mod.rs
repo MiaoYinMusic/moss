@@ -1349,8 +1349,10 @@ impl Sharing {
             core.changed.sharing = true;
             return;
         }
-        if on != self.room.is_following() {
+        let after = std::mem::take(&mut self.room.after_recording);
+        if on != self.room.is_following() || after != AfterRecording::StaysOut {
             self.people.call(on);
+            core.changed.sharing = true;
         }
         self.enter_room(core, on);
     }
@@ -1411,24 +1413,32 @@ impl Sharing {
 
     /// A recording begins. What the others do does not matter until it ends.
     pub fn leave_for_recording(&mut self, core: &mut Core) {
-        let was_following = self.room.is_following();
+        // Still out if the last one plays on.
+        let after = match self.room.is_following() {
+            true => AfterRecording::ComesBack,
+            false => self.room.after_recording,
+        };
         self.room.leave(core);
-        if was_following {
-            self.room.after_recording = AfterRecording::ComesBack;
-        }
+        self.room.after_recording = after;
     }
 
-    /// The recording has ended, or did not begin.
+    /// The recording has ended, or did not begin. What plays on here is for the room only if that
+    /// starts nobody. Otherwise this computer stays out until it stops, the room plays or nobody
+    /// else is in it. So this is asked in every tick.
     pub fn come_back(&mut self, core: &mut Core) {
-        let after = std::mem::take(&mut self.room.after_recording);
+        let after = self.room.after_recording;
         if after == AfterRecording::StaysOut {
             return;
         }
         let client = connected(&self.client, &self.state);
         let room_plays =
             client.is_some_and(|client| self.room.plays(client, self.people.somebody_follows()));
-        // What plays on here is for the room only if that starts nobody.
-        match core.transport.playing && (room_plays || !self.people.somebody_is_there()) {
+        let starts_nobody = room_plays || self.people.nobody_else_is_there();
+        if core.transport.playing && !starts_nobody {
+            return;
+        }
+        self.room.after_recording = AfterRecording::StaysOut;
+        match core.transport.playing {
             true => self.enter_room(core, true),
             // Who has just pressed stop does not want to hear something else now.
             false => self.room.wait(core),
