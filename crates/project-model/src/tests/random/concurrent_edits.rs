@@ -1088,6 +1088,81 @@ fn check_cuts(name: &str, partners: Partners, seed: u64) -> bool {
     is_settled
 }
 
+/// Now and then the disk is full while Moss looks at what has come, also while a take waits for
+/// its safety copy. The others get only what the log has, and in the end all have the same song.
+#[test]
+fn the_others_get_only_what_the_log_has() {
+    let seeds = seeds(25);
+    let check = |name, song: fn(u64) -> Partners| {
+        let has_refused = |seed: &u64| check_full_disks(name, song(*seed), *seed);
+        seeds.clone().filter(has_refused).count()
+    };
+    let refused = check("plain", Partners::new)
+        + check("harmony", Partners::with_harmony)
+        + check("record", Partners::who_record);
+    // Otherwise this would show nothing.
+    let count = 3 * seeds.count();
+    assert!(count < 50 || refused * 5 > count, "{refused} of {count}");
+}
+
+/// Returns whether a disk has refused what Moss made while a take was waiting.
+fn check_full_disks(name: &str, partners: Partners, seed: u64) -> bool {
+    let scratch = Scratch::new(&format!("full-{name}-{seed}"));
+    let mut partners = partners.on_disk(&scratch);
+    let mut rng = SplitMix64(seed);
+    let count = partners.editors.len();
+    let mut is_full = vec![false; count];
+    // What the session holds back with a take, and all that comes after it. A take of nothing
+    // holds back what was there before.
+    let mut held = vec![None; count];
+    let mut has_refused = false;
+    for _ in 0..60 {
+        let who = partners.below(count);
+        if !is_full[who] && !partners.record(who) {
+            drop(partners.act(who));
+        }
+        let is_recording = partners.is_recording(who);
+        let e = &mut partners.editors[who];
+        let missing = (1..).zip(partners.server.iter().cloned());
+        let missing = missing.skip(e.seen() as usize).take(rng.below(6) as usize);
+        assert!(e.receive(missing).is_ok() || is_full[who]);
+        if rng.below(3) == 0 {
+            is_full[who] = !is_full[who];
+            let folder = e.folder_mut().unwrap();
+            match is_full[who] {
+                true => folder.break_log(),
+                false => folder.mend_log(),
+            }
+        }
+        let is_refused = !is_recording && e.settle_crossings().is_err();
+        assert!(!is_refused || is_full[who], "{name} {seed}");
+        match rng.below(4) {
+            0 => held[who] = e.outgoing().last().map(|change| change.id),
+            1 => held[who] = None,
+            _ => {}
+        }
+        has_refused |= held[who].is_some() && !e.folder().unwrap().is_written();
+        let sent = match held[who] {
+            Some(take) => e.take_outgoing_before(take),
+            None => e.take_outgoing(),
+        };
+        let log = std::fs::read(scratch.0.join(format!("{who}.moss/changes.log"))).unwrap();
+        let log = read_log(&log).unwrap().records;
+        for change in sent {
+            let is_there = log.contains(&Logged::Change(change.clone()));
+            assert!(is_there, "{name} {seed}: {}", change.label);
+            partners.server.push(change);
+        }
+    }
+    for e in &mut partners.editors {
+        e.folder_mut().unwrap().mend_log();
+        // What the disk has refused goes there with the next edit.
+        e.rename_project("After").unwrap();
+    }
+    partners.everybody();
+    has_refused
+}
+
 fn check_songs(song: fn(u64) -> Partners) {
     let (seeds, crossed, clean) = try_songs(song);
     if seeds < 100 {

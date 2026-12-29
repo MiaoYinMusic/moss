@@ -257,6 +257,30 @@ fn the_others_get_only_what_the_disk_has() {
     assert_eq!(band.editors[1].project().name(), "After");
 }
 
+/// A recording that the song has already, or one of nothing, changes nothing. What waits for its
+/// safety copy is then the last change before it, and the disk can have refused that and more in
+/// front of it.
+#[test]
+fn a_take_lets_nothing_go_that_the_disk_has_refused() {
+    let scratch = Scratch::new("full-and-held-back");
+    let (mut band, way, keys) = before_making_again(&scratch);
+    let anna = &mut band.editors[0];
+    anna.folder_mut().unwrap().break_log();
+    assert!(matches!(anna.settle_crossings(), Err(EditError::Disk(_))));
+    let made: Vec<_> = anna.outgoing().iter().map(|it| it.id).collect();
+    let (last, front) = made.split_last().unwrap();
+    assert!(!front.is_empty());
+    assert_eq!(anna.take_outgoing_before(*last), []);
+    anna.folder_mut().unwrap().mend_log();
+    assert_eq!(anna.take_outgoing_before(*last), []);
+    anna.rename_track(keys, "Piano").unwrap();
+    let sent = anna.take_outgoing_before(*last);
+    assert!(sent.iter().map(|it| &it.id).eq(front));
+    band.server.extend(sent);
+    way.settle(&mut band);
+    assert_eq!(regions(&band.editors[1]), regions(&band.editors[0]));
+}
+
 /// Then only what says how far Anna's Moss has looked is not on the disk.
 #[test]
 fn a_full_disk_does_not_hold_back_what_it_has() {
