@@ -12,7 +12,9 @@ use moss_project_model::{
     Automated, Bars, Choice, Chord, Clip, ControlKind, KeySignature, Loop, NoteName, Project,
     SlotId, Tap, Ticks, Track, TrackId, TrackKind,
 };
-use moss_project_session::{FreezeState, Session, wave_synth::is_off_point};
+use moss_project_session::{
+    FreezeState, Session, instrument_presets::PresetsOfSlots, wave_synth::is_off_point,
+};
 use serde_json::{Value, json};
 
 use crate::action_context::{Pointing, Regions};
@@ -1839,7 +1841,8 @@ fn knobs(s: &Session, id: SlotId, skip: usize) -> Result<Value, Problem> {
             result["presets"] = json!(presets(&slot.device));
         }
         knob_notes(&slot.device, &mut result);
-        crate::actions::wave_synth::describe(s, slot, &mut result);
+        let presets = PresetsOfSlots::new(s.instrument_presets());
+        crate::actions::wave_synth::describe(s, &presets, slot, &mut result);
         if let moss_project_session::SlotStatus::Crashed(why) = s.slot_state(id).status {
             result["remarks"] = json!([why]);
         }

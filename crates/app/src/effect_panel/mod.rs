@@ -150,6 +150,8 @@ pub enum PanelEvent {
         slot: u128,
         lfo: usize,
         points: Vec<moss_project_session::wave_synth::LfoPoint>,
+        /// A hand has bent a shape from the menu into them.
+        from_menu: bool,
     },
     /// Lets a source of a Wave Synth move a knob, or gives the pair other values.
     Assign {

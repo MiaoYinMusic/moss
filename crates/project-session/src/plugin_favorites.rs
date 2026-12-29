@@ -287,10 +287,17 @@ fn read(path: &Path) -> Result<PluginFavorites, SessionError> {
     };
     let text = std::str::from_utf8(&bytes).ok();
     text.and_then(PluginFavorites::parse).ok_or_else(|| {
-        SessionError::say(format!(
-            "The list of favorites is damaged. Move {} aside to start a new list.",
-            path.display()
-        ))
+        let is_of_plugins = path.ends_with(FILE);
+        let path = path.display();
+        SessionError::say(match is_of_plugins {
+            true => format!(
+                "The list of favorite plug-ins is damaged. Move {path} aside to start a new list."
+            ),
+            // Those of the presets.
+            false => {
+                format!("The list of favorites is damaged. Move {path} aside to start a new list.")
+            }
+        })
     })
 }
 
@@ -409,7 +416,8 @@ mod tests {
             let (profile, _) = Profile::open(folder.path()).unwrap();
             let file = profile.plugin_favorites();
             let problem = file.problem().unwrap();
-            assert!(problem.contains("damaged") && problem.contains(FILE));
+            let what = "The list of favorite plug-ins is damaged.";
+            assert!(problem.starts_with(what) && problem.contains(FILE));
             let star = |f: &mut PluginFavorites| {
                 f.set_starred(EQ, true);
                 Ok(())

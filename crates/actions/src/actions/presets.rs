@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use moss_project_model::{Slot, SlotId};
+use moss_project_model::SlotId;
 use moss_project_session::instrument_presets::{CATEGORIES, InstrumentPreset, load as load_into};
 use moss_project_session::{AgentEdit, Session};
 use schemars::JsonSchema;
@@ -159,10 +159,4 @@ pub(crate) fn rows(s: &Session, of: Option<&str>, words: &str) -> Result<Vec<Val
         row
     };
     Ok(all.iter().map(row).collect())
-}
-
-/// The one that this slot got last, unless only somebody else has it.
-pub(crate) fn preset_of(s: &Session, slot: &Slot) -> Option<InstrumentPreset> {
-    let preset = s.instrument_presets().named(&slot.preset).ok()?;
-    preset.sound().is_ok().then_some(preset)
 }

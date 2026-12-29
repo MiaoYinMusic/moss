@@ -101,6 +101,33 @@ fn a_macro_gets_a_name(cx: &mut TestAppContext) {
     assert!(said(&mut r).contains("Rename Macro 2"));
 }
 
+/// Somebody else can load another sound while the field is open.
+#[gpui::test]
+fn enter_alone_gives_a_macro_no_name(cx: &mut TestAppContext) {
+    let test = "wave_synth::enter_alone_gives_a_macro_no_name";
+    if !has_wave_synth(test, &["en", "zh-Hans"]) {
+        return;
+    }
+    let (mut r, slot) = opened(cx);
+    let name = |r: &mut Rig| r.project(|p| p.slot(slot).unwrap().macro_names[0].clone());
+    // The window has a word for a macro without a name, and it is not for the song.
+    r.click_and_draw("macro-name-0");
+    r.press("enter", false);
+    r.tick();
+    assert_eq!(name(&mut r), "");
+
+    r.edit(|e| e.name_macro(slot, 0, "Wobble").unwrap());
+    r.tick();
+    r.click_and_draw("macro-name-0");
+    assert!(!r.is_shown("macro-name-0"), "the field is open");
+    r.edit(|e| e.name_macro(slot, 0, "Brightness").unwrap());
+    r.tick();
+    r.press("enter", false);
+    r.tick();
+    assert!(r.is_shown("macro-name-0"));
+    assert_eq!(name(&mut r), "Brightness");
+}
+
 #[gpui::test]
 fn one_gesture_is_one_step(cx: &mut TestAppContext) {
     if !has_wave_synth("wave_synth::one_gesture_is_one_step", &["en"]) {
@@ -195,6 +222,53 @@ fn a_shape_is_bent_in_one_step(cx: &mut TestAppContext) {
     assert_eq!(knobs(&mut r), before);
     for (id, value) in [(4400, 1.), (4410, 0.), (4413, 0.)] {
         assert_eq!(heard(&mut r, id), (value, false), "{id}");
+    }
+}
+
+/// Somebody else loads a sound with a drawing of its own while a line of the old shape is in the
+/// hand.
+#[gpui::test]
+fn a_bent_shape_takes_no_drawing_away(cx: &mut TestAppContext) {
+    if !has_wave_synth("wave_synth::a_bent_shape_takes_no_drawing_away", &["en"]) {
+        return;
+    }
+    let (mut r, slot) = opened(cx);
+    let knobs = |r: &mut Rig| r.project(|p| p.slot(slot).unwrap().knobs.clone());
+    let sine = |r: &mut Rig| r.edit(|e| e.turn_knobs(slot, &[(4400, None)]).unwrap());
+    let shift = Modifiers::shift();
+    r.click_and_draw("wave-LFO-1");
+    // Also if the hand does not move any more.
+    for is_moved in [true, false] {
+        sine(&mut r);
+        r.tick();
+        let from = r.cx.debug_bounds("line-4410").unwrap().center();
+        let to = |n: f32| from + point(px(0.), px(-10. * n));
+        r.cx.simulate_mouse_down(from, MouseButton::Left, shift);
+        r.cx.simulate_mouse_move(to(1.), MouseButton::Left, shift);
+        r.tick();
+        let points = [(0., 5.), (45., 100.), (80., 20.)].map(|(time, level)| {
+            let (number, curve) = (None, 0.);
+            wave_synth::LfoPoint {
+                number,
+                time,
+                level,
+                curve,
+            }
+        });
+        r.edit(|e| wave_synth::draw_lfo(e, slot, 0, &points).unwrap());
+        r.tick();
+        let theirs = knobs(&mut r);
+        let end = to(if is_moved { 2. } else { 1. });
+        r.cx.simulate_mouse_move(end, MouseButton::Left, shift);
+        r.tick();
+        r.cx.simulate_mouse_up(end, MouseButton::Left, shift);
+        r.tick();
+        assert_eq!(knobs(&mut r), theirs, "{is_moved}");
+        // The window shows it too, so no hand holds it any more.
+        for point in r.project(|p| wave_synth::lfo_points(p, slot, 0)) {
+            let id = 4410 + 4 * point.number.unwrap();
+            assert!(r.is_shown(format!("point-{id}").leak()), "{id}");
+        }
     }
 }
 

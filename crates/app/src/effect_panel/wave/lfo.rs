@@ -448,6 +448,8 @@ impl Panel {
             slot: self.data.slot,
             lfo,
             points,
+            // Only then the shape itself turns, too.
+            from_menu: values.iter().any(|(id, _)| *id == lfo_id(lfo)),
         })
     }
 
@@ -456,6 +458,7 @@ impl Panel {
             slot: self.data.slot,
             lfo: source - ENVELOPES,
             points,
+            from_menu: false,
         });
     }
 }

@@ -34,7 +34,7 @@ impl Panel {
         let title = match params.editor(field) {
             Some(editor) => div().w(px(150_f32.min(width - 6.))).child(editor),
             None => {
-                let text = name.clone();
+                let shown = name.clone();
                 let title = div()
                     .px(px(8.))
                     .max_w(px(170_f32.min(width - 10.)))
@@ -53,9 +53,13 @@ impl Panel {
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |p, _, w, cx| {
-                                p.open_field(field, text.clone(), w, cx, move |p, name, cx| {
-                                    let (slot, name) = (p.data.slot, name.to_owned());
-                                    cx.emit(PanelEvent::NameMacro { slot, n, name });
+                                let old = shown.clone();
+                                p.open_field(field, shown.clone(), w, cx, move |p, name, cx| {
+                                    // Meanwhile somebody else can have loaded another sound.
+                                    if name != old {
+                                        let (slot, name) = (p.data.slot, name.to_owned());
+                                        cx.emit(PanelEvent::NameMacro { slot, n, name });
+                                    }
                                     true
                                 });
                                 cx.notify();

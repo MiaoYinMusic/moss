@@ -4,12 +4,13 @@
 use std::collections::BTreeSet;
 
 use moss_project_model::{Automated, MidiEffect, Slot, SlotId};
+use moss_project_session::instrument_presets::PresetsOfSlots;
 use moss_project_session::{Instrument, Session, SlotStatus, wave_synth::is_off_point};
 use serde_json::{Map, Value, json};
 
 use crate::Problem;
 use crate::actions::effects::{param_name, presets, somebody_elses, title};
-use crate::actions::{presets::preset_of, wave_synth::describe};
+use crate::actions::wave_synth::describe;
 use crate::short_ids::{ShortIds, Thing};
 
 /// Turned knobs of one plug-in. Some hundred of them are a sound that a person has
@@ -37,8 +38,9 @@ pub(super) fn read(s: &Session, names: &mut ShortIds, q: &super::Query) -> Resul
     };
     let skip = q.skip;
     let found = slots.iter().filter_map(|&id| p.slot(id));
+    let presets = PresetsOfSlots::new(s.instrument_presets());
     let items = (found.skip(skip).take(super::MOST))
-        .map(|slot| one(s, names, slot))
+        .map(|slot| one(s, &presets, names, slot))
         .collect::<Result<Vec<_>, _>>()?;
     let more = slots.len().saturating_sub(skip.saturating_add(super::MOST));
     Ok(json!({
@@ -48,7 +50,12 @@ pub(super) fn read(s: &Session, names: &mut ShortIds, q: &super::Query) -> Resul
     }))
 }
 
-fn one(s: &Session, names: &mut ShortIds, slot: &Slot) -> Result<Value, Problem> {
+fn one(
+    s: &Session,
+    known: &PresetsOfSlots,
+    names: &mut ShortIds,
+    slot: &Slot,
+) -> Result<Value, Problem> {
     let mut item = json!({"slot":names.of(Thing::Slot(slot.id)), "name":slot.device.name()});
     if let Some(id) = slot.side_chain {
         item["side_chain"] = json!(names.of(Thing::Track(id)));
@@ -82,7 +89,7 @@ fn one(s: &Session, names: &mut ShortIds, slot: &Slot) -> Result<Value, Problem>
             }
         }
         // It does say it for a Wave Synth.
-        if let Some(preset) = preset_of(s, slot) {
+        if let Some(preset) = known.of(slot) {
             let values = preset.sound()?.values.iter();
             shown = turned(&values.map(|(id, value)| (*id, *value)).collect::<Vec<_>>());
         }
@@ -96,7 +103,7 @@ fn one(s: &Session, names: &mut ShortIds, slot: &Slot) -> Result<Value, Problem>
                 knobs.insert(title(k), json!(k.text(value(k.id, k.default))));
             }
         }
-        describe(s, slot, &mut item);
+        describe(s, known, slot, &mut item);
         if let SlotStatus::Crashed(why) = s.slot_state(slot.id).status {
             item["unknown"] = json!(why);
         }
