@@ -374,7 +374,6 @@ crates/voice-chat/src/
 crates/media-files/src/file_store.rs "Expected a SHA-256 hash of 64 hexadecimal digits."
 crates/media-files/src/file_store.rs "Invalid hash."
 crates/media-files/src/lib.rs "Choose a positive sample rate in Hz."
-crates/media-files/src/peaks.rs "Invalid waveform data. Rebuild it from the audio file."
 crates/media-files/src/peaks.rs "Supply a whole number of audio frames."
 crates/media-files/src/record_and_export.rs "Choose a valid channel count for recording."
 crates/media-files/src/record_and_export.rs "Choose a whole sample rate and fewer channels for WAV."

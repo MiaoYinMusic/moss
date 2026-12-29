@@ -7,8 +7,6 @@ use crate::MediaError;
 
 const BLOCK: usize = 256;
 const SCALE: f32 = i16::MAX as f32;
-const INVALID: MediaError =
-    MediaError::Invalid("Invalid waveform data. Rebuild it from the audio file.");
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Peak(i16, i16);
@@ -162,38 +160,6 @@ impl Peaks {
         }
         (peak.0 as f32 / SCALE, peak.1 as f32 / SCALE)
     }
-
-    /// Save only the finest level. All coarser levels can be derived exactly.
-    pub fn to_bytes(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(12 + self.frames.div_ceil(BLOCK) * 4);
-        bytes.extend_from_slice(b"MPK1");
-        bytes.extend_from_slice(&(self.frames as u64).to_le_bytes());
-        if let Some(base) = self.levels.first() {
-            for peak in base {
-                bytes.extend_from_slice(&peak.0.to_le_bytes());
-                bytes.extend_from_slice(&peak.1.to_le_bytes());
-            }
-        }
-        bytes
-    }
-
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, MediaError> {
-        let data = bytes.strip_prefix(b"MPK1").ok_or(INVALID)?;
-        let (length, data) = data.split_first_chunk::<8>().ok_or(INVALID)?;
-        let frames = usize::try_from(u64::from_le_bytes(*length)).map_err(|_| INVALID)?;
-        if data.len() != frames.div_ceil(BLOCK) * 4 {
-            return Err(INVALID);
-        }
-        let mut peaks = Self::new();
-        for &[a, b, c, d] in data.as_chunks::<4>().0 {
-            let peak = Peak(i16::from_le_bytes([a, b]), i16::from_le_bytes([c, d]));
-            if peak.0 > peak.1 || peak.0 == i16::MIN {
-                return Err(INVALID);
-            }
-            peaks.add(peak, (frames - peaks.frames).min(BLOCK));
-        }
-        Ok(peaks)
-    }
 }
 
 #[cfg(test)]
@@ -201,7 +167,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn incremental_and_restored_levels_cover_the_same_blocks() {
+    fn incremental_levels_cover_the_same_blocks() {
         let mut samples = vec![0.0; 2 * (256 * 65 + 7)];
         for (i, frame) in samples.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             let x = ((i / 256) % 13 + 1) as f32 / 16.0;
@@ -211,7 +177,6 @@ mod tests {
         samples[511] = -1.5;
         samples[512] = 1.25;
         let mut peaks = Peaks::new();
-        assert_eq!(Peaks::from_bytes(&peaks.to_bytes()).unwrap(), peaks);
         assert_eq!(peaks.range(0, 0..1), (0., 0.));
         assert!(peaks.append(&[0.0]).is_err());
         for chunk in samples.chunks(222) {
@@ -242,15 +207,9 @@ mod tests {
                 assert!((low - min).abs() < 0.00002 && (high - max).abs() < 0.00002);
             }
         }
-        let bytes = peaks.to_bytes();
-        assert_eq!(bytes.len(), 12 + 66 * 4);
-        let mut restored = Peaks::from_bytes(&bytes).unwrap();
-        assert_eq!(restored, peaks);
-        restored.append(&[-0.7, 0.8]).unwrap();
-        samples.extend_from_slice(&[-0.7, 0.8]);
         let mut whole = Peaks::new();
         whole.append(&samples).unwrap();
-        assert_eq!(restored, whole);
+        assert_eq!(peaks, whole);
     }
 
     #[test]
@@ -282,26 +241,5 @@ mod tests {
         peaks.append(&[0.25; 2048]).unwrap();
         let peaks = Arc::new(peaks);
         assert!(Arc::ptr_eq(&peaks.clone().thinned(), &peaks));
-    }
-
-    #[test]
-    fn rejects_bad_lengths_magic_and_extrema() {
-        let mut peaks = Peaks::new();
-        peaks.append(&[-1., 1.]).unwrap();
-        let bytes = peaks.to_bytes();
-        for n in 0..bytes.len() {
-            assert!(Peaks::from_bytes(&bytes[..n]).is_err());
-        }
-        let mut invalid = bytes.clone();
-        invalid[0] = 0;
-        assert!(Peaks::from_bytes(&invalid).is_err());
-        invalid = bytes.clone();
-        invalid[4..12].fill(255);
-        assert!(Peaks::from_bytes(&invalid).is_err());
-        invalid = bytes;
-        invalid[12..].copy_from_slice(&[1, 0, 0, 0]);
-        assert!(Peaks::from_bytes(&invalid).is_err());
-        invalid.push(0);
-        assert!(Peaks::from_bytes(&invalid).is_err());
     }
 }
