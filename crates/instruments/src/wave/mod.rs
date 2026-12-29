@@ -482,13 +482,14 @@ impl Player {
         let newest = self.voices.last();
         let amp = newest.map(Voice::passing);
         let up = |voice: &Voice| above_c3(self.matrix.last(), &self.sound, voice.pitch);
-        let ([second, third], lfos) = self.newest.passing(&self.sound);
+        let ([second, third], lfos, random) = self.newest.passing(&self.sound);
         let voices = self.voices.iter().filter(|voice| !voice.is_replaced());
         let keys = voices.clone().map(|voice| 1_u128 << voice.mover.key);
         shown.write(&View {
             moved: self.matrix.places(),
             envelopes: [amp.unwrap_or(SILENT), second, third],
             lfos,
+            random,
             up: newest.map_or(0., up) as f32,
             voices: voices.count(),
             keys: keys.fold(0, |all, key| all | key),

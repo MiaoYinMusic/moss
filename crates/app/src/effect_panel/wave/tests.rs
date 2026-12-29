@@ -168,6 +168,7 @@ fn view(moved: &[(u16, f32)]) -> View {
         moved: places,
         envelopes: [passing; 3],
         lfos: [0.25; 4],
+        random: [0.8; 4],
         up: 0.,
         voices: 1,
         keys: 1 << 60,
@@ -707,6 +708,16 @@ fn random_has_one_level_in_a_cycle(cx: &mut TestAppContext) {
     let b = Rect::new(point(px(0.), px(0.)), size(px(832.), px(178.)));
     let line = live.read_with(cx, |live, _| live.lfo_line(4, b));
     assert!(line.iter().all(|at| at.y == line[0].y), "{line:?}");
+    // While a note sounds, that is the one that it hears.
+    hear(&layer, Some(view(&[])), cx);
+    let (line, dot) = live.read_with(cx, |live, _| (live.lfo_line(4, b), live.lfo_dot(4, b)));
+    // The curve has 16 points of the screen around it.
+    let y = px(16. + 0.2 * (178. - 32.));
+    assert!(
+        (line.iter().chain(&dot)).all(|at| (at.y - y).abs() < px(0.1)),
+        "{line:?} {dot:?}"
+    );
+    hear(&layer, None, cx);
     // So it has one as points, too.
     open(cx, "LFO 2");
     let drawn = drawn(&layer, cx);

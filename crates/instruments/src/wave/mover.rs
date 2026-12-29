@@ -97,10 +97,24 @@ impl Mover {
         lfo.phase(way.wrapping_add(self.starts[i]))
     }
 
-    /// For a window: Env 2 and 3, and the phases of the LFOs.
-    pub fn passing(&self, sound: &Sound) -> ([Passing; 2], [f32; 4]) {
-        let lfos = std::array::from_fn(|i| self.phase(i, sound).1 as f32);
-        (self.envelopes.each_ref().map(Envelope::passing), lfos)
+    /// What the shape Random has for a cycle of an LFO.
+    fn drawn(&self, i: usize, cycle: u32, sound: &Sound) -> f64 {
+        // All voices hear the same free one.
+        let seed = if sound.lfos[i].is_free() {
+            0
+        } else {
+            self.seed
+        };
+        // The first numbers are for the note itself.
+        draw(seed, cycle.wrapping_mul(4).wrapping_add(1000 + i as u32))
+    }
+
+    /// For a window: Env 2 and 3, and the phases of the LFOs with what Random has drawn.
+    pub fn passing(&self, sound: &Sound) -> ([Passing; 2], [f32; 4], [f32; 4]) {
+        let phases: [_; 4] = std::array::from_fn(|i| self.phase(i, sound));
+        let drawn = std::array::from_fn(|i| self.drawn(i, phases[i].0, sound) as f32);
+        let envelopes = self.envelopes.each_ref().map(Envelope::passing);
+        (envelopes, phases.map(|(_, phase)| phase as f32), drawn)
     }
 
     /// `amp` is Env 1, which the voice has itself.
@@ -114,13 +128,8 @@ impl Mover {
             if !matrix.uses(LFO_1 + i) {
                 continue;
             }
-            // All voices hear the same free one.
-            let seed = if lfo.is_free() { 0 } else { self.seed };
-            // The first numbers are for the note itself.
-            let random =
-                |cycle: u32| draw(seed, cycle.wrapping_mul(4).wrapping_add(1000 + i as u32));
             let (cycle, phase) = self.phase(i, sound);
-            all[LFO_1 + i] = lfo.value(phase, random(cycle));
+            all[LFO_1 + i] = lfo.value(phase, self.drawn(i, cycle, sound));
         }
         for (i, id) in (4010..4014).enumerate() {
             all[MACRO_1 + i] = sound.knobs.of(id) * 0.01;

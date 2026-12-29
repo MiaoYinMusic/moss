@@ -17,8 +17,11 @@ const PADS: [f32; 2] = [16., 5.];
 const HOLDS: f64 = 100.;
 /// How near a point has to be to a line of the grid to jump on it, in points of the screen.
 const NEAR: f32 = 6.;
-/// What the picture of Random shows. Nobody knows the next cycles.
+/// The first half of Steps 16.
 const LEVELS: [f64; 8] = [62., 18., 88., 40., 100., 8., 72., 30.];
+
+/// Where Random stands as long as no note has drawn a level.
+const UNKNOWN: f64 = 50.;
 
 /// Drawings to begin with.
 pub(super) const DRAWINGS: [Text; 7] = [
@@ -84,7 +87,7 @@ fn from_menu(shape: usize) -> Vec<LfoPoint> {
         2 => new_points([(0., 0., 0.), (100., 100., 0.)]),
         3 => new_points([(0., 100., 0.), (100., 0., 0.)]),
         4 => new_points([(0., 100., HOLDS), (50., 0., HOLDS)]),
-        RANDOM => steps(LEVELS.into_iter()),
+        RANDOM => steps([UNKNOWN].into_iter()),
         _ => Vec::new(),
     }
 }
@@ -424,8 +427,14 @@ impl Panel {
 impl Live {
     /// The height of an LFO at a phase from 0 to 1, in percent.
     fn lfo_level(&self, source: usize, points: &Points, phase: f64) -> f64 {
-        let random = LEVELS[(phase * 8.) as usize % 8] * 0.01;
-        100. * lfo_value(self.set(first_id(source)) as usize, points, phase, random)
+        let shape = self.set(first_id(source)) as usize;
+        100. * lfo_value(shape, points, phase, self.random(source))
+    }
+
+    /// What Random has drawn for the cycle in which the newest note is, from 0 to 1.
+    fn random(&self, source: usize) -> f64 {
+        let drawn = |view: View| view.random[source - ENVELOPES].into();
+        self.view.map_or(UNKNOWN * 0.01, drawn)
     }
 
     pub(super) fn lfo_line(&self, source: usize, b: Rect) -> Vec<Pos> {
@@ -459,8 +468,10 @@ impl Live {
             }
         }
         let mut set = vec![self.set(first)];
-        if set[0] as usize == DRAWN {
-            set.extend((first + 10..first + 74).map(|id| self.set(id)));
+        match set[0] as usize {
+            DRAWN => set.extend((first + 10..first + 74).map(|id| self.set(id))),
+            RANDOM => set.push(self.random(source)),
+            _ => {}
         }
         self.keep((picture, false), b, set, w, |live| {
             surface_and_line(&live.lfo_line(source, b), b, source_color(source))
@@ -475,13 +486,12 @@ impl Live {
         }
     }
 
-    /// Where the newest note is. What Random has drawn for it, nobody says.
+    /// Where the newest note is.
     pub(super) fn lfo_dot(&self, source: usize, b: Rect) -> Option<Pos> {
         let phase = f64::from(self.view?.lfos[source - ENVELOPES]);
-        let is_random = self.set(first_id(source)) as usize == RANDOM;
         let points = Points::new(source - ENVELOPES, |id| self.set(id));
         let level = self.lfo_level(source, &points, phase);
-        (!is_random).then(|| place(field_of(b), 100. * phase, level))
+        Some(place(field_of(b), 100. * phase, level))
     }
 }
 
@@ -500,11 +510,11 @@ mod tests {
 
     #[test]
     fn a_shape_from_the_menu_stays_the_same_as_points() {
-        for shape in 0..RANDOM {
+        for shape in 0..=RANDOM {
             let points = from_menu(shape);
             for n in 0..200 {
                 let phase = (n as f64 + 0.5) / 200.;
-                let ready = lfo_value(shape, &Points::default(), phase, 0.);
+                let ready = lfo_value(shape, &Points::default(), phase, UNKNOWN * 0.01);
                 let drawn = value(&points, phase);
                 assert!((ready - drawn).abs() < 0.03, "{shape} {phase}");
             }

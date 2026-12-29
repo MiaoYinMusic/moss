@@ -81,6 +81,36 @@ fn the_window_sees_the_newest_voice() {
     assert_eq!(controls.shown(), None);
 }
 
+/// One level for a whole cycle, and with Retrigger each note has its own.
+#[test]
+fn the_window_sees_what_random_has_drawn() {
+    let mut player = Player::new(&[
+        (PAN, -100.),
+        amount("LFO 2", PAN, 100.),
+        both("LFO 2", PAN, false),
+        (4500, 5.),
+        (4501, 5.),
+        (4504, 1.),
+    ]);
+    player.controls.shown();
+    // A quarter of a cycle, and then always half of one.
+    let steps: [(usize, &[_]); 4] = [
+        (2400, &[on(0, 62)]),
+        (4800, &[]),
+        (4800, &[]),
+        (2400, &[on(0, 64)]),
+    ];
+    let levels = steps.map(|(frames, events)| {
+        player.play(frames, events);
+        let view = player.controls.shown().unwrap();
+        assert!(is_near(view.moved[target(PAN)], view.random[1]));
+        view.random[1]
+    });
+    let [first, same, next, other] = levels;
+    let is_new = !is_near(first, next) && !is_near(next, other);
+    assert!(is_near(first, same) && is_new, "{levels:?}");
+}
+
 #[test]
 fn nobody_looks_nothing_is_written() {
     let mut player = Player::new(&[(PAN, -100.), amount("Velocity", PAN, 100.)]);
