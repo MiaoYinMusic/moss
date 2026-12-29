@@ -1660,6 +1660,18 @@ impl Session {
         result
     }
 
+    /// For somebody who chooses the same input in the settings once more. With the system setting,
+    /// that can be another device by now.
+    pub fn choose_input_again(&mut self) -> Result<(), SessionError> {
+        self.recording.input_chosen_again(&mut self.core)
+    }
+
+    /// The same for the output, if another one plays in its place.
+    pub fn choose_output_again(&mut self) -> Result<(), SessionError> {
+        self.core.changed.devices = true;
+        Ok(self.core.engine.choose_output_again()?)
+    }
+
     /// The output that plays now, with its latency.
     pub fn output(&self) -> &OutputInfo {
         self.core.engine.output()

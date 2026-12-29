@@ -453,6 +453,8 @@ mod without_a_sink {
     const MIC: (&str, cpal::DeviceDirection) = ("alsa_input.usb-mic.mono-fallback", Input);
     const SINK: (&str, cpal::DeviceDirection) =
         ("alsa_output.pci-0000_01_00.1.hdmi-stereo", Duplex);
+    const INTERFACE: (&str, cpal::DeviceDirection) =
+        ("alsa_output.usb-interface.analog-stereo", Duplex);
 
     fn start(output: Option<&str>) -> Engine {
         let options = EngineOptions {
@@ -497,8 +499,6 @@ mod without_a_sink {
     /// Unplugged while it plays, or not switched on yet when the song opens.
     #[test]
     fn a_chosen_output_that_comes_back_is_used_again() {
-        const INTERFACE: (&str, cpal::DeviceDirection) =
-            ("alsa_output.usb-interface.analog-stereo", Duplex);
         let mut played = Vec::new();
         for is_there_at_first in [true, false] {
             let all = [SINK, INTERFACE];
@@ -546,6 +546,24 @@ mod without_a_sink {
         let _with = test_host::install(&[SINK, BUSY]);
         assert_eq!([(); 3].map(|()| look(&mut engine)), [true, false, false]);
         assert_eq!(engine.problem(), None);
+    }
+
+    /// Nobody has to choose another one in between, or to wait.
+    #[test]
+    fn the_same_output_can_be_chosen_again_while_another_one_plays() {
+        let without = test_host::install(&[SINK]);
+        let mut engine = start(Some(INTERFACE.0));
+        assert!(engine.choose_output_again().is_err());
+        assert_eq!(engine.output().id, "output_default");
+        drop(without);
+        let with = test_host::install(&[SINK, INTERFACE]);
+        engine.choose_output_again().unwrap();
+        assert_eq!(engine.output().id, INTERFACE.0);
+        // It plays, so nothing is opened. That would fail now.
+        drop(with);
+        let _without = test_host::install(&[SINK]);
+        engine.choose_output_again().unwrap();
+        assert_eq!(engine.output().id, INTERFACE.0);
     }
 
     #[test]

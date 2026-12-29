@@ -462,6 +462,25 @@ mod tests {
         assert!(rig.recording.lost.is_none());
     }
 
+    /// Settings shows "System Setting" as chosen, and that can be another input by now.
+    #[test]
+    fn the_same_choice_in_the_settings_ends_the_wait_for_a_lost_input() {
+        let (mut rig, track, mut mic) = setup();
+        rig.arm_track(track, true);
+        mic.disconnect();
+        rig.tick();
+        // As with a device. If none can be opened, the lost one is still the only one.
+        rig.core.is_offline = false;
+        rig.recording.input_is_fed = false;
+        if HAS_INPUTS {
+            assert!(rig.choose_input_again().is_err());
+            assert!(rig.recording.lost.is_some());
+        }
+        rig.disarm_tracks();
+        rig.choose_input_again().unwrap();
+        assert!(rig.recording.lost.is_none());
+    }
+
     /// Settings goes on showing Stop Test after the input has gone.
     #[test]
     fn the_end_of_an_input_test_opens_no_input() {

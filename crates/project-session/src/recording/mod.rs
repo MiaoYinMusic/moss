@@ -87,6 +87,7 @@ const NO_PLUGIN: &str = "This recording has only knob movements, and their plug-
                          it over, then open the project again to recover the recording.";
 const NO_INPUT: &str = "Nothing comes from the input. Check whether the \
                         microphone is switched on, or choose another input in the settings.";
+const STOP_FIRST: &str = "Stop recording first, and then choose another input.";
 const DISCONNECTED: &str = "The input was disconnected. Reconnect it or choose another input in \
                             the settings.";
 /// On Windows, Moss cannot read yet what it would record.
@@ -1247,9 +1248,7 @@ impl Recording {
             .iter()
             .any(|id| !core.mix.inputs.contains_key(id));
         if changes_input || (uses_default && core.preferences.default_input != new.default_input) {
-            return Err(SessionError::say(
-                "Stop recording first, and then choose another input.",
-            ));
+            return Err(SessionError::say(STOP_FIRST));
         }
         Ok(())
     }
@@ -1309,6 +1308,19 @@ impl Recording {
             self.use_input(core, input);
             self.input_problem = None;
         }
+        Ok(())
+    }
+
+    /// The input of the settings, chosen once more.
+    pub fn input_chosen_again(&mut self, core: &mut Core) -> Result<(), SessionError> {
+        if self.is_recording_audio() {
+            return Err(SessionError::say(STOP_FIRST));
+        }
+        let id = core.preferences.input.clone();
+        self.change_input(core, id.as_deref())?;
+        self.lost = None;
+        self.route(core);
+        core.changed.devices = true;
         Ok(())
     }
 

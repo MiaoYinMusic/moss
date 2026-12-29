@@ -377,6 +377,15 @@ impl Engine {
         true
     }
 
+    /// For somebody who chooses the same output once more. Nothing happens if it plays, because
+    /// that would only be a gap in the sound.
+    pub fn choose_output_again(&mut self) -> Result<(), EngineError> {
+        match self.stand_in {
+            Some(_) => self.set_output(self.wanted.clone(), self.wanted_frames),
+            None => Ok(()),
+        }
+    }
+
     /// Opens an output if there is none now.
     fn try_output(&mut self, id: Option<&str>) -> Result<(), EngineError> {
         let renderer = match std::mem::replace(&mut self.driver, Driver::Changing) {

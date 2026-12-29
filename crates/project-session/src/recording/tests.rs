@@ -874,6 +874,16 @@ fn another_buffer_size_is_no_choice_of_another_input() {
     assert_eq!(to_open(&rig, &old), Some(None));
 }
 
+/// "Ok" would mean that it uses what the system uses now.
+#[test]
+fn a_recording_keeps_its_input_and_says_so_if_the_same_is_chosen_again() {
+    let (mut rig, ..) = singer();
+    rig.record().unwrap();
+    let said = rig.choose_input_again().map_err(|error| error.to_string());
+    assert_eq!(said, Err(STOP_FIRST.to_owned()));
+    assert!(rig.transport().recording);
+}
+
 /// As Settings does it with each key that somebody types into Recording Delay.
 #[test]
 fn a_new_recording_delay_leaves_no_hole_in_the_running_take() {
