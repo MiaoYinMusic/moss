@@ -342,7 +342,8 @@ fn the_latency_that_the_callback_measures_is_that_of_the_output() {
     let mut engine = Engine::offline(song(&[1]), 48_000.0);
     // Micros, and what is known then.
     for (measured, known) in [(0, 0), (3_000, 3_000), (32_000, 32_000), (32_900, 32_000)] {
-        engine.shared.heard_after.store(measured * 1_000, Relaxed);
+        let after = Duration::from_micros(measured);
+        engine.shared.set_heard_after(after);
         assert!(engine.poll().is_empty());
         assert_eq!(engine.output().latency, Duration::from_micros(known));
     }
@@ -534,5 +535,19 @@ mod without_a_sink {
         };
         assert_eq!(tick(WAY / 2), 0.0, "it is still on its way");
         assert!(tick(WAY + 10_000_000) > 0.0);
+    }
+
+    /// PipeWire moves a stream from Bluetooth to an output that takes no time at all.
+    #[test]
+    fn the_way_to_the_last_device_does_not_count_for_the_next() {
+        const WAY: u64 = 200_000_000;
+        let _host = test_host::install(&[MIC, SINK]);
+        let mut engine = start(None);
+        let start = crate::now_nanos();
+        for (buffer, way) in [WAY, 0].into_iter().enumerate() {
+            test_host::play_a_buffer(start + nanos_of(256 * buffer as u64, RATE), way);
+            drop(engine.poll());
+            assert_eq!(engine.output().latency, Duration::from_nanos(way));
+        }
     }
 }
