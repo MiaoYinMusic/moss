@@ -264,6 +264,37 @@ fn a_movement_just_inside_the_range_is_kept_once() {
     }
 }
 
+/// The log of a capture begins with what is played first, which can be long after R.
+#[test]
+fn a_movement_just_before_the_end_is_not_captured_again() {
+    for (left, cycle) in [
+        (BEAT / 2, None),
+        // R in the range, and a pass in which nothing was played.
+        (0, None),
+        (0, Some((0, BEAT))),
+    ] {
+        for ago in [8, 15, 17] {
+            for mode in OverlappingMidi::ALL {
+                let (mut rig, track) = punched((left, 2 * BAR), mode);
+                rig.set_cycle(cycle, cycle.is_some());
+                rig.play();
+                wait(&mut rig, 100);
+                rig.record().unwrap();
+                wait(&mut rig, 800);
+                let ago = host_time_from_nanos(ago * 500_000_000 / BEAT as u64);
+                let down = Message::Control {
+                    controller: 64,
+                    value: 127,
+                };
+                send(&rig, 1, rig.host_time() - ago, down);
+                rig.record().unwrap();
+                assert_eq!(rig.project().clips_on(track).count(), 1);
+                nothing(&mut rig);
+            }
+        }
+    }
+}
+
 #[test]
 fn the_grid_keeps_a_captured_note_out_of_what_the_punch_has_recorded() {
     for mode in OverlappingMidi::ALL {
