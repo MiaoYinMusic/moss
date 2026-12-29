@@ -98,6 +98,33 @@ fn a_macro_gets_a_name(cx: &mut TestAppContext) {
     assert!(said(&mut r).contains("Rename Macro 2"));
 }
 
+/// Somebody else can load another sound while the field is open.
+#[gpui::test]
+fn enter_alone_gives_a_macro_no_name(cx: &mut TestAppContext) {
+    let test = "wave_synth::enter_alone_gives_a_macro_no_name";
+    if !has_wave_synth(test, &["en", "zh-Hans"]) {
+        return;
+    }
+    let (mut r, slot) = opened(cx);
+    let name = |r: &mut Rig| r.project(|p| p.slot(slot).unwrap().macro_names[0].clone());
+    // The window has a word for a macro without a name, and it is not for the song.
+    r.click_and_draw("macro-name-0");
+    r.press("enter", false);
+    r.tick();
+    assert_eq!(name(&mut r), "");
+
+    r.edit(|e| e.name_macro(slot, 0, "Wobble").unwrap());
+    r.tick();
+    r.click_and_draw("macro-name-0");
+    assert!(!r.is_shown("macro-name-0"), "the field is open");
+    r.edit(|e| e.name_macro(slot, 0, "Brightness").unwrap());
+    r.tick();
+    r.press("enter", false);
+    r.tick();
+    assert!(r.is_shown("macro-name-0"));
+    assert_eq!(name(&mut r), "Brightness");
+}
+
 #[gpui::test]
 fn one_gesture_is_one_step(cx: &mut TestAppContext) {
     if !has_wave_synth("wave_synth::one_gesture_is_one_step", &["en"]) {
