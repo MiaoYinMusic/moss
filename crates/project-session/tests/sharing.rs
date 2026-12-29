@@ -2395,9 +2395,32 @@ fn who_comes_back_joins_who_plays_also_if_the_presence_is_late() {
         rig.follow(true);
         for held in [Some(Held::People), Some(Held::Pong), None] {
             far.holds(&mut rig, held);
+            let state = rig.follow_state();
+            assert!(state.is_following && !state.waits, "for no other start");
         }
         play_together(&mut far.a, &mut rig, 40 * BAR, 60 * BAR);
     }
+}
+
+/// The line stands still for a while, but does not break. This is no old command that is repeated.
+#[test]
+fn a_play_that_takes_two_seconds_to_arrive_is_followed() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    let mut far = FarAway::new(Duration::ZERO);
+    let mut b = far.person("Ben");
+    far.arrives(&mut b, Held::Room);
+    far.a.follow(true);
+    until([&mut far.a, &mut b], "Ben is in", |[_, b]| is_in(b));
+    far.a.play_from(40 * BAR);
+    let start = Instant::now();
+    until([&mut far.a, &mut b], "nothing arrives", |_| {
+        start.elapsed() > Duration::from_secs(2)
+    });
+    assert!(far.a.transport().playing && !b.transport().playing);
+    far.holds(&mut b, None);
+    play_together(&mut far.a, &mut b, 40 * BAR, 60 * BAR);
 }
 
 /// She presses the button when the command is there, but not yet who plays it.

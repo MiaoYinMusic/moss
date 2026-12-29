@@ -318,7 +318,6 @@ impl SharedPlayback {
         if self.command == Some(command) {
             return;
         }
-        self.is_undecided = false;
         let is_mine = PersonId::from_bytes(command.controller) == core.editor.me();
         let old = self.command.replace(command).filter(|_| self.is_in_step);
         core.changed.sharing = true;
