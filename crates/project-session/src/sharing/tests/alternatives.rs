@@ -427,7 +427,7 @@ fn add_keys(editor: &mut Editor) -> (TrackId, SlotId) {
 }
 
 /// He has sent that there is a file with the sound, but not yet the file.
-fn render(editor: &mut Editor, clip: ClipId, slot: SlotId, file: u8) {
+fn render(editor: &mut Editor, clip: ClipId, slot: SlotId, file: FileHash) {
     let project = editor.project();
     let clip = project.clip(clip).unwrap();
     let version = NewVersion {
@@ -435,7 +435,7 @@ fn render(editor: &mut Editor, clip: ClipId, slot: SlotId, file: u8) {
         is_cut: false,
         slots: vec![slot],
         recipe: project.recipe_for(clip).unwrap(),
-        file: FileHash([file; 32]),
+        file,
         gain: 1.0,
         bpm: project.bpm(),
         beat_zero: 0,
@@ -453,11 +453,51 @@ fn a_copy_and_a_move_wait_for_the_rendered_sounds_of_alternatives() {
     editor.new_alternative("Slow").unwrap();
     let (keys, slot) = add_keys(editor);
     let clip = editor.add_midi_clip(keys, 0, 4 * TICKS_PER_QUARTER, "Verse");
-    render(editor, clip.unwrap(), slot, 7);
+    render(editor, clip.unwrap(), slot, FileHash([7; 32]));
     editor.open_alternative(ChangeId::MAIN).unwrap();
     until([&mut a, &mut b], "she waits for it", |[a, _]| {
         (a.files_on_their_way(), a.files_missing_to_move()) == (1, 1)
     });
+}
+
+/// Stop Sharing has forgotten what the thread had said.
+#[test]
+fn sharing_again_through_a_server_waits_for_the_rendered_sounds_of_alternatives() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    let (mut a, mut b, _) = together_and_quick();
+    let bytes = b"a verse of the organ";
+    let sound = b.core.store.put_bytes(bytes, "wav").unwrap();
+    fs::remove_file(b.core.store.path(&sound).unwrap()).unwrap();
+    let file = FileHash(sound.0);
+    let editor = &mut b.core.editor;
+    editor.new_alternative("Slow").unwrap();
+    let (keys, slot) = add_keys(editor);
+    let clip = editor.add_midi_clip(keys, 0, 4 * TICKS_PER_QUARTER, "Verse");
+    render(editor, clip.unwrap(), slot, file);
+    editor.open_alternative(ChangeId::MAIN).unwrap();
+    agree([&mut a, &mut b]);
+    a.stop_sharing().unwrap();
+
+    let server = moss_sharing::Server::start(a.folder().join("relay"), 0).unwrap();
+    let relay = moss_sharing::test_relay::Relay::start(server.address(), false);
+    a.profile.set_tls_options(relay.options());
+    (a.profile.set_server(&relay.address().to_string(), "")).unwrap();
+    a.share().unwrap();
+    assert!(a.sharing().moving && a.sharing().is_host, "it has left");
+    // Ben can need a while to come back.
+    a.sharing.moving.as_mut().unwrap().until += crate::support::LIMIT;
+    a.sharing.files.pace.quiet = Duration::from_millis(50);
+    until([&mut a, &mut b], "she waits for it", |[a, b]| {
+        a.files_missing_to_move() == 1 && b.sharing().status == SharingStatus::Connected
+    });
+    assert!(a.sharing().moving && a.sharing().is_host);
+    b.core.store.put_bytes(bytes, "wav").unwrap();
+    b.sharing.files.look_again();
+    until([&mut a, &mut b], "it moves", |[a, _]| !a.sharing().moving);
+    assert_eq!(a.sharing().not_moved, None);
+    assert!(!a.sharing().is_host && has(&a, file));
 }
 
 /// It holds only the open song. That also names the sound of the first take, but only “Slow”
@@ -474,11 +514,11 @@ fn a_template_does_not_wait_for_other_alternatives() {
         ..Default::default()
     };
     let clip = (editor.record_midi_takes(keys, None, &[take(60)], Some(0))).unwrap();
-    render(editor, clip, slot, 7);
+    render(editor, clip, slot, FileHash([7; 32]));
     editor.new_alternative("Slow").unwrap();
     editor.open_alternative(ChangeId::MAIN).unwrap();
     (editor.record_midi_takes(keys, Some(clip), &[take(72)], Some(0))).unwrap();
-    render(editor, clip, slot, 8);
+    render(editor, clip, slot, FileHash([8; 32]));
     until([&mut a, &mut b], "a copy waits for both", |[a, _]| {
         a.files_on_their_way() == 2
     });

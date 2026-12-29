@@ -902,7 +902,9 @@ impl Sharing {
         let mut from = None;
         match invite::last_known(folder) {
             Some(invite) if goes_to_server(core, &invite) => {
+                // Since Stop Sharing, nobody knows the rendered sounds of other alternatives.
                 let is_complete = core.editor.is_settled()
+                    && self.has_looked_elsewhere(core)
                     && self.missing_to_move(core, Some(&invite)).is_empty();
                 let closed = match is_complete {
                     true => close_here(core, &invite)?,
@@ -1033,6 +1035,9 @@ impl Sharing {
         }
         if core.transport.recording {
             return Some(RECORDING.into());
+        }
+        if !is_late && !self.has_looked_elsewhere(core) {
+            return Some(NOT_UP_TO_DATE.into());
         }
         // What is too large for any server never gets a number.
         let can_go = |change: &Change| change.to_bytes().len() <= MAX_CHANGE;
@@ -1288,6 +1293,11 @@ impl Sharing {
                 .flat_map(|it| local_server::files_of(&core.profile, &it.project)),
         );
         not_here(core, files)
+    }
+
+    /// Whether the thread has said what the other alternatives need, if there are any.
+    fn has_looked_elsewhere(&self, core: &Core) -> bool {
+        self.files.has_looked_elsewhere || core.editor.alternatives().len() == 1
     }
 
     /// What was chosen the last time for a project that goes to a server: that it is not in
