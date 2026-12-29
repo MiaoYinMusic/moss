@@ -241,7 +241,11 @@ fn an_agent_spreads_samples_by_their_pitch() {
         assert_eq!((&zone["root"], &zone["keys"]), (&json!(root), &json!(keys)));
         assert_eq!((&told["zone"], &told["keys"]), (&zone["id"], &zone["keys"]));
     }
-    refused(&mut band, json!({"do":"map_by_pitch","slot":"s9"}), &["s9"]);
+    refused(
+        &mut band,
+        json!({"do":"map_by_pitch","slot":"s9"}),
+        &["read strip"],
+    );
 }
 
 #[test]

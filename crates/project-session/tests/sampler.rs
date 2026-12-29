@@ -227,14 +227,15 @@ fn a_change_of_one_sample_leaves_the_notes_of_another() {
         ..high
     };
     rig.change_zone(all[1].0, quieter).unwrap();
-    heard.extend(rig.play_for(Duration::from_millis(600)));
+    heard.extend(rig.play_for(Duration::from_millis(750)));
     rig.stop();
     let beat = BAR_SAMPLES / 4;
     assert_eq!(rig.slot_state(slot).status, SlotStatus::Ready);
     assert!(peak(&heard[beat / 2..beat - 960]) > 0.1);
     assert!(difference(&heard[..beat - 960], &whole[..beat - 960]) < 1e-6);
-    // The second beat has the new gain.
-    assert!(peak(&heard[beat + 4800..beat + 9600]) < 0.01 * peak(&whole[beat + 4800..beat + 9600]));
+    // The second beat has the new gain. The low one has rung out 240 ms after its key.
+    let alone = beat + 28_800..beat + 43_200;
+    assert!(peak(&heard[alone.clone()]) < 0.01 * peak(&whole[alone]));
 }
 
 #[test]
@@ -275,7 +276,7 @@ fn assert_told(what: &str, edit: Edit) {
     let job = rig.bounce(&path, BounceRange::Song, Format::Float32);
     let refused = finish(&mut rig, job.unwrap()).unwrap_err();
     assert!(refused.ends_with(UPDATE), "{what}: {refused}");
-    rig.undo(UndoScope::Edits).unwrap();
+    rig.undo(UndoScope::Everything).unwrap();
     until_all_play(&mut rig, track);
     assert!(peak(&listen(&mut rig, 1)) > 0.02, "{what}");
 }
