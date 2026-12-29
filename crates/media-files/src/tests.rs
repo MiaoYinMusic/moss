@@ -220,6 +220,72 @@ fn pcm24_full_scale_clipping_rounding_and_odd_padding() {
     assert_eq!(&*load(&path).samples, stereo);
 }
 
+/// How loud a tone with this many cycles in the whole sound is, in dB below full scale.
+fn level_of(samples: &[f64], cycles: usize) -> f64 {
+    let (mut sin, mut cos) = (0.0, 0.0);
+    for (i, sample) in samples.iter().enumerate() {
+        let at = TAU * (i * cycles % samples.len()) as f64 / samples.len() as f64;
+        sin += sample * at.sin();
+        cos += sample * at.cos();
+    }
+    20.0 * (2.0 * sin.hypot(cos) / samples.len() as f64).log10()
+}
+
+#[test]
+fn sixteen_bits_are_written_with_an_even_noise() {
+    let tmp = Temp::new();
+    let path = tmp.path("mono.wav");
+    // One second of 1 kHz at -80 dB: a wave of three steps.
+    let quiet: Vec<_> = (0..48_000)
+        .map(|i| (1e-4 * (TAU * i as f64 / 48.0).sin()) as f32)
+        .collect();
+    assert_eq!(write_wav(&path, &quiet, RATE, 1, Format::Pcm16).unwrap(), 0);
+    let data = fs::read(&path).unwrap();
+    // Whole numbers, one channel, 48 kHz, 96,000 bytes a second, two a frame, 16 bits.
+    let mut header = b"WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
+    header.extend_from_slice(&48_000_u32.to_le_bytes());
+    header.extend_from_slice(&96_000_u32.to_le_bytes());
+    header.extend_from_slice(b"\x02\0\x10\0data");
+    header.extend_from_slice(&96_000_u32.to_le_bytes());
+    assert_eq!(data[8..44], header);
+    assert_eq!(data[4..8], (data.len() as u32 - 8).to_le_bytes());
+    let written: Vec<_> = (data[44..].as_chunks::<2>().0.iter())
+        .map(|&bytes| f64::from(i16::from_le_bytes(bytes)))
+        .collect();
+    let errors: Vec<_> = written
+        .iter()
+        .zip(&quiet)
+        .map(|(new, old)| new - f64::from(*old) * 32_768.0)
+        .collect();
+    assert!(errors.iter().all(|e| e.abs() <= 1.5));
+    let average = errors.iter().sum::<f64>() / errors.len() as f64;
+    assert!(average.abs() < 0.02, "{average} steps");
+    let written: Vec<_> = written.iter().map(|x| x / 32_768.0).collect();
+    assert!((level_of(&written, 1_000) + 80.0).abs() < 0.05);
+    for overtone in [3_000, 5_000, 7_000] {
+        let level = level_of(&written, overtone);
+        assert!(level < -125.0, "{overtone} Hz: {level:.1} dB");
+    }
+    // The same song gives the same file.
+    write_wav(&path, &quiet, RATE, 1, Format::Pcm16).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), data);
+    // Silence stays silent, and nothing wraps around at full scale.
+    write_wav(&path, &[0.0; 100], RATE, 1, Format::Pcm16).unwrap();
+    assert_eq!(fs::read(&path).unwrap()[44..], [0; 200]);
+    let loud = [1.0, -1.0, 1.2, -1.2].repeat(1_000);
+    let clipped = write_wav(&path, &loud, RATE, 1, Format::Pcm16).unwrap();
+    assert_eq!(clipped, 2_000);
+    let data = fs::read(&path).unwrap();
+    for (&bytes, sample) in data[44..].as_chunks::<2>().0.iter().zip(loud) {
+        let pcm = i16::from_le_bytes(bytes);
+        assert!(if sample > 0.0 {
+            pcm > 32_764
+        } else {
+            pcm < -32_764
+        });
+    }
+}
+
 #[test]
 fn invalid_writes_keep_the_previous_file() {
     let tmp = Temp::new();

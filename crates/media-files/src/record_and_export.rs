@@ -141,11 +141,13 @@ impl Recorder {
 pub enum Format {
     Float32,
     Pcm24,
+    Pcm16,
 }
 
 /// Replace the destination atomically. Returns the number of individual
-/// samples outside [-1, 1] for PCM24, or zero for unclipped float output.
-/// Both full-scale endpoints are accepted. Half steps round away from zero.
+/// samples outside [-1, 1] for whole numbers, or zero for unclipped float output.
+/// Both full-scale endpoints are accepted. Half steps round away from zero. 16 bits get a
+/// triangular noise of one step, as rounding alone would turn quiet tones into distortion.
 pub fn write_wav(
     path: impl AsRef<Path>,
     samples: &[f32],
@@ -158,6 +160,7 @@ pub fn write_wav(
     let (tag, width, extra) = match format {
         Format::Float32 => (3_u16, 4_u16, 14),
         Format::Pcm24 => (1, 3, 0),
+        Format::Pcm16 => (1, 2, 0),
     };
     let bad_format = MediaError::Invalid("Choose a whole sample rate and fewer channels for WAV.");
     if sample_rate.fract() != 0.0
@@ -209,6 +212,16 @@ pub fn write_wav(
                 out.write_all(&pcm.clamp(-8_388_608, 8_388_607).to_le_bytes()[..3])?;
             }
         }
+        Format::Pcm16 => {
+            let mut noise = Noise(0);
+            for &sample in samples {
+                clipped += usize::from(sample.abs() > 1.0);
+                // Silence stays silent.
+                let noise = if sample == 0.0 { 0.0 } else { noise.next() };
+                let pcm = (f64::from(sample) * 32_768.0 + noise).round() as i32;
+                out.write_all(&pcm.clamp(-32_768, 32_767).to_le_bytes()[..2])?;
+            }
+        }
     }
     if pad != 0 {
         out.write_all(&[0])?;
@@ -218,4 +231,20 @@ pub fn write_wav(
     temp.file.sync_all()?;
     temp.publish(path)?;
     Ok(clipped)
+}
+
+/// SplitMix64. It always begins the same, so that the same song gives the same file.
+struct Noise(u64);
+
+impl Noise {
+    /// The sum of two even numbers, between -1 and 1.
+    fn next(&mut self) -> f64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut mixed = self.0;
+        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        mixed ^= mixed >> 31;
+        let [first, second] = [mixed >> 32, mixed & 0xffff_ffff];
+        (first + second) as f64 / 4_294_967_296.0 - 1.0
+    }
 }
