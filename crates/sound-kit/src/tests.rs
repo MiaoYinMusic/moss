@@ -42,6 +42,29 @@ fn text_accepts_units_spacing_and_choice_labels() {
 }
 
 #[test]
+fn written_positions_keep_old_curves() {
+    const OLD: Parameter = choice(1, "Character", &["Digital", "Opto"], 0.);
+    const NEW: Parameter =
+        choice(1, "Character", &["Digital", "Opto", "VCA"], 0.).at(&[0., 1., 1. / 3.]);
+    for item in [0., 1.] {
+        assert_eq!(NEW.to_unit(item), OLD.to_unit(item));
+        assert_eq!(NEW.from_unit(item), item);
+    }
+    // As far off as a thinned ride or a drawn line may be, and in the numbers of the engine.
+    for off in [-0.004, 0., 0.004] {
+        let position = (NEW.to_unit(2.) + off) as f32;
+        assert_eq!(NEW.from_unit(position.into()), 2.);
+        assert_eq!(OLD.from_unit(position.into()), 0.);
+    }
+    assert_eq!(NEW.parse("vca"), Some(2.));
+    assert_eq!(NEW.text(2.), "VCA");
+    for positions in [&[0., 1.][..], &[0., 1., 1.5], &[0., 1., 0.98]] {
+        let choice = || choice(1, "Test", &["A", "B", "C"], 0.);
+        assert!(std::panic::catch_unwind(|| choice().at(positions)).is_err());
+    }
+}
+
+#[test]
 fn the_last_matching_value_is_clamped() {
     assert_eq!(LEVEL.initial(&[(1, 75.)]), 25.);
     assert_eq!(LEVEL.initial(&[(2, 50.), (2, 123.), (1, 90.)]), 100.);

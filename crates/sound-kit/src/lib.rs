@@ -24,6 +24,11 @@ pub struct Parameter {
     pub kind: Kind,
     /// Plain units, like all values outside this crate except knob positions.
     pub default: f64,
+    /// Where a curve finds each item of a choice, see [`Parameter::at`]. Empty if they are
+    /// spread evenly.
+    pub positions: &'static [f64],
+    /// Only a hand or an agent changes it, and no curve moves it: see [`Parameter::fixed`].
+    pub fixed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -77,6 +82,8 @@ pub const fn range(
             unit,
         },
         default,
+        positions: &[],
+        fixed: false,
     }
 }
 pub const fn switch(id: u16, name: &'static str, on: bool) -> Parameter {
@@ -86,6 +93,8 @@ pub const fn switch(id: u16, name: &'static str, on: bool) -> Parameter {
         group: "",
         kind: Kind::Switch,
         default: if on { 1. } else { 0. },
+        positions: &[],
+        fixed: false,
     }
 }
 pub const fn choice(
@@ -107,6 +116,8 @@ pub const fn choice(
         group: "",
         kind: Kind::Choice(options),
         default,
+        positions: &[],
+        fixed: false,
     }
 }
 pub const fn percent(id: u16, name: &'static str, default: f64) -> Parameter {
@@ -122,6 +133,34 @@ fn choice_label(text: &str) -> String {
 }
 
 impl Parameter {
+    /// Writes down the position from 0 to 1 of each item of a choice, because curves hold
+    /// positions. So a choice can get more items at its end, and those that it had keep theirs.
+    /// Keep them well apart: a ride is thinned to 0.002 of the travel, a drawn line to 0.004.
+    pub const fn at(mut self, positions: &'static [f64]) -> Self {
+        let Kind::Choice(items) = self.kind else {
+            panic!("only a choice has items");
+        };
+        assert!(items.len() == positions.len(), "one position for each item");
+        let mut i = 0;
+        while i < positions.len() {
+            assert!(0. <= positions[i] && positions[i] <= 1.);
+            let mut j = 0;
+            while j < i {
+                assert!((positions[i] - positions[j]).abs() > 0.05);
+                j += 1;
+            }
+            i += 1;
+        }
+        self.positions = positions;
+        self
+    }
+
+    /// For what changes the latency: a render cuts that off once, at its end.
+    pub const fn fixed(mut self) -> Self {
+        self.fixed = true;
+        self
+    }
+
     /// The last setting for this ID wins.
     fn initial(&self, values: &[(u16, f64)]) -> f64 {
         values
@@ -160,6 +199,7 @@ impl Parameter {
                     ((fraction * (ratio * ratio - 1.)).ln_1p() / (2. * ratio.ln())).clamp(0., 1.)
                 }
             }
+            Kind::Choice(_) if !self.positions.is_empty() => self.positions[v as usize],
             Kind::Choice(items) => v / (items.len() - 1) as f64,
             Kind::Switch => v,
         }
@@ -188,6 +228,12 @@ impl Parameter {
                     (2. * t * ratio.ln()).exp_m1() / (ratio * ratio - 1.)
                 };
                 min + (max - min) * fraction
+            }
+            Kind::Choice(_) if !self.positions.is_empty() => {
+                let distance = |i: &usize| (self.positions[*i] - t).abs();
+                let nearest =
+                    (0..self.positions.len()).min_by(|a, b| distance(a).total_cmp(&distance(b)));
+                nearest.unwrap_or(0) as f64
             }
             Kind::Choice(items) => t * (items.len() - 1) as f64,
             Kind::Switch => t,

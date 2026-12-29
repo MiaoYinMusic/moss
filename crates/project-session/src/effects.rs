@@ -2,7 +2,7 @@
 
 use moss_effects::Effect;
 use moss_project_model::{
-    Automated, BuiltIn, Device, EditError, Editor, Project, Slot, SlotId, TrackId, TrackKind,
+    Automated, BuiltIn, Curve, Device, EditError, Editor, Project, Slot, SlotId, TrackId, TrackKind,
 };
 
 use crate::{Session, SessionError};
@@ -69,6 +69,20 @@ pub fn parameters(device: &Device) -> Option<&'static [moss_effects::Parameter]>
 /// A built-in control, shared by fixed settings and automation.
 pub fn parameter(slot: &Slot, id: u16) -> Option<&'static moss_effects::Parameter> {
     parameters(&slot.device)?.iter().find(|p| p.id == id)
+}
+
+/// Whether curves can move it. A knob that changes the latency stands still.
+pub(crate) fn can_move(project: &Project, of: Automated) -> bool {
+    let Automated::Knob(slot, id) = of else {
+        return true;
+    };
+    let parameter = project.slot(slot).and_then(|slot| parameter(slot, id));
+    parameter.is_none_or(|parameter| !parameter.fixed)
+}
+
+/// The curve that moves it now. None moves a fixed knob, whatever somebody has written down.
+pub(crate) fn moving_curve(project: &Project, of: Automated) -> Option<&Curve> {
+    project.heard_curve(of).filter(|_| can_move(project, of))
 }
 
 /// Where the knobs stand that have been turned, in their own units.
@@ -294,7 +308,8 @@ impl Session {
                 self.hold(of, unit);
                 continue;
             }
-            let has_curve = self.project().heard_curve(of).is_some();
+            let project = self.project();
+            let has_curve = moving_curve(project, of).is_some();
             let is_written =
                 self.core.transport.playing && self.core.mix.writes(self.core.editor.project(), of);
             if !has_curve && !is_written {
@@ -361,6 +376,8 @@ pub fn midi_parameters(fx: crate::MidiEffect) -> &'static [moss_effects::Paramet
                         group: "",
                         kind,
                         default: k.default.into(),
+                        positions: &[],
+                        fixed: false,
                     }
                 })
                 .collect()

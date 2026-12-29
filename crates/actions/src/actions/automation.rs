@@ -74,6 +74,12 @@ impl Target {
             Target::Knob { slot, knob } => {
                 let slot = s.slot(&slot)?;
                 let p = effects::knob(&slot.device, &knob)?;
+                if p.fixed {
+                    return Err(Problem::new(format!(
+                        "No curve can move {}, because it changes the latency. Set it with knobs.",
+                        p.name
+                    )));
+                }
                 let fixed = p.to_unit(slot.knobs.get(&p.id).copied().unwrap_or(p.default));
                 return Ok(Lane {
                     of: Automated::Knob(slot.id, p.id),
