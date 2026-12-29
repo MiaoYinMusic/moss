@@ -19,7 +19,7 @@ use moss_project_model::{
 use crate::automation::Automation;
 use crate::playback_plan::{Need, Overlay, Planner};
 use crate::recording::Recording;
-use crate::sharing::Sharing;
+use crate::sharing::{MissingFiles, Sharing};
 use crate::sounds::{Analysis, News, Sounds, Surroundings, freeze};
 use crate::state::{
     Changed, Core, FinishedRecording, Mix, Output, Preferences, Setup, TrackState, file_hash,
@@ -408,6 +408,11 @@ impl Session {
     /// alternatives, are not on this computer yet. Reads the folder: do not ask in every frame.
     pub fn files_on_their_way(&self) -> usize {
         self.sharing.missing_in_all(&self.core).len()
+    }
+
+    /// The same files, and which of them nobody can send now. Do not ask in every frame.
+    pub fn missing_files(&self) -> MissingFiles {
+        self.sharing.missing_files(&self.core)
     }
 
     /// Like [`save_as`](Self::save_as), also if files have not arrived: their

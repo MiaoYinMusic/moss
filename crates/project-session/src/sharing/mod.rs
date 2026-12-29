@@ -36,8 +36,8 @@ use moss_project_model::{
 use moss_sharing::{Address, Client, ClientConfig, Event, Invite, MAX_CHANGE};
 
 pub use controls::{
-    FollowState, Others, PersonState, PreparedJoin, Sent, ShareTarget, SharedCopy, SharingState,
-    SharingStatus,
+    FollowState, MissingFiles, Others, PersonState, PreparedJoin, Sent, ShareTarget, SharedCopy,
+    SharingState, SharingStatus,
 };
 
 use crate::plugin_ownership::Belongings;
@@ -1306,6 +1306,20 @@ impl Sharing {
         match self.is_shared() {
             true => self.missing_to_move(core, None),
             false => BTreeSet::new(),
+        }
+    }
+
+    /// The same, sorted by whether they can still come. The server says when it does not have a
+    /// file, but whoever is there can be sending it: all upload what they have, the small files
+    /// first.
+    pub fn missing_files(&self, core: &Core) -> MissingFiles {
+        let is_alone = self.is_connected() && self.people.nobody_else_is_online();
+        let missing = self.missing_in_all(core).into_iter();
+        let (nobody, coming) = missing.partition(|file| is_alone && self.files.is_absent(*file));
+        MissingFiles {
+            coming,
+            nobody,
+            received: self.files.received(),
         }
     }
 

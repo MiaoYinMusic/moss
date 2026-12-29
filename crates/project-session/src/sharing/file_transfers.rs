@@ -173,6 +173,11 @@ impl Files {
         matches!(self.asked.get(&file), Some(Asked::Absent))
     }
 
+    /// How much of the file that is just coming is here.
+    pub fn received(&self) -> Option<f32> {
+        self.receiving.as_ref().map(|transfer| transfer.fraction)
+    }
+
     /// Whether [`Self::all_elsewhere`] says what is needed now that this one is open.
     pub fn knows_elsewhere(&self, open: ChangeId) -> bool {
         let is_new = self.changed.is_none() && !self.is_looking_elsewhere;

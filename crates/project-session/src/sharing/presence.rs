@@ -157,6 +157,11 @@ impl People {
         self.others.keys().copied().collect()
     }
 
+    /// For sure. Right after a new connection, the server has not told yet who is there.
+    pub fn nobody_else_is_online(&self) -> bool {
+        self.is_known && self.others.is_empty()
+    }
+
     /// Who has this alternative open.
     pub fn here(&self, alternative: ChangeId) -> BTreeSet<PersonId> {
         let places = self.places();
