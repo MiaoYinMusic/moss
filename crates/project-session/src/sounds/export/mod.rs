@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use moss_media_files::Format;
+use moss_media_files::{Format, WRITES_M4A};
 use moss_project_model::{ClipId, FileHash, MAX_TIME, Project, Ticks, TrackId, file_name};
 use serde::{Deserialize, Serialize};
 
@@ -22,11 +22,13 @@ use crate::{BounceRange, Session, SessionError};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct JobId(pub(super) u64);
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct BounceResult {
     pub tracks: Vec<TrackId>,
     pub regions: Vec<ClipId>,
     pub files: Vec<PathBuf>,
+    /// Of a bounce or an export: one for each of the files.
+    pub levels: Vec<FileLevels>,
     pub recordings: Vec<FileHash>,
     pub remarks: Vec<String>,
     /// Exported alone, with the strip that blocks the sound and why.
@@ -67,10 +69,81 @@ pub enum Late {
     GoOn,
 }
 
+/// What a bounce or an export writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileFormat {
+    pub kind: FileKind,
+    pub rate: FileRate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileKind {
+    Wav(Format),
+    /// AAC with 256 kbit/s, see [`WRITES_M4A`].
+    M4a,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileRate {
+    Hz44100,
+    Hz48000,
+}
+
+impl From<Format> for FileFormat {
+    fn from(format: Format) -> Self {
+        Self {
+            kind: FileKind::Wav(format),
+            rate: FileRate::Hz48000,
+        }
+    }
+}
+
+impl FileFormat {
+    /// Of the name of its files.
+    pub fn extension(self) -> &'static str {
+        match self.kind {
+            FileKind::Wav(_) => "wav",
+            FileKind::M4a => "m4a",
+        }
+    }
+
+    /// The true peak at which Normalize aims, as a person says it.
+    pub fn highest_dbtp(self) -> f64 {
+        20.0 * self.room().0.log10()
+    }
+
+    /// Whether what is above 0 dB gets lost.
+    fn cuts_peaks(self) -> bool {
+        match self.kind {
+            FileKind::Wav(Format::Pcm16 | Format::Pcm24) => true,
+            FileKind::Wav(Format::Float32) | FileKind::M4a => false,
+        }
+    }
+
+    /// Whether this computer can write it.
+    pub fn check(self) -> Result<(), SessionError> {
+        match self.kind {
+            FileKind::M4a if !WRITES_M4A => Err(SessionError::say(
+                "M4A files can only be written on a Mac. Choose WAV.",
+            )),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// What a meter shows for a written file, with its tail. Silence is negative infinity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FileLevels {
+    /// Integrated. Also negative infinity below 0.4 seconds.
+    pub loudness_lufs: f64,
+    /// Before a file of whole numbers cuts it off at 0 dB.
+    pub true_peak_dbtp: f64,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct ExportOptions {
     pub range: BounceRange,
-    pub format: Format,
+    pub format: FileFormat,
     pub render: RenderOptions,
 }
 
@@ -78,7 +151,7 @@ impl Default for ExportOptions {
     fn default() -> Self {
         Self {
             range: BounceRange::Song,
-            format: Format::Pcm24,
+            format: Format::Pcm24.into(),
             render: RenderOptions::default(),
         }
     }
@@ -314,7 +387,7 @@ pub(super) struct Request {
     pub pieces: Vec<Piece>,
     pub skipped_muted: bool,
     pub render: RenderOptions,
-    pub format: Format,
+    pub format: FileFormat,
     pub purpose: Purpose,
 }
 
@@ -359,14 +432,58 @@ impl Session {
         }
     }
 
-    /// The save panel has already asked before replacing a mix.
+    /// See [`Self::bounce_as`].
     pub fn bounce(
         &mut self,
         path: &Path,
         range: BounceRange,
         format: Format,
     ) -> Result<JobId, SessionError> {
-        self.render_mix(path, range, format, Purpose::Mix)
+        let options = ExportOptions {
+            range,
+            format: format.into(),
+            ..Default::default()
+        };
+        self.bounce_as(path, options)
+    }
+
+    /// Writes the mix, always with its tail and its volume. The save panel has already asked
+    /// before replacing one.
+    pub fn bounce_as(
+        &mut self,
+        path: &Path,
+        options: ExportOptions,
+    ) -> Result<JobId, SessionError> {
+        options.format.check()?;
+        let range = self.bounce_range(options.range)?;
+        // A bare filename has an empty parent and goes in the current directory.
+        let exists = |dir: &Path| dir.as_os_str().is_empty() || dir.is_dir();
+        if !path.parent().is_some_and(exists) || path.file_name().is_none() {
+            return Err(SessionError::say(
+                "The folder for the bounce does not exist. Choose another one.",
+            ));
+        }
+        let piece = Piece {
+            name: path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            path: Some(path.into()),
+            ..Piece::mix(range)
+        };
+        self.enqueue(Request {
+            pieces: vec![piece],
+            skipped_muted: false,
+            purpose: Purpose::Mix,
+            format: options.format,
+            render: RenderOptions {
+                include_tail: true,
+                include_volume_pan: true,
+                normalize: options.render.normalize,
+                ..Default::default()
+            },
+        })
     }
 
     /// One snapshot, one strip at a time in caller order. Stereo Out taps the mix.
@@ -423,45 +540,8 @@ impl Session {
             purpose: Purpose::Measure(Box::new(move |editor, analysis| {
                 Ok(prepare(editor, analysis)?.map(|meter| Box::new(meter) as Meter))
             })),
-            format: Format::Float32,
+            format: Format::Float32.into(),
             render: RenderOptions {
-                include_volume_pan: true,
-                ..Default::default()
-            },
-        })
-    }
-
-    fn render_mix(
-        &mut self,
-        path: &Path,
-        range: BounceRange,
-        format: Format,
-        purpose: Purpose,
-    ) -> Result<JobId, SessionError> {
-        let range = self.bounce_range(range)?;
-        // A bare filename has an empty parent and goes in the current directory.
-        let exists = |dir: &Path| dir.as_os_str().is_empty() || dir.is_dir();
-        if !path.parent().is_some_and(exists) || path.file_name().is_none() {
-            return Err(SessionError::say(
-                "The folder for the bounce does not exist. Choose another one.",
-            ));
-        }
-        let piece = Piece {
-            name: path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
-            path: Some(path.into()),
-            ..Piece::mix(range)
-        };
-        self.enqueue(Request {
-            pieces: vec![piece],
-            skipped_muted: false,
-            purpose,
-            format,
-            render: RenderOptions {
-                include_tail: true,
                 include_volume_pan: true,
                 ..Default::default()
             },
@@ -503,20 +583,22 @@ impl Session {
         options: ExportOptions,
         purpose: Purpose,
     ) -> Result<JobId, SessionError> {
+        options.format.check()?;
         if !folder.is_dir() {
             return Err(SessionError::say(
                 "Choose an existing folder for the audio files.",
             ));
         }
         let (mut pieces, skipped_muted) = self.export_pieces(&source, options.range)?;
+        let extension = options.format.extension();
         let mut used = BTreeSet::new();
         for piece in &mut pieces {
             let base = safe_name(&piece.name);
             for number in 1.. {
                 let name = if number == 1 {
-                    format!("{base}.wav")
+                    format!("{base}.{extension}")
                 } else {
-                    format!("{base} {number}.wav")
+                    format!("{base} {number}.{extension}")
                 };
                 let path = folder.join(&name);
                 if used.insert(file_key(&path))
@@ -625,7 +707,7 @@ impl Session {
             pieces,
             skipped_muted,
             render: options.render,
-            format: Format::Float32,
+            format: Format::Float32.into(),
             purpose: Purpose::Place(Placement {
                 options,
                 tracks,

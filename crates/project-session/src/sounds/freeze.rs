@@ -314,7 +314,7 @@ impl Session {
                     include_tail: true,
                     ..Default::default()
                 },
-                format: Format::Float32,
+                format: Format::Float32.into(),
                 purpose: Purpose::Freeze(Freeze::new(track)),
             },
         )

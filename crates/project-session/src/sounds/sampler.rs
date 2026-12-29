@@ -302,7 +302,7 @@ impl Session {
             Request {
                 pieces: vec![piece],
                 render: RenderOptions::default(),
-                format: moss_media_files::Format::Float32,
+                format: moss_media_files::Format::Float32.into(),
                 skipped_muted: false,
                 purpose: Purpose::Sample(target, at, id, by),
             },

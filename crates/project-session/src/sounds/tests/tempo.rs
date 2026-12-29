@@ -321,7 +321,7 @@ fn normalized_exports_stay_at_or_below_0_dbtp() {
     for format in [Format::Pcm24, Format::Float32] {
         for normalize in [Normalize::OverloadProtection, Normalize::On] {
             let mut options = ExportOptions {
-                format,
+                format: format.into(),
                 ..Default::default()
             };
             options.render.normalize = normalize;
@@ -469,7 +469,7 @@ fn region_export_and_in_place_bake_the_same_reversed_stretch_and_curve() {
     let folder = rig.folder().join("Exports");
     std::fs::create_dir(&folder).unwrap();
     let options = ExportOptions {
-        format: Format::Float32,
+        format: Format::Float32.into(),
         ..Default::default()
     };
     rig.export_regions(&[id], &folder, options).unwrap();
@@ -590,7 +590,7 @@ fn separate_region_files_keep_both_crossfade_handles() {
         &[a, b],
         &folder,
         ExportOptions {
-            format: Format::Float32,
+            format: Format::Float32.into(),
             ..Default::default()
         },
     )

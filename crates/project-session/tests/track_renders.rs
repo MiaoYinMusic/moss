@@ -2351,7 +2351,7 @@ fn exported_tracks_add_up_even_if_muted_or_sent_to_a_bus() {
     let folder = rig.folder().to_owned();
     std::fs::write(folder.join("Voi-ce.wav"), b"keep").unwrap();
     let mut options = ExportOptions {
-        format: Format::Float32,
+        format: Format::Float32.into(),
         ..ExportOptions::default()
     };
     options.render.include_volume_pan = true;
@@ -4269,7 +4269,7 @@ fn stack_exports_follow_remote_faders_and_capture_a_single_bus() {
     rig.toggle_stack(f, false, false);
     let folder = rig.folder().to_owned();
     let mut options = ExportOptions {
-        format: Format::Float32,
+        format: Format::Float32.into(),
         ..Default::default()
     };
     options.render.include_volume_pan = true;
