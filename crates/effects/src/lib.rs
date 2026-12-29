@@ -9,7 +9,7 @@ mod parameter;
 mod reverb;
 
 pub use dynamics::{TRUE_PEAK_PHASES, compressor_curve};
-pub use eq::eq_response;
+pub use eq::{EqChannels, EqCurve, EqType};
 pub use moss_sound_kit::{Kind, Parameter, Unit};
 pub use parameter::Effect;
 
@@ -130,7 +130,7 @@ pub fn create(
     });
     let processor = match effect {
         Effect::Gain => processor(&shared, rate, Gain::default()),
-        Effect::Eq => processor(&shared, rate, eq::Eq::default()),
+        Effect::Eq => processor(&shared, rate, eq::Eq::new(rate)),
         Effect::Gate => processor(&shared, rate, dynamics::Gate::default()),
         Effect::Compressor => processor(&shared, rate, dynamics::Compressor::default()),
         Effect::Reverb => processor(&shared, rate, reverb::Reverb::new(rate)),

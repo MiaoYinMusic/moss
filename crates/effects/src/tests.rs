@@ -4,6 +4,9 @@ use super::*;
 use moss_audio_engine::{AudioThreadGuard, CheckedAllocator, allocation_violations};
 use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 
+mod eq;
+mod old_eq;
+
 #[global_allocator]
 static ALLOCATOR: CheckedAllocator = CheckedAllocator;
 
@@ -236,6 +239,7 @@ fn eq_impulse_matches_analogue_and_panel() {
                     &[(id, 1.), (id + 1, center), (id + 2, gain), (id + 3, q)],
                 );
                 let ir = render(&mut *p, &impulse(4096)).0;
+                let curve = EqCurve::new(|i| c.get(i), rate);
                 for hz in [
                     center * 0.25,
                     center * 0.8,
@@ -245,7 +249,7 @@ fn eq_impulse_matches_analogue_and_panel() {
                     rate * 0.49,
                 ] {
                     let want = analogue(band, hz / center, q, gain);
-                    let panel = eq_response(&|i| c.get(i), rate, hz);
+                    let panel = curve.sum(EqChannels::Stereo, hz);
                     let actual = response(&ir, hz, rate);
                     assert!(
                         (actual - panel).abs() < 0.003,
@@ -654,8 +658,9 @@ fn upper_bells_are_not_cramped() {
         for center in [10000., 14000., 16000., 18000.] {
             for q in [0.1, 0.5, 1., 2., 4., 10., 100.] {
                 let (_, c) = create(Effect::Eq, RATE, &[(301, center), (302, gain), (303, q)]);
+                let curve = EqCurve::new(|id| c.get(id), RATE);
                 for hz in [center, center * 0.8, center * 1.10, 20000., 22000., 23000.] {
-                    let panel = eq_response(&|id| c.get(id), RATE, hz);
+                    let panel = curve.band(2, hz);
                     let want = analogue(3, hz / center, q, gain);
                     assert!(
                         (panel - want).abs() < 1.,
