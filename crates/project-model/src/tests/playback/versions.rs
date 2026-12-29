@@ -254,6 +254,47 @@ fn what_sounds_behind_the_notes_gets_a_file_of_its_own() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// An arpeggio goes on until the region ends if it latches or the pedal is down, and repeats come
+/// after the last note.
+#[test]
+#[ignore = "fails until the repair"]
+fn what_midi_effects_play_behind_the_notes_is_in_a_file() {
+    use crate::MidiEffect::{Arpeggiator, NoteRepeater};
+    const LATCH: &[(u16, Option<f64>)] = &[(3005, Some(1.0))];
+    let mut wrong = Vec::new();
+    for (name, effect, knobs, is_down) in [
+        ("an arpeggio", Arpeggiator, &[][..], false),
+        ("an arpeggio that latches", Arpeggiator, LATCH, false),
+        ("an arpeggio with the pedal", Arpeggiator, &[], true),
+        ("repeats", NoteRepeater, &[], false),
+    ] {
+        let mut e = editor(0);
+        let track = e.synth_track("Piano");
+        let clip = e.chords(track, 0, BAR);
+        let slot = e.insert_midi_effect(track, effect, None).unwrap();
+        if !knobs.is_empty() {
+            e.turn_knobs(slot, knobs).unwrap();
+        }
+        if is_down {
+            let source = e.project().clip(clip).unwrap().source;
+            let pedal = crate::NewControl::new(0, crate::ControlKind::Controller(64), 1.0);
+            e.add_controls(source, &[pedal]).unwrap();
+        }
+        e.trim_right(&[(clip, 4 * BAR)]).unwrap();
+        render(&mut e, 1);
+        let live = e.project().performance(track).notes;
+        let last = live.iter().map(|note| note.start).max().unwrap();
+        let (version, fit) = (e.project().version_for(e.project().clip(clip).unwrap())).unwrap();
+        if fit != Fit::Exact || version.length <= last {
+            let length = version.length;
+            wrong.push(format!(
+                "{name}: Anna hears a note at {last}, and the {fit:?} file ends at {length}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// The notes ring on through it, so their file has to be another one.
 #[test]
 #[ignore = "fails until the repair"]
