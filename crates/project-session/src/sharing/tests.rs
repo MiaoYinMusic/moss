@@ -1344,6 +1344,24 @@ fn crossed(
     (anna, ben, server, relay)
 }
 
+/// Ben's Moss has taken his edit back, and Anna has everything.
+fn settled() -> (
+    Rig,
+    Rig,
+    moss_sharing::Server,
+    moss_sharing::test_relay::Relay,
+) {
+    let (mut anna, mut ben, server, relay) = crossed(false);
+    ben.core.transport.recording = false;
+    crate::support::until([&mut anna, &mut ben], "settled", |[anna, ben]| {
+        anna.editor().awaited().is_empty()
+            && anna.editor().document() == ben.editor().document()
+            && ben.sharing().unsent == 0
+            && anna.files_missing_to_move() == 0
+    });
+    (anna, ben, server, relay)
+}
+
 fn order(session: &Session) -> Vec<String> {
     let sections = session.project().song_sections().iter();
     sections.map(|section| section.name.clone()).collect()
@@ -1463,20 +1481,9 @@ fn a_move_right_after_opening_takes_along_what_was_done_meanwhile() {
     if !moss_sharing::test_relay::available() {
         return;
     }
-    let (mut anna, mut ben, _server, _relay) = crossed(false);
-    ben.core.transport.recording = false;
-    crate::support::until([&mut anna, &mut ben], "settled", |[anna, ben]| {
-        anna.editor().awaited().is_empty()
-            && anna.editor().document() == ben.editor().document()
-            && ben.sharing().unsent == 0
-            && anna.files_missing_to_move() == 0
-    });
+    let (mut anna, mut ben, _server, _relay) = settled();
     anna.close();
-    ben.until("alone", |s| {
-        matches!(s.sharing().status, SharingStatus::Offline(_))
-    });
-    ben.edit(|e| e.add_track(TrackKind::Audio, "Meanwhile", None))
-        .unwrap();
+    works_alone(&mut ben);
     // Until then he has tried a few times, and waits longer before the next time.
     let closed = Instant::now();
     ben.until("a moment", |_| {
@@ -1487,6 +1494,47 @@ fn a_move_right_after_opening_takes_along_what_was_done_meanwhile() {
     crate::support::until([&mut anna, &mut ben], "moved", |[anna, _]| {
         !anna.sharing().moving
     });
+    assert_moved_with_his_work(&anna);
+}
+
+/// The first one has closed the project for a moment, so Ben has to come back here, too.
+#[test]
+fn a_second_try_takes_along_what_was_done_during_the_first() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    let (mut anna, mut ben, server, relay) = settled();
+    // With this, the server on Anna's Mac runs all the time.
+    let mut other = Session::create(&anna.folder().join("Other.moss"), anna.setup()).unwrap();
+    anna.profile.set_server("", "").unwrap();
+    other.share().unwrap();
+    (anna.profile)
+        .set_server(&relay.address().to_string(), "")
+        .unwrap();
+    let port = server.address().port();
+    drop(server);
+    anna.move_to_server(false, 0).unwrap();
+    anna.until("closed here", |s| !s.sharing().is_host);
+    works_alone(&mut ben);
+    anna.until("it stays", |s| s.sharing().not_moved.is_some());
+
+    let _server = moss_sharing::Server::start(anna.folder().join("relay"), port).unwrap();
+    anna.move_to_server(false, 0).unwrap();
+    crate::support::until([&mut anna, &mut ben], "moved", |[anna, _]| {
+        !anna.sharing().moving
+    });
+    assert_moved_with_his_work(&anna);
+}
+
+fn works_alone(ben: &mut Rig) {
+    ben.until("alone", |s| {
+        matches!(s.sharing().status, SharingStatus::Offline(_))
+    });
+    ben.edit(|e| e.add_track(TrackKind::Audio, "Meanwhile", None))
+        .unwrap();
+}
+
+fn assert_moved_with_his_work(anna: &Session) {
     assert_eq!(anna.sharing().not_moved, None);
     assert!(!anna.sharing().is_host);
     let tracks = anna.project().tracks_in_order();
