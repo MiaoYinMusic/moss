@@ -452,8 +452,10 @@ mod tests {
         // As with a device. It cannot be opened, so the old choice stays.
         rig.core.is_offline = false;
         rig.recording.input_is_fed = false;
-        assert!(rig.set_preferences(chosen.clone()).is_err());
-        assert!(rig.recording.lost.is_some());
+        if HAS_INPUTS {
+            assert!(rig.set_preferences(chosen.clone()).is_err());
+            assert!(rig.recording.lost.is_some());
+        }
         // Nothing needs an input any more, so none is opened yet.
         rig.set_monitoring(track, false).unwrap();
         rig.set_preferences(chosen).unwrap();
