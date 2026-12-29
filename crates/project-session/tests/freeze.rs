@@ -168,8 +168,9 @@ fn a_new_key_of_the_song_changes_only_frozen_tracks_that_follow_it() {
     assert_eq!(rig.freeze_state(follows), FreezeState::Changed);
     assert_eq!(rig.freeze_state(stays), FreezeState::Frozen);
     rig.undo(UndoScope::Edits).unwrap();
-    rig.tick();
-    assert_eq!(rig.freeze_state(follows), FreezeState::Frozen);
+    rig.until("the file plays again", |session| {
+        session.freeze_state(follows) == FreezeState::Frozen
+    });
 }
 
 #[test]

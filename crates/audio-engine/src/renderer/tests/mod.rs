@@ -3160,7 +3160,8 @@ fn a_chord_plays_at_once_while_the_song_stands() {
         rig.send(Message::Seek(BEAT + 1000));
         for wait in [1000, 7777] {
             rig.run(wait, 100);
-            let start = rig.frames as i64;
+            // The keyboard is a block and a millisecond late.
+            let start = rig.frames as i64 + 148;
             for key in [67, 60, 64] {
                 rig.play_live(HIT, key);
                 rig.run(100, 100);
@@ -3250,7 +3251,7 @@ fn a_knob_in_the_hand_does_not_strike_again() {
             strikes(&rig)
         };
         let expected = play(false);
-        assert_eq!(expected.len(), 4, "{expected:?}");
+        assert_eq!(expected.len(), 5, "{expected:?}");
         assert_eq!(play(true), expected, "Restart {restart}");
     }
 }
@@ -3502,7 +3503,8 @@ fn midi_fx_full_length_arp_strikes_the_first_step_of_every_lap() {
     for chord in [&[60][..], &[60, 64, 67]] {
         let mut rig = fx_rig(fx_plan(
             moss_project_model::MidiEffect::Arpeggiator,
-            &[(3003, Some(100.))],
+            // Without Catch, so the keys are too late for the first line.
+            &[(3003, Some(100.)), (4002, Some(0.))],
             &[],
         ));
         rig.send(Message::Loop(Some((0, 4 * BEAT))));
@@ -3529,7 +3531,12 @@ fn midi_fx_play_strikes_the_downbeat_during_a_gate() {
     rig.run(7000, 100);
     rig.send(Message::Play);
     rig.run(FRAMES_PER_BEAT / 2, 100);
-    assert_eq!(attacks(&rig), [(5760, 60), (7000, 60), (12760, 60)]);
+    // While the song stands, it begins with its key: 148 frames for the way from the
+    // keyboard, and 384 in which other keys can join.
+    assert_eq!(
+        attacks(&rig),
+        [(532, 60), (6292, 60), (7000, 60), (12760, 60)]
+    );
 }
 
 #[test]
