@@ -3404,15 +3404,13 @@ fn upload_while_listening() -> bool {
     start.elapsed() < Duration::from_secs(16)
 }
 
-#[test]
-fn play_and_stop_take_effect_only_once_on_an_eleven_hundred_ms_round_trip() {
-    if !moss_sharing::test_relay::available() {
-        return;
-    }
-    timing::check(play_and_stop);
-}
-
-fn play_and_stop() -> bool {
+/// Anna shares over a line on which an answer takes 1.1 s.
+fn far_from_the_server() -> (
+    TempFolder,
+    moss_sharing::Server,
+    moss_sharing::test_relay::Relay,
+    Rig,
+) {
     let folder = TempFolder::new("long-trip");
     let server = moss_sharing::Server::start(folder.path(), 0).unwrap();
     let relay =
@@ -3423,15 +3421,17 @@ fn play_and_stop() -> bool {
         .set_server(&relay.address().to_string(), "")
         .unwrap();
     a.share().unwrap();
-    a.until("the initial changes have made a round trip", |s| {
-        is_connected(s) && s.sharing().unsent == 0
-    });
+    (folder, server, relay, a)
+}
+
+/// The start is 2 s ahead, because the others may be as far away. Returns whether it was on time.
+fn starts_once(a: &mut Rig) -> bool {
     a.follow(true);
     let start = Instant::now();
     a.play_from(BAR);
     let mut last = a.playhead();
     let mut on_time = true;
-    until([&mut a], "one scheduled start", |[a]| {
+    until([a], "one scheduled start", |[a]| {
         let elapsed = start.elapsed().as_millis();
         let head = a.playhead();
         assert!(head >= last, "jumped back at {elapsed} ms");
@@ -3443,6 +3443,36 @@ fn play_and_stop() -> bool {
         last = head;
         elapsed >= 2400 && head > BAR as f64
     });
+    on_time
+}
+
+/// Nothing but the greeting has said yet how far away the server is.
+#[test]
+fn the_first_play_waits_for_an_answer_that_takes_eleven_hundred_ms() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    timing::check(|| {
+        let (_folder, _server, _relay, mut a) = far_from_the_server();
+        a.until("Anna is connected", is_connected);
+        starts_once(&mut a)
+    });
+}
+
+#[test]
+fn play_and_stop_take_effect_only_once_on_an_eleven_hundred_ms_round_trip() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    timing::check(play_and_stop);
+}
+
+fn play_and_stop() -> bool {
+    let (_folder, _server, _relay, mut a) = far_from_the_server();
+    a.until("the initial changes have made a round trip", |s| {
+        is_connected(s) && s.sharing().unsent == 0
+    });
+    let on_time = starts_once(&mut a);
 
     // Stop one beat before the bar line where drift correction would jump.
     a.until("one beat before the bar", |a| {
