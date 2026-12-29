@@ -1878,10 +1878,9 @@ fn preview_of_audio(take: &AudioTake, heard: Option<Heard>) -> RecordingPreview 
         |a, b| (facts.tempo.frames_between(a, b) * facts.rate / SAMPLE_RATE).round() as u64;
     stretches.retain(|stretch| stretch.pass <= pass);
     // The file is a moment behind what is heard, also when the cycle jumps.
-    let edges = [facts.cycle.map(|it| it.1), facts.punch.map(|it| it.right)];
     let last = stretches.last_mut().map(|last| {
         last.end = match last.pass < pass {
-            true => edges.into_iter().flatten().min().unwrap_or(last.end),
+            true => facts.cycle.map_or(last.end, |(_, end)| end),
             false => end.max(last.start),
         };
         *last

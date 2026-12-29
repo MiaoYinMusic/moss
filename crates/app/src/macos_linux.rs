@@ -1,7 +1,7 @@
 //! The macOS extras on Linux: the callers stay unchanged, and each extra but the Trash either
 //! does nothing or refuses.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, ErrorKind, Write as _};
@@ -61,7 +61,7 @@ fn gpu_problem(specs: Option<GpuSpecs>) -> Option<String> {
 /// agent reads the error, too, so it is in English.
 pub(crate) fn trash(path: &Path) -> Result<(), String> {
     let trash = home_trash().ok_or(n!("Moss cannot find your home folder.").0)?;
-    move_into(&trash, path, SystemTime::now()).map_err(|error| match error.kind() {
+    move_into(&trash, path).map_err(|error| match error.kind() {
         ErrorKind::CrossesDevices => {
             n!("It is on another disk than the Trash. Choose Show in Files and delete it there.")
                 .0
@@ -94,7 +94,7 @@ const NOTE: &str = ".trashinfo";
 
 /// By the rule of freedesktop.org, so that every file manager can put it back: first the note that
 /// says where it was, then the thing itself. Never copies and never deletes.
-fn move_into(trash: &Path, path: &Path, at: SystemTime) -> io::Result<()> {
+fn move_into(trash: &Path, path: &Path) -> io::Result<()> {
     let name = path.file_name().filter(|_| path.is_absolute());
     let name = name.ok_or(ErrorKind::InvalidInput)?;
     let [files, info] = ["files", "info"].map(|folder| trash.join(folder));
@@ -104,9 +104,9 @@ fn move_into(trash: &Path, path: &Path, at: SystemTime) -> io::Result<()> {
             .mode(0o700)
             .create(folder)?;
     }
-    let note = note(path, at);
+    let note = note(path);
     for number in 1..10_000 {
-        let mut name = name_in_trash(name);
+        let mut name = name.to_owned();
         if number > 1 {
             name.push(format!(".{number}"));
         }
@@ -128,19 +128,8 @@ fn move_into(trash: &Path, path: &Path, at: SystemTime) -> io::Result<()> {
     Err(ErrorKind::AlreadyExists.into())
 }
 
-/// Short enough that its note still has a name that Linux takes.
-fn name_in_trash(name: &OsStr) -> OsString {
-    /// Of 255 bytes, without the number and the ending of the note.
-    const LONGEST: usize = 255 - ".9999".len() - NOTE.len();
-    match name.to_str() {
-        _ if name.len() <= LONGEST => name.to_owned(),
-        Some(text) => text[..text.floor_char_boundary(LONGEST)].into(),
-        None => OsStr::from_bytes(&name.as_bytes()[..LONGEST]).to_owned(),
-    }
-}
-
 /// What a file manager reads to put it back.
-fn note(path: &Path, at: SystemTime) -> String {
+fn note(path: &Path) -> String {
     let mut text = String::from("[Trash Info]\nPath=");
     for &byte in path.as_os_str().as_bytes() {
         match byte {
@@ -153,7 +142,7 @@ fn note(path: &Path, at: SystemTime) -> String {
         }
     }
     text.push('\n');
-    let fields = crate::project_window::history_panel::local_fields(at);
+    let fields = crate::project_window::history_panel::local_fields(SystemTime::now());
     if let Some([second, minute, hour, day, month, year, ..]) = fields {
         let (year, month) = (year + 1900, month + 1);
         let date = format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}");
@@ -274,7 +263,7 @@ mod tests {
             bytes.push(u8::from_str_radix(&part[..2], 16).unwrap());
             bytes.extend(part[2..].bytes());
         }
-        OsStr::from_bytes(&bytes).into()
+        std::ffi::OsStr::from_bytes(&bytes).into()
     }
 
     #[test]
@@ -286,7 +275,7 @@ mod tests {
         let lock = File::open(old.join("changes.log")).unwrap();
         lock.try_lock().unwrap();
 
-        move_into(&trash, &old, SystemTime::now()).unwrap();
+        move_into(&trash, &old).unwrap();
 
         assert!(!old.exists());
         let note = fs::read_to_string(trash.join("info/My Song 歌.moss.trashinfo")).unwrap();
@@ -319,7 +308,7 @@ mod tests {
                 // An empty folder of another program, which has no note.
                 fs::create_dir(trash.join("files/Song.moss.2")).unwrap();
             }
-            move_into(&trash, &song, SystemTime::now()).unwrap();
+            move_into(&trash, &song).unwrap();
         }
         let inside = |name: &str| fs::read_to_string(trash.join("files").join(name));
         assert_eq!(inside("Song.moss/changes.log").unwrap(), "first");
@@ -327,25 +316,6 @@ mod tests {
         assert_eq!(inside("Song.moss.4/changes.log").unwrap(), "third");
         let notes = [".3", ".4", ""].map(|number| format!("Song.moss{number}.trashinfo"));
         assert_eq!(names(&trash.join("info")), notes);
-    }
-
-    #[test]
-    fn the_longest_name_still_gets_a_note() {
-        let dir = TempFolder::new("linux-trash");
-        let trash = dir.path().join("Trash");
-        // 254 bytes, and no place to cut them at 240.
-        let name = format!("ab{}", "歌".repeat(84));
-        for _ in 0..2 {
-            let song = song(dir.path(), &name, "kept");
-            move_into(&trash, &song, SystemTime::now()).unwrap();
-            assert!(!song.exists());
-        }
-        let notes = names(&trash.join("info"));
-        assert_eq!(notes.len(), 2);
-        for note in notes {
-            let note = fs::read_to_string(trash.join("info").join(note)).unwrap();
-            assert_eq!(old_place(&note), dir.path().join(&name));
-        }
     }
 
     #[test]
@@ -362,20 +332,20 @@ mod tests {
         let dir = TempFolder::new("linux-trash");
         let trash = dir.path().join("Trash");
         let gone = dir.path().join("Gone.moss");
-        assert!(move_into(&trash, &gone, SystemTime::now()).is_err());
+        assert!(move_into(&trash, &gone).is_err());
         assert!(names(&trash.join("info")).is_empty());
 
         // A folder cannot go into itself.
         let around = song(dir.path(), "Around.moss", "kept");
         let inner = around.join("Trash");
-        assert!(move_into(&inner, &around, SystemTime::now()).is_err());
+        assert!(move_into(&inner, &around).is_err());
         assert!(names(&inner.join("info")).is_empty());
 
         let song = song(dir.path(), "Song.moss", "kept");
         let file = dir.path().join("No folder");
         fs::write(&file, "").unwrap();
-        assert!(move_into(&file, &song, SystemTime::now()).is_err());
-        assert!(move_into(&trash, Path::new("Song.moss"), SystemTime::now()).is_err());
+        assert!(move_into(&file, &song).is_err());
+        assert!(move_into(&trash, Path::new("Song.moss")).is_err());
         for song in [song, around] {
             assert_eq!(fs::read(song.join("changes.log")).unwrap(), b"kept");
         }
