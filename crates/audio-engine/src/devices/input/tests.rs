@@ -240,6 +240,20 @@ fn the_correction_moves_a_recording() {
     );
 }
 
+/// Somebody types another Recording Delay while a recording runs.
+#[test]
+#[ignore = "fails until the repair"]
+fn a_new_correction_counts_from_the_next_take() {
+    let (mut input, mut feed) = bare_input(1);
+    let mut take = input.start_take(MONO);
+    feed.feed(&[1.0; 100], ms(1_000));
+    input.set_correction(-0.02);
+    feed.feed(&[2.0; 100], ms(1_010));
+    let samples = read_all(&mut take);
+    assert_eq!((samples.len(), take.handle().lost_frames()), (200, 0));
+    assert_eq!((samples[99], samples[100]), (1.0, 2.0));
+}
+
 #[test]
 fn unplugging_ends_a_take_with_all_that_was_recorded() {
     let mut studio = Studio::new(&[BEAT], (1.0, 1.0), RATE);

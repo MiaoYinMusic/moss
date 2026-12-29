@@ -861,6 +861,30 @@ fn the_buffer_size_can_change_while_the_input_is_away() {
     assert_eq!((result, rig.preferences().buffer_frames), (Ok(()), 32));
 }
 
+/// As Settings does it with each key that somebody types into Recording Delay.
+#[test]
+#[ignore = "fails until the repair"]
+fn a_new_recording_delay_leaves_no_hole_in_the_running_take() {
+    let (mut rig, track, mut microphone) = singer();
+    rig.record().unwrap();
+    sing(&mut rig, &mut microphone, BAR_TIME);
+    for recording_delay in [9, 96, 960] {
+        let preferences = Preferences {
+            recording_delay,
+            ..rig.preferences().clone()
+        };
+        rig.set_preferences(preferences).unwrap();
+        sing(&mut rig, &mut microphone, BAR_TIME / 4);
+    }
+    rig.stop();
+    sing(&mut rig, &mut microphone, Duration::from_millis(50));
+    rig.until("it is complete", |session| {
+        !session.recording.is_finishing()
+    });
+    assert_eq!(rig.project().clips_on(track).count(), 1);
+    assert_eq!(rig.notices(), [""; 0]);
+}
+
 /// Moss could not play there what it has recorded.
 #[cfg(windows)]
 #[test]
