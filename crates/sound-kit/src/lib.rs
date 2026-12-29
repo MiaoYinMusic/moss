@@ -6,7 +6,7 @@ mod math;
 mod voice;
 
 pub use envelope::{Adsr, Stage, envelope_level};
-pub use half::Half;
+pub use half::{Half, StereoHalf};
 pub use math::{clean, log2, octaves, scatter, settle, sine};
 pub use voice::{Frame, Mode, Patch, Voice};
 
