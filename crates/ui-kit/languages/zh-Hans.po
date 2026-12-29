@@ -2391,7 +2391,7 @@ msgid "Include Audio Tail"
 msgstr "包括音频尾音"
 
 msgid "Include Tempo Information"
-msgstr "包含速度信息"
+msgstr "包括速度信息"
 
 msgid "Include Volume/Pan Automation"
 msgstr "包括音量/声像自动化"

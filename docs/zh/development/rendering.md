@@ -237,15 +237,15 @@ Limiter 的“上限”是峰值上限。现在用八倍过采样。最高频率
 
 测量在线程里分块读内存中的渲染结果，不写临时文件。
 
-- `Session::bounce_as` 保留整个混音，包括总线、Stereo Out 和当前的独奏。`Session::bounce` 是它的简写，写 48 kHz 的 WAV，不做正常化。`export_tracks` 和 `export_regions` 从轨道取声音，绕过发送和输出。
+- `Session::bounce_as` 保留整个混音，包括总线、Stereo Out 和当前的独奏。`Session::bounce` 是它的简写，写 48 kHz 的 WAV，不做正常化。`export_named` 从轨道或片段取声音，绕过发送和输出，按 `NameTemplate` 给文件起名。`export_names` 在写入之前给出这些名称。
 
 - `bounce_in_place` 用同一套渲染，写进项目的文件库，成为记有原速度、跟随速度的录音。输出、发送和发送量曲线复制到新轨道。音量、声像没做进文件时，复制推子、声像和曲线。
 
 - 开始时记住项目和范围，排队时也一样。文件齐了才用一次 `Editor::group_within` 产生“原位并轨”。源轨道没了就在末尾加，替换整轨时保留改过的轨道。
 
-- 无窗口时，用 `ExportOptions::default()` 和 `InPlaceOptions::default()` 取默认值。`Session::export_tracks(&ids, folder, options)` 和 `Session::export_regions(&ids, folder, options)` 各写一组文件。
+- 无窗口时，用 `ExportOptions::default()` 和 `InPlaceOptions::default()` 取默认值。`Session::export_named(source, folder, options, &NameTemplate::default())` 写一组文件，`source` 是 `BounceSource::Tracks(ids)` 或 `BounceSource::Regions(ids)`。
 
-  原位并轨用 `Session::bounce_in_place(source, options)`，其中 `source` 是 `BounceSource::Tracks(ids)` 或 `BounceSource::Regions(ids)`。
+  原位并轨用 `Session::bounce_in_place(source, options)`，`source` 与上面相同。
 - 这三种操作和 `Session::bounce` 提交成功都返回 `JobId`。`bounce_jobs()` 按排队顺序给出编号和进度，`cancel(id)` 只取消这一项。
 
   `tick()` 报告 `Changed.jobs` 时，用 `take_finished()` 一次取走所有完成的编号和结果，包括失败和取消。成功的结果列出新轨道、片段、文件路径、录音哈希和提示。

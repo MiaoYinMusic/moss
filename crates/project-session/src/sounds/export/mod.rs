@@ -109,7 +109,8 @@ impl FileFormat {
         }
     }
 
-    /// The true peak at which Normalize aims, as a person says it.
+    /// The highest true peak that Overload Protection leaves alone. On brings it there, but for
+    /// what rounding adds.
     pub fn highest_dbtp(self) -> f64 {
         20.0 * self.room().0.log10()
     }

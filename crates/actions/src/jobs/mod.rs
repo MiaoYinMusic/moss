@@ -473,7 +473,7 @@ struct Export {
     from: Option<Position>,
     to: Option<Position>,
     /// How each file of tracks or regions is called: text, {name} and {number}, the one that a
-    /// person sees beside the track, such as 02. Default {name}.
+    /// person sees beside the track, such as 02. Hidden buses come after them. Default {name}.
     name: Option<String>,
     /// Default wav. m4a is AAC with 256 kbit/s, and only a Mac can write it.
     file: Option<File>,
@@ -482,7 +482,7 @@ struct Export {
     /// 44100 or 48000. Default 48000.
     sample_rate: Option<u32>,
     /// A wav file says its tempo, beats and time signature, for programs that look for loops.
-    /// remarks names a file in which the tempo changes, as that says nothing.
+    /// A file in which the tempo changes says nothing, and remarks tells it.
     #[serde(default)]
     include_tempo: bool,
     /// To a true peak of 0 dBTP, or -1 for m4a. overload_protection only turns down what is
