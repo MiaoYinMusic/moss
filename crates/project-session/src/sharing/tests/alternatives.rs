@@ -4,7 +4,9 @@
 //! No Moss can share alternatives yet. So the model of Ben's does here what his window will do
 //! one day.
 
-use moss_media_files::{Format, Sound, write_wav};
+use std::collections::BTreeSet;
+
+use moss_media_files::{Format, Sound, Store, write_wav};
 use moss_project_model::{
     AllSongs, Alternative, ChangeId, Clip, ClipId, ClipTarget, Device, FileHash, NewMidiTake,
     NewNote, NewPrint, NewRecording, NewVersion, PersonId, Project, SlotId, TICKS_PER_QUARTER,
@@ -19,7 +21,7 @@ use crate::sharing::CREATION;
 use crate::sharing::file_transfers::Pace;
 use crate::state::media_hash;
 use crate::support::{difference, effect, instrument, peak};
-use crate::{BounceRange, RegionSound, SAMPLE_RATE, SlotStatus, Template};
+use crate::{BounceRange, RegionSound, SAMPLE_RATE, SlotStatus, Template, TemplateCopy};
 
 /// Ben makes “Slower” and records in it, makes another one and deletes it, and is back in Main.
 fn make_alternatives(ben: &mut Rig) -> (ChangeId, FileHash) {
@@ -463,6 +465,19 @@ fn render(editor: &mut Editor, clip: ClipId, slot: SlotId, file: FileHash) {
     editor.publish_version(version).unwrap();
 }
 
+/// The same with what his effect makes of the only recording that goes through it.
+fn print(editor: &mut Editor, file: FileHash) {
+    let jobs = (editor.project()).print_jobs(editor.me(), |_| true, |_| true, |_, _| false);
+    let print = NewPrint {
+        job: jobs[0].clone(),
+        file,
+        gain: 1.0,
+        bpm: editor.project().bpm(),
+        frames: 48_000,
+    };
+    editor.publish_print(&print).unwrap();
+}
+
 /// Whoever does not have the plug-in hears nothing without them.
 #[test]
 fn a_copy_and_a_move_wait_for_the_rendered_sounds_of_alternatives() {
@@ -498,15 +513,7 @@ fn a_copy_and_a_move_wait_for_what_the_effects_of_others_make() {
         follow_tempo: false,
     };
     editor.add_recording(voice, take, 0, 0, "Take").unwrap();
-    let jobs = (editor.project()).print_jobs(editor.me(), |_| true, |_| true, |_, _| false);
-    let print = NewPrint {
-        job: jobs[0].clone(),
-        file: FileHash([7; 32]),
-        gain: 1.0,
-        bpm: editor.project().bpm(),
-        frames: 48_000,
-    };
-    editor.publish_print(&print).unwrap();
+    print(editor, FileHash([7; 32]));
     editor.open_alternative(ChangeId::MAIN).unwrap();
     b.sharing.files.look_again();
     agree([&mut a, &mut b]);
@@ -635,6 +642,124 @@ fn a_template_does_not_wait_for_other_alternatives() {
     let rock = Template::named(a.profile.folder(), "Rock").unwrap();
     let copy = a.copy_for(&rock).unwrap();
     assert!(copy.missing() == 1 && a.can_complete(&copy));
+}
+
+/// Ben sings through an effect that only he has, and nobody renders by itself. Returns the effect.
+fn sing_through_an_effect(a: &mut Rig, b: &mut Rig, voice: TrackId, sounds: [&Late; 2]) -> SlotId {
+    for rig in [a, &mut *b] {
+        rig.plugins.uninstall(&effect());
+    }
+    let editor = &mut b.core.editor;
+    let slot = editor.add_slot(voice, Device::Plugin(effect()), None, None);
+    let take = NewRecording {
+        file: sounds[0].file,
+        frames: 48_000,
+        beat_zero: 0,
+        bpm: None,
+        follow_tempo: false,
+    };
+    editor.add_recording(voice, take, 0, 0, "Take").unwrap();
+    print(editor, sounds[1].file);
+    slot.unwrap()
+}
+
+/// A file of Ben’s that arrives only after everybody knows of it.
+struct Late {
+    file: FileHash,
+    bytes: Vec<u8>,
+}
+
+impl Late {
+    fn new(ben: &Rig, bytes: &[u8]) -> Self {
+        // Not in the folder of the song yet.
+        let aside = Store::open(ben.folder().join("aside")).unwrap();
+        Self {
+            file: FileHash(aside.put_bytes(bytes, "wav").unwrap().0),
+            bytes: bytes.to_vec(),
+        }
+    }
+
+    fn send(&self, ben: &mut Rig) {
+        ben.core.store.put_bytes(&self.bytes, "wav").unwrap();
+        ben.sharing.files.look_again();
+    }
+}
+
+/// A template that waits only for this file.
+fn template_that_waits_for(late: &Late, a: &mut Rig, b: &mut Rig) -> TemplateCopy {
+    until([&mut *a, b], "she misses only this one", |[a, _]| {
+        a.sharing.missing(&a.core) == BTreeSet::from([late.file])
+    });
+    let rock = Template::named(a.profile.folder(), "Rock").unwrap();
+    let copy = a.copy_for(&rock).unwrap();
+    assert_eq!(copy.missing(), 1);
+    copy
+}
+
+/// It never gives up, and in the end it has everything.
+fn waits_until_it_is_there(copy: TemplateCopy, late: &Late, a: &mut Rig, b: &mut Rig) {
+    until([a, b], "the file is here for the template", |[a, _]| {
+        let is_whole = copy.missing() == 0;
+        assert!(is_whole || a.can_complete(&copy), "it gives up");
+        is_whole
+    });
+    let folder = copy.write(false).unwrap().path.join("files");
+    let store = Store::open(folder).unwrap();
+    assert!(store.contains(&media_hash(late.file)));
+}
+
+#[test]
+fn a_template_waits_on_in_another_alternative() {
+    for is_effect in [false, true] {
+        let (mut a, mut b, voice) = together_and_quick();
+        let slow = b.core.editor.new_alternative("Slow").unwrap();
+        b.core.editor.open_alternative(ChangeId::MAIN).unwrap();
+        let sounds = [&b"a voice"[..], b"what the effect makes of it"];
+        let [first, second] = &sounds.map(|bytes| Late::new(&b, bytes));
+        sing_through_an_effect(&mut a, &mut b, voice, [first, second]);
+        let (soon, late) = match is_effect {
+            true => (first, second),
+            false => (second, first),
+        };
+        soon.send(&mut b);
+        let copy = template_that_waits_for(late, &mut a, &mut b);
+        a.core.editor.open_alternative(slow).unwrap();
+        assert!(a.can_complete(&copy), "right after she has gone there");
+        a.sharing.files.project_changed();
+        until(
+            [&mut a, &mut b],
+            "her Moss knows what Slow needs",
+            |[a, _]| {
+                assert!(a.can_complete(&copy), "it gives up");
+                a.sharing.files.knows_elsewhere(slow)
+            },
+        );
+        late.send(&mut b);
+        waits_until_it_is_there(copy, late, &mut a, &mut b);
+    }
+}
+
+/// Nobody needs the first sound any more then, but the template has the song from before.
+#[test]
+fn a_template_waits_on_when_the_effect_is_changed_again() {
+    let (mut a, mut b, voice) = together_and_quick();
+    let sounds = [&b"a voice"[..], b"what the effect made first"];
+    let [take, first] = sounds.map(|bytes| Late::new(&b, bytes));
+    let slot = sing_through_an_effect(&mut a, &mut b, voice, [&take, &first]);
+    take.send(&mut b);
+    let copy = template_that_waits_for(&first, &mut a, &mut b);
+    let settings = b.core.store.put_bytes(b"other settings", "state").unwrap();
+    let editor = &mut b.core.editor;
+    editor.set_slot_state(slot, FileHash(settings.0)).unwrap();
+    let second = FileHash([8; 32]);
+    print(editor, second);
+    until([&mut a, &mut b], "she waits for the new sound", |[a, _]| {
+        assert!(a.can_complete(&copy), "it gives up");
+        let missing = a.sharing.missing(&a.core);
+        missing.contains(&second) && !missing.contains(&first.file)
+    });
+    first.send(&mut b);
+    waits_until_it_is_there(copy, &first, &mut a, &mut b);
 }
 
 /// A region that somebody has moved to an empty track goes on with its instrument, also when the

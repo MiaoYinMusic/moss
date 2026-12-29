@@ -1289,6 +1289,21 @@ impl Sharing {
         }
     }
 
+    /// The server has them, or gets them from whoever has sent that they exist. So they come even
+    /// if the song does not need them any more.
+    pub fn fetch_for_copy(&mut self, files: &BTreeSet<FileHash>) {
+        self.files.fetch_for_copy(files);
+    }
+
+    /// The same as [`Self::missing`], with what copies of the song still wait for.
+    pub fn missing_for_copies(&self, core: &Core) -> BTreeSet<FileHash> {
+        let mut missing = self.missing(core);
+        if self.is_shared() {
+            missing.extend(self.files.for_copies());
+        }
+        missing
+    }
+
     /// With what the effects of others make of it.
     fn files_of_the_open_one(&self, core: &Core) -> Vec<FileHash> {
         let mut files = file_transfers::files_of(core.editor.project());

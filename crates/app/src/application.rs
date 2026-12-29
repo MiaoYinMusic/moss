@@ -3094,17 +3094,6 @@ mod tests {
             assert!(unsaved_templates(cx).is_empty());
             assert!(!template(&rig, name).exists());
         };
-        save_as_template("Deleted", &["Wait"], cx);
-        document.update(cx, |w, cx| {
-            let clip = w.project().clips().next().unwrap().id;
-            w.edit(cx, |e| e.delete_clips(&[clip])).unwrap();
-        });
-        is_given_up("Deleted", cx);
-        document.update(cx, |w, _| {
-            w.session_mut()
-                .undo(moss_project_model::UndoScope::Edits)
-                .unwrap();
-        });
         save_as_template("Moved", &["Wait"], cx);
         let elsewhere = rig.folder().join("Elsewhere.moss");
         document.update(cx, |w, _| {
@@ -3119,6 +3108,26 @@ mod tests {
         // Now nobody is asked.
         save_as_template("Alone", &[], cx);
         assert_eq!(newest_notice(cx), "Saved the template “Alone”.");
+    }
+
+    #[gpui::test]
+    fn a_template_waits_on_for_what_has_been_deleted_since(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        let files = song_that_waits(&rig, cx);
+        save_as_template("Rock", &["Wait"], cx);
+        let document = cx.update(|cx| project(cx).unwrap().clone());
+        document.update(cx, |w, cx| {
+            let clip = w.project().clips().next().unwrap().id;
+            w.edit(cx, |e| e.delete_clips(&[clip])).unwrap();
+        });
+        wait_for_files(cx);
+        assert_eq!(unsaved_templates(cx), ["Rock"]);
+        arrive(&files);
+        wait_for_files(cx);
+        assert_eq!(newest_notice(cx), "Saved the template “Rock”.");
+        let files = template(&rig, "Rock").path.join("files");
+        assert_eq!(files.read_dir().unwrap().count(), 1);
     }
 
     #[gpui::test]

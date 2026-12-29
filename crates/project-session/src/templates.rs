@@ -361,6 +361,7 @@ impl Session {
         // of other takes. A copy that waits for these would wait for good.
         let mut awaited = self.sharing.missing(&self.core);
         awaited.retain(|file| snapshot.files().contains(file));
+        self.sharing.fetch_for_copy(&awaited);
         Ok(TemplateCopy {
             template: template.clone(),
             snapshot,
@@ -371,12 +372,12 @@ impl Session {
         })
     }
 
-    /// Whether all files that `copy` waits for can still come. They do not if sharing has
-    /// ended here, or if the project does not need them any more. Reads the folder: do not ask
-    /// in every frame.
+    /// Whether all files that `copy` waits for can still come, also those that the project does
+    /// not need any more. They do not if sharing has ended here. Reads the folder: do not ask in
+    /// every frame.
     pub fn can_complete(&self, copy: &TemplateCopy) -> bool {
         // In this order, so that nothing which arrives in between seems to be lost.
-        let coming = self.sharing.missing(&self.core);
+        let coming = self.sharing.missing_for_copies(&self.core);
         // After Save As, they would come to another folder.
         copy.missing_files().is_subset(&coming) && copy.files == self.files()
     }

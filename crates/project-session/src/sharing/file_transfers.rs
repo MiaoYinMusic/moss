@@ -122,6 +122,8 @@ pub(super) struct Files {
     /// What the song does not need: first what an edit waits for, then what somebody
     /// wants to look at or hear.
     requested: [Option<FileHash>; 2],
+    /// What copies of the song wait for, also if the song itself does not need it any more.
+    for_copies: BTreeSet<FileHash>,
     /// What the client has been told to fetch and the store does not have yet.
     asked: HashMap<FileHash, Asked>,
     receiving: Option<Transfer>,
@@ -197,6 +199,16 @@ impl Files {
     /// Those of them that have not arrived yet.
     pub fn still_wanted(&self) -> BTreeSet<FileHash> {
         self.wanted_too.clone()
+    }
+
+    /// They come whatever becomes of the song.
+    pub fn fetch_for_copy(&mut self, files: &BTreeSet<FileHash>) {
+        self.for_copies.extend(files);
+    }
+
+    /// What has not arrived yet of all that copies wait for.
+    pub fn for_copies(&self) -> &BTreeSet<FileHash> {
+        &self.for_copies
     }
 
     /// The client resumes its active transfers, but a restored server can
@@ -289,6 +301,7 @@ impl Files {
             self.wanted.retain(|file| !here.contains(file));
             self.elsewhere.retain(|file| !here.contains(file));
             self.wanted_too.retain(|file| !here.contains(file));
+            self.for_copies.retain(|file| !here.contains(file));
             self.asked.retain(|file, _| !here.contains(file));
             // It can also have been put there by hand, which nobody else has noticed.
             for requested in &mut self.requested {
@@ -471,6 +484,7 @@ impl Files {
             .chain(&self.wanted)
             .copied()
             .chain(self.requested.into_iter().flatten())
+            .chain(self.for_copies.iter().copied())
             .chain(self.elsewhere.iter().chain(&self.wanted_too).copied())
             .find(|file| {
                 !self.here.contains(file)
@@ -1265,11 +1279,12 @@ mod tests {
         let mut files = Files {
             wanted: vec![file(1)],
             requested: [Some(file(2)), Some(file(3))],
-            elsewhere: vec![file(4), file(5)],
-            wanted_too: BTreeSet::from([file(6)]),
+            for_copies: BTreeSet::from([file(4)]),
+            elsewhere: vec![file(5), file(6)],
+            wanted_too: BTreeSet::from([file(7)]),
             ..Files::default()
         };
-        for number in 0..=6 {
+        for number in 0..=7 {
             assert_eq!(files.next_download(&[file(0)]), Some(file(number)));
             files.here.insert(file(number));
         }
