@@ -1,7 +1,6 @@
 //! Finds a loop in a sample, and the keys of several by their pitch. A thread listens to them,
 //! and then the zones change in one step.
 
-use std::ops::Range;
 use std::sync::Arc;
 
 use moss_project_model::{SlotId, Zone, ZoneId};
@@ -9,7 +8,7 @@ use moss_time_stretch::steady_pitch;
 
 use super::background_task::Task;
 use super::dropped_sample::tune;
-use crate::sampler::room_for_fade;
+use crate::sampler::{Loop, find_loop, steady_part};
 use crate::{AgentEdit, SAMPLE_RATE, Session, SessionError};
 
 /// Whoever wants to know asks [`SampleSearch::poll`] until there is an answer.
@@ -35,7 +34,14 @@ impl Session {
         let samples = self.loaded(&zone)?;
         let task = Task::start(move |_| {
             let part = zone.start as usize..zone.end as usize;
-            let found = find_loop(&samples, part).ok_or_else(|| {
+            let found = steady_part(&samples, part).and_then(|steady| {
+                // Two seconds say what its pitch is.
+                let first = 2 * steady.start..2 * steady.end.min(steady.start + 96000);
+                let cents = steady_pitch(&samples[first], |_| true);
+                let hertz = cents.map(|cents| 440. * ((cents - 6900.) / 1200.).exp2());
+                find_loop(&samples, steady, hertz.map(|hertz| SAMPLE_RATE / hertz))
+            });
+            let found = found.ok_or_else(|| {
                 SessionError::say(
                     "This sample has no steady part for a loop. Set one by hand, or play it as One Shot.",
                 )
@@ -161,209 +167,9 @@ fn keys_of(root: u8, roots: &[u8]) -> (u8, u8) {
     )
 }
 
-/// In frames of the file.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Loop {
-    start: u64,
-    end: u64,
-    fade: u64,
-}
-
-/// The loudness of 20 ms is one step of a curve.
-const STEP: usize = 960;
-
-/// In interleaved stereo, within these frames.
-fn find_loop(samples: &[f32], part: Range<usize>) -> Option<Loop> {
-    /// How many pairs of a start and an end it tries, and with how many it goes on.
-    const ENDS: usize = 4;
-    const LENGTHS: usize = 50;
-    const BEST: usize = 10;
-    let steady = steady_part(samples, part)?;
-    let first = &samples[2 * steady.start..2 * steady.end.min(steady.start + 2 * 48000)];
-    let cents = steady_pitch(first, |_| true);
-    let period = cents.map(|cents| SAMPLE_RATE / (440. * ((cents - 6900.) / 1200.).exp2()));
-    // A chord has no period, but it is alike more often than not.
-    let (reach, shortest) = period.map_or((240., 24000.), |period| (period * 0.5, 3000.));
-    let half = (2. * reach).max(240.) as usize;
-    let (low, high) = (steady.start + half, steady.end.checked_sub(half)?);
-    let most = high
-        .checked_sub(low)
-        .filter(|most| *most as f64 >= shortest)?;
-    let score = |start: usize, end: usize, stride: usize| {
-        let (alike, louder) = compare(samples, start, end, half, stride);
-        let shorter = 1. - (end - start) as f64 / most as f64;
-        (alike - 0.05 * louder - 0.1 * shorter, alike)
-    };
-    let mut found = Vec::new();
-    for i in 0..ENDS {
-        let end = high - (i as f64 * reach / 2.) as usize;
-        for j in 0..LENGTHS {
-            let most = (end.saturating_sub(low)) as f64;
-            let length = most - (most - shortest) * j as f64 / (LENGTHS - 1) as f64;
-            let length = period.map_or(length, |it| (length / it).floor() * it);
-            if length >= shortest {
-                let start = end - length.round() as usize;
-                found.push((score(start, end, 4).0, start, end));
-            }
-        }
-    }
-    found.sort_by(|a, b| b.0.total_cmp(&a.0));
-    found.dedup();
-    found.truncate(BEST);
-    let near = |start: usize, reach: usize, step: usize| {
-        let starts = (start.saturating_sub(reach)..=start + reach).step_by(step);
-        starts.filter(move |start| *start >= low)
-    };
-    let refined = found.into_iter().filter_map(|(_, start, end)| {
-        let best = |starts: &mut dyn Iterator<Item = usize>, stride| {
-            let starts = starts.filter(|start| (start + 2000) < end);
-            let scored = starts.map(|start| (score(start, end, stride), start));
-            scored.max_by(|a, b| a.0.0.total_cmp(&b.0.0))
-        };
-        let (_, start) = best(&mut near(start, reach as usize, 4), 4)?;
-        let ((score, alike), start) = best(&mut near(start, 4, 1), 1)?;
-        Some((score, alike, start as u64, end as u64))
-    });
-    let (_, alike, start, end) = refined.max_by(|a, b| a.0.total_cmp(&b.0))?;
-    let length = end - start;
-    let fade = if alike < 0.95 {
-        length / 2
-    } else {
-        (length / 4).min(2400)
-    };
-    let fade = fade.min(room_for_fade(samples.len() as u64 / 2, (start, end)));
-    Some(Loop { start, end, fade })
-}
-
-/// After the loudest moment, the longest part that falls less than 12 dB and in a straight way.
-/// None for a hit.
-fn steady_part(samples: &[f32], part: Range<usize>) -> Option<Range<usize>> {
-    /// 10 s are enough for a loop.
-    const MOST: usize = 500;
-    let steps = samples[2 * part.start..2 * part.end].chunks_exact(2 * STEP);
-    let levels: Vec<f64> = steps
-        .map(|step| {
-            let power = step.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>();
-            10. * (power / step.len() as f64 + 1e-12).log10()
-        })
-        .collect();
-    let loudest = (0..levels.len()).max_by(|a, b| levels[*a].total_cmp(&levels[*b]))?;
-    if levels[loudest] < -90. {
-        return None;
-    }
-    let mut best = 0..0;
-    // The attack may take a while longer.
-    for first in loudest..(loudest + 10).min(levels.len()) {
-        let [mut n, mut x, mut y, mut xx, mut xy] = [0f64; 5];
-        for (i, level) in levels[first..].iter().take(MOST).enumerate() {
-            let at = i as f64;
-            n += 1.;
-            x += at;
-            y += level;
-            xx += at * at;
-            xy += at * level;
-            if i < 1 {
-                continue;
-            }
-            let slope = (n * xy - x * y) / (n * xx - x * x);
-            let base = (y - slope * x) / n;
-            let is_near = |(i, level): (usize, &f64)| (level - base - slope * i as f64).abs() <= 3.;
-            let is_steady = (slope * at).abs() < 12.
-                && levels[first..=first + i].iter().enumerate().all(is_near);
-            if is_steady && i + 1 > best.len() {
-                best = first..first + i + 1;
-            }
-        }
-    }
-    // 150 ms.
-    (best.len() * STEP >= 7200)
-        .then(|| part.start + best.start * STEP..part.start + best.end * STEP)
-}
-
-/// How alike the sound is around two places, up to 1, and how many decibels lie between them.
-fn compare(samples: &[f32], a: usize, b: usize, half: usize, stride: usize) -> (f64, f64) {
-    let [mut both, mut one, mut other] = [0f64; 3];
-    for i in (0..2 * half).step_by(stride) {
-        for c in 0..2 {
-            let [x, y] = [a, b].map(|at| f64::from(samples[2 * (at + i - half) + c]));
-            both += x * y;
-            one += x * x;
-            other += y * y;
-        }
-    }
-    if one * other <= 0. {
-        return (0., 96.);
-    }
-    let louder = 10. * (one / other).log10().abs();
-    (both / (one * other).sqrt(), louder)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::f64::consts::TAU;
-
-    fn sound(seconds: f64, f: impl Fn(f64) -> f64) -> Vec<f32> {
-        let frames = (seconds * SAMPLE_RATE) as usize;
-        (0..frames)
-            .flat_map(|i| [f(i as f64 / SAMPLE_RATE) as f32; 2])
-            .collect()
-    }
-
-    /// Notes of a bowed string, which come in 0.2 s and end with the bow.
-    fn bowed(hz: f64, seconds: f64) -> Vec<f32> {
-        sound(seconds, |t| {
-            let edge = (t / 0.2).min(1.) * ((seconds - t) / 0.3).min(1.);
-            let part = |n: f64| (TAU * hz * n * t).sin() / n;
-            0.3 * edge * (1..=6).map(|n| part(f64::from(n))).sum::<f64>()
-        })
-    }
-
-    #[test]
-    fn a_steady_tone_has_a_loop_that_is_hard_to_hear() {
-        for hz in [41.2, 110., 233.1, 523.3, 1318.5] {
-            let samples = bowed(hz, 3.);
-            let found = find_loop(&samples, 0..144000).unwrap();
-            let periods = (found.end - found.start) as f64 * hz / SAMPLE_RATE;
-            println!("{hz} Hz: {found:?}, {periods:.3} periods");
-            assert!((periods - periods.round()).abs() < 0.03, "{hz}: {periods}");
-            let around = [found.start, found.end].map(|at| at as usize);
-            let (alike, louder) = compare(&samples, around[0], around[1], 480, 1);
-            assert!(alike > 0.98 && louder < 0.5, "{hz}: {alike}, {louder}");
-            assert!(found.end - found.start > 48000);
-            assert!((1..=2400).contains(&found.fade));
-        }
-    }
-
-    #[test]
-    fn a_chord_and_wind_have_a_loop_with_a_long_fade() {
-        let chord = sound(4., |t| {
-            let notes = [196., 246.94, 293.66, 369.99];
-            0.15 * notes.iter().map(|hz| (TAU * hz * t).sin()).sum::<f64>()
-        });
-        let mut x = 1u32;
-        let wind = sound(4., |_| 0.);
-        let wind: Vec<_> = (wind.iter())
-            .map(|_| {
-                x = x.wrapping_mul(1664525).wrapping_add(1013904223);
-                x as i32 as f32 / 4294967296.
-            })
-            .collect();
-        for (name, samples) in [("chord", chord), ("wind", wind)] {
-            let found = find_loop(&samples, 0..192000).unwrap();
-            println!("{name}: {found:?}");
-            assert!(found.end - found.start >= 24000, "{name}");
-            assert!(found.fade >= 1000, "{name}");
-        }
-    }
-
-    #[test]
-    fn a_hit_has_no_loop() {
-        let hit = sound(1., |t| (TAU * 200. * t).sin() * (-t * 30.).exp());
-        assert_eq!(find_loop(&hit, 0..48000), None);
-        assert_eq!(find_loop(&sound(1., |_| 0.), 0..48000), None);
-        assert_eq!(find_loop(&bowed(220., 3.), 0..4000), None);
-    }
 
     #[test]
     fn keys_meet_in_the_middle_between_two_roots() {

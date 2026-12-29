@@ -140,7 +140,8 @@ fn a_loop_is_found_and_set_in_one_step() {
     let (start, end) = zone.sustain.unwrap();
     let periods = (end - start) as f64 * 220. / SAMPLE_RATE;
     assert!((periods - periods.round()).abs() < 0.05, "{periods}");
-    assert!(zone.crossfade > 0 && end - start > 24000);
+    // The tone falls, so a long loop would jump up at its end.
+    assert!(zone.crossfade > 0 && end - start >= 3000);
     rig.undo(UndoScope::Edits).unwrap();
     assert_eq!(zones(&rig, slot), [(id, before)]);
     // A hit has none, and the message says what to do.

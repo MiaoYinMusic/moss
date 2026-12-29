@@ -2,6 +2,7 @@
 //! song and go on through the blocks, so a block of any size gives the same sound.
 
 mod banks;
+mod find_loop;
 mod map;
 mod moves;
 mod parameters;
@@ -11,6 +12,7 @@ mod tone;
 mod voice;
 mod wear;
 
+pub use find_loop::{Loop, find_loop, steady_part};
 pub(crate) use map::Changes;
 pub use map::layer_gain;
 pub(crate) use parameters::KNOBS;
