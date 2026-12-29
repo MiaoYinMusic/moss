@@ -8,9 +8,10 @@ mod support;
 
 use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request, all, find};
 use moss_project_model::{ClipId, TICKS_PER_QUARTER, Ticks};
-use moss_project_session::{Format, FreezeState, SharingStatus, catalog_key};
+use moss_project_session::{Format, FreezeState, SharingStatus, SlotStatus, catalog_key};
 use serde_json::{Value, json};
-use support::{Rig, until};
+use std::time::Duration;
+use support::{Rig, Saving, until};
 
 const BEAT: Ticks = TICKS_PER_QUARTER;
 
@@ -4853,6 +4854,37 @@ fn closing_immediately_saves_every_parameter_in_the_request() {
         s.slot_state(slot).status == moss_project_session::SlotStatus::Ready
     });
     assert_eq!((rig.plugin().knob(), rig.plugin().other()), (204, 51));
+}
+
+/// Each answer comes in time, but all together they take longer than Moss waits for one that
+/// never answers.
+#[test]
+fn closing_waits_as_long_as_a_slow_plugin_goes_on_answering() {
+    let mut rig = Rig::new("Anna");
+    let (_, stuck) = rig.add_instrument("Stuck");
+    let (_, slot) = rig.add_instrument("Organ");
+    rig.until("the first settings", |s| {
+        let has_state = |slot| s.project().slot(slot).unwrap().state.is_some();
+        s.plugin_parameters(slot).is_some() && has_state(slot) && has_state(stuck)
+    });
+    two_knobs(&mut rig, slot);
+    let plugins = rig.plugins.running();
+    plugins[0].saving.set(Saving::NoAnswer);
+    plugins[0].turn_knob(9);
+    plugins[1].takes.set(Duration::from_millis(700));
+    drop(plugins);
+    let mut desk = ActionRunner::new("Band");
+    desk.look(&rig, &Pointing::default());
+    let req = request(json!([{"do":"set_parameter","slot":"s2","parameters":{"7":0.8,"8":0.2}}]));
+    perform(&mut desk, &mut rig, &req).unwrap();
+    rig.open();
+    rig.until("the settings are restored", |s| {
+        let is_ready = |slot| s.slot_state(slot).status == SlotStatus::Ready;
+        is_ready(slot) && is_ready(stuck)
+    });
+    let plugins = rig.plugins.running();
+    let knobs = plugins.iter().map(|it| (it.knob(), it.other()));
+    assert_eq!(knobs.collect::<Vec<_>>(), [(0, 0), (204, 51)]);
 }
 
 #[test]

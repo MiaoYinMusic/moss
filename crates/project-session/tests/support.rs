@@ -532,6 +532,7 @@ impl PluginHost for FakePlugins {
             delay_list: Cell::default(),
             delay_set: Cell::default(),
             slow: Cell::default(),
+            takes: Cell::default(),
             late_snapshot: Cell::default(),
             refuse: Cell::default(),
             keeps_settings: Cell::default(),
@@ -580,6 +581,8 @@ pub struct FakePlugin {
     pub delay_list: Cell<bool>,
     pub delay_set: Cell<bool>,
     pub slow: Cell<bool>,
+    /// How long it thinks before it has turned a knob, and before it tells its settings.
+    pub takes: Cell<Duration>,
     pub late_snapshot: Cell<bool>,
     pub refuse: Cell<bool>,
     /// It does not answer when it is asked for its settings, or gets some.
@@ -745,8 +748,9 @@ impl LoadedPlugin for Loaded {
         }
         let fake = self.0.clone();
         let mut pending = fake.slow.get();
+        let ready = Instant::now() + fake.takes.get();
         Box::pin(future::poll_fn(move |_| {
-            if std::mem::take(&mut pending) || fake.delay_set.get() {
+            if std::mem::take(&mut pending) || fake.delay_set.get() || Instant::now() < ready {
                 return Poll::Pending;
             }
             if fake.refuse.get() {
@@ -818,13 +822,15 @@ impl LoadedPlugin for Loaded {
                 reply.await
             });
         }
-        if !self.0.slow.get() {
+        let takes = self.0.takes.get();
+        if !self.0.slow.get() && takes.is_zero() {
             return reply;
         }
+        let ready = Instant::now() + takes;
         Box::pin(async move {
             let mut pending = true;
             future::poll_fn(|_| {
-                if std::mem::take(&mut pending) {
+                if std::mem::take(&mut pending) || Instant::now() < ready {
                     std::task::Poll::Pending
                 } else {
                     std::task::Poll::Ready(())
