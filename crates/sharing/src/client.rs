@@ -732,9 +732,12 @@ impl Clock {
         let (_, was_ahead) = self.outstanding[index];
         self.outstanding.drain(..=index);
         // The server read the ping somewhere between send and receipt.
-        // Sleep can invalidate even the fastest previous sample.
-        let bounds = time.saturating_sub(received)..=time.saturating_sub(t0);
-        if !bounds.contains(&shared.offset.load(Ordering::Relaxed)) {
+        // Sleep can invalidate even the fastest previous sample. That one is known to half of
+        // its own round trip.
+        let doubt = shared.rtt.load(Ordering::Relaxed) / 2;
+        let earliest = time.saturating_sub(received).saturating_sub(doubt);
+        let latest = time.saturating_sub(t0).saturating_add(doubt);
+        if !(earliest..=latest).contains(&shared.offset.load(Ordering::Relaxed)) {
             self.samples.clear();
         }
         if t0 > self.busy_through && transfers.outstanding() == 0 {
