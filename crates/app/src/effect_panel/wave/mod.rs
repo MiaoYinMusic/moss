@@ -33,6 +33,8 @@ use widgets::parameters::{Movement, button, name_of, value_of};
 pub(super) const SIZE: (f32, f32) = (1064., 672.);
 /// Where the tabs in the title are.
 const TABS: std::ops::Range<f32> = 379.0..685.;
+/// What the names in the title leave free on their right: the tabs and all behind them.
+pub(super) const BEHIND_NAMES: f32 = SIZE.0 - TABS.start;
 /// Where Level begins.
 const LEVEL: f32 = 820.;
 
@@ -356,7 +358,7 @@ fn row(params: &Parameters, frame: Div, ids: &[u16]) -> Div {
 }
 
 impl Panel {
-    fn is_wave(&self) -> bool {
+    pub(super) fn is_wave(&self) -> bool {
         self.data.effect == Face::Instrument(Instrument::WaveSynth)
     }
 

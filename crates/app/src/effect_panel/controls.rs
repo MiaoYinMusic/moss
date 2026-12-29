@@ -67,6 +67,7 @@ impl Panel {
                     .items_center()
                     .gap(px(12.))
                     .cursor(CursorStyle::OpenHand)
+                    .when(self.is_wave(), |d| d.pr(px(wave::BEHIND_NAMES)))
                     .debug_selector(move || format!("title-{slot}"))
                     .child(
                         div()
