@@ -159,7 +159,7 @@ impl Project {
         // sounds in the second. To look for that one takes long on a track with many regions.
         let may_sound_on = || {
             self.has_midi_fx(clip.sound_from)
-                || self.sounds_behind(clip.source, zero, None, Ticks::MAX)
+                || self.sounds_behind(clip.source, clip.sound_from, zero, None, Ticks::MAX)
         };
         if is_whole((clip.source_start, end)) && !may_sound_on() {
             return None;
@@ -170,7 +170,8 @@ impl Project {
         let is_longer = || self.source(clip.source).is_some_and(|s| s.end < part.1);
         let sounds_behind = || {
             let midi_notes = self.midi_part(clip, pass);
-            self.sounds_behind(clip.source, zero, midi_notes.as_deref(), part.1)
+            let midi_notes = midi_notes.as_deref();
+            self.sounds_behind(clip.source, clip.sound_from, zero, midi_notes, part.1)
         };
         let is_whole = is_whole(part) && !(is_longer() && sounds_behind());
         (part.0 < part.1 && !is_whole).then_some(part)
@@ -183,6 +184,7 @@ impl Project {
     fn sounds_behind(
         &self,
         source: SourceId,
+        sound_from: TrackId,
         zero: Ticks,
         midi_notes: Option<&[crate::PlayNote]>,
         to: Ticks,
@@ -191,15 +193,21 @@ impl Project {
         let Some(end) = end.filter(|end| *end < to) else {
             return false;
         };
+        let ignored = self.track(sound_from).is_some_and(|t| t.ignores_automation);
         let controls = self.controls(source);
         let behind = controls.partition_point(|c| c.tick <= end);
-        let mut last = controls.iter().rev().take_while(|c| c.tick >= end);
+        let mut last = (controls.iter().enumerate().rev()).take_while(|(_, c)| c.tick >= end);
         is_any_held(&controls[..behind])
-            || last.any(|c| match c.kind.is_parameter() {
-                // The line to it can begin before the end.
-                true => c.tick > end,
-                // To let go exactly at the end is what the file does, too.
-                false => c.tick > end && c.tick < to || c.tick == end && !c.kind.is_held(),
+            || last.any(|(i, c)| match c.kind {
+                // The line to it can begin before the end, and lead out of the region.
+                kind if kind.is_parameter() => {
+                    let before = || controls[..i].iter().rfind(|b| b.kind == kind);
+                    let moves = || before().is_some_and(|b| b.tick < to && b.amount != c.amount);
+                    !ignored && c.tick > end && moves()
+                }
+                // Nothing is held at the end, so whatever goes up behind it is up already.
+                kind if kind.is_held() => c.tick > end && c.tick < to && c.amount != 0.0,
+                _ => c.tick < to,
             })
             || midi_notes.is_some_and(|notes| notes.iter().any(|note| note.end - zero > end))
     }
@@ -209,13 +217,14 @@ impl Project {
     fn render_end(
         &self,
         source: SourceId,
+        sound_from: TrackId,
         zero: Ticks,
         midi_notes: Option<&[crate::PlayNote]>,
         cut: Option<SourcePart>,
     ) -> Option<Ticks> {
         let end = self.source(source)?.end;
         Some(match cut {
-            Some((_, to)) if self.sounds_behind(source, zero, midi_notes, to) => to,
+            Some((_, to)) if self.sounds_behind(source, sound_from, zero, midi_notes, to) => to,
             _ => end,
         })
     }
@@ -361,7 +370,7 @@ impl Project {
             postcard::to_stdvec(&initial).ok()?
         };
         let zero = start - offset;
-        let end = self.render_end(source, zero, midi_notes, cut)?;
+        let end = self.render_end(source, sound_from, zero, midi_notes, cut)?;
         let clock = self.tempo().from(zero, zero + end);
         let outputs = self.output_mask(sound_from);
         let has_arp = self.midi_chain(sound_from).is_some_and(|c| c.has_arp());
@@ -497,8 +506,9 @@ impl Project {
             return part;
         }
         let zero = pass - clip.source_start;
-        let lacks_more = self.sounds_behind(clip.source, zero, midi_notes.as_deref(), cut.1);
-        match self.whole_version_at(clip, pass, midi_notes.as_deref()) {
+        let midi_notes = midi_notes.as_deref();
+        let lacks_more = self.sounds_behind(clip.source, clip.sound_from, zero, midi_notes, cut.1);
+        match self.whole_version_at(clip, pass, midi_notes) {
             Some((whole, Fit::Exact)) if !lacks_more => Some((whole, Fit::Uncut)),
             whole => part.or(whole.map(|(whole, _)| (whole, Fit::Outdated))),
         }
@@ -664,7 +674,8 @@ impl Project {
             cut,
         )?;
         let zero = pass - clip.source_start;
-        let end = self.render_end(clip.source, zero, midi_notes.as_deref(), cut)?;
+        let notes = midi_notes.as_deref();
+        let end = self.render_end(clip.source, clip.sound_from, zero, notes, cut)?;
         if let Some(notes) = &mut midi_notes {
             for n in notes {
                 n.start -= zero;

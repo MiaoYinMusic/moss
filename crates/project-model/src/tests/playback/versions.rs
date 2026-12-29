@@ -264,6 +264,96 @@ fn what_sounds_behind_the_notes_gets_a_file_of_its_own() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// The files that older versions have made of such regions are right.
+#[test]
+fn what_changes_nothing_behind_the_notes_needs_no_other_file() {
+    use crate::ControlKind::{Controller, PitchBend};
+    const PEDAL: crate::ControlKind = Controller(64);
+    const DOWN_AND_UP: &[(Ticks, f32)] = &[(0, 1.0), (BEAT, 0.0), (2 * BAR, 0.0)];
+    let mut wrong = Vec::new();
+    // The region is four bars long in the end.
+    for (name, kind, points, is_off, is_more) in [
+        (
+            "a knob that moves",
+            super::KNOB,
+            &[(0, 0.0), (2 * BAR, 0.5)][..],
+            false,
+            true,
+        ),
+        (
+            "the same with automation Off",
+            super::KNOB,
+            &[(0, 0.0), (2 * BAR, 0.5)],
+            true,
+            false,
+        ),
+        (
+            "a knob that stands still",
+            super::KNOB,
+            &[(0, 0.5), (2 * BAR, 0.5)],
+            false,
+            false,
+        ),
+        (
+            "a knob on its way to a point behind the region",
+            super::KNOB,
+            &[(0, 0.0), (6 * BAR, 0.5)],
+            false,
+            true,
+        ),
+        (
+            "a knob that begins to move behind the region",
+            super::KNOB,
+            &[(0, 0.5), (5 * BAR, 0.5), (6 * BAR, 1.0)],
+            false,
+            false,
+        ),
+        ("the pedal goes up twice", PEDAL, DOWN_AND_UP, false, false),
+        (
+            "the pedal goes down again",
+            PEDAL,
+            &[(0, 1.0), (BEAT, 0.0), (2 * BAR, 1.0), (3 * BAR, 0.0)],
+            false,
+            true,
+        ),
+        (
+            "the bend goes back twice",
+            PitchBend,
+            DOWN_AND_UP,
+            false,
+            false,
+        ),
+        (
+            "the modulation goes back twice",
+            Controller(1),
+            DOWN_AND_UP,
+            false,
+            false,
+        ),
+    ] {
+        let mut e = editor(0);
+        let track = e.synth_track("Piano");
+        let clip = e.chords(track, 0, BAR);
+        let source = e.project().clip(clip).unwrap().source;
+        let controls: Vec<_> = (points.iter())
+            .map(|&(tick, amount)| crate::NewControl::new(tick, kind, amount))
+            .collect();
+        e.add_controls(source, &controls).unwrap();
+        e.ignore_automation(&[track], is_off).unwrap();
+        render(&mut e, 1);
+        e.trim_right(&[(clip, 4 * BAR)]).unwrap();
+        let found = (wanted(&e), heard(&e, clip));
+        let expected = match is_more {
+            true => (vec![Some((0, 4 * BAR))], Some((1, Fit::Outdated))),
+            false => (vec![], Some((1, Fit::Exact))),
+        };
+        if found != expected {
+            wrong.push(format!("{name}: {found:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// Two files would never sound quite the same at the cut.
 #[test]
 fn the_halves_of_a_region_that_sounds_on_behind_its_notes_share_a_file() {
