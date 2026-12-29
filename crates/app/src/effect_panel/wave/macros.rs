@@ -27,11 +27,7 @@ impl Panel {
     fn one_macro(&self, n: usize, is_large: bool, cx: &Context<Self>) -> Div {
         let params = self.parameters.read(cx);
         let id = 4010 + n as u16;
-        let given = self.data.wave.macros[n].clone();
-        let name = match given.is_empty() {
-            true => name_of(parameter(id)).to_owned(),
-            false => given,
-        };
+        let name = self.macro_name(n);
         let field = NAMES + n as u16;
         let title = match params.editor(field) {
             Some(editor) => div().w(px(150.)).child(editor),
@@ -112,14 +108,40 @@ impl Panel {
             })
     }
 
+    fn macro_name(&self, n: usize) -> String {
+        let given = &self.data.wave.macros[n];
+        match given.is_empty() {
+            true => name_of(parameter(4010 + n as u16)).into(),
+            false => given.clone(),
+        }
+    }
+
+    fn source_name(&self, source: usize) -> String {
+        let is_it = |n: &usize| SOURCES[source] == parameter(4010 + *n as u16).name;
+        let of_macro = (0..4).find(is_it).map(|n| self.macro_name(n));
+        of_macro.unwrap_or_else(|| words::text("", SOURCES[source]).into())
+    }
+
     /// What a macro moves, such as “Filter Cutoff and 2 more”.
     fn moves(&self, n: usize) -> String {
+        let is_this = |source: usize| SOURCES[source] == parameter(4010 + n as u16).name;
         let moves = self.data.wave.modulations.iter();
-        let moves = moves.filter(|m| SOURCES[m.source] == parameter(4010 + n as u16).name);
+        let moves = moves.filter(|m| is_this(m.source) || m.via.is_some_and(is_this));
         let mut moves: Vec<_> = moves.collect();
         // The first is the one that it moves most.
         moves.sort_by(|a, b| b.amount.abs().total_cmp(&a.amount.abs()));
-        let first = moves.first().and_then(|m| knob_title(TARGETS[m.target]));
+        let first = moves.first().and_then(|m| {
+            let target = knob_title(TARGETS[m.target])?;
+            // As Via it turns up how much another source moves the knob.
+            Some(match is_this(m.source) {
+                true => target,
+                false => t!(
+                    "{source} to {target}",
+                    source = self.source_name(m.source),
+                    target
+                ),
+            })
+        });
         match (first, moves.len()) {
             (None, _) => t!("Moves nothing yet").into(),
             (Some(first), 1) => first,

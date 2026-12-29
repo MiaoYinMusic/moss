@@ -98,10 +98,14 @@ pub fn value_of(p: &Parameter, value: f64) -> String {
 }
 
 fn item_of(p: &Parameter, item: &'static str) -> &'static str {
-    // What a warp does to a wave, and not to a pitch.
-    match p.name == "Warp" && item == "Bend" {
-        true => crate::t!("Bend" as warp),
-        false => words::text("", item),
+    if p.name == "Warp" && item == "Bend" {
+        // What it does to a wave, and not to a pitch.
+        crate::t!("Bend" as warp)
+    } else if p.name == "Play Mode" && item == "Mono" {
+        // One note at a time, and not one channel.
+        crate::t!("Mono" as notes)
+    } else {
+        words::text("", item)
     }
 }
 

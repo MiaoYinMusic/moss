@@ -2,7 +2,8 @@
 
 use super::automation::has_wave_synth;
 use super::*;
-use moss_project_session::wave_synth;
+use crate::widgets::parameters::value_of;
+use moss_project_session::{Instrument, wave_synth};
 
 /// What the last picture of the window says to a screen reader.
 fn said(r: &mut Rig) -> String {
@@ -74,6 +75,18 @@ fn a_macro_gets_a_name(cx: &mut TestAppContext) {
     ] {
         assert!(told.contains(text), "{text}");
     }
+
+    // A macro that turns up what another source does moves something, too.
+    let pair = (3, place(4202));
+    r.document.update(r.cx, |w, cx| {
+        let assign = |e: &mut _| wave_synth::assign(e, slot, pair, 80., None, Some(9));
+        w.edit(cx, assign).unwrap();
+    });
+    r.tick();
+    let said_of_it = "LFO 1 to Filter Cutoff";
+    assert_eq!(wave_synth::SOURCES[3], "LFO 1");
+    assert_eq!(wave_synth::SOURCES[9], "Macro 3");
+    assert!(said(&mut r).contains(said_of_it), "{said_of_it}");
 
     // Without a text it has its first name again.
     r.click_and_draw("macro-name-1");
@@ -217,4 +230,14 @@ fn escape_closes_the_part_and_then_the_window(cx: &mut TestAppContext) {
     r.press("escape", false);
     r.tick();
     assert!(r.is_shown(panel));
+}
+
+#[test]
+fn one_note_at_a_time_is_no_channel() {
+    if !has_wave_synth("wave_synth::one_note_at_a_time_is_no_channel", &["zh-Hans"]) {
+        return;
+    }
+    let mode = Instrument::WaveSynth.parameter(4002).unwrap();
+    let modes = [0., 1., 2.].map(|value| value_of(mode, value));
+    assert_eq!(modes, ["复音", "单音", "连奏"]);
 }

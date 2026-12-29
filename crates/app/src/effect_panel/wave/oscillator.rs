@@ -59,7 +59,7 @@ impl Live {
         let inset = if b.size.height < px(60.) { 4. } else { 16. };
         let middle = 0.76 - 0.52 * position as f32 * 0.01;
         self.across(&self.cycle(osc, position, is_heard), b, inset, |y| {
-            middle - 0.2 * y
+            middle - 0.2 * within(y)
         })
     }
 
@@ -211,6 +211,14 @@ impl Live {
         let noise = noise(self.set(4171) as usize, f32::from(b.size.width) as usize);
         self.across(&noise, b, 4., |y| 0.5 - loud * y.clamp(-1., 1.))
     }
+}
+
+/// All waves are equally loud, so some have peaks that are higher than the picture. Those bend.
+fn within(y: f32) -> f32 {
+    const STRAIGHT: f32 = 0.9;
+    const ROOM: f32 = 0.25;
+    let above = (y.abs() - STRAIGHT).max(0.);
+    y.clamp(-STRAIGHT, STRAIGHT) + (ROOM * (1. - (-above / ROOM).exp())).copysign(y)
 }
 
 fn lit(is_on: bool) -> Hsla {

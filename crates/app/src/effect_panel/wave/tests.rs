@@ -389,6 +389,21 @@ fn the_bright_line_is_the_heard_frame(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn no_table_leaves_its_picture(cx: &mut TestAppContext) {
+    let (layer, cx) = setup(cx);
+    let live = live(&layer, cx);
+    let b = Rect::new(point(px(0.), px(0.)), size(px(508.), px(226.)));
+    for table in 0..40 {
+        for position in [0., 25., 50., 75., 100.] {
+            show(&layer, &[(4101, f64::from(table)), (4102, position)], cx);
+            let line = live.read_with(cx, |live, _| live.set_line(0, b));
+            let away = line.iter().find(|at| !b.contains(at));
+            assert_eq!(away, None, "{table} at {position}");
+        }
+    }
+}
+
+#[gpui::test]
 fn the_handle_turns_cutoff_and_resonance(cx: &mut TestAppContext) {
     let (layer, cx) = setup(cx);
     open(cx, "Filter");

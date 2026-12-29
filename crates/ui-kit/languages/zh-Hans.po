@@ -3341,6 +3341,10 @@ msgstr "监听已静音，因为 Mac 的麦克风和扬声器之间可能产生�
 msgid "Mono"
 msgstr "单声道"
 
+msgctxt "notes"
+msgid "Mono"
+msgstr "单音"
+
 msgid "More"
 msgstr "更多"
 
