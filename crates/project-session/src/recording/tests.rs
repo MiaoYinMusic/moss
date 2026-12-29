@@ -1312,3 +1312,37 @@ fn a_pass_counts_before_its_first_sound_is_in_the_file() {
     let preview = preview_of_audio(take, Some(next));
     assert_eq!(preview.passes, [(0, BAR), (0, BEAT)]);
 }
+
+/// The finished recording makes none of it, see `a_dropout_in_a_pass_makes_no_takes`.
+#[test]
+fn a_dropout_in_a_pass_is_not_shown_as_a_take() {
+    let (mut rig, track, mut microphone) = singer();
+    rig.core.preferences.count_in_bars = 0;
+    rig.record().unwrap();
+    sing(&mut rig, &mut microphone, BAR_TIME);
+    rig.until("half of it is in the file", |rig| {
+        let peaks = rig.recording()[0].peaks.as_ref();
+        peaks.is_some_and(|peaks| peaks.frames() > BAR_FRAMES / 2)
+    });
+    let heard = rig.core.engine.heard_at(rig.host_time());
+    let take = &mut rig.recording.running.audio[0];
+    let first = *take.facts.segments.last().unwrap();
+    // From here on, everything is heard 30 ms later.
+    let frame = first.frame + BAR_FRAMES as u64 / 4;
+    take.facts.segments.push(moss_audio_engine::Segment {
+        frame,
+        tick: first.tick_at(frame) - 1_440.0 * first.ticks_per_frame,
+        ..first
+    });
+    let preview = preview_of_audio(take, heard);
+    let [before, after] = preview.passes[..] else {
+        panic!("{:?}", preview.passes);
+    };
+    assert!(
+        before.0 < before.1 && before.1 == after.0,
+        "{before:?}, {after:?}"
+    );
+    let mode = OverlappingAudio::TakeFolder;
+    let numbers = (rig.core.editor).take_numbers(track, &preview.passes, mode, None);
+    assert_eq!(numbers, [None, None]);
+}

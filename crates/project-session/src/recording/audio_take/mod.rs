@@ -555,20 +555,15 @@ pub(super) fn land(editor: &mut Editor, written: &Written) -> Result<Vec<ClipId>
     // If somebody has changed the tempo, it still begins where it was sung, and lasts
     // as long, which is another number of beats now. A punch still ends at its right edge.
     let tempo = editor.project().tempo();
-    let takes = stretches.iter().enumerate().map(|(i, stretch)| {
-        // After a dropout, the same pass goes on.
-        let next = stretches.get(i + 1).filter(|s| s.pass == stretch.pass);
-        let end = next.map_or(stretch.end, |next| next.start.min(stretch.end));
+    let takes = stretches.iter().map(|stretch| {
+        let (start, end) = (stretch.start, stretch.end);
         let length = match (tempo.constant(), facts.tempo.constant()) {
-            (Some(now), Some(old)) => (end - stretch.start) as f64 * (now.get() / old.get()),
-            _ => tempo.after_frames(
-                stretch.start,
-                facts.tempo.frames_between(stretch.start, end),
-            ),
+            (Some(now), Some(old)) => (end - start) as f64 * (now.get() / old.get()),
+            _ => tempo.after_frames(start, facts.tempo.frames_between(start, end)),
         };
-        let end = stretch.start + length.round() as Ticks;
+        let end = start + length.round() as Ticks;
         NewTake {
-            start: stretch.start,
+            start,
             end: facts.punch.map_or(end, |punch| end.min(punch.right)),
             frame: stretch.frame * SAMPLE_RATE / facts.rate,
         }
