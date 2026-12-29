@@ -308,6 +308,9 @@ impl SharedPlayback {
             return self.handle(core, client, command);
         }
         (self.command, self.is_in_step, self.is_undecided) = (Some(command), false, true);
+        if let Some((cycle, is_on)) = self.own_cycle.take() {
+            core.set_cycle(cycle, is_on);
+        }
         core.changed.sharing = true;
     }
 
