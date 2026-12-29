@@ -1233,7 +1233,6 @@ impl Rig<'_> {
 /// The strip is not painted any more when the button comes up: another track is selected, or its
 /// panel is closed. None of these keys waits for the button.
 #[gpui::test]
-#[ignore = "fails until the repair"]
 fn a_fader_keeps_its_level_although_its_strip_goes_away(cx: &mut TestAppContext) {
     let ways = [
         ("volume", false, "down"),
@@ -1296,7 +1295,6 @@ fn a_fader_keeps_its_level_although_its_strip_goes_away(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-#[ignore = "fails until the repair"]
 fn a_strip_that_was_hidden_does_not_bring_back_its_level(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let header = r.header(0, 90., 29.);
@@ -1327,8 +1325,32 @@ fn a_strip_that_was_hidden_does_not_bring_back_its_level(cx: &mut TestAppContext
     assert_eq!((r.fixed(VOLUME), r.history_len()), (newer, steps));
 }
 
+/// Somebody else can do that at any time. Then there is nothing to keep, and no error either.
 #[gpui::test]
-#[ignore = "fails until the repair"]
+fn a_track_that_is_deleted_under_the_hand_takes_its_strip_along_in_silence(
+    cx: &mut TestAppContext,
+) {
+    let mut r = Rig::new(cx);
+    let header = r.header(0, 90., 29.);
+    r.click(header);
+    r.tick();
+    r.frames();
+    let from = r.in_first_strip("volume");
+    let to = from + point(px(0.), px(30.));
+    r.drag_moves(from, to, Modifiers::default());
+    assert!(r.is_held(VOLUME));
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| e.delete_tracks(&[FIRST])).unwrap();
+    });
+    r.tick();
+    r.frames();
+    r.lift(to);
+    r.tick();
+    let notice = (r.cx).read(|cx| (r.document.read(cx).notices.banner()).map(|n| n.text.clone()));
+    assert!(!r.is_held(VOLUME) && notice.is_none(), "{notice:?}");
+}
+
+#[gpui::test]
 fn touch_ends_although_the_strip_goes_away(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let header = r.header(0, 90., 29.);

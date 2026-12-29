@@ -63,7 +63,25 @@ impl Mixer {
             self.strips.insert(track, strip);
             self.order.push(track);
         }
+        Self::let_go_of(old.values(), cx);
         cx.notify();
+    }
+
+    /// Call this, too, before taking the mixer out of the window. The hand can still be on a
+    /// fader then.
+    pub fn let_go(&self, cx: &mut Context<Self>) {
+        Self::let_go_of(self.strips.values(), cx);
+    }
+
+    fn let_go_of<'a>(
+        strips: impl Iterator<Item = &'a Entity<ChannelStrip>>,
+        cx: &mut Context<Self>,
+    ) {
+        for strip in strips {
+            if let Some(event) = strip.update(cx, |strip, cx| strip.let_go(cx)) {
+                cx.emit(event);
+            }
+        }
     }
 
     /// Something moves by itself, or in the other panel. Emits no event.
@@ -1006,7 +1024,6 @@ mod tests {
 
     /// The inspector does this when another track is selected.
     #[gpui::test]
-    #[ignore = "fails until the repair"]
     fn a_strip_that_goes_away_lets_go(cx: &mut TestAppContext) {
         let (mixer, cx) = cx.add_window_view(|_, cx| {
             let mut mixer = Mixer::default();

@@ -467,7 +467,11 @@ pub fn turn(
         value => f64::from(value),
     };
     if finished && !session.is_held(of) {
-        return session.set_value(of, value);
+        // Somebody else can have deleted it while the button was down.
+        return match session.value_of(of) {
+            Some(_) => session.set_value(of, value),
+            None => Ok(()),
+        };
     }
     session.hold(of, value);
     match finished {

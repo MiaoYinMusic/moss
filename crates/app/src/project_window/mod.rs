@@ -1424,7 +1424,10 @@ impl ProjectWindow {
         self.layout.inspector = !self.layout.inspector;
         if !self.layout.inspector {
             let inspector = &self.mixing.inspector;
-            inspector.update(cx, |inspector, cx| inspector.close_popups(cx));
+            inspector.update(cx, |inspector, cx| {
+                inspector.close_popups(cx);
+                inspector.let_go(cx);
+            });
         }
         cx.notify();
     }
@@ -1443,7 +1446,10 @@ impl ProjectWindow {
     fn leave_mixer(&mut self, cx: &mut Context<Self>) {
         if self.layout.lower == Some(Lower::Mixer) {
             let mixer = &self.mixing.mixer;
-            mixer.update(cx, |mixer, cx| mixer.close_popups(cx));
+            mixer.update(cx, |mixer, cx| {
+                mixer.close_popups(cx);
+                mixer.let_go(cx);
+            });
         }
     }
 
