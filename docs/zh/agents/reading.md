@@ -112,7 +112,7 @@
 
 `knobs` 只列与默认值不同的旋钮。有 `preset` 时，列的是与这个预置不同的旋钮。项目不记载入过哪个预置，只有比默认设置需要改的旋钮更少时才给出 `preset`，选的是要改的旋钮最少的那一个。有自动化曲线的旋钮只在 `automated` 里列名字。
 
-Wave Synth 的预置，项目是记得的。`preset` 是这个插槽最后得到的声音，`edited:true` 表示有什么和它不同。这台 Mac 上没有这个预置时，`preset_note` 会说明，`knobs` 列的就是与默认值不同的旋钮。
+Wave Synth 的预置，项目是记得的。`preset` 是这个插槽最后得到的声音的名称。`edited:true` 表示有什么和这台 Mac 上叫这个名称的预置不同，`knobs` 列出不同的旋钮。别人可能把另一个声音存成同样的名称，所以在共享项目里，这不一定表示有人改过。这台 Mac 上没有这个预置或读不了它时，`preset_note` 会说明，`knobs` 列的就是与默认值不同的旋钮。
 
 Wave Synth 另有 `modulations`，每个调制一行，如 `"LFO 1 to Filter Cutoff: 40 %, both directions, via Mod Wheel"`。调制量有曲线时写 `follows a curve`。有人给宏起过名字时，名字在 `macro_names` 里。手绘 LFO 里关着的点不列出。
 

@@ -112,7 +112,7 @@ With `track` or `slots`, `read knobs` gives one entry per device. The `side_chai
 
 `knobs` lists only differences from the defaults or, when `preset` appears, from that preset. The project doesn’t remember which preset you loaded. Moss reports the preset that needs the fewest knob changes, and only if it needs fewer changes than the defaults. Knobs with curves appear by name only in `automated`.
 
-For a Wave Synth the project does remember it. `preset` is the sound that the slot got last, and `edited:true` means that something differs from it. If this Mac does not have that preset, `preset_note` says so, and `knobs` lists the differences from the defaults.
+For a Wave Synth the project does remember it. `preset` is the name of the sound that the slot got last. `edited:true` means that something differs from the preset that has this name on this Mac, and `knobs` lists what. Somebody else can have another sound under the same name, so in a shared song this does not always mean that a person has changed something. If this Mac does not have that preset or cannot read it, `preset_note` says so, and `knobs` lists the differences from the defaults.
 
 A Wave Synth also has `modulations`, one line for each, as in `"LFO 1 to Filter Cutoff: 40 %, both directions, via Mod Wheel"`. An amount with a curve reads `follows a curve`. `macro_names` has the macros that somebody named. Points of drawn LFOs that are off are left out.
 
