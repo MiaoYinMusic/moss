@@ -1405,6 +1405,24 @@ mod tests {
         );
     }
 
+    /// Each answer leaves room for an error of half of its round trip. A slow one can just miss
+    /// the time that a fast one gave, and still knows less.
+    #[test]
+    fn a_slow_answer_does_not_replace_the_time_of_a_fast_one() {
+        let mut clock = Clock::default();
+        let (mut transfers, shared) = (Transfers::default(), Shared::default());
+        // The clocks are the same.
+        for (there, back) in [(300, 100), (50, 120_000)] {
+            let Request::Ping { t0 } = clock.ping(false, false).unwrap() else {
+                panic!()
+            };
+            let time = t0 + there;
+            assert!(clock.pong(t0, time, time + back, &mut transfers, &shared));
+            let error = shared.offset.load(Ordering::Relaxed);
+            assert!(error.abs() <= 200, "{error} us wrong");
+        }
+    }
+
     #[test]
     fn old_server_echo_keeps_original_v2_requests() {
         let mut clock = Clock {
