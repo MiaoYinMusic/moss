@@ -223,6 +223,20 @@ fn a_recording_that_only_an_alternative_plays_arrives() {
     });
 }
 
+/// Somebody takes it out of the folder while Moss runs, and nothing else happens.
+#[test]
+fn a_recording_of_an_alternative_that_is_not_in_the_folder_any_more_arrives_again() {
+    let (mut a, mut b, _) = together_and_quick();
+    let (_, take) = make_alternatives(&mut b);
+    until([&mut a, &mut b], "the take is here", |[a, _]| {
+        has(a, take) && a.sharing.files.knows_elsewhere(ChangeId::MAIN)
+    });
+    fs::remove_file(a.core.store.path(&media_hash(take)).unwrap()).unwrap();
+    assert_eq!((a.files_on_their_way(), a.files_missing_to_move()), (1, 1));
+    a.sharing.files.look_again();
+    until([&mut a, &mut b], "it is here again", |[a, _]| has(a, take));
+}
+
 /// Somebody can restore it.
 #[test]
 fn a_recording_that_only_a_deleted_alternative_plays_arrives() {
