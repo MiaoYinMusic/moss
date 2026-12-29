@@ -222,8 +222,7 @@ impl Server {
     ) -> io::Result<Self> {
         let root = folder.as_ref().to_owned();
         let guard = File::create(root.join("server.lock"))?;
-        // A process that is just being started has the lock of a server that has stopped
-        // for a moment, until it runs its own program.
+        // Another process with a server for this folder may just be ending.
         let mut tries = 0;
         while guard.try_lock().is_err() {
             tries += 1;
@@ -250,9 +249,11 @@ impl Server {
         let thread = thread::Builder::new()
             .name("Moss server".into())
             .spawn(move || {
-                let _guard = guard;
                 accept(listener, &projects);
                 drop(projects);
+                // To close the file is not enough: a program that is just being started has
+                // copies of all open files, and with them the lock, until it runs.
+                let _ = guard.unlock();
             })?;
         Ok(Self {
             address,
