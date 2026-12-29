@@ -47,8 +47,20 @@ pub struct ProjectFolder {
     disk: Arc<Mutex<Disk>>,
     session: Option<u64>,
     local: Local,
-    /// Released by the system even if Moss crashes.
-    _lock: File,
+    _lock: FolderLock,
+}
+
+/// Nobody can open the project before this is dropped. The system releases it even if Moss
+/// crashes.
+pub struct FolderLock(File);
+
+impl Drop for FolderLock {
+    fn drop(&mut self) {
+        // To close the file is not enough: a program that is just being started has copies of
+        // all open files, and with them the lock, until it runs. Not on Windows, where this
+        // does nothing.
+        let _ = self.0.unlock();
+    }
 }
 
 /// Asks the disk for the log, also beside the thread that writes it.
@@ -556,7 +568,7 @@ impl ProjectFolder {
     }
 
     /// Nobody can open the project before this is dropped. Fails if somebody has it open.
-    pub fn keep_closed(path: &Path) -> Result<File, FolderError> {
+    pub fn keep_closed(path: &Path) -> Result<FolderLock, FolderError> {
         lock(path)
     }
 
@@ -840,11 +852,10 @@ pub(crate) fn remove_folder(path: &Path) {
     }
 }
 
-fn lock(path: &Path) -> Result<File, FolderError> {
+fn lock(path: &Path) -> Result<FolderLock, FolderError> {
     let error = |error| FolderError::Io(path.to_owned(), error);
     let lock = path.join(LOCK);
-    // Who closes a project and opens it again may still find it locked for a moment:
-    // a program that is just being started has copies of all open files.
+    // Somebody may only look at it, or put another folder in its place.
     let until = Instant::now() + Duration::from_millis(100);
     loop {
         match project_file::check_file(&lock) {
@@ -861,7 +872,9 @@ fn lock(path: &Path) -> Result<File, FolderError> {
         match project_file::try_lock(&file) {
             // A template can be replaced as a whole meanwhile. Then this is the lock of the
             // old one, and the next try takes that of the new one.
-            Ok(()) if is_late || project_file::is_at(&file, &lock) => return Ok(file),
+            Ok(()) if is_late || project_file::is_at(&file, &lock) => {
+                return Ok(FolderLock(file));
+            }
             Ok(()) | Err(TryLockError::WouldBlock) if !is_late => {
                 std::thread::sleep(Duration::from_millis(2));
             }
@@ -1031,7 +1044,7 @@ fn a_new_project_does_not_open_the_folder_around_it() {
 fn a_closed_project_can_be_opened_while_a_program_starts() {
     let path = std::env::temp_dir().join(ulid::Ulid::generate().to_string());
     let folder = ProjectFolder::create(&path, PersonId::generate()).unwrap();
-    let _copy = folder._lock.try_clone().unwrap();
+    let _copy = folder._lock.0.try_clone().unwrap();
     drop(folder);
     let again = ProjectFolder::open(&path, PersonId::generate());
     let problem = again.map(drop).err().map(|error| error.to_string());
