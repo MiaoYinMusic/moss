@@ -15,7 +15,7 @@ use crate::{Problem, action_context::ActionContext, short_ids::Thing};
 pub(super) const ACTIONS: &[Action] = &[action::<SetPad>(
     "set_pad",
     "Drums",
-    r#"{"slot":"s1","pad":"Snare","kit":"Long Low"}"#,
+    r#"{"slot":"s6","pad":"Snare","kit":"Long Low"}"#,
 )];
 
 /// Give one pad of Drums another sound with all its knobs, from Tune to Choke. The other pads and the knobs of the whole kit stay.

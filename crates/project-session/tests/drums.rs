@@ -152,9 +152,9 @@ fn cmd_z_takes_back_a_kit_and_a_pad() {
     let from = PadSource::Kit { kit: 5, pad: snare };
     rig.edit(|e| set_pad(e, slot, snare, from)).unwrap();
     let new = stands(&rig, slot);
-    for n in 0..PADS.len() {
+    for (n, (_, name)) in PADS.iter().enumerate() {
         let wanted = if n == snare { &kit } else { &first };
-        assert_eq!(of_pad(&new, n), of_pad(wanted, n), "{}", PADS[n].1);
+        assert_eq!(of_pad(&new, n), of_pad(wanted, n), "{name}");
     }
     rig.edit(|e| set_pad(e, slot, tight, PadSource::Pad(snare)))
         .unwrap();

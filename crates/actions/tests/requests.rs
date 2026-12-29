@@ -596,7 +596,8 @@ fn examples() -> (ActionRunner, Rig) {
             {"do":"add_group","name":"Kit","tracks":["t1","t2"]},
             {"do":"set_strip","track":"Melody","flex":"pitch"},
             {"do":"set_pitch","region":"r5","numbers":[1],"gain_db":-1},
-            {"do":"create_track_stack","kind":"folder","tracks":["Sampler"],"name":"Layers"}
+            {"do":"create_track_stack","kind":"folder","tracks":["Sampler"],"name":"Layers"},
+            {"do":"add_track","name":"Beat","kind":"instrument","instrument":"Drums"}
         ])),
     )
     .unwrap();
@@ -842,6 +843,7 @@ fn incorrect_inputs_for_each_action_leave_the_document_alone() {
             }
             "add_effect" | "replace_effect" => ("effect", json!("Unknown")),
             "set_effect" => ("knobs", json!({"Ratio":"900:1"})),
+            "set_pad" => ("pad", json!("Gong")),
             "move_effect" => ("position", json!(0)),
             "remove_effect" => ("slot", json!("s999")),
             "set_parameter" => ("value", json!(5)),

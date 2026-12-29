@@ -674,6 +674,12 @@ fn check_values(bars: &Bars, before: &Value, after: &Value, a: &Value, result: &
                 assert_eq!(knob["fixed"].as_f64(), value.as_f64(), "{a}");
             }
         }
+        "set_pad" => {
+            let pad = string(&a["pad"]);
+            let sounds = &by(&after["tracks"], "name", &json!("Beat"))["pad_sounds"];
+            let told = &result["knobs"][format!("{pad} Sound")]["text"];
+            assert_eq!(&sounds[pad.to_lowercase()], told, "{a}");
+        }
         _ => {}
     }
 }
@@ -999,6 +1005,8 @@ fn order(r: &mut Random) -> Vec<&'static str> {
             chains.swap_remove(i);
         }
     }
+    // It touches only the Drums. As the last one it leaves the numbers of all others as they were.
+    order.push("set_pad");
     order
 }
 
@@ -1018,6 +1026,7 @@ fn setup(r: &mut Random) -> Value {
         {"do":"add_track","kind":"instrument","name":"Bass","as":"bass"},
         {"do":"add_track","kind":"audio","name":"Mic"},
         {"do":"add_track","kind":"bus","name":"Room"},
+        {"do":"add_track","kind":"instrument","name":"Beat","instrument":"Drums"},
         {"do":"add_effect","track":"keys","effect":"Chord"},
         {"do":"add_effect","track":"bass","effect":"Gain"},
         phrase(&json!("keys"),"1",r), phrase(&json!("bass"),"1.1.1.20",r),
@@ -1095,6 +1104,14 @@ fn generate(op: &str, v: &Value, r: &mut Random, p: &Project) -> Value {
         "replace_effect" => json!({"do":op,"slot":effect["id"],"effect":"Gate"}),
         "remove_effect" => {
             json!({"do":op,"slot":by(&bass["plug_ins"],"name",&json!("Gate"))["id"]})
+        }
+        "set_pad" => {
+            let slot = &named(v, "Beat")["plug_ins"][0]["id"];
+            let [pad, from] = [(); 2].map(|()| r.pick(&moss_project_session::PADS).1);
+            let kit = r
+                .pick(&moss_project_session::Instrument::Drums.presets())
+                .to_owned();
+            json!({"do":op,"slot":slot,"pad":pad,"from":from,"kit":kit})
         }
         "set_midi_chord" => json!({"do":op,"slot":chord,"key":"C3","notes":["C3",62+r.next(6),72]}),
         "apply_midi_effects" => json!({"do":op,"regions":{"track":keys["id"]}}),
