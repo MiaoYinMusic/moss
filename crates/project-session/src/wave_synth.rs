@@ -209,6 +209,18 @@ pub fn lfo_shape(lfo: usize) -> &'static Parameter {
     parameter(lfo_id(lfo)).expect("each LFO has a shape")
 }
 
+/// The place of Drawn among the shapes.
+fn drawn(lfo: usize) -> f64 {
+    let mut shapes = lfo_shape(lfo).items().unwrap_or_default().iter();
+    let place = shapes.position(|it| *it == "Drawn");
+    place.expect("a shape can be drawn") as f64
+}
+
+/// Whether the song has a drawing there, and no shape from the menu.
+pub fn is_drawn(project: &Project, slot: SlotId, lfo: usize) -> bool {
+    synth(project, slot).is_ok_and(|slot| stands(slot, lfo_id(lfo)) == drawn(lfo))
+}
+
 /// Whether this belongs to a point that is off. A Wave Synth has 64, and most of them are.
 pub fn is_off_point(device: &Device, knobs: &BTreeMap<u16, f64>, id: u16) -> bool {
     let mut points = (0..LFOS).flat_map(|lfo| (0..LFO_POINTS).map(move |n| point_ids(lfo, n)));
@@ -269,10 +281,7 @@ pub fn draw_lfo(
     });
     let mut free = free.into_iter();
 
-    let shape = lfo_shape(lfo);
-    let shapes = shape.items().unwrap_or_default();
-    let drawn = shapes.iter().position(|it| *it == "Drawn");
-    let mut knobs = vec![(shape.id, drawn.expect("a shape can be drawn") as f64)];
+    let mut knobs = vec![(lfo_id(lfo), drawn(lfo))];
     for point in points {
         let number = point.number.or_else(|| free.next());
         let ids = point_ids(lfo, number.expect("there are 16 for at most 16"));

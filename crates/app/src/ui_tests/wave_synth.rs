@@ -222,6 +222,53 @@ fn a_shape_is_bent_in_one_step(cx: &mut TestAppContext) {
     }
 }
 
+/// Somebody else loads a sound with a drawing of its own while a line of the old shape is in the
+/// hand.
+#[gpui::test]
+fn a_bent_shape_takes_no_drawing_away(cx: &mut TestAppContext) {
+    if !has_wave_synth("wave_synth::a_bent_shape_takes_no_drawing_away", &["en"]) {
+        return;
+    }
+    let (mut r, slot) = opened(cx);
+    let knobs = |r: &mut Rig| r.project(|p| p.slot(slot).unwrap().knobs.clone());
+    let sine = |r: &mut Rig| r.edit(|e| e.turn_knobs(slot, &[(4400, None)]).unwrap());
+    let shift = Modifiers::shift();
+    r.click_and_draw("wave-LFO-1");
+    // Also if the hand does not move any more.
+    for is_moved in [true, false] {
+        sine(&mut r);
+        r.tick();
+        let from = r.cx.debug_bounds("line-4410").unwrap().center();
+        let to = |n: f32| from + point(px(0.), px(-10. * n));
+        r.cx.simulate_mouse_down(from, MouseButton::Left, shift);
+        r.cx.simulate_mouse_move(to(1.), MouseButton::Left, shift);
+        r.tick();
+        let points = [(0., 5.), (45., 100.), (80., 20.)].map(|(time, level)| {
+            let (number, curve) = (None, 0.);
+            wave_synth::LfoPoint {
+                number,
+                time,
+                level,
+                curve,
+            }
+        });
+        r.edit(|e| wave_synth::draw_lfo(e, slot, 0, &points).unwrap());
+        r.tick();
+        let theirs = knobs(&mut r);
+        let end = to(if is_moved { 2. } else { 1. });
+        r.cx.simulate_mouse_move(end, MouseButton::Left, shift);
+        r.tick();
+        r.cx.simulate_mouse_up(end, MouseButton::Left, shift);
+        r.tick();
+        assert_eq!(knobs(&mut r), theirs, "{is_moved}");
+        // The window shows it too, so no hand holds it any more.
+        for point in r.project(|p| wave_synth::lfo_points(p, slot, 0)) {
+            let id = 4410 + 4 * point.number.unwrap();
+            assert!(r.is_shown(format!("point-{id}").leak()), "{id}");
+        }
+    }
+}
+
 #[gpui::test]
 fn escape_closes_the_part_and_then_the_window(cx: &mut TestAppContext) {
     if !has_wave_synth(

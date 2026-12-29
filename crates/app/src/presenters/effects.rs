@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use gpui::{App, AppContext, Entity};
 use moss_project_model::{Automated, SAMPLE_RATE, SlotId};
-use moss_project_session::wave_synth::{LFO_POINTS, draw_lfo, modulations};
+use moss_project_session::wave_synth::{LFO_POINTS, draw_lfo, is_drawn, modulations};
 use moss_project_session::{Changed, Session, SessionError};
 
 use crate::effect_panel::{Face, PanelData, PanelEvent, Panels, WaveView, ZoneView};
@@ -131,13 +131,23 @@ impl Effects {
                     let slot = SlotId::from_raw(*slot);
                     Ok(session.edit(|e| e.name_macro(slot, *n, name)).map(drop)?)
                 }
-                PanelEvent::DrawLfo { slot, lfo, points } => {
+                PanelEvent::DrawLfo {
+                    slot,
+                    lfo,
+                    points,
+                    from_menu,
+                } => {
                     let slot = SlotId::from_raw(*slot);
                     // A hand has let go of them, and of the shape if it has bent one of the menu.
                     let shape = 4400 + 100 * *lfo as u16;
                     let rest = (shape + 10..).take(4 * LFO_POINTS);
                     for id in std::iter::once(shape).chain(rest) {
                         session.cancel_hold(Automated::Knob(slot, id));
+                    }
+                    // Somebody else has drawn it meanwhile, or loaded a sound where it is drawn.
+                    // The line that the hand has bent is not in there.
+                    if *from_menu && is_drawn(session.project(), slot, *lfo) {
+                        return Ok(());
                     }
                     Ok(session
                         .edit(|e| draw_lfo(e, slot, *lfo, points))

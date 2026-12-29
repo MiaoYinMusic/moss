@@ -149,6 +149,8 @@ pub enum PanelEvent {
         slot: u128,
         lfo: usize,
         points: Vec<moss_project_session::wave_synth::LfoPoint>,
+        /// A hand has bent a shape from the menu into them.
+        from_menu: bool,
     },
     Bypass {
         slot: u128,
