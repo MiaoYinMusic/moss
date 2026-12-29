@@ -3166,7 +3166,7 @@ fn a_chord_plays_at_once_while_the_song_stands() {
                 rig.play_live(HIT, key);
                 rig.run(100, 100);
             }
-            rig.run(2 * LINE as usize, 311);
+            rig.run(2 * LINE as usize, 100);
             let heard = strikes(&rig);
             // It waits for 256 ticks, in which a hand puts down its keys.
             let first = start + 384;

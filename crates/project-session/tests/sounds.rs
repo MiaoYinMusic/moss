@@ -805,6 +805,13 @@ fn a_step_is_heard_before_it_is_written() {
     let (track, _, _) = song(&mut rig);
     let slot = rig.insert_midi_effect(track, MidiEffect::Arpeggiator, None);
     let slot = slot.unwrap();
+    // The last one says which key it hears.
+    host.fakes.note_ports.set([true, false]);
+    for (name, id) in [("x0", 20), ("Reed", 21)] {
+        let slot = rig.insert_plugin(track, arithmetic(id, name), None);
+        let slot = slot.unwrap();
+        rig.until("it is ready", |session| is_ready(session, slot));
+    }
     // Steps of 1/4: one for the note of the song, which lasts for half a second.
     rig.turn_knobs(slot, &[(3001, Some(1.))]).unwrap();
     fade(&mut rig);
