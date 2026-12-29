@@ -51,7 +51,7 @@ Both the launcher and direct runs use GPUI to dispatch input and draw screenshot
 
 Scripted Moss never opens the microphone. Its 8 inputs record silence until `microphone 440` supplies a 440 Hz sine wave. Each successive input is a little quieter. `microphone 0` restores silence. `microphone off` stops the signal entirely, as if the device were closed.
 
-Hidden mode uses no audio device. Moss renders offline. The song, the microphone, the waits of the script and the picture share one clock, which never goes further than to the next picture at once. A slow computer therefore slows the whole window down: `wait 3.6` still lasts 3.6 seconds of the song, and a recording is not split. The limits of the commands that wait for something count real time. With `MOSS_DRIVE_VISIBLE=1` Moss plays through the real device and a stall can interrupt the recording.
+Hidden mode uses no audio device. Moss renders offline. The song, the microphone, the waits of the script and the picture share one clock. If the computer is slow, Moss first drops up to three pictures in a row, and beyond that the whole window slows down: `wait 3.6` still lasts 3.6 seconds of the song, and a recording is not split. The limits of the commands that wait for something count real time. With `MOSS_DRIVE_VISIBLE=1` Moss plays through the real device and a stall can interrupt the recording.
 
 Hidden mode creates no plug-in windows. `state` still reports `window open`. With `MOSS_TEST_HIDDEN_EDITOR=1`, Audio Units do create their editor, but it stays offscreen.
 
