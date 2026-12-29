@@ -186,12 +186,11 @@ fn an_alternate_travels_to_a_friend_who_bounces_the_same() {
     });
     let mut ben = Rig::without_project("Ben");
     ben.join(&anna.sharing().invite.clone().unwrap());
-    let file = anna.project().sound(turn).unwrap().zone.file;
-    let has = |rig: &moss_project_session::Session, file: FileHash| {
-        rig.file_state(file) == FileState::Ready
-    };
+    let sounds = anna.project().sounds(slot);
+    let files: Vec<_> = sounds.map(|sound| sound.zone.file).collect();
     until([&mut anna, &mut ben], "Ben has both files", |[_, ben]| {
-        ben.project().sound(turn).is_some() && has(ben, file)
+        let is_here = |file: &FileHash| ben.file_state(*file) == FileState::Ready;
+        ben.project().sound(turn).is_some() && files.iter().all(is_here)
     });
     until_all_play(&mut ben, track);
     assert!(bounce(&mut ben) == both);
