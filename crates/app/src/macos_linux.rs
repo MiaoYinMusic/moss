@@ -62,6 +62,11 @@ pub fn list_windows_in(_title: &str) {}
 
 pub fn colour_title_bar(_window: &Window, _color: Hsla) {}
 
+/// The desktops of Linux say it over D-Bus, which Moss does not speak yet.
+pub fn reduces_motion() -> bool {
+    false
+}
+
 pub const LOOP_POINTER: CursorStyle = CursorStyle::IBeamCursorForVerticalLayout;
 
 pub fn draw_loop_pointer() {}
