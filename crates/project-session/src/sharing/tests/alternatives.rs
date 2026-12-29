@@ -21,7 +21,7 @@ use crate::sharing::CREATION;
 use crate::sharing::file_transfers::Pace;
 use crate::state::media_hash;
 use crate::support::{difference, effect, instrument, peak};
-use crate::{BounceRange, RegionSound, SAMPLE_RATE, SlotStatus, Template, TemplateCopy};
+use crate::{BounceRange, RegionSound, SAMPLE_RATE, Session, SlotStatus, Template, TemplateCopy};
 
 /// Ben makes “Slower” and records in it, makes another one and deletes it, and is back in Main.
 fn make_alternatives(ben: &mut Rig) -> (ChangeId, FileHash) {
@@ -760,6 +760,35 @@ fn a_template_waits_on_when_the_effect_is_changed_again() {
     });
     first.send(&mut b);
     waits_until_it_is_there(copy, &first, &mut a, &mut b);
+}
+
+/// Ben sings, and deletes the region before a file of it has arrived. Only a template waits for it.
+fn template_of_a_deleted_region() -> (Rig, Rig, TemplateCopy, Late) {
+    let (mut a, mut b, voice) = together_and_quick();
+    let sounds = [&b"a voice"[..], b"what the effect makes of it"];
+    let [take, late] = sounds.map(|bytes| Late::new(&b, bytes));
+    sing_through_an_effect(&mut a, &mut b, voice, [&take, &late]);
+    take.send(&mut b);
+    let copy = template_that_waits_for(&late, &mut a, &mut b);
+    let clip = b.project().clips().next().unwrap().id;
+    b.core.editor.delete_clips(&[clip]).unwrap();
+    until([&mut a, &mut b], "her song needs nothing", |[a, _]| {
+        a.project().clips().len() == 0 && a.sharing.missing(&a.core).is_empty()
+    });
+    (a, b, copy, late)
+}
+
+/// The new client has not been told what the last one was to fetch.
+#[test]
+fn a_template_gets_what_the_song_does_not_need_also_after_a_lost_connection() {
+    let (mut a, mut b, copy, late) = template_of_a_deleted_region();
+    let session: &mut Session = &mut a;
+    session.sharing.connect(&mut session.core);
+    until([&mut a, &mut b], "she is back", |[a, _]| {
+        a.sharing().status == SharingStatus::Connected
+    });
+    late.send(&mut b);
+    waits_until_it_is_there(copy, &late, &mut a, &mut b);
 }
 
 /// A region that somebody has moved to an empty track goes on with its instrument, also when the

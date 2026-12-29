@@ -1288,3 +1288,27 @@ fn a_new_sample_rate_restarts_only_the_call_input() {
     rig.tick();
     assert_eq!(rig.recording.talks_on(), Some(second));
 }
+
+/// The file is a moment behind what is heard: at the beginning, and when the cycle jumps.
+#[test]
+fn a_pass_counts_before_its_first_sound_is_in_the_file() {
+    let (mut rig, _, mut microphone) = singer();
+    rig.set_cycle(Some((0, BAR)), true);
+    rig.core.preferences.count_in_bars = 0;
+    rig.record().unwrap();
+    rig.tick();
+    assert_eq!(rig.recording()[0].passes, [(0, 0)]);
+    sing(&mut rig, &mut microphone, BAR_TIME * 3 / 4);
+    rig.until("something is in the file", |rig| {
+        rig.recording()[0].frames > 0
+    });
+    let take = &rig.recording.running.audio[0];
+    let next = Heard {
+        tick: BEAT as f64,
+        pass: take.facts.first_pass + 1,
+        playing: true,
+        ..Heard::default()
+    };
+    let preview = preview_of_audio(take, Some(next));
+    assert_eq!(preview.passes, [(0, BAR), (0, BEAT)]);
+}

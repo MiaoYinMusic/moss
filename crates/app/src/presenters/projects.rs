@@ -669,6 +669,35 @@ mod tests {
         cx.simulate_click(p, Default::default());
     }
 
+    /// On Linux, shared memory is a disk of its own, where nobody has a home folder.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_start_window_knows_what_the_trash_does_not_reach() {
+        use crate::presenters::support::TempFolder;
+
+        let name = format!("moss-another-disk-{}", std::process::id());
+        let elsewhere = TempFolder::take_over(Path::new("/dev/shm").join(name));
+        let [path, profile] = ["Song.moss", "Profile"].map(|it| elsewhere.path().join(it));
+        fs::create_dir_all(&path).unwrap();
+        fs::create_dir_all(&profile).unwrap();
+        fs::write(path.join("changes.log"), "").unwrap();
+        let store = ProjectStore {
+            profile,
+            projects: elsewhere.path().to_owned(),
+            // The real one. This only asks, and moves nothing.
+            trash: None,
+        };
+        let entry = Entry {
+            path,
+            opened: 0,
+            shared_with: vec![],
+        };
+        store.remember(entry).unwrap();
+        let data = store.start_data(None).unwrap();
+        assert!(!data.recents[0].missing);
+        assert!(!data.recents[0].can_trash && !data.can_trash_templates);
+    }
+
     #[gpui::test]
     async fn choose_a_folder_create_reopen_and_refuse_a_second_window(cx: &mut TestAppContext) {
         let rig = Rig::without_project("Jo");

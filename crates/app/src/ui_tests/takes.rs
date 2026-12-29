@@ -297,6 +297,67 @@ fn a_recording_counts_only_the_takes_it_will_join(cx: &mut TestAppContext) {
     });
 }
 
+/// It counts deleted takes, too. Over the repetitions of a loop, notes begin a new region.
+#[gpui::test]
+fn the_red_region_of_notes_has_the_name_of_the_finished_take(cx: &mut TestAppContext) {
+    use crate::timeline::paint::recording_names;
+    use moss_project_session::LiveEvent;
+
+    for (is_loop, expected) in [(false, "Take 4"), (true, "Recording")] {
+        let Folder {
+            rig: mut r,
+            clip,
+            start,
+            ..
+        } = Folder::of_notes(cx);
+        let track = r.clip(clip).0;
+        let first = r.project(|p| p.takes_of(p.clip(clip).unwrap()).unwrap().takes[0].id);
+        let overlapping = OverlappingMidi::TakeFolder;
+        r.cx.dispatch_action(SetOverlappingMidi { overlapping });
+        r.document.update(r.cx, |w, cx| {
+            w.edit(cx, |e| e.delete_take(Choice::Take(first))).unwrap();
+            w.edit(cx, |e| e.add_slot(track, synth(), None, None));
+            if is_loop {
+                let until = moss_project_model::Loop::Until(start + 8 * BAR);
+                w.edit(cx, |e| e.loop_clips(&[clip], until)).unwrap();
+            }
+            w.select_track(track, cx);
+            let at = if is_loop { start + 4 * BAR } else { start };
+            w.session_mut().seek(at);
+        });
+        r.press("r", false);
+        let bar = 4.0 * 60_000.0 / r.project(Project::bpm).get();
+        // With a bar to count in.
+        r.advance((1.5 * bar) as u64);
+        for event in [
+            LiveEvent::NoteOn {
+                key: 60,
+                velocity: 100,
+            },
+            LiveEvent::NoteOff { key: 60 },
+        ] {
+            r.document
+                .update(r.cx, |w, _| w.session_mut().play_live(event));
+            r.advance(50);
+        }
+        r.tick();
+        let [shown, _] = r
+            .document
+            .read_with(r.cx, |w, _| recording_names(w, &w.recording()[0]));
+        r.press("space", false);
+        r.tick();
+        let [landed] = r.selected()[..] else {
+            panic!("{:?}", r.selected())
+        };
+        let finished = r.project(|p| {
+            let folder = p.takes_of(p.clip(landed).unwrap());
+            folder.map(|it| it.takes.last().unwrap().name.clone())
+        });
+        let finished = finished.unwrap_or("Recording".into());
+        assert_eq!([shown, finished], [expected; 2]);
+    }
+}
+
 /// Whenever somebody presses Stop, the region keeps the name that it had while it was red.
 #[gpui::test]
 fn the_red_region_has_the_name_of_the_finished_take(cx: &mut TestAppContext) {
