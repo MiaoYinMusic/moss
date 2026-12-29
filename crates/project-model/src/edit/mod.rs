@@ -273,6 +273,12 @@ fn finite(value: f64) -> Result<f64, EditError> {
     }
 }
 
+/// A name of one line that is not too long.
+fn clean_name(name: &str) -> String {
+    let letters = name.trim().chars().filter(|c| !c.is_control());
+    letters.take(128).collect()
+}
+
 /// "Move Region", "Move 3 Regions". Both stand in the code, as the window translates the label.
 fn title(count: usize, one: &str, many: &str) -> String {
     match count {

@@ -2755,7 +2755,7 @@ mod tests {
             }
         );
         click(cx, "Instrument");
-        for _ in moss_project_session::Instrument::ALL {
+        for _ in moss_project_session::Instrument::known() {
             cx.simulate_keystrokes("down");
         }
         cx.simulate_keystrokes("down down right left right down up enter");

@@ -21,9 +21,10 @@
 mod automation;
 mod effects;
 mod voice_chat;
+pub mod wave_synth;
 pub use effects::{
-    midi_parameters, parameter as built_in_parameter, parameters as built_in_parameters,
-    standing_at,
+    midi_parameters, modulations, parameter as built_in_parameter,
+    parameters as built_in_parameters, standing_at,
 };
 pub use moss_project_model::MidiEffect;
 mod error;
@@ -45,7 +46,7 @@ mod wording;
 
 pub use automation::{AutomationMode, Movable, parameter_title};
 pub use error::SessionError;
-pub use moss_instruments::{Instrument, PADS};
+pub use moss_instruments::{Instrument, PADS, offer_wave_synth};
 pub use playback_plan::RegionSound;
 pub use plugin_favorites::{FavoritesFile, PluginFavorites, PluginGroup, catalog_key};
 pub use profile::{Profile, SavedServer};

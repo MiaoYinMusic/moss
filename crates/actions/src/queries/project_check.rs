@@ -427,7 +427,7 @@ impl<'a> Report<'a> {
     fn mapping(&self, from: TrackId) -> Option<impl Fn(u8, u8) -> bool + '_> {
         let id = self.p.instrument(from)?.id;
         let instrument = self.s.instrument(id)?;
-        if instrument == Instrument::Synth {
+        if matches!(instrument, Instrument::Synth | Instrument::WaveSynth) {
             return None;
         }
         Some(move |key, velocity| match instrument {
@@ -436,7 +436,7 @@ impl<'a> Report<'a> {
                 (z.keys.0..=z.keys.1).contains(&key)
                     && (z.velocities.0..=z.velocities.1).contains(&velocity)
             }),
-            Instrument::Synth => true,
+            Instrument::Synth | Instrument::WaveSynth => true,
         })
     }
 

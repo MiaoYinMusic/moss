@@ -8,13 +8,15 @@ use std::time::{Duration, Instant};
 
 use moss_effects::Parameter;
 use moss_plugin_host::{Health, KeyPress, Timing};
-use moss_project_model::{Automated, Device, Slot, SlotId};
+use moss_project_model::{Automated, Device, Project, Slot, SlotId};
 
 use super::live_instance::Loaded;
 use super::{LoadedPlugin, Reply};
-use crate::SAMPLE_RATE;
-use crate::effects::{effect_of, instrument_of};
+use crate::effects::{effect_of, instrument_of, parameter, parameters};
+use crate::sounds::background_task::Task;
 use crate::state::Core;
+use crate::wave_synth::is_wave_synth;
+use crate::{Instrument, SAMPLE_RATE};
 
 /// The engine may play by an old plan for this long.
 const OLD_PLAN: Duration = Duration::from_millis(200);
@@ -33,6 +35,59 @@ impl Controls {
     }
 }
 
+/// What to say if this version cannot play one of Moss's own devices as the song wants it: it
+/// does not know the device, or for a Wave Synth one of its knobs or an item of a list. What it
+/// knows alone would be a wrong sound, so then the slot is silent.
+pub(in crate::sounds) fn unknown_in(slot: &Slot, project: &Project) -> Option<String> {
+    let has_knobs = slot.device.has_knobs() && slot.device.midi_effect().is_none();
+    let knows = |id, value| parameter(slot, id).is_some_and(|it| it.knows(value));
+    let knows_curve = |of| match (of, project.heard_curve(of)) {
+        (Automated::Knob(_, id), Some(curve)) => parameter(slot, id).is_some_and(|it| {
+            let mut points = curve.points().iter();
+            it.items().is_none() || points.all(|point| it.knows(it.from_unit(point.1)))
+        }),
+        _ => true,
+    };
+    // Songs can have other knobs of the older devices, and nobody has ever minded them.
+    let knows_all = !is_wave_synth(&slot.device)
+        || slot.knobs.iter().all(|(id, value)| knows(*id, *value))
+            && project.automated_knobs(slot.id).all(knows_curve);
+    let is_known = parameters(&slot.device).is_some() && knows_all;
+    (has_knobs && !is_known).then(|| update_to_use(&slot.device))
+}
+
+/// The lowest and the highest table of a curve that chooses tables, by the id of its knob.
+pub(in crate::sounds) type TableCurve = (u16, u16, u16);
+
+pub(in crate::sounds) fn table_curves(slot: &Slot, project: &Project) -> Vec<TableCurve> {
+    if instrument_of(&slot.device) != Some(Instrument::WaveSynth) {
+        return Vec::new();
+    }
+    let curves = moss_instruments::wave::TABLES.into_iter().filter_map(|id| {
+        let curve = project.heard_curve(Automated::Knob(slot.id, id))?;
+        let table = |value| Some(parameter(slot, id)?.from_unit(value) as u16);
+        let tables: Option<Vec<_>> = (curve.points().iter()).map(|p| table(p.1)).collect();
+        let tables = tables?;
+        Some((id, *tables.iter().min()?, *tables.iter().max()?))
+    });
+    curves.collect()
+}
+
+/// On a thread of its own, because each takes some milliseconds. The audio thread does not
+/// build any: until a table is there, it plays the one before it.
+pub(in crate::sounds) fn build_tables(curves: Vec<TableCurve>) -> Task<()> {
+    Task::start(move |_| {
+        for (id, first, last) in curves {
+            (first..=last).for_each(|table| moss_instruments::wave::prepare(id, table.into()));
+        }
+        Ok(())
+    })
+}
+
+fn update_to_use(device: &Device) -> String {
+    format!("Update Moss to use “{}”.", device.name())
+}
+
 pub(in crate::sounds) fn load(
     device: &Device,
     knobs: &[(u16, f64)],
@@ -45,7 +100,7 @@ pub(in crate::sounds) fn load(
         let (processor, c) = moss_effects::create(effect, SAMPLE_RATE, knobs);
         (processor, Controls::Effect(c), effect.parameters())
     } else {
-        return Err(format!("Update Moss to use “{}”.", device.name()));
+        return Err(update_to_use(device));
     };
     let plugin = Own {
         latency: processor.latency(),
@@ -77,7 +132,16 @@ impl BuiltInEffect {
         let has_curve: BTreeSet<_> = (project.automated(slot.track).into_iter())
             .filter(|of| project.heard_curve(*of).is_some())
             .collect();
-        for parameter in self.parameters {
+        // An amount of a modulation counts as soon as it is or was in use.
+        let mut ids: BTreeSet<_> = self.parameters.iter().map(|it| it.id).collect();
+        ids.extend(self.set.keys());
+        ids.extend(slot.knobs.keys());
+        let moved = has_curve.iter().chain(core.mix.held.keys());
+        ids.extend(moved.filter_map(|of| match of {
+            Automated::Knob(of, id) if *of == slot.id => Some(*id),
+            _ => None,
+        }));
+        for parameter in ids.into_iter().filter_map(|id| parameter(slot, id)) {
             let of = Automated::Knob(slot.id, parameter.id);
             let held = core.mix.held.get(&of);
             let wanted = match held {

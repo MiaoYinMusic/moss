@@ -33,7 +33,10 @@ impl Face {
         }
     }
     fn parameter(self, id: u16) -> Option<&'static Parameter> {
-        self.parameters().iter().find(|p| p.id == id)
+        match self {
+            Self::Instrument(i) => i.parameter(id),
+            _ => self.parameters().iter().find(|p| p.id == id),
+        }
     }
 }
 
@@ -385,7 +388,7 @@ fn dimensions(effect: Face) -> Size<Pixels> {
         Face::Midi(MidiEffect::Arpeggiator) => (576., 300.),
         Face::Midi(MidiEffect::Chord) => (612., 296.),
         Face::Midi(_) => (492., 202.),
-        Face::Instrument(Instrument::Synth) => (900., 520.),
+        Face::Instrument(Instrument::Synth | Instrument::WaveSynth) => (900., 520.),
         Face::Instrument(Instrument::Drums) => (610., 438.),
         Face::Instrument(Instrument::Sampler) => (900., 664.),
         Face::Fx(Effect::Eq) => (740., 474.),

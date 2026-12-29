@@ -4,12 +4,14 @@ mod drums;
 mod parameters;
 mod sample;
 mod synth;
+mod travel;
+pub mod wave;
 use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
 use moss_project_model::Zone;
 use moss_sound_kit::{
     Adsr, Frame, Kind, Manual, Mode, Parameter, Patch, clean, octaves, sample_rate_or_default, sine,
 };
-pub use parameters::{Instrument, PADS};
+pub use parameters::{Instrument, PADS, offer_wave_synth};
 use std::{
     sync::{
         Arc,
@@ -17,17 +19,32 @@ use std::{
     },
     time::Instant,
 };
+use travel::Travel;
 
 pub type Sample = (Zone, Arc<[f32]>);
 
 #[derive(Clone)]
-pub struct Controls(Arc<[Manual]>);
+pub struct Controls {
+    /// All knobs, and behind them the pairs of the Wave Synth.
+    knobs: Arc<[Manual]>,
+    wave: Option<Arc<wave::Shared>>,
+}
 
 impl Controls {
     pub fn set(&self, id: u16, value: f64) {
-        if let Some(k) = self.0.iter().find(|k| k.param.id == id) {
+        wave::prepare(id, value);
+        if let Some(k) = self.knobs.iter().find(|k| k.param.id == id) {
             k.set(value);
+            if let Some(wave) = &self.wave {
+                wave.has_turned(id);
+            }
         }
+    }
+
+    /// What the newest note of a Wave Synth does. A window asks for each of its pictures, and
+    /// the first time the answer is still `None`.
+    pub fn shown(&self) -> Option<wave::View> {
+        self.wave.as_ref()?.shown.read()
     }
 }
 
@@ -37,6 +54,9 @@ pub fn create(
     values: &[(u16, f64)],
     samples: Vec<Sample>,
 ) -> (Box<dyn AudioProcessor>, Controls) {
+    if kind == Instrument::WaveSynth {
+        return wave::create(rate, values);
+    }
     let player = Player::new(kind, rate, values, samples);
     let controls = player.controls.clone();
     (Box::new(player), controls)
@@ -76,7 +96,7 @@ impl Player {
             })
             .collect();
         samples.retain(|(z, data)| z.valid() && z.end <= data.len() as u64 / 2);
-        let controls = Controls(knobs);
+        let controls = Controls { knobs, wave: None };
         Self {
             preview: None,
             kind,
@@ -114,12 +134,10 @@ fn balance([l, r]: Frame, pan: f64) -> Frame {
 
 fn plain(p: &Parameter, value: f32) -> f64 {
     let t = f64::from(value).clamp(0., 1.);
-    // Time and cutoff laws have midpoint ratios of 32 and 16 respectively.
     if let Kind::Range { min, mid, max, .. } = p.kind
         && mid != (min + max) * 0.5
     {
-        let power = if p.id == 2001 { 8. } else { 10. };
-        return p.clamp(min + (max - min) * (octaves(t * power) - 1.) / (octaves(power) - 1.));
+        return p.clamp(Travel::new(p).value(t));
     }
     p.from_unit(t)
 }
@@ -244,7 +262,7 @@ impl Player {
             }
         }
         self.targets[i] = v;
-        if self.fresh || !matches!(self.controls.0[i].param.kind, Kind::Range { .. }) {
+        if self.fresh || !matches!(self.controls.knobs[i].param.kind, Kind::Range { .. }) {
             self.values[i] = v;
         } else {
             self.active |= 1 << i;
@@ -329,11 +347,11 @@ impl Player {
             NoteKind::Parameter { id, value } => {
                 if let Some(i) = self
                     .controls
-                    .0
+                    .knobs
                     .iter()
                     .position(|k| u32::from(k.param.id) == id)
                 {
-                    self.set(i, plain(self.controls.0[i].param, value))
+                    self.set(i, plain(self.controls.knobs[i].param, value))
                 }
             }
             NoteKind::On { velocity } if velocity > 0. => {
@@ -347,6 +365,8 @@ impl Player {
                             self.trigger(key, velocity, i, u8::from((4..=6).contains(&i)))
                         }
                     }
+                    // It has a player of its own.
+                    Instrument::WaveSynth => {}
                     Instrument::Sampler => {
                         let vel = (velocity * 127.).round().max(1.) as u8;
                         for i in 0..self.samples.len() {
@@ -451,6 +471,7 @@ impl Player {
                 });
             }
             Instrument::Drums => mix(&mut self.voices, rate, &mut out, |v| v.drum(p, rate)),
+            Instrument::WaveSynth => {}
         }
         self.voices.retain(|v| !v.done);
         out
@@ -499,8 +520,8 @@ impl AudioProcessor for Player {
         l: &mut [f32],
         r: &mut [f32],
     ) {
-        for i in 0..self.controls.0.len() {
-            if let Some(value) = self.controls.0[i].changed(&mut self.revisions[i]) {
+        for i in 0..self.controls.knobs.len() {
+            if let Some(value) = self.controls.knobs[i].changed(&mut self.revisions[i]) {
                 self.set(i, value);
             }
         }
