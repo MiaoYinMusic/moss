@@ -58,6 +58,9 @@ impl Live {
         let first = first_id(source);
         let set: Vec<_> = (first..first + 5).map(|id| self.set(id)).collect();
         let color = source_color(source);
+        if matches!(picture, Picture::Large(_)) {
+            grid(w, b, 8, 4);
+        }
         self.keep((picture, false), b, set, w, |live| {
             let line = shape(source, b.size, |id| live.set(id)).curve();
             let line: Vec<_> = line.into_iter().map(|at| b.origin + at).collect();
@@ -77,6 +80,21 @@ impl Live {
         let passing = self.view?.envelopes[source];
         let shape = shape(source, b.size, |id| self.set(id));
         Some(b.origin + shape.at(time(shape, passing)?, passing.level.into()))
+    }
+}
+
+/// So many parts beside and above each other.
+fn grid(w: &mut Window, b: Rect, columns: usize, rows: usize) {
+    use super::super::paint::horizontal;
+    use widgets::editor_paint::vertical;
+    let color = theme::divider().opacity(0.45);
+    for n in 1..columns {
+        let x = b.left() + b.size.width * (n as f32 / columns as f32);
+        vertical(w, x, b.top(), b.bottom(), color);
+    }
+    for n in 1..rows {
+        let y = b.top() + b.size.height * (n as f32 / rows as f32);
+        horizontal(w, b.left(), b.right(), y, color);
     }
 }
 

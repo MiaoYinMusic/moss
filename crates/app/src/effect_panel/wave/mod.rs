@@ -325,7 +325,7 @@ fn first_line(params: &Parameters, switch: u16) -> Div {
 /// A number or a choice in a field of its own, below its name.
 fn field(params: &Parameters, id: u16) -> Div {
     let name = div().text_size(px(11.)).text_color(theme::text_dim());
-    let value = div().w(px(78.)).max_w_full().h(px(26.));
+    let value = div().w(px(88.)).max_w_full().h(px(26.));
     centered()
         .size_full()
         .flex_col()
@@ -347,7 +347,7 @@ fn row(params: &Parameters, frame: Div, ids: &[u16]) -> Div {
             | Kind::Choice(_)
             | Kind::List { .. } => field(params, id),
             Kind::Switch => {
-                let switch = div().w(px(78.)).h(px(26.)).child(params.control(id, true));
+                let switch = div().w(px(88.)).h(px(26.)).child(params.control(id, true));
                 centered().size_full().child(switch)
             }
             Kind::Range { .. } => params.control(id, false),
@@ -377,6 +377,27 @@ impl Panel {
         cx.notify();
     }
 
+    /// What Escape does: first it uncovers the picture of an oscillator, then it goes back to the
+    /// page Sound. Returns false if that one is open.
+    pub(super) fn close_part(&mut self, cx: &mut Context<Self>) -> bool {
+        let next = match self.wave {
+            Open {
+                page: Page::Sound, ..
+            } => return false,
+            Open {
+                cover: Some(_),
+                page: Page::Osc(_),
+                ..
+            } => Open {
+                cover: None,
+                ..self.wave
+            },
+            _ => self.wave.at(Page::Sound),
+        };
+        self.go(next, cx);
+        true
+    }
+
     /// The pictures show what the controls say.
     pub(super) fn follow(&self, cx: &mut Context<Self>) {
         if let Some(live) = &self.live {
@@ -403,7 +424,9 @@ impl Panel {
         open: Open,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        named(element, format!("wave-{name}"), text).on_mouse_down(
+        // The driver takes an ID without spaces only.
+        let id = format!("wave-{}", name.replace(" + ", "-").replace(' ', "-"));
+        named(element, id, text).on_mouse_down(
             MouseButton::Left,
             cx.listener(move |p, _, _, cx| p.go(open, cx)),
         )
@@ -578,7 +601,7 @@ impl Panel {
                         .child(icon(Icon::Globals, 14., theme::text()));
                 let open = self.wave.at(Page::Matrix);
                 // The tab in the title has the name.
-                self.opens(face.child(text), "All Modulations", text, open, cx)
+                self.opens(face.child(text), "modulations", text, open, cx)
             }));
         let body = body.child(line.children(parts)).child(last);
         self.modulators(self.macros(body, cx), cx)
@@ -620,7 +643,7 @@ impl Panel {
                     let text = name.look_up();
                     // The tab in the title has the name of the last one.
                     let id = if page == Page::Effects {
-                        "All Effects"
+                        "effects"
                     } else {
                         name.0
                     };

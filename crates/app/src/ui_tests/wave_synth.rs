@@ -92,7 +92,7 @@ fn one_gesture_is_one_step(cx: &mut TestAppContext) {
     }
     let (mut r, slot) = opened(cx);
     let points = |r: &mut Rig| r.project(|p| wave_synth::lfo_points(p, slot, 0));
-    r.click_and_draw("wave-LFO 1");
+    r.click_and_draw("wave-LFO-1");
     r.click_and_draw("lfo-drawings");
     r.click_and_draw("drawing-0");
     r.tick();
@@ -128,4 +128,41 @@ fn one_gesture_is_one_step(cx: &mut TestAppContext) {
     r.press("cmd-z", false);
     r.tick();
     assert_eq!(points(&mut r), []);
+}
+
+#[gpui::test]
+fn escape_closes_the_part_and_then_the_window(cx: &mut TestAppContext) {
+    if !has_wave_synth(
+        "wave_synth::escape_closes_the_part_and_then_the_window",
+        &["en"],
+    ) {
+        return;
+    }
+    let (mut r, slot) = opened(cx);
+    let panel: &str = format!("effect-{}", slot.raw()).leak();
+    r.click_and_draw("wave-LFO-1");
+    r.click_and_draw("lfo-drawings");
+    // First what is open in the window.
+    for (is_menu, is_part, is_window) in [
+        (false, true, true),
+        (false, false, true),
+        (false, false, false),
+    ] {
+        r.press("escape", false);
+        r.tick();
+        let shown = [
+            r.is_shown("drawing-0"),
+            r.is_shown("lfo-picture"),
+            r.is_shown(panel),
+        ];
+        assert_eq!(shown, [is_menu, is_part, is_window]);
+    }
+
+    // It is for the regions again after a click there.
+    r.click_and_draw(format!("slot-{}", slot.raw()).leak());
+    assert!(r.is_shown(panel));
+    r.cx.simulate_click(point(px(300.), px(880.)), Modifiers::none());
+    r.press("escape", false);
+    r.tick();
+    assert!(r.is_shown(panel));
 }

@@ -186,6 +186,8 @@ pub struct Panels {
     /// Counts the pictures of [`Self::set_waves`].
     turn: usize,
     moving: Option<(u128, Pos)>,
+    /// The one that was opened or touched last, until a press outside.
+    in_hand: Option<u128>,
     /// What was open in the windows of Wave Synths that are closed.
     left: BTreeMap<u128, wave::Open>,
 }
@@ -217,6 +219,7 @@ impl Panels {
 
     pub fn open(&mut self, data: PanelData, cx: &mut Context<Self>) {
         let PanelData { slot, effect, .. } = data;
+        self.in_hand = Some(slot);
         if let Some(view) = self.get(slot) {
             if view.effect == effect {
                 view.panel.update(cx, |p, cx| p.sync(data, cx));
@@ -312,6 +315,22 @@ impl Panels {
                     || p.parameters.update(cx, |p, cx| p.menu_key(event, cx))
             })
         })
+    }
+
+    /// Closes the open part of a Wave Synth, and then its window. Returns false if the last press
+    /// was somewhere else.
+    pub fn escape(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(front) = self.in_hand.and_then(|slot| self.get(slot)) else {
+            return false;
+        };
+        let (slot, panel) = (front.slot, front.panel.clone());
+        if panel.read(cx).live.is_none() {
+            return false;
+        }
+        if !panel.update(cx, |p, cx| p.close_part(cx)) {
+            self.close(slot, cx);
+        }
+        true
     }
 
     /// The same samples can be in the other song.
@@ -495,6 +514,7 @@ impl Render for Panels {
                 .occlude()
                 .capture_any_mouse_down(cx.listener(move |this, e: &MouseDownEvent, w, cx| {
                     this.raise(slot, cx);
+                    this.in_hand = Some(slot);
                     let local = e.position - at;
                     if e.button == MouseButton::Left
                         && local.y < px(TITLE)
@@ -504,6 +524,9 @@ impl Render for Panels {
                         cx.notify();
                     }
                     w.prevent_default();
+                }))
+                .on_mouse_down_out(cx.listener(move |this, _, _, _| {
+                    this.in_hand.take_if(|it| *it == slot);
                 }))
                 .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
                 .on_scroll(|_, _, cx| cx.stop_propagation());

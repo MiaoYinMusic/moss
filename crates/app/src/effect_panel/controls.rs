@@ -7,12 +7,15 @@ impl Panel {
     fn title(&self, cx: &Context<Self>) -> Div {
         let slot = self.data.slot;
         let on = !self.data.bypassed;
-        let button = |id: &'static str, shape, color| {
+        let button = |id: &'static str, name: &'static str, shape, color| {
             centered()
                 .size(px(26.))
                 .flex_none()
                 .id(id)
                 .debug_selector(|| id.into())
+                .accessibility_id(id)
+                .role(gpui::Role::Button)
+                .aria_label(name)
                 .cursor_pointer()
                 .rounded_full()
                 .hover(move |s| s.bg(theme::control_hover()))
@@ -20,6 +23,7 @@ impl Panel {
         };
         let power = button(
             "effect-power",
+            t!("Bypass"),
             Icon::Power,
             if on {
                 theme::accent()
@@ -27,6 +31,11 @@ impl Panel {
                 theme::text_dim()
             },
         )
+        .role(gpui::Role::Switch)
+        .aria_toggled(match on {
+            true => gpui::Toggled::False,
+            false => gpui::Toggled::True,
+        })
         .when(on, |d| d.bg(theme::accent_soft()))
         .on_mouse_down(
             MouseButton::Left,
@@ -36,7 +45,7 @@ impl Panel {
                 cx.notify();
             }),
         );
-        let close = button("effect-close", Icon::Close, theme::text()).on_mouse_down(
+        let close = button("effect-close", t!("Close"), Icon::Close, theme::text()).on_mouse_down(
             MouseButton::Left,
             cx.listener(move |_, _, _, cx| cx.emit(PanelEvent::Close { slot })),
         );

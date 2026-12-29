@@ -123,7 +123,7 @@ impl Panel {
         match (first, moves.len()) {
             (None, _) => t!("Moves nothing yet").into(),
             (Some(first), 1) => first,
-            (Some(first), all) => t!("{first} and {more} more", first, more = all - 1),
+            (Some(first), all) => format!("{first} {}", t!("and {more} more", more = all - 1)),
         }
     }
 }

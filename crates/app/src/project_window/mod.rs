@@ -1575,6 +1575,10 @@ impl ProjectWindow {
             return;
         }
         if event.keystroke.key == "escape" {
+            let is_free = self.timeline.read(cx).dialog.is_none();
+            if is_free && (self.effects.panels).update(cx, |p, cx| p.escape(cx)) {
+                return cx.stop_propagation();
+            }
             (self.timeline).update(cx, |t, cx| match t.dialog {
                 Some(Dialog::New(_)) => t.close_new_track(window, cx),
                 Some(Dialog::Stack(_)) => {

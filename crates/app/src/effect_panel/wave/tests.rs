@@ -68,7 +68,10 @@ fn open(cx: &mut VisualTestContext, page: &str) {
     if page != "Sound" {
         click(cx, "wave-Sound");
     }
-    click(cx, format!("wave-{page}"));
+    click(
+        cx,
+        format!("wave-{}", page.replace(" + ", "-").replace(' ', "-")),
+    );
 }
 
 fn knobs(cx: &mut VisualTestContext) -> Vec<(u16, Rect)> {
@@ -445,6 +448,19 @@ fn show_points(layer: &Entity<Panels>, points: &[LfoPoint], cx: &mut VisualTestC
     cx.run_until_parked();
 }
 
+#[gpui::test]
+fn a_jump_stands_upright(cx: &mut TestAppContext) {
+    let (layer, cx) = setup(cx);
+    show_points(&layer, &lfo::drawing(0), cx);
+    let live = live(&layer, cx);
+    let b = Rect::new(point(px(0.), px(0.)), size(px(832.), px(178.)));
+    let line = live.read_with(cx, |live, _| live.lfo_line(4, b));
+    let slanted = |pair: &&[Pos]| pair[0].y != pair[1].y && pair[1].x - pair[0].x > px(0.1);
+    assert_eq!(line.windows(2).find(slanted), None);
+    let jumps = line.windows(2).filter(|pair| pair[0].y != pair[1].y);
+    assert_eq!(jumps.count(), 3);
+}
+
 /// A place in the large picture of an LFO, in percent of a cycle and of the height.
 fn in_lfo(cx: &mut VisualTestContext, time: f32, level: f32) -> Pos {
     let b = find(cx, "lfo-picture").unwrap();
@@ -595,4 +611,74 @@ fn a_dot_runs_along_envelopes_and_lfos(cx: &mut TestAppContext) {
         // A quarter of a sine from 0 up to its top.
         assert!((lfo.x - px(5. + 114. / 4.)).abs() < px(0.01) && lfo.y < px(5.1));
     }
+}
+
+/// Role, name and value of each control in the last picture, as a screen reader gets them.
+fn read(cx: &mut VisualTestContext) -> Vec<[String; 3]> {
+    let tree = cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        window.debug_a11y_tree_json().unwrap()
+    });
+    let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+    let nodes = tree["nodes"].as_object().unwrap().values();
+    let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_owned();
+    let nodes = nodes.map(|node| {
+        let aria = &node["aria"];
+        let value = ["value", "toggled", "selected"].map(|key| match &aria[key] {
+            serde_json::Value::Bool(is) => is.to_string(),
+            value => text(value),
+        });
+        [text(&aria["role"]), text(&aria["label"]), value.concat()]
+    });
+    nodes.collect()
+}
+
+#[gpui::test]
+fn every_control_has_a_role_a_name_and_a_value(cx: &mut TestAppContext) {
+    let (layer, cx) = setup(cx);
+    cx.simulate_accessibility_activation();
+    show_points(&layer, &lfo::drawing(0), cx);
+    let check = |cx: &mut VisualTestContext, page: &str| {
+        let all = read(cx);
+        for [role, name, value] in &all {
+            // A pane without a name only holds others.
+            let is_control = !matches!(&**role, "GenericContainer" | "Window" | "Label");
+            assert!(
+                !is_control || !name.is_empty(),
+                "{page}: a {role} has no name"
+            );
+            let has_value = matches!(&**role, "Slider" | "Switch" | "Tab");
+            assert!(
+                !has_value || !value.is_empty(),
+                "{page}: {name} has no value"
+            );
+        }
+        all
+    };
+    for page in PAGES {
+        open(cx, page);
+        let count = knobs(cx).len();
+        let all = check(cx, page);
+        if page == "LFO 2" {
+            let point = ["Slider", "Point 2", "Time 25 %, Level 50 %"];
+            assert!(all.iter().any(|it| *it == point));
+            assert!(all.iter().any(|it| it[1] == "Line after Point 4"));
+        }
+        let roles = ["Slider", "Switch", "Button"];
+        for button in ["Bypass", "Close"] {
+            assert_eq!(
+                all.iter().filter(|it| it[1] == button).count(),
+                1,
+                "{page}: {button}"
+            );
+        }
+        let read = all.iter().filter(|it| roles.contains(&&*it[0])).count();
+        assert!(read >= count, "{page}: {read} of {count}");
+    }
+    open(cx, "Osc A");
+    click(cx, "knob-4101");
+    let all = check(cx, "the tables");
+    let tables = all.iter().filter(|it| it[0] == "MenuItem").count();
+    assert_eq!(tables, menus::names().len());
 }

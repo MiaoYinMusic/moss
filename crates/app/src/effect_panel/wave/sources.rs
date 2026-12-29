@@ -24,7 +24,7 @@ impl Panel {
             let is_synced = source >= ENVELOPES && params.value(first + 2) != 0.;
             // Attack, or how fast it is.
             let speed = match source < ENVELOPES {
-                true => said(params, first),
+                true => format!("A {}", said(params, first)),
                 false => said(params, first + if is_synced { 3 } else { 1 }),
             };
             let lit = self.wave.source() == Some(source);

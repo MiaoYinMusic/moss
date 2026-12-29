@@ -75,6 +75,9 @@ msgstr "连接超时（错误 {n}）"
 msgid "A control"
 msgstr "一个控制项"
 
+msgid "A drawn LFO needs at least one point."
+msgstr "手绘的 LFO 至少需要一个点。"
+
 msgid "A file could not be sent to the others. “{name}” — {reason}"
 msgstr "有一个文件无法发送给其他人。“{name}”：{reason}"
 
@@ -307,6 +310,9 @@ msgstr "振幅释音"
 msgid "Amp Sustain"
 msgstr "振幅延音"
 
+msgid "An LFO can have 16 points. Remove one with a right-click first."
+msgstr "一个 LFO 最多有 16 个点。请先右键点按一个点来移除它。"
+
 msgid "An agent is importing a file. Try again when that is done."
 msgstr "有智能体正在导入文件。请在完成后再试一次。"
 
@@ -318,6 +324,9 @@ msgstr "对方中断了连接（错误 {n}）"
 
 msgid "An invitation opens one song."
 msgstr "一个邀请对应一首歌曲。"
+
+msgid "Analog"
+msgstr "模拟"
 
 msgid "Analysing pitch…"
 msgstr "正在分析音高…"
@@ -1788,6 +1797,9 @@ msgstr "绘制 {controller} 事件"
 msgid "Drawbars"
 msgstr "拉杆"
 
+msgid "Drawings"
+msgstr "现成图形"
+
 msgid "Drawn"
 msgstr "手绘"
 
@@ -1881,6 +1893,9 @@ msgstr "编辑采样"
 
 msgid "Editor"
 msgstr "编辑器"
+
+msgid "Effects"
+msgstr "效果"
 
 msgid "Empty"
 msgstr "空"
@@ -2079,6 +2094,10 @@ msgstr "渐强"
 
 msgid "Fade Out"
 msgstr "渐弱"
+
+msgctxt "drawing"
+msgid "Fall"
+msgstr "下降"
 
 msgctxt "preset"
 msgid "Falling Eighths"
@@ -2287,6 +2306,10 @@ msgstr "增益 / 斜率"
 
 msgid "Gain tool. Drag an audio region up or down to change its volume"
 msgstr "增益工具。上下拖移音频片段来更改它的音量"
+
+msgctxt "drawing"
+msgid "Gate"
+msgstr "门控"
 
 msgctxt "search"
 msgid "Gate"
@@ -2923,6 +2946,9 @@ msgctxt "search"
 msgid "Limiter"
 msgstr "限制器 限幅器 压限"
 
+msgid "Line after Point {n}"
+msgstr "第 {n} 个点之后的线"
+
 msgid "Link or Address"
 msgstr "链接或地址"
 
@@ -3071,6 +3097,9 @@ msgstr "宏 3"
 msgid "Macro 4"
 msgstr "宏 4"
 
+msgid "Macros"
+msgstr "宏"
+
 msgctxt "alternatives"
 msgid "Main"
 msgstr "主版本"
@@ -3140,6 +3169,9 @@ msgctxt "advice"
 msgid "Match them"
 msgstr "请让它们一致"
 
+msgid "Matrix"
+msgstr "矩阵"
+
 msgid "Maximum"
 msgstr "最大"
 
@@ -3168,6 +3200,9 @@ msgstr "消息太大。"
 
 msgid "Messages"
 msgstr "消息"
+
+msgid "Metal"
+msgstr "金属"
 
 msgid "Method"
 msgstr "依据"
@@ -3683,6 +3718,9 @@ msgstr "移动 {n} 个速度点"
 
 msgid "Move {n} Tracks"
 msgstr "移动 {n} 个轨道"
+
+msgid "Moves nothing yet"
+msgstr "还没有控制任何参数"
 
 msgid "Moves what you play on MIDI keyboards and with Musical Typing. You hear and record the new notes."
 msgstr "为 MIDI 键盘和“音乐键入”弹奏的音符移调。你听到和录下的都是移调后的音符。"
@@ -4329,6 +4367,9 @@ msgstr "振荡器 A"
 msgid "Osc B"
 msgstr "振荡器 B"
 
+msgid "Oscillator"
+msgstr "振荡器"
+
 msgid "Oscillators"
 msgstr "振荡器"
 
@@ -4601,6 +4642,9 @@ msgstr "播放位置在这个分段之外。请停止播放，或将播放头移
 msgid "Playback starts a moment later, so everyone starts at the same time."
 msgstr "播放会晚一点点开始，这样大家才能同时开始。"
 
+msgid "Playing"
+msgstr "播放中"
+
 msgid "Playing alone"
 msgstr "正在单独播放"
 
@@ -4616,6 +4660,9 @@ msgstr "插件库不可用。"
 
 msgid "Plug-ins"
 msgstr "插件"
+
+msgid "Point {n}"
+msgstr "第 {n} 个点"
 
 msgid "Point {n} {what}"
 msgstr "点 {n} {what}"
@@ -5008,6 +5055,9 @@ msgstr "给轨道重新命名…"
 msgid "Rename Version"
 msgstr "给版本重新命名"
 
+msgid "Rename {name}"
+msgstr "给 {name} 重新命名"
+
 msgid "Rename {n} Regions"
 msgstr "给 {n} 个片段重新命名"
 
@@ -5177,6 +5227,10 @@ msgstr "→"
 
 msgid "Rim"
 msgstr "鼓边"
+
+msgctxt "drawing"
+msgid "Rise"
+msgstr "上升"
 
 msgctxt "preset"
 msgid "Rising Brass"
@@ -5817,6 +5871,9 @@ msgstr "声音"
 msgid "Source"
 msgstr "来源"
 
+msgid "Sources"
+msgstr "来源"
+
 msgid "Sources edited during the bounce were left in place."
 msgstr "并轨期间编辑过的来源保留在原处。"
 
@@ -5877,6 +5934,18 @@ msgstr "保持离线"
 
 msgid "Stay alone after this recording"
 msgstr "录完后继续单独听"
+
+msgctxt "drawing"
+msgid "Steps 16"
+msgstr "16 步"
+
+msgctxt "drawing"
+msgid "Steps 4"
+msgstr "4 步"
+
+msgctxt "drawing"
+msgid "Steps 8"
+msgstr "8 步"
 
 msgid "Stereo"
 msgstr "立体声"
@@ -5961,6 +6030,9 @@ msgstr "录音室"
 msgid "Sub"
 msgstr "低音"
 
+msgid "Sub + Noise"
+msgstr "低音 + 噪声"
+
 msgid "Summing Stack"
 msgstr "总和堆栈"
 
@@ -5984,6 +6056,10 @@ msgstr "松开延音踏板（{value}）"
 msgid "Swap Channels"
 msgstr "交换声道"
 
+msgid "Swing"
+msgstr "摇摆"
+
+msgctxt "drawing"
 msgid "Swing"
 msgstr "摇摆"
 
@@ -6904,6 +6980,9 @@ msgstr "在播放头处更改拍号…"
 msgid "Time Signature at Bar {bar}"
 msgstr "第 {bar} 小节的拍号"
 
+msgid "Time {time}, Level {level}"
+msgstr "时间 {time}，电平 {level}"
+
 msgctxt "why"
 msgid "Timed out"
 msgstr "超时"
@@ -7253,6 +7332,9 @@ msgstr "颤音  {percent}%"
 
 msgid "View"
 msgstr "显示"
+
+msgid "Vocal"
+msgstr "人声"
 
 msgid "Vocals"
 msgstr "人声"

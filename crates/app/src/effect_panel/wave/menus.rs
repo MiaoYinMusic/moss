@@ -11,7 +11,7 @@ use widgets::{MenuKey, MenuKeys};
 pub(in crate::effect_panel) const TABLES: &[u16] = &[4101, 4131];
 
 /// One column, and one line of it.
-const COLUMN: f32 = 172.;
+const COLUMN: f32 = 180.;
 const LINE: f32 = 26.;
 
 pub(in crate::effect_panel) struct WaveMenu {
@@ -22,7 +22,7 @@ pub(in crate::effect_panel) struct WaveMenu {
     pictures: Vec<std::rc::Rc<[f32]>>,
 }
 
-fn names() -> &'static [&'static str] {
+pub(super) fn names() -> &'static [&'static str] {
     parameter(TABLES[0]).items().unwrap_or_default()
 }
 
@@ -159,7 +159,7 @@ impl Panel {
     pub(super) fn drawing_menu(&self, id: u16, width: f32, cx: &Context<Self>) -> Option<Div> {
         let menu = self.menu.as_ref().filter(|menu| menu.id == id)?;
         let lines = DRAWINGS.iter().enumerate().map(|(n, name)| {
-            let name = name.look_up();
+            let name = words::text("drawing", name.0);
             let line = self.menu_line(format!("drawing-{n}"), name, n, cx);
             let line = menu.keys.line(n, line.child(name));
             area(5., 5. + LINE * n as f32, 118., LINE - 1.).child(line)

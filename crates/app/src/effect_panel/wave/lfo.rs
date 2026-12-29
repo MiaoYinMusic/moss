@@ -22,13 +22,13 @@ const LEVELS: [f64; 8] = [62., 18., 88., 40., 100., 8., 72., 30.];
 
 /// Drawings to begin with.
 pub(super) const DRAWINGS: [Text; 7] = [
-    n!("Steps 4"),
-    n!("Steps 8"),
-    n!("Steps 16"),
-    n!("Rise"),
-    n!("Fall"),
-    n!("Gate"),
-    n!("Swing"),
+    n!("Steps 4" as drawing),
+    n!("Steps 8" as drawing),
+    n!("Steps 16" as drawing),
+    n!("Rise" as drawing),
+    n!("Fall" as drawing),
+    n!("Gate" as drawing),
+    n!("Swing" as drawing),
 ];
 
 /// New points at these times, with their levels and curves.
@@ -267,9 +267,11 @@ impl Panel {
                     .h_full()
                     .left(left)
                     .w(right - left);
-                picture = picture.child(params.handle(line, bend));
+                // From the left, because the numbers of the knobs are drawn.
+                let line = params.handle(line, bend);
+                picture = picture.child(line.aria_label(t!("Line after Point {n}", n = n + 1)));
             }
-            for point in &points {
+            for (n, point) in points.iter().enumerate() {
                 let at = place(field, point.time, point.level);
                 let grip = Grip {
                     ids: [id(point) + 1, id(point) + 2],
@@ -298,7 +300,11 @@ impl Panel {
                             .opacity(0.)
                             .group_hover("lfo-point", |s| s.opacity(1.)),
                     );
-                picture = picture.child(params.handle(face, grip));
+                let [time, level] = [1, 2].map(|part| said(params, id(point) + part));
+                let point = params.handle(face, grip);
+                let point = point.aria_label(t!("Point {n}", n = n + 1));
+                picture =
+                    picture.child(point.aria_value(t!("Time {time}, Level {level}", time, level)));
             }
         }
         let drawings = button("", false)
@@ -346,7 +352,8 @@ impl Panel {
                 }
                 None => {}
             },
-            (MouseButton::Left, Some(_)) if !e.modifiers.alt => {
+            // A second press at once would open a text field that nobody sees.
+            (MouseButton::Left, Some(_)) if e.click_count == 1 && !e.modifiers.alt => {
                 if had_text {
                     cx.notify();
                 }
@@ -425,13 +432,18 @@ impl Live {
         const STEPS: usize = 256;
         let field = field_of(b);
         let points = Points::new(source - ENVELOPES, |id| self.set(id));
-        let at = |n| {
-            let time = n as f64 / STEPS as f64;
-            // At its end a cycle would begin again.
-            let level = self.lfo_level(source, &points, time.min(0.9999));
-            place(field, 100. * time, level)
-        };
-        (0..=STEPS).map(at).collect()
+        // On both sides of a jump there is a point, so that it stands upright.
+        const SIDE: f64 = 1e-6;
+        let first = first_id(source);
+        let jumps = points_of(first, |id| self.set(id)).into_iter();
+        let jumps = jumps.flat_map(|point| [point.time * 0.01 - SIDE, point.time * 0.01]);
+        let mut times: Vec<_> = (0..STEPS).map(|n| n as f64 / STEPS as f64).collect();
+        // At its end a cycle would begin again.
+        times.push(1. - SIDE);
+        times.extend(jumps.filter(|time| (0. ..1.).contains(time)));
+        times.sort_by(f64::total_cmp);
+        let at = |time| place(field, 100. * time, self.lfo_level(source, &points, time));
+        times.into_iter().map(at).collect()
     }
 
     pub(super) fn lfo(&mut self, picture: Picture, source: usize, b: Rect, w: &mut Window) {

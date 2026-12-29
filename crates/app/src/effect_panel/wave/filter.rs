@@ -1,9 +1,10 @@
 //! The filter.
 
+use super::super::paint::horizontal;
 use super::stage::{below, curve, dot};
 use super::*;
 use moss_project_session::wave_synth::filter_response;
-use widgets::editor_paint::{rect, vertical};
+use widgets::editor_paint::vertical;
 
 /// What the picture shows, in decibels.
 const LOUD: (f32, f32) = (24., -36.);
@@ -84,11 +85,7 @@ impl Live {
             }
             for n in 1..5 {
                 let y = b.top() + b.size.height * (n as f32 / 5.);
-                rect(
-                    w,
-                    Rect::new(point(b.left(), y), size(b.size.width, px(1.))),
-                    line,
-                );
+                horizontal(w, b.left(), b.right(), y, line);
             }
         }
         let knobs = [4200, 4201, 4202, 4203];
