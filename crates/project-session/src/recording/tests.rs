@@ -860,6 +860,20 @@ fn the_buffer_size_can_change_while_the_input_is_away() {
     assert_eq!((result, rig.preferences().buffer_frames), (Ok(()), 32));
 }
 
+/// The system can use another input by now, such as headphones that came later.
+#[test]
+fn another_buffer_size_is_no_choice_of_another_input() {
+    let (mut rig, ..) = singer();
+    let open = rig.recording.input.as_ref().unwrap().info().id.clone();
+    let mut old = rig.preferences().clone();
+    assert_eq!(old.input, None);
+    rig.core.preferences.buffer_frames = 32;
+    let to_open = |rig: &Rig, old: &_| rig.recording.input_to_open(&rig.core, old);
+    assert_eq!(to_open(&rig, &old), Some(Some(open)));
+    old.input = Some("Moss: the interface".into());
+    assert_eq!(to_open(&rig, &old), Some(None));
+}
+
 /// As Settings does it with each key that somebody types into Recording Delay.
 #[test]
 fn a_new_recording_delay_leaves_no_hole_in_the_running_take() {

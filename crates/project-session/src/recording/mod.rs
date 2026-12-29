@@ -1260,21 +1260,10 @@ impl Recording {
         core: &mut Core,
         old: &Preferences,
     ) -> Result<(), SessionError> {
-        // One that is away gets the new size when it comes back.
-        let is_open = self.input.as_ref().is_some_and(AudioInput::is_connected);
-        if (old.input != core.preferences.input
-            || (old.buffer_frames != core.preferences.buffer_frames
-                && is_open
-                && !self.is_recording_audio()))
-            && self.needs_input(core)
-            && HAS_INPUTS
-            && !core.is_offline
-            && !self.input_is_fed
-        {
-            let input = open_input(core)?;
-            self.use_input(core, input);
-            self.input_problem = None;
-        } else if let Some(input) = &mut self.input {
+        if let Some(id) = self.input_to_open(core, old) {
+            self.change_input(core, id.as_deref())?;
+        }
+        if let Some(input) = &mut self.input {
             correct(input, &core.preferences);
         }
         if old.input != core.preferences.input {
@@ -1296,6 +1285,30 @@ impl Recording {
             core.changed.tracks = true;
         }
         self.route(core);
+        Ok(())
+    }
+
+    /// The one for the new preferences: its ID, or `None` for what the system uses. No answer if
+    /// all can stay as it is.
+    fn input_to_open(&self, core: &Core, old: &Preferences) -> Option<Option<String>> {
+        let new = &core.preferences;
+        if old.input != new.input {
+            return Some(new.input.clone());
+        }
+        // One that is away gets the new size when it comes back. The system can use another one by
+        // now than the one that is open, and nobody has chosen that.
+        let open = self.input.as_ref().filter(|input| input.is_connected())?;
+        let is_new_size = old.buffer_frames != new.buffer_frames && !self.is_recording_audio();
+        is_new_size.then(|| Some(open.info().id.clone()))
+    }
+
+    /// Takes this one instead of the one that is open, unless nobody needs any.
+    fn change_input(&mut self, core: &mut Core, id: Option<&str>) -> Result<(), SessionError> {
+        if self.needs_input(core) && HAS_INPUTS && !core.is_offline && !self.input_is_fed {
+            let input = core.engine.open_input(id)?;
+            self.use_input(core, input);
+            self.input_problem = None;
+        }
         Ok(())
     }
 
