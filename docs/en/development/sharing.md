@@ -123,7 +123,7 @@ AudioInput ─► VoiceIn ─► Gate ─► Encoder ─► VoiceConnection::say
 
   On an international route with 16% loss and a 192 ms round trip, speech arrived 0.9 seconds late on average. The slowest 5% arrived 2.5 seconds late. Conversation was impossible [Measured].
 - **Drop old audio to keep delay down.** For each listener the server queues up to 100 ms per speaker. When full it drops the oldest packet. This neither disconnects the listener nor slows anyone else down.
-- **The system Opus codec** handles one packet every 20 ms at 48 kHz mono. It targets 32 kbit/s. Measurements showed about 36 kbit/s and less than 0.3 ms per packet to encode and decode combined [Measured]. The decoder conceals lost packets and fades out after several consecutive losses.
+- **The system Opus codec** handles one packet every 20 ms at 48 kHz mono. It targets 32 kbit/s. Measurements showed about 36 kbit/s and less than 0.3 ms per packet to encode and decode combined [Measured]. The decoder conceals lost packets and fades out after several consecutive losses. Only macOS has this codec so far, so there are no calls on Linux.
 - **Uploads and downloads yield to speech.** They slow down to one chunk at a time and return to full speed 2 seconds after speech ends. Otherwise data queued in routers adds 200–500 ms of voice delay [Measured].
 - **Wear headphones.** Otherwise collaborators hear their own echo and the song from your speakers. Moss avoids system echo cancellation because it ducks other sounds and can lower normal recordings on the same microphone by more than 25 dB [Source].
 - When listening on Bluetooth headphones, avoid their microphone. Opening it lowers music quality and volume [Source]. Choose another input in Settings. Moss does not switch automatically.

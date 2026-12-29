@@ -2,7 +2,7 @@
 
 [中文](../../zh/agents/native-plug-ins.md)
 
-This guide is for people who commission or write native plug-ins. A plug-in runs with your permissions. Allow only builds you trust. See [MCP](mcp.md) for connection and tool calls.
+This guide is for people who commission or write native plug-ins. A plug-in runs with your permissions. Allow only builds you trust. So far this works only in Moss for macOS. See [MCP](mcp.md) for connection and tool calls.
 
 ## From idea to installation
 

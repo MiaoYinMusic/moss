@@ -138,7 +138,7 @@ Replacing the instrument or deleting the track leaves the buses disconnected. Un
 
 Drag one channel strip’s fader to move others in the group while preserving their differences.
 
-- Each group has a name and switches for volume, mute, pan, sends 1–8, color, region selection, linked quantization, solo, record enable and automation mode. Volume, mute and region selection start on.
+- Each group has a name and switches for volume, mute, pan, sends 1–8, color, region selection, Quantize Locked, solo, record enable and automation mode. Volume, mute and region selection start on.
 - If two people each add a track at the same time, both tracks stay. A track can belong to several groups.
 - Faders move by the same number of decibels. Pan moves by the same offset. Faders can reach −∞. If you hit a limit and drag back, Moss remembers the differences until you release the mouse.
 - Each track writes its own automation curve. Curves survive ungrouping.
