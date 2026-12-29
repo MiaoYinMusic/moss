@@ -659,8 +659,9 @@ impl Workspace {
         track: TrackId,
     ) -> impl FnOnce(&mut Self, &mut Context<Self>) + use<> {
         move |this, cx| {
-            // One can click again while macOS asks, and Record is a switch.
-            if this.session().transport().recording {
+            // One can click again while macOS asks, and Record is a switch. Without the track, it
+            // would record whatever is selected by now.
+            if this.session().transport().recording || this.project().track(track).is_none() {
                 return;
             }
             this.session_mut().arm_track(track, true);
@@ -1354,6 +1355,30 @@ fn late_permission_does_not_end_a_recording(cx: &mut gpui::TestAppContext) {
         // Once it records, a click ends it.
         w.record(cx);
         assert!(!w.session().transport().recording);
+    });
+}
+
+/// A collaborator can delete the track while macOS asks, and then something else is selected.
+#[gpui::test]
+fn late_permission_records_nothing_for_a_deleted_track(cx: &mut gpui::TestAppContext) {
+    use crate::presenters::support::{Rig, instrument};
+    use gpui::AppContext;
+    let rig = Rig::without_project("late-permission-deleted");
+    let mut e = Editor::in_memory(rig.profile.me().clone());
+    let [voice, keys] = [(TrackKind::Audio, "Voice"), (TrackKind::Instrument, "Keys")]
+        .map(|(kind, name)| e.add_track(kind, name, None).unwrap());
+    let mut session = Session::with_editor(e, rig.setup()).unwrap();
+    session.insert_plugin(keys, instrument(), None).unwrap();
+    let _input = session.use_offline_input(1);
+    let document = cx.new(|_| Workspace::new(session));
+    document.update(cx, |w, cx| {
+        w.select_track(voice, cx);
+        let allowed = w.when_allowed_to_record(voice);
+        w.session_mut().edit(|e| e.delete_tracks(&[voice])).unwrap();
+        w.select_track(keys, cx);
+        allowed(w, cx);
+        assert!(!w.session().transport().recording);
+        assert_eq!(w.armed_by_key, None);
     });
 }
 
