@@ -809,8 +809,8 @@ impl Project {
                 hash.update(b"moss instrument");
                 hash.update(number.to_le_bytes());
                 hash.update(hash_of(&slot.knobs).0);
-                for (_, zone) in self.zones(slot.id) {
-                    hash.update(postcard::to_stdvec(zone).ok()?);
+                for sound in self.sounds(slot.id) {
+                    hash.update(postcard::to_stdvec(&sound.zone).ok()?);
                 }
             }
             Device::BuiltIn(effect) => {

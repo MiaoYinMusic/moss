@@ -96,11 +96,10 @@ impl Slots {
                 if crate::effects::instrument_of(&live.device) != Some(crate::Instrument::Sampler) {
                     continue;
                 }
-                let zones =
-                    files.samples_for(core.editor.project().zones(live.slot).map(|(_, z)| *z));
-                if !zones.iter().map(|s| s.0).eq(live.zones.iter().map(|s| s.0)) {
+                let samples = files.samples_for(core.editor.project().sounds(live.slot));
+                if !(samples.iter().map(|s| s.0)).eq(live.samples.iter().map(|s| s.0)) {
                     self.leaving.extend(live.stop(Phase::Waiting));
-                    live.zones = zones;
+                    live.samples = samples;
                 }
             }
         }

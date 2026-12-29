@@ -133,7 +133,8 @@ impl Project {
                         && !record.is_deleted()
                         && zone.valid()
                     {
-                        self.zones.insert(id, (*slot, **zone));
+                        self.zones
+                            .insert(id, (*slot, crate::Sound::new(id, **zone)));
                     } else {
                         self.zones.remove(&id);
                     }

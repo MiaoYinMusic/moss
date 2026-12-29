@@ -3,7 +3,7 @@
 use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
 use moss_audio_engine::{AudioThreadGuard, CheckedAllocator, allocation_violations};
 use moss_instruments::*;
-use moss_project_model::Zone;
+use moss_project_model::{Sound, Zone, ZoneId};
 use std::f64::consts::TAU;
 use std::{sync::Arc, time::Instant};
 #[global_allocator]
@@ -27,10 +27,13 @@ fn on(offset: u32, key: u8) -> NoteEvent {
         kind: NoteKind::On { velocity: 1. },
     }
 }
+fn sound(id: u128, zone: Zone) -> Sound {
+    Sound::new(ZoneId::from_raw(id), zone)
+}
 fn tone(hz: f64) -> Sample {
     let z = Zone::new(moss_project_model::FileHash([1; 32]), 48000);
     (
-        z,
+        sound(1, z),
         (0..48000)
             .flat_map(|i| [(TAU * hz * i as f64 / RATE).sin() as f32; 2])
             .collect(),
@@ -198,7 +201,12 @@ fn loop_reverse_velocity_one_shot_and_release() {
     z.velocities = (110, 127);
     let data: Arc<[f32]> = (1..=8).flat_map(|i| [i as f32; 2]).collect();
     let mut event = on(0, 60);
-    let (mut p, _) = create(Instrument::Sampler, RATE, &[], vec![(z, data.clone())]);
+    let (mut p, _) = create(
+        Instrument::Sampler,
+        RATE,
+        &[],
+        vec![(sound(1, z), data.clone())],
+    );
     event.kind = NoteKind::On { velocity: 0.25 };
     assert_eq!(rms(&run(&mut *p, 10, 1, &[event])), 0.);
     assert_eq!(
@@ -209,7 +217,7 @@ fn loop_reverse_velocity_one_shot_and_release() {
         Instrument::Sampler,
         RATE,
         &[(2040, 1.), (2009, 0.)],
-        vec![(z, data)],
+        vec![(sound(1, z), data)],
     );
     let mut off = on(2, 60);
     off.kind = NoteKind::Off;
@@ -379,7 +387,7 @@ fn reset_releases_voices_but_silence_cuts_them() {
 fn classic_does_not_loop_a_released_one_shot() {
     for mode in [1., 2.] {
         let mut sample = tone(440.);
-        sample.0.sustain = Some((500, 1200));
+        sample.0.zone.sustain = Some((500, 1200));
         let (mut p, controls) = create(Instrument::Sampler, RATE, &[(2040, mode)], vec![sample]);
         let off = NoteEvent {
             offset: 100,
@@ -458,8 +466,8 @@ fn ordinary_sampler_notes_still_render_both_layers_sample_for_sample() {
     for mode in [0., 1., 2.] {
         let mut low = tone(220.);
         let mut high = tone(440.);
-        low.0.pan = -1.;
-        high.0.pan = 1.;
+        low.0.zone.pan = -1.;
+        high.0.zone.pan = 1.;
         let events = [
             on(0, 60),
             on(512, 62),
@@ -599,5 +607,5 @@ fn layers(slice: bool) -> Vec<Sample> {
         soft.choke = 1;
     }
     assert!(soft.valid() && loud.valid());
-    vec![(soft, data.clone()), (loud, data)]
+    vec![(sound(1, soft), data.clone()), (sound(2, loud), data)]
 }

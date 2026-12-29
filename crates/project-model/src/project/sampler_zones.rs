@@ -62,16 +62,44 @@ impl Zone {
     }
 }
 
+/// A zone with all that a Sampler has to know to play it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sound {
+    pub id: ZoneId,
+    pub zone: Zone,
+}
+
+impl Sound {
+    pub fn new(id: ZoneId, zone: Zone) -> Self {
+        Self { id, zone }
+    }
+}
+
 impl Project {
     pub fn zones(&self, slot: SlotId) -> impl Iterator<Item = (ZoneId, &Zone)> {
-        self.zones.iter().filter_map(move |(&id, (parent, z))| {
-            (*parent == slot && self.slot(slot).is_some()).then_some((id, z))
+        self.zones.iter().filter_map(move |(&id, (parent, sound))| {
+            (*parent == slot && self.slot(slot).is_some()).then_some((id, &sound.zone))
         })
     }
     pub fn zone(&self, id: ZoneId) -> Option<(SlotId, &Zone)> {
-        let (slot, z) = self.zones.get(&id)?;
+        let (slot, sound) = self.zones.get(&id)?;
         self.slot(*slot)?;
-        Some((*slot, z))
+        Some((*slot, &sound.zone))
+    }
+    /// What the Sampler in this slot plays.
+    pub fn sounds(&self, slot: SlotId) -> impl Iterator<Item = Sound> {
+        let sounds = self
+            .zones
+            .values()
+            .filter(move |(parent, _)| *parent == slot);
+        sounds
+            .filter(move |_| self.slot(slot).is_some())
+            .map(|(_, sound)| *sound)
+    }
+    /// The same for one zone.
+    pub fn sound(&self, id: ZoneId) -> Option<Sound> {
+        self.zone(id)?;
+        self.zones.get(&id).map(|(_, sound)| *sound)
     }
 }
 

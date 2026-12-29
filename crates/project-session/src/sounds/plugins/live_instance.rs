@@ -52,7 +52,7 @@ pub(in crate::sounds) struct Live {
     /// stay away as long as all its renders are right: they would be made again.
     pub first_is_due: bool,
     /// Of one of Moss's own effects.
-    pub zones: Vec<moss_instruments::Sample>,
+    pub samples: Vec<moss_instruments::Sample>,
     pub knobs: Vec<(u16, f64)>,
     /// Why this version cannot play it, see [`built_in_effects::unknown_in`].
     pub unknown: Option<String>,
@@ -167,7 +167,7 @@ impl Live {
             is_in_files: false,
             settings: None,
             first_is_due: false,
-            zones: Vec::new(),
+            samples: Vec::new(),
             knobs: Vec::new(),
             unknown: None,
             tables: Vec::new(),
@@ -453,7 +453,7 @@ impl Live {
             return;
         }
         self.building = None;
-        match built_in_effects::load(&self.device, &self.knobs, self.zones.clone()) {
+        match built_in_effects::load(&self.device, &self.knobs, self.samples.clone()) {
             Ok((loaded, own)) => {
                 self.run(loaded);
                 self.own = Some(own);

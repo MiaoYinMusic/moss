@@ -53,11 +53,12 @@ impl Session {
             self.stop_sample(None);
             return;
         }
-        let Some((slot, &zone)) = self.project().zone(id) else {
+        let project = self.project();
+        let (Some((slot, _)), Some(sound)) = (project.zone(id), project.sound(id)) else {
             return;
         };
         self.stop_file();
-        let Some(data) = self.frames(zone.file) else {
+        let Some(data) = self.frames(sound.zone.file) else {
             self.stop_sample(None);
             return;
         };
@@ -66,7 +67,7 @@ impl Session {
             .iter()
             .filter_map(|p| Some((p.id, self.knob(slot, p.id)?)))
             .collect();
-        let (player, active) = moss_instruments::preview((zone, data), &values);
+        let (player, active) = moss_instruments::preview((sound, data), &values);
         self.core.preview = Preview::Zone {
             id,
             slot,

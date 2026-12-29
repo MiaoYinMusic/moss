@@ -1,6 +1,6 @@
 //! Interpolate samples for pitched playback.
 
-use super::{Frame, Sample, Voice, balance, db, octaves, sine};
+use super::{Frame, Sample, Sound, Voice, balance, db, octaves, sine};
 const HALF: usize = 24;
 const STEPS: usize = 1024;
 
@@ -21,7 +21,7 @@ pub(super) fn kernel() -> Box<[f64]> {
 }
 
 fn read(sample: &Sample, kernel: &[f64], pos: f64, step: f64) -> Frame {
-    let (z, data) = sample;
+    let (Sound { zone: z, .. }, data) = sample;
     let first = z.start as i64;
     let last = z.end as i64 - 1;
     let x = if z.reverse {
@@ -62,7 +62,7 @@ impl Voice {
         rate: f64,
         bend: f64,
     ) -> Frame {
-        let z = sample.0;
+        let z = sample.0.zone;
         let step = 48000. / rate
             * octaves((self.pitch - f64::from(z.root) + z.cents * 0.01 + 2. * bend) / 12.);
         let mut out = read(sample, kernel, self.position, step);

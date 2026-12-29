@@ -863,11 +863,11 @@ impl Files {
 
     pub fn samples_for(
         &self,
-        zones: impl IntoIterator<Item = moss_project_model::Zone>,
+        sounds: impl IntoIterator<Item = moss_project_model::Sound>,
     ) -> Vec<moss_instruments::Sample> {
-        zones
+        sounds
             .into_iter()
-            .filter_map(|z| Some((z, self.sound(z.file)?.samples.clone())))
+            .filter_map(|it| Some((it, self.sound(it.zone.file)?.samples.clone())))
             .collect()
     }
 

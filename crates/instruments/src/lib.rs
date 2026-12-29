@@ -7,7 +7,7 @@ mod synth;
 mod travel;
 pub mod wave;
 use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
-use moss_project_model::Zone;
+use moss_project_model::Sound;
 use moss_sound_kit::{
     Adsr, Frame, Kind, Manual, Mode, Parameter, Patch, clean, octaves, sample_rate_or_default, sine,
 };
@@ -21,7 +21,8 @@ use std::{
 };
 use travel::Travel;
 
-pub type Sample = (Zone, Arc<[f32]>);
+/// A zone with its file.
+pub type Sample = (Sound, Arc<[f32]>);
 
 #[derive(Clone)]
 pub struct Controls {
@@ -74,8 +75,8 @@ pub fn preview(
         vec![sample],
     );
     let playing = Arc::new(AtomicBool::new(!player.samples.is_empty()));
-    if let Some((z, _)) = player.samples.first() {
-        player.trigger(z.root, 1., 0, 0);
+    if let Some((sound, _)) = player.samples.first() {
+        player.trigger(sound.zone.root, 1., 0, 0);
         player.preview = Some(playing.clone());
     }
     (Box::new(player), playing)
@@ -95,7 +96,8 @@ impl Player {
                 manual
             })
             .collect();
-        samples.retain(|(z, data)| z.valid() && z.end <= data.len() as u64 / 2);
+        samples
+            .retain(|(Sound { zone, .. }, data)| zone.valid() && zone.end <= data.len() as u64 / 2);
         let controls = Controls { knobs, wave: None };
         Self {
             preview: None,
@@ -370,7 +372,7 @@ impl Player {
                     Instrument::Sampler => {
                         let vel = (velocity * 127.).round().max(1.) as u8;
                         for i in 0..self.samples.len() {
-                            let z = self.samples[i].0;
+                            let z = self.samples[i].0.zone;
                             if (z.keys.0..=z.keys.1).contains(&key)
                                 && (z.velocities.0..=z.velocities.1).contains(&vel)
                             {
