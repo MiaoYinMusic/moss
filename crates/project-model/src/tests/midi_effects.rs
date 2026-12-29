@@ -300,17 +300,23 @@ fn of_two_presets_at_once_one_is_there_whole() {
         (Transposer, 4, 7),
         (Randomizer, 0, 11),
     ] {
-        let mut band = Band::new(2);
-        let (track, slots) = keys_with(&mut band.editors[0], &[effect]);
-        band.sync_all();
-        band.editors[0].load_midi_preset(slots[0], one).unwrap();
-        band.editors[1].load_midi_preset(slots[0], two).unwrap();
-        band.sync_all();
-        let presets = [one, two].map(|index| effect.preset(index).unwrap());
-        let now = standing(&band.editors[0], slots[0], &presets[0]);
-        assert!(presets.contains(&now), "{}: {now:?}", effect.name());
-        let sound = |e: &Editor| e.project().performance(track).notes;
-        assert_eq!(sound(&band.editors[0]), sound(&band.editors[1]));
+        // After a third one, some numbers of each are there already.
+        for before in [None, Some(8)] {
+            let mut band = Band::new(2);
+            let (track, slots) = keys_with(&mut band.editors[0], &[effect]);
+            if let Some(index) = before {
+                band.editors[0].load_midi_preset(slots[0], index).unwrap();
+            }
+            band.sync_all();
+            band.editors[0].load_midi_preset(slots[0], one).unwrap();
+            band.editors[1].load_midi_preset(slots[0], two).unwrap();
+            band.sync_all();
+            let presets = [one, two].map(|index| effect.preset(index).unwrap());
+            let now = standing(&band.editors[0], slots[0], &presets[0]);
+            assert!(presets.contains(&now), "{}: {now:?}", effect.name());
+            let sound = |e: &Editor| e.project().performance(track).notes;
+            assert_eq!(sound(&band.editors[0]), sound(&band.editors[1]));
+        }
     }
 }
 
