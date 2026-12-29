@@ -116,8 +116,9 @@ impl Processor {
 
     /// With no stream, use the VST3 parameter flush on the same audio
     /// thread. There are no audio buses, samples or transport to advance.
+    /// Knobs in the window count, too: the settings are saved without a block.
     pub fn flush_if_idle(&mut self) {
-        if !self.instance.handler.edits.waiting() || self.edits.is_empty() {
+        if self.edits.is_empty() {
             return;
         }
         let from_app = self.receive_edits();
@@ -747,7 +748,6 @@ pub(crate) mod tests {
 
     /// A bypassed plug-in gets no blocks, and its window stays open.
     #[test]
-    #[ignore = "fails until the repair"]
     fn a_knob_of_the_window_reaches_an_idle_processor() {
         let mut fixture = Fixture::new(&[MAIN_STEREO], &[MAIN_STEREO]);
         let edits = &fixture.instance.handler.edits;

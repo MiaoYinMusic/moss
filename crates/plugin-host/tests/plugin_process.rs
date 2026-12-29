@@ -100,7 +100,7 @@ fn main() -> ExitCode {
             settings_wait_until_sounds_are_loaded,
         ),
     ];
-    let tests: [Test; 29] = [
+    let tests: [Test; 30] = [
         ("in-process AU registration", audio_units::fixture),
         ("Apple Audio Units", audio_units::apple),
         ("plug-ins speak English", audio_units::plugins_speak_english),
@@ -111,6 +111,10 @@ fn main() -> ExitCode {
         ("parameter requests and edits", parameter_requests),
         ("sample accurate automation", automation),
         ("window gestures", gestures),
+        (
+            "a knob of the window needs no blocks",
+            a_knob_of_the_window_needs_no_blocks,
+        ),
         ("mapped controllers and reset", controllers_and_reset),
         ("offline rendering and failure", offline_rendering),
         ("a note effect sends notes", a_note_effect_sends_notes),
@@ -165,16 +169,10 @@ fn main() -> ExitCode {
     };
     // Each of them fails until its repair, and then moves up to the others. As with
     // `#[ignore]` in other files, only `--test plugin_process -- --ignored` runs them.
-    let until_the_repair: [Test; 2] = [
-        (
-            "a knob of the window needs no blocks",
-            a_knob_of_the_window_needs_no_blocks,
-        ),
-        (
-            "Space in a drawn text box only types",
-            space_in_a_drawn_text_box_only_types,
-        ),
-    ];
+    let until_the_repair: [Test; 1] = [(
+        "Space in a drawn text box only types",
+        space_in_a_drawn_text_box_only_types,
+    )];
     if env::args().any(|argument| argument == "--ignored") {
         for (name, test) in until_the_repair {
             report(
@@ -524,9 +522,9 @@ fn gestures(plugins: &Plugins) {
         assert!((start..=end).contains(&moss_audio_engine::host_time_from_nanos(e.host_nanos)));
     }
     assert!(plugin.is_editor_open());
-    let (_, right) = rig.block(Instant::now() + LONG, &[]);
-    assert_eq!(right[0], 1.5 + 2.75);
-    assert_eq!(right[1..], [0.0; FRAMES - 1]);
+    // The component gets them with the next block, or before it if that takes long.
+    rig.block(Instant::now() + LONG, &[]);
+    component_gets(&rig, 0.5);
 }
 
 /// A bypassed plug-in gets none, and its window stays open.
@@ -534,17 +532,16 @@ fn a_knob_of_the_window_needs_no_blocks(plugins: &Plugins) {
     let rig = plugins.load(OBEDIENT).unwrap();
     // It turns 1001 to 0.5 when it opens.
     wait_for(rig.process.open_editor(), LONG).unwrap().unwrap();
-    let start = Instant::now();
-    let mut processed = Vec::new();
-    // Moss asks for the settings after one second.
-    while start.elapsed() < Duration::from_secs(1) && processed != [0.5] {
-        // This one reads what the component has got.
-        processed = wait_for(rig.process.parameter_values(&[1007]), LONG)
-            .unwrap()
-            .unwrap();
-        thread::sleep(Duration::from_millis(5));
-    }
-    assert_eq!(processed, [0.5]);
+    component_gets(&rig, 0.5);
+}
+
+/// Waits until the half that makes the sound has this value of 1001.
+fn component_gets(rig: &Rig, value: f64) {
+    wait_until("the component has the value", || {
+        // 1007 reads it there.
+        let read = wait_for(rig.process.parameter_values(&[1007]), LONG);
+        read.unwrap().unwrap() == [value]
+    });
 }
 
 fn controllers_and_reset(plugins: &Plugins) {
