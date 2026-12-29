@@ -11,6 +11,9 @@
 # than its block, and the system reported no overload. The Mac should have nothing else to do:
 # the column "others" tells whether that was so. A block has 128 frames when Moss is new.
 #
+# Rounds of plug-ins can differ by much. macOS moves plug-ins to its fast cores only when they
+# have much to do, so 30 tracks can lose a block where 60 lose none.
+#
 # Kinds of tracks:
 #   load:P    our own CLAP test plug-in, which computes for P % of the time of a fast core. A
 #             slow core of an M4 takes 1.9 times as long for it, but 2.4 times as long for Apple's
