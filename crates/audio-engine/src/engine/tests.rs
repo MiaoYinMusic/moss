@@ -494,6 +494,39 @@ mod without_a_sink {
         assert_eq!(engine.problem(), None);
     }
 
+    /// Unplugged while it plays, or not switched on yet when the song opens. If another call than
+    /// [`Engine::poll`] looks for it, make that one here, too.
+    #[test]
+    #[ignore = "fails until the repair"]
+    fn a_chosen_output_that_comes_back_is_used_again() {
+        const INTERFACE: (&str, cpal::DeviceDirection) =
+            ("alsa_output.usb-interface.analog-stereo", Duplex);
+        let mut played = Vec::new();
+        for is_there_at_first in [true, false] {
+            let all = [SINK, INTERFACE];
+            let first = test_host::install(&all[..1 + usize::from(is_there_at_first)]);
+            let mut engine = start(Some(INTERFACE.0));
+            assert_eq!(engine.output().id == INTERFACE.0, is_there_at_first);
+            drop(first);
+            let without = test_host::install(&[SINK]);
+            if is_there_at_first {
+                engine.shared.failed.store(true, Relaxed);
+            }
+            drop(engine.poll());
+            assert_eq!(engine.output().id, "output_default");
+            assert_eq!(engine.problem(), None);
+            drop(without);
+            let _host = test_host::install(&all);
+            let limit = Instant::now() + 5 * RETRY;
+            while engine.output().id != INTERFACE.0 && Instant::now() < limit {
+                std::thread::sleep(millis(20));
+                drop(engine.poll());
+            }
+            played.push(engine.output().id.clone());
+        }
+        assert_eq!(played, [INTERFACE.0; 2]);
+    }
+
     #[test]
     fn losing_the_last_sink_while_playing_warns() {
         let host = test_host::install(&[MIC, SINK]);
