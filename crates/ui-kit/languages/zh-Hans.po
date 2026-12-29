@@ -4072,8 +4072,8 @@ msgstr "在音频编辑器中打开"
 msgid "Open in Piano Roll"
 msgstr "在钢琴卷帘中打开"
 
-msgid "Open the song again and check the sound."
-msgstr "请重新打开歌曲，检查一下声音。"
+msgid "Open “{name}” again and check the sound."
+msgstr "请重新打开“{name}”，检查一下声音。"
 
 msgid "Opens the guide on GitHub"
 msgstr "在 GitHub 上打开指南"

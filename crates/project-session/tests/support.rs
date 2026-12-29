@@ -185,11 +185,11 @@ impl Rig {
     }
 
     pub fn close(&mut self) {
-        self.try_to_close().unwrap();
+        assert_eq!(self.try_to_close().unwrap(), None);
     }
 
-    /// The error is what the person reads once the song is closed.
-    pub fn try_to_close(&mut self) -> Result<(), SessionError> {
+    /// Returns what the person reads once the song is closed.
+    pub fn try_to_close(&mut self) -> Result<Option<String>, SessionError> {
         self.session.take().unwrap().close()
     }
 

@@ -535,14 +535,16 @@ impl Session {
 
     /// Ends a recording and keeps it, stops the sound, closes the plugins. Can take
     /// a second or two, and longer with a slow disk. Files that are still being imported
-    /// go on with that when the project is opened again.
-    pub fn close(mut self) -> Result<(), SessionError> {
+    /// go on with that when the project is opened again. The error says what the disk refuses.
+    /// Without one, the song is whole, and what comes back names the plug-ins that did not give
+    /// their last settings.
+    pub fn close(mut self) -> Result<Option<String>, SessionError> {
         self.shut_down()
     }
 
-    fn shut_down(&mut self) -> Result<(), SessionError> {
+    fn shut_down(&mut self) -> Result<Option<String>, SessionError> {
         if std::mem::replace(&mut self.is_closed, true) {
-            return Ok(());
+            return Ok(None);
         }
         // Nobody is heard any more while the rest takes its time. The recording also ends the music.
         self.stop_file();
@@ -568,18 +570,19 @@ impl Session {
                 lost.join(", ")
             ));
         }
-        for (plugin, track) in &unsaved {
-            told.push(format!(
-                "Moss did not get the last settings of “{plugin}” on “{track}”."
-            ));
+        // Of a song that is on no disk, nothing is left to open again.
+        if self.path().is_some() && !unsaved.is_empty() {
+            told.extend(unsaved.iter().map(|(plugin, track)| {
+                format!("Moss did not get the last settings of “{plugin}” on “{track}”.")
+            }));
+            // Another song can be open by the time that somebody reads it.
+            let name = self.project().name();
+            told.push(format!("Open “{name}” again and check the sound."));
         }
-        if !unsaved.is_empty() {
-            told.push("Open the song again and check the sound.".to_owned());
+        if !lost.is_empty() {
+            return Err(SessionError::Say(told.join(" ")));
         }
-        match told.is_empty() {
-            true => Ok(()),
-            false => Err(SessionError::Say(told.join(" "))),
-        }
+        Ok((!told.is_empty()).then(|| told.join(" ")))
     }
 
     /// The folder of the project. `None` if it is not on disk.

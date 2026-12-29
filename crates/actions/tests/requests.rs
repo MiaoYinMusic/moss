@@ -4919,7 +4919,7 @@ fn closing_waits_as_long_as_a_slow_plugin_goes_on_answering() {
     desk.look(&rig, &Pointing::default());
     let req = request(json!([{"do":"set_parameter","slot":"s2","parameters":{"7":0.8,"8":0.2}}]));
     perform(&mut desk, &mut rig, &req).unwrap();
-    let why = rig.try_to_close().unwrap_err().to_string();
+    let why = rig.try_to_close().unwrap().unwrap();
     let lost = "the last settings of “Fake Organ” on “Stuck”.";
     assert_eq!(why.matches("did not get").count(), 1, "{why}");
     assert!(why.contains(lost), "{why}");

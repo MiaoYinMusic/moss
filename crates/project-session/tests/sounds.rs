@@ -339,14 +339,38 @@ fn closing_names_a_plugin_that_does_not_give_its_settings() {
         plugin.keeps_settings.set(true);
         plugin.turn_knob(99);
     }
-    let start = Instant::now();
-    let error = rig.try_to_close().unwrap_err().to_string();
-    assert!(start.elapsed() < Duration::from_secs(4));
+    let name = rig.project().name().to_owned();
+    let told = rig.try_to_close().unwrap().unwrap();
     assert_eq!(
-        error,
-        "Moss did not get the last settings of “Fake Organ” on “Keys”. Moss did not get the last \
-         settings of “Fake Gain” on “Keys”. Open the song again and check the sound."
+        told,
+        format!(
+            "Moss did not get the last settings of “Fake Organ” on “Keys”. Moss did not get the \
+             last settings of “Fake Gain” on “Keys”. Open “{name}” again and check the sound."
+        )
     );
+}
+
+/// Nobody can open it again.
+#[test]
+fn closing_a_song_that_is_on_no_disk_names_no_plugin() {
+    let rig = Rig::without_project("Anna");
+    let editor = moss_project_model::Editor::in_memory(rig.profile.me().clone());
+    let mut session = Session::with_editor(editor, rig.setup()).unwrap();
+    let track = session.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+    let gain = session.insert_plugin(track.unwrap(), effect(), None);
+    let gain = gain.unwrap();
+    for () in support::attempts() {
+        if is_ready(&session, gain) {
+            break;
+        }
+        session.tick();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(is_ready(&session, gain));
+    let plugin = rig.plugin();
+    plugin.keeps_settings.set(true);
+    plugin.turn_knob(99);
+    assert_eq!(session.close().unwrap(), None);
 }
 
 #[test]
@@ -367,7 +391,7 @@ fn closing_names_no_plugin_that_owes_nothing() {
     rig.plugins.is_slow.set(true);
     rig.add_instrument("Bass");
     rig.tick();
-    rig.try_to_close().unwrap();
+    rig.close();
 }
 
 #[test]
