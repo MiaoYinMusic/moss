@@ -44,4 +44,5 @@
 - [插件宿主](development/plug-in-hosting.md) 管理插件进程、处理器和设置。
 - [更新](development/updates.md) 构建、签名、公证和安装。
 - [界面测试](development/ui-tests.md) 运行检查，编写单人和双人脚本。
+- [动效](development/motion.md) 规定窗口里什么可以动、动多久、怎样检查。
 - [原型报告](development/prototype.md) 查阅最初的时间线、音频和插件测量。
