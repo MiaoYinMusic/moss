@@ -532,6 +532,7 @@ impl Session {
     /// and waits for the disk.
     pub fn save(&mut self) -> Result<(), SessionError> {
         self.core.editor.save()?;
+        self.recording.disk_is_well();
         match self.saved_from {
             Some(_) => self.flush_song(),
             None => Ok(()),

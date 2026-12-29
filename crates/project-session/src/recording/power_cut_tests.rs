@@ -1267,6 +1267,38 @@ fn the_others_get_an_edit_from_a_slow_disk_after_two_seconds() {
     assert_eq!(player.disk.asked(), 2);
 }
 
+/// Until Moss has asked it again, the others get each edit late, and have it before the disk.
+#[test]
+fn a_disk_that_is_well_again_is_soon_asked_for_edits() {
+    for saves in [false, true] {
+        let mut player = Player::new(What::Notes, How::Straight);
+        let (_server, mut partner) = share(&mut player);
+        edit(&mut player, 9);
+        // For more than ten minutes it refuses.
+        for nth in 1..=20 {
+            player.rig.tick();
+            assert_eq!(player.disk.lengths().len(), nth);
+            player.answer(false);
+            player.rig.advance(Duration::from_secs(41));
+        }
+        player.rig.tick();
+        player.answer(false);
+        player.disk.let_go();
+        match saves {
+            true => player.rig.save().unwrap(),
+            false => drop(player.rig.advance(Duration::from_secs(41))),
+        }
+        player.rig.tick();
+        player.until("it has said yes", |s| !s.recording.copies.is_flushing());
+        player.rig.advance(Duration::from_millis(300));
+        let song = edit(&mut player, 10);
+        let length = log_length(&player.rig);
+        // No time passes, so nothing goes out without its word.
+        send_to(&mut player, &mut partner, &song);
+        assert!(confirmed(&player.rig) >= length);
+    }
+}
+
 /// A message about an edit must not hide the one about a take.
 #[test]
 fn a_disk_that_has_refused_an_edit_still_says_so_of_a_take() {

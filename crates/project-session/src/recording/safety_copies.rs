@@ -28,6 +28,10 @@ const PAUSE_NANOS: u64 = 1_000_000_000;
 /// twice as long.
 const AGAIN_NANOS: u64 = 10_000_000_000;
 
+/// But no pause is longer than this, unless the disk needs long to refuse. Until it is asked
+/// again, the others get each edit late, and a power cut can take from here what they have.
+const AGAIN_AT_LATEST_NANOS: u64 = 40_000_000_000;
+
 /// How long the others in a shared song wait for the disk here.
 const LONGEST_NANOS: u64 = 2_000_000_000;
 
@@ -222,6 +226,12 @@ impl SafetyCopies {
         self.newest = edits.last().map(|edit| edit.id);
     }
 
+    /// The disk has just confirmed the log for somebody else, so nobody waits for the next try.
+    pub fn disk_is_well(&mut self) {
+        self.again_at = None;
+        self.refusals = 0;
+    }
+
     /// What the disk has not confirmed stays in the folder that the song has left. The next
     /// start there finds it.
     pub fn song_moved(&mut self) {
@@ -306,9 +316,10 @@ impl SafetyCopies {
             return Vec::new();
         };
         let (takes, began) = (ended.takes, ended.began);
-        let pause = core.engine.host_time().saturating_sub(began) * PART_OF_THE_TIME;
+        let now = core.engine.host_time();
+        let rest = now.saturating_sub(began) * PART_OF_THE_TIME;
         let [least, most] = [EDITS_NANOS, PAUSE_NANOS].map(host_time_from_nanos);
-        self.edits_at = began + pause.clamp(least, most);
+        self.edits_at = began + rest.clamp(least, most);
         match result {
             Ok(found) => {
                 self.waiting.drain(..ended.edits);
@@ -322,9 +333,9 @@ impl SafetyCopies {
             Err(_) => {
                 let is_about_a_take = !takes.is_empty();
                 self.landed.splice(0..0, takes);
-                // The longest one is eleven hours.
-                let pause = AGAIN_NANOS << self.refusals.min(12);
-                self.again_at = Some(core.engine.host_time() + host_time_from_nanos(pause));
+                let pause = host_time_from_nanos(AGAIN_NANOS << self.refusals.min(12));
+                let most = host_time_from_nanos(AGAIN_AT_LATEST_NANOS).max(rest);
+                self.again_at = Some(now + pause.min(most));
                 let has_lost = core.editor.folder().is_some_and(ProjectFolder::has_lost);
                 if has_lost {
                     if !std::mem::replace(&mut self.has_told_loss, true) {

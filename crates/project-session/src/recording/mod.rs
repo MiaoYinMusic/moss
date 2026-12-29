@@ -1697,6 +1697,11 @@ impl Recording {
         self.written.extend(self.copies.finish(core, for_edits));
     }
 
+    /// ⌘S has worked.
+    pub fn disk_is_well(&mut self) {
+        self.copies.disk_is_well();
+    }
+
     /// What the disk has refused until the end, with the names of the tracks. It is
     /// offered after the next start if at least its file could be written.
     pub fn lost(&mut self) -> Vec<String> {
