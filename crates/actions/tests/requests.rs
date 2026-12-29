@@ -4965,3 +4965,83 @@ fn automation_reports_the_first_gap_in_a_plugins_regions() {
     );
     assert!(written.get("returns_to").is_none());
 }
+
+#[test]
+fn an_agent_finds_a_click_on_one_side() {
+    let mut rig = Rig::new("Anna");
+    // Two bars of a quiet tone, with a click on the left on the third beat of bar 2.
+    let mut samples: Vec<_> = (0..192_000)
+        .flat_map(|i| [(i as f32 * 0.05).sin() * 0.1; 2])
+        .collect();
+    samples[2 * 144_100] = 0.9;
+    let path = rig.folder().join("Click.wav");
+    moss_media_files::write_wav(&path, &samples, 48_000.0, 2, Format::Float32).unwrap();
+    rig.import_audio(&path, None, 0).unwrap();
+    rig.until("it is imported", |session| {
+        session.project().clips().len() == 1 && session.jobs().is_empty()
+    });
+    let mut d = ActionRunner::new("Band");
+    d.look(&rig, &Pointing::default());
+    let loud = |answer: &Value| -> Vec<_> {
+        let rows = answer["rows"].as_array().unwrap().iter();
+        let rows = rows.filter(|row| row[2].as_f64().unwrap() > 0.5);
+        rows.map(|row| row[0].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let whole = json!({"kind":"waveform","region":"r1"});
+    let whole = read(&mut d, &mut rig, whole);
+    assert_eq!(whole["stereo"], true);
+    let columns = json!(["at", "left_low", "left_high", "right_low", "right_high"]);
+    assert_eq!(whole["columns"], columns);
+    let rows = whole["rows"].as_array().unwrap();
+    assert_eq!((rows.len(), &rows[0][0]), (100, &json!("1")));
+    let is_quiet = |row: &Value| row[4].as_f64().unwrap() < 0.11;
+    assert!(rows.iter().all(is_quiet), "{rows:?}");
+    // The row before touches the same 256 frames.
+    let found = loud(&whole);
+    assert!(
+        found.len() <= 2 && found.last().unwrap() == "2.3",
+        "{found:?}"
+    );
+    // A closer look at the place that was found.
+    let close = json!({"kind":"waveform","region":"r1","from":"2.3","to":"2.3.2"});
+    let close = read(&mut d, &mut rig, close);
+    assert_eq!(loud(&close), ["2.3"]);
+    assert!(close["rows"].as_array().unwrap().len() < 100);
+
+    let mut refused = |what| {
+        let answer = d.read(&mut rig, &Pointing::default(), what);
+        answer.unwrap_err().text
+    };
+    assert_eq!(
+        refused(json!({"kind":"waveform","region":"r1","from":"5"})),
+        "read waveform: Choose from and to inside r1, which plays from 1 to 3."
+    );
+    assert_eq!(
+        refused(json!({"kind":"details","region":"r1","from":"5"})),
+        "read details: Give from and to only for kind check or waveform."
+    );
+    let nothing = refused(json!({"kind":"waveform"}));
+    assert!(nothing.contains("Choose a region id"), "{nothing}");
+}
+
+#[test]
+fn the_same_sound_on_both_sides_is_told_once_and_notes_have_no_waveform() {
+    let (mut d, mut rig) = prepare();
+    // Clicks on straight eighth notes, and takes of them.
+    for region in ["r3", "r4"] {
+        let what = json!({"kind":"waveform","region":region});
+        let answer = read(&mut d, &mut rig, what);
+        assert_eq!(answer["stereo"], false, "{region}");
+        assert_eq!(answer["columns"], json!(["at", "low", "high"]));
+        let rows = answer["rows"].as_array().unwrap().iter();
+        let loud = rows.filter(|row| row[2].as_f64().unwrap() > 0.6);
+        assert!(loud.count() >= 8, "{region}: {answer}");
+    }
+    let what = json!({"kind":"waveform","region":"r1"});
+    let error = d.read(&mut rig, &Pointing::default(), what).unwrap_err();
+    assert_eq!(
+        error.text,
+        "read waveform: r1 is MIDI. Use kind region for its notes."
+    );
+}

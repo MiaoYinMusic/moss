@@ -29,6 +29,7 @@ mod effect_settings;
 mod history;
 mod plugins;
 pub(crate) mod project_check;
+mod waveform;
 
 pub use history::StepNumber;
 pub(crate) use history::{is_step, person};
@@ -1184,8 +1185,11 @@ impl ActionRunner {
         if q.take.is_some() && q.regions.is_some() {
             return Err(Problem::new("Give one region with take."));
         }
-        if q.kind != "check" && (q.from.is_some() || q.to.is_some()) {
-            return Err(Problem::new("Give from and to only for kind check."));
+        if !matches!(q.kind.as_str(), "check" | "waveform") && (q.from.is_some() || q.to.is_some())
+        {
+            return Err(Problem::new(
+                "Give from and to only for kind check or waveform.",
+            ));
         }
         if q.kind != "audio" && q.unused {
             return Err(Problem::new("Give unused only for kind audio."));
@@ -1597,9 +1601,16 @@ impl ActionRunner {
                 result
             }
             "takes" => takes(s, region(&self.names())?, skip, told)?,
+            "waveform" => {
+                let name = q.region.as_deref().unwrap_or_default();
+                let clip = read_clip(p, &self.names(), name)?;
+                let tick = |at: &Option<Position>| at.as_ref().map(|at| at.read(p.bars()));
+                let range = (tick(&q.from).transpose()?, tick(&q.to).transpose()?);
+                waveform::read(s, clip, name, range)?
+            }
             _ => {
                 return Err(Problem::new(
-                    "choose check, audio, groups, pitches, zones, presets, project, pointing, region, details, takes, flex, strip, knobs, parameters, plugins, templates, automation, tempo, signatures, keys, chords, markers, sections or history",
+                    "choose check, audio, groups, pitches, waveform, zones, presets, project, pointing, region, details, takes, flex, strip, knobs, parameters, plugins, templates, automation, tempo, signatures, keys, chords, markers, sections or history",
                 ));
             }
         })
