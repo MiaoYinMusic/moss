@@ -87,6 +87,8 @@ const NO_PLUGIN: &str = "This recording has only knob movements, and their plug-
                          it over, then open the project again to recover the recording.";
 const NO_INPUT: &str = "Nothing comes from the input. Check whether the \
                         microphone is switched on, or choose another input in the settings.";
+const DISCONNECTED: &str = "The input was disconnected. Reconnect it or choose another input in \
+                            the settings.";
 /// On Windows, Moss cannot read yet what it would record.
 const HAS_INPUTS: bool = !cfg!(windows);
 const NO_CALL_INPUT: &str = "The input for calls is not on this device. Choose another one in \
@@ -1292,6 +1294,10 @@ impl Recording {
     /// Opens the input for its level only, or closes it unless it is needed.
     pub fn test_input(&mut self, core: &mut Core, on: bool) -> Result<(), SessionError> {
         self.is_testing = on;
+        if !on {
+            self.close_unused_input(core);
+            return Ok(());
+        }
         let result = self.fit_input(core);
         self.is_testing &= result.is_ok();
         result
@@ -1388,6 +1394,13 @@ impl Recording {
         if self.input.as_ref().is_some_and(AudioInput::is_connected) {
             return Ok(());
         }
+        if self.lost.is_some() && (!core.mix.armed.is_empty() || self.has_monitors()) {
+            // The default input is another microphone by now, and nobody has chosen that.
+            return match self.bring_back(core, find_input) {
+                true => Ok(()),
+                false => Err(SessionError::say(DISCONNECTED)),
+            };
+        }
         self.input = None;
         let input = open_input(core)?;
         self.use_input(core, input);
@@ -1463,9 +1476,7 @@ impl Recording {
             return true;
         }
         if is_needed {
-            core.notice(
-                "The input was disconnected. Reconnect it or choose another input in the settings.",
-            );
+            core.notice(DISCONNECTED);
         }
         true
     }

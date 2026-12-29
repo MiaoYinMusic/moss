@@ -399,7 +399,6 @@ mod tests {
     /// Nobody may be recorded from a microphone that they did not choose. This engine opens
     /// none. A real one would open what the system uses now that the interface is gone.
     #[test]
-    #[ignore = "fails until the repair"]
     fn record_opens_no_other_input_for_a_lost_one() {
         let (mut rig, track, mut mic) = setup();
         rig.arm_track(track, true);
@@ -421,7 +420,6 @@ mod tests {
 
     /// Settings goes on showing Stop Test after the input has gone.
     #[test]
-    #[ignore = "fails until the repair"]
     fn the_end_of_an_input_test_opens_no_input() {
         let (mut rig, track, mut mic) = setup();
         rig.arm_track(track, true);
