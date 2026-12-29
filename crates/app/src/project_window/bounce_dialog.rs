@@ -123,6 +123,7 @@ impl BounceDialog {
                 normalize: self.normalize,
                 ..Default::default()
             },
+            include_tempo: false,
         };
         let extension = options.format.extension();
         let name = format!("{}.{extension}", session.project().name());

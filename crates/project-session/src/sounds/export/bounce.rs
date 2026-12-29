@@ -7,9 +7,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use moss_audio_engine::{FRAME_EPSILON, Plan, Rendered, SILENCE, Tail, render_offline_with};
-use moss_media_files::{Format, MediaError, read_chunks, to_44100, write_m4a, write_wav};
+use moss_media_files::{
+    Format, LoopInfo, MediaError, read_chunks, to_44100, write_m4a, write_wav_with,
+};
 use moss_project_model::{
-    FreezeKey, LONGEST_TAIL_SECONDS, NewRecording, Ticks, TrackId, project_file,
+    FreezeKey, LONGEST_TAIL_SECONDS, NewRecording, TICKS_PER_QUARTER, Ticks, TrackId, project_file,
 };
 
 use super::bounce_in_place;
@@ -18,8 +20,8 @@ use super::levels::Meter;
 use super::offline_plugins::{Ensemble, Problem};
 use super::true_peak::TruePeak;
 use super::{
-    BounceResult, FileFormat, FileKind, FileLevels, FileRate, JobId, Late, Normalize, Purpose,
-    Request, file_key,
+    BounceResult, FileFormat, FileKind, FileLevels, FileRate, JobId, Late, Normalize, Piece,
+    Purpose, Request, file_key,
 };
 use crate::playback_plan::Need;
 use crate::sharing::Sharing;
@@ -45,6 +47,8 @@ pub(in crate::sounds) struct Bouncing {
     done: usize,
     written: Vec<Written>,
     stem_samples: Option<usize>,
+    /// The names of files in which the tempo changes, if they were to say it.
+    unsteady: Vec<String>,
     result: BounceResult,
     // Dropping a completed or cancelled job removes its reminder.
     reminder: Option<TemporaryFile>,
@@ -231,6 +235,7 @@ impl Bouncing {
             done: 0,
             written: Vec::new(),
             stem_samples: None,
+            unsteady: Vec::new(),
             result: BounceResult::default(),
         }
     }
@@ -649,6 +654,10 @@ impl Bouncing {
                 } else if !options.include_tail {
                     samples.truncate(2 * rendered.tail_start);
                 }
+                let tempo = self.loop_info(piece);
+                if self.request.include_tempo && tempo.is_none() {
+                    self.unsteady.push(piece.output_name().to_owned());
+                }
                 let folder = self.folder.clone();
                 let measured = matches!(self.request.purpose, Purpose::Mix | Purpose::Export);
                 Step::Writing(Task::start(move |signals| {
@@ -661,6 +670,7 @@ impl Bouncing {
                         file.path(),
                         &mut samples,
                         format,
+                        tempo,
                         options.normalize,
                         measured,
                         |progress| signals.report(progress),
@@ -736,6 +746,20 @@ impl Bouncing {
         Ok(false)
     }
 
+    /// For a file that is to say its tempo. A tail or half a beat at its end does not count.
+    fn loop_info(&self, piece: &Piece) -> Option<LoopInfo> {
+        let (start, end) = piece.range;
+        let project = &self.snapshot.project;
+        let bpm = project.tempo().steady(start, end)?.get();
+        let signature = project.bars().at(start).signature;
+        let beats = ((end - start) as f64 / TICKS_PER_QUARTER as f64).round();
+        self.request.include_tempo.then_some(LoopInfo {
+            bpm: bpm as f32,
+            beats: beats.max(1.0) as u32,
+            signature: (signature.beats().into(), signature.unit().into()),
+        })
+    }
+
     fn advance(&mut self, core: &mut Core, sounds: &Sounds) -> Result<bool, SessionError> {
         self.done += 1;
         if let Some(next) = self.request.pieces.get(self.done) {
@@ -753,6 +777,16 @@ impl Bouncing {
             self.result
                 .remarks
                 .push("Muted regions were skipped.".into());
+        }
+        match self.unsteady.as_slice() {
+            [] => {}
+            [name] => self.result.remarks.push(format!(
+                "The tempo changes in “{name}”, so the file has no tempo information."
+            )),
+            names => self.result.remarks.push(format!(
+                "The tempo changes in {} files, so they have no tempo information.",
+                names.len()
+            )),
         }
         if let Purpose::Sample(target, at, id, ref by) = self.request.purpose {
             let w = &self.written[0];
@@ -918,7 +952,7 @@ const FULL_SCALE_M4A: f64 = 0.891_250_938_133_745_6;
 impl FileFormat {
     /// The highest true peak that Overload Protection leaves alone, and the one at which
     /// normalizing aims.
-    fn room(self) -> (f64, f64) {
+    pub(super) fn room(self) -> (f64, f64) {
         match self.kind {
             FileKind::Wav(Format::Pcm16) => (1., FULL_SCALE_16),
             FileKind::Wav(_) => (1., FULL_SCALE),
@@ -933,6 +967,7 @@ fn write(
     path: &Path,
     samples: &mut Vec<f32>,
     format: FileFormat,
+    tempo: Option<LoopInfo>,
     mode: Normalize,
     measured: bool,
     go_on: impl Fn(f32) -> bool,
@@ -961,7 +996,7 @@ fn write(
     }
     match format.kind {
         FileKind::Wav(format) => {
-            write_wav(path, samples, rate, 2, format)?;
+            write_wav_with(path, samples, rate, 2, format, tempo)?;
         }
         FileKind::M4a => write_m4a(path, samples, rate, &go_on)?,
     }
@@ -1267,6 +1302,7 @@ mod tests {
                         file.path(),
                         &mut samples,
                         format(kind, rate),
+                        None,
                         Normalize::Off,
                         true,
                         |_| true,
@@ -1287,7 +1323,10 @@ mod tests {
     fn a_normalized_file_reaches_its_target_in_each_kind() {
         // Its tops lie between the samples, 3 dB above them, and above 0 dB.
         let song = |top: f64| -> Vec<f32> {
-            let at = |i: i32| top * (std::f64::consts::FRAC_PI_4 * f64::from(2 * i + 1)).sin();
+            // A hard start would ring higher than the tone behind the filter for 44.1 kHz.
+            let fade = |i: i32| (f64::from(i.min(47_999 - i)) / 1_000.0).min(1.0);
+            let wave = |i: i32| (std::f64::consts::FRAC_PI_4 * f64::from(2 * i + 1)).sin();
+            let at = |i| top * fade(i) * wave(i);
             (0..48_000).flat_map(|i| [at(i) as f32; 2]).collect()
         };
         let file = TemporaryFile::new("wav");
@@ -1304,7 +1343,10 @@ mod tests {
                 ] {
                     let what = format!("{top}, {mode:?}, {hz} Hz, {kind:?}");
                     let (mut samples, chosen) = (song(top), format(kind, rate));
-                    let written = write(file.path(), &mut samples, chosen, mode, true, |_| true);
+                    let written =
+                        write(file.path(), &mut samples, chosen, None, mode, true, |_| {
+                            true
+                        });
                     let said = written.unwrap().1.unwrap().true_peak_dbtp;
                     let read = 20.0 * TruePeak::of(&read_wav(file.path()).1).log10();
                     assert!((lowest..=0.0).contains(&read), "{what}: {read} dBTP");
@@ -1313,7 +1355,9 @@ mod tests {
                 // What is not too loud stays as it is.
                 let (mut samples, chosen) = (song(0.9), format(kind, rate));
                 let mode = Normalize::OverloadProtection;
-                let written = write(file.path(), &mut samples, chosen, mode, true, |_| true);
+                let written = write(file.path(), &mut samples, chosen, None, mode, true, |_| {
+                    true
+                });
                 let said = written.unwrap().1.unwrap().true_peak_dbtp;
                 // The meter itself may be 0.2 dB off for such a tone.
                 assert!((said - 20.0 * 0.9f64.log10()).abs() < 0.2, "{said}");
@@ -1331,6 +1375,7 @@ mod tests {
             file.path(),
             &mut samples,
             chosen,
+            None,
             Normalize::Off,
             true,
             |_| true,
@@ -1346,6 +1391,7 @@ mod tests {
             file.path(),
             &mut vec![0.0; 96_000],
             chosen,
+            None,
             Normalize::On,
             true,
             |_| true,
@@ -1357,9 +1403,11 @@ mod tests {
         );
         let place = FileFormat::from(Format::Float32);
         let (mut samples, off) = (tone(&[(-23.0, 1)]), Normalize::Off);
-        let written = write(file.path(), &mut samples, place, off, false, |_| true).unwrap();
+        let written = write(file.path(), &mut samples, place, None, off, false, |_| true).unwrap();
         assert_eq!(written.1, None);
-        let stopped = write(file.path(), &mut samples, chosen, off, false, |_| false);
+        let stopped = write(file.path(), &mut samples, chosen, None, off, false, |_| {
+            false
+        });
         assert!(matches!(stopped, Err(MediaError::Cancelled)));
     }
 
@@ -1370,7 +1418,8 @@ mod tests {
             let chosen = format(FileKind::M4a, rate);
             let mut samples = tone(&[(-36.0, 10), (-23.0, 60), (-36.0, 10)]);
             let off = Normalize::Off;
-            let written = write(file.path(), &mut samples, chosen, off, true, |_| true).unwrap();
+            let written =
+                write(file.path(), &mut samples, chosen, None, off, true, |_| true).unwrap();
             let said = written.1.unwrap();
             assert!((said.loudness_lufs + 23.0).abs() < 0.1, "{hz} Hz: {said:?}");
             let mut read = Vec::new();
@@ -1391,7 +1440,9 @@ mod tests {
                 (-30.0, Normalize::On, -1.0),
             ] {
                 let mut samples = tone(&[(level, 5)]);
-                let written = write(file.path(), &mut samples, chosen, mode, true, |_| true);
+                let written = write(file.path(), &mut samples, chosen, None, mode, true, |_| {
+                    true
+                });
                 let said = written.unwrap().1.unwrap().true_peak_dbtp;
                 assert!(
                     (said - expected).abs() < 0.3,

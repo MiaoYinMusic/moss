@@ -1,7 +1,7 @@
 //! Follow Tempo through the offline engine and through a bounce.
 
 use moss_media_files::Sound;
-use moss_project_model::{Bpm, ClipId, Loop, UndoScope};
+use moss_project_model::{Bpm, ClipId, Loop, TimeSignature, UndoScope};
 use std::f64::consts::TAU;
 
 use super::*;
@@ -641,4 +641,151 @@ fn nothing_from_a_crossing_plays_past_the_shorter_region() {
     .unwrap();
     let sound = play(&mut rig);
     assert_eq!(peak(&sound[2 * 37000..]), 0.);
+}
+
+/// The chunk in which a loop says what it is, from the bytes of a file.
+fn loop_chunk(path: &std::path::Path) -> Option<[u8; 24]> {
+    let bytes = std::fs::read(path).unwrap();
+    let mut at = 12;
+    while at < bytes.len() {
+        let size = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap()) as usize;
+        if &bytes[at..at + 4] == b"acid" {
+            return Some(bytes[at + 8..at + 8 + size].try_into().unwrap());
+        }
+        at += 8 + size.next_multiple_of(2);
+    }
+    None
+}
+
+/// Whether it is a loop, how many beats it has, its time signature and its tempo.
+fn loop_info(path: &std::path::Path) -> Option<(bool, u32, (u16, u16), f32)> {
+    let chunk = loop_chunk(path)?;
+    let half = |at: usize| u16::from_le_bytes([chunk[at], chunk[at + 1]]);
+    let whole = |at: usize| u32::from_le_bytes(chunk[at..at + 4].try_into().unwrap());
+    let is_loop = whole(0) & 1 == 0;
+    let tempo = f32::from_bits(whole(20));
+    Some((is_loop, whole(12), (half(18), half(16)), tempo))
+}
+
+struct Loops {
+    rig: Rig,
+    track: TrackId,
+    clips: [ClipId; 2],
+}
+
+impl Loops {
+    /// Two regions of two bars.
+    fn new() -> Self {
+        let mut rig = Rig::new("Anna");
+        let (track, _) = rig.add_instrument("Keys");
+        let clips = [(0, "Verse"), (2, "Chorus")].map(|(bar, name)| {
+            let clip = rig.edit(|e| e.add_midi_clip(track, bar * BAR, 2 * BAR, name));
+            clip.unwrap()
+        });
+        rig.until("the instrument", |s| s.jobs().is_empty());
+        Self { rig, track, clips }
+    }
+
+    fn change_tempo(&mut self, tick: Ticks, bpm: f64) {
+        let bpm = Bpm::new(bpm);
+        (self.rig.edit(|e| e.add_tempo_point(tick, bpm))).unwrap();
+    }
+
+    /// Where the file is, and what Moss says.
+    fn export(&mut self, options: ExportOptions) -> (PathBuf, String) {
+        let folder = self.rig.folder().join("Exports");
+        std::fs::create_dir_all(&folder).unwrap();
+        let track = self.track;
+        self.rig.export_tracks(&[track], &folder, options).unwrap();
+        self.finish()
+    }
+
+    fn finish(&mut self) -> (PathBuf, String) {
+        self.rig.until("the export", |s| s.jobs().is_empty());
+        let (_, result) = self.rig.take_finished().pop().unwrap();
+        let result = result.unwrap();
+        (result.files[0].clone(), result.remarks.join(" "))
+    }
+}
+
+fn with_tempo(end: Ticks) -> ExportOptions {
+    ExportOptions {
+        range: BounceRange::Ticks(0, end),
+        include_tempo: true,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn an_exported_loop_says_its_tempo() {
+    let mut song = Loops::new();
+    tempo(&mut song.rig, 123.45);
+    let (file, remarks) = song.export(with_tempo(2 * BAR));
+    assert_eq!(loop_info(&file), Some((true, 8, (4, 4), 123.45)));
+    assert_eq!(remarks, "There is no sound in “Keys.wav”.");
+    let unasked = ExportOptions {
+        include_tempo: false,
+        ..with_tempo(2 * BAR)
+    };
+    assert_eq!(loop_info(&song.export(unasked).0), None);
+    // Three quarter notes in a bar of 6/8. Beats are quarter notes, as in the tempo.
+    let signature = TimeSignature::new(6, 8);
+    (song.rig.edit(|e| e.set_signature(0, signature))).unwrap();
+    let (file, _) = song.export(with_tempo(6 * BEAT));
+    assert_eq!(loop_info(&file), Some((true, 6, (6, 8), 123.45)));
+    let options = with_tempo(2 * BAR);
+    let file = song.rig.folder().join("Mix.wav");
+    song.rig.bounce_as(&file, options).unwrap();
+    assert_eq!(song.finish().0, file);
+    assert!(matches!(loop_info(&file), Some((_, 8, _, 123.45))));
+}
+
+#[test]
+fn a_changing_tempo_is_said_and_not_written() {
+    let mut song = Loops::new();
+    song.change_tempo(2 * BAR, 140.0);
+    // At the end of the range it does not count.
+    let (file, remarks) = song.export(with_tempo(2 * BAR));
+    assert_eq!(loop_info(&file), Some((true, 8, (4, 4), 120.0)));
+    assert!(!remarks.contains("tempo"), "{remarks}");
+    let (file, remarks) = song.export(with_tempo(2 * BAR + 1));
+    assert_eq!(loop_info(&file), None);
+    let said = "The tempo changes in “Keys 2.wav”, so the file has no tempo information.";
+    assert!(remarks.contains(said), "{remarks}");
+}
+
+#[test]
+fn regions_have_their_own_tempo() {
+    let mut song = Loops::new();
+    song.change_tempo(2 * BAR, 140.0);
+    let folder = song.rig.folder().to_owned();
+    let clips = song.clips;
+    let options = with_tempo(4 * BAR);
+    (song.rig.export_regions(&clips, &folder, options)).unwrap();
+    song.finish();
+    for (name, bpm) in [("Verse.wav", 120.0), ("Chorus.wav", 140.0)] {
+        let info = loop_info(&folder.join(name));
+        assert_eq!(info, Some((true, 8, (4, 4), bpm)), "{name}");
+    }
+    // Now it changes in both of them.
+    for bar in [1, 3] {
+        song.change_tempo(bar * BAR, 90.0);
+    }
+    (song.rig.export_regions(&clips, &folder, options)).unwrap();
+    let (_, remarks) = song.finish();
+    let said = "The tempo changes in 2 files, so they have no tempo information.";
+    assert!(remarks.contains(said), "{remarks}");
+}
+
+/// Who takes it for a loop finds the tempo from its beats and its length.
+#[test]
+fn a_file_with_a_tail_or_half_a_beat_is_no_loop() {
+    let mut song = Loops::new();
+    tempo(&mut song.rig, 123.45);
+    let (file, _) = song.export(with_tempo(2 * BAR + BEAT / 2));
+    assert!(matches!(loop_info(&file), Some((false, _, (4, 4), 123.45))));
+    let mut options = with_tempo(2 * BAR);
+    options.format.rate = crate::FileRate::Hz44100;
+    let (file, _) = song.export(options);
+    assert_eq!(loop_info(&file), Some((true, 8, (4, 4), 123.45)));
 }

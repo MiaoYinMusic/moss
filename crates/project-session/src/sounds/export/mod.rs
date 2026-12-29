@@ -144,6 +144,8 @@ pub struct FileLevels {
 pub struct ExportOptions {
     pub range: BounceRange,
     pub format: FileFormat,
+    /// A WAV file says its tempo, its beats and its time signature, if the tempo stays the same.
+    pub include_tempo: bool,
     pub render: RenderOptions,
 }
 
@@ -152,6 +154,7 @@ impl Default for ExportOptions {
         Self {
             range: BounceRange::Song,
             format: Format::Pcm24.into(),
+            include_tempo: false,
             render: RenderOptions::default(),
         }
     }
@@ -388,6 +391,7 @@ pub(super) struct Request {
     pub skipped_muted: bool,
     pub render: RenderOptions,
     pub format: FileFormat,
+    pub include_tempo: bool,
     pub purpose: Purpose,
 }
 
@@ -477,6 +481,7 @@ impl Session {
             skipped_muted: false,
             purpose: Purpose::Mix,
             format: options.format,
+            include_tempo: options.include_tempo,
             render: RenderOptions {
                 include_tail: true,
                 include_volume_pan: true,
@@ -541,6 +546,7 @@ impl Session {
                 Ok(prepare(editor, analysis)?.map(|meter| Box::new(meter) as Meter))
             })),
             format: Format::Float32.into(),
+            include_tempo: false,
             render: RenderOptions {
                 include_volume_pan: true,
                 ..Default::default()
@@ -627,6 +633,7 @@ impl Session {
             skipped_muted,
             render: options.render,
             format: options.format,
+            include_tempo: options.include_tempo,
             purpose,
         })
     }
@@ -708,6 +715,7 @@ impl Session {
             skipped_muted,
             render: options.render,
             format: Format::Float32.into(),
+            include_tempo: false,
             purpose: Purpose::Place(Placement {
                 options,
                 tracks,

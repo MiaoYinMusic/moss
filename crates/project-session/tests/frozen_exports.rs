@@ -100,6 +100,7 @@ fn whole(range: BounceRange) -> ExportOptions {
             include_volume_pan: true,
             ..RenderOptions::default()
         },
+        ..ExportOptions::default()
     }
 }
 
