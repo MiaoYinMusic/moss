@@ -12,7 +12,8 @@
 # the column "others" tells whether that was so. A block has 128 frames when Moss is new.
 #
 # Rounds of plug-ins can differ by much. macOS moves plug-ins to its fast cores only when they
-# have much to do, so 30 tracks can lose a block where 60 lose none.
+# have much to do, so 30 tracks can lose a block where 60 lose none. Another program that keeps
+# a core busy can therefore make more tracks play, not fewer.
 #
 # Kinds of tracks:
 #   load:P    our own CLAP test plug-in, which computes for P % of the time of a fast core. A
@@ -41,7 +42,8 @@
 # many microseconds later they were done. "overloads" were reported by the system, and "too
 # long" took more than all their time. "seen" is for how many seconds the tool saw each callback
 # by itself. On a busy Mac it sees only the worst of several, so "middle" is too high then.
-# "others" is what all other programs computed, in percent of one core. It should be near 0.
+# "others" is what was computed besides, in percent of one core, by other programs and by macOS
+# itself. An M4 without other work shows 30 to 50.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

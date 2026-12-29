@@ -322,16 +322,20 @@ impl Song {
             // Once can be chance, and the search would end far too low.
             Ok(self.play(GLANCE, true)?.is_good() || self.play(GLANCE, true)?.is_good())
         })?;
-        while tracks > 0 {
+        tracks = tracks.max(1);
+        loop {
             self.resize(tracks)?;
             let run = self.play(time, true)?;
             eprintln!("{} tracks: {run}", self.tracks());
             if run.is_good() {
                 return Ok((tracks, run));
             }
+            if tracks == 1 {
+                // The line then tells what is wrong with one.
+                return Ok((0, run));
+            }
             tracks -= search::precision(tracks);
         }
-        Err("Not even one track plays.".into())
     }
 }
 

@@ -20,7 +20,7 @@ pub struct Used {
     /// How busy all fast and all slow cores were, with everything that runs on this Mac.
     pub fast_cores: f64,
     pub slow_cores: f64,
-    /// What other programs computed, in cores.
+    /// What was computed besides, in cores: by other programs and by macOS itself.
     pub others: f64,
     /// The part of the work of Moss and its plug-ins that fast cores did.
     pub on_fast_cores: f64,
