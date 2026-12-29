@@ -269,10 +269,10 @@ fn who_lacks_an_effect_hears_each_bar_as_it_is() {
         });
         let [a, b] = [&mut a, &mut b].map(bounce);
         let bar = |sound: &[f32], n| sound[n * BAR_SAMPLES..][..BAR_SAMPLES].to_vec();
-        assert!(
-            peak(&bar(&a, 0)) > 0.01 && peak(&bar(&a, 1)) < 1e-3,
-            "{steers}"
-        );
+        // The square glides from one to the other.
+        let middle = BAR_SAMPLES / 10..BAR_SAMPLES * 9 / 10;
+        let [up, down] = [0, 1].map(|n| peak(&bar(&a, n)[middle.clone()]));
+        assert!(up > 0.01 && down < 1e-3, "{steers}: {up} {down}");
         for n in 0..3 {
             let most = difference(&bar(&a, n), &bar(&b, n));
             // The files have 24 bits.
