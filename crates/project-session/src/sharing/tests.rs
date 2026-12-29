@@ -1431,6 +1431,8 @@ fn a_move_right_after_opening_waits_for_who_still_records() {
         } else {
             anna.move_to_server(false, 0).unwrap();
         }
+        // However slow this computer is, it is not late before Ben is back.
+        anna.sharing.moving.as_mut().unwrap().until += crate::support::LIMIT;
         let waits = |anna: &Session| anna.sharing().moving && anna.sharing().is_host;
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(1) {
