@@ -25,6 +25,9 @@ const DRIFT: f64 = 10_000.0;
 /// With more than this, people talk about different places. That cannot wait for a
 /// good moment.
 const FAR: f64 = 250_000.0;
+/// Where somebody plays is known so late at most: they tell it every 0.25 s, and then it is on
+/// its way to the server and here.
+const TOLD: f64 = 2_000_000.0;
 /// Minimum wait for a Play echo before starting alone.
 const NO_ANSWER: Duration = Duration::from_secs(1);
 
@@ -107,6 +110,14 @@ impl SharedPlayback {
         })
     }
 
+    /// Whether somebody who says that they are at `tick` does what the last command says. If they
+    /// have pressed Play without a line, they do not.
+    pub fn leads_to(&self, core: &Core, client: &Client, tick: f64) -> bool {
+        let (now, tempo) = (client.server_time_us(), core.editor.project().tempo());
+        self.command
+            .is_some_and(|it| ahead(&it, tick, now, tempo).abs() <= TOLD)
+    }
+
     /// Who has given the last command.
     pub fn leader(&self) -> Option<PersonId> {
         let command = self.command.as_ref()?;
@@ -146,9 +157,10 @@ impl SharedPlayback {
     }
 
     /// If somebody plays in the room, so does this computer now; otherwise what I play goes
-    /// there. Until the server has said who is there and what time it is, this has to wait.
+    /// there. Until the server has said who is there and what time it is, this has to wait. If
+    /// nobody plays, it goes on waiting: their lines may have broken, too, and they come back.
     pub fn decide(&mut self, core: &mut Core, client: &Client, others: bool) {
-        if !std::mem::take(&mut self.is_undecided) {
+        if !self.is_undecided {
             return;
         }
         if self.plays(client, others) {
@@ -723,25 +735,29 @@ mod tests {
         hear(session, Event::Connected);
     }
 
-    /// The server says that Anna plays what [`an_old_play`] from beat 100 says, or that nobody
-    /// else is there.
-    fn hear_who_is_there(session: &mut crate::Session, anna_plays: bool) {
-        // In Main, playing and with Together on. See `Status` in `presence.rs`.
-        let mut status = vec![0, 0, 1, 1];
-        status.extend((120. * BEAT).to_le_bytes());
-        status.extend([0, 0, 4, 0]);
-        let anna = moss_sharing::Person {
-            id: [1; 16],
-            name: "Anna".into(),
-            colour: 0,
-            status,
-        };
-        let people = if anna_plays { vec![anna] } else { vec![] };
-        hear(session, Event::People(people));
+    /// Where Anna was a second ago if she does what [`an_old_play`] from beat 100 says.
+    const HER_BEAT: f64 = 118.;
+
+    /// The server says that Anna plays at this beat with Together on, or that nobody else is
+    /// there.
+    fn hear_who_is_there(session: &mut crate::Session, her_beat: Option<f64>) {
+        let people = her_beat.map(|beat| {
+            // In Main. See `Status` in `presence.rs`.
+            let mut status = vec![0, 0, 1, 1];
+            status.extend((beat * BEAT).to_le_bytes());
+            status.extend([0, 0, 4, 0]);
+            moss_sharing::Person {
+                id: [1; 16],
+                name: "Anna".into(),
+                colour: 0,
+                status,
+            }
+        });
+        hear(session, Event::People(people.into_iter().collect()));
         let (sharing, core) = (&mut session.sharing, &mut session.core);
-        assert_eq!(sharing.others_play(core), Some(anna_plays));
+        let others_play = sharing.others_play(core).expect("the server has answered");
         let client = sharing.client.as_ref().unwrap();
-        sharing.room.decide(core, client, anna_plays);
+        sharing.room.decide(core, client, others_play);
         sharing.room.tick(core, Some(client), true);
     }
 
@@ -817,7 +833,7 @@ mod tests {
                 assert!(!session.transport().playing && !state.waits, "{case:?}");
                 assert_eq!(state.leader, Some(PersonId::from_bytes([1; 16])));
 
-                hear_who_is_there(session, anna_plays);
+                hear_who_is_there(session, anna_plays.then_some(HER_BEAT));
                 let starts = starts[usize::from(anna_plays)];
                 assert_eq!(session.transport().playing, starts, "{case:?}");
                 let is_told = session.sharing.room.pending.is_some();
@@ -840,16 +856,19 @@ mod tests {
     /// old command does not count, and he brings in what he plays.
     #[test]
     fn who_plays_when_the_server_repeats_a_command_goes_on() {
-        for (was_in, playing, anna_plays) in [
-            (true, true, false),
-            (true, true, true),
-            (true, false, false),
-            (false, true, false),
-            (false, true, true),
-            (false, false, false),
+        // What she has told last is old if her line stands still.
+        let long_ago = Some(8.);
+        for (was_in, playing, anna) in [
+            (true, true, None),
+            (true, true, Some(HER_BEAT)),
+            (true, false, None),
+            (false, true, None),
+            (false, true, Some(HER_BEAT)),
+            (false, true, long_ago),
+            (false, false, None),
         ] {
             for has_a_line in [true, false] {
-                let case = (was_in, playing, anna_plays, has_a_line);
+                let case = (was_in, playing, anna, has_a_line);
                 let mut rig = connected();
                 rig.follow(was_in);
                 rig.play();
@@ -861,9 +880,9 @@ mod tests {
                 hear(session, Event::Connected);
                 session.follow(true);
                 hear(session, Event::Room(Command { playing, ..play }));
-                hear_who_is_there(session, anna_plays);
+                hear_who_is_there(session, anna);
 
-                let obeys = was_in || anna_plays;
+                let obeys = was_in || anna.is_some();
                 assert_eq!(session.transport().playing, playing || !obeys, "{case:?}");
                 let is_told = session.sharing.room.pending.is_some();
                 assert_eq!(is_told, !obeys, "{case:?}");
@@ -889,7 +908,7 @@ mod tests {
         hear(session, Event::Room(stop));
         hear(session, Event::People(vec![]));
         hear(session, Event::Room(play));
-        hear_who_is_there(session, false);
+        hear_who_is_there(session, None);
         assert!(session.transport().playing);
         assert!(session.sharing.room.pending.is_none(), "a new command");
     }
@@ -910,7 +929,7 @@ mod tests {
         assert_eq!(session.transport().active_cycle(), None);
         come_back(session);
         hear(session, Event::Room(play));
-        hear_who_is_there(session, false);
+        hear_who_is_there(session, None);
         assert_eq!(session.transport().active_cycle(), Some((0, ticks(4.))));
         let next = Some((ticks(8.), ticks(12.)));
         session.set_cycle(next, true);

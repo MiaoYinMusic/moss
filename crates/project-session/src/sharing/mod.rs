@@ -1451,15 +1451,22 @@ impl Sharing {
 
     /// Whether somebody else plays in the room. `None` until the server has said who is there and
     /// what time it is: by a wrong clock, an old command can look new.
+    ///
+    /// Whoever stands still here only goes where somebody is. Whoever plays must not take anybody
+    /// away, wherever they are.
     fn others_play(&self, core: &Core) -> Option<bool> {
-        let is_known = self.people.is_known() && self.client.as_ref()?.knows_time();
-        is_known.then(|| self.people.somebody_follows(core.editor.alternative()))
+        let client = self.client.as_ref().filter(|client| client.knows_time())?;
+        let is_there = |tick| core.transport.playing || self.room.leads_to(core, client, tick);
+        let mut others = self.people.followers(core.editor.alternative());
+        self.people.is_known().then(|| others.any(is_there))
     }
 
     pub fn follow_state(&self, core: &Core) -> FollowState {
         let is_following = self.room.is_following();
+        let somebody_plays = self.others_play(core).is_some()
+            && self.people.somebody_follows(core.editor.alternative());
         // The last command stays when everybody who played is gone.
-        let others_play = self.others_play(core) == Some(true) && self.room.plays_without_me();
+        let others_play = somebody_plays && self.room.plays_without_me();
         FollowState {
             is_following,
             comes_back: self.room.after_recording != AfterRecording::StaysOut,
