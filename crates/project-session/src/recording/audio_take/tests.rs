@@ -154,25 +154,26 @@ fn a_cycle_jump_inside_the_punch_also_sets_an_exact_end() {
     );
 }
 
-/// Of two passes through a cycle of one bar in a longer range, the second one goes on behind the
-/// cycle, because somebody has switched it off, and stops there.
-#[test]
-fn an_early_stop_after_a_full_pass_keeps_the_next_region() {
-    let (mut editor, track) = editor();
-    let next = add_old(&mut editor, track, BAR, 2);
-    let mut take = written(track, 0, BAR_FRAMES * 9 / 4);
-    take.facts.cycle = Some((0, BAR));
-    take.facts.punch = Some(Punch {
-        left: 0,
-        right: 4 * BAR,
-    });
+/// Of two passes through a `cycle` in a longer range, the second one goes on behind the cycle,
+/// because somebody has switched it off, and stops there.
+fn pass_through(take: &mut Written, cycle: Ticks, right: Ticks) {
+    take.facts.cycle = Some((0, cycle));
+    take.facts.punch = Some(Punch { left: 0, right });
     let jump = Segment {
-        frame: BAR_FRAMES,
+        frame: BAR_FRAMES * cycle as u64 / BAR as u64,
         tick: 0.,
         pass: 1,
         ..take.facts.segments[0]
     };
     take.facts.segments.push(jump);
+}
+
+#[test]
+fn an_early_stop_after_a_full_pass_keeps_the_next_region() {
+    let (mut editor, track) = editor();
+    let next = add_old(&mut editor, track, BAR, 2);
+    let mut take = written(track, 0, BAR_FRAMES * 9 / 4);
+    pass_through(&mut take, BAR, 4 * BAR);
     let found = land(&mut editor, &take).unwrap();
     assert!(!found.contains(&next));
     let region = clip(&editor, next);
@@ -181,6 +182,47 @@ fn an_early_stop_after_a_full_pass_keeps_the_next_region() {
         heard(&editor, track),
         [(0, BAR, true), (BAR, 3 * BAR, false)]
     );
+}
+
+/// As above, but this region has begun in the last beat of the cycle, and the first pass covers it
+/// up to there.
+#[test]
+fn a_full_pass_is_heard_to_its_end_whatever_begins_in_it() {
+    let (mut editor, track) = editor();
+    let start = 2 * BAR - TICKS_PER_QUARTER;
+    add_old(&mut editor, track, start, 4);
+    let mut take = written(track, 0, BAR_FRAMES * (2 * 8 + 17) / 8);
+    pass_through(&mut take, 2 * BAR, 6 * BAR);
+    land(&mut editor, &take).unwrap();
+    let end = 2 * BAR + BAR / 8;
+    assert_eq!(
+        heard(&editor, track),
+        [(0, end, true), (end, start + 4 * BAR, false)]
+    );
+}
+
+/// A loop cannot hold a take, and muting it would also silence what comes behind the range.
+#[test]
+fn an_early_stop_after_a_full_pass_leaves_the_rest_of_a_loop() {
+    // It has just begun, or the recording goes on over it. In quarters of a bar.
+    for (stop, end) in [(5, 4), (10, 10)] {
+        let (mut editor, track) = editor();
+        let old = add_old(&mut editor, track, BAR, 1);
+        let until = moss_project_model::Loop::Until(8 * BAR);
+        editor.loop_clips(&[old], until).unwrap();
+        let mut take = written(track, 0, BAR_FRAMES * (4 + stop) / 4);
+        pass_through(&mut take, BAR, 6 * BAR);
+        land(&mut editor, &take).unwrap();
+        let is_new = |at: Ticks| {
+            let heard = heard(&editor, track).into_iter();
+            let mut here = heard.filter(|(from, to, _)| (*from..*to).contains(&at));
+            here.next().map(|(.., is_new)| is_new)
+        };
+        for quarter in 0..32 {
+            let at = quarter * BAR / 4;
+            assert_eq!(is_new(at), Some(quarter < end), "{stop}: at {quarter}");
+        }
+    }
 }
 
 #[test]
