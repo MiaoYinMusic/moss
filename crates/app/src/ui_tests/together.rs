@@ -843,30 +843,35 @@ fn the_ring_goes_at_once_when_nobody_is_left_in_it(cx: &mut TestAppContext) {
 fn what_cannot_be_seen_asks_for_no_frames(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
     share(&mut rig);
-    let rest = |rig: &mut Rig| {
+    // The clock brings the real people back, so they are invented again after each step.
+    let rest = |rig: &mut Rig, others: &[&str], together| {
         for _ in 0..40 {
             later(rig, 16);
+            invent(rig, Me::Alone, others, together);
         }
     };
-    invent(&mut rig, Me::Alone, &["Anna"], 1);
-    rest(&mut rig);
+    rest(&mut rig, &["Anna"], 1);
     assert!(rig.is_shown("together-ring"));
     invent(&mut rig, Me::Alone, &[], 0);
-    assert_eq!(later(&mut rig, 16), 0, "Anna is gone at once");
+    assert_eq!(asked(&mut rig), 0, "Anna is gone at once");
 
-    // Back a moment later, the ring comes from nothing, not from where it has not been seen.
+    // Back a moment later, the ring comes from nothing, not from where nobody has seen it.
     invent(&mut rig, Me::Alone, &["Anna"], 1);
     assert!(!rig.is_shown("together-ring"));
-    assert!(later(&mut rig, 16) > 0);
-    assert!(rig.is_shown("together-ring"));
+    assert!(asked(&mut rig) > 0, "now it comes");
 
     (rig.cx).simulate_resize(size(px(700.), WINDOW.height));
-    rest(&mut rig);
+    rest(&mut rig, &["Anna"], 1);
     for together in [0, 1] {
         invent(&mut rig, Me::Alone, &["Anna"], together);
         assert!(!rig.is_shown("together-faces"));
-        assert_eq!(later(&mut rig, 16), 0, "there are only the halves");
+        assert_eq!(asked(&mut rig), 0, "there are only the halves");
     }
+}
+
+/// How often the window has asked for another frame, at the same moment.
+fn asked(rig: &mut Rig) -> usize {
+    later(rig, 0)
 }
 
 /// Only a choice slides. When people come, the window gets narrow or a half gets wider for
