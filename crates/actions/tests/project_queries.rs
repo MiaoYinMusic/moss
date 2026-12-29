@@ -464,13 +464,9 @@ fn midi_activity_counts_without_naming_notes() {
         });
     }
     let after = read(&mut d, &mut s, query);
-    assert_eq!(after["messages"], 2);
-    let fields: Vec<_> = after.as_object().unwrap().keys().collect();
-    assert_eq!(
-        fields,
-        ["messages", "inputs", "names_are_data"],
-        "no notes, no names"
-    );
+    // Without the app in the build, the fields have another order.
+    let expected = json!({"messages":2,"inputs":0,"names_are_data":after["names_are_data"]});
+    assert_eq!(after, expected, "no notes, no names");
 }
 
 #[test]
