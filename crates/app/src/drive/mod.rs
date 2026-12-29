@@ -1256,12 +1256,14 @@ impl Driver {
         let [from, to] = self.positions([from, to], cx).await?;
         self.move_to(from, mods, cx)?;
         self.button(from, MouseButton::Left, true, 1, mods, cx)?;
-        let start = Instant::now();
+        // Like the song, by the clock of the window.
+        let clock = cx.background_executor().clone();
+        let start = clock.now();
         let steps = (duration.as_millis().div_ceil(16) as u32).max(4);
         for i in 1..=steps {
             let t = i as f32 / steps as f32;
             // Also when it is late, the sound goes on between two steps.
-            let delay = duration.mul_f32(t).saturating_sub(start.elapsed());
+            let delay = duration.mul_f32(t).saturating_sub(clock.now() - start);
             pause(delay.max(Duration::from_millis(5)), cx).await;
             self.move_to(from + (to - from) * t, mods, cx)?;
         }
@@ -1861,7 +1863,10 @@ mod tests {
         let dir = folder.display();
         fs::write(
             folder.join("commands"),
-            format!("click #play\nclock {dir}/from\nwait 1\nclock {dir}/to\nquit\n"),
+            format!(
+                "click #play\nclock {dir}/from\nwait 1\nclock {dir}/to\n\
+                 drag 500,560 540,560 1000\nclock {dir}/dragged\nquit\n"
+            ),
         )
         .unwrap();
         let (mut cx, outcome) = hidden_window(&folder);
@@ -1887,15 +1892,14 @@ mod tests {
             let clock = fs::read_to_string(folder.join(name)).unwrap();
             clock.split(' ').nth(3).unwrap().parse().unwrap()
         };
-        let beats =
-            (playhead("to") - playhead("from")) / moss_project_model::TICKS_PER_QUARTER as f64;
-        // Two beats are a second at 120 bpm.
-        assert!((beats - 2.0).abs() < 0.1, "{beats} beats in a second");
-        assert!(
-            pictures.get() >= 60,
-            "{} pictures in a second",
-            pictures.get()
-        );
+        for (from, to) in [("from", "to"), ("to", "dragged")] {
+            let beats =
+                (playhead(to) - playhead(from)) / moss_project_model::TICKS_PER_QUARTER as f64;
+            // Two beats are a second at 120 bpm.
+            assert!((beats - 2.0).abs() < 0.1, "{beats} beats {from} {to}");
+        }
+        let pictures = pictures.get();
+        assert!(pictures >= 120, "{pictures} pictures in two seconds");
         assert_eq!(outcome.get(), Some(ExitCode::SUCCESS));
         fs::remove_dir_all(folder).unwrap();
     }
