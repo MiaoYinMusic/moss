@@ -33,6 +33,13 @@ impl Controls {
             Self::Instrument(c) => c.set(id, v),
         }
     }
+
+    fn set_all(&self, knobs: &[(u16, f64)]) {
+        match self {
+            Self::Effect(c) => knobs.iter().for_each(|(id, v)| c.set(*id, *v)),
+            Self::Instrument(c) => c.set_all(knobs),
+        }
+    }
 }
 
 /// What to say if this version cannot play one of Moss's own devices as the song wants it: it
@@ -141,6 +148,7 @@ impl BuiltInEffect {
             Automated::Knob(of, id) if *of == slot.id => Some(*id),
             _ => None,
         }));
+        let mut turned = Vec::new();
         for parameter in ids.into_iter().filter_map(|id| parameter(slot, id)) {
             let of = Automated::Knob(slot.id, parameter.id);
             let held = core.mix.held.get(&of);
@@ -155,13 +163,14 @@ impl BuiltInEffect {
                 continue;
             }
             match wanted {
-                Some(value) => self.controls.set(parameter.id, value),
+                Some(value) => turned.push((parameter.id, value)),
                 None => drop(self.taken.remove(&parameter.id)),
             }
             if old == Some(None) {
                 self.taken.insert(parameter.id, now + OLD_PLAN);
             }
         }
+        self.controls.set_all(&turned);
     }
 
     pub fn tick(&mut self, now: Instant) {
