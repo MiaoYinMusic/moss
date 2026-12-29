@@ -18,7 +18,7 @@ Choose a server in Settings → Sharing. Follow the [invitation steps](../guide/
 - Anyone can bypass or remove effects after an instrument. MIDI effects before it follow the instrument. If it has an owner, only that person can edit, bypass or remove them.
 - The owner of the instrument a region uses can edit its notes. Built-in instruments have no owner, so everyone can edit their notes.
 - If several instruments share a source, you need permission to edit notes on all of them. Otherwise, select the region on your own instrument and press ⌃A to make an independent copy first.
-- Everyone can edit other material, including recordings, comps, region positions and track volume. Only the person who recorded a take can delete it. This holds for MIDI takes too. Choosing a MIDI take changes notes, so the owner of the instrument does that.
+- Everyone can edit other material, including recordings, comps, region positions and track volume. Only the person who recorded a take can delete it. This holds for MIDI takes too. Choosing a MIDI take or joining MIDI regions changes notes, so the owner of the instrument does that. Everyone can join the halves of a split region again.
 - Members with the same plug-in installed can choose Take Over. History records the change so work can continue after the original owner leaves.
 
 Taking over an instrument also transfers the same owner’s effects that follow it, up to the first active third-party effect owned by someone else. Built-in and bypassed effects do not break the group. One ⌘Z returns them all. The previous owner gets a message naming the new owner, track and plug-in and explaining how to take it back.

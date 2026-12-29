@@ -1170,6 +1170,8 @@ impl Editor {
                     "these regions are played by different instruments",
                 ));
             }
+            // The others hear nothing of the new region before its owner has rendered it.
+            editor.check_player(first)?;
 
             editor.join_midi_clips(&clips)
         })

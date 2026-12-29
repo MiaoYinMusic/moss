@@ -243,7 +243,6 @@ fn an_instrument_belongs_to_whoever_added_it() {
 
 /// The new region has no sound before her computer has rendered it.
 #[test]
-#[ignore = "fails until the repair"]
 fn nobody_joins_notes_that_somebody_elses_instrument_plays() {
     let (mut band, track, clip) = band();
     let anna = &mut band.editors[0];
