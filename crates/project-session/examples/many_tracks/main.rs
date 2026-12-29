@@ -187,6 +187,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_number_that_makes_no_sense_is_refused() {
+        let parse = |text: &str| Options::parse(text.split(' ').map(str::to_owned));
+        for text in [
+            "--rounds 0.5",
+            "--rounds 0",
+            "--first -1",
+            "--steps many",
+            "--seconds",
+            "--seconds 0",
+            "--seconds inf",
+            "--seconds NaN",
+        ] {
+            assert!(parse(text).is_none(), "{text}");
+        }
+        let options = parse("--seconds 0.5 --rounds 2 --first 8 --steps 700 most empty 128");
+        let options = options.unwrap();
+        assert_eq!(options.seconds, Duration::from_millis(500));
+        assert_eq!((options.rounds, options.first), (2, 8));
+        assert_eq!(options.steps, Some(700));
+        assert_eq!(options.words, ["most", "empty", "128"]);
+    }
+
+    #[test]
     fn it_plays_and_measures_without_a_sound_card() {
         let _folder = song::RemoveFolder;
         let kind = "moss".parse().unwrap();
@@ -198,6 +221,9 @@ mod tests {
         assert!((1..=50).contains(&run.blocks()), "{run}");
         assert!(run.middle_load() > 0.0, "{run}");
         song.resize(1).unwrap();
+        assert_eq!(song.tracks(), 1);
+        // The engine would leave out the last one, and the numbers would be those of fewer.
+        assert!(song.resize(song::MOST + 1).is_err());
         assert_eq!(song.tracks(), 1);
     }
 }
