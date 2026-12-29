@@ -959,6 +959,23 @@ fn take_port(invitation: &str) -> TcpListener {
     }
 }
 
+/// A program that is just being started has a copy of the port of the closed song, until it runs.
+#[test]
+fn an_invitation_stays_while_a_program_starts() {
+    let (mut a, mut b) = together();
+    let old = invite(&a);
+    a.close();
+    let copy = take_port(&old);
+    let program = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(100));
+        drop(copy);
+    });
+    a.open();
+    assert_eq!(invite(&a), old);
+    agree(&mut a, &mut b);
+    program.join().unwrap();
+}
+
 #[test]
 fn a_port_that_is_taken_gives_a_new_invitation() {
     let (mut a, mut b) = together();
