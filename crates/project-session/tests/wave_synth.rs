@@ -273,8 +273,10 @@ fn who_lacks_an_effect_hears_each_bar_as_it_is() {
         let middle = BAR_SAMPLES / 10..BAR_SAMPLES * 9 / 10;
         let [up, down] = [0, 1].map(|n| peak(&bar(&a, n)[middle.clone()]));
         assert!(up > 0.01 && down < 1e-3, "{steers}: {up} {down}");
+        // What steers begins with the file, so it lacks the end of a note before.
+        let from = if steers { middle.start } else { 0 };
         for n in 0..3 {
-            let most = difference(&bar(&a, n), &bar(&b, n));
+            let most = difference(&bar(&a, n)[from..], &bar(&b, n)[from..]);
             // The files have 24 bits.
             assert!(most < 1e-5, "bar {n}, {steers}: {most}");
         }
