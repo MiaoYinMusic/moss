@@ -41,7 +41,7 @@ Make nothing slower than that. A long way and a rare action may take longer than
 
 ## Springs to begin with
 
-Apple describes a spring by its response in seconds and its damping, where 1.0 means that it does not overshoot. Our ways are short, so these are about half as long as Apple’s usual 0.5 seconds. They are a beginning: change them while you look at the running window. A spring looks finished when 2% of the way is left.
+Apple describes a spring by its response in seconds and its damping, where 1.0 means that it does not overshoot. Our ways are short, so these are about half as long as Apple’s usual 0.5 seconds. They are a beginning: change them while you look at the running window. A spring looks finished when 2% of the way is left. GPUI goes on drawing frames until 0.1% is left, which is 367 ms for the second row.
 
 | Case | Response | Damping | Looks finished after |
 | --- | --- | --- | --- |
@@ -59,7 +59,7 @@ fn spring(response: f32, damping: f32) -> SpringConfig {
 }
 ```
 
-- Use `with_spring` with `SpringAnimation::new(config).to(target)`. Its ID holds place and speed. If the target changes, it goes on from there, and what is drawn for the first time stands at its target.
+- Use `with_spring` with `SpringAnimation::new(config).to(target)`. Its ID holds place and speed. If the target changes, it goes on from there, so it can pass a nearer target a little. What is drawn for the first time stands at its target.
 - Let a `bool` be the target, and work out place, width and color from the phase that you get. Then they arrive together. For `Pixels`, set `.with_epsilon(0.1)`, or the spring asks for frames long after anybody can see a difference.
 - Mix colors as `Rgba`. `Hsla` goes round the color wheel and passes through other colors.
 - `with_animation` runs for a fixed time and knows no speed. It is only for signs that repeat, such as one for waiting.

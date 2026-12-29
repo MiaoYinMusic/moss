@@ -44,7 +44,7 @@ def inspect(path, errors):
     table = False
     lang = language(path)
     bold = None
-    for n, line in enumerate(path.read_text().splitlines() + [''], 1):
+    for n, line in enumerate(path.read_text(errors='replace').splitlines() + [''], 1):
         where = f'{path}:{n}'
         if '\ufffd' in line:
             errors.append(f'{where}: broken character')
@@ -165,7 +165,7 @@ def check():
     for d in (en, zh):
         p = d / 'agents/action-list.md'
         if p.is_file():
-            listed = re.findall(r'`([^`\n]+)`', p.read_text())
+            listed = re.findall(r'`([^`\n]+)`', p.read_text(errors='replace'))
             for name in sorted(actions ^ set(listed)):
                 errors.append(f'{p}: {"missing" if name in actions else "unknown"} action {name}')
             for name in sorted(set(listed)):
@@ -176,7 +176,7 @@ def check():
     for d in (en, zh):
         p = d / 'development/ui-tests.md'
         if p.is_file():
-            rows = {row[1]: n for n, line in enumerate(p.read_text().splitlines(), 1)
+            rows = {row[1]: n for n, line in enumerate(p.read_text(errors='replace').splitlines(), 1)
                     if (row := re.match(r'\|\s*`([^`]+)`\s*\|', line))}
             for story in stories:
                 if story.stem not in rows:
@@ -226,7 +226,7 @@ def self_test():
             (page, '[bad](#song-2)', '#song-2'), (page, '[bad](../zh/a.md)', 'wrong language'),
             (zh / 'a.md', '[坏](#歌-2)', '#歌-2'),
             (rules, '[bad](bad.md)', 'missing bad.md'), (rules, '[bad](README.zh-CN.md)', 'wrong language'),
-            (page, 'cut\ufffd', 'a.md:6: broken character'),
+            (page, 'cut\ufffd', 'a.md:6: broken character'), (page, 'cut\udce6', 'a.md:6: broken character'),
             (page, '歌', 'Chinese'), (code, 'action::<Add>("new",', 'missing action'),
             (en / 'agents/action-list.md', '`other`', 'unknown action'),
             (zh / 'agents/action-list.md', '`edit`', 'duplicate action'),
@@ -236,7 +236,8 @@ def self_test():
             if change is None:
                 path.unlink()
             else:
-                path.write_text(old + '\n' + change)
+                # The second broken character above is a single byte that is no UTF-8.
+                path.write_text(old + '\n' + change, errors='surrogateescape')
             if not any(expected in e for e in check()):
                 sys.exit(f'Self-test missed {expected} in {path}')
             path.write_text(old)

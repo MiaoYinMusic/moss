@@ -79,7 +79,7 @@ Run `cargo fetch --locked` once, because all checks work offline. [README.md](RE
 | A text in the window | `python3 scripts/check-words.py --add`, translate the new entries, then `cargo test --offline --locked -p moss-ui-kit` and its story with `MOSS_DRIVE_LANGUAGE=test` |
 | What is saved, sent or merged | All tests of `moss-project-model` and `moss-project-session`, and a story for two windows in which both edit |
 | An action for agents | All tests of `moss-actions`, `scripts/test-all.sh docs` and, on a Mac, the story `agent` |
-| Hosting of plug-ins | `scripts/test-all.sh host` |
+| Hosting of plug-ins | `scripts/test-all.sh host`, on Windows `scripts/test-all.sh sound` |
 | `Cargo.toml` | `cargo fetch`, then `python3 scripts/notices.py` |
 | Anything but documents, before each push | `scripts/test-all.sh format docs clippy` |
 | More than a small repair, before the pull request | `scripts/test-all.sh`, the whole test |
