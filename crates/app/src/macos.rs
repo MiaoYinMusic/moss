@@ -69,6 +69,11 @@ unsafe extern "C" {
     fn send_at(receiver: Object, selector: Object, argument: Object, at: Place) -> Object;
 }
 
+/// Whether [`trash`] can move it there. Every disk of a Mac has a Trash.
+pub(crate) fn can_trash(_path: &std::path::Path) -> bool {
+    true
+}
+
 /// An agent reads the error, too, so it is in English.
 pub(crate) fn trash(path: &std::path::Path) -> Result<(), String> {
     let path =

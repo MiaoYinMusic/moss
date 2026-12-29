@@ -69,7 +69,7 @@ impl Entry {
         })
     }
 
-    fn recent(self) -> Recent {
+    fn recent(self, store: &ProjectStore) -> Recent {
         let missing = !self.path.join("changes.log").is_file();
         let name = name_of(&self.path);
         let when = UNIX_EPOCH
@@ -86,6 +86,7 @@ impl Entry {
             } else {
                 Session::shared_project(&self.path)
             },
+            can_trash: !missing && store.can_trash(&self.path),
             path: self.path,
             name,
             when,
@@ -196,6 +197,10 @@ impl ProjectStore {
         })
     }
 
+    fn can_trash(&self, path: &Path) -> bool {
+        self.trash.is_some() || crate::macos::can_trash(path)
+    }
+
     /// Whatever goes wrong, the folder stays where it is. Call it on the main thread.
     fn move_to_trash(&self, path: &Path) -> Result<(), String> {
         let moved = match &self.trash {
@@ -216,7 +221,8 @@ impl ProjectStore {
 
     pub fn start_data(&self, folder: Option<PathBuf>) -> Result<StartData, String> {
         let list = self.list()?;
-        let recents = list.entries.into_iter().map(Entry::recent).collect();
+        let recents = list.entries.into_iter().map(|it| it.recent(self));
+        let recents = recents.collect();
         let mut data = match folder {
             Some(folder) => StartData::in_folder(recents, folder),
             None => StartData::in_folder(recents, self.projects.clone()),
@@ -226,6 +232,7 @@ impl ProjectStore {
         data.reopen_last = list.reopen_last;
         data.copies = self.copies(&data.recents);
         data.templates = Template::all(&self.profile);
+        data.can_trash_templates = self.can_trash(&Template::folder(&self.profile));
         Ok(data)
     }
 

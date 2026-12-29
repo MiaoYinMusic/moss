@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, ErrorKind, Write as _};
 use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::fs::DirBuilderExt as _;
+use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -71,8 +71,22 @@ pub(crate) fn trash(path: &Path) -> Result<(), String> {
     })
 }
 
+/// Whether [`trash`] can move it there. It never copies, so it reaches no other disk.
+pub(crate) fn can_trash(path: &Path) -> bool {
+    home_trash().is_some_and(|trash| is_on_the_disk_of(path, &trash))
+}
+
 fn home_trash() -> Option<PathBuf> {
     Some(crate::args::data_home()?.join("Trash"))
+}
+
+/// Also if one of them is not there yet: then where it would be made.
+fn is_on_the_disk_of(path: &Path, other: &Path) -> bool {
+    let disk = |path: &Path| {
+        path.ancestors()
+            .find_map(|it| Some(it.metadata().ok()?.dev()))
+    };
+    disk(path).is_some_and(|it| disk(other) == Some(it))
 }
 
 /// The ending of what tells file managers where something in the Trash was.
@@ -332,6 +346,15 @@ mod tests {
             let note = fs::read_to_string(trash.join("info").join(note)).unwrap();
             assert_eq!(old_place(&note), dir.path().join(&name));
         }
+    }
+
+    #[test]
+    fn the_trash_of_the_home_folder_reaches_only_its_own_disk() {
+        let dir = TempFolder::new("linux-trash");
+        let song = song(dir.path(), "Song.moss", "");
+        assert!(is_on_the_disk_of(&song, &dir.path().join("share/Trash")));
+        // This one is always apart.
+        assert!(!is_on_the_disk_of(&song, Path::new("/proc/Trash")));
     }
 
     #[test]
