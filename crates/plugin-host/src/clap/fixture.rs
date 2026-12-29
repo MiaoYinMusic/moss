@@ -1,9 +1,10 @@
 //! A mono gain with a detector, a two-output instrument and a note effect without sound.
 use super::abi::*;
+use std::cell::UnsafeCell;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::ptr;
 use std::sync::{
-    Arc, Mutex,
+    Arc,
     atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed},
 };
 
@@ -143,8 +144,8 @@ struct Data {
     latency: AtomicU32,
     offline: AtomicU32,
     voice: AtomicU32,
-    /// Only the audio thread asks for it.
-    work: Mutex<Work>,
+    /// Only for `process`, which the host never calls twice at once.
+    work: UnsafeCell<Work>,
 }
 
 fn data<'a>(p: *const Plugin) -> &'a Data {
@@ -214,7 +215,7 @@ extern "C" fn create(
         latency: AtomicU32::default(),
         offline: AtomicU32::default(),
         voice: AtomicU32::default(),
-        work: Mutex::new(Work::new()),
+        work: UnsafeCell::new(Work::new()),
     });
     Box::into_raw(Box::new(Plugin {
         descriptor: d,
@@ -661,9 +662,7 @@ extern "C" fn process(p: *const Plugin, block: *const Process) -> i32 {
     // keeps event lists and transport valid for this block.
     unsafe {
         let b = &*block;
-        let mut work = d.work.lock().expect("nothing panics");
-        work.play(b.frames as usize);
-        drop(work);
+        (*d.work.get()).play(b.frames as usize);
         t.steady.store(b.steady_time as u64, Relaxed);
         if let Some(ctx) = b.transport.as_ref() {
             t.flags.store(ctx.flags, Relaxed)
