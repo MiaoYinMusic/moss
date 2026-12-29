@@ -100,6 +100,8 @@ fn sounding(place: f32) -> View {
         moved: std::array::from_fn(|n| if n % 2 == 0 { place } else { 0.5 }),
         envelopes: [passing; 3],
         lfos: [place; 4],
+        random: [place; 4],
+        up: 0.,
         voices: 1,
         keys: 1 << 60,
     }
