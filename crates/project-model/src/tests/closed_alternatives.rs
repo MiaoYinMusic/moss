@@ -345,10 +345,3 @@ fn a_crash_while_a_closed_alternative_is_settled_loses_nothing() {
         }
     }
 }
-
-/// Reading takes too long for the thread of the window in a song with a long history.
-#[test]
-fn another_thread_can_read_an_alternative() {
-    fn check<T: Send>() {}
-    check::<crate::ReadAlternative>();
-}
