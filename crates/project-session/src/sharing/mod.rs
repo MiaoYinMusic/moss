@@ -904,7 +904,7 @@ impl Sharing {
             Some(invite) if goes_to_server(core, &invite) => {
                 // Since Stop Sharing, nobody knows the rendered sounds of other alternatives.
                 let is_complete = core.editor.is_settled()
-                    && self.has_looked_elsewhere(core)
+                    && self.knows_elsewhere(core)
                     && self.missing_to_move(core, Some(&invite)).is_empty();
                 let closed = match is_complete {
                     true => close_here(core, &invite)?,
@@ -1036,7 +1036,7 @@ impl Sharing {
         if core.transport.recording {
             return Some(RECORDING.into());
         }
-        if !is_late && !self.has_looked_elsewhere(core) {
+        if !is_late && !self.knows_elsewhere(core) {
             return Some(NOT_UP_TO_DATE.into());
         }
         // What is too large for any server never gets a number.
@@ -1296,9 +1296,10 @@ impl Sharing {
         not_here(core, files)
     }
 
-    /// Whether the thread has said what the other alternatives need, if there are any.
-    fn has_looked_elsewhere(&self, core: &Core) -> bool {
-        self.files.has_looked_elsewhere || core.editor.alternatives().len() == 1
+    /// Whether the thread has said what the other alternatives need now, if there are any.
+    fn knows_elsewhere(&self, core: &Core) -> bool {
+        let open = core.editor.alternative();
+        self.files.knows_elsewhere(open) || core.editor.alternatives().len() == 1
     }
 
     /// What was chosen the last time for a project that goes to a server: that it is not in

@@ -108,7 +108,7 @@ pub(super) struct Files {
     /// It reads the songs now.
     is_looking_elsewhere: bool,
     /// It has answered once. With Main alone, nobody asks.
-    pub(super) has_looked_elsewhere: bool,
+    has_looked_elsewhere: bool,
     /// The alternative that was open in the last tick.
     open: ChangeId,
     pub(super) pace: Pace,
