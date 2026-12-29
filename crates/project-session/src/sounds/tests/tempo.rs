@@ -788,4 +788,9 @@ fn a_file_with_a_tail_or_half_a_beat_is_no_loop() {
     options.format.rate = crate::FileRate::Hz44100;
     let (file, _) = song.export(options);
     assert_eq!(loop_info(&file), Some((true, 8, (4, 4), 123.45)));
+    // Here the two roundings, to a frame of 48 kHz and to the next one of 44.1 kHz, make the file
+    // 1.38 frames too long.
+    tempo(&mut song.rig, 185.0);
+    let (file, _) = song.export(options);
+    assert_eq!(loop_info(&file), Some((true, 8, (4, 4), 185.0)));
 }
