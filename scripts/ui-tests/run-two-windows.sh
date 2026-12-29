@@ -248,6 +248,14 @@ class Player:
                 return state
         raise AssertionError(f"{self.name} never showed {text!r}, but this:\n{local(state)}")
 
+    def plugins(self):
+        """Wait for the whole list of plug-ins. macOS alone decides how long it takes to name
+        its Audio Units, on a busy Mac most of a minute. The window has to answer meanwhile."""
+        for state in self.states(120):
+            if "\nlooking for plug-ins\n" not in state:
+                return
+        raise AssertionError(f"{self.name} still looks for plug-ins")
+
     def files(self, count=1):
         """Wait until the sounds of all regions are here, which are at least so many."""
         for state in self.states():
