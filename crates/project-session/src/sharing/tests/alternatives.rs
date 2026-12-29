@@ -6,7 +6,7 @@
 
 use moss_media_files::{Format, Sound, write_wav};
 use moss_project_model::{
-    AllSongs, Alternative, ChangeId, Clip, ClipId, ClipTarget, Device, FileHash, NewMidiTake,
+    AllSongs, Alternative, Bpm, ChangeId, Clip, ClipId, ClipTarget, Device, FileHash, NewMidiTake,
     NewNote, NewPrint, NewRecording, NewVersion, PersonId, Project, SlotId, TICKS_PER_QUARTER,
     Ticks, TrackId,
 };
@@ -1275,4 +1275,35 @@ fn whoever_goes_elsewhere_does_not_come_back_after_a_recording() {
     b.stop();
     b.tick();
     assert!(!is_in(&b) && !b.follow_state().comes_back);
+}
+
+/// Moss does not tell the room about a tempo that somebody else has set, because they do it.
+#[test]
+fn the_tempo_of_slow_is_not_that_of_the_room() {
+    let (mut a, mut b, slow) = with_slow();
+    for rig in [&mut a, &mut b] {
+        rig.open_alternative(slow).unwrap();
+    }
+    let tempo = |rig: &mut Rig| {
+        let bpm = Bpm::new(90.0).unwrap();
+        rig.edit(|e| e.set_bpm(bpm)).unwrap();
+    };
+    tempo(&mut a);
+    until([&mut a, &mut b], "Ben has it, too", |[_, b]| {
+        b.project().bpm().get() == 90.0
+    });
+    for rig in [&mut a, &mut b] {
+        rig.open_alternative(ChangeId::MAIN).unwrap();
+    }
+    play_together(&mut a, &mut b);
+    // Now he gives Main the same tempo.
+    let before = b.sharing.room.command;
+    tempo(&mut b);
+    b.tick();
+    let ben = b.editor().me();
+    until([&mut a, &mut b], "the room has a new command", |[_, b]| {
+        b.sharing.room.command != before
+    });
+    let command = b.sharing.room.command.unwrap();
+    assert_eq!((b.follow_state().leader, command.bpm), (Some(ben), 90.0));
 }
