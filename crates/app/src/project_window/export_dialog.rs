@@ -381,12 +381,9 @@ impl Dialog {
         if self.chosen.is_some() {
             return self.start(self.chosen.clone(), cx);
         }
-        let shown = match &self.names {
-            Ok(names) => names.clone(),
-            Err(problem) => {
-                self.problem = Some(problem.clone());
-                return cx.notify();
-            }
+        // The list says why there are none.
+        let Ok(shown) = self.names.clone() else {
+            return;
         };
         let folder = file_dialogs::open(file_dialogs::Wanted::Folder, cx);
         cx.spawn(async move |this, cx| {
@@ -524,7 +521,9 @@ impl Dialog {
             Err(error) => {
                 // The folder can be the reason, so the next click has to offer another one.
                 self.name_again(cx);
-                self.complain(&error.to_string(), cx);
+                if self.names.is_ok() {
+                    self.complain(&error.to_string(), cx);
+                }
             }
         }
     }
@@ -1187,7 +1186,10 @@ mod names {
                 field.set_value(wrong.into(), true, cx)
             });
             stage.click("audio-ok");
-            assert!(stage.problem().contains("your own text"));
+            // The list says it, and nothing else does so again.
+            let names = stage.cx.read(|cx| stage.dialog.read(cx).names.clone());
+            assert!(names.unwrap_err().contains("your own text"));
+            assert_eq!(stage.problem(), "");
             assert!(!stage.cx.did_prompt_for_paths());
             assert_eq!(stage.jobs(), 0);
         }
@@ -1286,6 +1288,21 @@ mod names {
         stage.click("audio-ok");
         shown.sort();
         assert_eq!(stage.written(), shown);
+    }
+
+    #[gpui::test]
+    fn tracks_that_went_behind_the_panel_are_said_once(cx: &mut TestAppContext) {
+        let mut stage = Stage::new(cx);
+        let folder = stage.folder.clone();
+        stage.click("audio-ok");
+        stage.document.update(stage.cx, |w, cx| {
+            let clips: Vec<_> = w.project().clips().map(|c| c.id).collect();
+            w.edit(cx, |e| e.delete_clips(&clips)).unwrap()
+        });
+        stage.choose(&folder);
+        let names = stage.cx.read(|cx| stage.dialog.read(cx).names.clone());
+        assert!(names.unwrap_err().contains("are gone"));
+        assert_eq!((stage.problem().as_str(), stage.jobs()), ("", 0));
     }
 
     /// The list of names gives way, and the buttons stay.
