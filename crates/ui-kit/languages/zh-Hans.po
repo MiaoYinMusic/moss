@@ -835,11 +835,11 @@ msgstr "更改 {name}"
 msgid "Changed"
 msgstr "已改动"
 
-msgid "Changed since you allowed it. Answer in the Moss window."
-msgstr "在你允许之后有了改动。请在 Moss 窗口中回答。"
-
 msgid "Changed since you allowed it. Let it ask again in Settings → Agents."
 msgstr "在你允许之后有了改动。请在“设置 > 智能体”中允许它再次询问。"
+
+msgid "Changed since you allowed it. Open a song, and Moss asks you about it."
+msgstr "在你允许之后有了改动。打开一首歌曲，Moss 就会询问你。"
 
 msgid "Change…"
 msgstr "更改…"

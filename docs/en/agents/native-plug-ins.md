@@ -37,7 +37,7 @@ Moss stores bundles in `Plug-ins` inside the profile folder. It leaves the plug-
 
 Before every load, Moss compares the files with that hash. It also checks every bundle when Moss starts, so a project that opens gets only checked builds. If the files differ, Moss doesn’t load the plug-in and asks A in the window, just as the first time, that it has changed since A allowed it. Allow records the files as they are now, as a new build number. Like a new build, they wait for a recording or bounce to end and for running copies to save their settings, and then every copy starts again. Decline keeps the plug-in from loading, also in other projects. Moss asks again after A lets declined requests ask again in Settings → Agents, and once after its next start. A new build from the allowed agent replaces the changed copy without a question. Its check loads the old copy to compare settings only if the old files are still the allowed ones, and looks at them right before.
 
-If Moss cannot read the files, there is no question, because it could not record what A allows. Settings → Plug-ins names the bundle, and the next load tries again. Settings → Plug-ins also marks changed bundles.
+If Moss cannot read the files, there is no question, because it could not record what A allows. Settings → Plug-ins names the bundle, and the next load tries again. Settings → Plug-ins also marks changed bundles, even while no project is open.
 
 Moss compares the files once more after the plug-in process has opened them, and ends the process if they changed meanwhile.
 
