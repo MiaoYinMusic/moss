@@ -4,6 +4,7 @@
 use super::library::{self, Listed};
 use super::stage::sketch;
 use super::*;
+use crate::commands::as_mac;
 use crate::file_dialogs::ask;
 use crate::widgets::text_field::{TextField, TextFieldEvent};
 use gpui::{Focusable, ScrollStrategy, Subscription, UniformListScrollHandle, uniform_list};
@@ -346,7 +347,9 @@ impl Panel {
     ) -> bool {
         let key = &event.keystroke;
         let is_typing = self.browser.field(w, cx).is_some();
-        if key.key == "enter" && key.modifiers == gpui::Modifiers::control() {
+        // On Linux, Alt belongs to a Control key.
+        let held = as_mac(key.modifiers);
+        if key.key == "enter" && held.control && !held.platform && !held.shift {
             // As in lists of the Mac, the menu of what is chosen.
             let all = library::list(cx);
             if let Some(n) = self.loaded(&all) {
