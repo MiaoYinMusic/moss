@@ -18,7 +18,7 @@ fn music_for(name: &str) -> Music {
         "Vocal Slap" | "Vocal Quarter" | "Vocal Throw" => music::voice(),
         "Lead Dotted" => music::lead_guitar(),
         "Guitar Dual" => music::acoustic_guitar(),
-        "Guitar Ambient" => music::electric_guitar(),
+        "Guitar Ambient" | "Old Pedal" => music::electric_guitar(),
         "Drum Ping" => music::percussion(),
         "Snare Room" | "Dub Echo" => music::snare(),
         "Bass Safe" => music::bass(),
@@ -310,7 +310,13 @@ fn the_picture_of_each_preset_is_what_is_heard() {
                     "{:14} {bpm} BPM, side {side}: {level:+.2} dB, {late:+.1} ms at {middle:.0} ms, blur {blur:.0} ms",
                     preset.name
                 );
-                assert!(level.abs() < 1., "{}: {level:.2} dB", preset.name);
+                // Analog squeezes a voice and lifts it by as much, so what is quiet gets louder.
+                let most = if song.controls.get(12) == ANALOG.1 {
+                    1.5
+                } else {
+                    1.
+                };
+                assert!(level.abs() < most, "{}: {level:.2} dB", preset.name);
                 // The first grains of a wash do not come in the same order on each side.
                 let near = 0.04 * middle + 1. + 0.15 * blur;
                 assert!(late.abs() < near, "{}: {late:.1} ms", preset.name);
@@ -450,7 +456,7 @@ fn write_clips() {
     let mut phrase: Music = music::electric_guitar()[..48_000].to_vec();
     phrase.resize((3.3 * RATE) as usize, [0.; 2]);
     let mut machines = vec![];
-    for character in [0., 1.] {
+    for character in [0., 1., 2.] {
         let knobs = [
             (1, 11.),
             (3, 60.),
@@ -464,7 +470,7 @@ fn write_clips() {
         ];
         machines.extend(through(&mut Song::new(&knobs), &phrase));
     }
-    write(7, "digital-then-tape", machines);
+    write(7, "digital-then-tape-then-analog", machines);
 
     // A chord is held from its second second on. Let go, it dies away.
     let mut chord: Music = music::pad()[..72_000].to_vec();

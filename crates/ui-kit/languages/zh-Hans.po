@@ -2428,6 +2428,9 @@ msgstr "双时间吉他"
 msgid "Guitar or synth melody"
 msgstr "吉他或合成器旋律"
 
+msgid "Guitar. Dark and a little unsteady"
+msgstr "吉他。偏暗，音高有点不稳"
+
 msgid "Hall"
 msgstr "礼堂"
 
@@ -4227,6 +4230,9 @@ msgstr "离线"
 
 msgid "Offline. {reason}"
 msgstr "离线。{reason}"
+
+msgid "Old Pedal"
+msgstr "老踏板"
 
 msgid "Older"
 msgstr "较旧"

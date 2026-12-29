@@ -54,12 +54,13 @@ Ceiling in Limiter sets the peak limit. On a bus fed only by sends, Reverb and D
 
 ### Delay
 
-**Click Presets in the panel and choose by purpose.** There are 12 for voices, guitars, drums, bass, synths and pads. Hold the pointer over one to see what it is good for. On a track, with the sound it is meant for, each is about as loud as the sound without Delay. A preset sets all knobs in one step of the history. A knob with an automation curve goes on following it, and on a bus fed only by sends Dry stays at 0% and Wet at 100%.
+**Click Presets in the panel and choose by purpose.** There are 13 for voices, guitars, drums, bass, synths and pads. Hold the pointer over one to see what it is good for. On a track, with the sound it is meant for, each is about as loud as the sound without Delay. A preset sets all knobs in one step of the history. A knob with an automation curve goes on following it, and on a bus fed only by sends Dry stays at 0% and Wet at 100%.
 
 | Character | What becomes of an echo |
 | --- | --- |
 | Digital | It stays as it is |
 | Tape | It sways in pitch, saturates, and gets a little darker each time it comes round. Modulation says how worn the machine is |
+| Analog | It is darker the longer the time is, and a little squeezed, as in an old pedal |
 
 - With **Dual** the right side has its own time, in Right Note or Right Time. **Ping-Pong** sends each echo to the other side.
 - **Low Cut** and **High Cut** shape every echo, also the first. At 20 Hz and 20 kHz they are off.

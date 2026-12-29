@@ -13,6 +13,7 @@ const MODULATION: u16 = 8;
 const WET: u16 = 11;
 const CHARACTER: u16 = 12;
 const DRIVE: u16 = 13;
+const RATE: u16 = 14;
 const DIFFUSION: u16 = 15;
 const DUAL: u16 = 16;
 const RIGHT_NOTE: u16 = 17;
@@ -21,6 +22,7 @@ const WIDTH: u16 = 20;
 const DUCKING: u16 = 23;
 
 const TAPE: f64 = 1.;
+const ANALOG: f64 = 2.;
 
 /// Places in the list of notes.
 const SIXTEENTH_DOTTED: f64 = 8.;
@@ -186,6 +188,21 @@ pub const PRESETS: &[Preset] = &[
             (MODULATION, 40.),
             (DIFFUSION, 100.),
             (WET, 35.),
+        ],
+    },
+    Preset {
+        name: "Old Pedal",
+        purpose: "Guitar. Dark and a little unsteady",
+        knobs: &[
+            (CHARACTER, ANALOG),
+            (SYNC, 0.),
+            (TIME, 330.),
+            (FEEDBACK, 45.),
+            (LOW_CUT, 100.),
+            (HIGH_CUT, 20000.),
+            (MODULATION, 25.),
+            (RATE, 0.8),
+            (WET, 30.),
         ],
     },
 ];
