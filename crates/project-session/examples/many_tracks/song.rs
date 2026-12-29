@@ -296,6 +296,10 @@ impl Song {
         while begin.elapsed() < time {
             self.pass(&mut |load| loads.push(load));
             if Instant::now() >= next {
+                // Without an output nothing is late any more, and what was heard before looks good.
+                if let Some(problem) = self.session.output_problem() {
+                    return Err(problem.to_owned());
+                }
                 faults = self.faults().since(&before);
                 next += TICK;
             }
