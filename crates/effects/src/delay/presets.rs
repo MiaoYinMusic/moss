@@ -1,0 +1,191 @@
+//! Echoes for a purpose. Wet is set by measurement with the music of `tests/music.rs`.
+
+use crate::Preset;
+
+const SYNC: u16 = 0;
+const NOTE: u16 = 1;
+const TIME: u16 = 2;
+const FEEDBACK: u16 = 3;
+const PING_PONG: u16 = 4;
+const LOW_CUT: u16 = 6;
+const HIGH_CUT: u16 = 7;
+const MODULATION: u16 = 8;
+const WET: u16 = 11;
+const CHARACTER: u16 = 12;
+const DRIVE: u16 = 13;
+const DIFFUSION: u16 = 15;
+const DUAL: u16 = 16;
+const RIGHT_NOTE: u16 = 17;
+const RIGHT_TIME: u16 = 18;
+const WIDTH: u16 = 20;
+const DUCKING: u16 = 23;
+
+const TAPE: f64 = 1.;
+
+/// Places in the list of notes.
+const SIXTEENTH_DOTTED: f64 = 8.;
+const EIGHTH_DOTTED: f64 = 11.;
+const QUARTER: f64 = 13.;
+const HALF: f64 = 16.;
+
+pub const PRESETS: &[Preset] = &[
+    Preset {
+        name: "Vocal Slap",
+        purpose: "One close echo that thickens a voice",
+        knobs: &[
+            (CHARACTER, TAPE),
+            (SYNC, 0.),
+            (TIME, 110.),
+            (FEEDBACK, 8.),
+            (LOW_CUT, 200.),
+            (HIGH_CUT, 5000.),
+            (MODULATION, 20.),
+            (DRIVE, 3.),
+            (WET, 22.),
+        ],
+    },
+    Preset {
+        name: "Vocal Quarter",
+        purpose: "Lead voice. Comes up only in the gaps",
+        knobs: &[
+            (NOTE, QUARTER),
+            (FEEDBACK, 30.),
+            (LOW_CUT, 250.),
+            (HIGH_CUT, 5000.),
+            (DIFFUSION, 15.),
+            (DUCKING, 10.),
+            (WET, 40.),
+        ],
+    },
+    // Input is open here. With 0 it would be silent until somebody draws the curve.
+    Preset {
+        name: "Vocal Throw",
+        purpose: "Echoes for one word: automate Input",
+        knobs: &[
+            (CHARACTER, TAPE),
+            (NOTE, QUARTER),
+            (FEEDBACK, 45.),
+            (LOW_CUT, 300.),
+            (HIGH_CUT, 4500.),
+            (DRIVE, 6.),
+            (WET, 40.),
+        ],
+    },
+    Preset {
+        name: "Lead Dotted",
+        purpose: "Guitar or synth melody",
+        knobs: &[
+            (NOTE, EIGHTH_DOTTED),
+            (LOW_CUT, 150.),
+            (HIGH_CUT, 7000.),
+            (DUCKING, 6.),
+            (WET, 28.),
+        ],
+    },
+    Preset {
+        name: "Guitar Dual",
+        purpose: "Rhythm guitar, another time on each side",
+        knobs: &[
+            (NOTE, EIGHTH_DOTTED),
+            (DUAL, 1.),
+            (RIGHT_NOTE, QUARTER),
+            (LOW_CUT, 150.),
+            (HIGH_CUT, 6000.),
+            (WET, 30.),
+        ],
+    },
+    Preset {
+        name: "Guitar Ambient",
+        purpose: "Slow chords that float",
+        knobs: &[
+            (CHARACTER, TAPE),
+            (NOTE, QUARTER),
+            (DUAL, 1.),
+            (FEEDBACK, 55.),
+            (LOW_CUT, 120.),
+            (HIGH_CUT, 4000.),
+            (MODULATION, 30.),
+            (DIFFUSION, 60.),
+            (WET, 35.),
+        ],
+    },
+    Preset {
+        name: "Drum Ping",
+        purpose: "Hats and percussion, from side to side",
+        knobs: &[
+            (NOTE, SIXTEENTH_DOTTED),
+            (FEEDBACK, 40.),
+            (PING_PONG, 1.),
+            (LOW_CUT, 400.),
+            (HIGH_CUT, 8000.),
+            (WET, 35.),
+        ],
+    },
+    Preset {
+        name: "Snare Room",
+        purpose: "A small room behind a snare",
+        knobs: &[
+            (SYNC, 0.),
+            (TIME, 45.),
+            (FEEDBACK, 25.),
+            (LOW_CUT, 200.),
+            (HIGH_CUT, 7000.),
+            (DIFFUSION, 100.),
+            (WET, 30.),
+        ],
+    },
+    Preset {
+        name: "Bass Safe",
+        purpose: "Movement in a bass without mud",
+        knobs: &[
+            (FEEDBACK, 20.),
+            (LOW_CUT, 200.),
+            (HIGH_CUT, 4000.),
+            (WIDTH, 30.),
+            (DUCKING, 3.),
+            (WET, 60.),
+        ],
+    },
+    Preset {
+        name: "Dub Echo",
+        purpose: "Long and dirty. Play with Note and Feedback",
+        knobs: &[
+            (CHARACTER, TAPE),
+            (NOTE, EIGHTH_DOTTED),
+            (FEEDBACK, 85.),
+            (LOW_CUT, 250.),
+            (HIGH_CUT, 3000.),
+            (MODULATION, 40.),
+            (DRIVE, 12.),
+            (WET, 30.),
+        ],
+    },
+    Preset {
+        name: "Synth Width",
+        purpose: "Makes a mono synth wide, no echo",
+        knobs: &[
+            (SYNC, 0.),
+            (TIME, 17.),
+            (DUAL, 1.),
+            (RIGHT_TIME, 23.),
+            (FEEDBACK, 0.),
+            (LOW_CUT, 150.),
+            (HIGH_CUT, 20000.),
+            (MODULATION, 15.),
+            (WET, 40.),
+        ],
+    },
+    Preset {
+        name: "Pad Cloud",
+        purpose: "Pads whose echoes become a room",
+        knobs: &[
+            (NOTE, HALF),
+            (FEEDBACK, 70.),
+            (LOW_CUT, 200.),
+            (HIGH_CUT, 6000.),
+            (MODULATION, 40.),
+            (DIFFUSION, 100.),
+            (WET, 35.),
+        ],
+    },
+];

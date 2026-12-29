@@ -1,5 +1,7 @@
 //! Measure the echoes: their times, levels and tones, clicks, repeated bits and the picture.
 
+mod presets;
+
 use super::*;
 use crate::tests::{RATE, TRANSPORT, noise};
 use crate::{Controls, Effect, Parameter, create};

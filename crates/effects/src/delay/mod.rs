@@ -10,6 +10,7 @@ mod glide;
 mod heads;
 mod line;
 pub(super) mod old;
+mod presets;
 mod stage;
 mod sway;
 #[cfg(test)]
@@ -22,6 +23,7 @@ pub use echoes::{Echo, delay_echoes, delay_times};
 use glide::{CELL, Cell, Glide, Slope};
 use heads::Heads;
 use line::Line;
+pub use presets::PRESETS;
 use stage::{Character, Stage};
 use std::f64::consts::FRAC_1_SQRT_2;
 use sway::{Movement, Sway};

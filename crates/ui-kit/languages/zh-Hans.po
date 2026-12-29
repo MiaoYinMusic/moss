@@ -119,6 +119,9 @@ msgstr "共享的歌曲目前还不能有备选。以后的 Moss 版本会支持
 msgid "A sharing server keeps a copy of the projects that you share, so that people on other computers can work on them with you."
 msgstr "共享服务器会保存一份你共享的项目，让其他电脑上的人能和你一起制作。"
 
+msgid "A small room behind a snare"
+msgstr "军鼓后面的小房间"
+
 msgid "A socket operation encountered a dead network. (os error {n})"
 msgstr "网络已断开（错误 {n}）"
 
@@ -541,6 +544,9 @@ msgstr "低音"
 msgctxt "category"
 msgid "Bass"
 msgstr "贝斯"
+
+msgid "Bass Safe"
+msgstr "稳妥贝斯"
 
 msgid "Beat"
 msgstr "节拍"
@@ -1812,6 +1818,9 @@ msgstr "中断"
 msgid "Drum"
 msgstr "鼓"
 
+msgid "Drum Ping"
+msgstr "鼓来回"
+
 msgid "Drums"
 msgstr "鼓组"
 
@@ -1828,6 +1837,9 @@ msgstr "干爽律动"
 
 msgid "Dual"
 msgstr "双时间"
+
+msgid "Dub Echo"
+msgstr "Dub 回声"
 
 msgid "Ducking"
 msgstr "闪避"
@@ -1869,6 +1881,9 @@ msgstr "均衡器"
 
 msgid "Each keeps its own output."
 msgstr "每个轨道保留自己的输出。"
+
+msgid "Echoes for one word: automate Input"
+msgstr "只给一个词加回声：给“输入”画自动化"
 
 msgid "Edit"
 msgstr "编辑"
@@ -2404,6 +2419,15 @@ msgstr "咆哮"
 msgid "Guitar"
 msgstr "吉他"
 
+msgid "Guitar Ambient"
+msgstr "氛围吉他"
+
+msgid "Guitar Dual"
+msgstr "双时间吉他"
+
+msgid "Guitar or synth melody"
+msgstr "吉他或合成器旋律"
+
 msgid "Hall"
 msgstr "礼堂"
 
@@ -2413,6 +2437,9 @@ msgstr "移交 {name}"
 
 msgid "Hard"
 msgstr "硬"
+
+msgid "Hats and percussion, from side to side"
+msgstr "踩镲和打击乐，左右来回"
 
 msgid "Hear the call"
 msgstr "收听通话"
@@ -2880,6 +2907,12 @@ msgstr "超时 · {name}"
 msgid "Later"
 msgstr "稍后"
 
+msgid "Lead Dotted"
+msgstr "附点主奏"
+
+msgid "Lead voice. Comes up only in the gaps"
+msgstr "主唱。只在空隙里出现"
+
 msgid "Leading · {who}"
 msgstr "上次播放操作：{who}"
 
@@ -2994,6 +3027,9 @@ msgstr "由 {who} 锁定"
 
 msgid "Locked by {who} · {title}"
 msgstr "由 {who} 锁定 · {title}"
+
+msgid "Long and dirty. Play with Note and Feedback"
+msgstr "又长又脏。边放边拧“音符”和“反馈”"
 
 msgid "Loop"
 msgstr "循环"
@@ -3118,6 +3154,9 @@ msgstr "插入范围至少要有一个音位长。"
 
 msgid "Maker"
 msgstr "生产企业"
+
+msgid "Makes a mono synth wide, no echo"
+msgstr "让单声道合成器变宽，没有回声"
 
 msgid "Makeup Gain"
 msgstr "补偿增益"
@@ -3705,6 +3744,9 @@ msgstr "移动 {n} 个轨道"
 msgid "Movement"
 msgstr "运动"
 
+msgid "Movement in a bass without mud"
+msgstr "让贝斯动起来，又不浑浊"
+
 msgid "Moves what you play on MIDI keyboards and with Musical Typing. You hear and record the new notes."
 msgstr "为 MIDI 键盘和“音乐键入”弹奏的音符移调。你听到和录下的都是移调后的音符。"
 
@@ -4214,6 +4256,9 @@ msgstr "单次"
 msgid "One bus mixes all tracks."
 msgstr "一条总线混合所有轨道。"
 
+msgid "One close echo that thickens a voice"
+msgstr "一次很近的回声，让人声更厚"
+
 msgid "One fader controls all tracks."
 msgstr "一个推子控制所有轨道。"
 
@@ -4401,6 +4446,12 @@ msgstr "仅过载保护"
 
 msgid "Pack Take Folder"
 msgstr "打包分段文件夹"
+
+msgid "Pad Cloud"
+msgstr "铺底云"
+
+msgid "Pads whose echoes become a room"
+msgstr "铺底的回声化成一个房间"
 
 msgid "Pan"
 msgstr "声像"
@@ -5189,6 +5240,9 @@ msgstr "倒转片段"
 msgid "Rewind"
 msgstr "倒回"
 
+msgid "Rhythm guitar, another time on each side"
+msgstr "节奏吉他，左右时间不同"
+
 msgid "Ride"
 msgstr "骑钹"
 
@@ -5735,6 +5789,9 @@ msgctxt "preset"
 msgid "Slow Air Pad"
 msgstr "舒缓气息背景音"
 
+msgid "Slow chords that float"
+msgstr "飘着的慢和弦"
+
 msgid "Smart"
 msgstr "敏捷"
 
@@ -5749,6 +5806,9 @@ msgstr "吸附到网格"
 
 msgid "Snare"
 msgstr "小军鼓"
+
+msgid "Snare Room"
+msgstr "军鼓房间"
 
 msgid "So it is for one other thing."
 msgid_plural "So it is for {n} other things."
@@ -6041,6 +6101,9 @@ msgstr "合成器"
 msgctxt "search"
 msgid "Synth"
 msgstr "合成器"
+
+msgid "Synth Width"
+msgstr "合成器加宽"
 
 msgid "System ({language})"
 msgstr "跟随系统（{language}）"
@@ -7283,6 +7346,15 @@ msgstr "颤音  {percent}%"
 
 msgid "View"
 msgstr "显示"
+
+msgid "Vocal Quarter"
+msgstr "人声四分音符"
+
+msgid "Vocal Slap"
+msgstr "人声短回声"
+
+msgid "Vocal Throw"
+msgstr "人声单词回声"
 
 msgid "Vocals"
 msgstr "人声"
