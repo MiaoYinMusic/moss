@@ -154,7 +154,7 @@ impl Server {
         fs::create_dir_all(&folder)?;
         Self::start_in(
             folder,
-            || TcpListener::bind(address),
+            || bind(address),
             key,
             project.connections,
             |root| project.open(root, max, reserve),
@@ -364,6 +364,20 @@ impl Drop for Server {
         if let Some(thread) = self.thread.take() {
             thread.thread().unpark();
             let _ = thread.join();
+        }
+    }
+}
+
+/// A program that is just being started has copies of all open files, and with them the port of a
+/// server that has stopped, until it runs. Without its port, a server needs new invitations.
+fn bind(address: SocketAddr) -> io::Result<TcpListener> {
+    let until = Instant::now() + Duration::from_secs(1);
+    loop {
+        match TcpListener::bind(address) {
+            Err(e) if e.kind() == io::ErrorKind::AddrInUse && Instant::now() < until => {
+                thread::sleep(Duration::from_millis(10));
+            }
+            result => return result,
         }
     }
 }
