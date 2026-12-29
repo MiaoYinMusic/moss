@@ -77,8 +77,9 @@ fn moving() -> impl Iterator<Item = (u16, f64)> {
     filter.into_iter().chain(macros).chain(pairs)
 }
 
-/// Tracks with different tables. Both oscillators, the sub and the noise play.
-fn synths(warp: usize, tracks: usize, notes: usize, unison: usize) -> Vec<Synth> {
+/// Tracks with different tables. Both oscillators, the sub and the noise play, and all effects
+/// or none.
+fn synths(warp: usize, tracks: usize, notes: usize, unison: usize, effects: f64) -> Vec<Synth> {
     (0..tracks)
         .map(|track| {
             let (table, warp, unison) = (2. * track as f64, warp as f64, unison as f64);
@@ -97,6 +98,7 @@ fn synths(warp: usize, tracks: usize, notes: usize, unison: usize) -> Vec<Synth>
                 (4170, 1.),
             ];
             knobs.extend(moving());
+            knobs.extend(EFFECTS.map(|id| (id, effects)));
             let mut synth = Synth::new(&knobs);
             synth.next(&chord(notes, 0));
             synth
@@ -127,8 +129,8 @@ fn chord(notes: usize, up: u8) -> Vec<NoteEvent> {
 }
 
 /// In percent of one core, while all of `MOVING` follows curves.
-fn cost(warp: usize, tracks: usize, notes: usize, unison: usize) -> f64 {
-    let mut synths = synths(warp, tracks, notes, unison);
+fn cost(warp: usize, tracks: usize, notes: usize, unison: usize, effects: f64) -> f64 {
+    let mut synths = synths(warp, tracks, notes, unison, effects);
     let mut second = || {
         let start = Instant::now();
         for _ in 0..RATE / BLOCK {
@@ -156,8 +158,8 @@ fn cost(warp: usize, tracks: usize, notes: usize, unison: usize) -> f64 {
 
 /// In percent of one core, in the block in which a chord takes the voices of another on all
 /// tracks.
-fn change(warp: usize, tracks: usize, notes: usize, unison: usize) -> f64 {
-    let mut synths = synths(warp, tracks, notes, unison);
+fn change(warp: usize, tracks: usize, notes: usize, unison: usize, effects: f64) -> f64 {
+    let mut synths = synths(warp, tracks, notes, unison, effects);
     let mut one = |up: u8| {
         for synth in &mut synths {
             (0..8).for_each(|_| synth.next(&[]));
@@ -215,7 +217,7 @@ fn main() {
             assert_eq!(clipped.expect("a file for each warp"), 0);
         }
     }
-    let print = |cost: fn(usize, usize, usize, usize) -> f64| {
+    let print = |cost: fn(usize, usize, usize, usize, f64) -> f64, effects: f64| {
         println!("Tracks x notes x oscillators x unison:");
         print!("{:11}", "");
         for (tracks, notes, unison) in SIZES {
@@ -224,15 +226,19 @@ fn main() {
         for (warp, name) in warps.iter().enumerate() {
             print!("\n{name:11}");
             for (tracks, notes, unison) in SIZES {
-                print!("{:>11.2}", cost(warp, tracks, notes, unison));
+                print!("{:>11.2}", cost(warp, tracks, notes, unison, effects));
             }
         }
         println!();
     };
     println!("Percent of one core at 48 kHz, in blocks of 128, the fastest of 20 seconds.");
-    print(cost);
+    print(cost, 0.);
+    println!("With all seven effects:");
+    print(cost, 1.);
     println!("The same in the block in which a new chord takes all voices, the fastest of 200.");
-    print(change);
+    print(change, 0.);
+    println!("With all seven effects:");
+    print(change, 1.);
     println!("What the effects add to one track:");
     let none = effects(&[]);
     for id in EFFECTS {
