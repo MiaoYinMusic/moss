@@ -598,7 +598,8 @@ impl ProjectFolder {
     }
 
     /// A new folder with the same files, these changes, and no invitation. The disk has confirmed
-    /// all of it, except for the window and the inputs, which a power cut may take.
+    /// all of it, except for the window and the inputs, which a power cut may take, and on a Mac
+    /// the name of the folder itself, see [`Self::create`].
     pub(crate) fn copy_to<'a>(
         &self,
         path: &Path,

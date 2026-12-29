@@ -73,7 +73,7 @@ The playheads in the tracks area and Take Over look at the alternative in the sa
 
 **Offline editing works.** Each computer has the full document and the audio it has used. Edits queue while offline and merge automatically on reconnect. A project starts as a local folder. Uploads start only when you share it.
 
-**An edit goes out when the disk here has it.** So a power cut takes nothing that the others already have. That is a few milliseconds on an SSD, and two seconds at most, see [Until the disk has the take](recording.md#until-the-disk-has-the-take).
+**An edit goes out when the disk here has it.** So a power cut takes nothing that the others already have. On an SSD, the first edit after a pause waits a few milliseconds, and those right after it up to a quarter of a second. If the disk has not answered after two seconds, the edit goes out all the same, and then a power cut can still take it here. See [Until the disk has the take](recording.md#until-the-disk-has-the-take).
 
 **Offline edits keep the server’s time.** Edits carry timestamps corrected to the server’s clock, because the later one wins. Each computer keeps the last correction for each server in its settings folder. The project never contains it. Moss applies it from the first edit after opening a project offline and measures again on reconnect.
 
