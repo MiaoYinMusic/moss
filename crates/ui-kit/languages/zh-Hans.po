@@ -3837,6 +3837,9 @@ msgstr "找不到"
 msgid "Not in it, because the sound is missing here: {items}."
 msgstr "以下内容不在其中，因为这里缺少它们的声音：{items}。"
 
+msgid "Not in it: {items}. {reason}"
+msgstr "以下内容不在其中：{items}。{reason}"
+
 msgid "Not in {name}"
 msgstr "不在“{name}”中"
 

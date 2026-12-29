@@ -1725,6 +1725,11 @@ msgstr "这台 Mac 上没有安装“{name}”。"
                 "已并轨到“Song”。以下内容不在其中，因为这里缺少它们的声音：“Alchemy”、“Keys”和另外 2 个。",
             ),
             (
+                "Bounced to “Song”. Not in it: “Bass”, “Kit”. Audio files can't be read on \
+                 Linux yet.",
+                "已并轨到“Song”。以下内容不在其中：“Bass”、“Kit”。在 Linux 上还不能读取音频文件。",
+            ),
+            (
                 "“Kit” was not bounced. Nothing was changed. “Dr. Bass” crashed (signal 11). Try \
                  again. If that does not help, bypass the plug-in.",
                 "“Kit”未并轨。没有更改任何内容。“Dr. Bass”崩溃了（signal 11）。请再试一次。如果还不\

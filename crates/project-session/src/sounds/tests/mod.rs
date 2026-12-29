@@ -1557,6 +1557,25 @@ mod linux {
     }
 
     #[test]
+    fn a_bounce_does_not_call_a_file_absent_that_cannot_be_read_here() {
+        let mut rig = Rig::new("Anna");
+        let recording = store(&rig, 0.25);
+        let track = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+        let track = track.unwrap();
+        rig.edit(|e| e.add_recording(track, recording, 0, 0, "Take"))
+            .unwrap();
+        let path = rig.folder().join("Song.wav");
+        let job = rig.bounce(&path, BounceRange::Song, Format::Float32);
+        let job = job.unwrap();
+        rig.until("it is bounced", |s| s.bounce_jobs().next().is_none());
+        let result = rig.take_finished_job(job).unwrap().unwrap();
+        let remarks = result.remarks.join(" ");
+        let why = format!("Not in it: “Take”. {}", cannot_read());
+        assert!(remarks.contains(&why), "{remarks}");
+        assert!(!remarks.contains("missing"), "{remarks}");
+    }
+
+    #[test]
     fn a_file_that_nothing_uses_says_at_once_that_it_cannot_be_read_here() {
         let mut rig = Rig::new("Anna");
         let file = store(&rig, 0.25).file;

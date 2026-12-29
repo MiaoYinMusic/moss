@@ -881,6 +881,7 @@ fn remarks<'a>(
     const NO_INSTRUMENT: &str = "No instrument. Add one to hear the notes.";
     let mut no_instrument = Vec::new();
     let (mut missing, mut older, mut effects) = (Vec::new(), Vec::new(), Vec::new());
+    let mut unread = Vec::new();
     for (sounds, planner) in inputs {
         let Range { start, end } = sounds.range();
         if let Some(measured) = measured.as_mut()
@@ -1002,6 +1003,10 @@ fn remarks<'a>(
                     && project.instrument(clip.sound_from).is_none()
                 {
                     no_instrument.push(track);
+                } else if (files.keys())
+                    .any(|&file| matches!(sounds.file_state(file), FileState::Unsupported(_)))
+                {
+                    unread.push(name);
                 } else {
                     missing.push(name);
                 }
@@ -1056,6 +1061,7 @@ fn remarks<'a>(
         ));
     }
     if let Some(file) = file {
+        missing.append(&mut unread);
         if !missing.is_empty() {
             notes.push(format!("“{file}” is missing audio for {}.", list(missing)));
         }
@@ -1072,6 +1078,11 @@ fn remarks<'a>(
             "Not in it, because the sound is missing here: {}.",
             list(missing)
         ));
+    }
+    if let Some(reason) = moss_media_files::CANNOT_READ
+        && !unread.is_empty()
+    {
+        notes.push(format!("Not in it: {}. {reason}", list(unread)));
     }
     if !older.is_empty() {
         notes.push(format!(

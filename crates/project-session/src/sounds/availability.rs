@@ -89,7 +89,7 @@ impl UnavailableAudio {
     pub fn message_with_total(&self, count: usize) -> String {
         let mut text = self.message();
         if count > 1 {
-            text.push_str(&format!(" {count} files are not here, see read check."));
+            text.push_str(&format!(" {count} files are affected, see read check."));
         }
         text
     }
