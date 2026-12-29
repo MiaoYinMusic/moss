@@ -1816,7 +1816,8 @@ impl ProjectWindow {
             }))
     }
 
-    /// Lies over the first track, below the global tracks. Nothing moves for it.
+    /// Lies over the first track, below the global tracks and between the panels. Nothing moves for
+    /// it.
     fn render_banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let w = self.document.read(cx);
         let notice = w.notices.banner()?;
@@ -1827,10 +1828,16 @@ impl ProjectWindow {
             true => top.max(BELOW_TITLE_ROW + together_popup::BELOW_BUBBLE),
             false => top,
         };
+        let left = match self.layout.inspector {
+            true => INSPECTOR_WIDTH + 1.0,
+            false => 0.0,
+        };
+        let right = self.layout.side.map_or(0.0, Side::width);
         let banner = div()
             .debug_selector(|| "notice".into())
             .occlude()
             .max_w(px(620.0))
+            .min_w_0()
             .flex()
             .items_start()
             .gap_2()
@@ -1839,7 +1846,11 @@ impl ProjectWindow {
             .py_1()
             .floating()
             .when(notice.is_problem, |d| d.border_color(theme::alarm()))
-            .child(widgets::text("notice-text", notice.with_breaks()).py(px(2.0)))
+            .child(
+                widgets::text("notice-text", notice.with_breaks())
+                    .min_w_0()
+                    .py(px(2.0)),
+            )
             .children(offer.map(|offer| self.offer_button("", offer, cx)))
             .child(
                 widgets::close("dismiss-notice").on_click(cx.listener(|this, _, _, cx| {
@@ -1850,8 +1861,8 @@ impl ProjectWindow {
             div()
                 .absolute()
                 .top(px(top))
-                .left_0()
-                .right_0()
+                .left(px(left))
+                .right(px(right))
                 .px_4()
                 .flex()
                 .justify_center()
