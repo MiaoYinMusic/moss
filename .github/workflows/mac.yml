@@ -5,7 +5,7 @@ name: Mac
 
 on:
   pull_request:
-    paths-ignore: ['docs/**', 'README*.md', 'THIRD_PARTY_NOTICES.md', 'crates/README*.md', 'crates/*/README*.md']
+    paths-ignore: ['docs/**', 'README*.md', 'AGENTS.md', 'CLAUDE.md', 'THIRD_PARTY_NOTICES.md', 'crates/README*.md', 'crates/*/README*.md']
   # What is merged has been tested before. This only builds anew what the pull requests start from.
   push:
     branches: [main]
