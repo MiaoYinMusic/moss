@@ -246,7 +246,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 
 修改文档时同时更新中英文。`scripts/test-all.sh docs` 先跑 `python3 scripts/check-docs.py --self-test`，再跑 `python3 scripts/check-docs.py`。然后用 `scripts/check-words.py` 同样跑两遍，找出窗口里没有标记或没有译文的文字。
 
-`check-docs.py` 核对两种语言的文件、标题层级、代码块语言、表格行数、列表项和图片数，也检查相对链接、锚点、跨语言链接、英文正文、操作清单和源码中的文档路径。还检查段落内的粗体标记是否成对、标题和代码块前是否空行。
+`check-docs.py` 核对两种语言的文件、标题层级、代码块语言、表格行数、列表项和图片数，也检查相对链接、锚点、跨语言链接、英文正文、操作清单和源码中的文档路径。还检查有没有坏掉的字符（U+FFFD）、段落内的粗体标记是否成对、标题和代码块前是否空行，以及每个故事在下面的表里有没有一行。
 
 ## 故事和截图
 

@@ -11,6 +11,8 @@ from urllib.parse import unquote, urlsplit
 
 LINK = re.compile(r'\[([^\]]*)\]\((<[^>]+>|(?:[^()\s]|\([^()]*\))+)(?:\s+"[^"]*")?\)')
 HTML = re.compile(r'(?:href|src)=["\']([^"\']+)["\']')
+# The rules for agents. They are read at the start of every session, so there is only one edition.
+ONLY_ENGLISH = Path('AGENTS.md')
 HAN = re.compile(r'[\u3400-\u9fff\uf900-\ufaff\U00020000-\U000323af]')
 
 
@@ -42,8 +44,10 @@ def inspect(path, errors):
     table = False
     lang = language(path)
     bold = None
-    for n, line in enumerate(path.read_text().splitlines() + [''], 1):
+    for n, line in enumerate(path.read_text(errors='replace').splitlines() + [''], 1):
         where = f'{path}:{n}'
+        if '\ufffd' in line:
+            errors.append(f'{where}: broken character')
         line = line.strip()
         if fence:
             if lang == 'en' and HAN.search(line):
@@ -104,7 +108,8 @@ def inspect(path, errors):
                 continue
             dest = Path(os.path.normpath(path.parent / unquote(u.path))) if u.path else path
             document = dest.suffix == '.md' or dest.parts[:2] in [('docs', 'en'), ('docs', 'zh')]
-            if document and lang and language(dest) not in (None, lang) and not switch:
+            foreign = language(dest) not in (None, lang) and dest != ONLY_ENGLISH
+            if document and lang and foreign and not switch:
                 errors.append(f'{where}: wrong language {dest}')
             links.append((where, dest, unquote(u.fragment)))
     if fence:
@@ -134,7 +139,7 @@ def check():
 
     en, zh = Path('docs/en'), Path('docs/zh')
     names = {p.relative_to(d) for d in (en, zh) for p in d.rglob('*') if p.is_file()}
-    names.add(Path('agents/action-list.md'))
+    names |= {Path('agents/action-list.md'), Path('development/ui-tests.md')}
     pairs = [(en / name, zh / name) for name in sorted(names)]
     crates = Path('crates')
     for d in [Path('.'), crates, *sorted(crates.glob('*'))]:
@@ -160,12 +165,22 @@ def check():
     for d in (en, zh):
         p = d / 'agents/action-list.md'
         if p.is_file():
-            listed = re.findall(r'`([^`\n]+)`', p.read_text())
+            listed = re.findall(r'`([^`\n]+)`', p.read_text(errors='replace'))
             for name in sorted(actions ^ set(listed)):
                 errors.append(f'{p}: {"missing" if name in actions else "unknown"} action {name}')
             for name in sorted(set(listed)):
                 if listed.count(name) > 1:
                     errors.append(f'{p}: duplicate action {name}')
+
+    stories = [p for p in sorted(Path('scripts/ui-tests').glob('[!.]*')) if p.suffix in ('.py', '.txt')]
+    for d in (en, zh):
+        p = d / 'development/ui-tests.md'
+        if p.is_file():
+            rows = {row[1]: n for n, line in enumerate(p.read_text(errors='replace').splitlines(), 1)
+                    if (row := re.match(r'\|\s*`([^`]+)`\s*\|', line))}
+            for story in stories:
+                if story.stem not in rows:
+                    errors.append(f'{p}:{max(rows.values(), default=1)}: no row for {story}')
     return errors
 
 
@@ -187,9 +202,13 @@ def self_test():
         code = put('crates/actions/src/actions/edit.rs', 'action::<Edit>("edit",')
         for lang in ('zh', 'en'):
             put(f'docs/{lang}/agents/action-list.md', '`edit` `export`')
+            put(f'docs/{lang}/development/ui-tests.md', '| Story |\n| --- |\n| `mix` |')
+        for name in ('mix.py', 'run.sh'):
+            put(f'scripts/ui-tests/{name}')
         zh = Path('docs/zh')
         en = Path('docs/en')
-        put(zh / 'a.md', '# 歌！\n\n# 歌！\n[歌](#歌-1)')
+        put(zh / 'a.md', '# 歌！\n\n# 歌！\n[歌](#歌-1) [规则](../../AGENTS.md#rules)')
+        rules = put('AGENTS.md', '# Rules')
         page = put(en / 'a.md', '# Song!\n\n# Song!\n[s](#song-1) `歌`\n[中文](../zh/a.md)')
         for d in (zh, en):
             put(d / 'b.md', '~~~rust\n**\n~~~\n\n**one\ntwo** `**`\n\n| Name |\n| --- |\n| one |')
@@ -206,6 +225,8 @@ def self_test():
             (page, '![image](a.md)', 'images'), (page, '[bad](bad.md)', 'missing docs'),
             (page, '[bad](#song-2)', '#song-2'), (page, '[bad](../zh/a.md)', 'wrong language'),
             (zh / 'a.md', '[坏](#歌-2)', '#歌-2'),
+            (rules, '[bad](bad.md)', 'missing bad.md'), (rules, '[bad](README.zh-CN.md)', 'wrong language'),
+            (page, 'cut\ufffd', 'a.md:6: broken character'), (page, 'cut\udce6', 'a.md:6: broken character'),
             (page, '歌', 'Chinese'), (code, 'action::<Add>("new",', 'missing action'),
             (en / 'agents/action-list.md', '`other`', 'unknown action'),
             (zh / 'agents/action-list.md', '`edit`', 'duplicate action'),
@@ -215,10 +236,18 @@ def self_test():
             if change is None:
                 path.unlink()
             else:
-                path.write_text(old + '\n' + change)
+                # The second broken character above is a single byte that is no UTF-8.
+                path.write_text(old + '\n' + change, errors='surrogateescape')
             if not any(expected in e for e in check()):
                 sys.exit(f'Self-test missed {expected} in {path}')
             path.write_text(old)
+        for story in ('new.py', 'new.txt'):
+            path = put(f'scripts/ui-tests/{story}')
+            for d in (en, zh):
+                guide = d / 'development/ui-tests.md'
+                if f'{guide}:3: no row for {path}' not in check():
+                    sys.exit(f'Self-test missed {path} in {guide}')
+            path.unlink()
         os.chdir(here)
     print('Documentation self-test passed')
 

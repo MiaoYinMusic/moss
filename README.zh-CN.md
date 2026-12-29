@@ -289,7 +289,7 @@ Moss 用 Rust 编写，界面用 GPUI。每个插件实例都在独立的进程�
 
 ## 开发
 
-[代码导览](crates/README.zh-CN.md)介绍各个 crate 的用途和阅读入口。
+动手修改之前，先读 [AGENTS.md](AGENTS.md)（英文，写给智能体，也适用于每个人）和[从想法到 main](docs/zh/development/how-we-work.md)。[代码导览](crates/README.zh-CN.md)介绍各个 crate 的用途和阅读入口。
 
 如果用 Homebrew 装了 rustup，先运行 `export PATH="$(brew --prefix rustup)/bin:$PATH"`。一条命令跑完所有能自动跑的检查：代码格式、文档、clippy、全部 crate 的测试，以及用脚本操作一到两个隐藏、静音的 Moss 的故事。
 
@@ -307,7 +307,7 @@ cargo test --workspace --exclude moss-plugin-host --features moss/drive
 MOSS_TEST_HIDDEN_EDITOR=1 cargo test -p moss-plugin-host
 ```
 
-手动跑测试前先退出 Moss。其中一个测试会弹奏虚拟 MIDI 键盘，开着的 Moss 会收到。`scripts/test-all.sh` 发现 Moss 开着时会跳过它。
+其中一个测试会弹奏虚拟 MIDI 键盘，开着的 Moss 会收到。手动跑测试前先退出 Moss，或者加上 `-- --skip virtual_keyboard`。`scripts/test-all.sh` 发现 Moss 开着时会跳过它。
 
 [插件进程测试](crates/plugin-host/tests/plugin_process.rs)会打开测试插件的编辑器。测试本身也会设置 `MOSS_TEST_HIDDEN_EDITOR=1`，让窗口保持隐藏。
 
