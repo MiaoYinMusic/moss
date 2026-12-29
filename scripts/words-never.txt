@@ -319,7 +319,7 @@ crates/project-session/src/sounds/audio_cache.rs "A region"
 crates/project-session/src/sounds/availability.rs "Untitled"
 crates/project-session/src/sounds/export/bounce_in_place.rs "Untitled"
 crates/project-session/src/sounds/export/bounce_plan.rs "Untitled"
-crates/project-session/src/sounds/export/mod.rs "Untitled"
+crates/project-session/src/sounds/export/names.rs "Untitled"
 crates/project-session/src/take_audition.rs "Take"
 
 # What only Moss reads again: threads, files and an address.

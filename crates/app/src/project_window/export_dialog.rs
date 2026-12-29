@@ -1,23 +1,31 @@
 //! File > Export and Bounce in Place share their rendering controls.
 
 use gpui::{
-    Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
-    MouseButton, Subscription, Window, div, prelude::*, px,
+    App, Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
+    MouseButton, Subscription, Window, div, prelude::*, px, uniform_list,
 };
 use moss_project_model::{ClipId, TrackId};
 use moss_project_session::{
     BounceRange, BounceSource, Destination, ExportOptions, FilesPerBounce, Format, InPlaceOptions,
-    Normalize, RenderOptions, SourceAction,
+    NameTemplate, Normalize, RenderOptions, SessionError, SourceAction,
 };
 use moss_ui_kit::words::{self, Text};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
 
 use super::ProjectWindow;
-use crate::project_window::workspace::Workspace;
+use crate::project_window::workspace::{ProjectChanged, Workspace};
 use crate::widgets::Floating;
 use crate::widgets::text_field::{TextField, TextFieldEvent};
 use crate::{commands, file_dialogs, widgets, widgets::theme};
+
+/// The first template, and what its two buttons add.
+const NAME: &str = "{name}";
+const NUMBER: &str = "{number}";
+const NAME_HEIGHT: f32 = 18.0;
+/// How wide the labels are, with the space behind them.
+const LABELS: f32 = 120.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
@@ -49,6 +57,10 @@ impl Action {
 
     fn in_place(self) -> bool {
         matches!(self, Self::PlaceTrack | Self::PlaceRegions)
+    }
+    /// Files outside the project, with names from a template.
+    fn exports(self) -> bool {
+        matches!(self, Self::Track | Self::All | Self::Regions)
     }
     fn regions(self) -> bool {
         matches!(self, Self::Regions | Self::PlaceRegions | Self::Normalize)
@@ -165,8 +177,13 @@ struct Dialog {
     action: Action,
     tracks: Vec<TrackId>,
     regions: Vec<ClipId>,
+    /// Of the new regions, or the template for the names of files, or the level of Normalize.
     name: Entity<TextField>,
     proposed: String,
+    /// What the files will be called, or why there can be none.
+    names: Result<Vec<String>, String>,
+    /// Chosen, but some names were taken there. The next click writes the ones that are shown.
+    folder: Option<PathBuf>,
     choices: Choices,
     process: usize,
     method: usize,
@@ -175,7 +192,7 @@ struct Dialog {
     /// Not among the choices, as only those are remembered for Bounce in Place.
     tempo: bool,
     problem: Option<String>,
-    _subscription: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 impl EventEmitter<DismissEvent> for Dialog {}
@@ -223,10 +240,10 @@ impl Dialog {
                 ..Default::default()
             }
         };
-        let value = if action == Action::Normalize {
-            "-1".to_owned()
-        } else {
-            proposed.clone()
+        let value = match action {
+            Action::Normalize => "-1".to_owned(),
+            _ if action.exports() => NAME.to_owned(),
+            _ => proposed.clone(),
         };
         let name = cx.new(|cx| TextField::with_value(value, cx));
         let focus = cx.focus_handle();
@@ -235,12 +252,18 @@ impl Dialog {
         } else {
             focus.focus(window, cx);
         }
-        let subscription = cx.subscribe(&name, |this, _, event, cx| match event {
+        let typed = cx.subscribe(&name, |this, _, event, cx| match event {
             TextFieldEvent::Cancelled => cx.emit(DismissEvent),
             TextFieldEvent::Confirmed => this.submit(cx),
-            TextFieldEvent::Changed => {}
+            TextFieldEvent::Changed => this.name_again(cx),
         });
-        Self {
+        // Others can rename a track while this is open.
+        let changed = cx.subscribe(&document, |this, _, _: &ProjectChanged, cx| {
+            if this.action.exports() && this.names_in(this.folder.as_deref(), cx) != this.names {
+                this.name_again(cx);
+            }
+        });
+        let mut dialog = Self {
             document,
             focus,
             action,
@@ -255,8 +278,64 @@ impl Dialog {
             float: false,
             tempo: false,
             problem: None,
-            _subscription: subscription,
+            names: Ok(Vec::new()),
+            folder: None,
+            _subscriptions: [typed, changed],
+        };
+        dialog.name_again(cx);
+        dialog
+    }
+
+    fn range(&self) -> BounceRange {
+        match self.cycle {
+            true => BounceRange::Cycle,
+            false => BounceRange::Song,
         }
+    }
+
+    fn format(&self) -> Format {
+        match self.float {
+            true => Format::Float32,
+            false => Format::Pcm24,
+        }
+    }
+
+    fn template(&self, cx: &App) -> Result<NameTemplate, SessionError> {
+        self.name.read(cx).text().parse()
+    }
+
+    fn names_in(&self, folder: Option<&Path>, cx: &App) -> Result<Vec<String>, String> {
+        let session = self.document.read(cx).session();
+        let names = || {
+            let (source, template) = (self.source(session.project())?, self.template(cx)?);
+            session.export_names(
+                &source,
+                self.range(),
+                folder,
+                &template,
+                self.format().into(),
+            )
+        };
+        names().map_err(|error: SessionError| words::say(&error.to_string()))
+    }
+
+    /// For something else than what is shown, the folder has to be chosen again.
+    fn name_again(&mut self, cx: &mut Context<Self>) {
+        if self.action.exports() {
+            self.folder = None;
+            self.problem = None;
+            self.names = self.names_in(None, cx);
+            cx.notify();
+        }
+    }
+
+    /// Puts a part at the end of the template.
+    fn add_part(&mut self, part: &str, cx: &mut Context<Self>) {
+        self.name.update(cx, |field, cx| {
+            let text = field.text().trim_end();
+            let space = if text.is_empty() { "" } else { " " };
+            field.set_value(format!("{text}{space}{part}"), false, cx);
+        });
     }
 
     fn complain(&mut self, problem: &str, cx: &mut Context<Self>) {
@@ -295,6 +374,13 @@ impl Dialog {
         if self.action.in_place() {
             return self.start(None, cx);
         }
+        if let Err(problem) = &self.names {
+            self.problem = Some(problem.clone());
+            return cx.notify();
+        }
+        if let Some(folder) = self.folder.clone() {
+            return self.start(Some(&folder), cx);
+        }
         let folder = file_dialogs::open(file_dialogs::Wanted::Folder, cx);
         cx.spawn(async move |this, cx| {
             let result = folder.await;
@@ -311,10 +397,7 @@ impl Dialog {
     }
 
     // Sharing continues while the folder panel is open.
-    fn source(
-        &self,
-        project: &moss_project_model::Project,
-    ) -> Result<BounceSource, moss_project_session::SessionError> {
+    fn source(&self, project: &moss_project_model::Project) -> Result<BounceSource, SessionError> {
         if self.action.regions() {
             let ids: Vec<_> = self
                 .regions
@@ -342,7 +425,7 @@ impl Dialog {
                 return Ok(BounceSource::Tracks(tracks));
             }
         }
-        Err(moss_project_session::SessionError::Say(
+        Err(SessionError::Say(
             n!("The selected tracks or regions are gone. Choose others.")
                 .0
                 .into(),
@@ -352,7 +435,8 @@ impl Dialog {
     fn start(&mut self, folder: Option<&Path>, cx: &mut Context<Self>) {
         let c = self.choices;
         let name = self.name.read(cx).text().trim().to_owned();
-        let result = self.document.update(cx, |w, cx| {
+        let template = self.template(cx);
+        let result: Result<_, SessionError> = self.document.update(cx, |w, cx| {
             w.with_session(cx, |session| {
                 let source = self.source(session.project())?;
                 let render = RenderOptions {
@@ -367,21 +451,18 @@ impl Dialog {
                 };
                 if let Some(folder) = folder {
                     let export = ExportOptions {
-                        range: match self.cycle {
-                            true => BounceRange::Cycle,
-                            false => BounceRange::Song,
-                        },
-                        format: match self.float {
-                            true => Format::Float32.into(),
-                            false => Format::Pcm24.into(),
-                        },
+                        range: self.range(),
+                        format: self.format().into(),
                         include_tempo: self.tempo,
                         render,
                     };
-                    match source {
-                        BounceSource::Regions(ids) => session.export_regions(&ids, folder, export),
-                        BounceSource::Tracks(ids) => session.export_tracks(&ids, folder, export),
+                    let (template, place, format) = (template?, Some(folder), export.format);
+                    let names =
+                        session.export_names(&source, export.range, place, &template, format)?;
+                    if self.names.as_ref() != Ok(&names) {
+                        return Ok(Some(names));
                     }
+                    session.export_named(source, folder, export, &template)?;
                 } else {
                     let is_chosen = name != self.proposed || c.files == 0;
                     let place = InPlaceOptions {
@@ -403,12 +484,20 @@ impl Dialog {
                         tail_in_region: c.extend,
                         render,
                     };
-                    session.bounce_in_place(source, place)
+                    session.bounce_in_place(source, place)?;
                 }
+                Ok(None)
             })
         });
         match result {
-            Ok(_) => {
+            Ok(Some(names)) => {
+                self.names = Ok(names);
+                self.folder = folder.map(Path::to_owned);
+                self.problem =
+                    Some(t!("Some names were taken. Click Export to write these.").into());
+                cx.notify();
+            }
+            Ok(None) => {
                 if self.action.in_place() {
                     let path = self.document.read(cx).session().bounce_settings_path();
                     if let Err(error) = c.save(&path) {
@@ -422,7 +511,11 @@ impl Dialog {
                 }
                 cx.emit(DismissEvent);
             }
-            Err(error) => self.complain(&error.to_string(), cx),
+            Err(error) => {
+                // The folder can be the reason, so the next click has to offer another one.
+                self.name_again(cx);
+                self.complain(&error.to_string(), cx);
+            }
         }
     }
 
@@ -458,6 +551,62 @@ impl Dialog {
             label.look_up(),
             div().flex().flex_wrap().gap_1().children(buttons),
         )
+    }
+
+    fn name_parts(&self, cx: &Context<Self>) -> Div {
+        let parts = [
+            ("audio-name-number", t!("Track Number"), NUMBER),
+            ("audio-name-name", t!("Name"), NAME),
+        ];
+        let parts = parts.map(|(id, label, part)| {
+            widgets::button(id, label)
+                .on_click(cx.listener(move |this, _, _, cx| this.add_part(part, cx)))
+        });
+        div().ml(px(LABELS)).flex().gap_1().children(parts)
+    }
+
+    /// What will be written, or why nothing can be.
+    fn file_names(&self, cx: &Context<Self>) -> Div {
+        let place = div().ml(px(LABELS)).text_xs();
+        let count = match &self.names {
+            Ok(names) => names.len(),
+            Err(problem) => return place.text_color(theme::alarm()).child(problem.clone()),
+        };
+        let list = uniform_list(
+            "audio-names",
+            count,
+            cx.processor(|this, range: Range<usize>, _, _| {
+                let names = this.names.as_deref().unwrap_or_default();
+                let names = names.get(range).unwrap_or_default();
+                let name = |name: &String| {
+                    let line = div().h(px(NAME_HEIGHT)).truncate();
+                    line.child(name.clone())
+                };
+                names.iter().map(name).collect::<Vec<_>>()
+            }),
+        );
+        // Five lines, or down to two in a low window.
+        let high = |lines: usize| px(NAME_HEIGHT * count.min(lines) as f32);
+        let total = if count > 1 { NAME_HEIGHT } else { 0.0 };
+        place
+            .flex()
+            .flex_col()
+            .min_h(high(2) + px(total))
+            .child(
+                list.debug_selector(|| "audio-names".into())
+                    .h(high(5))
+                    .min_h(high(2)),
+            )
+            .when(count > 1, |it| {
+                let count = t!(count, "{n} file" | "{n} files");
+                it.child(
+                    div()
+                        .flex_none()
+                        .h(px(total))
+                        .text_color(theme::text_dim())
+                        .child(count),
+                )
+            })
     }
 
     fn check(
@@ -503,6 +652,8 @@ impl Render for Dialog {
         let mut panel = div()
             .debug_selector(|| title.clone())
             .w(px(if normalize { 568. } else { 480. }))
+            // In a low window the names of the files give way.
+            .max_h_full()
             .p_4()
             .flex()
             .flex_col()
@@ -584,6 +735,9 @@ impl Render for Dialog {
                 });
         } else {
             panel = panel
+                .child(row(t!("Name"), self.name.clone()))
+                .child(self.name_parts(cx))
+                .child(self.file_names(cx))
                 .child(self.choices(
                     n!("Range"),
                     if cycle {
@@ -592,7 +746,10 @@ impl Render for Dialog {
                         &[n!("Song")]
                     },
                     self.cycle as usize,
-                    |d, i, _| d.cycle = i == 1,
+                    |d, i, cx| {
+                        d.cycle = i == 1;
+                        d.name_again(cx);
+                    },
                     cx,
                 ))
                 .child(self.choices(
@@ -611,7 +768,7 @@ impl Render for Dialog {
                             .flex()
                             .flex_col()
                             .gap_2()
-                            .ml(px(120.))
+                            .ml(px(LABELS))
                             .child(self.check(
                                 "audio-bypass",
                                 t!("Bypass Effect Plug-ins"),
@@ -660,7 +817,8 @@ impl Render for Dialog {
                         |d, i, _| d.choices.normalize = i,
                         cx,
                     ))
-                    .when(!place, |p| {
+                    // A problem takes its place, as a low window has no room for both.
+                    .when(!place && self.problem.is_none(), |p| {
                         p.child(
                             div()
                                 .text_xs()
@@ -702,6 +860,8 @@ impl Render for Dialog {
                                 t!("Normalize")
                             } else if place {
                                 t!("Bounce")
+                            } else if self.folder.is_some() {
+                                t!("Export")
                             } else {
                                 t!("Export…")
                             },
@@ -884,5 +1044,244 @@ fn the_export_window_orders_a_tempo(cx: &mut gpui::TestAppContext) {
         let bytes = std::fs::read(file.path()).unwrap();
         // Behind the 12 bytes of the file and the 24 of its format.
         assert_eq!(&bytes[36..40] == b"acid", is_asked);
+    }
+}
+
+#[cfg(test)]
+mod names {
+    use super::*;
+    use crate::presenters::support;
+    use gpui::{Modifiers, TestAppContext, VisualTestContext, size};
+
+    /// The first three tracks of the example, two of them with the same name.
+    struct Stage<'a> {
+        folder: PathBuf,
+        document: Entity<Workspace>,
+        dialog: Entity<Dialog>,
+        cx: &'a mut VisualTestContext,
+        _parts: support::Rig,
+    }
+
+    impl<'a> Stage<'a> {
+        fn new(cx: &'a mut TestAppContext) -> Self {
+            let parts = support::Rig::without_project("names");
+            let mut e = moss_project_model::demo::editor(3, 7);
+            let project = e.project();
+            let tracks: Vec<_> = project.strips_in_order().iter().map(|t| t.id).collect();
+            let full = |id: &&TrackId| project.clips_on(**id).next().is_some();
+            let full: Vec<_> = tracks.iter().filter(full).copied().collect();
+            for &track in &full[..2] {
+                e.rename_track(track, "Voice").unwrap();
+            }
+            let session = moss_project_session::Session::with_editor(e, parts.setup()).unwrap();
+            let document = cx.new(|_| Workspace::new(session));
+            let (dialog, cx) = cx.add_window_view(|window, cx| {
+                Dialog::new(document.clone(), Action::All, window, cx)
+            });
+            let folder = parts.folder().join("Stems");
+            std::fs::create_dir(&folder).unwrap();
+            Self {
+                folder,
+                document,
+                dialog,
+                cx,
+                _parts: parts,
+            }
+        }
+
+        fn click(&mut self, id: &'static str) {
+            let button = self
+                .cx
+                .debug_bounds(id)
+                .unwrap_or_else(|| panic!("no {id}"));
+            self.cx
+                .simulate_click(button.center(), Modifiers::default());
+            self.cx.run_until_parked();
+        }
+
+        fn shown(&mut self) -> Vec<String> {
+            let names = self.cx.read(|cx| self.dialog.read(cx).names.clone());
+            names.unwrap()
+        }
+
+        fn problem(&mut self) -> String {
+            let problem = self.cx.read(|cx| self.dialog.read(cx).problem.clone());
+            problem.unwrap_or_default()
+        }
+
+        fn start(&mut self, folder: &Path) {
+            let start =
+                |dialog: &mut Dialog, cx: &mut Context<Dialog>| dialog.start(Some(folder), cx);
+            self.dialog.update(self.cx, start);
+            self.cx.run_until_parked();
+        }
+
+        fn jobs(&mut self) -> usize {
+            let document = &self.document;
+            (self.cx).read(|cx| document.read(cx).session().bounce_jobs().count())
+        }
+
+        /// The files that are there in the end.
+        fn written(&mut self) -> Vec<String> {
+            assert_eq!(self.jobs(), 1);
+            for () in support::attempts() {
+                self.document.update(self.cx, |w, cx| {
+                    w.with_session(cx, |session| drop(session.tick()))
+                });
+                if self.jobs() == 0 {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            let files = std::fs::read_dir(&self.folder).unwrap();
+            let name = |file: std::io::Result<std::fs::DirEntry>| file.unwrap().file_name();
+            let mut names: Vec<_> = files.map(|f| name(f).into_string().unwrap()).collect();
+            names.sort();
+            names
+        }
+    }
+
+    #[gpui::test]
+    fn the_window_shows_the_names_that_it_writes(cx: &mut TestAppContext) {
+        let mut stage = Stage::new(cx);
+        assert_eq!(stage.shown()[..2], ["Voice.wav", "Voice 2.wav"]);
+        let field = stage.cx.read(|cx| stage.dialog.read(cx).name.clone());
+        field.update(stage.cx, |field, cx| {
+            field.set_value("Night Drive".into(), true, cx)
+        });
+        stage.click("audio-name-number");
+        stage.click("audio-name-name");
+        let mut shown = stage.shown();
+        assert!(shown[0].starts_with("Night Drive 0"), "{shown:?}");
+        assert!(shown[0].ends_with(" Voice.wav"), "{shown:?}");
+        assert!(stage.cx.debug_bounds("audio-names").is_some());
+        let folder = stage.folder.clone();
+        stage.start(&folder);
+        shown.sort();
+        assert_eq!(stage.written(), shown);
+    }
+
+    #[gpui::test]
+    fn a_wrong_template_opens_no_panel(cx: &mut TestAppContext) {
+        let mut stage = Stage::new(cx);
+        let field = stage.cx.read(|cx| stage.dialog.read(cx).name.clone());
+        for wrong in ["{date}", ""] {
+            field.update(stage.cx, |field, cx| {
+                field.set_value(wrong.into(), true, cx)
+            });
+            stage.click("audio-ok");
+            assert!(stage.problem().contains("your own text"));
+            assert!(!stage.cx.did_prompt_for_new_path());
+            assert_eq!(stage.jobs(), 0);
+        }
+    }
+
+    #[gpui::test]
+    fn a_taken_name_is_shown_before_anything_is_written(cx: &mut TestAppContext) {
+        let mut stage = Stage::new(cx);
+        let folder = stage.folder.clone();
+        std::fs::write(folder.join("Voice.wav"), "old").unwrap();
+        stage.start(&folder);
+        assert_eq!(stage.jobs(), 0);
+        assert!(stage.problem().contains("were taken"));
+        assert_eq!(stage.shown()[..2], ["Voice 2.wav", "Voice 3.wav"]);
+        // Somebody renames a track, so the folder has to be chosen again.
+        let track = stage.cx.read(|cx| {
+            let project = stage.document.read(cx).project();
+            let strips = project.strips_in_order();
+            strips.iter().find(|t| t.name == "Voice").unwrap().id
+        });
+        stage.document.update(stage.cx, |w, cx| {
+            w.edit(cx, |e| e.rename_track(track, "Choir")).unwrap()
+        });
+        stage.cx.run_until_parked();
+        assert_eq!(stage.shown()[..2], ["Choir.wav", "Voice.wav"]);
+        assert_eq!(stage.problem(), "");
+        assert!(stage.cx.read(|cx| stage.dialog.read(cx).folder.is_none()));
+        stage.start(&folder);
+        assert_eq!(stage.jobs(), 0);
+        let mut shown = stage.shown();
+        assert_eq!(shown[..2], ["Choir.wav", "Voice 2.wav"]);
+        // Now a click writes exactly these, without asking for the folder.
+        stage.click("audio-ok");
+        shown.push("Voice.wav".into());
+        shown.sort();
+        assert_eq!(stage.written(), shown);
+        assert_eq!(std::fs::read(folder.join("Voice.wav")).unwrap(), b"old");
+    }
+
+    #[gpui::test]
+    fn a_folder_that_is_gone_can_be_chosen_again(cx: &mut TestAppContext) {
+        let mut stage = Stage::new(cx);
+        let folder = stage.folder.clone();
+        std::fs::write(folder.join("Voice.wav"), "old").unwrap();
+        stage.start(&folder);
+        std::fs::remove_dir_all(&folder).unwrap();
+        stage.click("audio-ok");
+        assert!(stage.problem().contains("existing folder"));
+        assert!(stage.cx.read(|cx| stage.dialog.read(cx).folder.is_none()));
+        assert_eq!(stage.jobs(), 0);
+    }
+
+    /// The list of names gives way, and the buttons stay.
+    #[gpui::test]
+    fn the_export_window_fits_into_the_lowest_window(cx: &mut TestAppContext) {
+        let mut stage = Stage::new(cx);
+        let folder = stage.folder.clone();
+        std::fs::write(folder.join("Voice.wav"), "old").unwrap();
+        // The lowest window that a Mac allows. On Linux the menus need some more.
+        let lowest = 480.0 + crate::project_window::layout::TITLE_ROW_HEIGHT;
+        for (height, lines) in [(lowest, 2.0), (900.0, 3.0)] {
+            stage.cx.simulate_resize(size(px(1120.0), px(height)));
+            for has_problem in [false, true] {
+                if has_problem {
+                    stage.start(&folder);
+                    assert!(stage.problem().contains("were taken"));
+                } else {
+                    stage.dialog.update(stage.cx, |d, cx| d.name_again(cx));
+                }
+                stage.cx.run_until_parked();
+                let ok = stage.cx.debug_bounds("audio-ok").unwrap();
+                assert!(ok.bottom() <= px(height), "{ok:?} in {height}");
+                let title = stage.cx.debug_bounds("Export All Tracks as Audio Files");
+                assert!(title.unwrap().top() >= px(0.0));
+                let names = stage.cx.debug_bounds("audio-names").unwrap();
+                assert!(names.size.height >= px(NAME_HEIGHT * lines), "{names:?}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    #[ignore = "a measurement"]
+    fn names_of_300_regions(cx: &mut TestAppContext) {
+        let stage = Stage::new(cx);
+        let ids = stage.document.update(stage.cx, |w, cx| {
+            let track = w.project().clips().next().unwrap().track;
+            let add = |e: &mut moss_project_model::Editor| {
+                let end = e.project().end();
+                (0..300).try_for_each(|i| {
+                    let at = end + 1_000 * i;
+                    e.add_midi_clip(track, at, 1_000, "夜").map(drop)
+                })
+            };
+            w.edit(cx, add).unwrap();
+            w.project()
+                .clips_on(track)
+                .map(|c| c.id)
+                .collect::<Vec<_>>()
+        });
+        stage.cx.read(|cx| {
+            let session = stage.document.read(cx).session();
+            let source = BounceSource::Regions(ids);
+            let start = std::time::Instant::now();
+            let names = session.export_names(
+                &source,
+                BounceRange::Song,
+                Some(stage.folder.as_path()),
+                &NameTemplate::default(),
+                Format::Pcm24.into(),
+            );
+            eprintln!("{} names: {:?}", names.unwrap().len(), start.elapsed());
+        });
     }
 }

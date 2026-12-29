@@ -5505,6 +5505,9 @@ msgstr "文件夹中留有一部分文件。"
 msgid "Some files weren’t shared"
 msgstr "有些文件没有共享"
 
+msgid "Some names were taken. Click Export to write these."
+msgstr "有些名称已被占用。点按“导出”写入这些文件。"
+
 msgid "Some plug-ins are waiting for a licence window."
 msgstr "有些插件正在等待授权窗口。"
 
@@ -6691,6 +6694,9 @@ msgstr "轨道"
 msgid "Track Color…"
 msgstr "轨道颜色…"
 
+msgid "Track Number"
+msgstr "轨道编号"
+
 msgid "Tracks choose their own in the channel strip."
 msgstr "每个轨道可以在通道条中选取自己的输入。"
 
@@ -6944,6 +6950,9 @@ msgstr "文件扩展名请使用 1–32 个字母或数字，不含点。"
 
 msgid "Use a real Plug-ins folder."
 msgstr "“Plug-ins”必须是一个真正的文件夹。"
+
+msgid "Use only Track Number, Name and your own text."
+msgstr "只能使用“轨道编号”、“名称”和您自己的文字。"
 
 msgid "Use your computer keyboard ({key})."
 msgstr "请使用电脑键盘（{key}）。"
@@ -8879,6 +8888,10 @@ msgstr[0] "{n} 项更改等待发送"
 
 msgid "{n} channels"
 msgstr "{n} 个通道"
+
+msgid "{n} file"
+msgid_plural "{n} files"
+msgstr[0] "{n} 个文件"
 
 msgid "{n} file left to check or upload"
 msgid_plural "{n} files left to check or upload"
