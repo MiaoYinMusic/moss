@@ -1452,9 +1452,8 @@ impl Sharing {
     /// Whether somebody else plays in the room. `None` until the server has said who is there and
     /// what time it is: by a wrong clock, an old command can look new.
     fn others_play(&self, core: &Core) -> Option<bool> {
-        self.client.as_ref()?.clock_correction()?;
-        let play = || self.people.somebody_follows(core.editor.alternative());
-        self.people.is_known().then(play)
+        let is_known = self.people.is_known() && self.client.as_ref()?.knows_time();
+        is_known.then(|| self.people.somebody_follows(core.editor.alternative()))
     }
 
     pub fn follow_state(&self, core: &Core) -> FollowState {
