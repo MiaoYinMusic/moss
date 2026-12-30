@@ -1469,7 +1469,7 @@ impl Act for Reset {
 mod tests {
     use super::*;
     use moss_project_model::{
-        Clock, Person, PersonId, TICKS_PER_QUARTER as BEAT, demo::SplitMix64,
+        CLIP_VISITS, Clock, Person, PersonId, TICKS_PER_QUARTER as BEAT, demo::SplitMix64,
     };
 
     #[test]
@@ -1517,7 +1517,9 @@ mod tests {
                     }
                 }
             }
+            CLIP_VISITS.set(0);
             assert_eq!(occupied(project, targets).unwrap(), skip, "{targets:?}");
+            assert_eq!(CLIP_VISITS.get(), 0, "no way through all regions");
         };
         // The next region starts at the far edge, and the loop counts as one pass.
         check(&[ClipTarget {

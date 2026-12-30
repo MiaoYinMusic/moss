@@ -127,6 +127,74 @@ fn a_drag_of_everything_looks_at_each_region_a_few_times(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn a_frame_of_a_drag_paints_only_the_regions_in_view(cx: &mut TestAppContext) {
+    use crate::timeline::regions::PAINTED;
+
+    let mut r = Rig::new(cx);
+    r.timeline.update(r.cx, |t, cx| {
+        let extent = t.extent(cx);
+        t.viewport.fit_time(0..4 * BAR, extent);
+        cx.notify();
+    });
+    r.frames();
+    r.press("cmd-a", false);
+    let start = region(&mut r, DRUMS).start;
+    let from = r.at(start + BEAT, 1);
+    let to = from + point(px(40.), px(0.));
+    r.drag_moves(from, to, NONE);
+    let (count, seen) = r.timeline(|t| {
+        let width = f32::from(t.areas.lanes.size.width);
+        let x = |tick| t.viewport.x_of(tick as f64);
+        let is_seen = |c: &&Clip| x(c.start) < width && x(c.repeats_until) > 0.;
+        (t.preview.len(), t.preview.iter().filter(is_seen).count())
+    });
+    PAINTED.set(0);
+    r.cx.update(|window, cx| window.draw(cx).clear(cx));
+    let painted = PAINTED.get();
+    assert!(2 * seen < count, "{seen} of {count} regions in view");
+    assert!(
+        (1..=seen).contains(&painted),
+        "{painted} painted, {seen} seen"
+    );
+    let_go(&mut r, to, NONE);
+}
+
+#[gpui::test]
+fn the_loop_edge_of_many_regions_finds_the_next_ones_by_time(cx: &mut TestAppContext) {
+    use moss_project_model::CLIP_VISITS;
+
+    let mut r = Rig::new(cx);
+    let track = r.clip(DRUMS).0;
+    r.edit(|e| {
+        let copy = |n: Ticks| ClipTarget {
+            clip: DRUMS,
+            track,
+            start: (100 + 8 * n) * BAR,
+        };
+        let copies: Vec<_> = (0..200).map(copy).collect();
+        e.copy_clips(&copies, true).unwrap();
+    });
+    let end = region(&mut r, DRUMS).end();
+    let before = regions(&mut r);
+    let count = before.len();
+    r.press("cmd-a", false);
+    assert_eq!(r.selected().len(), count);
+    let from = r.at(end - 32 * T, 1) + LOOP;
+    let to = r.at(end + BAR - 32 * T, 1) + LOOP;
+    r.drag_moves(from, to, NONE);
+    CLIP_VISITS.set(0);
+    move_to(&mut r, to + point(px(1.), px(0.)), NONE);
+    let looks = CLIP_VISITS.get();
+    assert_eq!(r.timeline(|t| t.preview.len()), count);
+    assert!(looks < 10 * count, "{looks} looks for {count} regions");
+    let_go(&mut r, to, NONE);
+    let after = regions(&mut r);
+    assert!(before.iter().zip(&after).all(|(a, b)| a.start == b.start));
+    let next = r.project(|p| p.next_start(p.clip(DRUMS).unwrap()).unwrap());
+    assert_eq!(region(&mut r, DRUMS).looped, Loop::Until(next));
+}
+
+#[gpui::test]
 fn a_region_follows_the_pointer_when_the_view_scrolls(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let (from, near) = (r.at(BEAT, 1), r.at(2 * BEAT, 1));

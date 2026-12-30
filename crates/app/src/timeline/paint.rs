@@ -731,6 +731,8 @@ fn paint_clip(
     p: &mut Painter,
     cx: &App,
 ) {
+    #[cfg(test)]
+    super::regions::PAINTED.set(super::regions::PAINTED.get() + 1);
     let lane = t.lane_bounds(row);
     let project = w.project();
     let Some(track) = project.track(c.track) else {

@@ -54,8 +54,10 @@ impl RegionFade {
 
 #[cfg(test)]
 thread_local! {
-    /// How often somebody has asked for a region that is dragged.
+    /// How many dragged regions have been looked at. Whoever takes the list goes through it.
     pub(crate) static PREVIEW_LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many regions have been painted, without those in closed stacks.
+    pub(crate) static PAINTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many regions of closed stacks have been looked at to paint them.
     pub(crate) static OVERVIEW_LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -107,6 +109,8 @@ impl Deref for Preview {
     type Target = [Clip];
 
     fn deref(&self) -> &[Clip] {
+        #[cfg(test)]
+        PREVIEW_LOOKS.set(PREVIEW_LOOKS.get() + self.clips.len());
         &self.clips
     }
 }
@@ -1561,6 +1565,33 @@ pub fn sample_columns(
         (scale(low), scale(high))
     });
     Some(columns.collect())
+}
+
+#[test]
+fn a_dragged_region_is_looked_up_and_not_searched() {
+    let project = moss_project_model::demo::project(200, 7);
+    let clips: Vec<_> = project.clips().cloned().collect();
+    let mut preview = Preview::new(clips.clone());
+    for clip in &clips {
+        assert_eq!(preview.get(clip.id).unwrap().id, clip.id);
+        let is_there = |c: &&Clip| {
+            c.track == clip.track && c.start <= clip.start && clip.start < c.repeats_until
+        };
+        let mut expected: Vec<_> = clips.iter().filter(is_there).map(|c| c.id).collect();
+        let mut found: Vec<_> = preview.at(clip.track, clip.start).map(|c| c.id).collect();
+        expected.sort_unstable();
+        found.sort_unstable();
+        assert_eq!(found, expected);
+    }
+    // Without what they look it up in, they find nothing.
+    preview.by_track.clear();
+    assert!(
+        clips
+            .iter()
+            .all(|c| preview.at(c.track, c.start).next().is_none())
+    );
+    preview.by_id.clear();
+    assert!(clips.iter().all(|c| preview.get(c.id).is_none()));
 }
 
 #[test]
