@@ -175,6 +175,29 @@ pub fn lines(x: &[f32], part: f64, rate: f64) -> Vec<f64> {
     parts
 }
 
+/// The part of the power that the eight strongest tones have, from 0 to 1. Metal that rings is
+/// not a chord.
+pub fn share_of_tones(x: &[f32], rate: f64) -> f64 {
+    // It comes and goes softly.
+    let way = |i: usize| TAU * (i as f64 + 0.5) / x.len() as f64;
+    let soft = (x.iter().enumerate()).map(|(i, x)| x * (0.5 - 0.5 * (0.5 * way(i)).cos()) as f32);
+    let (power, step) = spectrum(&soft.collect::<Vec<_>>(), rate);
+    let mut parts = vec![0.; (power.len() as f64 * step / 10.) as usize + 1];
+    for (i, power) in power.iter().enumerate() {
+        parts[(i as f64 * step / 10.) as usize] += power;
+    }
+    let all: f64 = parts.iter().sum();
+    let mut tones = 0.;
+    for _ in 0..8 {
+        let most = (0..parts.len()).max_by(|a, b| parts[*a].total_cmp(&parts[*b]));
+        let near = most.unwrap().saturating_sub(1)..(most.unwrap() + 2).min(parts.len());
+        for part in &mut parts[near] {
+            tones += std::mem::take(part);
+        }
+    }
+    tones / all
+}
+
 /// Seconds from the loudest 5 ms until everything later is softer by so many decibels.
 pub fn falls(x: &[f32], by: f64, rate: f64) -> f64 {
     let levels: Vec<_> = x.chunks((rate * 0.005) as usize).map(rms).collect();

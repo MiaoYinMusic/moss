@@ -137,6 +137,19 @@ fn kicks_and_snares_are_dense_enough_for_a_small_speaker() {
     rows.near("Kick", loudness(&kick) - loudness(&small), 0. ..=11.);
 }
 
+#[test]
+fn a_ride_is_metal_and_not_a_chord() {
+    let mut rows = Rows::default();
+    for (name, most) in [("Crash", 0.2), ("Ride", 0.45), ("Ride Bell", 0.75)] {
+        let sound = play(name, &[], 127, 0.6);
+        rows.near(
+            name,
+            share_of_tones(&louder(&sound)[4800..], RATE),
+            0. ..=most,
+        );
+    }
+}
+
 /// Tones under 16 kHz that are not there at four times the rate.
 #[test]
 fn hard_sounds_fold_little_when_they_are_tuned_up() {
