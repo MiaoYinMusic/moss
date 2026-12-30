@@ -30,7 +30,7 @@ pub(in crate::sounds) struct LeadIn {
     /// are rendered, and they are never replaced.
     pub clips: BTreeSet<ClipId>,
     /// The song plays on up to here behind the range, because that changes how the last sounds
-    /// die away. Only for a freeze.
+    /// die away: always for a freeze, else only where an effect holds them.
     pub plays_on_to: Option<Ticks>,
 }
 
@@ -38,6 +38,22 @@ impl Piece {
     /// All that something of the song is needed for.
     fn played(&self) -> Range<Ticks> {
         self.lead.start..self.lead.plays_on_to.unwrap_or(self.range.1)
+    }
+
+    /// The strips whose effects are in the file, with all that steers them.
+    fn sources(&self, p: &Project) -> BTreeSet<TrackId> {
+        if self.tracks.is_empty() {
+            return p.upstream([TrackId::OUTPUT]);
+        }
+        let tracks = self.tracks.iter();
+        p.upstream(tracks.flat_map(|&id| p.controlled_strips(id)))
+    }
+
+    /// Lets the song play on where one of the effects holds a sound behind the end.
+    pub fn play_on_while_held(&mut self, p: &Project) {
+        let sources = self.sources(p).into_iter();
+        let slots = sources.flat_map(|id| p.slots(id)).map(|slot| slot.id);
+        self.lead.plays_on_to = p.held_until(slots, self.range.1);
     }
 
     /// Start early enough for everything that still sounds at the start:
@@ -49,15 +65,7 @@ impl Piece {
         if from == 0 {
             return;
         }
-        let roots = if self.tracks.is_empty() {
-            vec![TrackId::OUTPUT]
-        } else {
-            self.tracks
-                .iter()
-                .flat_map(|&id| p.controlled_strips(id))
-                .collect()
-        };
-        let sources = p.upstream(roots);
+        let sources = self.sources(p);
         let back = |seconds: f64| {
             (from + p.tempo().ticks_for_seconds(from, -seconds).floor() as Ticks).max(0)
         };
@@ -286,7 +294,7 @@ impl Snapshot {
     }
 
     /// Whether nothing else begins behind the range. Then what is in it rings on.
-    fn rings_out(&self, piece: &Piece) -> bool {
+    pub fn rings_out(&self, piece: &Piece) -> bool {
         let end = piece.range.1;
         let ends = |&id: &ClipId| {
             let clip = self.project.clip(id);
