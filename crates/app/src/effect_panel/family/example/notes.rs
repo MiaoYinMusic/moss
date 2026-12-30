@@ -5,6 +5,7 @@ use live::Picture;
 use parts::Frame;
 use parts::look::{GREEN, Ring::Middle, datum, knob_row, lit_card};
 use parts::notes::{Keys, Marks, Touch, range_grips};
+use std::rc::Rc;
 
 const LIMITS: [u16; 2] = [3032, 3033];
 const STRIP: Keys = Keys {
@@ -49,9 +50,9 @@ fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         id: "velocity-keyboard",
         keys: KEYBOARD,
         cursor: None,
-        press: Box::new(move |key, _, _, cx| {
+        play: Rc::new(move |key, hit, cx| {
             let play = |p: &mut Panel, cx: &mut Context<Panel>| {
-                cx.emit(PanelEvent::Play(p.data.slot, key, true));
+                cx.emit(PanelEvent::Play(p.data.slot, key, hit.is_some()));
             };
             view.update(cx, play).ok();
         }),
@@ -128,19 +129,21 @@ mod tests {
     use super::*;
     use crate::effect_panel::family::example::tests::open_example;
     use crate::effect_panel::family::tests::drag;
-    use gpui::{Modifiers, TestAppContext};
+    use gpui::{Modifiers, MouseButton, TestAppContext};
 
     #[gpui::test]
-    fn a_press_on_the_keyboard_gives_the_key(cx: &mut TestAppContext) {
+    fn a_key_sounds_until_the_hand_lets_go_of_it_anywhere(cx: &mut TestAppContext) {
         let (panels, cx) = open_example(cx, Face::Midi(MidiEffect::Velocity), &NOTES);
         let mut events = cx.events(&panels);
         let board = cx.debug_bounds("velocity-keyboard").unwrap();
         let sharp = KEYBOARD.place(board, 61).unwrap();
-        cx.simulate_click(sharp.center(), Modifiers::none());
-        assert!(matches!(
-            events.try_recv(),
-            Ok(PanelEvent::Play(7, 61, true))
-        ));
+        cx.simulate_mouse_down(sharp.center(), MouseButton::Left, Modifiers::none());
+        assert_eq!(events.try_recv().unwrap(), PanelEvent::Play(7, 61, true));
+        let away = board.origin - point(px(0.), px(60.));
+        cx.simulate_mouse_move(away, MouseButton::Left, Modifiers::none());
+        assert!(events.try_recv().is_err());
+        cx.simulate_mouse_up(away, MouseButton::Left, Modifiers::none());
+        assert_eq!(events.try_recv().unwrap(), PanelEvent::Play(7, 61, false));
     }
 
     #[gpui::test]

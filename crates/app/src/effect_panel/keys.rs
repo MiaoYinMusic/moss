@@ -72,10 +72,9 @@ impl Panel {
         if self.is_wave() {
             return self.wave_key(event, w, cx);
         }
-        if self.is_browsing() && self.preset_key(event, w, cx) {
-            return true;
-        }
-        self.family.is_some() && self.parameters.update(cx, |p, cx| p.key(event, w, cx))
+        // A control with the focus comes before the list.
+        (self.family.is_some() && self.parameters.update(cx, |p, cx| p.key(event, w, cx)))
+            || (self.is_browsing() && self.preset_key(event, w, cx))
     }
 
     fn escape(&mut self, cx: &mut Context<Self>) -> bool {

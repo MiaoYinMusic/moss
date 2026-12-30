@@ -835,7 +835,12 @@ impl Panel {
             cx.emit(this.event(edit.clone(), cx));
         })
         .detach();
-        cx.observe(&parameters, |_, _, cx| cx.notify()).detach();
+        cx.observe(&parameters, |p, _, cx| {
+            // Also when a hand takes a grip or lets go of it and turns nothing.
+            p.follow_family(cx);
+            cx.notify();
+        })
+        .detach();
         let monitor = match data.effect {
             Face::Fx(Effect::Gate | Effect::Compressor | Effect::Gain | Effect::Limiter)
                 if family.is_none() =>

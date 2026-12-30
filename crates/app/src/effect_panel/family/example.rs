@@ -317,5 +317,16 @@ mod tests {
         cx.simulate_keystrokes("tab space");
         cx.update(in_panel);
         cx.read(|cx| assert_eq!((host.read(cx).tabs, host.read(cx).spaces), (4, 2)));
+
+        // The keys of the list are not for a control that has the focus ring.
+        while cx.update(|w, cx| params.read(cx).focused(w)) != Some(0) {
+            cx.simulate_keystrokes("tab");
+        }
+        let usual = cx.read(|cx| params.read(cx).value(0));
+        cx.simulate_keystrokes("right enter");
+        cx.read(|cx| {
+            assert_eq!(params.read(cx).value(0), usual + 1.);
+            assert!(params.read(cx).has_menu() && panel.read(cx).is_browsing());
+        });
     }
 }

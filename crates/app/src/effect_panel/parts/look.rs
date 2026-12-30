@@ -193,13 +193,11 @@ pub(in crate::effect_panel) fn name(params: &Parameters, at: Pos, ids: &[u16]) -
 
 /// What a grip says under the pointer.
 fn grip_tip(params: &Parameters, pull: &Pull) -> String {
-    pull.tip().unwrap_or_else(|| {
-        let said = said(params, pull.ids()).into_iter();
-        let said: Vec<_> = said
-            .map(|(name, value)| format!("{name} {value}"))
-            .collect();
-        said.join(" · ")
-    })
+    let said = said(params, pull.ids()).into_iter();
+    let said: Vec<_> = said
+        .map(|(name, value)| format!("{name} {value}"))
+        .collect();
+    said.join(" · ")
 }
 
 /// A grip whose middle is at `at` in the element around it.
@@ -833,7 +831,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_grip_uses_its_given_tip_or_names_and_values(cx: &mut TestAppContext) {
+    fn a_grip_says_its_names_and_values(cx: &mut TestAppContext) {
         let p = cx.new(|cx| Parameters::new(Effect::Reverb.parameters(), None, cx));
         cx.read(|cx| {
             let p = p.read(cx);
@@ -842,8 +840,6 @@ mod tests {
             let second = name_of(p.parameter(1));
             let expected = format!("{first} {} · {second} {}", p.says(2), p.says(1));
             assert_eq!(grip_tip(p, &pull), expected);
-            let custom = t!("Decay");
-            assert_eq!(grip_tip(p, &pull.says(custom.into())), custom);
         });
     }
 

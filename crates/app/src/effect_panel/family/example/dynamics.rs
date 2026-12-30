@@ -122,8 +122,14 @@ fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
                 .flex()
                 .flex_col()
                 .gap(px(4.))
-                .child(double(params, n!("Filter"), &[12, 22], 6.))
-                .child(fields(&[11, 10, 21])),
+                .child(fields(&[12, 11]))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(4.))
+                        .child(fields(&[10]).flex_1())
+                        .child(double(params, n!("Filter"), &[21, 22], 6.).flex_1()),
+                ),
         )
 }
 
@@ -273,6 +279,7 @@ mod tests {
         assert_eq!(stopped, next);
         send(cx, 4.3, false);
         assert_eq!(made(cx), stopped);
+        assert_eq!(cx.update(|w, cx| w.simulate_next_frame(cx)), 0);
     }
 
     #[gpui::test]
@@ -301,11 +308,27 @@ mod tests {
         assert_eq!(looks(cx), (start + px(72.), 36.));
 
         cx.simulate_mouse_up(to, Left, Modifiers::none());
-        let mut before = 36.;
-        for _ in 0..60 {
-            cx.executor()
-                .advance_clock(std::time::Duration::from_millis(16));
+        let later = |cx: &mut gpui::VisualTestContext| {
+            let step = std::time::Duration::from_millis(16);
+            cx.executor().advance_clock(step);
             cx.update(|w, cx| w.simulate_next_frame(cx));
+        };
+        (0..4).for_each(|_| later(cx));
+        let midway = looks(cx);
+        assert!(36. < midway.1 && midway.1 < 60.);
+        let at = cx.debug_bounds("compressor-threshold").unwrap().center();
+        cx.simulate_mouse_down(at, Left, Modifiers::none());
+        (0..4).for_each(|_| later(cx));
+        assert_eq!(
+            looks(cx),
+            midway,
+            "it stays under a hand that does not move"
+        );
+        cx.simulate_mouse_up(at, Left, Modifiers::none());
+
+        let mut before = midway.1;
+        for _ in 0..60 {
+            later(cx);
             let (_, seen) = looks(cx);
             assert!(before <= seen && seen <= 60.);
             before = seen;

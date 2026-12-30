@@ -4,7 +4,7 @@ use super::{Frame, look, placed};
 use crate::effect_panel::drawing::{Shape, circle_contour};
 use crate::effect_panel::pull::Pull;
 use crate::effect_panel::{Pos, Rect};
-use crate::widgets::parameters::Parameters;
+use crate::widgets::{self, parameters::Parameters};
 use gpui::{
     App, Div, Hsla, MouseButton, PathBuilder, Pixels, Window, canvas, div, linear_color_stop,
     linear_gradient, point, prelude::*, px, rgb, size,
@@ -138,30 +138,50 @@ impl Keys {
 }
 
 /// Lies on a keyboard that `Keys::draw` painted below: a light edge on the key under the pointer
-/// and a stronger one on the key that the arrows have reached. A press gives its key, and how far
-/// down it was hit, from 0 to 1.
+/// and a stronger one on the key that the arrows have reached.
 #[derive(IntoElement)]
 pub(in crate::effect_panel) struct Touch {
     pub id: &'static str,
     pub keys: Keys,
     pub cursor: Option<u8>,
-    pub press: Box<Press>,
+    /// Gets the key that is pressed and how far down it was hit, from 0 to 1. Gets it again with
+    /// `None` when the hand lets go, wherever that is.
+    pub play: Rc<Play>,
 }
 
-type Press = dyn Fn(u8, f32, &mut Window, &mut App);
+type Play = dyn Fn(u8, Option<f32>, &mut App);
+
+#[derive(Default)]
+struct Finger {
+    over: Option<u8>,
+    down: Option<u8>,
+}
 
 impl RenderOnce for Touch {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Self { id, keys, .. } = self;
-        let over = w.use_keyed_state(id, cx, |_, _| None);
-        let edges = [(*over.read(cx), 1.), (self.cursor, 2.)];
+        let Self { id, keys, play, .. } = self;
+        let finger = w.use_keyed_state(id, cx, |_, _| Finger::default());
+        let Finger { over, down } = *finger.read(cx);
+        let edges = [(over, 1.), (self.cursor, 2.)];
         let place = Rc::new(Cell::new(Rect::default()));
         let (moved, pressed) = (place.clone(), place.clone());
+        let lit = finger.clone();
         let light = move |to: Option<u8>, cx: &mut App| {
-            if *over.read(cx) != to {
-                over.write(cx, to);
-            }
+            lit.update(cx, |finger, cx| {
+                if finger.over != to {
+                    finger.over = to;
+                    cx.notify();
+                }
+            });
         };
+        let stop = down.map(|key| {
+            let (finger, play) = (finger.clone(), play.clone());
+            widgets::pointer_tracker(move |at, _, cx| {
+                if at.is_none() && finger.update(cx, |finger, _| finger.down.take()).is_some() {
+                    play(key, None, cx);
+                }
+            })
+        });
         let left = light.clone();
         let paint = move |b, (), w: &mut Window, _: &mut App| {
             place.set(b);
@@ -188,13 +208,18 @@ impl RenderOnce for Touch {
                     left(None, cx);
                 }
             })
-            .on_mouse_down(MouseButton::Left, move |e, w, cx| {
+            .on_mouse_down(MouseButton::Left, move |e, _, cx| {
                 if let Some((key, depth)) = keys.at(pressed.get(), e.position) {
                     cx.stop_propagation();
-                    (self.press)(key, depth, w, cx);
+                    finger.update(cx, |finger, cx| {
+                        finger.down = Some(key);
+                        cx.notify();
+                    });
+                    play(key, Some(depth), cx);
                 }
             })
             .child(canvas(|_, _, _| (), paint).size_full())
+            .children(stop)
     }
 }
 
