@@ -264,7 +264,6 @@ impl Editor {
         id: ChangeId,
         gone: &[ChangeId],
         back: Vec<(ObjectId, Field)>,
-        undone: &Undone,
         notices: &mut LeftOut,
     ) {
         let Some(at) = self.history.place(id) else {
@@ -283,7 +282,7 @@ impl Editor {
         things.sort_unstable_by_key(|(from, thing, _)| (*from, thing.object, thing.field));
         let groups = things.chunk_by(|a, b| a.0 == b.0).map(|things| {
             let mut gone = gone.iter().copied().collect();
-            self.leave_out_cancelled(at.max(things[0].0), undone, &mut gone);
+            self.leave_out_cancelled(at.max(things[0].0), &mut gone);
             (things.to_vec(), gone)
         });
         let mut groups: Vec<_> = groups.collect();
@@ -297,17 +296,16 @@ impl Editor {
 
     /// Adds the steps after this one that have moved nothing together with their undo, and
     /// each undo with its redo. That is only so if nothing else has moved sections in between,
-    /// because it was built on them, and if the undo has not taken back an older step, too.
-    fn leave_out_cancelled(&self, after: usize, undone: &Undone, gone: &mut HashSet<ChangeId>) {
+    /// because it was built on them, and if the undo has not taken back an older step, too. What
+    /// an undo has left of a step was changed by another one, which is in between.
+    fn leave_out_cancelled(&self, after: usize, gone: &mut HashSet<ChangeId>) {
         let history = &self.history;
         let later = history.steps.iter().enumerate().skip(after + 1);
         let later = later.map(|(place, step)| (place, &step.change));
         let has_sections = |c: &Change| c.writes.iter().any(|w| self.is_section(w.object));
         let later: Vec<_> = later.filter(|(_, change)| has_sections(change)).collect();
         let redone = later.iter().filter_map(|(_, change)| match change.kind {
-            ChangeKind::Redo(undo) if !history.taken_back.contains_key(&change.id) => {
-                Some((change.id, undo))
-            }
+            ChangeKind::Redo(undo) => Some((change.id, undo)),
             _ => None,
         });
         let redone: HashMap<_, _> = redone.collect();
@@ -318,8 +316,7 @@ impl Editor {
                 None if undos.contains(&change.id) => continue,
                 None => history.undone_by(change.id),
             };
-            let is_whole = |id| undos.contains(id) || undone.is_whole(*id);
-            if ids.is_empty() || !ids.iter().all(is_whole) {
+            if ids.is_empty() {
                 continue;
             }
             // An undo can come here before its step.
