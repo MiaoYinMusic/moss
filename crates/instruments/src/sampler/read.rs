@@ -492,9 +492,22 @@ impl Reader {
     ) -> [f32; 2] {
         let mut frames = [0.; 2 * LONGEST];
         let frames = &mut frames[..2 * bank.points];
-        let first = n + 1 - bank.points as i64 / 2;
-        for (i, frame) in frames.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-            *frame = self.at(take, first + i as i64, straight);
+        let points = bank.points as i64;
+        let first = n + 1 - points / 2;
+        // Where the file is as it is heard, it comes in one piece.
+        let mut whole = first.max(straight.0)..(first + points).min(straight.1 + 1);
+        if take.sample.0.zone.reverse || whole.is_empty() {
+            whole = first..first;
+        } else {
+            let from = 2 * take.in_file(whole.start) as usize;
+            let [start, end] = [whole.start, whole.end].map(|place| 2 * (place - first) as usize);
+            let data = &take.sample.1[from..from + end - start];
+            frames[start..end].copy_from_slice(data);
+        }
+        for (place, frame) in (first..).zip(frames.as_chunks_mut::<2>().0) {
+            if !whole.contains(&place) {
+                *frame = self.at(take, place, straight);
+            }
         }
         bank.read(place, frames)
     }
