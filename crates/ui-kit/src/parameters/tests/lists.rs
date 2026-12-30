@@ -1,4 +1,4 @@
-//! Lists that open at their field, and what a window does to its numbers without a knob.
+//! Lists and fields that open beside something, and what a window does to its numbers without a knob.
 use super::*;
 use gpui::SharedString;
 use moss_sound_kit::{list, switch};
@@ -206,4 +206,48 @@ fn a_window_turns_several_numbers_in_one_step_but_not_what_a_hand_holds(cx: &mut
             assert_eq!(key(p, Press::Usual, w, cx), 1.);
         });
     });
+}
+
+/// Something that turns the parameter 2, in a window that shows no field for it.
+struct Grip(Entity<Parameters>, Pos);
+
+impl Render for Grip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.0.read(cx);
+        let at = self.1 - point(px(12.), px(12.));
+        let grip = area(f32::from(at.x), f32::from(at.y), 24., 24.);
+        let grip = grip.child(p.knob(div().size_full(), 2));
+        area(30., 40., 400., 300.).child(p.panel(div().relative().size_full().child(grip), EXTENT))
+    }
+}
+
+#[gpui::test]
+fn a_number_is_typed_below_its_grip_or_above_it_and_in_the_panel(cx: &mut TestAppContext) {
+    for (x, y) in [
+        (200., 100.),
+        (12., 100.),
+        (388., 100.),
+        (200., 260.),
+        (388., 288.),
+    ] {
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            let params = cx.new(|cx| Parameters::new(TABLE, None, cx));
+            cx.observe(&params, |_, _, cx| cx.notify()).detach();
+            Grip(params, point(px(x), px(y)))
+        });
+        cx.simulate_resize(size(px(500.), px(400.)));
+        paint(cx);
+        double(cx, "knob-2");
+        paint(cx);
+        let grip = cx.debug_bounds("knob-2").unwrap();
+        let field = cx.debug_bounds("field-2").unwrap();
+        if y < 250. {
+            assert_eq!(field.top(), grip.bottom() + px(4.), "{x} {y}");
+        } else {
+            assert_eq!(field.bottom(), grip.top() - px(4.), "{x} {y}");
+        }
+        let panel = Bounds::new(point(px(30.), px(40.)), EXTENT);
+        assert!(panel.contains(&field.origin) && panel.contains(&field.bottom_right()));
+        assert!(field.left() < grip.right() && grip.left() < field.right());
+    }
 }

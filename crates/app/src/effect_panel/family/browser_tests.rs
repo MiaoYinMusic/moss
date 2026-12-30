@@ -1101,7 +1101,10 @@ fn a_number_is_typed_at_its_knob_or_at_the_grip_while_the_browser_covers_the_kno
         paint(cx);
         let field = cx.debug_bounds("field-2").expect("one sees what one types");
         let over = |b: Rect| b.contains(&field.center());
-        assert_eq!(field.contains(&grip), is_covered);
+        // The grip stays in sight above it.
+        let below = field.top() - grip.y;
+        let is_near = field.center().x == grip.x && px(12.) < below && below < px(20.);
+        assert_eq!(is_near, is_covered);
         assert_eq!(knob.is_some_and(over), !is_covered);
         cx.simulate_input(&typed.to_string());
         cx.simulate_keystrokes("enter");

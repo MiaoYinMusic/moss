@@ -856,14 +856,13 @@ fn tab_goes_through_the_title_and_the_preset_as_one_reads_them(cx: &mut TestAppC
 
 #[gpui::test]
 fn the_keys_turn_a_level_that_is_only_in_the_title(cx: &mut TestAppContext) {
-    static ONLY_IN_THE_TITLE: Family = Family {
-        cards: |_, _, _| div(),
+    static WITH_A_NOTE: Family = Family {
         notes: |_| {
             let note = Note {
                 says: Some("as loud as before".into()),
                 ..Note::default()
             };
-            BTreeMap::from([(2103, note)])
+            BTreeMap::from([(2108, note)])
         },
         ..preview::DRUMS
     };
@@ -875,7 +874,7 @@ fn the_keys_turn_a_level_that_is_only_in_the_title(cx: &mut TestAppContext) {
         };
         let mut panels = Panels::default();
         let data = preview::data(device, 7, sound);
-        panels.open_as(data, Some(&ONLY_IN_THE_TITLE), cx);
+        panels.open_as(data, Some(&WITH_A_NOTE), cx);
         panels
     });
     cx.simulate_resize(size(px(1100.), px(900.)));
@@ -890,7 +889,7 @@ fn the_keys_turn_a_level_that_is_only_in_the_title(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert_eq!(name_in_focus(cx), "Level");
-    let before = cx.read(|cx| params.read(cx).value(2103));
+    let before = cx.read(|cx| params.read(cx).value(2108));
     assert!(page_key(cx, &view, &key("down")));
     let PanelEvent::Turn {
         knobs, finished, ..
@@ -898,7 +897,7 @@ fn the_keys_turn_a_level_that_is_only_in_the_title(cx: &mut TestAppContext) {
     else {
         panic!("another event")
     };
-    assert!(finished && knobs[0].0 == 2103 && knobs[0].1 < before);
+    assert!(finished && knobs[0].0 == 2108 && knobs[0].1 < before);
     assert_eq!(knobs.len(), 1);
 
     // What the window says for the number, also here.
@@ -910,7 +909,7 @@ fn the_keys_turn_a_level_that_is_only_in_the_title(cx: &mut TestAppContext) {
     });
     assert!(said.contains("as loud as before"));
 
-    double(cx, "knob-2103");
+    double(cx, "knob-2108");
     cx.run_until_parked();
-    assert!(cx.debug_bounds("field-2103").is_some());
+    assert!(cx.debug_bounds("field-2108").is_some());
 }

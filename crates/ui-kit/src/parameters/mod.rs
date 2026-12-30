@@ -696,14 +696,24 @@ impl Parameters {
         (e.id == id && e.at.is_none()).then(|| self.editor_of(e))
     }
 
-    /// Over a grip whose number is not seen now.
+    /// Below a grip whose number is not seen now, or above it at the lower edge. The grip and its name
+    /// stay in sight.
     fn floating_editor(&self, extent: gpui::Size<Pixels>) -> Option<Div> {
         const WIDTH: Pixels = px(100.);
         const HEIGHT: Pixels = px(26.);
+        const EDGE: Pixels = px(6.);
+        // Half a grip, and the gap that a list has.
+        const AWAY: Pixels = px(12. + 4.);
         let e = self.edit.as_ref()?;
         let at = e.at?;
-        let x = (at.x - WIDTH * 0.5).clamp(px(6.), (extent.width - WIDTH).max(px(12.)) - px(6.));
-        let y = (at.y - HEIGHT * 0.5).clamp(px(6.), (extent.height - HEIGHT).max(px(12.)) - px(6.));
+        let right = (extent.width - WIDTH - EDGE).max(EDGE);
+        let x = (at.x - WIDTH * 0.5).clamp(EDGE, right);
+        let below = at.y + AWAY;
+        let y = if below + HEIGHT + EDGE <= extent.height {
+            below
+        } else {
+            (at.y - AWAY - HEIGHT).max(EDGE)
+        };
         let field = div().absolute().left(x).top(y).w(WIDTH).h(HEIGHT);
         Some(field.occlude().child(self.editor_of(e)))
     }

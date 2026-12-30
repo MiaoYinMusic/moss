@@ -83,6 +83,7 @@ impl Panel {
         params.stop_button(button, key, cx, move |at, w, cx| press(&at, w, cx))
     }
 
+    /// The only control of this number in the window. A knob below would be the same stop for Tab.
     pub(super) fn title_level(
         &self,
         id: u16,

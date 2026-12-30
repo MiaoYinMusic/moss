@@ -23,13 +23,17 @@ pub(in crate::effect_panel) const NARROW: Family = Family {
     ..example::REVERB
 };
 
+/// The level of the second drum. A number in the title has no knob below, because both would be one
+/// stop for Tab.
+const TITLE_LEVEL: u16 = 2108;
+
 pub(in crate::effect_panel) const DRUMS: Family = Family {
     sizes: |_| &[Layout::LARGE, Layout::LOW],
     title: |panel, _, cx| {
         let width = 218.;
         vec![(
             (623., 5., width, 24.),
-            panel.title_level(2103, n!("Level"), width, (width - 157., 100.), cx),
+            panel.title_level(TITLE_LEVEL, n!("Level"), width, (width - 157., 100.), cx),
         )]
     },
     stage: drums_stage,
