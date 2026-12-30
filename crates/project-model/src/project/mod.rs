@@ -898,6 +898,18 @@ impl Project {
         self.placed.get(&track).map_or(&[], Vec::as_slice)
     }
 
+    /// Regions that start at this tick, in id order.
+    pub(crate) fn starting_at(&self, track: TrackId, start: Ticks) -> impl Iterator<Item = &Clip> {
+        let lane = self.placed_on(track);
+        let first = lane.partition_point(|placed| placed.start < start);
+        let placed = lane[first..]
+            .iter()
+            .take_while(move |placed| placed.start == start);
+        #[cfg(test)]
+        let placed = placed.inspect(|_| CLIP_VISITS.set(CLIP_VISITS.get() + 1));
+        placed.filter_map(move |placed| self.clip(placed.id))
+    }
+
     /// In the order of their ids.
     pub fn tracks_with_clips(&self) -> impl Iterator<Item = TrackId> {
         self.placed.keys().copied()

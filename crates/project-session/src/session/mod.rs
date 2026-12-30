@@ -1529,16 +1529,7 @@ impl Session {
         };
         let mut ids = vec![id];
         if self.groups_active {
-            for track in project.linked_tracks(clip.track, Field::GROUP_REGION_SELECTION) {
-                if track != clip.track {
-                    ids.extend(
-                        project
-                            .clips_on(track)
-                            .filter(|c| (c.start, c.length) == (clip.start, clip.length))
-                            .map(|c| c.id),
-                    );
-                }
-            }
+            ids.extend(project.partners(clip));
         }
         ids
     }

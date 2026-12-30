@@ -2,7 +2,8 @@
 
 use std::collections::BTreeSet;
 
-use super::{BAR, Band, two_bars};
+use super::{BAR, BEAT, Band, editor, two_bars};
+use crate::project::CLIP_VISITS;
 use crate::{ClipTarget, Loop, Placed, Project, TrackKind, UndoScope};
 
 fn check_placement(project: &Project) {
@@ -95,4 +96,47 @@ fn regions_of_a_track_are_listed_in_time() {
     band.editors[0].redo(UndoScope::Edits).unwrap();
     check_both(&mut band);
     assert_eq!(loop_end(&band), song_end);
+}
+
+#[test]
+fn partners_are_found_without_the_other_regions() {
+    let mut e = editor(0);
+    let mut tracks = ["One", "Two", "Three", "Four"]
+        .map(|name| e.add_track(TrackKind::Instrument, name, None).unwrap());
+    tracks.sort_unstable();
+    let [_, doubled, short_a, short_b] = tracks;
+    e.add_group("Kit", 1, &tracks).unwrap();
+    // Put a muted region on top of another, and make two tracks start with shorter regions.
+    for track in tracks {
+        for bar in 0..64 {
+            let muted = track == doubled && bar == 1;
+            let start = if muted { 0 } else { bar * BAR };
+            let length = if start == 0 && [short_a, short_b].contains(&track) {
+                BEAT
+            } else {
+                BAR
+            };
+            let clip = e.add_midi_clip(track, start, length, "").unwrap();
+            if muted {
+                e.mute_clips(&[clip], true).unwrap();
+            }
+        }
+    }
+
+    let project = e.project();
+    let mut looks = 0;
+    for clip in project.clips() {
+        let expected: Vec<_> = tracks
+            .into_iter()
+            .filter(|&track| track != clip.track)
+            .flat_map(|track| project.clips().filter(move |other| other.track == track))
+            .filter(|other| (other.start, other.length) == (clip.start, clip.length))
+            .map(|other| other.id)
+            .collect();
+        CLIP_VISITS.set(0);
+        let found: Vec<_> = project.partners(clip).collect();
+        looks += CLIP_VISITS.get();
+        assert_eq!(found, expected, "partners of {:?}", clip.id);
+    }
+    assert_eq!(looks, 256 * 3);
 }
