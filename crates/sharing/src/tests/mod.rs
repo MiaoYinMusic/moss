@@ -1978,6 +1978,8 @@ fn folder_limit_and_free_reserve_refuse_both_kinds_of_growth() {
             fs::metadata(temp.folder().join("changes")).unwrap().len(),
             0
         );
+        // They read it themselves, and Moss tries again and again.
+        assert_eq!(server.reasons_in_log(), [""; 0]);
     }
 }
 
@@ -4203,6 +4205,30 @@ fn a_file_that_cannot_be_read_disconnects_nobody() {
     for guest in [&anna, &ben] {
         assert!(!guest.events.iter().any(failed), "{:?}", guest.events);
     }
+}
+
+/// Only what the disk says stops one file. An answer would hide a fault of Moss.
+#[test]
+fn a_part_that_nobody_has_offered_ends_the_connection() {
+    let temp = Temp::new();
+    let server = temp.server();
+    let socket = raw(server.address());
+    let part = Request::Put {
+        hash: [7; 32],
+        total: 1,
+        offset: 0,
+        bytes: vec![1],
+    };
+    wire::write(&socket, &part).unwrap();
+    let end = loop {
+        match wire::read(&socket, wire::FRAME_LIMIT, Instant::now() + LIMIT) {
+            Ok(Reply::People(_) | Reply::Alive) => {}
+            Ok(answer) => panic!("{answer:?}"),
+            Err(end) => break end.kind(),
+        }
+    };
+    use io::ErrorKind::{ConnectionReset, UnexpectedEof};
+    assert!(matches!(end, ConnectionReset | UnexpectedEof), "{end:?}");
 }
 
 /// Several parts of it are on their way when the first one fails. If one of them got no answer,

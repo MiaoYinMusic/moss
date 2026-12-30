@@ -281,6 +281,13 @@ impl Server {
         self.address
     }
 
+    #[cfg(test)]
+    pub fn reasons_in_log(&self) -> Vec<String> {
+        let projects = self.projects.upgrade().expect("running server");
+        let refusals = projects.refusals.lock().expect("refusals");
+        refusals.0.keys().cloned().collect()
+    }
+
     /// How many changes a project has at the moment, if somebody works on it.
     pub fn count_changes(&self, project: Id) -> Option<u64> {
         self.projects.upgrade()?.count_published(project)
