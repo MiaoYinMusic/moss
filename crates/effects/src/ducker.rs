@@ -29,6 +29,10 @@ impl Ducker {
         }
     }
 
+    pub fn age(&mut self, seconds: f64) {
+        self.loudest *= (-seconds / self.memory).exp();
+    }
+
     /// `peak` comes from the cell before, and this one lasts so many seconds. `most` is in
     /// decibels, `release` in seconds. Gives the gain at the beginning and at the end of it.
     pub fn begin_cell(&mut self, peak: f32, lasts: f64, most: f64, release: f64) -> [f64; 2] {
@@ -44,6 +48,8 @@ impl Ducker {
             let level = 20. * (self.now / self.loudest).log10();
             let share = ((level - BEGINS) / (COMPLETE - BEGINS)).clamp(0., 1.);
             wanted = most * share * share * (3. - 2. * share);
+        } else {
+            self.now = 0.;
         }
         let time = if wanted > self.reduction {
             0.010

@@ -155,6 +155,9 @@ pub(super) struct Delay {
     /// The frames of the loop that is held.
     held: [usize; 2],
     ducker: Ducker,
+    /// So many frames it has slept, and up to where on the clock they are counted.
+    skipped: i64,
+    counted_to: i64,
     /// The loudest sample of the input in this cell so far.
     peak: f32,
     ducked: Slope,
@@ -192,6 +195,8 @@ impl Delay {
             hold: Hold::Off,
             held: [1; 2],
             ducker: Ducker::new(MEMORY),
+            skipped: 0,
+            counted_to: 0,
             peak: 0.,
             ducked: Slope::still(1.),
         }
@@ -243,6 +248,11 @@ impl Delay {
         };
         self.diffusion
             .begin_cell(frames, knobs.diffusion, &places, &self.line);
+        // The first cell after sleep already counts its frames before the wake-up.
+        let skipped = std::mem::take(&mut self.skipped) - self.done as i64;
+        if skipped > 0 {
+            self.ducker.age(skipped as f64 / self.rate);
+        }
         let peak = std::mem::take(&mut self.peak);
         let lasts = cell.to - cell.from;
         let [from, to] = self
@@ -312,6 +322,9 @@ impl Dsp for Delay {
     const CELL: usize = CELL;
 
     fn begin(&mut self, song: Option<i64>, clock: i64) -> Option<i64> {
+        // Count the gap before the clock takes the new place of the song.
+        self.skipped += clock - self.counted_to;
+        self.counted_to = clock;
         let was_playing = std::mem::replace(&mut self.is_playing, song.is_some());
         if was_playing != song.is_some() {
             self.is_elsewhere = true;
@@ -333,6 +346,7 @@ impl Dsp for Delay {
             self.done = self.frames;
         }
         self.landed = place + (self.frames - self.done) as i64;
+        self.counted_to = place;
         Some(place)
     }
 
@@ -354,6 +368,8 @@ impl Dsp for Delay {
     }
 
     fn run(&mut self, clock: i64, l: &mut [f32], r: &mut [f32]) {
+        self.skipped += clock - self.counted_to;
+        self.counted_to = clock + l.len() as i64;
         let mut at = 0;
         while at < l.len() {
             if self.done == self.frames {
@@ -400,6 +416,7 @@ impl Dsp for Delay {
         self.constant = [0.; 2];
         self.hold = Hold::Off;
         self.ducker = Ducker::new(MEMORY);
+        (self.skipped, self.counted_to) = (0, 0);
         self.peak = 0.;
         self.is_new = true;
         (self.done, self.frames) = (0, 0);

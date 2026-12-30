@@ -1435,6 +1435,33 @@ fn silence_shows_no_reduction() {
 }
 
 #[test]
+fn ducking_forgets_a_loud_voice_while_the_delay_sleeps() {
+    let play = |block: usize| {
+        let mut song = Song::new(&[(0, 0.), (2, 100.), (3, 0.), (23, 12.)]);
+        song.play(&vec![1.; SECOND / 10]);
+        let silence = vec![0.; SECOND];
+        for _ in 0..89 {
+            song.play(&silence);
+        }
+        song.transport.playing = false;
+        song.play(&silence);
+        song.transport.playing = true;
+        song.transport.position_samples = 13;
+        song.block = block;
+        let mut phrase = vec![0.; 77];
+        phrase.extend(tone(1000., -40., SECOND / 4));
+        song.play(&phrase)
+    };
+    let wanted = play(512);
+    let end = wanted[0].len();
+    let level = decibels(rms(&wanted[0][end - 4800..]) * 100. * 2_f64.sqrt());
+    assert!((-12.1..-11.9).contains(&level), "{level:.2} dB");
+    for block in [1, 63, 64] {
+        assert!(play(block) == wanted, "{block}");
+    }
+}
+
+#[test]
 fn ducking_lowers_the_echoes_and_not_the_loop() {
     let play = |ducking: f64| {
         let mut song = Song::new(&[(0, 0.), (2, 100.), (3, 70.), (23, ducking)]);
