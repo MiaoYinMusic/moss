@@ -136,9 +136,6 @@ impl Meter {
         self.true_peak = self.true_peak.max(true_peak);
         self.lowest_gain = self.lowest_gain.min(gain);
         self.frames += 1;
-        if self.frames.is_multiple_of(256) {
-            self.filters.iter_mut().for_each(KFilter::settle);
-        }
         if self.frames == self.piece {
             self.close();
         }

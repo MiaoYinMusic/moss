@@ -116,7 +116,6 @@ impl Listener {
             return;
         }
         self.frames = 0;
-        self.filters.iter_mut().flatten().for_each(KFilter::settle);
         let end = self.pieces.written.load(Relaxed);
         let place = &self.pieces.ring[(end % PIECES as u64) as usize];
         for (place, sum) in place.iter().zip(&mut self.sums) {

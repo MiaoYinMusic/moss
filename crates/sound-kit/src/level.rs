@@ -271,6 +271,7 @@ fn half_band(n: usize, edge: f64) -> Vec<f64> {
 pub struct KFilter {
     shelf: Biquad,
     high_pass: Biquad,
+    count: u8,
 }
 
 #[derive(Clone, Copy)]
@@ -318,16 +319,25 @@ impl KFilter {
             a: poles(38.13547087602444, 0.5003270373238773).2,
             state: [0.; 2],
         };
-        Self { shelf, high_pass }
+        Self {
+            shelf,
+            high_pass,
+            count: 0,
+        }
     }
 
     #[inline]
     pub fn push(&mut self, x: f64) -> f64 {
+        self.count = self.count.wrapping_add(1);
+        if self.count == 0 {
+            self.settle();
+        }
         self.high_pass.push(self.shelf.push(x))
     }
 
-    /// Lets what is too quiet to matter become silence.
-    pub fn settle(&mut self) {
+    /// Lets what is too quiet to matter become silence. Most processors are slow with the tiny
+    /// numbers behind it.
+    fn settle(&mut self) {
         for v in self.shelf.state.iter_mut().chain(&mut self.high_pass.state) {
             if v.abs() < FLOOR {
                 *v = 0.;
@@ -452,6 +462,19 @@ mod tests {
             sliding.clear();
             assert_eq!([sliding.largest(), sliding.push(3.)], [0., 3.]);
         }
+    }
+
+    #[test]
+    fn the_weighting_of_a_sound_that_stops_has_no_tiny_numbers() {
+        let mut filter = KFilter::new(48000.);
+        for i in 0..2 * 48000 {
+            filter.push(f64::from(u8::from(i < 4800)));
+            let states = filter.shelf.state.iter().chain(&filter.high_pass.state);
+            for v in states {
+                assert!(*v == 0. || v.abs() > 1e-200, "{v:e} at {i}");
+            }
+        }
+        assert!(filter.is_silent());
     }
 
     #[test]
