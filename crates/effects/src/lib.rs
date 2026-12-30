@@ -211,6 +211,10 @@ struct Settings {
 trait Dsp: Send {
     /// Which place of the song is heard in the next frame, if it plays. For what happens in steps.
     fn begin(&mut self, _song: Option<i64>) {}
+    /// The same after it has slept, before the sound or a knob wakes it: `song` can be any place.
+    fn wake(&mut self, song: Option<i64>) {
+        self.begin(song);
+    }
     /// Before each block, also while the effect sleeps: what a window wants to know.
     fn show(&mut self, _frames: usize) {}
     fn configure(&mut self, v: &[f64], s: Settings);
@@ -400,7 +404,7 @@ impl<D: Dsp> AudioProcessor for Processor<D> {
         self.capture_input(l, r);
         let mut peaks = [0f32; 5];
         for i in 0..l.len() {
-            let was_asleep = self.quiet == usize::MAX;
+            let mut was_asleep = self.quiet == usize::MAX;
             while let Some((note, rest)) = notes.split_first() {
                 if note.offset as usize > i {
                     break;
@@ -409,6 +413,10 @@ impl<D: Dsp> AudioProcessor for Processor<D> {
                 notes = rest;
             }
             if dirty {
+                if was_asleep {
+                    self.dsp.wake(song.map(|song| song + i as i64));
+                    was_asleep = false;
+                }
                 self.dsp.configure(&self.values, self.settings);
                 self.settings.glide = glide_frames(self.settings.rate);
                 self.quiet = 0;
@@ -437,7 +445,7 @@ impl<D: Dsp> AudioProcessor for Processor<D> {
                 self.quiet = 0;
             }
             if was_asleep {
-                self.dsp.begin(song.map(|song| song + i as i64));
+                self.dsp.wake(song.map(|song| song + i as i64));
             }
             let y = match key {
                 Some(key) => self.dsp.keyed(x.map(f64::from), key.map(f64::from)),

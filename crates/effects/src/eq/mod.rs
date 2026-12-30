@@ -157,6 +157,21 @@ impl Eq {
         self.volume.set([db(self.output + given)], frames);
     }
 
+    /// Puts the steps on the song.
+    fn align(&mut self, song: Option<i64>, at_rest: bool) {
+        let step = self.room.step as i64;
+        if at_rest {
+            // As if it had heard the silence since the last step. So one that has slept plays
+            // to the last bit as a new one.
+            self.gone = song.map_or(0, |now| now.rem_euclid(step) as usize);
+            self.bands.iter_mut().for_each(Band::forget);
+        }
+        if let Some(now) = song {
+            self.left = (-now).rem_euclid(step) as usize;
+        }
+        self.song = song;
+    }
+
     /// The bands listen to `key` instead of the sound if it is there.
     #[inline(always)]
     fn play(&mut self, input: Frame, key: Option<Frame>) -> Frame {
@@ -216,20 +231,13 @@ impl Dsp for Eq {
             (Some(before), Some(now)) => before.abs_diff(now) <= 1,
             (before, now) => before == now,
         };
-        if goes_on {
-            return;
+        if !goes_on {
+            self.align(song, self.at_rest());
         }
-        let step = self.room.step as i64;
-        if self.at_rest() {
-            // As if it had heard the silence since the last step. So one that has slept plays
-            // to the last bit as a new one.
-            self.gone = song.map_or(0, |now| now.rem_euclid(step) as usize);
-            self.bands.iter_mut().for_each(Band::forget);
-        }
-        if let Some(now) = song {
-            self.left = (-now).rem_euclid(step) as usize;
-        }
-        self.song = song;
+    }
+
+    fn wake(&mut self, song: Option<i64>) {
+        self.align(song, true);
     }
 
     fn show(&mut self, frames: usize) {

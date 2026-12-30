@@ -16,7 +16,7 @@ fn decibels(x: f64) -> f64 {
     20. * x.max(1e-30).log10()
 }
 
-/// A device in a song that plays, in blocks of 64 frames.
+/// A device in a song that plays.
 struct Playing {
     processor: Box<dyn AudioProcessor>,
     controls: Controls,
@@ -42,9 +42,20 @@ impl Playing {
     }
     /// What it makes of `input` in the next frames.
     fn play(&mut self, frames: usize, input: impl Fn(usize) -> [f64; 2]) -> Vec<[f64; 2]> {
+        self.play_in_blocks(frames, 64, input, None)
+    }
+
+    /// The event, if any, is at a frame of the song.
+    fn play_in_blocks(
+        &mut self,
+        frames: usize,
+        block: usize,
+        input: impl Fn(usize) -> [f64; 2],
+        note: Option<NoteEvent>,
+    ) -> Vec<[f64; 2]> {
         let mut played = Vec::new();
         while played.len() < frames {
-            let n = (frames - played.len()).min(64);
+            let n = (frames - played.len()).min(block);
             let sound: Vec<_> = (0..n).map(|i| input(self.frame + i)).collect();
             let [mut l, mut r] =
                 [0, 1].map(|c| -> Vec<f32> { sound.iter().map(|x| x[c] as f32).collect() });
@@ -52,8 +63,19 @@ impl Playing {
                 let key: Vec<_> = (0..n).map(|i| key(self.frame + i) as f32).collect();
                 self.processor.side_chain(&key, &key);
             }
-            self.processor
-                .process(&at(self.frame), &[], Instant::now(), &mut l, &mut r);
+            let event = note
+                .filter(|note| (self.frame..self.frame + n).contains(&(note.offset as usize)))
+                .map(|mut note| {
+                    note.offset -= self.frame as u32;
+                    note
+                });
+            self.processor.process(
+                &at(self.frame),
+                event.as_slice(),
+                Instant::now(),
+                &mut l,
+                &mut r,
+            );
             played.extend(
                 l.iter()
                     .zip(&r)
@@ -857,6 +879,33 @@ fn an_eq_that_wakes_plays_as_a_new_one() {
     let (live, new) = (live.play(48000, sound), new.play(48000, sound));
     assert!(peak(&live) > -12.);
     assert_eq!(live, new);
+}
+
+#[test]
+fn an_eq_wakes_on_the_same_step_in_every_block_size() {
+    let mut knobs = DYNAMIC;
+    knobs[4].1 = 1.;
+    let sine = tone(1000., RATE, -12.);
+    let kind = Effect::Eq.parameter(BELL + 5).unwrap();
+    let shelf = kind.to_unit(f64::from(EqType::LowShelf as u8)) as f32;
+    for wake in 6400..=6403 {
+        for with_event in [false, true] {
+            let note = with_event.then(|| event(wake as u32, (BELL + 5).into(), shelf));
+            let onset = wake + usize::from(with_event);
+            let input = |i| if i < onset { [0.; 2] } else { sine(i) };
+            let play = |block| Playing::new(RATE, &knobs).play_in_blocks(8192, block, input, note);
+            let reference = play(64);
+            for block in [7, 512] {
+                for (i, (actual, expected)) in play(block).into_iter().zip(&reference).enumerate() {
+                    assert_eq!(
+                        actual.map(f64::to_bits),
+                        expected.map(f64::to_bits),
+                        "frame {i}, wake at {wake}, block of {block}, event {with_event}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]
