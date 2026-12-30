@@ -728,6 +728,7 @@ fn a_kept_edit_leaves_no_half_modulation() {
         for (next, wanted) in [
             ("nothing", kept),
             ("Anna turns", kept),
+            ("Anna turns another", kept),
             ("Anna undoes", kept),
             ("Ben undoes", bens),
         ] {
@@ -764,13 +765,22 @@ fn a_kept_edit_leaves_no_half_modulation() {
             if next == "Anna turns" {
                 turn(&mut band.editors[0], new).unwrap();
             }
+            if next == "Anna turns another" {
+                // The price: that is gone, too, as if both had turned the pair at one moment.
+                let part = (turned + 1) % 3;
+                let value = (PAIR + part as u16, Some(new[part]));
+                band.editors[0].turn_knobs(slot, &[value]).unwrap();
+            }
             way.meet(&mut band);
             match next {
                 "Anna undoes" => drop(band.editors[0].undo(UndoScope::Edits).unwrap()),
                 "Ben undoes" => drop(band.editors[1].undo(UndoScope::Everything).unwrap()),
                 _ => {}
             }
-            way.settle(&mut band);
+            let told = way.settle(&mut band);
+            if next == "Anna turns another" {
+                assert!(told.iter().all(Vec::is_empty), "{turned}: {told:?}");
+            }
             let e = &band.editors[0];
             let entry = |id| {
                 let field = Field::parameter(id).unwrap();
