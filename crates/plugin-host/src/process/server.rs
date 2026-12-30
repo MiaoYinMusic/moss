@@ -670,9 +670,9 @@ fn main_menu(target: &MenuTarget, main_thread: MainThreadMarker) -> Retained<NSM
 mod tests {
     use std::sync::OnceLock;
 
-    use moss_audio_engine::{AudioProcessor, NoteKind, Transport};
+    use moss_audio_engine::{AudioProcessor, NoteKind, Transport, host_time_from_nanos};
 
-    use super::super::workgroup::{has_begun, is_in_one};
+    use super::super::workgroup::{has_begun, is_in_one, told};
     use super::*;
 
     struct Period;
@@ -725,7 +725,8 @@ mod tests {
         loop_beats: None,
     };
 
-    /// Plays whether it computes in a workgroup, and whether macOS knows that it does.
+    /// Plays whether it computes in a workgroup, whether macOS knows that it does, and how much
+    /// time macOS believes it has.
     struct Inside;
 
     impl HostedProcessor for Inside {
@@ -744,6 +745,7 @@ mod tests {
             let is_inside = is_in_one();
             left[0] = is_inside.into();
             left[1] = (is_inside && has_begun()).into();
+            left[2] = if is_inside { told() as f32 } else { 0. };
         }
     }
 
@@ -754,7 +756,7 @@ mod tests {
         for offline in [false, true, false] {
             let audio = AudioThread::start(shared, Box::new(Inside), CONFIG, offline);
             let block = |deadline| {
-                let (mut left, mut right) = ([0.5; 2], [0.; 2]);
+                let (mut left, mut right) = ([0.5; 3], [0.; 3]);
                 let notes = std::iter::empty();
                 assert!(shared.send(&TRANSPORT, notes, deadline, &left, &right, None));
                 let patience = Instant::now() + Duration::from_secs(10);
@@ -768,8 +770,13 @@ mod tests {
             let late = block(Instant::now() - Duration::from_millis(1));
             let next = block(soon());
             drop(audio.stop());
-            let expected = if offline { [0.; 2] } else { [1.; 2] };
-            assert_eq!([first, shorter, late, next], [expected; 4]);
+            if offline {
+                assert_eq!([first, shorter, late, next], [[0.; 3]; 4]);
+                continue;
+            }
+            // A second would be too far away for a fast core, and a late block has nothing left.
+            let soon = [1., 1., host_time_from_nanos(2_000_000) as f32];
+            assert_eq!([first, shorter, late, next], [soon, soon, [1., 1., 0.], soon]);
         }
     }
 

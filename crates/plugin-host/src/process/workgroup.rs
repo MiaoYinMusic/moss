@@ -12,9 +12,14 @@ use std::ffi::{c_char, c_int, c_void};
 use std::io;
 use std::marker::PhantomData;
 use std::ptr;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use moss_audio_engine::{host_time, host_time_from_nanos};
+
+/// macOS gives fast cores only to a thread that has to be done soon. A callback of 1024 frames
+/// has 16 ms, and when macOS knew that, it kept plug-ins on slow cores until blocks were late.
+/// This is what 128 frames have at 48 kHz.
+const NEAR: Duration = Duration::from_millis(2);
 
 /// `os_workgroup_join_token_s`. Only macOS knows what is in it.
 #[repr(C)]
@@ -105,11 +110,11 @@ impl Membership<'_> {
     /// Says that the thread begins with a block, and until when it has time. It is done when
     /// the result is dropped. Fit for the audio thread.
     pub fn begin(&mut self, deadline: Instant) -> io::Result<OpenBlock<'_>> {
-        // Nothing is left of a block that arrives too late. macOS refuses a deadline before
-        // the start, and the thread would compute that block on a slow core.
-        let left = deadline.saturating_duration_since(Instant::now());
+        let left = time_to_tell(deadline, Instant::now());
         let start = host_time();
         let deadline = start + host_time_from_nanos(left.as_nanos() as u64);
+        #[cfg(test)]
+        TOLD.set(deadline - start);
         // SAFETY: this thread is in the group, or macOS would end the process.
         check(unsafe {
             os_workgroup_interval_start(self.group.0, start, deadline, ptr::null_mut())
@@ -137,6 +142,12 @@ impl Drop for OpenBlock<'_> {
     }
 }
 
+/// How long macOS hears that a block has. Nothing is left of one that arrives too late: macOS
+/// refuses a deadline before the start, and the thread would compute that block on a slow core.
+fn time_to_tell(deadline: Instant, now: Instant) -> Duration {
+    deadline.saturating_duration_since(now).min(NEAR)
+}
+
 fn check(result: c_int) -> io::Result<()> {
     match result {
         0 => Ok(()),
@@ -147,6 +158,14 @@ fn check(result: c_int) -> io::Result<()> {
 #[cfg(test)]
 thread_local! {
     static JOINED: std::cell::Cell<*mut c_void> = const { std::cell::Cell::new(ptr::null_mut()) };
+    static TOLD: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) };
+}
+
+/// How much time macOS believes that the newest block of the calling thread has, in the units
+/// of [`host_time`].
+#[cfg(test)]
+pub fn told() -> u64 {
+    TOLD.get()
 }
 
 /// Whether the calling thread is in a workgroup, because then no other one takes it.
@@ -214,6 +233,20 @@ mod tests {
         }
         assert!(group.join().is_ok());
         assert!(!is_in_one());
+    }
+
+    #[test]
+    fn macos_hears_the_deadline_of_a_block_or_a_nearer_one() {
+        let now = Instant::now();
+        let hears = |left| time_to_tell(now + left, now);
+        // 75 % of 32, 128 and 1024 frames at 48 kHz.
+        assert_eq!(
+            hears(Duration::from_micros(500)),
+            Duration::from_micros(500)
+        );
+        assert_eq!(hears(Duration::from_micros(2_000)), NEAR);
+        assert_eq!(hears(Duration::from_micros(16_000)), NEAR);
+        assert_eq!(time_to_tell(now, now + PERIOD), Duration::ZERO);
     }
 
     #[test]
