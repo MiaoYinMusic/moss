@@ -179,6 +179,8 @@ fn an_agent_lets_recordings_take_turns() {
         json!({"do":"slice_zone","zone":"z2","by":"equal","count":4}),
         &["z2", "Change z1"],
     );
+    let both = json!({"do":"add_round_robin","zone":"z1","region":"r1","recording":same});
+    refused(&mut band, both, &["z1", "one of region"]);
     let own = json!([{"do":"set_zone","zone":"z2","gain_db":-1,"cents":4}]);
     act(&mut band, own).unwrap();
     let all = zones(&mut band);
@@ -197,8 +199,11 @@ fn an_agent_lets_recordings_take_turns() {
         .map(|zone| zone["root"].clone())
         .collect();
     assert_eq!(roots, ["C1", "C1", "C1", "C#1"]);
-    act(&mut band, json!([{"do":"remove_zone","zone":"z1"}])).unwrap();
-    assert_eq!(zones(&mut band).len(), 1);
+    let gone = act(&mut band, json!([{"do":"remove_zone","zone":"z1"}])).unwrap();
+    assert_eq!(gone["done"][0]["round_robins"], json!(["z2", "z3"]));
+    let gone = act(&mut band, json!([{"do":"remove_zone","zone":"z4"}])).unwrap();
+    assert!(gone["done"][0]["round_robins"].is_null());
+    assert!(zones(&mut band).is_empty());
 }
 
 #[test]
@@ -324,6 +329,17 @@ fn an_agent_says_what_a_loop_does_after_the_key() {
     let zone = zones(&mut band)[0].clone();
     assert_eq!(zone["loop_in_release"], true);
     assert_eq!(zone["back_and_forth"], true);
+    // It turns there and does not jump, so a fade would do nothing.
+    refused(
+        &mut band,
+        json!({"do":"set_zone","zone":"z1","crossfade_seconds":0.1}),
+        &["z1", "back_and_forth", "crossfade_seconds"],
+    );
+    act(
+        &mut band,
+        json!([{"do":"set_zone","zone":"z1","back_and_forth":false}]),
+    )
+    .unwrap();
     // This loop is the whole file, so there is nothing to fade with.
     refused(
         &mut band,

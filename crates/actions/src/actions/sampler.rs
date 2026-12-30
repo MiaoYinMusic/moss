@@ -55,10 +55,15 @@ impl Act for Add {
     fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let slot = sampler(s, &self.slot)?;
         let target = s.name_of(Thing::Slot(slot));
+        if self.path.is_some() && self.r#as.is_some() {
+            return Err(Problem::new(format!(
+                "{target}: leave out as for a path. Poll job for the zone."
+            )));
+        }
         let from = Source {
             region: self.region,
             recording: self.recording,
-            path: self.path.filter(|_| self.r#as.is_none()),
+            path: self.path,
         };
         let Some((zone, name)) = from.read(s, &target, slot, None)? else {
             return Ok(json!({"queued":true}));
@@ -109,7 +114,7 @@ impl Source {
                 Ok(None)
             }
             _ => Err(Problem::new(format!(
-                "{target}: give region, recording, or path alone without an alias."
+                "{target}: give one of region, recording and path."
             ))),
         }
     }
@@ -354,6 +359,11 @@ impl Act for Set {
         }
         if let Some(t) = self.crossfade_seconds {
             z.crossfade = frames(t, "crossfade_seconds")?;
+            if z.crossfade > 0 && self.back_and_forth.unwrap_or(sound.bounce) {
+                return Err(Problem::new(format!(
+                    "{name}: a loop with back_and_forth turns and needs no fade. Leave out crossfade_seconds, or set back_and_forth to false."
+                )));
+            }
         }
         if let Some(v) = self.gain_db {
             z.gain_db = check(v, -96., 24., "gain_db")?;
@@ -427,8 +437,15 @@ struct Remove {
 impl Act for Remove {
     fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let id = zone(s, &self.zone)?;
+        let turns: Vec<_> = (s.editor.project().turns_of(id))
+            .map(|turn| s.names.of(Thing::Zone(turn.id)))
+            .collect();
         s.editor.remove_zone(id)?;
-        Ok(json!({"removed":s.name_of(Thing::Zone(id))}))
+        let mut reply = json!({"removed":s.name_of(Thing::Zone(id))});
+        if !turns.is_empty() {
+            reply["round_robins"] = json!(turns);
+        }
+        Ok(reply)
     }
 }
 
