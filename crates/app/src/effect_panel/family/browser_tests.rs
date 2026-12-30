@@ -1034,3 +1034,47 @@ fn save_as_shows_the_write_error_in_the_narrow_form_and_retries_the_same_name(
     assert!(folder.join("Copper.mosspreset").is_file());
     rig.borrow_mut().close();
 }
+
+#[gpui::test]
+fn a_hand_on_a_grip_keeps_the_keys_from_the_presets_until_escape_gives_it_up(
+    cx: &mut TestAppContext,
+) {
+    let (rig, slot) = reverb();
+    cx.update(|cx| library::install(&rig.borrow().profile, cx));
+    let initial = data(&rig.borrow(), slot);
+    let song = Some(rig.clone());
+    let (view, cx) = open(cx, initial, &example::REVERB, Layout::EFFECT, song);
+    click(cx, "preset-name");
+    let panel = cx.read(|cx| view.read(cx).get(slot.raw()).unwrap().panel.clone());
+    let told = |cx: &mut VisualTestContext| {
+        cx.read(|cx| {
+            let p = panel.read(cx);
+            let hand = p.parameters.read(cx).in_hand();
+            (p.is_browsing(), hand, p.value(2, cx))
+        })
+    };
+    let before = told(cx);
+    let steps = rig.borrow().editor().history_len();
+    let at = center(cx, "reverb-tail");
+    let none = Modifiers::none();
+    cx.simulate_mouse_down(at, MouseButton::Left, none);
+    cx.simulate_mouse_move(at + point(px(30.), px(0.)), MouseButton::Left, none);
+    paint(cx);
+    let pulled = told(cx);
+    assert_eq!((pulled.0, pulled.1), (true, Some(2)));
+    assert_ne!(pulled.2, before.2);
+
+    cx.simulate_keystrokes("down enter");
+    paint(cx);
+    assert_eq!(told(cx), pulled);
+    assert_eq!(rig.borrow().slot_tried(), None);
+
+    cx.simulate_keystrokes("escape");
+    paint(cx);
+    assert_eq!(told(cx), before);
+    cx.simulate_mouse_up(at, MouseButton::Left, none);
+    assert_eq!(rig.borrow().editor().history_len(), steps);
+    cx.simulate_keystrokes("escape");
+    paint(cx);
+    assert!(!told(cx).0, "the next one closes the browser");
+}

@@ -54,6 +54,11 @@ impl Panel {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // One hand at a time: an arrow would load a preset over what the hand pulls.
+        let is_held = |params: &Entity<Parameters>| params.read(cx).in_hand().is_some();
+        if is_held(&self.parameters) || self.amounts.as_ref().is_some_and(is_held) {
+            return Press::of(event).is_some();
+        }
         let key = &event.keystroke;
         let mut other = key.modifiers;
         other.shift = false;
@@ -87,7 +92,7 @@ impl Panel {
         self.is_browsing() && self.preset_key(event, w, cx)
     }
 
-    fn escape(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(super) fn escape(&mut self, cx: &mut Context<Self>) -> bool {
         if self.parameters.update(cx, Parameters::escape)
             || self
                 .amounts

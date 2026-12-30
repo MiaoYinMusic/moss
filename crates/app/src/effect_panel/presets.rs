@@ -473,8 +473,9 @@ impl Panel {
                     cx.notify();
                 }
                 TextFieldEvent::Confirmed => p.use_search(w, cx),
+                // A list or a pull is given up before the browser.
                 TextFieldEvent::Cancelled => {
-                    p.leave_presets(cx);
+                    p.escape(cx);
                 }
             });
             self.browser.search = Some(Field {
