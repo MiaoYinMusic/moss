@@ -612,6 +612,14 @@ impl Stage {
         self.values[index]
     }
 
+    /// Whether its scale is that of the song, now or as soon as a curve says so.
+    fn can_hear_key(&self) -> bool {
+        let more = transpose::MORE;
+        let is_moved = || self.curves.iter().any(|(of, _)| *of == more);
+        self.effect == MidiEffect::Transposer
+            && (self.values[more] == transpose::SONG_KEY || is_moved())
+    }
+
     fn luck(&self, seed: usize, tick: Ticks) -> numbers::Luck {
         numbers::Luck {
             seed: self.value(seed, tick),
@@ -624,7 +632,7 @@ impl Stage {
 pub struct MidiChain {
     stages: Vec<Stage>,
     bars: Bars,
-    /// Those of the song if a Transposer is in the chain. All others have the same score
+    /// Those of the song if a Transposer can follow them. All other chains have the same score
     /// whatever its key is.
     keys: Keys,
 }
@@ -675,9 +683,10 @@ impl Project {
     /// Whether a new key of the song can change the notes of a track: its scale can be that of
     /// the song, now or as soon as its curve says so.
     pub fn can_hear_key(&self, track: TrackId) -> bool {
-        let is_scale = |slot: &Slot| slot.device.midi_effect() == Some(MidiEffect::Transposer);
-        let slots = self.midi_slots(track).iter();
-        slots.filter(|slot| !slot.bypassed).any(is_scale)
+        let slots = self.midi_slots(track).iter().filter(|slot| !slot.bypassed);
+        slots
+            .filter_map(|slot| self.midi_stage(slot, &|_| None, None))
+            .any(|stage| stage.can_hear_key())
     }
     pub fn midi_chain(&self, track: TrackId) -> Option<MidiChain> {
         self.midi_chain_with(track, |_| None, None)
@@ -716,13 +725,14 @@ impl Project {
             .filter_map(|slot| self.midi_stage(slot, &held, drawn))
             .collect();
         Some(MidiChain {
-            stages,
-            bars: self.bars().clone(),
-            keys: if self.can_hear_key(track) {
+            // Also if somebody only holds the menu.
+            keys: if stages.iter().any(Stage::can_hear_key) {
                 self.keys().clone()
             } else {
                 Keys::default()
             },
+            stages,
+            bars: self.bars().clone(),
         })
     }
 

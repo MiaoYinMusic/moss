@@ -202,6 +202,9 @@ fn a_changed_song_key_reaches_the_playing_track() {
     let mut e = editor(0);
     let (track, slots) = keys_with(&mut e, &[Transposer]);
     let (other, _) = keys_with(&mut e, &[Velocity]);
+    // A Transposer with a scale of its own has nothing to do with the key of the song.
+    let (plain, own) = keys_with(&mut e, &[Transposer]);
+    turned(&mut e, plain, own[0], &[(3020, 5.), (3021, 1.)]);
     let chromatic = e.project().performance(track).notes;
     let in_c = turned(&mut e, track, slots[0], &[(4289, 1.)]);
     assert_ne!(in_c, chromatic, "nobody has chosen a key, so it is C major");
@@ -212,6 +215,7 @@ fn a_changed_song_key_reaches_the_playing_track() {
     e.set_key(2 * BAR, Some(key), false).unwrap();
     let dirty = e.take_dirty();
     assert!(dirty.tracks.contains(&track) && !dirty.tracks.contains(&other));
+    assert!(!dirty.tracks.contains(&plain));
     let now = e.project().performance(track).notes;
     let is_early = |n: &&PlayNote| n.start < 2 * BAR;
     let early = |notes: &[PlayNote]| notes.iter().filter(is_early).copied().collect::<Vec<_>>();
@@ -223,7 +227,18 @@ fn a_changed_song_key_reaches_the_playing_track() {
     // The scores differ, or the player would go on with the old one.
     assert_ne!(before.midi_chain(track), e.project().midi_chain(track));
     assert_eq!(before.midi_chain(other), e.project().midi_chain(other));
+    assert_eq!(before.midi_chain(plain), e.project().midi_chain(plain));
     check(&e);
+
+    // Also while somebody only holds the menu, and if a curve gets there.
+    let p = e.project();
+    let song_key = |of| (of == Automated::Knob(own[0], 4289)).then_some(1. / 15.);
+    let held = |p: &Project| p.midi_chain_with(plain, song_key, None);
+    assert_ne!(held(&before), held(p));
+    assert!(!p.can_hear_key(plain));
+    e.add_points(Automated::Knob(own[0], 4289), &[(BAR, 0.5)])
+        .unwrap();
+    assert!(e.project().can_hear_key(plain));
 }
 
 #[test]

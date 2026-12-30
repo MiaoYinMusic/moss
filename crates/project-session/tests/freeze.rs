@@ -189,11 +189,15 @@ fn a_track_whose_key_changes_while_it_renders_is_not_frozen() {
 /// A region that was bounced in one key stays when the song has another one by then.
 #[test]
 fn a_bounce_keeps_its_region_if_the_key_changes_meanwhile() {
-    for follows in [true, false] {
+    let major = [(3021, Some(1.))];
+    let song_key = [(4289, Some(1.))];
+    // Without a Transposer, with one that has a scale of its own, and with the key of the song.
+    for (knobs, follows) in [(None, false), (Some(major), false), (Some(song_key), true)] {
         let mut rig = Rig::new("Anna");
         let (track, _) = bass(&mut rig);
-        if follows {
-            follow_the_key(&mut rig, track);
+        if let Some(knobs) = knobs {
+            let slot = rig.insert_midi_effect(track, MidiEffect::Transposer, None);
+            rig.turn_knobs(slot.unwrap(), &knobs).unwrap();
         }
         let clip = rig.project().clips_on(track).next().unwrap().id;
         rig.plugins.holds_renders.store(true, Relaxed);
