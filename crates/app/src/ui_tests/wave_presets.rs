@@ -270,6 +270,33 @@ fn the_menu_stays_with_its_preset(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn cmd_f_opens_the_presets_from_each_page(cx: &mut TestAppContext) {
+    if !has_wave_synth(
+        "wave_presets::cmd_f_opens_the_presets_from_each_page",
+        &["en"],
+    ) {
+        return;
+    }
+    let (mut r, slot) = opened(cx);
+    for page in ["wave-Sound", "wave-Filter", "wave-Effects", "wave-Matrix"] {
+        click(&mut r, "wave-Sound");
+        click(&mut r, page);
+        press(&mut r, "cmd-f");
+        assert!(r.is_shown("search-presets"), "{page}");
+        r.cx.simulate_input("kite");
+        r.frames();
+        press(&mut r, "enter");
+        assert_eq!(sound(&mut r, slot).name, "Paper Kite", "{page}");
+        press(&mut r, "escape");
+        assert_eq!(sound(&mut r, slot).name, "", "{page}");
+    }
+    // After a press somewhere else it is for the sounds of the project again.
+    r.cx.simulate_click(point(px(300.), px(880.)), Modifiers::none());
+    press(&mut r, "cmd-f");
+    assert!(!r.is_shown("search-presets"));
+}
+
+#[gpui::test]
 fn save_as_asks_before_replacing(cx: &mut TestAppContext) {
     if !has_wave_synth("wave_presets::save_as_asks_before_replacing", &["en"]) {
         return;

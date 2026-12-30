@@ -232,19 +232,19 @@ impl Panel {
         library::read(cx);
         self.go(self.wave.at(Page::Presets), cx);
         self.browser.before = Some(self.data.wave.sound.clone());
-        self.search(w, cx);
+        self.use_search_field(w, cx);
         self.scroll_to_loaded(cx);
     }
 
-    /// Returns false if another page is open.
-    pub(in crate::effect_panel) fn search(
-        &mut self,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.wave.page != Page::Presets {
-            return false;
+    /// From any page.
+    pub(in crate::effect_panel) fn search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        match self.wave.page {
+            Page::Presets => self.use_search_field(w, cx),
+            _ => self.browse(w, cx),
         }
+    }
+
+    fn use_search_field(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.browser.search.is_none() {
             let field = cx.new(|cx| TextField::new(t!("Search Presets"), cx).bare());
             let events = cx.subscribe_in(&field, w, |p, _, event, w, cx| match event {
@@ -267,7 +267,6 @@ impl Panel {
             search.field.focus_handle(cx).focus(w, cx);
         }
         cx.notify();
-        true
     }
 
     /// Return in the search loads the first one that it has found. If the sound is one of them,

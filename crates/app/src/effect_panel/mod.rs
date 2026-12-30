@@ -274,6 +274,8 @@ impl Panels {
             if view.effect == effect {
                 view.panel.update(cx, |p, cx| p.sync(data, cx));
                 self.raise(slot, cx);
+                // The keys are for it now, also if it was in front already.
+                cx.notify();
                 return;
             }
             self.close(slot, cx);
@@ -382,11 +384,17 @@ impl Panels {
         front.is_some_and(|front| front.panel.read(cx).takes_keys())
     }
 
-    /// Puts the cursor into the search of the presets. Returns false if they are not open, or the
-    /// last press was somewhere else.
-    pub fn search(&self, window: &mut Window, cx: &mut App) -> bool {
-        let front = self.front_in_hand().map(|front| front.panel.clone());
-        front.is_some_and(|panel| panel.update(cx, |p, cx| p.search(window, cx)))
+    /// Whether the last press was in the window of a Wave Synth.
+    pub fn has_wave_in_hand(&self) -> bool {
+        let front = self.front_in_hand();
+        front.is_some_and(|front| front.effect == Face::Instrument(Instrument::WaveSynth))
+    }
+
+    /// Puts the cursor into the search of the presets there, and opens them first.
+    pub fn search(&self, window: &mut Window, cx: &mut App) {
+        if let Some(front) = self.front_in_hand().filter(|_| self.has_wave_in_hand()) {
+            front.panel.update(cx, |p, cx| p.search(window, cx));
+        }
     }
 
     /// Returns false if the key is for somebody else.

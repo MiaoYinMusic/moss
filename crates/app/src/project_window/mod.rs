@@ -2067,7 +2067,8 @@ impl Render for ProjectWindow {
             .key_context(match keeps_keys {
                 true => "Daw TextField",
                 false if is_empty_song => "Daw FirstTrack",
-                false if self.effects.panels.read(cx).takes_keys(cx) => "Daw PanelKeys",
+                false if self.effects.panels.read(cx).takes_keys(cx) => "Daw WaveSynth PanelKeys",
+                false if self.effects.panels.read(cx).has_wave_in_hand() => "Daw WaveSynth",
                 false => "Daw",
             })
             .track_focus(&self.focus)
