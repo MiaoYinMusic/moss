@@ -944,6 +944,33 @@ fn thin_keeps_a_small_bend_but_removes_collinear_pan() {
 }
 
 #[test]
+fn thinning_a_reverb_curve_keeps_the_chosen_types() {
+    let (mut d, mut s) = setup();
+    let added = run(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"add_track","kind":"audio","name":"Voice"},
+            {"do":"add_effect","track":"Voice","effect":"Reverb"}
+        ]),
+    )
+    .unwrap();
+    let target = json!({"slot":added["done"][1]["slot"],"knob":"Type"});
+    let r = run(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"write_automation","target":target,"from":"1","to":"3","keep_last":true,
+             "points":[["1","Room"],["1.3","Chamber"],["2","Chamber"],["2.3","Bloom"]]},
+            {"do":"thin_automation","target":target,"tolerance":0.05}
+        ]),
+    )
+    .unwrap();
+    assert_eq!(r["done"][0]["points_on_curve"], 4);
+    assert_eq!(r["done"][1]["removed"], 0);
+}
+
+#[test]
 fn a_controller_reports_only_an_inserted_return() {
     let (mut d, mut s) = setup();
     let r = run(&mut d,&mut s,json!([

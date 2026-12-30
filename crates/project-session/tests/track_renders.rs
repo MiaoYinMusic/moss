@@ -5557,10 +5557,18 @@ fn a_crossing_on_the_other_half_stops_a_join_of_a_stretched_one() {
     assert_eq!(done.unwrap_err(), why);
 }
 
-/// Anna's Delay holds the end of her region until a time behind it, and Ben has a file of that
-/// because her plug-in comes after it.
+/// Anna's Delay or Reverb holds the end of her region until a time behind it, and Ben has a file
+/// of that because her plug-in comes after it.
 #[test]
 fn somebody_without_the_plug_in_hears_a_hold_end_where_its_curve_ends() {
+    // One echo after a quarter of a second, and nothing else.
+    let echo = [(0, 0.), (2, 250.), (3, 0.), (10, 0.), (11, 100.)];
+    a_hold_ends_where_its_curve_ends(Effect::Delay, &echo, 22);
+    // A Decay of one second, and nothing but the reverb.
+    a_hold_ends_where_its_curve_ends(Effect::Reverb, &[(2, 1.), (10, 0.), (11, 100.)], 20);
+}
+
+fn a_hold_ends_where_its_curve_ends(effect: Effect, knobs: &[(u16, f64)], freeze: u16) {
     let mut anna = Rig::new("Anna");
     let (track, clip) = sing(&mut anna, 1);
     // Something else goes on, so that a bounce does not end with the region.
@@ -5572,15 +5580,13 @@ fn somebody_without_the_plug_in_hears_a_hold_end_where_its_curve_ends() {
         })
         .unwrap();
     anna.edit(|e| e.set_volume(late, -60.)).unwrap();
-    let delay = anna.insert_effect(track, Effect::Delay, None).unwrap();
-    // One echo after a quarter of a second, and nothing else.
-    let knobs = [(0, 0.), (2, 250.), (3, 0.), (10, 0.), (11, 100.)];
-    anna.turn_knobs(delay, &knobs.map(|(id, value)| (id, Some(value))))
-        .unwrap();
-    let freeze = Automated::Knob(delay, 22);
+    let slot = anna.insert_effect(track, effect, None).unwrap();
+    let knobs = knobs.iter().map(|(id, value)| (*id, Some(*value)));
+    anna.turn_knobs(slot, &knobs.collect::<Vec<_>>()).unwrap();
+    let freeze = Automated::Knob(slot, freeze);
     let hold = |end| [(3 * BEAT - 1, 0.), (3 * BEAT, 1.), (end - 1, 1.), (end, 0.)];
     anna.edit(|e| e.add_points(freeze, &hold(2 * BAR))).unwrap();
-    add_effect(&mut anna, track, effect(), 1);
+    add_effect(&mut anna, track, self::effect(), 1);
     let mut ben = share(&mut anna);
     agree(&mut anna, &mut ben);
     for bars in [2, 4] {
@@ -5591,10 +5597,13 @@ fn somebody_without_the_plug_in_hears_a_hold_end_where_its_curve_ends() {
         // A print ends at -90 dB.
         let length = sound.len().min(other.len());
         let most = difference(&sound[..length], &other[..length]);
-        assert!(most < 1e-4, "{bars} bars: they differ by {most}");
+        assert!(
+            most < 1e-4,
+            "{effect:?}, {bars} bars: they differ by {most}"
+        );
         let end = 4 * bars;
         let held = loudness(&sound, end - 1, end);
-        assert!(held > 0.01, "{held} at the end of {bars} bars");
+        assert!(held > 0.01, "{effect:?}: {held} at the end of {bars} bars");
         assert!(loudness(&sound, end + 3, end + 4) < 0.05 * held);
         if bars == 2 {
             let points = anna.project().points(freeze);

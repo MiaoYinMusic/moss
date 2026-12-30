@@ -1,0 +1,131 @@
+//! What a window draws of a Reverb, worked out from the same numbers as its sound.
+
+use super::spaces::{SPACES, Space, TAPS};
+use super::{Bands, LINES, Tail, half_energy, knob, near_and_far, pre_delay, warped};
+use crate::Effect;
+use moss_sound_kit::sample_rate_or_default;
+use std::array::from_fn;
+use std::f64::consts::{LN_10, TAU};
+
+/// The times of a Reverb after a sound in the middle.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Echoes {
+    pub pre_ms: f64,
+    /// Milliseconds and gain of each single reflection, for the left and for the right ear.
+    /// All gains are 0 in a space that has none.
+    pub first: [[(f64, f64); 2 * TAPS]; 2],
+    /// Where the tail begins.
+    pub tail_from_ms: f64,
+    /// The energy of the first sound and of the tail before Wet, against the energy that
+    /// goes in.
+    pub early_db: f64,
+    pub late_db: f64,
+}
+
+fn all(values: &dyn Fn(u16) -> f64) -> ([f64; knob::COUNT], &'static Space, f64) {
+    let v: [f64; knob::COUNT] = from_fn(|i| {
+        let parameter = &Effect::Reverb.parameters()[i];
+        parameter.clamp(values(parameter.id))
+    });
+    (v, &SPACES[v[knob::TYPE] as usize], v[knob::SIZE] * 0.01)
+}
+
+/// What cubic reading leaves of a frequency, in the mean over all points between two samples.
+fn cubic_power(hertz: f64, rate: f64) -> f64 {
+    let step = TAU * hertz / rate;
+    let power = |u: f64| {
+        let weights = [
+            -u * (u - 1.) * (u - 2.) / 6.,
+            (u + 1.) * (u - 1.) * (u - 2.) / 2.,
+            -(u + 1.) * u * (u - 2.) / 2.,
+            (u + 1.) * u * (u - 1.) / 6.,
+        ];
+        let (mut re, mut im) = (0., 0.);
+        for (i, weight) in weights.into_iter().enumerate() {
+            let (sin, cos) = (step * (i as f64 - 1.)).sin_cos();
+            re += weight * cos;
+            im -= weight * sin;
+        }
+        re * re + im * im
+    };
+    (0..16).map(|i| power(f64::from(i) / 16.)).sum::<f64>() / 16.
+}
+
+/// |b0 + b1 z⁻¹|² / |1 + a1 z⁻¹|²
+fn power([b0, b1, a1]: [f64; 3], cos: f64) -> f64 {
+    let of = |a: f64, b: f64| a * a + b * b + 2. * a * b * cos;
+    of(b0, b1) / of(1., a1)
+}
+
+/// The seconds until this frequency has lost 60 dB.
+pub fn reverb_decay(values: &dyn Fn(u16) -> f64, hertz: f64) -> f64 {
+    let (v, space, size) = all(values);
+    let rate = 48000.;
+    let hertz = hertz.clamp(1., 0.48 * rate);
+    let tail = Tail::new(space, size, &Bands::new(space, &v, rate), &v, rate);
+    let cos = (TAU * hertz / rate).cos();
+    let blurred = 1. - cubic_power(hertz, rate);
+    let climbs = (v[knob::SHIMMER] / 80.).min(0.5);
+    let lines: [(f64, f64); LINES] = from_fn(|i| {
+        let (gain, low, high) = tail.shelves[i];
+        let kept = 1. - blurred * tail.depth[i].min(1.);
+        // What climbs is lost for this frequency.
+        let kept = if i < 2 { kept * (1. - climbs) } else { kept };
+        (
+            tail.lines[i],
+            gain * gain * power(low, cos) * power(high, cos) * kept,
+        )
+    });
+    // A tail that dies away as e^(−s·t) comes back through each line of L seconds e^(s·L)
+    // louder. In balance with what the lines lose, all of them together keep it as it is.
+    let grows = |s: f64| {
+        let sum: f64 = lines
+            .iter()
+            .map(|(time, kept)| kept * (s * time).exp())
+            .sum();
+        sum > lines.len() as f64
+    };
+    let (mut slow, mut fast) = (0., 2000.);
+    for _ in 0..40 {
+        let middle = (slow + fast) / 2.;
+        if grows(middle) {
+            fast = middle;
+        } else {
+            slow = middle;
+        }
+    }
+    6. * LN_10 / fast
+}
+
+/// What both cuts do to the wet sound, in decibels.
+pub fn reverb_cuts(values: &dyn Fn(u16) -> f64, sample_rate: f64, hertz: f64) -> f64 {
+    let (v, ..) = all(values);
+    let rate = sample_rate_or_default(sample_rate);
+    let at = |i: usize| (warped(hertz, rate) / warped(v[i], rate)).powi(4);
+    let (low, high) = (at(knob::LOW_CUT), at(knob::HIGH_CUT));
+    10. * (low / (1. + low) / (1. + high)).max(1e-30).log10()
+}
+
+pub fn reverb_echoes(values: &dyn Fn(u16) -> f64, bpm: f64) -> Echoes {
+    let (v, space, size) = all(values);
+    let pre_ms = 1000. * pre_delay(&v, bpm.clamp(20., 400.));
+    let first = from_fn(|to| {
+        from_fn(|i| {
+            space.reflections.map_or((pre_ms, 0.), |it| {
+                let (ms, gain) = it[to][i / TAPS][i % TAPS];
+                (pre_ms + ms * size, f64::from(gain * space.share()))
+            })
+        })
+    });
+    let stages: f64 = space.stages.as_flattened().iter().sum();
+    let stages = stages / space.stages[0].len() as f64;
+    let [near, far] = near_and_far(space, v[knob::DISTANCE] * 0.01);
+    let decibels = |power: f64| 10. * power.max(1e-30).log10();
+    Echoes {
+        pre_ms,
+        first,
+        tail_from_ms: pre_ms + (stages + space.lines[0]) * size,
+        early_db: decibels(near * near * space.first_energy()),
+        late_db: decibels(far * far * half_energy(v[knob::DECAY])),
+    }
+}

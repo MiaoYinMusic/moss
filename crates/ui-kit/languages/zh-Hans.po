@@ -91,6 +91,9 @@ msgstr[0] "其他人还有 {n} 个文件没有传到。"
 msgid "A file with the same name appeared during export. Export again to choose a free name."
 msgstr "导出时出现了同名的文件。请重新导出，Moss 会选用没有被占用的名称。"
 
+msgid "A little space, low notes stay dry"
+msgstr "一点空间感，低音保持干声"
+
 msgctxt "why"
 msgid "A new build of {name} arrived"
 msgstr "{name} 有了新的构建版本"
@@ -140,6 +143,9 @@ msgstr "有一个子轨道把声音送到堆栈之外的“{name}”。请单独
 msgid "A subtrack now feeds a destination outside the stack. Check the routing and bounce again."
 msgstr "现在有一个子轨道把声音送到堆栈之外。请检查路由，然后重新并轨。"
 
+msgid "A tail that climbs in octaves"
+msgstr "一个八度一个八度往上升的尾音"
+
 msgid "A track has room for 8 effects. Remove one, or use another track."
 msgstr "一个轨道最多放 8 个效果。请移除一个，或使用其他轨道。"
 
@@ -154,6 +160,10 @@ msgstr "收到的确认与项目的历史记录不一致。"
 
 msgid "Acknowledgement out of order."
 msgstr "收到的确认顺序不对。"
+
+msgctxt "preset"
+msgid "Acoustic Guitar"
+msgstr "木吉他"
 
 msgid "Add"
 msgstr "添加"
@@ -249,6 +259,9 @@ msgstr "安装插件后，请扫描新插件。"
 
 msgid "Agents"
 msgstr "智能体"
+
+msgid "Air around dry drums, no tail"
+msgstr "给干鼓加一点空气感，没有尾音"
 
 msgid "Alias"
 msgstr "替身"
@@ -496,6 +509,9 @@ msgstr "返回"
 msgid "Balance"
 msgstr "平衡"
 
+msgid "Ballads. Steps back while somebody sings"
+msgstr "抒情歌，有人唱时自动退后"
+
 msgid "Band"
 msgstr "频段"
 
@@ -552,6 +568,10 @@ msgid "Bass"
 msgstr "贝斯"
 
 msgctxt "preset"
+msgid "Bass Room"
+msgstr "贝斯房间"
+
+msgctxt "preset"
 msgid "Bass Safe"
 msgstr "稳妥贝斯"
 
@@ -598,6 +618,9 @@ msgstr "黑键"
 
 msgid "Blend"
 msgstr "融合"
+
+msgid "Bloom"
+msgstr "绽放"
 
 msgid "Blue"
 msgstr "蓝色"
@@ -646,6 +669,9 @@ msgstr "弓奏弦乐"
 msgctxt "preset"
 msgid "Bright Club"
 msgstr "明亮俱乐部"
+
+msgid "Bright tail on the snare"
+msgstr "军鼓上明亮的尾音"
 
 msgid "Bring the others in"
 msgstr "带其他人一起播放"
@@ -790,11 +816,18 @@ msgstr "跟随播放头位置"
 msgid "Category"
 msgstr "类别"
 
+msgctxt "preset"
+msgid "Cathedral"
+msgstr "大教堂"
+
 msgid "Ceiling"
 msgstr "上限"
 
 msgid "Center"
 msgstr "中心"
+
+msgid "Chamber"
+msgstr "回声室"
 
 msgid "Change"
 msgstr "更改"
@@ -998,6 +1031,10 @@ msgctxt "preset"
 msgid "Chiming Bell"
 msgstr "清脆铃铛"
 
+msgid "Choir"
+msgstr "合唱团"
+
+msgctxt "preset"
 msgid "Choir"
 msgstr "合唱团"
 
@@ -1227,6 +1264,9 @@ msgstr "请先在项目窗口中确认共享服务器。"
 
 msgid "Conflict"
 msgstr "冲突"
+
+msgid "Congas, shakers and claps"
+msgstr "康加鼓、沙锤和拍手"
 
 msgid "Connect"
 msgstr "连接"
@@ -1531,6 +1571,9 @@ msgstr "项目日志已损坏。请用备份恢复服务器。"
 msgid "Damping"
 msgstr "阻尼"
 
+msgid "Damping Frequency"
+msgstr "阻尼频率"
+
 msgctxt "month"
 msgid "Dec"
 msgstr "12月"
@@ -1744,6 +1787,9 @@ msgstr "磁盘配额已用完（错误 {n}）"
 msgid "Display"
 msgstr "显示屏"
 
+msgid "Distance"
+msgstr "距离"
+
 msgid "Distortion"
 msgstr "失真"
 
@@ -1841,8 +1887,16 @@ msgid "Drum"
 msgstr "鼓"
 
 msgctxt "preset"
+msgid "Drum Ambience"
+msgstr "鼓组环境声"
+
+msgctxt "preset"
 msgid "Drum Ping"
 msgstr "鼓来回"
+
+msgctxt "preset"
+msgid "Drum Room"
+msgstr "鼓组房间"
 
 msgid "Drums"
 msgstr "鼓组"
@@ -2255,6 +2309,9 @@ msgstr "长笛风琴"
 msgid "Fn"
 msgstr "功能"
 
+msgid "Foil"
+msgstr "金箔"
+
 msgid "Fold"
 msgstr "折叠"
 
@@ -2456,6 +2513,10 @@ msgstr "氛围吉他"
 msgctxt "preset"
 msgid "Guitar Dual"
 msgstr "双时间吉他"
+
+msgctxt "preset"
+msgid "Guitar Solo"
+msgstr "吉他独奏"
 
 msgid "Guitar or synth melody"
 msgstr "吉他或合成器旋律"
@@ -2949,6 +3010,12 @@ msgctxt "preset"
 msgid "Lead Dotted"
 msgstr "附点主奏"
 
+msgid "Lead guitar. The tail follows a 1/16 later"
+msgstr "主音吉他，尾音晚一个 1/16 音符进来"
+
+msgid "Lead voice in a dense mix"
+msgstr "密集混音里的主唱"
+
 msgid "Lead voice. Comes up only in the gaps"
 msgstr "主唱。只在空隙里出现"
 
@@ -3104,6 +3171,12 @@ msgstr "最低"
 msgid "Low Cut"
 msgstr "低音截频"
 
+msgid "Low Decay"
+msgstr "低频衰减"
+
+msgid "Low Decay Frequency"
+msgstr "低频衰减频率"
+
 msgid "Low Frequency"
 msgstr "低频频率"
 
@@ -3224,6 +3297,9 @@ msgstr "正在用模板“{template}”创建“{name}”…"
 
 msgid "Manufacturer"
 msgstr "生产企业"
+
+msgid "Many voices in a concert hall"
+msgstr "音乐厅里的合唱团"
 
 msgid "Map Samples"
 msgstr "映射采样"
@@ -3362,6 +3438,10 @@ msgstr "混合"
 
 msgid "Mix B"
 msgstr "B 混合"
+
+msgctxt "preset"
+msgid "Mix Room"
+msgstr "混音房间"
 
 msgid "Mixer"
 msgstr "混音器"
@@ -4466,6 +4546,9 @@ msgstr "光学"
 msgid "Orange"
 msgstr "橙色"
 
+msgid "Orchestra heard from the seats"
+msgstr "从观众席听到的乐团"
+
 msgid "Order"
 msgstr "顺序"
 
@@ -4530,6 +4613,9 @@ msgstr "打包分段文件夹"
 msgctxt "preset"
 msgid "Pad Cloud"
 msgstr "铺底云"
+
+msgid "Pads that grow into a cloud"
+msgstr "慢慢散成一片云的铺底"
 
 msgid "Pads whose echoes become a room"
 msgstr "铺底的回声化成一个房间"
@@ -4627,6 +4713,10 @@ msgstr "每个轨道一个"
 msgid "Per Track Equally"
 msgstr "按轨道统一"
 
+msgctxt "preset"
+msgid "Percussion"
+msgstr "打击乐"
+
 msgid "Permission denied (os error {n})"
 msgstr "没有权限（错误 {n}）"
 
@@ -4648,8 +4738,15 @@ msgstr "相位锯齿波"
 msgid "Piano"
 msgstr "钢琴"
 
+msgctxt "preset"
+msgid "Piano Hall"
+msgstr "钢琴礼堂"
+
 msgid "Piano Roll"
 msgstr "钢琴卷帘"
+
+msgid "Piano alone. Long notes stay in tune"
+msgstr "钢琴独奏，长音不跑调"
 
 msgid "Ping-Pong"
 msgstr "来回"
@@ -4802,6 +4899,12 @@ msgstr "推子前"
 
 msgid "Pre-Delay"
 msgstr "预延迟"
+
+msgid "Pre-Delay Note"
+msgstr "预延迟音符"
+
+msgid "Pre-Delay Sync"
+msgstr "预延迟同步"
 
 msgid "Prepare MIDI Takes"
 msgstr "准备 MIDI 分段"
@@ -5733,6 +5836,13 @@ msgstr "共享设置没有保存。请在“设置 > 共享”中输入有效的
 msgid "Shift first, then round to the nearest scale tone."
 msgstr "先移调，再对齐到音阶中最近的音。"
 
+msgid "Shimmer"
+msgstr "微光"
+
+msgctxt "preset"
+msgid "Shimmer Pad"
+msgstr "微光铺底"
+
 msgctxt "preset"
 msgid "Short Wire"
 msgstr "短钢弦"
@@ -5886,6 +5996,9 @@ msgstr "舒缓气息背景音"
 msgid "Slow chords that float"
 msgstr "飘着的慢和弦"
 
+msgid "Slow notes in a huge building"
+msgstr "巨大建筑里的慢音符"
+
 msgid "Smart"
 msgstr "敏捷"
 
@@ -5900,6 +6013,10 @@ msgstr "吸附到网格"
 
 msgid "Snare"
 msgstr "小军鼓"
+
+msgctxt "preset"
+msgid "Snare Plate"
+msgstr "军鼓金属板"
 
 msgctxt "preset"
 msgid "Snare Room"
@@ -6149,6 +6266,13 @@ msgid "Stretched Audio"
 msgstr "伸展后的音频"
 
 msgctxt "preset"
+msgid "Strings"
+msgstr "弦乐"
+
+msgid "Strummed or picked, without boom"
+msgstr "扫弦或分解和弦，低频不轰"
+
+msgctxt "preset"
 msgid "Studio"
 msgstr "录音室"
 
@@ -6205,6 +6329,10 @@ msgstr "合成器"
 msgctxt "search"
 msgid "Synth"
 msgstr "合成器"
+
+msgctxt "preset"
+msgid "Synth Pad"
+msgstr "合成器铺底"
 
 msgctxt "preset"
 msgid "Synth Width"
@@ -7483,6 +7611,18 @@ msgid "View"
 msgstr "显示"
 
 msgctxt "preset"
+msgid "Vocal Chamber"
+msgstr "人声回声室"
+
+msgctxt "preset"
+msgid "Vocal Hall"
+msgstr "人声礼堂"
+
+msgctxt "preset"
+msgid "Vocal Plate"
+msgstr "人声金属板"
+
+msgctxt "preset"
 msgid "Vocal Quarter"
 msgstr "人声四分音符"
 
@@ -7517,6 +7657,9 @@ msgstr "声部 6"
 
 msgid "Voice calls are not available on Linux yet."
 msgstr "在 Linux 上还不能使用语音通话。"
+
+msgid "Voice close to the listener"
+msgstr "贴近听众的人声"
 
 msgid "Voices"
 msgstr "声部"
@@ -7646,6 +7789,12 @@ msgstr "白色"
 msgctxt "piano"
 msgid "White"
 msgstr "白键"
+
+msgid "Whole kit in a live room"
+msgstr "整套鼓在一间活跃的房间里"
+
+msgid "Whole mix or a bus: one room for all"
+msgstr "整个混音或一条总线，所有声音在同一间房里"
 
 msgid "Width"
 msgstr "宽度"

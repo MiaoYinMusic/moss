@@ -338,7 +338,7 @@ On Linux, Moss cannot read audio files yet. Audio regions are silent there, and 
 | Mixer | + / − beside a multi-output instrument slot | Same | Connect the next available output pair to a new bus / remove the last output bus |
 | Mixer | Side Chain | Same | Choose a track, bus or None in the Compressor or Gate header or in the slot menu of a VST3 or CLAP effect with a side chain input |
 | Mixer | Output slot → No Output | Same | Turn off direct output while keeping sends and side chains |
-| Mixer | Audio FX slot | Same | Built-in EQ, Compressor, Gate, Reverb, Delay, Limiter and Gain come first, followed by Audio Units, VST3 and CLAP. Buses and Stereo Out accept these too |
+| Mixer | Audio FX slot | Same | Built-in EQ, Compressor, Gate, Reverb, Delay, Limiter and Gain come first, followed by Audio Units, VST3 and CLAP. Buses and Stereo Out accept these too. The panel of Reverb has Presets |
 | Plug-in slot menu | Click the star / ⌘D | Click the star / Ctrl+D | Add the plug-in, or the highlighted one, to your [favorites](../features/instruments-and-routing.md#favorites-and-plug-in-groups) at the top of the menu, or remove it |
 | Plug-in slot menu | Right-click a plug-in / a group of your own | Same | Choose its groups or make a new one / rename, move or delete the group |
 | Built-in effects | Drag a knob or EQ point / ⇧-drag / ⌥-click / double-click | Drag a knob or EQ point / Shift-drag / Alt-click / double-click | Adjust / fine-tune / reset to default / type a value. Double-clicking an EQ point turns off that band |

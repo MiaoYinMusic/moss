@@ -2,6 +2,7 @@
 //! Values are plain except for normalized engine events. Meters show block peaks in
 //! linear units and the greatest gain reduction in dB during that block.
 
+mod cells;
 mod delay;
 mod ducker;
 mod dynamics;
@@ -16,6 +17,7 @@ pub use eq::eq_response;
 pub use moss_sound_kit::{Kind, Parameter, Unit};
 pub use parameter::Effect;
 pub use presets::Preset;
+pub use reverb::{Echoes, reverb_cuts, reverb_decay, reverb_echoes};
 
 use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
 use moss_sound_kit::{Manual, sample_rate_or_default};
@@ -189,8 +191,12 @@ trait Dsp: Send {
     fn picture(&self, i: usize, l: &[f32], r: &[f32]) -> f32 {
         l[i] * 0.5 + r[i] * 0.5
     }
-    /// Whether the tempo and the transport count with these settings.
-    fn listens(&self, _v: &[f64]) -> bool {
+    /// Whether another tempo is another sound with these settings.
+    fn listens_to_tempo(&self, _v: &[f64]) -> bool {
+        false
+    }
+    /// The same for Play and Stop.
+    fn listens_to_transport(&self, _v: &[f64]) -> bool {
         false
     }
     fn keyed(&mut self, x: Frame, _key: Frame) -> Frame {
@@ -269,8 +275,9 @@ impl<D: Dsp> Processor<D> {
         } else {
             120.
         };
-        let moved = self.settings.bpm != bpm || self.settings.playing != t.playing;
-        let mut change = self.settings.glide == 0 || moved && self.dsp.listens(&self.values);
+        let mut change = self.settings.glide == 0
+            || self.settings.bpm != bpm && self.dsp.listens_to_tempo(&self.values)
+            || self.settings.playing != t.playing && self.dsp.listens_to_transport(&self.values);
         self.settings.bpm = bpm;
         self.settings.playing = t.playing;
         let mut turned = 0;

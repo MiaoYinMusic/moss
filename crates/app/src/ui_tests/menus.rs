@@ -39,10 +39,14 @@ impl Rig<'_> {
     }
 
     fn open_delay(&mut self) -> moss_project_model::SlotId {
+        self.open_effect(Effect::Delay)
+    }
+
+    fn open_effect(&mut self, effect: Effect) -> moss_project_model::SlotId {
         let slot = self.document.update(self.cx, |w, cx| {
             w.with_session(cx, |s| {
                 let track = TrackId::from_raw(2);
-                s.insert_effect(track, Effect::Delay, None).unwrap()
+                s.insert_effect(track, effect, None).unwrap()
             })
         });
         self.shell.update(self.cx, |s, cx| {

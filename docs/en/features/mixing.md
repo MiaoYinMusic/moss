@@ -52,6 +52,24 @@ Moss includes EQ (8 bands), Compressor, Gate, Reverb, Delay, Limiter and Gain. T
 
 Ceiling in Limiter sets the peak limit. On a bus fed only by sends, Reverb and Delay start at Dry 0%, Wet 100% because the original sound already comes through the tracks. Elsewhere they start at Dry 100%, Wet 25%.
 
+### Reverb
+
+**Click Presets in the panel and choose by purpose.** There are 17 for voices, drums, bass, guitars, piano, strings, pads and a whole mix. On a track each is about as loud as the sound without Reverb. A preset sets all knobs in one step of the history. A knob with an automation curve goes on following it. On a bus fed only by sends each preset sets Dry to 0% and Wet to 100%, and there some are louder than others.
+
+| Type | What you hear |
+| --- | --- |
+| Room, Chamber, Hall | Single reflections first, then the tail. A sound on the left begins on the left |
+| Plate, Foil | Dense at once, without single reflections. The highs of Foil die away sooner, so it is warmer |
+| Bloom | Swells slowly into a cloud, for pads and long notes |
+
+- **Distance** moves the sound away from you without changing how loud it is. At 0% you hear only the first sound, at 100% only the tail.
+- **Decay** is the time of the middle frequencies. **Low Decay** says how long the lows below Low Decay Frequency last compared with that. **Damping** shortens the highs above Damping Frequency.
+- With **Pre-Delay Sync** the reverb waits for the note in Pre-Delay Note and follows the tempo. A note longer than one second is halved until it fits.
+- **Ducking** turns the tail down while something plays, by up to this many decibels, and Ducking Release says how soon it comes back. It needs no side chain and no threshold.
+- **Freeze** holds what rings at that moment, and you can play over it. If nothing rings, there is nothing to hold. Stop ends the hold. Switch Freeze off and on again for a new one. If a hold goes on behind the last region, so do a bounce and a frozen track, until automation switches Freeze off. After 30 seconds the hold fades out there.
+- **Shimmer** lets a part of the tail climb by an octave each time it comes round.
+- While automation moves **Size**, one space blends into the next. The tail gets shorter, and a held note can get softer.
+
 ### Delay
 
 **Click Presets in the panel and choose by purpose.** There are 13 for voices, guitars, drums, bass, synths and pads. Hold the pointer over one to see what it is good for. On a track, with the sound it is meant for, each is about as loud as the sound without Delay. A preset sets all knobs in one step of the history. A knob with an automation curve goes on following it. On a bus fed only by sends each preset sets Dry to 0% and Wet to 100%.

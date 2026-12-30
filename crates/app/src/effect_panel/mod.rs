@@ -361,7 +361,8 @@ impl Panels {
     pub fn set_tempo(&mut self, slot: u128, bpm: f64, cx: &mut App) {
         if let Some(f) = self.get(slot) {
             f.panel.update(cx, |p, cx| {
-                if p.tempo != bpm && f.effect == Face::Fx(Effect::Delay) {
+                let has_notes = matches!(f.effect, Face::Fx(Effect::Delay | Effect::Reverb));
+                if p.tempo != bpm && has_notes {
                     p.tempo = bpm;
                     cx.notify();
                 }
@@ -414,7 +415,7 @@ fn dimensions(effect: Face) -> Size<Pixels> {
         Face::Fx(Effect::Eq) => (740., 474.),
         Face::Fx(Effect::Compressor) => (740., 440.),
         Face::Fx(Effect::Gate) => (520., 444.),
-        Face::Fx(Effect::Reverb) => (668., 372.),
+        Face::Fx(Effect::Reverb) => (900., 476.),
         Face::Fx(Effect::Delay) => (900., 473.),
         Face::Fx(Effect::Limiter) => (416., 312.),
         Face::Fx(Effect::Gain) => (366., 254.),

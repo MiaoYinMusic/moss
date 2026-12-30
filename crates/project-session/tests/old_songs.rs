@@ -3,12 +3,14 @@
 mod support;
 
 use std::fs;
+use std::time::Duration;
 
+use moss_effects::Effect;
 use moss_project_model::{
-    Automated, Change, ChangeKind, ClipId, Clock, Editor, Loop, TICKS_PER_WHOLE, TrackKind,
+    Automated, Change, ChangeKind, ClipId, Clock, Editor, Loop, SlotId, TICKS_PER_WHOLE, TrackKind,
 };
-use moss_project_session::Session;
-use support::Rig;
+use moss_project_session::{Session, SlotStatus};
+use support::{Rig, peak};
 
 fn old_loop() -> (Rig, ClipId, Change) {
     let rig = Rig::without_project("Anna");
@@ -203,4 +205,71 @@ fn a_delay_of_0_2_13_keeps_its_numbers() {
             assert_eq!(knob(slot, id, None), Some(value), "{id}");
         }
     }
+}
+
+/// The log was written with the libraries at v0.2.13: a Reverb as it comes on Plain, every knob
+/// turned on Every Knob, another Type on Room, a curve through each knob on Curves, and one on a
+/// bus that only gets sends.
+#[test]
+fn reverbs_of_0_2_13_keep_every_knob_and_curve() {
+    let mut rig = Rig::without_project("Ben");
+    let old = fs::read("tests/fixtures/0.2.13/reverb.log").unwrap();
+    let log = rig.song().join("changes.log");
+    fs::create_dir_all(rig.song()).unwrap();
+    fs::write(&log, &old).unwrap();
+    rig.open();
+    rig.tick();
+    assert!(rig.notices().is_empty(), "{:?}", rig.notices());
+    let reverb = |rig: &Rig, name: &str| -> SlotId {
+        let tracks = rig.project().strips_in_order();
+        let track = tracks.iter().find(|t| t.name == name).unwrap().id;
+        let mut slots = rig.project().slots(track).iter();
+        let slot = slots.find(|slot| rig.effect(slot.id) == Some(Effect::Reverb));
+        slot.unwrap().id
+    };
+    let turned = [
+        2., 140., 5.5, 61., 72., 310., 6200., 55., 40., 130., 80., 45.,
+    ];
+    for (name, set) in [
+        ("Plain", vec![]),
+        ("Every Knob", (0..).zip(turned).collect()),
+        ("Room", vec![(0, 0.)]),
+        ("Curves", vec![]),
+        ("Space", vec![(10, 0.), (11, 100.)]),
+    ] {
+        let slot = reverb(&rig, name);
+        assert_eq!(rig.slot_state(slot).status, SlotStatus::Ready);
+        let stored = &rig.project().slot(slot).unwrap().knobs;
+        let stored: Vec<_> = stored.iter().map(|(id, value)| (*id, *value)).collect();
+        assert_eq!(stored, set, "{name}");
+        // What 0.2.13 does not know stands where it changes least.
+        for knob in Effect::Reverb.parameters() {
+            let value = set.iter().find(|(id, _)| *id == knob.id);
+            let value = value.map_or(knob.default, |(_, value)| *value);
+            if name != "Curves" {
+                assert_eq!(rig.knob(slot, knob.id), Some(value), "{name} {}", knob.name);
+            }
+        }
+    }
+    let curves = reverb(&rig, "Curves");
+    for id in 0..12 {
+        let points = rig.project().points(Automated::Knob(curves, id));
+        let points: Vec<_> = points.iter().map(|p| (p.tick, p.value)).collect();
+        let first = i64::from(id) * 960;
+        let bar = TICKS_PER_WHOLE;
+        let wanted = [(first, 0.), (bar + first, 1.), (2 * bar + first, 0.5)];
+        assert_eq!(points, wanted, "{id}");
+    }
+    // The ends and the middle of a curve mean the same spaces.
+    let kind = Effect::Reverb.parameter(0).unwrap();
+    let spaces = [0., 0.5, 1.].map(|at| kind.text(kind.from_unit(at)));
+    assert_eq!(spaces, ["Room", "Hall", "Plate"]);
+
+    rig.play_from(0);
+    let heard = rig.play_for(Duration::from_secs(3));
+    assert!(heard.iter().all(|x| x.is_finite()));
+    // The notes have ended half a second before.
+    let last = &heard[heard.len() * 5 / 6..];
+    assert!(peak(last) > 1e-3, "no tail: {}", peak(last));
+    assert!(fs::read(&log).unwrap().starts_with(&old));
 }

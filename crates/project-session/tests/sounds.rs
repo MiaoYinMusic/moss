@@ -120,6 +120,53 @@ fn read(path: &Path) -> Vec<f32> {
     sound.samples.to_vec()
 }
 
+#[test]
+fn a_range_that_starts_in_a_hold_or_soon_after_it_has_the_held_sound() {
+    use moss_project_model::Automated;
+    use moss_project_session::{Effect, Instrument};
+
+    let mut rig = Rig::new("Anna");
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+        .unwrap();
+    rig.insert_instrument(track, Instrument::Synth).unwrap();
+    let reverb = rig.insert_effect(track, Effect::Reverb, None).unwrap();
+    rig.turn_knobs(reverb, &[(2, Some(1.)), (10, Some(0.)), (11, Some(100.))])
+        .unwrap();
+    add_region(&mut rig, track, 0, 69);
+    // Keep the song going past the range without giving the Reverb another note.
+    rig.edit(|e| e.add_midi_clip(track, 22 * BAR, BAR, ""))
+        .unwrap();
+    let freeze = Automated::Knob(reverb, 20);
+    let start = 20 * BAR;
+    // The bounce listens to 15 bars before the range. The hold begins before them or in them.
+    for (decay, on, off) in [
+        (1., BEAT, start + BAR),
+        (1., BEAT, start - BEAT / 2),
+        (20., 6 * BAR, start - BEAT / 2),
+    ] {
+        rig.turn_knobs(reverb, &[(2, Some(decay))]).unwrap();
+        let hold = [(0, 0.), (on - 1, 0.), (on, 1.), (off - 1, 1.), (off, 0.)];
+        rig.edit(|e| {
+            e.delete_automation(&[freeze])?;
+            e.add_points(freeze, &hold)
+        })
+        .unwrap();
+        let whole = bounce(&mut rig, "Song.wav", Format::Float32);
+        let path = rig.folder().join("Range.wav");
+        let range = BounceRange::Ticks(start, start + 2 * BEAT);
+        rig.bounce(&path, range, Format::Float32).unwrap();
+        rig.until("the bounce is done", |s| !has_job(s));
+        let part = read(&path);
+        let second = 2 * SAMPLE_RATE as usize;
+        let expected = &whole[40 * second..41 * second];
+        let loud = peak(expected);
+        assert!(loud > 0.001, "{loud}");
+        let most = difference(expected, &part[..second]);
+        assert!(most < 0.01 * loud, "{on} to {off}: {most} of {loud}");
+    }
+}
+
 /// A sine of `seconds` in a file.
 fn write_tone(rig: &Rig, name: &str, seconds: f64) -> PathBuf {
     let path = rig.folder().join(name);

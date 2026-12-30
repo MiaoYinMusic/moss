@@ -383,6 +383,156 @@ fn a_bounce_keeps_the_echo_that_a_late_hold_brings_back() {
 }
 
 #[test]
+fn a_ride_over_the_types_of_a_reverb_plays_back_each_of_them() {
+    let mut rig = Rig::new("Anna");
+    let track = steady(&mut rig, "Voice");
+    let reverb = rig.insert_effect(track, Effect::Reverb, None).unwrap();
+    let of = Automated::Knob(reverb, 0);
+    let kind = Effect::Reverb.parameter(0).unwrap();
+    rig.set_automation_mode(&[track], AutomationMode::Latch);
+    rig.play();
+    rig.play_for(BAR_TIME / 2);
+    let mut chosen = Vec::new();
+    for space in [0., 3., 0., 4., 3., 5., 1.] {
+        rig.turn_by_hand(reverb, &[(0, space)], true).unwrap();
+        rig.play_for(BAR_TIME / 2);
+        chosen.push((rig.playhead() as Ticks - BEAT, kind.text(space)));
+        rig.play_for(BAR_TIME / 2);
+    }
+    rig.stop();
+    rig.tick();
+    let mut heard = chosen.clone();
+    for (tick, space) in &mut heard {
+        *space = kind.text(kind.from_unit(at(&rig, of, *tick)));
+    }
+    assert_eq!(heard, chosen);
+}
+
+#[test]
+fn thinning_keeps_reverb_types_and_undoes_all_curves_together() {
+    let mut rig = Rig::untitled("Anna");
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+        .unwrap();
+    let slot = rig.insert_effect(track, Effect::Reverb, None).unwrap();
+    let kind = Effect::Reverb.parameter(0).unwrap();
+    let space = Automated::Knob(slot, 0);
+    let points = [(0, 0.), (2 * BEAT, 3.), (4 * BEAT, 3.), (6 * BEAT, 4.)];
+    let points = points.map(|(tick, value)| (tick, kind.to_unit(value)));
+    let pans = [Automated::Pan(track), Automated::Pan(TrackId::OUTPUT)];
+    let pan = [(0, -1.), (BEAT, 0.0005), (2 * BEAT, 1.)];
+    rig.edit(|e| {
+        e.add_points(space, &points)?;
+        for of in pans {
+            e.add_points(of, &pan)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let curves = [space, pans[0], pans[1]];
+    let removed = rig
+        .edit(|e| moss_project_session::thin_automation(e, &curves, 0.0005))
+        .unwrap();
+    // The two Chamber points are each only 1/3072 from the line between Room and Bloom.
+    assert_eq!(values(&rig, space), points.map(|(_, value)| value));
+    assert_eq!(removed, 2);
+    for of in pans {
+        assert_eq!(values(&rig, of), [-1., 1.]);
+    }
+    assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Thin Out Automation");
+    for of in pans {
+        assert_eq!(values(&rig, of), [-1., 0.0005, 1.]);
+    }
+}
+
+fn reverb_holding_a_note(rig: &mut Rig, off: Ticks) -> moss_project_model::SlotId {
+    let track = rig.edit(|e| e.add_track(TrackKind::Instrument, "Keys", None));
+    let track = track.unwrap();
+    rig.insert_instrument(track, moss_project_session::Instrument::Synth)
+        .unwrap();
+    let reverb = rig.insert_effect(track, Effect::Reverb, None).unwrap();
+    // A Decay of one second, and nothing but the reverb.
+    rig.turn_knobs(reverb, &[(2, Some(1.)), (10, Some(0.)), (11, Some(100.))])
+        .unwrap();
+    let freeze = Automated::Knob(reverb, 20);
+    let note = NewNote {
+        hold: Default::default(),
+        start: 0,
+        length: 2 * BEAT,
+        key: 60,
+        velocity: 100,
+    };
+    // The hold starts as the note ends and goes on behind the end of the region.
+    let points = [
+        (0, 0.),
+        (2 * BEAT - 1, 0.),
+        (2 * BEAT, 1.),
+        (off - 1, 1.),
+        (off, 0.),
+    ];
+    let made = rig.edit(|e| {
+        e.group("Song", |e| {
+            let clip = e.add_midi_clip(track, 0, BAR, "Line")?;
+            let source = e.project().clip(clip).unwrap().source;
+            e.add_notes(source, &[note])?;
+            e.add_points(freeze, &points)
+        })
+    });
+    made.unwrap();
+    reverb
+}
+
+#[test]
+fn a_bounce_plays_on_while_a_reverb_holds_the_last_note() {
+    let mut rig = Rig::new("Anna");
+    reverb_holding_a_note(&mut rig, 2 * BAR);
+    rig.tick();
+    rig.play_from(0);
+    let live = levels(&rig.play_for(5 * BAR_TIME / 2));
+    rig.stop();
+    let path = rig.folder().join("Bounce.wav");
+    rig.bounce(&path, BounceRange::Song, Format::Float32)
+        .unwrap();
+    rig.until("the bounce is done", |s| s.bounce_jobs().next().is_none());
+    let bounce = samples(&path);
+    let seconds = bounce.len() as f64 / 96_000.;
+    assert!((5.0..7.0).contains(&seconds), "{seconds} s");
+    let bounce = levels(&bounce);
+    assert!(live[7] > live[4] - 3., "it is held: {live:.1?}");
+    assert!(live[9] < live[7] - 30., "and then it dies away: {live:.1?}");
+    for (live, bounce) in live.iter().zip(&bounce) {
+        assert!((live - bounce).abs() < 1., "{live:.1} {bounce:.1}");
+    }
+}
+
+#[test]
+fn a_bounce_keeps_a_hold_that_returns_after_silence() {
+    let mut rig = Rig::new("Anna");
+    let reverb = reverb_holding_a_note(&mut rig, 3 * BAR);
+    let wet = [
+        (0, 1.),
+        (3 * BEAT, 1.),
+        (7 * BEAT / 2, 0.),
+        (19 * BEAT / 2, 0.),
+        (10 * BEAT, 1.),
+    ];
+    rig.edit(|e| e.add_points(Automated::Knob(reverb, 11), &wet))
+        .unwrap();
+    let path = rig.folder().join("Bounce.wav");
+    rig.bounce(&path, BounceRange::Song, Format::Float32)
+        .unwrap();
+    rig.until("the bounce is done", |s| s.bounce_jobs().next().is_none());
+    let bounce = levels(&samples(&path));
+    // The tail is silent from 2 to 4.5 seconds. The held sound is back at 5 seconds.
+    assert!(bounce.len() >= 12, "{bounce:.1?}");
+    assert!(bounce[4..9].iter().all(|&db| db < -100.), "{bounce:.1?}");
+    assert!(
+        bounce[2] > -80. && bounce[10] > bounce[2] - 6.,
+        "{bounce:.1?}"
+    );
+}
+
+#[test]
 fn when_nothing_plays_a_fader_puts_one_point() {
     let mut rig = Rig::new("Anna");
     let track = steady(&mut rig, "Voice");
@@ -712,51 +862,52 @@ fn a_preset_of_any_device_is_one_step() {
     }
 }
 
+/// The room of a bus gets only sends, and the tracks that send to it are heard already.
 #[test]
 fn a_preset_of_an_effect_sets_every_knob_in_one_step() {
-    let mut rig = Rig::new("Anna");
-    let voice = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
-    let voice = voice.unwrap();
-    let (_, echo) = rig.edit(|e| e.add_send_to_new_bus(voice, "Echo")).unwrap();
-    let presets = Effect::Delay.presets();
-    let throw = presets.iter().position(|it| it.name == "Vocal Throw");
-    let wanted = Effect::Delay.preset(throw.unwrap()).unwrap();
+    for (effect, name, turned, curved) in [
+        (Effect::Delay, "Vocal Throw", [(22, 1.), (5, 30.)], 21),
+        (Effect::Reverb, "Vocal Hall", [(20, 1.), (2, 9.)], 1),
+    ] {
+        let mut rig = Rig::new("Anna");
+        let voice = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+        let voice = voice.unwrap();
+        let (_, room) = rig.edit(|e| e.add_send_to_new_bus(voice, "Room")).unwrap();
+        let preset = effect.presets().iter().position(|it| it.name == name);
+        let preset = preset.unwrap();
+        let wanted = effect.preset(preset).unwrap();
 
-    let slot = rig.insert_effect(voice, Effect::Delay, None).unwrap();
-    let (offset, input, freeze) = (5, 21, 22);
-    rig.turn_knobs(slot, &[(freeze, Some(1.)), (offset, Some(30.))])
-        .unwrap();
-    let thrown = Automated::Knob(slot, input);
-    rig.edit(|e| e.add_points(thrown, &[(0, 0.)])).unwrap();
-    let before = rig.project().slot(slot).unwrap().knobs.clone();
-    rig.load_preset(slot, throw.unwrap()).unwrap();
-    let knobs = |rig: &Rig, slot| rig.project().slot(slot).unwrap().knobs.clone();
-    for (id, value) in &wanted {
-        let usual = Effect::Delay.parameter(*id).unwrap().default;
-        let is = knobs(&rig, slot).get(id).copied().unwrap_or(usual);
-        assert_eq!(is, *value, "{id}");
-    }
-    // A curve goes on moving its knob.
-    assert_eq!(rig.project().points(thrown).len(), 1);
-    // The same once more is no step of its own.
-    rig.load_preset(slot, throw.unwrap()).unwrap();
-    assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Load Preset");
-    assert_eq!(knobs(&rig, slot), before);
+        let slot = rig.insert_effect(voice, effect, None).unwrap();
+        rig.turn_knobs(slot, &turned.map(|(id, value)| (id, Some(value))))
+            .unwrap();
+        let curve = Automated::Knob(slot, curved);
+        rig.edit(|e| e.add_points(curve, &[(0, 0.75)])).unwrap();
+        let knobs = |rig: &Rig, slot| rig.project().slot(slot).unwrap().knobs.clone();
+        let before = knobs(&rig, slot);
+        rig.load_preset(slot, preset).unwrap();
+        for (id, value) in &wanted {
+            let usual = effect.parameter(*id).unwrap().default;
+            let is = knobs(&rig, slot).get(id).copied().unwrap_or(usual);
+            assert_eq!(is, *value, "{name}: {id}");
+        }
+        // A curve goes on moving its knob.
+        assert_eq!(rig.project().points(curve).len(), 1);
+        // The same once more is no step of its own.
+        rig.load_preset(slot, preset).unwrap();
+        assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Load Preset");
+        assert_eq!(knobs(&rig, slot), before);
 
-    // The tracks that send to the bus are heard already.
-    let slot = rig.insert_effect(echo, Effect::Delay, None).unwrap();
-    rig.load_preset(slot, throw.unwrap()).unwrap();
-    for (id, value) in &wanted {
-        let is = rig.knob(slot, *id).unwrap();
-        match id {
-            10 => assert_eq!(is, 0.),
-            11 => assert_eq!(is, 100.),
-            _ => assert_eq!(is, *value, "{id}"),
+        let slot = rig.insert_effect(room, effect, None).unwrap();
+        rig.load_preset(slot, preset).unwrap();
+        for (id, value) in &wanted {
+            let is = rig.knob(slot, *id).unwrap();
+            match id {
+                10 => assert_eq!(is, 0.),
+                11 => assert_eq!(is, 100.),
+                _ => assert_eq!(is, *value, "{name}: {id}"),
+            }
         }
     }
-    assert!(rig.load_preset(slot, presets.len()).is_err());
-    let gain = rig.insert_effect(voice, Effect::Gain, None).unwrap();
-    assert!(rig.load_preset(gain, 0).is_err(), "it has none");
 }
 
 #[test]

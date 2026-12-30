@@ -9,8 +9,7 @@ mod echoes;
 mod glide;
 mod heads;
 mod line;
-pub(super) mod old;
-mod presets;
+pub(super) mod presets;
 mod stage;
 mod sway;
 #[cfg(test)]
@@ -350,7 +349,7 @@ impl Dsp for Delay {
         Some(place)
     }
 
-    fn listens(&self, v: &[f64]) -> bool {
+    fn listens_to_tempo(&self, v: &[f64]) -> bool {
         v[0] != 0.
     }
 
