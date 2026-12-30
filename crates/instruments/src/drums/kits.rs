@@ -187,7 +187,7 @@ const KITS: [Kit; 14] = [
             (All::RoomLevel, -60.),
             (All::Glue, 10.),
             (All::Drive, 10.),
-            (All::Level, 0.9),
+            (All::Level, 0.4),
         ],
         each: &[],
         pads: &[
@@ -217,7 +217,7 @@ const KITS: [Kit; 14] = [
             (All::RoomDecay, 0.25),
             (All::Glue, 25.),
             (All::Drive, 9.),
-            (All::Level, -1.),
+            (All::Level, -1.6),
         ],
         each: &[(Of::Room, 10.)],
         pads: &[

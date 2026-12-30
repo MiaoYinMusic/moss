@@ -153,6 +153,11 @@ pub fn high(x: &[f32], hertz: f64, rate: f64) -> Vec<f32> {
     })
 }
 
+/// How much softer a sound is on a small speaker, in LU.
+pub fn lost_on_a_small_speaker(sides: &Sides) -> f64 {
+    loudness(sides) - loudness(&sides.each_ref().map(|side| high(side, 250., 48000.)))
+}
+
 /// The strongest line in each part of so many Hertz, as a power.
 pub fn lines(x: &[f32], part: f64, rate: f64) -> Vec<f64> {
     // After Fredric Harris, On the use of windows (1978): what is further than four lines away is

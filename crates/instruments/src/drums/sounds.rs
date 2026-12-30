@@ -273,17 +273,15 @@ pub static SOUNDS: [Sound; 32] = [
         body: Body::Tone(Tone {
             hertz: 49.5,
             waits: 0.,
-            seconds: 1.6,
-            sweep: Sweep {
-                semitones: 16.5,
-                waits: 0.005,
-                time: 0.0012,
-            },
+            seconds: 1.4,
+            sweep: sweep(20., 0.012),
             sinks: sweep(2.3, 0.06),
         }),
-        strike: strike([1., 0.35], [3000., 0.01, 0.]),
+        strike: strike([1., 0.5], [2800., 0.014, 1.4]),
+        // A small speaker has nothing under 200 Hz and lives on the overtones of this.
+        drive: 12.,
         drifts: 3.,
-        level: -7.8,
+        level: -3.3,
         ..NOTHING
     },
     Sound {

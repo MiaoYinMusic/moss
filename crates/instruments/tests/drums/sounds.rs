@@ -116,25 +116,10 @@ fn kicks_and_snares_are_dense_enough_for_a_small_speaker() {
         let sound = hit(&knobs(n, &[]), 36, 127, 0.5);
         rows.near(name, peak(&sound) - loudness(&sound), 0. ..=most);
     }
-    // Two filters with 12 dB in an octave.
-    let high = |x: &Vec<f32>| {
-        let w = (std::f64::consts::PI * 250. / RATE).tan();
-        [0.541, 1.307].into_iter().fold(x.clone(), |x, quality| {
-            let norm = 1. / (1. + w / quality + w * w);
-            let (a1, a2) = (2. * (w * w - 1.) * norm, (1. - w / quality + w * w) * norm);
-            let [mut s1, mut s2] = [0.; 2];
-            let next = |x: f32| {
-                let y = f64::from(x) * norm + s1;
-                s1 = -2. * norm * f64::from(x) - a1 * y + s2;
-                s2 = norm * f64::from(x) - a2 * y;
-                y as f32
-            };
-            x.into_iter().map(next).collect()
-        })
-    };
-    let kick = play("Studio Kick", &[], 127, 0.5);
-    let small = kick.each_ref().map(high);
-    rows.near("Kick", loudness(&kick) - loudness(&small), 0. ..=11.);
+    for (name, most) in [("Studio Kick", 11.), ("Deep Kick", 20.)] {
+        let kick = play(name, &[], 127, 0.5);
+        rows.near(name, lost_on_a_small_speaker(&kick), 0. ..=most);
+    }
 }
 
 #[test]
@@ -208,6 +193,7 @@ fn soft_hits_are_darker() {
     }
     for name in [
         "Studio Kick",
+        "Deep Kick",
         "Punch Kick",
         "Hard Kick",
         "Low Tom",
