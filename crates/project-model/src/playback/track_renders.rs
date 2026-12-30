@@ -372,7 +372,7 @@ impl Project {
         logarithms: Logarithms,
         algorithms: Algorithms,
     ) -> Option<(PrintRecipe, Vec<EffectHash>)> {
-        let (start, end) = (passage.start, self.print_end(passage, segment));
+        let (start, end) = (passage.start, self.hashed_end(passage, segment, algorithms));
         let effects = segment.through.iter().map(|id| {
             let slot = self.slot(*id)?;
             let hash = self.effect_hash(slot, start, end, logarithms, algorithms)?;
@@ -862,6 +862,14 @@ impl Project {
         self.prints.all.get(&id).map(|(_, print)| print)
     }
 
+    /// Up to 0.2.13, a print knew nothing of the song behind its end.
+    fn hashed_end(&self, passage: &Passage, segment: &Segment, algorithms: Algorithms) -> Ticks {
+        match algorithms {
+            Algorithms::Numbered => self.print_end(passage, segment),
+            Algorithms::LeftOut => passage.end,
+        }
+    }
+
     /// The print of a passage behind `segment`, as everything is now.
     pub fn exact_print(&self, passage: &Passage, segment: &Segment) -> Option<&Print> {
         self.print_with_algorithms(passage, segment, Algorithms::Numbered)
@@ -968,7 +976,7 @@ impl Project {
         let whole = matches!(&passage.sound, PassageSound::Audio(spans) if spans.iter().any(|s|
             s.reversed || s.cross_in != crate::FadeType::Out || s.cross_out != crate::FadeType::Out));
         let accepted = self.accepted_logarithms(segment);
-        let (start, end) = (passage.start, self.print_end(passage, segment));
+        let start = passage.start;
         let mut now = HashMap::new();
         for id in segment.through.iter().filter(|id| must_fit(**id)) {
             let slot = self.slot(*id)?;
@@ -976,6 +984,7 @@ impl Project {
             let algorithms = [Algorithms::Numbered, Algorithms::LeftOut];
             let mut hashes = Vec::new();
             for &algorithms in &algorithms[..1 + usize::from(has_number)] {
+                let end = self.hashed_end(passage, segment, algorithms);
                 for with in accepted {
                     // A detector may have a print for only one of these recipes.
                     hashes.extend(self.effect_hash(slot, start, end, *with, algorithms));
@@ -1551,7 +1560,9 @@ mod tempo_tests {
             })
         };
         let echo = e.project().slots(voice)[0].device.clone();
-        e.add_slot(key, built_in(3, "Reverb"), None, None).unwrap();
+        let reverb = e.add_slot(key, built_in(3, "Reverb"), None, None).unwrap();
+        let freeze = Automated::Knob(reverb, 20);
+        e.add_points(freeze, &[(0, 0.), (100, 1.)]).unwrap();
         e.add_slot(key, echo, None, None).unwrap();
         let compressor = e
             .add_slot(voice, built_in(2, "Compressor"), Some(0), None)
@@ -1609,6 +1620,10 @@ mod tempo_tests {
             })
             .unwrap();
         }
+        // The recipe of 0.2.13 knows nothing of the song behind the end.
+        let end = e.project().passages(voice)[0].end;
+        e.add_points(freeze, &[(end + Q, 1.), (end + 2 * Q, 0.)])
+            .unwrap();
         let p = e.project();
         let passage = &p.passages(voice)[0];
         let segment = &p.segments(voice)[0];
