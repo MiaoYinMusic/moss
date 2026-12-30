@@ -14,6 +14,12 @@ use crate::storage_limits::StorageLimits;
 use crate::{Change, Id, MAX_CHANGE, wire};
 use wire::invalid;
 
+/// For any damage. All versions of Moss know the first words, and show their own advice instead.
+/// It must not be [`wire::MISSING_CHANGES`], which also says that a server knows no calls.
+pub const DAMAGED: &str = "The server is missing part of the project history. Stop using the old \
+    invitation. Compare everyone's edits and check for recordings that haven't arrived before \
+    sharing a verified copy as a new project.";
+
 pub struct Log {
     space: StorageLimits,
     file: File,
@@ -56,9 +62,7 @@ impl Log {
                         .insert(change.id, log.ends.len() as u64)
                         .is_some()
                     {
-                        return Err(invalid(
-                            "Duplicate change in the project log. Restore the server backup.",
-                        ));
+                        return Err(invalid(DAMAGED));
                     }
                     log.ends.push(log.file.stream_position()?);
                 }
@@ -90,11 +94,7 @@ impl Log {
     pub fn append(&mut self, changes: &[Change]) -> io::Result<Vec<u64>> {
         let size = self.file.metadata()?.len();
         if size < self.end() {
-            return Err(invalid(
-                "The server is missing part of the project history. Stop using the old invitation. \
-                 Compare everyone's edits and check for recordings that haven't arrived before sharing \
-                 a verified copy as a new project.",
-            ));
+            return Err(invalid(DAMAGED));
         }
         let (mut records, mut ends) = (Vec::new(), Vec::new());
         let mut new = HashMap::new();
@@ -146,14 +146,14 @@ pub fn read(file: &mut File) -> io::Result<Change> {
     file.read_exact(&mut length)?;
     let length = u32::from_be_bytes(length) as usize;
     if length > MAX_CHANGE + 64 {
-        return Err(invalid("Invalid record size. Restore the server backup."));
+        return Err(invalid(DAMAGED));
     }
     let mut bytes = vec![0; length];
     file.read_exact(&mut bytes)?;
     let mut checksum = [0; 32];
     file.read_exact(&mut checksum)?;
     if checksum != <[u8; 32]>::from(Sha256::digest(&bytes)) {
-        return Err(invalid("Damaged project log. Restore the server backup."));
+        return Err(invalid(DAMAGED));
     }
-    wire::decode(&bytes)
+    wire::decode(&bytes).map_err(|_| invalid(DAMAGED))
 }

@@ -591,6 +591,7 @@ struct Registry {
     checking: HashMap<Id, Weak<ProjectSlot>>,
 }
 
+const DAMAGED_KEY: &str = "The key of this project on the sharing server is damaged. Ask the server's owner to restore it from a backup.";
 const NEED_KEY: &str =
     "This server needs its server key to share a new project. Enter it in Settings → Sharing.";
 const NO_KEY: &str = "This server has no server key, so it cannot list its sessions. Ask the owner to configure a server key or send a project invitation.";
@@ -627,10 +628,7 @@ impl ProjectSlot {
         if cached.is_none() {
             match fs::read(&path) {
                 Ok(bytes) => {
-                    *cached =
-                        Some(bytes.try_into().map_err(|_| {
-                            invalid("Damaged project key. Restore the server backup.")
-                        })?);
+                    *cached = Some(bytes.try_into().map_err(|_| invalid(DAMAGED_KEY))?);
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound && hello.create => {
                     if !unclaimed(folder)? {
