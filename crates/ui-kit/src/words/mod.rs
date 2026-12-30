@@ -1771,6 +1771,13 @@ msgstr "这台 Mac 上没有安装“{name}”。"
                  Moss 没有拿到“Low”上“Bass”的最后设置。请重新打开“Song”，检查一下声音。",
             ),
             (
+                "The change could not be saved and was not made: No space left on device (os error \
+                 28). Check that the disk is connected and has free space. This could not be \
+                 saved, because the disk refuses it: the file “Kit.wav”.",
+                "更改无法保存，因此没有执行：磁盘空间不足（错误 28）。请检查磁盘是否已连接、是否有可用空间。\
+                 磁盘拒绝写入，以下内容无法保存：文件“Kit.wav”。",
+            ),
+            (
                 "“Kit” gave no usable sound for 40 ms when “Keys” was rendered, so others can \
                  hear a gap there. Choose Track > Render Track for Others to try again.",
                 "渲染“Keys”时，“Kit”有 40 毫秒没有给出可用的声音，所以其他人可能会听到一处空白。要\

@@ -475,6 +475,16 @@ impl ChannelStrip {
         });
     }
 
+    /// Ends a drag, because nobody will paint the strip any more, and only a painted one follows
+    /// the pointer. Whoever calls this passes the event on: what comes from a strip that is
+    /// dropped does not arrive.
+    pub(crate) fn let_go(&self, cx: &mut App) -> Option<StripEvent> {
+        self.controls.update(cx, |controls, _| {
+            let drag = controls.drag.take()?;
+            controls.changed(drag.field, drag.value, true)
+        })
+    }
+
     pub(crate) fn close_popups(&self, cx: &mut App) {
         self.controls.update(cx, |controls, cx| {
             controls.menu = None;
@@ -651,12 +661,17 @@ impl Controls {
     }
 
     fn change(&mut self, field: Field, value: f32, finished: bool, cx: &mut Context<Self>) {
+        if let Some(event) = self.changed(field, value, finished) {
+            cx.emit(event);
+            cx.notify();
+        }
+    }
+
+    /// Puts it there, and returns what others have to hear of it.
+    fn changed(&mut self, field: Field, value: f32, finished: bool) -> Option<StripEvent> {
         let track = self.data.track;
-        let Some(current) = self.data.value_mut(field) else {
-            return;
-        };
-        *current = value;
-        let event = match field {
+        *self.data.value_mut(field)? = value;
+        Some(match field {
             Field::Volume => StripEvent::SetVolume {
                 track,
                 db: value,
@@ -672,10 +687,8 @@ impl Controls {
                 db: value,
                 finished,
             },
-            Field::Name => return,
-        };
-        cx.emit(event);
-        cx.notify();
+            Field::Name => return None,
+        })
     }
 
     fn finish(&mut self, cx: &mut Context<Self>) {

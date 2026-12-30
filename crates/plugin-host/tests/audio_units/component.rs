@@ -39,7 +39,9 @@ const FORWARD: u32 = u32::from_be_bytes(*b"fwrd");
 const VIEW: u32 = u32::from_be_bytes(*b"view");
 /// Names its parameter after the first language that macOS gives to the process.
 const LANGUAGE: u32 = u32::from_be_bytes(*b"lang");
-const MODES: [u32; 13] = [
+/// Its sound is 1 while it computes in an audio workgroup, otherwise 0.
+const WORKGROUP: u32 = u32::from_be_bytes(*b"wkgp");
+const MODES: [u32; 14] = [
     GAIN,
     TONE,
     CRASH,
@@ -53,6 +55,7 @@ const MODES: [u32; 13] = [
     FORWARD,
     VIEW,
     LANGUAGE,
+    WORKGROUP,
 ];
 
 pub fn id(code: [u8; 4]) -> [u8; 16] {
@@ -478,6 +481,31 @@ unsafe extern "C" fn reset(unit: Unit, _: u32, _: u32) -> i32 {
     0
 }
 
+#[link(name = "AudioToolbox", kind = "framework")]
+unsafe extern "C" {
+    fn AudioWorkIntervalCreate(name: *const i8, clock: u32, data: *mut c_void) -> *mut c_void;
+    fn os_workgroup_join(group: *mut c_void, token: *mut [u32; 10]) -> i32;
+    fn os_workgroup_leave(group: *mut c_void, token: *mut [u32; 10]);
+    fn os_release(object: *mut c_void);
+}
+
+/// macOS takes a thread that is in a workgroup into no other one.
+fn is_in_a_workgroup() -> bool {
+    // SAFETY: the token has the size of macOS's, and the thread leaves what it joins.
+    unsafe {
+        let clock = libc::OS_CLOCK_MACH_ABSOLUTE_TIME;
+        let other = AudioWorkIntervalCreate(c"test".as_ptr(), clock, ptr::null_mut());
+        assert!(!other.is_null());
+        let mut token = [0; 10];
+        let result = os_workgroup_join(other, &mut token);
+        if result == 0 {
+            os_workgroup_leave(other, &mut token);
+        }
+        os_release(other);
+        result == libc::EALREADY
+    }
+}
+
 unsafe extern "C" fn render(
     unit: Unit,
     flags: NonNull<AudioUnitRenderActionFlags>,
@@ -559,6 +587,7 @@ unsafe extern "C" fn render(
             return -50;
         }
         let mut gain = f32::from_bits((*unit).gain.load(Relaxed));
+        let inside = (mode == WORKGROUP).then(is_in_a_workgroup);
         for frame in 0..frames {
             for j in 0..(*unit).count {
                 let (at, status, key, velocity) = (*unit).notes[j];
@@ -599,7 +628,7 @@ unsafe extern "C" fn render(
                 let buf = (&raw mut (*list).mBuffers).cast::<AudioBuffer>().add(ch);
                 let sample = (*buf).mData.cast::<f32>().add(frame as usize);
                 let input = if mode == TONE { 0. } else { *sample };
-                *sample = (input + tone) * gain;
+                *sample = inside.map_or((input + tone) * gain, f32::from);
             }
         }
         (*unit).count = 0;

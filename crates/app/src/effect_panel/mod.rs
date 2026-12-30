@@ -278,6 +278,10 @@ impl Panels {
             }) {
                 cx.emit(event);
             }
+            // Nobody else hears that the button comes up.
+            if let Some(key) = view.panel.update(cx, |p, _| p.selection.playing.take()) {
+                cx.emit(PanelEvent::Play(slot, key, false));
+            }
             cx.notify();
         }
     }

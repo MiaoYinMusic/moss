@@ -111,6 +111,7 @@ UTF-8，每条命令以换行结束。跳过空行和以 `#` 开头的注释。�
 - `key cmd-t`、`keydown a`、`keyup a` 使用 GPUI 键名。先点文本框，`type 一段文字` 通过输入法接口一次插入。只有隐藏运行时才能用 `paste-file 文件` 粘贴文件内容，脚本和回复里都不会出现这些内容。
 - `drag-file 700,200 loop.wav` 把文件拖到某个位置上方停住，和从访达拖过来一样。`drop-file` 在那里松手，`exit-file` 把它拖出窗口。
 - `pinch 目标 0.25` 像在触控板上张开两指一样放大，负数缩小。
+- `midi 60 90` 用一台假想的 MIDI 键盘以力度 90 按下 60 号键，`midi 60 0` 松开。设置 → MIDI 里不会列出这台键盘。
 - `project 文件` 写出完整的项目模型，包括 `state` 取整或省略的部分。
 - `click`、`double`、`right`、`move`、`down`、`up` 后接目标。拖动用 `drag 起点 终点 [修饰键] [毫秒]`，默认 160 毫秒。滚动用 `scroll 目标 dx dy`，单位为逻辑像素。修饰键如 `cmd-shift`、`alt`、`ctrl`。
 - 目标可写窗口左上角起算的 `162,250`、`#play` 或 `"General"`（设置窗口）。后两种取中心，可加偏移，如 `#play+3,-2`。用 `text 文件` 查看已登记的控件、文字和左、上、宽、高。自绘时间线等未登记部分用坐标。Retina 截图像素需除以缩放倍数。在 Linux 上，项目窗口和启动窗口最上面 24 点是菜单。坐标从菜单下面算起，`text` 列出的也一样，所以测试脚本里的位置和 Mac 上相同。截图包含菜单，从截图量出的纵坐标要减 24。编号或文字还没出现时，Moss 每一帧再找一次，3 秒后还没有才算失败。
@@ -284,6 +285,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `languages` | 甲的窗口是中文，乙的是英文。两人轮流编辑、撤销和重做，也在断开时各自编辑。两边的项目完全相同，历史各用各的语言，甲的撤销被拒时用中文说明原因 | 两人的 history.png |
 | `loops` | 拖片段边缘循环，搭档连续粘贴 | handle.png、looped.png、pasted.png |
 | `menus` | 在 Linux 上按 F10 打开窗口里的菜单，走到“文件”和“编辑”，再关上。之后空格仍能播放和停止歌曲 | closed.png、file.png、edit.png |
+| `midi-light` | 歌曲停着时，LCD 里的圆点是暗的，MIDI 键盘按下和松开琴键时各亮一下，然后自己熄灭。鼠标停在上面会说明它的意思 | rest.png、lit.png、after.png、tip.png、narrow.png |
 | `midi-takes` | 绕着循环录音符，展开分段，改选另一个，打开它的音符，再撤销 | menu.png、second-pass.png、open.png、take-menu.png、editor.png |
 | `midifx` | 甲插琶音器并选预置，乙改速度、加音符。从和弦中间播放查 middle.txt，逐采样比较并轨。写回后检查十六个音的时间、长度、键号、力度，比较 shared.wav 和 written.wav，再撤销 | anna/Arpeggiator.png、Chord.png、mixer.png、chain.png、inspector.png、ben/notes.png |
 | `mixing` | 总线、发送、效果、独奏和自动化曲线 | eq.png、reverb.png、solo.png、curve.png |
