@@ -764,6 +764,39 @@ fn save_right_after_save_as_never_writes_into_the_preset_before(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn save_right_after_rename_does_not_bring_the_old_file_back(cx: &mut TestAppContext) {
+    let (mut r, slot) = opened(cx);
+    click(&mut r, "preset-name");
+    save_as(&mut r, "Copper");
+    turn(&mut r, slot, 4202, 700.);
+    // The fourth line of the menu asks for another name.
+    for key in ["ctrl-enter", "down", "down", "down", "enter", "cmd-a"] {
+        press(&mut r, key);
+    }
+    r.cx.simulate_input("Birch");
+    // Neither a tick nor the files that are read again bring the news.
+    r.cx.update(|w, cx| {
+        w.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
+    });
+    r.cx.update(|w, cx| w.draw(cx).clear(cx));
+    let at = r.cx.debug_bounds("preset-save").unwrap().center();
+    let down = gpui::MouseDownEvent {
+        position: at,
+        button: gpui::MouseButton::Left,
+        modifiers: gpui::Modifiers::none(),
+        click_count: 1,
+        first_mouse: false,
+    };
+    r.cx.update(|w, cx| {
+        w.dispatch_event(gpui::PlatformInput::MouseDown(down), cx);
+    });
+    r.tick();
+    r.frames();
+    assert!(files(&r).named(WAVE, "Birch").is_ok());
+    assert!(files(&r).named(WAVE, "Copper").is_err());
+}
+
+#[gpui::test]
 fn escape_gives_up_no_preset_that_return_has_kept_after_a_trial(cx: &mut TestAppContext) {
     let test = "wave_presets::escape_gives_up_no_preset_that_return_has_kept_after_a_trial";
     if !in_each(test, &["en"]) {

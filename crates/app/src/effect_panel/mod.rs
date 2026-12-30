@@ -507,8 +507,9 @@ impl Panels {
         }
     }
 
-    /// What became of a preset that somebody chose or saved, also if the song has refused it. The
-    /// window does not wait for the next tick, because Save would write into the preset before it.
+    /// What became of a preset that somebody chose, saved or renamed, also if the song has refused
+    /// it. The window does not wait for the next tick, because Save would write into the preset
+    /// before it.
     pub fn answered(&self, data: PanelData, cx: &mut App) {
         if let Some(f) = self.get(data.slot).filter(|f| f.effect == data.effect) {
             f.panel.update(cx, |p, cx| p.sync(data, cx));

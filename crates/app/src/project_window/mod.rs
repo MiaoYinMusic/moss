@@ -845,7 +845,8 @@ impl ProjectWindow {
         }
         if let PanelEvent::LoadPreset { slot, .. }
         | PanelEvent::TryPreset { slot, .. }
-        | PanelEvent::SavePreset { slot, .. } = *event
+        | PanelEvent::SavePreset { slot, .. }
+        | PanelEvent::NamePreset { slot, .. } = *event
         {
             let session = self.document.read(cx).session();
             let data = effects::panel(session, SlotId::from_raw(slot));
