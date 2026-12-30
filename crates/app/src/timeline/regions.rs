@@ -1349,7 +1349,7 @@ impl Timeline {
             if !drag.copy && !preview.iter().any(has_moved) {
                 return;
             }
-            let Some(anchor) = preview.iter().find(|c| c.id == drag.target()) else {
+            let Some(anchor) = preview.get(drag.target()) else {
                 return;
             };
             let targets = preview
@@ -1402,7 +1402,7 @@ impl Timeline {
                 w.select(Some(w.session().visible_parent(track, false)), ids, cx);
                 return;
             }
-            let Some(anchor) = preview.iter().find(|c| c.id == drag.target()) else {
+            let Some(anchor) = preview.get(drag.target()) else {
                 return;
             };
             match drag.part {

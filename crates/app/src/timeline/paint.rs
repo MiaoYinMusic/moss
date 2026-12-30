@@ -1610,7 +1610,7 @@ fn paint_tag(t: &Timeline, p: &mut Painter, cx: &Context<Timeline>) {
     let w = t.document.read(cx);
     let project = w.project();
     let (at, text, guess) = if let Some(Gesture::Region(d)) = t.gesture
-        && let Some(c) = t.preview.iter().find(|c| c.id == d.target())
+        && let Some(c) = t.preview.get(d.target())
     {
         let position = Position::of(c.start, project.bars(), t.grid.division_length());
         let length = (c.repeats_until - c.start) / TICKS_PER_SHOWN_TICK;
