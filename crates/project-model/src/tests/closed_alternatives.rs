@@ -169,7 +169,7 @@ fn a_note_that_is_still_to_be_made_again_is_awaited() {
     });
     let new = note(0, BAR, 99);
     in_slow(&mut band.editors[1], &|e| {
-        e.add_notes(source, &[new.clone()]).unwrap();
+        e.add_notes(source, &[new]).unwrap();
     });
     exchange(&mut band);
     let is_heard = |e: &Editor| {
