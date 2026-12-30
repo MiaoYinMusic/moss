@@ -1286,18 +1286,14 @@ mod names {
         assert_eq!(stage.shown()[..2], ["Voice 3.wav", "Voice 4.wav"]);
     }
 
-    /// The key that has chosen the folder in the panel can still be down. On X11, only
-    /// [`widgets::is_held`] knows it.
+    /// The key that has chosen the folder in the panel can still be down.
     #[gpui::test]
     fn a_held_key_does_not_confirm_the_new_names(cx: &mut TestAppContext) {
         let mut stage = Stage::new(cx);
         let folder = stage.folder.clone();
         std::fs::write(folder.join("Voice.wav"), "old").unwrap();
         stage.export_to(&folder);
-        for (is_held, repeats, jobs) in [(true, false, 0), (false, true, 0), (false, false, 1)] {
-            stage
-                .cx
-                .update(|_, cx| cx.set_global(widgets::Repeats(repeats)));
+        for (is_held, jobs) in [(true, 0), (false, 1)] {
             stage.cx.simulate_event(KeyDownEvent {
                 keystroke: gpui::Keystroke::parse("enter").unwrap(),
                 is_held,
@@ -1305,6 +1301,28 @@ mod names {
             });
             stage.cx.run_until_parked();
             assert_eq!(stage.jobs(), jobs);
+        }
+    }
+
+    /// The same on X11, where each repeat looks like a new press. The panel is another program, so
+    /// Moss has not seen the first one.
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn the_enter_of_the_folder_panel_does_not_confirm_the_new_names(cx: &mut TestAppContext) {
+        use std::time::Duration;
+        let mut stage = Stage::new(cx);
+        let folder = stage.folder.clone();
+        std::fs::write(folder.join("Voice.wav"), "old").unwrap();
+        stage
+            .cx
+            .update(|_, cx| crate::app_menu_linux::pretend_x11(cx));
+        stage.export_to(&folder);
+        // The wait before the first repeat, two more of them, and a new press after a pause.
+        for (wait, jobs) in [(660, 0), (40, 0), (40, 0), (2_000, 1)] {
+            (stage.cx.executor()).advance_clock(Duration::from_millis(wait));
+            stage.cx.simulate_keystrokes("enter");
+            stage.cx.run_until_parked();
+            assert_eq!(stage.jobs(), jobs, "{wait}");
         }
     }
 

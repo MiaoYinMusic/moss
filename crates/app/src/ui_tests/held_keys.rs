@@ -1,10 +1,13 @@
 //! A key that stays down on Linux. X11 sends each repeat as a new press, so only the release
 //! tells it from the next one.
 
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::question::release;
 use super::*;
+use crate::file_dialogs::{self, Wanted};
+use crate::widgets;
 
 pub(super) fn as_on_x11(rig: &mut Rig) {
     rig.cx
@@ -73,5 +76,37 @@ fn the_same_letter_twice_counts_twice_on_wayland(cx: &mut TestAppContext) {
     for is_on in [true, false] {
         rig.press("c", false);
         assert_eq!(rig.is_cycling(), is_on);
+    }
+}
+
+/// A panel is another program, so Moss sees only the repeats of the key that has answered it.
+#[gpui::test]
+fn the_key_that_answers_a_panel_is_held_on_x11(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    as_on_x11(&mut rig);
+    // Enter chooses, and Escape cancels.
+    for (key, file) in [("enter", Some("Song.wav")), ("escape", None)] {
+        for is_new in [false, true] {
+            rig.cx.update(|_, cx| match is_new {
+                true => file_dialogs::save(Path::new("Music"), "Song.wav", cx).detach(),
+                false => file_dialogs::open(Wanted::Audio, cx).detach(),
+            });
+            let file = file.map(PathBuf::from);
+            match is_new {
+                true => rig.cx.simulate_new_path_selection(|_| file),
+                false => (rig.cx).simulate_path_prompt_response(|_| file.map(|it| vec![it])),
+            }
+            rig.cx.run_until_parked();
+            for (wait, is_held) in [(660, true), (40, true), (40, false)] {
+                if !is_held {
+                    release(&mut rig, key);
+                }
+                (rig.cx.executor()).advance_clock(Duration::from_millis(wait));
+                rig.press(key, false);
+                let repeats = rig.cx.read(|cx| cx.global::<widgets::Repeats>().0);
+                assert_eq!(repeats, is_held, "{key}, {is_new}, {wait}");
+            }
+            release(&mut rig, key);
+        }
     }
 }
