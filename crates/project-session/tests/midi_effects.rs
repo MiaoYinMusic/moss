@@ -11,6 +11,7 @@ use moss_project_model::{
     Automated, Bpm, DrawnSteps, KeySignature,
     MidiEffect::{self, *},
     NewNote, PlayNote, SlotId, StepLane, TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind,
+    UndoScope,
 };
 use moss_project_session::{Format, Instrument, LevelMeter, RegionLevels};
 use support::{Rig, peak};
@@ -127,6 +128,38 @@ fn a_window_shows_what_the_hand_does_and_the_song_gets_it_then() {
     rig.draw_midi_steps(rest, true).unwrap();
     assert_eq!(shown(&rig), held);
     assert_eq!(heard(&rig), held);
+}
+
+#[test]
+fn undoing_a_slot_removal_does_not_restore_its_unfinished_drawing() {
+    let mut rig = Rig::new("Anna");
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+        .unwrap();
+    let slot = rig.insert_midi_effect(track, Arpeggiator, None).unwrap();
+    let notes = [PlayNote {
+        hold: Default::default(),
+        start: 0,
+        end: BAR,
+        key: 60,
+        velocity: 100,
+    }];
+    let heard = |rig: &Rig| rig.midi_preview(slot, &notes, BAR);
+    let before = heard(&rig);
+    let rest = DrawnSteps {
+        slot,
+        lane: StepLane::Kind,
+        values: [(0, 1)].into(),
+    };
+    rig.draw_midi_steps(rest, false).unwrap();
+    assert_ne!(heard(&rig), before);
+
+    rig.remove_plugin(slot).unwrap();
+    assert!(rig.project().slot(slot).is_none());
+    rig.tick();
+    rig.undo(UndoScope::Everything).unwrap();
+    assert!(rig.project().slot(slot).is_some());
+    assert_eq!(heard(&rig), before);
 }
 
 /// The notes of this song are compared in `moss-project-model`.
