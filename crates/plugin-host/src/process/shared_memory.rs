@@ -145,7 +145,7 @@ impl SharedMemory {
     /// Hands a block to the plugin. Returns `false`, and does nothing, if it is
     /// still busy. Takes at most [`BLOCK_EVENTS`] notes and [`MAX_BLOCK`] frames.
     ///
-    /// Only one thread may call this and [`receive_result`](Self::receive_result).
+    /// Only one thread at a time may call this and [`receive_result`](Self::receive_result).
     pub fn send(
         &self,
         transport: &Transport,

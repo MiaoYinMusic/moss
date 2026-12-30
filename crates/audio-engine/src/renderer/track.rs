@@ -357,6 +357,9 @@ pub(crate) struct Track {
     bypass_step: f32,
     /// Nothing was rendered yet, so nothing can click.
     is_unheard: bool,
+    /// How many nanoseconds our own devices took last. Only for the order in which threads take
+    /// the tracks of a file, never for the sound.
+    pub cost: u32,
 }
 
 impl Track {
@@ -402,6 +405,7 @@ impl Track {
             peaks: [0.0; 2],
             bypass_step: (1.0 / (BYPASS_SECONDS * sample_rate)) as f32,
             is_unheard: true,
+            cost: 0,
         })
     }
 
@@ -902,7 +906,16 @@ impl Track {
 
     /// Goes on with the block, and waits for processors until `until` at most.
     /// Returns whether it is done.
-    pub fn go_on(&mut self, block: &Block, until: Instant, automation: &mut Automation) -> bool {
+    ///
+    /// With helpers it also returns when one of our own devices follows on a plug-in, because
+    /// they can play that one.
+    pub fn go_on(
+        &mut self,
+        block: &Block,
+        until: Instant,
+        automation: &mut Automation,
+        has_helpers: bool,
+    ) -> bool {
         self.play_own(block, automation);
         while let Some(slot) = self.slots.get_mut(self.stage) {
             let [left, right] = &mut *self.signal;
@@ -918,6 +931,9 @@ impl Track {
             }
             self.leave_slot(automation);
             self.begin(block, automation);
+            if has_helpers && self.is_next_own() {
+                return false;
+            }
             self.play_own(block, automation);
         }
         true

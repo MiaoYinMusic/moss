@@ -80,6 +80,7 @@ Changes ──► Project document (CRDT) ──► Arrangement ──► Playba
 | Plug-in process main thread | Handles creation, activation, parameters, state and editor windows for all three formats | |
 | Plug-in process audio thread | Calls the plug-in’s `process`. On a Mac it tells macOS the deadline of each block, so that it gets a [fast core](plug-in-hosting.md) | Same restrictions as the app audio thread, for our own code only |
 | App call thread (`moss call`) | Encodes local speech, decodes and mixes incoming speech. Waits up to 5 ms with local input or incoming activity and up to 0.5 seconds when idle | Never waits for the network or accesses the project |
+| Threads that render a file, such as a bounce | One runs the whole song as the audio thread does. Up to seven [helpers](rendering.md#bounce-export-and-measurement) (`moss-helper-1` and so on) play our own devices of several tracks at once | Helpers never allocate or free memory, take locks or log |
 | Scan subprocess | Reads plug-in class information | |
 
 Each loaded plug-in has its own process. The host cannot control what the plug-in does inside it. A crash or hang takes out only that plug-in.

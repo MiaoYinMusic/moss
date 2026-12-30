@@ -56,7 +56,7 @@ pub struct Rendered {
     pub is_cancelled: bool,
 }
 
-/// Renders `range` with the code that also plays it, on the calling thread. The
+/// Renders `range` with the code that also plays it, on the calling thread only. The
 /// first frame is the start of the range, whatever latency the processors have.
 ///
 /// `processors` are those of the tracks, each with its slot as in
@@ -75,15 +75,18 @@ pub fn render_offline(
     progress: impl FnMut(f32) -> bool,
 ) -> Rendered {
     let tail = Tail::default();
-    render_offline_with(plan, processors, range, tail, sample_rate, progress)
+    render_offline_with(plan, processors, range, tail, 0, sample_rate, progress)
 }
 
-/// Like [`render_offline`], with another tail.
+/// Like [`render_offline`], with another tail, and with so many threads that help. They play
+/// our own devices of several tracks at once, which changes no sample. A single track is never
+/// divided.
 pub fn render_offline_with(
     plan: &Plan,
     processors: Vec<(TrackKey, usize, Box<dyn AudioProcessor>)>,
     range: Range<Ticks>,
     tail: Tail,
+    helpers: usize,
     sample_rate: f64,
     mut progress: impl FnMut(f32) -> bool,
 ) -> Rendered {
@@ -104,6 +107,7 @@ pub fn render_offline_with(
     let lead_in = processors.iter().map(|(.., processor)| processor.lead_in());
     let lead_in = lead_in.max().unwrap_or_default();
 
+    let helpers = helpers.min(keys.len().saturating_sub(1));
     // One for each, and three for the transport.
     let messages = keys.len() + processors.len() + 3;
     let (mut to_audio, inbox) = RingBuffer::new(messages);
@@ -123,7 +127,8 @@ pub fn render_offline_with(
     let mut job = Job {
         renderer: Renderer::new(sample_rate, plan, inbox, garbage_in, live)
             .without_limiter()
-            .with_lead_in(),
+            .with_lead_in()
+            .with_helpers(helpers),
         playhead: Playhead::default(),
         samples: Vec::with_capacity(2 * (length + sample_rate as usize)),
         sample_rate,
@@ -335,6 +340,100 @@ mod tests {
         }
     }
 
+    /// Works for a moment in each block, so that helpers get something to do, and fails in the
+    /// tenth one if it counts them.
+    struct Slow(Option<usize>);
+
+    impl AudioProcessor for Slow {
+        fn process(
+            &mut self,
+            _: &Transport,
+            _: &[NoteEvent],
+            _: Instant,
+            _: &mut [f32],
+            _: &mut [f32],
+        ) {
+            thread::sleep(Duration::from_micros(100));
+            if let Some(blocks) = &mut self.0 {
+                *blocks += 1;
+                assert!(*blocks < 10, "the device fails, as the test wants");
+            }
+        }
+    }
+
+    /// Eight tracks with a note each and an echo that sounds different on each. `progress` can
+    /// stop it.
+    fn eight_tracks(
+        helpers: usize,
+        failing: Option<TrackKey>,
+        progress: impl FnMut(f32) -> bool,
+    ) -> Rendered {
+        let tracks = (0..8).map(|n| PlanTrack {
+            key: n,
+            is_instrument: true,
+            notes: PlanNote::sorted([PlanNote {
+                start: n as Ticks * BEAT / 8,
+                end: 2 * BEAT,
+                key: 60 + n as u8,
+                velocity: 0.8,
+            }]),
+            ..PlanTrack::default()
+        });
+        let plan = Plan {
+            tracks: tracks.collect(),
+            ..Plan::default()
+        };
+        let devices = (0..8).flat_map(|n| {
+            let failing = (failing == Some(n)).then_some(0);
+            let synth: Box<dyn AudioProcessor> = Box::new(TestSynth::new(RATE));
+            [
+                (n, 0, synth),
+                (n, 1, Echo::boxed(0, 900 + 70 * n as usize, 0.5)),
+                (n, 2, Box::new(Slow(failing))),
+            ]
+        });
+        let (devices, range, tail) = (devices.collect(), 0..2 * BEAT, Tail::default());
+        render_offline_with(&plan, devices, range, tail, helpers, RATE, progress)
+    }
+
+    #[test]
+    fn a_panic_in_a_piece_fails_the_bounce() {
+        let expected = eight_tracks(0, None, go_on).samples;
+        for helpers in [0, 1, 3] {
+            for failing in [0, 7] {
+                let bounce = thread::spawn(move || eight_tracks(helpers, Some(failing), go_on));
+                assert!(bounce.join().is_err(), "{helpers} helpers, track {failing}");
+            }
+            assert!(eight_tracks(helpers, None, go_on).samples == expected);
+        }
+    }
+
+    #[test]
+    fn two_bounces_at_once_do_not_meet() {
+        let expected = eight_tracks(0, None, go_on).samples;
+        assert!(expected.iter().any(|sample| sample.abs() > 0.01));
+        thread::scope(|scope| {
+            let bounce = || eight_tracks(3, None, go_on).samples;
+            let all = [(); 2].map(|()| scope.spawn(bounce));
+            for bounced in all {
+                assert!(bounced.join().unwrap() == expected);
+            }
+        });
+    }
+
+    #[test]
+    fn a_bounce_that_is_cancelled_gives_all_devices_back() {
+        let whole = eight_tracks(0, None, go_on).samples;
+        for helpers in [0, 3] {
+            let cancelled = eight_tracks(helpers, None, |done| done < 0.5);
+            assert!(cancelled.is_cancelled);
+            assert_eq!(cancelled.processors.len(), 3 * 8);
+            let samples = cancelled.samples;
+            assert!(!samples.is_empty() && samples.len() < whole.len());
+            assert!(samples == whole[..samples.len()]);
+        }
+    }
+
     impl AudioProcessor for Echo {
         fn reset(&mut self) {
             self.line.fill(0.0);
@@ -497,7 +596,7 @@ mod tests {
                 let heard = Arc::default();
                 let clock: Box<dyn AudioProcessor> = Box::new(Clock(Arc::clone(&heard)));
                 let range = start..start + BEAT;
-                render_offline_with(song, vec![(2, 0, clock)], range, tail, RATE, go_on);
+                render_offline_with(song, vec![(2, 0, clock)], range, tail, 0, RATE, go_on);
                 Arc::into_inner(heard).unwrap().into_inner().unwrap()
             };
             let played = render(Tail::Playing { may_return: false });
@@ -702,7 +801,7 @@ mod tests {
         engine.play();
         let live = engine.advance(Duration::from_secs_f64(10.0 * beat(RATE) / RATE));
         let render = |tail| {
-            let rendered = render_offline_with(&plan, processors(), 0..BEAT, tail, RATE, go_on);
+            let rendered = render_offline_with(&plan, processors(), 0..BEAT, tail, 0, RATE, go_on);
             assert_eq!(rendered.tail_start, beat(RATE) as usize);
             rendered.samples
         };

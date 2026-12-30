@@ -5,6 +5,7 @@
 //! helper that wakes up late costs nothing: the others do its share.
 
 use std::cell::UnsafeCell;
+use std::marker::PhantomData;
 use std::mem::{forget, transmute};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
@@ -172,6 +173,26 @@ impl Drop for Helpers {
             helper.thread().unpark();
             let _ = helper.join();
         }
+    }
+}
+
+/// A list of which each piece of a wave changes other items.
+pub struct Items<'a, T>(*mut [T], PhantomData<&'a mut [T]>);
+
+// SAFETY: it only gives out pointers, and whoever follows them sees to it that no two threads
+// have the same item. An item goes to another thread, so it has to be `Send`.
+unsafe impl<T: Send> Sync for Items<'_, T> {}
+
+impl<'a, T> Items<'a, T> {
+    pub fn new(items: &'a mut [T]) -> Self {
+        Self(items, PhantomData)
+    }
+
+    /// Where the item is. It may be followed as long as nobody else follows the same one.
+    pub fn at(&self, index: usize) -> *mut T {
+        assert!(index < self.0.len());
+        // SAFETY: it is within the list.
+        unsafe { self.0.cast::<T>().add(index) }
     }
 }
 
