@@ -317,7 +317,14 @@ impl Session {
         let with_type = knobs.iter().filter_map(|&(id, value)| {
             // Also when somebody has gone through other types and comes back to the first one.
             let with = eq_bands::q_of_type(there?, id, value)?;
-            knobs.iter().all(|knob| knob.0 != with.0).then_some(with)
+            if knobs.iter().any(|knob| knob.0 == with.0) {
+                return None;
+            }
+            let project = self.project();
+            let of = Automated::Knob(slot, id);
+            // In Read the curve keeps its type, and the Q would change alone.
+            let is_kept = project.heard_curve(of).is_some() && !self.core.mix.writes(project, of);
+            (!is_kept).then_some(with)
         });
         let knobs: Vec<_> = knobs.iter().copied().chain(with_type).collect();
         for (id, value) in knobs {

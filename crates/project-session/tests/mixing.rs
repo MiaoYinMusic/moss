@@ -618,6 +618,31 @@ fn a_new_type_of_a_band_brings_its_q() {
 }
 
 #[test]
+fn a_type_curve_in_read_leaves_q_alone() {
+    let mut rig = Rig::new("Anna");
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+        .unwrap();
+    let eq = rig.insert_effect(track, Effect::Eq, None).unwrap();
+    let band = EqBand::of(3);
+    let [notch, cut] = [EqType::Notch, EqType::HighCut].map(|kind| f64::from(kind as u8));
+    rig.turn_knobs(eq, &[(band.kind, Some(notch)), (band.q, Some(10.))])
+        .unwrap();
+    let of = Automated::Knob(eq, band.kind);
+    let unit = Effect::Eq.parameter(band.kind).unwrap().to_unit(notch);
+    rig.edit(|e| e.add_points(of, &[(0, unit)])).unwrap();
+    rig.set_automation_mode(&[track], AutomationMode::Read);
+    let steps = rig.history().len();
+    for finished in [false, true, true] {
+        rig.turn_by_hand(eq, &[(band.kind, cut)], finished).unwrap();
+        assert_eq!(rig.knob(eq, band.q), Some(10.));
+        assert!(!rig.is_held(Automated::Knob(eq, band.q)));
+        assert_eq!(rig.history().len(), steps);
+    }
+    assert_eq!(rig.knob(eq, band.kind), Some(notch));
+}
+
+#[test]
 fn a_new_band_takes_one_that_nobody_hears() {
     let mut rig = Rig::new("Anna");
     let voice = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
