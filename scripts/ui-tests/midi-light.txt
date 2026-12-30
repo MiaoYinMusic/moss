@@ -1,0 +1,31 @@
+# scripts/ui-tests/run-one-window.sh target/midi-light scripts/ui-tests/midi-light.txt --demo
+window main
+size 1440,928
+wait-idle
+# Nothing has come yet, and a window does not open with a flash.
+wait-for #midi-light "None" 0
+shot rest.png
+# The song stands still. A key goes down.
+midi 60 90
+wait-for #midi-light "Receiving"
+shot lit.png
+wait-for #midi-light "None"
+shot after.png
+# And up.
+midi 60 0
+wait-for #midi-light "Receiving"
+wait-for #midi-light "None"
+# A tip comes after half a second.
+move #menu-display
+wait 1
+shot tip.png
+move 700,500
+# The smallest window.
+size 1120,620
+wait-idle
+midi 60 90
+wait-for #midi-light "Receiving"
+shot narrow.png
+midi 60 0
+wait-for #midi-light "None"
+quit

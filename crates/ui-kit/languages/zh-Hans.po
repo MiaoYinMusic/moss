@@ -2889,6 +2889,9 @@ msgstr "只有 Mac 能写入 M4A 文件。请选取 WAV。"
 msgid "MIDI"
 msgstr "MIDI"
 
+msgid "MIDI Activity"
+msgstr "MIDI 活动"
+
 msgid "MIDI FX"
 msgstr "MIDI 效果"
 
@@ -4597,6 +4600,9 @@ msgstr "磁盘是只读的（错误 {n}）"
 
 msgid "Ready"
 msgstr "就绪"
+
+msgid "Receiving"
+msgstr "正在接收"
 
 msgid "Receiving sample   {percent}%"
 msgstr "正在接收采样   {percent}%"
@@ -7148,6 +7154,9 @@ msgstr "什么是“一起播放”？"
 
 msgid "What the display shows"
 msgstr "显示屏显示的内容"
+
+msgid "What the display shows.\nThe dot lights up when MIDI arrives."
+msgstr "显示屏显示的内容。\n收到 MIDI 时，圆点会亮起。"
 
 msgid "What this track records from"
 msgstr "这个轨道的录音来源"
