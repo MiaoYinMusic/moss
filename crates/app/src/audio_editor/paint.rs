@@ -77,11 +77,15 @@ impl Render for AudioEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.watching_focus {
             self.watching_focus = true;
-            cx.on_blur(&self.focus, window, |editor, _, cx| editor.cancel(cx))
-                .detach();
+            cx.on_blur(&self.focus, window, |editor, _, cx| {
+                editor.cancel(cx);
+                editor.end_delete(cx);
+            })
+            .detach();
             cx.observe_window_activation(window, |editor, window, cx| {
                 if !window.is_window_active() {
                     editor.cancel(cx);
+                    editor.end_delete(cx);
                 }
             })
             .detach();

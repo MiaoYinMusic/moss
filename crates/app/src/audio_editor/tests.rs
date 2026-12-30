@@ -365,6 +365,74 @@ fn a_held_delete_key_takes_only_the_marker(cx: &mut TestAppContext) {
     assert_eq!(*rig.passed_on.borrow(), ["delete"]);
 }
 
+/// The hand on the mouse does not wait for the one on the keys.
+#[gpui::test]
+fn a_click_does_not_free_a_held_delete_key(cx: &mut TestAppContext) {
+    for place in ["the ruler", "another marker", "an empty place"] {
+        let mut cx = cx.clone();
+        let mut rig = Rig::new(&mut cx);
+        for frame in [24_000, 60_000] {
+            let at = rig.at(frame, 0.25);
+            rig.click(at, 1);
+            rig.apply();
+        }
+        let at = rig.at(24_000, 0.25);
+        rig.click(at, 1);
+        rig.backspace(false);
+        assert_eq!(rig.apply(), [(60_000, 60_000)]);
+        rig.backspace(true);
+        let marker = rig.at(60_000, 0.25);
+        let beside = match place {
+            "the ruler" => point(at.x, rig.read(|e| e.areas.ruler.center().y)),
+            "another marker" => marker,
+            _ => rig.read(|e| e.areas.lane.bottom_right()) - point(px(5.0), px(5.0)),
+        };
+        rig.click(beside, 1);
+        rig.take();
+        rig.backspace(true);
+        rig.backspace(false);
+        assert_eq!(rig.take(), [], "{place}");
+        assert!(rig.passed_on.borrow().is_empty(), "{place}");
+        // The next press is about what was clicked.
+        rig.let_backspace_go();
+        rig.backspace(false);
+        let is_marker = place == "another marker";
+        assert_eq!(rig.take().len(), usize::from(is_marker), "{place}");
+        assert_eq!(rig.passed_on.borrow().is_empty(), is_marker, "{place}");
+    }
+}
+
+/// Another window has seen it, or nobody: a Mac does not tell while ⌘ is down.
+#[gpui::test]
+fn a_delete_key_that_comes_up_unseen_holds_nothing_back(cx: &mut TestAppContext) {
+    for why in ["the focus goes", "the window goes", "another key"] {
+        let mut cx = cx.clone();
+        let mut rig = Rig::new(&mut cx);
+        rig.cx.update(|window, _| window.activate_window());
+        rig.cx.run_until_parked();
+        let at = rig.at(24_000, 0.25);
+        rig.click(at, 1);
+        rig.apply();
+        rig.click(at, 1);
+        rig.backspace(false);
+        assert_eq!(rig.apply(), []);
+        let focus = rig.read(|e| e.focus.clone());
+        match why {
+            "the focus goes" => rig.cx.update(|window, cx| window.blur(cx)),
+            "the window goes" => rig.cx.deactivate_window(),
+            _ => rig.cx.simulate_keystrokes("x"),
+        }
+        rig.cx.run_until_parked();
+        rig.cx.update(|window, cx| {
+            window.activate_window();
+            focus.focus(window, cx);
+        });
+        rig.cx.run_until_parked();
+        rig.backspace(false);
+        assert_eq!(*rig.passed_on.borrow(), ["delete"], "{why}");
+    }
+}
+
 #[gpui::test]
 fn the_delete_key_waits_while_a_marker_is_held(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
