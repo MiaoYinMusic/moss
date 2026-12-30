@@ -179,7 +179,11 @@ impl Session {
     }
 
     pub fn load_preset(&mut self, slot: SlotId, index: usize) -> Result<(), SessionError> {
-        Ok(Self::load_preset_in(&mut self.core.editor, slot, index)?)
+        let there = self.project().slot(slot);
+        let knobs = there.and_then(|slot| preset_knobs(&slot.device, index));
+        let has = |id| knobs.iter().flatten().any(|knob| knob.0 == id);
+        let load = |editor: &mut Editor| Self::load_preset_in(editor, slot, index);
+        Ok(self.load_over_rides(slot, has, load)?)
     }
 
     /// Also used inside a larger edit, before the new slot reaches the engine.
@@ -438,8 +442,9 @@ impl Session {
     }
 
     /// What comes out of one of Moss's own effects, for a spectrum: the last frames,
-    /// mono, the oldest first. Returns how many there are. The first call may find
-    /// none, because nobody keeps them until somebody asks.
+    /// mono, the oldest first. Of a Delay it is the echoes alone, and of a Reverb the space before
+    /// Wet. Returns how many there are. The first call may find none, because nobody keeps them
+    /// until somebody asks.
     pub fn effect_output(&self, slot: SlotId, into: &mut [f32]) -> usize {
         let controls = self.sounds.controls(slot);
         controls.map_or(0, |controls| controls.recent(into))
@@ -473,7 +478,7 @@ impl Session {
         }
     }
 
-    /// The same for both sides of a Gain.
+    /// The same for both sides of a Gain and of the echoes of a Delay.
     pub fn effect_output_pair(&self, slot: SlotId, left: &mut [f32], right: &mut [f32]) -> usize {
         let controls = self.sounds.controls(slot);
         controls.map_or(0, |controls| controls.recent_pair(left, right))
@@ -486,8 +491,8 @@ impl Session {
         controls.map_or(0, |controls| controls.since(seen, into))
     }
 
-    /// How loud a Limiter's sound has been since playing began, or since somebody has called
-    /// [`Self::restart_effect_loudness`].
+    /// How loud a Limiter's sound has been since it was loaded, or since somebody has called
+    /// [`Self::restart_effect_loudness`]. Stop, Play and jumps end nothing.
     pub fn effect_loudness(&self, slot: SlotId) -> Option<moss_effects::Loudness> {
         self.sounds.controls(slot)?.loudness()
     }
@@ -512,7 +517,7 @@ pub fn midi_parameters(fx: crate::MidiEffect) -> &'static [moss_effects::Paramet
                         let unit = match k.id {
                             3003 | 3004 | 3030 | 4003 | 4004 | 4258 | 4320 | 4321 => Unit::Percent,
                             4352..=4354 | 4384 => Unit::Percent,
-                            4002 | 4256 | 4385 => Unit::Ticks,
+                            3052 | 4002 | 4256 | 4385 => Unit::Ticks,
                             4260..=4262 | 4323 | 4324 | 4356 | 4357 => Unit::Key,
                             4388 | 4389 => Unit::Key,
                             3011..=3016 | 3020 | 3043 | 3050 => Unit::Semitones,

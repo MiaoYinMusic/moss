@@ -369,6 +369,21 @@ fn a_jump_of_a_source_does_not_click() {
     }
 }
 
+/// An LFO turns any number of knobs in the same step, but nobody has loaded a preset then.
+#[test]
+fn a_source_that_moves_four_knobs_does_not_let_an_echo_jump() {
+    let knobs = |more: Knobs| {
+        let moves = [6304, 6305, 6307].map(|target| route("LFO 1", target, 10.));
+        [&around(DELAY)[..], &[(4401, 2.)], &moves, more].concat()
+    };
+    let sound = |more: Knobs| Player::new(&knobs(more)).play(48000, &[on(0, 45)]);
+    let three = sound(&[]);
+    // So far above the tone the High Cut takes nothing away from it, wherever it is.
+    let four = sound(&[route("LFO 1", 6308, 1.)]);
+    let apart = decibels(between(&three, &four) / loudest(&three.concat()));
+    assert!(apart < -60., "{apart:.1} dB");
+}
+
 /// The song goes to where it plays, and an effect rings on.
 #[test]
 fn a_start_does_not_click_in_an_echo() {

@@ -17,14 +17,14 @@ mod tank;
 use crate::cells::{CELL, Glide, Ring, STEPS};
 use crate::parameter::beats;
 use crate::{Dsp, Frame, Seen, Settings};
-pub use curves::{Echoes, reverb_cuts, reverb_decay, reverb_echoes};
+pub use curves::{Echoes, reverb_cuts, reverb_decay, reverb_echoes, reverb_wash};
 use diffusion::Diffusion;
 use ducker::Ducker;
 use early::Early;
 pub use presets::PRESETS;
 use spaces::{SPACES, Shape, Space};
 use std::array::from_fn;
-use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, LN_10, PI, SQRT_2};
+use std::f64::consts::{FRAC_PI_2, LN_10, PI, SQRT_2};
 use tank::{Loss, NO_LOSS, Tank, WIDEST};
 
 const LINES: usize = 16;
@@ -504,8 +504,7 @@ impl Dsp for Reverb {
         };
         self.tank.shimmer.share.set([climbs as f32], quick);
 
-        let open = 1. - share(knob::DIFFUSION);
-        let (sin, cos) = (FRAC_PI_4 * (1. - open * open)).sin_cos();
+        let [cos, sin] = diffusion::mixes(share(knob::DIFFUSION));
         self.diffusion.angle.set([cos as f32, sin as f32], quick);
         let smear = 0.5 * share(knob::DIFFUSION);
         self.early.smear_factor.set([smear as f32], quick);
@@ -590,8 +589,8 @@ impl Dsp for Reverb {
         }
     }
 
-    fn picture(&self, i: usize, _: &[f32], _: &[f32]) -> f32 {
-        self.wet[i]
+    fn picture(&self, i: usize, _: &[f32], _: &[f32]) -> [f32; 2] {
+        [self.wet[i]; 2]
     }
 
     fn has_pending_echo(&self) -> bool {
@@ -613,6 +612,10 @@ impl Dsp for Reverb {
             reduction: self.ducker.reduction as f32,
             ..Seen::default()
         }
+    }
+
+    fn is_held(&self) -> bool {
+        self.is_held
     }
 
     fn at_rest(&self) -> bool {

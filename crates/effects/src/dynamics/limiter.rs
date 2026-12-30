@@ -396,10 +396,6 @@ impl Dsp for Limiter {
         out
     }
 
-    fn starts_playing(&mut self) {
-        self.meter.restart();
-    }
-
     fn reset(&mut self) {
         self.detector.first.samples.fill([0.; 2]);
         self.detector.second.samples.fill([0.; 2]);

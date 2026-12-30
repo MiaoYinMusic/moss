@@ -464,7 +464,7 @@ fn a_preset_of_the_sampler_is_told_by_what_differs() {
     assert_eq!(all["items"], json!(Instrument::Sampler.presets()));
     let good_for = all["good_for"].as_object().unwrap();
     assert_eq!(good_for.len(), Instrument::Sampler.presets().len());
-    assert_eq!(good_for["Telephone"], "Voices from a small speaker");
+    assert_eq!(good_for["Telephone"], "Voices on a small speaker");
     // Also before one is inserted, and a Synth says nothing.
     let same = read(&mut band, json!({"kind":"presets","slot":"Sampler"}));
     assert_eq!(same, all);

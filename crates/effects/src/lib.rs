@@ -15,13 +15,14 @@ mod reverb;
 
 pub use delay::{Echo, delay_echoes, delay_times};
 pub use dynamics::{
-    Loudness, Piece, TRUE_PEAK_PHASES, compressor_curve, matching_makeup, side_filter_response,
+    Loudness, Piece, TRUE_PEAK_PHASES, answer, compressor_curve, matching_makeup,
+    side_filter_response,
 };
 pub use eq::{EqChannels, EqCurve, EqType};
 pub use moss_sound_kit::{Kind, Parameter, Unit, level::KFilter, level::lufs};
 pub use parameter::{Effect, EqBand};
-pub use presets::Preset;
-pub use reverb::{Echoes, reverb_cuts, reverb_decay, reverb_echoes};
+pub use presets::{CATEGORIES, Preset};
+pub use reverb::{Echoes, reverb_cuts, reverb_decay, reverb_echoes, reverb_wash};
 
 use dynamics::{Board, Pieces};
 use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
@@ -90,6 +91,8 @@ struct Shared {
     rate: f64,
     /// Goes up with each knob that somebody turns, so that a block need not look at all of them.
     turns: AtomicU64,
+    /// See [`Controls::only_move`].
+    only_move: AtomicBool,
     peaks: [AtomicU32; 6],
     held: AtomicBool,
     /// Where each number stands in the table, by its id. An EQ gets hundreds of events in a
@@ -99,7 +102,7 @@ struct Shared {
     history: Box<[AtomicU32]>,
     /// The sound that has come in, only for an EQ.
     input: Box<[AtomicU32]>,
-    /// Half of the difference of both sides beside `history`, only for a Gain.
+    /// Half of the difference of both sides beside `history`, only for a Gain and a Delay.
     sides: Box<[AtomicU32]>,
     written: AtomicU64,
     /// Only for a Compressor, a Gate and a Limiter.
@@ -135,6 +138,12 @@ impl Controls {
             k.manual.set(plain);
             self.0.turns.fetch_add(1, Release);
         }
+    }
+    /// Tells that what turns the knobs from now on only moves them, such as the LFO of a synth.
+    /// Otherwise four knobs that are set at the same moment are settings that somebody has loaded
+    /// as a whole, and a Delay jumps to them.
+    pub fn only_move(&self) {
+        self.0.only_move.store(true, Relaxed);
     }
     pub fn get(&self, parameter: u16) -> f64 {
         self.knob(parameter).map_or(0., |k| k.manual.get())
@@ -189,7 +198,8 @@ impl Controls {
             }
         }
     }
-    /// How loud a Limiter's sound has been since playing began.
+    /// How loud a Limiter's sound has been since it was made, or since the last
+    /// [`Self::restart_loudness`]. Stop, Play and jumps end nothing.
     pub fn loudness(&self) -> Option<Loudness> {
         Some(self.0.loudness.as_ref()?.read())
     }
@@ -206,7 +216,9 @@ impl Controls {
         let pieces = self.0.pieces.as_ref();
         pieces.map_or(0, |pieces| pieces.since(seen, into))
     }
-    /// Request one second of capture and read the latest available mono frames, oldest first.
+    /// Request one second of capture and read the latest available mono frames, oldest first: of
+    /// a Reverb its space before Wet, of a Delay its echoes behind Wet and Ducking, of the others
+    /// all that comes out.
     /// The first request after inactivity may return zero. A slow reader can miss a block.
     pub fn recent(&self, into: &mut [f32]) -> usize {
         self.read([&self.0.history], into.len(), |i, [mono]| into[i] = mono)
@@ -215,7 +227,7 @@ impl Controls {
     pub fn recent_input(&self, into: &mut [f32]) -> usize {
         self.read([&self.0.input], into.len(), |i, [mono]| into[i] = mono)
     }
-    /// The same for both sides of a Gain. Others give nothing.
+    /// The same for both sides of a Gain and of the echoes of a Delay. Others give nothing.
     pub fn recent_pair(&self, left: &mut [f32], right: &mut [f32]) -> usize {
         let rings: [&[AtomicU32]; 2] = [&self.0.history, &self.0.sides];
         self.read(rings, left.len().min(right.len()), |i, [mono, side]| {
@@ -304,13 +316,17 @@ pub fn create(
         knobs,
         rate,
         turns: AtomicU64::new(0),
+        only_move: AtomicBool::new(false),
         peaks: Default::default(),
         held: AtomicBool::new(false),
         places: places.into(),
         requested: AtomicBool::new(false),
         history: ring(RING),
         input: ring(if effect == Effect::Eq { RING } else { 0 }),
-        sides: ring(if effect == Effect::Gain { RING } else { 0 }),
+        sides: ring(match effect {
+            Effect::Gain | Effect::Delay => RING,
+            _ => 0,
+        }),
         written: AtomicU64::new(0),
         slices: (0..if has_slices { SLICES } else { 0 })
             .map(|_| Default::default())
@@ -362,8 +378,6 @@ trait Dsp: Send {
     /// For a device that works frame by frame, but does something in steps: which place of the
     /// song is heard in the next frame, if it plays. Called before each block.
     fn begin(&mut self, _song: Option<i64>) {}
-    /// The song begins to play. Called before `begin`, also only frame by frame.
-    fn starts_playing(&mut self) {}
     /// The same after it has slept, before the sound or a knob wakes it: `song` can be any place.
     fn wake(&mut self, song: Option<i64>) {
         self.begin(song);
@@ -380,8 +394,8 @@ trait Dsp: Send {
         unreachable!("this device works frame by frame");
     }
     /// What `Controls::recent` shows of the part that has just run.
-    fn picture(&self, i: usize, l: &[f32], r: &[f32]) -> f32 {
-        l[i] * 0.5 + r[i] * 0.5
+    fn picture(&self, i: usize, l: &[f32], r: &[f32]) -> [f32; 2] {
+        [l[i], r[i]]
     }
     /// Whether another tempo is another sound with these settings.
     fn listens_to_tempo(&self, _v: &[f64]) -> bool {
@@ -505,7 +519,8 @@ impl<D: Dsp> Processor<D> {
             }
         }
         change |= turned > 0;
-        self.settings.is_other |= turned >= AS_A_WHOLE;
+        let is_whole = turned >= AS_A_WHOLE && !self.shared.only_move.load(Relaxed);
+        self.settings.is_other |= is_whole;
         change
     }
 
@@ -545,12 +560,14 @@ impl<D: Dsp> Processor<D> {
         }
     }
 
-    fn capture(&mut self, frames: usize, sound: impl Fn(&D, usize) -> f32) {
+    fn capture(&mut self, frames: usize, sound: impl Fn(&D, usize) -> [f32; 2]) {
         let n = frames.min(self.capture);
         if n == 0 {
             return;
         }
-        self.write(&self.shared.history, n, |i| sound(&self.dsp, i));
+        let half = |i| sound(&self.dsp, i).map(|x| x * 0.5);
+        self.write(&self.shared.history, n, |i| half(i)[0] + half(i)[1]);
+        self.write(&self.shared.sides, n, |i| half(i)[0] - half(i)[1]);
         let start = self.shared.written.load(Relaxed) as usize;
         self.capture -= n;
         self.shared.written.store(
@@ -661,7 +678,7 @@ impl<D: Dsp> Processor<D> {
             }
             if is_watched {
                 self.capture(l.len(), |dsp, i| match is_asleep {
-                    true => 0.,
+                    true => [0.; 2],
                     false => dsp.picture(i, l, r),
                 });
             }
@@ -723,12 +740,8 @@ impl<D: Dsp> AudioProcessor for Processor<D> {
         if D::CELL > 1 {
             return self.process_cells(t, notes, l, r);
         }
-        let begins = t.playing && !self.settings.playing;
         let mut dirty = self.update(t);
         let connected = std::mem::take(&mut self.connected);
-        if begins {
-            self.dsp.starts_playing();
-        }
         let song = t.playing.then_some(t.position_samples - self.late);
         self.dsp.begin(song);
         self.dsp.show(l.len());
@@ -809,8 +822,7 @@ impl<D: Dsp> AudioProcessor for Processor<D> {
             p.store(v.to_bits(), Relaxed);
         }
         if is_watched {
-            self.write(&self.shared.sides, l.len(), |i| l[i] * 0.5 - r[i] * 0.5);
-            self.capture(l.len(), |_, i| l[i] * 0.5 + r[i] * 0.5);
+            self.capture(l.len(), |dsp, i| dsp.picture(i, l, r));
         }
     }
 }

@@ -2,7 +2,7 @@
 
 mod presets;
 
-use super::{Reverb, SPACES, reverb_cuts, reverb_decay, reverb_echoes};
+use super::{Reverb, SPACES, reverb_cuts, reverb_decay, reverb_echoes, reverb_wash};
 use crate::tests::{RATE, TRANSPORT, event, noise};
 use crate::{Controls, Dsp, Effect, create};
 use moss_audio_engine::{AudioProcessor, Transport};
@@ -758,6 +758,62 @@ fn the_picture_shows_the_first_reflections_where_they_are_heard() {
     );
 }
 
+/// The spaces without single reflections and without a chirp, which moves the lows a little.
+#[test]
+fn the_picture_shows_the_first_wash_as_it_is_heard() {
+    for (space, size, diffusion) in [
+        (BLOOM, 100., 100.),
+        (BLOOM, 60., 40.),
+        (BLOOM, 130., 0.),
+        (FOIL, 175., 80.),
+        (FOIL, 150., 0.),
+    ] {
+        let set = [(3, 40.), (8, diffusion), (DISTANCE, 0.), (SIZE, size)];
+        let wash = reverb_wash(&knobs(&[&set[..], &[(TYPE, space as f64)]].concat()));
+        let sound = impulse(space, &set, [1.; 2], 0.24);
+        let all: f64 = sound.iter().map(|ear| 0.5 * energy(ear)).sum();
+        let shown: f64 = wash.iter().map(|gain| gain * gain).sum();
+        for (i, gain) in wash.iter().enumerate() {
+            let from = 1920 + 480 * i;
+            let heard: f64 = sound
+                .iter()
+                .map(|x| 0.5 * energy(&x[from..from + 480]))
+                .sum();
+            let (heard, shown) = (heard / all, gain * gain / shown);
+            let note = format!("{}, {size} %, {diffusion}, {i}", NAMES[space]);
+            assert!(
+                (heard - shown).abs() < 0.04,
+                "{note}: {heard:.3}, {shown:.3}"
+            );
+        }
+    }
+    // Beside the reflections it has the right size: the energy of both together is 1.
+    for (space, wash, both) in [(ROOM, 0., 1.), (HALL, 0.25, 1.), (PLATE, 0.36, 0.36)] {
+        let set = [(TYPE, space as f64)];
+        let values = knobs(&set);
+        let shown: f64 = reverb_wash(&values).iter().map(|gain| gain * gain).sum();
+        check("the wash", space, shown, wash - 1e-6..=wash + 1e-6);
+        let first = reverb_echoes(&values, 120.).first;
+        let first: f64 = first.iter().flatten().map(|it| 0.5 * it.1 * it.1).sum();
+        check(
+            "all first sound",
+            space,
+            first + shown,
+            both - 0.01..=both + 0.01,
+        );
+    }
+}
+
+#[test]
+fn the_first_sound_arrives_later_in_a_larger_space() {
+    let at = |space: usize, size: f64| {
+        let set = [(TYPE, space as f64), (SIZE, size), (3, 20.)];
+        reverb_echoes(&knobs(&set), 120.).arrives_ms
+    };
+    assert_eq!([at(BLOOM, 100.), at(BLOOM, 50.)], [160., 90.]);
+    assert!(at(ROOM, 100.) < at(PLATE, 100.) && at(PLATE, 100.) < at(HALL, 100.));
+}
+
 /// Four seconds of a voice, then the gap after it with the noise of the track.
 fn sung(ducking: f64, gain: f32, gap: f32) -> (Vec<f64>, f32) {
     let set = [(DECAY, 4.), (DISTANCE, 100.), (18, ducking)];
@@ -942,6 +998,45 @@ fn only_what_rings_can_be_held() {
     rest(&mut *p, 1.);
     p.silence();
     check("after a jump, dB", &mut *p);
+}
+
+#[test]
+fn a_window_knows_whether_a_tail_is_held() {
+    let is_held = |controls: &Controls| controls.meters().held;
+    let sound = || [noise(4800), noise(4800)];
+    // Freeze that is on from the start holds nothing.
+    let (mut p, controls) = wet(HALL, &[(FREEZE, 1.)], RATE);
+    play(&mut *p, sound());
+    assert!(!is_held(&controls));
+
+    let (mut p, controls) = wet(HALL, &[], RATE);
+    play(&mut *p, sound());
+    assert!(!is_held(&controls));
+    controls.set(FREEZE, 1.);
+    rest(&mut *p, 0.1);
+    assert!(is_held(&controls));
+    controls.set(FREEZE, 0.);
+    rest(&mut *p, 0.1);
+    assert!(!is_held(&controls));
+
+    // Stop ends it, and the switch stays on.
+    play(&mut *p, sound());
+    controls.set(FREEZE, 1.);
+    rest(&mut *p, 0.1);
+    assert!(is_held(&controls));
+    let stopped = Transport {
+        playing: false,
+        ..TRANSPORT
+    };
+    p.process(
+        &stopped,
+        &[],
+        Instant::now(),
+        &mut [0.; 256],
+        &mut [0.; 256],
+    );
+    assert!(!is_held(&controls));
+    assert_eq!(controls.get(FREEZE), 1.);
 }
 
 #[test]

@@ -223,7 +223,7 @@ static EQ: [Parameter; 91] = {
     params
 };
 
-const FILTER: Parameter = choice(21, "Filter", &["Off", "Low Cut", "High Cut"], 0.);
+const FILTER: Parameter = choice(21, "Filter 2", &["Off", "Low Cut", "High Cut"], 0.);
 const FREQUENCY: Parameter = range(22, "Frequency", Hertz, 20., 1000., 20000., 100.);
 const LISTEN: Parameter = switch(23, "Listen", false);
 const DETECTOR_LOW_CUT: Parameter = range(12, "Detector Low Cut", Hertz, 0., 100., 1000., 0.);

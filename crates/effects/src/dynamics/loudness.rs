@@ -8,7 +8,8 @@ use std::sync::atomic::{
     Ordering::{Acquire, Relaxed, Release},
 };
 
-/// Since the song has started to play, or since somebody has begun again.
+/// Since the Limiter was made, or since somebody has begun again. Stop, Play and jumps end
+/// nothing, and silence counts for nothing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Loudness {
     /// LUFS of the last 0.4 and 3 seconds, and of all with both gates. Silence is negative

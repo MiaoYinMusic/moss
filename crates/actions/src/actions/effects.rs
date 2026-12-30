@@ -268,15 +268,36 @@ fn same_note(name: &str, other: &str) -> bool {
     parts(name).is_some_and(|name| Some(name) == parts(other))
 }
 
+/// What some knobs were called up to 0.2.13, and what they are called now. Agents may still know
+/// the old names.
+const OLD_NAMES: [(&str, &str); 4] = [
+    ("Filter", "Filter 2"),
+    ("Velocity", "Velocity Step"),
+    ("Velocity", "Random Velocity"),
+    ("Delay Ticks", "Delay"),
+];
+
+/// The same for presets. Those of the Sampler had the names of its modes.
+const OLD_PRESETS: [(&str, &str); 3] = [
+    ("Classic", "Plain Notes"),
+    ("One Shot", "Whole Hits"),
+    ("Slice", "Loop Pieces"),
+];
+
 pub(super) fn knob(device: &Device, name: &str) -> Result<&'static Parameter, Problem> {
     let list = moss_project_session::built_in_parameters(device).ok_or_else(|| {
         Problem::new("Choose a built-in instrument or effect, or use parameter for a plug-in.")
     })?;
     let modulations = moss_project_session::modulations(device);
     let is_modulation = !modulations.is_empty() && name.to_ascii_lowercase().contains(" to ");
+    let was_called = |p: &&Parameter| {
+        let mut names = OLD_NAMES.iter();
+        names.any(|(old, new)| old.eq_ignore_ascii_case(name) && *new == p.name)
+    };
     (list.iter().chain(modulations))
         .find(|p| title(p).eq_ignore_ascii_case(name))
         .or_else(|| list.iter().find(|p| same_note(&title(p), name)))
+        .or_else(|| list.iter().find(was_called))
         .ok_or_else(|| {
             if is_modulation {
                 return Problem::new(format!(
@@ -339,6 +360,8 @@ pub(super) fn plain(device: &Device, p: &Parameter, value: &Value) -> Result<f64
     let parsed = value
         .as_f64()
         .or_else(|| p.parse_unclamped(value.as_str()?))
+        // Up to 0.2.13 a dotted note of a MIDI effect was called "1/8.".
+        .or_else(|| p.parse_unclamped(&format!("{} D", value.as_str()?.trim().strip_suffix('.')?)))
         .or_else(|| {
             value
                 .as_bool()
@@ -406,7 +429,12 @@ pub(super) fn apply(
     let device = &slot.device;
     let index = preset.map(|name| {
         let list: Vec<_> = presets(device).iter().map(|preset| preset.name).collect();
-        let index = (list.iter()).position(|it| it.eq_ignore_ascii_case(name.trim()));
+        let find = |name: &str| (list.iter()).position(|it| it.eq_ignore_ascii_case(name));
+        let mut old = OLD_PRESETS.iter();
+        let index = find(name.trim()).or_else(|| {
+            let (_, new) = old.find(|(old, _)| old.eq_ignore_ascii_case(name.trim()))?;
+            find(new)
+        });
         index.ok_or_else(|| {
             if list.is_empty() {
                 Problem::new(format!("{} has no presets.", device.name()))
@@ -561,7 +589,7 @@ struct Add {
     position: Option<usize>,
     /// Name from read presets. Load before turning knobs.
     preset: Option<String>,
-    /// Names from read knobs to numbers or strings with units, e.g. {"Length":"60%","Rate":"1/8"}.
+    /// Names from read knobs to numbers or strings with units, e.g. {"Length":"60%","Rate":"1/8 D"}.
     knobs: Option<Knobs>,
     /// Alias for the first slot.
     r#as: Option<String>,
@@ -611,7 +639,7 @@ struct Set {
     side_chain: Option<Option<TrackRef>>,
     /// Name from read presets. Load before turning knobs.
     preset: Option<String>,
-    /// Names from read knobs to numbers or strings with units, e.g. {"Length":"60%","Rate":"1/8"}.
+    /// Names from read knobs to numbers or strings with units, e.g. {"Length":"60%","Rate":"1/8 D"}.
     knobs: Option<Knobs>,
     /// What the macros of a Wave Synth are called, e.g. {"Macro 1":"Wobble"}. An empty text takes a name off.
     macro_names: Option<BTreeMap<String, String>>,
@@ -727,7 +755,7 @@ struct Replace {
     effect: String,
     /// Name from read presets. Load before turning knobs.
     preset: Option<String>,
-    /// Names from read knobs to numbers or strings with units, e.g. {"Length":"60%","Rate":"1/8"}.
+    /// Names from read knobs to numbers or strings with units, e.g. {"Length":"60%","Rate":"1/8 D"}.
     knobs: Option<Knobs>,
     r#as: Option<String>,
 }
@@ -973,7 +1001,7 @@ struct Pattern {
     /// Percent of the velocity of the key, 0 to 200. A step at 0 is silent and still uses up its note.
     #[schemars(length(min = 1, max = 32))]
     velocity: Option<Vec<i32>>,
-    /// Percent of the knob Length, 1 to 200.
+    /// Step Length, from 1 to 200 percent of the knob Length.
     #[schemars(length(min = 1, max = 32))]
     length: Option<Vec<i32>>,
     /// Semitones, -24 to 24.
@@ -982,7 +1010,7 @@ struct Pattern {
     /// How often a step strikes, 1 to 8.
     #[schemars(length(min = 1, max = 32))]
     hits: Option<Vec<i32>>,
-    /// Percent, 0 to 100. The knob Chance multiplies it.
+    /// Step Chance, from 0 to 100 percent. The knob Chance multiplies it.
     #[schemars(length(min = 1, max = 32))]
     chance: Option<Vec<i32>>,
     /// First step to change, from 1. Leave it out to replace whole lanes.

@@ -66,8 +66,8 @@ const fn menu(
 // the numbers by their place in the table.
 const SWITCH: &[&str] = &["Off", "On"];
 const RATES: &[&str] = &[
-    "1/4.", "1/4", "1/4T", "1/8.", "1/8", "1/8T", "1/16.", "1/16", "1/16T", "1/32.", "1/32",
-    "1/32T",
+    "1/4 D", "1/4", "1/4 T", "1/8 D", "1/8", "1/8 T", "1/16 D", "1/16", "1/16 T", "1/32 D", "1/32",
+    "1/32 T",
 ];
 const STEPS: [Ticks; 12] = [
     23040, 15360, 10240, 11520, 7680, 5120, 5760, 3840, 2560, 2880, 1920, 1280,
@@ -186,10 +186,10 @@ impl StepLane {
         match self {
             Self::Kind => "Step",
             Self::Velocity => "Velocity",
-            Self::Length => "Length",
+            Self::Length => "Step Length",
             Self::Pitch => "Pitch",
             Self::Hits => "Hits",
-            Self::Chance => "Chance",
+            Self::Chance => "Step Chance",
         }
     }
 
@@ -346,7 +346,12 @@ const TRANSPOSE: &[MidiKnob] = &[
         ],
         0,
     ),
-    menu(4288, "Outside Notes", &["Down", "Up", "Leave Out"], 0),
+    menu(
+        4288,
+        "Outside Notes",
+        &["Nearest ↓", "Nearest ↑", "Leave Out"],
+        0,
+    ),
     // Anything but Off counts instead of Scale, whose menu can never get longer.
     menu(
         4289,
@@ -434,7 +439,7 @@ mod velocity {
 const REPEAT: &[MidiKnob] = &[
     knob(3040, "Repeats", 1, 16, 3),
     menu(3041, "Interval", RATES, 4),
-    knob(3042, "Velocity", -127, 127, -15),
+    knob(3042, "Velocity Step", -127, 127, -15),
     knob(3043, "Pitch", -24, 24, 0),
     // What each echo keeps of the one before.
     knob(4352, "Velocity Ratio", 0, 100, 100),
@@ -464,8 +469,8 @@ mod repeat {
 
 const RANDOM: &[MidiKnob] = &[
     knob(3050, "Pitch", 0, 24, 0),
-    knob(3051, "Velocity", 0, 127, 12),
-    knob(3052, "Delay Ticks", 0, 960, 0),
+    knob(3051, "Random Velocity", 0, 127, 12),
+    knob(3052, "Delay", 0, 960, 0),
     knob(3053, "Seed", 0, 65535, 1),
     knob(4384, "Chance", 0, 100, 100),
     knob(4385, "Human Timing", 0, 60, 0),
