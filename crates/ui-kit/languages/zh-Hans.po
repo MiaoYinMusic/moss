@@ -2927,6 +2927,10 @@ msgctxt "project"
 msgid "Leave…"
 msgstr "离开…"
 
+msgctxt "channel"
+msgid "Left"
+msgstr "左"
+
 msgctxt "key"
 msgid "Left"
 msgstr "←"
@@ -5240,6 +5244,10 @@ msgstr "骑钹"
 msgctxt "key"
 msgid "Right"
 msgstr "→"
+msgctxt "channel"
+msgid "Right"
+msgstr "右"
+
 
 msgid "Rim"
 msgstr "鼓边"

@@ -68,7 +68,7 @@ impl Parameters {
             };
             self.reset(ids, cx);
         } else if let Target::Tab(_, index) = target {
-            self.turn(vec![(id, index as f64)], true, cx);
+            self.turn(vec![(id, p.value_of(index))], true, cx);
         } else if e.click_count == 2
             && let Target::Handle(ref h) = target
             && let Some(pair) = h.double_click()
@@ -95,17 +95,20 @@ impl Parameters {
                 }
                 (Some(h.key()), held, h.drag())
             } else {
-                let mut unit = p.to_unit(value);
-                // Nobody drags into the room that a list keeps for later items.
-                let (travel, end) = p.items().map_or((160., 1.), |items| {
-                    (48., p.to_unit((items.len() - 1) as f64))
-                });
+                // A choice goes from item to item of its menu, wherever their values are.
+                let last = p.items().map(|items| (items.len() - 1) as f64);
+                let mut unit = last.map_or(p.to_unit(value), |last| p.item(value) as f64 / last);
+                let travel = if last.is_some() { 48. } else { 160. };
                 (
                     None,
                     Vec::new(),
                     Box::new(move |_, delta, _, _| {
-                        unit = (unit - f64::from(delta.y / px(travel)) * end).clamp(0., end);
-                        vec![(id, p.from_unit(unit))]
+                        unit = (unit - f64::from(delta.y / px(travel))).clamp(0., 1.);
+                        let value = match last {
+                            Some(last) => p.value_of((unit * last).round() as usize),
+                            None => p.from_unit(unit),
+                        };
+                        vec![(id, value)]
                     }),
                 )
             };
@@ -143,7 +146,7 @@ impl Parameters {
         };
         let p = self.parameter(id);
         let label = match (&target, p.items()) {
-            (Target::Tab(_, i), Some(items)) => words::text("", items[*i]),
+            (Target::Tab(_, i), Some(items)) => item_of(p, items[*i]),
             _ => name_of(p),
         };
         let pressed = target.clone();
@@ -157,7 +160,7 @@ impl Parameters {
                 if let Target::Tab(_, i) = target {
                     return button
                         .role(gpui::Role::Tab)
-                        .aria_selected(value == i as f64);
+                        .aria_selected(p.item(value) == i);
                 }
                 let mut text = value_of(p, value);
                 if let Target::Handle(ref g) = target
@@ -187,7 +190,7 @@ impl Parameters {
             .on_any_mouse_down(self.listener(move |p, e, w, cx| p.press(pressed.clone(), e, w, cx)))
             .on_scroll(self.listener(move |p, e, _, cx| p.wheel(wheel, e, cx)));
         if let Target::Tab(_, i) = target
-            && self.value(id) == i as f64
+            && p.item(self.value(id)) == i
         {
             return widgets::findable(button, key, crate::t!("{choice} selected", choice = label));
         }
@@ -285,6 +288,7 @@ impl Parameters {
     fn menu(&self, choices: &Choices, extent: Size<Pixels>) -> Div {
         let id = choices.id;
         let items = self.items(id);
+        let open = self.parameter(id).item(self.value(id));
         let cols = columns(items.len());
         let rows = items.len().div_ceil(cols);
         let width = cols as f32 * 106. + 12.;
@@ -306,8 +310,8 @@ impl Parameters {
             .rounded(px(8.))
             .on_mouse_down_out(self.listener(|p, _, _, cx| p.close_menu(cx)));
         for (i, &name) in items.iter().enumerate() {
-            let name = words::text("", name);
-            let selected = self.value(id) == i as f64;
+            let name = item_of(self.parameter(id), name);
+            let selected = open == i;
             let item = area(
                 6. + (i % cols) as f32 * 106.,
                 6. + (i / cols) as f32 * 29.,
@@ -374,12 +378,13 @@ impl Parameters {
     /// Panics if the ID is unknown or does not name a choice.
     pub fn tabs(&self, frame: Div, id: u16) -> Div {
         let items = self.parameter(id).items().expect("tabs need a choice");
+        let open = self.parameter(id).item(self.value(id));
         frame
             .flex()
             .gap(px(3.))
             .children(items.iter().enumerate().map(|(i, &label)| {
-                let on = self.value(id) == i as f64;
-                let tab = button(words::text("", label), on)
+                let on = open == i;
+                let tab = button(item_of(self.parameter(id), label), on)
                     .relative()
                     .flex_1()
                     .h_full()

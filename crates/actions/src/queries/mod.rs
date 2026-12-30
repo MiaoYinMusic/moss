@@ -1973,7 +1973,7 @@ fn automation(s: &Session, names: &mut ShortIds, t: &Track, skip: usize) -> Valu
                         && let Some(knob) = moss_project_session::built_in_parameter(slot, k)
                     {
                         let v = crate::musical_input::tidy(knob_value(knob, stored));
-                        if knob.has_numeric_choices() {
+                        if knob.needs_text() {
                             (json!(knob.text(v)), knob.to_unit(v) == stored)
                         } else if slot.device.midi_effect().is_some() && v.fract() != 0. {
                             // MIDI effect edits require whole numbers, but an

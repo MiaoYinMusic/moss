@@ -274,7 +274,7 @@ pub(super) fn knob(device: &Device, name: &str) -> Result<&'static Parameter, Pr
         })
 }
 pub(super) fn plain(device: &Device, p: &Parameter, value: &Value) -> Result<f64, Problem> {
-    if value.is_number() && p.has_numeric_choices() {
+    if value.is_number() && p.needs_text() {
         let example = p.parse("1").unwrap_or(p.default);
         return Err(Problem::new(format!(
             "{}: give the choice as text, such as \"{}\".",

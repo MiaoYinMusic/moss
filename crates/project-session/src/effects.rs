@@ -91,7 +91,7 @@ pub(crate) fn knobs_of(slot: &Slot) -> Vec<(u16, f64)> {
 
 /// Where the travel of a knob ends: at the last item of a list that this version knows.
 pub(crate) fn knob_end(slot: &Slot, id: u16) -> f64 {
-    let last = |it: &moss_effects::Parameter| Some(it.to_unit(it.items()?.len() as f64 - 1.0));
+    let last = |it: &moss_effects::Parameter| Some(it.to_unit(it.value_of(it.items()?.len() - 1)));
     parameter(slot, id).and_then(last).unwrap_or(1.0)
 }
 
@@ -386,13 +386,7 @@ pub fn midi_parameters(fx: crate::MidiEffect) -> &'static [moss_effects::Paramet
                     } else {
                         Kind::Choice(k.choices)
                     };
-                    Parameter {
-                        id: k.id,
-                        name: k.name,
-                        group: "",
-                        kind,
-                        default: k.default.into(),
-                    }
+                    Parameter::new(k.id, k.name, kind, k.default.into())
                 })
                 .collect()
         })
