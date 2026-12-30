@@ -40,7 +40,9 @@ pub fn allocation_violations() -> u64 {
 pub struct CheckedAllocator;
 
 fn check(operation: &str, size: usize) {
-    if !FORBIDDEN.get() {
+    // A panic allocates while it prints its message, with a lock in the hand that a report needs,
+    // too. The report would wait for ever.
+    if !FORBIDDEN.get() || std::thread::panicking() {
         return;
     }
     // Building the report allocates, so lift the ban meanwhile.
@@ -151,6 +153,17 @@ mod tests {
         assert!(allocation_violations() >= of_all + 2);
         drop(black_box(vec![0u8; 64]));
         assert_eq!(violations_on_this_thread(), before + 2);
+    }
+
+    #[test]
+    fn a_panic_under_the_guard_prints_its_message_and_is_no_violation() {
+        let before = violations_on_this_thread();
+        let panic = std::panic::catch_unwind(|| {
+            let _guard = AudioThreadGuard::enter();
+            panic!("it fails, as the test wants");
+        });
+        assert!(panic.is_err());
+        assert_eq!(violations_on_this_thread(), before);
     }
 
     #[cfg(target_arch = "aarch64")]
