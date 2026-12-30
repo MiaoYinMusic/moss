@@ -179,6 +179,8 @@ pub enum Offer {
     Unfreeze(Vec<TrackId>),
     /// All tracks that have changed since they were frozen.
     FreezeAgain,
+    /// Somebody else has deleted it.
+    RestoreAlternative(ChangeId),
 }
 
 impl Notice {

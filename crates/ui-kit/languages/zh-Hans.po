@@ -9180,6 +9180,9 @@ msgid "{who} and {n} other"
 msgid_plural "{who} and {n} others"
 msgstr[0] "{who} 和另外 {n} 人"
 
+msgid "{who} deleted “{alternative}”. You are still in it and can keep working."
+msgstr "{who} 删除了“{alternative}”。你还在其中，可以继续工作。"
+
 msgid "{who} did “{label}” at the same moment as {mine}."
 msgstr "{who} 的“{label}”与{mine}同时发生。"
 

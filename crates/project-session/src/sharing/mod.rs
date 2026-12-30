@@ -46,7 +46,7 @@ pub use controls::{
 
 use crate::plugin_ownership::Belongings;
 use crate::state::{Core, media_hash};
-use crate::{FileState, Job, Profile, SessionError};
+use crate::{FileState, Job, Notice, Offer, Profile, SessionError};
 use file_transfers::Files;
 use local_server::{Closed, LocalServer};
 use presence::People;
@@ -740,6 +740,8 @@ impl Sharing {
         let alternatives = core.editor.alternatives();
         let closed = core.editor.closed_changes();
         let could_go_on = core.editor.check_alternative().is_ok();
+        let open = core.editor.alternative();
+        let was_deleted = core.editor.alternative_deleted_by(open).is_some();
         let received = core.editor.receive(readable);
         core.changed.project.other |= core.editor.alternatives() != alternatives;
         core.changed.alternatives |= core.editor.closed_changes() > closed;
@@ -747,6 +749,13 @@ impl Sharing {
             && could_go_on
         {
             core.notice(why);
+        }
+        let deleted_by = core.editor.alternative_deleted_by(open);
+        if let Some(who) = deleted_by.filter(|_| !was_deleted) {
+            let (who, alternative) = (core.editor.name_of(who), core.editor.alternative_name());
+            let text =
+                format!("{who} deleted “{alternative}”. You are still in it and can keep working.");
+            core.notice(Notice::offering(text, Offer::RestoreAlternative(open)));
         }
         mine.tell_what_is_gone(core);
         let new_tempo = core.editor.project().tempo();

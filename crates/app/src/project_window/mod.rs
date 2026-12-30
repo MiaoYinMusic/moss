@@ -1817,6 +1817,7 @@ impl ProjectWindow {
             Offer::MonitorAnyway => "monitor-anyway",
             Offer::Unfreeze(_) => "unfreeze",
             Offer::FreezeAgain => "freeze-again",
+            Offer::RestoreAlternative(_) => "restore-alternative",
         };
         let label = self.document.read(cx).offer_label(&offer);
         widgets::button(format!("{prefix}{id}"), label)

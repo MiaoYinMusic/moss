@@ -144,10 +144,15 @@ fn alternatives_are_renamed_deleted_and_restored() {
     assert_eq!(e.alternative(), slow, "whoever is there can stay");
     let gone = e.alternatives().pop().unwrap();
     assert_eq!((gone.name.as_str(), gone.is_gone), ("Slower", true));
+    assert_eq!(e.alternative_deleted_by(slow), Some(e.me()));
+    let in_main = e.look_into(ChangeId::MAIN).unwrap();
+    assert_eq!(in_main.alternative_deleted_by(slow), Some(e.me()));
     e.audio_track();
     e.restore_alternative(slow).unwrap();
+    assert_eq!(e.alternative_deleted_by(slow), None);
     e.open_alternative(ChangeId::MAIN).unwrap();
     assert!(!e.alternatives().pop().unwrap().is_gone);
+    assert_eq!(e.alternative_deleted_by(slow), None);
     // This is all that an older Moss shows of it.
     assert_eq!(
         labels(&e)[1..],

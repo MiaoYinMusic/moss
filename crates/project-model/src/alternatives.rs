@@ -689,6 +689,18 @@ impl Editor {
         all.ids().map(alternative).collect()
     }
 
+    /// Who has deleted it. None if it is there.
+    pub fn alternative_deleted_by(&self, id: ChangeId) -> Option<PersonId> {
+        let (change, _) = self.alternatives.gone.get(&id).filter(|(_, gone)| *gone)?;
+        // The list belongs to Main, so it is in the history while that is open.
+        let step = self.history.step(*change);
+        let author = step.map(|step| step.change.author.person);
+        author.or_else(|| {
+            let change = self.alternatives.closed(*change)?.change.with_author()?;
+            Some(change.author.person)
+        })
+    }
+
     /// The one that is open. The project, the history and all edits are about this one.
     pub fn alternative(&self) -> ChangeId {
         self.alternatives.open

@@ -108,8 +108,10 @@ impl Notices {
     /// Another alternative is open. What a button does about frozen tracks would be done there.
     pub fn song_changed(&mut self) {
         for notice in &mut self.all {
-            let is_about_song = |it: &mut Offer| !matches!(it, Offer::MonitorAnyway);
-            notice.offer.take_if(is_about_song);
+            notice.offer.take_if(|it| match it {
+                Offer::Unfreeze(_) | Offer::FreezeAgain => true,
+                Offer::MonitorAnyway | Offer::RestoreAlternative(_) => false,
+            });
         }
     }
 

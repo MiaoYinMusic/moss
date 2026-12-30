@@ -15,12 +15,12 @@ use moss_sharing::{Client, ClientConfig};
 use serde::Serialize;
 
 use super::*;
-use crate::MissingFiles;
 use crate::PersonState;
 use crate::sharing::shared_playback::AfterRecording;
 use crate::state::media_hash;
 use crate::support::{difference, effect, instrument, peak};
 use crate::{BounceRange, RegionSound, SAMPLE_RATE, Session, SlotStatus, Template, TemplateCopy};
+use crate::{MissingFiles, Notice, Offer};
 
 /// Ben makes “Slower” and records in it, makes another one and deletes it, and is back in Main.
 fn make_alternatives(ben: &mut Rig) -> (ChangeId, FileHash) {
@@ -1437,6 +1437,56 @@ fn with_slow() -> (Rig, Rig, ChangeId) {
     a.open_alternative(ChangeId::MAIN).unwrap();
     agree([&mut a, &mut b]);
     (a, b, slow)
+}
+
+/// What Ben is in, Anna deletes. He goes on in it, and can bring it back for both.
+#[test]
+fn whoever_is_in_a_deleted_alternative_hears_it_once() {
+    let (mut a, mut b, slow) = with_slow();
+    b.open_alternative(slow).unwrap();
+    // The tabs and the history show all of this.
+    a.rename_alternative(slow, "Slower").unwrap();
+    let fast = a.new_alternative("Fast").unwrap();
+    a.open_alternative(ChangeId::MAIN).unwrap();
+    a.delete_alternative(fast).unwrap();
+    a.restore_alternative(fast).unwrap();
+    agree([&mut a, &mut b]);
+    assert_eq!(b.notices(), Vec::<String>::new());
+
+    let told = |rig: &Rig| {
+        let text = "Anna deleted “Slower”. You are still in it and can keep working.";
+        let notices = rig.changes.iter().flat_map(|changed| &changed.notices);
+        let notice = Notice::offering(text, Offer::RestoreAlternative(slow));
+        notices.filter(|it| **it == notice).count()
+    };
+    a.delete_alternative(slow).unwrap();
+    agree([&mut a, &mut b]);
+    assert_eq!((told(&a), told(&b)), (0, 1));
+
+    let come_back = |a: &mut Rig, b: &mut Rig, meanwhile: &dyn Fn(&mut Rig)| {
+        a.close();
+        b.until("she is gone", |b| {
+            matches!(b.sharing().status, SharingStatus::Offline(_))
+        });
+        a.open();
+        meanwhile(a);
+        agree([a, b]);
+    };
+    come_back(&mut a, &mut b, &|_| ());
+    assert_eq!(told(&b), 1, "he knows it already");
+    let hum = |e: &mut Editor| e.add_track(TrackKind::Audio, "Hum", None);
+    b.edit(hum).unwrap();
+    b.restore_alternative(slow).unwrap();
+    agree([&mut a, &mut b]);
+    assert_eq!(songs(&a), songs(&b));
+    a.open_alternative(slow).unwrap();
+    assert_eq!(names(&a), ["Voice", "Hum"]);
+    assert_eq!(a.editor().alternative_deleted_by(slow), None);
+
+    // Also if it happens while he is not connected.
+    a.open_alternative(ChangeId::MAIN).unwrap();
+    come_back(&mut a, &mut b, &|a| a.delete_alternative(slow).unwrap());
+    assert_eq!(told(&b), 2);
 }
 
 fn is_in(rig: &Rig) -> bool {

@@ -2,6 +2,7 @@
 
 use moss_media_files::{Format, write_wav};
 use moss_project_model::{Alternative, ChangeId};
+use moss_project_session::Offer;
 
 use super::*;
 use crate::commands::{EditAlternatives, NewAlternative};
@@ -464,6 +465,50 @@ fn a_button_is_only_where_somebody_can_go_and_always_inside(cx: &mut TestAppCont
         }
     }
     anna.tick();
+}
+
+/// He can restore it from the line at the top, and later from the list of all of them, also
+/// after he has gone to Main.
+#[gpui::test]
+fn a_notice_restores_the_alternative_that_somebody_else_deleted(cx: &mut TestAppContext) {
+    let (mut anna, mut r) = with_anna_in_slow(cx);
+    let slow = r.alternatives()[1].id;
+    r.click_and_draw("go-there-1");
+    r.tick();
+    r.frames();
+    anna.open_alternative(ChangeId::MAIN).unwrap();
+    let mut deleted = |r: &mut Rig, anna: &mut support::Rig| {
+        anna.delete_alternative(slow).unwrap();
+        together::until(anna, r, "it is deleted", |_, r| r.alternatives()[1].is_gone);
+    };
+    deleted(&mut r, &mut anna);
+    let text = "Anna deleted “Slow”. You are still in it and can keep working.";
+    let banner = |r: &Rig| {
+        let banner = |w: &Workspace| w.notices.banner().map(|notice| notice.text.to_string());
+        r.document.read_with(r.cx, |w, _| banner(w))
+    };
+    assert_eq!(banner(&r).as_deref(), Some(text));
+    r.click_and_draw("restore-alternative");
+    assert_eq!((banner(&r), r.open_name()), (None, "Slow".into()));
+    together::until(&mut anna, &mut r, "she has it again", |anna, _| {
+        !anna.alternatives()[1].is_gone
+    });
+
+    std::thread::sleep(Duration::from_millis(2));
+    deleted(&mut r, &mut anna);
+    r.open_alternative(ChangeId::MAIN);
+    let offers = |r: &Rig| -> Vec<bool> {
+        let offers = |w: &Workspace| {
+            let all = w.notices.newest_first();
+            let offers = all.filter_map(|notice| notice.offer.as_ref());
+            offers.map(|offer| w.is_open(offer)).collect()
+        };
+        r.document.read_with(r.cx, |w, _| offers(w))
+    };
+    assert_eq!(offers(&r), [true]);
+    (r.document).update(r.cx, |w, cx| w.accept(&Offer::RestoreAlternative(slow), cx));
+    assert!(!r.alternatives()[1].is_gone);
+    assert_eq!(offers(&r), [false], "there is nothing left to do");
 }
 
 // ---- what is in the way -------------------------------------------------------
