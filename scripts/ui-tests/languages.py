@@ -89,8 +89,19 @@ by_anna = [
     ("撤销“新建标记”", "Undo New Marker"),
     ("静音轨道", "Mute Track"),
 ]
-# Ben connects again by himself, now and then before Anna has sent what she did.
-assert labels[2:9] in (by_ben + by_anna, by_anna + by_ben), labels
+# Ben connects again by himself, before Anna, behind her or at the same moment. Each edit is sent
+# on its own, so theirs can mix. What one of them did stays in its order.
+apart = labels[2:9]
+
+
+def can_mix(both, one, other):
+    if not both:
+        return not one and not other
+    return (one[:1] == both[:1] and can_mix(both[1:], one[1:], other)
+            or other[:1] == both[:1] and can_mix(both[1:], one, other[1:]))
+
+
+assert can_mix(apart, by_ben, by_anna), labels
 assert labels[:2] + labels[9:11] == [
     ("给轨道重新命名", "Rename Track"),
     ("复制轨道", "Duplicate Track"),
