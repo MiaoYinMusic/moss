@@ -844,6 +844,26 @@ fn closed_stacks_keep_their_blocks_until_an_edit(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_block_lights_up_for_a_region_that_is_not_its_first(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let main = closed_drums(&mut r);
+    let overview = |r: &Rig| r.cx.read(|cx| r.document.read(cx).overview(main));
+    let before = overview(&r);
+    let [first, second] = &before.blocks[..2] else {
+        panic!("two blocks");
+    };
+    // Dragged until it touches the one before it, the second block becomes a part of it.
+    let from = r.at(second.start + 10, 1);
+    let to = r.at(first.end + 10, 1);
+    r.drag(from, to);
+    r.frames();
+    assert_eq!(r.selected(), second.clips);
+    let block = overview(&r).blocks[0].clone();
+    assert_eq!(block.clips, [&first.clips[..], &second.clips].concat());
+    assert!(block.is_selected);
+}
+
+#[gpui::test]
 fn a_frame_looks_only_at_what_it_shows_of_a_closed_stack(cx: &mut TestAppContext) {
     use crate::timeline::paint::colors;
     use crate::timeline::regions::OVERVIEW_LOOKS;
