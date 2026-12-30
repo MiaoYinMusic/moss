@@ -1241,6 +1241,8 @@ fn cost(mut p: Box<dyn AudioProcessor>, curved: &[u16], block: usize) -> f64 {
     let sound: Vec<f32> = noise(48000).iter().map(|x| x * 0.25).collect();
     let mut best = f64::MAX;
     let mut value = 0_f32;
+    // The song goes on. A jump in each block would cost more.
+    let mut song = 0;
     for _ in 0..40 {
         let (mut l, mut r) = (sound.clone(), sound.clone());
         r.reverse();
@@ -1252,7 +1254,8 @@ fn cost(mut p: Box<dyn AudioProcessor>, curved: &[u16], block: usize) -> f64 {
                 let turn = |id: &u16| event(offset, (*id).into(), 0.4 + value);
                 notes.extend(curved.iter().map(turn));
             }
-            p.process(&TRANSPORT, &notes, start, l, r);
+            p.process(&at(song), &notes, start, l, r);
+            song += l.len();
         }
         best = best.min(start.elapsed().as_secs_f64() * 1e9 / 48000.);
         std::hint::black_box((&l, &r));
