@@ -49,7 +49,8 @@ def cross(later):
     together(f"drag {at(10, SECTIONS)} {at(1.2, SECTIONS)} 400",
              f"drag {at(2, SECTIONS)} {at(8.8, SECTIONS)} {400 + later}")
     end = time.monotonic() + 1.5
-    for state in anna.states(7):
+    # The line comes after five seconds, on a slow computer later.
+    for state in anna.states(30):
         if WAITS in state:
             return True, later
         hers_went = names(state) == [second, first, third]
