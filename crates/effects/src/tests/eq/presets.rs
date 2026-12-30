@@ -41,22 +41,60 @@ fn two_bars(device: &mut Playing, sound: &Sound) -> Sound {
     device.play(FRAMES, |i| sound[(i - start) % FRAMES])
 }
 
-/// What this says is the Output Gain that is missing, for whoever changes a preset.
+fn quieter(sound: &Sound, by: f64) -> Sound {
+    let volume = db(-by);
+    sound.iter().map(|x| x.map(|x| x * volume)).collect()
+}
+
+fn preset(name: &str) -> Vec<(u16, f64)> {
+    let presets = Effect::Eq.presets();
+    let index = presets.iter().position(|preset| preset.name == name);
+    Effect::Eq.preset(index.unwrap()).unwrap()
+}
+
+/// What this says is the Output Gain that is missing, for whoever changes a preset. On a quiet
+/// track, a band with a Range does less, and the Output Gain that makes up for it is too much.
 #[test]
 fn a_preset_is_as_loud_as_the_sound_without_it() {
     let mut wrong = vec![];
     for (index, preset) in Effect::Eq.presets().iter().enumerate() {
         let (sound, key) = music_for(preset.name);
         let knobs = Effect::Eq.preset(index).unwrap();
-        let played = two_bars(&mut device(&knobs, key), &sound);
-        let (louder, peak) = (loudness(&played) - loudness(&sound), clips::peak(&played));
-        let line = format!("{}: {louder:+.2} dB, peak {peak:.1} dBFS", preset.name);
-        println!("{line}");
-        if louder.abs() > 1. || peak > 0. {
-            wrong.push(line);
+        for (by, limit) in [(0., 1.), (6., 1.2), (12., 1.2)] {
+            let sound = quieter(&sound, by);
+            let key = key.as_ref().map(|key| quieter(key, by));
+            let played = two_bars(&mut device(&knobs, key), &sound);
+            let louder = loudness(&played) - loudness(&sound);
+            let peak = clips::peak(&played) + by;
+            let line = format!(
+                "{}, {by} dB quieter: {louder:+.2} dB, peak {peak:.1} dBFS",
+                preset.name
+            );
+            println!("{line}");
+            if louder.abs() > limit || peak > 0. {
+                wrong.push(line);
+            }
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A low cut turned the overtones of a low note so that its peaks rose by 6 to 7 dB, over 0 dBFS.
+#[test]
+fn a_bass_with_a_preset_keeps_its_peaks() {
+    for name in ["Bass Even", "Room for the Kick"] {
+        for hz in [41.2, 55., 73.4, 110.] {
+            let saw = |i: usize| {
+                let t = i as f64 / RATE;
+                let tones = (1..9).map(|k| (TAU * hz * f64::from(k) * t).sin() / f64::from(k));
+                [0.27 * tones.sum::<f64>() * (i as f64 / 480.).min(1.); 2]
+            };
+            let sound: Vec<_> = (0..96000).map(saw).collect();
+            let played = Playing::new(RATE, &preset(name)).play(96000, saw);
+            let higher = peak(&played) - peak(&sound);
+            assert!(higher < 2., "{name}, {hz} Hz: {higher:+.1} dB");
+        }
+    }
 }
 
 #[test]
@@ -140,11 +178,8 @@ fn write_clips() {
         (8, "Telephone", None),
         (9, "Hum 50 Hz", None),
     ] {
-        let presets = Effect::Eq.presets();
-        let index = presets.iter().position(|preset| preset.name == name);
-        let knobs = Effect::Eq.preset(index.unwrap()).unwrap();
         let (sound, key) = music_for(name);
-        let played = two_bars(&mut device(&knobs, key), &sound);
+        let played = two_bars(&mut device(&preset(name), key), &sound);
         let mut both = [sound, played];
         if let Some(beside) = beside {
             both = both.map(|sound| mix(&sound, &beside));
