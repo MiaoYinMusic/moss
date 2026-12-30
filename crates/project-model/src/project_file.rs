@@ -366,7 +366,9 @@ pub(crate) fn copy_all(files: &[(PathBuf, PathBuf)]) -> io::Result<()> {
         Ok(())
     };
     std::thread::scope(|scope| {
-        let others: Vec<_> = (1..threads).map(|_| scope.spawn(copy)).collect();
+        // If the system has no more of them, those that are there copy all of it.
+        let begin = |_| std::thread::Builder::new().spawn_scoped(scope, copy).ok();
+        let others: Vec<_> = (1..threads).map_while(begin).collect();
         let copied = copy();
         let others = others.into_iter().map(|it| it.join().expect("no panic"));
         others.fold(copied, io::Result::and)
