@@ -1,6 +1,8 @@
 //! Taking hold of the range in the picture, and the whole window without a mouse.
 
-use gpui::{Context, DismissEvent, FocusHandle, KeyDownEvent, Pixels, Point, Window};
+use gpui::{
+    App, Context, CursorStyle, DismissEvent, FocusHandle, KeyDownEvent, Pixels, Point, Window,
+};
 use moss_project_model::Ticks;
 use moss_project_session::{FileKind, FileRate, Format, NamedRange, Normalize, WRITES_M4A};
 
@@ -52,6 +54,7 @@ pub enum Choice {
     Normalize(Normalize),
 }
 
+#[derive(Clone, Copy)]
 pub enum Part {
     Edge(Edge),
     Whole,
@@ -79,6 +82,14 @@ impl Drag {
 
     pub fn holds(&self, edge: Edge) -> bool {
         matches!(self.part, Part::Edge(held) if held == edge)
+    }
+
+    /// Of the pointer, also where it has left what it holds.
+    pub fn cursor(&self) -> CursorStyle {
+        match self.part {
+            Part::Edge(_) => CursorStyle::ResizeLeftRight,
+            Part::Whole => CursorStyle::ClosedHand,
+        }
     }
 }
 
@@ -313,6 +324,19 @@ impl BounceDialog {
         }
     }
 
+    /// Where a range of this length begins if it is moved to the end of the picture.
+    fn latest_start(&self, (start, end): (Ticks, Ticks), cx: &App) -> Ticks {
+        let bars = self.document.read(cx).project().bars();
+        let width = self.shown_width(cx);
+        bars.at((width - (end - start)).max(0)).start
+    }
+
+    /// Whether the picture has room for it as a whole somewhere else.
+    pub fn can_move(&self, cx: &App) -> bool {
+        self.place()
+            .is_some_and(|range| range.0 > 0 || self.latest_start(range, cx) > 0)
+    }
+
     pub fn press(
         &mut self,
         part: Part,
@@ -358,6 +382,7 @@ impl BounceDialog {
         }
         let way = f64::from(f32::from(now.x - drag.pressed.x)) * drag.ticks_per_px;
         let (from, was_at_rest, width) = (drag.from, drag.was_at_rest, drag.width);
+        let part = drag.part;
         let bars = self.document.read(cx).project().bars();
         let go = |tick: Ticks, latest: Ticks| {
             let to = (tick as f64 + way).clamp(0.0, width as f64);
@@ -368,13 +393,12 @@ impl BounceDialog {
                 false => to,
             }
         };
-        let (start, end) = match drag.part {
+        let (start, end) = match part {
             Part::Edge(edge) => edge.moved(from, go(edge.of(from), width), bars),
             // It keeps its length, as the cycle does in the ruler.
             Part::Whole => {
-                let length = from.1 - from.0;
-                let start = go(from.0, bars.at((width - length).max(0)).start);
-                (start, start + length)
+                let start = go(from.0, self.latest_start(from, cx));
+                (start, start + from.1 - from.0)
             }
         };
         if self.place() != Some((start, end)) {

@@ -1349,7 +1349,7 @@ pub(super) mod tests {
         // The whole song cannot move.
         let middle = spot(cx, 5.0);
         hover(cx, middle);
-        assert_eq!(shape(cx), "Arrow");
+        assert_eq!(shape(cx), "none");
         click(cx, "bounce-cycle");
         later(cx, 1000);
         hover(cx, middle);

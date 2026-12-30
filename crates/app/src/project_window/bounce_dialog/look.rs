@@ -2,8 +2,8 @@
 
 use gpui::{
     AccessibleAction, AnyElement, App, BoxShadow, Context, CursorStyle, DismissEvent, Div,
-    FontWeight, MouseButton, MouseDownEvent, Role, SharedString, Stateful, Toggled, Window, div,
-    linear_color_stop, linear_gradient, prelude::*, px, rgb, rgba,
+    FontWeight, MouseButton, MouseDownEvent, Role, SharedString, Stateful, Toggled, Window, canvas,
+    div, linear_color_stop, linear_gradient, prelude::*, px, rgb, rgba,
 };
 use moss_project_session::{FileKind, FileRate, Format, NamedRange, Normalize, WRITES_M4A};
 
@@ -296,8 +296,8 @@ impl BounceDialog {
         };
         let grips =
             frame.map(|frame| Edge::BOTH.map(|edge| self.grip(edge, frame, points, window, cx)));
+        let can_move = self.can_move(cx);
         let middle = frame.map(|[start, end]| {
-            let is_held = self.drag.is_some();
             let middle = div()
                 .id("bounce-range")
                 .debug_selector(|| "bounce-range".into())
@@ -306,24 +306,30 @@ impl BounceDialog {
                 .left(px(bounce_picture::MARGIN + start))
                 .w(px((end - start).max(1.0)))
                 .h(px(bounce_picture::LANES))
-                .cursor(match is_held {
-                    true => CursorStyle::ClosedHand,
-                    false => CursorStyle::OpenHand,
-                })
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                        this.press(Part::Whole, event.position, points, cx);
-                    }),
-                );
+                .when(can_move, |middle| {
+                    middle.cursor(CursorStyle::OpenHand).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            this.press(Part::Whole, event.position, points, cx);
+                        }),
+                    )
+                });
             widgets::findable(middle, "bounce-range", "")
         });
         let this = cx.weak_entity();
-        let tracker = self.drag.is_some().then(|| {
-            widgets::pointer_tracker(move |now, _, cx| {
+        let tracker = self.drag.as_ref().map(|drag| {
+            let tracker = widgets::pointer_tracker(move |now, _, cx| {
                 // Fails only if the window has closed meanwhile.
                 let _ = this.update(cx, |this, cx| this.drag_to(now, cx));
-            })
+            });
+            let cursor = drag.cursor();
+            let paint = move |_, (), window: &mut Window, _: &mut App| {
+                window.set_window_cursor_style(cursor);
+            };
+            div()
+                .absolute()
+                .child(tracker)
+                .child(canvas(|_, _, _| (), paint).absolute())
         });
         div()
             .debug_selector(|| "bounce-picture".into())
