@@ -477,7 +477,7 @@ fn a_notice_restores_the_alternative_that_somebody_else_deleted(cx: &mut TestApp
     r.tick();
     r.frames();
     anna.open_alternative(ChangeId::MAIN).unwrap();
-    let mut deleted = |r: &mut Rig, anna: &mut support::Rig| {
+    let deleted = |r: &mut Rig, anna: &mut support::Rig| {
         anna.delete_alternative(slow).unwrap();
         together::until(anna, r, "it is deleted", |_, r| r.alternatives()[1].is_gone);
     };

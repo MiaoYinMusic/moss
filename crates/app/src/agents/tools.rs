@@ -227,9 +227,15 @@ fn transport(desk: &mut ActionRunner, s: &mut Session, args: &Value) -> Result<V
                 let text = "This project is not shared. The person can click Share.";
                 return Err(Problem::new(text));
             }
+            let now = Together::of(s);
+            if let Some(why) = now.as_ref().and_then(Together::only_in_main)
+                && on.is_some()
+            {
+                return Err(Problem::new(why));
+            }
             // Choosing again what is so already would only stop a take that plays.
             if let Some(on) = on
-                && Together::of(s).is_none_or(|now| now.is_on() != on)
+                && now.is_none_or(|now| now.is_on() != on)
             {
                 s.follow(on);
             }
@@ -1176,7 +1182,19 @@ mod tests {
         assert!(is_in(&anna) && !is_in(&ben));
         let without =
             json!({"on":false,"with":["Anna"],"after_recording":false,"not_taken_back_yet":[]});
-        assert_eq!(ask(&mut ben, read).unwrap()["together"], without);
+        assert_eq!(ask(&mut ben, read.clone()).unwrap()["together"], without);
+
+        // In another alternative there is nobody to play with, and it hears why.
+        until([&mut anna, &mut ben], "he can make one", |[_, ben]| {
+            ben.new_alternative("Slow").is_ok()
+        });
+        for on in [false, true] {
+            let error = ask(&mut ben, set(on)).unwrap_err();
+            let why = "Play Together works only in Main. You are in “Slow”.";
+            assert_eq!(error.text, why);
+        }
+        assert!(!is_in(&ben));
+        assert_eq!(ask(&mut ben, read).unwrap()["together"]["on"], false);
         let mut people = ben.people();
         for person in &mut people {
             person.is_online = false;

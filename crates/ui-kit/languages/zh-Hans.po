@@ -4431,6 +4431,9 @@ msgstr "“一起播放”帮助"
 msgid "Play Together is on"
 msgstr "已打开“一起播放”"
 
+msgid "Play Together works only in Main. You are in “{alternative}”."
+msgstr "“一起播放”只能在主版本中使用。你在“{alternative}”中。"
+
 msgid "Play a key…"
 msgstr "弹一个键…"
 

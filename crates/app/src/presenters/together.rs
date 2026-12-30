@@ -5,6 +5,7 @@ use gpui::{
     AnimationPhase, AnyView, App, ClickEvent, Div, ElementId, Entity, FontWeight, Hsla, Rgba,
     Stateful, StyleRefinement, Window, div, prelude::*, px,
 };
+use moss_project_model::ChangeId;
 use moss_project_session::{Session, SharingStatus};
 use moss_ui_kit::words;
 
@@ -32,6 +33,8 @@ const SHARE: f32 = 52.0;
 const ICON: f32 = 30.0;
 /// That an agent works here too.
 const SIGN: f32 = 28.0;
+/// Outside Main, as a tab that nobody can open now.
+pub const GRAY: f32 = 0.45;
 
 /// How much the capsule of the people shows. Each leaves out one thing more than the one
 /// before. The halves always have their words.
@@ -118,6 +121,8 @@ fn hand_width(count: usize) -> f32 {
 #[derive(Clone, PartialEq)]
 pub struct Together {
     me: Me,
+    /// The alternative that is open here, if it is not Main. All of this works only in Main.
+    outside: Option<String>,
     is_connected: bool,
     /// The project plays here, for me alone or for everyone in the room.
     pub is_playing: bool,
@@ -159,8 +164,10 @@ impl Together {
             .map(|person| people::person(session.project(), person, None))
             .partition(|person| person.you);
         others.sort_by_key(|person| !person.together);
+        let editor = session.editor();
         Some(Self {
             me,
+            outside: (editor.alternative() != ChangeId::MAIN).then(|| editor.alternative_name()),
             is_connected: session.sharing().status == SharingStatus::Connected,
             is_playing: session.transport().playing,
             waits: follow.waits,
@@ -190,8 +197,20 @@ impl Together {
         self.others.split_at(count)
     }
 
+    /// Why nothing can be chosen here, in English for an agent.
+    pub fn only_in_main(&self) -> Option<String> {
+        let alternative = self.outside.as_ref()?;
+        Some(n!(
+            "Play Together works only in Main. You are in “{alternative}”.",
+            alternative = alternative
+        ))
+    }
+
     /// One sentence on what is so right now.
     pub fn status(&self) -> String {
+        if let Some(why) = self.only_in_main() {
+            return words::say(&why);
+        }
         let (together, _) = self.parted();
         let (is_empty, names) = (self.others.is_empty(), names(together));
         match (self.me, together.len()) {
@@ -221,7 +240,7 @@ impl Together {
     pub fn tip(&self, on: bool) -> String {
         let (together, _) = self.parted();
         match on {
-            _ if on == self.is_on() => self.status(),
+            _ if on == self.is_on() || self.outside.is_some() => self.status(),
             false if self.is_recording() => t!("Stay alone after this recording").into(),
             false => t!("Listen on your own").into(),
             true if self.is_recording() => t!("Play together after this recording").into(),
@@ -323,7 +342,7 @@ impl Together {
             move |style: StyleRefinement| style.bg(color).text_color(ink)
         };
         let hover = shown(theme::control_hover());
-        match on == self.is_on() {
+        match on == self.is_on() || self.outside.is_some() {
             // The pointer that has chosen it is still there. It is covered from one side.
             true => (half.cursor_default()).when(light.moves, |half| half.hover(hover)),
             false => (half.hover(hover))
@@ -413,6 +432,7 @@ impl Together {
             .flex()
             .rounded_full()
             .bg(track(shows))
+            .when(self.outside.is_some(), |row| row.opacity(GRAY))
             .children(halves)
             .when(!light.fades, |row| row.child(slides))
             .children(faces.map(|shows| self.faces(shows, light)))
@@ -672,12 +692,19 @@ impl Together {
         };
         Self {
             me,
+            outside: None,
             is_connected: true,
             is_playing: false,
             waits: false,
             myself: crate::project_window::people_panel::person(0),
             others: others.iter().enumerate().map(person).collect(),
         }
+    }
+
+    /// The same in this alternative.
+    pub fn pretend_in(mut self, alternative: &str) -> Self {
+        self.outside = Some(alternative.to_owned());
+        self
     }
 }
 
@@ -867,6 +894,9 @@ mod tests {
             assert_eq!(it.is_on(), is_on, "{status}");
             assert_eq!([it.status(), it.tip(it.is_on())], [status, status]);
             assert_eq!(it.tip(!it.is_on()), click, "{status}");
+            let it = it.pretend_in("Slow");
+            let why = "Play Together works only in Main. You are in “Slow”.";
+            assert_eq!([it.status(), it.tip(false), it.tip(true)], [why; 3]);
         };
         let (anna, mei, all) = (&["Anna"], &["Anna", "Mei"], &["Anna", "Mei", "Ben"]);
         let nobody = "Nobody else is here right now.";
