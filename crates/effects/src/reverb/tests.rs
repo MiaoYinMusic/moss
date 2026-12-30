@@ -945,6 +945,45 @@ fn only_what_rings_can_be_held() {
 }
 
 #[test]
+fn a_window_knows_whether_a_tail_is_held() {
+    let is_held = |controls: &Controls| controls.meters().held;
+    let sound = || [noise(4800), noise(4800)];
+    // Freeze that is on from the start holds nothing.
+    let (mut p, controls) = wet(HALL, &[(FREEZE, 1.)], RATE);
+    play(&mut *p, sound());
+    assert!(!is_held(&controls));
+
+    let (mut p, controls) = wet(HALL, &[], RATE);
+    play(&mut *p, sound());
+    assert!(!is_held(&controls));
+    controls.set(FREEZE, 1.);
+    rest(&mut *p, 0.1);
+    assert!(is_held(&controls));
+    controls.set(FREEZE, 0.);
+    rest(&mut *p, 0.1);
+    assert!(!is_held(&controls));
+}
+
+
+    // Stop ends it, and the switch stays on.
+    play(&mut *p, sound());
+    controls.set(FREEZE, 1.);
+    rest(&mut *p, 0.1);
+    assert!(is_held(&controls));
+    let stopped = Transport {
+        playing: false,
+        ..TRANSPORT
+    };
+    p.process(
+        &stopped,
+        &[],
+        Instant::now(),
+        &mut [0.; 256],
+        &mut [0.; 256],
+    );
+    assert!(!is_held(&controls));
+    assert_eq!(controls.get(FREEZE), 1.);
+#[test]
 fn letting_go_of_a_quiet_hold_leaves_the_reverb_ready_for_new_sound() {
     let set = [
         (SIZE, 100.),
