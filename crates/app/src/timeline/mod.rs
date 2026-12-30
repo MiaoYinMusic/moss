@@ -431,10 +431,9 @@ impl Timeline {
         }
         // The rows can have moved under a still pointer, and those of the lanes are only laid out
         // after this if the same change also selected something.
-        if let Some(Gesture::Region(drag)) = self.gesture {
+        if matches!(self.gesture, Some(Gesture::Region(_))) {
             self.layout_lanes(cx);
-            let drag = self.move_region(drag, drag.now, drag.modifiers, cx);
-            self.gesture = Some(Gesture::Region(drag));
+            self.follow_pointer(cx);
         }
         self.check_selected_global(cx);
         self.offer_first_track(cx);
@@ -542,6 +541,10 @@ impl Timeline {
         let is_moving = self.playing || std::mem::take(&mut self.has_jumped);
         if self.catch && is_moving && self.gesture.is_none() && self.bench.is_none() {
             self.viewport.follow(playhead, extent);
+        }
+        // Whatever has scrolled or zoomed it, what one sees is what lands.
+        if matches!(self.gesture, Some(Gesture::Region(drag)) if drag.view != self.viewport) {
+            self.follow_pointer(cx);
         }
     }
 

@@ -9,6 +9,7 @@ use crate::timeline::global_tracks::Selected;
 use crate::timeline::paint::clip_title_bottom;
 use crate::timeline::region_automation::Placement;
 use crate::timeline::region_clipboard::Clipboard;
+use crate::timeline::viewport::Viewport;
 use crate::timeline::{Copied, Gesture, OpenEditor, Timeline, Tool, passed_threshold};
 use crate::widgets;
 use gpui::{App, Bounds, Context, CursorStyle, Modifiers, MouseDownEvent, Pixels, Point, Window};
@@ -126,6 +127,8 @@ enum Part {
 pub struct RegionDrag {
     pub id: ClipId,
     pressed: Pt,
+    /// The view can scroll and zoom while the button is down.
+    pressed_tick: f64,
     pub now: Pt,
     part: Part,
     toggle: bool,
@@ -135,6 +138,8 @@ pub struct RegionDrag {
     stretch: Option<f64>,
     /// At the last movement.
     pub(super) modifiers: Modifiers,
+    /// The one that the preview was made for.
+    pub(super) view: Viewport,
 }
 
 /// Those that are still there.
@@ -904,6 +909,7 @@ impl Timeline {
         self.gesture = Some(Gesture::Region(RegionDrag {
             id: clicked[0],
             pressed: event.position,
+            pressed_tick: self.tick_under(event.position),
             now: event.position,
             part,
             toggle,
@@ -912,6 +918,7 @@ impl Timeline {
             alias: false,
             stretch: None,
             modifiers: event.modifiers,
+            view: self.viewport,
         }));
     }
 
@@ -1008,6 +1015,7 @@ impl Timeline {
         if self.preview.is_empty() && !passed_threshold(drag.pressed, position) {
             return drag;
         }
+        drag.view = self.viewport;
         let w = self.document.read(cx);
         let project = w.project();
         let Some(anchor) = project.clip(drag.target()) else {
@@ -1028,7 +1036,7 @@ impl Timeline {
         let tick = if matches!(drag.part, Part::Loop | Part::Fade { .. }) {
             self.tick_under(drag.now)
         } else {
-            at as f64 + self.tick_under(drag.now) - self.tick_under(drag.pressed)
+            at as f64 + self.tick_under(drag.now) - drag.pressed_tick
         };
         let snapped = if drag.part == Part::Loop {
             self.loop_end(anchor, tick, modifiers, cx)
@@ -1175,6 +1183,14 @@ impl Timeline {
             self.preview.push(shown);
         }
         drag
+    }
+
+    /// Works the drag of a region out again, when something else than the mouse has moved.
+    pub(super) fn follow_pointer(&mut self, cx: &Context<Self>) {
+        if let Some(Gesture::Region(drag)) = self.gesture {
+            let drag = self.move_region(drag, drag.now, drag.modifiers, cx);
+            self.gesture = Some(Gesture::Region(drag));
+        }
     }
 
     pub fn sample_target(&self, p: Pt, cx: &App) -> Option<moss_project_session::SampleTarget> {
