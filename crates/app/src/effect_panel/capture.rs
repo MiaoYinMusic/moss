@@ -83,6 +83,7 @@ pub(super) fn example(effect: Effect, cx: &mut Context<Panels>) -> Panels {
             input: [0.93, 0.75],
             output: [0.63, 0.58],
             reduction: 6.8,
+            held: false,
         },
         cx,
     );

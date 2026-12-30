@@ -368,11 +368,9 @@ pub(super) fn apply(
         return Ok(vec![]);
     };
     let modulations = moss_project_session::modulations(device);
-    let mut values = if new
-        && let Some(e) = device
-            .built_in()
-            .and_then(|b| Effect::from_number(b.effect))
-    {
+    let effect = own_effect(device);
+    let is_effect = effect.is_some();
+    let mut values = if new && let Some(e) = effect {
         Session::effect_defaults(s.project(), slot.track, e)
     } else {
         vec![]
@@ -398,8 +396,14 @@ pub(super) fn apply(
         s.editor.turn_knobs(id, &values)?;
     }
     let is_named = |p: &&Parameter| seen.contains_key(&p.id);
+    // A preset of an effect leaves many knobs where they usually are.
+    let is_moved = |p: &&Parameter| {
+        let slot = s.project().slot(id);
+        let value = slot.and_then(|slot| slot.knobs.get(&p.id));
+        !is_effect || value.is_some_and(|value| *value != p.default)
+    };
     Ok((parameters.iter())
-        .filter(|p| preset.is_some() || is_named(p))
+        .filter(|p| preset.is_some() && is_moved(p) || is_named(p))
         .chain(modulations.iter().filter(is_named))
         .collect())
 }
@@ -465,7 +469,7 @@ fn index(
 /// Insert Gain, EQ, Compressor, Gate, Reverb, Delay, Limiter, Synth, Drums, Sampler or an installed plug-in by name (append the format from read plugins in parentheses to distinguish formats).
 /// MIDI effects go before the instrument. Choose Arpeggiator, Chord, Transposer, Velocity, Note Repeater or Randomizer.
 /// An instrument takes the place of the current instrument.
-/// Returns supplied knobs by slot, or all knobs with a preset. Read knobs with slot set to a built-in name for defaults before inserting.
+/// Returns supplied knobs by slot. With a preset it returns all knobs, but of an audio effect only those away from their default. Read knobs with slot set to a built-in name for defaults before inserting.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Add {
@@ -515,7 +519,7 @@ impl Act for Add {
 
 /// Bypass a plug-in or turn built-in knobs by name. Include the group, e.g. Band 3 Gain.
 /// Numbers use plain units. MIDI effects use whole numbers. Null resets one knob.
-/// Returns supplied knobs by slot, or all knobs with a preset. Automated knobs also report heard.
+/// Returns supplied knobs by slot. With a preset it returns all knobs, but of an audio effect only those away from their default. Automated knobs also report heard.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Set {
@@ -822,6 +826,11 @@ impl Act for TakeOver {
         *s.work = Some(crate::jobs::Work::TakeOver(slots));
         Ok(json!({"slots":names}))
     }
+}
+
+/// One of Moss's own audio effects.
+pub(crate) fn own_effect(device: &Device) -> Option<Effect> {
+    Effect::from_number(device.built_in()?.effect)
 }
 
 /// Assign up to six pitches to a key in Chord and switch to Per Key. An empty list clears the key.

@@ -3,7 +3,8 @@
 mod support;
 
 use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request};
-use moss_project_session::Format;
+use moss_project_model::{Automated, TICKS_PER_WHOLE};
+use moss_project_session::{Effect, Format};
 use serde_json::{Value, json};
 use support::Rig;
 
@@ -170,6 +171,97 @@ fn a_preset_says_more_than_its_knobs() {
     let copy = knobs(&mut d, &mut s, json!({"track":"Copy"}))["items"][0].clone();
     assert_eq!(copy["preset"], turned["preset"]);
     assert_eq!(copy["knobs"], turned["knobs"]);
+}
+
+#[test]
+fn a_delay_is_loaded_by_its_purpose() {
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
+    // Before one is inserted.
+    let read = json!({"kind":"presets","slot":"Delay"});
+    let presets = d.read(&mut s, &Pointing::default(), read).unwrap();
+    let names = presets["items"].as_array().unwrap();
+    assert_eq!(names.len(), Effect::Delay.presets().len());
+    for name in names {
+        let purpose = &presets["good_for"][name.as_str().unwrap()];
+        assert!(!purpose.as_str().unwrap().is_empty(), "{name}");
+    }
+    let answer = act(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"add_track","kind":"audio","name":"Voice","as":"voice"},
+            {"do":"add_track","kind":"bus","name":"Echo","as":"echo"},
+            {"do":"add_send","track":"voice","to":"echo"},
+            {"do":"add_effect","track":"voice","effect":"Delay","preset":"vocal quarter","knobs":{"Feedback":50}},
+            {"do":"add_effect","track":"echo","effect":"Delay","preset":"Dub Echo"}
+        ]),
+    );
+    // The answer tells what the preset has moved, and the knob that was asked for.
+    let told = answer["done"][3]["knobs"].as_object().unwrap();
+    let told = told.values().next().unwrap().as_object().unwrap();
+    assert_eq!(told["Note"]["text"], "1/4");
+    assert_eq!(told["Feedback"]["fixed"], 50.);
+    assert!(!told.contains_key("Drive"), "{told:?}");
+
+    let mut one = |track: &str| {
+        let q = json!({"track":track});
+        knobs(&mut d, &mut s, q)["items"][0].clone()
+    };
+    let voice = one("Voice");
+    assert_eq!(voice["preset"], "Vocal Quarter");
+    assert_eq!(voice["knobs"], json!({"Feedback":"50 %"}));
+    let echo = one("Echo");
+    assert_eq!(echo["preset"], "Dub Echo");
+    let turned: Vec<_> = echo["knobs"].as_object().unwrap().keys().collect();
+    assert_eq!(turned, ["Dry", "Wet"], "a bus gives only the echoes");
+
+    let undone = answer["step"].as_u64().unwrap();
+    d.undo(&mut s, undone).unwrap();
+    assert!(s.project().tracks_in_order().is_empty());
+}
+
+/// The notes of the Delay promise that this works.
+#[test]
+fn an_agent_throws_one_word_and_holds_the_echo() {
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
+    act(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"add_track","kind":"audio","name":"Voice"},
+            {"do":"add_effect","track":"Voice","effect":"Delay","preset":"Vocal Throw","knobs":{"Input":0},"as":"echo"},
+            {"do":"write_automation","target":{"slot":"echo","knob":"Input"},"from":"2.3","to":"3.1","hold":100},
+            {"do":"write_automation","target":{"slot":"echo","knob":"Freeze"},"from":"4.1","to":"6.1","hold":"On"}
+        ]),
+    );
+    let answer = knobs(&mut d, &mut s, json!({"track":"Voice"}));
+    let item = &answer["items"][0];
+    assert_eq!(item["preset"], "Vocal Throw");
+    assert_eq!(item["automated"], json!(["Input", "Freeze"]));
+
+    let slot = item["slot"].clone();
+    let one = try_knobs(&mut d, &mut s, json!({"slot":slot})).unwrap();
+    let before = try_knobs(&mut d, &mut s, json!({"slot":"Delay"})).unwrap();
+    for note in ["feedback", "input", "freeze"] {
+        assert!(one[note].is_string(), "{note}");
+        assert_eq!(one[note], before[note]);
+    }
+    let track = s.project().tracks_in_order()[0].id;
+    let slot = s.project().slots(track)[0].id;
+    let at = |s: &Rig, id: u16, bars: f64| {
+        let curve = s.project().curve(Automated::Knob(slot, id)).unwrap();
+        let unit = curve.at(bars * TICKS_PER_WHOLE as f64);
+        Effect::Delay.parameter(id).unwrap().from_unit(unit)
+    };
+    let (input, freeze) = (21, 22);
+    assert_eq!(
+        [1., 1.75, 2.25].map(|bars| at(&s, input, bars)),
+        [0., 100., 0.]
+    );
+    assert_eq!(
+        [2.5, 4., 5.5].map(|bars| at(&s, freeze, bars)),
+        [0., 1., 0.]
+    );
 }
 
 #[test]

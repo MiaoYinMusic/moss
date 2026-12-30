@@ -5,8 +5,9 @@ mod support;
 use std::fs;
 
 use moss_project_model::{
-    Change, ChangeKind, ClipId, Clock, Editor, Loop, TICKS_PER_WHOLE, TrackKind,
+    Automated, Change, ChangeKind, ClipId, Clock, Editor, Loop, TICKS_PER_WHOLE, TrackKind,
 };
+use moss_project_session::Session;
 use support::Rig;
 
 fn old_loop() -> (Rig, ClipId, Change) {
@@ -151,4 +152,55 @@ fn undoing_a_move_from_0_2_3_reunites_the_section_and_its_chords() {
     assert_eq!(rig.project().clip(clip).unwrap().start, bar);
     assert_eq!(rig.project().chords()[0].start, bar);
     assert_eq!(rig.project().keys().chosen_at(bar), key);
+}
+
+/// 0.2.13 has written this song, so do not make it again. Its bars have four quarters.
+#[test]
+fn a_delay_of_0_2_13_keeps_its_numbers() {
+    let mut rig = Rig::without_project("Anna");
+    let old = "../project-model/src/tests/fixtures/0.2.13/delay.log";
+    fs::create_dir(rig.song()).unwrap();
+    fs::copy(old, rig.song().join("changes.log")).unwrap();
+    rig.open();
+    let project = rig.project();
+    let [turned, untouched] = ["Turned", "Untouched"].map(|name| {
+        let mut buses = project.buses().into_iter();
+        let bus = buses.find(|bus| bus.name == name).unwrap();
+        project.slots(bus.id)[0].id
+    });
+    let knob = |slot, id, tick: Option<f64>| {
+        let curve = project.curve(Automated::Knob(slot, id));
+        let position = tick.and_then(|tick| Some(curve?.at(tick)));
+        Session::knob_in(project, slot, id, position)
+    };
+    let all = |slot, tick| -> Vec<_> { (0..12).map(|id| knob(slot, id, tick).unwrap()).collect() };
+    let values = [0., 13., 333., 62., 1., -20., 200., 5000., 25., 0., 0., 80.];
+    assert_eq!(all(turned, None), values);
+    let defaults = [1., 10., 250., 35., 0., 0., 80., 12000., 0., 1., 100., 25.];
+    assert_eq!(all(untouched, None), defaults);
+    // A curve holds places between 0 and 1. In the middle of its way, Time is in the middle of
+    // its range, and Feedback goes from 55 to 110.
+    let mut moved = all(turned, Some((2 * TICKS_PER_WHOLE) as f64));
+    assert!((moved[2] - 250.).abs() < 1e-6 && (moved[3] - 110.).abs() < 1e-6);
+    assert_eq!(moved[9], 1., "Crossfade");
+    moved.splice(2..4, [333., 62.]);
+    moved[9] = 0.;
+    assert_eq!(moved, values);
+    // What is new is off.
+    let new = [
+        (12, 0.),
+        (13, 0.),
+        (14, 0.37),
+        (15, 0.),
+        (16, 0.),
+        (20, 100.),
+        (21, 100.),
+        (22, 0.),
+        (23, 0.),
+    ];
+    for (id, value) in new {
+        for slot in [turned, untouched] {
+            assert_eq!(knob(slot, id, None), Some(value), "{id}");
+        }
+    }
 }

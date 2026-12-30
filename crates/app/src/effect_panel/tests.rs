@@ -339,6 +339,7 @@ fn only_changed_readings_notify(cx: &mut TestAppContext) {
                     input: [input; 2],
                     output: [0.6, 0.3],
                     reduction: 0.,
+                    held: false,
                 },
                 cx,
             );

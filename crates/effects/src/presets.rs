@@ -12,7 +12,10 @@ pub struct Preset {
 
 impl Effect {
     pub fn presets(self) -> &'static [Preset] {
-        &[]
+        match self {
+            Self::Delay => crate::delay::PRESETS,
+            _ => &[],
+        }
     }
 
     /// Where a preset puts each number, also those that it leaves at their default. Whoever loads

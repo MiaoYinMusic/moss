@@ -1,5 +1,7 @@
 //! Check effect responses and side chains.
 
+pub mod music;
+
 use super::*;
 use moss_audio_engine::{AudioThreadGuard, CheckedAllocator, allocation_violations};
 use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
@@ -7,8 +9,8 @@ use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 #[global_allocator]
 static ALLOCATOR: CheckedAllocator = CheckedAllocator;
 
-const RATE: f64 = 48000.;
-const TRANSPORT: Transport = Transport {
+pub const RATE: f64 = 48000.;
+pub const TRANSPORT: Transport = Transport {
     playing: true,
     bpm: 120.,
     position_beats: 0.,
@@ -20,10 +22,13 @@ const TRANSPORT: Transport = Transport {
     loop_beats: None,
 };
 
+/// The song begins at the place of `t` and plays on.
 fn process(p: &mut dyn AudioProcessor, t: &Transport, l: &mut [f32], r: &mut [f32]) {
     let deadline = Instant::now();
+    let mut t = *t;
     for (left, right) in l.chunks_mut(512).zip(r.chunks_mut(512)) {
-        p.process(t, &[], deadline, left, right);
+        p.process(&t, &[], deadline, left, right);
+        t.position_samples += left.len() as i64;
     }
 }
 fn render(p: &mut dyn AudioProcessor, x: &[f32]) -> (Vec<f32>, Vec<f32>) {
@@ -37,7 +42,10 @@ fn impulse(n: usize) -> Vec<f32> {
     x[0] = 1.;
     x
 }
-fn noise(n: usize) -> Vec<f32> {
+/// Of a Delay, and as they came in.
+const ONLY_ECHOES: [(u16, f64); 4] = [(6, 20.), (7, 20000.), (10, 0.), (11, 100.)];
+
+pub fn noise(n: usize) -> Vec<f32> {
     let mut seed = 1234_u32;
     (0..n)
         .map(|_| {
@@ -46,11 +54,32 @@ fn noise(n: usize) -> Vec<f32> {
         })
         .collect()
 }
-fn event(offset: u32, id: u32, value: f32) -> NoteEvent {
+pub fn event(offset: u32, id: u32, value: f32) -> NoteEvent {
     NoteEvent {
         offset,
         key: 0,
         kind: NoteKind::Parameter { id, value },
+    }
+}
+
+#[test]
+fn a_preset_names_only_numbers_that_its_effect_has() {
+    for &effect in Effect::ALL {
+        for (index, preset) in effect.presets().iter().enumerate() {
+            let all = effect.preset(index).unwrap();
+            assert_eq!(all.len(), effect.parameters().len());
+            for (i, (id, value)) in preset.knobs.iter().enumerate() {
+                let name = preset.name;
+                let knob = effect.parameter(*id);
+                let knob = knob.unwrap_or_else(|| panic!("{name}: {id}"));
+                assert_eq!(knob.clamp(*value), *value, "{name}: {id}");
+                assert!(all.contains(&(*id, *value)), "{name}: {id}");
+                let is_twice = preset.knobs[..i].iter().any(|(other, _)| other == id);
+                assert!(!is_twice, "{name}: {id}");
+            }
+            assert!(!preset.good_for.is_empty());
+        }
+        assert_eq!(effect.preset(effect.presets().len()), None);
     }
 }
 
@@ -97,6 +126,9 @@ fn catalog_and_knob_laws() {
                     assert!((u - pos).abs() < 1e-10);
                 }
                 let shown = p.text(x);
+                if !p.knows(x) {
+                    continue;
+                }
                 let back = p.parse(&shown).unwrap();
                 let tol = if matches!(
                     p.kind,
@@ -317,14 +349,18 @@ fn delay_times_and_tempo_changes() {
         let (mut p, _) = create(
             Effect::Delay,
             RATE,
-            &[(0, sync), (1, note), (2, ms), (3, 0.), (10, 0.), (11, 100.)],
+            &[&[(0, sync), (1, note), (2, ms), (3, 0.)][..], &ONLY_ECHOES].concat(),
         );
         let mut x = impulse(location + 512);
         let (l, r) = render(&mut *p, &x);
         x.rotate_right(location);
         assert!(l == x && r == x, "expected a single echo at {location}");
     }
-    let (mut p, _) = create(Effect::Delay, RATE, &[(3, 0.), (10, 0.), (11, 100.)]);
+    let (mut p, _) = create(
+        Effect::Delay,
+        RATE,
+        &[&[(3, 0.)][..], &ONLY_ECHOES].concat(),
+    );
     render(&mut *p, &[0.; 80]);
     let (mut l, mut r) = (impulse(25000), impulse(25000));
     process(
@@ -342,13 +378,13 @@ fn delay_times_and_tempo_changes() {
 
 #[test]
 fn ping_pong_and_runaway_feedback() {
-    let (mut p, _) = create(
+    let (mut p, controls) = create(
         Effect::Delay,
         RATE,
         &[
             (0, 0.),
             (2, 10.),
-            (3, 110.),
+            (3, 100.),
             (4, 1.),
             (6, 20.),
             (7, 20000.),
@@ -356,25 +392,40 @@ fn ping_pong_and_runaway_feedback() {
             (11, 100.),
         ],
     );
-    let (l, r) = render(&mut *p, &impulse(1500));
-    assert_eq!([l[480], r[480]], [1., 0.]);
-    assert!(r[960] > 0.7 && l[960] == 0.);
-    assert!(l[1440] > 0.6);
-    let mut peak = 0_f32;
+    let quiet: Vec<_> = impulse(1500).iter().map(|x| 0.25 * x).collect();
+    let (l, r) = render(&mut *p, &quiet);
+    // With so much feedback, each round turns the phases of the highest tones a little.
+    let near = |sound: &[f32], at: usize| {
+        let near = sound[at - 4..at + 5].iter();
+        near.fold(0_f32, |most, x| most.max(x.abs()))
+    };
+    for (at, [here, there], least) in [
+        (480, [&l, &r], 0.14),
+        (960, [&r, &l], 0.11),
+        (1440, [&l, &r], 0.1),
+    ] {
+        let (peak, other) = (near(here, at), near(there, at));
+        assert!(peak > least && other < 0.001, "{at}: {peak} {other}");
+    }
+    controls.set(3, 110.);
+    let [mut most, mut last] = [0_f32; 2];
     for block in 0..5625 {
         let mut x = [0.; 512];
         let mut y = [0.; 512];
         process(&mut *p, &TRANSPORT, &mut x, &mut y);
         for sample in x.into_iter().chain(y) {
-            assert!(sample.abs() < 1.601);
+            most = most.max(sample.abs());
             if block >= 5500 {
-                peak = peak.max(sample.abs());
+                last = last.max(sample.abs());
             }
         }
     }
+    println!("runaway: at most {most:.2}, and {last:.2} after a minute");
+    // Without cuts, every tone up to the highest runs away here at once. That is the worst case.
+    assert!(most < 1.7);
     assert!(
-        peak > 0.3,
-        "test must keep the feedback oscillating, got {peak}"
+        last > 0.3,
+        "test must keep the feedback oscillating, got {last}"
     );
 }
 
@@ -568,7 +619,11 @@ fn event_stream_is_independent_of_block_size() {
                     n += 1;
                     offset += 157;
                 }
-                p.process(&TRANSPORT, &notes, Instant::now(), left, right);
+                let transport = Transport {
+                    position_samples: (i * block) as i64,
+                    ..TRANSPORT
+                };
+                p.process(&transport, &notes, Instant::now(), left, right);
             }
             (l, r)
         };
@@ -576,6 +631,36 @@ fn event_stream_is_independent_of_block_size() {
         for size in [1, 31, 213, 511] {
             let actual = run(size);
             assert!(reference == actual, "{effect:?} block {size}");
+        }
+    }
+}
+
+/// A file with float samples can hold anything. What is no sound any more must not stay in an
+/// echo, or in a filter, for good.
+#[test]
+fn one_sample_beyond_all_measure_is_forgotten() {
+    for &effect in Effect::ALL {
+        let mut knobs = preset(effect).to_vec();
+        if effect == Effect::Delay {
+            knobs.push((13, 24.));
+        }
+        for bad in [1e7, 1e20, 1e38] {
+            let (mut p, _) = create(effect, RATE, &knobs);
+            let mut sound = vec![0.1; 48_000];
+            render(&mut *p, &sound);
+            sound[100] = bad;
+            assert!(render(&mut *p, &sound).0.iter().all(|x| x.is_finite()));
+            sound[100] = 0.1;
+            let (mut usual, _) = create(effect, RATE, &knobs);
+            let mut last = [vec![], vec![]];
+            for _ in 0..8 {
+                last = [&mut p, &mut usual].map(|p| render(&mut **p, &sound).0);
+            }
+            let [heard, wanted] = last.map(|sound| sound[47_999]);
+            assert!(
+                (heard - wanted).abs() < 0.02,
+                "{effect:?} {bad}: {heard} {wanted}"
+            );
         }
     }
 }
@@ -699,7 +784,7 @@ fn changing_taps_and_level_controls_are_continuous() {
     let (mut p, c) = create(
         Effect::Delay,
         RATE,
-        &[(0, 0.), (2, 5.), (3, 0.), (10, 0.), (11, 100.)],
+        &[&[(0, 0.), (2, 5.), (3, 0.)][..], &ONLY_ECHOES].concat(),
     );
     let mut prev = 0.;
     for block in 0..120 {
@@ -763,11 +848,19 @@ fn compressor_link_detector_and_side_chain() {
 
 #[test]
 fn delay_offset_and_longest_note() {
-    let (mut p, _) = create(Effect::Delay, RATE, &[(5, 25.), (10, 0.), (11, 100.)]);
+    let (mut p, _) = create(
+        Effect::Delay,
+        RATE,
+        &[&[(5, 25.)][..], &ONLY_ECHOES].concat(),
+    );
     let (l, r) = render(&mut *p, &impulse(13000));
     assert_eq!([l[9000], r[9000], r[12000]], [1., 0., 1.]);
     // A dotted whole note at the project minimum tempo is 18 seconds.
-    let (mut p, _) = create(Effect::Delay, RATE, &[(1, 20.), (10, 0.), (11, 100.)]);
+    let (mut p, _) = create(
+        Effect::Delay,
+        RATE,
+        &[&[(1, 20.)][..], &ONLY_ECHOES].concat(),
+    );
     let (mut l, mut r) = (impulse(864001), vec![0.; 864001]);
     process(
         &mut *p,
@@ -846,7 +939,7 @@ fn a_dotted_whole_note_on_a_wet_bus_survives_the_silence_before_it() {
     let (delay, _) = create(
         Effect::Delay,
         RATE,
-        &[(1, 20.), (3, 0.), (10, 0.), (11, 100.)],
+        &[&[(1, 20.), (3, 0.)][..], &ONLY_ECHOES].concat(),
     );
     let rendered = render_offline(&plan, vec![(2, 1, delay)], 0..100, RATE, |_| true);
     assert_eq!(rendered.samples.len() / 2, 144001);
@@ -961,7 +1054,7 @@ fn effect_samples_match_at_every_block_size() {
         (Eq, 402, [0xec8047900b13d2a4u64, 0x458d871cfd8bc428]),
         (Compressor, 0, [0x8fcfd3c35b6b4356u64, 0x55ade9d0b9873874]),
         (Reverb, 11, [0xef5d837d21b28e18u64, 0xc6444355424c9583]),
-        (Delay, 3, [0x48556ccb9fdc8750u64, 0x9285e0bbc56c0d39]),
+        (Delay, 3, [0xd9df449c22587595u64, 0xc32259bc27e6439c]),
         (Limiter, 0, [0x11c646deb5b319aeu64, 0x95f6e71944e724ba]),
         (Gate, 0, [0x5a0cb63ccbdf3f09u64, 0x2ad80b5bc1aadf22]),
     ] {
@@ -987,7 +1080,11 @@ fn effect_samples_match_at_every_block_size() {
                     let note = (start..start + l.len())
                         .contains(&777)
                         .then(|| event((777 - start) as u32, id.into(), 0.79));
-                    p.process(&TRANSPORT, note.as_slice(), now, l, r);
+                    let transport = Transport {
+                        position_samples: start as i64,
+                        ..TRANSPORT
+                    };
+                    p.process(&transport, note.as_slice(), now, l, r);
                 }
                 let mut hash = 0xcbf29ce484222325_u64;
                 for sample in left.into_iter().zip(right).flat_map(|(l, r)| [l, r]) {

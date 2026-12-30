@@ -93,8 +93,13 @@ impl Effect for Borrowed {
         };
     }
 
-    fn run(&mut self, transport: &Transport, _: usize, left: &mut [f32], right: &mut [f32]) {
-        (self.processor).process(transport, &[], self.deadline, left, right);
+    fn run(&mut self, transport: &Transport, done: usize, left: &mut [f32], right: &mut [f32]) {
+        // The echoes move with the place of the song.
+        let here = Transport {
+            position_samples: transport.position_samples + done as i64,
+            ..*transport
+        };
+        (self.processor).process(&here, &[], self.deadline, left, right);
     }
 
     fn silence(&mut self) {

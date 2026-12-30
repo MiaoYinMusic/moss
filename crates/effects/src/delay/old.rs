@@ -1,11 +1,10 @@
-//! Process delay lines and feedback.
+//! The line, the heads and the filter of the Delay until 0.2.13. Only Reverb uses them.
 
-use crate::{Dsp, Frame, Ramp, Settings, flush, pole};
-use std::f64::consts::TAU;
+use crate::{Ramp, flush};
 
 /// Reset by forgetting which samples are valid. The longest synced echo
 /// can occupy 18 seconds, much too much to zero during a transport jump.
-pub(super) struct Line {
+pub(crate) struct Line {
     buffer: Box<[f64]>,
     cursor: usize,
     valid: usize,
@@ -73,7 +72,7 @@ impl Line {
 
 /// Two stationary read heads. Finish the current fade before accepting
 /// another destination, so rapid edits never throw away an audible head.
-pub(super) struct Heads<const N: usize> {
+pub(crate) struct Heads<const N: usize> {
     current: Ramp<N>,
     fade: Ramp<1>,
     next: [f64; N],
@@ -119,7 +118,7 @@ impl<const N: usize> Heads<N> {
 }
 
 #[derive(Default)]
-pub(super) struct Tone {
+pub(crate) struct Tone {
     low: f64,
     high: f64,
 }
@@ -131,120 +130,6 @@ impl Tone {
         self.low = flush(self.low + hp * (x - self.low));
         self.high = flush(self.high + lp * (x - self.low - self.high));
         self.high
-    }
-}
-
-pub(super) struct Delay {
-    lines: [Line; 2],
-    tone: [Tone; 2],
-    heads: Heads<2>,
-    controls: Ramp<7>,
-    phase: f64,
-    speed: f64,
-}
-
-impl Delay {
-    pub fn new(rate: f64) -> Self {
-        Self {
-            lines: std::array::from_fn(|_| Line::new(rate * 18.01)),
-            tone: Default::default(),
-            heads: Default::default(),
-            controls: Default::default(),
-            phase: 0.,
-            speed: TAU * 0.37 / rate,
-        }
-    }
-}
-
-fn saturate(x: f64) -> f64 {
-    // Unity slope up to -2 dB. Even runaway feedback stays below 1.6.
-    let excess = x.abs() - 0.8;
-    if excess <= 0. {
-        x
-    } else {
-        (0.8 + 0.8 * excess / (0.8 + excess)).copysign(x)
-    }
-}
-
-impl Dsp for Delay {
-    fn has_pending_echo(&self) -> bool {
-        // Only the part that the read heads can still reach matters.
-        self.lines.iter().enumerate().any(|(i, line)| {
-            let time = self.heads.requested[i].max(self.heads.current.value[i]);
-            let depth = self.controls.target[4].max(self.controls.value[4]);
-            line.buffer.len() - line.remaining < (time + depth).ceil() as usize
-        })
-    }
-
-    fn at_rest(&self) -> bool {
-        self.lines.iter().all(Line::empty) && self.tone.iter().all(Tone::empty)
-    }
-    fn reset(&mut self) {
-        for line in &mut self.lines {
-            line.reset();
-        }
-        self.tone = Default::default();
-        self.phase = 0.;
-    }
-    fn configure(&mut self, v: &[f64], s: Settings) {
-        let note = v[1] as usize;
-        let beats = (1 << (note / 3)) as f64 / 16. * [2. / 3., 1., 1.5][note % 3];
-        let time = s.rate
-            * if v[0] == 0. {
-                v[2] * 0.001
-            } else {
-                beats * 60. / s.bpm
-            };
-        // Offset shortens one side, leaving the other exactly on the beat.
-        let offset = v[5] * 0.01;
-        self.heads.set(
-            [time * (1. - offset.max(0.)), time * (1. + offset.min(0.))],
-            s.glide,
-            v[9] == 0.,
-        );
-        self.controls.set(
-            [
-                v[3] * 0.01,
-                v[4],
-                pole(v[6], s.rate),
-                pole(v[7], s.rate),
-                v[8] * 0.00003 * s.rate,
-                v[10] * 0.01,
-                v[11] * 0.01,
-            ],
-            s.glide,
-        );
-    }
-    fn tick(&mut self, x: Frame) -> Frame {
-        let &[feedback, ping, hp, lp, depth, dry, wet] = self.controls.next();
-        let (a, b, mix) = self.heads.advance();
-        let offset = if depth == 0. {
-            0.
-        } else {
-            depth * self.phase.sin()
-        };
-        self.phase += self.speed;
-        if self.phase >= TAU {
-            self.phase -= TAU;
-        }
-        let mut echo = [0.; 2];
-        for i in 0..2 {
-            let delta = if i == 0 { offset } else { -offset };
-            let line = &self.lines[i];
-            let y = line.read((a[i] + delta).max(1.));
-            echo[i] = if mix == 0. {
-                y
-            } else {
-                y + mix * (line.read((b[i] + delta).max(1.)) - y)
-            };
-        }
-        let input = [x[0] + 0.5 * ping * (x[1] - x[0]), x[1] * (1. - ping)];
-        for i in 0..2 {
-            let repeat = echo[i] + ping * (echo[1 - i] - echo[i]);
-            let filtered = self.tone[i].filter(repeat, hp, lp);
-            self.lines[i].push(input[i] + saturate(feedback * filtered));
-        }
-        [x[0] * dry + echo[0] * wet, x[1] * dry + echo[1] * wet]
     }
 }
 

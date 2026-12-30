@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::actions::{
-    effects::{built_in, info, param_name, somebody_elses, title},
+    effects::{built_in, info, own_effect, param_name, somebody_elses, title},
     groups, pitch as tuning,
     sampler::recording_id,
 };
@@ -1776,6 +1776,17 @@ fn knob_notes(device: &moss_project_model::Device, result: &mut Value) {
     {
         result["ceiling"] = json!(
             "8× true-peak detection reserves 0.175 dB below Ceiling. Meter peaks can also trigger limiting."
+        );
+    }
+    if own_effect(device) == Some(moss_effects::Effect::Delay) {
+        result["feedback"] = json!(
+            "Above 100 % the echoes build up and can go on for minutes, at about full scale."
+        );
+        result["input"] = json!(
+            "To throw one word into the echo, write a curve on Input: 0 %, then 100 % on the word, then 0 % again. The echoes ring on."
+        );
+        result["freeze"] = json!(
+            "Freeze holds what is in the line when it goes from Off to On while something sounds, so write that change as a curve. Stop ends the hold."
         );
     }
 }

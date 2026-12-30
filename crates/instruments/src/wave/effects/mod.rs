@@ -142,9 +142,13 @@ impl Effects {
 
     /// Before each step, whose first frame is `offset` in the block.
     pub fn next(&mut self, knobs: &Values, transport: &Transport, offset: i64) {
-        // At the very beginning there is nothing that could click.
-        let is_new = self.transport.replace(*transport).is_none();
         let song = (transport.playing).then_some(transport.position_samples + offset);
+        let here = Transport {
+            position_samples: song.unwrap_or(transport.position_samples),
+            ..*transport
+        };
+        // At the very beginning there is nothing that could click.
+        let is_new = self.transport.replace(here).is_none();
         let before = std::mem::replace(&mut self.knobs, Values(knobs.0));
         for id in GLIDING {
             if self.links[usize::from(id - 6000) / 100].there > 0 {

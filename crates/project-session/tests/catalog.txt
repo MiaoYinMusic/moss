@@ -212,9 +212,21 @@
 6|Low Cut||range 20 160 2000 Hertz|80
 7|High Cut||range 1000 6000 20000 Hertz|12000
 8|Modulation||range 0 50 100 Percent|0
-9|Time Change||choice ["Tape", "Crossfade"]|1
+9|Time Change||choice ["Glide", "Crossfade"]|1
 10|Dry||range 0 50 100 Percent|100
 11|Wet||range 0 50 100 Percent|25
+12|Character||list 16 ["Digital", "Tape", "Analog"]|0
+13|Drive||range 0 12 24 Decibels|0
+14|Modulation Rate||range 0.05 0.6 8 Hertz|0.37
+15|Diffusion||range 0 50 100 Percent|0
+16|Dual||switch|0
+17|Right Note||choice ["1/64 T", "1/64", "1/64 D", "1/32 T", "1/32", "1/32 D", "1/16 T", "1/16", "1/16 D", "1/8 T", "1/8", "1/8 D", "1/4 T", "1/4", "1/4 D", "1/2 T", "1/2", "1/2 D", "1/1 T", "1/1", "1/1 D"]|11
+18|Right Time||range 1 250 2000 Milliseconds|375
+20|Width||range 0 50 100 Percent|100
+21|Input||range 0 50 100 Percent|100
+22|Freeze||switch|0
+23|Ducking||range 0 6 24 Decibels|0
+24|Ducking Release||range 50 300 1500 Milliseconds|300
 [Limiter]
 0|Input Gain||range -24 0 24 Decibels|0
 1|Ceiling||range -24 -6 0 Decibels|-1

@@ -1,6 +1,6 @@
 //! Define effect parameters, units and conversions.
 
-use moss_sound_kit::{Parameter, Unit::*, choice, percent, range, switch};
+use moss_sound_kit::{Parameter, Unit::*, choice, list, percent, range, switch};
 
 /// The numbers are in project files: append only, never change a meaning.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -184,18 +184,19 @@ const REVERB: &[Parameter] = &[
     percent(11, "Wet", 25.),
 ];
 
+const NOTES: &[&str] = &[
+    "1/64 T", "1/64", "1/64 D", "1/32 T", "1/32", "1/32 D", "1/16 T", "1/16", "1/16 D", "1/8 T",
+    "1/8", "1/8 D", "1/4 T", "1/4", "1/4 D", "1/2 T", "1/2", "1/2 D", "1/1 T", "1/1", "1/1 D",
+];
+
+/// The beats of a quarter that one of `NOTES` takes.
+pub(super) fn beats(note: usize) -> f64 {
+    (1 << (note / 3)) as f64 / 16. * [2. / 3., 1., 1.5][note % 3]
+}
+
 const DELAY: &[Parameter] = &[
     switch(0, "Sync", true),
-    choice(
-        1,
-        "Note",
-        &[
-            "1/64 T", "1/64", "1/64 D", "1/32 T", "1/32", "1/32 D", "1/16 T", "1/16", "1/16 D",
-            "1/8 T", "1/8", "1/8 D", "1/4 T", "1/4", "1/4 D", "1/2 T", "1/2", "1/2 D", "1/1 T",
-            "1/1", "1/1 D",
-        ],
-        10.,
-    ),
+    choice(1, "Note", NOTES, 10.),
     range(2, "Time", Milliseconds, 1., 250., 2000., 250.),
     range(3, "Feedback", Percent, 0., 55., 110., 35.),
     switch(4, "Ping-Pong", false),
@@ -203,9 +204,22 @@ const DELAY: &[Parameter] = &[
     range(6, "Low Cut", Hertz, 20., 160., 2000., 80.),
     range(7, "High Cut", Hertz, 1000., 6000., 20000., 12000.),
     percent(8, "Modulation", 0.),
-    choice(9, "Time Change", &["Tape", "Crossfade"], 1.),
+    choice(9, "Time Change", &["Glide", "Crossfade"], 1.),
     percent(10, "Dry", 100.),
     percent(11, "Wet", 25.),
+    list(12, "Character", &["Digital", "Tape", "Analog"], 16, 0.),
+    range(13, "Drive", Decibels, 0., 12., 24., 0.),
+    // Until 0.2.13 it always was as the default.
+    range(14, "Modulation Rate", Hertz, 0.05, 0.6, 8., 0.37),
+    percent(15, "Diffusion", 0.),
+    switch(16, "Dual", false),
+    choice(17, "Right Note", NOTES, 11.),
+    range(18, "Right Time", Milliseconds, 1., 250., 2000., 375.),
+    percent(20, "Width", 100.),
+    percent(21, "Input", 100.),
+    switch(22, "Freeze", false),
+    range(23, "Ducking", Decibels, 0., 6., 24., 0.),
+    range(24, "Ducking Release", Milliseconds, 50., 300., 1500., 300.),
 ];
 
 const LIMITER: &[Parameter] = &[

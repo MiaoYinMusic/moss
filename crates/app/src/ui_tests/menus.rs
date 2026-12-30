@@ -261,6 +261,48 @@ fn the_presets_of_an_instrument_keep_the_keys_from_the_song(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn the_presets_of_every_effect_fit_into_its_panel(cx: &mut TestAppContext) {
+    let mut r = file_drag::project(cx);
+    let with_presets = Effect::ALL.iter().filter(|fx| !fx.presets().is_empty());
+    for &effect in with_presets {
+        let track = r.project(|p| p.tracks_in_order()[1].id);
+        let slot = r.document.update(r.cx, |w, cx| {
+            w.with_session(cx, |s| s.insert_effect(track, effect, None).unwrap())
+        });
+        r.shell.update(r.cx, |s, cx| {
+            let document = s.document.clone();
+            document.update(cx, |w, cx| s.effects.open(w.session(), slot, cx));
+        });
+        r.frames();
+        r.click_widget("instrument-presets");
+        r.frames();
+        let name = effect.name();
+        let mut bounds = |of: String| {
+            let bounds = r.cx.debug_bounds(of.clone().leak());
+            bounds.unwrap_or_else(|| panic!("{name} has no {of}"))
+        };
+        let panel = bounds(format!("effect-{}", slot.raw()));
+        let list = bounds("preset-list".into());
+        assert_eq!(panel.intersect(&list), list, "{name}");
+        // The keys reach what does not fit.
+        let last = effect.presets().len() - 1;
+        r.press_all(&["up"]);
+        r.frames();
+        let row = r.cx.debug_bounds(format!("preset-{last}").leak()).unwrap();
+        assert_eq!(list.intersect(&row), row, "{name}");
+        r.press_all(&["enter"]);
+        r.frames();
+        let knobs = r.project(|p| p.slot(slot).unwrap().knobs.clone());
+        let preset = effect.preset(last).unwrap();
+        assert_eq!(knobs, preset.into_iter().collect(), "{name}");
+        r.document.update(r.cx, |w, cx| {
+            w.with_session(cx, |s| s.remove_plugin(slot).unwrap());
+        });
+        r.frames();
+    }
+}
+
+#[gpui::test]
 fn the_choices_of_a_knob_keep_the_keys_from_the_song(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let region = r.at(BAR / 4, 0);

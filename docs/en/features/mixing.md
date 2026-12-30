@@ -52,6 +52,27 @@ Moss includes EQ (8 bands), Compressor, Gate, Reverb, Delay, Limiter and Gain. T
 
 Ceiling in Limiter sets the peak limit. On a bus fed only by sends, Reverb and Delay start at Dry 0%, Wet 100% because the original sound already comes through the tracks. Elsewhere they start at Dry 100%, Wet 25%.
 
+### Delay
+
+**Click Presets in the panel and choose by purpose.** There are 13 for voices, guitars, drums, bass, synths and pads. Hold the pointer over one to see what it is good for. On a track, with the sound it is meant for, each is about as loud as the sound without Delay. A preset sets all knobs in one step of the history. A knob with an automation curve goes on following it. On a bus fed only by sends each preset sets Dry to 0% and Wet to 100%.
+
+| Character | What becomes of an echo |
+| --- | --- |
+| Digital | It stays as it is |
+| Tape | It sways in pitch, saturates, and gets a little darker each time it comes round. Modulation says how worn the machine is |
+| Analog | It is darker the longer the time is, and a little squeezed, as in an old pedal |
+
+- With **Dual** the right side has its own time, in Right Note or Right Time. **Ping-Pong** sends each echo to the other side.
+- **Low Cut** and **High Cut** shape every echo, also the first. At 20 Hz and 20 kHz they are off.
+- **Time Change** says what you hear while the time or the tempo changes in Digital. Crossfade goes over to a new time in the same pitch. Glide bends the pitch, as on a tape. The other machines always glide. If a line of automation moves Time, the pitch bends with Crossfade, too.
+- **Drive** saturates the echoes. It does not change how fast they fade away: Feedback does that, and the cuts take their part each time. With Feedback above 100% the echoes build up and can go on for minutes. Moss holds them at about full scale.
+- **Diffusion** washes the echoes, until they become a room.
+- **Ducking** turns the echoes down while something plays, by up to this many decibels, and Ducking Release says how soon they come back. It needs no side chain and no threshold.
+- **Input** says how much of the sound goes into the echo. To throw a single word, draw Input at 0% and raise it to 100% on that word. Its echoes ring on.
+- **Freeze** repeats the last sounds in the echo without an end, and you can play over them. If nothing has just sounded, there is nothing to hold. Stop ends the hold. Switch Freeze off and on again for a new one. If a hold goes on behind the last region, so do a bounce and a frozen track, until automation switches Freeze off. After 30 seconds the hold fades out there.
+
+Moss 0.2.13 and older opens such a song and keeps all of these settings, but does not play Character, Drive, Modulation Rate, Diffusion, Dual, Width, Input, Freeze and Ducking.
+
 ## Who can do what in a shared project
 
 | Control | Who can edit it | What your collaborator hears |
