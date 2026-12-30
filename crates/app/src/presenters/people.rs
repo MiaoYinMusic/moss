@@ -1168,6 +1168,7 @@ mod tests {
             colour: Some(0x123456),
             is_me: false,
             is_online: true,
+            has_to_take_back: false,
             alternative: Some(ChangeId::MAIN),
             knows_only_main: false,
             selected_track: Some(keys),

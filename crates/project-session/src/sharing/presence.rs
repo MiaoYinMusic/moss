@@ -293,6 +293,7 @@ impl People {
                     colour,
                     is_me,
                     is_online,
+                    has_to_take_back: false,
                     alternative: place.map(|place| place.alternative),
                     knows_only_main,
                     selected_track: place.and_then(|place| place.selected),

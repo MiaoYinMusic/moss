@@ -13,6 +13,7 @@ use crate::support::{Rig, until};
 use crate::{LiveEvent, Session};
 
 mod alternatives;
+mod take_backs;
 
 fn shared() -> Rig {
     let mut rig = Rig::new("Anna");

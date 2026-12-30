@@ -715,9 +715,16 @@ impl Editor {
     /// Whose Moss probably still has to take something back that does not fit together with the
     /// edit of somebody else. Nobody can do it for them.
     pub fn awaited(&self) -> BTreeSet<PersonId> {
+        self.awaited_steps().into_values().collect()
+    }
+
+    /// The steps that [`Self::awaited`] is about, and whose they are.
+    pub fn awaited_steps(&self) -> BTreeMap<ChangeId, PersonId> {
         let going = self.looked.going.iter();
         let going = going.filter(|(place, reason)| self.are_of_two(**place, **reason));
-        going.map(|(place, _)| self.author_of(*place)).collect()
+        going
+            .map(|(place, _)| (self.history.steps[*place].change.id, self.author_of(*place)))
+            .collect()
     }
 
     /// What somebody has done before and after they started Moss again looks crossed when it
