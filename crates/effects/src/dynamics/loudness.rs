@@ -17,7 +17,8 @@ pub struct Loudness {
     pub short_term: f64,
     pub integrated: f64,
     /// Linear. At most the ceiling, and with music never too low. Only noise that is loud right up
-    /// to half the rate can pass the ceiling between the samples, by 0.2 dB.
+    /// to half the rate can pass the ceiling between the samples, by 0.2 dB. With Delta it is
+    /// the highest output sample magnitude.
     pub true_peak: f32,
     /// dB, positive for attenuation.
     pub reduction: f32,
@@ -54,8 +55,6 @@ impl Default for Board {
 
 impl Board {
     pub fn restart(&self) {
-        // At once, because the audio thread may rest until the next sound.
-        self.clear();
         self.restart.store(true, Release);
     }
 

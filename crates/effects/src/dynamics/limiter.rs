@@ -386,8 +386,13 @@ impl Dsp for Limiter {
         }
         let limit = f64::from(limit);
         let out = out.map(|v| v.clamp(-limit, limit));
-        // The true peak of music lies between what the detector finds and the ceiling.
-        self.meter.add(out, found.min(ceiling), self.gain);
+        let peak = if delta > 0. {
+            out[0].abs().max(out[1].abs())
+        } else {
+            // The true peak of music lies between what the detector finds and the ceiling.
+            found.min(ceiling)
+        };
+        self.meter.add(out, peak, self.gain);
         out
     }
 

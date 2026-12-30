@@ -947,6 +947,14 @@ fn a_limiter_counts_loudness_anew_after_silence() {
     assert!(heard.true_peak < 0.1, "{heard:?}");
 }
 
+#[test]
+fn a_limiter_meters_the_quiet_output_of_delta() {
+    let (mut p, c) = create(Limiter, RATE, &[(28, 1.)]);
+    let (l, r) = render(&mut *p, &tone(SECOND, 1000., -20.));
+    assert!(l.iter().chain(&r).all(|&x| x == 0.));
+    assert_eq!(c.loudness().unwrap().true_peak, 0.);
+}
+
 /// How often the reduction of a Gate gets less than half of its Range.
 fn openings(knobs: Knobs, x: &[f32]) -> usize {
     let (_, found) = follow(Gate, knobs, x);
