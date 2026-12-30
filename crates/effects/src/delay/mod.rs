@@ -253,7 +253,7 @@ impl Delay {
         if !knobs.freezes {
             self.hold = Hold::Off;
         } else if self.hold == Hold::Off {
-            let sounds = self.line.sounds_within(times[0].max(times[1]));
+            let sounds = self.line.sounds_within(times);
             self.hold = if cell.is_elsewhere || is_new || !sounds {
                 Hold::Refused
             } else {
@@ -373,7 +373,7 @@ impl Dsp for Delay {
         // Only the part that the heads can still reach matters.
         let sway = self.sway.slopes.map_or(0., |_| sway::FARTHEST * self.rate);
         self.hold == Hold::On
-            || self.line.sounds_within(self.heads.farthest() + sway)
+            || self.line.sounds_within([self.heads.farthest() + sway; 2])
             || !self.diffusion.is_silent()
     }
 

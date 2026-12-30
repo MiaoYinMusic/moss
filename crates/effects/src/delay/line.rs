@@ -8,8 +8,8 @@ pub(super) struct Line {
     /// So many of the last frames count. To forget the others costs nothing, and 18 seconds
     /// would be much too much to clear on the audio thread.
     valid: usize,
-    /// So many of the last frames are silent.
-    silent: usize,
+    /// So many of the last frames on each side are silent.
+    silent: [usize; 2],
 }
 
 impl Line {
@@ -19,22 +19,25 @@ impl Line {
             frames: vec![[0.; 2]; frames].into_boxed_slice(),
             next: 0,
             valid: 0,
-            silent: frames,
+            silent: [frames; 2],
         }
     }
 
     pub fn forget(&mut self) {
         self.valid = 0;
-        self.silent = self.frames.len();
+        self.silent = [self.frames.len(); 2];
     }
 
     pub fn is_empty(&self) -> bool {
-        self.silent == self.frames.len()
+        self.silent == [self.frames.len(); 2]
     }
 
-    /// Whether the last so many frames hold a sound.
-    pub fn sounds_within(&self, frames: f64) -> bool {
-        (self.silent as f64) < frames.min(self.frames.len() as f64)
+    /// Whether either side holds a sound within its own time.
+    pub fn sounds_within(&self, frames: [f64; 2]) -> bool {
+        self.silent
+            .into_iter()
+            .zip(frames)
+            .any(|(silent, frames)| (silent as f64) < frames.min(self.frames.len() as f64))
     }
 
     #[inline(always)]
@@ -46,11 +49,13 @@ impl Line {
             self.next = 0;
         }
         self.valid = (self.valid + 1).min(self.frames.len());
-        self.silent = if x == [0.; 2] {
-            (self.silent + 1).min(self.frames.len())
-        } else {
-            0
-        };
+        self.silent = [0, 1].map(|side| {
+            if x[side] == 0. {
+                (self.silent[side] + 1).min(self.frames.len())
+            } else {
+                0
+            }
+        });
     }
 
     /// The last frame is 1 old.

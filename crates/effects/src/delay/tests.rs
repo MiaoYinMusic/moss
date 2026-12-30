@@ -1427,6 +1427,18 @@ fn quiet_noise(frames: usize) -> Vec<f32> {
 }
 
 #[test]
+fn a_hold_needs_sound_in_one_of_its_own_loops() {
+    let knobs = [(0, 0.), (2, 100.), (3, 0.), (16, 1.), (18, 500.)];
+    let mut song = Song::new(&knobs);
+    song.stereo(&click(9600), &vec![0.; 9600]);
+    song.controls.set(FREEZE, 1.);
+    song.play(&[0.; 1920]);
+    let [left, _] = song.stereo(&click(9600), &vec![0.; 9600]);
+    assert_eq!(left[4800], 1.);
+    assert!(!song.controls.meters().held);
+}
+
+#[test]
 fn a_hold_keeps_the_same_bits_for_ever() {
     for character in [DIGITAL, TAPE, ANALOG] {
         for ping_pong in [0., 1.] {
