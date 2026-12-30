@@ -356,11 +356,7 @@ impl Editor {
             let objects: BTreeSet<_> = lost.iter().map(|((object, _), _)| *object).collect();
             for (key @ (object, field), entry) in lost {
                 editor.put_from(object, field, entry.value, Some(entry.origin));
-                // The three values of a modulation stay those of one edit, see [`Self::put`].
-                for field in field.rest_of_modulation() {
-                    let value = editor.document.value(object, field).clone();
-                    editor.put_from(object, field, value, Some(entry.origin));
-                }
+                editor.put_rest_of_modulation(object, field, Some(entry.origin));
                 if !super::can_hide(field) {
                     continue;
                 }
