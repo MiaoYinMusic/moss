@@ -22,8 +22,11 @@ impl Render for View {
             .child(p.envelope_card(
                 div().relative().w(px(435.)).h(px(134.)),
                 "Level",
-                [2006, 2007, 2008, 2009],
-                true,
+                EnvelopeKnobs {
+                    ids: [2006, 2007, 2008, 2009],
+                    release: true,
+                    level: moss_sound_kit::envelope_level,
+                },
                 false,
                 28.,
             ));
@@ -210,6 +213,65 @@ fn nobody_gets_beyond_the_last_item_of_a_list(cx: &mut TestAppContext) {
         });
         cx.read(|cx| assert_eq!(view.read(cx).value(1), item));
     }
+}
+
+/// The values of the items do not say where these stand.
+#[gpui::test]
+fn a_drag_and_the_wheel_go_through_six_items_in_order(cx: &mut TestAppContext) {
+    const VALUES: [f64; 6] = [0.2, 0., 0.4, 1., 1.4, 2.];
+    const TABLE: &[Parameter] =
+        &[choice(1, "Slope", &["6", "12", "18", "24", "36", "48"], 1.).stored(&VALUES)];
+    struct One(Entity<Parameters>);
+    impl Render for One {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let p = self.0.read(cx);
+            let frame = div()
+                .size_full()
+                .child(p.control(1, true))
+                .child(p.tabs(div().absolute().top(px(60.)).w(px(300.)).h(px(20.)), 1));
+            p.panel(frame, size(px(300.), px(90.)))
+        }
+    }
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let p = cx.new(|cx| Parameters::new(TABLE, Some(|_, _| (0., 0.)), cx));
+        cx.observe(&p, |_, _, cx| cx.notify()).detach();
+        One(p)
+    });
+    let view = cx.read(|cx| view.read(cx).0.clone());
+    let value = |cx: &mut VisualTestContext| cx.read(|cx| view.read(cx).value(1));
+    assert_eq!(value(cx), 0.);
+    let at = center(cx, "knob-1");
+    let none = Modifiers::none();
+    cx.simulate_mouse_down(at, MouseButton::Left, none);
+    for (up, item) in [(9.6, 2), (19.2, 3), (28.8, 4), (99., 5), (89.4, 4), (0., 0)] {
+        cx.simulate_mouse_move(at - point(px(0.), px(up)), MouseButton::Left, none);
+        assert_eq!(value(cx), VALUES[item], "{up}");
+    }
+    cx.simulate_mouse_up(at, MouseButton::Left, none);
+    for item in [1, 2, 3, 4, 5, 5] {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(9.))),
+            ..Default::default()
+        });
+        assert_eq!(value(cx), VALUES[item]);
+    }
+    let tab = center(cx, "tab-1-2");
+    cx.simulate_click(tab, none);
+    assert_eq!(value(cx), 0.4);
+    view.update(cx, |p, cx| {
+        p.open_choices(1, cx);
+        for key in ["down", "enter"] {
+            let event = KeyDownEvent {
+                keystroke: gpui::Keystroke::parse(key).unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            p.menu_key(&event, cx);
+        }
+        assert_eq!(p.value(1), 1.);
+        assert_eq!(value_of(&TABLE[0], 0.4), "18");
+    });
 }
 
 #[gpui::test]

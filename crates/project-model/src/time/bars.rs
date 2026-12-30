@@ -31,6 +31,16 @@ pub struct Bar {
     pub signature: TimeSignature,
 }
 
+/// All the bars from one time signature to the next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Stretch {
+    pub start: Ticks,
+    /// The length of a bar. The last one can be shorter.
+    pub bar: Ticks,
+    /// [`Ticks::MAX`] if no other signature comes.
+    pub end: Ticks,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Beat {
     pub start: Ticks,
@@ -72,6 +82,18 @@ impl Bars {
             next,
             (tick - section.start) / section.signature.bar_length(),
         )
+    }
+
+    /// The bars with the same signature around `tick`. Times before zero belong to the first
+    /// ones. Does not allocate.
+    pub(crate) fn stretch(&self, tick: Ticks) -> Stretch {
+        let next = self.sections.partition_point(|s| s.start <= tick.max(0));
+        let section = self.sections[next - 1];
+        Stretch {
+            start: section.start,
+            bar: section.signature.bar_length(),
+            end: self.sections.get(next).map_or(Ticks::MAX, |s| s.start),
+        }
     }
 
     /// The bar with this index. There is no last bar.

@@ -31,7 +31,7 @@ pub(in crate::sounds) struct LeadIn {
     /// are rendered, and they are never replaced.
     pub clips: BTreeSet<ClipId>,
     /// The song plays on up to here behind the range, because that changes how the last sounds
-    /// die away. Only for a freeze.
+    /// die away: always for a freeze, else only where an effect holds them.
     pub plays_on_to: Option<Ticks>,
 }
 
@@ -41,26 +41,34 @@ impl Piece {
         self.lead.start..self.lead.plays_on_to.unwrap_or(self.range.1)
     }
 
+    /// The strips whose effects are in the file, with all that steers them.
+    fn sources(&self, p: &Project) -> BTreeSet<TrackId> {
+        if self.tracks.is_empty() {
+            return p.upstream([TrackId::OUTPUT]);
+        }
+        let tracks = self.tracks.iter();
+        p.upstream(tracks.flat_map(|&id| p.controlled_strips(id)))
+    }
+
+    /// Lets the song play on where one of the effects holds a sound behind the end.
+    pub fn play_on_while_held(&mut self, p: &Project) {
+        let sources = self.sources(p).into_iter();
+        let slots = sources.flat_map(|id| p.slots(id)).map(|slot| slot.id);
+        self.lead.plays_on_to = p.held_until(slots, self.range.1);
+    }
+
     /// Start early enough for everything that still sounds at the start:
     /// held and pedalled notes from their attack, and `tail` seconds of
-    /// releases and effects.
+    /// releases and effects, including the sound that was there before a hold.
     pub fn prepare_lead(&mut self, p: &Project, options: RenderOptions, tail: f64) {
         let from = self.range.0;
         self.lead.start = from;
         if from == 0 {
             return;
         }
-        let roots = if self.tracks.is_empty() {
-            vec![TrackId::OUTPUT]
-        } else {
-            self.tracks
-                .iter()
-                .flat_map(|&id| p.controlled_strips(id))
-                .collect()
-        };
-        let sources = p.upstream(roots);
-        let back = |seconds: f64| {
-            (from + p.tempo().ticks_for_seconds(from, -seconds).floor() as Ticks).max(0)
+        let sources = self.sources(p);
+        let back = |at, seconds: f64| {
+            (at + p.tempo().ticks_for_seconds(at, -seconds).floor() as Ticks).max(0)
         };
         let effects = !options.bypass_effects
             && sources.iter().any(|&id| {
@@ -68,9 +76,25 @@ impl Piece {
                     .iter()
                     .any(|s| !s.bypassed && !s.device.is_instrument())
             });
-        let tail = back(tail);
+        let mut lead = back(from, tail);
+        if effects {
+            // What has been held in this time is older than that, and can come from an earlier
+            // hold, such as that of a Delay in front of a Reverb.
+            let slots = || {
+                let slots = sources.iter().flat_map(|&id| p.slots(id));
+                slots.map(|slot| slot.id)
+            };
+            while let Some(start) = p.hold_begins_after(slots(), lead..from) {
+                let earlier = back(start, tail);
+                if earlier >= lead {
+                    break;
+                }
+                lead = earlier;
+            }
+        }
+        let tail = lead;
         // Without effects only the filters of the meter need a past.
-        let audio = if effects { tail } else { back(2.) };
+        let audio = if effects { tail } else { back(from, 2.) };
         for track in sources {
             let selected = self.tracks.contains(&track);
             let clips: Vec<_> = p
@@ -99,7 +123,7 @@ impl Piece {
             let first = music.notes.iter().find(|n| n.end > since);
             self.lead.start = first.map_or(from, |n| n.start).min(self.lead.start);
         }
-        let limit = back(60.);
+        let limit = back(from, 60.);
         self.lead.limited = self.lead.start < limit;
         self.lead.start = self.lead.start.max(limit);
     }
@@ -295,7 +319,7 @@ impl Snapshot {
     }
 
     /// Whether nothing else begins behind the range. Then what is in it rings on.
-    fn rings_out(&self, piece: &Piece) -> bool {
+    pub fn rings_out(&self, piece: &Piece) -> bool {
         let end = piece.range.1;
         let ends = |&id: &ClipId| {
             let clip = self.project.clip(id);
@@ -384,7 +408,7 @@ impl Snapshot {
             && old.len() == current.len()
             && old.iter().zip(current).all(|(slot, other)| {
                 let Some(&state) = self.settings.get(&slot.id) else {
-                    return slot == other && self.project.zones(slot.id).eq(now.zones(slot.id));
+                    return slot == other && self.project.sounds(slot.id).eq(now.sounds(slot.id));
                 };
                 let mut saved = slot.clone();
                 saved.state = Some(state);
@@ -709,7 +733,7 @@ impl Snapshot {
                     settings: self.settings.get(&slot.id).copied().or(slot.state),
                     knobs: knobs_of(slot),
                     tables: table_curves(slot, &self.project),
-                    zones: self.project.zones(slot.id).map(|(_, z)| *z).collect(),
+                    sounds: self.project.sounds(slot.id).collect(),
                 }));
             }
         }

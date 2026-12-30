@@ -15,6 +15,7 @@ use super::{
 };
 use crate::db;
 use moss_sound_kit::octaves;
+pub use moss_sound_kit::scatter;
 
 /// What all voices share in a step.
 pub struct Sound {
@@ -374,13 +375,6 @@ const fn knob(oscillator: usize, number: u16) -> u16 {
 /// From 0 to 1: number `n` of the numbers that a note draws. Each computer draws the same.
 pub fn draw(seed: u32, n: u32) -> f64 {
     f64::from(scatter(seed ^ scatter(n + 1))) / 4294967296.
-}
-
-/// Two numbers that differ in one bit become as different as any two.
-pub fn scatter(mut x: u32) -> u32 {
-    x = (x ^ (x >> 16)).wrapping_mul(0x85eb_ca6b);
-    x = (x ^ (x >> 13)).wrapping_mul(0xc2b2_ae35);
-    x ^ (x >> 16)
 }
 
 fn cycles(phase: f64) -> u32 {

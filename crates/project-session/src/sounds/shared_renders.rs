@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use moss_audio_engine::{
-    MAX_SLOTS, Plan, PlanAutomation, PlanParameter, PlanTrack, Rendered, render_offline,
+    MAX_SLOTS, Plan, PlanAutomation, PlanParameter, PlanTrack, Rendered, Tail, render_offline_with,
 };
 use moss_media_files::{Format, Store, write_wav};
 use moss_project_model::{
@@ -110,7 +110,7 @@ enum Step {
     /// The files that go through effects come into memory.
     Reading(Vec<Need>),
     /// The plugins start meanwhile.
-    Preparing(Plan, Range<Ticks>),
+    Preparing(Plan, Range<Ticks>, Tail),
     Rendering(Task<Rendered>),
     Writing(Task<Written>),
 }
@@ -203,11 +203,10 @@ impl Renders {
                         let Some(track) = project.track(id) else {
                             continue;
                         };
-                        if project
-                            .passages(strip.id)
-                            .iter()
-                            .any(|p| project.detector_passages(id, p.start, p.end).is_none())
-                        {
+                        if project.passages(strip.id).iter().any(|p| {
+                            let end = project.print_end(p, &segment);
+                            project.detector_passages(id, p.start, end).is_none()
+                        }) {
                             missing.insert(format!(
                                 "Waiting for the render or effect print of “{}” to print “{}” with its side chain.",
                                 track.name, strip.name
@@ -831,7 +830,7 @@ impl Render {
                 settings: slot.state,
                 knobs: knobs_of(slot),
                 tables: table_curves(slot, project),
-                zones: project.zones(slot.id).map(|(_, z)| *z).collect(),
+                sounds: project.sounds(slot.id).collect(),
             })
         };
         // There is no room for more, also while it plays.
@@ -843,7 +842,11 @@ impl Render {
                 let slots = job.slots.iter().take(MAX_SLOTS).enumerate();
                 (
                     slots.map(part).collect(),
-                    Step::Preparing(plan, job.cut.map_or(0, |cut| cut.0)..job.length),
+                    Step::Preparing(
+                        plan,
+                        job.cut.map_or(0, |cut| cut.0)..job.length,
+                        Tail::Stopped,
+                    ),
                 )
             }
             Work::Effects(job) => {
@@ -907,20 +910,21 @@ impl Render {
                     }
                 }
                 let found = PrintPlan::new(core.editor.project(), sounds, job);
-                let PrintPlan { plan, range } = found.ok_or_else(|| {
+                let print = found.ok_or_else(|| {
                     Problem::Failed("The audio in it could not be read.".to_owned())
                 })?;
-                Step::Preparing(plan, range)
+                Step::Preparing(print.plan, print.range, print.tail)
             }
-            Step::Preparing(plan, range) => {
+            Step::Preparing(plan, range, tail) => {
                 if !self.ensemble.prepare(core, &sounds.files)? {
                     return Ok(None);
                 }
-                let (plan, range) = (std::mem::take(plan), range.clone());
+                let (plan, range, tail) = (std::mem::take(plan), range.clone(), *tail);
                 let processors = self.ensemble.take_processors();
                 Step::Rendering(Task::start(move |signals| {
                     let report = |progress| signals.report(progress);
-                    let sound = render_offline(&plan, processors, range, SAMPLE_RATE, report);
+                    let sound =
+                        render_offline_with(&plan, processors, range, tail, SAMPLE_RATE, report);
                     Ok(sound)
                 }))
             }

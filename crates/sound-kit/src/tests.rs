@@ -39,6 +39,13 @@ fn text_accepts_units_spacing_and_choice_labels() {
     assert_eq!(HZ.text(1200.), "1.2 kHz");
     assert_eq!(HZ.parse_unclamped("21 kHz"), Some(21000.));
     assert_eq!(HZ.parse("21 kHz"), Some(20000.));
+    // The text of a slow wave gives the same wave again.
+    let slow = range(1, "Rate", Hertz, 0.05, 1., 20., 0.37);
+    for (rate, text) in [(0.05, "0.05 Hz"), (0.37, "0.37 Hz"), (1., "1 Hz")] {
+        assert_eq!(slow.text(rate), text);
+        assert_eq!(slow.parse(text), Some(rate));
+    }
+    assert_eq!(HZ.text(62.54), "62.5 Hz");
     let fine = range(1, "Fine", Cents, -100., 0., 100., 0.);
     assert_eq!(fine.text(-3.5), "−3.5 ct");
     assert_eq!(fine.parse("−3.5 ct"), Some(-3.5));
@@ -51,7 +58,7 @@ fn text_accepts_units_spacing_and_choice_labels() {
     assert_eq!(note.parse("1/8 t"), Some(1.));
     assert_eq!(note.parse("1/8T"), Some(1.));
     let octave = choice(2, "Octave", &["−2", "−1", "0", "+1"], 2.);
-    assert!(octave.has_numeric_choices());
+    assert!(octave.needs_text());
     assert_eq!(octave.parse("-1"), Some(1.));
     assert_eq!(octave.parse("3"), None);
 }
@@ -90,6 +97,147 @@ fn a_list_keeps_its_positions_when_it_grows() {
         [Some(1.), Some(1.), None]
     );
     assert_eq!(today.clamp(f64::INFINITY), 127.);
+}
+
+#[test]
+fn a_grown_choice_keeps_old_positions() {
+    const OLD: Parameter = choice(0, "Type", &["Room", "Hall", "Plate"], 1.);
+    const NEW: Parameter = choice(
+        0,
+        "Type",
+        &["Room", "Hall", "Plate", "Chamber", "Bloom", "Foil"],
+        1.,
+    )
+    .grown(3);
+    for item in 0..3 {
+        assert_eq!(NEW.to_unit(item.into()), OLD.to_unit(item.into()));
+    }
+    for item in 0..6 {
+        let position = NEW.to_unit(item.into());
+        assert_eq!(NEW.from_unit(position), f64::from(item));
+        // The engine sends it as an `f32`.
+        assert_eq!(NEW.from_unit(f64::from(position as f32)), f64::from(item));
+        // What an older version hears in place of a new item.
+        if item >= 3 {
+            assert_eq!(OLD.from_unit(position), 0.);
+            assert_eq!(position, f64::from(item - 2) / 1024.);
+            let bits = (position as f32).to_bits();
+            for near in [f32::from_bits(bits - 1), f32::from_bits(bits + 1)] {
+                assert_eq!(NEW.from_unit(f64::from(near)), 0.);
+            }
+        }
+    }
+    // This is the value sent in a cell on a curve from Room to Hall.
+    assert_eq!(NEW.from_unit(0.000_976_540), 0.);
+    assert_eq!(NEW.from_unit(f64::from(0.000_976_540_f32)), 0.);
+    // Between the exact positions of the new items, a line has the old choices.
+    for i in 0..=4096 {
+        let position = (f64::from(i) + 0.5) / 4097.;
+        assert_eq!(NEW.from_unit(position), OLD.from_unit(position));
+    }
+    assert_eq!(NEW.parse("foil"), Some(5.));
+    assert_eq!(NEW.clamp(9.), 5.);
+}
+
+#[test]
+fn written_positions_keep_old_curves() {
+    const OLD: Parameter = choice(1, "Character", &["Digital", "Opto"], 0.);
+    const NEW: Parameter =
+        choice(1, "Character", &["Digital", "Opto", "VCA"], 0.).at(&[0., 1., 1. / 3.]);
+    for item in [0., 1.] {
+        assert_eq!(NEW.to_unit(item), OLD.to_unit(item));
+        assert_eq!(NEW.from_unit(item), item);
+    }
+    // As far off as a thinned ride or a drawn line may be, and in the numbers of the engine.
+    for off in [-0.004, 0., 0.004] {
+        let position = (NEW.to_unit(2.) + off) as f32;
+        assert_eq!(NEW.from_unit(position.into()), 2.);
+        assert_eq!(OLD.from_unit(position.into()), 0.);
+    }
+    assert_eq!(NEW.parse("vca"), Some(2.));
+    assert_eq!(NEW.text(2.), "VCA");
+    for positions in [&[0., 1.][..], &[0., 1., 1.5], &[0., 1., 0.98]] {
+        let choice = || choice(1, "Test", &["A", "B", "C"], 0.);
+        assert!(std::panic::catch_unwind(|| choice().at(positions)).is_err());
+    }
+}
+
+const SLOPE: Parameter = choice(
+    1,
+    "Slope",
+    &["6 dB", "12 dB", "18 dB", "24 dB", "36 dB", "48 dB"],
+    1.,
+)
+.stored(&[0.2, 0., 0.4, 1., 1.4, 2.]);
+
+#[test]
+fn a_choice_with_new_items_between_the_old_ones_keeps_the_old_values() {
+    let old = choice(1, "Slope", &["12 dB", "24 dB", "48 dB"], 0.);
+    assert_eq!(SLOPE.default, 0.);
+    for item in 0..6 {
+        let value = SLOPE.value_of(item);
+        assert_eq!(SLOPE.item(value), item);
+        assert_eq!(SLOPE.clamp(value), value);
+        assert_eq!(SLOPE.from_unit(SLOPE.to_unit(value)), value);
+        assert_eq!(SLOPE.parse(&SLOPE.text(value)), Some(value));
+        // The engine passes positions as f32.
+        assert_eq!(SLOPE.from_unit(SLOPE.to_unit(value) as f32 as f64), value);
+    }
+    for (value, text) in [(0., "12 dB"), (1., "24 dB"), (2., "48 dB")] {
+        assert_eq!([SLOPE.text(value), old.text(value)], [text, text]);
+        assert_eq!(SLOPE.to_unit(value), old.to_unit(value));
+    }
+    // What released versions make of the new ones.
+    let heard = [0.2, 0.4, 1.4].map(|value| old.text(old.clamp(value)));
+    assert_eq!(heard, ["12 dB", "12 dB", "24 dB"]);
+    assert_eq!(
+        [-1., 0.1, 0.35, 0.69, 9.].map(|v| SLOPE.clamp(v)),
+        [0., 0., 0.4, 0.4, 2.]
+    );
+    // A bare number could mean a slope or an item.
+    assert_eq!(["2", "18"].map(|text| SLOPE.parse(text)), [None; 2]);
+    assert!(std::panic::catch_unwind(|| old.stored(&[0., 1.])).is_err());
+}
+
+#[test]
+fn a_choice_has_one_way_to_place_its_items() {
+    let (first, half): (&[f64], &[f64]) = (&[0., 1., 2.], &[0., 1., 0.5]);
+    let plain = || choice(1, "Test", &["A", "B", "C"], 0.);
+    let ways: [fn(Parameter) -> Parameter; 3] = [
+        |it| it.grown(2),
+        |it| it.at(&[0., 1., 0.5]),
+        |it| it.stored(&[0., 1., 2.]),
+    ];
+    assert_eq!(ways[1](plain()).positions, half);
+    assert_eq!(ways[2](plain()).values, first);
+    for a in ways {
+        for b in ways {
+            assert!(std::panic::catch_unwind(|| b(a(plain()))).is_err());
+        }
+    }
+}
+
+#[test]
+fn keys_read_and_show_their_names() {
+    let key = range(1, "Lowest Note", Key, 0., 63.5, 127., 55.);
+    for (value, name) in [(0., "C−2"), (54., "F♯2"), (60., "C3"), (127., "G8")] {
+        assert_eq!(key.text(value), name);
+        assert_eq!(key.parse(name), Some(value));
+    }
+    for (text, value) in [
+        ("g2", 55.),
+        ("Bb-1", 22.),
+        ("d#3", 63.),
+        ("B3", 71.),
+        ("61", 61.),
+    ] {
+        assert_eq!(key.parse(text), Some(value), "{text}");
+    }
+    assert_eq!(key.parse_unclamped("C12"), Some(168.));
+    assert_eq!(key.parse("H2"), None);
+    let late = range(2, "Catch", Ticks, 0., 60., 120., 48.);
+    assert_eq!(late.text(48.), "48 ticks");
+    assert_eq!(late.parse("30 ticks"), Some(30.));
 }
 
 #[test]
@@ -145,4 +293,11 @@ fn constructors_reject_invalid_tables() {
         assert!(std::panic::catch_unwind(|| list(1, "Test", items, 9, default)).is_err());
     }
     assert!(std::panic::catch_unwind(|| list(1, "Test", &["A", "B"], 1, 0.)).is_err());
+}
+
+#[test]
+fn only_what_can_be_heard_stays() {
+    let mut numbers = [0.5, -1e-19, 1e-21, -4e11, 2e12, f32::NEG_INFINITY, f32::NAN];
+    settle(&mut numbers);
+    assert_eq!(numbers, [0.5, -1e-19, 0., -4e11, 0., 0., 0.]);
 }

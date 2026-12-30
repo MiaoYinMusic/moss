@@ -1911,6 +1911,34 @@ fn an_effect_knob_and_its_parameter_menu_show_the_same_curve(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn lookahead_offers_only_to_delete_an_existing_curve(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let slot = r.document.update(r.cx, |w, cx| {
+        w.change(cx, |s| {
+            s.insert_effect(FIRST, moss_project_session::Effect::Compressor, None)
+        })
+        .unwrap()
+    });
+    r.shell.update(r.cx, |s, cx| {
+        let doc = s.document.clone();
+        doc.update(cx, |w, cx| s.effects.open(w.session(), slot, cx));
+    });
+    r.frames();
+    let of = Automated::Knob(slot, 26);
+    let at = r.center("knob-26");
+    r.right_click(at);
+    assert_eq!(r.shell(|s| s.open_popup), None);
+    r.add_points(of, &[(0, 0.5)]);
+    r.right_click(at);
+    assert_eq!(r.shell(|s| s.open_popup), Some(Popup::Knob(of)));
+    assert_eq!(r.labels(Popup::Knob(of)), ["Delete Automation"]);
+    r.click_widget("Delete Automation");
+    assert!(r.points(of).is_empty());
+    r.right_click(at);
+    assert_eq!(r.shell(|s| s.open_popup), None);
+}
+
+#[gpui::test]
 fn the_curve_menu_creates_copies_and_deletes_at_the_pointer(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     r.press("a", false);

@@ -378,7 +378,7 @@ impl Gathering<'_> {
             }
         }
         for (zone, (slot, _)) in &project.zones {
-            if self.has(*slot) {
+            if self.has(*slot) && project.zone(*zone).is_some() {
                 self.keep(*zone);
             }
         }

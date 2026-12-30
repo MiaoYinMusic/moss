@@ -12,10 +12,9 @@ use moss_project_model::{Automated, Device, Project, Slot, SlotId};
 
 use super::live_instance::Loaded;
 use super::{LoadedPlugin, Reply};
-use crate::effects::{effect_of, instrument_of, parameter, parameters};
+use crate::effects::{effect_of, instrument_of, moving_curve, parameter, parameters};
 use crate::sounds::background_task::Task;
 use crate::state::Core;
-use crate::wave_synth::is_wave_synth;
 use crate::{Instrument, SAMPLE_RATE};
 
 /// The engine may play by an old plan for this long.
@@ -40,11 +39,23 @@ impl Controls {
             Self::Instrument(c) => c.set_all(knobs),
         }
     }
+
+    fn tick(&self) {
+        if let Self::Instrument(c) = self {
+            c.tick();
+        }
+    }
+
+    pub fn set_samples(&self, samples: Vec<moss_instruments::Sample>) {
+        if let Self::Instrument(c) = self {
+            c.set_samples(samples);
+        }
+    }
 }
 
 /// What to say if this version cannot play one of Moss's own devices as the song wants it: it
-/// does not know the device, or for a Wave Synth one of its knobs or an item of a list. What it
-/// knows alone would be a wrong sound, so then the slot is silent.
+/// does not know the device, or for a Wave Synth, Drums or a Sampler one of its knobs or an item
+/// of a list. What it knows alone would be a wrong sound, so then the slot is silent.
 pub(in crate::sounds) fn unknown_in(slot: &Slot, project: &Project) -> Option<String> {
     let has_knobs = slot.device.has_knobs() && slot.device.midi_effect().is_none();
     let knows = |id, value| parameter(slot, id).is_some_and(|it| it.knows(value));
@@ -55,10 +66,18 @@ pub(in crate::sounds) fn unknown_in(slot: &Slot, project: &Project) -> Option<St
         }),
         _ => true,
     };
-    // Songs can have other knobs of the older devices, and nobody has ever minded them.
-    let knows_all = !is_wave_synth(&slot.device)
-        || slot.knobs.iter().all(|(id, value)| knows(*id, *value))
-            && project.automated_knobs(slot.id).all(knows_curve);
+    // Songs can have other knobs of the older devices, and nobody has ever minded them. Those
+    // of a Sampler are up to 2040.
+    let counts = |id| match instrument_of(&slot.device) {
+        Some(Instrument::WaveSynth) => true,
+        Some(Instrument::Drums) => moss_instruments::drums::is_newer(id),
+        Some(Instrument::Sampler) => id > 2040,
+        _ => false,
+    };
+    let mut knobs = slot.knobs.iter().filter(|(id, _)| counts(**id));
+    let mut curves = (project.automated_knobs(slot.id))
+        .filter(|of| matches!(of, Automated::Knob(_, id) if counts(*id)));
+    let knows_all = knobs.all(|(id, value)| knows(*id, *value)) && curves.all(knows_curve);
     let is_known = parameters(&slot.device).is_some() && knows_all;
     (has_knobs && !is_known).then(|| update_to_use(&slot.device))
 }
@@ -69,19 +88,26 @@ fn heard(knob: &Parameter, value: f64) -> f64 {
     knob.from_unit(f64::from(value as f32))
 }
 
-/// The lowest and the highest table of a curve that chooses tables, by the id of its knob.
+/// The lowest and the highest table that a knob chooses, by its id.
 pub(in crate::sounds) type TableCurve = (u16, u16, u16);
 
+/// Those of all curves. A Wave Synth begins with the ones where its knobs are. The Drums have only
+/// two, which take so long that both come here, before anybody chooses a sound that needs one.
 pub(in crate::sounds) fn table_curves(slot: &Slot, project: &Project) -> Vec<TableCurve> {
-    if instrument_of(&slot.device) != Some(Instrument::WaveSynth) {
-        return Vec::new();
+    match instrument_of(&slot.device) {
+        Some(Instrument::WaveSynth) => {}
+        Some(Instrument::Drums) => {
+            let values = moss_instruments::drums::values_with_tables();
+            return values.map(|(id, value)| (id, value, value)).collect();
+        }
+        _ => return Vec::new(),
     }
-    let curves = moss_instruments::wave::TABLES.into_iter().filter_map(|id| {
+    let curves = moss_instruments::wave::TABLES.iter().filter_map(|&id| {
+        let knob = parameter(slot, id)?;
         let curve = project.heard_curve(Automated::Knob(slot.id, id))?;
-        let table = |value| Some(heard(parameter(slot, id)?, value) as u16);
-        let tables: Option<Vec<_>> = (curve.points().iter()).map(|p| table(p.1)).collect();
-        let tables = tables?;
-        Some((id, *tables.iter().min()?, *tables.iter().max()?))
+        let table = |value| heard(knob, value) as u16;
+        let tables = curve.points().iter().map(|p| table(p.1));
+        Some((id, tables.clone().min()?, tables.max()?))
     });
     curves.collect()
 }
@@ -91,7 +117,7 @@ pub(in crate::sounds) fn table_curves(slot: &Slot, project: &Project) -> Vec<Tab
 pub(in crate::sounds) fn build_tables(curves: Vec<TableCurve>) -> Task<()> {
     Task::start(move |_| {
         for (id, first, last) in curves {
-            (first..=last).for_each(|table| moss_instruments::wave::prepare(id, table.into()));
+            (first..=last).for_each(|table| moss_instruments::prepare(id, table.into()));
         }
         Ok(())
     })
@@ -116,7 +142,10 @@ pub(in crate::sounds) fn load(
         return Err(update_to_use(device));
     };
     let plugin = Own {
-        latency: processor.latency(),
+        effect: match &controls {
+            Controls::Effect(c) => Some(c.clone()),
+            Controls::Instrument(_) => None,
+        },
     };
     let own = BuiltInEffect {
         parameters,
@@ -143,7 +172,7 @@ impl BuiltInEffect {
     pub fn follow(&mut self, core: &Core, slot: &Slot, now: Instant) {
         let project = core.editor.project();
         let has_curve: BTreeSet<_> = (project.automated(slot.track).into_iter())
-            .filter(|of| project.heard_curve(*of).is_some())
+            .filter(|of| moving_curve(project, *of).is_some())
             .collect();
         // An amount of a modulation counts as soon as it is or was in use.
         let mut ids: BTreeSet<_> = self.parameters.iter().map(|it| it.id).collect();
@@ -180,6 +209,7 @@ impl BuiltInEffect {
     }
 
     pub fn tick(&mut self, now: Instant) {
+        self.controls.tick();
         for id in self.taken.keys() {
             if let Some(Some(value)) = self.set.get(id) {
                 self.controls.set(*id, *value);
@@ -189,8 +219,9 @@ impl BuiltInEffect {
     }
 }
 
+/// Instruments are never late, and some effects are late by one of their knobs.
 struct Own {
-    latency: u32,
+    effect: Option<moss_effects::Controls>,
 }
 
 fn reply<T: 'static>(value: T) -> Reply<T> {
@@ -236,7 +267,7 @@ impl LoadedPlugin for Own {
     }
 
     fn latency(&self) -> u32 {
-        self.latency
+        self.effect.as_ref().map_or(0, |effect| effect.latency())
     }
 
     fn timing(&self) -> Timing {

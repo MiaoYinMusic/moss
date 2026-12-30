@@ -2,17 +2,22 @@
 
 mod support;
 
+#[path = "support/freezing.rs"]
+mod freezing;
+
 use std::path::Path;
 use std::time::Duration;
 
 use moss_media_files::{Sound, Store, write_wav};
 use moss_project_model::{
-    Automated, Bend, FileHash, MIN_VOLUME_DB, NewNote, NewRecording, Point,
+    Automated, Bend, Bpm, FileHash, MIN_VOLUME_DB, NewNote, NewRecording, Point,
     TICKS_PER_QUARTER as BEAT, Tap, Ticks, TrackId, TrackKind, UndoScope, fader_decibels,
     fader_position, gain_of,
 };
+use moss_project_session::eq_bands::take_band;
 use moss_project_session::{
-    AutomationMode, BounceRange, Effect, ExportOptions, FileState, Format, SharingStatus,
+    AutomationMode, BounceRange, Effect, EqBand, EqChannels, EqCurve, EqType, ExportOptions,
+    FileState, Format, Instrument, Session, SharingStatus, preset_knobs, presets,
 };
 use support::{Rig, TICK, difference, peak, until};
 
@@ -26,15 +31,18 @@ const LEVEL: f32 = 0.25;
 /// A track with a sound that is the same everywhere, for 16 bars. Whatever the
 /// mixer does with it can be read from a single frame.
 fn steady(rig: &mut Rig, name: &str) -> TrackId {
-    let frames = 16 * 96_000;
-    let samples = vec![LEVEL; 2 * frames];
+    track_with(rig, name, &vec![LEVEL; 2 * 16 * 96_000])
+}
+
+/// A track with these samples from the beginning, left and right in turn.
+fn track_with(rig: &mut Rig, name: &str, samples: &[f32]) -> TrackId {
     let path = rig.folder().join("steady.wav");
-    write_wav(&path, &samples, 48_000.0, 2, Format::Float32).unwrap();
+    write_wav(&path, samples, 48_000.0, 2, Format::Float32).unwrap();
     let store = Store::open(rig.song().join("files")).unwrap();
     let file = FileHash(store.put_file(&path).unwrap().0);
     let recording = NewRecording {
         file,
-        frames: frames as u64,
+        frames: samples.len() as u64 / 2,
         beat_zero: 0,
         bpm: None,
         follow_tempo: false,
@@ -255,6 +263,344 @@ fn a_ride_around_the_cycle_is_written_for_each_pass() {
     assert_eq!(at(&rig, volume, BAR + BEAT / 2), -6.0, "the second pass");
     assert_eq!(at(&rig, volume, 2 * BAR - 100), -6.0);
     assert_eq!(at(&rig, volume, 2 * BAR + 1), 0.0);
+}
+
+/// The loudness of each half second, in decibels.
+fn levels(sound: &[f32]) -> Vec<f64> {
+    let level = |part: &[f32; 48_000]| {
+        let power: f64 = part.iter().map(|x| f64::from(*x).powi(2)).sum();
+        10. * (power / 48_000.).max(1e-12).log10()
+    };
+    sound.as_chunks().0.iter().map(level).collect()
+}
+
+#[test]
+fn a_bounce_plays_on_while_a_delay_holds_the_last_note() {
+    let mut rig = Rig::new("Anna");
+    let track = rig.edit(|e| e.add_track(TrackKind::Instrument, "Keys", None));
+    let track = track.unwrap();
+    rig.insert_instrument(track, moss_project_session::Instrument::Synth)
+        .unwrap();
+    let delay = rig.insert_effect(track, Effect::Delay, None).unwrap();
+    // One echo after a quarter of a second, and nothing else.
+    let knobs = [(0, 0.), (2, 250.), (3, 0.), (10, 0.), (11, 100.)];
+    rig.turn_knobs(delay, &knobs.map(|(id, value)| (id, Some(value))))
+        .unwrap();
+    let freeze = Automated::Knob(delay, 22);
+    let note = NewNote {
+        hold: Default::default(),
+        start: 0,
+        length: 2 * BEAT,
+        key: 60,
+        velocity: 100,
+    };
+    // The note ends, the hold begins, the region ends, and a bar later the hold.
+    let points = [
+        (0, 0.),
+        (2 * BEAT - 1, 0.),
+        (2 * BEAT, 1.),
+        (2 * BAR - 1, 1.),
+        (2 * BAR, 0.),
+    ];
+    let made = rig.edit(|e| {
+        e.group("Song", |e| {
+            let clip = e.add_midi_clip(track, 0, BAR, "Line")?;
+            let source = e.project().clip(clip).unwrap().source;
+            e.add_notes(source, &[note])?;
+            e.add_points(freeze, &points)
+        })
+    });
+    made.unwrap();
+    rig.tick();
+    rig.play_from(0);
+    let live = levels(&rig.play_for(5 * BAR_TIME / 2));
+    rig.stop();
+    let path = rig.folder().join("Bounce.wav");
+    rig.bounce(&path, BounceRange::Song, Format::Float32)
+        .unwrap();
+    rig.until("the bounce is done", |s| s.bounce_jobs().next().is_none());
+    let bounce = samples(&path);
+    let seconds = bounce.len() as f64 / 96_000.;
+    assert!((4.0..7.0).contains(&seconds), "{seconds} s");
+    let bounce = levels(&bounce);
+    assert!(live[7] > live[4] - 3., "it is held: {live:.1?}");
+    assert!(live[9] < live[7] - 30., "and then it dies away: {live:.1?}");
+    for (live, bounce) in live.iter().zip(&bounce) {
+        assert!((live - bounce).abs() < 1., "{live:.1} {bounce:.1}");
+    }
+}
+
+#[test]
+fn a_bounce_keeps_the_echo_that_a_late_hold_brings_back() {
+    let mut rig = Rig::new("Anna");
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+        .unwrap();
+    let synth = rig.insert_instrument(track, Instrument::Synth).unwrap();
+    rig.turn_knobs(synth, &[(2009, Some(20.))]).unwrap();
+    let delay = rig.insert_effect(track, Effect::Delay, None).unwrap();
+    // At 60 BPM the first echo comes after a quarter of a second.
+    let knobs = [
+        (0, 1.),
+        (1, 7.),
+        (3, 0.),
+        (6, 20.),
+        (7, 20_000.),
+        (10, 0.),
+        (11, 100.),
+    ];
+    rig.turn_knobs(delay, &knobs.map(|(id, value)| (id, Some(value))))
+        .unwrap();
+    let note = NewNote {
+        hold: Default::default(),
+        start: 13 * BEAT / 4,
+        length: 13 * BEAT / 20,
+        key: 60,
+        velocity: 100,
+    };
+    let on = BAR + 3 * BEAT;
+    let off = BAR + 5 * BEAT;
+    // After the short echo is over, a whole note can still reach the sound.
+    let times = [(on - 1, 7. / 20.), (on, 19. / 20.)];
+    let hold = [(on - 1, 0.), (on, 1.), (off - 1, 1.), (off, 0.)];
+    rig.edit(|e| {
+        e.group("Song", |e| {
+            e.set_bpm(Bpm::new(60.).unwrap())?;
+            let clip = e.add_midi_clip(track, 0, BAR, "Line")?;
+            let source = e.project().clip(clip).unwrap().source;
+            e.add_notes(source, &[note])?;
+            e.add_points(Automated::Knob(delay, 1), &times)?;
+            e.add_points(Automated::Knob(delay, 22), &hold)
+        })
+    })
+    .unwrap();
+    rig.tick();
+    rig.play_from(0);
+    let live = levels(&rig.play_for(Duration::from_secs(8)));
+    rig.stop();
+    assert!(live[12] < -70. && live[14] > -45., "{live:.1?}");
+
+    let path = rig.folder().join("Bounce.wav");
+    rig.bounce(&path, BounceRange::Song, Format::Float32)
+        .unwrap();
+    rig.until("the bounce is done", |s| s.bounce_jobs().next().is_none());
+    let bounce = levels(&samples(&path));
+    let echo = bounce.get(14).copied().unwrap_or(-120.);
+    assert!(echo > -45., "{bounce:.1?}");
+}
+
+#[test]
+fn a_ride_over_the_types_of_a_reverb_plays_back_each_of_them() {
+    let mut rig = Rig::new("Anna");
+    let track = steady(&mut rig, "Voice");
+    let reverb = rig.insert_effect(track, Effect::Reverb, None).unwrap();
+    let of = Automated::Knob(reverb, 0);
+    let kind = Effect::Reverb.parameter(0).unwrap();
+    rig.set_automation_mode(&[track], AutomationMode::Latch);
+    rig.play();
+    rig.play_for(BAR_TIME / 2);
+    let mut chosen = Vec::new();
+    for space in [0., 3., 0., 4., 3., 5., 1.] {
+        rig.turn_by_hand(reverb, &[(0, space)], true).unwrap();
+        rig.play_for(BAR_TIME / 2);
+        chosen.push((rig.playhead() as Ticks - BEAT, kind.text(space)));
+        rig.play_for(BAR_TIME / 2);
+    }
+    rig.stop();
+    rig.tick();
+    let mut heard = chosen.clone();
+    for (tick, space) in &mut heard {
+        *space = kind.text(kind.from_unit(at(&rig, of, *tick)));
+    }
+    assert_eq!(heard, chosen);
+}
+
+#[test]
+fn thinning_keeps_each_choice_and_undoes_all_curves_together() {
+    // The two points in the middle lie next to the line between the others: those of the Type at
+    // 1/3072 of the range, those of the Character at a third of the way to the next item.
+    for (effect, knob, items) in [
+        (Effect::Reverb, 0, [0., 3., 3., 4.]),
+        (Effect::Delay, 12, [0., 1., 1., 2.]),
+    ] {
+        let mut rig = Rig::untitled("Anna");
+        let track = rig
+            .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+            .unwrap();
+        let slot = rig.insert_effect(track, effect, None).unwrap();
+        let parameter = effect.parameter(knob).unwrap();
+        let choice = Automated::Knob(slot, knob);
+        let places = items.map(|item| parameter.to_unit(item));
+        let points = [0, 1, 2, 3].map(|i| (2 * i as i64 * BEAT, places[i]));
+        let pans = [Automated::Pan(track), Automated::Pan(TrackId::OUTPUT)];
+        let pan = [(0, -1.), (BEAT, 0.0005), (2 * BEAT, 1.)];
+        rig.edit(|e| {
+            e.add_points(choice, &points)?;
+            for of in pans {
+                e.add_points(of, &pan)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let curves = [choice, pans[0], pans[1]];
+        let removed = rig
+            .edit(|e| moss_project_session::thin_automation(e, &curves, 0.05))
+            .unwrap();
+        assert_eq!(values(&rig, choice), places, "{}", parameter.name);
+        assert_eq!(removed, 2);
+        for of in pans {
+            assert_eq!(values(&rig, of), [-1., 1.]);
+        }
+        assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Thin Out Automation");
+        for of in pans {
+            assert_eq!(values(&rig, of), [-1., 0.0005, 1.]);
+        }
+    }
+}
+
+fn reverb_holding_a_note(rig: &mut Rig, off: Ticks) -> moss_project_model::SlotId {
+    let track = rig.edit(|e| e.add_track(TrackKind::Instrument, "Keys", None));
+    let track = track.unwrap();
+    rig.insert_instrument(track, moss_project_session::Instrument::Synth)
+        .unwrap();
+    let reverb = rig.insert_effect(track, Effect::Reverb, None).unwrap();
+    // A Decay of one second, and nothing but the reverb.
+    rig.turn_knobs(reverb, &[(2, Some(1.)), (10, Some(0.)), (11, Some(100.))])
+        .unwrap();
+    let freeze = Automated::Knob(reverb, 20);
+    let note = NewNote {
+        hold: Default::default(),
+        start: 0,
+        length: 2 * BEAT,
+        key: 60,
+        velocity: 100,
+    };
+    // The hold starts as the note ends and goes on behind the end of the region.
+    let points = [
+        (0, 0.),
+        (2 * BEAT - 1, 0.),
+        (2 * BEAT, 1.),
+        (off - 1, 1.),
+        (off, 0.),
+    ];
+    let made = rig.edit(|e| {
+        e.group("Song", |e| {
+            let clip = e.add_midi_clip(track, 0, BAR, "Line")?;
+            let source = e.project().clip(clip).unwrap().source;
+            e.add_notes(source, &[note])?;
+            e.add_points(freeze, &points)
+        })
+    });
+    made.unwrap();
+    reverb
+}
+
+#[test]
+fn a_bounce_plays_on_while_a_reverb_holds_the_last_note() {
+    let mut rig = Rig::new("Anna");
+    reverb_holding_a_note(&mut rig, 2 * BAR);
+    rig.tick();
+    rig.play_from(0);
+    let live = levels(&rig.play_for(5 * BAR_TIME / 2));
+    rig.stop();
+    let path = rig.folder().join("Bounce.wav");
+    rig.bounce(&path, BounceRange::Song, Format::Float32)
+        .unwrap();
+    rig.until("the bounce is done", |s| s.bounce_jobs().next().is_none());
+    let bounce = samples(&path);
+    let seconds = bounce.len() as f64 / 96_000.;
+    assert!((5.0..7.0).contains(&seconds), "{seconds} s");
+    let bounce = levels(&bounce);
+    assert!(live[7] > live[4] - 3., "it is held: {live:.1?}");
+    assert!(live[9] < live[7] - 30., "and then it dies away: {live:.1?}");
+    for (live, bounce) in live.iter().zip(&bounce) {
+        assert!((live - bounce).abs() < 1., "{live:.1} {bounce:.1}");
+    }
+}
+
+#[test]
+fn a_bounce_keeps_a_hold_that_returns_after_silence() {
+    let mut rig = Rig::new("Anna");
+    let reverb = reverb_holding_a_note(&mut rig, 3 * BAR);
+    let wet = [
+        (0, 1.),
+        (3 * BEAT, 1.),
+        (7 * BEAT / 2, 0.),
+        (19 * BEAT / 2, 0.),
+        (10 * BEAT, 1.),
+    ];
+    rig.edit(|e| e.add_points(Automated::Knob(reverb, 11), &wet))
+        .unwrap();
+    let path = rig.folder().join("Bounce.wav");
+    rig.bounce(&path, BounceRange::Song, Format::Float32)
+        .unwrap();
+    rig.until("the bounce is done", |s| s.bounce_jobs().next().is_none());
+    let bounce = levels(&samples(&path));
+    // The tail is silent from 2 to 4.5 seconds. The held sound is back at 5 seconds.
+    assert!(bounce.len() >= 12, "{bounce:.1?}");
+    assert!(bounce[4..9].iter().all(|&db| db < -100.), "{bounce:.1?}");
+    assert!(
+        bounce[2] > -80. && bounce[10] > bounce[2] - 6.,
+        "{bounce:.1?}"
+    );
+}
+
+/// The second hold keeps what the first one has kept, so the bounce listens far enough back to
+/// find the note itself.
+#[test]
+fn a_range_in_a_hold_has_what_an_earlier_hold_kept() {
+    let second = |seconds: f64| (seconds * 2. * BEAT as f64) as Ticks;
+    let hold = |on: Ticks, off: Ticks| [(0, 0.), (on - 1, 0.), (on, 1.), (off - 1, 1.), (off, 0.)];
+    for effects in [
+        [Effect::Delay, Effect::Reverb],
+        [Effect::Delay, Effect::Delay],
+        [Effect::Reverb, Effect::Reverb],
+    ] {
+        let mut rig = Rig::new("Anna");
+        let track = rig.edit(|e| e.add_track(TrackKind::Instrument, "Keys", None));
+        let track = track.unwrap();
+        rig.insert_instrument(track, Instrument::Synth).unwrap();
+        let note = NewNote {
+            hold: Default::default(),
+            start: second(40.5),
+            length: BEAT / 2,
+            key: 69,
+            velocity: 100,
+        };
+        rig.edit(|e| {
+            let clip = e.add_midi_clip(track, 0, 60 * BAR, "Line")?;
+            let source = e.project().clip(clip).unwrap().source;
+            e.add_notes(source, &[note])
+        })
+        .unwrap();
+        let holds = [(41., 69.75), (71.25, 105.)];
+        for (effect, (on, off)) in effects.into_iter().zip(holds) {
+            let slot = rig.insert_effect(track, effect, None).unwrap();
+            // Only the echoes, and a Reverb that does not move.
+            let (knobs, freeze) = match effect {
+                Effect::Delay => ([(0, 0.), (2, 1000.), (10, 0.), (11, 100.)], 22),
+                _ => ([(2, 20.), (7, 0.), (10, 0.), (11, 100.)], 20),
+            };
+            rig.turn_knobs(slot, &knobs.map(|(id, value)| (id, Some(value))))
+                .unwrap();
+            let points = hold(second(on), second(off));
+            rig.edit(|e| e.add_points(Automated::Knob(slot, freeze), &points))
+                .unwrap();
+        }
+        let mut bounce = |range| {
+            let path = rig.folder().join("Bounce.wav");
+            rig.bounce(&path, range, Format::Float32).unwrap();
+            rig.until("the bounce is done", |s| s.bounce_jobs().next().is_none());
+            freezing::samples(&path)
+        };
+        let whole = bounce(BounceRange::Ticks(0, second(101.)));
+        let part = bounce(BounceRange::Ticks(second(100.), second(101.)));
+        let expected = &whole[2 * 48_000 * 100..2 * 48_000 * 101];
+        let loud = peak(expected);
+        assert!(loud > 0.01, "{effects:?}: {loud}");
+        let most = difference(expected, &part[..2 * 48_000]);
+        assert!(most < 0.01 * loud, "{effects:?}: {most} of {loud}");
+    }
 }
 
 #[test]
@@ -560,6 +906,164 @@ fn a_reverb_on_a_bus_for_sends_gives_only_its_own_sound() {
     assert_eq!(rig.project().slots(room)[0].id, first);
 }
 
+/// Cmd-Z after a preset brings back every number, and a preset that is there already is no step.
+#[test]
+fn a_preset_of_any_device_is_one_step() {
+    let mut rig = Rig::new("Anna");
+    for slot in rig.every_device() {
+        let device = rig.project().slot(slot).unwrap().device.clone();
+        let count = presets(&device).len();
+        let name = device.name();
+        assert!(rig.load_preset(slot, count).is_err(), "{name}");
+        if count < 2 {
+            continue;
+        }
+        let knobs = |rig: &Rig| rig.project().slot(slot).unwrap().knobs.clone();
+        rig.load_preset(slot, count - 1).unwrap();
+        let before = knobs(&rig);
+        rig.load_preset(slot, 0).unwrap();
+        for (id, value) in preset_knobs(&device, 0).unwrap() {
+            // A drawn step of the Arpeggiator is no knob.
+            let stands = rig.knob(slot, id).unwrap_or(value);
+            assert_eq!(stands, value, "{name}, {id}");
+        }
+        rig.load_preset(slot, 0).unwrap();
+        assert_ne!(knobs(&rig), before, "{name}");
+        let undone = rig.undo(UndoScope::Edits).unwrap();
+        assert!(undone.starts_with("Load ") && undone.ends_with("Preset"));
+        assert_eq!(knobs(&rig), before, "{name}");
+    }
+}
+
+/// The room of a bus gets only sends, and the tracks that send to it are heard already.
+#[test]
+fn a_preset_of_an_effect_sets_every_knob_in_one_step() {
+    for (effect, name, turned, curved) in [
+        (Effect::Delay, "Vocal Throw", [(22, 1.), (5, 30.)], 21),
+        (Effect::Reverb, "Vocal Hall", [(20, 1.), (2, 9.)], 1),
+    ] {
+        let mut rig = Rig::new("Anna");
+        let voice = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+        let voice = voice.unwrap();
+        let (_, room) = rig.edit(|e| e.add_send_to_new_bus(voice, "Room")).unwrap();
+        let preset = effect.presets().iter().position(|it| it.name == name);
+        let preset = preset.unwrap();
+        let wanted = effect.preset(preset).unwrap();
+
+        let slot = rig.insert_effect(voice, effect, None).unwrap();
+        rig.turn_knobs(slot, &turned.map(|(id, value)| (id, Some(value))))
+            .unwrap();
+        let curve = Automated::Knob(slot, curved);
+        rig.edit(|e| e.add_points(curve, &[(0, 0.75)])).unwrap();
+        let knobs = |rig: &Rig, slot| rig.project().slot(slot).unwrap().knobs.clone();
+        let before = knobs(&rig, slot);
+        rig.load_preset(slot, preset).unwrap();
+        for (id, value) in &wanted {
+            let usual = effect.parameter(*id).unwrap().default;
+            let is = knobs(&rig, slot).get(id).copied().unwrap_or(usual);
+            assert_eq!(is, *value, "{name}: {id}");
+        }
+        // A curve goes on moving its knob.
+        assert_eq!(rig.project().points(curve).len(), 1);
+        // The same once more is no step of its own.
+        rig.load_preset(slot, preset).unwrap();
+        assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Load Preset");
+        assert_eq!(knobs(&rig, slot), before);
+
+        let slot = rig.insert_effect(room, effect, None).unwrap();
+        rig.load_preset(slot, preset).unwrap();
+        for (id, value) in &wanted {
+            let is = rig.knob(slot, *id).unwrap();
+            match id {
+                10 => assert_eq!(is, 0.),
+                11 => assert_eq!(is, 100.),
+                _ => assert_eq!(is, *value, "{name}: {id}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_delay_preset_keeps_the_direct_sound_of_an_extra_instrument_output() {
+    let mut rig = Rig::new("Anna");
+    rig.plugins
+        .outputs
+        .replace(vec!["Main".into(), "Room".into()]);
+    let (kit, instrument) = rig.add_instrument("Kit");
+    rig.until("output names", |s| {
+        s.project()
+            .slot(instrument)
+            .is_some_and(|s| s.output_names.len() == 2)
+    });
+    let room = rig.edit(|e| e.add_output_bus(kit)).unwrap();
+    let (_, echo) = rig.edit(|e| e.add_send_to_new_bus(kit, "Echo")).unwrap();
+    let preset = Effect::Delay
+        .presets()
+        .iter()
+        .position(|preset| preset.name == "Vocal Slap")
+        .unwrap();
+    for (bus, expected) in [(echo, [0., 100.]), (room, [100., 22.])] {
+        let delay = rig.insert_effect(bus, Effect::Delay, None).unwrap();
+        rig.load_preset(delay, preset).unwrap();
+        assert_eq!([10, 11].map(|id| rig.knob(delay, id).unwrap()), expected);
+    }
+}
+
+/// What the window of a Delay draws: the echoes of its knobs at this tempo, how loud the input is
+/// just now, how far Ducking has turned the echoes down, and whether Freeze holds something.
+#[test]
+fn a_window_sees_what_a_delay_hears_and_does() {
+    let mut rig = Rig::new("Anna");
+    let note = NewNote {
+        start: 0,
+        length: 4 * BAR,
+        key: 57,
+        velocity: 100,
+        hold: Default::default(),
+    };
+    let track = rig.edit(|e| {
+        let track = e.add_track(TrackKind::Instrument, "Organ", None)?;
+        let clip = e.add_midi_clip(track, 0, 4 * BAR, "Note")?;
+        let source = e.project().clip(clip).unwrap().source;
+        e.add_notes(source, &[note])?;
+        Ok(track)
+    });
+    let track = track.unwrap();
+    rig.insert_instrument(track, Instrument::Synth).unwrap();
+    let slot = rig.insert_effect(track, Effect::Delay, None).unwrap();
+    let (feedback, ducking, freeze) = (3, 23, 22);
+    rig.turn_knobs(slot, &[(feedback, Some(50.)), (ducking, Some(9.))])
+        .unwrap();
+    // Freeze goes on in the middle of the note.
+    let of = Automated::Knob(slot, freeze);
+    let points = [(0, 0.), (BAR - 1, 0.), (BAR, 1.)];
+    rig.edit(|e| e.add_points(of, &points)).unwrap();
+    rig.tick();
+
+    let echoes = |rig: &Rig| {
+        let bpm = rig.project().tempo().bpm_at(rig.playhead()).get();
+        moss_effects::delay_echoes(&|id| rig.knob(slot, id).unwrap(), bpm)
+    };
+    let drawn = echoes(&rig);
+    assert_eq!((drawn[0].ms, drawn[1].ms, drawn[2].ms), (250., 250., 500.));
+    assert!((drawn[2].gain_db - drawn[0].gain_db + 6.02).abs() < 0.01);
+    rig.edit(|e| e.set_bpm(Bpm::new(100.).unwrap())).unwrap();
+    assert_eq!(echoes(&rig)[0].ms, 300.);
+
+    rig.play_from(0);
+    rig.play_for(Duration::from_secs(2));
+    let now = rig.effect_meters(slot).unwrap();
+    assert!(now.input.iter().all(|x| *x > 0.01), "{now:?}");
+    assert!((now.reduction - 9.).abs() < 0.1, "{now:?}");
+    assert!(!now.held);
+    rig.play_for(Duration::from_secs(1));
+    assert!(rig.effect_meters(slot).unwrap().held);
+    // Stop ends it, and the switch stands on without holding anything.
+    rig.stop();
+    rig.play_for(Duration::from_millis(500));
+    assert!(!rig.effect_meters(slot).unwrap().held);
+}
+
 #[test]
 fn a_bad_knob_leaves_automation_untouched() {
     let mut rig = Rig::new("Anna");
@@ -574,6 +1078,239 @@ fn a_bad_knob_leaves_automation_untouched() {
         );
         assert!(!rig.is_held(of));
     }
+}
+
+#[test]
+fn a_new_type_of_a_band_brings_its_q() {
+    let mut rig = Rig::new("Anna");
+    let voice = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+    let voice = voice.unwrap();
+    let eq = rig.insert_effect(voice, Effect::Eq, None).unwrap();
+    let band = EqBand::of(3);
+    let usual = EqType::LowCut.usual_q();
+    let [bell, cut] = [EqType::Bell, EqType::LowCut].map(|kind| f64::from(kind as u8));
+    rig.turn_knobs(eq, &[(band.q, Some(8.))]).unwrap();
+    // A narrow bell would ring as a cut.
+    rig.turn_knobs(eq, &[(band.kind, Some(cut))]).unwrap();
+    assert_eq!(rig.knob(eq, band.q), Some(usual));
+    rig.undo(UndoScope::Everything).unwrap();
+    assert_eq!(rig.knob(eq, band.kind), Some(bell));
+    assert_eq!(rig.knob(eq, band.q), Some(8.));
+    // The same type again changes nothing, and who gives a Q gets it.
+    rig.turn_knobs(eq, &[(band.kind, Some(bell))]).unwrap();
+    assert_eq!(rig.knob(eq, band.q), Some(8.));
+    rig.turn_knobs(eq, &[(band.kind, Some(cut)), (band.q, Some(2.))])
+        .unwrap();
+    assert_eq!(rig.knob(eq, band.q), Some(2.));
+    rig.undo(UndoScope::Everything).unwrap();
+
+    // By hand, through some types and back to the first one. A knob in a hand is a little off.
+    let is_q = |rig: &Rig, wanted: f64| (rig.knob(eq, band.q).unwrap() - wanted).abs() < 1e-5;
+    let notch = f64::from(EqType::Notch as u8);
+    rig.turn_by_hand(eq, &[(band.kind, cut)], false).unwrap();
+    assert!(is_q(&rig, usual));
+    rig.turn_by_hand(eq, &[(band.kind, notch)], false).unwrap();
+    assert!(is_q(&rig, EqType::Notch.usual_q()));
+    rig.turn_by_hand(eq, &[(band.kind, bell)], true).unwrap();
+    assert_eq!(rig.knob(eq, band.kind), Some(bell));
+    assert!(is_q(&rig, 8.));
+}
+
+#[test]
+fn a_type_curve_in_read_leaves_q_alone() {
+    let mut rig = Rig::new("Anna");
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+        .unwrap();
+    let eq = rig.insert_effect(track, Effect::Eq, None).unwrap();
+    let band = EqBand::of(3);
+    let [notch, cut] = [EqType::Notch, EqType::HighCut].map(|kind| f64::from(kind as u8));
+    rig.turn_knobs(eq, &[(band.kind, Some(notch)), (band.q, Some(10.))])
+        .unwrap();
+    let of = Automated::Knob(eq, band.kind);
+    let unit = Effect::Eq.parameter(band.kind).unwrap().to_unit(notch);
+    rig.edit(|e| e.add_points(of, &[(0, unit)])).unwrap();
+    rig.set_automation_mode(&[track], AutomationMode::Read);
+    let steps = rig.history().len();
+    for finished in [false, true, true] {
+        rig.turn_by_hand(eq, &[(band.kind, cut)], finished).unwrap();
+        assert_eq!(rig.knob(eq, band.q), Some(10.));
+        assert!(!rig.is_held(Automated::Knob(eq, band.q)));
+        assert_eq!(rig.history().len(), steps);
+    }
+    assert_eq!(rig.knob(eq, band.kind), Some(notch));
+}
+
+#[test]
+fn a_new_band_takes_one_that_nobody_hears() {
+    let mut rig = Rig::new("Anna");
+    let voice = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+    let voice = voice.unwrap();
+    let eq = rig.insert_effect(voice, Effect::Eq, None).unwrap();
+    let take = |rig: &mut Rig, kind: EqType, channels: EqChannels| {
+        rig.edit(|e| take_band(e, eq, kind, channels, |band| vec![(band.gain, 3.)]))
+            .ok()
+    };
+    // Each has the place that it had up to 0.2.13, also for somebody who has that version.
+    assert_eq!(take(&mut rig, EqType::HighCut, EqChannels::Stereo), Some(8));
+    assert_eq!(
+        take(&mut rig, EqType::LowShelf, EqChannels::Stereo),
+        Some(2)
+    );
+    // A curve would move it as soon as it plays.
+    let of = Automated::Knob(eq, EqBand::of(3).frequency);
+    rig.edit(|e| e.add_points(of, &[(0, 0.5)])).unwrap();
+    assert_eq!(take(&mut rig, EqType::Bell, EqChannels::Stereo), Some(4));
+    // That version would cut both channels with the first band.
+    assert_eq!(take(&mut rig, EqType::LowCut, EqChannels::Side), Some(5));
+    assert_eq!(take(&mut rig, EqType::HighShelf, EqChannels::Left), Some(7));
+    assert_eq!(take(&mut rig, EqType::Notch, EqChannels::Stereo), Some(6));
+    // The last one is only a cut of both.
+    assert_eq!(take(&mut rig, EqType::LowCut, EqChannels::Mid), None);
+    let error = rig
+        .edit(|e| take_band(e, eq, EqType::LowCut, EqChannels::Mid, |_| vec![]))
+        .unwrap_err();
+    assert!(error.to_string().contains("bands 3 to 6"), "{error}");
+    assert_eq!(take(&mut rig, EqType::LowCut, EqChannels::Stereo), Some(1));
+    let before = rig.project().slot(eq).unwrap().knobs.clone();
+    assert_eq!(take(&mut rig, EqType::Bell, EqChannels::Stereo), None);
+    assert_eq!(rig.project().slot(eq).unwrap().knobs, before);
+    // One that is off is free again, and keeps nothing of what it was.
+    let shelf = EqBand::of(7);
+    rig.turn_knobs(eq, &[(shelf.on, Some(0.)), (shelf.range, Some(6.))])
+        .unwrap();
+    assert_eq!(take(&mut rig, EqType::Bell, EqChannels::Stereo), Some(7));
+    let numbers = [shelf.on, shelf.kind, shelf.channels, shelf.range, shelf.q];
+    let numbers = numbers.map(|id| rig.knob(eq, id).unwrap());
+    assert_eq!(numbers, [1., 0., 0., 0., 1.]);
+}
+
+/// Up to 0.2.13, a band plays its first role whatever its type is. A bell on a shelf does little
+/// there, but one on a cut takes most of the song away.
+#[test]
+fn many_bells_take_the_two_cuts_last() {
+    let mut rig = Rig::new("Anna");
+    let voice = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+    let voice = voice.unwrap();
+    let eq = rig.insert_effect(voice, Effect::Eq, None).unwrap();
+    let bands = [(); 8].map(|()| {
+        rig.edit(|e| {
+            take_band(e, eq, EqType::Bell, EqChannels::Stereo, |band| {
+                vec![(band.gain, 3.)]
+            })
+        })
+        .unwrap()
+    });
+    assert_eq!(bands, [3, 4, 5, 6, 2, 7, 1, 8]);
+}
+
+/// Somebody switches a band off to compare, and wants its numbers back.
+#[test]
+fn a_new_band_takes_one_that_somebody_has_set_last() {
+    let mut rig = Rig::new("Anna");
+    let voice = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+    let voice = voice.unwrap();
+    let eq = rig.insert_effect(voice, Effect::Eq, None).unwrap();
+    let (off, flat) = (EqBand::of(3), EqBand::of(4));
+    let numbers = [
+        (off.on, 0.),
+        (off.gain, -6.),
+        (off.q, 3.),
+        (flat.frequency, 500.),
+    ];
+    rig.turn_knobs(eq, &numbers.map(|(id, value)| (id, Some(value))))
+        .unwrap();
+    // One that is off, but as at first, is as good as any other.
+    rig.turn_knobs(eq, &[(EqBand::of(5).on, Some(0.))]).unwrap();
+    let bands = [(); 8].map(|()| {
+        rig.edit(|e| {
+            take_band(e, eq, EqType::Bell, EqChannels::Stereo, |band| {
+                vec![(band.gain, 3.)]
+            })
+        })
+        .unwrap()
+    });
+    assert_eq!(bands, [5, 6, 2, 7, 1, 8, 4, 3]);
+}
+
+#[test]
+fn a_preset_of_an_eq_is_one_step_and_leaves_its_side_chain_and_its_curves() {
+    let mut rig = Rig::new("Anna");
+    let track =
+        |e: &mut moss_project_model::Editor, name| e.add_track(TrackKind::Audio, name, None);
+    let bass = rig.edit(|e| track(e, "Bass")).unwrap();
+    let kick = rig.edit(|e| track(e, "Kick")).unwrap();
+    let eq = rig.insert_effect(bass, Effect::Eq, None).unwrap();
+    rig.edit(|e| e.set_side_chain(&[eq], Some(kick))).unwrap();
+    let volume = Automated::Knob(eq, 0);
+    rig.edit(|e| e.add_points(volume, &[(0, 0.75)])).unwrap();
+    rig.turn_knobs(eq, &[(EqBand::of(5).gain, Some(9.))])
+        .unwrap();
+    let before = rig.project().slot(eq).unwrap().clone();
+
+    let presets = Effect::Eq.presets();
+    let index = presets.iter().position(|p| p.name == "Room for the Kick");
+    rig.load_preset(eq, index.unwrap()).unwrap();
+    let after = rig.project().slot(eq).unwrap().clone();
+    let all = Effect::Eq.preset(index.unwrap()).unwrap();
+    let stands = |id| Session::knob_in(rig.project(), eq, id, None).unwrap();
+    for (id, value) in all {
+        assert_eq!(stands(id), value, "{id}");
+    }
+    assert_eq!(stands(EqBand::of(5).gain), 0.);
+    assert_eq!(stands(EqBand::of(3).range), -8.);
+    assert_eq!(after.side_chain, Some(kick));
+    assert_eq!(rig.project().points(volume).len(), 1);
+
+    assert_eq!(rig.undo(UndoScope::Everything).unwrap(), "Load Preset");
+    assert_eq!(rig.project().slot(eq), Some(&before));
+    assert!(rig.load_preset(eq, presets.len()).is_err());
+}
+
+/// What the window of an EQ draws: the curve that the sound goes through just now, and the sound
+/// before and after it.
+#[test]
+fn a_window_sees_what_an_eq_hears_and_does() {
+    let mut rig = Rig::new("Anna");
+    let tone = |i: usize| 0.5 * (std::f32::consts::TAU * (i / 2) as f32 / 48.).sin();
+    let samples: Vec<f32> = (0..2 * 4 * 96_000).map(tone).collect();
+    let voice = track_with(&mut rig, "Voice", &samples);
+    let eq = rig.insert_effect(voice, Effect::Eq, None).unwrap();
+    let band = EqBand::of(4);
+    let numbers = [(band.frequency, 1000.), (band.gain, 3.), (band.range, -9.)];
+    rig.turn_knobs(eq, &numbers.map(|(id, value)| (id, Some(value))))
+        .unwrap();
+    rig.tick();
+    assert_eq!(rig.loudest_in_band(eq, 4), None, "nothing plays yet");
+
+    rig.play();
+    let (mut before, mut after) = ([0.; 2048], [0.; 2048]);
+    let mut frames = (0, 0);
+    for _ in 0..20 {
+        rig.play_for(Duration::from_millis(50));
+        frames = (
+            rig.effect_input(eq, &mut before),
+            rig.effect_output(eq, &mut after),
+        );
+    }
+    assert_eq!(frames, (2048, 2048));
+    assert!((peak(&before) - 0.5).abs() < 0.01, "{}", peak(&before));
+    let bands = rig.eq_bands(eq).unwrap();
+    let moved = bands.map(|(_, moved)| f64::from(moved));
+    assert!((-9.0..-6.).contains(&moved[3]), "{moved:?}");
+    assert!((0..8).all(|i| i == 3 || moved[i] == 0.), "{moved:?}");
+    let curve = EqCurve::new(|id| rig.knob(eq, id).unwrap(), 48_000.).moved(moved);
+    let drawn = curve.sum(EqChannels::Stereo, 1000.);
+    let heard = 20. * f64::from(peak(&after) / peak(&before)).log10();
+    assert!((drawn - heard).abs() < 0.1, "{drawn} dB, not {heard}");
+    let loudest = rig.loudest_in_band(eq, 4).unwrap();
+    assert!((loudest + 6.).abs() < 1., "{loudest} dBFS");
+
+    // Only the low band is heard, and not for longer than the window asks.
+    rig.listen_to_band(eq, Some(2));
+    let alone = peak(&rig.play_for(Duration::from_millis(500))[24_000..]);
+    let all = peak(&rig.play_for(Duration::from_secs(1))[72_000..]);
+    assert!(alone < 0.1 * all, "{alone} of {all}");
 }
 
 #[test]
@@ -1025,4 +1762,43 @@ fn one_undo_restores_both_knobs_after_a_drag_or_reset() {
             }
         }
     }
+}
+
+/// The other track has no device, so it shows whether the latency is known from the first
+/// frame on: a bounce cuts it off at its end, and what came before would stay late.
+#[test]
+fn a_bounce_with_lookahead_begins_at_the_same_frame() {
+    let mut rig = Rig::new("Anna");
+    let voice = steady(&mut rig, "Voice");
+    let plain = steady(&mut rig, "Plain");
+    rig.edit(|e| e.set_volume(voice, MIN_VOLUME_DB)).unwrap();
+    let bounce = |rig: &mut Rig| {
+        let path = rig.folder().join("Mix.wav");
+        let _ = std::fs::remove_file(&path);
+        rig.bounce(&path, BounceRange::Ticks(0, BAR), Format::Float32)
+            .unwrap();
+        rig.until("the bounce", |s| s.jobs().is_empty());
+        samples(&path)
+    };
+    let dry = bounce(&mut rig);
+    assert!(peak(&dry) > 0.9 * LEVEL);
+    for effect in [Effect::Compressor, Effect::Gate, Effect::Limiter] {
+        let slot = rig.insert_effect(voice, effect, None).unwrap();
+        let last = effect.parameter(26).unwrap().clamp(f64::MAX);
+        rig.turn_knobs(slot, &[(26, Some(last))]).unwrap();
+        for times in 0..2 {
+            let wet = bounce(&mut rig);
+            assert_eq!(wet.len(), dry.len());
+            assert!(difference(&wet, &dry) < 1e-4, "{effect:?} {times}");
+            rig.bypass_plugin(slot, true).unwrap();
+            assert!(difference(&bounce(&mut rig), &dry) < 1e-4);
+            rig.bypass_plugin(slot, false).unwrap();
+        }
+        rig.remove_plugin(slot).unwrap();
+    }
+    // In front of the other track, it is as late as everything else.
+    let slot = rig.insert_effect(plain, Effect::Compressor, None).unwrap();
+    rig.turn_knobs(slot, &[(26, Some(2.)), (0, Some(0.))])
+        .unwrap();
+    assert!(difference(&bounce(&mut rig), &dry) < 1e-4);
 }

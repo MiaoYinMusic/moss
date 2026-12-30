@@ -70,13 +70,8 @@ impl Effects {
             let sound = &self.sound[..frames];
             self.panels.update(cx, |panels, cx| {
                 panels.set_values(slot.raw(), &values, cx);
-                if session.instrument(slot) == Some(moss_project_session::Instrument::Sampler) {
-                    panels.sampler_tempo(
-                        slot.raw(),
-                        session.project().tempo().bpm_at(session.playhead()).get(),
-                        cx,
-                    );
-                }
+                let tempo = session.project().tempo().bpm_at(session.playhead());
+                panels.set_tempo(slot.raw(), tempo.get(), cx);
                 panels.set_meters(slot.raw(), meters, cx);
                 if frames == FRAMES {
                     panels.set_sound(slot.raw(), sound, SAMPLE_RATE, cx);
@@ -243,6 +238,7 @@ fn panel(session: &Session, slot: SlotId) -> Option<PanelData> {
             tempo: (tempos.get(&zone.file)).map_or((here, false), |&bpm| (bpm, true)),
             id,
             zone,
+            has_old_loop: (session.project().sound(id)).is_some_and(|it| it.release.is_none()),
             name: session
                 .editor()
                 .zone_name(id)
@@ -301,10 +297,6 @@ fn values(session: &Session, slot: SlotId) -> BTreeMap<u16, f64> {
     let values = parameters.iter();
     let values = values.filter_map(|it| Some((it.id, session.knob(slot, it.id)?)));
     let mut values: BTreeMap<_, _> = values.collect();
-    if let Some(s) = session.project().slot(slot)
-        && s.device.midi_effect() == Some(moss_project_model::MidiEffect::Chord)
-    {
-        values.extend(s.knobs.range(3100..).map(|(&k, &v)| (k, v)));
-    }
+    values.extend(session.midi_fields(slot));
     values
 }

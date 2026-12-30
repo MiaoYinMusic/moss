@@ -4,11 +4,17 @@ use super::*;
 use moss_audio_engine::{AudioThreadGuard, CheckedAllocator, allocation_violations};
 use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 
+mod dynamics;
+mod eq;
+mod gain;
+pub mod music;
+mod old_eq;
+
 #[global_allocator]
 static ALLOCATOR: CheckedAllocator = CheckedAllocator;
 
-const RATE: f64 = 48000.;
-const TRANSPORT: Transport = Transport {
+pub const RATE: f64 = 48000.;
+pub const TRANSPORT: Transport = Transport {
     playing: true,
     bpm: 120.,
     position_beats: 0.,
@@ -19,11 +25,31 @@ const TRANSPORT: Transport = Transport {
     continuous_samples: 0,
     loop_beats: None,
 };
+/// The song plays and has come to this frame.
+fn at(frame: usize) -> Transport {
+    Transport {
+        position_samples: frame as i64,
+        ..TRANSPORT
+    }
+}
 
+fn settings(glide: usize) -> Settings {
+    Settings {
+        rate: RATE,
+        bpm: 120.,
+        playing: true,
+        glide,
+        is_other: false,
+    }
+}
+
+/// The song begins at the place of `t` and plays on.
 fn process(p: &mut dyn AudioProcessor, t: &Transport, l: &mut [f32], r: &mut [f32]) {
     let deadline = Instant::now();
+    let mut t = *t;
     for (left, right) in l.chunks_mut(512).zip(r.chunks_mut(512)) {
-        p.process(t, &[], deadline, left, right);
+        p.process(&t, &[], deadline, left, right);
+        t.position_samples += left.len() as i64;
     }
 }
 fn render(p: &mut dyn AudioProcessor, x: &[f32]) -> (Vec<f32>, Vec<f32>) {
@@ -37,7 +63,10 @@ fn impulse(n: usize) -> Vec<f32> {
     x[0] = 1.;
     x
 }
-fn noise(n: usize) -> Vec<f32> {
+/// Of a Delay, and as they came in.
+const ONLY_ECHOES: [(u16, f64); 4] = [(6, 20.), (7, 20000.), (10, 0.), (11, 100.)];
+
+pub fn noise(n: usize) -> Vec<f32> {
     let mut seed = 1234_u32;
     (0..n)
         .map(|_| {
@@ -46,11 +75,170 @@ fn noise(n: usize) -> Vec<f32> {
         })
         .collect()
 }
-fn event(offset: u32, id: u32, value: f32) -> NoteEvent {
+pub fn event(offset: u32, id: u32, value: f32) -> NoteEvent {
     NoteEvent {
         offset,
         key: 0,
         kind: NoteKind::Parameter { id, value },
+    }
+}
+
+/// A side chain that is silent, or that nobody listens to, does not keep an effect awake.
+#[test]
+fn an_effect_sleeps_beside_a_side_chain() {
+    struct Ticks(Arc<AtomicU64>, bool);
+    impl Dsp for Ticks {
+        fn configure(&mut self, _: &[f64], _: Settings) {}
+        fn tick(&mut self, x: Frame) -> Frame {
+            self.0.fetch_add(1, Relaxed);
+            x
+        }
+        fn reset(&mut self) {}
+        fn hears_key(&self) -> bool {
+            self.1
+        }
+    }
+    for (is_heard, key, sleeps) in [(true, 0., true), (true, 0.5, false), (false, 0.5, true)] {
+        let ticks = Arc::<AtomicU64>::default();
+        let shared = create(Effect::Eq, RATE, &[]).1.0;
+        let mut device = processor(&shared, RATE, Ticks(ticks.clone(), is_heard));
+        let mut play = |blocks: usize| {
+            ticks.store(0, Relaxed);
+            for _ in 0..blocks {
+                device.side_chain(&[key; 512], &[key; 512]);
+                process(&mut *device, &TRANSPORT, &mut [0.; 512], &mut [0.; 512]);
+            }
+            ticks.load(Relaxed)
+        };
+        play(20);
+        assert_eq!(play(10) == 0, sleeps, "heard {is_heard}, key {key}");
+    }
+}
+
+/// An effect that counts its frames, and that stays awake if it may not rest.
+struct Watched<D> {
+    dsp: D,
+    may_rest: bool,
+    frames: Arc<AtomicU64>,
+}
+
+impl<D: Dsp> Dsp for Watched<D> {
+    fn begin(&mut self, song: Option<i64>) {
+        self.dsp.begin(song);
+    }
+    fn wake(&mut self, song: Option<i64>) {
+        self.dsp.wake(song);
+    }
+    fn starts_playing(&mut self) {
+        self.dsp.starts_playing();
+    }
+    fn show(&mut self, frames: usize) {
+        self.dsp.show(frames);
+    }
+    fn configure(&mut self, v: &[f64], s: Settings) {
+        self.dsp.configure(v, s);
+    }
+    fn tick(&mut self, x: Frame) -> Frame {
+        self.frames.fetch_add(1, Relaxed);
+        self.dsp.tick(x)
+    }
+    fn keyed(&mut self, x: Frame, key: Frame) -> Frame {
+        self.frames.fetch_add(1, Relaxed);
+        self.dsp.keyed(x, key)
+    }
+    fn hears_key(&self) -> bool {
+        self.dsp.hears_key()
+    }
+    fn reset(&mut self) {
+        self.dsp.reset();
+    }
+    fn at_rest(&self) -> bool {
+        self.may_rest && self.dsp.at_rest()
+    }
+    fn seen(&mut self) -> Seen {
+        self.dsp.seen()
+    }
+}
+
+/// The track and its side chain pause together and come back. Nobody can hear whether the effect
+/// has slept. The maxima of a Compressor fall every 16 frames of those that it has heard, so it
+/// can let go a few frames earlier or later.
+#[test]
+fn an_effect_that_has_slept_beside_its_side_chain_sounds_the_same() {
+    const SECOND: usize = RATE as usize;
+    let sound = noise(SECOND / 2);
+    let play = |effect: Effect, knobs: &[(u16, f64)], may_rest: bool| {
+        let shared = create(effect, RATE, knobs).1.0;
+        let frames = Arc::<AtomicU64>::default();
+        macro_rules! watched {
+            ($dsp:expr) => {
+                processor(
+                    &shared,
+                    RATE,
+                    Watched {
+                        dsp: $dsp,
+                        may_rest,
+                        frames: frames.clone(),
+                    },
+                )
+            };
+        }
+        let mut device = match effect {
+            Effect::Compressor => watched!(crate::dynamics::Compressor::new(RATE, Arc::default())),
+            Effect::Gate => watched!(crate::dynamics::Gate::new(RATE)),
+            _ => watched!(crate::eq::Eq::new(RATE, shared.eq.clone())),
+        };
+        let mut heard = vec![];
+        // Not a whole number of blocks, so the key comes back within one.
+        for start in (0..11 * SECOND + 512).step_by(512) {
+            let place = |i: usize| (start + i) % (10 * SECOND + 100);
+            let block = |loud: f32| -> [f32; 512] {
+                std::array::from_fn(|i| loud * sound.get(place(i)).copied().unwrap_or(0.))
+            };
+            let (mut l, mut r, key) = (block(0.5), block(0.3), block(0.8));
+            device.side_chain(&key, &key);
+            process(&mut *device, &at(start), &mut l, &mut r);
+            heard.extend(l.into_iter().chain(r));
+        }
+        (heard, frames.load(Relaxed))
+    };
+    for (effect, most) in [
+        (Effect::Compressor, 2e-5),
+        (Effect::Gate, 0.),
+        (Effect::Eq, 0.),
+    ] {
+        let mut has_slept = false;
+        for (index, preset) in effect.presets().iter().enumerate() {
+            let knobs = effect.preset(index).unwrap();
+            let (awake, all) = play(effect, &knobs, false);
+            let (rested, some) = play(effect, &knobs, true);
+            let off = awake.iter().zip(&rested).map(|(a, b)| (a - b).abs());
+            let off = off.fold(0., f32::max);
+            assert!(off <= most, "{effect:?}, {}: {off:e}", preset.name);
+            has_slept |= some < all;
+        }
+        assert!(has_slept, "{effect:?}");
+    }
+}
+
+#[test]
+fn a_preset_names_only_numbers_that_its_effect_has() {
+    for &effect in Effect::ALL {
+        for (index, preset) in effect.presets().iter().enumerate() {
+            let all = effect.preset(index).unwrap();
+            assert_eq!(all.len(), effect.parameters().len());
+            for (i, (id, value)) in preset.knobs.iter().enumerate() {
+                let name = preset.name;
+                let knob = effect.parameter(*id);
+                let knob = knob.unwrap_or_else(|| panic!("{name}: {id}"));
+                assert_eq!(knob.clamp(*value), *value, "{name}: {id}");
+                assert!(all.contains(&(*id, *value)), "{name}: {id}");
+                let is_twice = preset.knobs[..i].iter().any(|(other, _)| other == id);
+                assert!(!is_twice, "{name}: {id}");
+            }
+            assert!(!preset.good_for.is_empty());
+        }
+        assert_eq!(effect.preset(effect.presets().len()), None);
     }
 }
 
@@ -89,7 +277,7 @@ fn catalog_and_knob_laws() {
             for k in 0..=256 {
                 let pos = k as f64 / 256.;
                 let x = p.from_unit(pos);
-                assert!(x >= prev);
+                assert!(x >= prev || !p.positions.is_empty());
                 prev = x;
                 let u = p.to_unit(x);
                 assert!((0.0..=1.).contains(&u));
@@ -97,6 +285,9 @@ fn catalog_and_knob_laws() {
                     assert!((u - pos).abs() < 1e-10);
                 }
                 let shown = p.text(x);
+                if !p.knows(x) {
+                    continue;
+                }
                 let back = p.parse(&shown).unwrap();
                 let tol = if matches!(
                     p.kind,
@@ -236,6 +427,7 @@ fn eq_impulse_matches_analogue_and_panel() {
                     &[(id, 1.), (id + 1, center), (id + 2, gain), (id + 3, q)],
                 );
                 let ir = render(&mut *p, &impulse(4096)).0;
+                let curve = EqCurve::new(|i| c.get(i), rate);
                 for hz in [
                     center * 0.25,
                     center * 0.8,
@@ -245,7 +437,7 @@ fn eq_impulse_matches_analogue_and_panel() {
                     rate * 0.49,
                 ] {
                     let want = analogue(band, hz / center, q, gain);
-                    let panel = eq_response(&|i| c.get(i), rate, hz);
+                    let panel = curve.sum(EqChannels::Stereo, hz);
                     let actual = response(&ir, hz, rate);
                     assert!(
                         (actual - panel).abs() < 0.003,
@@ -281,31 +473,6 @@ fn cuts_follow_butterworth_slopes() {
 }
 
 #[test]
-fn compressor_static_curve_and_time_constants() {
-    for level in [-24., -20., -18., -15., -9., 0.] {
-        let (mut p, c) = create(Effect::Compressor, RATE, &[]);
-        let x = db(level) as f32;
-        let y = render(&mut *p, &[x; 9600]).0[9599];
-        let actual = 20. * f64::from(y).log10();
-        let panel = compressor_curve(&|i| c.get(i), level);
-        assert!((actual - panel).abs() < 0.001);
-        if level >= -15. {
-            assert!((actual - (-18. + (level + 18.) * 0.25)).abs() < 0.001);
-        }
-        if level <= -21. {
-            assert!((actual - level).abs() < 0.001);
-        }
-        assert!((f64::from(c.meters().reduction) - (level - actual)).abs() < 0.001);
-    }
-    let (mut p, _) = create(Effect::Compressor, RATE, &[(2, 0.), (4, 50.)]);
-    let step = render(&mut *p, &[1.; 9600]).0;
-    let release = render(&mut *p, &[0.01; 2400]).0;
-    let e = (-1_f64).exp();
-    assert!((20. * f64::from(step[479]).log10() + 13.5 * (1. - e)).abs() < 0.001);
-    assert!((20. * f64::from(release[2399]).log10() + 40. + 13.5 * e).abs() < 0.001);
-}
-
-#[test]
 fn delay_times_and_tempo_changes() {
     for (sync, note, ms, location) in [
         (1., 9., 1., 8000),
@@ -317,14 +484,18 @@ fn delay_times_and_tempo_changes() {
         let (mut p, _) = create(
             Effect::Delay,
             RATE,
-            &[(0, sync), (1, note), (2, ms), (3, 0.), (10, 0.), (11, 100.)],
+            &[&[(0, sync), (1, note), (2, ms), (3, 0.)][..], &ONLY_ECHOES].concat(),
         );
         let mut x = impulse(location + 512);
         let (l, r) = render(&mut *p, &x);
         x.rotate_right(location);
         assert!(l == x && r == x, "expected a single echo at {location}");
     }
-    let (mut p, _) = create(Effect::Delay, RATE, &[(3, 0.), (10, 0.), (11, 100.)]);
+    let (mut p, _) = create(
+        Effect::Delay,
+        RATE,
+        &[&[(3, 0.)][..], &ONLY_ECHOES].concat(),
+    );
     render(&mut *p, &[0.; 80]);
     let (mut l, mut r) = (impulse(25000), impulse(25000));
     process(
@@ -341,14 +512,36 @@ fn delay_times_and_tempo_changes() {
 }
 
 #[test]
+fn stopping_the_song_does_not_move_a_synced_delays_modulation() {
+    let echo = |middle: &Transport| {
+        let (mut p, _) = create(
+            Effect::Delay,
+            RATE,
+            &[(0, 1.), (1, 0.), (3, 0.), (8, 100.), (10, 0.), (11, 100.)],
+        );
+        let (mut l, mut r) = ([0.; 4096], [0.; 4096]);
+        process(&mut *p, &TRANSPORT, &mut l, &mut r);
+        process(&mut *p, middle, &mut l, &mut r);
+        render(&mut *p, &impulse(2048))
+    };
+    let stopped = Transport {
+        playing: false,
+        ..TRANSPORT
+    };
+    let playing = echo(&TRANSPORT);
+    assert!(playing.0.iter().any(|&x| x != 0.));
+    assert!(echo(&stopped) == playing);
+}
+
+#[test]
 fn ping_pong_and_runaway_feedback() {
-    let (mut p, _) = create(
+    let (mut p, controls) = create(
         Effect::Delay,
         RATE,
         &[
             (0, 0.),
             (2, 10.),
-            (3, 110.),
+            (3, 100.),
             (4, 1.),
             (6, 20.),
             (7, 20000.),
@@ -356,93 +549,41 @@ fn ping_pong_and_runaway_feedback() {
             (11, 100.),
         ],
     );
-    let (l, r) = render(&mut *p, &impulse(1500));
-    assert_eq!([l[480], r[480]], [1., 0.]);
-    assert!(r[960] > 0.7 && l[960] == 0.);
-    assert!(l[1440] > 0.6);
-    let mut peak = 0_f32;
+    let quiet: Vec<_> = impulse(1500).iter().map(|x| 0.25 * x).collect();
+    let (l, r) = render(&mut *p, &quiet);
+    // With so much feedback, each round turns the phases of the highest tones a little.
+    let near = |sound: &[f32], at: usize| {
+        let near = sound[at - 4..at + 5].iter();
+        near.fold(0_f32, |most, x| most.max(x.abs()))
+    };
+    for (at, [here, there], least) in [
+        (480, [&l, &r], 0.14),
+        (960, [&r, &l], 0.11),
+        (1440, [&l, &r], 0.1),
+    ] {
+        let (peak, other) = (near(here, at), near(there, at));
+        assert!(peak > least && other < 0.001, "{at}: {peak} {other}");
+    }
+    controls.set(3, 110.);
+    let [mut most, mut last] = [0_f32; 2];
     for block in 0..5625 {
         let mut x = [0.; 512];
         let mut y = [0.; 512];
         process(&mut *p, &TRANSPORT, &mut x, &mut y);
         for sample in x.into_iter().chain(y) {
-            assert!(sample.abs() < 1.601);
+            most = most.max(sample.abs());
             if block >= 5500 {
-                peak = peak.max(sample.abs());
+                last = last.max(sample.abs());
             }
         }
     }
+    println!("runaway: at most {most:.2}, and {last:.2} after a minute");
+    // Without cuts, every tone up to the highest runs away here at once. That is the worst case.
+    assert!(most < 1.7);
     assert!(
-        peak > 0.3,
-        "test must keep the feedback oscillating, got {peak}"
+        last > 0.3,
+        "test must keep the feedback oscillating, got {last}"
     );
-}
-
-// A narrow measurement band around 800 Hz, followed by backwards energy
-// integration. Fit the slope between -5 and -35 dB to exclude the onset.
-fn tail(l: &[f32], r: &[f32], rate: f64) -> (f64, f64) {
-    let mut energy = Vec::new();
-    let (mut ll, mut rr, mut lr) = (0., 0., 0.);
-    let angle = TAU * 800. / rate;
-    let radius = (-PI * 160. / rate).exp();
-    let mut previous = [0.; 2];
-    let mut older = [0.; 2];
-    for (i, (&a, &b)) in l.iter().zip(r).enumerate() {
-        let frame = [f64::from(a), f64::from(b)];
-        if i >= (rate * 0.12) as usize {
-            ll += frame[0] * frame[0];
-            rr += frame[1] * frame[1];
-            lr += frame[0] * frame[1];
-        }
-        let mut sum = 0.;
-        for j in 0..2 {
-            let y = frame[j] + 2. * radius * angle.cos() * previous[j] - radius * radius * older[j];
-            sum += (y - older[j]).powi(2);
-            older[j] = previous[j];
-            previous[j] = y;
-        }
-        energy.push(sum);
-    }
-    let mut total = 0.;
-    for e in energy.iter_mut().rev() {
-        total += *e;
-        *e = total;
-    }
-    let at = |level: f64| energy.partition_point(|e| *e > total * db(2. * level)) as f64 / rate;
-    (2. * (at(-35.) - at(-5.)), lr / (ll * rr).sqrt())
-}
-
-#[test]
-fn reverb_decay_and_stereo_field() {
-    for (kind, decay, size, rate) in [
-        (1., 0.2, 100., RATE),
-        (2., 0.2, 100., RATE),
-        (0., 0.6, 100., 44100.),
-        (1., 2.4, 100., RATE),
-        (2., 1.8, 100., 96000.),
-        (1., 6., 50., RATE),
-        (1., 20., 100., RATE),
-    ] {
-        let (mut p, _) = create(
-            Effect::Reverb,
-            rate,
-            &[(0, kind), (1, size), (2, decay), (10, 0.), (11, 100.)],
-        );
-        let (l, r) = render(&mut *p, &impulse(((decay + 0.4) * rate) as usize));
-        let (rt, corr) = tail(&l, &r, rate);
-        eprintln!("type {kind} {decay}s measured {rt:.3}s correlation {corr:.3}");
-        assert!((rt / decay - 1.).abs() < 0.15);
-        assert!(corr.abs() < 0.2);
-        let energy = |time: f64| {
-            let i = (time * rate) as usize;
-            l[i..i + (0.1 * rate) as usize]
-                .iter()
-                .map(|v| v * v)
-                .sum::<f32>()
-        };
-        assert!(energy(0.1) > energy(0.1 + decay * 0.5) * 100.);
-        assert!(energy(0.1 + decay) < energy(0.1) * 0.00001);
-    }
 }
 
 // Independent 8x reconstruction with an 80-tap Hann-windowed sinc.
@@ -568,16 +709,147 @@ fn event_stream_is_independent_of_block_size() {
                     n += 1;
                     offset += 157;
                 }
-                p.process(&TRANSPORT, &notes, Instant::now(), left, right);
+                p.process(&at(i * block), &notes, Instant::now(), left, right);
             }
             (l, r)
         };
         let reference = run(512);
-        for size in [1, 31, 213, 511] {
+        for size in [1, 31, 64, 213, 511] {
             let actual = run(size);
             assert!(reference == actual, "{effect:?} block {size}");
         }
     }
+}
+
+/// A file with float samples can hold anything. What is no sound any more must not stay in an
+/// echo, or in a filter, for good.
+#[test]
+fn one_sample_beyond_all_measure_is_forgotten() {
+    for &effect in Effect::ALL {
+        let mut knobs = preset(effect).to_vec();
+        if effect == Effect::Delay {
+            knobs.push((13, 24.));
+        }
+        for bad in [1e7, 1e20, 1e38] {
+            let (mut p, _) = create(effect, RATE, &knobs);
+            let mut sound = vec![0.1; 48_000];
+            render(&mut *p, &sound);
+            sound[100] = bad;
+            assert!(render(&mut *p, &sound).0.iter().all(|x| x.is_finite()));
+            sound[100] = 0.1;
+            let (mut usual, _) = create(effect, RATE, &knobs);
+            let mut last = [vec![], vec![]];
+            for _ in 0..8 {
+                last = [&mut p, &mut usual].map(|p| render(&mut **p, &sound).0);
+            }
+            let [heard, wanted] = last.map(|sound| sound[47_999]);
+            assert!(
+                (heard - wanted).abs() < 0.02,
+                "{effect:?} {bad}: {heard} {wanted}"
+            );
+        }
+    }
+}
+
+/// A device with cells that only says which knob it has seen, and how often it was asked.
+struct Teller<const LISTENS: bool> {
+    level: f32,
+    asked: f32,
+    quiet_cells: usize,
+}
+
+impl<const LISTENS: bool> Dsp for Teller<LISTENS> {
+    const CELL: usize = 64;
+    fn configure(&mut self, v: &[f64], _: Settings) {
+        self.level = v[1] as f32;
+        self.asked += 1.;
+    }
+    fn tick(&mut self, _: Frame) -> Frame {
+        unreachable!()
+    }
+    fn run(&mut self, clock: i64, l: &mut [f32], r: &mut [f32]) {
+        assert!(clock % 64 + l.len() as i64 <= 64);
+        self.quiet_cells = if l[0] == 0. { self.quiet_cells + 1 } else { 0 };
+        l.fill(self.level);
+        r.fill(self.asked);
+    }
+    fn listens_to_tempo(&self, _: &[f64]) -> bool {
+        LISTENS
+    }
+    fn reset(&mut self) {
+        self.quiet_cells = 0;
+    }
+    fn at_rest(&self) -> bool {
+        self.quiet_cells >= 3
+    }
+}
+
+fn teller<const LISTENS: bool>() -> (Box<dyn AudioProcessor>, Controls) {
+    let (_, controls) = create(Effect::Gain, RATE, &[]);
+    let dsp = Teller::<LISTENS> {
+        level: 0.,
+        asked: 0.,
+        quiet_cells: 0,
+    };
+    (processor(&controls.0, RATE, dsp), controls)
+}
+
+#[test]
+fn a_change_counts_from_the_next_cell_wherever_the_callback_cuts() {
+    for size in [1, 31, 64, 100, 213, 512] {
+        let (mut p, controls) = teller::<false>();
+        let (mut l, mut r) = ([1.; 512], [1.; 512]);
+        // Balance goes to the right a frame before a cell, on its first frame, and in it.
+        let changes = [(127, 0.75), (128, 1.), (200, 0.5)];
+        for (i, (l, r)) in l.chunks_mut(size).zip(r.chunks_mut(size)).enumerate() {
+            let here = |at: &u32| at.checked_sub((i * size) as u32);
+            let events: Vec<_> = changes
+                .iter()
+                .filter_map(|(at, value)| Some(event(here(at)?, 1, *value)))
+                .filter(|event| (event.offset as usize) < l.len())
+                .collect();
+            p.process(&TRANSPORT, &events, Instant::now(), l, r);
+        }
+        assert_eq!(
+            [l[0], l[127], l[128], l[255]],
+            [0., 0., 100., 100.],
+            "{size}"
+        );
+        assert_eq!([l[256], l[511]], [0.; 2], "{size}");
+        assert_eq!([r[0], r[128], r[511]], [1., 2., 3.], "{size}");
+        assert_eq!(controls.heard(1), 0.);
+    }
+}
+
+/// A song with a curve of the tempo would keep all of its reverbs awake.
+#[test]
+fn a_ramp_of_the_tempo_wakes_only_who_listens() {
+    fn asked<const LISTENS: bool>() -> f32 {
+        let (mut p, _) = teller::<LISTENS>();
+        let mut last = 0.;
+        for i in 0..10 {
+            let transport = Transport {
+                bpm: 120. + f64::from(i),
+                ..TRANSPORT
+            };
+            let mut r = [0.5; 64];
+            p.process(&transport, &[], Instant::now(), &mut [0.5; 64], &mut r);
+            last = r[63];
+        }
+        last
+    }
+    assert_eq!([asked::<false>(), asked::<true>()], [1., 10.]);
+}
+
+#[test]
+fn a_device_with_cells_sleeps_until_the_first_sound() {
+    let (mut p, controls) = teller::<false>();
+    controls.set(1, 100.);
+    let (mut l, mut r) = ([0.; 512], [0.; 512]);
+    l[300] = 1.;
+    p.process(&TRANSPORT, &[], Instant::now(), &mut l, &mut r);
+    // Three cells of silence are the whole tail. What comes in the middle of a cell is heard.
+    assert_eq!([l[191], l[192], l[255], l[300]], [100., 0., 0., 100.]);
 }
 
 #[test]
@@ -654,8 +926,9 @@ fn upper_bells_are_not_cramped() {
         for center in [10000., 14000., 16000., 18000.] {
             for q in [0.1, 0.5, 1., 2., 4., 10., 100.] {
                 let (_, c) = create(Effect::Eq, RATE, &[(301, center), (302, gain), (303, q)]);
+                let curve = EqCurve::new(|id| c.get(id), RATE);
                 for hz in [center, center * 0.8, center * 1.10, 20000., 22000., 23000.] {
-                    let panel = eq_response(&|id| c.get(id), RATE, hz);
+                    let panel = curve.band(2, hz);
                     let want = analogue(3, hz / center, q, gain);
                     assert!(
                         (panel - want).abs() < 1.,
@@ -699,7 +972,7 @@ fn changing_taps_and_level_controls_are_continuous() {
     let (mut p, c) = create(
         Effect::Delay,
         RATE,
-        &[(0, 0.), (2, 5.), (3, 0.), (10, 0.), (11, 100.)],
+        &[&[(0, 0.), (2, 5.), (3, 0.)][..], &ONLY_ECHOES].concat(),
     );
     let mut prev = 0.;
     for block in 0..120 {
@@ -738,12 +1011,18 @@ fn changing_taps_and_level_controls_are_continuous() {
 #[test]
 fn compressor_link_detector_and_side_chain() {
     // A strong left channel ducks the quiet right only when linked.
+    let tone = |gain: f64| -> Vec<f32> {
+        (0..12000)
+            .map(|i| (gain * (TAU * 1000. * i as f64 / RATE).sin()) as f32)
+            .collect()
+    };
+    let ends = |x: &[f32]| x[11000..].iter().fold(0f32, |a, b| a.max(b.abs()));
     for link in [0., 100.] {
         let (mut p, _) = create(Effect::Compressor, RATE, &[(11, link)]);
-        let (mut l, mut r) = ([1.; 9000], [0.01; 9000]);
+        let (mut l, mut r) = (tone(1.), tone(0.01));
         process(&mut *p, &TRANSPORT, &mut l, &mut r);
-        let expected = if link == 0. { 0.01 } else { 0.01 * l[8999] };
-        assert!((r[8999] - expected).abs() < 1e-6);
+        let expected = if link == 0. { 0.01 } else { 0.01 * ends(&l) };
+        assert!((ends(&r) - expected).abs() < 1e-6);
     }
     // A sparse pulse train has much lower RMS than peak level.
     let pulses: Vec<f32> = (0..24000)
@@ -755,19 +1034,30 @@ fn compressor_link_detector_and_side_chain() {
         c.meters().reduction
     };
     assert!(amount(0.) > amount(1.) + 6.);
-    let (mut p, c) = create(Effect::Compressor, RATE, &[(12, 150.), (4, 10.)]);
-    assert!((render(&mut *p, &[0.8; 12000]).0[11999] - 0.8).abs() < 1e-5);
+    let (mut p, c) = create(Effect::Compressor, RATE, &[(12, 1000.), (4, 10.)]);
+    let low: Vec<f32> = (0..12000)
+        .map(|i| 0.8 * (TAU * 50. * f64::from(i) / RATE).sin() as f32)
+        .collect();
+    assert_eq!(ends(&render(&mut *p, &low).0), 0.8);
     c.set(12, 0.);
-    assert!(render(&mut *p, &[0.8; 12000]).0[11999] < 0.3);
+    assert!(ends(&render(&mut *p, &low).0) < 0.3);
 }
 
 #[test]
 fn delay_offset_and_longest_note() {
-    let (mut p, _) = create(Effect::Delay, RATE, &[(5, 25.), (10, 0.), (11, 100.)]);
+    let (mut p, _) = create(
+        Effect::Delay,
+        RATE,
+        &[&[(5, 25.)][..], &ONLY_ECHOES].concat(),
+    );
     let (l, r) = render(&mut *p, &impulse(13000));
     assert_eq!([l[9000], r[9000], r[12000]], [1., 0., 1.]);
     // A dotted whole note at the project minimum tempo is 18 seconds.
-    let (mut p, _) = create(Effect::Delay, RATE, &[(1, 20.), (10, 0.), (11, 100.)]);
+    let (mut p, _) = create(
+        Effect::Delay,
+        RATE,
+        &[&[(1, 20.)][..], &ONLY_ECHOES].concat(),
+    );
     let (mut l, mut r) = (impulse(864001), vec![0.; 864001]);
     process(
         &mut *p,
@@ -815,8 +1105,8 @@ fn a_silenced_effect_plays_like_a_fresh_one_but_keeps_its_knobs() {
     }
 }
 
-#[test]
-fn a_dotted_whole_note_on_a_wet_bus_survives_the_silence_before_it() {
+/// Two short samples through these effects on a bus.
+fn bounced(effects: Vec<Box<dyn AudioProcessor>>) -> moss_audio_engine::Rendered {
     use moss_audio_engine::{Plan, PlanClip, PlanTrack, render_offline};
     let clip = PlanClip {
         reversed: false,
@@ -843,14 +1133,40 @@ fn a_dotted_whole_note_on_a_wet_bus_survives_the_silence_before_it() {
         ],
         ..Default::default()
     };
+    let effects = effects.into_iter().enumerate();
+    let effects = effects.map(|(i, effect)| (2, i + 1, effect)).collect();
+    render_offline(&plan, effects, 0..100, RATE, |_| true)
+}
+
+#[test]
+fn a_dotted_whole_note_on_a_wet_bus_survives_the_silence_before_it() {
     let (delay, _) = create(
         Effect::Delay,
         RATE,
-        &[(1, 20.), (3, 0.), (10, 0.), (11, 100.)],
+        &[&[(1, 20.), (3, 0.)][..], &ONLY_ECHOES].concat(),
     );
-    let rendered = render_offline(&plan, vec![(2, 1, delay)], 0..100, RATE, |_| true);
+    let rendered = bounced(vec![delay]);
     assert_eq!(rendered.samples.len() / 2, 144001);
     assert_eq!(rendered.samples[288000..], [0.5; 2]);
+}
+
+#[test]
+fn a_bounce_waits_for_what_is_on_its_way_through_a_row_of_reverbs() {
+    // Room, a quarter of Pre-Delay, no Diffusion, only the first reflections, only wet.
+    let knobs = [
+        (0, 0.),
+        (16, 1.),
+        (17, 13.),
+        (8, 0.),
+        (12, 0.),
+        (10, 0.),
+        (11, 100.),
+    ];
+    let row = [(); 5].map(|()| create(Effect::Reverb, RATE, &knobs).0);
+    let rendered = bounced(row.into());
+    // Half a second at 120 BPM in each of them.
+    let after = &rendered.samples[(2 * 5 * 24_000).min(rendered.samples.len())..];
+    assert!(after.iter().any(|x| x.abs() > 0.001), "it ended before");
 }
 
 #[test]
@@ -898,7 +1214,8 @@ fn every_knob_can_cross_its_range_in_one_sample() {
             }
             assert!(peak < 1_000_000., "{rate} {effect:?} peak {peak}");
             for p in effect.parameters() {
-                assert_eq!(controls.heard(p.id), p.from_unit(1.));
+                let wanted = if p.fixed { p.default } else { p.from_unit(1.) };
+                assert_eq!(controls.heard(p.id), wanted);
             }
         }
     }
@@ -909,35 +1226,46 @@ fn side_chain_listens_filters_and_returns_to_the_internal_detector() {
     for effect in [Effect::Gate, Effect::Compressor] {
         for mode in 0..=2 {
             let (mut p, _) = create(effect, RATE, &[(21, mode.into()), (22, 1500.), (23, 1.)]);
+            // Longer than the filter rings.
+            for _ in 0..4 {
+                p.side_chain(&[0.25; 512], &[-0.5; 512]);
+                render(&mut *p, &[0.; 512]);
+            }
+            let gain = if mode == 1 { 0. } else { 1. };
             p.side_chain(&[0.25; 512], &[-0.5; 512]);
             let (l, r) = render(&mut *p, &[0.; 512]);
-            let gain = if mode == 1 { 0. } else { 1. };
             assert!((l[511] - gain * 0.25).abs() < 1e-6);
             assert!((r[511] + gain * 0.5).abs() < 1e-6);
-            if mode == 2 {
-                assert!(l[0] < 0.25);
-            }
-            let (l, _) = render(&mut *p, &[0.5; 512]);
-            assert!((l[511] - gain * 0.5).abs() < 1e-6);
+            let (l, _) = render(&mut *p, &[0.5; 2048]);
+            assert!((l[2047] - gain * 0.5).abs() < 1e-6);
         }
     }
 }
 
 #[test]
 fn side_chain_gate_hold_hysteresis_and_range() {
-    let (mut p, c) = create(
-        Effect::Gate,
-        RATE,
-        &[(0, -20.), (1, 6.), (2, 0.1), (3, 2.), (4, 1.), (5, 40.)],
-    );
-    let mut key = [0.; 512];
-    key[..60].fill(1.);
-    key[60..140].fill(0.075);
-    p.side_chain(&key, &[0.; 512]);
-    let (l, _) = render(&mut *p, &[1.; 512]);
-    assert!(l[235] > 0.999 && l[236] < 0.99);
-    assert!((l[511] - 0.01).abs() < 0.004);
-    assert!(c.meters().reduction > 35.);
+    // A Hold of 2 ms lasts one period of the lowest notes.
+    for (hold, frames) in [(2., 1200), (50., 2400)] {
+        let (mut p, c) = create(
+            Effect::Gate,
+            RATE,
+            &[(0, -20.), (1, 6.), (2, 0.1), (3, hold), (4, 1.), (5, 40.)],
+        );
+        let mut found = vec![];
+        for block in 0..8 {
+            let mut key = [0.; 512];
+            if block == 0 {
+                key[..60].fill(1.);
+                key[60..140].fill(0.075);
+            }
+            p.side_chain(&key, &[0.; 512]);
+            found.extend(render(&mut *p, &[1.; 512]).0);
+        }
+        let end = 139 + frames;
+        assert!(found[end] > 0.999 && found[end + 1] < 1. && found[end + 24] < 0.8);
+        assert!((found[4095] - 0.01).abs() < 0.004);
+        assert!(c.meters().reduction > 35.);
+    }
 }
 
 #[test]
@@ -956,14 +1284,15 @@ fn side_chain_compression_uses_the_key_only_for_gain() {
 fn effect_samples_match_at_every_block_size() {
     use Effect::*;
     let input = noise(32768);
+    let mut wrong = Vec::new();
     for (effect, id, expected) in [
         (Gain, 0, [0xf3a65dbf4e2a63b2u64, 0x32275ebc034ec8fb]),
-        (Eq, 402, [0xec8047900b13d2a4u64, 0x458d871cfd8bc428]),
-        (Compressor, 0, [0x8fcfd3c35b6b4356u64, 0x55ade9d0b9873874]),
-        (Reverb, 11, [0xef5d837d21b28e18u64, 0xc6444355424c9583]),
-        (Delay, 3, [0x48556ccb9fdc8750u64, 0x9285e0bbc56c0d39]),
-        (Limiter, 0, [0x11c646deb5b319aeu64, 0x95f6e71944e724ba]),
-        (Gate, 0, [0x5a0cb63ccbdf3f09u64, 0x2ad80b5bc1aadf22]),
+        (Eq, 402, [0x84e8b748d0175f3fu64, 0x72246fee7ece5293]),
+        (Compressor, 0, [0x2cc2a341af9da1d4u64, 0xd5fc108861576c6c]),
+        (Reverb, 11, [0x1cbd1a91dbf5ca51u64, 0xcd4163d8e1114b68]),
+        (Delay, 3, [0xd9df449c22587595u64, 0xc32259bc27e6439c]),
+        (Limiter, 0, [0x0caaef52cfbcd22du64, 0xcb8b5521107f3b63]),
+        (Gate, 0, [0x49dbad2e9cef7b66u64, 0x28f96dfba67ba343]),
     ] {
         for (rate, reference) in [44100., 48000.].into_iter().zip(expected) {
             for block in [1, 64, 512] {
@@ -987,7 +1316,7 @@ fn effect_samples_match_at_every_block_size() {
                     let note = (start..start + l.len())
                         .contains(&777)
                         .then(|| event((777 - start) as u32, id.into(), 0.79));
-                    p.process(&TRANSPORT, note.as_slice(), now, l, r);
+                    p.process(&at(start), note.as_slice(), now, l, r);
                 }
                 let mut hash = 0xcbf29ce484222325_u64;
                 for sample in left.into_iter().zip(right).flat_map(|(l, r)| [l, r]) {
@@ -995,8 +1324,11 @@ fn effect_samples_match_at_every_block_size() {
                         hash = (hash ^ u64::from(b)).wrapping_mul(0x100000001b3);
                     }
                 }
-                assert_eq!(hash, reference, "{effect:?} at {rate} Hz, block {block}");
+                if hash != reference {
+                    wrong.push(format!("{effect:?} at {rate} Hz, block {block}: {hash:#x}"));
+                }
             }
         }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

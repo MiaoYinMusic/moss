@@ -243,7 +243,8 @@ fn write_track(
                 writeln!(out, "    knob {group:?} {name:?} {}", knob.text(*value))?;
             }
         }
-        for (_, z) in session.zones(slot.id) {
+        for sound in project.sounds(slot.id) {
+            let z = sound.zone;
             writeln!(
                 out,
                 "    zone {} key {} frames {}..{} reverse {}",

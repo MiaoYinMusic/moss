@@ -411,6 +411,14 @@ impl ProjectWindow {
         let Some(track) = w.project().track_of(of) else {
             return Vec::new();
         };
+        let fixed = match of {
+            Automated::Knob(slot, id) => w
+                .project()
+                .slot(slot)
+                .and_then(|slot| moss_project_session::built_in_parameter(slot, id))
+                .is_some_and(|parameter| parameter.fixed),
+            _ => false,
+        };
         let show = choice(t!("Show Automation"), false, move |shell, cx| {
             shell.show_automation(track, of, cx);
         });
@@ -419,7 +427,7 @@ impl ProjectWindow {
         });
         let has_curve = w.project().curve(of).is_some();
         let mut sections = self.modulation_items(of, cx);
-        sections.push(vec![show]);
+        sections.push((!fixed).then_some(show).into_iter().collect());
         sections.push(has_curve.then_some(delete).into_iter().collect());
         sections
     }

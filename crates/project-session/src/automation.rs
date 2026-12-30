@@ -14,9 +14,11 @@ use moss_project_model::{
     TrackKind,
 };
 
+use moss_effects::Kind;
 use moss_plugin_host::ParameterInfo;
 
-use crate::effects::{modulations, parameter, parameters, set, standing_at};
+use crate::effects::{modulations, moving_curve, parameter, parameters, set, standing_at};
+use crate::eq_bands::write_knobs;
 use crate::state::Core;
 use crate::wave_synth::{self, Part, pair};
 use crate::{Session, SessionError};
@@ -41,6 +43,41 @@ pub enum AutomationMode {
 pub(crate) const TOLERANCE: f64 = 0.002;
 /// The way back to the old curve takes this many seconds, as in Logic.
 pub(crate) const RAMP: f64 = 0.2;
+
+/// The items of a choice can lie very close together, see
+/// [`moss_effects::Parameter::grown`]. Keep their changes and those of switches.
+fn tolerance(project: &Project, of: Automated, requested: f64) -> f64 {
+    let Automated::Knob(slot, id) = of else {
+        return requested;
+    };
+    let parameter = project.slot(slot).and_then(|slot| parameter(slot, id));
+    match parameter.map(|parameter| parameter.kind) {
+        Some(Kind::Choice(_) | Kind::List { .. } | Kind::Switch) => 0.,
+        _ => requested,
+    }
+}
+
+/// Removes redundant points from these curves in one edit. The requested tolerance is a fraction
+/// of full travel.
+pub fn thin_automation(
+    editor: &mut Editor,
+    curves: &[Automated],
+    requested: f64,
+) -> Result<usize, EditError> {
+    if !(0.0..=1.0).contains(&requested) {
+        return Err(EditError::OutOfRange(
+            "choose a thinning tolerance from 0 to 1",
+        ));
+    }
+    editor.group("Thin Out Automation", |editor| {
+        let mut removed = 0;
+        for &of in curves {
+            let tolerance = tolerance(editor.project(), of, requested);
+            removed += editor.thin_automation(&[of], tolerance)?;
+        }
+        Ok(removed)
+    })
+}
 
 #[derive(Default)]
 pub(crate) struct Automation {
@@ -116,6 +153,7 @@ impl Pass {
         of: Automated,
         end: End,
         tempo: &TempoMap,
+        tolerance: f64,
     ) -> (std::ops::Range<Ticks>, Self) {
         let last = self.points.last().map_or(0.0, |(_, value)| *value);
         let after = match end {
@@ -132,7 +170,7 @@ impl Pass {
                 tick
             }
         };
-        self.points = of.thinned(&self.points, TOLERANCE);
+        self.points = of.thinned(&self.points, tolerance);
         (self.start..after.clamp(self.start + 1, MAX_TIME), self)
     }
 }
@@ -187,7 +225,7 @@ impl Automation {
                 // Plug-in gestures use the host clock in sounds::rides.
                 if matches!(of, Automated::Parameter(..))
                     || is_frozen && matches!(of, Automated::Knob(..))
-                    || project.heard_curve(of).is_none()
+                    || moving_curve(project, of).is_none()
                     || self.rides.contains_key(&of)
                 {
                     continue;
@@ -363,7 +401,7 @@ fn commit(
         if !is_there(project, of) {
             continue;
         }
-        if project.heard_curve(of).is_none() {
+        if moving_curve(project, of).is_none() {
             fixed.push((of, value));
         } else if core.mix.writes(project, of) && !core.playing_from_rest() {
             points.push((of, value));
@@ -374,7 +412,7 @@ fn commit(
         if let Some((slot, knobs)) = knobs
             && fixed.is_empty()
         {
-            return core.editor.turn_knobs(slot, knobs);
+            return write_knobs(&mut core.editor, slot, knobs);
         }
         match fixed.as_slice() {
             [] => return Ok(()),
@@ -388,7 +426,7 @@ fn commit(
     let first = fixed.first().map(|(of, _)| *of);
     let change = |editor: &mut Editor| {
         if let Some((slot, knobs)) = knobs {
-            editor.turn_knobs(slot, knobs)?;
+            write_knobs(editor, slot, knobs)?;
         }
         for (of, value) in fixed {
             set(editor, of, value)?;
@@ -400,7 +438,8 @@ fn commit(
             let Some(fixed) = standing_at(editor.project(), of) else {
                 continue;
             };
-            let (mut range, pass) = pass.finish(of, end, &tempo);
+            let tolerance = tolerance(editor.project(), of, TOLERANCE);
+            let (mut range, pass) = pass.finish(of, end, &tempo, tolerance);
             if let Some((_, end)) = cycle
                 && pass.last() < end
             {
@@ -495,7 +534,7 @@ fn movables(session: &Session, track: TrackId) -> Vec<Movable> {
         });
         let ids: BTreeSet<_> = assigned.chain(with_curve).collect();
         let modulations = (modulations(&slot.device).iter()).filter(|it| ids.contains(&it.id));
-        let knobs = params.iter().chain(modulations);
+        let knobs = params.iter().filter(|knob| !knob.fixed).chain(modulations);
         found.push(Movable {
             group: format!("{} {}", index + 1, slot.device.name()),
             slot: Some(slot.id),
@@ -785,7 +824,7 @@ impl Session {
             }
             let next = Self::linked_value(of, target, start, initial, value);
             let writing = self.core.mix.writes(self.project(), target);
-            if click && !writing && self.project().heard_curve(target).is_some() {
+            if click && !writing && moving_curve(self.project(), target).is_some() {
                 continue;
             }
             tracks.extend(self.project().track_of(target));
@@ -902,7 +941,7 @@ impl Session {
         if let Some(value) = self.core.mix.held.get(&of) {
             return Some(*value);
         }
-        let curve = self.project().heard_curve(of)?;
+        let curve = moving_curve(self.project(), of)?;
         Some(curve.at(self.core.engine.playhead().max(0.0)))
     }
 

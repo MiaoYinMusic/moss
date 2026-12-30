@@ -944,6 +944,33 @@ fn thin_keeps_a_small_bend_but_removes_collinear_pan() {
 }
 
 #[test]
+fn thinning_a_reverb_curve_keeps_the_chosen_types() {
+    let (mut d, mut s) = setup();
+    let added = run(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"add_track","kind":"audio","name":"Voice"},
+            {"do":"add_effect","track":"Voice","effect":"Reverb"}
+        ]),
+    )
+    .unwrap();
+    let target = json!({"slot":added["done"][1]["slot"],"knob":"Type"});
+    let r = run(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"write_automation","target":target,"from":"1","to":"3","keep_last":true,
+             "points":[["1","Room"],["1.3","Chamber"],["2","Chamber"],["2.3","Bloom"]]},
+            {"do":"thin_automation","target":target,"tolerance":0.05}
+        ]),
+    )
+    .unwrap();
+    assert_eq!(r["done"][0]["points_on_curve"], 4);
+    assert_eq!(r["done"][1]["removed"], 0);
+}
+
+#[test]
 fn a_controller_reports_only_an_inserted_return() {
     let (mut d, mut s) = setup();
     let r = run(&mut d,&mut s,json!([
@@ -1808,10 +1835,16 @@ fn the_song_pages_curves_instead_of_points() {
 fn built_ins_can_be_looked_up_before_insertion() {
     let (mut d, mut s) = setup();
     let eq = read(&mut d, &mut s, json!({"kind":"knobs","slot":"EQ"}));
-    assert_eq!(eq["items"][0], json!(["Low Cut On", ["Off", "On"], "Off"]));
+    let on = ["Off", "On", "On", "On", "On", "On", "On", "Off"];
+    assert_eq!(eq["items"][0], json!(["Band 1–8 On", ["Off", "On"], on]));
+    let frequency = json!([30., 100., 250., 600., 1500., 3500., 8000., 18000.]);
     assert_eq!(
-        eq["items"][1],
-        json!(["Low Cut Frequency", [20., 20000.], 30., "Hz"])
+        eq["items"][2],
+        json!(["Band 1–8 Frequency", [20., 20000.], frequency, "Hz"])
+    );
+    assert_eq!(
+        eq["items"][7],
+        json!(["Band 1–8 Range", [-24., 24.], 0., "dB"])
     );
     assert!(eq.to_string().len() < 1700);
     for name in ["Synth", "Arpeggiator"] {
@@ -1821,11 +1854,12 @@ fn built_ins_can_be_looked_up_before_insertion() {
         }
     }
     for (effect, hint, want) in [
-        ("EQ", "Low Cut", "Low Cut On"),
-        ("EQ", "Highpass", "Low Cut On"),
-        ("EQ", "Low Pass", "High Cut On"),
-        ("EQ", "High-Pass Frequency", "Low Cut Frequency"),
-        ("EQ", "Lowpass Freq", "High Cut Frequency"),
+        ("EQ", "Low Cut", "Band 1 On"),
+        ("EQ", "Highpass", "Band 1 On"),
+        ("EQ", "Low Pass", "Band 8 On"),
+        ("EQ", "High-Pass Frequency", "Band 1 Frequency"),
+        ("EQ", "Lowpass Freq", "Band 8 Frequency"),
+        ("EQ", "High Shelf Gain", "Band 7 Gain"),
         ("Compressor", "Makeup", "Makeup Gain"),
         ("Limiter", "Gain", "Input Gain"),
         ("Reverb", "Predelay", "Pre-Delay"),
@@ -1870,7 +1904,7 @@ fn replacing_an_insert_keeps_or_reports_its_key() {
     let r = run(
         &mut d,
         &mut s,
-        json!([{"do":"replace_effect","slot":"s2","effect":"EQ"}]),
+        json!([{"do":"replace_effect","slot":"s2","effect":"Reverb"}]),
     )
     .unwrap();
     assert_eq!(

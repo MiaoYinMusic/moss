@@ -4,7 +4,9 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use moss_project_model::{Clip, Editor, FileHash, Project, TakeId, Ticks, TrackKind, ZoneId};
+use moss_project_model::{
+    Automated, Clip, Editor, FileHash, Project, TakeId, Ticks, TrackKind, ZoneId,
+};
 
 use super::{FileState, Sounds};
 use crate::playback_plan::{Material, RegionSound, awaited, region_sound};
@@ -247,18 +249,57 @@ pub(super) fn unavailable(
     {
         return files;
     }
-    let mut missing = p.zones(slot.id).filter(|(_, z)| absent(z.file)).peekable();
+    let zones: Vec<_> = p
+        .sounds(slot.id)
+        .filter(|sound| sound.zone.valid())
+        .collect();
+    let mut missing = zones
+        .iter()
+        .filter(|sound| absent(sound.zone.file))
+        .peekable();
     if missing.peek().is_some() {
+        const LAYER_FADE: u16 = 2048;
+        let width = if p
+            .heard_curve(Automated::Knob(slot.id, LAYER_FADE))
+            .is_some()
+        {
+            40.
+        } else {
+            slot.knobs
+                .get(&LAYER_FADE)
+                .copied()
+                .unwrap_or_else(|| Instrument::Sampler.parameter(LAYER_FADE).unwrap().default)
+        };
+        let mut borders = [[0u128; 2]; 128];
+        for sound in &zones {
+            let z = &sound.zone;
+            for key in z.keys.0..=z.keys.1 {
+                let [begins, ends] = &mut borders[usize::from(key)];
+                *begins |= 1 << z.velocities.0;
+                *ends |= 1 << z.velocities.1;
+            }
+        }
         let mut played = p.performance_of([clip]);
         p.process_midi(clip.track, &mut played, [clip]);
-        for (id, z) in missing {
+        for sound in missing {
+            let z = &sound.zone;
+            let (low, high) = z.velocities;
             if played.notes.iter().any(|n| {
-                n.start < range.end
-                    && n.end > range.start
-                    && (z.keys.0..=z.keys.1).contains(&n.key)
-                    && (z.velocities.0..=z.velocities.1).contains(&n.velocity)
+                if n.start >= range.end
+                    || n.end <= range.start
+                    || !(z.keys.0..=z.keys.1).contains(&n.key)
+                {
+                    return false;
+                }
+                let [begins, ends] = borders[usize::from(n.key)];
+                let below = (ends >> (low - 1)) & 1 != 0;
+                let above = begins
+                    .checked_shr(u32::from(high) + 1)
+                    .is_some_and(|it| it & 1 != 0);
+                crate::sampler::layer_gain(n.velocity.max(1), z.velocities, [below, above], width)
+                    > 0.
             }) {
-                files.insert(z.file, Some(id));
+                files.insert(z.file, Some(sound.id));
             }
         }
     }

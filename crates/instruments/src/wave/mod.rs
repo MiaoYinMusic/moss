@@ -2,22 +2,21 @@
 //! twice the rate of the song, in steps of 32 frames that go on through the blocks.
 
 mod effects;
-mod envelope;
-mod filter;
-mod half;
-mod lfo;
+pub(crate) mod envelope;
+pub(crate) mod filter;
+pub(crate) mod lfo;
 mod matrix;
 mod mover;
 mod noise;
 mod osc;
-mod parameters;
+pub(crate) mod parameters;
 mod picture;
 pub mod preset;
 mod shown;
-mod step;
+pub(crate) mod step;
 mod tables;
 mod transform;
-mod voice;
+pub(crate) mod voice;
 
 pub use envelope::envelope_level;
 pub use filter::Response;
@@ -25,6 +24,7 @@ pub use lfo::{Points, lfo_value};
 pub(crate) use parameters::{KNOBS, parameter};
 pub use parameters::{Part, SOURCES, TARGETS, pair, pair_parameters, unpair};
 pub use picture::{Wave, cycle, filtered, noise, table_picture, table_sketch};
+pub(crate) use shown::Numbers;
 pub use shown::{Passing, Stage, View};
 pub use tables::CATEGORIES;
 pub use voice::{level_gain, unison};
@@ -32,11 +32,10 @@ pub use voice::{level_gain, unison};
 use crate::{Controls, db, plain};
 use effects::Effects;
 use filter::ECHOES;
-use half::Half;
 use lfo::{Lfo, Tempo};
 use matrix::Matrix;
 use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
-use moss_sound_kit::{Manual, clean, sample_rate_or_default};
+use moss_sound_kit::{Half, Manual, clean, sample_rate_or_default};
 use mover::Mover;
 use osc::Room;
 use parameters::Values;
@@ -52,6 +51,7 @@ use std::{
     time::Instant,
 };
 use step::{FRAMES, Ramp, STEP};
+pub(crate) use transform::transform;
 use voice::{Sound, Start, Voice, above_c3, scatter};
 
 /// The knobs that choose a table.
@@ -92,6 +92,8 @@ pub(crate) fn create(rate: f64, values: &[(u16, f64)]) -> (Box<dyn AudioProcesso
     let controls = Controls {
         knobs: all.map(|knob| Manual::new(knob, values)).collect(),
         wave: Some(shared.clone()),
+        sampler: None,
+        drums: None,
     };
     let knobs = Values(std::array::from_fn(|i| controls.knobs[i].get()));
     let shapes = tables::build(0).expect("the first table is always there");

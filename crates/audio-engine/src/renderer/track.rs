@@ -50,6 +50,8 @@ pub(crate) struct Block<'a> {
     pub stretch: &'a Stretch,
     /// The place of the block in `stretch`, if it is playing.
     pub from: Option<u64>,
+    /// Nobody hears a clock: no count-in, and no silence before a bounce either.
+    pub is_stopped: bool,
     pub fades: Fades,
 }
 
@@ -320,6 +322,8 @@ pub(crate) struct Track {
     /// The latency of all processors together, as of this callback.
     pub latency: usize,
     meter: Arc<PeakMeter>,
+    /// What the windows of the MIDI effects show.
+    pub midi_lights: Arc<moss_project_model::MidiLights>,
     slots: [Slot; MAX_SLOTS],
     // Keep the hot loop over slots compact, including on strips without inserts.
     detectors: [Detector; MAX_SLOTS],
@@ -376,6 +380,7 @@ impl Track {
             is_leaving: false,
             latency: 0,
             meter,
+            midi_lights: Arc::default(),
             slots: Default::default(),
             detectors: Default::default(),
             note_ports: Default::default(),
@@ -761,7 +766,7 @@ impl Track {
                     live,
                     scratch,
                     block,
-                    (score, player),
+                    (score, player, &self.midi_lights),
                 );
             } else {
                 self.performance.prepare(
@@ -873,6 +878,7 @@ impl Track {
                     detector.last = [left[block.frames - 1], right[block.frames - 1]];
                 }
             }
+            processor.sound_is_late(self.slot_time);
             self.has_begun = processor.begin(block.transport, notes, block.deadline, left, right);
         }
     }

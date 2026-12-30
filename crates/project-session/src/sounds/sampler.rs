@@ -53,11 +53,12 @@ impl Session {
             self.stop_sample(None);
             return;
         }
-        let Some((slot, &zone)) = self.project().zone(id) else {
+        let project = self.project();
+        let (Some((slot, _)), Some(sound)) = (project.zone(id), project.sound(id)) else {
             return;
         };
         self.stop_file();
-        let Some(data) = self.frames(zone.file) else {
+        let Some(data) = self.frames(sound.zone.file) else {
             self.stop_sample(None);
             return;
         };
@@ -66,7 +67,7 @@ impl Session {
             .iter()
             .filter_map(|p| Some((p.id, self.knob(slot, p.id)?)))
             .collect();
-        let (player, active) = moss_instruments::preview((zone, data), &values);
+        let (player, active) = moss_instruments::preview((sound, data), &values);
         self.core.preview = Preview::Zone {
             id,
             slot,
@@ -107,7 +108,9 @@ impl Session {
                 "Choose a sample that is still in the project.",
             ));
         };
-        if slicing && old.file == zone.file && (old.start != zone.start || old.end != zone.end) {
+        let is_turn = (editor.project().sound(id)).is_some_and(|sound| sound.turn_of.is_some());
+        let is_cut = old.file == zone.file && (old.start, old.end) != (zone.start, zone.end);
+        if slicing && is_cut && !is_turn {
             let set = editor.slice_set(id)?;
             let i = set.iter().position(|s| s.0 == id).unwrap();
             return editor.group("Move Slice", |e| {

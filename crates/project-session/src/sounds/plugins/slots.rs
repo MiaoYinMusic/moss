@@ -104,11 +104,13 @@ impl Slots {
                 if crate::effects::instrument_of(&live.device) != Some(crate::Instrument::Sampler) {
                     continue;
                 }
-                let zones =
-                    files.samples_for(core.editor.project().zones(live.slot).map(|(_, z)| *z));
-                if !zones.iter().map(|s| s.0).eq(live.zones.iter().map(|s| s.0)) {
-                    self.leaving.extend(live.stop(Phase::Waiting));
-                    live.zones = zones;
+                let samples = files.samples_for(core.editor.project().sounds(live.slot));
+                if !(samples.iter().map(|s| s.0)).eq(live.samples.iter().map(|s| s.0)) {
+                    // Notes of the other zones go on.
+                    if let Some(own) = &live.own {
+                        own.controls.set_samples(samples.clone());
+                    }
+                    live.samples = samples;
                 }
             }
         }
@@ -517,12 +519,24 @@ impl Slots {
         }
     }
 
-    pub fn instrument_shown(&self, slot: SlotId) -> Option<moss_instruments::wave::View> {
+    fn instrument(&self, slot: SlotId) -> Option<&moss_instruments::Controls> {
         let live = self.live.iter().find(|live| live.slot == slot)?;
         match &live.own.as_ref()?.controls {
-            super::built_in_effects::Controls::Instrument(c) => c.shown(),
+            super::built_in_effects::Controls::Instrument(c) => Some(c),
             _ => None,
         }
+    }
+
+    pub fn instrument_shown(&self, slot: SlotId) -> Option<moss_instruments::wave::View> {
+        self.instrument(slot)?.shown()
+    }
+
+    pub fn sampler_shown(&self, slot: SlotId) -> Option<moss_instruments::sampler::View> {
+        self.instrument(slot)?.sampler_shown()
+    }
+
+    pub fn drums_shown(&self, slot: SlotId) -> Option<moss_instruments::drums::View> {
+        self.instrument(slot)?.drums_shown()
     }
 
     pub fn is_in_hand(&self, slot: SlotId) -> bool {
