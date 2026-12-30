@@ -82,14 +82,21 @@ pub struct PeopleData {
     pub connection: String,
     /// None while there can be no call.
     pub call: Option<CallData>,
+    /// Nobody can leave this alternative now. A click on Go There says why.
+    pub is_stuck: bool,
     pub transfers: Vec<Transfer>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PeopleEvent {
+    /// As a click on the tab of that alternative does.
+    GoThere(ChangeId),
     SetTogether(bool),
     HearCall(bool),
-    SetVolume { person: [u8; 16], db: f32 },
+    SetVolume {
+        person: [u8; 16],
+        db: f32,
+    },
 }
 
 #[derive(Default)]
@@ -200,7 +207,19 @@ impl PersonData {
             .child(initials)
     }
 
-    pub(crate) fn row(&self) -> Div {
+    /// The same place on the right for each person who has a way there.
+    fn go_there(&self, row: usize, panel: &PeoplePanel, cx: &Context<PeoplePanel>) -> Option<Div> {
+        let id = self.place.as_ref()?.way()?;
+        let button = widgets::button(format!("go-there-{row}"), t!("Go There"))
+            .h(px(20.0))
+            .px_2()
+            .text_xs()
+            .when(panel.data.is_stuck, |button| button.opacity(0.45))
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(PeopleEvent::GoThere(id))));
+        Some(div().flex_none().child(button))
+    }
+
+    pub(crate) fn row(&self, go_there: Option<Div>) -> Div {
         let place = self.place.as_ref();
         let detail = match (self.online, place.map(Place::words)) {
             (false, _) => t!("Offline").into(),
@@ -240,6 +259,7 @@ impl PersonData {
                         row.child(line.text_color(theme::cycle()).line_clamp(2))
                     }),
             )
+            .children(go_there)
             .children(self.voice.map(|voice| {
                 let (shape, color) = match voice.microphone {
                     true => (Icon::Microphone, theme::accent()),
@@ -365,10 +385,10 @@ fn halves(together: &Together, window: &mut Window, cx: &mut Context<PeoplePanel
 impl Render for PeoplePanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let data = &self.data;
-        let people: Vec<_> = (data.people.iter())
-            .map(|person| {
+        let people: Vec<_> = (data.people.iter().enumerate())
+            .map(|(row, person)| {
                 div()
-                    .child(person.row())
+                    .child(person.row(person.go_there(row, self, cx)))
                     .children(person.volume(window, cx))
             })
             .collect();

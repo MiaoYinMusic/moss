@@ -2251,6 +2251,9 @@ msgstr "回到以前的状态"
 msgid "Go Back to Here"
 msgstr "回到这里"
 
+msgid "Go There"
+msgstr "前往"
+
 msgid "Go to Beginning"
 msgstr "跳到开头"
 

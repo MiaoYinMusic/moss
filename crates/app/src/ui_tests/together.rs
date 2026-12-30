@@ -185,7 +185,7 @@ pub(super) fn with_anna(cx: &mut TestAppContext) -> (support::Rig, Rig<'_>) {
     (anna, rig)
 }
 
-fn until(
+pub(super) fn until(
     anna: &mut support::Rig,
     ben: &mut Rig,
     what: &str,

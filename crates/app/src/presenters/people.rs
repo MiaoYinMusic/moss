@@ -46,6 +46,7 @@ pub struct People {
     call: Option<CallState>,
     /// Who talks right now. This changes without anything else.
     talking: BTreeSet<PersonId>,
+    is_stuck: bool,
     tasks: HashMap<ChangeId, Vec<ChangeId>>,
 }
 
@@ -81,7 +82,9 @@ impl People {
         let target = dialog.map(|_| session.share_target()).unwrap_or_default();
         // Only the panel shows it.
         let talking = panel.map(|_| session.talking()).unwrap_or_default();
+        let is_stuck = panel.is_some() && session.check_leaving().is_err();
         let refresh = !self.initialized
+            || self.is_stuck != is_stuck
             || self.panel != panel_id
             || self.dialog != dialog_id
             || self.target != target
@@ -105,6 +108,7 @@ impl People {
             return agents_changed;
         }
         self.talking = talking;
+        self.is_stuck = is_stuck;
 
         let people = session.people();
         let places = people.iter().map(|person| (person.id, person.alternative));
@@ -116,6 +120,7 @@ impl People {
             session.follow_state(),
             session.jobs(),
         );
+        data.is_stuck = is_stuck;
         let call = call(session);
         if let Some(call) = call {
             for person in &mut data.people {
@@ -260,6 +265,8 @@ impl People {
 
     pub fn people_event(&self, session: &mut Session, event: &PeopleEvent) {
         match *event {
+            // This is for the window.
+            PeopleEvent::GoThere(_) => {}
             PeopleEvent::SetTogether(on) => session.follow(on),
             PeopleEvent::HearCall(on) => session.set_hears_call(on),
             PeopleEvent::SetVolume { person, db } => {
@@ -645,6 +652,7 @@ fn presence(
             started_by,
             connection: share.connection(),
             call: None,
+            is_stuck: false,
             transfers,
         },
         share,

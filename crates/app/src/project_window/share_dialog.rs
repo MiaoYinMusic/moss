@@ -584,7 +584,7 @@ impl ShareDialog {
                                     .child(t!("No one is here yet.")),
                             )
                         })
-                        .children(people.iter().map(PersonData::row)),
+                        .children(people.iter().map(|person| person.row(None))),
                 )
             })
     }

@@ -349,11 +349,18 @@ impl ProjectWindow {
             this.roll_event(event, window, cx);
         })
         .detach();
-        cx.subscribe(&people_panel, |this, _, event: &PeopleEvent, cx| {
-            this.document.update(cx, |w, cx| {
-                w.with_session(cx, |session| this.people.people_event(session, event));
-            });
-        })
+        cx.subscribe_in(
+            &people_panel,
+            window,
+            |this, _, event: &PeopleEvent, window, cx| {
+                if let PeopleEvent::GoThere(id) = *event {
+                    return this.open_tab(id, window, cx);
+                }
+                this.document.update(cx, |w, cx| {
+                    w.with_session(cx, |session| this.people.people_event(session, event));
+                });
+            },
+        )
         .detach();
         cx.subscribe(&history, |this, _, event: &HistoryEvent, cx| {
             this.document.update(cx, |w, cx| {
