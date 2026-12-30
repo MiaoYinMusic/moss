@@ -103,9 +103,10 @@ fn one(
                 ) | FactoryDevice::Midi(MidiEffect::Arpeggiator | MidiEffect::Chord)
             )
         {
-            // Old songs without a name are shortest to describe from the nearest factory preset.
-            for preset in device.presets() {
-                let others = turned(&preset.values);
+            // Old songs without a name are shortest to describe from the nearest factory preset,
+            // unless a person has another one with its name.
+            for preset in known.all(device).iter().filter(|it| !it.is_own()) {
+                let others = turned(&preset.sound()?.values);
                 if others.len() < shown.len() {
                     item["preset"] = json!(preset.name);
                     shown = others;

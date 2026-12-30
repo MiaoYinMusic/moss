@@ -115,6 +115,43 @@ fn only_turned_knobs_of_a_whole_track() {
     d.read(&mut s, &Pointing::default(), strip).unwrap_err();
 }
 
+/// `set_effect` loads the person's preset with that name, so its name is no description of ours.
+#[test]
+fn a_knob_summary_names_no_preset_that_a_person_has_replaced() {
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
+    act(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"add_track","kind":"instrument","instrument":"Synth","name":"Pad"},
+            {"do":"add_effect","track":"Pad","effect":"Arpeggiator","as":"arp"},
+            {"do":"add_effect","track":"Pad","effect":"Arpeggiator","as":"other","knobs":{"Swing":"70%"}}
+        ]),
+    );
+    let track = s.project().tracks_in_order()[0].id;
+    let [slot, other] = [0, 1].map(|n| s.project().midi_slots(track)[n].id);
+    let name = "Falling Eighths";
+    let presets = s.instrument_presets();
+    let arpeggiator =
+        moss_project_session::FactoryDevice::Midi(moss_project_session::MidiEffect::Arpeggiator);
+    let ours = presets.named(arpeggiator, name).unwrap();
+    let values: Vec<_> = (ours.sound().unwrap().values.iter())
+        .map(|(id, value)| (*id, Some(*value)))
+        .collect();
+    s.turn_knobs(slot, &values).unwrap();
+    let read =
+        |d: &mut ActionRunner, s: &mut Rig| knobs(d, s, json!({"track":"Pad"}))["items"][0].clone();
+    let before = read(&mut d, &mut s);
+    assert_eq!(before["preset"], name);
+    assert_eq!(before["knobs"], json!({}));
+
+    s.save_instrument_preset(other, name, "", None, true)
+        .unwrap();
+    let after = read(&mut d, &mut s);
+    assert_ne!(after["preset"], name);
+    assert_ne!(after["knobs"], json!({}));
+}
+
 #[test]
 fn a_preset_says_more_than_its_knobs() {
     let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));

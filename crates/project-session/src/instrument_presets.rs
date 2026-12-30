@@ -602,14 +602,19 @@ impl PresetsOfSlots {
         Self { presets, all }
     }
 
+    /// As [`InstrumentPresets::all`] lists them.
+    pub fn all(&self, device: FactoryDevice) -> &[InstrumentPreset] {
+        let cached = self.all.iter().find(|(of, _)| *of == device);
+        cached.map_or(&[], |(_, all)| all.get_or_init(|| self.presets.all(device)))
+    }
+
     /// The one that this slot got last, unless only somebody else has it or nobody can read it.
     pub fn of(&self, slot: &Slot) -> Option<&InstrumentPreset> {
         if slot.preset.is_empty() {
             return None;
         }
         let device = FactoryDevice::of(&slot.device)?;
-        let (_, cached) = self.all.iter().find(|(of, _)| *of == device)?;
-        let all = cached.get_or_init(|| self.presets.all(device));
+        let all = self.all(device);
         let preset = &all[self.presets.place(device, all, &slot.preset)?];
         preset.sound.is_ok().then_some(preset)
     }
