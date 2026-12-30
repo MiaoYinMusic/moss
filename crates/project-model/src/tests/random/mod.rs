@@ -1219,9 +1219,9 @@ fn walk_through_steps(seed: u64) {
             assert_eq!(now, was, "undo of step {i} of {count}");
             songs[i] = e.project().clone();
         }
-        for i in 1..=count {
+        for (i, song) in songs.iter().enumerate().skip(1) {
             e.redo(UndoScope::Everything).unwrap();
-            let [now, was] = [e.project(), &songs[i]].map(what_stands_where);
+            let [now, was] = [e.project(), song].map(what_stands_where);
             assert_eq!(now, was, "redo of step {i} of {count}");
         }
         for i in (0..count).rev() {
