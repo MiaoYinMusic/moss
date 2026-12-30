@@ -205,7 +205,7 @@ struct Settings {
 }
 
 trait Dsp: Send {
-    /// Where the song is at the next frame, if it plays. For what happens in steps.
+    /// Which place of the song is heard in the next frame, if it plays. For what happens in steps.
     fn begin(&mut self, _song: Option<i64>) {}
     /// Before each block, also while the effect sleeps: what a window wants to know.
     fn show(&mut self, _frames: usize) {}
@@ -243,6 +243,8 @@ struct Processor<D> {
     quiet: usize,
     detector: Option<Box<[[f32; moss_audio_engine::MAX_BLOCK]; 2]>>,
     connected: bool,
+    /// Frames by which the sound is later than the position in the transport.
+    late: i64,
     dsp: D,
 }
 
@@ -262,6 +264,7 @@ fn processor<D: Dsp + 'static>(shared: &Arc<Shared>, rate: f64, dsp: D) -> Box<d
         )
         .then(|| Box::new([[0.; moss_audio_engine::MAX_BLOCK]; 2])),
         connected: false,
+        late: 0,
         capture: 0,
         quiet: 0,
         dsp,
@@ -358,6 +361,10 @@ impl<D: Dsp> AudioProcessor for Processor<D> {
         }
     }
 
+    fn sound_is_late(&mut self, frames: usize) {
+        self.late = frames as i64;
+    }
+
     fn side_chain(&mut self, l: &[f32], r: &[f32]) {
         if let Some(buffer) = &mut self.detector {
             buffer[0][..l.len()].copy_from_slice(l);
@@ -376,7 +383,7 @@ impl<D: Dsp> AudioProcessor for Processor<D> {
     ) {
         let mut dirty = self.update(t.bpm);
         let connected = std::mem::take(&mut self.connected);
-        let song = t.playing.then_some(t.position_samples);
+        let song = t.playing.then_some(t.position_samples - self.late);
         self.dsp.begin(song);
         self.dsp.show(l.len());
         self.capture_input(l, r);

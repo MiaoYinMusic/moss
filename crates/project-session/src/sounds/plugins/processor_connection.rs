@@ -165,6 +165,12 @@ impl AudioProcessor for Lent {
         processor.is_some_and(|processor| processor.has_pending_echo())
     }
 
+    fn sound_is_late(&mut self, frames: usize) {
+        if let Some(processor) = &mut self.processor {
+            processor.sound_is_late(frames);
+        }
+    }
+
     fn side_chain(&mut self, left: &[f32], right: &[f32]) {
         if let Some(processor) = &mut self.processor {
             processor.side_chain(left, right);

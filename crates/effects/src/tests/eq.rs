@@ -672,7 +672,7 @@ fn a_band_leaves_the_other_channels_alone() {
     }
 }
 
-/// The steps lie on the song. Seven frames beside each other, two renders were 78 dB apart.
+/// The steps lie on the song.
 #[test]
 fn a_render_from_the_middle_plays_as_the_live_sound() {
     let sound = noise(48000);
@@ -691,6 +691,75 @@ fn a_render_from_the_middle_plays_as_the_live_sound() {
     let slept = slept.play(384_000, pause);
     for (a, b) in live[300_000..].iter().zip(&slept[300_000..]) {
         assert!((a[0] - b[0]).abs() < 1e-5);
+    }
+}
+
+/// Late by some frames, as a plug-in that looks ahead.
+struct Late(std::collections::VecDeque<[f32; 2]>, u32);
+impl Late {
+    fn new(frames: u32) -> Self {
+        let mut line = std::collections::VecDeque::with_capacity(frames as usize + 1);
+        line.extend(std::iter::repeat_n([0.; 2], frames as usize));
+        Self(line, frames)
+    }
+}
+impl AudioProcessor for Late {
+    fn latency(&self) -> u32 {
+        self.1
+    }
+    fn process(
+        &mut self,
+        _: &Transport,
+        _: &[NoteEvent],
+        _: Instant,
+        l: &mut [f32],
+        r: &mut [f32],
+    ) {
+        for (l, r) in l.iter_mut().zip(r) {
+            self.0.push_back([*l, *r]);
+            [*l, *r] = self.0.pop_front().unwrap();
+        }
+    }
+}
+
+/// Somebody without that plug-in hears a file in its place, and the file is not late. The steps
+/// of the two renders were some frames beside each other, and the sounds 41 dB apart.
+#[test]
+fn an_eq_behind_a_plug_in_with_latency_plays_as_behind_its_file() {
+    use moss_audio_engine::{Plan, PlanClip, PlanTrack, render_offline};
+    let noise = noise(48000);
+    let sound: Arc<[f32]> = (0..96_000 * 2).map(|i| noise[i % 47_999] * 0.5).collect();
+    let end = 4 * 15_360;
+    let render = |late: Option<u32>| {
+        let clip = PlanClip {
+            reversed: false,
+            start: 0,
+            end,
+            samples: sound.clone(),
+            first_frame: 0,
+            gain: 1.,
+            fade_in: Default::default(),
+            fade_out: Default::default(),
+        };
+        let track = PlanTrack {
+            key: 1,
+            clips: [clip].into(),
+            ..Default::default()
+        };
+        let plan = Plan {
+            tracks: vec![track],
+            ..Default::default()
+        };
+        let mut processors = vec![(1, 2, create(Effect::Eq, RATE, &DYNAMIC).0)];
+        if let Some(frames) = late {
+            processors.push((1, 1, Box::new(Late::new(frames))));
+        }
+        render_offline(&plan, processors, 0..end, RATE, |_| true).samples
+    };
+    let file = render(None);
+    assert!(file.iter().any(|x| x.abs() > 0.1));
+    for frames in [5, 16, 44] {
+        assert!(render(Some(frames)) == file, "{frames} frames late");
     }
 }
 

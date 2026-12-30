@@ -230,7 +230,7 @@ See [Mixing](../features/mixing.md) for design and behavior. This section covers
 
   Without extra outputs, the original recipe still applies.
 - **Printed regions.** `PlanTrack::prints` groups inputs by `before` and mixes them in before the specified slot. `MAX_SLOTS` means after all effects. Each group plays and crossfades like ordinary regions, then waits for upstream buses, the instrument and preceding slots to catch up.
-- **Built-in effects** implement the same `AudioProcessor` and run directly on the audio thread in the app process. IDs, knob units and algorithms form part of the project format. Add new ones without changing existing ones, see [the project model](project-model.md).
+- **Built-in effects** implement the same `AudioProcessor` and run directly on the audio thread in the app process. IDs, knob units and algorithms form part of the project format. Add new ones without changing existing ones, see [the project model](project-model.md). What happens at fixed places of the song, such as the steps of a band of the EQ, subtracts what `AudioProcessor::sound_is_late` says from `position_samples`. The latency of a plug-in in front of it then changes nothing.
 
 Ceiling in Limiter sets a peak limit. The detector uses eightfold oversampling. If a peak at the highest frequency falls halfway between observations, the nearest reading is only cos(π/16) times the peak. Rounding down to 98% leaves about 0.175 dB of headroom. The limiter also checks the meter’s fourfold interpolation filter and uses the higher reading. Under continuous limiting, a 1 kHz sine wave sits about 0.18 dB below the ceiling.
 

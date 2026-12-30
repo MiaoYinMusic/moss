@@ -208,7 +208,7 @@ impl Dsp for Eq {
     fn begin(&mut self, song: Option<i64>) {
         let goes_on = match (self.song, song) {
             // While the tempo changes, the position can be one frame off.
-            (Some(before), Some(now)) => (before - now).abs() <= 1,
+            (Some(before), Some(now)) => before.abs_diff(now) <= 1,
             (before, now) => before == now,
         };
         if goes_on {
