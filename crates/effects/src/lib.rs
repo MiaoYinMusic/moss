@@ -164,17 +164,19 @@ trait Dsp: Send {
     /// of `tick`: a control that costs much is then worked out once for each cell.
     const CELL: usize = 1;
     /// Called once for each callback, for a device whose cells lie on the song. `song` is the
-    /// place of the song in frames while it plays, `clock` where the device takes it to be. If
-    /// this gives a place, the device goes on from there with a new cell.
-    fn begin(&mut self, _song: Option<i64>, _clock: u64) -> Option<u64> {
+    /// place of the song that is heard in the next frame, while it plays, and `clock` where the
+    /// device takes it to be. If this gives a place, the device goes on from there with a new
+    /// cell.
+    fn begin(&mut self, _song: Option<i64>, _clock: i64) -> Option<i64> {
         None
     }
     fn configure(&mut self, v: &[f64], s: Settings);
     fn tick(&mut self, x: Frame) -> Frame;
     /// Works in place on a part of one cell. `clock` counts the frames since the start or the
-    /// last `silence`, also while the device sleeps. A callback can cut a cell anywhere, so
-    /// nothing may depend on where a part begins or ends.
-    fn run(&mut self, _clock: u64, _l: &mut [f32], _r: &mut [f32]) {
+    /// last `silence`, also while the device sleeps. Behind an effect with latency, a song begins
+    /// below 0. A callback can cut a cell anywhere, so nothing may depend on where a part begins
+    /// or ends.
+    fn run(&mut self, _clock: i64, _l: &mut [f32], _r: &mut [f32]) {
         unreachable!("this device works frame by frame");
     }
     /// What `Controls::recent` shows of the part that has just run.
@@ -221,10 +223,12 @@ struct Processor<D> {
     capture: usize,
     quiet: usize,
     /// Only for devices with cells: the frames so far, and whether settings wait for a cell.
-    clock: u64,
+    clock: i64,
     waiting: bool,
     detector: Option<Box<[[f32; moss_audio_engine::MAX_BLOCK]; 2]>>,
     connected: bool,
+    /// Frames by which the sound is later than the position in the transport.
+    late: i64,
     dsp: D,
 }
 
@@ -242,6 +246,7 @@ fn processor<D: Dsp + 'static>(shared: &Arc<Shared>, rate: f64, dsp: D) -> Box<d
         detector: matches!(shared.effect, Effect::Compressor | Effect::Gate)
             .then(|| Box::new([[0.; moss_audio_engine::MAX_BLOCK]; 2])),
         connected: false,
+        late: 0,
         capture: 0,
         quiet: 0,
         clock: 0,
@@ -329,14 +334,14 @@ impl<D: Dsp> Processor<D> {
     ) {
         const ASLEEP: usize = usize::MAX;
         self.waiting |= self.update(t);
-        let song = t.playing.then_some(t.position_samples);
+        let song = t.playing.then_some(t.position_samples - self.late);
         let place = self.dsp.begin(song, self.clock);
         self.clock = place.unwrap_or(self.clock);
         let is_watched = self.is_watched();
         let mut peaks = [0f32; 5];
         let mut from = 0;
         while from < l.len() {
-            let at = (self.clock % D::CELL as u64) as usize;
+            let at = self.clock.rem_euclid(D::CELL as i64) as usize;
             if at == 0 || from == 0 && place.is_some() {
                 while let Some((note, rest)) = notes.split_first() {
                     if note.offset as usize > from {
@@ -384,7 +389,7 @@ impl<D: Dsp> Processor<D> {
                     false => dsp.picture(i, l, r),
                 });
             }
-            self.clock += (to - from) as u64;
+            self.clock += (to - from) as i64;
             from = to;
         }
         // The rest lies inside a cell and counts from the next one.
@@ -416,6 +421,10 @@ impl<D: Dsp> AudioProcessor for Processor<D> {
         for peak in &self.shared.peaks {
             peak.store(0, Relaxed);
         }
+    }
+
+    fn sound_is_late(&mut self, frames: usize) {
+        self.late = frames as i64;
     }
 
     fn side_chain(&mut self, l: &[f32], r: &[f32]) {

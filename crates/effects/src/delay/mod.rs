@@ -136,7 +136,7 @@ pub(super) struct Delay {
     done: usize,
     frames: usize,
     /// Where the first cell after a start or a jump of the song begins.
-    landed: u64,
+    landed: i64,
 
     line: Line,
     heads: Heads,
@@ -194,12 +194,12 @@ impl Delay {
         }
     }
 
-    fn begin_cell(&mut self, clock: u64) {
-        let border = clock - clock % CELL as u64;
+    fn begin_cell(&mut self, clock: i64) {
+        let border = clock - clock.rem_euclid(CELL as i64);
         // The callback decides where in a cell the first sound finds it, so it always begins at
         // its border. Only a song can begin anywhere.
         let start = border.max(self.landed);
-        let end = border + CELL as u64;
+        let end = border + CELL as i64;
         let frames = (end - start) as usize;
         (self.done, self.frames) = ((clock - start) as usize, frames);
         let cell = Cell {
@@ -301,7 +301,7 @@ fn between(a: Frame, b: Frame, share: f64) -> Frame {
 impl Dsp for Delay {
     const CELL: usize = CELL;
 
-    fn begin(&mut self, song: Option<i64>, clock: u64) -> Option<u64> {
+    fn begin(&mut self, song: Option<i64>, clock: i64) -> Option<i64> {
         let was_playing = std::mem::replace(&mut self.is_playing, song.is_some());
         if was_playing != song.is_some() {
             self.is_elsewhere = true;
@@ -310,7 +310,7 @@ impl Dsp for Delay {
                 self.is_turned = true;
             }
         }
-        let place = song?.max(0) as u64;
+        let place = song?;
         // The engine rounds the place of each block to a frame.
         if was_playing && place.abs_diff(clock) <= 2 {
             return None;
@@ -322,7 +322,7 @@ impl Dsp for Delay {
         if self.is_new {
             self.done = self.frames;
         }
-        self.landed = place + (self.frames - self.done) as u64;
+        self.landed = place + (self.frames - self.done) as i64;
         Some(place)
     }
 
@@ -342,11 +342,11 @@ impl Dsp for Delay {
         unreachable!("it works in cells")
     }
 
-    fn run(&mut self, clock: u64, l: &mut [f32], r: &mut [f32]) {
+    fn run(&mut self, clock: i64, l: &mut [f32], r: &mut [f32]) {
         let mut at = 0;
         while at < l.len() {
             if self.done == self.frames {
-                self.begin_cell(clock + at as u64);
+                self.begin_cell(clock + at as i64);
             }
             let to = l.len().min(at + self.frames - self.done);
             let (l, r) = (&mut l[at..to], &mut r[at..to]);

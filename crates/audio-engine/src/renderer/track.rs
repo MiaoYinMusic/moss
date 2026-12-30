@@ -873,6 +873,7 @@ impl Track {
                     detector.last = [left[block.frames - 1], right[block.frames - 1]];
                 }
             }
+            processor.sound_is_late(self.slot_time);
             self.has_begun = processor.begin(block.transport, notes, block.deadline, left, right);
         }
     }

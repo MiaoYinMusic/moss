@@ -5,7 +5,7 @@ mod presets;
 use super::*;
 use crate::tests::{RATE, TRANSPORT, noise};
 use crate::{Controls, Effect, Parameter, create};
-use moss_audio_engine::{AudioProcessor, Transport};
+use moss_audio_engine::{AudioProcessor, NoteEvent, Plan, PlanClip, PlanTrack, Transport};
 use std::{
     f64::consts::{PI, TAU},
     time::Instant,
@@ -506,6 +506,84 @@ fn the_wobble_belongs_to_the_song() {
     let from = 5 * SECOND;
     let apart = difference(&live[start + from..], &bounced[from..]);
     assert!(apart < -100., "{apart} dB");
+}
+
+/// An effect with latency, which changes nothing else.
+struct Late(std::collections::VecDeque<[f32; 2]>);
+
+impl AudioProcessor for Late {
+    fn latency(&self) -> u32 {
+        self.0.len() as u32
+    }
+
+    fn process(
+        &mut self,
+        _: &Transport,
+        _: &[NoteEvent],
+        _: Instant,
+        l: &mut [f32],
+        r: &mut [f32],
+    ) {
+        for (l, r) in l.iter_mut().zip(r) {
+            self.0.push_back([*l, *r]);
+            [*l, *r] = self.0.pop_front().unwrap();
+        }
+    }
+}
+
+/// A friend hears a file in place of an effect that is missing there, and a file has no latency.
+#[test]
+fn a_file_in_place_of_an_effect_with_latency_changes_nothing() {
+    // Bursts, so that Ducking has something to do.
+    let loud = |i: usize| {
+        if (i / SECOND).is_multiple_of(3) {
+            0.4
+        } else {
+            0.02
+        }
+    };
+    let hiss = noise(12 * SECOND);
+    let sound: Vec<_> = hiss.iter().enumerate().map(|(i, x)| x * loud(i)).collect();
+    let render = |knobs: &[(u16, f64)], late: usize| {
+        // 6 seconds at 120 BPM.
+        let end = 12 * 15_360;
+        let clip = PlanClip {
+            reversed: false,
+            start: 0,
+            end,
+            samples: sound.clone().into(),
+            first_frame: 0,
+            gain: 1.,
+            fade_in: Default::default(),
+            fade_out: Default::default(),
+        };
+        let track = PlanTrack {
+            key: 1,
+            clips: [clip].into(),
+            ..Default::default()
+        };
+        let plan = Plan {
+            tracks: vec![track],
+            ..Default::default()
+        };
+        let before: Box<dyn AudioProcessor> = Box::new(Late(vec![[0.; 2]; late].into()));
+        let delay = create(Effect::Delay, RATE, knobs).0;
+        let slots = vec![(1, 1, before), (1, 2, delay)];
+        moss_audio_engine::render_offline(&plan, slots, 0..end, RATE, |_| true).samples
+    };
+    for knobs in [
+        &[(8, 20.)][..],
+        &[TAPE, (8, 100.), (15, 60.)],
+        &[ANALOG, (8, 50.), (23, 12.)],
+    ] {
+        let file = render(knobs, 0);
+        assert!(rms(&file) > 0.01);
+        for late in [5, 64, 1023] {
+            let live = render(knobs, late);
+            let first = live.iter().zip(&file).position(|(a, b)| a != b);
+            assert_eq!(first, None, "{knobs:?}, {late} frames late");
+        }
+    }
 }
 
 #[test]
