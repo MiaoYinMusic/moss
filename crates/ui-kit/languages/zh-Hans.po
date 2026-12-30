@@ -322,8 +322,8 @@ msgstr "振幅释音"
 msgid "Amp Sustain"
 msgstr "振幅延音"
 
-msgid "An agent is importing a file. Try again when that is done."
-msgstr "有智能体正在导入文件。请在完成后再试一次。"
+msgid "An agent is importing a file or listening to samples. Try again when that is done."
+msgstr "有智能体正在导入文件或分析采样。请在完成后再试一次。"
 
 msgid "An established connection was aborted by the software in your host machine. (os error {n})"
 msgstr "连接中断了（错误 {n}）"

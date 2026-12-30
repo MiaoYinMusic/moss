@@ -1,7 +1,7 @@
 //! Finds a loop in a sample, and the keys of several by their pitch. A thread listens to them,
 //! and then the zones change in one step.
 
-use std::sync::Arc;
+use std::{rc::Rc, sync::Arc};
 
 use moss_project_model::{SlotId, Sound, Zone, ZoneId};
 use moss_time_stretch::steady_pitch;
@@ -15,6 +15,7 @@ use crate::{AgentEdit, SAMPLE_RATE, Session, SessionError};
 pub struct SampleSearch {
     task: Task<Found>,
     by: Option<AgentEdit>,
+    _is_under_way: Rc<()>,
 }
 
 /// Each with the zone as it was then.
@@ -48,7 +49,11 @@ impl Session {
             })?;
             Ok(Found::Loop(id, zone, found))
         });
-        Ok(SampleSearch { task, by })
+        Ok(SampleSearch {
+            task,
+            by,
+            _is_under_way: self.sounds.pending_file_jobs.clone(),
+        })
     }
 
     /// Puts each sample that has a pitch on the key of that pitch. It plays as far as the
@@ -73,7 +78,11 @@ impl Session {
                 samples.into_iter().enumerate().map(of).collect(),
             ))
         });
-        Ok(SampleSearch { task, by })
+        Ok(SampleSearch {
+            task,
+            by,
+            _is_under_way: self.sounds.pending_file_jobs.clone(),
+        })
     }
 
     fn loaded(&self, zone: &Zone) -> Result<Arc<[f32]>, SessionError> {

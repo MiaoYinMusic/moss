@@ -355,7 +355,7 @@ impl FileImport {
             at,
             project: session.path(),
             by,
-            _is_under_way: session.sounds.imports_of_agents.clone(),
+            _is_under_way: session.sounds.pending_file_jobs.clone(),
         }
     }
 

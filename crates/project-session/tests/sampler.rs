@@ -156,6 +156,25 @@ fn a_loop_is_found_and_set_in_one_step() {
     assert!(error.contains("no steady part"), "{error}");
 }
 
+#[test]
+fn a_pending_sample_search_keeps_the_alternative_open() {
+    let mut rig = Rig::new("Anna");
+    let path = tone(&rig, "Pad.wav", 57., 3.);
+    load(&mut rig, SampleTarget::New, &[path]);
+    let (_, slot) = sampler(&rig).unwrap();
+    let (id, _) = zones(&rig, slot)[0];
+    let agent = rig.agent_edit("Agent", "Search");
+    let find = rig.find_loop(id, Some(agent)).unwrap();
+    let agent = rig.agent_edit("Agent", "Map");
+    let map = rig.map_by_pitch(slot, Some(agent)).unwrap();
+    let why = "An agent is importing a file or listening to samples. Try again when that is done.";
+    assert_eq!(rig.new_alternative("Other").unwrap_err().to_string(), why);
+    drop(find);
+    assert_eq!(rig.new_alternative("Other").unwrap_err().to_string(), why);
+    drop(map);
+    rig.new_alternative("Other").unwrap();
+}
+
 // ---- recordings that take turns ----------------------------------------------------
 
 #[test]

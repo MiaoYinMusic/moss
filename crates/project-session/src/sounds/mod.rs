@@ -123,8 +123,8 @@ pub(crate) struct Sounds {
     joins: export::join::Joins,
     finished: Vec<(JobId, Result<BounceResult, String>)>,
     imports: Imports,
-    /// Each [`FileImport`] has a copy.
-    imports_of_agents: Rc<()>,
+    /// Each [`FileImport`] and [`SampleSearch`] has a copy.
+    pending_file_jobs: Rc<()>,
     /// What the window was told.
     shown: Vec<Job>,
 }
@@ -538,9 +538,9 @@ impl Sounds {
             )));
         }
         // They land when the agent asks for them, so nothing else here knows of them.
-        if Rc::strong_count(&self.imports_of_agents) > 1 {
+        if Rc::strong_count(&self.pending_file_jobs) > 1 {
             return Err(SessionError::say(
-                "An agent is importing a file. Try again when that is done.",
+                "An agent is importing a file or listening to samples. Try again when that is done.",
             ));
         }
         Ok(())
