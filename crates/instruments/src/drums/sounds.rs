@@ -193,7 +193,7 @@ const fn strike(push: [f64; 2], noise: [f64; 3]) -> Strike {
 
 const HAT: [f64; 6] = [0.15, 0.6, 1., 0.6, 0.6, 0.6];
 /// Of six squares, only what is high.
-const THIN: [f64; 6] = [0., 0.1, 0.7, 1., 1., 1.];
+const THIN: [f64; 6] = [0., 0.6, 4.2, 6., 6., 6.];
 const CRASH: [f64; 6] = [0.55, 0.8, 1., 1., 1., 1.];
 const RIDE: [f64; 6] = [0.35, 0.7, 1., 0.8, 0.6, 0.5];
 const RIDE_SECONDS: [f64; 6] = [2.4, 2.6, 2., 1.1, 1., 0.9];
@@ -486,16 +486,18 @@ pub static SOUNDS: [Sound; 32] = [
         name: "Closed Hat",
         cymbal: hat(Metal::Plate, 1.12, HAT, 0.075),
         strike: strike([1., 0.], [8000., 0.002, 0.8]),
+        drive: 12.,
         breathes: true,
-        level: 0.7,
+        level: 0.9,
         ..NOTHING
     },
     Sound {
         name: "Pedal Hat",
         cymbal: hat(Metal::Plate, 1.12, HAT, 0.15),
         strike: strike([1., 0.], [8000., 0.002, 0.3]),
+        drive: 12.,
         breathes: true,
-        level: -3.3,
+        level: -3.1,
         ..NOTHING
     },
     Sound {
@@ -508,14 +510,15 @@ pub static SOUNDS: [Sound; 32] = [
     Sound {
         name: "Closed Thin Hat",
         cymbal: hat(Metal::Squares, 1., THIN, 0.075),
+        drive: 12.,
         breathes: true,
-        level: 17.9,
+        level: 2.5,
         ..NOTHING
     },
     Sound {
         name: "Open Thin Hat",
         cymbal: hat(Metal::Squares, 1., THIN, 0.6),
-        level: 12.7,
+        level: -2.8,
         ..NOTHING
     },
     Sound {
@@ -589,7 +592,8 @@ pub static SOUNDS: [Sound; 32] = [
             rises: 0.,
             shaken: 0.015,
         }),
-        level: -2.9,
+        drive: 9.,
+        level: -2.2,
         ..NOTHING
     },
     Sound {
@@ -604,7 +608,7 @@ pub static SOUNDS: [Sound; 32] = [
             follows: 0.,
             tunes: 1.,
         }),
-        level: -4.9,
+        level: -4.6,
         ..NOTHING
     },
 ];

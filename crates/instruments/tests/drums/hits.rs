@@ -30,9 +30,8 @@ fn hits_differ_as_much_as_they_should() {
         let [most, least, apart] = match name {
             "Studio Kick" | "Punch Kick" | "Hard Kick" => [-12., -30., 1.5],
             "Deep Kick" | "Box Kick" => [-25., -45., 1.5],
-            "Shaker" | "Tambourine" => [6., -12., 3.5],
             _ if name.contains("Hat") || name.contains("Snare") => [6., -12., 1.5],
-            "Crash" | "Thin Cymbal" | "Clap" | "Brush" => [6., -12., 1.5],
+            "Crash" | "Thin Cymbal" | "Clap" | "Brush" | "Shaker" | "Tambourine" => [6., -12., 1.5],
             // Neither only a tone nor only noise.
             _ => [6., -45., 1.5],
         };

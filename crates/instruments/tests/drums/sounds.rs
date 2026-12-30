@@ -231,6 +231,8 @@ fn each_sound_can_stand_in_for_each_other() {
     for (n, name) in NAMES.iter().enumerate() {
         let sound = hit(&knobs(n, &[]), 36, 127, 0.5);
         rows.near(name, peak(&sound), -20. ..=0.);
+        // What is higher takes room from all others, and nobody hears it.
+        rows.near(name, peak(&sound) - loudness(&sound), 0. ..=19.);
     }
 }
 
@@ -242,11 +244,14 @@ fn tune_moves_what_has_no_pitch() {
         if moss_instruments::drums::pitch(n, 0.).is_some() {
             continue;
         }
-        let middle = |tune| {
-            let sound = hit(&knobs(n, &[(TUNE, tune)]), 36, 127, 0.5);
-            centroid(&sound[0], RATE)
-        };
-        rows.near(name, middle(12.) / middle(-12.), 1.2..=6.);
+        let at = |tune| hit(&knobs(n, &[(TUNE, tune)]), 36, 127, 0.5);
+        let [low, middle, high] = [-12., 0., 12.].map(at);
+        let up = centroid(&high[0], RATE) / centroid(&low[0], RATE);
+        rows.near(name, up, 1.2..=6.);
+        // What has no room over it any more is made up for.
+        for sound in [&low, &high] {
+            rows.near(name, loudness(sound) - loudness(&middle), -2.5..=2.5);
+        }
     }
 }
 

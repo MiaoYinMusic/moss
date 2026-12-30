@@ -203,18 +203,22 @@ impl Lines {
         for (band, gain) in gains.iter_mut().enumerate() {
             *gain *= crate::db(aim.tilt * (2. * band as f64 / (BANDS - 1) as f64 - 1.));
         }
-        // What is brighter must not be louder.
+        for (gain, top) in gains.iter_mut().zip(TOPS) {
+            // It goes away before its highest line comes to the half of the rate.
+            let room = 1. - top * pitch / (0.5 * rate);
+            *gain *= (room / 0.12).clamp(0., 1.);
+        }
+        // What is brighter must not be louder, and what has lost a band not much softer.
         let energy = |gains: &[f64; BANDS]| -> f64 {
             let bands = gains.iter().zip(&cymbal.seconds).zip(&self.table.powers);
             bands
                 .map(|((gain, seconds), power)| gain * gain * seconds * power)
                 .sum()
         };
-        let keep = (energy(&cymbal.gains) / energy(&gains)).sqrt();
+        let keep = energy(&cymbal.gains) / energy(&gains).max(1e-30);
+        let keep = keep.sqrt().min(4.);
         for band in 0..BANDS {
-            // It goes away before its highest line comes to the half of the rate.
-            let room = 1. - TOPS[band] * pitch / (0.5 * rate);
-            let gain = (gains[band] * keep * (room / 0.12).clamp(0., 1.)) as f32;
+            let gain = (gains[band] * keep) as f32;
             self.gains[band] = if self.is_new {
                 Line::still(gain)
             } else {

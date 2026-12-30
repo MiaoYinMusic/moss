@@ -59,7 +59,7 @@ pub struct HissAim {
 
 /// Hits of grains in a second. With fewer, two hits of a shaker would be too different. After
 /// Perry Cook, Physically Informed Sonic Modeling (1997).
-const COLLISIONS: f64 = 10_000.;
+const COLLISIONS: f64 = 20_000.;
 /// How long one of them sounds.
 const COLLISION: f64 = 0.000_44;
 
