@@ -4,6 +4,7 @@
 use super::freeze_key::LONGEST_TAIL_SECONDS;
 use super::track_renders::{Passage, Segment};
 use crate::{Automated, Curve, Project, Slot, SlotId, Ticks};
+use std::ops::Range;
 
 /// The knob with which one of Moss's effects does that.
 fn hold_knob(effect: u16) -> Option<u16> {
@@ -20,26 +21,28 @@ impl Project {
         self.heard_curve(Automated::Knob(slot.id, hold_knob(effect.effect)?))
     }
 
-    /// The earliest last off point of the holds that are on now. A switch that has
-    /// been on from the beginning has had nothing to hold.
-    pub fn hold_started_after(
+    /// The last point before the first hold that is on somewhere in this range: what rang there
+    /// is what is held. One that has been on from the beginning has nothing to hold.
+    pub fn hold_begins_after(
         &self,
         slots: impl IntoIterator<Item = SlotId>,
-        tick: Ticks,
+        range: Range<Ticks>,
     ) -> Option<Ticks> {
-        slots
-            .into_iter()
-            .filter_map(|id| self.hold_curve(self.slot(id)?))
-            .filter(|curve| curve.at(tick as f64) >= 0.5)
-            .filter_map(|curve| {
-                let points = curve.points();
-                let before = points.partition_point(|(at, _, _)| *at <= tick);
-                let (at, _, _) = points[..before]
-                    .iter()
-                    .rfind(|(_, value, _)| *value < 0.5)?;
-                Some(*at)
-            })
-            .min()
+        let begins = |curve: &Curve| {
+            let points = curve.points();
+            let is_on = |value: f64| value >= 0.5;
+            let mut next = points.partition_point(|point| point.0 <= range.start);
+            if !is_on(curve.at(range.start as f64)) {
+                let later = points[next..].iter().take_while(|it| it.0 <= range.end);
+                next += later.take_while(|it| !is_on(it.1)).count();
+                points.get(next).filter(|it| it.0 <= range.end)?;
+            }
+            let before = points[..next].iter().rfind(|it| !is_on(it.1));
+            before.map(|point| point.0)
+        };
+        let slots = slots.into_iter().filter_map(|id| self.slot(id));
+        let curves = slots.filter_map(|slot| self.hold_curve(slot));
+        curves.filter_map(begins).min()
     }
 
     /// Up to where a file that ends at `end` can depend on the song, because a curve makes one of

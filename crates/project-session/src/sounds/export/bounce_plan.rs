@@ -77,12 +77,11 @@ impl Piece {
             });
         let mut lead = back(from, tail);
         if effects {
-            // What is held now, or was when the tails begin that count, is older than that.
+            // What has been held in this time is older than that.
             let slots = sources.iter().flat_map(|&id| p.slots(id));
-            let slots: Vec<_> = slots.map(|slot| slot.id).collect();
-            let holds = [from, lead].map(|at| p.hold_started_after(slots.iter().copied(), at));
-            if let Some(start) = holds.into_iter().flatten().min() {
-                lead = back(start, tail);
+            let slots = slots.map(|slot| slot.id);
+            if let Some(start) = p.hold_begins_after(slots, lead..from) {
+                lead = lead.min(back(start, tail));
             }
         }
         let tail = lead;

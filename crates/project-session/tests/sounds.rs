@@ -139,14 +139,14 @@ fn a_range_that_starts_in_a_hold_or_soon_after_it_has_the_held_sound() {
         .unwrap();
     let freeze = Automated::Knob(reverb, 20);
     let start = 20 * BAR;
-    for off in [start + BAR, start - BEAT / 2] {
-        let hold = [
-            (0, 0.),
-            (BEAT - 1, 0.),
-            (BEAT, 1.),
-            (off - 1, 1.),
-            (off, 0.),
-        ];
+    // The bounce listens to 15 bars before the range. The hold begins before them or in them.
+    for (decay, on, off) in [
+        (1., BEAT, start + BAR),
+        (1., BEAT, start - BEAT / 2),
+        (20., 6 * BAR, start - BEAT / 2),
+    ] {
+        rig.turn_knobs(reverb, &[(2, Some(decay))]).unwrap();
+        let hold = [(0, 0.), (on - 1, 0.), (on, 1.), (off - 1, 1.), (off, 0.)];
         rig.edit(|e| {
             e.delete_automation(&[freeze])?;
             e.add_points(freeze, &hold)
@@ -163,7 +163,7 @@ fn a_range_that_starts_in_a_hold_or_soon_after_it_has_the_held_sound() {
         let loud = peak(expected);
         assert!(loud > 0.001, "{loud}");
         let most = difference(expected, &part[..second]);
-        assert!(most < 0.01 * loud, "{off}: {most} of {loud}");
+        assert!(most < 0.01 * loud, "{on} to {off}: {most} of {loud}");
     }
 }
 
