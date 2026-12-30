@@ -11,7 +11,7 @@ use moss_audio_engine::{
 use moss_media_files::{Format, Store, write_wav};
 use moss_project_model::{
     Bars, Bpm, ChangeId, Device, EditError, FileHash, Loop, NewPrint, NewVersion, PersonId,
-    PrintJob, Project, RenderJob, SlotId, SourceKind, Ticks, TrackId, TrackKind,
+    PrintJob, Project, RenderJob, Segment, SlotId, SourceKind, Ticks, TrackId, TrackKind,
 };
 
 use super::background_task::{Signals, Task};
@@ -665,19 +665,24 @@ impl Renders {
                  person."
             )));
         }
-        let later = later.iter().map(|it| &it.through[it.before..]);
-        let groups = std::iter::once(&*of_notes).filter(|slots| !slots.is_empty());
-        let mut problems: Vec<_> = (groups.chain(later))
-            .map(|slots| slots.iter().find_map(|slot| self.why_not(core, *slot)))
-            .collect();
+        let why_not = |slots: &[SlotId]| {
+            let why = slots.iter().find_map(|slot| self.why_not(core, *slot));
+            why.map(SessionError::from)
+        };
+        let of_notes = (!of_notes.is_empty()).then(|| why_not(&of_notes));
+        let has_notes = matches!(of_notes, Some(None));
+        let later = later
+            .iter()
+            .map(|it| why_not(&it.through[it.before..]).or_else(|| why_side_chains_lack(core, it)));
+        let mut problems: Vec<_> = of_notes.into_iter().chain(later).collect();
         let asked = Asked {
-            has_notes: !of_notes.is_empty() && problems[0].is_none(),
+            has_notes,
             ..Asked::default()
         };
         if problems.iter().all(Option::is_some)
             && let Some(why) = problems.swap_remove(0)
         {
-            return Err(why.into());
+            return Err(why);
         }
         self.failures.clear();
         self.missing.clear();
@@ -954,6 +959,20 @@ fn again(project: &Project, track: TrackId, asked: &Asked) -> Vec<RenderJob> {
         })
         .filter(|job| !asked.done.contains(&job.recipe.full))
         .collect()
+}
+
+/// Why these effects cannot be printed here, although they run: something that steers them does not.
+fn why_side_chains_lack(core: &Core, segment: &Segment) -> Option<SessionError> {
+    let project = core.editor.project();
+    let tracks = project.detector_tracks(segment).into_iter();
+    let mut steering = tracks.flat_map(|track| project.detector_effects(track));
+    steering.find_map(|slot| {
+        let why_not_here =
+            || why_not_here(core, slot.id).map(|it| SessionError::from(it).to_string());
+        let why = unknown_in(slot, project).or_else(why_not_here)?;
+        let (plugin, track) = (slot.device.name(), &project.track(slot.track)?.name);
+        Some(format!("“{plugin}” on “{track}” does not run. {why}").into())
+    })
 }
 
 fn runs_here(core: &Core, device: &Device) -> bool {
