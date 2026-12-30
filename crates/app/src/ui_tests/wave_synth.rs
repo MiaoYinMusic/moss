@@ -266,7 +266,11 @@ fn a_bent_shape_takes_no_drawing_away(cx: &mut TestAppContext) {
         r.cx.simulate_mouse_up(end, MouseButton::Left, shift);
         r.tick();
         assert_eq!(knobs(&mut r), theirs, "{is_moved}");
-        // The window shows it too, so no hand holds it any more.
+        // The window shows it too, so no hand holds it any more. Nothing in the song has changed,
+        // so it looks at the knobs only in every third tick.
+        for _ in 0..3 {
+            r.tick();
+        }
         for point in r.project(|p| wave_synth::lfo_points(p, slot, 0)) {
             let id = 4410 + 4 * point.number.unwrap();
             assert!(r.is_shown(format!("point-{id}").leak()), "{id}");
