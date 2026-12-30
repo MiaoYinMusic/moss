@@ -19,6 +19,9 @@ cargo build --offline --locked --release -p moss
 # Moss, too, so they are in the list of licences.
 cargo build --offline --locked --release -p moss-sharing --bin moss-server
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+# The oldest macOS on which Moss starts. On an older one, macOS does not find
+# os_sync_wait_on_address_with_timeout and ends Moss at once.
+macos=14.4
 source scripts/symbols.sh
 app=target/Moss.app
 rm -rf "$app"
@@ -47,6 +50,24 @@ for name in moss moss-server; do
     fi
 done
 
+# Nothing that the programs are linked with may be newer than this macOS. Apple's headers say when
+# it came. If clang does not know a name, add its header. Without one are only what the compiler
+# calls in Objective-C, and two old functions of pthread.
+{
+    printf '#import <%s>\n' Cocoa/Cocoa.h Carbon/Carbon.h AudioToolbox/AudioToolbox.h \
+        AVFoundation/AVMediaFormat.h CommonCrypto/CommonRandom.h CoreAudio/AudioHardwareTapping.h \
+        CoreMIDI/CoreMIDI.h CoreVideo/CoreVideo.h Metal/Metal.h Security/Security.h \
+        SystemConfiguration/SystemConfiguration.h UniformTypeIdentifiers/UTCoreTypes.h \
+        UserNotifications/UNNotificationResponse.h objc/runtime.h os/os_sync_wait_on_address.h \
+        os/workgroup.h mach/mach_time.h sys/{clonefile,event,ioctl,random,statvfs,sysctl,uio,xattr}.h \
+        {copyfile,dirent,dlfcn,ifaddrs,libproc,poll,pthread,pwd,spawn}.h
+    echo 'void uses(void) {'
+    nm -mu "$app"/Contents/MacOS/* | sed -nE '/ weak | _objc_| _pthread_f?chdir_np /d
+        s/.* external _([A-Za-z][A-Za-z0-9_]*) \(from .*/(void)\&\1;/p'
+    echo '}'
+} | clang -x objective-c -fsyntax-only "-mmacosx-version-min=$macos" -Wno-everything \
+    -Werror=unguarded-availability - || { echo "So Moss may not start on macOS $macos." >&2; exit 1; }
+
 # Include licences for the exact dependency tree built above.
 python3 scripts/notices.py --output "$app/Contents/Resources/THIRD_PARTY_NOTICES.md"
 [ -f assets/Moss.icns ] && /bin/cp -f assets/Moss.icns "$app/Contents/Resources/Moss.icns"
@@ -66,7 +87,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>CFBundleShortVersionString</key><string>$version</string>
     <key>CFBundleVersion</key><string>$version</string>
     <key>CFBundleIconFile</key><string>Moss</string>
-    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>LSMinimumSystemVersion</key><string>$macos</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSAppleEventsUsageDescription</key><string>Some plug-ins control other apps, for example to open a folder in the Finder.</string>
