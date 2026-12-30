@@ -8,6 +8,7 @@ const fn kind(kind: EqType) -> f64 {
 }
 
 /// Slopes as they are stored, see `EQ_SLOPES`.
+const DB_6: f64 = 0.2;
 const DB_12: f64 = 0.;
 const DB_18: f64 = 0.4;
 const DB_24: f64 = 1.;
@@ -15,9 +16,9 @@ const SIDE: f64 = 4.;
 const MID: f64 = 3.;
 
 /// An id is that of `EqBand`: the band, and in it 01 Frequency, 02 Gain, 03 Q, 05 Type,
-/// 07 Channels, 08 Range, 09 Threshold, 10 Attack and 11 Release. The first and the last band have
-/// 02 Slope. They are off at first and only cut both channels, because that is what Moss up to
-/// 0.2.13 plays there.
+/// 06 Slope, 07 Channels, 08 Range, 09 Threshold, 10 Attack and 11 Release. The first and the
+/// last band have 02 Slope. They are off at first and only cut both channels, because that is
+/// what Moss up to 0.2.13 plays there.
 ///
 /// Output Gain is measured with the music of `tests/music.rs`, and so is each Threshold. It suits
 /// a part with peaks of -6 dBFS: its loudest moment moves the band by most of its Range, and that
@@ -259,6 +260,9 @@ pub const PRESETS: &[Preset] = &[
             (305, kind(LowCut)),
             (301, 120.),
             (303, std::f64::consts::FRAC_1_SQRT_2),
+            // With 12 dB a sound on the left at 180 Hz comes back on the right at -6.4 dB, and
+            // with 6 dB at -11.1. An octave below the corner the sides are 7 dB down, not 12.
+            (306, DB_6),
             (307, SIDE),
         ],
     },
