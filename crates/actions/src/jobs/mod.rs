@@ -729,6 +729,14 @@ fn render(
         None => s.bounce(&path.join("Mix.wav"), range, options.format),
     }
 }
+
+fn changed(s: &Session, step: u64) -> bool {
+    s.history().iter().any(|h| {
+        h.author.person == s.editor().me()
+            && h.author.agent.as_ref().is_some_and(|a| a.task == step)
+    })
+}
+
 impl Jobs {
     pub fn start(
         &mut self,
@@ -1147,7 +1155,9 @@ impl Jobs {
                     return Ok(running(Some(progress)));
                 };
                 let slot = names.of(Thing::Slot(slot));
-                let answer = result.map(|db| json!({"step":step, "slot":slot, "makeup_db":db}));
+                let answer = result.map(|db| {
+                    json!({"step":changed(s, step).then_some(step), "slot":slot, "makeup_db":db})
+                });
                 Ok(done(answer.map_err(|e| e.to_string())))
             }
             Pending::Template(saving) => {
@@ -1238,12 +1248,8 @@ impl Jobs {
                                 .map(|id| names.of(Thing::Region(id)))
                                 .collect::<Vec<_>>()
                         };
-                        let changed = s.history().iter().any(|h| {
-                            h.author.person == s.editor().me()
-                                && h.author.agent.as_ref().is_some_and(|a| a.task == step)
-                        });
                         json!({
-                            "step":changed.then_some(step),
+                            "step":changed(s, step).then_some(step),
                             "gain_db":gains, "limited":region_names(levels.limited),
                             "skipped":region_names(levels.skipped),
                             "measured":levels.regions.len()

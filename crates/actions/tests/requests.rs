@@ -427,6 +427,45 @@ fn finish(d: &mut ActionRunner, s: &mut Rig, n: u64) -> Value {
 }
 
 #[test]
+fn matching_loudness_twice_reports_only_the_step_that_changed_knobs() {
+    let mut rig = Rig::new("Anna");
+    let mut desk = ActionRunner::new("Band");
+    let setup = request(json!([
+        {"do":"add_track","kind":"instrument","name":"Lead","instrument":"Synth"},
+        {"do":"add_region","track":"Lead","at":"1","length":"4 bars",
+         "notes":[["1","16 beats","C3",100]]},
+        {"do":"add_effect","track":"Lead","effect":"Compressor",
+         "knobs":{"Threshold":0,"Auto Gain":true}}
+    ]));
+    let added = perform(&mut desk, &mut rig, &setup).unwrap();
+    let slot = &added["done"][2]["slot"];
+    assert!(slot.is_string(), "{added}");
+    let matching = request(json!([{"do":"match_loudness","slot":slot}]));
+    let mut run = |rig: &mut Rig| {
+        rig.play_from(0);
+        rig.play_for(10 * support::TICK);
+        let answer = perform(&mut desk, rig, &matching).unwrap();
+        let n = answer["job"].as_u64().unwrap();
+        for _ in 0..600 {
+            rig.play_for(support::TICK);
+            let job = desk.job(rig, n).unwrap();
+            if job["finished"] == true {
+                assert!(job["error"].is_null(), "{job}");
+                return job["result"].clone();
+            }
+        }
+        panic!("job {n} stalled");
+    };
+    let first = run(&mut rig);
+    assert!(first["step"].is_u64(), "{first}");
+    let before = rig.history().len();
+    let second = run(&mut rig);
+    assert_eq!(second["makeup_db"], first["makeup_db"]);
+    assert_eq!(rig.history().len(), before);
+    assert!(second["step"].is_null(), "{second}");
+}
+
+#[test]
 fn an_agent_can_give_a_new_stack_its_color() {
     let (mut d, mut rig) = prepare();
     let before = rig.project().clone();
