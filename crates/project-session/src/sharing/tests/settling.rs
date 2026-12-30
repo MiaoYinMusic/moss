@@ -7,8 +7,8 @@ use std::sync::mpsc;
 
 use moss_project_model::{AllSongs, ChangeId, ClipId, Person, Ticks};
 
-use super::super::NOT_UP_TO_DATE;
 use super::super::settling::IN_VAIN;
+use super::super::{NOT_UP_TO_DATE, STILL_CROSSED};
 use super::alternatives::{BAR, agree, invite, names, note, together};
 use super::*;
 use crate::support::LIMIT;
@@ -64,6 +64,19 @@ fn cross(first: &mut Rig, second: &mut Rig, alternative: ChangeId, clips: [ClipI
     for rig in [first, second] {
         assert_eq!(spans(rig, alternative), [(0, 2 * BAR), (BAR, 3 * BAR)]);
     }
+}
+
+/// One writes a note into the second region while the other joins it with the first one.
+fn note_against_join(writes: &mut Rig, joins: &mut Rig, alternative: ChangeId, clips: [ClipId; 3]) {
+    join_in(joins, alternative, &clips[..2]);
+    let editor = &mut writes.core.editor;
+    editor.open_alternative(alternative).unwrap();
+    let source = editor.project().clip(clips[1]).unwrap().source;
+    editor.add_notes(source, &[note(77)]).unwrap();
+    editor.open_alternative(ChangeId::MAIN).unwrap();
+    agree([writes]);
+    agree([joins]);
+    agree([joins, writes]);
 }
 
 fn spans(rig: &Rig, alternative: ChangeId) -> Vec<(Ticks, Ticks)> {
@@ -478,15 +491,7 @@ fn a_move_waits_until_somebody_has_made_their_note_again() {
         };
         let place = if in_main { ChangeId::MAIN } else { slow };
         b.core.transport.recording = in_main;
-        join_in(&mut a, place, &clips[..2]);
-        let editor = &mut b.core.editor;
-        editor.open_alternative(place).unwrap();
-        let source = editor.project().clip(clips[1]).unwrap().source;
-        editor.add_notes(source, &[note(77)]).unwrap();
-        editor.open_alternative(ChangeId::MAIN).unwrap();
-        agree([&mut b]);
-        agree([&mut a]);
-        agree([&mut a, &mut b]);
+        note_against_join(&mut b, &mut a, place, clips);
         let hears_it = |rig: &Rig| {
             let songs = AllSongs::read(&rig.song()).unwrap();
             let project = songs.song(place).unwrap();
@@ -511,6 +516,32 @@ fn a_move_waits_until_somebody_has_made_their_note_again() {
         assert_moved(&a);
         assert!(hears_it(&a));
     }
+}
+
+/// Then it cannot come in time, and she has to know why.
+#[test]
+fn a_move_is_refused_while_somebody_records_who_has_to_make_a_note_again() {
+    let (mut a, mut b, _, clips) = with_three_regions();
+    let Some(_remote) = choose_a_server(&a) else {
+        return;
+    };
+    let (keys, _) = b.add_instrument("Organ");
+    agree([&mut a, &mut b]);
+    b.core.preferences.count_in_bars = 0;
+    b.select_track(Some(keys));
+    b.record().unwrap();
+    note_against_join(&mut b, &mut a, ChangeId::MAIN, clips);
+    let him = b.editor().me();
+    until([&mut a, &mut b], "she knows that he records", |[a, _]| {
+        a.sharing.people.is_recording(him)
+    });
+    a.move_to_server(true, 0).unwrap();
+    give_time(&mut a);
+    until_only_that_is_missing([&mut a, &mut b], is_done);
+    a.sharing.moving.as_mut().unwrap().until = Instant::now();
+    until([&mut a, &mut b], "it is late", |[a, _]| !a.sharing().moving);
+    assert!(a.sharing().is_host);
+    assert_eq!(a.sharing().not_moved.as_deref(), Some(STILL_CROSSED));
 }
 
 /// Whoever has to go too long without that stays. The next try goes on where this one has ended.
