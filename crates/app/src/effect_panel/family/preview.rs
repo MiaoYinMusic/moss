@@ -3,7 +3,7 @@
 use super::*;
 use crate::widgets::parameters::value_of;
 use live::Picture;
-use parts::look::{Ring, knob_row};
+use parts::look::{Ring, Slot, knob_row};
 
 pub(in crate::effect_panel) const NARROW: Family = Family {
     sizes: |_| const { &[Layout::NARROW.with_preset_width(228.)] },
@@ -179,7 +179,10 @@ fn drums_stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
 fn drums_cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let params = panel.parameters.read(cx);
     let on = !panel.data.bypassed;
-    let dials = [2100, 2101, 2102, 2103, 2104].map(|id| (id, Ring::Small));
+    let dials = [2100, 2101, 2102, 2103, 2104].map(|id| {
+        let slot = Slot::new(id, Ring::Small);
+        if id == 2103 { slot.level() } else { slot }
+    });
     div()
         .child(knob_row(layout.knobs(), n!("Kick"), params, on, dials))
         .child(

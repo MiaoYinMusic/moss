@@ -12,7 +12,7 @@ use gpui::{
     Window, canvas, div, fill, hsla, linear_color_stop, linear_gradient, point, prelude::*, px,
     rgb, rgba, size,
 };
-use moss_effects::Kind;
+use moss_effects::{Kind, Parameter};
 
 const FRAME: u32 = 0x242627; // Around the stage and cards.
 const EDGE: u32 = 0xffffff1c; // The frame and title seam.
@@ -313,7 +313,19 @@ impl Ring {
     }
 }
 
-pub(in crate::effect_panel) fn knob(params: &Parameters, id: u16, ring: Ring, on: bool) -> Div {
+/// Where the arc of a knob begins, if not at its left end: a number that goes both ways from zero
+/// begins there. A level begins at the left, because it is an amount and only its scale has a zero.
+fn arc_start(p: &Parameter, is_level: bool) -> Option<f32> {
+    match p.kind {
+        Kind::Range { min, max, .. } if !is_level && min < 0. && max > 0. => {
+            Some(p.to_unit(0.) as f32)
+        }
+        _ => None,
+    }
+}
+
+fn knob(params: &Parameters, slot: &Slot, on: bool) -> Div {
+    let &Slot { id, ring, .. } = slot;
     let root = centered().relative().size_full();
     if let Some(editor) = params.editor(id) {
         return root.child(editor);
@@ -324,13 +336,7 @@ pub(in crate::effect_panel) fn knob(params: &Parameters, id: u16, ring: Ring, on
     let quiet = is_quiet(params, id);
     let others = hand(params, id).is_some();
     let turned = note.is_some_and(|note| note.turned);
-    let zero = match p.kind {
-        Kind::Range { min, max, .. } if min < 0. && max > 0. => {
-            let zero = p.to_unit(0.) as f32;
-            Some(if turned { 1. - zero } else { zero })
-        }
-        _ => None,
-    };
+    let zero = arc_start(p, slot.is_level).map(|zero| if turned { 1. - zero } else { zero });
     let from = zero.unwrap_or(if turned { 1. } else { 0. });
     let large = ring.large();
     let ink = if params.holds(id) {
@@ -391,6 +397,7 @@ const DIAL: f32 = 90.;
 pub(in crate::effect_panel) struct Slot {
     id: u16,
     ring: Ring,
+    is_level: bool,
     width: Option<f32>,
     beside: Vec<AnyElement>,
 }
@@ -400,9 +407,16 @@ impl Slot {
         Self {
             id,
             ring,
+            is_level: false,
             width: None,
             beside: Vec::new(),
         }
+    }
+
+    /// An amount of sound, such as the level of a drum: its arc fills from the left end.
+    pub fn level(mut self) -> Self {
+        self.is_level = true;
+        self
     }
 
     pub fn wide(mut self, points: f32) -> Self {
@@ -434,12 +448,14 @@ pub(in crate::effect_panel) fn knob_row(
         .flex()
         .items_center()
         .children(slots.into_iter().map(|slot| {
+            let slot = slot.into();
+            let dial = knob(params, &slot, on);
             let Slot {
-                id,
                 ring,
                 width,
                 beside,
-            } = slot.into();
+                ..
+            } = slot;
             let divider_before = previous
                 .replace(ring)
                 .is_some_and(|prior| !(prior.large() && ring.large()));
@@ -448,7 +464,6 @@ pub(in crate::effect_panel) fn knob_row(
                 Some(w) => cell.w(px(w)).flex_none(),
                 None => cell.flex_1(),
             };
-            let dial = knob(params, id, ring, on);
             let cell = if beside.is_empty() {
                 cell.child(dial)
             } else {
@@ -742,6 +757,19 @@ mod tests {
                 size(px(320.), px(200.)),
             )
         }
+    }
+
+    #[test]
+    fn a_level_fills_from_the_left_and_a_gain_from_zero() {
+        let parameters = Effect::Gain.parameters();
+        let start = |id, is_level| {
+            let p = parameters.iter().find(|p| p.id == id).unwrap();
+            arc_start(p, is_level)
+        };
+        assert!(start(0, false).is_some_and(|zero| 0.6 < zero && zero < 0.7));
+        assert_eq!(start(1, false), Some(0.5));
+        assert_eq!(start(0, true), None);
+        assert_eq!(start(2, false), None, "a width has no sides");
     }
 
     fn controls(cx: &mut TestAppContext) -> (Entity<Parameters>, &mut VisualTestContext) {
