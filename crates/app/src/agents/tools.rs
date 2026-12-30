@@ -7,7 +7,8 @@ use crate::project_window::people_panel::QUIETEST_DB;
 use moss_actions::{ActionRunner, Outcome, Pointing, Position, Problem, Request, Undo, position};
 use moss_project_model::{OverlappingAudio, OverlappingMidi};
 use moss_project_session::{
-    Audition, CallStatus, KEYBOARD_TRANSPOSE, MOST_VOLUME_DB, PluginFavorites, Session, catalog_key,
+    Audition, CallStatus, KEYBOARD_TRANSPOSE, MOST_VOLUME_DB, PersonState, PluginFavorites,
+    Session, catalog_key,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -263,14 +264,23 @@ fn local_state(desk: &mut ActionRunner, s: &Session) -> Value {
 fn together(s: &Session) -> Option<Value> {
     s.sharing().invite.as_ref()?;
     let follow = s.follow_state();
-    let others = s.people().into_iter().filter(|person| !person.is_me);
+    let people = s.people();
+    let waited_for = not_taken_back(&people);
+    let others = people.into_iter().filter(|person| !person.is_me);
     let with = others.filter(|person| person.is_online && person.is_following);
     let names: Vec<_> = with.map(|person| person.name).collect();
     Some(json!({
         "on": follow.is_following,
         "with": names,
         "after_recording": follow.comes_back,
+        "not_taken_back_yet": waited_for,
     }))
+}
+
+/// Whose Moss still has to take a step back, also of those who are offline.
+fn not_taken_back(people: &[PersonState]) -> Vec<String> {
+    let people = people.iter().filter(|person| person.has_to_take_back);
+    people.map(|person| person.name.clone()).collect()
 }
 
 /// The stars and groups of plug-ins, which belong to this Mac.
@@ -1138,7 +1148,7 @@ mod tests {
         assert!(!alone.follow_state().is_following);
 
         let [mut anna, mut ben] = crate::presenters::people::in_a_call();
-        let nobody = json!({"on":false,"with":[],"after_recording":false});
+        let nobody = json!({"on":false,"with":[],"after_recording":false,"not_taken_back_yet":[]});
         assert_eq!(ask(&mut ben, read.clone()).unwrap()["together"], nobody);
         // Asking twice changes nothing.
         for _ in 0..2 {
@@ -1149,14 +1159,16 @@ mod tests {
             let people = ben.people();
             is_in(anna) && people.len() == 2 && people.iter().all(|person| person.is_following)
         });
-        let both = json!({"on":true,"with":["Anna"],"after_recording":false});
+        let both =
+            json!({"on":true,"with":["Anna"],"after_recording":false,"not_taken_back_yet":[]});
         assert_eq!(ask(&mut ben, read.clone()).unwrap()["together"], both);
         // After a recording he plays on alone. Together is still chosen, and starts nobody.
         let (track, _) = ben.add_instrument("Keys");
         ben.select_track(Some(track));
         ben.record().unwrap();
         ben.record().unwrap();
-        let plays_on = json!({"on":false,"with":["Anna"],"after_recording":true});
+        let plays_on =
+            json!({"on":false,"with":["Anna"],"after_recording":true,"not_taken_back_yet":[]});
         assert_eq!(ask(&mut ben, set(true)).unwrap()["together"], plays_on);
         assert!(ben.transport().playing);
         ben.stop();
@@ -1165,7 +1177,14 @@ mod tests {
             anna.people().iter().filter(|it| it.is_following).count() == 1
         });
         assert!(is_in(&anna) && !is_in(&ben));
-        let without = json!({"on":false,"with":["Anna"],"after_recording":false});
+        let mut people = ben.people();
+        for person in &mut people {
+            person.is_online = false;
+            person.has_to_take_back = !person.is_me;
+        }
+        assert_eq!(not_taken_back(&people), ["Anna"]);
+        let without =
+            json!({"on":false,"with":["Anna"],"after_recording":false,"not_taken_back_yet":[]});
         assert_eq!(ask(&mut ben, read).unwrap()["together"], without);
     }
 
