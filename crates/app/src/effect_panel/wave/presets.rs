@@ -552,7 +552,7 @@ impl Panel {
             }
             return;
         }
-        let Ok(there) = files.named(&name) else {
+        let Some(there) = files.in_the_way(&name) else {
             return self.save_as(name, category, false, cx);
         };
         if let Err(why) = there.sound() {

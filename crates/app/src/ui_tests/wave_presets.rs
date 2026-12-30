@@ -373,7 +373,7 @@ fn save_as_asks_before_replacing(cx: &mut TestAppContext) {
     click(&mut r, "item-0");
     for (answer, is_replaced) in [("Cancel", false), ("Replace", true)] {
         r.press("cmd-a", false);
-        r.enter_text("growl");
+        r.enter_text("Growl");
         assert_eq!(written(&r), first);
         r.cx.simulate_prompt_answer(answer);
         // It is written, and the window reads it.

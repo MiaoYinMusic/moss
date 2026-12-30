@@ -245,14 +245,22 @@ impl InstrumentPresets {
 
     /// In whatever upper and lower case.
     pub fn named(&self, name: &str) -> Result<InstrumentPreset, SessionError> {
-        self.find(name)
-            .ok_or_else(|| SessionError::say(format!("There is no preset named “{name}”.")))
+        self.find(name).ok_or_else(|| is_missing(name))
     }
 
     fn find(&self, name: &str) -> Option<InstrumentPreset> {
         let mut all = self.all();
         let at = self.place(&all, name)?;
         Some(all.swap_remove(at))
+    }
+
+    /// The one that a new preset with this name would replace or hide. As with templates, the disk
+    /// decides whether other upper and lower case is another name.
+    pub fn in_the_way(&self, name: &str) -> Option<InstrumentPreset> {
+        let is_same = |it: &InstrumentPreset| {
+            !it.is_own() || it.name == name || self.path(name).symlink_metadata().is_ok()
+        };
+        self.find(name).filter(is_same)
     }
 
     /// Where it is among [`Self::all`].
@@ -287,7 +295,7 @@ impl InstrumentPresets {
         let from = wave_synth::synth(editor.project(), slot)?;
         let mut path = self.path(&name);
         let mut unknown = Vec::new();
-        if let Some(old) = self.find(&name) {
+        if let Some(old) = self.in_the_way(&name) {
             // First, because nothing may take the place of what cannot be read.
             unknown.clone_from(&old.sound()?.unknown);
             if !replace {
@@ -330,7 +338,8 @@ impl InstrumentPresets {
         old.sound()?;
         let new = checked(new)?;
         // It can also get other upper and lower case.
-        if let Some(other) = self.find(&new).filter(|other| other.file != old.file) {
+        let other = self.in_the_way(&new);
+        if let Some(other) = other.filter(|other| other.file != old.file) {
             return Err(is_there(&other.name));
         }
         // First, because nothing has changed yet if this fails.
@@ -364,9 +373,11 @@ impl InstrumentPresets {
         Ok(())
     }
 
-    /// With its file.
+    /// With its file. Only the one that is written like this: if somebody has just renamed it, no
+    /// other one may go in its place.
     fn own_named(&self, name: &str) -> Result<(InstrumentPreset, PathBuf), SessionError> {
-        let preset = self.named(name)?;
+        let mut all = self.all().into_iter();
+        let preset = (all.find(|it| it.name == name)).ok_or_else(|| is_missing(name))?;
         let file = preset.file.clone().ok_or_else(|| {
             let name = &preset.name;
             SessionError::say(format!(
@@ -427,6 +438,10 @@ impl PresetsOfSlots {
 /// Another instrument may get presets, too.
 fn star_of(name: &str) -> String {
     format!("{}/{name}", Instrument::WaveSynth.name())
+}
+
+fn is_missing(name: &str) -> SessionError {
+    SessionError::say(format!("There is no preset named “{name}”."))
 }
 
 fn is_there(name: &str) -> SessionError {

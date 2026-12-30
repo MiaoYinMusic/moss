@@ -1555,7 +1555,7 @@ fn a_name_that_exists_asks_first() {
     std::fs::write(&path, &text).unwrap();
     rig.turn_knobs(slot, &[(4202, Some(5000.0))]).unwrap();
     rig.edit(|e| e.name_preset(slot, "Before")).unwrap();
-    let refused = save(&mut rig, slot, "growl", false).unwrap_err();
+    let refused = save(&mut rig, slot, "Growl", false).unwrap_err();
     assert_eq!(
         refused,
         "There is already a preset named “Growl”. Choose another name."
@@ -1563,7 +1563,7 @@ fn a_name_that_exists_asks_first() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
     assert_eq!(preset_of(&rig, slot), "Before");
 
-    assert_eq!(save(&mut rig, slot, "growl", true).unwrap(), "Growl");
+    assert_eq!(save(&mut rig, slot, "Growl", true).unwrap(), "Growl");
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(
         text.contains("\n4202 5000\n") && text.contains("\ncolor 3\n"),
@@ -1644,6 +1644,17 @@ fn what_the_disk_takes_for_the_same_name_asks_first() {
         let refused = save(&mut rig, slot, typed, false).err();
         assert_eq!(std::fs::read(&path).unwrap(), other, "{typed}");
         if !is_same {
+            // Both are there, and each is found by its own name.
+            assert_eq!((refused, count(&rig)), (None, files + 1), "{typed}");
+            assert_eq!(presets(&rig).named(there).unwrap().name, there);
+            assert_eq!(presets(&rig).named(typed).unwrap().name, typed);
+            std::fs::remove_file(file(&rig, typed)).unwrap();
+            // Somebody has answered a question about one that is gone meanwhile.
+            assert!(presets(&rig).delete(typed, |_| Ok(())).is_err());
+            assert!(presets(&rig).rename(typed, "New").is_err());
+            assert_eq!(presets(&rig).rename("Other", typed).unwrap(), typed);
+            assert_eq!(presets(&rig).rename(typed, "Other").unwrap(), "Other");
+            assert_eq!(std::fs::read(&path).unwrap(), other, "{typed}");
             continue;
         }
         let say = format!("There is already a preset named “{there}”. Choose another name.");
@@ -1725,7 +1736,7 @@ fn a_star_goes_with_its_preset() {
     let text = std::fs::read_to_string(&list).unwrap();
     std::fs::write(&list, text.replace("end\n", "color = red\nend\n")).unwrap();
 
-    let refused = presets(&rig).rename("Growl", "other").unwrap_err();
+    let refused = presets(&rig).rename("Growl", "Other").unwrap_err();
     assert!(
         refused
             .to_string()
