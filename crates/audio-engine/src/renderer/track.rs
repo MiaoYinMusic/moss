@@ -877,31 +877,48 @@ impl Track {
         }
     }
 
-    /// Goes on with the block, and waits for processors until `until` at most.
-    /// Returns whether it is done.
-    pub fn go_on(&mut self, block: &Block, until: Instant, automation: &mut Automation) -> bool {
-        while let Some(slot) = self.slots.get_mut(self.stage) {
-            let [left, right] = &mut *self.signal;
-            let (left, right) = (&mut left[..block.frames], &mut right[..block.frames]);
-            if let Some(processor) = &mut slot.processor {
-                if self.has_begun {
-                    if !processor.finish(until, left, right) {
-                        if super::now() < block.deadline {
-                            return false;
-                        }
-                        left.fill(0.0);
-                        right.fill(0.0);
-                    }
-                } else {
-                    let notes = match self.stage {
-                        0 => self.performance.events(),
-                        _ => &self.events,
-                    };
-                    processor.process(block.transport, notes, block.deadline, left, right);
-                }
+    /// Whether one of our own devices is next, so that nobody has to wait for it.
+    pub fn is_next_own(&self) -> bool {
+        self.stage < MAX_SLOTS && !self.has_begun
+    }
+
+    /// Plays our own devices, as far as the next processor that works elsewhere, and lets that
+    /// one begin. This touches nothing but the track and its state.
+    pub fn play_own(&mut self, block: &Block, automation: &mut Automation) {
+        while self.is_next_own() {
+            if let Some(processor) = &mut self.slots[self.stage].processor {
+                let notes = match self.stage {
+                    0 => self.performance.events(),
+                    _ => &self.events,
+                };
+                let [left, right] = &mut *self.signal;
+                let (left, right) = (&mut left[..block.frames], &mut right[..block.frames]);
+                processor.process(block.transport, notes, block.deadline, left, right);
             }
             self.leave_slot(automation);
             self.begin(block, automation);
+        }
+    }
+
+    /// Goes on with the block, and waits for processors until `until` at most.
+    /// Returns whether it is done.
+    pub fn go_on(&mut self, block: &Block, until: Instant, automation: &mut Automation) -> bool {
+        self.play_own(block, automation);
+        while let Some(slot) = self.slots.get_mut(self.stage) {
+            let [left, right] = &mut *self.signal;
+            let (left, right) = (&mut left[..block.frames], &mut right[..block.frames]);
+            if let Some(processor) = &mut slot.processor
+                && !processor.finish(until, left, right)
+            {
+                if super::now() < block.deadline {
+                    return false;
+                }
+                left.fill(0.0);
+                right.fill(0.0);
+            }
+            self.leave_slot(automation);
+            self.begin(block, automation);
+            self.play_own(block, automation);
         }
         true
     }
