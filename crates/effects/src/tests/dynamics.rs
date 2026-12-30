@@ -873,6 +873,22 @@ fn a_limiter_tells_how_loud_the_song_is() {
     near(found.integrated, -30., 0.3, "after silence");
 }
 
+#[test]
+fn matching_loudness_leaves_out_pieces_below_the_absolute_gate() {
+    let power = |level| 10f64.powf((level + 0.691) / 10.) as f32;
+    let piece = |level, gain| {
+        let dry = power(level);
+        Piece {
+            dry,
+            both: dry * gain,
+            wet: dry * gain * gain,
+        }
+    };
+    let mut pieces = vec![piece(-69., 1.); 10];
+    pieces.extend([piece(-75., db(-12.) as f32); 40]);
+    near(matching_makeup(&pieces, 1.).unwrap(), 0., 0.1, "makeup");
+}
+
 /// How often the reduction of a Gate gets less than half of its Range.
 fn openings(knobs: Knobs, x: &[f32]) -> usize {
     let (_, found) = follow(Gate, knobs, x);

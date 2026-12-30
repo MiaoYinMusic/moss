@@ -148,7 +148,7 @@ pub fn matching_makeup(pieces: &[Piece], mix: f64) -> Option<f64> {
         })
     };
     let [n, dry, ..] = over(-70.);
-    let [_, dry, both, wet] = over(lufs(dry / n) - 10.);
+    let [_, dry, both, wet] = over((lufs(dry / n) - 10.).max(-70.));
     // (1 - mix)² dry + 2 (1 - mix) mix gain both + (mix gain)² wet = dry
     let (a, b) = (mix * mix * wet, (1. - mix) * mix * both);
     let c = ((1. - mix) * (1. - mix) - 1.) * dry;
