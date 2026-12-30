@@ -736,6 +736,17 @@ mod tests {
         hear(session, Event::Connected);
     }
 
+    /// What the server makes of the last press.
+    fn my_answer(session: &crate::Session, playing: bool) -> Command {
+        let asked = session.sharing.room.pending.as_ref().unwrap();
+        Command {
+            controller: session.core.editor.me().to_bytes(),
+            playing,
+            server_time_us: asked.server_time_us,
+            ..playing_at(8.)
+        }
+    }
+
     /// Where Anna was a second ago if she does what [`an_old_play`] from beat 100 says.
     const HER_BEAT: f64 = 118.;
 
@@ -864,12 +875,7 @@ mod tests {
             come_back(session);
             hear(session, Event::Room(play));
             session.play_from(ticks(8.));
-            let asked = session.sharing.room.pending.as_ref().unwrap();
-            let answer = Command {
-                controller: session.core.editor.me().to_bytes(),
-                server_time_us: asked.server_time_us,
-                ..playing_at(8.)
-            };
+            let answer = my_answer(session, true);
             hear(session, Event::Room(answer));
             assert!(!session.transport().playing, "the time is not known");
             if is_told {
@@ -888,6 +894,57 @@ mod tests {
             assert_eq!(core.starts == starts, is_told, "he starts again");
             assert_eq!(sharing.room.plays_without_me(), !is_told);
         }
+    }
+
+    /// Anna has jumped while the line was broken. What Ben presses as soon as it is back reaches the
+    /// server only when it has repeated that already.
+    #[test]
+    fn what_was_pressed_before_the_server_repeats_a_play_counts() {
+        for plays in [true, false] {
+            let mut rig = connected();
+            rig.follow(true);
+            if !plays {
+                rig.play();
+                rig.until("Ben plays", |session| session.playhead() > 0.);
+            }
+            let session: &mut crate::Session = &mut rig;
+            let play = an_old_play(session, 100.);
+            come_back(session);
+            match plays {
+                true => session.play_from(ticks(8.)),
+                false => session.stop(),
+            }
+            let answer = my_answer(session, plays);
+            hear(session, Event::Room(play));
+            hear_who_is_there(session, Some(HER_BEAT));
+            assert!(!session.transport().playing, "no answer yet, {plays}");
+            assert!(session.sharing.room.pending.is_some(), "{plays}");
+            hear(session, Event::Room(answer));
+            assert_eq!(session.transport().playing, plays);
+            assert!(session.sharing.room.pending.is_none(), "{plays}");
+        }
+    }
+
+    /// Ben has pressed Play and then Anna, and both come before the server says who is there.
+    #[test]
+    fn who_has_pressed_play_last_counts() {
+        let mut rig = connected();
+        rig.follow(true);
+        let session: &mut crate::Session = &mut rig;
+        come_back(session);
+        session.play_from(ticks(8.));
+        let answer = my_answer(session, true);
+        let next = Command {
+            server_time_us: answer.server_time_us + 1,
+            ..playing_at(200.)
+        };
+        for command in [answer, next] {
+            hear(session, Event::Room(command));
+        }
+        hear_who_is_there(session, None);
+        let room = &session.sharing.room;
+        assert!(room.is_in_step && room.pending.is_none());
+        assert_eq!(room.start.map(|start| start.tick), Some(ticks(200.)));
     }
 
     /// Ben has always been in the room and goes where it has gone meanwhile, as if the line had not
