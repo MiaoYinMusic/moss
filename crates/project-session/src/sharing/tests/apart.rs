@@ -41,6 +41,49 @@ fn tracks_in(rig: &Rig, id: ChangeId) -> Vec<String> {
 }
 
 #[test]
+fn the_list_changes_whichever_alternative_is_open() {
+    let (mut a, mut b, _) = together();
+    let slow = make(&mut a, "Slow");
+    let short = make(&mut a, "Short");
+    agree([&mut a, &mut b]);
+    for (open, name) in [(ChangeId::MAIN, "Slower"), (short, "Slowest")] {
+        b.open_alternative(open).unwrap();
+        agree([&mut a, &mut b]);
+        for (step, gone) in [("rename", false), ("delete", true), ("restore", false)] {
+            b.changes.clear();
+            match step {
+                "rename" => a.rename_alternative(slow, name).unwrap(),
+                "delete" => a.delete_alternative(slow).unwrap(),
+                _ => a.restore_alternative(slow).unwrap(),
+            }
+            agree([&mut a, &mut b]);
+            let row = &b.alternatives()[1];
+            assert_eq!((row.name.as_str(), row.is_gone), (name, gone));
+            assert_eq!(b.editor().alternative(), open);
+            assert!(
+                b.changes.iter().any(|it| it.project.other),
+                "{open:?}, {step}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_edit_in_a_closed_alternative_leaves_the_open_project_clean() {
+    let (mut a, mut b, _) = together();
+    let slow = make(&mut a, "Slow");
+    agree([&mut a, &mut b]);
+    a.open_alternative(slow).unwrap();
+    agree([&mut a, &mut b]);
+    b.changes.clear();
+    add_track(&mut a, "Bass");
+    agree([&mut a, &mut b]);
+    assert_eq!(tracks_in(&b, slow), ["Voice", "Slow", "Bass"]);
+    assert!(b.changes.iter().any(|it| it.alternatives));
+    assert!(b.changes.iter().all(|it| it.project.is_empty()));
+}
+
+#[test]
 fn a_song_with_alternatives_is_shared_from_whichever_is_open() {
     for from_slow in [false, true] {
         let mut a = Rig::new("Anna");
@@ -228,6 +271,8 @@ fn two_who_make_slow_at_once_get_both() {
     }
     assert!(songs(&b) == songs(&a));
 
+    b.rename_alternative(of_ben, "Slow").unwrap();
+    assert_eq!(b.editor().unsent().count(), 0);
     b.open_alternative(of_anna).unwrap();
     assert_eq!(names(&b), ["Voice", "Hers"]);
     b.open_alternative(ChangeId::MAIN).unwrap();

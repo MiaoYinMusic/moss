@@ -265,6 +265,13 @@ impl AllSongs {
         self.last.iter().map(|(id, last)| (*id, *last))
     }
 
+    /// How many changes were made in one of them. Whoever was offline sends some that are older
+    /// than the last one.
+    pub fn changes_in(&self, id: ChangeId) -> usize {
+        let made_here = |change: &&Change| !change.is_of_list() && change.made_in() == id;
+        self.changes.iter().filter(made_here).count()
+    }
+
     /// The song of one of them. A large one needs a lot of memory, so let it go before the next.
     /// `None` if this Moss cannot read it.
     pub fn song(&self, id: ChangeId) -> Option<Project> {

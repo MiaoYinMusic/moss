@@ -385,7 +385,12 @@ impl ProjectWindow {
         let Some(it) = all.into_iter().find(|it| it.id == id) else {
             return;
         };
+        let original = it.name.clone();
         let accept = move |this: &mut Self, name: &str, cx: &mut Context<Self>| {
+            // Somebody else can have given it another name meanwhile.
+            if name == original.as_str() {
+                return true;
+            }
             let renamed = this.document.update(cx, |w, cx| {
                 w.change(cx, |session| session.rename_alternative(id, name))
             });

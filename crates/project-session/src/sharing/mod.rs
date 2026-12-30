@@ -733,7 +733,11 @@ impl Sharing {
         }
         let tempo = core.editor.project().tempo().clone();
         let mine = Belongings::of_me(core);
+        let alternatives = core.editor.alternatives();
+        let closed = core.editor.closed_changes();
         let received = core.editor.receive(readable);
+        core.changed.project.other |= core.editor.alternatives() != alternatives;
+        core.changed.alternatives |= core.editor.closed_changes() > closed;
         mine.tell_what_is_gone(core);
         let new_tempo = core.editor.project().tempo();
         // The room plays Main. Another alternative has a tempo of its own.

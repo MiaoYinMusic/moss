@@ -32,7 +32,7 @@ impl Session {
     pub fn new_alternative(&mut self, name: &str) -> Result<ChangeId, SessionError> {
         self.check_leaving()?;
         let name = self.core.editor.check_new_alternative(name)?;
-        self.check_name(&name, None)?;
+        Self::check_name(&self.core.editor.alternatives(), &name)?;
         self.fetch_settings()?;
         self.leave_song()?;
         let frozen = self.core.freeze_folder();
@@ -86,14 +86,18 @@ impl Session {
     }
 
     pub fn rename_alternative(&mut self, id: ChangeId, name: &str) -> Result<(), SessionError> {
-        self.check_name(name.trim(), Some(id))?;
+        let name = name.trim();
+        let all = self.core.editor.alternatives();
+        if all.iter().any(|it| it.id == id && it.name == name) {
+            return Ok(());
+        }
+        Self::check_name(&all, name)?;
         self.edit_alternatives(|editor| editor.rename_alternative(id, name))
     }
 
-    /// The menu and the answers to agents tell them apart by their names.
-    fn check_name(&self, name: &str, of: Option<ChangeId>) -> Result<(), SessionError> {
-        let all = self.core.editor.alternatives();
-        match all.iter().any(|it| it.name == name && Some(it.id) != of) {
+    /// Two people can still choose the same name before they see each other's edits.
+    fn check_name(all: &[Alternative], name: &str) -> Result<(), SessionError> {
+        match all.iter().any(|it| it.name == name) {
             true => Err(SessionError::say(
                 "There is an alternative with this name already, or a deleted one. Choose another \
                  name.",

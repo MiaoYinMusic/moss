@@ -7,7 +7,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AppContext as _, Bounds, Context, Entity, Hsla, Pixels, Task, Window, fill, point, px, size,
+    AppContext as _, Bounds, Context, Entity, EventEmitter, Hsla, Pixels, Task, Window, fill,
+    point, px, size,
 };
 use moss_media_files::Peaks;
 use moss_project_model::{AllSongs, ChangeId, FileHash, Project, TrackId};
@@ -21,14 +22,20 @@ pub struct Known {
     pub picture: Picture,
     /// Of the first lanes of the picture.
     pub waves: Vec<Wave>,
-    /// The last change in it.
-    as_of: ChangeId,
+    version: Version,
     /// Files that were not in memory. Their regions have no wave.
     missing: Vec<FileHash>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Version {
+    last: ChangeId,
+    /// An older change can arrive after the last one.
+    count: usize,
+}
+
 impl Known {
-    fn of(project: &Project, as_of: ChangeId, peaks: &AllPeaks) -> Self {
+    fn of(project: &Project, version: Version, peaks: &AllPeaks) -> Self {
         let picture = Picture::of(project, None);
         let mut missing = Vec::new();
         let mut find = |file| {
@@ -43,9 +50,13 @@ impl Known {
         Self {
             waves: waves.collect(),
             picture,
-            as_of,
+            version,
             missing,
         }
+    }
+
+    pub(super) fn last_change(&self) -> ChangeId {
+        self.version.last
     }
 
     /// Each lane in the row of its track, and `lines` behind them from top to bottom.
@@ -118,6 +129,11 @@ pub struct AlternativePictures {
     reading: Option<Task<Option<()>>>,
 }
 
+/// Somebody has worked in one that is closed here. Only for who shows more of them than a picture.
+pub(super) struct WorkElsewhere;
+
+impl EventEmitter<WorkElsewhere> for AlternativePictures {}
+
 impl AlternativePictures {
     pub fn new(document: Entity<Workspace>) -> Self {
         Self {
@@ -142,7 +158,11 @@ impl AlternativePictures {
 
     /// Reads all once after the project is opened, and then the one that was left.
     pub fn tick(&mut self, changed: &Changed, cx: &mut Context<Self>) {
-        self.is_old |= !changed.project.is_empty() || !changed.files.is_empty();
+        self.is_old |=
+            !changed.project.is_empty() || changed.alternatives || !changed.files.is_empty();
+        if changed.alternatives {
+            cx.emit(WorkElsewhere);
+        }
         let is_reading = self.reading.as_ref().is_some_and(|it| !it.is_ready());
         if self.is_old && !is_reading && (self.is_wanted || self.is_due(cx)) {
             self.read(cx);
@@ -174,9 +194,9 @@ impl AlternativePictures {
         self.open = Some(editor.alternative());
         self.is_old = false;
         self.is_wanted = false;
-        let known = self.known.iter().map(|(id, it)| {
+        let known = self.known.iter().filter_map(|(id, it)| {
             let has_come = it.missing.iter().any(|file| peaks.contains_key(file));
-            (*id, (!has_come).then_some(it.as_of))
+            (!has_come).then_some((*id, it.version))
         });
         let known: HashMap<_, _> = known.collect();
         self.reading = Some(cx.spawn(async move |this, cx| {
@@ -200,30 +220,30 @@ impl AlternativePictures {
 
 struct Reader {
     songs: AllSongs,
-    /// With the last change of each. The first one comes last.
-    rest: Vec<(ChangeId, ChangeId)>,
+    /// The first one comes last.
+    rest: Vec<(ChangeId, Version)>,
     peaks: AllPeaks,
 }
 
 impl Reader {
-    /// `known` has the last change of those that need no new picture.
-    fn open(
-        path: &Path,
-        known: &HashMap<ChangeId, Option<ChangeId>>,
-        peaks: AllPeaks,
-    ) -> Option<Self> {
+    /// `known` has those that need no new picture.
+    fn open(path: &Path, known: &HashMap<ChangeId, Version>, peaks: AllPeaks) -> Option<Self> {
         let songs = AllSongs::read(path).ok()?;
-        let mut rest: Vec<_> = songs.last_changes().collect();
-        rest.retain(|(id, last)| known.get(id) != Some(&Some(*last)));
+        let versions = songs.last_changes().map(|(id, last)| {
+            let count = songs.changes_in(id);
+            (id, Version { last, count })
+        });
+        let mut rest: Vec<_> = versions.collect();
+        rest.retain(|(id, version)| known.get(id) != Some(version));
         rest.reverse();
         Some(Self { songs, rest, peaks })
     }
 
     /// Without a picture if this Moss cannot read the song.
     fn next(&mut self) -> Option<(ChangeId, Option<Known>)> {
-        let (id, last) = self.rest.pop()?;
+        let (id, version) = self.rest.pop()?;
         let song = self.songs.song(id);
-        Some((id, song.map(|it| Known::of(&it, last, &self.peaks))))
+        Some((id, song.map(|it| Known::of(&it, version, &self.peaks))))
     }
 }
 

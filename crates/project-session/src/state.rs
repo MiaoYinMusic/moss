@@ -124,8 +124,10 @@ impl Default for Preferences {
 /// playhead and the levels are not in here: ask for them in every frame.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Changed {
-    /// Parts of the project, by anybody's edit, and which alternatives there are to go to.
+    /// Parts of the open project, or a change to the list of alternatives.
     pub project: Dirty,
+    /// Work in an alternative that is closed here.
+    pub alternatives: bool,
     /// Playing, recording, cycle, metronome.
     pub transport: bool,
     /// The selected track, solo, arm, the master volume, and which tracks are frozen.

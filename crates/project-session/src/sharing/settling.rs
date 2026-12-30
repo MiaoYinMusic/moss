@@ -198,8 +198,10 @@ impl Settling {
             // The thread did not start, or it has panicked. That says nothing about the song.
             Err(error) => return self.failed(core, id, &error),
         };
+        let closed = core.editor.closed_changes();
         match core.editor.keep_settled(settled) {
             Ok(Some(kept)) => {
+                core.changed.alternatives |= core.editor.closed_changes() > closed;
                 self.in_vain = 0;
                 look.awaited = kept.awaited;
                 self.looks.insert(id, look);

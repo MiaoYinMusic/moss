@@ -2924,6 +2924,60 @@ mod tests {
     }
 
     #[gpui::test]
+    fn another_person_changes_the_tabs_title_and_file_menu(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Anna");
+        begin(&rig, &[], cx);
+        new_project(&rig, "Low Tide", cx);
+        let document = cx.update(|cx| project(cx).unwrap().clone());
+        let (slow, mut ben) = document.update(cx, |w, _| {
+            let anna = w.session_mut();
+            let slow = anna.new_alternative("Slow").unwrap();
+            (slow, crate::ui_tests::alternatives::join_ben(anna))
+        });
+        let mut window = in_project_window(cx);
+        let tab = "alternative-tab-1";
+        assert_eq!(
+            alternatives(cx),
+            shown("Low Tide – Slow", &["Main", "✓ Slow"])
+        );
+        let width = window.debug_bounds(tab).unwrap().size.width;
+        let wait = |ben: &mut Rig, cx: &mut TestAppContext, name: &str, gone: bool| {
+            use crate::presenters::support::attempts;
+            let has_name = |session: &Session| {
+                session
+                    .alternatives()
+                    .get(1)
+                    .is_some_and(|it| it.name == name && it.is_gone == gone)
+            };
+            for () in attempts() {
+                ben.tick();
+                title_of_window(cx);
+                if has_name(ben) && document.read_with(cx, |w, _| has_name(w.session())) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            panic!("waited for too long: {name}, deleted: {gone}");
+        };
+        wait(&mut ben, cx, "Slow", false);
+        ben.rename_alternative(slow, "The Longer Take").unwrap();
+        wait(&mut ben, cx, "The Longer Take", false);
+        let renamed = shown("Low Tide – The Longer Take", &["Main", "✓ The Longer Take"]);
+        assert_eq!(alternatives(cx), renamed);
+        assert!(window.debug_bounds(tab).unwrap().size.width > width);
+
+        window.dispatch_action(commands::OpenAlternative { id: ChangeId::MAIN });
+        assert_eq!(
+            alternatives(cx),
+            shown("Low Tide", &["✓ Main", "The Longer Take"])
+        );
+        ben.delete_alternative(slow).unwrap();
+        wait(&mut ben, cx, "The Longer Take", true);
+        assert_eq!(alternatives(cx), shown("Low Tide", &["✓ Main"]));
+        assert!(window.debug_bounds(tab).is_none());
+    }
+
+    #[gpui::test]
     fn the_list_renames_deletes_and_brings_back(cx: &mut TestAppContext) {
         let rig = Rig::without_project("Ann");
         begin(&rig, &[], cx);

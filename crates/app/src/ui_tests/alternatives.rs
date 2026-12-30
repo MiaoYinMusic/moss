@@ -5,6 +5,7 @@ use moss_project_session::Profile;
 
 use super::*;
 use crate::commands::{EditAlternatives, ExportMidi, NewAlternative, OpenAlternative};
+use crate::project_window::alternative_card::date;
 use crate::project_window::layout::TITLE_ROW_HEIGHT;
 use crate::widgets::theme;
 
@@ -52,6 +53,135 @@ impl Rig<'_> {
     pub(super) fn type_keys(&mut self, keys: &str) {
         self.cx.simulate_keystrokes(&crate::commands::pressed(keys));
         self.frames();
+    }
+
+    pub(super) fn join_ben(&mut self) -> support::Rig {
+        let mut ben = self
+            .document
+            .update(self.cx, |w, _| join_ben(w.session_mut()));
+        self.follow_ben(&mut ben, "both have the same changes", |anna, ben| {
+            anna.sharing().status == SharingStatus::Connected
+                && ben.sharing().status == SharingStatus::Connected
+                && anna.editor().seen() == ben.editor().seen()
+                && anna.editor().unsent().count() == 0
+                && ben.editor().unsent().count() == 0
+        });
+        ben
+    }
+
+    pub(super) fn follow_ben(
+        &mut self,
+        ben: &mut support::Rig,
+        what: &str,
+        done: impl Fn(&Session, &Session) -> bool,
+    ) {
+        for () in support::attempts() {
+            ben.tick();
+            self.tick();
+            if self
+                .document
+                .read_with(self.cx, |w, _| done(w.session(), ben))
+            {
+                self.frames();
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("waited for too long: {what}");
+    }
+}
+
+pub(crate) fn join_ben(anna: &mut Session) -> support::Rig {
+    anna.share().unwrap();
+    let mut ben = support::Rig::without_project("Ben");
+    ben.join(anna.sharing().invite.as_deref().unwrap());
+    ben
+}
+
+#[gpui::test]
+fn the_open_list_gets_the_time_and_picture_of_work_elsewhere(cx: &mut TestAppContext) {
+    let mut r = song(&["Slow"], cx);
+    let slow = r.alternatives()[1].id;
+    r.open_alternative(ChangeId::MAIN);
+    let mut ben = r.join_ben();
+    ben.open_alternative(slow).unwrap();
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| e.add_track(TrackKind::Audio, "Choir", None))
+            .unwrap();
+    });
+    r.tick();
+    r.cx.dispatch_action(EditAlternatives);
+    r.tick();
+    r.frames();
+    let before = date(ben.editor().last_change(slow));
+    assert!(r.is_shown(format!("alternative-date-1-{before}").leak()));
+    assert_eq!(r.known(slow).unwrap().picture.tracks, 1);
+    ben.edit(|e| {
+        e.set_clock_correction(120_000);
+        e.add_track(TrackKind::Audio, "Bass", None)
+    })
+    .unwrap();
+    let last = ben.editor().last_change(slow);
+    let after = date(last);
+    assert_ne!(before, after);
+    r.follow_ben(&mut ben, "the edit is there", |anna, _| {
+        anna.editor().last_change(slow) == last
+    });
+    r.tick();
+    r.frames();
+    assert!(r.is_shown("edit-alternatives"));
+    assert!(r.is_shown(format!("alternative-date-1-{after}").leak()));
+    assert_eq!(r.known(slow).unwrap().picture.tracks, 2);
+}
+
+#[gpui::test]
+fn a_row_deleted_by_somebody_else_gives_the_keys_back_to_the_list(cx: &mut TestAppContext) {
+    let mut r = song(&["Slow", "Short", "Live"], cx);
+    let slow = r.alternatives()[1].id;
+    let mut ben = r.join_ben();
+    r.cx.dispatch_action(EditAlternatives);
+    r.click_and_draw("alternative-rename-1");
+    r.type_keys("cmd-a");
+    r.cx.simulate_input("Slower");
+    assert!(r.is_shown("alternative-name"));
+    ben.delete_alternative(slow).unwrap();
+    r.follow_ben(&mut ben, "Slow is deleted", |anna, _| {
+        anna.alternatives()[1].is_gone
+    });
+    assert!(!r.is_shown("alternative-1"));
+    assert!(!r.is_shown("alternative-name"));
+    r.type_keys("up backspace");
+    assert_eq!(r.shown_names(), ["Main", "Live"]);
+    r.click_and_draw("alternatives-done");
+    assert_eq!(r.alternatives()[1].name, "Slow");
+}
+
+#[gpui::test]
+fn leaving_an_untouched_name_in_the_list_keeps_the_name_somebody_else_gave_it(
+    cx: &mut TestAppContext,
+) {
+    let mut r = song(&["Slow"], cx);
+    r.cx.update(|window, _| window.activate_window());
+    let slow = r.alternatives()[1].id;
+    let mut ben = r.join_ben();
+    for (end, name) in [("enter", "Slower"), ("done", "Slowest"), ("click", "Fast")] {
+        r.cx.dispatch_action(EditAlternatives);
+        r.click_and_draw("alternative-rename-1");
+        ben.rename_alternative(slow, name).unwrap();
+        r.follow_ben(&mut ben, "the new name is there", |anna, _| {
+            anna.alternatives()[1].name == name
+        });
+        assert!(r.is_shown("alternative-name"));
+        match end {
+            "enter" => r.type_keys("enter"),
+            "done" => r.click_and_draw("alternatives-done"),
+            _ => r.click_and_draw("alternative-0"),
+        }
+        assert!(!r.is_shown("alternative-name"), "{end}");
+        assert_eq!(r.open_name(), name, "{end}");
+        if end != "done" {
+            r.type_keys("escape");
+        }
     }
 }
 

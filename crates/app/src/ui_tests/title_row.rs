@@ -5,7 +5,7 @@ use moss_project_model::ChangeId;
 
 use super::*;
 use crate::commands::{EditAlternatives, NewAlternative};
-use crate::project_window::alternative_card::REST;
+use crate::project_window::alternative_card::{REST, date};
 use crate::project_window::layout::{MENUS_HEIGHT, TITLE_ROW_HEIGHT};
 
 impl Rig<'_> {
@@ -490,6 +490,31 @@ fn a_name_is_typed_in_its_tab_until_return_or_escape(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn leaving_an_untouched_tab_name_keeps_the_name_somebody_else_gave_it(cx: &mut TestAppContext) {
+    let mut r = alternatives::song(&["Slow"], cx);
+    r.cx.update(|window, _| window.activate_window());
+    let slow = r.alternatives()[1].id;
+    let mut ben = r.join_ben();
+    for (enter, name) in [(true, "Slower"), (false, "Slowest")] {
+        r.right_click_tab(1);
+        r.click_and_draw("Rename");
+        assert!(r.is_shown("alternative-tab-name"));
+        ben.rename_alternative(slow, name).unwrap();
+        r.follow_ben(&mut ben, "the new name is there", |anna, _| {
+            anna.alternatives()[1].name == name
+        });
+        assert!(r.is_shown("alternative-tab-name"));
+        if enter {
+            r.type_keys("enter");
+        } else {
+            r.click_and_draw(TABS[0]);
+        }
+        assert!(!r.is_shown("alternative-tab-name"));
+        assert_eq!(r.shown_names(), ["Main", name]);
+    }
+}
+
+#[gpui::test]
 fn the_longest_names_give_way_first(cx: &mut TestAppContext) {
     let names = [
         "Slow",
@@ -760,6 +785,33 @@ fn the_card_comes_when_the_pointer_rests_and_goes_when_it_leaves(cx: &mut TestAp
     assert!(r.rests_at(tab.center(), REST));
     r.leaves_the_window();
     assert!(!r.lets_pass(REST));
+}
+
+#[gpui::test]
+fn the_card_shows_the_time_of_a_newer_picture(cx: &mut TestAppContext) {
+    let mut r = alternatives::song(&["Slow"], cx);
+    let slow = r.alternatives()[1].id;
+    let tab = r.tab(1).center();
+    let last = |r: &Rig| {
+        r.document
+            .read_with(r.cx, |w, _| w.session().editor().last_change(slow))
+    };
+    let before = date(last(&r));
+    assert!(r.rests_at(tab, REST));
+    assert!(r.is_shown(format!("alternative-card-date-{before}").leak()));
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| {
+            e.set_clock_correction(120_000);
+            e.add_track(TrackKind::Audio, "Bass", None)
+        })
+        .unwrap();
+    });
+    let after = date(last(&r));
+    assert_ne!(before, after);
+    r.tick();
+    r.frames();
+    assert_eq!(r.known(slow).unwrap().picture.tracks, 2);
+    assert!(r.is_shown(format!("alternative-card-date-{after}").leak()));
 }
 
 #[gpui::test]

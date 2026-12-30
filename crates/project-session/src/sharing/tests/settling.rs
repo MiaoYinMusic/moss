@@ -234,12 +234,15 @@ fn a_tick_never_waits_for_the_thread_that_reads_a_closed_alternative() {
     }
     assert!(start.elapsed() < LIMIT, "a tick has waited for it");
     assert_eq!(told_of_slow(&b), 0);
+    b.changes.clear();
     open.send(()).unwrap();
     b.until("one region is left", |b| {
         !b.sharing.settling.is_running() && b.sharing.settling.looks.contains_key(&slow)
     });
     assert!(is_settled(&b, slow));
     assert_eq!(told_of_slow(&b), 1);
+    assert!(b.changes.iter().any(|it| it.alternatives));
+    assert!(b.changes.iter().all(|it| it.project.is_empty()));
 }
 
 /// He edits faster than the thread reads. Otherwise each of his edits would put it off by up to 30

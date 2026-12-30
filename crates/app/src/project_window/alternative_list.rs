@@ -13,7 +13,7 @@ use moss_project_session::{Session, SessionError};
 use moss_ui_kit::words;
 
 use super::alternative_card::date;
-use super::alternative_pictures::{AlternativePictures, Known, paint_line, rows_of};
+use super::alternative_pictures::{AlternativePictures, Known, WorkElsewhere, paint_line, rows_of};
 use super::alternatives::{problem, shown_name, small};
 use crate::project_window::workspace::{ProjectChanged, Workspace};
 use crate::song_picture::{Picture, Scale, clock_text};
@@ -45,10 +45,16 @@ pub(super) struct AlternativeList {
     open: ChangeId,
     selected: ChangeId,
     shows_deleted: bool,
-    renaming: Option<widgets::Editor>,
+    renaming: Option<Rename>,
     problem: Option<SharedString>,
     scroll: ScrollHandle,
-    _watching: [Subscription; 2],
+    _watching: [Subscription; 3],
+}
+
+struct Rename {
+    id: ChangeId,
+    original: String,
+    editor: widgets::Editor,
 }
 
 impl EventEmitter<DismissEvent> for AlternativeList {}
@@ -159,10 +165,20 @@ impl AlternativeList {
             scroll: ScrollHandle::new(),
             _watching: [
                 cx.observe(&pictures, |_, _, cx| cx.notify()),
-                cx.subscribe(&document, |this, document, _: &ProjectChanged, cx| {
-                    this.rows = rows(document.read(cx).session());
-                    cx.notify();
-                }),
+                cx.subscribe_in(
+                    &document,
+                    window,
+                    |this, _, _: &ProjectChanged, window, cx| {
+                        this.refresh(window, cx);
+                    },
+                ),
+                cx.subscribe_in(
+                    &pictures,
+                    window,
+                    |this, _, _: &WorkElsewhere, window, cx| {
+                        this.refresh(window, cx);
+                    },
+                ),
             ],
             pictures,
             document,
@@ -173,6 +189,24 @@ impl AlternativeList {
 
     fn shown(&self) -> impl Iterator<Item = &(Alternative, SharedString)> {
         self.rows.iter().filter(|(it, _)| !it.is_gone)
+    }
+
+    /// Somebody can have deleted what is selected, and the name that is typed there.
+    fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.rows = rows(self.document.read(cx).session());
+        let is_shown = |id| self.shown().any(|(it, _)| it.id == id);
+        if !is_shown(self.selected) || self.renaming.as_ref().is_some_and(|it| !is_shown(it.id)) {
+            self.select_open(window, cx);
+        }
+        self.pictures.update(cx, |it, _| it.want());
+        cx.notify();
+    }
+
+    fn select_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.renaming = None;
+        self.focus.focus(window, cx);
+        self.select(self.open, cx);
+        self.show_selected();
     }
 
     fn select(&mut self, id: ChangeId, cx: &mut Context<Self>) {
@@ -215,14 +249,11 @@ impl AlternativeList {
 
     fn rename(&mut self, id: ChangeId, window: &mut Window, cx: &mut Context<Self>) {
         // Once more in the same row changes nothing.
-        if self.renaming.is_some() && self.selected == id {
+        if self.renaming.as_ref().is_some_and(|it| it.id == id) {
             return;
         }
-        let Some((it, _)) = self.rows.iter().find(|(it, _)| it.id == id) else {
+        let Some((it, _)) = self.shown().find(|(it, _)| it.id == id) else {
             return;
-        };
-        let accept = move |this: &mut Self, name: &str, cx: &mut Context<Self>| {
-            this.edit(cx, |session| session.rename_alternative(id, name))
         };
         let close = |this: &mut Self| {
             this.renaming = None;
@@ -232,8 +263,25 @@ impl AlternativeList {
         // Whatever is typed in another row ends, and the list gets the keys back afterwards.
         self.renaming = None;
         self.focus.focus(window, cx);
-        self.renaming = Some(widgets::Editor::open(name, window, cx, accept, close));
+        let editor = widgets::Editor::open(name.clone(), window, cx, Self::accept_name, close);
+        self.renaming = Some(Rename {
+            id,
+            original: name,
+            editor,
+        });
         self.select(id, cx);
+    }
+
+    /// Somebody else can have given it another name meanwhile. That stays if nothing was typed.
+    fn accept_name(&mut self, name: &str, cx: &mut Context<Self>) -> bool {
+        let Some(rename) = &self.renaming else {
+            return true;
+        };
+        if name.trim() == rename.original.as_str() {
+            return true;
+        }
+        let id = rename.id;
+        self.edit(cx, |session| session.rename_alternative(id, name))
     }
 
     fn can_delete(&self, id: ChangeId) -> bool {
@@ -242,18 +290,15 @@ impl AlternativeList {
 
     fn delete(&mut self, id: ChangeId, window: &mut Window, cx: &mut Context<Self>) {
         if self.can_delete(id) && self.edit(cx, |session| session.delete_alternative(id)) {
-            // It is under Deleted Alternatives now, with the name that it had.
-            self.renaming = None;
-            self.focus.focus(window, cx);
-            self.selected = self.open;
+            self.select_open(window, cx);
         }
     }
 
     /// Keeps a name that is still typed, as Return does.
     fn done(&mut self, cx: &mut Context<Self>) {
-        if let Some(renaming) = &self.renaming {
-            let (id, name) = (self.selected, renaming.field.read(cx).text().to_owned());
-            if !self.edit(cx, |session| session.rename_alternative(id, &name)) {
+        if let Some(rename) = &self.renaming {
+            let name = rename.editor.field.read(cx).text().to_owned();
+            if !self.accept_name(&name, cx) {
                 return;
             }
         }
@@ -268,10 +313,7 @@ impl AlternativeList {
             "up" => self.step(-1, cx),
             "down" => self.step(1, cx),
             "enter" | "escape" => cx.emit(DismissEvent),
-            "backspace" | "delete" => {
-                self.delete(self.selected, window, cx);
-                self.show_selected();
-            }
+            "backspace" | "delete" => self.delete(self.selected, window, cx),
             // Musical Typing would play it.
             _ => {}
         }
@@ -281,12 +323,12 @@ impl AlternativeList {
 
     /// The name, or the field in which it is typed.
     fn render_name(&self, it: &Alternative) -> Div {
-        if let Some(renaming) = self.renaming.as_ref().filter(|_| it.id == self.selected) {
+        if let Some(rename) = self.renaming.as_ref().filter(|rename| rename.id == it.id) {
             return div()
                 .debug_selector(|| "alternative-name".into())
                 // Or the row would take the keys away from it.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(renaming.field.clone());
+                .child(rename.editor.field.clone());
         }
         let open = div()
             .flex_none()
@@ -341,6 +383,11 @@ impl AlternativeList {
         let (id, is_selected) = (it.id, self.selected == it.id);
         let known = pictures.of(it);
         let main = pictures.main.as_ref().map(|it| &it.picture);
+        let when = time.clone();
+        let time = small(time.clone())
+            .debug_selector(move || format!("alternative-date-{index}-{when}"))
+            .text_size(px(11.0))
+            .mt(px(2.0));
         let text = div()
             .w(px(LEFT - EDGE - 12.0))
             .flex()
@@ -362,7 +409,7 @@ impl AlternativeList {
             .when(it.needs_update, |text| {
                 text.child(small(t!("Needs a newer Moss")))
             })
-            .child(small(time.clone()).text_size(px(11.0)).mt(px(2.0)));
+            .child(time);
         let line = div().absolute().top_0().left_0().right_0().h(px(1.0));
         let bar = div()
             .absolute()

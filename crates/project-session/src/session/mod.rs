@@ -68,8 +68,6 @@ pub struct Session {
     crossings: Vec<EditConflict>,
     /// What the window has shown already.
     told_crossings: HashSet<(Vec<ChangeId>, ChangeId, Outcome)>,
-    /// How many alternatives there were to go to when sharing changed last.
-    shown_alternatives: usize,
     groups_active: bool,
     /// Their edges cannot be saved. Do not try again in every tick.
     loops_failed: bool,
@@ -406,7 +404,6 @@ impl Session {
             agent_seen: None,
             crossings: Vec::new(),
             told_crossings: HashSet::new(),
-            shown_alternatives: 0,
             groups_active: true,
             loops_failed: false,
             stack_view: StackView::default(),
@@ -418,7 +415,6 @@ impl Session {
         session.recording.open(&mut session.core);
         session.sounds.open(&mut session.core);
         session.sharing.open(&mut session.core);
-        session.shown_alternatives = session.alternatives().len();
         Ok(session)
     }
 
@@ -1915,12 +1911,6 @@ impl Session {
         changed.files.extend(news.files);
         changed.files.extend(arrived);
         add(&mut changed.project, &dirty);
-        if changed.sharing {
-            // It can hide those of others, or show them again.
-            let count = self.alternatives().len();
-            changed.project.other |= count != self.shown_alternatives;
-            self.shown_alternatives = count;
-        }
         changed
     }
 
