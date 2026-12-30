@@ -1007,7 +1007,11 @@ fn lane_name(lane: StepLane) -> &'static str {
 
 /// After how many steps the lane begins anew.
 fn lane_length(slot: &Slot, lane: StepLane) -> usize {
-    let value = |id| Session::standing_knob(slot, id).unwrap_or(0.) as usize;
+    let value = |id| {
+        let (min, max) = MidiEffect::Arpeggiator.range(id).unwrap().into_inner();
+        let saved = Session::standing_knob(slot, id).unwrap_or(0.);
+        (saved.round() as i32).clamp(min, max) as usize
+    };
     let (all, own) = lane.lengths();
     match own.map_or(0, value) {
         0 => value(all),
@@ -1099,6 +1103,31 @@ impl Act for Bake {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pattern_read_rounds_and_caps_saved_lane_lengths() {
+        let mut e = moss_project_model::demo::editor(0, 7);
+        let id = e
+            .insert_midi_effect(TrackId::from_raw(1), MidiEffect::Arpeggiator, None)
+            .unwrap();
+        let mut slot = e.project().slot(id).unwrap().clone();
+        // The editor would refuse these lengths or round them before writing.
+        slot.knobs.extend([
+            (4005, 33.),
+            (4006, 2.6),
+            (4008, 35.),
+            (StepLane::Kind.id(31), 1.),
+            (StepLane::Velocity.id(2), 60.),
+            (StepLane::Pitch.id(31), 12.),
+        ]);
+        let read = pattern(&slot, &[]).unwrap();
+        assert_eq!(read["steps"], json!(format!("{}.", "x".repeat(31))));
+        assert_eq!(read["velocity"], json!([100, 100, 60]));
+        let mut pitch = [0; MIDI_STEPS];
+        pitch[31] = 12;
+        assert_eq!(read["pitch"], json!(pitch));
+    }
+
     #[test]
     fn all_formats_are_listed_and_selectable_even_with_identical_class_bytes() {
         let p = moss_project_model::Plugin {
