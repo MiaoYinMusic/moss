@@ -1760,7 +1760,7 @@ fn two_windows_read_every_strike() {
     assert_eq!(steps.collect::<Vec<_>>(), expected.collect::<Vec<_>>());
 }
 
-/// A window that was away for a while gets only what is still there, and nothing wrong.
+/// A window that was away forgets the lights it saw before the gap.
 #[test]
 fn old_lights_are_left_out() {
     let lights = MidiLights::default();
@@ -1773,8 +1773,50 @@ fn old_lights_are_left_out() {
     (0..1000).for_each(|tick| lights.show(light(tick)));
     let mut seen = Vec::new();
     lights.read(&mut cursor, |light| seen.push(light));
-    assert_eq!(seen, (745..1000).map(light).collect::<Vec<_>>());
+    let clear = MidiLight {
+        tick: 745,
+        passed: 0,
+        kind: MidiLightKind::Clear,
+    };
+    let expected: Vec<_> = [clear].into_iter().chain((745..1000).map(light)).collect();
+    assert_eq!(seen, expected);
     lights.read(&mut cursor, |_| panic!("nothing is new"));
+}
+
+#[test]
+fn lights_overwritten_during_a_read_are_cleared_before_the_next_light() {
+    let light = |tick| MidiLight {
+        tick,
+        passed: 1,
+        kind: MidiLightKind::Step(3),
+    };
+    let clear = |tick| MidiLight {
+        tick,
+        passed: 0,
+        kind: MidiLightKind::Clear,
+    };
+    for written in [259, 261] {
+        let lights = MidiLights::default();
+        (0..6).for_each(|tick| lights.show(light(tick)));
+        let mut cursor = 0;
+        let mut seen = Vec::new();
+        lights.read(&mut cursor, |event| {
+            seen.push(event);
+            if event == light(0) {
+                (6..written).for_each(|tick| lights.show(light(tick)));
+            }
+        });
+        if written == 259 {
+            assert_eq!(seen, [light(0), clear(4), light(4), light(5)]);
+            assert_eq!(cursor, 6);
+        } else {
+            assert_eq!(seen, [light(0)]);
+            assert_eq!(cursor, 1);
+            seen.clear();
+            lights.read(&mut cursor, |event| seen.push(event));
+            assert_eq!(seen[..2], [clear(6), light(6)]);
+        }
+    }
 }
 
 /// No window shows a key as held whose release never comes.

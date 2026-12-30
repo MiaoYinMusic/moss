@@ -23,8 +23,8 @@ pub enum MidiLightKind {
     Note { key: u8, velocity: u8 },
     /// The next effect is an arpeggiator and is at this step of its pattern, from zero on.
     Step(usize),
-    /// Nothing from before sounds any more, because the song has stopped or jumped or a region
-    /// has ended. What still sounds comes once more behind it.
+    /// Forget earlier lights. After a stop, jump or region end, what still sounds follows.
+    /// After missed lights, this comes at the tick of the first light still available.
     Clear,
 }
 
@@ -95,16 +95,25 @@ impl MidiLights {
         self.written.load(Acquire)
     }
 
-    /// Everything since the last call with this cursor, without what is too old to be here.
+    /// The lights still available since this cursor. A gap is followed by a `Clear` at the tick
+    /// of the first light after it. If there is no light left, the cursor stays at the gap.
     pub fn read(&self, cursor: &mut u64, mut each: impl FnMut(MidiLight)) {
         let end = self.now();
         // The place behind the last one may be written just now.
         let start = (*cursor).max(end.saturating_sub(RING - 1));
-        *cursor = end;
         for n in start..end {
             let bits = self.ring[(n % RING) as usize].load(Acquire);
             if self.written.load(Acquire) < n + RING {
-                each(MidiLight::from_bits(bits));
+                let light = MidiLight::from_bits(bits);
+                if n != *cursor {
+                    each(MidiLight {
+                        tick: light.tick,
+                        passed: 0,
+                        kind: MidiLightKind::Clear,
+                    });
+                }
+                each(light);
+                *cursor = n + 1;
             }
         }
     }
