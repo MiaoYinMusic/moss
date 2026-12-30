@@ -71,6 +71,10 @@ pub struct Drag {
 }
 
 impl Drag {
+    pub fn is_moving(&self) -> bool {
+        self.is_moving
+    }
+
     pub fn holds(&self, edge: Edge) -> bool {
         matches!(self.part, Part::Edge(held) if held == edge)
     }
@@ -292,6 +296,19 @@ impl BounceDialog {
         self.take_range(Range::Ticks(start, end), cx);
     }
 
+    /// The tick where this edge is drawn, also in the middle of its way.
+    fn drawn_at(&self, edge: Edge, place: (Ticks, Ticks)) -> Ticks {
+        let goal = edge.of(place);
+        let drawn = self.drawn.map(|[start, end]| match edge {
+            Edge::Start => start,
+            Edge::End => end,
+        });
+        match drawn {
+            Some(tick) if tick != goal as f32 => tick as Ticks,
+            _ => goal,
+        }
+    }
+
     pub fn press(
         &mut self,
         part: Part,
@@ -299,8 +316,14 @@ impl BounceDialog {
         points: f32,
         cx: &mut Context<Self>,
     ) {
-        let Some(from) = self.place() else {
+        let Some(place) = self.place() else {
             return;
+        };
+        let start = self.drawn_at(Edge::Start, place);
+        let from = match part {
+            Part::Edge(Edge::Start) => (start, place.1),
+            Part::Edge(Edge::End) => (place.0, self.drawn_at(Edge::End, place)),
+            Part::Whole => (start, start + place.1 - place.0),
         };
         let width = self.shown_width(cx);
         self.drag = Some(Drag {

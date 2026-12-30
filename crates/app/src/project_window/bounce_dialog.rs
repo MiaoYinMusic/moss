@@ -48,6 +48,8 @@ pub struct BounceDialog {
     /// Until the document says something. While it plays it says nothing.
     lines: Option<Rc<Lines>>,
     drag: Option<Drag>,
+    /// The ticks where the edges were drawn last. They can be on their way.
+    drawn: Option<[f32; 2]>,
     /// Has the keys while nothing in the window has them.
     focus: FocusHandle,
     /// In the order of [`Stop::ALL`].
@@ -108,6 +110,7 @@ impl BounceDialog {
             problem: None,
             lines: None,
             drag: None,
+            drawn: None,
             focus: cx.focus_handle(),
             handles,
             _subscriptions: subscriptions,
@@ -1161,5 +1164,88 @@ pub(super) mod tests {
         cx.run_until_parked();
         let shown = sliders(cx);
         assert_eq!(shown, [pair("End", "8 1 1 1"), pair("Start", "2 1 1 1")]);
+    }
+    // ---- motion ------------------------------------------------------------
+
+    /// Draws the window as it is so many milliseconds later. Says how often it has asked for that.
+    fn later(cx: &mut VisualTestContext, millis: u64) -> usize {
+        (cx.executor()).advance_clock(std::time::Duration::from_millis(millis));
+        let asked = cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        asked
+    }
+
+    /// Where they are drawn, in bars from 0.
+    fn edges(cx: &mut VisualTestContext) -> [f32; 2] {
+        let picture = cx.debug_bounds("bounce-picture").unwrap();
+        let song = picture.size.width - px(40.0);
+        [("bounce-in", 14.0), ("bounce-out", 4.0)].map(|(id, inside)| {
+            let grip = cx.debug_bounds(id).unwrap();
+            (grip.left() + px(inside) - picture.left() - px(20.0)) / song * 8.0
+        })
+    }
+
+    #[gpui::test]
+    fn edges_glide_after_a_click_and_stay_under_the_pointer(cx: &mut TestAppContext) {
+        let is_near = |a: [f32; 2], b: [f32; 2]| (0..2).all(|i| (a[i] - b[i]).abs() < 0.02);
+        let (_parts, _document, dialog, cx) = open_song(cx, |_, _, _| ());
+        assert!(is_near(edges(cx), [0.0, 8.0]), "at once when it opens");
+        click(cx, "bounce-cycle");
+        assert_eq!(texts(&dialog, cx), ["5 1 1 1", "7 1 1 1"], "at once");
+        later(cx, 60);
+        let middle = edges(cx);
+        assert!(middle[0] > 0.5 && middle[0] < 3.5, "{middle:?}");
+        assert!(middle[1] < 7.9 && middle[1] > 7.05, "{middle:?}");
+        // It turns round where it is.
+        click(cx, "bounce-song");
+        let turned = edges(cx);
+        assert!(is_near(turned, middle), "{turned:?} {middle:?}");
+        later(cx, 16);
+        assert!(edges(cx)[0] > 0.0);
+
+        // A hand takes the edge where it is, and then it goes with the hand.
+        click(cx, "bounce-cycle");
+        later(cx, 90);
+        let from = edges(cx)[0];
+        let at = spot(cx, from) - gpui::point(px(6.0), px(0.0));
+        press(cx, at);
+        let line = at + spot(cx, 2.0) - spot(cx, from);
+        move_to(cx, line);
+        assert!(is_near(edges(cx), [2.0, 6.0]), "{:?}", edges(cx));
+        assert_eq!(place(&dialog, cx), Some([2., 6.]));
+        release(cx, line);
+        later(cx, 16);
+        assert!(is_near(edges(cx), [2.0, 6.0]));
+    }
+
+    #[gpui::test]
+    fn reduce_motion_places_the_edges_at_once(cx: &mut TestAppContext) {
+        let (_parts, _document, _dialog, cx) = open_song(cx, |_, _, _| ());
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        click(cx, "bounce-cycle");
+        let [start, end] = edges(cx);
+        assert!((start - 4.0).abs() < 0.02 && (end - 6.0).abs() < 0.02);
+        assert_eq!(later(cx, 16), 0);
+    }
+
+    #[gpui::test]
+    fn no_frames_at_rest(cx: &mut TestAppContext) {
+        let (_parts, _document, dialog, cx) = open_song(cx, |_, _, _| ());
+        // The caret blinks in a field.
+        enter_stop(&dialog, Stop::Cancel, cx);
+        assert_eq!(later(cx, 16), 0);
+        click(cx, "bounce-cycle");
+        assert!(later(cx, 16) > 0);
+        later(cx, 600);
+        assert_eq!(later(cx, 16), 0);
+        // Dragging needs none of its own either.
+        let grip = spot(cx, 6.0) + gpui::point(px(5.0), px(0.0));
+        press(cx, grip);
+        move_to(cx, spot_of(grip, -60.0));
+        assert_eq!(later(cx, 16), 0);
+    }
+
+    fn spot_of(at: gpui::Point<gpui::Pixels>, right: f32) -> gpui::Point<gpui::Pixels> {
+        at + gpui::point(px(right), px(0.0))
     }
 }

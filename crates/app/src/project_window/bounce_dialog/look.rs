@@ -8,7 +8,7 @@ use gpui::{
 use moss_project_session::{FileKind, FileRate, Format, NamedRange, Normalize, WRITES_M4A};
 
 use super::BounceDialog;
-use super::input::{Choice, Part, Stop};
+use super::input::{Choice, Drag, Part, Stop};
 use crate::project_window::bounce_picture::{self, Picture};
 use crate::project_window::bounce_range::{Edge, NAMES};
 use crate::project_window::cards;
@@ -263,13 +263,23 @@ impl BounceDialog {
             )
     }
 
-    fn picture(&mut self, room: &Room, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn picture(&mut self, room: &Room, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let width = self.shown_width(cx);
         let points = room.width - 2.0 * (PADDING + bounce_picture::MARGIN);
-        let frame = self.place().map(|range| {
-            let place = |edge: Edge| edge.of(range) as f64 / width as f64 * f64::from(points);
-            Edge::BOTH.map(|edge| place(edge) as f32)
+        // They glide in the song and not on the screen, so another width moves nothing.
+        let scale = width as f32 / points;
+        let is_held = self.drag.as_ref().is_some_and(Drag::is_moving);
+        self.drawn = self.place().map(|range| {
+            Edge::BOTH.map(|edge| {
+                let id = match edge {
+                    Edge::Start => "bounce-start-way",
+                    Edge::End => "bounce-end-way",
+                };
+                let goal = edge.of(range) as f32;
+                widgets::glide_to(id, goal, 0.1 * scale, is_held, window, cx)
+            })
         });
+        let frame = self.drawn.map(|edges| edges.map(|tick| tick / scale));
         let picture = Picture {
             lines: self.lines(cx),
             bars: self.document.read(cx).project().bars().clone(),
