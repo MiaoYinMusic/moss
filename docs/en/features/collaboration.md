@@ -70,9 +70,20 @@ An agent counts as a separate author. ⌘Z skips its edits. In History you can u
 
 Moss saves as you work. Press ⌘S to mark a point in History or ⇧⌘S to save a separate copy. Go Back to Here returns the whole song to that step, including other people’s work. History records the rollback and you can undo it.
 
+## See where everybody is
+
+If a shared project has [alternatives](../guide/key-commands.md#project-alternatives), each of you can work in another one. As soon as somebody is not in Main, **People** says of everybody who is online in which one they are, in front of what they do.
+
+- **Go There** opens the alternative of that person, as a click on its tab does. Playback goes on in the same bar, and your playhead does not jump to theirs. The button is dim while something keeps you where you are, such as a recording, and a click then says what.
+- There is no button where you cannot go, and People says why: the alternative is still arriving, has been deleted, or needs a newer version of Moss.
+- Somebody with Moss 0.2.14 or older is only in Main.
+- People names the track that somebody has selected or records on only if you are both in the same alternative.
+
+If somebody deletes the alternative that you have open, Moss tells you who it was. You stay in it and can go on. **Restore** in that message brings it back for all of you.
+
 ## Listen together
 
-A shared project has two halves in the control bar, **Alone** and **Together**. The one that is lit is what happens now or, while you record, what comes afterwards. With Alone, you listen on your own. With Together, anyone who has chosen it can play, stop, jump or set the cycle, and does so for everyone else there. Each computer plays its own audio. Only playback commands travel over the network for this feature, which is called Play Together. Playback starts a moment later, so everyone starts at the same time. It works only in Main, not in another [alternative](../guide/key-commands.md#project-alternatives).
+A shared project has two halves in the control bar, **Alone** and **Together**. The one that is lit is what happens now or, while you record, what comes afterwards. With Alone, you listen on your own. With Together, anyone who has chosen it can play, stop, jump or set the cycle, and does so for everyone else there. Each computer plays its own audio. Only playback commands travel over the network for this feature, which is called Play Together. Playback starts a moment later, so everyone starts at the same time. It works only in Main, not in another [alternative](../guide/key-commands.md#project-alternatives). There, both halves are gray and say why when you rest the pointer on them.
 
 When somebody chooses Together, idle collaborators join automatically, including people who open the project later. Anyone already listening alone keeps playing. Anyone recording joins afterward. If somebody else has brought you in, a bubble below Together says who turned on Play Together and what Space does now. Its Play Alone button takes you out again.
 

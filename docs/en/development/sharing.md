@@ -65,9 +65,9 @@ Two questions about the others look alike:
 | `People::online` | Everybody who is connected, in any alternative | What all alternatives share: audio files, and edits that somebody has to settle |
 | `People::here` | Only those in the alternative that is open here | What belongs to one song: who renders, and for whom a bounce waits |
 
-The playheads in the tracks area and Take Over look at the alternative in the same way. Take Over refuses only while the owner records on that track in the same alternative.
+The playheads in the tracks area, the panel People and Take Over look at the alternative in the same way. People names tracks only for those who are here, and says where somebody is only while somebody who is online is outside Main. `Place` in [people_panel.rs](../../../crates/app/src/project_window/people_panel.rs) holds the cases and the way there. Take Over refuses only while the owner records on that track in the same alternative.
 
-**Play Together knows only Main.** Outside it, the status does not say that somebody plays together, and nobody there is brought in by somebody in Main. The command of [the room](#listening-together) names no alternative. So Moss switches Play Together off before it opens another one, and nobody can switch it on there. Otherwise Play and Stop would move the others in Main. Coming back does not switch it on again. Whoever does that then hears what the others play. If somebody has changed the tempo without a connection and then opens another alternative, the tempo holds all the same when they come back.
+**Play Together knows only Main.** Outside it, the status does not say that somebody plays together, and nobody there is brought in by somebody in Main. The command of [the room](#listening-together) names no alternative. So Moss switches Play Together off before it opens another one, and nobody can switch it on there. `Together::only_in_main` says why, to the person and to an agent. Otherwise Play and Stop would move the others in Main. Coming back does not switch it on again. Whoever does that then hears what the others play. If somebody has changed the tempo without a connection and then opens another alternative, the tempo holds all the same when they come back.
 
 ## Changes and files
 
