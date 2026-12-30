@@ -269,6 +269,46 @@ fn pencil_remembers_the_last_note_and_double_click_is_safe(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn a_note_off_the_grid_keeps_its_time_on_another_key(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let mut c = content();
+    c.notes = Arc::from([RollNote {
+        hold: Default::default(),
+        id: 9,
+        start: 1000 * T,
+        length: 500 * T,
+        key: 60,
+        velocity: 90,
+    }]);
+    r.set(Some(c));
+    let from = r.at(1200 * T, 60);
+    let up = r.at(1200 * T, 62);
+    for aside in [0., 1., -3.] {
+        r.drag(from, up + point(px(aside), px(0.)), NONE);
+        let moved = RollEvent::Move {
+            ids: vec![9],
+            ticks: 0,
+            keys: 2,
+        };
+        assert_eq!(r.edits(), [moved], "{aside} pixels aside");
+    }
+    // Both edges lie off the grid.
+    for edge in [1010, 1490] {
+        let from = r.at(edge * T, 60);
+        r.drag(from, from + point(px(1.), px(5.)), NONE);
+        assert_eq!(r.edits(), [], "the edge at {edge}");
+    }
+    // A drag aside goes to the grid.
+    r.drag(from, from + point(px(5.), px(0.)), NONE);
+    let edits = r.edits();
+    let [RollEvent::Move { ticks, keys: 0, .. }] = edits[..] else {
+        panic!("{edits:?}");
+    };
+    assert_ne!(ticks, 0);
+    assert_eq!((1000 * T + ticks) % (60 * T), 0);
+}
+
+#[gpui::test]
 fn selection_band_shift_click_and_navigation_follow_time(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let a = r.at(1200 * T, 60);

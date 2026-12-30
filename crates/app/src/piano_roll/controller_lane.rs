@@ -14,7 +14,6 @@ use moss_ui_kit::words::Text;
 use super::controllers::{self, PEDAL};
 use super::pedal::{self, Edge, Press};
 use super::*;
-use crate::timeline::SIDEWAYS;
 
 /// Between the edge of the strip and the end of the travel, so that a point there
 /// can be seen.

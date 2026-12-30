@@ -27,6 +27,7 @@ pub use paint::key_name;
 
 use crate::commands::as_mac;
 use crate::menus::{OpenMenu, Popup};
+use crate::timeline::SIDEWAYS;
 use crate::timeline::grid::Grid;
 use crate::timeline::viewport::{Extent, FormerViews, Viewport};
 use crate::widgets::{self, Menus};
@@ -1096,7 +1097,8 @@ impl PianoRoll {
         let right = edit.part == Part::Right;
         let at = n.start + self.offset() + if right { n.length } else { 0 };
         let snap = self.snap(at as f64 + self.tick(to.x) - self.tick(from.x), m);
-        let ticks = if delta.x == px(0.0) { 0 } else { snap - at };
+        let is_aside = delta.x.abs() >= px(SIDEWAYS);
+        let ticks = if is_aside { snap - at } else { 0 };
         match edit.part {
             Part::Body => {
                 let keys = (-f32::from(delta.y) / self.viewport.track_height()).round() as i16;
