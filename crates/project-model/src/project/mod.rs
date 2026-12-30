@@ -681,9 +681,14 @@ impl Dirty {
     }
 }
 
+#[cfg(any(test, feature = "clip-visits"))]
+thread_local! {
+    /// How many regions have been looked at.
+    pub static CLIP_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[cfg(test)]
 thread_local! {
-    pub(crate) static CLIP_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static LOOP_REFRESHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static PASS_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -893,7 +898,7 @@ impl Project {
     /// All clips, in id order.
     pub fn clips(&self) -> impl ExactSizeIterator<Item = &Clip> {
         let clips = self.clips.values();
-        #[cfg(test)]
+        #[cfg(any(test, feature = "clip-visits"))]
         let clips = clips.inspect(|_| CLIP_VISITS.set(CLIP_VISITS.get() + 1));
         clips
     }
@@ -903,6 +908,13 @@ impl Project {
         self.placed.get(&track).map_or(&[], Vec::as_slice)
     }
 
+    /// Where the next region on the track starts, up to which this one can loop.
+    pub fn next_start(&self, clip: &Clip) -> Option<Ticks> {
+        let lane = self.placed_on(clip.track);
+        let next = lane.partition_point(|placed| placed.start <= clip.start);
+        lane.get(next).map(|placed| placed.start)
+    }
+
     /// Regions that start at this tick, in id order.
     pub(crate) fn starting_at(&self, track: TrackId, start: Ticks) -> impl Iterator<Item = &Clip> {
         let lane = self.placed_on(track);
@@ -910,7 +922,7 @@ impl Project {
         let placed = lane[first..]
             .iter()
             .take_while(move |placed| placed.start == start);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "clip-visits"))]
         let placed = placed.inspect(|_| CLIP_VISITS.set(CLIP_VISITS.get() + 1));
         placed.filter_map(move |placed| self.clip(placed.id))
     }

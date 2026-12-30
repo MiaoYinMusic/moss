@@ -1029,12 +1029,7 @@ impl Act for Set {
                     return Err(Problem::new("choose a loop end after the region"));
                 }
                 // Same limit as the upper-right handle in the tracks area.
-                let next = s
-                    .project()
-                    .clips_on(c.track)
-                    .map(|other| other.start)
-                    .filter(|&start| start > c.start)
-                    .min();
+                let next = s.project().next_start(c);
                 let end = next.map_or(wanted, |next| wanted.min(next));
                 if end <= c.end() {
                     return Err(Problem::new(

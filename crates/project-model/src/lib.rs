@@ -61,6 +61,8 @@ pub use playback::track_renders::{
     NewPrint, Passage, PassageSound, Print, PrintJob, PrintRecipe, Printed, Segment,
 };
 pub use playback::{AudioSpan, Performance, PlayControl, PlayNote};
+#[cfg(any(test, feature = "clip-visits"))]
+pub use project::CLIP_VISITS;
 pub use project::arrangement::{Marker, SongSection};
 pub use project::audio_files::AudioFile;
 pub use project::automation_curve::{

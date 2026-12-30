@@ -18,6 +18,11 @@ fn check_placement(project: &Project) {
             .filter(|clip| clip.track == track.id)
             .collect();
         clips.sort_by_key(|clip| (clip.start, clip.id));
+        for clip in &clips {
+            let later = clips.iter().map(|other| other.start);
+            let next = later.filter(|start| *start > clip.start).min();
+            assert_eq!(project.next_start(clip), next);
+        }
         if !clips.is_empty() {
             tracks_with_clips.insert(track.id);
         }

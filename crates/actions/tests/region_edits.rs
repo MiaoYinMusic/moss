@@ -742,6 +742,44 @@ fn repeated_paste_counts_one_pass_and_loop_ends_stop_at_the_next_region() {
 }
 
 #[test]
+fn a_loop_finds_the_next_region_without_going_through_the_song() {
+    use moss_project_model::CLIP_VISITS;
+
+    let (mut d, mut r) = keys();
+    let looks = |d: &mut ActionRunner, r: &mut Rig, action| {
+        CLIP_VISITS.set(0);
+        perform(d, r, json!([action])).unwrap();
+        CLIP_VISITS.get()
+    };
+    let copies = json!({"do":"copy_regions","regions":"r1","to":"4","times":199,"every":"3 bars","alias":true});
+    perform(&mut d, &mut r, json!([copies])).unwrap();
+    assert_eq!(r.project().clips().len(), 200);
+    let renamed = looks(
+        &mut d,
+        &mut r,
+        json!({"do":"set_region","regions":"all","name":"Verse"}),
+    );
+    let looped = looks(
+        &mut d,
+        &mut r,
+        json!({"do":"set_region","regions":"all","loop_until":"2000"}),
+    );
+    assert!(
+        looped < renamed + 4 * 200,
+        "{looped} looks for the loops, {renamed} for the names"
+    );
+    let project = r.project();
+    assert!(project.clips().all(|c| {
+        let next = project
+            .clips()
+            .map(|o| o.start)
+            .filter(|start| *start > c.start)
+            .min();
+        c.repeats_until == next.unwrap_or(1999 * 4 * BEAT)
+    }));
+}
+
+#[test]
 fn manual_flex_reports_and_updates_the_other_locked_microphone() {
     let (mut d, mut r) = audio();
     let done=perform(&mut d,&mut r,json!([

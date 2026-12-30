@@ -1226,9 +1226,8 @@ impl Timeline {
                 }
                 Part::Loop => {
                     // It stops at the next region, and does not play over it.
-                    let lane = project.placed_on(c.track);
-                    let next = lane.get(lane.partition_point(|o| o.start <= c.start));
-                    let until = next.map_or(snapped, |next| snapped.min(next.start));
+                    let next = project.next_start(c);
+                    let until = next.map_or(snapped, |next| snapped.min(next));
                     shown.repeats_until = until.max(c.end());
                     shown.looped = if until > c.end() {
                         Loop::Until(until)

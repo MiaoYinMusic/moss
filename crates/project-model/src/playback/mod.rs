@@ -10,7 +10,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::sync::Arc;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "clip-visits"))]
 use crate::project::CLIP_VISITS;
 use crate::{
     Bend, Clip, ClipId, ControlKind, Curve, FileHash, FlexMap, FlexMode, Hold, Motion, Placed,
@@ -95,7 +95,7 @@ impl Halves {
             from = touching.first().map_or(from, |w| w.from.min(from));
             to = touching.last().map_or(to, |w| w.to.max(to));
             for placed in Placed::between(&self.loops, from - 1, to + 1) {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "clip-visits"))]
                 CLIP_VISITS.set(CLIP_VISITS.get() + 1);
                 // Only one pass of a loop can show the same place of the source.
                 let pass = project.clip(placed.id).and_then(|c| c.pass_at(zero));
