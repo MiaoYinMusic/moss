@@ -255,6 +255,47 @@ fn a_marquee_ends_at_the_edge_of_the_lanes(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui::test]
+fn what_a_key_selects_during_a_marquee_stays_selected(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    leave_no_region_on_row(&mut r, 1);
+    let (from, to) = (r.at(64 * T, 1), r.at(BAR, 3));
+    r.drag_moves(from, to, NONE);
+    let caught = r.selected().len();
+    r.press("cmd-a", false);
+    r.frames();
+    let all = r.selected().len();
+    assert!(all > caught, "{all} and {caught}");
+    let_go(&mut r, to, NONE);
+    assert_eq!(r.selected().len(), all);
+}
+
+/// A click with ⇧ sets the playhead.
+#[gpui::test]
+fn a_marquee_that_comes_back_to_its_pixel_is_no_click(cx: &mut TestAppContext) {
+    for bars in [0, 5] {
+        let mut cx = cx.clone();
+        let mut r = Rig::new(&mut cx);
+        leave_no_region_on_row(&mut r, 1);
+        let (from, near) = (r.at(BAR, 1), r.at(2 * BAR, 3));
+        let playhead = |r: &mut Rig| r.document.read_with(r.cx, |w, _| w.playhead());
+        let before = playhead(&mut r);
+        r.cx.simulate_mouse_down(from, MouseButton::Left, SHIFT);
+        move_to(&mut r, near, SHIFT);
+        assert!(!r.selected().is_empty());
+        if bars > 0 {
+            scroll_bars(&mut r, near, bars);
+        }
+        move_to(&mut r, from, SHIFT);
+        let_go(&mut r, from, SHIFT);
+        assert_eq!(playhead(&mut r), before, "{bars} bars scrolled");
+        // It really is one.
+        r.cx.simulate_click(from, SHIFT);
+        r.frames();
+        assert_ne!(playhead(&mut r), before, "{bars} bars scrolled");
+    }
+}
+
 fn leave_no_region_on_row(r: &mut Rig, row: usize) {
     r.edit(|e| {
         let track = e.project().tracks_in_order()[row].id;

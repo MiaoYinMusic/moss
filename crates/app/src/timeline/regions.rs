@@ -100,7 +100,10 @@ pub struct Band {
     /// zoom while the button is down.
     corner: (f64, f32),
     now: Pt,
+    has_moved: bool,
     extend: bool,
+    /// The one in which it has caught something last.
+    view: Viewport,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -870,7 +873,9 @@ impl Timeline {
                 pressed: p,
                 corner: (self.tick_under(p), y - self.viewport.y_of_track(0)),
                 now: p,
+                has_moved: false,
                 extend: m.shift,
+                view: self.viewport,
             }));
         }
     }
@@ -945,14 +950,16 @@ impl Timeline {
 
     /// Nothing for a click.
     pub fn band_bounds(&self, band: Band) -> Option<Bounds<Pixels>> {
-        (band.now != band.pressed).then(|| widgets::area_between(self.corner_of(band), band.now))
+        (band.has_moved).then(|| widgets::area_between(self.corner_of(band), band.now))
     }
 
     pub fn move_band(&mut self, mut band: Band, now: Pt, cx: &mut Context<Self>) -> Band {
-        if !passed_threshold(band.pressed, now) && band.now == band.pressed {
+        band.has_moved |= passed_threshold(band.pressed, now);
+        if !band.has_moved {
             return band;
         }
         band.now = now;
+        band.view = self.viewport;
         // Only the pointer stays in the lanes. The corner can have left them, and what it has
         // caught with it.
         let lanes = self.areas.lanes;
@@ -993,9 +1000,11 @@ impl Timeline {
     }
 
     pub fn release_band(&mut self, band: Band, cx: &mut Context<Self>) {
-        // The view can have scrolled under a still pointer.
-        let band = self.move_band(band, band.now, cx);
-        if band.extend && band.pressed == band.now {
+        // It can have scrolled under a still pointer.
+        if band.view != self.viewport {
+            self.move_band(band, band.now, cx);
+        }
+        if band.extend && !band.has_moved {
             self.seek(
                 self.snapped_tick_under(band.pressed, Modifiers::default(), cx),
                 cx,
