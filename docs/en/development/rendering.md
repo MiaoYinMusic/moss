@@ -89,7 +89,7 @@ The last row explains why **only a file identifies the sound of a version**. A r
 
 **A print recipe** includes the input file and range, region gain, fades, speed and Flex, the starting beat within the bar, BPM, time signature, settings of all effects through this segment and control curves during the passage. Two consequences follow.
 
-- Moves by whole bars, copies, loops and splits left in place reuse a print when these inputs match. Behind a Wave Synth each place in the song gets a print of its own, because its LFOs and the phases of its waves go with the song (`Project::goes_with_the_song`). The recipe then also includes the curves in the 50 ms for which a print rings on behind its end.
+- Moves by whole bars, copies, loops and splits left in place reuse a print when these inputs match. Behind a Wave Synth each place in the song gets a print of its own, because its LFOs and the phases of its waves go with the song (`Project::goes_with_the_song`). The recipe then also includes the curves in the 50 ms for which a print rings on behind its end. What a side chain plays only from the end on is neither in the file nor in the recipe.
 - The print includes plug-in parameter automation, so collaborators hear it.
 
 Each instrument render includes connected output pairs in the recipe. A version contains equal-length files with a shared gain and tempo map. It replaces the previous version only after all files arrive. Older single-file versions still play the first pair. Exporting or bouncing the instrument alone in place takes only the first pair.

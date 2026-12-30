@@ -378,7 +378,7 @@ impl Project {
         };
         let effects = segment.through.iter().map(|id| {
             let slot = self.slot(*id)?;
-            Some((*id, self.effect_hash(slot, start, until, logarithms)?))
+            Some((*id, self.effect_hash(slot, start, end, until, logarithms)?))
         });
         let effects: Vec<_> = effects.collect::<Option<_>>()?;
         let bar = self.bars().at(start);
@@ -686,11 +686,14 @@ impl Project {
         Some(found)
     }
 
+    /// All curves count up to `until`. What plays counts up to `end`, because nothing that begins
+    /// later is in the print.
     fn detector_hash(
         &self,
         source: TrackId,
         start: Ticks,
         end: Ticks,
+        until: Ticks,
         logarithms: Logarithms,
     ) -> Option<[u8; 32]> {
         let mut hash = Sha256::new();
@@ -699,7 +702,7 @@ impl Project {
         let tracks = self.upstream([source]);
         for &id in &tracks {
             let t = self.track(id)?;
-            self.hash_route(id, &tracks, start, end, logarithms, &mut hash)?;
+            self.hash_route(id, &tracks, start, until, logarithms, &mut hash)?;
             for (p, print) in self.detector_passages(id, start, end)? {
                 hash.update((p.start - start).to_le_bytes());
                 if let Some(print) = print {
@@ -719,7 +722,7 @@ impl Project {
                 }
             }
             for slot in self.detector_effects(id) {
-                hash.update(self.settings_hash(slot, start, end)?);
+                hash.update(self.settings_hash(slot, start, until)?);
                 hash.update(slot.side_chain.map_or(0, TrackId::raw).to_le_bytes());
             }
         }
@@ -787,20 +790,22 @@ impl Project {
         Some(())
     }
 
+    /// `until` is `end`, or how far a print rings on behind it, see [`Self::detector_hash`].
     fn effect_hash(
         &self,
         slot: &Slot,
         start: Ticks,
         end: Ticks,
+        until: Ticks,
         logarithms: Logarithms,
     ) -> Option<[u8; 32]> {
-        let settings = self.settings_hash(slot, start, end)?;
+        let settings = self.settings_hash(slot, start, until)?;
         let Some(source) = slot.side_chain else {
             return Some(settings);
         };
         let mut hash = Sha256::new();
         hash.update(settings);
-        hash.update(self.detector_hash(source, start, end, logarithms)?);
+        hash.update(self.detector_hash(source, start, end, until, logarithms)?);
         Some(hash.finalize().into())
     }
 
@@ -960,7 +965,8 @@ impl Project {
         let mut now = HashMap::new();
         for id in segment.through.iter().filter(|id| must_fit(**id)) {
             let slot = self.slot(*id)?;
-            let hash = |&with| self.effect_hash(slot, passage.start, passage.end, with);
+            let (start, end) = (passage.start, passage.end);
+            let hash = |&with| self.effect_hash(slot, start, end, end, with);
             let hashes: Option<Vec<_>> = accepted.iter().map(hash).collect();
             now.insert(*id, hashes?);
         }
