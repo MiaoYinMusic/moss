@@ -75,6 +75,9 @@ msgstr "连接超时（错误 {n}）"
 msgid "A control"
 msgstr "一个控制项"
 
+msgid "A curve moves this Threshold. Delete the curve first."
+msgstr "有曲线在推动这个阈值。请先删除曲线。"
+
 msgid "A file could not be sent to the others. “{name}” — {reason}"
 msgstr "有一个文件无法发送给其他人。“{name}”：{reason}"
 
@@ -6267,6 +6270,9 @@ msgstr "音频单元没有及时启动。请再试一次。"
 msgid "The Audio Unit refused the value ({status}). Choose another value."
 msgstr "音频单元拒绝了这个值（{status}）。请选择其他值。"
 
+msgid "The EQ is off. Turn it on first."
+msgstr "EQ 关着。请先打开它。"
+
 msgid "The MIDI file leaves out plug-in parameter automation. Bounce to audio to keep its sound."
 msgstr "MIDI 文件不包含插件参数的自动化。要保留它的声音，请并轨为音频。"
 
@@ -6290,6 +6296,9 @@ msgstr "其中的音频无法读取。"
 
 msgid "The band has heard nothing. Play a part with sound, while the EQ is on and its track is not frozen."
 msgstr "这个频段没有听到声音。请打开 EQ，确认轨道没有冻结，再播放一段有声音的部分。"
+
+msgid "The band is off. Turn the band on first."
+msgstr "这个频段关着。请先打开它。"
 
 msgid "The bounce could not be finished."
 msgstr "并轨未能完成。"
@@ -6854,6 +6863,9 @@ msgstr "这段 MIDI 太长。请导出较短的选区。"
 
 msgid "This alternative is open. Open another one, and then delete it."
 msgstr "这个备选已打开。请先打开另一个备选，然后再删除它。"
+
+msgid "This band does not follow the sound. Choose a bell or a shelf."
+msgstr "这个频段不会跟着声音动。请选取钟形或搁架。"
 
 msgid "This change of the tempo is gone. Select another one."
 msgstr "这个速度变化已不存在。请选择其他速度变化。"

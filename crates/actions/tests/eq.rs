@@ -102,6 +102,14 @@ fn an_agent_adds_a_band_without_asking_which_one_is_free() {
         json!({"do":"add_eq_band","slot":"s1","knobs":{"Type":"Comb"}}),
         "High Shelf/Low Cut",
     );
+    refuse(
+        json!({"do":"add_eq_band","slot":"s1","knobs":{}}),
+        "Give the knobs",
+    );
+    refuse(
+        json!({"do":"add_eq_band","slot":"s1","knobs":{"Q":1,"q":5,"Gain":3}}),
+        "“Q” and “q” are the same knob",
+    );
     assert_eq!(s.editor().document(), &before);
 }
 
@@ -146,6 +154,43 @@ fn an_agent_loads_a_preset_by_what_it_is_good_for() {
     let none = json!([{"do":"add_effect","track":"t1","effect":"Gain","preset":"Loud"}]);
     let error = act(&mut d, &mut s, none).unwrap_err().text;
     assert!(error.contains("Gain has no presets."), "{error}");
+}
+
+/// It listened for three seconds, and then the band had heard nothing or did not move.
+#[test]
+fn a_threshold_that_moves_nothing_is_refused_at_once() {
+    for (knobs, also, why) in [
+        (json!({"Band 4 On":"Off"}), None, "Turn the band on first."),
+        (
+            json!({"Band 4 Type":"Notch"}),
+            None,
+            "Choose a bell or a shelf.",
+        ),
+        (
+            json!({}),
+            Some(
+                json!({"do":"write_automation","target":{"slot":"s1","knob":"Band 4 Threshold"},
+                "from":"1","to":"9","hold":-3,"keep_last":true}),
+            ),
+            "A curve moves this Threshold.",
+        ),
+        (
+            json!({}),
+            Some(json!({"do":"set_effect","slot":"s1","bypass":true})),
+            "The EQ is off.",
+        ),
+    ] {
+        let (mut d, mut s) = track_with_eq();
+        let mut all = json!({"Band 4 Frequency":3000,"Band 4 Range":-8});
+        let given = knobs.as_object().unwrap().clone();
+        all.as_object_mut().unwrap().extend(given);
+        let mut actions = vec![json!({"do":"set_effect","slot":"s1","knobs":all})];
+        actions.extend(also);
+        act(&mut d, &mut s, Value::Array(actions)).unwrap();
+        let listen = json!([{"do":"set_threshold_from_sound","slot":"s1","band":4}]);
+        let error = act(&mut d, &mut s, listen).unwrap_err().text;
+        assert!(error.contains(why), "{error}");
+    }
 }
 
 #[test]

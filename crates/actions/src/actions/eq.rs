@@ -1,5 +1,7 @@
 //! The bands of an EQ.
 
+use std::collections::BTreeMap;
+
 use moss_project_model::Device;
 use moss_project_session::eq_bands::take_band;
 use moss_project_session::{Effect, EqBand, EqChannels, EqType};
@@ -46,9 +48,20 @@ impl Act for AddBand {
             text: why.text.replace("Band 3 ", ""),
             ..why
         };
+        if self.knobs.is_empty() {
+            return Err(Problem::new(
+                "Give the knobs of the new band, at least its Frequency and what it does there.",
+            ));
+        }
         let mut wanted = Vec::new();
+        let mut seen = BTreeMap::new();
         for (name, value) in &self.knobs {
             let p = knob(&device, &format!("Band 3 {name}")).map_err(short)?;
+            if let Some(other) = seen.insert(p.id, name) {
+                return Err(Problem::new(format!(
+                    "“{other}” and “{name}” are the same knob. Give it once."
+                )));
+            }
             let place = read.ids().iter().position(|id| *id == p.id);
             wanted.push((place, plain(&device, p, value).map_err(short)?));
         }

@@ -185,8 +185,24 @@ impl ThresholdFromSound {
         by: Option<AgentEdit>,
     ) -> Result<Self, SessionError> {
         let there = session.project().slot(slot);
-        if !there.is_some_and(is_eq) || !(1..=8).contains(&band) {
+        let Some(there) = there.filter(|slot| is_eq(slot) && (1..=8).contains(&band)) else {
             return Err(SessionError::say("Choose a band of an EQ."));
+        };
+        let ids = EqBand::of(band);
+        let threshold = Automated::Knob(slot, ids.threshold);
+        let why = if there.bypassed {
+            Some("The EQ is off. Turn it on first.")
+        } else if number(there, ids.on) == 0.0 {
+            Some("The band is off. Turn the band on first.")
+        } else if !EqType::of(number(there, ids.kind)).can_move() {
+            Some("This band does not follow the sound. Choose a bell or a shelf.")
+        } else if session.project().heard_curve(threshold).is_some() {
+            Some("A curve moves this Threshold. Delete the curve first.")
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            return Err(SessionError::say(why));
         }
         if !session.transport().playing {
             return Err(SessionError::say("Play the part first."));
