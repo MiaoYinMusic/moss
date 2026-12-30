@@ -2374,6 +2374,9 @@ msgstr "每个段落至少需要一个音位的长度。"
 msgid "Give split positions or at least two parts."
 msgstr "请给出拆分位置，或者至少分成两份。"
 
+msgid "Give the band a Range first."
+msgstr "请先为这个频段设定“范围”。"
+
 msgid "Glass"
 msgstr "玻璃"
 

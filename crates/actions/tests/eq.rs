@@ -5,6 +5,7 @@ mod support;
 use std::time::Duration;
 
 use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request};
+use moss_project_model::Automated;
 use moss_project_session::{Effect, EqBand, Format};
 use serde_json::{Value, json};
 use support::Rig;
@@ -248,4 +249,43 @@ fn an_agent_sets_a_threshold_from_the_sound() {
     let error = answer["error"].as_str().unwrap();
     assert!(error.contains("heard nothing"), "{error}");
     assert_eq!(s.editor().document(), &before);
+}
+
+#[test]
+fn a_threshold_curve_added_while_listening_prevents_the_write() {
+    let (mut d, mut s) = voice();
+    let slot = s.project().slots(s.project().tracks_in_order()[0].id)[0].id;
+    let band = EqBand::of(4);
+    s.turn_knobs(
+        slot,
+        &[
+            (band.frequency, Some(3000.)),
+            (band.range, Some(-8.)),
+            (band.threshold, Some(-48.)),
+        ],
+    )
+    .unwrap();
+    s.play();
+    let listen = json!([{"do":"set_threshold_from_sound","slot":"s1","band":4}]);
+    let job = act(&mut d, &mut s, listen).unwrap()["job"]
+        .as_u64()
+        .unwrap();
+    s.play_for(Duration::from_millis(500));
+    assert_eq!(d.job(&mut s, job).unwrap()["finished"], false);
+
+    let knob = Effect::Eq.parameter(band.threshold).unwrap();
+    let of = Automated::Knob(slot, band.threshold);
+    s.edit(|e| e.add_points(of, &[(0, knob.to_unit(-5.))]))
+        .unwrap();
+    for _ in 0..27 {
+        s.play_for(Duration::from_millis(100));
+        d.job(&mut s, job).unwrap();
+    }
+    let answer = d.job(&mut s, job).unwrap();
+    assert_eq!(answer["finished"], true, "{answer}");
+    assert_eq!(
+        answer["error"],
+        "A curve moves this Threshold. Delete the curve first."
+    );
+    assert_eq!(s.project().slot(slot).unwrap().knobs[&band.threshold], -48.);
 }

@@ -184,6 +184,24 @@ impl ThresholdFromSound {
         band: u16,
         by: Option<AgentEdit>,
     ) -> Result<Self, SessionError> {
+        Self::range(session, slot, band)?;
+        if !session.transport().playing {
+            return Err(SessionError::say("Play the part first."));
+        }
+        // What it has heard before does not count.
+        session.loudest_in_band(slot, band);
+        Ok(Self {
+            slot,
+            band,
+            loudest: None,
+            at: place(session),
+            played: 0.0,
+            by,
+        })
+    }
+
+    /// How far the sound can move the band, or why not. Somebody can change all of it meanwhile.
+    fn range(session: &Session, slot: SlotId, band: u16) -> Result<f64, SessionError> {
         let there = session.project().slot(slot);
         let Some(there) = there.filter(|slot| is_eq(slot) && (1..=8).contains(&band)) else {
             return Err(SessionError::say("Choose a band of an EQ."));
@@ -198,25 +216,15 @@ impl ThresholdFromSound {
             Some("This band does not follow the sound. Choose a bell or a shelf.")
         } else if session.project().heard_curve(threshold).is_some() {
             Some("A curve moves this Threshold. Delete the curve first.")
+        } else if number(there, ids.range) == 0.0 {
+            Some("Give the band a Range first.")
         } else {
             None
         };
         if let Some(why) = why {
             return Err(SessionError::say(why));
         }
-        if !session.transport().playing {
-            return Err(SessionError::say("Play the part first."));
-        }
-        // What it has heard before does not count.
-        session.loudest_in_band(slot, band);
-        Ok(Self {
-            slot,
-            band,
-            loudest: None,
-            at: place(session),
-            played: 0.0,
-            by,
-        })
+        Ok(number(there, ids.range))
     }
 
     /// From 0 to 1.
@@ -236,16 +244,17 @@ impl ThresholdFromSound {
         if self.progress() < 1.0 && session.transport().playing {
             return None;
         }
+        let range = match Self::range(session, self.slot, self.band) {
+            Ok(range) => range,
+            Err(error) => return Some(Err(error)),
+        };
         let Some(loudest) = self.loudest else {
             return Some(Err(SessionError::say(
                 "The band has heard nothing. Play a part with sound, while the EQ is on and its track is not frozen.",
             )));
         };
         let ids = EqBand::of(self.band);
-        let Some(there) = session.project().slot(self.slot) else {
-            return Some(Err(EditError::NoSuchSlot(self.slot).into()));
-        };
-        let threshold = threshold_for(loudest, number(there, ids.range));
+        let threshold = threshold_for(loudest, range);
         let editor = &mut session.core.editor;
         let label = "Set Threshold from Sound";
         let done = job_edit(editor, self.by.as_ref(), label, |e| {
