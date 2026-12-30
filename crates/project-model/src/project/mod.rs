@@ -681,6 +681,7 @@ impl Dirty {
 #[cfg(test)]
 thread_local! {
     pub(crate) static CLIP_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static LOOP_REFRESHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl Project {

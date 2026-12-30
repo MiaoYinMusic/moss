@@ -2,9 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use super::{BAR, BEAT, Band, editor, two_bars};
-use crate::project::CLIP_VISITS;
-use crate::{ClipTarget, Loop, Placed, Project, TrackKind, UndoScope};
+use super::{BAR, BEAT, Band, check, editor, two_bars};
+use crate::project::{CLIP_VISITS, LOOP_REFRESHES};
+use crate::{ClipTarget, EditError, Field, Loop, Placed, Project, TrackKind, UndoScope, Value};
 
 fn check_placement(project: &Project) {
     let mut tracks_with_clips = BTreeSet::new();
@@ -139,4 +139,103 @@ fn partners_are_found_without_the_other_regions() {
         assert_eq!(found, expected, "partners of {:?}", clip.id);
     }
     assert_eq!(looks, 256 * 3);
+}
+
+#[test]
+fn a_drag_of_many_loops_is_one_edit() {
+    let mut e = editor(0);
+    let audio = e.audio_track();
+    let midi = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+    let mut looped = Vec::new();
+    for n in 0..32 {
+        let start = i64::from(n) * 4 * BAR;
+        let recording = e
+            .add_recording(audio, two_bars(n), start, start, "")
+            .unwrap();
+        let notes = e.add_midi_clip(midi, start, BAR, "").unwrap();
+        let until = Loop::Until(start + 3 * BAR);
+        looped.extend([(recording, until), (notes, until)]);
+    }
+    let first = looped[0].0;
+    e.loop_clips(&[first], Loop::Until(3 * BAR)).unwrap();
+    looped[0].1 = Loop::Off;
+    let before = e.project().clone();
+
+    let label = "Loop Region";
+    LOOP_REFRESHES.set(0);
+    e.group(label, |e| {
+        looped
+            .iter()
+            .try_for_each(|&(id, mode)| e.loop_clips(&[id], mode))
+    })
+    .unwrap();
+    assert_eq!(LOOP_REFRESHES.get(), 64);
+    let one_by_one = e.outgoing().last().unwrap().writes.clone();
+    assert!(one_by_one.iter().any(|write| write.field == Field::RIGHT));
+    assert!(
+        one_by_one
+            .iter()
+            .any(|write| write.field == Field::LOOP && write.value == Value::Unset)
+    );
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(*e.project(), before);
+
+    LOOP_REFRESHES.set(0);
+    e.loop_each(label, &looped).unwrap();
+    assert_eq!(LOOP_REFRESHES.get(), 1);
+    assert_eq!(e.outgoing().last().unwrap().writes, one_by_one);
+    check(&e);
+    assert_eq!(e.undo(UndoScope::Edits).unwrap(), label);
+    assert_eq!(*e.project(), before);
+    check(&e);
+}
+
+#[test]
+fn a_loop_behind_the_end_of_the_song_is_no_edit_of_a_frozen_track() {
+    let song = || {
+        let mut e = editor(0);
+        let frozen = e.audio_track();
+        let other = e.audio_track();
+        let muted = e.add_recording(frozen, two_bars(1), 0, 0, "Muted").unwrap();
+        let audible = e
+            .add_recording(frozen, two_bars(2), 2 * BAR, 2 * BAR, "Audible")
+            .unwrap();
+        let last = e
+            .add_recording(other, two_bars(3), 6 * BAR, 6 * BAR, "Last")
+            .unwrap();
+        e.mute_clips(&[muted], true).unwrap();
+        e.loop_clips(&[audible], Loop::UntilNext).unwrap();
+        assert_eq!(e.project().clip(audible).unwrap().repeats_until, 8 * BAR);
+        assert!(e.project().freeze_key(frozen).is_some());
+        e.set_frozen([frozen].into());
+        (
+            e,
+            [(last, Loop::Until(12 * BAR)), (muted, Loop::Until(5 * BAR))],
+        )
+    };
+
+    for other_first in [true, false] {
+        let (mut one_by_one, mut loops) = song();
+        let (mut together, _) = song();
+        if !other_first {
+            loops.reverse();
+        }
+        let label = "Loop Region";
+        let expected = one_by_one.group(label, |e| {
+            loops
+                .iter()
+                .try_for_each(|&(id, mode)| e.loop_clips(&[id], mode))
+        });
+        let actual = together.loop_each(label, &loops);
+        match (expected, actual) {
+            (Ok(()), Ok(())) => assert!(other_first),
+            (Err(EditError::Frozen(expected)), Err(EditError::Frozen(actual))) => {
+                assert!(!other_first);
+                assert_eq!(actual, expected);
+            }
+            results => panic!("different results for the same loops: {results:?}"),
+        }
+        assert_eq!(together.project(), one_by_one.project());
+        check(&together);
+    }
 }

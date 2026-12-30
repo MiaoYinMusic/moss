@@ -1381,12 +1381,7 @@ impl Timeline {
                     });
                     let changed: Vec<_> = changed.map(|c| (c.id, c.looped)).collect();
                     if !changed.is_empty() {
-                        w.edit(cx, |e| {
-                            e.group(label.0, |e| {
-                                (changed.iter())
-                                    .try_for_each(|(id, looped)| e.loop_clips(&[*id], *looped))
-                            })
-                        });
+                        w.edit(cx, |e| e.loop_each(label.0, &changed));
                     }
                 }
                 Part::Curve { incoming, .. } => {

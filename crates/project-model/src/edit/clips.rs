@@ -1450,19 +1450,39 @@ impl Editor {
             Loop::Off => "Turn Off Loop",
             _ => "Loop Region",
         };
+        self.edit(ChangeKind::Edit, label, |editor| {
+            for clip in editor.find_clips(clips)? {
+                editor.write_loop(&clip, looped);
+            }
+            Ok(())
+        })
+    }
+
+    /// Gives each region its own loop, as a drag of the loop edge does.
+    pub fn loop_each(&mut self, label: &str, clips: &[(ClipId, Loop)]) -> Result<(), EditError> {
+        self.edit(ChangeKind::Edit, label, |editor| {
+            for &(id, looped) in clips {
+                let clip = editor.find_clip(id)?;
+                // A loop of another track that makes the song longer is no edit of a frozen one,
+                // on which a region can loop until that end.
+                if editor.is_to_note(clip.track) {
+                    editor.settle();
+                }
+                editor.write_loop(&clip, looped);
+            }
+            Ok(())
+        })
+    }
+
+    fn write_loop(&mut self, clip: &Clip, looped: Loop) {
+        // Send the edge with the loop. A concurrent note may already
+        // have grown the source on the receiving computer.
+        self.keep_loop_edge(clip, clip.id, looped);
         let value = match looped {
             Loop::Off => Value::Unset,
             looped => Value::Loop(looped),
         };
-        self.edit(ChangeKind::Edit, label, |editor| {
-            for clip in editor.find_clips(clips)? {
-                // Send the edge with the loop. A concurrent note may already
-                // have grown the source on the receiving computer.
-                editor.keep_loop_edge(&clip, clip.id, looped);
-                editor.put(clip.id, Field::LOOP, value.clone());
-            }
-            Ok(())
-        })
+        self.put(clip.id, Field::LOOP, value);
     }
 
     pub(super) fn keep_loop_edge(&mut self, clip: &Clip, to: ClipId, looped: Loop) {
