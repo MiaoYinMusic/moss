@@ -502,6 +502,6 @@ impl Session {
         slot: SlotId,
         sound: &Sound,
     ) -> Result<(), SessionError> {
-        Ok(self.load_over_rides(slot, |editor| put(editor, slot, sound))?)
+        Ok(self.load_over_rides(slot, |_| true, |editor| put(editor, slot, sound))?)
     }
 }

@@ -917,16 +917,17 @@ impl Session {
     /// Loads a sound into a device. A knob that goes on there as a hand has left it, until playback
     /// stops, would hide its new value and write the old one over it. So it ends here, in the same
     /// step, and what it has written stays. In Write it goes on with the new value. A hand that
-    /// still holds a knob notices nothing.
+    /// still holds a knob notices nothing, and neither does a knob that the sound leaves alone.
     pub(crate) fn load_over_rides(
         &mut self,
         slot: SlotId,
+        has: impl Fn(u16) -> bool,
         load: impl FnOnce(&mut Editor) -> Result<(), EditError>,
     ) -> Result<(), EditError> {
         let (core, automation) = (&mut self.core, &mut self.automation);
         automation.tick(core);
         let left = automation.rides.iter().filter(|(of, ride)| {
-            !ride.is_held && matches!(of, Automated::Knob(there, _) if *there == slot)
+            !ride.is_held && matches!(of, Automated::Knob(there, id) if *there == slot && has(*id))
         });
         let left: Vec<_> = left.map(|(of, ride)| (*of, ride.pass.clone())).collect();
         let is_write = |of| core.mix.mode_of(core.editor.project(), of) == AutomationMode::Write;

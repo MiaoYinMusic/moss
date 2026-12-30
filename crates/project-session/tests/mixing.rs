@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use moss_media_files::{Sound, Store, write_wav};
 use moss_project_model::{
-    Automated, Bend, Bpm, FileHash, MIN_VOLUME_DB, NewNote, NewRecording, Point,
+    Automated, Bend, Bpm, FileHash, MIN_VOLUME_DB, MidiEffect, NewNote, NewRecording, Point,
     TICKS_PER_QUARTER as BEAT, Tap, Ticks, TrackId, TrackKind, UndoScope, fader_decibels,
     fader_position, gain_of,
 };
@@ -736,6 +736,33 @@ fn a_hand_that_holds_a_knob_goes_on_over_a_preset() {
     rig.play_for(BAR_TIME);
     let put = Session::standing_knob(rig.project().slot(slot).unwrap(), 0).unwrap();
     assert!(put > -20. && (rig.knob(slot, 0).unwrap() - put).abs() < 1e-6);
+}
+
+/// No preset has the Root of a Transposer, so none changes what is written there.
+#[test]
+fn a_preset_leaves_a_knob_alone_that_it_does_not_have() {
+    let transposer = MidiEffect::Transposer;
+    let index = transposer.knobs().iter().position(|it| it.name == "Root");
+    let id = transposer.knobs()[index.unwrap()].id;
+    for mode in [AutomationMode::Latch, AutomationMode::Write] {
+        let mut rig = Rig::new("Anna");
+        let (track, _) = rig.add_instrument("Organ");
+        let slot = rig.insert_midi_effect(track, transposer, None).unwrap();
+        let (root, by_hand) = (Automated::Knob(slot, id), 7. / 11.);
+        rig.edit(|e| e.add_points(root, &[(0, 1.)])).unwrap();
+        rig.set_automation_mode(&[track], mode);
+        rig.play_from(0);
+        rig.play_for(BAR_TIME);
+        rig.set_value(root, by_hand).unwrap();
+        rig.play_for(BAR_TIME);
+        rig.load_preset(slot, 1).unwrap();
+        rig.play_for(BAR_TIME);
+        assert_eq!(rig.value_of(root), Some(by_hand), "{mode:?}");
+        rig.stop();
+        rig.tick();
+        let there = at(&rig, root, BAR * 5 / 2);
+        assert!((there - by_hand).abs() < 1e-6, "{mode:?}: {there}");
+    }
 }
 
 // ---- ways --------------------------------------------------------------------------

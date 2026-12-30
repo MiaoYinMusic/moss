@@ -179,8 +179,11 @@ impl Session {
     }
 
     pub fn load_preset(&mut self, slot: SlotId, index: usize) -> Result<(), SessionError> {
+        let there = self.project().slot(slot);
+        let knobs = there.and_then(|slot| preset_knobs(&slot.device, index));
+        let has = |id| knobs.iter().flatten().any(|knob| knob.0 == id);
         let load = |editor: &mut Editor| Self::load_preset_in(editor, slot, index);
-        Ok(self.load_over_rides(slot, load)?)
+        Ok(self.load_over_rides(slot, has, load)?)
     }
 
     /// Also used inside a larger edit, before the new slot reaches the engine.
