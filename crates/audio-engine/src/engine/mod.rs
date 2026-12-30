@@ -61,6 +61,9 @@ pub struct Engine {
     wanted_frames: u32,
     problem: Option<String>,
     retry_at: Instant,
+    /// While the default output plays instead of the wanted one: whether that one was tried
+    /// again since it is connected.
+    stand_in: Option<bool>,
     destinations: Destinations,
     /// While nobody has it.
     voice: Option<VoiceOut>,
@@ -245,6 +248,7 @@ impl Engine {
             wanted_frames: OFFLINE_FRAMES as u32,
             problem: None,
             retry_at: Instant::now(),
+            stand_in: None,
             destinations: Destinations::default(),
             // Nothing converts it to the rate of another project.
             voice: (sample_rate == SAMPLE_RATE).then_some(voice),
@@ -321,7 +325,10 @@ impl Engine {
         let old_frames = std::mem::replace(&mut self.wanted_frames, buffer_frames);
         let result = self.try_output(device.as_deref());
         match result {
-            Ok(()) => self.wanted = device,
+            Ok(()) => {
+                self.wanted = device;
+                self.stand_in = None;
+            }
             Err(_) => {
                 self.wanted_frames = old_frames;
                 self.open_output();
@@ -332,10 +339,50 @@ impl Engine {
 
     /// Tries the wanted output, and then the default one.
     fn open_output(&mut self) {
-        let wanted = self.wanted.clone();
-        if wanted.is_none() || self.try_output(wanted.as_deref()).is_err() {
-            // An error is kept in `problem`.
-            let _ = self.try_output(None);
+        self.stand_in = None;
+        if let Some(wanted) = self.wanted.clone() {
+            if self.try_output(Some(&wanted)).is_ok() {
+                return;
+            }
+            self.stand_in = Some(false);
+        }
+        // An error is kept in `problem`.
+        let _ = self.try_output(None);
+    }
+
+    /// Moves back to the wanted output once it is connected again, and returns whether it has
+    /// tried. There is a short gap in the sound, so do not call this during a recording.
+    ///
+    /// Looks once a second. An output that is connected and cannot be opened is tried only
+    /// once, because each time is such a gap.
+    pub fn look_for_output(&mut self) -> bool {
+        let (Driver::Device { .. }, Some(was_tried), Some(wanted)) =
+            (&self.driver, self.stand_in, &self.wanted)
+        else {
+            return false;
+        };
+        if Instant::now() < self.retry_at {
+            return false;
+        }
+        self.retry_at = Instant::now() + RETRY;
+        let is_there = crate::devices::latency::has_output(wanted);
+        self.stand_in = Some(is_there);
+        if was_tried || !is_there {
+            return false;
+        }
+        self.send(Message::ResetInput);
+        self.close_output();
+        self.open_output();
+        self.stand_in = self.stand_in.map(|_| true);
+        true
+    }
+
+    /// For somebody who chooses the same output once more. Nothing happens if it plays, because
+    /// that would only be a gap in the sound.
+    pub fn choose_output_again(&mut self) -> Result<(), EngineError> {
+        match self.stand_in {
+            Some(_) => self.set_output(self.wanted.clone(), self.wanted_frames),
+            None => Ok(()),
         }
     }
 

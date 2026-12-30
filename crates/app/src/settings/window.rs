@@ -84,6 +84,8 @@ pub trait Devices {
     }
     /// Keep the old configuration on error. Selecting an input must not open it.
     fn apply_audio(&self, audio: &AudioSettings, cx: &mut App) -> Result<(), String>;
+    /// The same device was chosen once more.
+    fn choose_again(&self, output: bool, cx: &mut App) -> Result<(), String>;
     /// Only stop the test. A recording track may still need the microphone.
     fn test_input(&self, on: bool, cx: &mut App) -> Result<(), String>;
     /// The highest level of each input since the last call.
@@ -488,6 +490,15 @@ impl SettingsWindow {
                 cx.notify();
             }
         }
+    }
+
+    /// Nothing differs in the settings, but the device can have been away, and what the system
+    /// uses can be another one by now.
+    fn choose_again(&mut self, output: bool, cx: &mut Context<Self>) {
+        let result = self.devices.clone().choose_again(output, cx);
+        self.message = result.err().map(|error| words::say(&error));
+        self.refresh(true, cx);
+        cx.notify();
     }
 
     fn test(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -902,6 +913,9 @@ impl SettingsWindow {
         };
         let menu = self.menu(id, choices, selected, cx, move |this, value, cx| {
             let mut audio = this.current.read(cx).audio.clone();
+            if value == *(if output { &audio.output } else { &audio.input }) {
+                return this.choose_again(output, cx);
+            }
             if output {
                 audio.output = value;
             } else {
@@ -1362,6 +1376,8 @@ mod fixtures {
     pub struct Fake {
         pub profile: Option<moss_project_session::Profile>,
         pub audio: RefCell<AudioSettings>,
+        /// Whether it was the output each time.
+        pub chosen_again: RefCell<Vec<bool>>,
         pub tests: RefCell<Vec<bool>>,
         pub denied: Cell<bool>,
         /// No audio device can be opened.
@@ -1423,6 +1439,14 @@ mod fixtures {
             }
             self.audio.replace(audio.clone());
             Ok(())
+        }
+
+        fn choose_again(&self, output: bool, _: &mut App) -> Result<(), String> {
+            self.chosen_again.borrow_mut().push(output);
+            match self.refuses.get() {
+                true => Err("Reconnect the USB interface.".into()),
+                false => Ok(()),
+            }
         }
 
         fn test_input(&self, on: bool, _: &mut App) -> Result<(), String> {
@@ -2747,6 +2771,30 @@ mod tests {
         rig.click("output-0");
         assert_eq!(rig.saved().audio.output, None);
         assert!(rig.devices.tests.borrow().is_empty());
+    }
+
+    /// The device can have been away, and "System Setting" can be another one by now.
+    #[gpui::test]
+    fn a_device_can_be_chosen_again(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        rig.click("Audio");
+        rig.click("default-input");
+        rig.click("default-input-1");
+        let saved = rig.saved();
+        for (menu, choice) in [("input", "input-0"), ("output", "output-0")] {
+            for refuses in [true, false] {
+                rig.devices.refuses.set(refuses);
+                rig.click(menu);
+                rig.click(choice);
+                assert_eq!(rig.shows("settings-problem"), refuses, "{menu}");
+            }
+        }
+        assert_eq!(
+            *rig.devices.chosen_again.borrow(),
+            [false, false, true, true]
+        );
+        // It is the same device, so its second channel stays the default.
+        assert_eq!(rig.saved(), saved);
     }
 
     #[gpui::test]

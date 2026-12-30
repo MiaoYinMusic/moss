@@ -32,15 +32,14 @@ impl Session {
             self.core.editor.check_not_frozen([track])?;
         }
         // An agent can ask for what is so already. That lets no input through again that was
-        // too loud, and takes no other one for one that was unplugged.
+        // too loud.
         if self.recording.explicit(track) != on {
             self.recording.listen_again();
-            let explicit = &mut self.recording.monitor.explicit;
             if on {
-                self.recording.lost = None;
-                explicit.insert(track);
+                self.recording.remind_of_lost(&mut self.core);
+                self.recording.monitor.explicit.insert(track);
             } else {
-                explicit.remove(&track);
+                self.recording.monitor.explicit.remove(&track);
             }
         }
         self.core.changed.tracks = true;
@@ -394,6 +393,136 @@ mod tests {
         assert_eq!(rig.track_state(track).input_monitoring, Input);
         assert!(listen(&mut rig, &mut mic, 0.3, 12) > 0.1);
         assert_eq!(told(&rig), 1);
+    }
+
+    /// Nobody may be recorded from a microphone that they did not choose. This engine opens
+    /// none. A real one would open what the system uses now that the interface is gone.
+    #[test]
+    fn record_opens_no_other_input_for_a_lost_one() {
+        let (mut rig, track, mut mic) = setup();
+        rig.arm_track(track, true);
+        mic.disconnect();
+        rig.tick();
+        assert!(rig.recording.lost.is_some());
+        let record = rig.record();
+        let test = rig.test_input(true);
+        let session = &mut *rig;
+        let call =
+            (session.recording).set_talking(&mut session.core, Some(InputChannels::default()));
+        for (what, result) in [("R", record), ("Test Input", test), ("a call", call)] {
+            let said = result.unwrap_err().to_string();
+            assert!(said.contains("disconnected"), "{what}: {said}");
+        }
+        assert!(!rig.transport().recording);
+        assert!(rig.recording.lost.is_some());
+    }
+
+    /// Whoever presses R on another track that is selected arms that one, too.
+    #[test]
+    fn only_the_settings_take_another_input_for_a_lost_one() {
+        let (mut rig, track, mut mic) = setup();
+        let other = rig
+            .edit(|e| e.add_track(TrackKind::Audio, "Guitar", None))
+            .unwrap();
+        rig.arm_track(track, true);
+        mic.disconnect();
+        rig.tick();
+        let mut told = 1;
+        let mut check = |rig: &mut Rig, what: &str| {
+            rig.tick();
+            told += 1;
+            let notices = rig.notices();
+            let count = notices.iter().filter(|text| **text == DISCONNECTED);
+            assert_eq!(count.count(), told, "{what}: {notices:?}");
+            assert!(rig.recording.lost.is_some(), "{what}");
+        };
+        rig.arm_track(other, true);
+        check(&mut rig, "a second track");
+        rig.disarm_tracks();
+        rig.arm_track(other, true);
+        check(&mut rig, "R off and on");
+        assert_eq!(rig.record().unwrap_err().to_string(), DISCONNECTED);
+        rig.disarm_tracks();
+        rig.set_monitoring(track, true).unwrap();
+        check(&mut rig, "I");
+        let chosen = Preferences {
+            input: Some("Moss: the built-in one".into()),
+            ..rig.preferences().clone()
+        };
+        // As with a device. It cannot be opened, so the old choice stays.
+        rig.core.is_offline = false;
+        rig.recording.input_is_fed = false;
+        if HAS_INPUTS {
+            assert!(rig.set_preferences(chosen.clone()).is_err());
+            assert!(rig.recording.lost.is_some());
+        }
+        // Nothing needs an input any more, so none is opened yet.
+        rig.set_monitoring(track, false).unwrap();
+        rig.set_preferences(chosen).unwrap();
+        assert!(rig.recording.lost.is_none());
+    }
+
+    /// Settings shows "System Setting" as chosen, and that can be another input by now.
+    #[test]
+    fn the_same_choice_in_the_settings_ends_the_wait_for_a_lost_input() {
+        let (mut rig, track, mut mic) = setup();
+        rig.arm_track(track, true);
+        mic.disconnect();
+        rig.tick();
+        // As with a device. If none can be opened, the lost one is still the only one.
+        rig.core.is_offline = false;
+        rig.recording.input_is_fed = false;
+        if HAS_INPUTS {
+            assert!(rig.choose_input_again().is_err());
+            assert!(rig.recording.lost.is_some());
+        }
+        rig.disarm_tracks();
+        rig.choose_input_again().unwrap();
+        assert!(rig.recording.lost.is_none());
+    }
+
+    /// What it shows must be what the next recording uses.
+    #[test]
+    fn an_input_test_opens_no_other_input_for_a_lost_one() {
+        let (mut rig, track, mut mic) = setup();
+        rig.arm_track(track, true);
+        mic.disconnect();
+        rig.tick();
+        rig.disarm_tracks();
+        let said = rig.test_input(true).unwrap_err().to_string();
+        assert_eq!(said, DISCONNECTED);
+        assert!(rig.recording.lost.is_some());
+    }
+
+    /// The click comes before the tick that would find out.
+    #[test]
+    fn an_input_that_has_just_gone_is_not_replaced_either() {
+        for what in ["Test Input", "a call"] {
+            let (mut rig, track, mut mic) = setup();
+            rig.arm_track(track, true);
+            mic.disconnect();
+            let session = &mut *rig;
+            let result = match what {
+                "a call" => (session.recording)
+                    .set_talking(&mut session.core, Some(InputChannels::default())),
+                _ => session.test_input(true),
+            };
+            assert_eq!(result.unwrap_err().to_string(), DISCONNECTED, "{what}");
+            assert!(rig.recording.lost.is_some(), "{what}");
+        }
+    }
+
+    /// Settings goes on showing Stop Test after the input has gone.
+    #[test]
+    fn the_end_of_an_input_test_opens_no_input() {
+        let (mut rig, track, mut mic) = setup();
+        rig.arm_track(track, true);
+        rig.test_input(true).unwrap();
+        mic.disconnect();
+        rig.tick();
+        let ended = rig.test_input(false).map_err(|error| error.to_string());
+        assert_eq!(ended, Ok(()));
+        assert!(rig.recording.lost.is_some());
     }
 
     #[test]

@@ -60,6 +60,8 @@ Without an output, Moss still opens the song. The control bar and **Settings →
 
 Moss warns the same way when PipeWire has only a microphone and no output, and when the output you play through disappears.
 
+If only the output that you chose is missing, Moss plays through the default one. A few seconds after you connect yours, Moss moves back to it, but not while you record.
+
 Some setups have WirePlumber create a placeholder output called **Dummy Output** when no real one is left. It accepts sound and discards it. Moss cannot tell it from a real output, so playback runs but stays silent. If you hear nothing, run `wpctl status` and look under **Sinks**. If only **Dummy Output** is listed, connect a device or choose another output in your desktop's sound settings.
 
 ## Menus

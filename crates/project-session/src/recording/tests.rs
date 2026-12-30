@@ -840,6 +840,73 @@ fn the_microphone_is_closed_after_the_last_recording() {
     assert!(rig.recording.input.is_none());
 }
 
+/// Settings shows the size of the preferences, and the output has the new one already.
+#[test]
+fn the_buffer_size_can_change_while_the_input_is_away() {
+    let (mut rig, _, mut microphone) = singer();
+    // From here on as with a device. No other one is opened, because the engine is offline.
+    rig.core.is_offline = false;
+    rig.recording.input_is_fed = false;
+    microphone.disconnect();
+    rig.tick();
+    assert!(rig.recording.input.is_none());
+    let smaller = Preferences {
+        buffer_frames: 32,
+        ..rig.preferences().clone()
+    };
+    let result = rig
+        .set_preferences(smaller)
+        .map_err(|error| error.to_string());
+    assert_eq!((result, rig.preferences().buffer_frames), (Ok(()), 32));
+}
+
+/// The system can use another input by now, such as headphones that came later.
+#[test]
+fn another_buffer_size_is_no_choice_of_another_input() {
+    let (mut rig, ..) = singer();
+    let open = rig.recording.input.as_ref().unwrap().info().id.clone();
+    let mut old = rig.preferences().clone();
+    assert_eq!(old.input, None);
+    rig.core.preferences.buffer_frames = 32;
+    let to_open = |rig: &Rig, old: &_| rig.recording.input_to_open(&rig.core, old);
+    assert_eq!(to_open(&rig, &old), Some(Some(open)));
+    old.input = Some("Moss: the interface".into());
+    assert_eq!(to_open(&rig, &old), Some(None));
+}
+
+/// "Ok" would mean that it uses what the system uses now.
+#[test]
+fn a_recording_keeps_its_input_and_says_so_if_the_same_is_chosen_again() {
+    let (mut rig, ..) = singer();
+    rig.record().unwrap();
+    let said = rig.choose_input_again().map_err(|error| error.to_string());
+    assert_eq!(said, Err(STOP_FIRST.to_owned()));
+    assert!(rig.transport().recording);
+}
+
+/// As Settings does it with each key that somebody types into Recording Delay.
+#[test]
+fn a_new_recording_delay_leaves_no_hole_in_the_running_take() {
+    let (mut rig, track, mut microphone) = singer();
+    rig.record().unwrap();
+    sing(&mut rig, &mut microphone, BAR_TIME);
+    for recording_delay in [9, 96, 960] {
+        let preferences = Preferences {
+            recording_delay,
+            ..rig.preferences().clone()
+        };
+        rig.set_preferences(preferences).unwrap();
+        sing(&mut rig, &mut microphone, BAR_TIME / 4);
+    }
+    rig.stop();
+    sing(&mut rig, &mut microphone, Duration::from_millis(50));
+    rig.until("it is complete", |session| {
+        !session.recording.is_finishing()
+    });
+    assert_eq!(rig.project().clips_on(track).count(), 1);
+    assert_eq!(rig.notices(), [""; 0]);
+}
+
 /// Moss could not play there what it has recorded.
 #[cfg(windows)]
 #[test]

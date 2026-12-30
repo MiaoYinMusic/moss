@@ -17,6 +17,9 @@ thread_local! {
     static DEVICES: RefCell<Option<Vec<FakeDevice>>> = const { RefCell::new(None) };
 }
 
+/// The id of a device that is listed, but that another program keeps for itself.
+pub(crate) const BUSY: &str = "alsa_output.busy";
+
 /// Lists the three stand-ins that cpal always lists, then `nodes` by id and
 /// direction, until the guard is dropped.
 #[must_use]
@@ -190,6 +193,9 @@ impl DeviceTrait for FakeDevice {
         D: FnMut(&mut Data, &OutputCallbackInfo) + Send + 'static,
         E: FnMut(Error) + Send + 'static,
     {
+        if self.id == BUSY {
+            return Err(Error::new(ErrorKind::DeviceBusy));
+        }
         Ok(FakeStream)
     }
 }

@@ -453,6 +453,8 @@ mod without_a_sink {
     const MIC: (&str, cpal::DeviceDirection) = ("alsa_input.usb-mic.mono-fallback", Input);
     const SINK: (&str, cpal::DeviceDirection) =
         ("alsa_output.pci-0000_01_00.1.hdmi-stereo", Duplex);
+    const INTERFACE: (&str, cpal::DeviceDirection) =
+        ("alsa_output.usb-interface.analog-stereo", Duplex);
 
     fn start(output: Option<&str>) -> Engine {
         let options = EngineOptions {
@@ -492,6 +494,76 @@ mod without_a_sink {
         let _host = test_host::install(&[MIC, SINK]);
         let engine = start(Some("sink_default"));
         assert_eq!(engine.problem(), None);
+    }
+
+    /// Unplugged while it plays, or not switched on yet when the song opens.
+    #[test]
+    fn a_chosen_output_that_comes_back_is_used_again() {
+        let mut played = Vec::new();
+        for is_there_at_first in [true, false] {
+            let all = [SINK, INTERFACE];
+            let first = test_host::install(&all[..1 + usize::from(is_there_at_first)]);
+            let mut engine = start(Some(INTERFACE.0));
+            assert_eq!(engine.output().id == INTERFACE.0, is_there_at_first);
+            drop(first);
+            let without = test_host::install(&[SINK]);
+            if is_there_at_first {
+                engine.shared.failed.store(true, Relaxed);
+            }
+            drop(engine.poll());
+            assert_eq!(engine.output().id, "output_default");
+            assert_eq!(engine.problem(), None);
+            drop(without);
+            let _host = test_host::install(&all);
+            let limit = Instant::now() + 5 * RETRY;
+            while engine.output().id != INTERFACE.0 && Instant::now() < limit {
+                std::thread::sleep(millis(20));
+                drop(engine.poll());
+                engine.look_for_output();
+            }
+            played.push(engine.output().id.clone());
+        }
+        assert_eq!(played, [INTERFACE.0; 2]);
+    }
+
+    /// Each try is a gap in the sound.
+    #[test]
+    fn a_chosen_output_that_cannot_be_opened_is_tried_once() {
+        const BUSY: (&str, cpal::DeviceDirection) = (test_host::BUSY, Duplex);
+        let look = |engine: &mut Engine| {
+            engine.retry_at = Instant::now();
+            let has_tried = engine.look_for_output();
+            assert_eq!(engine.output().id, "output_default");
+            has_tried
+        };
+        let with = test_host::install(&[SINK, BUSY]);
+        let mut engine = start(Some(BUSY.0));
+        assert_eq!([(); 3].map(|()| look(&mut engine)), [true, false, false]);
+        drop(with);
+        let without = test_host::install(&[SINK]);
+        assert!(!look(&mut engine));
+        drop(without);
+        let _with = test_host::install(&[SINK, BUSY]);
+        assert_eq!([(); 3].map(|()| look(&mut engine)), [true, false, false]);
+        assert_eq!(engine.problem(), None);
+    }
+
+    /// Nobody has to choose another one in between, or to wait.
+    #[test]
+    fn the_same_output_can_be_chosen_again_while_another_one_plays() {
+        let without = test_host::install(&[SINK]);
+        let mut engine = start(Some(INTERFACE.0));
+        assert!(engine.choose_output_again().is_err());
+        assert_eq!(engine.output().id, "output_default");
+        drop(without);
+        let with = test_host::install(&[SINK, INTERFACE]);
+        engine.choose_output_again().unwrap();
+        assert_eq!(engine.output().id, INTERFACE.0);
+        // It plays, so nothing is opened. That would fail now.
+        drop(with);
+        let _without = test_host::install(&[SINK]);
+        engine.choose_output_again().unwrap();
+        assert_eq!(engine.output().id, INTERFACE.0);
     }
 
     #[test]
