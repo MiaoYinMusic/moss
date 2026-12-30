@@ -598,6 +598,56 @@ fn render_for_others_names_what_a_side_chain_lacks() {
     assert!(error.starts_with(why), "{error}");
 }
 
+fn is_alone(session: &Session) -> bool {
+    let people = session.people();
+    people.iter().filter(|person| person.is_online).count() < 2
+}
+
+/// Ben's effect stands on a track with regions, and both have it.
+#[test]
+fn render_for_others_goes_through_what_somebody_else_steers_it_with() {
+    let mut anna = Rig::new("Anna");
+    let tracks = ["Pad", "Drums"].map(|name| {
+        let track = (anna.edit(|e| e.add_track(TrackKind::Instrument, name, None))).unwrap();
+        let synth = moss_project_session::Instrument::Synth;
+        anna.insert_instrument(track, synth).unwrap();
+        play_notes(&mut anna, track, 0, &[60, 62]);
+        track
+    });
+    let [pad, drums] = tracks;
+    let gain = add_effect(&mut anna, pad, effect(), 64);
+    anna.edit(|e| e.set_side_chain(&[gain], Some(drums)))
+        .unwrap();
+    let mut ben = share(&mut anna);
+    anna.plugins.install(&bens_effect());
+    agree(&mut anna, &mut ben);
+    let bens = add_effect(&mut ben, drums, bens_effect(), 32);
+    hear_the_same(&mut anna, &mut ben);
+    let owner = anna.project().slot(bens).unwrap().owner;
+    assert_eq!(owner, Some(ben.editor().me()));
+
+    let count = anna.notices().len();
+    anna.render_track(pad).unwrap();
+    until([&mut anna, &mut ben], "it is printed", |[anna, _]| {
+        anna.jobs().is_empty()
+    });
+    assert_eq!(anna.notices()[count..], ["“Pad” is rendered."]);
+
+    drop(ben);
+    anna.until("she is alone", is_alone);
+    let count = anna.notices().len();
+    anna.render_track(pad).unwrap();
+    anna.until("it is printed again", |anna| anna.jobs().is_empty());
+    assert_eq!(anna.notices()[count..], ["“Pad” is rendered."]);
+
+    // His file is there, so it does not even need the plug-in.
+    anna.plugins.uninstall(&bens_effect());
+    let count = anna.notices().len();
+    anna.render_track(pad).unwrap();
+    anna.until("it is printed without it", |anna| anna.jobs().is_empty());
+    assert_eq!(anna.notices()[count..], ["“Pad” is rendered."]);
+}
+
 #[test]
 fn a_pinned_render_does_not_go_through_its_effects_again() {
     let mut anna = Rig::new("Anna");

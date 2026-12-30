@@ -962,6 +962,8 @@ fn again(project: &Project, track: TrackId, asked: &Asked) -> Vec<RenderJob> {
 }
 
 /// Why these effects cannot be printed here, although they run: something that steers them does not.
+/// Nothing of somebody else is among that: on a track with regions, all effects up to the last
+/// plug-in are in files, and only Moss's own come behind them.
 fn why_side_chains_lack(core: &Core, segment: &Segment) -> Option<SessionError> {
     let project = core.editor.project();
     let tracks = project.detector_tracks(segment).into_iter();
