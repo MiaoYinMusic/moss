@@ -98,7 +98,8 @@ steps=$("$tool" steps)
     echo "load average"
 } | tee "$out"
 
-# What matters most comes first. Each line begins only if it probably ends in time.
+# What matters most comes first. Each line begins only if it probably ends in time. The fills take
+# seconds, and the other lines are read against them.
 begin=$SECONDS longest=0
 while read -r what; do
     [ -n "$what" ] || continue
@@ -111,6 +112,9 @@ while read -r what; do
     run $what </dev/null
     if ((SECONDS - started > longest)); then longest=$((SECONDS - started)); fi
 done <<'LIST'
+fill load:3 128
+fill apple 128
+fill moss 128
 most song 128
 most load:3 128
 most apple 128
@@ -129,5 +133,4 @@ most load:3 1024
 most moss 1024
 most empty 128
 LIST
-for kind in load:3 apple moss; do run fill $kind 128; done
 echo "Saved in $out" >&2

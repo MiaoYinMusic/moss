@@ -152,6 +152,10 @@ impl People {
         self.told = None;
     }
 
+    pub fn is_known(&self) -> bool {
+        self.is_known
+    }
+
     /// In any alternative.
     pub fn online(&self) -> BTreeSet<PersonId> {
         self.others.keys().copied().collect()
@@ -187,9 +191,16 @@ impl People {
 
     /// Somebody else is listening to what the room plays, in the alternative that is open here.
     pub fn somebody_follows(&self, here: ChangeId) -> bool {
-        self.others.values().any(|other| {
+        self.followers(here).next().is_some()
+    }
+
+    /// Where they all are who do that.
+    pub fn followers(&self, here: ChangeId) -> impl Iterator<Item = f64> {
+        self.others.values().filter_map(move |other| {
             let place = other.status.place();
-            place.alternative == here && other.status.is_following && place.is_playing
+            let follows =
+                place.alternative == here && other.status.is_following && place.is_playing;
+            follows.then_some(place.playhead)
         })
     }
 
