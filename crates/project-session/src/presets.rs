@@ -23,7 +23,7 @@ pub fn presets(device: &Device) -> Vec<Preset> {
     if let Some(effect) = device.midi_effect() {
         let presets = effect.presets().iter().map(|preset| Preset {
             name: preset.name,
-            good_for: Some(preset.purpose),
+            good_for: Some(preset.good_for),
         });
         return presets.collect();
     }

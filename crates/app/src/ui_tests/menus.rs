@@ -292,7 +292,8 @@ fn the_presets_of_every_midi_effect_fit_into_its_panel(cx: &mut TestAppContext) 
         r.press_all(&["enter"]);
         r.frames();
         let knobs = r.project(|p| p.slot(slot).unwrap().knobs.clone());
-        let preset = effect.preset(last).unwrap();
+        let mut preset = effect.preset(last).unwrap();
+        preset.retain(|(id, value)| effect.usual(*id).map(f64::from) != Some(*value));
         assert_eq!(knobs, preset.into_iter().collect(), "{name}");
         r.document.update(r.cx, |w, cx| {
             w.with_session(cx, |s| s.remove_plugin(slot).unwrap());

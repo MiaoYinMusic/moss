@@ -302,9 +302,12 @@ fn the_preview_is_what_plays() {
 
 /// What a slot has of the numbers that a preset sets.
 fn standing(e: &Editor, slot: SlotId, like: &[(u16, f64)]) -> Vec<(u16, f64)> {
-    let knobs = &e.project().slot(slot).unwrap().knobs;
-    let value = |id: &u16| knobs.get(id).copied().unwrap_or(f64::NAN);
-    like.iter().map(|(id, _)| (*id, value(id))).collect()
+    let slot = e.project().slot(slot).unwrap();
+    let effect = slot.device.midi_effect().unwrap();
+    let usual = |id| effect.usual(id).map(f64::from).unwrap();
+    let value = |id: &u16| slot.knobs.get(id).copied();
+    let stands = |id| value(id).unwrap_or_else(|| usual(*id));
+    like.iter().map(|(id, _)| (*id, stands(id))).collect()
 }
 
 #[test]
@@ -382,6 +385,41 @@ fn a_preset_takes_the_place_of_what_was_there() {
     e.undo(UndoScope::Everything).unwrap();
     assert_eq!(*e.project(), silent);
     check(&e);
+}
+
+/// What stands where it does in a new effect is not in the song, and the same preset again is no
+/// step.
+#[test]
+fn a_preset_is_one_step_and_the_same_one_again_is_none() {
+    let mut e = editor(0);
+    let (_, slots) = keys_with(&mut e, &crate::MidiEffect::ALL);
+    for slot in slots {
+        let effect = e.project().slot(slot).unwrap().device.midi_effect();
+        let effect = effect.unwrap();
+        for index in (0..effect.presets().len()).rev() {
+            let before = e.project().clone();
+            let steps = e.history_len();
+            e.load_midi_preset(slot, index).unwrap();
+            let after = e.project().clone();
+            let name = effect.presets()[index].name;
+            let preset = effect.preset(index).unwrap();
+            assert_eq!(standing(&e, slot, &preset), preset, "{name}");
+            let mut stored = after.slot(slot).unwrap().knobs.iter();
+            let is_usual = |id, value| effect.usual(id).map(f64::from) == Some(value);
+            assert!(stored.all(|(id, value)| !is_usual(*id, *value)), "{name}");
+            e.load_midi_preset(slot, index).unwrap();
+            assert_eq!(*e.project(), after, "{name}");
+            if before == after {
+                assert_eq!(e.history_len(), steps, "{name}");
+                continue;
+            }
+            assert_eq!(e.history_len(), steps + 1, "{name}");
+            e.undo(UndoScope::Everything).unwrap();
+            assert_eq!(*e.project(), before, "{name}");
+            e.redo(UndoScope::Everything).unwrap();
+            assert_eq!(*e.project(), after, "{name}");
+        }
+    }
 }
 
 #[test]

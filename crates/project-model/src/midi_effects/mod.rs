@@ -538,6 +538,15 @@ impl MidiEffect {
             _ => None,
         }
     }
+    /// Where such a field stands as long as the song does not say it. The pitches of Chord for one
+    /// key stand nowhere.
+    pub fn usual(self, id: u16) -> Option<i32> {
+        if let Some(knob) = self.knobs().iter().find(|knob| knob.id == id) {
+            return Some(knob.default);
+        }
+        let (lane, _) = StepLane::of(id).filter(|_| self == Self::Arpeggiator)?;
+        Some(lane.neutral())
+    }
     /// The numbers of Scale and More Scales of the Transposer.
     pub(crate) const SCALES: (u16, u16) = (3021, 4289);
     /// The place of Low Key in [`Self::knobs`]. High Key stands behind it.

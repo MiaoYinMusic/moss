@@ -49,16 +49,21 @@ impl Editor {
         self.add_slot(track, Device::MidiFx(effect), index, None)
     }
 
+    /// Of two people who load two presets at once, all hear one of the two whole. What stands where
+    /// it does in a new effect goes from the song. The same preset again is no step for Cmd-Z.
     pub fn load_midi_preset(&mut self, slot: SlotId, index: usize) -> Result<(), EditError> {
-        let effect = self
-            .find_slot(slot)?
-            .device
-            .midi_effect()
-            .ok_or(EditError::WrongKind("choose a MIDI effect"))?;
-        let knobs = effect
-            .preset(index)
-            .ok_or(EditError::OutOfRange("choose a preset in the list"))?;
-        let knobs: Vec<_> = knobs.into_iter().map(|(id, v)| (id, Some(v))).collect();
+        let there = self.find_slot(slot)?;
+        let effect = there.device.midi_effect();
+        let effect = effect.ok_or(EditError::WrongKind("choose a MIDI effect"))?;
+        let knobs = effect.preset(index);
+        let knobs = knobs.ok_or(EditError::OutOfRange("choose a preset in the list"))?;
+        let usual = |id| effect.usual(id).map(f64::from);
+        let stands = |id| there.knobs.get(&id).copied().or_else(|| usual(id));
+        if knobs.iter().all(|(id, value)| stands(*id) == Some(*value)) {
+            return Ok(());
+        }
+        let stored = |(id, value)| (id, (usual(id) != Some(value)).then_some(value));
+        let knobs: Vec<_> = knobs.into_iter().map(stored).collect();
         self.group("Load MIDI FX Preset", |e| e.set_knobs(slot, &knobs))
     }
 

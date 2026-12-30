@@ -15,7 +15,7 @@ use super::{
 pub struct MidiPreset {
     pub name: &'static str,
     /// What it is good for, in a few words.
-    pub purpose: &'static str,
+    pub good_for: &'static str,
     /// What differs from the defaults, by the place in [`MidiEffect::knobs`].
     knobs: &'static [(usize, i32)],
     /// Kinds of steps, as [`StepLane::LETTERS`]. Steps is as long as this.
@@ -26,12 +26,12 @@ pub struct MidiPreset {
 
 const fn preset(
     name: &'static str,
-    purpose: &'static str,
+    good_for: &'static str,
     knobs: &'static [(usize, i32)],
 ) -> MidiPreset {
     MidiPreset {
         name,
-        purpose,
+        good_for,
         knobs,
         steps: "",
         lanes: &[],
@@ -40,7 +40,7 @@ const fn preset(
 
 const fn pattern(
     name: &'static str,
-    purpose: &'static str,
+    good_for: &'static str,
     knobs: &'static [(usize, i32)],
     steps: &'static str,
     lanes: &'static [(StepLane, &'static [i32])],
@@ -48,7 +48,7 @@ const fn pattern(
     MidiPreset {
         steps,
         lanes,
-        ..preset(name, purpose, knobs)
+        ..preset(name, good_for, knobs)
     }
 }
 

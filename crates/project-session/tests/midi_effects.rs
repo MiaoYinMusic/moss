@@ -196,7 +196,8 @@ fn a_song_of_0_2_13_opens_sounds_and_is_left_as_it_was() {
     rig.load_preset(slot, line).unwrap();
     rig.open();
     let knobs = rig.project().slot(slot).unwrap().knobs.clone();
-    let preset = Arpeggiator.preset(line).unwrap();
+    let mut preset = Arpeggiator.preset(line).unwrap();
+    preset.retain(|(id, value)| Arpeggiator.usual(*id).map(f64::from) != Some(*value));
     assert_eq!(knobs, preset.into_iter().collect());
 }
 

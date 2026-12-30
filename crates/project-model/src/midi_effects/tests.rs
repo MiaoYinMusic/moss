@@ -1947,7 +1947,7 @@ fn every_preset_names_every_number() {
         for (index, preset) in effect.presets().iter().enumerate() {
             let name = preset.name;
             assert!(names.insert(name), "two are called {name}");
-            assert!(preset.purpose.len() > 3, "{name} says nothing");
+            assert!(preset.good_for.len() > 3, "{name} says nothing");
             let fields: BTreeMap<_, _> = effect.preset(index).unwrap().into_iter().collect();
             for knob in effect.knobs() {
                 // The key of the song belongs to whoever chose it.
@@ -2152,12 +2152,12 @@ fn a_velocity_that_follows_the_key_is_heard() {
     }
 }
 
-/// Each of them says "before a Transposer with Song Key" in its purpose.
+/// Each of them says "before a Transposer with Song Key" in what it is good for.
 #[test]
 fn chords_before_a_transposer_stay_in_the_key() {
     let song_key = || loaded(Transposer, 0);
     for (index, preset) in Chord.presets().iter().enumerate() {
-        if !preset.purpose.contains("before a Transposer") {
+        if !preset.good_for.contains("before a Transposer") {
             continue;
         }
         let voices = play(vec![loaded(Chord, index)]).len();
