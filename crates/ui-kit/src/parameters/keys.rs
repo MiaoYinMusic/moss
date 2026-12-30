@@ -134,7 +134,9 @@ impl Stops {
     pub(super) fn has_field(&self, id: u16) -> bool {
         let drawn = self.drawn.borrow();
         let is_seen = drawn.get(&Stop::Knob(id)).is_none_or(|it| it.get());
-        self.had_fields.borrow().contains(&id) && is_seen
+        // Without `panel` around the knobs nobody notes when a picture ends.
+        let has_place = |fields: &RefCell<BTreeSet<u16>>| fields.borrow().contains(&id);
+        (has_place(&self.had_fields) || has_place(&self.fields)) && is_seen
     }
 
     fn can_tab_to(&self, w: &Window) -> bool {
