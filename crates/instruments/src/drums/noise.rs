@@ -140,9 +140,6 @@ impl Rise {
 
     pub fn next(&mut self) -> Line {
         let missing = self.missing.next(self.slope);
-        if self.missing.level < 1e-20 {
-            self.missing.level = 0.;
-        }
         Line::new(1. - missing.at(0), 1. - missing.end())
     }
 }

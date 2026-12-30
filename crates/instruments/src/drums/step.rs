@@ -109,6 +109,9 @@ impl Fall {
             waits if waits >= FRAMES as u32 => 1.,
             waits => slope.over(FRAMES as u32 - waits),
         };
+        if self.level < 1e-20 {
+            self.level = 0.;
+        }
         self.waits = self.waits.saturating_sub(FRAMES as u32);
         Line::new(from, self.level)
     }
@@ -170,6 +173,18 @@ mod tests {
         }
         assert!((line.at(4) / 0.001 - 1.).abs() < 0.02, "{}", line.at(4));
         assert!((slope.per_frame.powi(4800) / 0.001 - 1.).abs() < 0.01);
+    }
+
+    /// Only ARM flushes numbers that are too small. Others take long for each of them.
+    #[test]
+    fn a_fall_ends() {
+        // That of an empty band. A band beside it can go on for seconds.
+        let slope = Slope::new(0.01, 48000.);
+        let mut fall = Fall::new(0);
+        let tiny = (0..1000)
+            .map(|_| fall.next(slope).end())
+            .position(|level| level != 0. && level < f32::MIN_POSITIVE);
+        assert_eq!((tiny, fall.level), (None, 0.));
     }
 
     #[test]
