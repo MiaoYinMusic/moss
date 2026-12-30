@@ -1,7 +1,8 @@
 //! Taking hold of the range in the picture, and the whole window without a mouse.
 
 use gpui::{
-    App, Context, CursorStyle, DismissEvent, FocusHandle, KeyDownEvent, Pixels, Point, Window,
+    AccessibleAction, App, Context, CursorStyle, DismissEvent, FocusHandle, KeyDownEvent, Pixels,
+    Point, Window,
 };
 use moss_project_model::Ticks;
 use moss_project_session::{FileKind, FileRate, Format, NamedRange, Normalize, WRITES_M4A};
@@ -290,9 +291,12 @@ impl BounceDialog {
         true
     }
 
-    /// By one bar line, for VoiceOver.
-    pub fn nudge(&mut self, edge: Edge, is_later: bool, cx: &mut Context<Self>) {
-        let key = if is_later { "right" } else { "left" };
+    /// VoiceOver asks for more or less. That is one bar line.
+    pub fn nudge(&mut self, edge: Edge, action: AccessibleAction, cx: &mut Context<Self>) {
+        let key = match action {
+            AccessibleAction::Increment => "right",
+            _ => "left",
+        };
         self.stop_key(Stop::Grip(edge), key, cx);
     }
 

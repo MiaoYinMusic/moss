@@ -404,7 +404,9 @@ pub(super) mod tests {
     }
 
     use crate::presenters::support;
-    use gpui::{EntityInputHandler, Modifiers, TestAppContext, VisualTestContext};
+    use gpui::{
+        AccessibleAction, EntityInputHandler, Modifiers, TestAppContext, VisualTestContext,
+    };
 
     fn open(
         cx: &mut TestAppContext,
@@ -1605,15 +1607,14 @@ pub(super) mod tests {
         let (_parts, _document, dialog, cx) = open_song(cx, |_, _, _| ());
         cx.simulate_accessibility_activation();
         let sliders = |cx: &mut VisualTestContext| {
-            let tree = cx.update(|window, cx| {
-                window.refresh();
-                window.draw(cx).clear(cx);
-                window.debug_a11y_tree_json().unwrap()
-            });
-            let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+            let tree = spoken(cx);
             let nodes = tree["nodes"].as_object().unwrap().values();
             let sliders = nodes.filter(|node| node["aria"]["role"] == "Slider");
             let said = |node: &serde_json::Value| {
+                let actions = node["aria"]["on_action"].as_array().unwrap();
+                for action in ["Increment", "Decrement"] {
+                    assert!(actions.iter().any(|it| it == action), "{node}");
+                }
                 let said = |what| node["aria"][what].as_str().unwrap_or_default().to_owned();
                 (said("label"), said("value"))
             };
@@ -1625,13 +1626,14 @@ pub(super) mod tests {
         let shown = sliders(cx);
         assert_eq!(shown, [pair("End", "9 1 1 1"), pair("Start", "1 1 1 1")]);
         dialog.update(cx, |this, cx| {
-            this.nudge(Edge::Start, true, cx);
-            this.nudge(Edge::End, false, cx);
+            this.nudge(Edge::Start, AccessibleAction::Increment, cx);
+            this.nudge(Edge::End, AccessibleAction::Decrement, cx);
         });
         cx.run_until_parked();
         let shown = sliders(cx);
         assert_eq!(shown, [pair("End", "8 1 1 1"), pair("Start", "2 1 1 1")]);
     }
+
     // ---- motion ------------------------------------------------------------
 
     /// Draws the window as it is so many milliseconds later. Says how often it has asked for that.

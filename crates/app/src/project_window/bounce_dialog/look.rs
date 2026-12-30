@@ -740,8 +740,6 @@ impl BounceDialog {
                 this.press(Part::Edge(edge), event.position, points, cx);
             }),
         )
-        .on_a11y_action(AccessibleAction::Increment, self.nudges(edge, true, cx))
-        .on_a11y_action(AccessibleAction::Decrement, self.nudges(edge, false, cx))
         .child(green([line, 2.0, 1.0, 90.0]))
         .child(
             green([4.0, 32.0, 10.0, 30.0])
@@ -753,20 +751,15 @@ impl BounceDialog {
             let ring = div().absolute().inset(px(-1.0)).rounded(px(4.0));
             grip.child(ring.border_2().border_color(rgb(0xe1f9d0)))
         });
+        let actions = [AccessibleAction::Increment, AccessibleAction::Decrement];
+        let grip = actions.into_iter().fold(grip, |grip, action| {
+            let this = cx.weak_entity();
+            grip.on_a11y_action(action, move |_, _, cx| {
+                // Fails only if the window has closed meanwhile.
+                let _ = this.update(cx, |this, cx| this.nudge(edge, action, cx));
+            })
+        });
         widgets::findable(grip, id, label)
-    }
-
-    fn nudges(
-        &self,
-        edge: Edge,
-        is_later: bool,
-        cx: &Context<Self>,
-    ) -> impl FnMut(Option<&gpui::accesskit::ActionData>, &mut Window, &mut App) + 'static {
-        let this = cx.weak_entity();
-        move |_, _, cx| {
-            // Fails only if the window has closed meanwhile.
-            let _ = this.update(cx, |this, cx| this.nudge(edge, is_later, cx));
-        }
     }
 }
 
