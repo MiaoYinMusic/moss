@@ -1334,6 +1334,7 @@ fn serve(socket: &Arc<TcpStream>, projects: &Projects, deadline: Instant) -> io:
                 hello.seen,
                 messages,
                 rx,
+                &failed,
             );
             wire::hang_up(socket);
         });
@@ -1343,8 +1344,13 @@ fn serve(socket: &Arc<TcpStream>, projects: &Projects, deadline: Instant) -> io:
         let upload_tx = tx.clone();
         let upload_project = &project;
         let stopped = &closed;
+        let failed = &failed;
         let uploader = thread::Builder::new().spawn_scoped(scope, move || {
-            if upload_loop(upload_project, &upload_tx, requests, stopped).is_err() {
+            if let Err(e) = upload_loop(upload_project, &upload_tx, requests, stopped) {
+                // Only what the disk says, not that somebody has left or sent nonsense.
+                if e.raw_os_error().is_some() {
+                    failed(&e);
+                }
                 wire::hang_up(socket);
             }
         });
@@ -1402,6 +1408,7 @@ fn write_loop(
     mut seen: u64,
     messages: Messages,
     rx: mpsc::Receiver<()>,
+    failed: &(dyn Fn(&io::Error) + Sync),
 ) -> io::Result<()> {
     // Keep the first Pong ahead of history, even if Welcome takes a
     // round trip to answer. Passive readers still get replay after a bound.
@@ -1428,7 +1435,20 @@ fn write_loop(
         }
         if seen < project.published.load(Ordering::Acquire) {
             seen += 1;
-            wire::write(socket, &Reply::Change(seen, change_log::read(&mut file)?))?;
+            let reply = match change_log::read_published(&mut file) {
+                Ok(change) => Reply::Change(seen, change),
+                Err(e) => {
+                    failed(&e);
+                    if e.kind() != io::ErrorKind::InvalidData {
+                        return Err(e);
+                    }
+                    // Nothing can follow. The client hangs up when it has read this. If the
+                    // server did, a client that is sending could find the broken line first.
+                    seen = u64::MAX;
+                    Reply::Refused(e.to_string())
+                }
+            };
+            wire::write(socket, &reply)?;
         } else if message.is_none() && rx.recv().is_err() {
             return Ok(());
         }
@@ -1443,6 +1463,10 @@ fn read_loop(
     uploads: mpsc::SyncSender<Request>,
     refusals: &Mutex<Refusals>,
 ) -> io::Result<()> {
+    let failed = |error: &io::Error| {
+        let prefix = hex(&hello.project[..4]);
+        refusals.lock().expect("refusals").failed(&prefix, error);
+    };
     let mut reader = wire::Reader::new(socket);
     let mut read_already = None;
     let mut refused = None;
@@ -1505,12 +1529,21 @@ fn read_loop(
                 let numbers = {
                     let mut log = project.log.lock().expect("change log");
                     let numbers = match log.append(&changes) {
-                        Err(e) if storage_limits::full(&e) => {
-                            enqueue(tx, Reply::Refused(storage_limits::reason(&e).into()))?;
+                        Ok(numbers) => numbers,
+                        Err(e) => {
+                            let reason = if storage_limits::full(&e) {
+                                storage_limits::reason(&e).into()
+                            } else {
+                                failed(&e);
+                                if e.kind() != io::ErrorKind::InvalidData {
+                                    return Err(e);
+                                }
+                                e.to_string()
+                            };
+                            enqueue(tx, Reply::Refused(reason))?;
                             refused = Some(changes[0].id);
                             continue;
                         }
-                        result => result?,
                     };
                     refused = None;
                     project.published.store(log.count(), Ordering::Release);
@@ -1557,7 +1590,10 @@ fn read_loop(
                 } else {
                     crate::CHUNK_SIZE
                 };
-                let reply = project.files.get(hash, offset, limit)?;
+                let reply = project
+                    .files
+                    .get(hash, offset, limit)
+                    .inspect_err(&failed)?;
                 let missing = matches!(reply, Reply::Missing(_));
                 enqueue(tx, reply)?;
                 // A rename and broadcast could have raced the Missing reply.

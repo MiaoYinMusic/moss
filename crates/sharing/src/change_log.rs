@@ -16,7 +16,7 @@ use wire::invalid;
 
 /// For any damage. All versions of Moss know the first words, and show their own advice instead.
 /// It must not be [`wire::MISSING_CHANGES`], which also says that a server knows no calls.
-pub const DAMAGED: &str = "The server is missing part of the project history. Stop using the old \
+const DAMAGED: &str = "The server is missing part of the project history. Stop using the old \
     invitation. Compare everyone's edits and check for recordings that haven't arrived before \
     sharing a verified copy as a new project.";
 
@@ -141,7 +141,15 @@ impl Log {
     }
 }
 
-pub fn read(file: &mut File) -> io::Result<Change> {
+/// All of it was on the disk once, so if the file ends too early, that is damage.
+pub fn read_published(file: &mut File) -> io::Result<Change> {
+    read(file).map_err(|e| match e.kind() {
+        io::ErrorKind::UnexpectedEof => invalid(DAMAGED),
+        _ => e,
+    })
+}
+
+fn read(file: &mut File) -> io::Result<Change> {
     let mut length = [0; 4];
     file.read_exact(&mut length)?;
     let length = u32::from_be_bytes(length) as usize;

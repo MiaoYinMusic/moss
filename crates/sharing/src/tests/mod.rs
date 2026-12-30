@@ -3924,7 +3924,8 @@ fn a_record_that_is_damaged_later_is_told() {
         let mut other = Guest::with(Client::join(config(server.address(), 2)));
         other.client.upload(Sha256::digest(&take).into(), &path);
         for n in 21..60 {
-            other.client.send(change(n)).unwrap();
+            // The reason can be here before the last of them.
+            let _ = other.client.send(change(n));
         }
         let last = other.wait(is_end);
         if !tells_the_damage(&last) {
