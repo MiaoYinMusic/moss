@@ -219,6 +219,11 @@ impl Player {
             for voice in &mut self.voices {
                 voice.hear(&self.sound, &mut self.matrix);
             }
+            if self.voices.is_empty() {
+                // The effects ask what they get, also if no voice has said it.
+                let sources = self.newest.sources(0., &self.sound, &self.matrix);
+                self.matrix.moved(&sources);
+            }
         }
     }
 
