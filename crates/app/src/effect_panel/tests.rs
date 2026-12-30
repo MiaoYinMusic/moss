@@ -2131,3 +2131,25 @@ fn vertical_band_drag_holds_enable_and_frequency_but_leaves_q_free(cx: &mut Test
     );
     assert!(events.try_recv().is_err());
 }
+
+/// The panel asks for the name of a preset as such, and one without this context stays English.
+#[test]
+fn each_preset_has_its_name_in_chinese() {
+    let words = include_str!("../../../ui-kit/languages/zh-Hans.po");
+    let effects = Effect::ALL.iter().copied().map(Face::Fx);
+    let devices = effects
+        .chain(MidiEffect::ALL.map(Face::Midi))
+        .chain(Instrument::ALL.map(Face::Instrument));
+    for device in devices {
+        for preset in device.presets() {
+            let entry = format!("msgctxt \"preset\"\nmsgid \"{}\"\n", preset.name);
+            assert!(words.contains(&entry), "{device:?}: {}", preset.name);
+            let is_there = |text| words.contains(&format!("msgid \"{text}\"\n"));
+            assert!(
+                preset.good_for.is_none_or(is_there),
+                "{:?}",
+                preset.good_for
+            );
+        }
+    }
+}

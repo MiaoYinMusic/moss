@@ -551,6 +551,7 @@ msgctxt "category"
 msgid "Bass"
 msgstr "贝斯"
 
+msgctxt "preset"
 msgid "Bass Safe"
 msgstr "稳妥贝斯"
 
@@ -1839,6 +1840,7 @@ msgstr "中断"
 msgid "Drum"
 msgstr "鼓"
 
+msgctxt "preset"
 msgid "Drum Ping"
 msgstr "鼓来回"
 
@@ -1859,6 +1861,7 @@ msgstr "干爽律动"
 msgid "Dual"
 msgstr "双时间"
 
+msgctxt "preset"
 msgid "Dub Echo"
 msgstr "Dub 回声"
 
@@ -2446,9 +2449,11 @@ msgstr "咆哮"
 msgid "Guitar"
 msgstr "吉他"
 
+msgctxt "preset"
 msgid "Guitar Ambient"
 msgstr "氛围吉他"
 
+msgctxt "preset"
 msgid "Guitar Dual"
 msgstr "双时间吉他"
 
@@ -2940,6 +2945,7 @@ msgstr "超时 · {name}"
 msgid "Later"
 msgstr "稍后"
 
+msgctxt "preset"
 msgid "Lead Dotted"
 msgstr "附点主奏"
 
@@ -4292,6 +4298,7 @@ msgstr "离线"
 msgid "Offline. {reason}"
 msgstr "离线。{reason}"
 
+msgctxt "preset"
 msgid "Old Pedal"
 msgstr "老踏板"
 
@@ -4520,6 +4527,7 @@ msgstr "仅过载保护"
 msgid "Pack Take Folder"
 msgstr "打包分段文件夹"
 
+msgctxt "preset"
 msgid "Pad Cloud"
 msgstr "铺底云"
 
@@ -5893,6 +5901,7 @@ msgstr "吸附到网格"
 msgid "Snare"
 msgstr "小军鼓"
 
+msgctxt "preset"
 msgid "Snare Room"
 msgstr "军鼓房间"
 
@@ -6197,6 +6206,7 @@ msgctxt "search"
 msgid "Synth"
 msgstr "合成器"
 
+msgctxt "preset"
 msgid "Synth Width"
 msgstr "合成器加宽"
 
@@ -7472,12 +7482,15 @@ msgstr "颤音  {percent}%"
 msgid "View"
 msgstr "显示"
 
+msgctxt "preset"
 msgid "Vocal Quarter"
 msgstr "人声四分音符"
 
+msgctxt "preset"
 msgid "Vocal Slap"
 msgstr "人声短回声"
 
+msgctxt "preset"
 msgid "Vocal Throw"
 msgstr "人声单词回声"
 

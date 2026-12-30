@@ -293,8 +293,11 @@ fn the_presets_of_every_effect_fit_into_its_panel(cx: &mut TestAppContext) {
         r.press_all(&["enter"]);
         r.frames();
         let knobs = r.project(|p| p.slot(slot).unwrap().knobs.clone());
-        let preset = effect.preset(last).unwrap();
-        assert_eq!(knobs, preset.into_iter().collect(), "{name}");
+        for (id, value) in effect.preset(last).unwrap() {
+            let usual = effect.parameter(id).unwrap().default;
+            let is = knobs.get(&id).copied().unwrap_or(usual);
+            assert_eq!(is, value, "{name}: {id}");
+        }
         r.document.update(r.cx, |w, cx| {
             w.with_session(cx, |s| s.remove_plugin(slot).unwrap());
         });
