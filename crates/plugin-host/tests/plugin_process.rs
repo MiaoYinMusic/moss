@@ -92,7 +92,7 @@ fn main() -> ExitCode {
     // Run cancellation alone so every new child belongs to this load.
     // The next two tests infer background loading from the child's CPU
     // time. Starting all other children at once can starve its worker.
-    let first: [Test; 3] = [
+    let first: [Test; _] = [
         ("loading can be cancelled", loading_can_be_cancelled),
         ("a render waits for sounds", a_render_waits_for_sounds),
         (
@@ -100,10 +100,14 @@ fn main() -> ExitCode {
             settings_wait_until_sounds_are_loaded,
         ),
     ];
-    let tests: [Test; 32] = [
+    let tests: [Test; _] = [
         ("in-process AU registration", audio_units::fixture),
         ("Apple Audio Units", audio_units::apple),
         ("plug-ins speak English", audio_units::plugins_speak_english),
+        (
+            "a plug-in that plays is in a workgroup",
+            audio_units::a_playing_plugin_is_in_a_workgroup,
+        ),
         (
             "a wrapped view fills its window",
             audio_units::a_wrapped_view_fills_its_window,
