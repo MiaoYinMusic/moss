@@ -313,6 +313,10 @@ impl BounceDialog {
                             this.press(Part::Whole, event.position, points, cx);
                         }),
                     )
+                })
+                // While it is held, a hint would lie over the picture.
+                .when(can_move && self.drag.is_none(), |middle| {
+                    middle.tooltip(widgets::tip(t!("Drag to move the range")))
                 });
             widgets::findable(middle, "bounce-range", "")
         });
@@ -369,6 +373,7 @@ impl BounceDialog {
                 .track_focus(self.handle(Stop::Field(edge)))
                 .aria_label(label)
                 .aria_value(field.read(cx).text().to_owned())
+                .tooltip(widgets::tip(t!("Bar, beat, division and tick")))
                 .w(px(room.field))
                 .h(px(28.0))
                 .px(px(2.0))
@@ -649,6 +654,10 @@ impl BounceDialog {
             Edge::Start => ("bounce-in", t!("Start"), start - 14.0, 13.0),
             Edge::End => ("bounce-out", t!("End"), end - 4.0, 4.0),
         };
+        let hint = match edge {
+            Edge::Start => t!("Drag to move the start"),
+            Edge::End => t!("Drag to move the end"),
+        };
         let handle = self.handle(Stop::Grip(edge)).clone();
         let is_ringed = self.ring(Stop::Grip(edge), window).is_some();
         let is_held = (self.drag.as_ref()).is_some_and(|drag| drag.holds(edge));
@@ -683,6 +692,7 @@ impl BounceDialog {
         .aria_label(label)
         .aria_value(position)
         .cursor(CursorStyle::ResizeLeftRight)
+        .when(self.drag.is_none(), |grip| grip.tooltip(widgets::tip(hint)))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, event: &MouseDownEvent, window, cx| {

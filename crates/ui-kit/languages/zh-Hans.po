@@ -508,6 +508,9 @@ msgstr "第 {bar} 小节，在 {track} 下方的新轨道上"
 msgid "Bar {bar}, on {track}"
 msgstr "第 {bar} 小节，在 {track} 上"
 
+msgid "Bar, beat, division and tick"
+msgstr "小节、节拍、等份和音位"
+
 msgid "Bar, beat, division and tick, or minutes:seconds"
 msgstr "小节、节拍、等份和音位，或者“分:秒”"
 
@@ -1707,6 +1710,15 @@ msgstr "下载中断了。请再试一次。"
 
 msgid "Drag"
 msgstr "拖移"
+
+msgid "Drag to move the end"
+msgstr "拖移结束位置"
+
+msgid "Drag to move the range"
+msgstr "拖移并轨范围"
+
+msgid "Drag to move the start"
+msgstr "拖移开始位置"
 
 msgid "Drag: No Overlap"
 msgstr "拖移：无重叠"
