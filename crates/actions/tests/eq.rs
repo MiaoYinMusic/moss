@@ -5,7 +5,7 @@ mod support;
 use std::time::Duration;
 
 use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request};
-use moss_project_model::Automated;
+use moss_project_model::{Automated, ChangeId};
 use moss_project_session::{Effect, EqBand, Format};
 use serde_json::{Value, json};
 use support::Rig;
@@ -249,6 +249,42 @@ fn an_agent_sets_a_threshold_from_the_sound() {
     let error = answer["error"].as_str().unwrap();
     assert!(error.contains("heard nothing"), "{error}");
     assert_eq!(s.editor().document(), &before);
+}
+
+#[test]
+fn a_threshold_job_ends_when_the_song_switches_alternatives() {
+    let (mut d, mut s) = voice();
+    let slot = s.project().slots(s.project().tracks_in_order()[0].id)[0].id;
+    let band = EqBand::of(4);
+    s.turn_knobs(
+        slot,
+        &[(band.frequency, Some(3000.)), (band.range, Some(-8.))],
+    )
+    .unwrap();
+    let other = s.new_alternative("Quiet").unwrap();
+    s.turn_knobs(slot, &[(band.threshold, Some(-48.))]).unwrap();
+    s.open_alternative(ChangeId::MAIN).unwrap();
+    assert_eq!(d.look(&s, &Pointing::default())["alternative"], "Main");
+
+    s.play();
+    let listen = json!([{"do":"set_threshold_from_sound","slot":"s1","band":4}]);
+    let job = act(&mut d, &mut s, listen).unwrap()["job"]
+        .as_u64()
+        .unwrap();
+    s.play_for(Duration::from_millis(500));
+    assert_eq!(d.job(&mut s, job).unwrap()["finished"], false);
+    s.open_alternative(other).unwrap();
+    let answer = d.job(&mut s, job).unwrap();
+    assert_eq!(answer["finished"], true, "{answer}");
+    assert!(
+        answer["error"]
+            .as_str()
+            .unwrap()
+            .contains("switched alternatives")
+    );
+    assert_eq!(s.knob(slot, band.threshold), Some(-48.));
+    s.open_alternative(ChangeId::MAIN).unwrap();
+    assert_eq!(s.knob(slot, band.threshold), Some(-24.));
 }
 
 #[test]

@@ -7716,6 +7716,9 @@ msgstr "你在单独继续播放。下次播放时你会加入。"
 msgid "You played for so long that only the newest part was captured."
 msgstr "你弹奏得太久，只采集到了最近的部分。"
 
+msgid "You switched alternatives while the EQ was listening. Set the Threshold again in this alternative."
+msgstr "EQ 正在听声音时，你打开了另一个备选。请在这里重新设定阈值。"
+
 msgid "You use an output of {thing}"
 msgstr "你使用了 {thing} 的输出"
 

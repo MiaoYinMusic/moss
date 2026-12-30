@@ -1,7 +1,7 @@
 //! The bands of an EQ, as a hand, an agent and a preset change them.
 
 use moss_effects::{Effect, EqBand, EqChannels, EqType};
-use moss_project_model::{Automated, EditError, Editor, Project, Slot, SlotId};
+use moss_project_model::{Automated, ChangeId, EditError, Editor, Project, Slot, SlotId};
 
 use crate::effects::effect_of;
 use crate::session::job_edit;
@@ -166,6 +166,7 @@ pub fn take_band(
 pub struct ThresholdFromSound {
     slot: SlotId,
     band: u16,
+    alternative: ChangeId,
     loudest: Option<f32>,
     /// Where the song was at the last call, and what has played since the first one, in frames.
     at: f64,
@@ -193,6 +194,7 @@ impl ThresholdFromSound {
         Ok(Self {
             slot,
             band,
+            alternative: session.core.editor.alternative(),
             loudest: None,
             at: place(session),
             played: 0.0,
@@ -234,6 +236,11 @@ impl ThresholdFromSound {
 
     /// The new Threshold in dB, as soon as it has heard enough or the song stands still.
     pub fn poll(&mut self, session: &mut Session) -> Option<Result<f64, SessionError>> {
+        if session.core.editor.alternative() != self.alternative {
+            return Some(Err(SessionError::say(
+                "You switched alternatives while the EQ was listening. Set the Threshold again in this alternative.",
+            )));
+        }
         let at = place(session);
         // A cycle goes back.
         self.played += (at - self.at).max(0.0);
