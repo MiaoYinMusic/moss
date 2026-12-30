@@ -81,11 +81,14 @@ fn blocks(lane: &[Line], width: Ticks, points: f32, pixel: f32) -> Vec<Line<f32>
         let (from, to) = (place(line.from), place(line.to));
         let is_narrow = to - from < 3.0;
         let block = match is_narrow {
-            true => Line {
-                from,
-                to: to.max(from + pixel),
-                color: line.color,
-            },
+            true => {
+                let from = from.min(points - pixel);
+                Line {
+                    from,
+                    to: to.max(from + pixel),
+                    color: line.color,
+                }
+            }
             false => Line {
                 from: from + 1.0,
                 to: to - 1.0,

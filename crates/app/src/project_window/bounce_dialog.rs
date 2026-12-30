@@ -81,7 +81,7 @@ impl BounceDialog {
             _ => cx.focus_handle(),
         });
         let mut subscriptions = vec![cx.observe(&document, |this, _, cx| this.follow(cx))];
-        for (edge, field) in Edge::BOTH.into_iter().zip([&start, &end]) {
+        for field in [&start, &end] {
             // Return and Escape never get there.
             subscriptions.push(cx.subscribe(field, |this, _, event, cx| {
                 if matches!(event, TextFieldEvent::Changed) {
@@ -89,9 +89,11 @@ impl BounceDialog {
                 }
             }));
             let focus = field.focus_handle(cx);
-            // Also when another program comes to the front.
-            let left = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
-                this.write_field(edge, true, cx);
+            // Also when another program comes to the front. The other field may have waited for this.
+            let left = |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                for edge in Edge::BOTH {
+                    this.write_field(edge, true, cx);
+                }
             };
             subscriptions.push(cx.on_blur(&focus, window, left));
         }
@@ -722,6 +724,9 @@ pub(super) mod tests {
         enter(&dialog, Edge::End, "40", cx);
         assert_eq!(texts(&dialog, cx)[0], "30");
         assert_eq!(place(&dialog, cx), Some([29., 39.]));
+        // Start could not be written out as long as it was behind End.
+        enter_stop(&dialog, Stop::Rate, cx);
+        assert_eq!(texts(&dialog, cx), ["30 1 1 1", "40 1 1 1"]);
         assert!(asks_for_a_file(cx));
     }
 
@@ -1023,6 +1028,7 @@ pub(super) mod tests {
         enter(&dialog, Edge::Start, "2", cx);
         enter(&dialog, Edge::End, "4 3", cx);
         assert_eq!(place(&dialog, cx), Some([1., 3.5]));
+        later(cx, 1000);
         let from = spot(cx, 2.0);
         press(cx, from);
         let to = spot(cx, 4.2);
@@ -1137,6 +1143,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn voiceover_moves_an_edge(cx: &mut TestAppContext) {
         let (_parts, _document, dialog, cx) = open_song(cx, |_, _, _| ());
+        cx.simulate_accessibility_activation();
         let sliders = |cx: &mut VisualTestContext| {
             let tree = cx.update(|window, cx| {
                 window.refresh();
