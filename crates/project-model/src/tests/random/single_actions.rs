@@ -454,9 +454,6 @@ fn an_action_goes_as_if_it_had_been_a_step() {
     // A fault must not hide behind a reason that is meant for rare songs.
     for what in [ANOTHER_PLACE, PUT_BACK, IN_PARTS, AWAY_ANYWAY, NO_NAME] {
         let count = count.get(what).copied().unwrap_or(0);
-        assert!(
-            count <= known.len() + seeds as usize / 1000,
-            "{what}: {count}"
-        );
+        assert!(count <= 2 + seeds as usize / 1000, "{what}: {count}");
     }
 }
