@@ -2,6 +2,7 @@
 
 mod presets;
 
+use super::music::clips::loudness;
 use super::old_eq;
 use super::*;
 use crate::eq::Eq;
@@ -916,30 +917,6 @@ fn pink(frames: usize) -> Vec<[f64; 2]> {
     frames
         .map(|(a, b)| [m * a + s * b, m * a - s * b])
         .collect()
-}
-
-/// The loudness of ITU-R BS.1770 without its gate.
-fn loudness(sound: &[[f64; 2]]) -> f64 {
-    let mut power = 0.;
-    for lane in 0..2 {
-        let mut y: Vec<f64> = sound.iter().map(|x| x[lane]).collect();
-        for (b, a) in [
-            (
-                [1.53512485958697, -2.69169618940638, 1.19839281085285],
-                [-1.69065929318241, 0.73248077421585],
-            ),
-            ([1., -2., 1.], [-1.99004745483398, 0.99007225036621]),
-        ] {
-            let (mut x1, mut x2, mut y1, mut y2) = (0., 0., 0., 0.);
-            for sample in &mut y {
-                let x = *sample;
-                *sample = b[0] * x + b[1] * x1 + b[2] * x2 - a[0] * y1 - a[1] * y2;
-                (x2, x1, y2, y1) = (x1, x, y1, *sample);
-            }
-        }
-        power += y.iter().map(|x| x * x).sum::<f64>();
-    }
-    10. * (power / sound.len() as f64).log10()
 }
 
 #[test]

@@ -1,10 +1,7 @@
 //! Measures the presets with the music that each is for, and writes short files to listen to.
 
 use super::*;
-use crate::tests::music::{
-    self, FRAMES, Sound,
-    clips::{self, loudness},
-};
+use crate::tests::music::{self, FRAMES, Sound, clips};
 
 /// What a preset is for, and what plays into its side chain.
 fn music_for(name: &str) -> (Sound, Option<Sound>) {
