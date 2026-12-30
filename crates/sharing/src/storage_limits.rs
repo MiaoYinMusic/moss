@@ -55,7 +55,8 @@ pub struct StorageLimits {
     #[cfg(test)]
     pub fail_sync: Option<std::path::PathBuf>,
     usage: Option<Arc<Mutex<Usage>>>,
-    project: Id,
+    /// The name of the project's folder in the root.
+    folder: OsString,
     pub max_changes: u64,
     pub max_files: u64,
 }
@@ -68,8 +69,9 @@ struct Totals {
 
 struct Usage {
     project_max: u64,
-    projects: HashMap<Id, Totals>,
-    /// Folders in the root that cannot be read, or not all of them.
+    /// Everything in the root by its name. Each project has a folder of its own there.
+    entries: HashMap<OsString, Totals>,
+    /// Those that cannot be read, or not all of them.
     unreadable: HashSet<OsString>,
     notices: Vec<String>,
     root: std::path::PathBuf,
@@ -90,7 +92,7 @@ impl StorageLimits {
             max,
             reserve,
             project_max,
-            projects: HashMap::new(),
+            entries: HashMap::new(),
             unreadable: HashSet::new(),
             notices: Vec::new(),
             used: 0,
@@ -102,7 +104,7 @@ impl StorageLimits {
             #[cfg(test)]
             fail_sync: None,
             usage: Some(Arc::new(Mutex::new(usage))),
-            project: [0; 16],
+            folder: OsString::new(),
             max_changes: crate::Server::DEFAULT_PROJECT_CHANGES,
             max_files: 20_000,
         })
@@ -110,7 +112,7 @@ impl StorageLimits {
 
     pub fn project(&self, project: Id) -> Self {
         Self {
-            project,
+            folder: crate::hex(&project).into(),
             ..self.clone()
         }
     }
@@ -160,7 +162,7 @@ impl StorageLimits {
             None => false,
         };
         usage.check(self, bytes, new_file)?;
-        let totals = usage.projects.entry(self.project).or_default();
+        let totals = usage.entries.entry(self.folder.clone()).or_default();
         totals.bytes += bytes;
         totals.files += u64::from(new_file);
         usage.used += bytes;
@@ -196,7 +198,7 @@ impl StorageLimits {
         fs::remove_file(path)?;
         if let Some(usage) = &mut usage {
             usage.used = usage.used.saturating_sub(len);
-            if let Some(totals) = usage.projects.get_mut(&self.project) {
+            if let Some(totals) = usage.entries.get_mut(&self.folder) {
                 totals.bytes = totals.bytes.saturating_sub(len);
                 totals.files = totals.files.saturating_sub(1);
             }
@@ -225,7 +227,7 @@ impl StorageLimits {
         }
         if let Some(usage) = &mut usage {
             usage.used = usage.used.saturating_sub(old);
-            if let Some(totals) = usage.projects.get_mut(&self.project) {
+            if let Some(totals) = usage.entries.get_mut(&self.folder) {
                 totals.bytes = totals.bytes.saturating_sub(old);
             }
         }
@@ -234,25 +236,20 @@ impl StorageLimits {
 }
 
 impl Usage {
-    // Only directories immediately under the root identify projects. All
-    // files still count towards the folder limit, even outside projects.
+    // All files count towards the folder limit, even outside projects.
     fn count(&mut self) -> io::Result<()> {
         let now = SystemTime::now();
-        let (mut used, mut projects) = (0_u64, HashMap::new());
+        let (mut used, mut entries) = (0_u64, HashMap::new());
         let (mut unreadable, mut notices) = (HashSet::new(), Vec::new());
         for entry in fs::read_dir(&self.root)? {
             let entry = entry?;
             let mut failed = None;
             let mut totals = count_entry(&entry, now, &mut failed);
             let name = entry.file_name();
-            let project = match entry.file_type()?.is_dir() {
-                true => name.to_str().and_then(|s| crate::decode(s).ok()),
-                false => None,
-            };
             if let Some(error) = failed {
                 // Whoever has the project open still writes into it, so what was known
                 // of it counts. Otherwise its limit would begin again with every count.
-                if let Some(known) = project.and_then(|id| self.projects.get(&id)) {
+                if let Some(known) = self.entries.get(&name) {
                     totals.bytes = totals.bytes.max(known.bytes);
                     totals.files = totals.files.max(known.files);
                 }
@@ -262,25 +259,19 @@ impl Usage {
                         "{start} cannot be read, so its space cannot be counted: {error}"
                     ));
                 }
-                unreadable.insert(name);
+                unreadable.insert(name.clone());
             }
             used = used.saturating_add(totals.bytes);
-            if let Some(id) = project {
-                projects.insert(id, totals);
-            }
+            entries.insert(name, totals);
         }
-        (self.used, self.projects, self.unreadable) = (used, projects, unreadable);
+        (self.used, self.entries, self.unreadable) = (used, entries, unreadable);
         self.notices.append(&mut notices);
         self.measured = None;
         Ok(())
     }
 
     fn check(&mut self, space: &StorageLimits, bytes: u64, new_file: bool) -> io::Result<()> {
-        let totals = self
-            .projects
-            .get(&space.project)
-            .copied()
-            .unwrap_or_default();
+        let totals = self.entries.get(&space.folder).copied().unwrap_or_default();
         if (new_file && totals.files >= space.max_files)
             || totals
                 .bytes
@@ -426,8 +417,8 @@ mod tests {
         /// The bytes of the whole folder, and those of the song.
         fn counts(space: &StorageLimits) -> (u64, u64) {
             let usage = space.usage.as_ref().unwrap().lock().unwrap();
-            let song = usage.projects.get(&SONG).copied().unwrap_or_default();
-            (usage.used, song.bytes)
+            let song = usage.entries.get(&space.project(SONG).folder);
+            (usage.used, song.map_or(0, |song| song.bytes))
         }
 
         #[test]
@@ -496,6 +487,21 @@ mod tests {
             };
             space.refresh().unwrap();
             assert_eq!(space.notices(), [LINE]);
+        }
+
+        #[test]
+        fn a_folder_that_is_no_song_keeps_its_count_too() {
+            let (temp, _) = data();
+            let backup = temp.0.join("backup of May");
+            fs::create_dir(&backup).unwrap();
+            fs::write(backup.join("song"), [0; 50]).unwrap();
+            let space = StorageLimits::open(&temp.0, 1000, 0, 1000).unwrap();
+            let Some(_closed) = Closed::new(backup) else {
+                return;
+            };
+            space.refresh().unwrap();
+            assert_eq!(counts(&space), (150, 100));
+            assert_eq!(space.notices(), [LINE.replace("01010101", "backup o")]);
         }
 
         #[test]

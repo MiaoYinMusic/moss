@@ -1057,7 +1057,8 @@ fn a_folder_that_the_server_may_not_read_closes_only_its_own_song() {
 
     let carl = Client::join(guest(address, 3));
     let mut lines = Vec::new();
-    while !lines.iter().any(|line: &String| line.contains("refused")) {
+    let is_told = |line: &String| line.starts_with("03030303 refused: Permission denied");
+    while !lines.iter().any(is_told) {
         lines.push(log.recv_timeout(WAIT).expect("no line in the log"));
     }
     // No restart is needed.
