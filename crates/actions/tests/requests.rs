@@ -640,7 +640,8 @@ fn examples() -> (ActionRunner, Rig) {
             {"do":"create_track_stack","kind":"folder","tracks":["Sampler"],"name":"Layers"},
             {"do":"add_effect","track":"Bass","effect":"Arpeggiator"},
             {"do":"add_effect","track":"Melody","effect":"EQ","knobs":{"Band 3 Range":-6}},
-            {"do":"add_effect","track":"Melody","effect":"Compressor","knobs":{"Threshold":-30}}
+            {"do":"add_effect","track":"Melody","effect":"Compressor","knobs":{"Threshold":-30}},
+            {"do":"add_track","name":"Beat","kind":"instrument","instrument":"Drums"}
         ])),
     )
     .unwrap();
@@ -665,6 +666,14 @@ fn run_every_example_twice_and_restore_the_song() {
         if action.name == "add_audio" {
             let audio = read(&mut d, &mut rig, json!({"kind":"audio"}));
             example["recording"] = audio["items"][0]["recording"].clone();
+        }
+        if matches!(action.name, "map_by_pitch" | "find_loop") {
+            // The clicks have neither a pitch nor a steady part.
+            let add = json!([{"do":"add_zone","slot":"s5","region":"r5"}]);
+            let made = perform(&mut d, &mut rig, &request(add)).unwrap();
+            if action.name == "find_loop" {
+                example["zone"] = made["done"][0]["zone"].clone();
+            }
         }
         if action.name == "import_midi" {
             let path = rig.folder().join("Keys.mid");
@@ -769,9 +778,16 @@ fn run_every_example_twice_and_restore_the_song() {
                     | "slice_region"
                     | "join_regions"
                     | "flatten_takes"
+                    | "map_by_pitch"
+                    | "find_loop"
                     | "set_threshold_from_sound"
                     | "match_loudness" => {
-                        if !is_playing && action.name != "normalize_regions" {
+                        let of_regions = !is_playing
+                            && !matches!(
+                                action.name,
+                                "normalize_regions" | "map_by_pitch" | "find_loop"
+                            );
+                        if of_regions {
                             assert_eq!(output["regions"].as_array().unwrap().len(), 1);
                         }
                         let step = output["step"].as_u64().unwrap();
@@ -830,14 +846,16 @@ fn incorrect_inputs_for_each_action_leave_the_document_alone() {
         let mut example: Value = serde_json::from_str(action.example).unwrap();
         let (field, bad) = match action.name {
             "set_midi_chord" => ("notes", json!(vec!["C3"; 7])),
+            "set_midi_pattern" => ("steps", json!("x.y")),
             "apply_midi_effects" => ("regions", json!("r3")),
             "add_output_bus" | "remove_output_bus" => ("track", json!("Bass")),
             "add_group" => ("tracks", json!(["Bass", "Missing"])),
             "remove_group" | "set_group" => ("group", json!("g999")),
-            "add_zone" => ("region", json!("r1")),
+            "add_zone" | "add_round_robin" => ("region", json!("r1")),
             "add_audio" => ("recording", json!("unknown")),
             "set_zone" => ("keys", json!(["C4", "C2"])),
-            "remove_zone" => ("zone", json!("z999")),
+            "remove_zone" | "find_loop" => ("zone", json!("z999")),
+            "map_by_pitch" => ("slot", json!("s999")),
             "map_zones" => ("first", json!(128)),
             "slice_zone" => ("count", json!(1)),
             "slice_region" => ("region", json!("r1")),
@@ -908,6 +926,7 @@ fn incorrect_inputs_for_each_action_leave_the_document_alone() {
             "set_effect" => ("knobs", json!({"Ratio":"900:1"})),
             "add_eq_band" => ("knobs", json!({"Type":"Comb"})),
             "set_threshold_from_sound" => ("band", json!(9)),
+            "set_pad" => ("pad", json!("Gong")),
             "move_effect" => ("position", json!(0)),
             "remove_effect" => ("slot", json!("s999")),
             "set_parameter" => ("value", json!(5)),
@@ -947,10 +966,20 @@ fn everyday_phrases_find_an_action_in_the_first_three() {
         ("insert an arpeggiator", "add_effect"),
         ("take over a plug-in of somebody else", "take_over"),
         ("assign chord to a key", "set_midi_chord"),
+        (
+            "accents and ties in the arpeggiator pattern",
+            "set_midi_pattern",
+        ),
         ("bake the arpeggio", "apply_midi_effects"),
         ("spread samples over keys", "map_zones"),
         ("chop a recording onto sampler keys", "slice_region"),
         ("cut a sample into slices", "slice_zone"),
+        (
+            "the repeated snare sounds like a machine gun",
+            "add_round_robin",
+        ),
+        ("find a seamless loop in the sample", "find_loop"),
+        ("detect the root note of the samples", "map_by_pitch"),
         ("tune a vocal to a minor scale", "correct_pitch"),
         ("vibrato and formant", "set_pitch"),
         ("stretch vocal note", "move_pitch_notes"),

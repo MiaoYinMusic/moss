@@ -19,6 +19,7 @@
 //! `session/mod.rs` calls them in order and gives each what it needs from another.
 
 mod automation;
+pub mod drums;
 mod effects;
 pub mod eq_bands;
 mod voice_chat;
@@ -50,6 +51,7 @@ mod wording;
 
 pub use automation::{AutomationMode, Movable, parameter_title, thin_automation};
 pub use error::SessionError;
+pub use moss_instruments::sampler;
 pub use moss_instruments::{Instrument, PADS, offer_wave_synth};
 pub use playback_plan::RegionSound;
 pub use plugin_favorites::{FavoritesFile, PluginFavorites, PluginGroup, catalog_key};
@@ -66,9 +68,9 @@ pub use sounds::{
     FileFormat, FileImport, FileKind, FileLevels, FileOverview, FileRate, FileState,
     FilesPerBounce, FreezeState, GainMethod, GainProcess, GainTarget, InPlaceOptions, JobId,
     Joined, Late, LevelResult, Listening, LoadedPlugin, Meter as LevelMeter, NO_BOUNCE_IN_PLACE,
-    NameTemplate, Normalize, Pitches, PluginHost, RegionLevels, RenderOptions, Reply, SampleTarget,
-    SliceAt, SliceBy, SlotState, SlotStatus, SourceAction, SystemPlugins, UnavailableAudio,
-    has_regions, recorded_tempos, slice_tempo,
+    NameTemplate, Normalize, Pitches, PluginHost, RegionLevels, RenderOptions, Reply, SampleSearch,
+    SampleTarget, SliceAt, SliceBy, SlotState, SlotStatus, SourceAction, SystemPlugins,
+    UnavailableAudio, has_regions, recorded_tempos, slice_tempo,
 };
 pub use state::{
     Changed, FinishedRecording, InputMonitoring, Job, JobKind, KEYBOARD_TRANSPOSE, Notice, Offer,

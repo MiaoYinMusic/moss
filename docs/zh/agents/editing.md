@@ -113,7 +113,7 @@
 
 | 要改的 | 操作和参数 |
 | --- | --- |
-| 乐器 | `add_track` 给 `kind:"instrument"` 和 `instrument`，已有轨道用 `add_effect`。自带乐器可选 Synth、Drums、Sampler。给 `preset` 先载入，再按 `knobs` 调整。Drums 的 `add_notes.drums` 用鼓名。读出的音符第五项也是鼓名 |
+| 乐器 | `add_track` 给 `kind:"instrument"` 和 `instrument`，已有轨道用 `add_effect`。自带乐器可选 Synth、Drums、Sampler。Drums 的 `add_notes.drums` 用鼓名。读出的音符第五项也是鼓名 |
 | Track Stack | 用 `create_track_stack` 创建堆栈，给 `tracks`、`kind`（`folder` 或 `summing`），还可以给 `name` 和 `colour`（`#RRGGBB`）。`flatten_track_stack` 展平，`convert_folder_stack` 把文件夹堆栈转换为总和堆栈，两个都给主轨道的 `track`。`move_tracks` 的 `stack` 指定放进哪个堆栈，`null` 是最外面一层。复制或删除主轨道时包含所有子轨道。`delete_track` 的 `tracks` 列出所有删除的轨道 |
 
 - `set_strip`、`set_output`、`add_send`、`add_effect`、`delete_track`、`duplicate_track` 选 `track` 或 `tracks` 之一。
@@ -172,17 +172,26 @@
 ## 效果器和路由
 
 - `add_effect` 的 `effect` 可给生产企业和格式，如 `"Acme Echo (AU)"`。同名会列出选项。`set_effect` 给 `slot` 或 `slots`。
-- `add_effect` 和 `set_effect` 的结果 `knobs` 只列出给定的旋钮。给了 `preset` 则列出全部，但音频效果器只列与默认值不同的。按插槽编号和旋钮名给出设定值 `fixed` 和显示文字 `text`。有自动化或正在拧动时，另给实际值 `heard`。同一旋钮只写一次。
-- 自带效果器都有按用途分的预置。Moss 先载入 `preset`，再按 `knobs` 调整，例如 `{"do":"add_effect","track":"Voice","effect":"Reverb","preset":"Vocal Hall","knobs":{"Decay":"3 s"}}`。放在只收发送的总线上时，无论哪个预置，Dry 都保持 0%，Wet 都保持 100%。侧链和曲线不变。Compressor、Limiter、Gate 和 Gain 的预置适合峰值在 −6 dBFS 左右的声音，更轻或更响时，`Threshold` 跟着移动同样的分贝数。Compressor 的 `Duck to Side Chain`，Gate 的 `Kick Ducks Bass`、`Kick Ducks Pads` 和 `Voice Ducks Music` 需要 `side_chain`。
+- `add_effect` 和 `set_effect` 的结果 `knobs` 列出给定的旋钮，以及 EQ 频段换 Type 时一起改的 Q。给了 `preset` 时，还列出和默认值不同的，以及有曲线或正被拧动的。其他旋钮都在默认值。按插槽编号和旋钮名给出设定值 `fixed` 和显示文字 `text`。有自动化或正在拧动时，另给实际值 `heard`。同一旋钮只写一次。
+- 自带的乐器和效果器都有预置，[`read presets`](reading.md) 的 `good_for` 说明每个适合什么，只有 Synth 没有。Moss 先载入 `preset`，再按 `knobs` 调整，例如 `{"do":"add_effect","track":"Voice","effect":"Reverb","preset":"Vocal Hall","knobs":{"Decay":"3 s"}}`。预置设定所有旋钮，在 Arpeggiator 里还会换掉画好的音型，所以先载入预置，再拧单个旋钮。侧链、曲线、样本、Transposer 的 Root 和逐键和弦不变。放在只收发送的总线上时，无论哪个预置，Dry 都保持 0%，Wet 都保持 100%。
+- Compressor、Limiter、Gate、Gain 和 EQ 的预置适合峰值在 −6 dBFS 左右的声音。更轻或更响时，`Threshold` 跟着移动同样的分贝数，EQ 则对每个有 Range 的频段用 `set_threshold_from_sound`。这些预置需要 `side_chain`：Compressor 的 `Duck to Side Chain`，Gate 的 `Kick Ducks Bass`、`Kick Ducks Pads` 和 `Voice Ducks Music`，EQ 的 `Room for the Kick` 和 `Room for the Voice`。
 - 只想让一个词有回声时，在 Delay 里载入 `Vocal Throw`，把 `Input` 设为 0，再用 `write_automation` 在那个词上写 100。Delay 和 Reverb 的 `Freeze` 只保持播放中从 Off 变成 On 那一刻的声音，所以那一刻也要写成曲线。
 - `match_loudness` 听 Compressor 五秒钟的音乐，再设好 Makeup Gain，让轨道和不加它时一样响。先调好其他旋钮，从有代表性的地方开始播放，再单独发 `{"do":"match_loudness","slot":"s1"}`。`job` 返回 `makeup_db`。中途停止播放就用已经听到的部分。Makeup Gain、Auto Gain 或 Mix 有曲线时拒绝。聆听期间有人转了 Compressor 的其他旋钮、给它们画了曲线、改了侧链、旁通了它、把它移到别的轨道或打开了另一个备选时也拒绝，这时重新发一次。旋钮本来就对时，`step` 是 `null`。
 - 移动效果器时，目标要有空位。同轨换序或移除效果器，保留的曲线跟着各自的实例。带参数曲线的插件跨轨移动时，涉及乐器轨就拒绝。`replace_effect` 换到 Compressor、Gate、EQ 或第三方效果时保留侧链，换到没有侧链的自带效果时用 `lost_side_chains` 列出原连接。
 - `set_effect` 的 `side_chain` 给轨道或总线编号，给 `null` 断开。`set_strip` 可给 `output:"No Output"`。多输出乐器的第 1 对留在原通道，`add_output_bus`、`remove_output_bus` 选 `pair` 或 `all:true`。要删的总线有子轨道时，先展平，整次请求都不删。
 - `add_eq_band` 给 EQ 加一个滤波器，不用先查哪个频段空着，例如 `{"slot":"s1","knobs":{"Type":"Notch","Frequency":"50 Hz","Q":30}}`。旋钮名和 `read knobs` 里的一样，只是不写频段。没写的用平常的值。结果的 `band` 是频段编号，以后用 `set_effect` 和 `Band 3 Gain` 这样的名字修改。Moss 先用没人设过的频段，没有了才用不起作用或关着的。没有空的频段时，先关掉一个。只切一个声道的截频要用频段 3 到 6。
 - EQ 的钟形或搁架有 `Range` 时跟着声音动。`set_threshold_from_sound` 替它找 `Threshold`，例如 `{"slot":"s1","band":3}`。先设好 Range，再从这个频段有事可做的地方开始播放。Moss 听歌曲的三秒钟，`job` 返回 `threshold_db`：最响的那一刻正好把频段推动整个 Range（按 Amount 缩放），比 Attack 还短的瞬间推动得少一些。频段没有听到声音时，什么也不改。EQ 或频段关着、频段不是钟形或搁架、Threshold 上有曲线，或者 Amount 为 0% 时，Moss 立刻拒绝。如果在听的过程中变成这样，或者你打开了另一个备选，任务会报错，什么也不改。
-- 先载入预置，再拧单个旋钮。预置设定这个效果器的所有旋钮，不动侧链。其中的 Threshold 适合峰值在 −6 dBFS 左右的轨道。轨道更轻时，对每个有 Range 的频段用 `set_threshold_from_sound`。“Room for the Kick”和“Room for the Voice”需要 `side_chain`。
 - MIDI 效果用同一组效果操作，位置从 1 单独计数。例：`{"do":"add_effect","track":"Bass","effect":"Arpeggiator","knobs":{"Rate":"1/16","Swing":"60%"}}`。`set_midi_chord` 给 Chord 的 `slot`、输入音名 `key` 和至多六个音名 `notes`。
+- `set_midi_pattern` 画 Arpeggiator 的音型，例如 `{"do":"set_midi_pattern","slot":"s2","steps":"x.xxC-LH","velocity":[100,60,80,60]}`。`steps` 里一个字母是一步：`x` 下一个音，`.` 休止，`-` 延音，`C` 全部按键，`L` 最低的键，`H` 最高的键。`velocity`、`length`、`pitch`、`hits` 和 `chance` 各给一串整数。给出的每一行都整行替换。`steps` 同时决定音型的长度。`velocity` 和 `pitch` 可以有别的长度，各自循环。带上从 1 数起的 `from` 时，只改给出的那几步。回答里的 `pattern` 是整个音型。
 - `apply_midi_effects` 写入指定的 `regions`，并旁通该轨上的 MIDI 效果。静音和发声的片段分开处理。重叠片段的音符各归原片段，跨拆分处的长音仍是一个音，录音时跨过两个片段边界按着的键也是。只指定其中一个片段时，琶音、回声和随机的音会被拒绝，请两个都指定。只有踏板跨过边界时也一样，否则回声到边界为止。琶音器一起处理和弦。
+
+### Drums
+
+- `set_pad` 给一个鼓垫换上另一种声音，连同它的 20 个旋钮：`{"do":"set_pad","slot":"s1","pad":"Snare","kit":"Long Low"}`。`kit` 是预置名。`from` 指定取哪个鼓垫的声音，给了 `kit` 就取那套里的，没给就取本插槽的。Studio 里每个鼓垫都和新建的 Drums 一样。其他鼓垫和管整套鼓的旋钮不变。
+- 结果的 `knobs` 列出 Sound 和与默认值不同的旋钮。曲线继续有效，并且盖过新的值，`automated` 列出这个鼓垫上有曲线的旋钮。不再合适的曲线用 `delete_automation` 删除。
+- 整套更换时给 `set_effect` 的 `preset`。
+- 单个旋钮用 `set_effect`，例如 `{"Snare Sound":"Brush","Kick Sweep":"12 st","Room Decay":"0.8 s"}`。鼓垫的旋钮名以鼓垫名开头，管整套鼓的八个没有前缀。只改 Sound 时，这个鼓垫的其他旋钮不变。
+- 要让一套鼓适合一首歌，先载入最接近的一套，再换个别鼓垫，最后只拧几个旋钮。动手前读 `{"kind":"knobs","slot":"s1","group":"Snare"}`，因为 Drums 的全部旋钮有四页。
 
 ### Wave Synth
 
@@ -216,7 +225,9 @@ Wave Synth 还没有做完。只有用 `MOSS_WAVE_SYNTH=1` 启动的 Moss 才提
 
 ## Sampler
 
-- `add_zone` 给 `slot`，再给 `region` 或从 `zones`、`details` 读出的 `recording`（整份源录音），或单独发带 `path` 的文件导入任务。即使已有其他区域，`add_zone` 仍覆盖 C-2 到 G8（MIDI 0–127），根音为 C3（60）。`set_zone` 给 `zone` 和要改的字段，时间以秒计，`loop_seconds:null` 取消循环。播放头处听到的是“切片”模式时，移动共享边缘也会修剪相邻采样区域。
+- `add_zone` 给 `slot`，再给 `region` 或从 `zones`、`details` 读出的 `recording`（整份源录音），或单独发带 `path` 的文件导入任务。即使已有其他区域，`add_zone` 仍覆盖 C-2 到 G8（MIDI 0–127）。根音为 C3（60），导入的文件用听到的音高。`set_zone` 给 `zone` 和要改的字段，时间以秒计，`loop_seconds:null` 取消循环。`loop_in_release` 让循环在松键后继续，`back_and_forth` 让循环来回播放，这时没有渐变。`crossfade_seconds` 需要文件在循环以外有这么长。播放头处听到的是“切片”模式时，移动共享边缘也会修剪相邻采样区域。
+- `add_round_robin` 给一个 `zone` 再加一份轮流播放的录音，来源给 `region`、`recording` 或 `path`。音分、增益和声像先和这个区域相同。`read zones` 里它排在这个区域后面，带 `round_robin_of`。用 `set_zone` 改它的修剪、循环、音分、增益和声像。根音、键位、力度、专用组和切片属于第一份录音，对它用 `remove_zone` 会一起移除，并列在 `round_robins` 里。
+- `find_loop` 听一个 `zone`，在平稳的部分设好循环和渐变。设好循环时会关闭来回播放。`map_by_pitch` 听一个 `slot` 的全部采样，设好根音和音分，键位分界放在正中间。轮流播放的录音用音分和它的区域对准音高。两个都单独发，用 `job` 查询。找不到时说明原因，不做任何更改。
 - `slice_zone` 给 `zone` 和切法。用 `by:"equal"` 加 `count`，`by:"transients"` 加 `sensitivity`（0–100），`by:"beats"` 加 `division` 和可选的 `tempo`，或 `by:"frames"` 加 `frames` 列表。帧数从文件开头算，采样率 48 kHz。省略 `first` 时，Moss 从 C1 起找能放下所有切片的最低空闲位置。找不到就不做任何更改。若要共用琴键，请指定 `first`，否则请重新分配其他采样的琴键或移除其他采样。`mapping` 选 `chromatic`、`white` 或 `black`。返回每片的 ID、琴键和起止帧。键位与别的采样重叠时会有 `shares_keys_with_other_samples`。范围改变的区域会失去循环。
 - 单独改一处用 `set_zone`，给 `key`、`insert_frame`、`border_frame` 或 `join_left:true`。移动或删除切口时指定右边的切片。键已占用时两片交换。
 - `map_zones` 从 `first` 起逐键排列。`slice_region` 给未静音的音频片段 `region`，默认按起音切片并写出对应的 MIDI 音符。循环最后一遍只播一部分时，在结束处也切一刀。

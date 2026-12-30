@@ -52,10 +52,12 @@ pub fn clean(v: f64) -> f64 {
 }
 
 /// Ends what nobody hears any more, before the numbers get so small that a processor takes long
-/// for them. Between two steps, so it is at the same place in each block size.
+/// for them. Also what a broken file has made so large that it would never come back. Between two
+/// steps, so it is at the same place in each block size.
 pub fn settle<'a>(numbers: impl IntoIterator<Item = &'a mut f32>) {
     for x in numbers {
-        if x.abs() < 1e-20 {
+        // This is also false for a number that is none.
+        if !(1e-20..1e12).contains(&x.abs()) {
             *x = 0.;
         }
     }

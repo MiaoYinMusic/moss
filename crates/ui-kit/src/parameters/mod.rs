@@ -75,6 +75,10 @@ pub fn name_of(p: &Parameter) -> &'static str {
         Kind::Range { .. } if p.name == "Mix" => crate::t!("Mix" as amount),
         // An automation mode, or that the Arpeggiator holds its notes.
         Kind::Switch if p.name == "Latch" => crate::t!("Latch" as arpeggiator),
+        // A button for a plug-in, or where a pattern begins anew.
+        Kind::Choice(_) if p.name == "Restart" => crate::t!("Restart" as arpeggiator),
+        // To follow the playhead, or how late a chord still counts.
+        Kind::Range { .. } if p.name == "Catch" => crate::t!("Catch" as arpeggiator),
         _ => words::text("", p.name),
     }
 }
@@ -95,12 +99,20 @@ pub fn value_of(p: &Parameter, value: f64) -> String {
 /// The same for an item of a menu. Each word that means something else elsewhere is here.
 fn item_of(p: &Parameter, item: &'static str) -> &'static str {
     let is_channel = p.name == "Channels";
+    let is_voicing = p.name == "Voicing";
     match () {
         // What a warp does to a wave, and not to a pitch.
         () if p.name == "Warp" && item == "Bend" => crate::t!("Bend" as warp),
         // Not the arrows on the keyboard.
         () if is_channel && item == "Left" => crate::t!("Left" as channel),
         () if is_channel && item == "Right" => crate::t!("Right" as channel),
+        // One note at a time, and not one channel.
+        () if p.name == "Play Mode" && item == "Mono" => crate::t!("Mono" as voices),
+        // How the notes of a chord lie, and not what one does with a window.
+        () if is_voicing && item == "Close" => crate::t!("Close" as voicing),
+        () if is_voicing && item == "Open" => crate::t!("Open" as voicing),
+        // The notes one after the other, or a line that does not bend.
+        () if p.name == "Variation" && item == "Straight" => crate::t!("Straight" as arpeggiator),
         () => words::text("", item),
     }
 }
@@ -467,6 +479,8 @@ mod controls;
 pub use controls::{Handle, area, button, centered, circle};
 
 mod envelope;
+pub use envelope::EnvelopeKnobs;
+pub use moss_sound_kit::envelope_level;
 
 #[cfg(test)]
 mod tests;

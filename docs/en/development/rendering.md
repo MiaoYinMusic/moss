@@ -89,7 +89,7 @@ The last row explains why **only a file identifies the sound of a version**. A r
 
 **A print recipe** includes the input file and range, region gain, fades, speed and Flex, the starting beat within the bar, BPM, time signature, settings of all effects through this segment and control curves during the passage. Two consequences follow.
 
-- Moves by whole bars, copies, loops and splits left in place reuse a print when these inputs match. Behind a Wave Synth each place in the song gets a print of its own, because its LFOs and the phases of its waves go with the song (`Project::goes_with_the_song`).
+- Moves by whole bars, copies, loops and splits left in place reuse a print when these inputs match. Where the instrument goes with the song, each place gets a print of its own (`Project::goes_with_the_song`): always behind a Wave Synth, because of its LFOs and the phases of its waves, and behind a Sampler whose LFOs or random values move something, or whose recordings take turns.
 - The print includes plug-in parameter automation, so collaborators hear it.
 
 Each instrument render includes connected output pairs in the recipe. A version contains equal-length files with a shared gain and tempo map. It replaces the previous version only after all files arrive. Older single-file versions still play the first pair. Exporting or bouncing the instrument alone in place takes only the first pair.
@@ -106,30 +106,44 @@ A print enters partway through the channel strip. It skips effects already in th
 
 ## Built-in instruments
 
-`moss-instruments` depends only on the engine, the effects parameter definitions and model zones. Three `AudioProcessor` implementations share parameter definitions, atomic controls, preallocated voices and envelopes. Build interpolation tables, open files and replace processors only outside the audio thread. Playback, export and effect printing use the same implementation.
+`moss-instruments` depends only on the engine, the effects parameter definitions and model zones. Each instrument is an `AudioProcessor` of its own with preallocated voices, and all share the parameter definitions and the atomic controls. Build interpolation tables, open files and replace processors only outside the audio thread. Playback, export and effect printing use the same implementation.
 
 - Without third-party effects, each computer plays locally and creates no note renders. With an owned effect downstream, `PassageSound::Live` includes notes, placement, zones and instrument settings in the first print recipe. The effect owner prints it. Others can still play and hear the instrument before the file arrives.
 - Dropping regions and slicing reuse the offline bounce queue. Once the file enters the store, one edit writes zones, track, MIDI region and the original region’s mute state. Slice points and notes share the project tempo map. Keys 36 through 127 allow up to 92 slices.
 
-Built-in instruments treat All Notes Off (CC 123) as releasing every key. The pedal still applies, modulation wheel and pitch bend keep their values and One Shot and Slice play to the end. All Sound Off (CC 120) silences them immediately.
+### The Sampler
+
+- **Reading.** `read.rs` reads a file at any speed with 48 to 256 points and one table for each quarter of an octave, and one for the first eighth (`banks.rs`), so that higher keys do not fold and songs at 44.1 kHz keep their treble. At the speed of the file it gives the exact frames. Near a loop, an end or the start, `at` says which frame stands there. A short loop lies unrolled in the map (`Take::round`), because there most places are near its seam. The tables take about 2 MB, once for all Samplers.
+- **Steps.** Knobs, LFOs, bend and wheel move every 32 frames of the song and glide between (`moves.rs`). Block sizes change no bit. What ends does so in a cosine of 5 ms, and a note that begins inside of a file comes in within 0.5 ms.
+- **Slices.** A slice that begins where another one ends goes on in the file, also around the end of a loop. So a region that was cut into slices sounds as before. Behind the last one the sound fades for 5 ms.
+- **Drive and filter** run at twice the rate, and only when they do something. In a song at 48 kHz they make the sound 4.5 frames later, and what is at 18 kHz 9.5. Moss does not make up for that. The clip of Drive works on the sound below 18 kHz only, and what it changes is added to the sound, which waits for it. So Drive takes no treble away.
+- **Chance.** Round robins, random values and free LFOs come from the place in the song. So everybody hears the same, and each place gets a print of its own (`Project::goes_with_the_song`). Envelopes of pitch and filter go from step to step, too. A copy that lies between two steps of the original still uses the same print, because it differs by less than one step of 0.7 ms.
+- **Zones change while it plays.** The main thread builds a `Map` and hands it over through a ring. A note whose sample is still there goes on.
+- A window reads the voices, envelopes and LFOs with `Session::sampler_shown`. Nothing is written while nobody asks. `filter_response`, `stage_level` and `layer_gain` draw what the engine computes.
+
+Built-in instruments treat All Notes Off (CC 123) as releasing every key. The pedal still applies, modulation wheel and pitch bend keep their values, and One Shot and Slice play to the end unless Gate is on. All Sound Off (CC 120) silences them immediately.
+
+**Drums vary with the place in the bar.** Pitch, level and noise of a hit differ a little by Vary. The numbers come from the pad and the place of the note in its bar, counted in 1/64 of a beat, and not from the clock or chance. So all computers, playback and each bounce agree, and a region that moves by whole bars keeps its print.
 
 ## MIDI effects
 
 - `Device::MidiFx(MidiEffect)` follows the existing device variants. `Project::midi_slots` sorts MIDI slots separately, keeping the instrument first in the audio rack. Parameter IDs start at 3000 and reuse `Automated::Knob`. MIDI effects have no owner. Editing rights follow the notes.
 - `MidiChain::score` in `moss-project-model` merges region notes, sustain pedal events and region ends into one time-ordered sequence. `MidiPlayer` processes input, delayed events and arpeggiator steps in song ticks.
 
-  `Bars` supplies bar positions. The engine converts ticks to frames with the tempo map. Random choices depend only on seed, tick and key. Offline `MidiScore::notes` runs the same player. The final stage merges repeated presses of one key at one tick. The last velocity wins.
+  `Bars` supplies bar positions. The chain also has the song’s keys if a Transposer can follow them, and its tempo for the 1/120 s in which an arpeggiator waits for the other keys of a hand. Any other chain has the defaults, so that a new key or tempo leaves its score as it is. The engine converts ticks to frames with the tempo map. Random choices depend only on seed, tick and key. Offline `MidiScore::notes` runs the same player. The final stage merges repeated presses of one key at one tick. The last velocity wins.
 - `moss_project_session::playback_plan` caches the score and occasional snapshots of keys, pedal and pending events. The engine preallocates players outside the audio thread. On playback start, after count-in or offline warm-up, on seeks and at cycle boundaries, the player advances from a snapshot to the destination, handles releases there and sends the notes still sounding.
 
   `Engine::set_plan` compares scores outside the audio thread and keeps the player if the score matches. For a changed score it releases only keys that disappeared and plays only new ones. Live input and regions merge before each step. The clock keeps running at the current tempo while stopped.
 
-  Seeks retain live keys and pending events. Changing effects feeds held keys and keys sustained by the pedal or Latch back in their original order. Recording still captures raw input. If the event heap fills, the player releases every key to avoid missed releases.
+  Seeks retain live keys and pending events. Changing effects feeds held keys and keys sustained by the pedal or Latch back in their original order. A held key comes back as `MidiInput::Again`, with its age, so a strum or echoes go on instead of beginning again. While the song stands, `MidiPlayer::stand` tells the player where, because the keyboard’s clock runs on. Recording still captures raw input. If the event heap fills, the player releases every key to avoid missed releases.
 - The instrument recipe records notes after MIDI effects, timed from the region’s own zero, plus whether the chain has an arpeggiator. It omits effect settings and absolute placement, so copies and passes with identical results share a file. Placement can affect the resulting notes, so Moss still checks versions per pass.
 
   Each thread that asks for these notes keeps the merged performance per track in a cache of its own (`thread_local`). If several regions cover the start of a note, Moss assigns it to the one that ends last. Changes to region positions, source notes, controllers or the effect chain trigger recomputation. `Editor::apply_midi_effects` separates alias notes, writes results to selected regions and bypasses the track’s effects in one undo step.
-- Operations require explicit track, slot or region IDs. `Session` and `Editor` provide `insert_midi_effect`, `turn_knobs`, `set_midi_chord` and `apply_midi_effects`.
+- Operations require explicit track, slot or region IDs. `Session` and `Editor` provide `insert_midi_effect`, `turn_knobs`, `set_midi_chord` and `apply_midi_effects`. The steps of an Arpeggiator pattern are fields of the slot, one per step and lane (`StepLane`), so two people can draw different steps at once. Write them with `Editor::set_midi_steps`, or `Session::draw_midi_steps` while somebody drags.
 
-  Move, bypass and remove use existing slot operations. Presets use zero-based indexes. Call `Session::load_preset` or `Editor::load_midi_preset`. A preset of an effect stands beside the effect, such as [the Delay](../../../crates/effects/src/delay/presets.rs), and `Effect::preset` gives all its numbers. `Session::load_preset` writes them all in one step, also those that stay as they were, and takes those at their default out of the song, so two people who load two presets at the same time both hear one of the two and no mixture. `Editor::quantize_notes_with` takes swing and strength as ratios and range in internal ticks. One displayed tick equals 16 internal ticks.
+  Move, bypass and remove use existing slot operations. Presets use zero-based indexes. Call `Session::load_preset`, or `Editor::load_midi_preset` without a session. They stand in `midi_effects/presets.rs`, and are [written like those of every device](project-model.md#channel-strips-and-automation). A new preset needs a purpose, and the tests hold its level. A window draws notes with `Session::midi_preview`, which runs the player over one effect with the knobs as they stand under the hand. `Session::midi_lights` is a ring without locks that the engine fills with each strike and release. Every window reads it with a cursor of its own.
+
+  `Editor::quantize_notes_with` takes swing and strength as ratios and range in internal ticks. One displayed tick equals 16 internal ticks.
 
 ## Time
 

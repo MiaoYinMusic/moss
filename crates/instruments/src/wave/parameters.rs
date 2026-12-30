@@ -44,7 +44,7 @@ const fn low_cut(id: u16, default: f64) -> Parameter {
 }
 
 /// Lengths of notes in a song. A Delay ends at 1/1 D, as in the mixer.
-const NOTES: &[&str] = &[
+pub(crate) const NOTES: &[&str] = &[
     "1/64 T", "1/64", "1/64 D", "1/32 T", "1/32", "1/32 D", "1/16 T", "1/16", "1/16 D", "1/8 T",
     "1/8", "1/8 D", "1/4 T", "1/4", "1/4 D", "1/2 T", "1/2", "1/2 D", "1/1 T", "1/1", "1/1 D",
     "2 Bars", "4 Bars", "8 Bars",

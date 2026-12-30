@@ -499,11 +499,12 @@ fn a_side_chain_keeps_existing_print_keys() {
 }
 
 /// The LFOs of a Wave Synth and the phases of its waves go with the song, so it sounds different
-/// in each place. For the older instruments one print is enough for all copies.
+/// in each place. For the other instruments one print is enough for all copies: Drums vary their
+/// hits only within a bar.
 #[test]
 fn a_wave_synth_is_printed_in_each_place() {
     for steers in [false, true] {
-        for number in [0, 3] {
+        for number in [0, 1, 3] {
             let mut e = editor(0);
             let name = "Synth".to_owned();
             let [lead, pad] = [number, 0].map(|number| {
@@ -543,6 +544,44 @@ fn a_wave_synth_is_printed_in_each_place() {
             assert_eq!(later != copy, is_moving, "{what}");
         }
     }
+}
+
+/// So are the LFOs of a Sampler and what it leaves to chance, but only if they move something.
+#[test]
+fn a_moving_print_belongs_to_its_place() {
+    let mut e = editor(0);
+    let name = "Sampler".to_owned();
+    let track = e.add_track(TrackKind::Instrument, "", None).unwrap();
+    let device = Device::Instrument { number: 2, name };
+    let slot = e.add_slot(track, device, None, None).unwrap();
+    let clip = e.chords(track, 0, BAR);
+    let start = 2 * BAR;
+    let copy = ClipTarget { clip, track, start };
+    e.copy_clips(&[copy], false).unwrap();
+    e.add_slot(track, plugin("Gate", false), None, None)
+        .unwrap();
+    let is_moving = |e: &Editor| {
+        let p = e.project();
+        let segment = &p.segments(track)[0];
+        let recipe = |passage| p.print_recipe(passage, segment).unwrap();
+        let all: Vec<_> = p.passages(track).iter().map(recipe).collect();
+        let [first, copy] = all.try_into().unwrap();
+        first != copy
+    };
+    // Rate, and Mod Wheel to Pitch.
+    for (id, value) in [(2061, 5.), (7060, 3.)] {
+        e.turn_knobs(slot, &[(id, Some(value))]).unwrap();
+        assert!(!is_moving(&e), "{id}");
+    }
+    for id in [7000, 7012, 7024] {
+        e.turn_knobs(slot, &[(id, Some(3.))]).unwrap();
+        assert!(is_moving(&e), "{id}");
+        e.turn_knobs(slot, &[(id, Some(0.))]).unwrap();
+        assert!(!is_moving(&e), "{id}");
+    }
+    let of = Automated::Knob(slot, 7021);
+    e.add_points(of, &[(0, 0.5), (BAR, 0.7)]).unwrap();
+    assert!(is_moving(&e));
 }
 
 #[test]
@@ -655,6 +694,19 @@ fn shared_instrument_knobs_stay_on_the_track_and_change_the_effect_print() {
     let mut recipes = std::collections::BTreeSet::from([job.recipe]);
     a.change_zone(first, z).unwrap();
     assert!(recipes.insert(jobs(a)[0].recipe));
+    a.set_loop_bounce(first, true).unwrap();
+    assert!(recipes.insert(jobs(a)[0].recipe));
+    a.set_loop_release(second, false).unwrap();
+    assert!(recipes.insert(jobs(a)[0].recipe));
+    let turns = [first, second].map(|zone| {
+        let turn = a.add_round_robin(zone, z, "").unwrap();
+        assert!(recipes.insert(jobs(a)[0].recipe));
+        a.set_loop_bounce(turn, true).unwrap();
+        assert!(recipes.insert(jobs(a)[0].recipe));
+        a.remove_zone(turn).unwrap();
+        turn
+    });
+    assert_ne!(turns[0], turns[1]);
     a.turn_knobs(slot, &[(2000, Some(1.))]).unwrap();
     assert!(recipes.insert(jobs(a)[0].recipe));
     a.add_points(lane, &[(2 * BAR + BEAT, 0.1)]).unwrap();

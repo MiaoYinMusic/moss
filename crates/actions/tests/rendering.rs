@@ -412,9 +412,11 @@ fn partial_pass_of_a_slice_stops_at_the_loop_end() {
     song.edit(json!({"do":"set_region","regions":"r2","loop_until":"6"}))
         .unwrap();
     song.render(json!({"do":"slice_region","region":"r2","at":"flex"}));
-    let result = song.render(json!({"do":"measure","from":"5","to":"7","each":"1 bar"}));
-    assert!(result["rows"][0][3].is_number(), "{result}");
-    assert!(result["rows"][1][3].is_null(), "{result}");
+    let result = song.render(json!({"do":"measure","from":"5","to":"7","each":"1 beat"}));
+    // The Sampler lets the end of a slice fade for 5 ms, so there is a little in the fifth beat.
+    let is_heard: Vec<_> = (0..8).map(|i| result["rows"][i][3].is_number()).collect();
+    assert!(is_heard[0], "{result}");
+    assert_eq!(is_heard[4..], [true, false, false, false], "{result}");
 }
 
 #[test]

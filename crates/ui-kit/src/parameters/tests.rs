@@ -21,8 +21,11 @@ impl Render for View {
             .child(p.envelope_card(
                 div().relative().w(px(435.)).h(px(134.)),
                 "Level",
-                [2006, 2007, 2008, 2009],
-                true,
+                EnvelopeKnobs {
+                    ids: [2006, 2007, 2008, 2009],
+                    release: true,
+                    level: moss_sound_kit::envelope_level,
+                },
                 false,
                 28.,
             ));

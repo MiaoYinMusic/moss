@@ -1897,6 +1897,14 @@ impl Core {
         let project = self.editor.project();
         let mix = &mut self.mix;
         mix.is_new |= !dirty.tracks.is_empty();
+        // Undo can bring the slot back, but its unfinished drawing is gone.
+        if mix
+            .drawn
+            .as_ref()
+            .is_some_and(|drawn| project.slot(drawn.slot).is_none())
+        {
+            mix.drawn = None;
+        }
         let is_there = |track: &TrackId| project.track(*track).is_some();
         let soloed: BTreeSet<_> = mix.soloed.iter().copied().filter(is_there).collect();
         let is_audio = |track: &TrackId| {

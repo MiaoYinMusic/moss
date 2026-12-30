@@ -1,8 +1,9 @@
 //! Configure and apply MIDI effects.
 
 use crate::{
-    Clip, ClipId, Device, EditError, Editor, Field, Hold, Loop, MAX_MIDI_FX, MidiChain, MidiEffect,
-    NewNote, Performance, PlayNote, SlotId, Ticks, TrackId, TrackKind,
+    ChangeKind, Clip, ClipId, Device, DrawnSteps, EditError, Editor, Field, Hold, Loop,
+    MAX_MIDI_FX, MidiChain, MidiEffect, NewNote, Performance, PlayNote, SlotId, Ticks, TrackId,
+    TrackKind, Value,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -48,16 +49,22 @@ impl Editor {
         self.add_slot(track, Device::MidiFx(effect), index, None)
     }
 
+    /// Of two people who load two presets at once, all hear one of the two whole. What stands where
+    /// it does in a new effect goes from the song. The same preset again is no step for Cmd-Z.
     pub fn load_midi_preset(&mut self, slot: SlotId, index: usize) -> Result<(), EditError> {
-        let effect = self
-            .find_slot(slot)?
-            .device
-            .midi_effect()
-            .ok_or(EditError::WrongKind("choose a MIDI effect"))?;
-        let knobs = effect
-            .preset(index)
-            .ok_or(EditError::OutOfRange("choose a preset in the list"))?;
-        self.group("Load MIDI FX Preset", |e| e.turn_knobs(slot, &knobs))
+        let there = self.find_slot(slot)?;
+        let effect = there.device.midi_effect();
+        let effect = effect.ok_or(EditError::WrongKind("choose a MIDI effect"))?;
+        let knobs = effect.preset(index);
+        let knobs = knobs.ok_or(EditError::OutOfRange("choose a preset in the list"))?;
+        let usual = |id| effect.usual(id).map(f64::from);
+        let stands = |id| there.knobs.get(&id).copied().or_else(|| usual(id));
+        if knobs.iter().all(|(id, value)| stands(*id) == Some(*value)) {
+            return Ok(());
+        }
+        let stored = |(id, value)| (id, (usual(id) != Some(value)).then_some(value));
+        let knobs: Vec<_> = knobs.into_iter().map(stored).collect();
+        self.group("Load MIDI FX Preset", |e| e.set_knobs(slot, &knobs))
     }
 
     /// Absolute pitches for one input key in Chord's Per Key mode.
@@ -74,6 +81,40 @@ impl Editor {
         let mut knobs = vec![(3010, Some(1.))];
         knobs.extend((0..6).map(|i| (first + i, notes.get(i as usize).map(|&v| v.into()))));
         self.turn_knobs(slot, &knobs)
+    }
+
+    /// Draws steps of an arpeggiator, all in one step of the history. They count again even
+    /// where nothing changes: of two people who draw over the same steps at once, one has
+    /// drawn all of them.
+    pub fn set_midi_steps(&mut self, drawn: &DrawnSteps) -> Result<(), EditError> {
+        let slot = self.find_slot(drawn.slot)?;
+        if slot.device.midi_effect() != Some(MidiEffect::Arpeggiator) {
+            return Err(EditError::WrongKind("choose an Arpeggiator slot"));
+        }
+        self.check_slot(&slot)?;
+        let range = drawn.lane.range();
+        let is_step =
+            |(step, value): (&usize, &i32)| *step < crate::MIDI_STEPS && range.contains(value);
+        if !drawn.values.iter().all(is_step) {
+            return Err(EditError::OutOfRange(
+                "choose steps from 1 to 32 and values inside the range of their lane",
+            ));
+        }
+        let label = format!("Change {}", slot.device.name());
+        self.edit(ChangeKind::Plugin, &label, |e| {
+            for (id, value) in drawn.fields() {
+                let field = Field::parameter(id);
+                let field = field.ok_or(EditError::OutOfRange("there is no such knob"))?;
+                // To unset what was never set says nothing, and would not win over a step that
+                // somebody else draws meanwhile.
+                let nothing = match e.document.entry(slot.id.0, field) {
+                    Some(_) => Value::Unset,
+                    None => Value::Number(drawn.lane.neutral().into()),
+                };
+                e.put_again(slot.id.0, field, value.map_or(nothing, Value::Number));
+            }
+            Ok(())
+        })
     }
 
     /// Bake only the named placements. Give aliases independent data first,
@@ -842,8 +883,12 @@ mod tests {
         let slot = e
             .insert_midi_effect(t, MidiEffect::Transposer, None)
             .unwrap();
-        e.turn_knobs(slot, &[(3020, Some(1.)), (3021, Some(1.))])
-            .unwrap();
+        // Notes outside the scale go up, so both keys become a D.
+        e.turn_knobs(
+            slot,
+            &[(3020, Some(1.)), (3021, Some(1.)), (4288, Some(1.))],
+        )
+        .unwrap();
         refused(&mut e, &[a]);
         refused(&mut e, &[b]);
         let before = heard(&e, t);

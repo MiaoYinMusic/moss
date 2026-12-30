@@ -56,7 +56,7 @@ fn shown(project: &Project) -> String {
             project
                 .slots(track.id)
                 .iter()
-                .flat_map(|slot| project.zones(slot.id))
+                .flat_map(|slot| project.sounds(slot.id))
                 .collect::<Vec<_>>(),
             project.sends(track.id),
             project.groups_of(track.id).collect::<Vec<_>>(),

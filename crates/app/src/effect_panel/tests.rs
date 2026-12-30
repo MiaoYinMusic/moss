@@ -467,6 +467,38 @@ fn every_parameter_has_a_label_and_separate_space_at_minimum_size(cx: &mut TestA
 }
 
 #[gpui::test]
+fn the_panel_shows_a_pattern_of_rests(cx: &mut TestAppContext) {
+    use moss_project_model::{MIDI_STEPS, MidiEffect, StepLane};
+    let drawn = |lane: StepLane, value: f64| PanelData {
+        effect: Face::Midi(MidiEffect::Arpeggiator),
+        values: (0..MIDI_STEPS).map(|i| (lane.id(i), value)).collect(),
+        ..data(Effect::Compressor)
+    };
+    let (view, cx) = setup(cx, Effect::Compressor);
+    let mut show = |data: PanelData| {
+        view.update(cx, |layer, cx| {
+            *layer = Panels::default();
+            layer.open(data, cx);
+        });
+        cx.run_until_parked();
+        let names: [&'static str; 2] = ["arpeggio-note-0", "arpeggio-note-15"];
+        names.map(|name| cx.debug_bounds(name))
+    };
+    let plain = show(drawn(StepLane::Kind, 0.));
+    let [Some(first), Some(last)] = plain else {
+        panic!("{plain:?}");
+    };
+    assert!(first.origin.x < last.origin.x);
+    assert_eq!(show(drawn(StepLane::Kind, 1.)), [None, None]);
+    // Two octaves below the lowest key, and still in the picture.
+    let [Some(low), _] = show(drawn(StepLane::Pitch, -24.)) else {
+        panic!("a low note is missing");
+    };
+    assert!(low.origin.y >= first.origin.y);
+    assert!(low.origin.y - first.origin.y < px(94.));
+}
+
+#[gpui::test]
 fn close_during_a_drag_sends_the_last_value_once(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx, Effect::Reverb);
     let mut events = cx.events(&view);
@@ -565,6 +597,7 @@ fn sampler_panel(cx: &mut TestAppContext, start: u64) -> (Entity<Panels>, &mut V
                     tempo: (120., false),
                     id: moss_project_model::ZoneId::from_raw(1),
                     zone,
+                    has_old_loop: false,
                     name: "Test.wav".into(),
                     samples: Some(vec![0.; 96000].into()),
                     peaks: None,
@@ -2209,24 +2242,21 @@ fn a_vertical_band_drag_keeps_turning_gain_when_it_comes_back(cx: &mut TestAppCo
     assert!(events.try_recv().is_err());
 }
 
-/// The panel asks for the name of a preset as such, and one without this context stays English.
+/// The menu asks for the name of a preset as such, and one without this context stays English.
 #[test]
-fn each_preset_has_its_name_in_chinese() {
+fn each_preset_has_its_name_and_its_use_in_chinese() {
     let words = include_str!("../../../ui-kit/languages/zh-Hans.po");
-    let effects = Effect::ALL.iter().copied().map(Face::Fx);
-    let devices = effects
-        .chain(MidiEffect::ALL.map(Face::Midi))
-        .chain(Instrument::ALL.map(Face::Instrument));
-    for device in devices {
+    let effects = Effect::ALL.iter().map(|&it| Face::Fx(it));
+    let midi = moss_project_model::MidiEffect::ALL.map(Face::Midi);
+    let instruments = moss_project_session::Instrument::ALL.map(Face::Instrument);
+    for device in effects.chain(midi).chain(instruments) {
         for preset in device.presets() {
-            let entry = format!("msgctxt \"preset\"\nmsgid \"{}\"\n", preset.name);
-            assert!(words.contains(&entry), "{device:?}: {}", preset.name);
-            let is_there = |text| words.contains(&format!("msgid \"{text}\"\n"));
-            assert!(
-                preset.good_for.is_none_or(is_there),
-                "{:?}",
-                preset.good_for
-            );
+            let name = format!("\n\nmsgctxt \"preset\"\nmsgid \"{}\"\n", preset.name);
+            assert!(words.contains(&name), "{device:?}: {}", preset.name);
+            if let Some(text) = preset.good_for {
+                let entry = format!("\n\nmsgid \"{text}\"\n");
+                assert!(words.contains(&entry), "{device:?}: {text}");
+            }
         }
     }
 }

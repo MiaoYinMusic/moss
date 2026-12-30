@@ -14,7 +14,8 @@ fn instrument(e: &mut Editor, number: u16) -> Result<TrackId, EditError> {
     let slot = e.add_slot(track, device, None, None)?;
     e.set_output_names(slot, &["Main".into(), "Aux".into()])?;
     if number == 2 {
-        e.add_zone(slot, Zone::new(hash(2), 48000))?;
+        let zone = e.add_zone(slot, Zone::new(hash(2), 48000))?;
+        e.add_round_robin(zone, Zone::new(hash(3), 48000), "Second")?;
     }
     Ok(track)
 }

@@ -357,6 +357,9 @@ pub(crate) struct Mix {
     /// the project.
     pub held: BTreeMap<Automated, f64>,
     pub held_parameters: BTreeSet<(SlotId, u32)>,
+    /// Steps of an arpeggiator that somebody draws just now. They are not in `held`, because
+    /// they never become automation.
+    pub drawn: Option<moss_project_model::DrawnSteps>,
     /// Those that are not Read.
     pub modes: BTreeMap<TrackId, AutomationMode>,
     /// The engine does not know the newest state yet.

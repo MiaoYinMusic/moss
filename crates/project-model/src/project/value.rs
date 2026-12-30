@@ -136,6 +136,13 @@ impl Field {
     pub const TRANSPOSE: Self = Self(84);
     pub const FINE_TUNE: Self = Self(85);
     pub const ZONE: Self = Self(90);
+    /// Whether the loop of a zone runs back and forth.
+    pub const LOOP_BOUNCE: Self = Self(87);
+    /// Whether it goes on after the key is up. Not set: as up to 0.2.14, see [`crate::Sound`].
+    pub const LOOP_RELEASE: Self = Self(88);
+    /// Instead of [`Self::ZONE`], of a recording that takes turns with a zone. Versions up to
+    /// 0.2.14 do not know it, and play only that zone.
+    pub const TURN: Self = Self(89);
     /// Of a note in a recording, see [`PitchNote`](crate::PitchNote).
     pub const SHIFT: Self = Self(91);
     pub const DRIFT_IN: Self = Self(92);
@@ -172,6 +179,8 @@ impl Field {
     pub const GROUP_AUTOMATION_MODE: Self = Self(116);
     /// What people call the four macros of a Wave Synth.
     pub const MACRO_NAMES: [Self; 4] = [Self(117), Self(118), Self(119), Self(120)];
+    /// The zone with which a [`Self::TURN`] takes turns.
+    pub const TURN_OF: Self = Self(122);
     const PARAMETERS: u16 = 1000;
 
     /// A knob of a built-in effect. Each is a value of its own, so that two people

@@ -1,38 +1,47 @@
 //! In-process instruments. The callback only touches preallocated voices, immutable
 //! sample memory and atomic knob mailboxes.
-mod drums;
+mod clock;
+pub mod drums;
 mod parameters;
-mod sample;
+pub mod sampler;
 mod synth;
 mod travel;
 pub mod wave;
+pub use drums::PADS;
 use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
-use moss_project_model::Zone;
+use moss_project_model::Sound;
 use moss_sound_kit::{
     Adsr, Frame, Kind, Manual, Mode, Parameter, Patch, clean, octaves, sample_rate_or_default, sine,
 };
-pub use parameters::{Instrument, PADS, offer_wave_synth};
-use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering::Release},
-    },
-    time::Instant,
-};
+use parameters::SYNTH;
+pub use parameters::{Instrument, offer_wave_synth};
+pub use sampler::preview;
+use std::{sync::Arc, time::Instant};
 use travel::Travel;
 
-pub type Sample = (Zone, Arc<[f32]>);
+/// A zone with its file.
+pub type Sample = (Sound, Arc<[f32]>);
 
 #[derive(Clone)]
 pub struct Controls {
     /// All knobs, and behind them the pairs of the Wave Synth.
     knobs: Arc<[Manual]>,
     wave: Option<Arc<wave::Shared>>,
+    sampler: Option<Arc<sampler::Changes>>,
+    drums: Option<Arc<drums::Shared>>,
 }
 
 impl Controls {
     pub fn set(&self, id: u16, value: f64) {
-        wave::prepare(id, value);
+        if let Some(drums) = &self.drums {
+            if let Some(place) = drums::place(id) {
+                prepare(id, value);
+                self.knobs[place].set(value);
+                drums.has_turned();
+            }
+            return;
+        }
+        prepare(id, value);
         if let Some(k) = self.knobs.iter().find(|k| k.param.id == id) {
             k.set(value);
             if let Some(wave) = &self.wave {
@@ -41,11 +50,41 @@ impl Controls {
         }
     }
 
+    /// Gives a Sampler other zones. Notes go on, if theirs is still there.
+    pub fn set_samples(&self, samples: Vec<Sample>) {
+        if let Some(sampler) = &self.sampler {
+            sampler.set(samples);
+        }
+    }
+
+    /// Many times in a second, so that the last zones arrive.
+    pub fn tick(&self) {
+        if let Some(sampler) = &self.sampler {
+            sampler.offer();
+        }
+    }
+
     /// What the newest note of a Wave Synth does. A window asks for each of its pictures, and
     /// the first time the answer is still `None`.
     pub fn shown(&self) -> Option<wave::View> {
         self.wave.as_ref()?.shown.read()
     }
+
+    /// The same of a Sampler.
+    pub fn sampler_shown(&self) -> Option<sampler::View> {
+        self.sampler.as_ref()?.shown.read()
+    }
+
+    /// The same for the Drums.
+    pub fn drums_shown(&self) -> Option<drums::View> {
+        self.drums.as_ref()?.shown.read()
+    }
+}
+
+/// Before a knob turns, but not on the audio thread: builds the table that it chooses.
+pub fn prepare(id: u16, value: f64) {
+    wave::prepare(id, value);
+    drums::prepare(id, value);
 }
 
 pub fn create(
@@ -54,40 +93,22 @@ pub fn create(
     values: &[(u16, f64)],
     samples: Vec<Sample>,
 ) -> (Box<dyn AudioProcessor>, Controls) {
-    if kind == Instrument::WaveSynth {
-        return wave::create(rate, values);
+    match kind {
+        Instrument::WaveSynth => return wave::create(rate, values),
+        Instrument::Drums => return drums::create(rate, values),
+        Instrument::Sampler => return sampler::create(rate, values, samples),
+        Instrument::Synth => {}
     }
-    let player = Player::new(kind, rate, values, samples);
+    let player = Player::new(rate, values);
     let controls = player.controls.clone();
     (Box::new(player), controls)
 }
 
-/// A local player has no MIDI route and cannot steal a project voice.
-pub fn preview(
-    sample: Sample,
-    values: &[(u16, f64)],
-) -> (Box<dyn AudioProcessor>, Arc<AtomicBool>) {
-    let mut player = Player::new(
-        Instrument::Sampler,
-        moss_project_model::SAMPLE_RATE,
-        values,
-        vec![sample],
-    );
-    let playing = Arc::new(AtomicBool::new(!player.samples.is_empty()));
-    if let Some((z, _)) = player.samples.first() {
-        player.trigger(z.root, 1., 0, 0);
-        player.preview = Some(playing.clone());
-    }
-    (Box::new(player), playing)
-}
-
 impl Player {
-    fn new(kind: Instrument, rate: f64, values: &[(u16, f64)], mut samples: Vec<Sample>) -> Self {
+    fn new(rate: f64, values: &[(u16, f64)]) -> Self {
         let rate = sample_rate_or_default(rate);
-        let mut v = [0.; 80];
-        let knobs = kind
-            .parameters()
-            .iter()
+        let mut v = [0.; KNOBS];
+        let knobs = (SYNTH.iter())
             .enumerate()
             .map(|(i, p)| {
                 let manual = Manual::new(p, values);
@@ -95,25 +116,21 @@ impl Player {
                 manual
             })
             .collect();
-        samples.retain(|(z, data)| z.valid() && z.end <= data.len() as u64 / 2);
-        let controls = Controls { knobs, wave: None };
+        let controls = Controls {
+            knobs,
+            wave: None,
+            sampler: None,
+            drums: None,
+        };
         Self {
-            preview: None,
-            kind,
             rate,
             controls,
-            revisions: [0; 80],
+            revisions: [0; KNOBS],
             values: v,
             targets: v,
-            ramps: [0; 80],
+            ramps: [0; KNOBS],
             active: 0,
             voices: Vec::with_capacity(64),
-            samples,
-            kernel: if kind == Instrument::Sampler {
-                sample::kernel()
-            } else {
-                Box::default()
-            },
             pedal: false,
             bend: 0.,
             wheel: 0.,
@@ -148,8 +165,6 @@ struct Voice {
     velocity: f64,
     serial: u64,
     age: u64,
-    index: usize,
-    group: u8,
     released: bool,
     sustained: bool,
     fade_in: bool,
@@ -157,9 +172,7 @@ struct Voice {
     rng: u32,
     phase: [f64; 10],
     pitch: f64,
-    position: f64,
     pitched: moss_sound_kit::Voice,
-    drum_state: [f64; 2],
     last: Frame,
 }
 impl Voice {
@@ -182,7 +195,7 @@ impl Voice {
     }
 }
 
-fn patch(p: &[f64; 80]) -> Patch {
+fn patch(p: &[f64; KNOBS]) -> Patch {
     let adsr = |i: usize| Adsr {
         attack_ms: p[i],
         decay_ms: p[i + 1],
@@ -207,40 +220,19 @@ fn patch(p: &[f64; 80]) -> Patch {
     }
 }
 
-fn mix(
-    voices: &mut [Voice],
-    rate: f64,
-    out: &mut Frame,
-    mut render: impl FnMut(&mut Voice) -> Frame,
-) {
-    for v in voices {
-        v.last = render(v);
-        // A sample can begin at full scale. Ease it in only when it
-        // replaces another voice, leaving ordinary slice attacks intact.
-        if v.fade_in {
-            let mix = (v.age as f64 * 1000. / rate).min(1.);
-            v.last = v.last.map(|x| x * mix);
-            v.fade_in = mix < 1.;
-        }
-        v.age += 1;
-        out[0] += v.last[0];
-        out[1] += v.last[1];
-    }
-}
+const KNOBS: usize = SYNTH.len();
 
+/// Plays the Synth. The others have players of their own.
 struct Player {
-    preview: Option<Arc<AtomicBool>>,
-    kind: Instrument,
     rate: f64,
     controls: Controls,
-    revisions: [u64; 80],
-    values: [f64; 80],
-    targets: [f64; 80],
-    ramps: [u32; 80],
-    active: u128,
+    revisions: [u64; KNOBS],
+    values: [f64; KNOBS],
+    targets: [f64; KNOBS],
+    ramps: [u32; KNOBS],
+    /// A bit for each knob that still moves.
+    active: u32,
     voices: Vec<Voice>,
-    samples: Vec<Sample>,
-    kernel: Box<[f64]>,
     pedal: bool,
     bend: f64,
     wheel: f64,
@@ -252,15 +244,6 @@ struct Player {
 
 impl Player {
     fn set(&mut self, i: usize, v: f64) {
-        // One Shot and Slice ignore note offs, but switching back to Classic
-        // must not put a voice into a loop after its key has gone up.
-        if self.kind == Instrument::Sampler && i == 16 && v == 0. && self.values[i] != 0. {
-            for voice in &mut self.voices {
-                if self.keys[voice.key as usize] != voice.serial {
-                    voice.released = true;
-                }
-            }
-        }
         self.targets[i] = v;
         if self.fresh || !matches!(self.controls.knobs[i].param.kind, Kind::Range { .. }) {
             self.values[i] = v;
@@ -290,24 +273,10 @@ impl Player {
             *out += x;
         }
     }
-    fn trigger(&mut self, key: u8, velocity: f64, index: usize, group: u8) {
-        let max = match self.kind {
-            Instrument::Drums => 32,
-            _ => self.values[15].round() as usize,
-        };
+    fn trigger(&mut self, key: u8, velocity: f64) {
+        let max = self.values[15].round() as usize;
         let previous_count = self.voices.len();
-        if group != 0 {
-            for i in (0..self.voices.len()).rev() {
-                if self.voices[i].group == group {
-                    self.retire(i)
-                }
-            }
-        }
-        if max == 1
-            && self.kind == Instrument::Synth
-            && self.voices.len() == 1
-            && !self.voices[0].released
-        {
+        if max == 1 && self.voices.len() == 1 && !self.voices[0].released {
             let voice = &mut self.voices[0];
             voice.key = key;
             voice.velocity = velocity;
@@ -325,21 +294,16 @@ impl Player {
             };
             self.retire(i);
         }
-        let mut v = Voice {
+        self.voices.push(Voice {
             key,
             velocity,
-            index,
-            group,
             fade_in: previous_count != self.voices.len(),
             serial: self.serial,
             pitch: f64::from(key),
             rng: 0xabcd321 ^ (u32::from(key) * 991) ^ (velocity * 127.) as u32,
+            phase: [0., 0.31, 0.25, 0.81, 0.51, 0.21, 0.72, 0.65, 0., 0.],
             ..Default::default()
-        };
-        if self.kind == Instrument::Synth {
-            v.phase = [0., 0.31, 0.25, 0.81, 0.51, 0.21, 0.72, 0.65, 0., 0.];
-        }
-        self.voices.push(v);
+        });
     }
     fn event(&mut self, event: NoteEvent) {
         let key = event.key.min(127);
@@ -357,43 +321,16 @@ impl Player {
             NoteKind::On { velocity } if velocity > 0. => {
                 self.serial = self.serial.wrapping_add(1);
                 self.keys[key as usize] = self.serial;
-                let velocity = f64::from(velocity.min(1.));
-                match self.kind {
-                    Instrument::Synth => self.trigger(key, velocity, 0, 0),
-                    Instrument::Drums => {
-                        if let Some(i) = Instrument::drum_pad(key) {
-                            self.trigger(key, velocity, i, u8::from((4..=6).contains(&i)))
-                        }
-                    }
-                    // It has a player of its own.
-                    Instrument::WaveSynth => {}
-                    Instrument::Sampler => {
-                        let vel = (velocity * 127.).round().max(1.) as u8;
-                        for i in 0..self.samples.len() {
-                            let z = self.samples[i].0;
-                            if (z.keys.0..=z.keys.1).contains(&key)
-                                && (z.velocities.0..=z.velocities.1).contains(&vel)
-                            {
-                                self.trigger(key, velocity, i, z.choke)
-                            }
-                        }
-                    }
-                }
+                self.trigger(key, f64::from(velocity.min(1.)));
             }
             NoteKind::Off | NoteKind::On { .. } => {
                 self.keys[key as usize] = 0;
-                if self.kind == Instrument::Drums
-                    || (self.kind == Instrument::Sampler && self.values[16] != 0.)
-                {
-                    return;
-                }
                 for v in self
                     .voices
                     .iter_mut()
                     .filter(|v| v.key == key && !v.released)
                 {
-                    if self.kind == Instrument::Synth
-                        && self.values[15].round() == 1.
+                    if self.values[15].round() == 1.
                         && let Some((i, _)) = self
                             .keys
                             .iter()
@@ -430,7 +367,7 @@ impl Player {
             NoteKind::Control {
                 controller: 123, ..
             } => {
-                // All Notes Off leaves controllers and one-shots alone.
+                // All Notes Off leaves controllers alone.
                 for key in 0..128 {
                     if self.keys[key as usize] != 0 {
                         self.event(NoteEvent {
@@ -454,24 +391,20 @@ impl Player {
         }
         let p = &self.values;
         let rate = self.rate;
-        match self.kind {
-            Instrument::Synth => {
-                let patch = patch(p);
-                let tuning = synth::tuning(p);
-                mix(&mut self.voices, rate, &mut out, |v| {
-                    let (frame, modulation) = v.synth(p, &tuning, rate, self.bend, self.wheel);
-                    v.filtered(frame, &patch, rate, modulation)
-                });
+        let patch = patch(p);
+        let tuning = synth::tuning(p);
+        for v in &mut self.voices {
+            let (frame, modulation) = v.synth(p, &tuning, rate, self.bend, self.wheel);
+            v.last = v.filtered(frame, &patch, rate, modulation);
+            // Ease it in only when it replaces another voice.
+            if v.fade_in {
+                let mix = (v.age as f64 * 1000. / rate).min(1.);
+                v.last = v.last.map(|x| x * mix);
+                v.fade_in = mix < 1.;
             }
-            Instrument::Sampler => {
-                let patch = patch(p);
-                mix(&mut self.voices, rate, &mut out, |v| {
-                    let frame = v.sample(&self.samples[v.index], &self.kernel, p, rate, self.bend);
-                    v.filtered(frame, &patch, rate, 0.)
-                });
-            }
-            Instrument::Drums => mix(&mut self.voices, rate, &mut out, |v| v.drum(p, rate)),
-            Instrument::WaveSynth => {}
+            v.age += 1;
+            out[0] += v.last[0];
+            out[1] += v.last[1];
         }
         self.voices.retain(|v| !v.done);
         out
@@ -480,29 +413,15 @@ impl Player {
 
 impl AudioProcessor for Player {
     fn silence(&mut self) {
-        if let Some(active) = &self.preview {
-            active.store(false, Release);
-        }
         self.voices.clear();
         self.tail = [0.; 2];
         self.reset();
     }
 
     fn reset(&mut self) {
-        match self.kind {
-            Instrument::Drums => {}
-            Instrument::Sampler if self.values[16] != 0. => {
-                // No envelope release in One Shot or Slice. Fade the cut.
-                while !self.voices.is_empty() {
-                    self.retire(0);
-                }
-            }
-            _ => {
-                for voice in &mut self.voices {
-                    voice.released = true;
-                    voice.sustained = false;
-                }
-            }
+        for voice in &mut self.voices {
+            voice.released = true;
+            voice.sustained = false;
         }
         self.keys.fill(0);
         self.pedal = false;
@@ -533,11 +452,6 @@ impl AudioProcessor for Player {
                 notes = rest;
             }
             [l[i], r[i]] = self.tick().map(|x| clean(x).clamp(-1e6, 1e6) as f32);
-        }
-        if let Some(playing) = &self.preview
-            && self.voices.is_empty()
-        {
-            playing.store(false, Release);
         }
     }
 }

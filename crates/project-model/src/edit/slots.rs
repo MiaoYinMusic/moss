@@ -3,8 +3,8 @@
 use super::keys_between;
 use crate::project::value::Birth;
 use crate::{
-    Automated, ChangeKind, Device, EditError, Editor, Field, FileHash, PersonId, Slot, SlotId,
-    TrackId, TrackKind, Value,
+    Automated, ChangeKind, Device, EditError, Editor, Field, FileHash, MidiEffect, PersonId, Slot,
+    SlotId, TrackId, TrackKind, Value,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -595,14 +595,9 @@ impl Editor {
         if let Some(fx) = old.device.midi_effect() {
             self.check_slot(&old)?;
             for (id, value) in knobs {
-                let per_key = fx == crate::MidiEffect::Chord && (3100..3868).contains(id);
-                let range = fx
-                    .knobs()
-                    .iter()
-                    .find(|k| k.id == *id)
-                    .map(|k| k.min as f64..=k.max as f64)
-                    .or_else(|| per_key.then_some(0.0..=127.0))
+                let range = (fx.range(*id))
                     .ok_or(EditError::OutOfRange("choose a knob of this MIDI effect"))?;
+                let range = f64::from(*range.start())..=f64::from(*range.end());
                 if value.is_some_and(|v| !range.contains(&v)) {
                     return Err(EditError::OutOfRange(
                         "choose a value inside the MIDI knob’s range",
@@ -630,6 +625,20 @@ impl Editor {
                 } else if value != old.knobs.get(knob).copied() {
                     editor.put(slot, field, value);
                 }
+            }
+            let (scale, more) = MidiEffect::SCALES;
+            let sets = |id| knobs.iter().any(|(knob, _)| *knob == id);
+            if old.device.midi_effect() == Some(MidiEffect::Transposer)
+                && sets(scale)
+                && !sets(more)
+                && let Some(field) = Field::parameter(more)
+            {
+                // Unsetting a field that was never written would lose to a concurrent preset.
+                let off = match editor.document.entry(slot.0, field) {
+                    Some(_) => Value::Unset,
+                    None => Value::Number(0.),
+                };
+                editor.put_again(slot.0, field, off);
             }
             Ok(())
         })

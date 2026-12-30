@@ -27,10 +27,10 @@
 | `check` | 可选 `from` 和 `to`。交出整首歌之前的检查，见下文 |
 | `groups` | 无。给出每组的名称、颜色、成员和所有联动开关 |
 | `automation` | 不给 `track` 时按曲线分页，每项有通道条 `track`、控件（`control`、`send` 或插槽和旋钮、参数）、点数 `points`、首尾位置 `from` 和 `to`。给了 `track` 就逐点列出，[通往下一点的线弯曲](editing.md#自动化)时带 `bend`，下一点删掉后仍保留。速度另读 `tempo` |
-| `strip` | `track`，如 `"t1"`。通道条列出组、Flex 模式、MIDI 效果、乐器和音频效果、侧链来源、输出对及对应通道条。在本机运行的插件有音符输入时给 `takes_notes`，有音符输出时给 `sends_notes`，见[给第三方效果器的音符](../features/instruments-and-routing.md#给第三方效果器的音符)。Drums 的 `pads` 把鼓名映射到音名 |
-| `knobs`、`parameters`、`presets` | `slot`，如 `"s1"`。`knobs` 和 `presets` 也可在插入前给自带效果器或乐器名，例如 `{"kind":"knobs","slot":"EQ"}`。每行依次是旋钮名、范围或选项、默认值、数值的单位。EQ 各频段的同一个旋钮合成一行，如 `Band 1–8 Gain`。音频效果器的 `presets` 另有 `good_for`，说明每个预置适合什么。Limiter 另有 `ceiling` 说明真峰值余量。Compressor、Gate、Limiter 和 Delay 另有从范围里看不出来的说明，例如 `lookahead`、`mode` 和 `freeze`。Chord 的 `voice_off` 说明 `25 st` 关闭该声部，已插入的 Chord 另列逐键和弦。AU、VST3 和 CLAP 的参数值来自运行中的实例。只有共享的自动化参数名可用时，列出编号和名字。`knobs` 和 `parameters` 也可以给 `track`（这条轨道的全部 MIDI 效果、乐器和音频效果）或 `slots`（编号列表），只列拧过的旋钮，见下文 |
+| `strip` | `track`，如 `"t1"`。通道条列出组、Flex 模式、MIDI 效果、乐器和音频效果、侧链来源、输出对及对应通道条。在本机运行的插件有音符输入时给 `takes_notes`，有音符输出时给 `sends_notes`，见[给第三方效果器的音符](../features/instruments-and-routing.md#给第三方效果器的音符)。Drums 的 `pads` 把鼓名映射到音名，`pad_sounds` 列出每个鼓垫现在用的声音 |
+| `knobs`、`parameters`、`presets` | `slot`，如 `"s1"`。`knobs` 和 `presets` 也可在插入前给自带效果器或乐器名，例如 `{"kind":"knobs","slot":"EQ"}`。每行依次是旋钮名、范围或选项、默认值、数值的单位。按名字读 EQ 时，各频段的同一个旋钮合成一行，如 `Band 1–8 Gain`。旋钮多于一页的设备另有 `groups` 列出各组，Drums 按鼓垫分组。给 `group` 只读一组，例如 `{"kind":"knobs","slot":"s1","group":"Kick"}`，空名 `""` 是不属于任何组的旋钮。`presets` 里的 `good_for` 说明每个预置适合什么，只有 Synth 没有。Compressor、Gate、Limiter 和 Delay 另有从范围里看不出来的说明，例如 `lookahead`、`mode`、`ceiling` 和 `freeze`。Chord 的 `voice_off` 说明 `25 st` 关闭该声部，已插入的 Chord 另列逐键和弦，Arpeggiator 另列画好的 `pattern`，写法与 [`set_midi_pattern`](editing.md#效果器和路由) 相同。AU、VST3 和 CLAP 的参数值来自运行中的实例。只有共享的自动化参数名可用时，列出编号和名字。`knobs` 和 `parameters` 也可以给 `track`（这条轨道的全部 MIDI 效果、乐器和音频效果）或 `slots`（编号列表），只列拧过的旋钮，见下文 |
 | `audio` | [项目里的音频文件](#项目里的音频文件)，每个文件一行，新的在前。只看没用到的文件，给 `{"kind":"audio","unused":true}` |
-| `zones` | Sampler 的 `slot`。列出源录音的编号 `recording`、文件名（无原文件名时用片段名或 `recording`）、根音、键域、力度范围、起止与循环时间、交叉渐变、增益、声像、音分、专用组和倒转 |
+| `zones` | Sampler 的 `slot`。列出源录音的编号 `recording`、文件名（无原文件名时用片段名或 `recording`）、根音、键域、力度范围、起止与循环时间、交叉渐变、增益、声像、音分、专用组和倒转。有循环时另有 `loop_in_release` 和 `back_and_forth`。轮流播放的录音紧跟在它的区域后面，`round_robin_of` 是那个区域 |
 | `pitches` | 开了 Flex Pitch 的录音片段 `region`。分析没完会提示稍等。列出音名、偏差音分、位置、长度、电平和逐音调整，片段移调前的值。给 `take` 只看那个分段，不切换播放。合成省略 `take` 按听到的顺序列，位置和长度截在合成的切口。每行的 `take` 和该分段里的 `number` 可一起用来改音 |
 | `waveform` | 音频片段 `region`，想看细一点就再给 `from` 和 `to`。最多 100 行 `rows`，每行一样长，给出位置和这一段里最低、最高的采样值（-1 到 1，未计增益和淡变）。`stereo` 为 true 时，每行先左声道后右声道，次序见 `columns`；否则两个声道完全相同。循环只列第一遍 |
 | `region`、`details`、`takes`、`flex` | `region`，如 `"r1"`。`details` 也能用和 `region` 一样的 `regions`，每页最多 100 个片段，按 `more` 和 `skip` 续读，省略的字段同样列在 `defaults`。把 `read takes` 里的序号交给 [`audition_take`](mcp.md#本机走带)，让用户试听这个分段 |
@@ -38,6 +38,8 @@
 [堆栈](editing.md#同时改几条通道条)的主轨道和子轨道可用 `read project` 查看。每条轨道有 `stack`，主轨道有 `stack_kind` 和 `subtracks`，文件夹堆栈里的轨道另给 `effective_volume_db`。
 
 轨道带 `freeze` 时，说明它在这台 Mac 上[冻结](editing.md#冻结轨道)了（`frozen`）、正在冻结（`freezing`），或者冻结以后变过、又由插件播放（`changed`）。`read strip` 也给出这一项。
+
+`read zones` 中的 `loop_in_release: null` 表示沿用 Moss 0.2.14 及更早版本的规则，正向循环会缩短一个交叉渐变的时长。向 `set_zone` 传入 `null` 可保留这条规则。`true` 和 `false` 都使用完整的循环长度。
 
 ## 项目里的音频文件
 
@@ -112,7 +114,7 @@
 
 `read knobs` 给 `track` 或 `slots` 时，每个效果一项，有侧链时用 `side_chain` 列出来源。`knobs` 写成 `{"Threshold":"−30 dB"}`。
 
-`knobs` 只列与默认值不同的旋钮。有 `preset` 时，列的是与这个预置不同的旋钮。项目不记载入过哪个预置，只有比默认设置需要改的旋钮更少时才给出 `preset`，选的是要改的旋钮最少的那一个。有自动化曲线的旋钮只在 `automated` 里列名字。
+`knobs` 只列与默认值不同的旋钮。有 `preset` 时，列的是与这个预置不同的旋钮。Arpeggiator 的 `pattern` 也一样，只列不同的行：载入预置后交给 `set_midi_pattern`。项目不记载入过哪个预置，只有比默认设置需要改的旋钮更少时才给出 `preset`，选的是要改的旋钮最少的那一个。有自动化曲线的旋钮只在 `automated` 里列名字。
 
 Wave Synth 另有 `modulations`，每个调制一行，如 `"LFO 1 to Filter Cutoff: 40 %, both directions, via Mod Wheel"`。调制量有曲线时写 `follows a curve`。有人给宏起过名字时，名字在 `macro_names` 里。手绘 LFO 里关着的点不列出。
 

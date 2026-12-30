@@ -2,26 +2,27 @@
 //! twice the rate of the song, in steps of 32 frames that go on through the blocks.
 
 mod effects;
-mod envelope;
-mod filter;
-mod lfo;
+pub(crate) mod envelope;
+pub(crate) mod filter;
+pub(crate) mod lfo;
 mod matrix;
 mod mover;
 mod noise;
 mod osc;
-mod parameters;
+pub(crate) mod parameters;
 mod picture;
 mod shown;
-mod step;
+pub(crate) mod step;
 mod tables;
 mod transform;
-mod voice;
+pub(crate) mod voice;
 
 pub use filter::filter_response;
 pub use lfo::{Points, lfo_value};
 pub(crate) use parameters::{KNOBS, parameter};
 pub use parameters::{Part, SOURCES, TARGETS, pair, pair_parameters, unpair};
 pub use picture::{Wave, cycle, table_picture};
+pub(crate) use shown::Numbers;
 pub use shown::{Passing, Stage, View};
 
 use crate::{Controls, db, plain};
@@ -46,13 +47,13 @@ use std::{
     time::Instant,
 };
 use step::{FRAMES, Ramp, STEP};
+pub(crate) use transform::transform;
 use voice::{Sound, Start, Voice, scatter};
 
 /// The knobs that choose a table.
 pub const TABLES: [u16; 2] = [4101, 4131];
 
-/// Before a knob turns, but not on the audio thread: builds the table that it chooses.
-pub fn prepare(id: u16, value: f64) {
+pub(crate) fn prepare(id: u16, value: f64) {
     if TABLES.contains(&id) {
         tables::build(value as usize);
     }
@@ -81,6 +82,8 @@ pub(crate) fn create(rate: f64, values: &[(u16, f64)]) -> (Box<dyn AudioProcesso
     let controls = Controls {
         knobs: all.map(|knob| Manual::new(knob, values)).collect(),
         wave: Some(shared.clone()),
+        sampler: None,
+        drums: None,
     };
     let knobs = Values(std::array::from_fn(|i| controls.knobs[i].get()));
     let shapes = tables::build(0).expect("the first table is always there");

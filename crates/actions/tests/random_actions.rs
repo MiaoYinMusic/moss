@@ -507,7 +507,7 @@ fn restored(before: &Project, after: &Project, request: &Request) {
         assert_eq!(before.slots(t.id), after.slots(t.id));
         assert_eq!(before.midi_slots(t.id), after.midi_slots(t.id));
         for slot in before.slots(t.id) {
-            assert!(before.zones(slot.id).eq(after.zones(slot.id)));
+            assert!(before.sounds(slot.id).eq(after.sounds(slot.id)));
         }
         assert_eq!(before.sends(t.id), after.sends(t.id));
         assert_eq!(before.automated(t.id), after.automated(t.id));
@@ -643,6 +643,14 @@ fn check_values(bars: &Bars, before: &Value, after: &Value, a: &Value, result: &
                 a["root"].as_u64().unwrap() as u8
             );
         }
+        "add_round_robin" => {
+            let mut zones = tracks(after)
+                .iter()
+                .flat_map(slots)
+                .flat_map(|s| list(&s["zones"]));
+            let turn = zones.find(|z| z["id"] == result["zone"]).unwrap();
+            assert_eq!(turn["round_robin_of"], a["zone"]);
+        }
         "set_pitch" => {
             let c = regions(after).find(|c| c["id"] == a["region"]).unwrap();
             same(&c["pitches"][0], &["gain_db", "shift_cents"]);
@@ -679,6 +687,12 @@ fn check_values(bars: &Bars, before: &Value, after: &Value, a: &Value, result: &
                 let knob = by(&slot["knobs"], "name", &json!(key));
                 assert_eq!(knob["fixed"].as_f64(), value.as_f64(), "{a}");
             }
+        }
+        "set_pad" => {
+            let pad = string(&a["pad"]);
+            let sounds = &by(&after["tracks"], "name", &json!("Beat"))["pad_sounds"];
+            let told = &result["knobs"][format!("{pad} Sound")]["text"];
+            assert_eq!(&sounds[pad.to_lowercase()], told, "{a}");
         }
         _ => {}
     }
@@ -933,7 +947,12 @@ fn order(r: &mut Random) -> Vec<&'static str> {
             "replace_effect",
             "remove_effect",
         ],
-        vec!["set_midi_chord", "midi_curve", "apply_midi_effects"],
+        vec![
+            "set_midi_chord",
+            "set_midi_pattern",
+            "midi_curve",
+            "apply_midi_effects",
+        ],
         vec![
             "instrument_curve",
             "volume",
@@ -1005,6 +1024,8 @@ fn order(r: &mut Random) -> Vec<&'static str> {
             chains.swap_remove(i);
         }
     }
+    // It touches only the Drums. As the last one it leaves the numbers of all others as they were.
+    order.push("set_pad");
     order
 }
 
@@ -1024,7 +1045,9 @@ fn setup(r: &mut Random) -> Value {
         {"do":"add_track","kind":"instrument","name":"Bass","as":"bass"},
         {"do":"add_track","kind":"audio","name":"Mic"},
         {"do":"add_track","kind":"bus","name":"Room"},
+        {"do":"add_track","kind":"instrument","name":"Beat","instrument":"Drums"},
         {"do":"add_effect","track":"keys","effect":"Chord"},
+        {"do":"add_effect","track":"keys","effect":"Arpeggiator"},
         {"do":"add_effect","track":"bass","effect":"Gain"},
         {"do":"add_effect","track":"Room","effect":"EQ"},
         phrase(&json!("keys"),"1",r), phrase(&json!("bass"),"1.1.1.20",r),
@@ -1065,6 +1088,7 @@ fn generate(op: &str, v: &Value, r: &mut Random, p: &Project) -> Value {
     let group = &v["groups"][0]["group"];
     let send = &bass["sends"][0]["id"];
     let chord = &keys["midi_effects"][0]["id"];
+    let arp = &keys["midi_effects"][1]["id"];
     let effect = slots(bass)
         .find(|s| s["name"] == "Compressor")
         .unwrap_or(&Value::Null);
@@ -1109,7 +1133,19 @@ fn generate(op: &str, v: &Value, r: &mut Random, p: &Project) -> Value {
         "remove_effect" => {
             json!({"do":op,"slot":by(&bass["plug_ins"],"name",&json!("Gate"))["id"]})
         }
+        "set_pad" => {
+            let slot = &named(v, "Beat")["plug_ins"][0]["id"];
+            let [pad, from] = [(); 2].map(|()| r.pick(&moss_project_session::PADS).1);
+            let kit = r
+                .pick(&moss_project_session::Instrument::Drums.presets())
+                .to_owned();
+            json!({"do":op,"slot":slot,"pad":pad,"from":from,"kit":kit})
+        }
         "set_midi_chord" => json!({"do":op,"slot":chord,"key":"C3","notes":["C3",62+r.next(6),72]}),
+        "set_midi_pattern" => {
+            let steps = r.pick(&["x.xx", "xC-.LH", "x--x..x.", "C.......C......."]);
+            json!({"do":op,"slot":arp,"steps":steps,"velocity":[100,40+r.next(80)],"hits":[1,1+r.next(4)]})
+        }
         "apply_midi_effects" => json!({"do":op,"regions":{"track":keys["id"]}}),
         "volume" => automate(target, json!(db), json!(-10)),
         "pan" => {
@@ -1436,6 +1472,8 @@ fn random_requests() {
         if matches!(
             action.name,
             "slice_region"
+                | "find_loop"
+                | "map_by_pitch"
                 | "normalize_regions"
                 | "import_audio"
                 | "import_midi"
@@ -1867,6 +1905,7 @@ fn recordings(seed: u64) -> Counts {
     let mut edits = vec![
         json!({"do":"set_zone","zone":zone,"root":40+r.next(36),"gain_db":-4,"pan":-25}),
         json!({"do":"map_zones","slot":sampler,"first":30+r.next(20)}),
+        json!({"do":"add_round_robin","zone":zone,"region":region}),
         json!({"do":"choose_take","region":take,"take":1+r.next(2)}),
         json!({"do":"set_region","regions":region,"gain_db":-3,"fade_in_ms":r.next(60),"fade_out_ms":r.next(70),
             "transpose":r.next(49) as i32-24,"fine_tune":r.next(201) as i32-100}),

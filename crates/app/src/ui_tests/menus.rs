@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 
-use moss_project_model::{FlexMode, OverlappingAudio, OverlappingMidi};
+use moss_project_model::{FlexMode, MidiEffect, OverlappingAudio, OverlappingMidi};
 use moss_project_session::{Effect, Instrument};
 
 use super::*;
@@ -307,6 +307,73 @@ fn the_presets_of_every_effect_fit_into_its_panel(cx: &mut TestAppContext) {
         });
         r.frames();
     }
+}
+
+#[gpui::test]
+fn the_presets_of_every_midi_effect_fit_into_its_panel(cx: &mut TestAppContext) {
+    let mut r = file_drag::project(cx);
+    for effect in MidiEffect::ALL {
+        let track = r.project(|p| p.tracks_in_order()[1].id);
+        let slot = r.document.update(r.cx, |w, cx| {
+            w.with_session(cx, |s| s.insert_midi_effect(track, effect, None).unwrap())
+        });
+        r.shell.update(r.cx, |s, cx| {
+            let document = s.document.clone();
+            document.update(cx, |w, cx| s.effects.open(w.session(), slot, cx));
+        });
+        r.frames();
+        r.click_widget("instrument-presets");
+        r.frames();
+        let name = effect.name();
+        let mut bounds = |of: String| {
+            let bounds = r.cx.debug_bounds(of.clone().leak());
+            bounds.unwrap_or_else(|| panic!("{name} has no {of}"))
+        };
+        let panel = bounds(format!("effect-{}", slot.raw()));
+        let list = bounds("preset-list".into());
+        assert_eq!(panel.intersect(&list), list, "{name}");
+        // The keys reach what does not fit.
+        let last = effect.presets().len() - 1;
+        r.press_all(&["up"]);
+        r.frames();
+        let row = r.cx.debug_bounds(format!("preset-{last}").leak()).unwrap();
+        assert_eq!(list.intersect(&row), row, "{name}");
+        r.press_all(&["enter"]);
+        r.frames();
+        let knobs = r.project(|p| p.slot(slot).unwrap().knobs.clone());
+        let mut preset = effect.preset(last).unwrap();
+        preset.retain(|(id, value)| effect.usual(*id).map(f64::from) != Some(*value));
+        assert_eq!(knobs, preset.into_iter().collect(), "{name}");
+        r.document.update(r.cx, |w, cx| {
+            w.with_session(cx, |s| s.remove_plugin(slot).unwrap());
+        });
+        r.frames();
+    }
+}
+
+#[gpui::test]
+fn the_presets_of_the_sampler_fit_into_its_panel(cx: &mut TestAppContext) {
+    let mut r = file_drag::project(cx);
+    let slot = file_drag::open_panel(&mut r, Instrument::Sampler);
+    r.click_widget("instrument-presets");
+    r.frames();
+    let bounds = |r: &mut Rig, of: String| r.cx.debug_bounds(of.leak()).unwrap();
+    let panel = bounds(&mut r, format!("effect-{}", slot.raw()));
+    let list = bounds(&mut r, "preset-list".into());
+    assert_eq!(panel.intersect(&list), list);
+    // The keys reach what does not fit.
+    let last = Instrument::Sampler.presets().len() - 1;
+    r.press_all(&["up"]);
+    r.frames();
+    let row = bounds(&mut r, format!("preset-{last}"));
+    assert_eq!(list.intersect(&row), row);
+    r.press_all(&["enter"]);
+    r.frames();
+    let knobs = r.project(|p| p.slot(slot).unwrap().knobs.clone());
+    let mut preset = Instrument::Sampler.preset(last).unwrap();
+    let usual = |id| Instrument::Sampler.parameter(id).unwrap().default;
+    preset.retain(|(id, value)| usual(*id) != *value);
+    assert_eq!(knobs, preset.into_iter().collect());
 }
 
 #[gpui::test]

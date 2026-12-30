@@ -204,6 +204,29 @@ fn a_choice_has_one_way_to_place_its_items() {
 }
 
 #[test]
+fn keys_read_and_show_their_names() {
+    let key = range(1, "Lowest Note", Key, 0., 63.5, 127., 55.);
+    for (value, name) in [(0., "C−2"), (54., "F♯2"), (60., "C3"), (127., "G8")] {
+        assert_eq!(key.text(value), name);
+        assert_eq!(key.parse(name), Some(value));
+    }
+    for (text, value) in [
+        ("g2", 55.),
+        ("Bb-1", 22.),
+        ("d#3", 63.),
+        ("B3", 71.),
+        ("61", 61.),
+    ] {
+        assert_eq!(key.parse(text), Some(value), "{text}");
+    }
+    assert_eq!(key.parse_unclamped("C12"), Some(168.));
+    assert_eq!(key.parse("H2"), None);
+    let late = range(2, "Catch", Ticks, 0., 60., 120., 48.);
+    assert_eq!(late.text(48.), "48 ticks");
+    assert_eq!(late.parse("30 ticks"), Some(30.));
+}
+
+#[test]
 fn the_last_matching_value_is_clamped() {
     assert_eq!(LEVEL.initial(&[(1, 75.)]), 25.);
     assert_eq!(LEVEL.initial(&[(2, 50.), (2, 123.), (1, 90.)]), 100.);
@@ -256,4 +279,11 @@ fn constructors_reject_invalid_tables() {
         assert!(std::panic::catch_unwind(|| list(1, "Test", items, 9, default)).is_err());
     }
     assert!(std::panic::catch_unwind(|| list(1, "Test", &["A", "B"], 1, 0.)).is_err());
+}
+
+#[test]
+fn only_what_can_be_heard_stays() {
+    let mut numbers = [0.5, -1e-19, 1e-21, -4e11, 2e12, f32::NEG_INFINITY, f32::NAN];
+    settle(&mut numbers);
+    assert_eq!(numbers, [0.5, -1e-19, 0., -4e11, 0., 0., 0.]);
 }

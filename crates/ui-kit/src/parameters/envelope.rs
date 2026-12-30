@@ -4,6 +4,7 @@ use super::{
     *,
 };
 use gpui::CursorStyle;
+use moss_sound_kit::Stage;
 use widgets::envelope::{Envelope, Handle};
 
 #[derive(Clone, Copy)]
@@ -58,22 +59,38 @@ fn short(p: &Parameter, value: f64) -> String {
     p.text((value * scale).round() / scale)
 }
 
+/// What an envelope is made of.
+#[derive(Clone, Copy)]
+pub struct EnvelopeKnobs {
+    /// Attack, Decay, Sustain and Release.
+    pub ids: [u16; 4],
+    /// Whether there is a Release now.
+    pub release: bool,
+    /// The level at a fraction of a stage, as `envelope_level` of the sound-kit.
+    pub level: fn(Stage, f64, f64) -> f64,
+}
+
 impl Parameters {
     /// Panics for an unknown parameter ID.
     pub fn envelope_card(
         &self,
         frame: Div,
         name: &'static str,
-        ids: [u16; 4],
-        release: bool,
+        knobs: EnvelopeKnobs,
         dim: bool,
         top: f32,
     ) -> Div {
+        let EnvelopeKnobs {
+            ids,
+            release,
+            level,
+        } = knobs;
         let shape = Envelope {
             units: ids.map(|id| self.parameter(id).to_unit(self.value(id))),
             width: 419.,
             height: 76.,
             release,
+            level,
         };
         let mut drawing = shape
             .drawing(dim)

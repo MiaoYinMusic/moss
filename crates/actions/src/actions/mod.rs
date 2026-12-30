@@ -3,6 +3,7 @@
 //! units and limits.
 
 mod automation;
+mod drums;
 pub(crate) mod effects;
 mod eq;
 mod events;
@@ -123,6 +124,7 @@ pub fn all() -> &'static [Action] {
         harmony::ACTIONS,
         effects::ACTIONS,
         eq::ACTIONS,
+        drums::ACTIONS,
         automation::ACTIONS,
         crate::jobs::ACTIONS,
         wave_synth::ACTIONS,
@@ -218,12 +220,22 @@ fn related(action: &str) -> &'static str {
         "add_output_bus" => "multi output pairs instrument separate channels plus",
         "remove_output_bus" => "disconnect pairs minus",
         "add_zone" => "sample sampler import load recording file",
-        "set_zone" => "sample sampler loop tune reverse root trim velocity",
+        "add_round_robin" => {
+            "sample sampler alternate alternating variation repeat machine gun recordings turns"
+        }
+        "find_loop" => "sample sampler sustain hold endless crossfade seamless",
+        "map_by_pitch" => "sample sampler root detect tune multisample spread keyboard",
+        "set_zone" => {
+            "sample sampler loop tune reverse root trim velocity release bounce ping pong"
+        }
         "slice_zone" => "sample slices split transients beats keys",
         "map_zones" => "keyboard keys pads spread samples",
         "remove_zone" => "unload sample sampler",
         "slice_region" => "sampler convert chop hits keys slices recording",
         "set_midi_chord" => "assign key harmony voices",
+        "set_midi_pattern" => {
+            "arpeggiator rhythm step sequencer accents rests ties ratchet gate probability sequence"
+        }
         "apply_midi_effects" => "print bake commit arpeggio region",
         "correct_pitch" => "autotune flex scale minor major tune vocal intonation",
         "set_pitch" => "flex tune drift vibrato formant cents vocal gain",
@@ -233,6 +245,7 @@ fn related(action: &str) -> &'static str {
         "reset_pitch" => "restore original vocal tuning flex",
         "notes_from_audio" => "convert melody vocal midi transcription transcribe recording",
         "move_effect" => "reorder midi inserts",
+        "set_pad" => "drums kit kick snare hat tom clap cymbal swap replace drum",
         "modulate" => {
             "assign matrix routing envelope wobble vibrato tremolo macro wheel aftertouch depth"
         }
