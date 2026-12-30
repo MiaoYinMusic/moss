@@ -433,8 +433,8 @@ fn on_a_curve_and_fixed(table: f64, play: fn(&mut Rig, TrackId) -> Vec<f32>) -> 
     [on_curve, play(&mut rig, track)]
 }
 
-// A table that is not there sounds like the one before it. These two use tables that no other
-// test here has, because they stay once they are built.
+// A table that is not there sounds like the one before it. These use tables that no other test
+// here has, because they stay once they are built.
 
 #[test]
 fn no_table_is_built_while_playing() {
@@ -449,6 +449,38 @@ fn no_table_is_built_while_playing() {
 fn a_bounce_builds_its_tables_first() {
     let [on_curve, fixed] = on_a_curve_and_fixed(31.0, |rig, _| bounce(rig));
     assert_same("the table of the curve", &on_curve, &fixed);
+}
+
+/// So close to the border of two tables, only the rounding decides which of them it is.
+#[test]
+fn a_point_between_two_tables_plays_the_same_one_each_time() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = lead(&mut rig);
+    let of = Automated::Knob(slot, TABLE);
+    // The audio thread gets it in single precision, and there it belongs to the next one.
+    let below = |table: f64| (table + 0.5) / 127.0 - 1e-10;
+    rig.edit(|e| e.add_points(of, &[(0, below(36.0))])).unwrap();
+    let path = rig.folder().join("Song.wav");
+    let mut play = || {
+        let job = rig.bounce(&path, BounceRange::Song, Format::Float32);
+        finish(&mut rig, job.unwrap()).unwrap();
+        samples(&path)
+    };
+    let first = play();
+    for table in [36.0, 37.0] {
+        moss_instruments::wave::prepare(TABLE, table);
+    }
+    assert!(peak(&first) > 0.02 && first == play());
+
+    // Only a newer Moss has one behind the last.
+    let last = last_table(&rig, slot) * 127.0;
+    rig.edit(|e| {
+        e.set_knob_end(|_, _| 1.0);
+        e.add_points(of, &[(0, below(last.round()))]).map(drop)
+    })
+    .unwrap();
+    rig.tick();
+    assert_eq!(rig.slot_state(slot).status, told());
 }
 
 // ---- one step to take back -----------------------------------------------------------
