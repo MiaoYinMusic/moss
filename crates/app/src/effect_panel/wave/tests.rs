@@ -23,6 +23,7 @@ fn data() -> PanelData {
         track: "Lead".into(),
         side_chain: None,
         bypassed: false,
+        preset: None,
         values: BTreeMap::new(),
         automated: BTreeSet::new(),
         wave: WaveView::default(),

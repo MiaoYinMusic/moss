@@ -54,6 +54,8 @@ Choose **Presets** in the panel header of an EQ to set all of its knobs for a pu
 
 On a bus fed only by sends, Reverb and Delay start at Dry 0%, Wet 100% because the original sound already comes through the tracks. Elsewhere they start at Dry 100%, Wet 25%.
 
+The **Presets** button in the panel header of an instrument or effect of Moss names the preset that is there, also after Undo or when somebody else has loaded another one. It adds “(Edited)” if some knobs are elsewhere, and says Presets if no preset is close.
+
 **Update together if a third-party effect follows an instrument or effect of Moss.** Drums, Sampler and the built-in effects sound different from those of Moss 0.2.13 and older, EQ and Gain only if they do something that it cannot do. The files that Moss renders for others then do not fit both versions. Whoever still has the older one hears the track without the third-party effect. The other way round, Moss plays the file of the older version and shows Older sound, until the owner has updated and rendered again.
 
 ### Compressor, Limiter, Gate and Gain

@@ -95,6 +95,7 @@ fn panels(page: Page, slots: u128, pairs: usize, cx: &mut Context<Panels>) -> Pa
             track: "Lead".into(),
             side_chain: None,
             bypassed: false,
+            preset: None,
             values: [(4130, 1.), (4160, 1.), (4200, 1.)].into(),
             automated: BTreeSet::new(),
             wave: WaveView {

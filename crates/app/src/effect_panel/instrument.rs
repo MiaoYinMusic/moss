@@ -17,7 +17,6 @@ pub(super) struct Selection {
     zone: Option<ZoneId>,
     learn: Option<ZoneId>,
     pub(super) playing: Option<u8>,
-    preset: Option<usize>,
     menu: bool,
     menu_keys: widgets::MenuKeys,
     trim: Option<Trim>,
@@ -94,7 +93,6 @@ impl Panel {
     fn choose_preset(&mut self, index: usize, cx: &mut Context<Self>) {
         self.selection.menu = false;
         self.selection.menu_keys.reset();
-        self.selection.preset = Some(index);
         cx.emit(PanelEvent::Preset(self.data.slot, index));
         cx.notify();
     }
@@ -105,19 +103,35 @@ impl Panel {
             return None;
         }
 
-        let chosen = self.selection.preset.and_then(|i| presets.get(i));
-        let name = chosen.map_or(t!("Presets"), |preset| preset_name(preset.name));
+        let chosen = self.data.preset.and_then(|(index, edited)| {
+            presets
+                .get(index)
+                .map(|preset| (preset_name(preset.name), edited))
+        });
+        let (name, edited) = chosen.unwrap_or((t!("Presets"), false));
+        let edited = edited.then(|| t!("(Edited)"));
+        let label = edited.map_or_else(|| name.to_owned(), |edited| format!("{name} {edited}"));
+        let text = centered()
+            .min_w_0()
+            .gap(px(5.))
+            .child(div().min_w_0().truncate().child(name))
+            .children(edited.map(|text| div().flex_none().child(text)))
+            .child(div().flex_none().child("▾"));
         Some(
             widgets::findable(
-                button(format!("{name}   ▾"), self.selection.menu).relative(),
+                button("", self.selection.menu).relative().child(text),
                 "instrument-presets",
-                name,
+                label.clone(),
             )
             .w(px(181.))
             .h(px(24.))
+            .px(px(8.))
+            .flex_none()
             .debug_selector(|| "instrument-presets".into())
             .id("instrument-presets")
             .accessibility_id("instrument-presets")
+            .role(gpui::Role::Button)
+            .aria_label(label)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|p, _, _, cx| {

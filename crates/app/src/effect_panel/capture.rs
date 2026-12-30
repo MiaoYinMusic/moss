@@ -72,6 +72,7 @@ pub(super) fn example(effect: Effect, cx: &mut Context<Panels>) -> Panels {
             track: "Glass Piano".into(),
             side_chain: None,
             bypassed: false,
+            preset: None,
             values,
             automated,
             wave: WaveView::default(),
