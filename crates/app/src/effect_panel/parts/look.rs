@@ -2,17 +2,18 @@
 
 use super::tags::Name;
 use super::{Frame, card, heading, placed};
-use crate::effect_panel::{Pos, drawing::orbit, pull::Pull};
+use crate::effect_panel::{Panel, Pos, drawing::orbit, instrument::named, pull::Pull};
 use crate::widgets::editor_paint::path;
 use crate::widgets::icons::{Icon, icon};
-use crate::widgets::parameters::{Handle, Parameters, around, centered, circle, name_of};
+use crate::widgets::parameters::{Handle, List, Parameters, around, centered, circle, name_of};
 use crate::widgets::words::Text;
 use gpui::{
-    AnyElement, Background, BoxShadow, CursorStyle, Div, FontWeight, Hsla, SharedString, Stateful,
-    Window, canvas, div, fill, hsla, linear_color_stop, linear_gradient, point, prelude::*, px,
-    rgb, rgba, size,
+    AnyElement, Background, BoxShadow, Context, CursorStyle, Div, FontWeight, Hsla, SharedString,
+    Stateful, Window, canvas, div, fill, hsla, linear_color_stop, linear_gradient, point,
+    prelude::*, px, rgb, rgba, size,
 };
 use moss_effects::{Kind, Parameter};
+use std::rc::Rc;
 
 const FRAME: u32 = 0x242627; // Around the stage and cards.
 const EDGE: u32 = 0xffffff1c; // The frame and title seam.
@@ -565,6 +566,38 @@ pub(in crate::effect_panel) fn choice(params: &Parameters, id: u16) -> Div {
         .child(value(params, id, true))
         .child(icon(Icon::TriangleDown, 11., field_color(INK, quiet)));
     edited(params, id, face)
+}
+
+/// The same for a choice that is no parameter, such as the scale of a picture. `choose` gets the
+/// number of the item.
+#[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
+pub(in crate::effect_panel) fn own_choice(
+    panel: &Panel,
+    key: &'static str,
+    name: Text,
+    items: Vec<SharedString>,
+    chosen: usize,
+    choose: impl Fn(&mut Panel, usize, &mut Context<Panel>) + 'static,
+    cx: &Context<Panel>,
+) -> Div {
+    let now = items[chosen].clone();
+    let face = field(FIELD, 10., false)
+        .shadow(vec![shade(1., 0., UPPER_LIGHT).inset()])
+        .hover(|s| s.bg(rgb(HOVER)))
+        .child(div().font_weight(FontWeight::SEMIBOLD).child(now.clone()))
+        .child(icon(Icon::TriangleDown, 11., rgb(INK).into()));
+    let face = named(face, key.into(), name.look_up()).aria_value(now);
+    let view = cx.weak_entity();
+    let list = List {
+        items,
+        chosen: Some(chosen),
+        choose: Rc::new(move |item, cx| {
+            view.update(cx, |panel, cx| choose(panel, item, cx)).ok();
+        }),
+    };
+    let params = panel.parameters.read(cx);
+    let face = params.stop_list(face, key, cx, move |_| list.clone());
+    div().w_full().h(px(24.)).child(face)
 }
 
 pub(in crate::effect_panel) fn is_quiet(params: &Parameters, id: u16) -> bool {

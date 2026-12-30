@@ -2,7 +2,7 @@
 //! sounds and a search that takes its time.
 
 use super::*;
-use crate::effect_panel::tests::center;
+use crate::effect_panel::tests::{center, name_in_focus};
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use live::Picture;
 
@@ -44,7 +44,16 @@ static VOICES: Family = Family {
     stage: |panel, layout, cx| {
         let done = panel.own::<Voices>(cx).done;
         let said = done.map(|done| div().debug_selector(move || format!("done-{done}")));
-        let stage = div().children(said);
+        let lane = panel.own::<Voices>(cx).lane;
+        let lanes = ["Notes", "Lengths", "Strengths", "Chances"]
+            .map(Into::into)
+            .to_vec();
+        let choose = |panel: &mut Panel, lane: usize, cx: &mut Context<Panel>| {
+            panel.tell(cx, |own: &mut Voices| own.lane = lane as u8);
+        };
+        let lanes = look::own_choice(panel, "lane", n!("Page"), lanes, lane.into(), choose, cx);
+        let lanes = area(600., 60., 100., 24.).child(lanes);
+        let stage = div().children(said).child(lanes);
         match panel.open.page {
             0 => stage,
             _ => stage.child((example::notes::NOTES.stage)(panel, layout, cx)),
@@ -216,4 +225,64 @@ fn a_work_that_takes_its_time_shows_how_far_it_is_and_ends_in_one_step(cx: &mut 
             .value(SCALE, cx)
     });
     assert_eq!(value, 80.);
+}
+
+#[gpui::test]
+fn a_list_that_is_no_parameter_is_chosen_with_the_hand_and_with_the_keys(cx: &mut TestAppContext) {
+    let (panels, cx) = open(cx);
+    let mut events = cx.events(&panels);
+    let lane = |cx: &VisualTestContext| {
+        cx.read(|cx| {
+            panels
+                .read(cx)
+                .get(7)
+                .unwrap()
+                .panel
+                .read(cx)
+                .own::<Voices>(cx)
+                .lane
+        })
+    };
+    let at = center(cx, "lane");
+    cx.simulate_click(at, Modifiers::none());
+    paint(cx);
+    let [field, list] = ["lane", "options"].map(|id| cx.debug_bounds(id).unwrap());
+    assert_eq!(
+        (list.left(), list.top()),
+        (field.left(), field.bottom() + px(4.))
+    );
+    let at = center(cx, "option-2");
+    cx.simulate_click(at, Modifiers::none());
+    paint(cx);
+    assert_eq!(lane(cx), 2);
+    assert!(cx.debug_bounds("options").is_none());
+
+    while name_in_focus(cx) != "Page" {
+        let params = cx.read(|cx| {
+            panels
+                .read(cx)
+                .get(7)
+                .unwrap()
+                .panel
+                .read(cx)
+                .parameters
+                .clone()
+        });
+        cx.update(|w, cx| assert!(Parameters::tab(&[&params], false, w, cx)));
+        paint(cx);
+    }
+    cx.simulate_keystrokes("enter");
+    paint(cx);
+    for key in ["up", "enter"] {
+        let event = KeyDownEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        cx.update(|w, cx| panels.update(cx, |p, cx| assert!(p.menu_key(&event, w, cx))));
+    }
+    paint(cx);
+    assert_eq!(lane(cx), 1);
+    assert_eq!(name_in_focus(cx), "Page", "and the arrows go on from here");
+    assert!(events.try_recv().is_err(), "nothing of it is in the song");
 }
