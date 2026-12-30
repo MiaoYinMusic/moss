@@ -2555,19 +2555,34 @@ fn what_was_moved_between_a_step_and_its_undo_still_counts() {
 /// back meanwhile, and there both see it.
 #[test]
 fn what_arrives_on_a_track_that_came_back_does_not_go_with_it() {
-    let cases = |nth: u8| [nth & 1 > 0, nth & 2 > 0, nth & 4 > 0];
-    for [goes_back, is_note, is_first] in (0..8).map(cases) {
+    type Act = fn(&mut Editor, TrackId, crate::SourceId);
+    let acts: [(&str, Act); 5] = [
+        ("a region", |ben, track, _| {
+            ben.add_midi_clip(track, 8 * BAR, BAR, "Ben's").unwrap();
+        }),
+        ("a note", |ben, _, source| {
+            ben.add_notes(source, &[note(BAR, BEAT, 67)]).unwrap();
+        }),
+        ("a name", |ben, track, _| {
+            ben.rename_track(track, "Ben's").unwrap();
+        }),
+        ("the fader", |ben, track, _| {
+            ben.set_volume(track, -6.0).unwrap();
+        }),
+        ("a MIDI effect", |ben, track, _| {
+            let effect = crate::MidiEffect::Transposer;
+            ben.insert_midi_effect(track, effect, None).unwrap();
+        }),
+    ];
+    let cases = |nth: usize| (acts[nth / 4], nth & 1 > 0, nth & 2 > 0);
+    for ((what, act), goes_back, is_first) in (0..acts.len() * 4).map(cases) {
         let (mut band, track, clip) = pair();
         let source = band.editors[0].project().clip(clip).unwrap().source;
         let [anna, ben] = &mut band.editors[..] else {
             panic!("two people");
         };
         let before = anna.history().last().unwrap().id;
-        if is_note {
-            ben.add_notes(source, &[note(BAR, BEAT, 67)]).unwrap();
-        } else {
-            ben.add_midi_clip(track, 8 * BAR, BAR, "Ben's").unwrap();
-        }
+        act(ben, track, source);
         anna.delete_tracks(&[track]).unwrap();
         match goes_back {
             true => anna.go_back_to(before).unwrap(),
@@ -2581,7 +2596,7 @@ fn what_arrives_on_a_track_that_came_back_does_not_go_with_it() {
             true => undo(&mut band.editors[0]),
             false => redo(&mut band.editors[0]),
         };
-        let case = format!("goes back {goes_back}, note {is_note}, first {is_first}");
+        let case = format!("{what}, goes back {goes_back}, first {is_first}");
         let error = error.expect_err(&case).to_string();
         assert!(error.contains(": Ben has "), "{case}: {error}");
         assert_eq!(*band.editors[0].project(), song, "{case}");
