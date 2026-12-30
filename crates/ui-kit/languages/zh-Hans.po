@@ -474,6 +474,9 @@ msgstr "自动输入监听已打开"
 msgid "Auto Release"
 msgstr "自动释音"
 
+msgid "Automated"
+msgstr "已设自动化"
+
 msgid "Automatic"
 msgstr "自动"
 
@@ -9631,6 +9634,9 @@ msgstr "{who} 接手了“{track}”上的{items}。"
 
 msgid "{who} is recording on “{track}”. Wait until the recording is finished."
 msgstr "{who} 正在“{track}”上录音。请等录音结束。"
+
+msgid "{who} is turning this control"
+msgstr "{who} 正在调节这个控件"
 
 msgid "{who} moved {track} into {stack}"
 msgstr "{who} 后来将 {track:thing} 移到了 {stack:thing} 中"

@@ -1,0 +1,102 @@
+//! Parameter details supplied by the window.
+use super::*;
+use gpui::SharedString;
+
+type Read = dyn Fn(&str) -> Option<f64>;
+
+#[derive(Clone, Default)]
+pub struct Note {
+    /// Why it has no effect now, in the language of the window.
+    pub quiet: Option<&'static str>,
+    /// Somebody else has it in the hand: their name.
+    pub hand: Option<SharedString>,
+    /// Instead of the value of the table, such as "1/8 D  375 ms" or "Off".
+    pub says: Option<String>,
+    /// Reads a typed value before the table does.
+    pub typed: Option<Rc<Read>>,
+    /// Up makes it smaller, and the ring runs the other way round.
+    pub turned: bool,
+}
+
+impl Note {
+    fn same_picture(&self, other: &Self) -> bool {
+        self.quiet == other.quiet
+            && self.hand == other.hand
+            && self.says == other.says
+            && self.turned == other.turned
+    }
+}
+
+impl Parameters {
+    /// Returns true when a note changes what the window shows or reads.
+    pub fn set_notes(&mut self, notes: BTreeMap<u16, Note>) -> bool {
+        let empty = Note::default();
+        let changed = self.notes.keys().chain(notes.keys()).any(|id| {
+            !self
+                .notes
+                .get(id)
+                .unwrap_or(&empty)
+                .same_picture(notes.get(id).unwrap_or(&empty))
+        });
+        self.notes = notes;
+        changed
+    }
+
+    pub fn note(&self, id: u16) -> Option<&Note> {
+        self.notes.get(&id)
+    }
+
+    /// The value as shown in the panel and spoken by a reader.
+    pub fn says(&self, id: u16) -> String {
+        let p = self.parameter(id);
+        self.note(id)
+            .and_then(|note| note.says.clone())
+            .unwrap_or_else(|| value_of(p, self.value(id)))
+    }
+
+    pub(super) fn read_value(&self, id: u16, text: &str) -> Option<f64> {
+        let p = self.parameter(id);
+        let value = self
+            .note(id)
+            .and_then(|note| note.typed.as_ref())
+            .and_then(|parse| parse(text))
+            .or_else(|| super::text::typed(p, text))?;
+        Some(self.rounded(id, p.clamp(value)))
+    }
+
+    pub(super) fn direction(&self, id: u16) -> i8 {
+        if self.note(id).is_some_and(|note| note.turned) {
+            -1
+        } else {
+            1
+        }
+    }
+
+    /// Where the ring stands, from 0 at its left end to 1 at its right end.
+    pub fn unit(&self, id: u16) -> f32 {
+        let p = self.parameter(id);
+        let end = p
+            .items()
+            .map_or(1., |items| p.to_unit((items.len() - 1) as f64));
+        let unit = (p.to_unit(self.value(id)) / end).min(1.) as f32;
+        if self.direction(id) < 0 {
+            1. - unit
+        } else {
+            unit
+        }
+    }
+
+    pub(super) fn description(&self, id: u16) -> Option<String> {
+        let mut words = Vec::new();
+        if let Some(quiet) = self.note(id).and_then(|note| note.quiet) {
+            words.push(quiet.to_owned());
+        }
+        if self.automated.contains(&id) {
+            words.push(crate::t!("Automated").into());
+        }
+        if let Some(who) = self.note(id).and_then(|note| note.hand.as_ref()) {
+            words.push(crate::t!("{who} is turning this control", who));
+        }
+        (!words.is_empty()).then(|| words.join(crate::t!(", " as list)))
+    }
+}

@@ -466,3 +466,5 @@ fn hiding_a_field_does_not_focus_the_previous_control(cx: &mut TestAppContext) {
     assert_eq!(edit, Some(turn(2009, 555., true)));
     cx.update(|w, _| assert!(!previous.is_focused(w)));
 }
+
+mod keyboard;
