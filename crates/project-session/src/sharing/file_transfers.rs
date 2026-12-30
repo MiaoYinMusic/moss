@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Arc, Weak, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -122,6 +122,9 @@ pub(super) struct Files {
     /// What the song does not need: first what an edit waits for, then what somebody
     /// wants to look at or hear.
     requested: [Option<FileHash>; 2],
+    /// What copies of the song wait for, also if the song itself does not need it any more. It is
+    /// theirs, so nobody fetches it for one that is gone.
+    for_copies: Vec<Weak<BTreeSet<FileHash>>>,
     /// What the client has been told to fetch and the store does not have yet.
     asked: HashMap<FileHash, Asked>,
     receiving: Option<Transfer>,
@@ -173,6 +176,11 @@ impl Files {
         matches!(self.asked.get(&file), Some(Asked::Absent))
     }
 
+    /// How much of the file that is just coming is here.
+    pub fn received(&self) -> Option<f32> {
+        self.receiving.as_ref().map(|transfer| transfer.fraction)
+    }
+
     /// Whether [`Self::all_elsewhere`] says what is needed now that this one is open.
     pub fn knows_elsewhere(&self, open: ChangeId) -> bool {
         let is_new = self.changed.is_none() && !self.is_looking_elsewhere;
@@ -197,6 +205,19 @@ impl Files {
     /// Those of them that have not arrived yet.
     pub fn still_wanted(&self) -> BTreeSet<FileHash> {
         self.wanted_too.clone()
+    }
+
+    /// They come whatever becomes of the song, as long as the copy keeps this list.
+    pub fn fetch_for_copy(&mut self, files: &Arc<BTreeSet<FileHash>>) {
+        self.for_copies.retain(|it| it.strong_count() > 0);
+        self.for_copies.push(Arc::downgrade(files));
+    }
+
+    /// Whether they are on this list still.
+    pub fn fetches_for_copy(&self, files: &Arc<BTreeSet<FileHash>>) -> bool {
+        self.for_copies
+            .iter()
+            .any(|it| it.as_ptr() == Arc::as_ptr(files))
     }
 
     /// The client resumes its active transfers, but a restored server can
@@ -466,11 +487,13 @@ impl Files {
     }
 
     fn next_download(&self, missing: &[FileHash]) -> Option<FileHash> {
+        let for_copies = self.for_copies.iter().filter_map(Weak::upgrade);
         missing
             .iter()
             .chain(&self.wanted)
             .copied()
             .chain(self.requested.into_iter().flatten())
+            .chain(for_copies.flat_map(|files| BTreeSet::clone(&files)))
             .chain(self.elsewhere.iter().chain(&self.wanted_too).copied())
             .find(|file| {
                 !self.here.contains(file)
@@ -1265,11 +1288,15 @@ mod tests {
         let mut files = Files {
             wanted: vec![file(1)],
             requested: [Some(file(2)), Some(file(3))],
-            elsewhere: vec![file(4), file(5)],
-            wanted_too: BTreeSet::from([file(6)]),
+            elsewhere: vec![file(5), file(6)],
+            wanted_too: BTreeSet::from([file(7)]),
             ..Files::default()
         };
-        for number in 0..=6 {
+        let copy = Arc::new(BTreeSet::from([file(4)]));
+        files.fetch_for_copy(&copy);
+        // Of one that nobody wants any more, such as after Cancel.
+        files.fetch_for_copy(&Arc::new(BTreeSet::from([file(9)])));
+        for number in 0..=7 {
             assert_eq!(files.next_download(&[file(0)]), Some(file(number)));
             files.here.insert(file(number));
         }
@@ -1493,6 +1520,15 @@ mod tests {
             assert!(!files.history.contains_key(&file));
             assert_eq!(files.take_errors(), Some(vec![]));
             assert_eq!(files.jobs()[0].kind, JobKind::Sending);
+            assert_eq!(files.received(), None);
+            let progress = Event::FileProgress {
+                hash: [4; 32],
+                done: 25,
+                total: 100,
+                uploading: false,
+            };
+            files.handle(&mut rig.core, progress);
+            assert_eq!(files.received(), Some(0.25));
         }
     }
 

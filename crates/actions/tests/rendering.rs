@@ -19,6 +19,9 @@ impl Song {
         song
     }
     fn edit(&mut self, actions: Value) -> Result<Value, Problem> {
+        self.edit_pointing_at(&Pointing::default(), actions)
+    }
+    fn edit_pointing_at(&mut self, at: &Pointing, actions: Value) -> Result<Value, Problem> {
         let actions = if actions.is_array() {
             actions
         } else {
@@ -26,10 +29,7 @@ impl Song {
         };
         let request: Request =
             serde_json::from_value(json!({"label":"Print","actions":actions})).unwrap();
-        let Outcome::Done(answer) = self
-            .0
-            .perform(&mut self.1, &Pointing::default(), &request)?
-        else {
+        let Outcome::Done(answer) = self.0.perform(&mut self.1, at, &request)? else {
             panic!("unexpected wait")
         };
         Ok(answer)
@@ -295,6 +295,68 @@ fn range_matches_the_same_frames_of_the_song() {
             .fold(0f32, f32::max);
         assert!(diff < 1e-5, "difference {diff}");
     }
+}
+
+#[test]
+fn an_export_can_name_its_range() {
+    let mut song = Song::new();
+    song.edit(json!([
+        {"do":"add_region","track":"Pad","at":"7","length":"1 bar","notes":[["7","1 bar","E3",90]]},
+        {"do":"add_region","track":"Pad","at":"9","length":"1 bar","notes":[["9","1 bar","G3",90]]}
+    ]))
+    .unwrap();
+    let clips: Vec<_> = song.1.project().clips().cloned().collect();
+    let bar = 4 * BEAT;
+    let at = |start| clips.iter().find(|c| c.start == start * bar).unwrap().id;
+    // The cycle is off, and the later region was selected first.
+    let pointing = Pointing {
+        cycle: Some((bar, 3 * bar)),
+        regions: vec![at(8), at(6)],
+        ..Pointing::default()
+    };
+    let what = [
+        json!({}),
+        json!({"tracks":["Pad"]}),
+        json!({"regions":"all"}),
+    ];
+    for (name, positions) in [
+        ("song", json!({})),
+        ("cycle", json!({"from":"2","to":"4"})),
+        ("selected", json!({"from":"7","to":"10"})),
+    ] {
+        for what in &what {
+            let files = [json!({"range":name}), positions.clone()].map(|range| {
+                let mut ask = json!({"do":"export"});
+                for part in [what, &range] {
+                    for (key, value) in part.as_object().unwrap() {
+                        ask[key] = value.clone();
+                    }
+                }
+                let queued = song.edit_pointing_at(&pointing, ask).unwrap();
+                let answer = song.finish(&queued);
+                assert!(answer["error"].is_null(), "{answer}");
+                std::fs::read(answer["result"]["files"][0].as_str().unwrap()).unwrap()
+            });
+            let [named, typed] = files;
+            assert!(typed.len() > 1000, "{name} {what}");
+            assert!(named == typed, "{name} {what}");
+        }
+    }
+
+    let mut refused = |at: &Pointing, ask, why: &str| {
+        let error = song.edit_pointing_at(at, ask).unwrap_err();
+        assert!(error.text.contains(why), "{}", error.text);
+        assert_eq!(song.1.bounce_jobs().count(), 0);
+    };
+    let both = json!({"do":"export","range":"song","to":"3"});
+    refused(&pointing, both, "either range or from and to.");
+    let nothing = Pointing::default();
+    let selected = json!({"do":"export","range":"selected"});
+    refused(&nothing, selected, "No regions are selected");
+    let cycle = json!({"do":"export","range":"cycle"});
+    refused(&nothing, cycle, "no cycle range");
+    let outside = json!({"do":"export","range":"cycle","regions":["r2"]});
+    refused(&pointing, outside, "Choose another range");
 }
 
 #[test]

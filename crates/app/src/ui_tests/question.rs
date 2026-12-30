@@ -91,15 +91,27 @@ fn a_held_note_ends_when_a_question_opens(cx: &mut TestAppContext) {
     assert_eq!(sounding, [[0; 0]; 2]);
 }
 
-/// Quitting asks in the window of a project that could not be closed well.
+/// Quitting asks in the window of a project that could not be closed well. The Bounce window goes
+/// with the project, and the field in it loses the keys then.
 #[gpui::test]
 fn a_question_can_come_after_the_project_is_closed(cx: &mut TestAppContext) {
-    let mut r = Rig::new(cx);
-    r.document.update(r.cx, |w, _| w.close()).unwrap();
-    let answer = ask(&mut r);
-    r.click_widget("answer-0");
-    r.frames();
-    assert_eq!(answer.get(), Some(0));
+    for bounces in [false, true] {
+        let mut r = Rig::new(cx);
+        r.cx.update(|window, _| window.activate_window());
+        if bounces {
+            r.press("cmd-b", false);
+            assert!(r.cx.debug_bounds("bounce").is_some());
+        }
+        let closed = r.document.update(r.cx, |w, cx| {
+            cx.notify();
+            w.close()
+        });
+        closed.unwrap();
+        let answer = ask(&mut r);
+        r.click_widget("answer-0");
+        r.frames();
+        assert_eq!(answer.get(), Some(0));
+    }
 }
 
 /// GPUI hangs a question below the layer that it has drawn last over the window. With a menu, Enter

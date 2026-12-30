@@ -1135,10 +1135,19 @@ fn undo_keeps_a_placement_for_each_live_clip() {
     Session::new(552213).run();
 }
 
-/// A marker and a chord that came back after the song was rearranged.
+/// A marker, a chord and automation points that came back after the song was rearranged. A
+/// seed is this song only as long as `Session` draws the same random numbers.
 #[test]
 fn redo_is_the_opposite_of_undo_after_a_rearrangement() {
-    for seed in [2009532, 2010094, 2021272] {
+    for seed in [610212, 2009532, 2010094, 2021272] {
+        Session::new(seed).run();
+    }
+}
+
+/// Undo, redo and undo of a Go Back while sections came and went.
+#[test]
+fn undo_after_redo_is_the_first_undo_again() {
+    for seed in [700737, 709186, 713209] {
         Session::new(seed).run();
     }
 }
@@ -1152,6 +1161,91 @@ fn everybody_ends_with_the_same_project() {
         let result = std::panic::catch_unwind(|| Session::new(seed).run());
         assert!(result.is_ok(), "seed {seed}");
     }
+}
+
+/// All that has a place in the song, as text. The project also knows what was deleted.
+fn what_stands_where(project: &Project) -> String {
+    let strips = project.strips_in_order();
+    let curves = strips.iter().flat_map(|strip| project.automated(strip.id));
+    format!(
+        "{:?}",
+        (
+            project.song_sections(),
+            project.markers(),
+            project.chords(),
+            project.keys(),
+            project.clips().collect::<Vec<_>>(),
+            curves.map(|of| project.points(of)).collect::<Vec<_>>(),
+        )
+    )
+}
+
+/// One person undoes up to five steps in a row, redoes them and undoes them again, among
+/// sections and Go Back. Each time the song is the one that was there.
+fn walk_through_steps(seed: u64) {
+    let mut s = Session::with_people(seed, SplitMix64(seed), 1);
+    const OFTEN: [usize; 14] = [10, 17, 67, 79, 81, 84, 86, 86, 87, 87, 89, 89, 103, 105];
+    let undone = |e: &Editor| e.history.undo_and_redo()[0].len();
+    for _ in 0..12 + s.below(16) {
+        // The song before each step that the next undo takes back.
+        let mut songs = Vec::new();
+        for _ in 0..1 + s.below(5) {
+            let before = s.editors[0].project().clone();
+            let (steps, len) = (undone(&s.editors[0]), s.editors[0].history_len());
+            if s.below(4) == 0 {
+                let ids: Vec<_> = s.editors[0].history().iter().map(|h| h.id).collect();
+                if let Some(id) = s.pick(&ids) {
+                    s.editors[0].go_back_to(id).unwrap();
+                }
+            } else {
+                let action = match s.below(3) {
+                    0 => s.below(110),
+                    _ => s.pick(&OFTEN).unwrap(),
+                };
+                let _ = s.perform(0, action);
+            }
+            let e = &s.editors[0];
+            match e.history_len() - len {
+                0 => {}
+                1 if undone(e) == steps + 1 => songs.push(before),
+                _ => songs.clear(),
+            }
+        }
+        let e = &mut s.editors[0];
+        songs.push(e.project().clone());
+        let count = songs.len() - 1;
+        for i in (0..count).rev() {
+            e.undo(UndoScope::Everything).unwrap();
+            let [now, was] = [e.project(), &songs[i]].map(what_stands_where);
+            assert_eq!(now, was, "undo of step {i} of {count}");
+            songs[i] = e.project().clone();
+        }
+        for (i, song) in songs.iter().enumerate().skip(1) {
+            e.redo(UndoScope::Everything).unwrap();
+            let [now, was] = [e.project(), song].map(what_stands_where);
+            assert_eq!(now, was, "redo of step {i} of {count}");
+        }
+        for i in (0..count).rev() {
+            e.undo(UndoScope::Everything).unwrap();
+            assert_eq!(*e.project(), songs[i], "second undo of step {i} of {count}");
+        }
+        for _ in 0..s.below(count + 1) {
+            s.editors[0].redo(UndoScope::Everything).unwrap();
+        }
+    }
+}
+
+#[test]
+fn one_person_comes_back_to_each_step() {
+    let seeds = std::env::var("MOSS_SEEDS").ok();
+    let seeds = seeds.and_then(|text| text.parse().ok()).unwrap_or(150);
+    let mut failed = Vec::new();
+    for seed in seed_range(seeds) {
+        if std::panic::catch_unwind(|| walk_through_steps(seed)).is_err() {
+            failed.push(seed);
+        }
+    }
+    assert!(failed.is_empty(), "seeds {failed:?}");
 }
 
 /// The engine computes only dirty tracks again, so all others must look and

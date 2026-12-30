@@ -330,6 +330,35 @@ fn what_changes_nothing_behind_the_notes_needs_no_other_file() {
             false,
             false,
         ),
+        (
+            "a keyboard that sends the same expression again",
+            Controller(11),
+            &[(0, 0.5), (2 * BAR, 0.5), (3 * BAR, 0.5)],
+            false,
+            false,
+        ),
+        (
+            "the same expression again, and then another one",
+            Controller(11),
+            &[(0, 0.5), (2 * BAR, 0.5), (3 * BAR, 0.25)],
+            false,
+            true,
+        ),
+        (
+            "one more step up for the same knob",
+            Controller(96),
+            &[(0, 1.0), (2 * BAR, 1.0)],
+            false,
+            true,
+        ),
+        // What it means depends on the parameter that was chosen before it.
+        (
+            "the same data entry again",
+            Controller(6),
+            &[(0, 0.5), (2 * BAR, 0.5)],
+            false,
+            true,
+        ),
     ] {
         let mut e = editor(0);
         let track = e.synth_track("Piano");

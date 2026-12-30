@@ -569,6 +569,7 @@ mod tests {
             id: None,
             when: String::new(),
             missing: false,
+            can_trash: true,
             shared_with: vec![],
             shared: Some(SharedCopy {
                 server: "a.test:443".into(),

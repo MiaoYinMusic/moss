@@ -18,7 +18,7 @@ use moss_media_files::{Format, WRITES_M4A};
 use moss_project_model::{ClipId, FileHash, MAX_TIME, Project, Ticks, TrackId};
 use serde::{Deserialize, Serialize};
 
-use crate::{BounceRange, Session, SessionError};
+use crate::{BounceRange, NamedRange, NamedRanges, Session, SessionError};
 pub use names::NameTemplate;
 
 /// Why nothing can be bounced in place on this system, if that is so. The new region would be
@@ -116,6 +116,23 @@ impl FileFormat {
         match self.kind {
             FileKind::Wav(_) => "wav",
             FileKind::M4a => "m4a",
+        }
+    }
+
+    /// How large a file of this length gets. Exact for WAV, but for its header. The encoder of an
+    /// M4A file begins with more than its rate and needs less for a thin sound, down to two
+    /// thirds for a single tone. This is measured with a dense one.
+    pub fn expected_bytes(self, seconds: f64) -> f64 {
+        let frames = seconds
+            * match self.rate {
+                FileRate::Hz44100 => 44_100.0,
+                FileRate::Hz48000 => 48_000.0,
+            };
+        match self.kind {
+            FileKind::Wav(Format::Pcm16) => frames * 4.0,
+            FileKind::Wav(Format::Pcm24) => frames * 6.0,
+            FileKind::Wav(Format::Float32) => frames * 8.0,
+            FileKind::M4a => 60_000.0 + 32_500.0 * seconds,
         }
     }
 
@@ -648,9 +665,10 @@ impl Session {
     }
 
     fn bounce_range(&self, range: BounceRange) -> Result<(Ticks, Ticks), SessionError> {
+        let named = NamedRanges::of(self.project(), self.core.transport.cycle, &[]);
         let (start, end) = match range {
-            BounceRange::Song => (0, self.project().end()),
-            BounceRange::Cycle => self.core.transport.cycle.ok_or_else(|| {
+            BounceRange::Song => named.get(NamedRange::Song).unwrap_or_default(),
+            BounceRange::Cycle => named.get(NamedRange::Cycle).ok_or_else(|| {
                 SessionError::say("There is no cycle range. Drag one in the ruler first.")
             })?,
             BounceRange::Ticks(start, end) => (start, end),

@@ -715,9 +715,16 @@ impl Editor {
     /// Whose Moss probably still has to take something back that does not fit together with the
     /// edit of somebody else. Nobody can do it for them.
     pub fn awaited(&self) -> BTreeSet<PersonId> {
+        self.awaited_steps().into_values().collect()
+    }
+
+    /// The steps that [`Self::awaited`] is about, and whose they are.
+    pub fn awaited_steps(&self) -> BTreeMap<ChangeId, PersonId> {
         let going = self.looked.going.iter();
         let going = going.filter(|(place, reason)| self.are_of_two(**place, **reason));
-        going.map(|(place, _)| self.author_of(*place)).collect()
+        going
+            .map(|(place, _)| (self.history.steps[*place].change.id, self.author_of(*place)))
+            .collect()
     }
 
     /// What somebody has done before and after they started Moss again looks crossed when it
@@ -880,11 +887,23 @@ impl Editor {
 
     /// What has come during a recording or another gesture is only looked at when that is
     /// over, and some of it only when the server has got what I did before. If the project is
-    /// closed until then, the log has to say so, or what I do now would hide it.
-    pub(crate) fn keep_news(&mut self) {
-        if self.looked.waits || self.looked.has_news && self.has_more() {
-            self.write_told();
+    /// closed until then, the log has to say so, or what I do now would hide it. So this goes
+    /// there with it.
+    pub(crate) fn news_to_keep(&self) -> Option<(ChangeId, ChangeId)> {
+        match self.looked.waits || self.looked.has_news && self.has_more() {
+            true => self.told_so_far(),
+            false => None,
         }
+    }
+
+    /// The open alternative, and the last change there that has been looked at.
+    fn told_so_far(&self) -> Option<(ChangeId, ChangeId)> {
+        let last = self.looked.told.checked_sub(1);
+        let last = last.and_then(|place| self.history.steps.get(place));
+        let last = last.map(|step| step.change.id);
+        let told = (self.looked.told, self.looked.told_elsewhere);
+        let last = self.alternatives.last_before(told).or(last)?;
+        Some((self.alternatives.open, last))
     }
 
     /// Whether something has come that has not been looked at.
@@ -896,13 +915,7 @@ impl Editor {
     }
 
     pub(crate) fn write_told(&mut self) {
-        let last = self.looked.told.checked_sub(1);
-        let last = last.and_then(|place| self.history.steps.get(place));
-        let last = last.map(|step| step.change.id);
-        let told = (self.looked.told, self.looked.told_elsewhere);
-        let last = self.alternatives.last_before(told).or(last);
-        let open = self.alternatives.open;
-        if let (Some(last), Some(folder)) = (last, self.folder_mut()) {
+        if let (Some((open, last)), Some(folder)) = (self.told_so_far(), self.folder_mut()) {
             // If the disk refuses it, something is told twice. That is better than not now.
             folder.told(open, last).ok();
         }
@@ -2120,7 +2133,7 @@ impl Editor {
     }
 
     /// Also if an agent did it.
-    fn is_by_me(&self, step: &Step) -> bool {
+    pub(crate) fn is_by_me(&self, step: &Step) -> bool {
         step.change.author.person == self.me && !step.has_arrived
     }
 

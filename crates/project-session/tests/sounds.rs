@@ -13,12 +13,13 @@ use std::time::{Duration, Instant};
 use moss_audio_engine::{AudioProcessor, MAX_EVENTS, NoteEvent, NoteKind, Transport};
 use moss_media_files::{Sound, write_wav};
 use moss_project_model::{
-    Bpm, ClipId, FileHash, NewNote, Plugin, SlotId, SourceId, TICKS_PER_QUARTER, TrackId,
+    Bpm, ClipId, FileHash, Loop, NewNote, Plugin, SlotId, SourceId, TICKS_PER_QUARTER, TrackId,
     TrackKind, UndoScope,
 };
 use moss_project_session::{
-    AudioConfig, BounceRange, FileState, Format, JobKind, KeyPress, LoadedPlugin, PluginHost,
-    RegionSound, Reply, SAMPLE_RATE, Session, SlotStatus,
+    AudioConfig, BounceRange, ExportOptions, FileFormat, FileKind, FileRate, FileState, Format,
+    JobKind, KeyPress, LoadedPlugin, NamedRange, NamedRanges, PluginHost, RegionSound,
+    RenderOptions, Reply, SAMPLE_RATE, Session, SlotStatus,
 };
 use support::{FakePlugins, Rig, difference, effect, instrument, peak};
 
@@ -1383,6 +1384,50 @@ fn the_bounce_is_the_same_after_opening_again() {
     assert_eq!(difference(&first, &second), 0.0);
 }
 
+/// For the window and for agents, so that both mean the same by “the selected regions”.
+#[test]
+fn named_ranges_say_where_they_are() {
+    use NamedRange::{Cycle, Regions, Song};
+    let mut rig = Rig::new("Anna");
+    let named = |rig: &Rig, regions: &[ClipId]| {
+        let ranges = NamedRanges::of(rig.project(), rig.transport().cycle, regions);
+        [Song, Cycle, Regions].map(|name| ranges.get(name))
+    };
+    assert_eq!(named(&rig, &[]), [None; 3], "an empty song");
+
+    let (track, _) = rig.add_instrument("Keys");
+    let (other, _) = rig.add_instrument("Pad");
+    let (first, _) = add_region(&mut rig, track, BAR, 60);
+    let (second, _) = add_region(&mut rig, track, 3 * BAR, 60);
+    let (endless, _) = add_region(&mut rig, other, 2 * BAR, 60);
+    rig.edit(|e| {
+        e.loop_clips(&[second], Loop::Until(6 * BAR))?;
+        e.loop_clips(&[endless], Loop::UntilNext)
+    })
+    .unwrap();
+    let song = Some((0, 6 * BAR));
+    assert_eq!(named(&rig, &[]), [song, None, None], "nothing is selected");
+    assert_eq!(named(&rig, &[first])[2], Some((BAR, 2 * BAR)));
+    let whole = Some((BAR, 6 * BAR));
+    assert_eq!(named(&rig, &[second, first])[2], whole, "with its loop");
+    assert_eq!(named(&rig, &[endless])[2], Some((2 * BAR, 6 * BAR)));
+
+    // Off, and behind the song.
+    rig.set_cycle(Some((8 * BAR, 9 * BAR)), false);
+    assert_eq!(named(&rig, &[])[1], Some((8 * BAR, 9 * BAR)));
+
+    // It is still a part of the song.
+    let muted = add_region(&mut rig, other, 7 * BAR, 60).0;
+    rig.edit(|e| e.mute_clips(&[muted], true)).unwrap();
+    let ranges = named(&rig, &[first, muted]);
+    assert_eq!(ranges[0], Some((0, 8 * BAR)));
+    assert_eq!(ranges[2], Some((BAR, 8 * BAR)));
+
+    rig.edit(|e| e.delete_clips(&[first])).unwrap();
+    assert_eq!(named(&rig, &[first, muted])[2], Some((7 * BAR, 8 * BAR)));
+    assert_eq!(named(&rig, &[first])[2], None, "it is gone");
+}
+
 #[test]
 fn a_bounce_can_be_shorter_and_can_be_stopped() {
     let mut rig = Rig::new("Anna");
@@ -1421,6 +1466,39 @@ fn a_bounce_can_be_shorter_and_can_be_stopped() {
         rig.bounce(&nowhere, BounceRange::Song, Format::Pcm24)
             .is_err()
     );
+}
+
+/// The window says it before, so a wrong number would show only beside the file.
+#[test]
+fn the_size_of_a_file_is_known_before() {
+    let mut rig = Rig::new("Anna");
+    rig.edit(|e| {
+        let track = e.add_track(TrackKind::Instrument, "Keys", None)?;
+        e.add_midi_clip(track, 0, 5 * BAR, "")
+    })
+    .unwrap();
+    let path = rig.folder().join("Song.wav");
+    let (start, end) = (BAR, 4 * BAR + 7_331);
+    let tempo = rig.project().tempo();
+    let seconds = tempo.frames_between(start, end) / SAMPLE_RATE;
+    for format in [Format::Pcm16, Format::Pcm24, Format::Float32] {
+        for rate in [FileRate::Hz44100, FileRate::Hz48000] {
+            let kind = FileKind::Wav(format);
+            let format = FileFormat { kind, rate };
+            let options = ExportOptions {
+                range: BounceRange::Ticks(start, end),
+                format,
+                include_tempo: false,
+                render: RenderOptions::default(),
+            };
+            rig.bounce_as(&path, options).unwrap();
+            rig.until("it is done", |session| !has_job(session));
+            let bytes = std::fs::metadata(&path).unwrap().len() as f64;
+            let expected = format.expected_bytes(seconds);
+            let header = bytes - expected;
+            assert!((0.0..1_000.0).contains(&header), "{format:?}: {header}");
+        }
+    }
 }
 
 #[test]

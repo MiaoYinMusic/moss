@@ -1,5 +1,7 @@
 //! The safety copy of a take goes when the disk has confirmed that the take is in the song. So
-//! a power cut never takes both.
+//! a power cut never takes both. In a shared song, all other edits wait for that, too, before the
+//! others get them, so that a power cut takes nothing here that they have. But they do not wait
+//! longer than two seconds, nor when somebody begins to play in a new tempo.
 //!
 //! A thread waits for that, and about once a second also for the copies of a recording that runs.
 //! What is written to that disk meanwhile waits, too, for the rest of it, also an edit or Stop:
@@ -7,6 +9,7 @@
 //! a copy is gone, the next start finds both, and
 //! [`Editor::landed`](moss_project_model::Editor::landed) tells that they are the same.
 
+use std::collections::VecDeque;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -26,8 +29,20 @@ const PAUSE_NANOS: u64 = 1_000_000_000;
 /// twice as long.
 const AGAIN_NANOS: u64 = 10_000_000_000;
 
-/// How long a new take may stay from the others in a shared song.
+/// But no pause is longer than this, unless the disk needs long to refuse. Until it is asked
+/// again, the others get each edit late, and a power cut can take from here what they have.
+const AGAIN_AT_LATEST_NANOS: u64 = 40_000_000_000;
+
+/// How long the others in a shared song wait for the disk here.
 const LONGEST_NANOS: u64 = 2_000_000_000;
+
+/// How often the disk is asked for edits that are no takes. A knob makes a lot of them, and each
+/// one waits while the disk is asked.
+const EDITS_NANOS: u64 = 250_000_000;
+
+/// A disk that needs longer is asked less often than that, so that it is free nine tenths of the
+/// time. But not less often than while a recording runs.
+const PART_OF_THE_TIME: u64 = 10;
 
 /// A take that is in the log.
 struct Landed {
@@ -36,27 +51,32 @@ struct Landed {
     copy: Option<PathBuf>,
     /// What the take plays, if it is audio.
     file: Option<FileHash>,
-    /// In host time.
-    since: u64,
-    /// With which it goes to the others.
-    change: Option<ChangeId>,
 }
 
 #[derive(Default)]
 pub(super) struct SafetyCopies {
     /// The disk has not been asked for these yet, or has refused.
     landed: Vec<Landed>,
+    /// What the disk has not confirmed: the first edit of each tick, and until when the others
+    /// wait for that, in host time.
+    waiting: VecDeque<(ChangeId, u64)>,
+    /// The last edit that was looked at for this.
+    newest: Option<ChangeId>,
+    /// When to ask the disk again if there is no take, in host time.
+    edits_at: u64,
     flushing: Option<Flushing>,
     /// In host time, after an error.
     again_at: Option<u64>,
     /// How often the disk has refused since it last did what it was told.
     refusals: u32,
+    /// The person knows that one of these was about a take.
+    has_told_refusal: bool,
     /// The person knows that only Save As helps.
     has_told_loss: bool,
     /// The files of the recording that runs are new, so their names may not be on the disk.
     are_new: bool,
-    /// Asks the disk for these files.
-    syncing: Option<Task<()>>,
+    /// Asks the disk for these files. Returns whether it has the names that it was asked for.
+    syncing: Option<Task<bool>>,
     /// When to do that again, in host time.
     sync_at: u64,
     #[cfg(test)]
@@ -65,6 +85,12 @@ pub(super) struct SafetyCopies {
 
 struct Flushing {
     takes: Vec<Landed>,
+    /// It is about so many of those that wait.
+    edits: usize,
+    /// In host time.
+    began: u64,
+    /// The disk has done something else since. If it refuses this one, that can have been before.
+    is_older: bool,
     /// Returns the files that were missing in the project.
     task: Task<Vec<FileHash>>,
 }
@@ -73,7 +99,10 @@ impl SafetyCopies {
     /// Whether to write down what was recorded, and then to [`sync`](Self::sync) it. While the
     /// disk is busy with these files, writing to them would wait.
     pub fn is_due(&mut self, core: &Core) -> bool {
-        self.syncing.take_if(|it| it.poll().is_some());
+        let result = self.syncing.as_ref().and_then(Task::poll);
+        if let Some(result) = result {
+            self.synced(result);
+        }
         self.syncing.is_none() && core.engine.host_time() >= self.sync_at
     }
 
@@ -88,7 +117,8 @@ impl SafetyCopies {
     }
 
     /// The system can keep in memory for many seconds what was written, even all of a recording,
-    /// and a power cut takes that. What the disk says does not matter: these are only copies.
+    /// and a power cut takes that. The next round asks for it again anyway, so what the disk says
+    /// does not matter: these are only copies.
     pub fn sync(&mut self, core: &Core, copies: Vec<PathBuf>) {
         self.sync_at = core.engine.host_time() + host_time_from_nanos(PAUSE_NANOS);
         // A name is in the folder around it, and the first recording has made that folder.
@@ -107,20 +137,30 @@ impl SafetyCopies {
                 }
                 drop(synced);
             }
+            let mut has_names = true;
             for folder in unfinished.iter().flat_map(|it| it.ancestors().take(2)) {
                 #[cfg(test)]
-                if let Some(disk) = &disk {
-                    disk.has_names_in(folder);
-                }
-                let _ = project_file::sync_folder(folder);
+                let answer = disk.as_ref().map_or(Ok(()), |it| it.has_names_in(folder));
+                let synced = project_file::if_possible(project_file::sync_folder(folder));
+                #[cfg(test)]
+                let synced = synced.and(answer);
+                has_names &= synced.is_ok();
             }
-            Ok(())
+            Ok(has_names)
         });
         if self.answers_at_once(core) {
-            let _ = task.wait();
+            self.synced(task.wait());
         } else {
             self.syncing = Some(task);
         }
+    }
+
+    /// Nobody finds a file without its name, so the next round asks again for one that the disk
+    /// has refused. A round can end when the next recording has begun, so it never says that the
+    /// names of that one are there.
+    fn synced(&mut self, has_names: Result<bool, SessionError>) {
+        self.syncing = None;
+        self.are_new |= !has_names.unwrap_or(false);
     }
 
     /// The last edit has put the take of this copy into the song, or there was nothing in it.
@@ -132,20 +172,25 @@ impl SafetyCopies {
         self.landed.push(Landed {
             copy: copy.map(Path::to_owned),
             file,
-            since: core.engine.host_time(),
-            change: core.editor.outgoing().last().map(|change| change.id),
         });
         self.again_at = None;
     }
 
     /// Goes on with it. Returns the files that were missing in the project until now. Call it
     /// when all edits of a tick are written, because the next ones wait for the flush.
-    pub fn look(&mut self, core: &mut Core) -> Vec<FileHash> {
+    pub fn look(&mut self, core: &mut Core, is_shared: bool) -> Vec<FileHash> {
         let result = self.flushing.as_ref().and_then(|it| it.task.poll());
         let found = result.map(|result| self.ended(core, result));
+        self.look_for_edits(core);
+        if !is_shared && self.landed.is_empty() && self.flushing.is_none() {
+            // Nobody waits for them. Once there is a take, somebody can share the song before the
+            // disk has it.
+            self.waiting.clear();
+        }
         let now = core.engine.host_time();
         if self.flushing.is_none() && self.again_at.is_none_or(|at| at <= now) {
-            self.start(core);
+            let is_time = self.edits_at <= now || self.answers_at_once(core);
+            self.start(core, is_shared && is_time);
         }
         let mut found = found.unwrap_or_default();
         if self.answers_at_once(core) {
@@ -163,39 +208,74 @@ impl SafetyCopies {
         core.is_offline
     }
 
-    /// Before the song closes or goes to another folder. Asks once for what is left. Returns
-    /// the same as [`look`](Self::look), because Save As can fail and the song goes on.
-    pub fn finish(&mut self, core: &mut Core) -> Vec<FileHash> {
+    /// Before the song closes, goes to another folder or leaves the others. Asks once for the
+    /// takes that are left, or for all edits, also those that a full disk has refused if there is
+    /// room again. Returns the same as [`look`](Self::look), because Save As can fail and the song
+    /// goes on.
+    pub fn finish(&mut self, core: &mut Core, for_edits: bool) -> Vec<FileHash> {
         let mut found = self.wait(core);
-        self.start(core);
+        core.editor.write_waiting();
+        self.look_for_edits(core);
+        self.start(core, for_edits);
         found.extend(self.wait(core));
         found
+    }
+
+    /// Remembers how long the new edits wait.
+    fn look_for_edits(&mut self, core: &Core) {
+        let edits = core.editor.outgoing();
+        let seen = |edit: &moss_project_model::Change| Some(edit.id) == self.newest;
+        let new = edits.iter().rposition(seen).map_or(0, |place| place + 1);
+        if let Some(new) = edits.get(new) {
+            let until = core.engine.host_time() + host_time_from_nanos(LONGEST_NANOS);
+            self.waiting.push_back((new.id, until));
+        }
+        self.newest = edits.last().map(|edit| edit.id);
+    }
+
+    /// The disk has just confirmed the log for somebody else, so nobody waits for the next try.
+    pub fn disk_is_well(&mut self) {
+        self.again_at = None;
+        self.refusals = 0;
+        if let Some(flushing) = &mut self.flushing {
+            flushing.is_older = true;
+        }
     }
 
     /// What the disk has not confirmed stays in the folder that the song has left. The next
     /// start there finds it.
     pub fn song_moved(&mut self) {
         self.landed.clear();
+        self.waiting.clear();
         self.again_at = None;
         self.refusals = 0;
+        self.has_told_refusal = false;
         self.has_told_loss = false;
     }
 
-    /// What the others should not get yet, nor anything after it: if the power goes now, the take
-    /// may be offered here, and then they would have it twice.
+    /// What the others should not get yet, nor anything after it: if the power goes now, it is
+    /// gone here. The next start would offer a take that they have already, and take edits that
+    /// come back from them for those of somebody else, so that it settles nothing between them.
     pub fn held_back(&self, core: &Core) -> Option<ChangeId> {
         let now = core.engine.host_time();
-        let is_new = |it: &&Landed| {
-            it.copy.is_some() && now < it.since + host_time_from_nanos(LONGEST_NANOS)
-        };
-        let flushing = self.flushing.iter().flat_map(|it| &it.takes);
-        let mut new = flushing.chain(&self.landed).filter(is_new);
-        new.find_map(|it| it.change)
+        let mut waiting = self.waiting.iter();
+        waiting.find(|(_, until)| now < *until).map(|it| it.0)
+    }
+
+    /// The others need what is there now at once, as if the disk had taken too long.
+    pub fn hold_back_no_longer(&mut self) {
+        self.waiting.iter_mut().for_each(|(_, until)| *until = 0);
     }
 
     #[cfg(test)]
     pub fn is_flushing(&self) -> bool {
         self.flushing.is_some()
+    }
+
+    /// Whether the last flush that has begun is about all of them.
+    #[cfg(test)]
+    pub fn has_asked_for_takes(&self) -> bool {
+        self.landed.is_empty()
     }
 
     #[cfg(test)]
@@ -209,10 +289,15 @@ impl SafetyCopies {
         found.unwrap_or_default()
     }
 
-    /// One flush for all that have landed until now. Those that come meanwhile are for the next
-    /// one.
-    fn start(&mut self, core: &Core) {
-        let Some(folder) = core.editor.folder().filter(|_| !self.landed.is_empty()) else {
+    /// One flush for all that is there until now. What comes meanwhile is for the next one.
+    fn start(&mut self, core: &Core, for_edits: bool) {
+        // What a full disk has not taken yet is not in the log.
+        let is_written = core.editor.is_written();
+        let edits = if is_written { self.waiting.len() } else { 0 };
+        if self.landed.is_empty() && !(for_edits && edits > 0) {
+            return;
+        }
+        let Some(folder) = core.editor.folder() else {
             return;
         };
         let takes = std::mem::take(&mut self.landed);
@@ -232,7 +317,13 @@ impl SafetyCopies {
             }
             Ok(flush_all(&store, &files, &audio, flush)?)
         });
-        self.flushing = Some(Flushing { takes, task });
+        self.flushing = Some(Flushing {
+            takes,
+            edits,
+            began: core.engine.host_time(),
+            is_older: false,
+            task,
+        });
     }
 
     fn ended(
@@ -240,25 +331,41 @@ impl SafetyCopies {
         core: &mut Core,
         result: Result<Vec<FileHash>, SessionError>,
     ) -> Vec<FileHash> {
-        let takes = self.flushing.take().map_or(Vec::new(), |it| it.takes);
+        let Some(ended) = self.flushing.take() else {
+            return Vec::new();
+        };
+        let (takes, began) = (ended.takes, ended.began);
+        let now = core.engine.host_time();
+        let rest = now.saturating_sub(began) * PART_OF_THE_TIME;
+        let [least, most] = [EDITS_NANOS, PAUSE_NANOS].map(host_time_from_nanos);
+        self.edits_at = began + rest.clamp(least, most);
         match result {
             Ok(found) => {
+                self.waiting.drain(..ended.edits);
                 // What cannot be removed is looked at again after the next start.
                 let copies = takes.iter().filter_map(|it| it.copy.as_deref());
                 copies.for_each(audio_take::remove);
                 self.refusals = 0;
+                self.has_told_refusal = false;
                 found
             }
-            Err(_) => {
+            Err(_) if ended.is_older => {
                 self.landed.splice(0..0, takes);
-                // The longest one is eleven hours.
-                let pause = AGAIN_NANOS << self.refusals.min(12);
-                self.again_at = Some(core.engine.host_time() + host_time_from_nanos(pause));
+                Vec::new()
+            }
+            Err(_) => {
+                let is_about_a_take = !takes.is_empty();
+                self.landed.splice(0..0, takes);
+                let pause = host_time_from_nanos(AGAIN_NANOS << self.refusals.min(12));
+                let most = host_time_from_nanos(AGAIN_AT_LATEST_NANOS).max(rest);
+                self.again_at = Some(now + pause.min(most));
                 let has_lost = core.editor.folder().is_some_and(ProjectFolder::has_lost);
-                if has_lost && !std::mem::replace(&mut self.has_told_loss, true) {
-                    let lost = EditError::Unreadable(io::ErrorKind::InvalidData.into());
-                    core.notice(SessionError::from(lost).to_string());
-                } else if self.refusals == 0 {
+                if has_lost {
+                    if !std::mem::replace(&mut self.has_told_loss, true) {
+                        let lost = EditError::Unreadable(io::ErrorKind::InvalidData.into());
+                        core.notice(SessionError::from(lost).to_string());
+                    }
+                } else if is_about_a_take && !std::mem::replace(&mut self.has_told_refusal, true) {
                     core.notice(
                         "The disk did not confirm the last recording. Moss tries again. Check \
                          the disk.",

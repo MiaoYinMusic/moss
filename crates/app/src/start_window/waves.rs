@@ -128,6 +128,7 @@ mod tests {
             path: path.to_path_buf(),
             id: None,
             missing: false,
+            can_trash: true,
             shared: None,
             when: "Today".into(),
             shared_with: vec![],

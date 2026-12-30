@@ -64,3 +64,39 @@ pub fn glide_if(
     }
     spring.position
 }
+
+/// A place on its way to `goal`, with the same spring. `rest` is a way that nobody can see. While
+/// `is_still` it is there at once, and with Reduce Motion always.
+pub fn glide_to(
+    id: impl Into<ElementId>,
+    goal: f32,
+    rest: f32,
+    is_still: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> f32 {
+    let at_goal = SpringState {
+        position: goal,
+        velocity: 0.0,
+    };
+    let now = cx.background_executor().now();
+    let is_still = is_still || cx.reduce_motion() || cx.has_global::<Still>();
+    let glide = window.use_keyed_state(id, cx, |_, _| Glide {
+        spring: at_goal,
+        goal,
+        at: now,
+    });
+    let spring = glide.update(cx, |glide, _| {
+        let time = now.duration_since(glide.at).as_secs_f32();
+        glide.spring = SPRING.step(glide.spring, glide.goal, time);
+        if is_still || SPRING.is_settled(glide.spring, goal, rest) {
+            glide.spring = at_goal;
+        }
+        (glide.goal, glide.at) = (goal, now);
+        glide.spring
+    });
+    if spring != at_goal {
+        window.request_animation_frame();
+    }
+    spring.position
+}

@@ -731,6 +731,7 @@ fn a_tempo_change_before_or_after_the_landing_sounds_the_same() {
                 (None, None),
                 (Some((0, 8 * BAR)), None),
                 (None, Some(12 * BAR)),
+                (Some((0, 8 * BAR)), Some(12 * BAR)),
             ] {
                 let choose = |facts: &mut Facts| {
                     facts.overlapping = mode;
@@ -752,9 +753,12 @@ fn a_tempo_change_before_or_after_the_landing_sounds_the_same() {
                 // The last bar was sung over this one.
                 if mode == OverlappingAudio::TakeFolder && end > 8 * BAR {
                     let takes = 2 + usize::from(cycle.is_some());
-                    // Of this one it was too little: somebody stopped a little late.
+                    // Of this one it was too little: somebody stopped a little late. But where the
+                    // cycle ends inside the range, nobody stopped.
                     let late = 8 * BAR - BAR / 4;
-                    for (begins, takes) in [(7 * BAR, takes), (late, 0)] {
+                    let is_complete = cycle.is_some() && right.is_some();
+                    let of_late = if is_complete { takes } else { 0 };
+                    for (begins, takes) in [(7 * BAR, takes), (late, of_late)] {
                         for is_landed in [false, true] {
                             let found =
                                 sung_before_a_tempo_change(is_landed, begins, None, change, choose);

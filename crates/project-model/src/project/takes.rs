@@ -252,6 +252,13 @@ impl Project {
             .or_else(|| self.take_folder(id))
     }
 
+    /// How many takes a region has had, for the number of the next one: that goes on counting what
+    /// is deleted. An ordinary region counts as one, because it becomes the first.
+    pub fn takes_ever(&self, clip: &Clip) -> usize {
+        let members = clip.chosen.and_then(|it| self.members.get(&it.folder));
+        members.map_or(1, |members| members.takes.len())
+    }
+
     /// All the music that this region can play, including the other takes.
     pub(crate) fn sources_of(&self, clip: &Clip) -> impl Iterator<Item = SourceId> + '_ {
         let own = clip.source;

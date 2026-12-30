@@ -47,6 +47,8 @@ pub struct Recent {
     pub when: String,
     pub shared_with: Vec<String>,
     pub missing: bool,
+    /// Not every system has a Trash for every disk.
+    pub can_trash: bool,
     pub shared: Option<SharedCopy>,
 }
 
@@ -55,6 +57,7 @@ pub struct StartData {
     /// The shared projects of the usual folder that are not among the recent ones any more.
     pub copies: Vec<(PathBuf, SharedCopy)>,
     pub templates: Vec<Template>,
+    pub can_trash_templates: bool,
     pub reopen_last: bool,
     pub default_folder: PathBuf,
     pub suggested_name: String,
@@ -78,6 +81,7 @@ impl StartData {
             recents: Vec::new(),
             copies: Vec::new(),
             templates: Vec::new(),
+            can_trash_templates: false,
             reopen_last: false,
             default_folder,
             suggested_name: "Untitled".into(),
@@ -98,6 +102,7 @@ impl StartData {
             recents,
             copies: Vec::new(),
             templates: Vec::new(),
+            can_trash_templates: false,
             reopen_last: false,
             default_folder,
             suggested_name,
@@ -528,9 +533,15 @@ impl StartWindow {
     }
 
     /// See [`Self::set_songs`].
-    pub fn set_templates(&mut self, templates: Vec<Template>, cx: &mut Context<Self>) {
+    pub fn set_templates(
+        &mut self,
+        templates: Vec<Template>,
+        can_trash: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.template = self.kept(&templates);
         self.data.templates = templates;
+        self.data.can_trash_templates = can_trash;
         self.read_pictures(cx);
         cx.notify();
     }
@@ -1077,7 +1088,9 @@ const SHOW: Text = if cfg!(target_os = "macos") {
 impl Menus for StartWindow {
     fn menu_lines(&self, _: &App) -> Vec<MenuLine<Self>> {
         match &self.menu {
-            Some((Subject::Template(template), _)) => Self::template_lines(template.clone()),
+            Some((Subject::Template(template), _)) => {
+                Self::template_lines(template.clone(), self.data.can_trash_templates)
+            }
             Some((Subject::Project(path), _)) => {
                 let mut recents = self.data.recents.iter();
                 let recent = recents.find(|it| it.path == *path);
@@ -1099,9 +1112,9 @@ impl Menus for StartWindow {
 }
 
 impl StartWindow {
-    fn template_lines(template: Template) -> Vec<MenuLine<Self>> {
+    fn template_lines(template: Template, can_trash: bool) -> Vec<MenuLine<Self>> {
         let (renamed, shown) = (template.clone(), template.path.clone());
-        vec![
+        let mut lines = vec![
             MenuLine::new(
                 "template-new",
                 t!("New Project from Template"),
@@ -1121,7 +1134,9 @@ impl StartWindow {
                 },
             ),
             Self::show_line("template-show", shown),
-            MenuLine::new(
+        ];
+        if can_trash {
+            lines.push(MenuLine::new(
                 "template-trash",
                 t!("Move to Trash…"),
                 false,
@@ -1129,8 +1144,9 @@ impl StartWindow {
                     this.menu = None;
                     cx.emit(StartEvent::TrashTemplate(template.clone()));
                 },
-            ),
-        ]
+            ));
+        }
+        lines
     }
 
     /// Nothing but the list knows a missing one.
@@ -1151,6 +1167,9 @@ impl StartWindow {
             return vec![forget];
         }
         let show = Self::show_line("project-show", path.clone());
+        if !recent.can_trash {
+            return vec![show, forget];
+        }
         let mut trash = MenuLine::new(
             "project-trash",
             t!("Move to Trash…"),
@@ -1433,6 +1452,7 @@ fn online_person(person: &moss_sharing::Person) -> PersonData {
         you: false,
         online: true,
         together: false,
+        has_to_take_back: false,
         voice: None,
         status: String::new(),
     }
@@ -1757,6 +1777,7 @@ pub(crate) mod preview {
             you: i == 0,
             online: i != 2,
             together: false,
+            has_to_take_back: false,
             voice: None,
             status: status.into(),
         })
@@ -1990,6 +2011,7 @@ mod tests {
             path: Path::new("Music").join(title),
             id: None,
             missing: *title == "Chorus",
+            can_trash: *title != "Chorus",
             shared: None,
             when: "Today".into(),
             shared_with: vec![],
@@ -1998,6 +2020,7 @@ mod tests {
             recents: recents.collect(),
             copies: Vec::new(),
             templates: Vec::new(),
+            can_trash_templates: true,
             reopen_last: false,
             default_folder: "Music".into(),
             suggested_name: "Untitled 3".into(),
@@ -2362,6 +2385,27 @@ mod tests {
         assert!(
             matches!(events.try_recv(), Ok(StartEvent::FromTemplate { name, .. }) if name == "Song")
         );
+    }
+
+    /// For example on Linux what lies on another disk than the home folder.
+    #[gpui::test]
+    fn what_cannot_go_to_the_trash_does_not_offer_it(cx: &mut TestAppContext) {
+        for can_trash in [true, false] {
+            let mut data = with_templates();
+            data.can_trash_templates = can_trash;
+            data.recents[0].can_trash = can_trash;
+            let (_, cx) = cx.add_window_view(|window, cx| StartWindow::new(data, true, window, cx));
+            cx.simulate_resize(size(px(976.), px(640. + MENUS_HEIGHT)));
+            for (place, [show, trash]) in [
+                ("recent-0", ["project-show", "project-trash"]),
+                ("template-1", ["template-show", "template-trash"]),
+            ] {
+                press(cx, place, MouseButton::Right, 1);
+                assert!(cx.debug_bounds(show).is_some());
+                assert_eq!(cx.debug_bounds(trash).is_some(), can_trash, "{trash}");
+                cx.simulate_keystrokes("escape");
+            }
+        }
     }
 
     #[gpui::test]
@@ -3307,6 +3351,7 @@ mod session_tests {
             id: None,
             when: String::new(),
             missing: false,
+            can_trash: true,
             shared_with: vec![],
             shared: Some(SharedCopy {
                 server: "b.test:443".into(),

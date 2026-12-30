@@ -73,6 +73,7 @@ mod tests {
             path,
             id: None,
             missing: false,
+            can_trash: true,
             shared,
             when: "Today".into(),
             shared_with: vec![],

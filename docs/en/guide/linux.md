@@ -4,9 +4,11 @@
 
 Linux support is early. You build Moss from source. It opens and saves songs, plays the built-in instruments and effects, and lets you enter notes with the mouse or the computer keyboard.
 
-Some features are not available on Linux yet: audio-file import, recording audio, Bounce in Place, MIDI keyboards, voice calls, plug-ins, moving projects and templates to the Trash, and sharing a project with a Mac. To delete a project or template, choose **Show in Files** and delete its folder there. You can record notes with Musical Typing.
+Some features are not available on Linux yet: audio-file import, recording audio, Bounce in Place, MIDI keyboards, voice calls, plug-ins, and sharing a project with a Mac. You can record notes with Musical Typing.
 
 Moss writes audio files on Linux but cannot read them yet. Recordings and samples in a song from a Mac are silent, and Moss marks them with **Can't be read yet**. That does not mean that a file is damaged, so do not replace it. You can bounce a song or a track to a WAV file. M4A files need a Mac. Bounce in Place says that it is not available, because the new region would be silent. A frozen track stays frozen only until you close the song.
+
+**Move to Trash…** puts a project or template into the Trash of your home folder. It is not in the menu of a project on another disk. There, choose **Show in Files** and delete the folder of the project.
 
 GNOME on Wayland leaves it to each program to draw its title bar, and Moss does not draw one yet. There, a window of Moss has no bar to move or close it with.
 

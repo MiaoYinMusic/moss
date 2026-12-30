@@ -13,8 +13,8 @@ use moss_project_session::{
 };
 use moss_project_session::{
     BounceRange, BounceSource, ExportOptions, FileFormat, FileKind, FileRate, FilesPerBounce,
-    Format, InPlaceOptions, JobId, Late, NameTemplate, SavingTemplate, Session, SessionError,
-    SourceAction, Template,
+    Format, InPlaceOptions, JobId, Late, NameTemplate, NamedRange, NamedRanges, SavingTemplate,
+    Session, SessionError, SourceAction, Template,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -425,7 +425,7 @@ fn source(
                     s.leave_out(
                         &chosen,
                         c,
-                        "Outside the export range. Adjust from or to to include this region."
+                        "Outside the export range. Choose another range, or another from and to."
                             .into(),
                     )?;
                 } else {
@@ -518,6 +518,32 @@ enum File {
     Wav,
     M4a,
 }
+// As the buttons in File > Bounce.
+#[derive(Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum Named {
+    Song,
+    Cycle,
+    Selected,
+}
+impl Named {
+    fn place(self, s: &ActionContext) -> Result<(i64, i64), Problem> {
+        let pointing = s.pointing;
+        let ranges = NamedRanges::of(s.project(), pointing.cycle, &pointing.regions);
+        let (name, missing) = match self {
+            Self::Song => (NamedRange::Song, "The song has no regions. Add one first."),
+            Self::Cycle => (
+                NamedRange::Cycle,
+                "There is no cycle range. Use from and to, or ask the person to drag one in the ruler.",
+            ),
+            Self::Selected => (
+                NamedRange::Regions,
+                "No regions are selected. Use from and to, or ask the person to select some.",
+            ),
+        };
+        ranges.get(name).ok_or_else(|| Problem::new(missing))
+    }
+}
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum Level {
@@ -537,6 +563,9 @@ struct Export {
     without_missing: bool,
     tracks: Option<Vec<TrackRef>>,
     regions: Option<Regions>,
+    /// In place of from and to: song, the cycle, also while it is off, or selected, which is the
+    /// time from the first start to the last end of the regions that the person has selected.
+    range: Option<Named>,
     from: Option<Position>,
     to: Option<Position>,
     /// How each file of tracks or regions is called: text, {name} and {number}, the one that a
@@ -586,7 +615,11 @@ impl Export {
 impl Act for Export {
     fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let format = self.format()?;
-        let (a, b) = range(s, self.from, self.to)?;
+        let (a, b) = match self.range {
+            None => range(s, self.from, self.to)?,
+            Some(named) if self.from.is_none() && self.to.is_none() => named.place(s)?,
+            Some(_) => return Err(Problem::new("Give either range or from and to.")),
+        };
         let mut options = ExportOptions {
             range: BounceRange::Ticks(a, b),
             format,

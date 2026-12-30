@@ -472,7 +472,7 @@ fn write_people(out: &mut String, session: &Session, include_invite: bool) -> st
         let recording: Vec<_> = recording.map(|track| track.name.as_str()).collect();
         writeln!(
             out,
-            "person {:?}{}{}{}{}{}{}",
+            "person {:?}{}{}{}{}{}{}{}",
             person.name,
             if person.is_me { " me" } else { "" },
             if person.is_online { " online" } else { "" },
@@ -487,6 +487,10 @@ fn write_people(out: &mut String, session: &Session, include_invite: bool) -> st
                 None => String::new(),
                 Some(Some(it)) => format!(" in {:?}", it.name),
                 Some(None) => " in another alternative".to_owned(),
+            },
+            match person.has_to_take_back {
+                true => " not-taken-back",
+                false => "",
             },
         )?;
     }
