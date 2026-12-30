@@ -240,10 +240,20 @@ fn the_presets_do_what_they_are_for() {
     assert!(pad > 200. && drums < 40.);
 }
 
+/// From nothing, without the step of a cut, because one hears it as a click.
+fn fade<'a>(sound: impl Iterator<Item = &'a mut [f64; 2]>, seconds: f64) {
+    let all = (seconds * RATE) as usize;
+    for (i, frame) in sound.take(all).enumerate() {
+        *frame = frame.map(|x| x * i as f64 / all as f64);
+    }
+}
+
 /// Four seconds without, then with the preset, and two more in which it dies away.
 fn before_and_after(name: &str) -> Music {
     let sound = music_for(name);
     let mut fed = sound.clone();
+    // Only here: in the middle of the file one part follows the other like the bars of a loop.
+    fade(fed.iter_mut().rev(), 0.05);
     fed.resize(music::FRAMES * 3 / 2, [0.; 2]);
     let (mut p, _) = create(Effect::Reverb, RATE, &preset(name));
     let mut all = sound;
@@ -257,10 +267,7 @@ fn write_clips() {
     let folder = std::path::PathBuf::from(std::env::var("CLIPS").unwrap());
     let write = |number: usize, name: &str, mut sound: Music| {
         // The end of a tail shall not be cut off.
-        let last = (0.3 * RATE) as usize;
-        for (i, frame) in sound.iter_mut().rev().take(last).enumerate() {
-            *frame = frame.map(|x| x * i as f64 / last as f64);
-        }
+        fade(sound.iter_mut().rev(), 0.3);
         clips::write(&folder, &format!("{number}-{name}"), &sound);
     };
 
@@ -294,11 +301,18 @@ fn write_clips() {
         (8, "Mix Room"),
     ] {
         let file = format!("dry-then-{}", name.to_lowercase().replace(' ', "-"));
-        write(number, &file, before_and_after(name));
+        let mut sound = before_and_after(name);
+        if name == "Shimmer Pad" {
+            // The end of this loop rings into its beginning.
+            fade(sound.iter_mut(), 0.05);
+        }
+        write(number, &file, sound);
     }
 
     // A chord is held from its second second on. Let go, it dies away.
     let mut chord: Music = music::pad().into_iter().take(72_000).collect();
+    fade(chord.iter_mut(), 0.05);
+    fade(chord.iter_mut().rev(), 0.05);
     chord.resize((9.9 * RATE) as usize, [0.; 2]);
     let (mut p, controls) = create(Effect::Reverb, RATE, &[(WET, 45.)]);
     let mut held = vec![];
