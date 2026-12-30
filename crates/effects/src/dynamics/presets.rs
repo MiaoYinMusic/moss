@@ -234,7 +234,8 @@ pub const COMPRESSOR: &[Preset] = {
 };
 
 /// Input Gain stays at 0, because how far to push depends on the song and not on the purpose. So
-/// none changes a sound that stays below its ceiling.
+/// none changes a sound that stays below its ceiling. Pushed by 12 dB, Release makes 1.3 LU
+/// between the slowest and the fastest. The rest is up to Input Gain.
 pub const LIMITER: &[Preset] = {
     const CEILING: u16 = 1;
     const RELEASE: u16 = 2;
@@ -254,11 +255,11 @@ pub const LIMITER: &[Preset] = {
         Preset {
             name: "Pop",
             purpose: "Loud and lively",
-            knobs: &[(RELEASE, 45.), (LOOKAHEAD, MS_6)],
+            knobs: &[(RELEASE, 60.), (LOOKAHEAD, MS_6)],
         },
         Preset {
             name: "Club Loud",
-            purpose: "As loud as it gets",
+            purpose: "Fastest, so the loudest at the same Input Gain",
             knobs: &[(RELEASE, 10.)],
         },
         Preset {
@@ -269,7 +270,7 @@ pub const LIMITER: &[Preset] = {
         Preset {
             name: "Electronic",
             purpose: "Deep bass and hard hits",
-            knobs: &[(RELEASE, 30.), (LOOKAHEAD, MS_6)],
+            knobs: &[(RELEASE, 20.), (LOOKAHEAD, MS_6)],
         },
         Preset {
             name: "Speech",

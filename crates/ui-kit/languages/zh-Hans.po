@@ -382,9 +382,6 @@ msgstr "编配"
 msgid "As Played"
 msgstr "按演奏"
 
-msgid "As loud as it gets"
-msgstr "能多响就多响"
-
 msgctxt "preset"
 msgid "Ascending"
 msgstr "上行"
@@ -2088,6 +2085,9 @@ msgstr "下行八分音符"
 
 msgid "Fans and traffic between sentences"
 msgstr "句子之间的风扇声和车声"
+
+msgid "Fastest, so the loudest at the same Input Gain"
+msgstr "释音最快，所以同样的“输入增益”下最响"
 
 msgid "Favorites"
 msgstr "个人收藏"

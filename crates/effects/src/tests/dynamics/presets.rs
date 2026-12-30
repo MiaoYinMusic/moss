@@ -449,6 +449,9 @@ fn a_preset_of_a_limiter_is_for_its_purpose() {
     let loudest = found.iter().map(|it| it.1).fold(f64::MIN, f64::max);
     assert_eq!(of("Club Loud"), loudest);
     assert!(of("Club Loud") > of("Acoustic") + 0.7);
+    // Two for loud songs are worth two names only if they differ.
+    println!("{:.2} LU", of("Electronic") - of("Pop"));
+    assert!(of("Electronic") > of("Pop") + 0.15);
 }
 
 fn middle(sound: &Sound) -> Sound {
