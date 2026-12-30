@@ -101,7 +101,7 @@ A pattern of the Arpeggiator has six lanes. Each step plays the next note, a res
 
 Restart decides when a pattern begins again: at each bar, every 2, 4 or 8 bars, never (Song), or with each new chord.
 
-Catch helps hands that aren’t exactly on the beat. A chord that comes a little after a step still plays this step. A chord that begins a little before one waits up to 8 ms for its other keys. Catch 0 turns both off. Latch keeps the notes after you release the keys.
+Catch helps hands that aren’t exactly on the beat. A chord that comes a little after a step still plays this step. A chord that begins a little before one waits up to 8 ms for its other keys, whatever the tempo. It also plays if you let go sooner. Catch 0 turns both off. Latch keeps the notes after you release the keys.
 
 Human Timing can only delay notes, so the whole track plays later: by about twice its value in ticks on average. Two Randomizers with the same Seed on two tracks drift together, like one player. Choose another Seed for a second player. Put a Randomizer after an Arpeggiator, or its delays only change which step a chord reaches.
 

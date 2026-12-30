@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::{
-    ControlKind, Performance, PlayControl, PlayNote, TICKS_PER_QUARTER as Q, TimeSignature,
+    Bpm, ControlKind, Performance, PlayControl, PlayNote, TICKS_PER_QUARTER as Q, TempoMap,
+    TimeSignature,
 };
 use MidiEffect::*;
 
@@ -15,6 +16,7 @@ fn chain(stages: Vec<Stage>) -> MidiChain {
         stages,
         bars: Bars::default(),
         keys: Keys::default(),
+        tempo: TempoMap::default(),
     }
 }
 fn note(start: Ticks, end: Ticks, key: u8, velocity: u8) -> PlayNote {
@@ -366,6 +368,73 @@ fn a_late_chord_waits_for_its_keys() {
     };
     assert_eq!(first(48), (BAR + 56, 60));
     assert_eq!(first(0), (BAR, 60));
+}
+
+#[test]
+fn a_hand_has_as_long_in_every_tempo() {
+    // A 1/120 of a second. In the end, Catch limits it.
+    let at = |bpm| Bpm::new(bpm).unwrap();
+    let first = |tempo: TempoMap, notes: &[PlayNote]| {
+        let mut chain = chain(vec![stage(Arpeggiator, &[])]);
+        chain.tempo = tempo;
+        let score = chain.score(&music(notes.to_vec()), [4 * BAR]);
+        score.notes()[0].start
+    };
+    let cases = [
+        (30., 64),
+        (40., 85),
+        (60., 128),
+        (120., 256),
+        (240., 512),
+        (400., 853),
+    ];
+    for (bpm, wait) in cases {
+        let late = [note(BAR + 1, 2 * BAR, 60, 100)];
+        let expected = BAR + (1 + wait).min(768);
+        assert_eq!(first(at(bpm).into(), &late), expected, "{bpm} BPM");
+        let early = [note(BAR - 1, 2 * BAR, 60, 100)];
+        let expected = BAR + (wait - 1).min(768);
+        assert_eq!(first(at(bpm).into(), &early), expected, "{bpm} BPM");
+    }
+    // It is the tempo of the line that counts.
+    let map = TempoMap::new(at(120.), [(BAR, at(60.), None)]);
+    assert_eq!(first(map.clone(), &[note(1, BAR / 2, 60, 100)]), 257);
+    assert_eq!(first(map, &[note(BAR + 1, 2 * BAR, 60, 100)]), BAR + 129);
+}
+
+#[test]
+fn a_tap_before_the_other_keys_is_heard() {
+    let play = |values: &[(u16, i32)], notes: &[(Ticks, Ticks, u8)]| {
+        let notes = notes
+            .iter()
+            .map(|&(from, to, key)| note(from, to, key, 100));
+        let score = chain(vec![stage(Arpeggiator, values)]).score(&music(notes.collect()), [BAR]);
+        let notes = score.notes().into_iter();
+        notes.map(|n| (n.start, n.end, n.key)).collect::<Vec<_>>()
+    };
+    // From 20 ticks behind the line on, it waits until tick 276.
+    let step = (276, 3348, 60);
+    for end in [21, 100, 275, 276, 277] {
+        assert_eq!(play(&[], &[(20, end, 60)]), [step], "until {end}");
+    }
+    assert_eq!(
+        play(&[], &[(S - 200, S - 10, 60)]),
+        [(S + 56, S + 3128, 60)]
+    );
+    // The whole hand, also if it comes one key after the other, and a key that is struck again.
+    let chord = [(20, 90, 67), (100, 150, 60), (160, 230, 64)];
+    assert_eq!(play(&[], &chord), [step]);
+    assert_eq!(play(&[], &[(20, 90, 60), (150, 200, 60)]), [step]);
+    let held = [step, (S, S + 3072, 60)];
+    assert_eq!(play(&[], &[(20, 90, 60), (150, 2 * S, 60)]), held);
+    // Without Catch nothing waits, and between two lines there is nothing to wait for.
+    assert_eq!(play(&[(4002, 0)], &[(20, 90, 60)]), []);
+    assert_eq!(play(&[], &[(1000, 1100, 60)]), []);
+    // The next chord is a new one.
+    let latch = [(3005, 1), (3000, 0)];
+    let heard = play(&latch, &[(20, 90, 60), (2 * S, 2 * S + 90, 72)]);
+    let keys: Vec<_> = heard.iter().take(4).map(|n| n.2).collect();
+    assert_eq!(keys, [60, 60, 72, 72]);
 }
 
 #[test]

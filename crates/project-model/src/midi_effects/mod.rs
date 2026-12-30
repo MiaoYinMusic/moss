@@ -10,7 +10,9 @@ pub use lights::{MidiLight, MidiLightKind, MidiLights};
 pub use playback::{MidiInput, MidiPlayer, MidiScore};
 pub use presets::MidiPreset;
 
-use crate::{Automated, Bars, Curve, Device, Keys, Project, Slot, SlotId, Ticks, TrackId};
+use crate::{
+    Automated, Bars, Curve, Device, Keys, Project, Slot, SlotId, TempoMap, Ticks, TrackId,
+};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, ops::RangeInclusive};
 
@@ -612,6 +614,10 @@ impl Stage {
         self.values[index]
     }
 
+    fn is_arp(&self) -> bool {
+        self.effect == MidiEffect::Arpeggiator
+    }
+
     /// Whether its scale is that of the song, now or as soon as a curve says so.
     fn can_hear_key(&self) -> bool {
         let more = transpose::MORE;
@@ -635,6 +641,8 @@ pub struct MidiChain {
     /// Those of the song if a Transposer can follow them. All other chains have the same score
     /// whatever its key is.
     keys: Keys,
+    /// That of the song if there is an arpeggiator, for the same reason.
+    tempo: TempoMap,
 }
 
 impl MidiChain {
@@ -651,6 +659,7 @@ impl MidiChain {
             )],
             bars: Bars::default(),
             keys: Keys::default(),
+            tempo: TempoMap::default(),
         };
         let mut lines = [0; 17];
         for i in 1..lines.len() {
@@ -731,6 +740,11 @@ impl Project {
             } else {
                 Keys::default()
             },
+            tempo: if stages.iter().any(Stage::is_arp) {
+                self.tempo().clone()
+            } else {
+                TempoMap::default()
+            },
             stages,
             bars: self.bars().clone(),
         })
@@ -777,6 +791,7 @@ impl Project {
             stages: vec![self.midi_stage(self.slot(slot)?, &held, drawn)?],
             bars: self.bars().clone(),
             keys: self.keys().clone(),
+            tempo: self.tempo().clone(),
         };
         let mut music = crate::Performance::default();
         music.notes.extend_from_slice(notes);

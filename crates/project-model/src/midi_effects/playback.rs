@@ -1,7 +1,7 @@
 //! Process MIDI effects during playback.
 
 use super::{
-    MAX_MIDI_FX, MidiChain, MidiEffect, MidiLight, MidiLightKind, MidiLights, arp, chord,
+    MAX_MIDI_FX, MidiChain, MidiEffect, MidiLight, MidiLightKind, MidiLights, Stage, arp, chord,
     mapping::song_key, transpose,
 };
 use crate::{ControlKind, Performance, PlayNote, Ticks};
@@ -189,7 +189,7 @@ pub struct MidiPlayer {
     /// Where to look for the age of these keys.
     held: Option<Held>,
     /// See [`stand`](Self::stand).
-    stands: Option<Ticks>,
+    pub(super) stands: Option<Ticks>,
     /// Whether voices have gone or come without an edge, so that the windows do not know it.
     is_unseen: bool,
     // Scratch for moving just the keyboard across a discontinuity.
@@ -199,9 +199,7 @@ pub struct MidiPlayer {
 
 impl MidiChain {
     pub fn has_arp(&self) -> bool {
-        self.stages
-            .iter()
-            .any(|s| s.effect == MidiEffect::Arpeggiator)
+        self.stages.iter().any(Stage::is_arp)
     }
 
     /// Whether each strike makes all of its notes at once, and the same ones at any time.
@@ -327,7 +325,7 @@ impl MidiScore {
         self.chain
             .stages
             .iter()
-            .any(|s| s.effect == MidiEffect::Arpeggiator && s.value(arp::LATCH, at) != 0)
+            .any(|s| s.is_arp() && s.value(arp::LATCH, at) != 0)
     }
     pub fn chain(&self) -> &MidiChain {
         &self.chain
@@ -617,9 +615,7 @@ impl MidiPlayer {
         // chord actually played. Let that step and its echoes finish.
         let mut keep_from = MAX_MIDI_FX + 1;
         for (i, stage) in score.chain.stages.iter().enumerate() {
-            if stage.effect == MidiEffect::Arpeggiator
-                && self.voices[i * 128..].iter().any(|v| v[LIVE].velocity != 0)
-            {
+            if stage.is_arp() && self.voices[i * 128..].iter().any(|v| v[LIVE].velocity != 0) {
                 keep_from = i + 1;
                 break;
             }
@@ -924,7 +920,7 @@ impl MidiPlayer {
                 self.keys.pedal[owner] = on;
                 if !on {
                     for (i, s) in score.chain.stages.iter().enumerate() {
-                        if s.effect == MidiEffect::Arpeggiator && s.value(arp::LATCH, at) == 0 {
+                        if s.is_arp() && s.value(arp::LATCH, at) == 0 {
                             self.lift(i, owner);
                         }
                     }
@@ -997,7 +993,7 @@ impl MidiPlayer {
             return false;
         }
         let s = score.chain.stages.get(i);
-        let arp = s.is_some_and(|s| s.effect == MidiEffect::Arpeggiator);
+        let arp = s.is_some_and(Stage::is_arp);
         let start = e.at - Ticks::from(e.age.0);
         let mut voice = Voice {
             output: e.sequence,
@@ -1028,6 +1024,14 @@ impl MidiPlayer {
                 if begins || self.keys.next[i].is_none() {
                     self.keys.next[i] = Some(self.strike(&score.chain, i, e.at));
                 }
+            } else if let Some(strike) = self.waits(&score.chain, i, e.at) {
+                // It has been struck, so it is heard. Its strike gets a number of its own, or
+                // this would end also another one with the same key.
+                self.keys.serial += 1;
+                let token = self.keys.serial * 128 + old.token % 128;
+                self.voices[pos][e.owner].token = token;
+                self.schedule(strike + 1, i, e.key, 0, token, e.owner);
+                return false;
             } else {
                 self.keys.down[e.owner][i] &= !bit;
                 if self.keys.pedal[e.owner] || s.is_some_and(|s| s.value(arp::LATCH, e.at) != 0) {

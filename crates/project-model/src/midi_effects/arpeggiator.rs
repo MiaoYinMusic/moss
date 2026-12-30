@@ -1,17 +1,18 @@
 //! The arpeggiator: when it strikes, and which of the held keys.
 
 use super::{
-    MIDI_STEPS, MidiChain, MidiEffect, MidiScore, STEPS, Stage, StepLane, arp,
+    MIDI_STEPS, MidiChain, MidiScore, STEPS, Stage, StepLane, arp,
     numbers::{below, rounded},
     playback::{LIVE, MidiPlayer, PLAN, latest},
     step,
 };
-use crate::{TICKS_PER_SHOWN_TICK, Ticks};
+use crate::{TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, Ticks};
 use std::collections::BTreeMap;
 
-/// The keys that one hand puts down together come within this time, 8 ms at 120 BPM. A chord
-/// that is not exactly on a line waits so long for the rest of its keys. Songs depend on it.
-const GATHER: Ticks = 256;
+/// The keys that one hand puts down together come within a 1/120 of a second. A chord that is
+/// not exactly on a line waits so long for the rest of its keys. These are the ticks for each
+/// BPM. Songs depend on it.
+const GATHER: f64 = TICKS_PER_QUARTER as f64 / 60. / 120.;
 /// Where Shuffled Once draws its riff. Any other number would do, but with this one the first
 /// seed gives no plain run of up to twelve notes. Songs depend on it.
 const ONCE: Ticks = 22;
@@ -173,6 +174,11 @@ impl MidiChain {
 }
 
 impl MidiChain {
+    /// How long a chord waits for its other keys around `place`.
+    fn gather(&self, place: Ticks) -> Ticks {
+        (self.tempo.bpm_at(place as f64).get() * GATHER).round() as Ticks
+    }
+
     /// The line behind the one at `line`.
     pub(super) fn line_after(&self, i: usize, line: Ticks) -> Ticks {
         let lines = self.lines(i, line, line);
@@ -186,15 +192,14 @@ impl MidiScore {
     /// without an arpeggiator.
     pub fn free_start(&self, place: Ticks) -> Option<Ticks> {
         let chain = self.chain();
-        let is_arp = |s: &Stage| s.effect == MidiEffect::Arpeggiator;
-        let i = chain.stages.iter().position(is_arp)?;
+        let i = chain.stages.iter().position(Stage::is_arp)?;
         let start = if chain.stages[i].value(arp::RESTART, place) == arp::SONG {
             let stretch = chain.bars.stretch(place);
             place - (place - stretch.start).rem_euclid(stretch.bar)
         } else {
             chain.lines(i, place, place).origin
         };
-        Some(start - GATHER)
+        Some(start - chain.gather(place))
     }
 }
 
@@ -207,11 +212,12 @@ impl MidiPlayer {
         let caught = caught.min(lines.pair / 8);
         let began = self.keys.began[i];
         let late = |line: Ticks| {
-            let is_near = line - GATHER < began && began <= line + caught;
+            let gather = chain.gather(self.stands.unwrap_or(line));
+            let is_near = line - gather < began && began <= line + caught;
             if caught == 0 || began == line || !is_near {
                 line
             } else {
-                line.max((began + GATHER).min(line + caught))
+                line.max((began + gather).min(line + caught))
             }
         };
         let (line, number) = lines.before(at);
@@ -220,6 +226,14 @@ impl MidiPlayer {
         } else {
             late(lines.after(number).0)
         }
+    }
+
+    /// When a chord strikes for the first time that still waits for its other keys.
+    pub(super) fn waits(&self, chain: &MidiChain, i: usize, at: Ticks) -> Option<Ticks> {
+        let is_on = self.stands.is_some() || chain.stages[i].value(arp::CATCH, at) != 0;
+        let strike = self.keys.next[i].filter(|_| self.keys.count[i] == 0 && is_on)?;
+        let last = self.keys.began[i] + chain.gather(self.stands.unwrap_or(strike));
+        (at..=last).contains(&strike).then_some(strike)
     }
 
     /// Strikes the line at `at`, if there is one. Returns which step of the pattern it is.

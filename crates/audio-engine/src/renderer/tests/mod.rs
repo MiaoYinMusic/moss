@@ -2887,6 +2887,15 @@ fn fx_plan(
     knobs: &[(u16, Option<f64>)],
     list: &[(Ticks, Ticks, u8)],
 ) -> Plan {
+    fx_plan_at(125., fx, knobs, list)
+}
+
+fn fx_plan_at(
+    bpm: f64,
+    fx: moss_project_model::MidiEffect,
+    knobs: &[(u16, Option<f64>)],
+    list: &[(Ticks, Ticks, u8)],
+) -> Plan {
     use moss_project_model::{Editor, Performance, Person, PersonId, PlayNote, TrackKind};
     let mut editor = Editor::in_memory(Person {
         id: PersonId::from_raw(1),
@@ -2898,6 +2907,7 @@ fn fx_plan(
         .unwrap();
     let slot = editor.insert_midi_effect(track, fx, None).unwrap();
     editor.turn_knobs(slot, knobs).unwrap();
+    editor.set_bpm(Bpm::new(bpm).unwrap()).unwrap();
     let music = Performance {
         notes: list
             .iter()
@@ -2917,7 +2927,7 @@ fn fx_plan(
         .midi_chain(track)
         .unwrap()
         .score(&music, end);
-    let mut plan = notes_plan(list);
+    let mut plan = plan(bpm, vec![instrument(list)]);
     plan.tracks[0].midi_fx = Some(Arc::new(score));
     plan
 }
@@ -3168,8 +3178,8 @@ fn a_chord_plays_at_once_while_the_song_stands() {
             }
             rig.run(2 * LINE as usize, 100);
             let heard = strikes(&rig);
-            // It waits for 256 ticks, in which a hand puts down its keys.
-            let first = start + 384;
+            // It waits for a 1/120 of a second, in which a hand puts down its keys.
+            let first = start + 400;
             assert!((first - 2..=first + 2).contains(&heard[0].0), "{heard:?}");
             let expected = [60, 64].iter().zip(0..);
             let expected = expected.map(|(key, i)| (heard[0].0 + i * LINE, *key));
@@ -3179,6 +3189,30 @@ fn a_chord_plays_at_once_while_the_song_stands() {
             }
             rig.run(2 * LINE as usize, 100);
             rig.take_log();
+        }
+    }
+}
+
+/// Whatever the tempo is, and also if the key is up again before the arpeggio begins.
+#[test]
+fn a_tap_plays_at_once_while_the_song_stands() {
+    for bpm in [40., 60., 120., 200.] {
+        for catch in [0., 48.] {
+            let arp = moss_project_model::MidiEffect::Arpeggiator;
+            let mut rig = fx_rig(fx_plan_at(bpm, arp, &[(4002, Some(catch))], &[]));
+            rig.run(1000, 100);
+            for tap in [0, 100, 300, 500, 2000] {
+                let start = rig.frames as i64 + 148;
+                rig.play_live(HIT, 60);
+                rig.run(tap, 100);
+                rig.play_live(NoteKind::Off, 60);
+                rig.run(RATE as usize, 100);
+                let heard = rig.take_log();
+                let first = heard.first().map_or(0, |e| e.0 - start);
+                assert!((398..=402).contains(&first), "{bpm} BPM, {tap}: {first}");
+                let edges: Vec<_> = heard.iter().map(|e| (e.1, e.2)).collect();
+                assert_eq!(edges, [(60, ON), (60, OFF)], "{bpm} BPM, {tap}");
+            }
         }
     }
 }
@@ -3532,10 +3566,10 @@ fn midi_fx_play_strikes_the_downbeat_during_a_gate() {
     rig.send(Message::Play);
     rig.run(FRAMES_PER_BEAT / 2, 100);
     // While the song stands, it begins with its key: 148 frames for the way from the
-    // keyboard, and 384 in which other keys can join.
+    // keyboard, and 400 in which other keys can join.
     assert_eq!(
         attacks(&rig),
-        [(532, 60), (6292, 60), (7000, 60), (12760, 60)]
+        [(549, 60), (6309, 60), (7000, 60), (12760, 60)]
     );
 }
 
