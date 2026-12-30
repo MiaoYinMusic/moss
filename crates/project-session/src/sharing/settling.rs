@@ -14,6 +14,10 @@ use crate::SessionError;
 use crate::sounds::Task;
 use crate::state::Core;
 
+/// So many tries that an edit here has thrown away, one right after the other. Then there is a
+/// pause: each of them reads the whole song.
+pub(super) const IN_VAIN: u32 = 5;
+
 #[derive(Default)]
 pub(super) struct Settling {
     /// See [`moss_project_model::Editor::to_settle`].
@@ -25,6 +29,8 @@ pub(super) struct Settling {
     pub failures: BTreeMap<ChangeId, Failure>,
     /// When to look again. A move does not wait for that.
     pub pace: Pace,
+    /// How many tries have been thrown away since the last pause.
+    in_vain: u32,
     /// The next thread does this before it reads.
     #[cfg(test)]
     pub before_reading: Option<Box<dyn FnOnce() + Send>>,
@@ -85,10 +91,7 @@ impl Settling {
             let running = self.running.take()?;
             told = match is_recording {
                 // The recording has begun since. It is compared with what has come when it ends.
-                true => {
-                    self.wait_again();
-                    None
-                }
+                true => None,
                 false => self.keep(core, running, result),
             };
         }
@@ -174,12 +177,16 @@ impl Settling {
         };
         match core.editor.keep_settled(settled) {
             Ok(Some(kept)) => {
+                self.in_vain = 0;
                 look.awaited = kept.awaited;
                 self.looks.insert(id, look);
                 Some((id, Ok(kept.told)))
             }
             Ok(None) => {
-                self.wait_again();
+                self.in_vain += 1;
+                if self.in_vain >= IN_VAIN {
+                    self.wait_again();
+                }
                 None
             }
             Err(error) => self.failed(id, &error.into()),
@@ -196,8 +203,9 @@ impl Settling {
         told
     }
 
-    /// Until the next pause. Somebody works, and could be faster again and again.
+    /// Until the next pause.
     fn wait_again(&mut self) {
+        self.in_vain = 0;
         self.pace.done();
         self.pace.changed();
     }

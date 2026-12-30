@@ -8,6 +8,7 @@ use std::sync::mpsc;
 use moss_project_model::{AllSongs, ChangeId, ClipId, Ticks};
 
 use super::super::NOT_UP_TO_DATE;
+use super::super::settling::IN_VAIN;
 use super::alternatives::{BAR, agree, invite, names, together};
 use super::*;
 use crate::support::LIMIT;
@@ -207,6 +208,37 @@ fn a_tick_never_waits_for_the_thread_that_reads_a_closed_alternative() {
     open.send(()).unwrap();
     b.until("one region is left", |b| {
         !b.sharing.settling.is_running() && b.sharing.settling.looks.contains_key(&slow)
+    });
+    assert!(is_settled(&b, slow));
+    assert_eq!(told_of_slow(&b), 1);
+}
+
+/// He edits faster than the thread reads. Otherwise each of his edits would put it off by up to 30
+/// seconds. But after some it pauses, because each try reads the whole song.
+#[test]
+fn who_edits_while_a_closed_alternative_is_read_does_not_put_it_off_by_a_pause() {
+    let (mut a, mut b, slow, clips) = with_three_regions();
+    cross(&mut a, &mut b, slow, clips);
+    let (mut open, gate) = mpsc::channel();
+    b.sharing.settling.before_reading = Some(wait_for(gate));
+    looks_after([&mut b], SOON);
+    b.until("the thread has begun", |b| b.sharing.settling.is_running());
+    for number in 1..=IN_VAIN {
+        (b.edit(|e| e.add_track(TrackKind::Audio, "New", None))).unwrap();
+        let (next, gate) = mpsc::channel();
+        b.sharing.settling.before_reading = Some(wait_for(gate));
+        open.send(()).unwrap();
+        open = next;
+        b.until("it is thrown away", |b| {
+            let settling = &b.sharing.settling;
+            settling.before_reading.is_none() || !settling.is_running()
+        });
+        let is_running = b.sharing.settling.is_running();
+        assert_eq!(is_running, number < IN_VAIN, "after {number} edits");
+    }
+    b.sharing.settling.before_reading = None;
+    b.until("one region is left", |b| {
+        b.sharing.settling.looks.contains_key(&slow)
     });
     assert!(is_settled(&b, slow));
     assert_eq!(told_of_slow(&b), 1);
