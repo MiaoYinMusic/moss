@@ -153,6 +153,28 @@ pub fn high(x: &[f32], hertz: f64, rate: f64) -> Vec<f32> {
     })
 }
 
+/// The strongest line in each part of so many Hertz, as a power.
+pub fn lines(x: &[f32], part: f64, rate: f64) -> Vec<f64> {
+    // After Fredric Harris, On the use of windows (1978): what is further than four lines away is
+    // under -92 dB.
+    let n = x.len();
+    let mut wave = vec![[0.; 2]; n.next_power_of_two()];
+    for (i, x) in x.iter().enumerate() {
+        let place = TAU * (i as f64 + 0.5) / n as f64;
+        let window = 0.35875 - 0.48829 * place.cos() + 0.14128 * (2. * place).cos()
+            - 0.01168 * (3. * place).cos();
+        wave[i][0] = f64::from(*x) * window * 2. / (0.35875 * n as f64);
+    }
+    transform(&mut wave);
+    let (half, step) = (wave.len() / 2, rate / wave.len() as f64);
+    let mut parts = vec![0_f64; (half as f64 * step / part) as usize + 1];
+    for (i, [a, b]) in wave[..half].iter().enumerate() {
+        let most = &mut parts[(i as f64 * step / part) as usize];
+        *most = most.max(a * a + b * b);
+    }
+    parts
+}
+
 /// Seconds from the loudest 5 ms until everything later is softer by so many decibels.
 pub fn falls(x: &[f32], by: f64, rate: f64) -> f64 {
     let levels: Vec<_> = x.chunks((rate * 0.005) as usize).map(rms).collect();

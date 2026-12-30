@@ -21,6 +21,8 @@ pub struct Sound {
     pub strike: Strike,
     /// Into the curve that all parts go through together, in decibels.
     pub drive: f64,
+    /// Takes that curve at twice the rate, for a hard thing with tones so high that they would fold.
+    pub is_hard: bool,
     /// So that all sounds fit each other, in decibels.
     pub level: f64,
     /// How far Vary moves the pitch, in cents.
@@ -53,6 +55,7 @@ const NOTHING: Sound = Sound {
         noise: [1000., 0., 0.],
     },
     drive: 0.,
+    is_hard: false,
     level: 0.,
     drifts: 6.,
     breathes: false,
@@ -407,6 +410,7 @@ pub static SOUNDS: [Sound; 32] = [
         ),
         strike: strike([1., 0.], [4000., 0.002, 1.]),
         drive: 12.,
+        is_hard: true,
         level: 4.1,
         ..NOTHING
     },
@@ -421,6 +425,7 @@ pub static SOUNDS: [Sound; 32] = [
         ),
         strike: strike([0.3, 0.4], [3000., 0.01, 0.]),
         drive: 9.,
+        is_hard: true,
         level: 0.6,
         ..NOTHING
     },
@@ -466,6 +471,7 @@ pub static SOUNDS: [Sound; 32] = [
             peak: 5.,
         }),
         drive: 9.,
+        is_hard: true,
         level: -0.1,
         ..NOTHING
     },

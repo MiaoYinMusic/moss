@@ -125,6 +125,14 @@ enum Ringing {
     Falling(Falling),
 }
 
+/// The curve that belongs to a sound.
+enum Inside {
+    Nothing,
+    Plain([f32; 2]),
+    /// Has only one side.
+    Hard(Drive<2>, Push),
+}
+
 enum Driven {
     Mono(Drive<2>),
     Stereo(Drive<4>),
@@ -253,8 +261,7 @@ pub struct Voice {
     strike_gain: f32,
     /// Of the body, and of noise or metal.
     gains: [Line; 2],
-    /// Into the curve that belongs to the sound, and out of it.
-    inside: Option<[f32; 2]>,
+    inside: Inside,
     /// Of this hit.
     loud: f32,
     /// Only one that is driven when it begins goes this way, which is 3.4 frames late.
@@ -368,7 +375,13 @@ impl Voice {
             strike: (sound.is_struck()).then(|| Contact::new(&sound.strike, chance, rate)),
             strike_gain,
             gains: Default::default(),
-            inside: (sound.drive > 0.).then(|| curve::ends(sound.drive)),
+            inside: if sound.drive == 0. {
+                Inside::Nothing
+            } else if sound.is_hard {
+                Inside::Hard(Drive::default(), Push::still(sound.drive))
+            } else {
+                Inside::Plain(curve::ends(sound.drive))
+            },
             loud: gain as f32,
             driven,
             filter: PadFilter::new(knob(Of::Filter), rate),
@@ -606,9 +619,19 @@ impl Voice {
                 right[i] = middle[i] - side[i];
             }
         }
-        self.shape_side(&mut left);
-        if is_wide {
-            self.shape_side(&mut right);
+        match &mut self.inside {
+            Inside::Nothing => {}
+            Inside::Plain(ends) => {
+                curve::plain(&mut left, *ends);
+                if is_wide {
+                    curve::plain(&mut right, *ends);
+                }
+            }
+            Inside::Hard(drive, push) => drive.mono(&mut left, push),
+        }
+        for (left, right) in left.iter_mut().zip(&mut right) {
+            *left *= self.loud;
+            *right *= self.loud;
         }
         match &mut self.driven {
             None => {}
@@ -637,15 +660,5 @@ impl Voice {
             send[i] = 0.5 * (left[i] + right[i]) * self.out[2].at(i);
         }
         self.age = self.age.saturating_add(FRAMES as u32);
-    }
-
-    /// The curve that belongs to the sound, and the level of the hit.
-    fn shape_side(&self, side: &mut Lane) {
-        if let Some(inside) = self.inside {
-            curve::plain(side, inside);
-        }
-        for x in side {
-            *x *= self.loud;
-        }
     }
 }

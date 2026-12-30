@@ -50,8 +50,8 @@ impl Push {
     }
 }
 
-/// At the rate of the song, for sounds that have nothing high: a skin folds under -70 dB, and
-/// noise that folds is noise.
+/// At the rate of the song, for sounds that have no high tones: a skin folds under -70 dB, and
+/// noise that folds is noise. Others go through [`Drive`].
 #[inline(always)]
 pub fn plain(lane: &mut Lane, [push, lift]: [f32; 2]) {
     for x in lane {

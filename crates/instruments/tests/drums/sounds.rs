@@ -13,6 +13,7 @@ const SOUND: u16 = 2200;
 const STRIKE: u16 = 2201;
 const NOISE: u16 = 2203;
 const SWEEP: u16 = 2205;
+const HOLD: u16 = 2208;
 const DRIVE: u16 = 2209;
 const FILTER: u16 = 2210;
 const VEL_TONE: u16 = 2213;
@@ -134,6 +135,29 @@ fn kicks_and_snares_are_dense_enough_for_a_small_speaker() {
     let kick = play("Studio Kick", &[], 127, 0.5);
     let small = kick.each_ref().map(high);
     rows.near("Kick", loudness(&kick) - loudness(&small), 0. ..=11.);
+}
+
+/// Tones under 16 kHz that are not there at four times the rate.
+#[test]
+fn hard_sounds_fold_little_when_they_are_tuned_up() {
+    let mut rows = Rows::default();
+    for name in ["Rim", "Block", "Cowbell"] {
+        let held = [(TUNE, 12.), (TONE, 100.), (STRIKE, -60.), (HOLD, 500.)];
+        let tones = |rate: f64| {
+            let sound = Song::at(rate, &knobs(number(name), &held)).hit(36, 127, 0.47);
+            lines(&sound[0][(0.12 * rate) as usize..], 8., rate)
+        };
+        let [heard, wanted] = [RATE, 4. * RATE].map(tones);
+        let (mut wrong, mut all) = (0., 0.);
+        for part in 8..2000 {
+            let near = wanted[part - 1..=part + 1].iter().copied();
+            if heard[part] > 4. * near.fold(0., f64::max) {
+                wrong += heard[part];
+            }
+            all += heard[part];
+        }
+        rows.near(name, 10. * (wrong / all).max(1e-12).log10(), -120. ..=-65.);
+    }
 }
 
 /// Velocity means the same on each pad.
