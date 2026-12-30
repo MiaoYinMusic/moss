@@ -265,7 +265,7 @@ pub static SOUNDS: [Sound; 32] = [
         strike: strike([1., 0.], [3200., 0.018, 2.6]),
         drive: 15.,
         drifts: 3.,
-        level: 3.9,
+        level: 4.4,
         ..NOTHING
     },
     Sound {
@@ -281,7 +281,7 @@ pub static SOUNDS: [Sound; 32] = [
         // A small speaker has nothing under 200 Hz and lives on the overtones of this.
         drive: 12.,
         drifts: 3.,
-        level: -3.3,
+        level: -2.8,
         ..NOTHING
     },
     Sound {
@@ -297,7 +297,7 @@ pub static SOUNDS: [Sound; 32] = [
         strike: strike([0.8, 0.5], [3500., 0.012, 2.4]),
         drive: 12.,
         drifts: 3.,
-        level: -1.7,
+        level: -1.2,
         ..NOTHING
     },
     Sound {
@@ -306,7 +306,7 @@ pub static SOUNDS: [Sound; 32] = [
         strike: strike([0.8, 0.3], [4000., 0.012, 2.]),
         drive: 12.,
         drifts: 3.,
-        level: -1.,
+        level: -0.5,
         ..NOTHING
     },
     Sound {
@@ -314,7 +314,7 @@ pub static SOUNDS: [Sound; 32] = [
         body: tone(68., 0.18, sweep(12., 0.01)),
         strike: strike([1., 0.4], [3000., 0.008, 1.]),
         drifts: 3.,
-        level: 3.,
+        level: 3.5,
         drive: 12.,
         ..NOTHING
     },
@@ -330,7 +330,7 @@ pub static SOUNDS: [Sound; 32] = [
         ),
         strike: strike([1., 0.], [4000., 0.006, 0.6]),
         drive: 15.,
-        level: 4.9,
+        level: 5.4,
         ..NOTHING
     },
     Sound {
@@ -345,7 +345,7 @@ pub static SOUNDS: [Sound; 32] = [
         ),
         strike: strike([1., 0.], [4500., 0.006, 0.6]),
         drive: 15.,
-        level: 6.,
+        level: 6.5,
         ..NOTHING
     },
     Sound {
@@ -367,7 +367,7 @@ pub static SOUNDS: [Sound; 32] = [
         ),
         strike: strike([1., 0.], [4500., 0.005, 0.5]),
         drive: 15.,
-        level: 4.9,
+        level: 5.4,
         ..NOTHING
     },
     Sound {
@@ -390,7 +390,7 @@ pub static SOUNDS: [Sound; 32] = [
         ),
         strike: strike([0.8, 0.4], [4500., 0.008, 0.6]),
         drive: 15.,
-        level: 4.,
+        level: 4.5,
         ..NOTHING
     },
     Sound {
@@ -403,7 +403,7 @@ pub static SOUNDS: [Sound; 32] = [
             0.007,
             0.,
         ),
-        level: -1.9,
+        level: -1.4,
         ..NOTHING
     },
     Sound {
@@ -418,7 +418,7 @@ pub static SOUNDS: [Sound; 32] = [
         strike: strike([1., 0.], [4000., 0.002, 1.]),
         drive: 12.,
         is_hard: true,
-        level: 4.1,
+        level: 4.6,
         ..NOTHING
     },
     Sound {
@@ -433,7 +433,7 @@ pub static SOUNDS: [Sound; 32] = [
         strike: strike([0.3, 0.4], [3500., 0.004, 0.6]),
         drive: 9.,
         is_hard: true,
-        level: 1.6,
+        level: 2.1,
         ..NOTHING
     },
     Sound {
@@ -448,22 +448,22 @@ pub static SOUNDS: [Sound; 32] = [
             follows: 0.,
             tunes: 1.,
         }),
-        level: 8.,
+        level: 8.5,
         drive: 9.,
         ..NOTHING
     },
-    tom("Low Tom", 92., 0.55, 1.2, 2.1),
-    tom("Mid Tom", 134., 0.48, 1.8, 2.1),
-    tom("High Tom", 178., 0.4, 2.4, 2.6),
-    synth_tom("Low Synth Tom", 92., 0.15, -5.6),
-    synth_tom("Mid Synth Tom", 134., 0.19, -6.1),
-    synth_tom("High Synth Tom", 178., 0.24, -6.2),
+    tom("Low Tom", 92., 0.55, 1.2, 2.6),
+    tom("Mid Tom", 134., 0.48, 1.8, 2.6),
+    tom("High Tom", 178., 0.4, 2.4, 3.1),
+    synth_tom("Low Synth Tom", 92., 0.15, -5.1),
+    synth_tom("Mid Synth Tom", 134., 0.19, -5.6),
+    synth_tom("High Synth Tom", 178., 0.24, -5.7),
     Sound {
         name: "Conga",
         body: skin(250., 0.18, sweep(0.8, 0.02), 2.),
         strike: strike([1., 0.], [2600., 0.01, 2.]),
         drive: 12.,
-        level: 3.8,
+        level: 4.3,
         ..NOTHING
     },
     Sound {
@@ -479,7 +479,7 @@ pub static SOUNDS: [Sound; 32] = [
         }),
         drive: 9.,
         is_hard: true,
-        level: -0.1,
+        level: 0.4,
         ..NOTHING
     },
     Sound {
@@ -488,7 +488,7 @@ pub static SOUNDS: [Sound; 32] = [
         strike: strike([1., 0.], [8000., 0.002, 0.8]),
         drive: 12.,
         breathes: true,
-        level: 0.9,
+        level: 1.4,
         ..NOTHING
     },
     Sound {
@@ -497,14 +497,14 @@ pub static SOUNDS: [Sound; 32] = [
         strike: strike([1., 0.], [8000., 0.002, 0.3]),
         drive: 12.,
         breathes: true,
-        level: -3.1,
+        level: -2.6,
         ..NOTHING
     },
     Sound {
         name: "Open Hat",
         cymbal: hat(Metal::Plate, 1.12, HAT, 0.6),
         strike: strike([1., 0.], [8000., 0.002, 0.8]),
-        level: -4.3,
+        level: -3.8,
         ..NOTHING
     },
     Sound {
@@ -512,13 +512,13 @@ pub static SOUNDS: [Sound; 32] = [
         cymbal: hat(Metal::Squares, 1., THIN, 0.075),
         drive: 12.,
         breathes: true,
-        level: 2.5,
+        level: 3.,
         ..NOTHING
     },
     Sound {
         name: "Open Thin Hat",
         cymbal: hat(Metal::Squares, 1., THIN, 0.6),
-        level: -2.8,
+        level: -2.3,
         ..NOTHING
     },
     Sound {
@@ -533,7 +533,7 @@ pub static SOUNDS: [Sound; 32] = [
         ),
         strike: strike([1., 0.], [5000., 0.004, 0.8]),
         voices: 3,
-        level: -3.2,
+        level: -2.7,
         ..NOTHING
     },
     Sound {
@@ -549,7 +549,7 @@ pub static SOUNDS: [Sound; 32] = [
         cymbal: cymbal(Metal::Plate, 0.84, 0.6, RIDE, RIDE_SECONDS, 0.01),
         strike: strike([1., 0.], [6000., 0.003, 1.5]),
         voices: 3,
-        level: -8.8,
+        level: -8.3,
         ..NOTHING
     },
     Sound {
@@ -565,7 +565,7 @@ pub static SOUNDS: [Sound; 32] = [
         strike: strike([1., 0.], [6000., 0.003, 1.]),
         drive: 9.,
         voices: 3,
-        level: -6.5,
+        level: -6.,
         ..NOTHING
     },
     Sound {
@@ -579,7 +579,7 @@ pub static SOUNDS: [Sound; 32] = [
             0.,
         ),
         voices: 3,
-        level: 10.8,
+        level: 11.3,
         ..NOTHING
     },
     Sound {
@@ -593,7 +593,7 @@ pub static SOUNDS: [Sound; 32] = [
             shaken: 0.015,
         }),
         drive: 9.,
-        level: -2.2,
+        level: -1.7,
         ..NOTHING
     },
     Sound {
@@ -608,7 +608,7 @@ pub static SOUNDS: [Sound; 32] = [
             follows: 0.,
             tunes: 1.,
         }),
-        level: -4.6,
+        level: -4.1,
         ..NOTHING
     },
 ];

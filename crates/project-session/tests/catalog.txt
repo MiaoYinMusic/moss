@@ -117,7 +117,7 @@
 2182|Room Level||range -60 -27 6 Decibels|0
 2183|Room Gate||range 0 30 510 Milliseconds|0
 2184|Glue||range 0 50 100 Percent|15
-2185|Drive||range 0 12 24 Decibels|6
+2185|Drive||range 0 12 24 Decibels|8
 2186|Lo-Fi||range 0 50 100 Percent|0
 2187|Level||range -60 -27 6 Decibels|0
 2200|Sound|Kick|list 128 ["Studio Kick", "Deep Kick", "Punch Kick", "Hard Kick", "Box Kick", "Studio Snare", "Tight Snare", "Wire Snare", "Punch Snare", "Brush", "Rim", "Block", "Clap", "Low Tom", "Mid Tom", "High Tom", "Low Synth Tom", "Mid Synth Tom", "High Synth Tom", "Conga", "Cowbell", "Closed Hat", "Pedal Hat", "Open Hat", "Closed Thin Hat", "Open Thin Hat", "Crash", "Ride", "Ride Bell", "Thin Cymbal", "Tambourine", "Shaker"]|0

@@ -107,5 +107,5 @@ fn each_computer_makes_the_same_sounds() {
             hash = (hash ^ u64::from(x.to_bits())).wrapping_mul(0x100000001b3);
         }
     }
-    assert_eq!(hash, 0x2821_9ae8_1117_3396, "{hash:#x}");
+    assert_eq!(hash, 0xf00a_97cd_ae34_fc06, "{hash:#x}");
 }

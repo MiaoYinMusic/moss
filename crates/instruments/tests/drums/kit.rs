@@ -176,7 +176,7 @@ fn after_silence_all_begins_anew() {
     song.drums.silence();
     song.controls.set(DRIVE, 24.);
     song.play(5000, &[on(song.frame, 36, 127)]);
-    song.controls.set(DRIVE, 6.);
+    song.controls.set(DRIVE, 8.);
     song.drums.silence();
     assert!(song.hit_now(38) == first);
 }

@@ -203,6 +203,27 @@ pub fn share_of_tones(x: &[f32], rate: f64) -> f64 {
     tones / all
 }
 
+/// The highest value between the samples too, in decibels.
+pub fn true_peak(sides: &Sides) -> f64 {
+    const NEAR: usize = 16;
+    let weights = [1, 2, 3].map(|part| -> [f64; 2 * NEAR] {
+        std::array::from_fn(|n| {
+            let away = n as f64 - (NEAR - 1) as f64 - f64::from(part) / 4.;
+            let turn = 0.5 * TAU * away;
+            turn.sin() / turn * (0.5 + 0.5 * (turn / NEAR as f64).cos())
+        })
+    });
+    let between = |x: &[f32]| {
+        let each = weights.iter().map(|weights| -> f64 {
+            let parts = weights.iter().zip(x).map(|(w, x)| w * f64::from(*x));
+            parts.sum::<f64>().abs()
+        });
+        each.fold(0., f64::max)
+    };
+    let most = (sides.iter().flat_map(|side| side.windows(2 * NEAR))).map(between);
+    db(most.fold(0., f64::max)).max(peak(sides))
+}
+
 /// Seconds from the loudest 5 ms until everything later is softer by so many decibels.
 pub fn falls(x: &[f32], by: f64, rate: f64) -> f64 {
     let levels: Vec<_> = x.chunks((rate * 0.005) as usize).map(rms).collect();

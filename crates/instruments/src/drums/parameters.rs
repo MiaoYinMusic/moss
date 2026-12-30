@@ -148,7 +148,7 @@ const fn of_kit(k: usize) -> Parameter {
         2 => range(id, "Room Level", Decibels, -60., -27., 6., 0.),
         3 => range(id, "Room Gate", Milliseconds, 0., 30., 510., 0.),
         4 => percent(id, "Glue", 15.),
-        5 => range(id, "Drive", Decibels, 0., 12., 24., 6.),
+        5 => range(id, "Drive", Decibels, 0., 12., 24., 8.),
         6 => percent(id, "Lo-Fi", 0.),
         _ => range(id, "Level", Decibels, -60., -27., 6., 0.),
     }
