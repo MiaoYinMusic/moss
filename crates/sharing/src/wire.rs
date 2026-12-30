@@ -12,6 +12,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+#[cfg(unix)]
+use crate::clock_correction::clock_us;
 use crate::{Change, Hash, Id, ListedSession, MAX_CHANGE, Person, PlaybackCommand};
 
 pub const PREFACE: &[u8; 6] = b"MOSS\x00\x02";
@@ -438,12 +440,57 @@ impl<'a> Reader<'a> {
     }
 }
 
+// Calendar time gives timestamps a useful origin. Use elapsed time after
+// that so a change to the computer's clock cannot move the playhead.
+struct Start {
+    calendar: i64,
+    awake: Instant,
+    #[cfg(unix)]
+    with_sleep: i64,
+}
+
+fn start() -> &'static Start {
+    static START: OnceLock<Start> = OnceLock::new();
+    START.get_or_init(|| Start {
+        calendar: calendar(),
+        awake: Instant::now(),
+        #[cfg(unix)]
+        with_sleep: clock_us(COUNTS_SLEEP),
+    })
+}
+
+/// Stands still while a Mac or a Linux computer sleeps. A client needs that: it measures round
+/// trips, and [`ahead`] finds a ping from before the sleep.
 pub fn now() -> i64 {
-    // Calendar time gives timestamps a useful origin. Use elapsed time after
-    // that so a change to the computer's clock cannot move the playhead.
-    static START: OnceLock<(Instant, i64)> = OnceLock::new();
-    let (start, base) = START.get_or_init(|| (Instant::now(), calendar()));
-    base + start.elapsed().as_micros() as i64
+    let start = start();
+    start.calendar + start.awake.elapsed().as_micros() as i64
+}
+
+/// What a server tells. This goes on while its computer sleeps, because the edits of the others
+/// are dated by it.
+pub fn server_time() -> i64 {
+    let start = start();
+    #[cfg(unix)]
+    let elapsed = clock_us(COUNTS_SLEEP) - start.with_sleep;
+    // Here `Instant` counts sleep.
+    #[cfg(windows)]
+    let elapsed = start.awake.elapsed().as_micros() as i64;
+    #[cfg(test)]
+    let elapsed = elapsed + SLEPT.get();
+    start.calendar + elapsed
+}
+
+// Not CLOCK_MONOTONIC: on a Mac the system steers it with the calendar, on Linux it stops.
+// No test notices another clock here, because none can put a computer to sleep.
+#[cfg(target_os = "macos")]
+const COUNTS_SLEEP: libc::clockid_t = libc::CLOCK_MONOTONIC_RAW;
+#[cfg(all(unix, not(target_os = "macos")))]
+const COUNTS_SLEEP: libc::clockid_t = libc::CLOCK_BOOTTIME;
+
+#[cfg(test)]
+thread_local! {
+    /// How long the computer has slept, in microseconds.
+    pub static SLEPT: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
 }
 
 /// The clock of this computer, in microseconds since 1970.
@@ -639,5 +686,21 @@ mod tests {
             assert!(waited[0] < WRITE_WAIT, "the reader: {waited:?}");
             assert!(waited[1] < 2 * WRITE_WAIT, "the writer: {waited:?}");
         });
+    }
+
+    #[test]
+    fn both_clocks_go_on_alike_while_the_computer_is_awake() {
+        let ahead = || loop {
+            let before = now();
+            let time = server_time();
+            // Unless something else ran in between.
+            if now() - before < 500 {
+                break time - before;
+            }
+        };
+        let first = ahead();
+        std::thread::sleep(Duration::from_millis(50));
+        let change = ahead() - first;
+        assert!(change.abs() < 2_000, "{change} us in 50 ms");
     }
 }
