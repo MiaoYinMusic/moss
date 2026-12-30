@@ -15,7 +15,8 @@ mod reverb;
 
 pub use delay::{Echo, delay_echoes, delay_times};
 pub use dynamics::{
-    Loudness, Piece, TRUE_PEAK_PHASES, compressor_curve, matching_makeup, side_filter_response,
+    Loudness, Piece, TRUE_PEAK_PHASES, answer, compressor_curve, matching_makeup,
+    side_filter_response,
 };
 pub use eq::{EqChannels, EqCurve, EqType};
 pub use moss_sound_kit::{Kind, Parameter, Unit, level::KFilter, level::lufs};
