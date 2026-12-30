@@ -220,8 +220,9 @@ impl SharedPlayback {
 
     pub fn seek(&mut self, core: &mut Core, client: Option<&Client>, tick: Ticks) -> bool {
         let playing = core.transport.playing;
-        // I have not begun yet, and the others do not have to stop.
-        if !playing && self.plays_without_me() {
+        // I have not begun yet, and the others do not have to stop. But a Play of mine that the
+        // server has not answered yet would still start all, so this has to follow it.
+        if !playing && self.plays_without_me() && self.pending.is_none() {
             return false;
         }
         let is_told = self.tell(core, client, playing, tick);
