@@ -42,8 +42,9 @@ pub(super) struct Family {
     /// What the controls say about their values and how to read a typed value.
     pub(super) notes: fn(&Shown) -> BTreeMap<u16, Note>,
     /// Ends a gesture of this window, such as a stroke or a pull on a zone, and keeps what it has
-    /// done or gives it up. Returns false if there is none. Turns of a [`Pull`](super::pull::Pull)
-    /// and keys of [`Panel::play`] end by themselves.
+    /// done or gives it up. Returns false if there is none. Without `keep` it also stops a work that
+    /// would end in [`Wants::turns`](live::Wants::turns), because the song can be another one now.
+    /// Turns of a [`Pull`](super::pull::Pull) and keys of [`Panel::play`] end by themselves.
     pub(super) let_go: fn(&mut Panel, keep: bool, &mut Context<Panel>) -> bool,
     /// Makes the part that draws what is heard in this window.
     pub(super) live: fn() -> Box<dyn Alive>,

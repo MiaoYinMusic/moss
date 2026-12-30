@@ -449,11 +449,12 @@ impl Panels {
         was_coming
     }
 
-    /// The same samples can be in the other song.
+    /// The same samples can be in the other song, and the same device with other values.
     pub fn song_changed(&self, cx: &mut App) {
         for f in &self.stack {
             f.panel.update(cx, |p, cx| {
                 p.loading = None;
+                p.let_go(false, cx);
                 p.stop_waiting(cx);
             });
         }
@@ -506,8 +507,8 @@ impl Panels {
         }
     }
 
-    /// What became of a preset that somebody chose, also if the song has refused it. The window does
-    /// not wait for the next tick, because Save would write into the preset before it.
+    /// What became of a preset that somebody chose or saved, also if the song has refused it. The
+    /// window does not wait for the next tick, because Save would write into the preset before it.
     pub fn answered(&self, data: PanelData, cx: &mut App) {
         if let Some(f) = self.get(data.slot).filter(|f| f.effect == data.effect) {
             f.panel.update(cx, |p, cx| p.sync(data, cx));
@@ -880,7 +881,8 @@ impl Panel {
         let parameters = cx.new(|cx| {
             let mut p = Parameters::new(
                 data.effect.parameters(),
-                (data.effect == Face::Fx(Effect::Eq)).then_some(eq::choice_position),
+                (family.is_none() && data.effect == Face::Fx(Effect::Eq))
+                    .then_some(eq::choice_position),
                 cx,
             );
             if matches!(data.effect, Face::Midi(_)) {

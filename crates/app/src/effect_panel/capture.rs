@@ -378,7 +378,9 @@ fn open_list(panels: &Entity<Panels>, id: u16, w: &mut Window, cx: &mut App) {
     // The list opens where its field has been drawn.
     w.draw(cx).clear(cx);
     let click = crate::widgets::parameters::Press::Click;
-    parameters(panels, cx).update(cx, |params, cx| params.apply(id, click, w, cx));
+    parameters(panels, cx).update(cx, |params, cx| {
+        params.apply(id, click, Pos::default(), w, cx)
+    });
 }
 
 fn save_as(panels: &Entity<Panels>, w: &mut Window, cx: &mut App) {

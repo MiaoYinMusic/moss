@@ -63,11 +63,15 @@ static VOICES: Family = Family {
     cards: |_, _, _| div(),
     notes: |_| BTreeMap::new(),
     let_go: |panel, keep, cx| {
-        let notes = panel.tell(cx, |own: &mut Voices| std::mem::take(&mut own.stroke));
+        let (notes, work) = panel.tell(cx, |own: &mut Voices| {
+            let work = own.done.take_if(|_| !keep);
+            (std::mem::take(&mut own.stroke), work)
+        });
+        let was_there = !notes.is_empty() || work.is_some();
         if keep && !notes.is_empty() {
-            cx.emit(PanelEvent::Chord(panel.data.slot, 60, notes.clone()));
+            cx.emit(PanelEvent::Chord(panel.data.slot, 60, notes));
         }
-        !notes.is_empty()
+        was_there
     },
     live: || Box::new(Voices::default()),
     ..example::REVERB
@@ -288,11 +292,43 @@ fn a_list_that_is_no_parameter_is_chosen_with_the_hand_and_with_the_keys(cx: &mu
     assert!(events.try_recv().is_err(), "nothing of it is in the song");
 }
 
+#[gpui::test]
+fn another_alternative_gets_nothing_of_a_stroke_or_a_work(cx: &mut TestAppContext) {
+    let (panels, cx) = open(cx);
+    let mut events = cx.events(&panels);
+    let at = center(cx, "velocity-keyboard");
+    cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    panel(cx, &panels).update(cx, |p, cx| {
+        p.tell(cx, |own: &mut Voices| {
+            own.stroke.push(64);
+            own.done = Some(0);
+        });
+    });
+    hear(cx, &panels);
+    panels.update(cx, |panels, cx| panels.song_changed(cx));
+    for _ in 0..3 {
+        hear(cx, &panels);
+    }
+    panels.update(cx, |panels, cx| panels.close(7, cx));
+    paint(cx);
+    let mut downs = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        let PanelEvent::Play(7, _, is_down) = event else {
+            panic!("{event:?} is for the other alternative");
+        };
+        downs.push(is_down);
+    }
+    assert_eq!(downs, [true, false]);
+}
+
+const SLOPE: u16 = 102;
+
 /// Two bands of an EQ whose numbers have no knob here: a grip for each, and one stop for both.
 static BANDS: Family = Family {
     title: |_, _, _| Vec::new(),
     stage: |panel, _, cx| {
         let params = panel.parameters.read(cx);
+        let grip = |band: u16| point(px(f32::from(band) * 120.), px(112.));
         let grips = [3_u16, 4].map(|band| {
             let base = band * 100;
             let key = format!("band-{band}");
@@ -309,11 +345,13 @@ static BANDS: Family = Family {
                     cx,
                 );
             });
-            let grip = params.handle(div().size_full(), pull).occlude();
-            area(f32::from(band) * 120., 100., 24., 24.).child(grip.capture_any_mouse_down(choose))
+            let handle = params.handle(div().size_full(), pull).occlude();
+            let at = grip(band) - point(px(12.), px(12.));
+            area(f32::from(at.x), f32::from(at.y), 24., 24.)
+                .child(handle.capture_any_mouse_down(choose))
         });
         let stage = div().size_full().id("bands").role(gpui::Role::Group);
-        let keys = cx.listener(|panel, event: &KeyDownEvent, w, cx| {
+        let keys = cx.listener(move |panel, event: &KeyDownEvent, w, cx| {
             let Some(press) = Press::of(event) else {
                 return;
             };
@@ -323,16 +361,20 @@ static BANDS: Family = Family {
                 Press::Step { across: 0, .. } => band * 100 + 2,
                 _ => band * 100 + 1,
             };
-            panel
-                .parameters
-                .update(cx, |params, cx| params.apply(id, press, w, cx));
+            let turn = |params: &mut Parameters, cx: &mut Context<_>| {
+                params.apply(id, press, grip(band), w, cx);
+            };
+            panel.parameters.update(cx, turn);
         });
-        div().size_full().child(
-            params
-                .stop(stage.aria_label("Bands"), "bands", cx)
-                .on_key_down(keys)
-                .children(grips),
-        )
+        div()
+            .size_full()
+            .child(
+                params
+                    .stop(stage.aria_label("Bands"), "bands", cx)
+                    .on_key_down(keys)
+                    .children(grips),
+            )
+            .child(area(100., 220., 120., 24.).child(look::choice(params, SLOPE)))
     },
     cards: |_, _, _| div(),
     notes: |_| BTreeMap::new(),
@@ -340,10 +382,7 @@ static BANDS: Family = Family {
     ..example::REVERB
 };
 
-#[gpui::test]
-fn a_press_on_a_grip_chooses_it_and_the_arrows_of_one_stop_turn_what_is_chosen(
-    cx: &mut TestAppContext,
-) {
+fn open_bands(cx: &mut TestAppContext) -> (Entity<Panels>, &mut VisualTestContext) {
     let (panels, cx) = cx.add_window_view(|_, cx| {
         let device = Face::Fx(Effect::Eq);
         let sound = Sound {
@@ -356,6 +395,14 @@ fn a_press_on_a_grip_chooses_it_and_the_arrows_of_one_stop_turn_what_is_chosen(
     });
     cx.simulate_resize(size(px(900.), px(700.)));
     paint(cx);
+    (panels, cx)
+}
+
+#[gpui::test]
+fn a_press_on_a_grip_chooses_it_and_the_arrows_of_one_stop_turn_what_is_chosen(
+    cx: &mut TestAppContext,
+) {
+    let (panels, cx) = open_bands(cx);
     let mut events = cx.events(&panels);
     let mut turned = || {
         let all = std::iter::from_fn(|| events.try_recv().ok());
@@ -395,4 +442,30 @@ fn a_press_on_a_grip_chooses_it_and_the_arrows_of_one_stop_turn_what_is_chosen(
         cx.simulate_keystrokes(key);
         assert_eq!(turned(), [(vec![id], true)], "{key}");
     }
+
+    cx.simulate_keystrokes("enter");
+    paint(cx);
+    let grip = cx.debug_bounds("band-4").unwrap();
+    let field = cx
+        .debug_bounds("field-401")
+        .expect("one sees what one types");
+    assert_eq!(field.top(), grip.bottom() + px(4.));
+    assert_eq!(field.center().x, grip.center().x);
+    cx.simulate_input("500");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(turned(), [(vec![401], true)]);
+    assert_eq!(name_in_focus(cx), "Bands", "and the arrows go on from here");
+    assert_eq!(cx.read(|cx| params.read(cx).value(401)), 500.);
+}
+
+#[gpui::test]
+fn a_list_of_an_eq_opens_at_its_field_too(cx: &mut TestAppContext) {
+    let (_, cx) = open_bands(cx);
+    let at = center(cx, "knob-102");
+    cx.simulate_click(at, Modifiers::none());
+    paint(cx);
+    let field = cx.debug_bounds("knob-102").unwrap();
+    let list = cx.debug_bounds("options").unwrap();
+    assert_eq!(list.left(), field.left());
+    assert_eq!(list.top(), field.bottom() + px(4.));
 }

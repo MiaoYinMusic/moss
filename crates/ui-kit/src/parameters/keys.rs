@@ -270,6 +270,17 @@ impl Parameters {
 
     /// Tab through only the given panels, keeping the focus that they were entered from.
     pub fn tab(of: &[&Entity<Self>], back: bool, w: &mut Window, cx: &mut App) -> bool {
+        Self::tab_with(of, None, back, w, cx)
+    }
+
+    /// The same, and through a text field that lies among their knobs.
+    pub fn tab_with(
+        of: &[&Entity<Self>],
+        field: Option<&FocusHandle>,
+        back: bool,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> bool {
         let start = w.focused(cx);
         let before = of
             .iter()
@@ -283,6 +294,9 @@ impl Parameters {
                 w.focus_next(cx);
             }
             let Some(focus) = w.focused(cx) else { break };
+            if Some(&focus) == field {
+                return true;
+            }
             if focus.tab_stop
                 && focus.is_rendered(w)
                 && let Some(p) = of.iter().find(|p| p.read(cx).stops.can_tab_to(w))
@@ -374,13 +388,32 @@ impl Parameters {
         if self.edit.as_ref().is_some_and(|edit| edit.id == id) {
             return false;
         }
-        self.apply(id, press, w, cx);
+        self.pressed(id, press, None, w, cx);
         true
     }
 
     /// Does to a number what a key does to its knob, for a picture that is one stop and reads its
-    /// own keys. Panics for an unknown parameter ID.
-    pub fn apply(&mut self, id: u16, press: Press, w: &mut Window, cx: &mut Context<Self>) {
+    /// own keys. A field for the number opens beside `grip`, a place in the panel. Panics for an
+    /// unknown parameter ID.
+    pub fn apply(
+        &mut self,
+        id: u16,
+        press: Press,
+        grip: Pos,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pressed(id, press, Some(grip), w, cx);
+    }
+
+    fn pressed(
+        &mut self,
+        id: u16,
+        press: Press,
+        grip: Option<Pos>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // One hand at a time: what it pulls could still move this one, too.
         if self.drag.is_some() {
             return;
@@ -395,7 +428,7 @@ impl Parameters {
                     self.open_choices(id, cx);
                     cx.notify();
                 }
-                Kind::Range { .. } => self.type_value(id, w, cx),
+                Kind::Range { .. } => self.type_beside(id, grip, w, cx),
             },
             // Also where the knob stands there already, because a curve can play something else.
             Press::Usual => self.reset(vec![id], cx),

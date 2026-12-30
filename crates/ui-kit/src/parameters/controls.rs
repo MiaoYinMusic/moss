@@ -97,12 +97,7 @@ impl Parameters {
         } else if p.kind == Kind::Switch {
             self.turn(vec![(id, 1. - value)], true, cx);
         } else if e.click_count == 2 && !ring_choice {
-            // The knob can be on another page, or below the browser.
-            let has_field = self.stops.has_field(id);
-            self.type_value(id, w, cx);
-            if let Some(edit) = self.edit.as_mut().filter(|_| !has_field) {
-                edit.at = Some(e.position - self.origin.get());
-            }
+            self.type_beside(id, Some(e.position - self.origin.get()), w, cx);
         } else if p.items().is_some() && !ring_choice && self.choice_position.is_none() {
             self.open_choices(id, cx);
             cx.notify();
@@ -173,6 +168,22 @@ impl Parameters {
             this.turn(vec![(id, value)], true, cx);
             true
         });
+    }
+
+    /// The same at the grip if one would not see the field at the place of the number, because the
+    /// knob is on another page or below the browser.
+    pub(super) fn type_beside(
+        &mut self,
+        id: u16,
+        grip: Option<Pos>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let has_field = self.stops.has_field(id);
+        self.type_value(id, w, cx);
+        if let Some(edit) = self.edit.as_mut().filter(|_| !has_field) {
+            edit.at = grip;
+        }
     }
 
     /// Panics for an empty ID list or an unknown parameter, including in a movement.

@@ -92,7 +92,8 @@ pub struct List {
     pub choose: Rc<Choose>,
 }
 
-/// Gets the number of the item.
+/// Gets the number of the item. The list shows what there was when it opened, so a list of things
+/// that can come and go brings their IDs along.
 type Choose = dyn Fn(usize, &mut App);
 
 pub struct Parameters {

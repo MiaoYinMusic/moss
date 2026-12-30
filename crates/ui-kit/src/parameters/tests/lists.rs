@@ -190,7 +190,7 @@ fn a_window_turns_several_numbers_in_one_step_but_not_what_a_hand_holds(cx: &mut
     });
     assert_eq!(events.try_recv().unwrap(), turn(3, 1., true));
     let key = |p: &mut Parameters, press, w: &mut Window, cx: &mut Context<Parameters>| {
-        p.apply(1, press, w, cx);
+        p.apply(1, press, Pos::default(), w, cx);
         p.value(1)
     };
     let fine = false;
