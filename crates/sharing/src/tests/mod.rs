@@ -3855,6 +3855,34 @@ fn a_damaged_project_is_told() {
     );
 }
 
+/// The guides promise that this helps, and that the server need not be started again. A wrong key
+/// of the right length looks like a wrong invitation.
+#[test]
+fn a_key_from_a_backup_opens_the_project_again() {
+    let temp = Temp::new();
+    let server = temp.server();
+    drop(Guest::create(server.address(), 1));
+    drop(server);
+    let path = temp.folder().join("key");
+    let backup = fs::read(&path).unwrap();
+    let server = temp.server();
+    let answer = || greet(&TcpStream::connect(server.address()).unwrap()).unwrap();
+    for (key, reason) in [
+        (vec![1; 32], "Cannot join"),
+        (vec![1; 5], "The key of this project"),
+    ] {
+        fs::write(&path, key).unwrap();
+        let reply = answer();
+        assert!(
+            matches!(&reply, Reply::Refused(it) if it.starts_with(reason)),
+            "{reply:?}"
+        );
+    }
+    fs::write(&path, backup).unwrap();
+    let reply = answer();
+    assert!(matches!(reply, Reply::Welcome), "{reply:?}");
+}
+
 /// Changes one bit of the record of changes, so many bytes from its beginning.
 fn damage_record(path: &std::path::Path, at: usize) {
     let mut bytes = fs::read(path).unwrap();

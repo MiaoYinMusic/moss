@@ -162,6 +162,8 @@ Once you connect, the **Share** dialog says whether your Mac has a direct connec
 
 - The server limits **storage** to 50 GB in total and 10 GB per project. It reserves 5 GB of free disk space.
 - **Back up the projects and key.** Local copies may lack changes or recordings that have yet to sync. Never put an old copy of `~/moss-server/data` back, even after restoring the whole Mac. If a Mac has already received more changes than the server holds, the server refuses the connection. Otherwise histories can still diverge, and Moss may fail to detect missing recordings. Find the most complete copy, choose **File → Save As…**, share the new project and send a new invitation.
+
+  The only exception is the file `key` in a project’s folder, because it never changes. If Moss says that a project’s key is damaged, or if suddenly nobody’s invitation is valid any more, copy only this file from the backup into the same folder. Then click **Try Again**. In `~/moss-server/log.txt`, the line with `refused` begins with the first eight characters of the folder’s name.
 - Moss stores **projects and the key** without encryption in `~/moss-server`. To find a direct connection, the server and each Mac regularly ask public servers of [iroh](https://www.iroh.computer) for their own internet address. Those servers see that address and the time, but no projects, keys or invitations.
 - The server forwards **calls** without recording them. Audio travels over encrypted connections. The server can read the audio, so its operator could listen.
 - **After a Moss update,** start the server again. Until then it runs the old version, and Moss may say that it is too old for calls. For a server on Linux, see the [Linux guide](sharing-server-linux.md). On your Mac, run this command.
