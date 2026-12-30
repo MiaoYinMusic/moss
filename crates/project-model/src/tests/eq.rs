@@ -140,8 +140,6 @@ fn an_eq_that_0_2_13_would_play_otherwise_gets_another_recipe() {
         (305, 5.),
         (507, 3.),
         (608, -6.),
-        (203, 1.),
-        (703, 0.9),
     ] {
         let before = e.project().slot(eq).unwrap().knobs.get(&id).copied();
         e.turn_knobs(eq, &[(id, Some(value))]).unwrap();
@@ -157,7 +155,7 @@ fn an_eq_that_0_2_13_would_play_otherwise_gets_another_recipe() {
             .unwrap();
         assert!(!is_new(&e), "a curve on {id}");
     }
-    for id in [101, 203, 302, 400, 508] {
+    for id in [101, 302, 400, 508] {
         let mut e = editor(0);
         let track = e.audio_track();
         let slot = e.add_slot(track, device.clone(), None, None).unwrap();
@@ -165,5 +163,33 @@ fn an_eq_that_0_2_13_would_play_otherwise_gets_another_recipe() {
             .unwrap();
         let slot = e.project().slot(slot).unwrap();
         assert!(e.project().algorithm(slot).is_some(), "a curve on {id}");
+    }
+}
+
+#[test]
+fn a_shelfs_q_changes_the_recipe_only_when_it_is_heard() {
+    for base in [200, 700] {
+        let mut e = editor(0);
+        let track = e.audio_track();
+        let device = Device::BuiltIn(BuiltIn {
+            effect: 1,
+            name: "EQ".to_owned(),
+        });
+        let eq = e.add_slot(track, device, None, None).unwrap();
+        e.turn_knobs(eq, &[(base + 3, Some(2.))]).unwrap();
+        let algorithm = |e: &Editor| e.project().algorithm(e.project().slot(eq).unwrap());
+        assert_eq!(algorithm(&e), None);
+        e.turn_knobs(eq, &[(base + 2, Some(6.))]).unwrap();
+        assert_eq!(algorithm(&e), Some(2));
+        e.turn_knobs(eq, &[(base, Some(0.))]).unwrap();
+        assert_eq!(algorithm(&e), None);
+        e.turn_knobs(eq, &[(base + 3, None)]).unwrap();
+        e.add_points(Automated::Knob(eq, base + 3), &[(0, 0.2), (BAR, 0.6)])
+            .unwrap();
+        assert_eq!(algorithm(&e), None);
+        e.turn_knobs(eq, &[(base, None)]).unwrap();
+        assert_eq!(algorithm(&e), Some(2));
+        e.turn_knobs(eq, &[(base + 2, None)]).unwrap();
+        assert_eq!(algorithm(&e), None);
     }
 }

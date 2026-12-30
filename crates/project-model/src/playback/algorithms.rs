@@ -32,6 +32,8 @@ fn algorithm_of(
 /// of their frozen tracks and prints stay right.
 fn is_new_eq(knob: impl Fn(u16) -> Option<f64>, curved: impl Fn(u16) -> bool) -> bool {
     let is_at = |id, usual: f64| knob(id).is_none_or(|value| value == usual);
+    // A shelf or a bell. Curves on its On and its Gain count anyway.
+    let is_heard = |base| !is_at(base + 2, 0.) && knob(base).is_none_or(|on| on != 0.);
     // Auto Gain and Amount.
     let is_new = !is_at(1, 0.) || !is_at(2, 100.) || curved(1) || curved(2);
     let is_new_band = |band: u16| {
@@ -45,10 +47,11 @@ fn is_new_eq(knob: impl Fn(u16) -> Option<f64>, curved: impl Fn(u16) -> bool) ->
             || !is_at(base + 8, 0.)
             || is_cut && knob(base + 2).is_some_and(|slope| slope.fract() != 0.)
             // Those had no correction near the top.
-            || is_shelf && knob(base + 3).is_some_and(|q| q > 0.7072)
+            || is_shelf && is_heard(base) && knob(base + 3).is_some_and(|q| q > 0.7072)
             || (0..12).any(|knob| {
                 // These glide as before. A cut now plays in front of the other bands.
-                let is_as_before = knob == 1 && !is_cut || knob == 3 && !is_cut && !is_shelf;
+                let is_as_before = knob == 1 && !is_cut
+                    || knob == 3 && !is_cut && (!is_shelf || !is_heard(base));
                 !is_as_before && curved(base + knob)
             })
     };
