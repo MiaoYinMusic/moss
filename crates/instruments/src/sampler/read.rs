@@ -336,8 +336,24 @@ impl Reader {
 
     /// The same place after somebody has edited the zone.
     pub fn follow(&mut self, old: &Take, new: &Take) -> Follow {
+        let moved = new.place_of(old, 0.);
+        let is_same = |old: Lap| {
+            let (start, end) = (old.start + moved, old.end + moved);
+            Some(Lap { start, end, ..old }) == new.lap
+        };
+        if old.lap.is_some_and(is_same) {
+            self.x += moved;
+            return if self.is_over(new) {
+                Follow::Gone
+            } else {
+                Follow::There
+            };
+        }
         let place = self.place(old);
-        let was_back = place != self.x;
+        let was_back = self.way != Way::Out
+            && old
+                .lap
+                .is_some_and(|lap| lap.corner.is_some() && self.x > lap.end);
         let had_seam = self.is_at_seam(old);
         self.x = new.place_of(old, place);
         let Some(lap) = new.lap.filter(|_| self.way != Way::Out) else {
@@ -359,12 +375,7 @@ impl Reader {
             self.has_turned = true;
             return Follow::Elsewhere;
         }
-        let moved = new.place_of(old, 0.);
-        let is_same = |old: Lap| {
-            let (start, end) = (old.start + moved, old.end + moved);
-            Lap { start, end, ..old } == lap
-        };
-        if old.lap.is_some_and(is_same) || !(had_seam || self.is_at_seam(new)) {
+        if !(had_seam || self.is_at_seam(new)) {
             Follow::There
         } else {
             Follow::Elsewhere

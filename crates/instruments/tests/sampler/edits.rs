@@ -142,3 +142,30 @@ fn an_old_map_is_freed_on_the_main_thread() {
     player.controls.tick();
     assert_eq!(Arc::strong_count(&old.1), 1);
 }
+
+#[test]
+fn editing_another_zone_leaves_both_loop_turns_alone() {
+    for reverse in [false, true] {
+        let mut held = tone(200., 3000, 0.5);
+        held.0.zone.sustain = Some((1000, 2000));
+        held.0.zone.keys = (60, 60);
+        held.0.zone.reverse = reverse;
+        held.0.bounce = true;
+        let mut other = sample(2, 3000, |_| 0.);
+        other.0.zone.keys = (64, 64);
+        for edit_at in [1984, 2016, 2984, 3016] {
+            let zones = vec![held.clone(), other.clone()];
+            let mut plain = Player::new(&[], zones.clone());
+            let mut edited = Player::new(&[], zones);
+            plain.play(edit_at, &[on(0, 60)]);
+            edited.play(edit_at, &[on(0, 60)]);
+            let mut changed = other.clone();
+            changed.0.zone.gain_db = -6.;
+            edited.controls.set_samples(vec![held.clone(), changed]);
+            let bits = |sides: [Vec<f32>; 2]| sides.into_iter().flatten().map(f32::to_bits);
+            let heard = bits(edited.play(128, &[]));
+            let expected = bits(plain.play(128, &[]));
+            assert!(heard.eq(expected), "{reverse}, {edit_at}");
+        }
+    }
+}
