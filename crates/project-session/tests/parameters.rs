@@ -895,6 +895,7 @@ fn a_fixed_choice_ignores_curves() {
             rig.turn_by_hand(slot, &[(26, 2.)], finished).unwrap();
             rig.play_for(BAR / 100);
             assert_eq!((rig.knob(slot, 26), latency(&rig)), (Some(2.), 240));
+            assert_eq!(rig.slot_state(slot).latency_ms(), 5.);
         }
         rig.play_for(BAR);
         rig.stop();
