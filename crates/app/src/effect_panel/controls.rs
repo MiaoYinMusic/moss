@@ -7,12 +7,15 @@ impl Panel {
     fn title(&self, cx: &Context<Self>) -> Div {
         let slot = self.data.slot;
         let on = !self.data.bypassed;
-        let button = |id: &'static str, shape, color| {
+        let button = |id: &'static str, name: &'static str, shape, color| {
             centered()
                 .size(px(26.))
                 .flex_none()
                 .id(id)
                 .debug_selector(|| id.into())
+                .accessibility_id(id)
+                .role(gpui::Role::Button)
+                .aria_label(name)
                 .cursor_pointer()
                 .rounded_full()
                 .hover(move |s| s.bg(theme::control_hover()))
@@ -20,6 +23,7 @@ impl Panel {
         };
         let power = button(
             "effect-power",
+            t!("Bypass"),
             Icon::Power,
             if on {
                 theme::accent()
@@ -27,6 +31,11 @@ impl Panel {
                 theme::text_dim()
             },
         )
+        .role(gpui::Role::Switch)
+        .aria_toggled(match on {
+            true => gpui::Toggled::False,
+            false => gpui::Toggled::True,
+        })
         .when(on, |d| d.bg(theme::accent_soft()))
         .on_mouse_down(
             MouseButton::Left,
@@ -36,7 +45,7 @@ impl Panel {
                 cx.notify();
             }),
         );
-        let close = button("effect-close", Icon::Close, theme::text()).on_mouse_down(
+        let close = button("effect-close", t!("Close"), Icon::Close, theme::text()).on_mouse_down(
             MouseButton::Left,
             cx.listener(move |_, _, _, cx| cx.emit(PanelEvent::Close { slot })),
         );
@@ -58,6 +67,7 @@ impl Panel {
                     .items_center()
                     .gap(px(12.))
                     .cursor(CursorStyle::OpenHand)
+                    .when(self.is_wave(), |d| d.pr(px(wave::BEHIND_NAMES)))
                     .debug_selector(move || format!("title-{slot}"))
                     .child(
                         div()
@@ -69,11 +79,13 @@ impl Panel {
                     .child(
                         div()
                             .truncate()
+                            .debug_selector(|| "title-track".into())
                             .text_color(theme::text_dim())
                             .child(self.data.track.clone()),
                     ),
             )
             .children(self.preset_button(cx))
+            .children(self.wave_header(cx).into_iter().flatten())
             .when(
                 matches!(
                     self.data.effect,
@@ -111,6 +123,10 @@ impl Panel {
 
 impl Render for Panel {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(rings) = &self.rings {
+            rings.read(cx).forget();
+            self.move_on(w, cx);
+        }
         let body = if self.data.effect == Face::Fx(Effect::Eq) {
             self.eq(cx)
         } else {
@@ -124,6 +140,9 @@ impl Render for Panel {
             .read(cx)
             .panel(body, extent)
             .children(preview.map(|v| v.wave(self.data.zones.is_empty())));
+        if let Some(amounts) = &self.amounts {
+            body = amounts.read(cx).panel(body, extent);
+        }
         if height > room(w) {
             let content = div().relative().w_full().h(height - px(TITLE)).child(
                 div()
@@ -132,13 +151,15 @@ impl Render for Panel {
                     .w_full()
                     .h(height)
                     .child(self.displays())
-                    .child(body),
+                    .child(body)
+                    .children(self.above()),
             );
             body = div().absolute().inset_0().top(px(TITLE)).child(
                 div()
                     .id("panel-body")
                     .size_full()
                     .overflow_y_scroll()
+                    .track_scroll(&self.reveal.scroll)
                     .child(content),
             );
         }
@@ -148,6 +169,13 @@ impl Render for Panel {
             .text_size(px(12.))
             .text_color(theme::text())
             .line_height(px(16.))
+            .when(self.amounts.is_some(), |d| {
+                d.capture_any_mouse_down(cx.listener(|p, e, w, cx| {
+                    if p.press_arc(e, w, cx) {
+                        cx.stop_propagation();
+                    }
+                }))
+            })
             .child(self.title(cx))
             .child(body)
             .children(self.preset_menu(cx))

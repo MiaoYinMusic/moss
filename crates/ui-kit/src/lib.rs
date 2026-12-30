@@ -1,7 +1,7 @@
 //! Small widgets shared by the parts of the window.
 
 pub mod editor_paint;
-mod envelope;
+pub mod envelope;
 mod held_keys;
 pub mod icons;
 mod menu_keys;
@@ -675,7 +675,8 @@ fn follow_pointer(
     });
 }
 
-fn follow_drag(
+/// The same with the whole event, such as its modifiers. Call it while something is painted.
+pub fn follow_drag(
     window: &mut Window,
     on_change: impl Fn(Option<&MouseMoveEvent>, &mut Window, &mut App) + 'static,
 ) {

@@ -497,6 +497,97 @@ fn a_side_chain_keeps_existing_print_keys() {
     assert_eq!(FileHash(recipe.unwrap()).to_string(), kept);
 }
 
+/// The LFOs of a Wave Synth and the phases of its waves go with the song, so it sounds different
+/// in each place. For the older instruments one print is enough for all copies.
+#[test]
+fn a_wave_synth_is_printed_in_each_place() {
+    for steers in [false, true] {
+        for number in [0, 3] {
+            let mut e = editor(0);
+            let name = "Synth".to_owned();
+            let [lead, pad] = [number, 0].map(|number| {
+                let track = e.add_track(TrackKind::Instrument, "", None).unwrap();
+                let name = name.clone();
+                let device = Device::Instrument { number, name };
+                e.add_slot(track, device, None, None).unwrap();
+                let clip = e.chords(track, 0, BAR);
+                let start = 2 * BAR;
+                let copy = ClipTarget { clip, track, start };
+                e.copy_clips(&[copy], false).unwrap();
+                track
+            });
+            let heard = if steers { pad } else { lead };
+            let gate = e
+                .add_slot(heard, plugin("Gate", false), None, None)
+                .unwrap();
+            if steers {
+                e.set_side_chain(&[gate], Some(lead)).unwrap();
+            }
+            let recipes = |e: &Editor| {
+                let p = e.project();
+                let segment = &p.segments(heard)[0];
+                let recipe = |passage| p.print_recipe(passage, segment).unwrap();
+                let all: Vec<_> = p.passages(heard).iter().map(recipe).collect();
+                <[_; 2]>::try_from(all).unwrap()
+            };
+            let what = format!("{number}, {steers}");
+            let is_moving = number == 3;
+            let [first, copy] = recipes(&e);
+            assert_eq!(first != copy, is_moving, "{what}");
+            // Its frame in the song is another one.
+            e.add_points(Automated::Tempo, &[(BAR, 90.), (2 * BAR, 120.)])
+                .unwrap();
+            let [still, later] = recipes(&e);
+            assert_eq!(still, first, "{what}");
+            assert_eq!(later != copy, is_moving, "{what}");
+        }
+    }
+}
+
+/// What a region cuts rings on for 50 ms, and the curves go on with it. For the older instruments
+/// the files that people have must still fit.
+#[test]
+fn a_curve_just_behind_the_end_counts_for_a_wave_synth() {
+    // How long that is at most, by the clock of the song or by the tempo of the region. A print
+    // without a side chain goes by the second.
+    for (bpm, moment) in [(60., BEAT / 10), (120., BEAT / 10), (240., BEAT / 5)] {
+        for (number, is_steered) in [(0, false), (0, true), (3, false), (3, true)] {
+            let mut e = editor(0);
+            let [lead, kick] = [number, 0].map(|number| {
+                let track = e.add_track(TrackKind::Instrument, "", None).unwrap();
+                let name = "Synth".to_owned();
+                let device = Device::Instrument { number, name };
+                let slot = e.add_slot(track, device, None, None).unwrap();
+                e.chords(track, 0, BAR);
+                (track, slot)
+            });
+            let gate = plugin("Gate", false);
+            let gate = e.add_slot(lead.0, gate, None, None).unwrap();
+            if is_steered {
+                e.set_side_chain(&[gate], Some(kick.0)).unwrap();
+            }
+            e.add_points(Automated::Tempo, &[(BAR, bpm)]).unwrap();
+            let of = Automated::Knob(lead.1, 7);
+            // Level until a while after the end, and then up or down.
+            let mut recipe = |behind, value| {
+                e.group("Draw", |e| {
+                    e.delete_automation(&[of])?;
+                    let points = [(0, 0.5), (BAR + behind, 0.5), (BAR + behind + 1, value)];
+                    e.add_points(of, &points)
+                })
+                .unwrap();
+                let p = e.project();
+                p.print_recipe(&p.passages(lead.0)[0], &p.segments(lead.0)[0])
+                    .unwrap()
+            };
+            let what = format!("{number}, {is_steered}, {bpm} bpm");
+            let is_heard = recipe(moment - 2, 0.2) != recipe(moment - 2, 0.9);
+            assert_eq!(is_heard, number == 3, "{what}");
+            assert_eq!(recipe(moment + 2, 0.2), recipe(moment + 2, 0.9), "{what}");
+        }
+    }
+}
+
 #[test]
 fn a_cross_on_a_continuous_cut_changes_the_print_but_never_doubles_the_sound() {
     let (mut band, track, id, _) = duet();

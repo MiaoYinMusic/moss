@@ -26,8 +26,8 @@ pub fn colour(of: Automated) -> Hsla {
 
 /// All lanes of a track: over its regions, and below.
 pub fn lanes(t: &Timeline, row: usize, track: &Track, p: &mut Painter, cx: &Context<Timeline>) {
-    let project = t.document.read(cx).project();
-    for lane in t.automation_lanes(row, track.id, project) {
+    let editor = t.document.read(cx).session().editor();
+    for lane in t.automation_lanes(row, track.id, editor) {
         let visible = lane.bounds.intersect(&t.areas.lanes);
         if visible.size.height <= px(0.0) {
             continue;
@@ -58,7 +58,7 @@ fn curve(t: &Timeline, lane: &Lane, track: &Track, p: &mut Painter, cx: &Context
     let x = |tick: f64| bounds.left() + px(t.viewport.x_of(tick));
     let bottom = lane.y_of(of.value_at(0.0));
     let top = lane.y_of(of.value_at(1.0));
-    let y = |height: f64| bottom - (bottom - top) * height as f32;
+    let y = |height: f64| bottom - (bottom - top) * (height / lane.end).min(1.0) as f32;
 
     if let Some((from, to)) = t.curve_range(lane) {
         let range = Bounds::from_corners(point(from, bounds.top()), point(to, bounds.bottom()));

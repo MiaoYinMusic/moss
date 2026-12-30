@@ -22,6 +22,7 @@ use moss_project_model::{ChangeId, Editor, FreezeKey, Project, TrackId, project_
 
 use crate::sounds::Sounds;
 use crate::sounds::export::{JobId, Piece, Purpose, RenderOptions, Request};
+use crate::sounds::plugins::built_in_effects::unknown_in;
 use crate::state::Core;
 use crate::{SAMPLE_RATE, Session, SessionError};
 
@@ -264,12 +265,17 @@ fn look_at(core: &Core, id: TrackId) -> Result<(Piece, FreezeKey), SessionError>
         ));
     }
     let strips = strips_of(project, id).into_iter();
-    let mut slots = strips
+    let slots = strips
         .flat_map(|id| project.slots(id))
         .filter(|slot| !slot.bypassed);
-    if let Some(slot) = slots.find(|slot| slot.device.needs_update()) {
-        let plugin = slot.device.name();
-        return error(format!("“{plugin}” needs a newer Moss."));
+    for slot in slots {
+        if slot.device.needs_update() {
+            let plugin = slot.device.name();
+            return error(format!("“{plugin}” needs a newer Moss."));
+        }
+        if let Some(why) = unknown_in(slot, project) {
+            return error(why);
+        }
     }
     let Some(key) = project.freeze_key(id) else {
         return error(format!("Moss cannot freeze “{name}”."));

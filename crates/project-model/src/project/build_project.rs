@@ -973,6 +973,8 @@ fn slot(id: SlotId, record: &Record) -> Option<Slot> {
             Device::Plugin(_) | Device::Unknown => BTreeMap::new(),
             Device::BuiltIn(_) | Device::MidiFx(_) | Device::Instrument { .. } => record.knobs(),
         },
+        macro_names: Field::MACRO_NAMES.map(|name| record.text(name).to_owned()),
+        preset: record.text(Field::PRESET).to_owned(),
         position: *position,
         created: record.created(),
     })

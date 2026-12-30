@@ -23,7 +23,7 @@ app ──► actions ──► project-session ──► project-model
  ├──► ui-kit → sound-kit │
  └──► project-session    ├──► plugin-host ──► audio-engine
                          ├──► effects ──► sound-kit、audio-engine
-                         ├──► instruments ──► sound-kit、audio-engine、project-model
+                         ├──► instruments ──► sound-kit、audio-engine、project-model、effects
                          ├──► media-files、midi-input、time-stretch
                          ├──► voice-chat
                          └──► sharing ──► sharing-network
@@ -100,6 +100,7 @@ Editor ── 一个手势 ──► Change ──► Document ──► Project
 - 音频线程不读 `Project`。每次修改后，`project-session` 的 `Planner` 把它编译成不可变的 `Plan`，通过环形队列送过去。没变的轨道直接共用上一份。
 - 试听分段时，`Editor::preview` 让 `Session` 看到选中这个分段后的项目。`Planner::instead` 存放受影响轨道的临时计划，原计划随时可用。原来停着时，引擎只在本机放一遍，`transport.playing` 仍是 false，不会启动自动化写入或一起播放。插件参数始终取自原计划，因为插件会记住最后收到的值，并和设置一起保存。只有在插件不运行的地方播放这个分段渲染好的文件时，才会听到录下的旋钮变化。分段里的 MIDI 控制器照常发送。音量、表达式等没有固定复位值的控制器会留在插件里，和弹完键盘后一样。
 - 音频线程换下来的旧对象走另一条队列送回主线程再释放，所以音频线程从不调用 `free`。
+- 乐器发声前需要准备的东西由另一条线程做，例如曲线经过的那些 Wave Synth 波表。插槽等它做完，导出也等。音频线程只取用现成的。
 - 循环跳回、自动插入的切换和节拍器都在音频线程里算到具体的采样。`Engine::offline` 不用声卡就能运行同一段代码，测试用它检查每一下节拍的位置。
 - 界面上的播放头由音频时钟驱动：回调写入位置和时间戳，界面按时间戳插值，并扣除输出延迟。
 
@@ -122,7 +123,7 @@ application     整个 app：配置文件夹、键盘、插件列表、启动窗
   播放时每个屏幕帧重画一次，其余时间只在有变化时重画，亮块滑动的约 0.4 秒里也逐帧重画。混音器、检查器、钢琴卷帘和右侧面板有各自的缓存，没变就不重新布局。
 - **命令**都在 `commands/mod.rs` 的一张表里，菜单、键盘命令、弹出菜单和插件窗口传回来的按键共用这张表。单个字符的键盘命令不用 GPUI 的 key binding，因为按住不放时它会重复触发，打字时也会触发。⇧⌘H 和 ⇧⌘G 也不用，这样按住多久都只创建一个 Track Stack。X11 不会说明按住的键正在重复，所以要判断这一点就调用 `moss-ui-kit` 的 `is_held`，不要直接读事件里的值。只有音乐键入可以直接读，因为它自己记着哪些键还按着。插件窗口只能触发一小部分命令：插件可能把自己用过的键也传回来。
 - **提示**：`workspace.complain` 和 `Session` 的通知显示成一条横幅，几秒后消失，并留在右侧的“消息”里。
-- **本机设置**：窗口布局、缩放、循环范围、自动插入的范围和开关、主音量随项目保存在本机的项目设置里。音频设备、预备拍、名字、颜色、个人收藏和插件分组存在配置文件夹里（在 Mac 上默认 `~/Library/Application Support/Moss`，在 Linux 上默认 `~/.local/share/Moss`，`--profile` 可以换，这样一台电脑上能开两个独立的 Moss）。
+- **本机设置**：窗口布局、缩放、循环范围、自动插入的范围和开关、主音量随项目保存在本机的项目设置里。音频设备、预备拍、名字、颜色、个人收藏和插件分组、模板、用户给 Wave Synth 存的预置和它们的星标都存在配置文件夹里（在 Mac 上默认 `~/Library/Application Support/Moss`，在 Linux 上默认 `~/.local/share/Moss`，`--profile` 可以换，这样一台电脑上能开两个独立的 Moss）。
 - **文件面板**都经过 `file_dialogs.rs`，脚本才能替用户选文件。用脚本操作 Moss 的方法见 [界面测试](ui-tests.md)。
 - **图标**全部自己画，在 `ui-kit/src/icons.rs`。
 - **颜色**在 `ui-kit/src/theme.rs`。

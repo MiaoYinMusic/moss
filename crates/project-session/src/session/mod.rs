@@ -269,6 +269,7 @@ impl Session {
     fn new(mut editor: Editor, mut setup: Setup) -> Result<Self, SessionError> {
         setup.preferences.check_ranges();
         editor.set_combined_undo_limit(moss_sharing::MAX_CHANGE);
+        editor.set_knob_end(crate::effects::knob_end);
         // Before the first edit. All later ones are dated after it.
         crate::sharing::recall_clock(&mut editor, &setup.profile);
         // Before anything goes on, such as an import or an interrupted recording. In another one,

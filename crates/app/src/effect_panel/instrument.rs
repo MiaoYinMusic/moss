@@ -26,7 +26,11 @@ pub(super) struct Selection {
 }
 
 /// A control that a script, a test and a screen reader find by its name.
-fn named(control: Div, name: String, text: impl Into<gpui::SharedString>) -> gpui::Stateful<Div> {
+pub(super) fn named(
+    control: Div,
+    name: String,
+    text: impl Into<gpui::SharedString>,
+) -> gpui::Stateful<Div> {
     let name = gpui::SharedString::from(name);
     let selector = name.to_string();
     let text = text.into();
@@ -255,6 +259,7 @@ impl Panel {
                 ))
             }
             Instrument::Sampler => self.sampler(body, cx),
+            Instrument::WaveSynth => self.wave_page(cx),
         }
     }
     fn play(&mut self, key: u8, cx: &mut Context<Self>) {

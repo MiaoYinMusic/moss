@@ -106,6 +106,11 @@ pub struct Slot {
     /// Where the knobs of a built-in effect are. Those that nobody has turned are
     /// not in it.
     pub knobs: BTreeMap<u16, f64>,
+    /// Of a Wave Synth. Empty: Macro 1 to 4.
+    pub macro_names: [String; 4],
+    /// The sound that a Wave Synth got last, also after somebody has turned its knobs. Can be
+    /// empty, or a name that only somebody else has.
+    pub preset: String,
     pub(crate) position: i64,
     /// Of two instruments on one track, the one that was added last plays.
     pub(crate) created: ChangeId,

@@ -116,15 +116,15 @@ fn tail(b: Rect, v: &BTreeMap<u16, f64>, w: &mut Window, cx: &mut App) {
     }
 }
 
+/// How many beats a note of a synced delay lasts, by its place in the menu.
+pub(super) fn beats(note: usize) -> f64 {
+    (1 << (note / 3)) as f64 / 16. * [2. / 3., 1., 1.5][note % 3]
+}
+
 fn echoes(b: Rect, v: &BTreeMap<u16, f64>, w: &mut Window, cx: &mut App) {
     // A synced delay is drawn in beats, so no tempo estimate is needed.
     let synced = v[&0] > 0.;
-    let note = v[&1] as usize;
-    let time = if synced {
-        (1 << (note / 3)) as f64 / 16. * [2. / 3., 1., 1.5][note % 3]
-    } else {
-        v[&2]
-    };
+    let time = if synced { beats(v[&1] as usize) } else { v[&2] };
     let span = if synced {
         2f64.powf((time * 5.).max(1.).log2().ceil())
     } else {

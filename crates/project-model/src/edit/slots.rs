@@ -14,6 +14,10 @@ pub(crate) const FIRST_STATE: &str = "Plug-in Settings";
 /// An event of a region on this track, and the parameter that it moves.
 type RegionParameter = (TrackId, crate::SourceId, crate::Control, SlotId, u32);
 
+fn is_wave_synth(slot: &Slot) -> bool {
+    matches!(slot.device, Device::Instrument { number: 3, .. })
+}
+
 impl Device {
     fn for_insert(mut self) -> Result<Self, EditError> {
         self.check_supported()?;
@@ -608,6 +612,39 @@ impl Editor {
                 if value != old.knobs.get(knob).copied() {
                     editor.put(slot, field, value);
                 }
+            }
+            Ok(())
+        })
+    }
+
+    /// Names one of the four macros of a Wave Synth, counted from 0. Without a text it has the
+    /// name that it had at first.
+    pub fn name_macro(&mut self, slot: SlotId, index: usize, name: &str) -> Result<(), EditError> {
+        self.edit(ChangeKind::Edit, "Name Macro", |editor| {
+            let old = editor.find_slot(slot)?;
+            let field = Field::MACRO_NAMES.get(index);
+            let Some(field) = field.filter(|_| is_wave_synth(&old)) else {
+                return Err(EditError::OutOfRange("there is no such macro"));
+            };
+            let name = super::clean_name(name);
+            if name != old.macro_names[index] {
+                editor.put(slot, *field, name.as_str());
+            }
+            Ok(())
+        })
+    }
+
+    /// Remembers which sound a Wave Synth has. Cmd-Z leaves that alone, except as a part of a
+    /// larger edit such as loading the sound.
+    pub fn name_preset(&mut self, slot: SlotId, name: &str) -> Result<(), EditError> {
+        self.edit(ChangeKind::Plugin, "Name Preset", |editor| {
+            let old = editor.find_slot(slot)?;
+            if !is_wave_synth(&old) {
+                return Err(EditError::WrongKind("choose a Wave Synth"));
+            }
+            let name = super::clean_name(name);
+            if name != old.preset {
+                editor.put(slot, Field::PRESET, name.as_str());
             }
             Ok(())
         })

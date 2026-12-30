@@ -11,13 +11,14 @@ use gpui::{
 };
 use moss_effects::{Kind as KnobKind, Parameter};
 use moss_project_model::{
-    Automated, Bend, Curve, MAX_TIME, Motion, Point as CurvePoint, PointId, Project, SlotId, Ticks,
-    TrackId,
+    Automated, Bend, Curve, Editor, MAX_TIME, Motion, Point as CurvePoint, PointId, Project, Slot,
+    Ticks, TrackId,
 };
-use moss_project_session::{Session, built_in_parameter};
+use moss_project_session::{Session, built_in_parameter, wave_synth::is_wave_synth};
 use moss_ui_kit::{parameters, words};
 
 use crate::menus::Popup;
+use crate::presenters::wave_synth;
 use crate::timeline::global_tracks::Selected;
 use crate::timeline::paint::{clip_inset, clip_title_bottom};
 use crate::timeline::{Gesture, Timeline, Tool, passed_threshold};
@@ -47,24 +48,29 @@ const REDUNDANT: f64 = 0.0005;
 pub fn control_name(project: &Project, of: Automated, english: String) -> String {
     match of {
         Automated::Parameter(..) => english,
-        Automated::Knob(slot, id) => knob(project, slot, id).map_or(english, |it| {
-            let name = parameters::name_of(it);
-            match it.group {
-                "" => name.into(),
-                group => format!("{} {name}", words::text("", group)),
-            }
-        }),
+        Automated::Knob(slot, id) => project
+            .slot(slot)
+            .and_then(|slot| knob_name(slot, id))
+            .unwrap_or(english),
         _ => words::say(&english),
     }
 }
 
+fn knob_name(slot: &Slot, id: u16) -> Option<String> {
+    let knob = built_in_parameter(slot, id)?;
+    if is_wave_synth(&slot.device) {
+        return wave_synth::knob_name(slot, id);
+    }
+    let name = parameters::name_of(knob);
+    Some(match knob.group {
+        "" => name.into(),
+        group => format!("{} {name}", words::text("", group)),
+    })
+}
+
 /// How a value of it is written, with its unit.
 pub fn control_text(session: &Session, of: Automated, value: f64) -> String {
-    let knob = match of {
-        Automated::Knob(slot, id) => knob(session.project(), slot, id),
-        _ => None,
-    };
-    match knob {
+    match knob(session.project(), of) {
         Some(it) if !matches!(it.kind, KnobKind::Range { .. }) => {
             parameters::value_of(it, it.from_unit(value))
         }
@@ -76,9 +82,28 @@ pub fn control_text(session: &Session, of: Automated, value: f64) -> String {
     }
 }
 
-fn knob(project: &Project, slot: SlotId, id: u16) -> Option<&'static Parameter> {
+/// What a curve moves, if that is a knob of Moss.
+fn knob(project: &Project, of: Automated) -> Option<&'static Parameter> {
+    let Automated::Knob(slot, id) = of else {
+        return None;
+    };
     built_in_parameter(project.slot(slot)?, id)
 }
+
+/// A drawn curve with few points. Two items of a menu can lie closer together than
+/// [`TOLERANCE`]. A line between two points of the same item stays on it, so each stretch on
+/// one item is thinned alone.
+fn thinned(project: &Project, of: Automated, drawn: &[(Ticks, f64)]) -> Vec<(Ticks, f64)> {
+    let menu = knob(project, of).filter(|it| !matches!(it.kind, KnobKind::Range { .. }));
+    let item = |value| menu.map(|it| it.from_unit(value));
+    let stretches = drawn.chunk_by(|a, b| item(a.1) == item(b.1));
+    stretches
+        .flat_map(|stretch| of.thinned(stretch, TOLERANCE))
+        .collect()
+}
+
+/// Times from the first copied point, heights, and the lines between them.
+type Copied = Vec<(Ticks, f64, Bend)>;
 
 /// How the curves are looked at and worked with in this window.
 #[derive(Default)]
@@ -97,8 +122,9 @@ pub struct Automation {
     made: Option<PointId>,
     /// What the pencil has drawn so far.
     drawn: BTreeMap<Ticks, f64>,
-    /// Times from the first copied point, heights, and the lines between them.
-    pub copied: Vec<(Ticks, f64, Bend)>,
+    pub copied: Copied,
+    /// What kind of knob they moved, with the items if it was a menu.
+    copied_kind: Option<KnobKind>,
     /// The effect, if it belongs to one, and the name there.
     names: HashMap<Automated, (Option<String>, String)>,
 }
@@ -184,6 +210,8 @@ pub struct Lane {
     /// 0 is over the regions, the others are below the track.
     pub index: usize,
     pub bounds: Bounds<Pixels>,
+    /// What lies at the top, as in [`Editor::end_of`](moss_project_model::Editor::end_of).
+    pub end: f64,
 }
 
 impl Lane {
@@ -192,8 +220,19 @@ impl Lane {
         (f32::from(self.bounds.size.height) - 2.0 * MARGIN).max(1.0)
     }
 
+    /// How far up in the lane this value lies, from 0 to 1. At the top also what only a newer
+    /// Moss knows.
+    fn height(&self, value: f64) -> f64 {
+        (self.of.height(value) / self.end).min(1.0)
+    }
+
+    /// The opposite of [`Self::height`].
+    fn value(&self, height: f64) -> f64 {
+        self.of.value_at(height.clamp(0.0, 1.0) * self.end)
+    }
+
     pub fn y_of(&self, value: f64) -> Pixels {
-        self.y_at(self.of.height(value))
+        self.y_at(self.height(value))
     }
 
     fn y_at(&self, height: f64) -> Pixels {
@@ -202,7 +241,19 @@ impl Lane {
 
     fn value_at(&self, y: Pixels) -> f64 {
         let height = f32::from(self.bounds.bottom() - y) - MARGIN;
-        self.of.value_at(f64::from(height / self.travel()))
+        self.value(f64::from(height / self.travel()))
+    }
+
+    /// The value at a height. A hand comes to rest where most curves want to be.
+    fn resting(&self, height: f64) -> f64 {
+        let rest = match self.of {
+            Automated::Volume(_) | Automated::Level(_) | Automated::Pan(_) => 0.0,
+            _ => return self.value(height),
+        };
+        match (self.height(rest) - height).abs() * f64::from(self.travel()) < 2.0 {
+            true => rest,
+            false => self.value(height),
+        }
     }
 }
 
@@ -315,7 +366,8 @@ impl Timeline {
     // ---- which lanes there are -------------------------------------------
 
     /// All lanes of a track that are visible, with the one over its regions first.
-    pub fn automation_lanes(&self, row: usize, track: TrackId, project: &Project) -> Vec<Lane> {
+    pub fn automation_lanes(&self, row: usize, track: TrackId, editor: &Editor) -> Vec<Lane> {
+        let project = editor.project();
         let automation = &self.automation;
         let height = self.viewport.track_height();
         if !automation.is_shown {
@@ -328,11 +380,13 @@ impl Timeline {
             let top = px(clip_title_bottom(height));
             bounds.origin.y += top;
             bounds.size.height -= top + px(clip_inset(height));
+            let of = automation.over(track, project);
             lanes.push(Lane {
                 track,
-                of: automation.over(track, project),
+                of,
                 index: 0,
                 bounds,
+                end: editor.end_of(of),
             });
         }
         let mut origin = whole.bottom_left();
@@ -343,6 +397,7 @@ impl Timeline {
                 of,
                 index: index + 1,
                 bounds: Bounds::new(origin, size(whole.size.width, px(LANE_HEIGHT))),
+                end: editor.end_of(of),
             });
             origin.y += px(LANE_HEIGHT);
         }
@@ -355,7 +410,7 @@ impl Timeline {
         }
         let track = self.track_under(p, cx)?;
         let row = self.row_of(track, cx)?;
-        let lanes = self.automation_lanes(row, track, self.document.read(cx).project());
+        let lanes = self.automation_lanes(row, track, self.document.read(cx).session().editor());
         lanes.into_iter().find(|lane| {
             // The inset below the curve must not expose a region drag handle.
             let mut bounds = lane.bounds;
@@ -590,7 +645,7 @@ impl Timeline {
         let x = left + (right - left) / 2.0;
         let is_shown = lane.bounds.left() <= x && x <= lane.bounds.right();
         (is_shown && right - left >= px(ROOM_FOR_DOT)).then(|| {
-            let [start, end] = [from, to].map(|point| lane.of.height(point.value));
+            let [start, end] = [from, to].map(|point| lane.height(point.value));
             let half = start + (end - start) * from.bend.way(0.5);
             gpui::point(x, lane.y_at(half))
         })
@@ -672,7 +727,7 @@ impl Timeline {
         let Kind::Bend { line, time } = drag.kind else {
             return None;
         };
-        let [start, end] = line.map(|point| drag.lane.of.height(point.value));
+        let [start, end] = line.map(|point| drag.lane.height(point.value));
         let rise = end - start;
         let is_fine = drag.modifiers.control && !drag.modifiers.shift;
         let fine = if is_fine { 0.1 } else { 1.0 };
@@ -942,7 +997,7 @@ impl Timeline {
         if goes(Axis::Vertical) {
             let fine = if drag.modifiers.control { 0.1 } else { 1.0 };
             up = f64::from(-delta.y / px(drag.lane.travel())) * fine;
-            let heights = moved.iter().map(|point| of.height(point.value));
+            let heights = moved.iter().map(|point| drag.lane.height(point.value));
             let (low, high) = heights.fold((1.0f64, 0.0f64), |(low, high), height| {
                 (low.min(height), high.max(height))
             });
@@ -951,12 +1006,12 @@ impl Timeline {
         for point in &mut moved {
             point.tick += later;
             if up != 0.0 {
-                let height = of.height(point.value) + up;
+                let height = drag.lane.height(point.value) + up;
                 // A detent would swallow fine adjustments or distort a group.
                 point.value = if drag.modifiers.control || !is_single {
-                    of.value_at(height)
+                    drag.lane.value(height)
                 } else {
-                    resting(of, height, drag.lane.travel())
+                    drag.lane.resting(height)
                 };
             }
         }
@@ -1072,12 +1127,11 @@ impl Timeline {
         };
         let fine = if drag.modifiers.control { 0.1 } else { 1.0 };
         let up = f64::from(-delta.y / px(drag.lane.travel())) * fine;
-        let of = drag.lane.of;
-        let height = (of.height(value) + up).clamp(0.0, 1.0);
+        let height = (drag.lane.height(value) + up).clamp(0.0, 1.0);
         let value = if drag.modifiers.control {
-            of.value_at(height)
+            drag.lane.value(height)
         } else {
-            resting(of, height, drag.lane.travel())
+            drag.lane.resting(height)
         };
         (to, value)
     }
@@ -1156,7 +1210,7 @@ impl Timeline {
                 document.update(cx, |w, cx| {
                     let fixed = w.session().value_of(of);
                     if let (Some(range), Some(fixed)) = (ends, fixed) {
-                        let course = of.thinned(&course, TOLERANCE);
+                        let course = thinned(w.project(), of, &course);
                         w.edit(cx, |e| {
                             e.write_automation_since(pass, of, range, &course, fixed)
                         });
@@ -1276,7 +1330,7 @@ impl Timeline {
         let Some(points) = self.points_to_copy(cx) else {
             return false;
         };
-        self.automation.copied = points;
+        (self.automation.copied, self.automation.copied_kind) = points;
         self.globals.clear_clipboard();
         true
     }
@@ -1288,23 +1342,24 @@ impl Timeline {
         };
         self.delete_selected_points(cx);
         if self.automation.selected_points().is_none() {
-            self.automation.copied = points;
+            (self.automation.copied, self.automation.copied_kind) = points;
             self.globals.clear_clipboard();
             cx.emit(super::Copied);
         }
         true
     }
 
-    /// The selected points from the first one on.
-    fn points_to_copy(&self, cx: &Context<Self>) -> Option<Vec<(Ticks, f64, Bend)>> {
+    /// The selected points from the first one on, and the kind of knob that they move.
+    fn points_to_copy(&self, cx: &Context<Self>) -> Option<(Copied, Option<KnobKind>)> {
         let (of, ids) = self.automation.selected_points()?;
-        let points = self.document.read(cx).project().points(of);
+        let project = self.document.read(cx).project();
+        let points = project.points(of);
         let points = points.iter().filter(|point| ids.contains(&point.id));
         let points: Vec<_> = points.map(|it| (it.tick, of.height(it.value))).collect();
         let first = points.first().map_or(0, |(tick, _)| *tick);
         let points = points.into_iter().zip(self.selected_bends(of, cx));
         let points = points.map(|((tick, height), bend)| (tick - first, height, bend));
-        Some(points.collect())
+        Some((points.collect(), knob(project, of).map(|it| it.kind)))
     }
 
     /// Into what the selected track shows, at the playhead.
@@ -1313,11 +1368,20 @@ impl Timeline {
             return;
         };
         let of = self.active_curve(track, cx);
+        let editor = self.document.read(cx).session().editor();
+        // A copy keeps the items of a newer Moss. The height of another knob or menu means none
+        // of them.
+        let kind = knob(editor.project(), of).map(|it| it.kind);
+        let is_alike = kind == self.automation.copied_kind;
+        let value = |height| match of.value_at(height) {
+            value if is_alike => value,
+            value => editor.limit(of, value),
+        };
         let copied = self.automation.copied.iter();
         let course: Vec<_> = copied
             .map(|&(tick, height, bend)| match of.motion() {
-                Motion::Step => (at + tick, of.value_at(height), Bend::STRAIGHT),
-                _ => (at + tick, of.value_at(height), bend),
+                Motion::Step => (at + tick, value(height), Bend::STRAIGHT),
+                _ => (at + tick, value(height), bend),
             })
             .filter(|(tick, ..)| *tick < MAX_TIME)
             .collect();
@@ -1423,18 +1487,6 @@ fn is_one_line(curve: &Curve, [from, to]: [CurvePoint; 2]) -> bool {
         point.is_some_and(|point| (point.0, point.1) == (it.tick, it.value))
     };
     is_at(next.checked_sub(1), from) && is_at(Some(next), to)
-}
-
-/// The value at a height. A hand comes to rest where most curves want to be.
-fn resting(of: Automated, height: f64, travel: f32) -> f64 {
-    let rest = match of {
-        Automated::Volume(_) | Automated::Level(_) | Automated::Pan(_) => 0.0,
-        _ => return of.value_at(height),
-    };
-    match (of.height(rest) - height).abs() * f64::from(travel) < 2.0 {
-        true => rest,
-        false => of.value_at(height),
-    }
 }
 
 /// Where a curve is drawn, from left to right. It begins and ends where the view

@@ -182,8 +182,8 @@ impl Timeline {
     fn lane_headers(&self, row: usize, track: TrackId, cx: &App) -> Vec<LaneHeader> {
         let headers = self.areas.headers;
         let height = self.viewport.track_height();
-        let project = self.document.read(cx).project();
-        let lanes = self.automation_lanes(row, track, project).into_iter();
+        let editor = self.document.read(cx).session().editor();
+        let lanes = self.automation_lanes(row, track, editor).into_iter();
         let header = |lane: Lane| {
             let top = f32::from(lane.bounds.top() - headers.top());
             let at = headers.origin;

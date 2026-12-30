@@ -1,16 +1,20 @@
 //! Plain values and gestures shared by parameter panels.
 use crate::{self as widgets, MenuKey, MenuKeys, theme, words};
 use gpui::{
-    App, Context, Div, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton,
+    App, Bounds, Context, Div, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton,
     MouseMoveEvent, Pixels, Point, Window, canvas, div, prelude::*, px,
 };
 use moss_sound_kit::{Kind, Parameter};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 type Pos = Point<Pixels>;
 type Values = BTreeMap<u16, f64>;
 type ChoicePosition = fn(u16, f32) -> (f32, f32);
 type Changes = Vec<(u16, f64)>;
+/// Where the rings and the fields of numbers were drawn last, for somebody who draws on them.
+pub type Places = Rc<RefCell<BTreeMap<u16, gpui::Bounds<Pixels>>>>;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
@@ -18,6 +22,9 @@ pub enum Edit {
     Reset(Vec<u16>),
     Menu { id: u16, at: Pos },
 }
+
+/// A click on a choice that shows a list of its own.
+pub struct OwnList(pub u16);
 
 struct Editing {
     id: u16,
@@ -60,10 +67,13 @@ pub struct Parameters {
     choices: Option<Choices>,
     watching: bool,
     choice_position: Option<ChoicePosition>,
+    own_lists: &'static [u16],
+    places: Option<Places>,
     view: gpui::WeakEntity<Self>,
 }
 
 impl EventEmitter<Edit> for Parameters {}
+impl EventEmitter<OwnList> for Parameters {}
 
 /// The name of a parameter of Moss in the language of the window. A plug-in of another maker
 /// can have the same one, but keeps its own words.
@@ -83,18 +93,30 @@ pub fn name_of(p: &Parameter) -> &'static str {
 pub fn value_of(p: &Parameter, value: f64) -> String {
     match p.kind {
         Kind::Range { .. } => p.text(value),
-        Kind::Choice(items) => words::text("", items[p.clamp(value) as usize]).into(),
+        Kind::Choice(items) | Kind::List { items, .. } => {
+            let item = items.get(p.clamp(value) as usize);
+            item.map_or_else(|| p.text(value), |item| item_of(p, item).into())
+        }
         Kind::Switch if p.clamp(value) == 0. => crate::t!("Off").into(),
         Kind::Switch => crate::t!("On").into(),
     }
 }
 
+fn item_of(p: &Parameter, item: &'static str) -> &'static str {
+    if p.name == "Warp" && item == "Bend" {
+        // What it does to a wave, and not to a pitch.
+        crate::t!("Bend" as warp)
+    } else if p.name == "Play Mode" && item == "Mono" {
+        // One note at a time, and not one channel.
+        crate::t!("Mono" as notes)
+    } else {
+        words::text("", item)
+    }
+}
+
 /// What somebody types for a value, in English or as `value_of` says it.
 fn typed(p: &Parameter, text: &str) -> Option<f64> {
-    let shown = || match p.kind {
-        Kind::Choice(items) => items.iter().position(|item| words::text("", item) == text),
-        _ => None,
-    };
+    let shown = || (p.items()?.iter()).position(|item| item_of(p, item) == text);
     p.parse(text).or_else(|| Some(shown()? as f64))
 }
 
@@ -132,6 +154,8 @@ impl Parameters {
             choices: None,
             watching: false,
             choice_position,
+            own_lists: &[],
+            places: None,
             view: cx.weak_entity(),
         }
     }
@@ -255,13 +279,21 @@ impl Parameters {
         })
     }
 
+    /// What a hand turns.
+    pub fn in_hand(&self) -> Option<u16> {
+        self.drag.as_ref().map(|drag| drag.id)
+    }
+
+    /// Somebody else has taken away what a hand turns. Nothing more comes of it.
+    pub fn let_go(&mut self, cx: &mut Context<Self>) {
+        self.drag = None;
+        cx.notify();
+    }
+
     fn release(&mut self, cx: &mut Context<Self>) {
         let Some(d) = &self.drag else { return };
-        if d.key.is_none()
-            && d.turns.is_empty()
-            && matches!(self.parameter(d.id).kind, Kind::Choice(_))
-        {
-            self.open_choices(d.id);
+        if d.key.is_none() && d.turns.is_empty() && self.parameter(d.id).items().is_some() {
+            self.open_choices(d.id, cx);
         }
         if let Some(edit) = self.finish() {
             cx.emit(edit);
@@ -269,12 +301,44 @@ impl Parameters {
         cx.notify();
     }
 
-    fn open_choices(&mut self, id: u16) {
+    fn open_choices(&mut self, id: u16, cx: &mut Context<Self>) {
+        if self.own_lists.contains(&id) {
+            cx.emit(OwnList(id));
+            return;
+        }
         let keys = MenuKeys::at(self.value(id) as usize);
         self.choices = Some(Choices { id, keys });
     }
 
-    fn choose(&mut self, id: u16, item: usize, cx: &mut Context<Self>) {
+    /// For these choices the owner shows the list when [`OwnList`] comes, and calls
+    /// [`Self::choose`].
+    pub fn set_own_lists(&mut self, ids: &'static [u16]) {
+        self.own_lists = ids;
+    }
+
+    /// From now on each knob says where it is, and has room around its ring. The owner takes out
+    /// those that are not drawn any more.
+    pub fn say_places(&mut self) -> Places {
+        self.places.get_or_insert_default().clone()
+    }
+
+    /// Lies on something that turns this knob, and says where that is.
+    pub fn place(&self, id: u16) -> Option<gpui::Canvas<()>> {
+        let places = self.places.clone()?;
+        let note = canvas(
+            |_, _, _| (),
+            move |b: Bounds<Pixels>, (), w, _| {
+                // It may be covered, or on a page that opens only now.
+                if w.content_mask().bounds.contains(&b.center()) {
+                    places.borrow_mut().insert(id, b);
+                }
+            },
+        );
+        Some(note.absolute().inset_0())
+    }
+
+    /// Panics for an unknown parameter ID.
+    pub fn choose(&mut self, id: u16, item: usize, cx: &mut Context<Self>) {
         self.choices = None;
         self.turn(vec![(id, item as f64)], true, cx);
     }
@@ -307,10 +371,7 @@ impl Parameters {
 
     /// What a choice offers, and nothing for the other kinds.
     fn items(&self, id: u16) -> &'static [&'static str] {
-        match self.parameter(id).kind {
-            Kind::Choice(items) => items,
-            _ => &[],
-        }
+        self.parameter(id).items().unwrap_or_default()
     }
 
     /// Deliver the returned edit before the change that hides these controls.
@@ -390,15 +451,12 @@ impl Parameters {
         if dy == px(0.) || p.kind == Kind::Switch {
             return;
         }
-        let step = match p.kind {
-            Kind::Choice(_) => f64::from(dy / px(1.)).signum(),
-            _ => f64::from(dy / px(if e.modifiers.shift { 6000. } else { 600. })),
-        };
         let value = self.value(id);
-        let next = if matches!(p.kind, Kind::Choice(_)) {
-            p.clamp(value + step)
+        let next = if let Some(items) = p.items() {
+            (value + f64::from(dy / px(1.)).signum()).clamp(0., (items.len() - 1) as f64)
         } else {
-            p.from_unit(p.to_unit(value) + step)
+            let travel = px(if e.modifiers.shift { 6000. } else { 600. });
+            p.from_unit(p.to_unit(value) + f64::from(dy / travel))
         };
         if next != value {
             self.turn(vec![(id, next)], true, cx);
@@ -459,7 +517,7 @@ impl Parameters {
 }
 
 mod controls;
-pub use controls::{Handle, area, button, centered, circle};
+pub use controls::{Handle, area, around, button, centered, circle, ring};
 
 mod envelope;
 

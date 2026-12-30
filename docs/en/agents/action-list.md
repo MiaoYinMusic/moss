@@ -12,6 +12,7 @@ To audition a take, use [audition_take and stop_audition in transport](mcp.md#lo
 | [Groups](editing.md#groups) | `add_group`, `set_group`, `remove_group` |
 | [Effects](editing.md#effects-and-routing) | `add_effect`, `set_effect`, `move_effect`, `replace_effect`, `remove_effect`, `set_parameter`, `take_over`, `set_midi_chord`, `apply_midi_effects` |
 | [Sampler](editing.md#sampler) | `add_zone`, `set_zone`, `slice_zone`, `map_zones`, `remove_zone`, `slice_region` |
+| [Wave Synth](editing.md#wave-synth) | `modulate`, `draw_lfo`, `move_effect_inside`, `save_preset`, `edit_preset` |
 | [Flex Pitch](editing.md#flex-pitch) | `correct_pitch`, `set_pitch`, `move_pitch_notes`, `split_pitch_note`, `join_pitch_notes`, `reset_pitch`, `notes_from_audio` |
 | [Automation](editing.md#automation) | `write_automation`, `delete_automation`, `thin_automation` |
 | [Write regions](editing.md#write-regions) | `add_audio`, `add_region`, `add_notes` |

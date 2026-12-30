@@ -8,6 +8,7 @@ mod partial_undo;
 mod single_actions;
 mod song_sharing;
 mod templates;
+mod wave_synth;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;

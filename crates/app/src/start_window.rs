@@ -1076,7 +1076,7 @@ impl StartWindow {
     }
 }
 
-const SHOW: Text = if cfg!(target_os = "macos") {
+pub(crate) const SHOW: Text = if cfg!(target_os = "macos") {
     n!("Show in Finder")
 } else if cfg!(windows) {
     n!("Show in File Explorer")
