@@ -752,34 +752,34 @@ fn outside_main_both_halves_are_gray_and_do_nothing(cx: &mut TestAppContext) {
     rig.click_and_draw("side-people");
     rig.tick();
     rig.frames();
-    let colors = |rig: &mut Rig| {
-        LIGHTS.map(|[light, ..]| {
-            let light = rig.cx.debug_bounds(light).unwrap();
-            let is_near = |one: Pixels, other: Pixels| (one - other).abs() <= px(1.0);
-            let color = rig.cx.update(|window, _| {
-                // The half lies below its light.
-                let quads = window.painted_quads().into_iter().filter_map(|quad| {
-                    let bounds = quad.bounds.map(|v| px(v.0 / window.scale_factor()));
-                    let is_light = is_near(bounds.left(), light.left())
-                        && is_near(bounds.right(), light.right())
-                        && is_near(bounds.top(), light.top())
-                        && is_near(bounds.bottom(), light.bottom());
-                    let color = quad.background.as_solid()?;
-                    is_light.then_some(color)
-                });
-                quads.last()
+    // The uppermost one, because a half lies below its light.
+    let color = |rig: &mut Rig, id| {
+        let shape = rig.cx.debug_bounds(id).unwrap();
+        let is_near = |one: Pixels, other: Pixels| (one - other).abs() <= px(1.0);
+        let color = rig.cx.update(|window, _| {
+            let quads = window.painted_quads().into_iter().filter_map(|quad| {
+                let bounds = quad.bounds.map(|v| px(v.0 / window.scale_factor()));
+                let is_it = is_near(bounds.left(), shape.left())
+                    && is_near(bounds.right(), shape.right())
+                    && is_near(bounds.top(), shape.top())
+                    && is_near(bounds.bottom(), shape.bottom());
+                quad.background.as_solid().filter(|_| is_it)
             });
-            color.expect("the light is drawn")
-        })
+            quads.last()
+        });
+        color.expect("it is drawn")
     };
+    let colors = |rig: &mut Rig| LIGHTS.map(|[light, ..]| color(rig, light));
     let places = |rig: &mut Rig| LIGHTS.map(|ids| ids.map(|id| rig.cx.debug_bounds(id).unwrap()));
     let lit = theme::lit();
     assert_eq!(colors(&mut rig), [lit.opacity(GRAY); 2]);
     let before = places(&mut rig);
     for half in LIGHTS.iter().flat_map(|[_, halves @ ..]| halves) {
+        let still = color(&mut rig, half);
         choose(&mut rig, half);
         rig.frames();
         assert!(!rig.is_in(), "{half}");
+        assert_eq!(color(&mut rig, half), still, "{half} below the pointer");
         assert_eq!(colors(&mut rig), [lit.opacity(GRAY); 2], "{half}");
     }
     open_help(&mut rig);

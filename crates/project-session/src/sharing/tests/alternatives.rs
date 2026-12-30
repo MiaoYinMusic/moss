@@ -1462,6 +1462,10 @@ fn whoever_is_in_a_deleted_alternative_hears_it_once() {
     a.delete_alternative(slow).unwrap();
     agree([&mut a, &mut b]);
     assert_eq!((told(&a), told(&b)), (0, 1));
+    let hiss = |e: &mut Editor| e.add_track(TrackKind::Audio, "Hiss", None);
+    a.edit(hiss).unwrap();
+    agree([&mut a, &mut b]);
+    assert_eq!(told(&b), 1, "not again with the next change");
 
     let come_back = |a: &mut Rig, b: &mut Rig, meanwhile: &dyn Fn(&mut Rig)| {
         a.close();

@@ -355,11 +355,11 @@ fn with_anna_in_slow(cx: &mut TestAppContext) -> (support::Rig, Rig<'_>) {
     r.click_and_draw("side-people");
     let slow = anna.new_alternative("Slow").unwrap();
     anna.open_alternative(ChangeId::MAIN).unwrap();
+    // Nobody has a place, as before there were alternatives, because everybody is in Main.
     together::until(&mut anna, &mut r, "the second tab", |_, r| {
-        r.tabs() == [0, 1]
+        r.frames();
+        r.tabs() == [0, 1] && places(r) == [(None, false)]
     });
-    // As before there were alternatives, because everybody is in Main.
-    assert_eq!(places(&mut r), [(None, false)]);
     anna.open_alternative(slow).unwrap();
     let place = Some("In “Slow”".into());
     together::until(&mut anna, &mut r, "her place", |_, r| {
