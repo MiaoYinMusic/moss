@@ -38,6 +38,8 @@ pub struct BounceDialog {
     selected: Vec<ClipId>,
     start: Entity<TextField>,
     end: Entity<TextField>,
+    /// What they said when the window last read or wrote them. Anything else was typed.
+    texts: [String; 2],
     /// The fields say no range, and `range` is the one before.
     is_unread: bool,
     format: FileFormat,
@@ -71,9 +73,10 @@ impl BounceDialog {
             false => NamedRange::Song,
         });
         let offered = range.place(&named).unwrap_or_default();
-        let [start, end] = Edge::BOTH.map(|edge| text_of(edge.of(offered), w.project().bars()));
-        let start = cx.new(|cx| TextField::with_value(start, cx).bare().centered());
-        let end = cx.new(|cx| TextField::with_value(end, cx).bare().centered());
+        let texts = Edge::BOTH.map(|edge| text_of(edge.of(offered), w.project().bars()));
+        let [start, end] = texts
+            .clone()
+            .map(|text| cx.new(|cx| TextField::with_value(text, cx).bare().centered()));
         start.focus_handle(cx).focus(window, cx);
         let handles = Stop::ALL.map(|stop| match stop {
             Stop::Field(Edge::Start) => start.focus_handle(cx),
@@ -110,6 +113,7 @@ impl BounceDialog {
             selected,
             start,
             end,
+            texts,
             is_unread: false,
             format: Format::Pcm24.into(),
             resolution: Format::Pcm24,
@@ -168,12 +172,17 @@ impl BounceDialog {
         read(text, &exact, project.bars(), project.tempo())
     }
 
-    /// After somebody has typed, or the window has filled them in, which changes nothing.
+    /// After somebody has typed, or the window has filled them in or selected them, which changes
+    /// nothing.
     fn read_fields(&mut self, cx: &mut Context<Self>) {
+        let texts = Edge::BOTH.map(|edge| self.field(edge).read(cx).text().to_owned());
+        if texts == self.texts {
+            return;
+        }
+        self.texts = texts;
         let shown = self.place().unwrap_or_default();
         let typed = Edge::BOTH.map(|edge| self.typed(edge, cx));
         let problem = match typed {
-            [Some(start), Some(end)] if (start, end) == shown => None,
             [Some(start), Some(end)] if start < end => {
                 self.range = Range::Ticks(start, end);
                 None
@@ -200,6 +209,7 @@ impl BounceDialog {
         let text = text_of(tick, self.document.read(cx).project().bars());
         let field = self.field(edge).clone();
         if field.read(cx).text() != text {
+            self.texts[edge as usize].clone_from(&text);
             field.update(cx, |field, cx| field.set_value(text, true, cx));
         }
     }
