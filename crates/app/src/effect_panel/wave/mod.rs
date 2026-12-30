@@ -342,6 +342,15 @@ impl Open {
         own.into_iter().chain(sources).chain(large).collect()
     }
 
+    /// What is open the next time after the window was closed. The presets are not: they have a
+    /// search and the way back to a sound, and both are gone.
+    pub(super) fn left(self) -> Self {
+        match self.page {
+            Page::Presets => self.at(Page::Sound),
+            _ => self,
+        }
+    }
+
     /// The oscillator whose table is open, if nothing covers it.
     fn table(self) -> Option<usize> {
         match (self.page, self.cover) {

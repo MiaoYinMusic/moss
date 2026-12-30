@@ -197,6 +197,26 @@ fn escape_goes_back_after_a_macro_was_tried(cx: &mut TestAppContext) {
     assert_eq!(sound(&mut r, slot), before);
 }
 
+/// Without the page there is no search, and nothing that Escape could go back to.
+#[gpui::test]
+fn the_list_is_closed_with_the_window(cx: &mut TestAppContext) {
+    if !has_wave_synth("wave_presets::the_list_is_closed_with_the_window", &["en"]) {
+        return;
+    }
+    let (mut r, slot) = opened(cx);
+    let strip: &str = format!("slot-{}", slot.raw()).leak();
+    click(&mut r, "preset-name");
+    click(&mut r, "shelf-favorites");
+    click(&mut r, "effect-close");
+    click(&mut r, strip);
+    assert!(r.is_shown("preset-name") && !r.is_shown("shelf-all"));
+    // The favorites are still open there, and nothing has a star.
+    click(&mut r, "preset-name");
+    assert!(r.is_shown("search-presets"));
+    let kite = line(&r, "Paper Kite");
+    assert!(!r.is_shown(kite));
+}
+
 #[gpui::test]
 fn the_menu_stays_with_its_preset(cx: &mut TestAppContext) {
     if !has_wave_synth("wave_presets::the_menu_stays_with_its_preset", &["en"]) {

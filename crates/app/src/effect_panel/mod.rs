@@ -319,7 +319,7 @@ impl Panels {
             if self.moving.is_some_and(|m| m.0 == slot) {
                 self.moving = None;
             }
-            self.left.insert(slot, view.panel.read(cx).wave);
+            self.left.insert(slot, view.panel.read(cx).wave.left());
             if let Some(event) = view.panel.update(cx, |p, cx| {
                 let edit = p.parameters.update(cx, |p, _| p.finish());
                 edit.map(|edit| p.event(edit, cx))
