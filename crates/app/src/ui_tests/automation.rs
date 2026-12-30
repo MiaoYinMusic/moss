@@ -277,6 +277,41 @@ fn copied_points_keep_the_tables_of_a_newer_moss(cx: &mut TestAppContext) {
     close(points[6].value, last);
 }
 
+/// Five menus have as many items and as much room as Play Mode. A newer Moss may know a place
+/// in one of them only.
+#[gpui::test]
+fn copied_points_keep_a_later_item_only_in_the_same_menu(cx: &mut TestAppContext) {
+    if !has_wave_synth(
+        "automation::copied_points_keep_a_later_item_only_in_the_same_menu",
+        &["en"],
+    ) {
+        return;
+    }
+    let mut r = Rig::new(cx);
+    let slot = r.wave_synth();
+    let [lfo_1, lfo_2, play_mode] = [4404, 4504, 4002].map(|id| Automated::Knob(slot, id));
+    let (later, last) = (7. / 15., 2. / 15.);
+    r.edit(|e| e.set_knob_end(|_, _| 1.));
+    r.add_points(lfo_1, &[(0, later)]);
+    r.edit(|e| e.set_knob_end(|_, _| 2. / 15.));
+    r.press("a", false);
+    let show = |r: &mut Rig, of| {
+        (r.timeline).update(r.cx, |t, cx| t.show_in_lane(FIRST, 0, of, cx));
+        r.lanes(0)[0]
+    };
+    let lane = show(&mut r, lfo_1);
+    let first = r.on_curve(lane, 0, later);
+    r.click(first);
+    r.press("cmd-c", false);
+    for (to, value) in [(lfo_2, later), (play_mode, last)] {
+        show(&mut r, to);
+        r.press("cmd-v", false);
+        let points = r.points(to);
+        assert_eq!(points.len(), 1);
+        close(points[0].value, value);
+    }
+}
+
 /// Two of 128 places lie closer together than a drawn curve may be from the hand.
 #[gpui::test]
 fn the_pencil_keeps_each_table_that_the_hand_has_chosen(cx: &mut TestAppContext) {
