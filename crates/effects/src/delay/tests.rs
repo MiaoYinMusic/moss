@@ -858,6 +858,23 @@ fn every_machine_comes_to_rest() {
     }
 }
 
+/// A Delay that never rests costs for ever, and a bounce would wait for it.
+#[test]
+fn every_machine_ends_at_much_feedback() {
+    for character in [DIGITAL, TAPE, ANALOG] {
+        let knobs = [character, (3, 90.), (0, 0.), (2, 100.)];
+        let mut song = Song::new(&knobs);
+        song.play(&noise(SECOND / 10));
+        for second in 0.. {
+            song.play(&vec![0.; SECOND]);
+            if !song.processor.has_pending_echo() {
+                break;
+            }
+            assert!(second < 60, "{character:?}");
+        }
+    }
+}
+
 #[test]
 fn drive_colors_from_nothing_on() {
     let third = |drive: f64| {

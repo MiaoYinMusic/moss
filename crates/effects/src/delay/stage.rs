@@ -72,6 +72,9 @@ const BENT: f64 = 0.75;
 /// that one. Of the 0.47 dB that a mean loses at 10 kHz, in a song at 48 kHz, 0.04 are left, and
 /// no tone gets louder than it was.
 const NEIGHBORS: f32 = 0.125;
+/// Next to the bias, a processor rounds what is smaller than this. Without a border there, an
+/// echo of Analog would never end.
+const ROUNDED: f32 = 3e-8;
 
 /// The chips squeeze a sound in front of the buckets and stretch it behind them, by its own
 /// level: up in so many seconds, and down in so many. Below this level they do nothing.
@@ -445,7 +448,10 @@ impl Stage {
         let mut mean: Twice = std::array::from_fn(|i| (a[i] + x[i]) / (a_roots[i] + roots[i]));
         if bias != 0. {
             let still = bias / root(bias);
-            mean = mean.map(|mean| mean - still);
+            mean = mean.map(|mean| {
+                let mean = mean - still;
+                if mean.abs() < ROUNDED { FLOOR } else { mean }
+            });
         }
         (self.last, self.root) = (last(x), last(roots));
         let [older, old] = self.means;

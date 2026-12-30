@@ -1054,7 +1054,7 @@ fn effect_samples_match_at_every_block_size() {
         (Eq, 402, [0xec8047900b13d2a4u64, 0x458d871cfd8bc428]),
         (Compressor, 0, [0x8fcfd3c35b6b4356u64, 0x55ade9d0b9873874]),
         (Reverb, 11, [0xef5d837d21b28e18u64, 0xc6444355424c9583]),
-        (Delay, 3, [0x4346e8d800556471u64, 0xe0299e6d60044ea8]),
+        (Delay, 3, [0xd9df449c22587595u64, 0xc32259bc27e6439c]),
         (Limiter, 0, [0x11c646deb5b319aeu64, 0x95f6e71944e724ba]),
         (Gate, 0, [0x5a0cb63ccbdf3f09u64, 0x2ad80b5bc1aadf22]),
     ] {
