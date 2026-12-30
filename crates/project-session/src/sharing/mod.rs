@@ -780,8 +780,8 @@ impl Sharing {
     /// Once in a tick, after the open alternative: takes back what has crossed in the closed ones,
     /// and returns what the authors here should know of one of them. Never waits.
     pub fn settle_elsewhere(&mut self, core: &mut Core, is_recording: bool) -> Option<Told> {
-        // After Stop Sharing, no number comes any more. A server that is new gives other numbers.
-        if !self.is_shared() || self.creating.is_some() {
+        // After Stop Sharing, no number comes any more.
+        if !self.is_shared() {
             return None;
         }
         (self.settling).go_on(core, is_recording, self.moving.is_some())
