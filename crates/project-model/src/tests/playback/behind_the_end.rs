@@ -186,7 +186,7 @@ fn a_curve_right_behind_the_end_counts_on_the_strip_that_steers() {
 }
 
 #[test]
-fn a_curve_counts_if_it_moves_anywhere_in_the_tail() {
+fn a_curve_counts_however_it_moves_right_behind_the_end() {
     let mut e = editor(0);
     let (track, slot) = instrument(&mut e, 0);
     e.chords(track, 0, BAR);

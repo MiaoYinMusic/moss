@@ -49,9 +49,10 @@ impl Stretch {
 /// What a print is found by in the project.
 ///
 /// All versions up to 0.2.13 look for this recipe, so a curve counts in it up to the end of the
-/// passage. Only the hash of the last effect also says what is heard behind that, and which older
-/// file has gone in. The others stay as those versions expect them where the print stands in for a
-/// newer one. The last effect is a plug-in, which hardly anybody has who needs the print.
+/// passage. Only the hash of the last effect also says what is heard behind that, and which file
+/// has gone in if those versions would take another one. The others stay as those versions expect
+/// them where the print stands in for a newer one. The last effect is a plug-in, which hardly
+/// anybody has who needs the print.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PrintKey {
     pub recipe: PrintRecipe,
