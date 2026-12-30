@@ -2,8 +2,11 @@
 #[path = "../../project-session/tests/support.rs"]
 mod support;
 
+use std::collections::BTreeSet;
+
 use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request};
-use moss_project_session::Format;
+use moss_project_model::Automated;
+use moss_project_session::{Format, Parameter};
 use serde_json::{Value, json};
 use support::Rig;
 
@@ -197,6 +200,50 @@ fn a_transposer_summary_keeps_more_scales_when_it_sets_scale() {
     let original = knobs(&mut d, &mut s, json!({"slot":pad["slot"]}));
     let replayed = knobs(&mut d, &mut s, json!({"slot":copy["slot"]}));
     assert_eq!(replayed["items"], original["items"]);
+}
+
+/// 328 knobs of the Drums would fill the answer.
+#[test]
+fn a_preset_of_any_device_is_told_by_what_differs_from_the_default() {
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
+    for slot in s.every_device() {
+        let device = s.project().slot(slot).unwrap().device.clone();
+        let Some(preset) = moss_project_session::presets(&device).pop() else {
+            continue;
+        };
+        let parameters = moss_project_session::built_in_parameters(&device).unwrap();
+        let name = |knob: &Parameter| format!("{} {}", knob.group, knob.name).trim().to_owned();
+        // One that the preset leaves alone is told because of its curve, and one with its name.
+        let index = moss_project_session::presets(&device).len() - 1;
+        let there = moss_project_session::preset_knobs(&device, index).unwrap();
+        // The Root of a Transposer is the only knob that a preset leaves as it is.
+        let turned = |knob: &&Parameter| {
+            there
+                .iter()
+                .any(|it| it.0 == knob.id && it.1 != knob.default)
+        };
+        let mut told: BTreeSet<_> = parameters.iter().filter(turned).map(name).collect();
+        let mut others = (parameters.iter()).filter(|knob| !told.contains(&name(knob)));
+        let (named, moved) = (others.next().unwrap(), others.next_back().unwrap());
+        let curve = Automated::Knob(slot, moved.id);
+        s.edit(|e| e.add_points(curve, &[(0, 0.)])).unwrap();
+        told.extend([name(named), name(moved)]);
+
+        let track = s.project().slot(slot).unwrap().track;
+        let track = s.project().track(track).unwrap().name.clone();
+        let items = knobs(&mut d, &mut s, json!({"track":track}))["items"].clone();
+        let id = (items.as_array().unwrap().iter())
+            .find(|item| item["name"] == device.name())
+            .unwrap()["slot"]
+            .clone();
+        let id = id.as_str().unwrap();
+        let set =
+            json!([{"do":"set_effect","slot":id,"preset":preset.name,"knobs":{name(named):null}}]);
+        let done = act(&mut d, &mut s, set);
+        let answer = done["done"][0]["knobs"][id].as_object().unwrap();
+        let answer: BTreeSet<_> = answer.keys().cloned().collect();
+        assert_eq!(answer, told, "{}: {}", device.name(), preset.name);
+    }
 }
 
 #[test]

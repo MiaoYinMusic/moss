@@ -1,14 +1,13 @@
 //! What only Drums have: a pad gets another sound with all its knobs.
 
-use moss_effects::Parameter;
-use moss_project_model::{Automated, SlotId};
+use moss_project_model::Automated;
 use moss_project_session::drums::{PadSource, knobs_of_pad, set_pad};
-use moss_project_session::{Instrument, PADS, Session};
+use moss_project_session::{Instrument, PADS};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::effects::{one, title};
+use super::effects::{is_turned, one, title};
 use super::{Act, Action, action};
 use crate::{Problem, action_context::ActionContext, short_ids::Thing};
 
@@ -72,11 +71,6 @@ impl Act for SetPad {
         }
         Ok(result)
     }
-}
-
-/// Whether a knob stands somewhere else than in a new device.
-pub(super) fn is_turned(s: &ActionContext, id: SlotId, knob: &Parameter) -> bool {
-    Session::knob_in(s.project(), id, knob.id, None).is_some_and(|it| it != knob.default)
 }
 
 fn pad(name: &str) -> Result<usize, Problem> {

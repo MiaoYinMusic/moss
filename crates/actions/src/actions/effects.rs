@@ -23,9 +23,6 @@ use serde_json::{Value, json};
 const GROUP: &str = "Effects";
 /// Every parameter is saved on its own, which takes a moment.
 const TOGETHER: usize = 32;
-/// With more knobs than this, a preset is told by what differs from the default. A Sampler has 79,
-/// Drums have 328.
-const MANY: usize = 40;
 pub(super) const ACTIONS: &[Action] = &[
     action::<Add>(
         "add_effect",
@@ -421,12 +418,16 @@ pub(super) fn apply(
         values.retain(|(id, _)| *id != p.id);
         values.push((p.id, value));
     }
-    if !values.is_empty() {
+    if preset.is_some() {
+        // They belong to it, also where a knob goes back to its old value: of two people who load
+        // a preset at the same time, one has all of it.
+        s.editor.set_knobs(id, &values)?;
+    } else if !values.is_empty() {
         s.editor.turn_knobs(id, &values)?;
     }
     let is_named = |p: &&Parameter| seen.contains_key(&p.id);
-    let is_long = parameters.len() > MANY;
-    let tells = |p: &Parameter| !is_long || super::drums::is_turned(s, id, p) || is_moved(s, id, p);
+    // A preset sets all knobs, but most of the 328 of the Drums only to their default.
+    let tells = |p: &Parameter| is_turned(s, id, p) || is_moved(s, id, p);
     Ok((parameters.iter())
         .filter(|p| is_named(p) || preset.is_some() && tells(p))
         .chain(modulations.iter().filter(is_named))
@@ -441,6 +442,11 @@ pub(super) fn one(s: &ActionContext, id: SlotId, p: &Parameter) -> Value {
         item["heard"] = json!(heard(s, id, p.id));
     }
     item
+}
+
+/// Whether a knob stands somewhere else than in a new device.
+pub(super) fn is_turned(s: &ActionContext, id: SlotId, p: &Parameter) -> bool {
+    Session::knob_in(s.project(), id, p.id, None).is_some_and(|it| it != p.default)
 }
 
 /// By a curve or by somebody's hand.
@@ -504,7 +510,7 @@ fn index(
 /// Insert Gain, EQ, Compressor, Gate, Reverb, Delay, Limiter, Synth, Drums, Sampler or an installed plug-in by name (append the format from read plugins in parentheses to distinguish formats).
 /// MIDI effects go before the instrument. Choose Arpeggiator, Chord, Transposer, Velocity, Note Repeater or Randomizer.
 /// An instrument takes the place of the current instrument.
-/// Returns supplied knobs by slot, with a preset all knobs, or of more than 40 those that differ from the default. Read knobs with slot set to a built-in name for defaults before inserting.
+/// Returns supplied knobs by slot, and with a preset also those that differ from the default or that a curve moves. Read knobs with slot set to a built-in name for defaults before inserting.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Add {
@@ -554,7 +560,7 @@ impl Act for Add {
 
 /// Bypass a plug-in or turn built-in knobs by name. Include the group, e.g. Band 3 Gain.
 /// Numbers use plain units. MIDI effects use whole numbers. Null resets one knob.
-/// Returns supplied knobs by slot, with a preset all knobs, or of more than 40 those that differ from the default. Automated knobs also report heard.
+/// Returns supplied knobs by slot, and with a preset also those that differ from the default or that a curve moves. Automated knobs also report heard.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Set {
