@@ -464,6 +464,11 @@ fn key(text: &str) -> Result<Keystroke> {
     Ok(key)
 }
 
+/// Scripts name Mac keys. This is what the keyboard of a Mac sends for one.
+#[cfg(target_os = "macos")]
+fn bound_here(mac: &Keystroke) -> Keystroke {
+    crate::commands::sent(mac.clone())
+}
 /// Scripts name Mac keys. This is the key bound in its place here.
 #[cfg(target_os = "linux")]
 fn bound_here(mac: &Keystroke) -> Keystroke {
@@ -1200,7 +1205,7 @@ impl Driver {
     }
 
     async fn press(&self, verb: &str, stroke: Keystroke, cx: &mut AsyncApp) -> Result<()> {
-        #[cfg(target_os = "linux")]
+        #[cfg(not(windows))]
         let stroke = bound_here(&stroke);
         self.frame(cx)?;
         self.update(cx, |w, cx| {
@@ -1507,17 +1512,21 @@ fn type_text(window: &mut Window, cx: &mut App, text: &str) -> Result<()> {
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "linux")]
+    #[cfg(not(windows))]
     #[test]
     fn a_key_of_a_script_keeps_fn_and_what_it_types() {
-        for (mac, linux) in [
-            ("fn-r", "fn-r"),
-            ("cmd-shift-z", "ctrl-shift-z"),
-            ("shift-'", "\""),
-            ("a->ä", "a->ä"),
+        for (named, mac, linux) in [
+            ("fn-r", "fn-r", "fn-r"),
+            ("cmd-shift-z", "cmd-shift-z", "ctrl-shift-z"),
+            ("shift-'", "\"", "\""),
+            ("a->ä", "a->ä", "a->ä"),
         ] {
-            let linux = Keystroke::parse_with_os(linux, OperatingSystem::Linux).unwrap();
-            assert_eq!(bound_here(&key(mac).unwrap()), linux, "{mac}");
+            let sent = if cfg!(target_os = "macos") {
+                mac
+            } else {
+                linux
+            };
+            assert_eq!(bound_here(&key(named).unwrap()), key(sent).unwrap());
         }
     }
 

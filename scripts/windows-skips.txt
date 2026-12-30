@@ -26,6 +26,7 @@
 #   crates/project-session/tests/freeze.rs, frozen.rs and frozen_alternatives.rs
 # - Shift with a sign, which arrives as another sign. Its key is not bound to that on Windows yet:
 #   a_marker_is_renamed_and_made_with_shift
+#   a_key_of_a_script_keeps_fn_and_what_it_types
 #   no_sign_is_bound_with_shift
 # - Plug-ins: all tests in crates/app/src/agents/plugins/tests.rs, and those of the process and the
 #   memory of a plug-in in crates/plugin-host/src/process.
