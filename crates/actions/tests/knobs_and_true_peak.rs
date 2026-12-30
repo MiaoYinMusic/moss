@@ -345,6 +345,7 @@ fn an_agent_draws_and_reads_a_pattern() {
         (json!({"length":vec![50; 9]}), "8 steps"),
         (json!({"from":8,"steps":"xx"}), "8 steps"),
         (json!({"from":0,"steps":"x"}), "8 steps"),
+        (json!({"from":u64::MAX,"steps":"xx"}), "8 steps"),
         (json!({"slot":chord,"steps":"x"}), "Arpeggiator"),
     ] {
         let request: Request =

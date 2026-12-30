@@ -936,7 +936,8 @@ impl Act for Pattern {
             let slot = s.project().slot(id);
             let count = slot.map_or(0, |slot| lane_length(slot, lane));
             let first = if let Some(from) = self.from {
-                if from == 0 || from - 1 + values.len() > count {
+                let end = (from.checked_sub(1)).and_then(|from| from.checked_add(values.len()));
+                if end.is_none_or(|end| end > count) {
                     return Err(Problem::new(format!(
                         "{name} has {count} steps now. Stay inside them, or leave from out to replace the whole lane."
                     )));
