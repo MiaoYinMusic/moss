@@ -26,8 +26,6 @@ pub(super) struct Wait {
     pub since: Instant,
     /// It has come since the song was opened, and nobody has read about it yet.
     is_news: bool,
-    /// Its author has been there with nothing to do, so their Moss keeps it.
-    stays: bool,
 }
 
 impl Sharing {
@@ -95,15 +93,13 @@ impl Sharing {
                 is_away,
                 since: now,
                 is_news,
-                stays: false,
             });
             if wait.is_away != is_away {
                 (wait.is_away, wait.since) = (is_away, now);
             }
             let is_long = now.duration_since(wait.since) >= PATIENCE;
-            wait.stays |= is_long && !is_away;
             let can_begin = has_all || self.take_backs.people.contains(&person);
-            if is_long && is_away && !wait.stays && can_begin {
+            if is_long && is_away && can_begin {
                 *waiting.entry(person).or_insert(false) |= std::mem::take(&mut wait.is_news);
             }
         }

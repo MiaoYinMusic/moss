@@ -50,6 +50,12 @@ fn move_sections([anna, ben]: [&mut Rig; 2], parts: &[SongSectionId]) {
     });
 }
 
+fn leaves(ben: &mut Rig, anna: &mut Rig) {
+    ben.close();
+    anna.until("he is gone", |s| s.sharing.people.online().is_empty());
+    anna.tick();
+}
+
 /// As if it had been longer than anybody needs who is there. Returns what Anna is told.
 fn wait(anna: &mut Rig) -> Vec<String> {
     for (_, wait) in anna.sharing.take_backs.steps.iter_mut().flatten() {
@@ -99,8 +105,7 @@ fn a_step_that_is_not_taken_back_is_told_until_it_is() {
                 anna.sharing.people.is_recording(him)
             });
         } else {
-            ben.close();
-            anna.until("he is gone", |s| s.sharing.people.online().is_empty());
+            leaves(&mut ben, &mut anna);
         }
         anna.tick();
         assert!(!is_shown(&anna, him), "he can still do it at once");
@@ -185,18 +190,16 @@ fn nobody_waits_for_a_step_that_stays() {
         let joined = e.join_clips(&clips[1..])?;
         e.rename_clips(&[joined], "Mine")
     });
-    ben.close();
-    anna.until("he is gone", |s| s.sharing.people.online().is_empty());
-    anna.tick();
+    leaves(&mut ben, &mut anna);
     assert_eq!(wait(&mut anna).len(), 1);
     ben.open();
     settle(anna, ben, him);
 }
 
-/// If Ben is there and does nothing, his Moss has decided. What it has not taken back by then
-/// it never will, and that does not change when he goes.
+/// Whoever is there decides at once. But his window can hang, and the server only finds out after
+/// a while that a connection is gone. So that he has been there means nothing once he is not.
 #[test]
-fn whoever_is_there_with_nothing_to_do_is_not_waited_for() {
+fn whoever_is_there_is_only_waited_for_after_they_go() {
     let (mut anna, mut ben, parts) = together();
     let him = ben.editor().me();
     // The others see no recording.
@@ -204,23 +207,22 @@ fn whoever_is_there_with_nothing_to_do_is_not_waited_for() {
     move_sections([&mut anna, &mut ben], &parts);
     assert_eq!(wait(&mut anna), [""; 0]);
     assert!(!is_shown(&anna, him));
-    ben.close();
-    anna.until("he is gone", |s| s.sharing.people.online().is_empty());
-    anna.tick();
-    assert_eq!(wait(&mut anna), [""; 0]);
+    leaves(&mut ben, &mut anna);
     assert!(!is_shown(&anna, him));
+    assert_eq!(wait(&mut anna).len(), 1);
+    assert!(is_shown(&anna, him));
+    ben.open();
+    settle(anna, ben, him);
 }
 
-/// Neither does a copy of it. What Ben's Moss takes back never comes there.
+/// What Ben's Moss takes back never comes to a copy of the song.
 #[test]
 fn a_song_that_is_not_shared_any_more_waits_for_nobody() {
     let (mut anna, mut ben, parts) = together();
     let him = ben.editor().me();
     is_busy(&mut ben, true);
     move_sections([&mut anna, &mut ben], &parts);
-    ben.close();
-    anna.until("he is gone", |s| s.sharing.people.online().is_empty());
-    anna.tick();
+    leaves(&mut ben, &mut anna);
     assert_eq!(wait(&mut anna).len(), 1);
     assert!(is_shown(&anna, him));
     let (copy, song) = (anna.folder().join("Copy.moss"), anna.song());
