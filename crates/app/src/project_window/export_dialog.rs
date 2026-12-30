@@ -1286,14 +1286,18 @@ mod names {
         assert_eq!(stage.shown()[..2], ["Voice 3.wav", "Voice 4.wav"]);
     }
 
-    /// The key that has chosen the folder in the panel can still be down.
+    /// The key that has chosen the folder in the panel can still be down. On X11, only
+    /// [`widgets::is_held`] knows it.
     #[gpui::test]
     fn a_held_key_does_not_confirm_the_new_names(cx: &mut TestAppContext) {
         let mut stage = Stage::new(cx);
         let folder = stage.folder.clone();
         std::fs::write(folder.join("Voice.wav"), "old").unwrap();
         stage.export_to(&folder);
-        for (is_held, jobs) in [(true, 0), (false, 1)] {
+        for (is_held, repeats, jobs) in [(true, false, 0), (false, true, 0), (false, false, 1)] {
+            stage
+                .cx
+                .update(|_, cx| cx.set_global(widgets::Repeats(repeats)));
             stage.cx.simulate_event(KeyDownEvent {
                 keystroke: gpui::Keystroke::parse("enter").unwrap(),
                 is_held,
