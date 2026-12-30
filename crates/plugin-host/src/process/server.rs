@@ -609,16 +609,16 @@ impl AudioThread {
         &mut self,
         make: impl FnOnce() -> io::Result<Workgroup> + Send + 'static,
     ) {
+        if let Some(error) = self.take_refusal() {
+            // It plays, too, but macOS leaves it on the slow cores for longer.
+            eprintln!("moss-host: the plugin computes outside of a workgroup: {error}");
+        }
         if mem::take(&mut self.needs_group) {
             let (group, refused) = (self.group.clone(), self.refused.clone());
             thread::spawn(move || match make() {
                 Ok(made) => _ = group.set(made),
                 Err(error) => refuse(&refused, &error),
             });
-        }
-        if let Some(error) = self.take_refusal() {
-            // It plays, too, but macOS leaves it on the slow cores for longer.
-            eprintln!("moss-host: the plugin computes outside of a workgroup: {error}");
         }
     }
 
@@ -830,11 +830,14 @@ mod tests {
         for _ in 0..2 {
             let mut audio = AudioThread::start(shared, Box::new(Inside), CONFIG, false);
             let (let_go, wait) = mpsc::channel::<()>();
+            // Neither this thread nor the first block waits for the workgroup.
             audio.look_after_workgroup(move || {
-                let _ = wait.recv_timeout(LONG);
+                assert_eq!(
+                    wait.recv_timeout(LONG),
+                    Err(mpsc::RecvTimeoutError::Disconnected)
+                );
                 Workgroup::new()
             });
-            // It does not wait for the workgroup.
             let first = block(shared, soon());
             drop(let_go);
             wait_until(|| block(shared, soon()) != OUTSIDE);
