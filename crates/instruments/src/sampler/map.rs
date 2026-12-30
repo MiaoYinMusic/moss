@@ -3,7 +3,7 @@
 
 use super::{read::Take, shown::Shown};
 use crate::Sample;
-use moss_project_model::{FileHash, MOST_TURNS, Zone, ZoneId};
+use moss_project_model::{FileHash, MOST_TURNS, ZoneId};
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 use std::{
     collections::HashMap,
@@ -12,6 +12,9 @@ use std::{
 
 pub struct Map {
     pub takes: Box<[Take]>,
+    /// For each key, a bit for each velocity at which one of its zones begins, and one at which
+    /// one ends. A key that goes down asks for all zones, so none of them may go through all.
+    borders: Box<[[u128; 2]; 128]>,
 }
 
 /// How alike the two sides of a fade are: in this file, from these two frames on, for so many.
@@ -36,26 +39,33 @@ impl Map {
         for take in &mut takes {
             take.turn.1 = counts[&take.first];
         }
-        Self { takes }
+        let mut borders = Box::new([[0u128; 2]; 128]);
+        for take in &takes {
+            let zone = &take.sample.0.zone;
+            let (low, high) = zone.velocities;
+            for key in zone.keys.0..=zone.keys.1 {
+                let [begins, ends] = &mut borders[usize::from(key)];
+                *begins |= 1 << low;
+                *ends |= 1 << high;
+            }
+        }
+        Self { takes, borders }
     }
 
     /// How loud a take is for a key at a velocity from 0 to 1. `width` is that of Layer Fade.
     pub fn gain(&self, take: &Take, key: u8, velocity: f64, width: f64) -> f64 {
-        let has_key = |zone: &&Zone| (zone.keys.0..=zone.keys.1).contains(&key);
         let zone = &take.sample.0.zone;
-        if !has_key(&zone) {
+        if !(zone.keys.0..=zone.keys.1).contains(&key) {
             return 0.;
         }
         // Zones know the velocities of MIDI.
         let velocity = (velocity * 127.).round().max(1.) as u8;
         let (low, high) = zone.velocities;
-        let others = self.takes.iter().map(|take| &take.sample.0.zone);
-        let mut others = others.filter(has_key).map(|zone| zone.velocities);
-        let is_blended = width > 0.;
-        let meets = [
-            is_blended && others.clone().any(|other| other.1 + 1 == low),
-            is_blended && others.any(|other| other.0 == high + 1),
-        ];
+        let [begins, ends] = self.borders[usize::from(key)];
+        // No zone begins at 128 or ends at 0.
+        let has =
+            |borders: u128, at: u8| borders.checked_shr(at.into()).is_some_and(|it| it & 1 == 1);
+        let meets = [has(ends, low - 1), has(begins, high + 1)];
         layer_gain(velocity, zone.velocities, meets, width)
     }
 }
