@@ -460,6 +460,39 @@ mod tests {
         assert_eq!(rendered.tail_start, expected.tail_start);
     }
 
+    /// An LFO that keeps time with the song would be heard to jump in an echo.
+    #[test]
+    fn the_transport_goes_on_behind_the_song() {
+        struct Clock(Arc<std::sync::Mutex<Vec<i64>>>);
+        impl AudioProcessor for Clock {
+            fn process(
+                &mut self,
+                transport: &Transport,
+                _: &[NoteEvent],
+                _: Instant,
+                left: &mut [f32],
+                _: &mut [f32],
+            ) {
+                self.0.lock().unwrap().push(transport.position_samples);
+                left.fill(1.0);
+            }
+        }
+        let mut song = song();
+        song.tracks.remove(0);
+        for start in [0, 2 * BEAT] {
+            let render = |tail| {
+                let heard = Arc::default();
+                let clock: Box<dyn AudioProcessor> = Box::new(Clock(Arc::clone(&heard)));
+                let range = start..start + BEAT;
+                render_offline_with(&song, vec![(2, 0, clock)], range, tail, RATE, go_on);
+                Arc::into_inner(heard).unwrap().into_inner().unwrap()
+            };
+            let played = render(Tail::Playing { may_return: false });
+            assert!(played.len() > 1000);
+            assert_eq!(render(Tail::Stopped), played);
+        }
+    }
+
     /// Repro-1 has a thump in the first note that comes soon after the transport has
     /// started, so a region would sound different at the start of a file.
     #[test]

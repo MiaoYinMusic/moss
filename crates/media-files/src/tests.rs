@@ -220,6 +220,224 @@ fn pcm24_full_scale_clipping_rounding_and_odd_padding() {
     assert_eq!(&*load(&path).samples, stereo);
 }
 
+/// How loud a tone with this many cycles in the whole sound is, in dB below full scale.
+fn level_of(samples: &[f64], cycles: usize) -> f64 {
+    let (mut sin, mut cos) = (0.0, 0.0);
+    for (i, sample) in samples.iter().enumerate() {
+        let at = TAU * (i * cycles % samples.len()) as f64 / samples.len() as f64;
+        sin += sample * at.sin();
+        cos += sample * at.cos();
+    }
+    20.0 * (2.0 * sin.hypot(cos) / samples.len() as f64).log10()
+}
+
+#[test]
+fn sixteen_bits_are_written_with_an_even_noise() {
+    let tmp = Temp::new();
+    let path = tmp.path("mono.wav");
+    // One second of 1 kHz at -80 dB: a wave of three steps.
+    let quiet: Vec<_> = (0..48_000)
+        .map(|i| (1e-4 * (TAU * i as f64 / 48.0).sin()) as f32)
+        .collect();
+    assert_eq!(write_wav(&path, &quiet, RATE, 1, Format::Pcm16).unwrap(), 0);
+    let data = fs::read(&path).unwrap();
+    // Whole numbers, one channel, 48 kHz, 96,000 bytes a second, two a frame, 16 bits.
+    let mut header = b"WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
+    header.extend_from_slice(&48_000_u32.to_le_bytes());
+    header.extend_from_slice(&96_000_u32.to_le_bytes());
+    header.extend_from_slice(b"\x02\0\x10\0data");
+    header.extend_from_slice(&96_000_u32.to_le_bytes());
+    assert_eq!(data[8..44], header);
+    assert_eq!(data[4..8], (data.len() as u32 - 8).to_le_bytes());
+    let written: Vec<_> = (data[44..].as_chunks::<2>().0.iter())
+        .map(|&bytes| f64::from(i16::from_le_bytes(bytes)))
+        .collect();
+    let errors: Vec<_> = written
+        .iter()
+        .zip(&quiet)
+        .map(|(new, old)| new - f64::from(*old) * 32_768.0)
+        .collect();
+    assert!(errors.iter().all(|e| e.abs() <= 1.5));
+    let average = errors.iter().sum::<f64>() / errors.len() as f64;
+    assert!(average.abs() < 0.02, "{average} steps");
+    let written: Vec<_> = written.iter().map(|x| x / 32_768.0).collect();
+    assert!((level_of(&written, 1_000) + 80.0).abs() < 0.05);
+    for overtone in [3_000, 5_000, 7_000] {
+        let level = level_of(&written, overtone);
+        assert!(level < -125.0, "{overtone} Hz: {level:.1} dB");
+    }
+    // The same song gives the same file.
+    write_wav(&path, &quiet, RATE, 1, Format::Pcm16).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), data);
+    // Silence stays silent, and nothing wraps around at full scale.
+    write_wav(&path, &[0.0; 100], RATE, 1, Format::Pcm16).unwrap();
+    assert_eq!(fs::read(&path).unwrap()[44..], [0; 200]);
+    let loud = [1.0, -1.0, 1.2, -1.2].repeat(1_000);
+    let clipped = write_wav(&path, &loud, RATE, 1, Format::Pcm16).unwrap();
+    assert_eq!(clipped, 2_000);
+    let data = fs::read(&path).unwrap();
+    for (&bytes, sample) in data[44..].as_chunks::<2>().0.iter().zip(loud) {
+        let pcm = i16::from_le_bytes(bytes);
+        assert!(if sample > 0.0 {
+            pcm > 32_764
+        } else {
+            pcm < -32_764
+        });
+    }
+}
+
+/// Every byte as Moss 0.2.13 wrote it.
+#[test]
+fn without_a_tempo_a_wav_file_is_the_same_as_before() {
+    let tmp = Temp::new();
+    let path = tmp.path("four.wav");
+    let samples = [0.0, 0.5, -0.5, 1.0];
+    write_wav(&path, &samples, RATE, 1, Format::Pcm24).unwrap();
+    let pcm24 =
+        b"RIFF\x30\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\xbb\0\0\x80\x32\x02\0\x03\0\x18\0\
+        data\x0c\0\0\0\0\0\0\0\0\x40\0\0\xc0\xff\xff\x7f";
+    assert_eq!(fs::read(&path).unwrap(), pcm24);
+    write_wav(&path, &samples, RATE, 1, Format::Float32).unwrap();
+    let float =
+        b"RIFF\x42\0\0\0WAVEfmt \x12\0\0\0\x03\0\x01\0\x80\xbb\0\0\0\xee\x02\0\x04\0\x20\0\0\0\
+        fact\x04\0\0\0\x04\0\0\0data\x10\0\0\0\0\0\0\0\0\0\0\x3f\0\0\0\xbf\0\0\x80\x3f";
+    assert_eq!(fs::read(&path).unwrap(), float);
+}
+
+/// The names of the chunks and what is in them.
+fn chunks(wav: &[u8]) -> Vec<(&[u8], &[u8])> {
+    assert_eq!((&wav[..4], &wav[8..12]), (&b"RIFF"[..], &b"WAVE"[..]));
+    let size = |at: usize| u32::from_le_bytes(wav[at..at + 4].try_into().unwrap()) as usize;
+    assert_eq!(size(4), wav.len() - 8);
+    let (mut at, mut chunks) = (12, Vec::new());
+    while at < wav.len() {
+        let end = at + 8 + size(at + 4);
+        chunks.push((&wav[at..at + 4], &wav[at + 8..end]));
+        at = end.next_multiple_of(2);
+    }
+    chunks
+}
+
+#[test]
+fn a_wav_file_can_say_its_tempo() {
+    let tmp = Temp::new();
+    let path = tmp.path("loop.wav");
+    // Two beats at 120 BPM are one second. One more frame makes it no loop.
+    for (frames, one_shot) in [(48_000, 0), (48_001, 0), (48_002, 1), (47_000, 1)] {
+        let song = music(frames, RATE);
+        for (format, before) in [
+            (Format::Pcm16, vec!["fmt "]),
+            (Format::Pcm24, vec!["fmt "]),
+            (Format::Float32, vec!["fmt ", "fact"]),
+        ] {
+            write_wav(&path, &song, RATE, 2, format).unwrap();
+            let without = fs::read(&path).unwrap();
+            let info = LoopInfo {
+                bpm: 120.0,
+                beats: 2,
+                signature: (6, 8),
+            };
+            write_wav_with(&path, &song, RATE, 2, format, Some(info)).unwrap();
+            let with = fs::read(&path).unwrap();
+            let names: Vec<_> = chunks(&with).iter().map(|(name, _)| *name).collect();
+            let expected: Vec<_> = before.iter().chain(&["acid", "data"]).collect();
+            let expected: Vec<_> = expected.iter().map(|name| name.as_bytes()).collect();
+            assert_eq!(names, expected, "{format:?}");
+            let mut acid = vec![
+                one_shot, 0, 0, 0, 0, 0, 0, 0x80, 0, 0, 0, 0, 2, 0, 0, 0, 8, 0, 6, 0,
+            ];
+            acid.extend_from_slice(&120.0_f32.to_le_bytes());
+            let mut others = chunks(&with);
+            let (_, found) = others.remove(before.len());
+            assert_eq!(found, acid, "{frames} frames");
+            assert_eq!(others, chunks(&without), "{format:?}");
+        }
+    }
+    // Moss passes over it.
+    if cfg!(target_os = "macos") {
+        assert_eq!(load(&path).samples.len(), 2 * 47_000);
+    }
+}
+
+/// Two tones and a little noise, for which an encoder needs its bits.
+fn music(frames: usize, rate: f64) -> Vec<f32> {
+    let mut seed = 1_u32;
+    let tone = |hz: f64, i: usize| (TAU * hz * i as f64 / rate).sin();
+    (0..frames)
+        .flat_map(|i| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let noise = 0.005 * f64::from(seed as i32) / f64::from(i32::MAX);
+            let [low, high] = [0.3 * tone(220.0, i), 0.1 * tone(3_100.0, i)];
+            [(low + high + noise) as f32, (low - high + noise) as f32]
+        })
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_m4a_file_has_the_length_the_place_and_the_level() {
+    let tmp = Temp::new();
+    let path = tmp.path("song.m4a");
+    for rate in [44_100.0, 48_000.0] {
+        // Not a whole number of packets, which have 1,024 frames.
+        let frames = 20 * rate as usize + 123;
+        let song = music(frames, rate);
+        write_m4a(&path, &song, rate, |_| true).unwrap();
+        let back = Sound::load(&path, rate, |_| true).unwrap().samples;
+        assert_eq!(back.len(), song.len(), "{rate} Hz");
+        let error_at = |shift: isize| {
+            let sum: f64 = (5_000..frames as isize - 5_000)
+                .step_by(7)
+                .map(|i| {
+                    let [old, new] = [i, i + shift].map(|i| 2 * i as usize);
+                    f64::from(back[new] - song[old]).powi(2)
+                })
+                .sum();
+            10.0 * (sum / (frames as f64 / 7.0)).log10()
+        };
+        let best = (-3..=3).min_by(|a, b| error_at(*a).total_cmp(&error_at(*b)));
+        assert_eq!(best, Some(0), "{rate} Hz");
+        assert!(error_at(0) < -45.0, "{rate} Hz: {:.1} dB", error_at(0));
+        let power = |sound: &[f32]| sound.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>();
+        let change = 10.0 * (power(&back) / power(&song)).log10();
+        assert!(change.abs() < 0.05, "{rate} Hz: {change:.3} dB");
+        let kbits = fs::metadata(&path).unwrap().len() as f64 * 8.0 / 1_000.0 / 20.0;
+        assert!(
+            (230.0..333.0).contains(&kbits),
+            "{rate} Hz: {kbits:.0} kbit/s"
+        );
+        assert_eq!(file_facts(&path).unwrap().sample_rate, rate);
+    }
+    let cancelled = write_m4a(&path, &music(96_000, RATE), RATE, |done| done < 0.5);
+    assert!(matches!(cancelled, Err(MediaError::Cancelled)));
+    // The song before is still there, and others may read it, as they may a WAV file.
+    assert!(load(&path).samples.len() > 2 * 96_000);
+    let other = tmp.path("song.wav");
+    write_wav(&other, &[0.0; 2], RATE, 2, Format::Pcm16).unwrap();
+    let rights = |path| fs::metadata(path).unwrap().permissions();
+    assert_eq!(rights(&path), rights(&other));
+    // Shorter than a packet.
+    for frames in [1, 1_000] {
+        write_m4a(&path, &music(frames, RATE), RATE, |_| true).unwrap();
+        assert_eq!(load(&path).samples.len(), 2 * frames);
+    }
+    let missing = tmp.path("missing/song.m4a");
+    assert!(write_m4a(&missing, &[0.0; 2], RATE, |_| true).is_err());
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn m4a_is_refused_where_it_cannot_be_written() {
+    let tmp = Temp::new();
+    let path = tmp.path("song.m4a");
+    let refused = write_m4a(&path, &music(100, RATE), RATE, |_| true).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "M4A files can only be written on a Mac."
+    );
+    assert!(!path.exists());
+}
+
 #[test]
 fn invalid_writes_keep_the_previous_file() {
     let tmp = Temp::new();

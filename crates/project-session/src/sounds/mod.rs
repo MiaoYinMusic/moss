@@ -428,17 +428,15 @@ impl Sounds {
         self.imports.add(core, import)
     }
 
-    fn reserved(&self, path: &std::path::Path) -> bool {
-        self.bouncing.iter().any(|job| job.reserved(path))
+    /// The keys of all files that jobs are going to write, see [`export::file_key`].
+    fn reserved(&self) -> BTreeSet<std::path::PathBuf> {
+        self.bouncing.iter().flat_map(Bouncing::reserved).collect()
     }
 
     fn enqueue(&mut self, core: &Core, request: Request) -> Result<JobId, SessionError> {
-        if request
-            .pieces
-            .iter()
-            .filter_map(|p| p.path.as_deref())
-            .any(|p| self.reserved(p))
-        {
+        let reserved = self.reserved();
+        let mut paths = request.pieces.iter().filter_map(|p| p.path.as_deref());
+        if paths.any(|path| reserved.contains(&export::file_key(path))) {
             return Err(SessionError::say(
                 "Moss is already writing that file. Choose another name.",
             ));

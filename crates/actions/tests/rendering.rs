@@ -78,6 +78,100 @@ fn samples(result: Value) -> Vec<f32> {
 }
 
 #[test]
+fn an_export_can_choose_its_kind() {
+    let mut song = Song::new();
+    // The rate and the bits of a sample.
+    let facts = |result: &Value| {
+        let file = result["files"][0].as_str().unwrap();
+        let bytes = std::fs::read(file).unwrap();
+        let rate = u32::from_le_bytes(bytes[24..28].try_into().unwrap());
+        (file.to_owned(), rate, bytes[34])
+    };
+    let result = song.render(json!({"do":"export"}));
+    let (file, rate, bits) = facts(&result);
+    assert!(file.ends_with("Mix.wav"), "{file}");
+    assert_eq!((rate, bits), (48_000, 32));
+    for from in [
+        json!({}),
+        json!({"tracks":["Pad"]}),
+        json!({"regions":"r1"}),
+    ] {
+        let mut ask = json!({"do":"export","bits":16,"sample_rate":44100,"normalize":"on"});
+        for (key, value) in from.as_object().unwrap() {
+            ask[key] = value.clone();
+        }
+        let result = song.render(ask);
+        let (_, rate, bits) = facts(&result);
+        assert_eq!((rate, bits), (44_100, 16));
+        let peak = result["levels"][0]["true_peak_dbtp"].as_f64().unwrap();
+        assert_eq!(peak, 0.0, "{result}");
+    }
+    let m4a = json!({"do":"export","file":"m4a","normalize":"on"});
+    if moss_project_session::WRITES_M4A {
+        let result = song.render(m4a);
+        let file = result["files"][0].as_str().unwrap();
+        assert!(file.ends_with("Mix.m4a"), "{file}");
+        assert_eq!(result["levels"][0]["true_peak_dbtp"], -1.0, "{result}");
+    } else {
+        song.refuse(m4a, "only be written on a Mac");
+    }
+    song.refuse(json!({"do":"export","bits":12}), "16, 24 or 32");
+    song.refuse(json!({"do":"export","sample_rate":96000}), "44100 or 48000");
+    song.refuse(json!({"do":"export","file":"m4a","bits":16}), "no bits");
+}
+
+#[test]
+fn an_agent_names_its_stems() {
+    let mut song = Song::new();
+    let mut names = |ask| {
+        let result = song.render(ask);
+        let files = result["files"].as_array().unwrap().clone();
+        let name = |file: &Value| {
+            let path = std::path::Path::new(file.as_str().unwrap());
+            path.file_name().unwrap().to_str().unwrap().to_owned()
+        };
+        files.iter().map(name).collect::<Vec<_>>()
+    };
+    let stem = names(json!({"do":"export","tracks":["Pad"],"name":"{number} {name} Night Drive"}));
+    assert_eq!(stem, ["01 Pad Night Drive.wav"]);
+    let region = names(json!({"do":"export","regions":"r1","name":"Loop {number}/a"}));
+    assert_eq!(region, ["Loop 01-a.wav"]);
+    song.refuse(
+        json!({"do":"export","name":"{number}"}),
+        "always called Mix",
+    );
+    for wrong in ["{date}", "", "{name"] {
+        let ask = json!({"do":"export","tracks":["Pad"],"name":wrong});
+        song.refuse(ask, "{name} and {number}");
+    }
+}
+
+#[test]
+fn an_agent_can_ask_for_the_tempo() {
+    let mut song = Song::new();
+    for part in [
+        json!({}),
+        json!({"tracks":["Pad"]}),
+        json!({"regions":"r1"}),
+    ] {
+        for is_asked in [false, true] {
+            let mut ask = json!({"do":"export","include_tempo":is_asked,"bits":24});
+            for (key, value) in part.as_object().unwrap() {
+                ask[key] = value.clone();
+            }
+            let result = song.render(ask);
+            let bytes = std::fs::read(result["files"][0].as_str().unwrap()).unwrap();
+            // Behind the 12 bytes of the file and the 24 of its format.
+            assert_eq!(&bytes[36..40] == b"acid", is_asked, "{result}");
+        }
+    }
+    song.refuse(
+        json!({"do":"export","file":"m4a","include_tempo":true}),
+        "Only a wav file",
+    );
+}
+
+#[test]
 fn stems_include_the_whole_mix_tail_and_report_muted_strips() {
     let mut song = Song::new();
     song.edit(json!([

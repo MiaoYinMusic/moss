@@ -445,13 +445,17 @@ struct Forgotten {
 impl Forgotten {
     fn new() -> Self {
         let engine = Engine::offline(Plan::default(), 48_000.0);
-        let open = engine.open_offline_input(48_000.0, 1, Duration::ZERO);
+        let open = engine.open_offline_input(48_000.0, 2, Duration::ZERO);
         let (mut input, microphone) = open;
         let folder = TempFolder::new("take");
         let store = Store::open(folder.path().join("files")).unwrap();
         let facts = Facts::of_lost_file(48_000.0, Bpm::default());
+        let channels = moss_project_model::InputChannels {
+            first: 0,
+            stereo: true,
+        };
         let take = AudioTake::start(folder.path(), vec![facts], &store, || {
-            input.start_takes(&[moss_project_model::InputChannels::default()])
+            input.start_takes(&[channels])
         });
         Self {
             take: take.unwrap().remove(0),
@@ -464,7 +468,8 @@ impl Forgotten {
 
     /// Sings for a moment, and waits longer than from one preview to the next.
     fn sing(&mut self) {
-        (self.microphone).feed(&[0.1; 480], self.engine.host_time());
+        let sound = [0.1, -0.2].repeat(480);
+        (self.microphone).feed(&sound, self.engine.host_time());
         std::thread::sleep(PREVIEW + Duration::from_millis(40));
     }
 }
@@ -503,6 +508,22 @@ fn only_one_preview_waits_while_nobody_looks() {
     // And when nothing is new, there is none.
     std::thread::sleep(2 * PREVIEW);
     assert!(waiting(&forgotten).is_none());
+}
+
+/// They are copied again and again, and the Tracks area draws both channels together.
+#[test]
+fn a_preview_leaves_the_single_channels_out() {
+    let mut forgotten = Forgotten::new();
+    forgotten.sing();
+    let take = &mut forgotten.take;
+    until("there is a preview", || {
+        take.look();
+        take.peaks.is_some()
+    });
+    let peaks = take.peaks.as_ref().unwrap();
+    assert!(!peaks.is_stereo());
+    let (low, high) = peaks.range(0, 0..480);
+    assert!((low + 0.2).abs() < 0.001 && (high - 0.1).abs() < 0.001);
 }
 
 #[test]
