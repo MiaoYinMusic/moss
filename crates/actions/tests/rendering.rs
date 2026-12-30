@@ -325,7 +325,7 @@ fn an_export_can_name_its_range() {
         ("selected", json!({"from":"7","to":"10"})),
     ] {
         for what in &what {
-            let mut files = [json!({"range":name}), positions.clone()].map(|range| {
+            let files = [json!({"range":name}), positions.clone()].map(|range| {
                 let mut ask = json!({"do":"export"});
                 for part in [what, &range] {
                     for (key, value) in part.as_object().unwrap() {
@@ -335,10 +335,10 @@ fn an_export_can_name_its_range() {
                 let queued = song.edit_pointing_at(&pointing, ask).unwrap();
                 let answer = song.finish(&queued);
                 assert!(answer["error"].is_null(), "{answer}");
-                samples(answer["result"].clone())
+                std::fs::read(answer["result"]["files"][0].as_str().unwrap()).unwrap()
             });
-            let [named, typed] = &mut files;
-            assert!(!typed.is_empty());
+            let [named, typed] = files;
+            assert!(typed.len() > 1000, "{name} {what}");
             assert!(named == typed, "{name} {what}");
         }
     }
