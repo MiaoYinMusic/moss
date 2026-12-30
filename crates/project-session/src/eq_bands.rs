@@ -1,6 +1,6 @@
 //! The bands of an EQ, as a hand, an agent and a preset change them.
 
-use moss_effects::{Effect, EqBand, EqChannels, EqType};
+use moss_effects::{Effect, EqBand, EqChannels, EqCurve, EqType};
 use moss_project_model::{Automated, ChangeId, EditError, Editor, Project, Slot, SlotId};
 
 use crate::effects::effect_of;
@@ -226,7 +226,14 @@ impl ThresholdFromSound {
         if let Some(why) = why {
             return Err(SessionError::say(why));
         }
-        Ok(number(there, ids.range))
+        let curve = EqCurve::new(|id| number(there, id), SAMPLE_RATE);
+        let range = curve.range(usize::from(band - 1));
+        if range == 0.0 {
+            return Err(SessionError::say(
+                "Amount is 0 %, so no band follows the sound. Turn it up first.",
+            ));
+        }
+        Ok(range)
     }
 
     /// From 0 to 1.

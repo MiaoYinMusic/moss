@@ -62,6 +62,11 @@ impl EqCurve {
         !self.bands[band].1.is_empty()
     }
 
+    /// How far the sound can move a band, in dB: its Range with Amount in it.
+    pub fn range(&self, band: usize) -> f64 {
+        self.bands[band].0.range
+    }
+
     /// One band alone, in dB.
     pub fn band(&self, band: usize, hertz: f64) -> f64 {
         decibels(self.power(band, hertz))

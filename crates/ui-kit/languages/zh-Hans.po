@@ -302,6 +302,9 @@ msgstr "始终"
 msgid "Amount"
 msgstr "量"
 
+msgid "Amount is 0 %, so no band follows the sound. Turn it up first."
+msgstr "“量”为 0%，频段不会跟着声音动。请先调高“量”。"
+
 msgid "Amp"
 msgstr "振幅"
 

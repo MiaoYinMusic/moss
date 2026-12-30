@@ -180,6 +180,11 @@ fn a_threshold_that_moves_nothing_is_refused_at_once() {
             Some(json!({"do":"set_effect","slot":"s1","bypass":true})),
             "The EQ is off.",
         ),
+        (
+            json!({"Amount":0}),
+            None,
+            "Amount is 0 %, so no band follows the sound. Turn it up first.",
+        ),
     ] {
         let (mut d, mut s) = track_with_eq();
         let mut all = json!({"Band 4 Frequency":3000,"Band 4 Range":-8});
@@ -200,7 +205,7 @@ fn an_agent_sets_a_threshold_from_the_sound() {
     let listen = json!([{"do":"set_threshold_from_sound","slot":"s1","band":4}]);
     let error = act(&mut d, &mut s, listen.clone()).unwrap_err().text;
     assert!(error.contains("Give Band 4 a Range first."), "{error}");
-    let range = json!({"Band 4 Frequency":3000,"Band 4 Range":-8});
+    let range = json!({"Band 4 Frequency":3000,"Band 4 Range":-4,"Amount":200});
     act(
         &mut d,
         &mut s,
@@ -224,7 +229,7 @@ fn an_agent_sets_a_threshold_from_the_sound() {
     }
     let answer = d.job(&mut s, job).unwrap();
     assert_eq!(answer["finished"], true, "{answer}");
-    // The tone at 3 kHz has -20 dBFS, and 1.5 times the Range below it is -32.
+    // Amount doubles the Range to -8 dB, so the Threshold is 12 dB below the -20 dBFS tone.
     let threshold = answer["result"]["threshold_db"].as_f64().unwrap();
     assert!((threshold + 32.).abs() < 1., "{answer}");
     let last = s.history().pop().unwrap();
