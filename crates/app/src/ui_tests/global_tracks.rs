@@ -1,11 +1,13 @@
 //! Check edits to the tracks that belong to the whole song: sections, markers, tempo,
 //! signatures and chords.
 
+use super::question::release;
 use super::*;
 use crate::timeline::global_tracks::GlobalTrack::{
     self, Arrangement, Chord as Chords, Marker, Signature, Tempo,
 };
 use crate::timeline::global_tracks::Selected;
+use gpui::Focusable;
 use moss_project_model::{Automated, Bpm, Chord, KeySignature, TempoPoint};
 
 const BEAT: Ticks = TICKS_PER_QUARTER;
@@ -520,6 +522,56 @@ fn markers_can_be_set_while_one_works_on_a_region(cx: &mut TestAppContext) {
     rig.keys("ctrl-alt-'");
     assert_eq!(rig.named_markers().len(), 1);
     assert_eq!(rig.selected(), selected);
+}
+
+/// GPUI runs a key binding again as long as its key is held. The markers would lie upon each other
+/// and look like one.
+#[gpui::test]
+fn a_held_key_makes_one_marker(cx: &mut TestAppContext) {
+    hold_the_keys_for_markers(true, cx);
+}
+
+/// It sends each repeat as a new press. Only the release tells them from the next one.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn a_held_key_makes_one_marker_on_x11(cx: &mut TestAppContext) {
+    hold_the_keys_for_markers(false, cx);
+}
+
+fn hold_the_keys_for_markers(says_it_repeats: bool, cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    #[cfg(target_os = "linux")]
+    if !says_it_repeats {
+        super::held_keys::as_on_x11(&mut rig);
+    }
+    let region = rig.at(BEAT, 0);
+    rig.click(region);
+    let roll = rig.cx.read(|cx| rig.shell.read(cx).roll.focus_handle(cx));
+    for in_the_roll in [false, true] {
+        if in_the_roll {
+            rig.press("p", false);
+            rig.frames();
+        }
+        let has_keys = rig.cx.update(|window, _| roll.is_focused(window));
+        assert_eq!(has_keys, in_the_roll);
+        for key in [
+            "alt-'",
+            "ctrl-alt-'",
+            #[cfg(not(windows))]
+            "alt-shift-'",
+        ] {
+            // The next press counts.
+            for _ in 0..2 {
+                let markers = rig.named_markers().len();
+                rig.press(key, false);
+                for _ in 0..3 {
+                    rig.press(key, says_it_repeats);
+                }
+                release(&mut rig, key);
+                assert_eq!(rig.named_markers().len(), markers + 1, "{key}");
+            }
+        }
+    }
 }
 
 #[gpui::test]

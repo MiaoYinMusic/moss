@@ -558,9 +558,16 @@ impl Command {
     }
 
     /// Whether one press runs it once, however long the key is held. It is no key binding either:
-    /// each repeat would put the new stack into another one.
+    /// each repeat would put the new stack into another one, or a marker upon the new marker.
     pub fn once(&self) -> bool {
-        matches!(self.key, "shift-cmd-h" | "shift-cmd-g")
+        // Windows sends another sign for this one, and GPUI translates only key bindings.
+        if cfg!(windows) && self.key == "alt-shift-'" {
+            return false;
+        }
+        matches!(
+            self.key,
+            "shift-cmd-h" | "shift-cmd-g" | "alt-'" | "ctrl-alt-'" | "alt-shift-'"
+        )
     }
 
     /// The key as menus write it, such as ⇧⌘Z.
