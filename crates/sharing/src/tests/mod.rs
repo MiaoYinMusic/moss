@@ -2316,7 +2316,7 @@ fn cleanup_returns_both_the_file_slot_and_the_bytes() {
 }
 
 #[test]
-fn verification_cache_evicts_old_stamps() {
+fn many_files_are_checked_only_once() {
     let temp = Temp::new();
     let stop = Arc::new(AtomicBool::new(false));
     let store = files::Store::new(temp.0.clone(), stop.clone());
@@ -2325,16 +2325,10 @@ fn verification_cache_evicts_old_stamps() {
         fs::write(temp.0.join(hex(&hash(n))), n.to_be_bytes()).unwrap();
         store.offer(hash(n), 2).unwrap();
     }
+    // From here on, whoever reads a file completely gets an error.
     stop.store(true, Ordering::Release);
-    assert!(store.offer(hash(0), 2).is_err());
-    assert!(matches!(
-        store.offer(hash(1), 2).unwrap(),
-        Reply::Uploaded(_)
-    ));
-    assert!(matches!(
-        store.offer(hash(256), 2).unwrap(),
-        Reply::Uploaded(_)
-    ));
+    let again = (0u16..=256).filter(|n| store.offer(hash(*n), 2).is_err());
+    assert_eq!(again.collect::<Vec<_>>(), [0u16; 0], "read once more");
 }
 
 #[test]
