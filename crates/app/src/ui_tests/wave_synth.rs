@@ -1,7 +1,9 @@
 //! The window of the Wave Synth.
 
 use super::automation::has_wave_synth;
+use super::question::release;
 use super::*;
+use crate::timeline::Tool;
 use crate::widgets::parameters::value_of;
 use moss_project_session::{Instrument, wave_synth};
 
@@ -304,6 +306,43 @@ fn escape_closes_the_part_and_then_the_window(cx: &mut TestAppContext) {
     r.press("escape", false);
     r.tick();
     assert!(r.is_shown(panel));
+}
+
+/// As long as it is down, it is one press.
+#[gpui::test]
+fn a_held_escape_closes_only_the_part(cx: &mut TestAppContext) {
+    if !has_wave_synth("wave_synth::a_held_escape_closes_only_the_part", &["en"]) {
+        return;
+    }
+    let (mut r, slot) = opened(cx);
+    let panel: &str = format!("effect-{}", slot.raw()).leak();
+    r.click_and_draw("wave-LFO-1");
+    for is_held in [false, true, true] {
+        r.press("escape", is_held);
+    }
+    release(&mut r, "escape");
+    assert!(!r.is_shown("lfo-picture") && r.is_shown(panel));
+
+    // X11 does not say that it is held.
+    #[cfg(target_os = "linux")]
+    {
+        super::held_keys::as_on_x11(&mut r);
+        r.click_and_draw("wave-LFO-1");
+        super::held_keys::hold(&mut r, "escape");
+        release(&mut r, "escape");
+        assert!(!r.is_shown("lfo-picture") && r.is_shown(panel));
+    }
+
+    // The next press is for the window, and not for the tool behind it.
+    (r.timeline).update(r.cx, |t, _| t.tool = Tool::Scissors);
+    for is_held in [false, true] {
+        r.press("escape", is_held);
+    }
+    release(&mut r, "escape");
+    assert!(!r.is_shown(panel));
+    assert_eq!(r.timeline(|t| t.tool), Tool::Scissors);
+    r.press("escape", false);
+    assert_eq!(r.timeline(|t| t.tool), Tool::Pointer);
 }
 
 #[test]

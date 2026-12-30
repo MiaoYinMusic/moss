@@ -1575,6 +1575,10 @@ impl ProjectWindow {
             return;
         }
         if event.keystroke.key == "escape" {
+            // It goes back by one step, and a held one is still the same press.
+            if widgets::is_held(event, cx) {
+                return cx.stop_propagation();
+            }
             let is_free = self.timeline.read(cx).dialog.is_none();
             if is_free && (self.effects.panels).update(cx, |p, cx| p.escape(cx)) {
                 return cx.stop_propagation();
