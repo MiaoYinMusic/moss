@@ -346,11 +346,11 @@ impl Panel {
                 let back = event.keystroke.key == "left";
                 self.step_to(place, column.beside(back, line.is_none()), cx);
             }
-            "enter" if place.is_some() && !event.is_held => {
+            "enter" if place.is_some() && !widgets::is_held(event, cx) => {
                 self.use_cell(line, column, w, cx);
                 self.show_mark();
             }
-            "backspace" | "delete" if !event.is_held => {
+            "backspace" | "delete" if !widgets::is_held(event, cx) => {
                 if let (Some(_), Some(pair)) = (place, line) {
                     self.remove_line(pair, cx);
                 }

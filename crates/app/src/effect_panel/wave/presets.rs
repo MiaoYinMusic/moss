@@ -434,7 +434,9 @@ impl Panel {
                 };
                 self.open_shelf(shelves[(now.unwrap_or(0) + step) % shelves.len()], cx);
             }
-            "enter" if !is_typing && !event.is_held => self.go(self.wave.at(Page::Sound), cx),
+            "enter" if !is_typing && !widgets::is_held(event, cx) => {
+                self.go(self.wave.at(Page::Sound), cx);
+            }
             _ => return false,
         }
         true

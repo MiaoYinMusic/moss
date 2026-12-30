@@ -1,6 +1,8 @@
 //! The presets of the Wave Synth: the name on the Stage, and the page behind it.
 
 use super::automation::has_wave_synth;
+#[cfg(target_os = "linux")]
+use super::question::release;
 use super::wave_synth::{is_in_view, opened, said};
 use super::*;
 use moss_project_model::SlotId;
@@ -503,6 +505,30 @@ fn everything_about_a_preset_works_with_keys(cx: &mut TestAppContext) {
     assert!(r.is_shown("preset-name"));
     assert_eq!(name(&mut r), "Yours");
     assert!(all.iter().all(|it| files(&r).named(it).is_ok()));
+}
+
+/// It has chosen in the menu, and then the page gets it. X11 does not say that it is held.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn a_held_enter_does_not_close_the_page(cx: &mut TestAppContext) {
+    let test = "wave_presets::a_held_enter_does_not_close_the_page";
+    if !has_wave_synth(test, &["en"]) {
+        return;
+    }
+    let (mut r, _) = opened(cx);
+    super::held_keys::as_on_x11(&mut r);
+    click(&mut r, "preset-name");
+    let floor = line(&r, "Rubber Floor");
+    click(&mut r, floor);
+    press(&mut r, "ctrl-enter");
+    release(&mut r, "enter");
+    super::held_keys::hold(&mut r, "enter");
+    r.frames();
+    assert!(files(&r).named("Rubber Floor").unwrap().is_starred);
+    assert!(r.is_shown(floor) && !r.is_shown("preset-name"));
+    release(&mut r, "enter");
+    press(&mut r, "enter");
+    assert!(r.is_shown("preset-name"));
 }
 
 /// The first time, a table takes longer than a picture of the window.

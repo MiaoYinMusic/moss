@@ -571,6 +571,36 @@ fn a_new_row_a_new_source_and_remove(cx: &mut TestAppContext) {
     assert_eq!(all(&mut r), []);
 }
 
+/// X11 does not say that a key is held. The direction must not turn back again, and the lines
+/// below the one that goes must stay.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn a_held_key_does_one_thing_in_the_matrix(cx: &mut TestAppContext) {
+    let test = "wave_synth::a_held_key_does_one_thing_in_the_matrix";
+    if !has_wave_synth(test, &["en"]) {
+        return;
+    }
+    let (mut r, slot) = opened(cx);
+    let all = |r: &mut Rig| r.project(|p| modulations(p, slot));
+    super::held_keys::as_on_x11(&mut r);
+    assign_many(&mut r, slot, 0..3);
+    click(&mut r, "wave-Matrix");
+    let [first, rest @ ..] = <[_; 3]>::try_from(all(&mut r)).unwrap();
+    for key in ["down", "right", "right", "right"] {
+        r.press(key, false);
+        release(&mut r, key);
+    }
+    super::held_keys::hold(&mut r, "enter");
+    release(&mut r, "enter");
+    let turned = Modulation {
+        both: !first.both,
+        ..first
+    };
+    assert_eq!(all(&mut r)[0], turned);
+    super::held_keys::hold(&mut r, "backspace");
+    assert_eq!(all(&mut r), rest);
+}
+
 #[gpui::test]
 fn a_pair_that_exists_is_not_made_twice(cx: &mut TestAppContext) {
     if !has_wave_synth("wave_synth::a_pair_that_exists_is_not_made_twice", &["en"]) {
