@@ -38,6 +38,45 @@ fn a_loop_has_exactly_its_length() {
     }
 }
 
+/// Near a seam a reader needs up to 128 frames of the turns before. In its second turn it takes
+/// them all from the loop, so a loop shorter than that is compared a little later.
+#[test]
+fn a_short_loop_sounds_like_the_same_turns_written_out() {
+    let noise = noise(3000, 7);
+    for (start, length) in [(40, 5), (40, 100), (900, 600), (900, 2048), (900, 2049)] {
+        for reverse in [false, true] {
+            for key in [60, 67, 84, 100] {
+                // Nothing lies outside of the zone, or it would come in softly.
+                let frames = start + length + 10;
+                let mut short = sample(1, frames, |i| {
+                    noise[if reverse { frames - 1 - i } else { i }]
+                });
+                short.0.zone.sustain = Some(match reverse {
+                    false => (start as u64, (start + length) as u64),
+                    true => (10, 10 + length as u64),
+                });
+                short.0.zone.reverse = reverse;
+                let long = sample(2, 200_000, |i| match i < start {
+                    true => noise[i],
+                    false => noise[start + (i - start) % length],
+                });
+                let speed = 2f64.powf((f64::from(key) - 60.) / 12.);
+                let from = match length {
+                    ..128 => ((start + length + 128) as f64 / speed) as usize,
+                    _ => 0,
+                };
+                let [short, long] =
+                    [short, long].map(|it| play(&[], vec![it], 12000, &[on(0, key)]));
+                let wrong = db(peak(&difference(&short[from..], &long[from..])));
+                assert!(
+                    wrong < -100.,
+                    "{length} frames, {reverse}, key {key}: {wrong:.1} dB"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn a_zone_of_an_older_moss_loops_as_before() {
     for fade in [0, 700, 1500] {

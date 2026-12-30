@@ -14,6 +14,9 @@ pub struct Take {
     before: i64,
     behind: i64,
     pub lap: Option<Lap>,
+    /// A short loop without a fade as a note hears it that has been around, in one piece: from
+    /// [`BESIDE`] frames before its start to as many behind its end.
+    round: Box<[f32]>,
     /// It takes turns with the others that have the same one here: that of the first of them.
     pub first: ZoneId,
     /// Which of them it is, and how many there are.
@@ -34,6 +37,9 @@ pub struct Lap {
     /// Whether it goes on after the key is up.
     pub is_endless: bool,
 }
+
+/// As many frames as a filter reads at most on each side of a place.
+const BESIDE: i64 = LONGEST as i64 / 2;
 
 /// How loud the old and the new sound are in the fade of a loop. `way` goes from 0 to 1. If the
 /// two are alike they add up as they are, and if not then their powers do.
@@ -64,12 +70,31 @@ impl Take {
             before,
             behind,
             lap: None,
+            round: Box::default(),
             first: sound.turn_of.unwrap_or(sound.id),
             turn: (0, 1),
             sample,
         };
         take.lap = take.find_lap(last, known);
+        take.round = take.unroll();
         take
+    }
+
+    /// Of a short loop most places are near its seam, where each frame would have to be looked
+    /// for.
+    fn unroll(&self) -> Box<[f32]> {
+        /// In a longer one the seam is far away most of the time.
+        const MOST: i64 = 2048;
+        let straight = |lap: &Lap| lap.fade == 0. && lap.corner.is_none();
+        let Some(lap) = self.lap.filter(straight) else {
+            return Box::default();
+        };
+        let (start, length) = (lap.start as i64, (lap.end - lap.start) as i64);
+        if length > MOST {
+            return Box::default();
+        }
+        let places = (-BESIDE..=length + BESIDE).map(|n| start + n.rem_euclid(length));
+        places.flat_map(|place| self.frame(place)).collect()
     }
 
     fn find_lap(&self, last: &Likenesses, known: &mut Likenesses) -> Option<Lap> {
@@ -441,6 +466,17 @@ impl Reader {
             };
             let from = 2 * (from - half + 1) as usize;
             return bank.read(place, &data[from..from + 2 * bank.points]);
+        }
+        if self.has_turned
+            && self.way != Way::Out
+            && let Some(lap) = take.lap
+        {
+            // Nothing is there for a long loop or one with a fade.
+            let from = n - lap.start as i64 - half + 1 + BESIDE;
+            let from = usize::try_from(2 * from).unwrap_or(usize::MAX / 2);
+            if let Some(frames) = take.round.get(from..from + 2 * bank.points) {
+                return bank.read(place, frames);
+            }
         }
         self.read_border(take, n, place, bank, straight)
     }
