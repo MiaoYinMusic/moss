@@ -61,7 +61,7 @@ scripts/ui-tests/run-one-window.sh target/a a.txt --demo
 MOSS_DRIVE_LANGUAGE=test scripts/test-all.sh stories
 ```
 
-两个启动器都会用这个 `--language` 启动 Moss，只有 `languages` 和 `language-setting` 里的甲例外。设为 `test` 时，故事照英文的写法跑，因为脚本看到的文字、ID、菜单和窗口标题都已去掉标记。隐藏的 Moss 退出时会做两件事：
+两个启动器都会用这个 `--language` 启动 Moss，只有 `languages` 和 `language-setting` 里的甲、`wave-synth` 里的乙例外。设为 `test` 时，故事照英文的写法跑，因为脚本看到的文字、ID、菜单和窗口标题都已去掉标记。隐藏的 Moss 退出时会做两件事：
 
 - 标记进了必须保持英文的地方就算失败，包括 ID、文本框、项目、建议的新文件名、给智能体的回答，以及输出目录里的所有文件。`stderr.log` 写明每一处和它的文字。
 - 窗口里没有标记的文字都列在 `unmarked.txt` 里，有标记的句子里填进去的英文也算。文件、插件和人的名字本来就该在里面，其余的是代码里还没标记或还没有译文的。光有这份清单不算失败。但如果其中某段文字已经有译文，就是忘了查，这次运行就算失败，`stderr.log` 会指出是哪段文字。Moss 自带效果器和乐器的名字（例如 Gain）也会列在那里，但不算失败。歌曲里的名字不算，轨道后来删掉了也不算；脚本自己输入的文字也不算。M、S 这样只有一个字母的标签不会列出来。

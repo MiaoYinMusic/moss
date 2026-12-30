@@ -153,6 +153,9 @@ impl Song {
 
     /// Adds or deletes tracks, and waits until all devices are ready.
     pub fn resize(&mut self, tracks: usize) -> Result<(), String> {
+        if tracks > MOST {
+            return Err(format!("Moss plays at most {MOST} tracks."));
+        }
         while self.tracks() < tracks {
             self.add_track()?;
         }
@@ -293,6 +296,10 @@ impl Song {
         while begin.elapsed() < time {
             self.pass(&mut |load| loads.push(load));
             if Instant::now() >= next {
+                // Without an output nothing is late any more, and what was heard before looks good.
+                if let Some(problem) = self.session.output_problem() {
+                    return Err(problem.to_owned());
+                }
                 faults = self.faults().since(&before);
                 next += TICK;
             }

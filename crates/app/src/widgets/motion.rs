@@ -68,8 +68,25 @@ fn at_rest(goal: f32) -> SpringState {
 ///
 /// With Reduce Motion, too: whoever draws it then changes a colour and no place.
 pub fn glide(id: impl Into<ElementId>, is_on: bool, window: &mut Window, cx: &mut App) -> f32 {
+    glide_if(true, id, is_on, window, cx)
+}
+
+/// [`glide`] for something that is not always there. While `is_seen` is false, it is at its goal
+/// and asks for no frames, in which nothing would change.
+pub fn glide_if(
+    is_seen: bool,
+    id: impl Into<ElementId>,
+    is_on: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> f32 {
     let glide = window.use_keyed_state(id, cx, |_, cx| Glide::new(SPRING, is_on, cx));
-    glide.update(cx, |glide, cx| glide.step(is_on, window, cx))
+    glide.update(cx, |glide, cx| {
+        if !is_seen {
+            *glide = Glide::new(SPRING, is_on, cx);
+        }
+        glide.step(is_on, window, cx)
+    })
 }
 
 /// How far a part of a window has opened. All views that draw it keep the same one, and each asks
