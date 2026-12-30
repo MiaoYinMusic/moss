@@ -77,7 +77,7 @@ On Linux, use the keys in the Linux column: ⌘ becomes Ctrl, ⌃ becomes Ctrl+A
 | Start window | ⌘J / Escape | Ctrl+J / Escape | Join a project / go back one step. **File → Join Project…** does the same from an open project |
 | Project | ⌘S / ⇧⌘S | Ctrl+S / Ctrl+Shift+S | Add a marker in History / save a separate copy |
 | Project | File → Save as Template… / New from Template | Same | Keep the project as a starting point / begin a new project from one. See [Templates](#templates) |
-| Project | File → Project Alternatives (not in 0.2.14) | Same | Keep several versions of the song beside each other. See [Project alternatives](#project-alternatives) |
+| Project | File → Project Alternatives | Same | Keep several versions of the song beside each other. See [Project alternatives](#project-alternatives) |
 | Project | ⌘Z / ⇧⌘Z / ⌃⌥⌘Z | Ctrl+Z / Ctrl+Shift+Z / Ctrl+Alt+Z | Undo / redo / show or hide History. Undo during recording discards the current recording |
 | Window | ⌘, / ⌘Q | Ctrl+, / Ctrl+Q | Open Settings / quit. In Settings, ⌘W closes Settings. ⌘， also opens Settings |
 | Project Audio | F / ⌘F | F / Ctrl+F | Show or hide the file list / open it and select the search text. Search for words in the file name or the person’s name. Unused shows files that no region and no Sampler zone uses |
@@ -116,8 +116,6 @@ On Linux, use the keys in the Linux column: ⌘ becomes Ctrl, ⌃ becomes Ctrl+A
 
 ### Project alternatives
 
-Not in Moss 0.2.14 yet. They come with the version that can also share such songs. Until then, a song that already has some opens in Main and keeps the others. If they are your own, you can’t share that song yet, and Moss says so when you try. If somebody with a newer Moss makes one in a shared song, you stay connected and in Main, and Undo History names it. This version cannot open it, not even in a copy.
-
 Try another arrangement or mix without a second project. Every project has **Main**, and each alternative has its own tracks, regions, tempo and mix.
 
 - **Make one.** **File → Project Alternatives → New Alternative…** asks for a name. The new one begins with the song as it is, and you go on in it. Now each alternative has a tab beside the name of the song, at the top of the window, and **+** behind them makes the next one. In a narrow window, long names are cut short. After that, a menu at the end, such as **3 More**, holds the tabs without room.
@@ -127,6 +125,8 @@ Try another arrangement or mix without a second project. Every project has **Mai
 - **Organize.** Click the arrow in the open tab, or right-click any tab, for **Rename** and **Delete**. In **Edit Alternatives…**, each row has the same two. There, ↑ / ↓ select a row and Backspace deletes it. Return keeps a new name and Escape the old one. Moss does not ask before it deletes, because nothing is lost: **Deleted Alternatives** below the list shows them all, and **Restore** brings them back. To delete the one that is open, open another one first. Main always stays, with its name.
 - **Frozen tracks.** A new alternative begins with the same [frozen tracks](../features/mixing.md#freeze-tracks). After that, each one has its own.
 - **Gray in the menu**, and with a dim tab, is an alternative that somebody has edited with a newer version of Moss. Update Moss to open it.
+- **In a shared project**, everybody has the same alternatives, and each of you opens the one you want. A new one, a new name and a deletion show up for all, also what you did without a connection. Whoever joins begins in Main, and can make an alternative once the whole song has arrived. If somebody deletes the one that you have open, you stay in it and nothing is lost: **Restore** brings it back for all. If two of you choose the same name at once, both stay, and one of you can rename theirs. [Play Together](../features/collaboration.md#listen-together) works only in Main, so it ends when you open another alternative.
+- **With Moss 0.2.14 or older**, somebody in a shared project works only in Main. They stay connected and keep everything, but don’t see the other alternatives. They have to update to open them.
 - **Files** are there once for all alternatives. Project Audio says “Not used here” about a file that only another alternative plays, and leaves it out of Unused. While one is gray in the menu, Moss can’t tell what it plays, so Unused stays empty.
 
 ### Templates

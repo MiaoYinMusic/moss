@@ -72,7 +72,7 @@ Moss saves as you work. Press ⌘S to mark a point in History or ⇧⌘S to save
 
 ## Listen together
 
-A shared project has two halves in the control bar, **Alone** and **Together**. The one that is lit is what happens now or, while you record, what comes afterwards. With Alone, you listen on your own. With Together, anyone who has chosen it can play, stop, jump or set the cycle, and does so for everyone else there. Each computer plays its own audio. Only playback commands travel over the network for this feature, which is called Play Together. Playback starts a moment later, so everyone starts at the same time.
+A shared project has two halves in the control bar, **Alone** and **Together**. The one that is lit is what happens now or, while you record, what comes afterwards. With Alone, you listen on your own. With Together, anyone who has chosen it can play, stop, jump or set the cycle, and does so for everyone else there. Each computer plays its own audio. Only playback commands travel over the network for this feature, which is called Play Together. Playback starts a moment later, so everyone starts at the same time. It works only in Main, not in another [alternative](../guide/key-commands.md#project-alternatives).
 
 When somebody chooses Together, idle collaborators join automatically, including people who open the project later. Anyone already listening alone keeps playing. Anyone recording joins afterward. If somebody else has brought you in, a bubble below Together says who turned on Play Together and what Space does now. Its Play Alone button takes you out again.
 

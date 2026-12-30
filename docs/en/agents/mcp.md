@@ -154,8 +154,6 @@ The client supplies its own name. Moss displays `title` when available. Connecti
 
 ## When the person opens another alternative
 
-Moss 0.2.14 does not show alternatives yet and always works in Main, so nothing here happens there. If a song already has some, `used_in` of `read audio` and `read history` can still name them.
-
 A project can hold [alternatives](../guide/key-commands.md#project-alternatives), versions of the song beside each other. Agents work in the one that the window shows, and only the person changes over. Once a song has several, `look` and `read project` give the name of the open one in `alternative`. Any other `read` gives it when it is not the one that this connection read last.
 
 - After a change, `do`, `undo` and `measure` do nothing, and `audition_take` plays nothing, until this connection has called `look` or `read`. The error names the alternative that is open now. This also holds for a new connection that has not read anything yet, and for a request that was sent before the change and waited until after it. If the person comes back before this connection has read another alternative, its requests work again, also one that has waited.
