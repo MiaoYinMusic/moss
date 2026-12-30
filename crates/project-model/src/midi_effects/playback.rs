@@ -438,9 +438,8 @@ impl MidiPlayer {
 
     /// Whether nothing sounds or is still to come before the next key.
     pub fn is_idle(&self) -> bool {
-        self.pending.is_empty()
-            && self.keys.next.iter().all(Option::is_none)
-            && self.voices.iter().flatten().all(|v| v.velocity == 0)
+        // A bare grid check cannot strike without a voice.
+        self.pending.is_empty() && self.voices.iter().flatten().all(|v| v.velocity == 0)
     }
 
     /// Where the song stands still, or `None` while it goes on. There, its key is still that of

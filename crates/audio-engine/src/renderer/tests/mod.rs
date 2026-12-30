@@ -3218,6 +3218,25 @@ fn a_tap_plays_at_once_while_the_song_stands() {
 }
 
 #[test]
+fn a_second_tap_plays_at_once_while_the_song_stands() {
+    use moss_project_model::MidiEffect::Arpeggiator;
+    let knobs = [(3001, Some(1.)), (3003, Some(1.)), (4002, Some(0.))];
+    let mut rig = fx_rig(fx_plan_at(120., Arpeggiator, &knobs, &[]));
+    rig.run(1000, 100);
+    for key in [60, 62] {
+        let start = rig.frames as i64 + 148;
+        rig.play_live(HIT, key);
+        rig.run(800, 100);
+        rig.play_live(NoteKind::Off, key);
+        rig.run(400, 100);
+        let heard = rig.take_log();
+        let edges: Vec<_> = heard.iter().map(|e| (e.1, e.2)).collect();
+        assert_eq!(edges, [(key, ON), (key, OFF)], "{heard:?}");
+        assert!((398..=402).contains(&(heard[0].0 - start)), "{heard:?}");
+    }
+}
+
+#[test]
 fn a_count_in_keeps_its_clock() {
     use moss_project_model::MidiEffect::Arpeggiator;
     let mut rig = fx_rig(fx_plan(Arpeggiator, &[(4002, Some(0.))], &[]));
