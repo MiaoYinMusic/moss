@@ -20,13 +20,14 @@ const MID: f64 = 3.;
 /// 0.2.13 plays there.
 ///
 /// Output Gain is measured with the music of `tests/music.rs`, and so is each Threshold. It suits
-/// a part with peaks of -6 dBFS: its loudest moment moves the band by the whole Range, or by about
-/// half of it if that moment is shorter than the Attack.
+/// a part with peaks of -6 dBFS: its loudest moment moves the band by most of its Range, and that
+/// of a part with half the volume by a third at least.
 pub const PRESETS: &[Preset] = &[
     Preset {
         name: "Vocal Clear",
         purpose: "Lead voice in a mix",
         knobs: &[
+            (0, 0.4),
             (100, 1.),
             (101, 90.),
             (102, DB_18),
@@ -50,11 +51,11 @@ pub const PRESETS: &[Preset] = &[
             (501, 3200.),
             (503, 2.),
             (508, -6.),
-            (509, -25.),
+            (509, -33.),
             (601, 7000.),
             (603, 2.),
             (608, -8.),
-            (609, -24.),
+            (609, -35.),
             (610, 2.),
             (611, 60.),
         ],
@@ -63,14 +64,14 @@ pub const PRESETS: &[Preset] = &[
         name: "Speech",
         purpose: "Podcast and narration",
         knobs: &[
-            (0, 1.),
+            (0, 0.5),
             (100, 1.),
             (101, 80.),
             (102, DB_24),
             (301, 200.),
             (303, 1.),
             (308, -4.),
-            (309, -21.),
+            (309, -24.),
             (601, 3000.),
             (602, 2.),
             (603, 0.7),
@@ -179,13 +180,14 @@ pub const PRESETS: &[Preset] = &[
         name: "Acoustic Guitar",
         purpose: "Boomy body, more strings",
         knobs: &[
+            (0, 0.4),
             (100, 1.),
             (101, 80.),
             (102, DB_12),
             (301, 180.),
             (303, 1.2),
             (308, -4.),
-            (309, -18.),
+            (309, -23.),
             (701, 8000.),
             (702, 2.),
         ],
@@ -232,7 +234,7 @@ pub const PRESETS: &[Preset] = &[
             (503, 0.8),
             (507, MID),
             (508, -4.),
-            (509, -17.),
+            (509, -29.),
         ],
     },
     Preset {

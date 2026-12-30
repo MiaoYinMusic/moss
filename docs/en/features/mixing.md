@@ -50,7 +50,7 @@ See Instruments and routing for [side chains](instruments-and-routing.md#side-ch
 
 Moss includes EQ (8 bands), Compressor, Gate, Reverb, Delay, Limiter and Gain. Their panels open in the project window. A live spectrum appears behind the EQ curve.
 
-Choose **Presets** in the panel header of an EQ to set all of its knobs for a purpose, such as a lead voice, a kick or a hum of the mains. Hold the pointer over a preset to see what it is good for. The side chain stays. On the sound it is meant for, a preset is about as loud as no EQ.
+Choose **Presets** in the panel header of an EQ to set all of its knobs for a purpose, such as a lead voice, a kick or a hum of the mains. Hold the pointer over a preset to see what it is good for. The side chain stays. On the sound it is meant for, a preset is about as loud as no EQ. In presets with a Range, the Threshold suits a track with peaks of about −6 dBFS. On a quieter track, turn it down.
 
 Ceiling in Limiter sets the peak limit. On a bus fed only by sends, Reverb and Delay start at Dry 0%, Wet 100% because the original sound already comes through the tracks. Elsewhere they start at Dry 100%, Wet 25%.
 

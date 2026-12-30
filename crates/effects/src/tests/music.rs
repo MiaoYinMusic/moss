@@ -144,7 +144,8 @@ fn syllable(to: &mut Sound, beat: f64, beats: f64, key: f64, mouth: [f64; 3], lo
         add(to, beat, 0.12, 0., |t| {
             let x = noise.next();
             let x = hiss[0].tick(x)[1] + 0.6 * hiss[1].tick(x)[2];
-            0.35 * x * (PI * t / 0.12).sin()
+            // As loud against the vowels as in recorded speech.
+            0.14 * x * (PI * t / 0.12).sin()
         });
     }
     let begin = if s { 0.18 } else { 0. };

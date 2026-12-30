@@ -97,8 +97,10 @@ fn a_bass_with_a_preset_keeps_its_peaks() {
     }
 }
 
+/// With peaks of -6 dBFS, the loudest moment moves a band by most of its Range, on a quieter track
+/// by a part of it. On one that is quieter still, it does little, as in the pauses of a loud one.
 #[test]
-fn the_threshold_of_a_preset_fits_the_loudest_moment_of_its_music() {
+fn the_threshold_of_a_preset_fits_its_music() {
     let mut wrong = vec![];
     for (index, preset) in Effect::Eq.presets().iter().enumerate() {
         let knobs = Effect::Eq.preset(index).unwrap();
@@ -113,27 +115,21 @@ fn the_threshold_of_a_preset_fits_the_loudest_moment_of_its_music() {
                 continue;
             };
             let (sound, key) = music_for(preset.name);
-            let mut device = device(&knobs, key);
-            device.controls.loudest(band.into());
-            let mut most = 0_f64;
-            let mut loudest = f64::MIN;
-            for i in 0..2 * FRAMES / 960 {
-                device.play(960, |i| sound[i % FRAMES]);
-                most = most.min(device.controls.bands()[usize::from(band)].1.into());
-                let level = device.controls.loudest(band.into());
-                if i > 50 {
-                    loudest = loudest.max(level.map_or(f64::MIN, f64::from));
+            let shares = [0., 6., 18.].map(|by| {
+                let sound = quieter(&sound, by);
+                let mut device = device(&knobs, key.as_ref().map(|key| quieter(key, by)));
+                let mut most = 0_f64;
+                for _ in 0..2 * FRAMES / 64 {
+                    device.play(64, |i| sound[i % FRAMES]);
+                    most = most.min(device.controls.bands()[usize::from(band)].1.into());
                 }
-            }
-            let best = (loudest - f64::max(6., 1.5 * range.abs())).max(-60.);
-            let threshold = value(id + 9);
-            println!(
-                "{:20} {id}: loudest {loudest:.1}, so {best:.1}, is {threshold}, moves {most:.1} of {range}",
-                preset.name
-            );
-            // A moment that is shorter than the Attack does not move it all the way.
-            if (threshold - best).abs() > 1. || most > 0.4 * range {
-                wrong.push(format!("{} {id}: {best:.1}, not {threshold}", preset.name));
+                most / range
+            });
+            let [loud, quieter, soft] = shares;
+            let line = format!("{} {id}: {shares:.2?} of {range}", preset.name);
+            println!("{line}");
+            if loud < 0.6 || quieter < 0.3 || soft > 0.5 {
+                wrong.push(line);
             }
         }
     }
