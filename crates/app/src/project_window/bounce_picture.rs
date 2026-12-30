@@ -22,7 +22,8 @@ pub const MARGIN: f32 = 20.0;
 /// From one lane to the next, at most. A line takes this much of it.
 const MOST_PITCH: f32 = 16.0;
 const FILLED: f32 = 0.6;
-
+/// What the file has silent steps back behind what is heard.
+const SILENT: f32 = 0.45;
 /// Of the numbers in the ruler, at least.
 const APART: f64 = 34.0;
 
@@ -56,7 +57,7 @@ impl Lines {
             };
             let (track, is_quiet) = (tracks[lane], clip.muted || quiet[lane]);
             let color = colors(track.created, clip.colour.or(track.colour), is_quiet).wave;
-
+            let color = color.opacity(if is_quiet { SILENT } else { 1.0 });
             lanes[lane].push(Line {
                 from: clip.start,
                 to: clip.repeats_until,
