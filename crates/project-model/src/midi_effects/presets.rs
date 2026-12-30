@@ -600,6 +600,8 @@ const REPEATER: &[MidiPreset] = &[
 ];
 
 // Only Dice uses the old Velocity, whose errors know nothing of each other.
+// Human Timing is twice as many ticks as somebody is off by in milliseconds, at 120 BPM. The
+// seeds are chosen so that Chance never takes the first beat of a song, on drums or in a chord.
 const RANDOMIZER: &[MidiPreset] = &[
     preset(
         "Steady Drummer",
@@ -655,12 +657,20 @@ const RANDOMIZER: &[MidiPreset] = &[
     preset(
         "Drop a Few",
         "Busy hi-hats and arpeggios",
-        &[(random::VELOCITY, 0), (random::CHANCE, 90)],
+        &[
+            (random::VELOCITY, 0),
+            (random::CHANCE, 90),
+            (random::SEED, 386),
+        ],
     ),
     preset(
         "Half of Them",
         "A new, sparse rhythm from a full one",
-        &[(random::VELOCITY, 0), (random::CHANCE, 50)],
+        &[
+            (random::VELOCITY, 0),
+            (random::CHANCE, 50),
+            (random::SEED, 28540),
+        ],
     ),
     preset(
         "Two-Bar Luck",
@@ -669,6 +679,7 @@ const RANDOMIZER: &[MidiPreset] = &[
             (random::VELOCITY, 0),
             (random::CHANCE, 75),
             (random::EVERY, 2),
+            (random::SEED, 182),
         ],
     ),
     preset(
@@ -684,6 +695,7 @@ const RANDOMIZER: &[MidiPreset] = &[
             (random::PITCH, 12),
             (random::CHANCE, 60),
             (random::TOUCH, 8),
+            (random::SEED, 7910),
         ],
     ),
     preset(

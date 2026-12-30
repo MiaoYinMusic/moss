@@ -1885,9 +1885,9 @@ fn the_presets_play_what_was_designed() {
         (Randomizer, "Steady Drummer", [512, 101, 87, 116, 60, 60]),
         (Randomizer, "Loose Drummer", [512, 102, 76, 127, 60, 60]),
         (Randomizer, "Living Hi-Hat", [512, 102, 69, 127, 42, 42]),
-        (Randomizer, "Drop a Few", [469, 100, 100, 100, 60, 60]),
-        (Randomizer, "Half of Them", [280, 100, 100, 100, 60, 60]),
-        (Randomizer, "Two-Bar Luck", [416, 100, 100, 100, 60, 60]),
+        (Randomizer, "Drop a Few", [462, 100, 100, 100, 60, 60]),
+        (Randomizer, "Half of Them", [257, 100, 100, 100, 60, 60]),
+        (Randomizer, "Two-Bar Luck", [384, 100, 100, 100, 60, 60]),
     ];
     let place = |effect: MidiEffect, name| {
         let mut all = effect.presets().iter();
@@ -1921,6 +1921,34 @@ fn the_presets_play_what_was_designed() {
         assert_eq!((last.start * 100 + Q / 2) / Q, at, "{name}");
         assert_eq!(last.velocity, velocity, "{name}");
     }
+}
+
+/// Drums and chords. An unlucky seed took the first kick of a song away.
+#[test]
+fn a_preset_with_chance_keeps_the_first_beat() {
+    let mut count = 0;
+    for (index, preset) in Randomizer.presets().iter().enumerate() {
+        let fields: BTreeMap<_, _> = Randomizer.preset(index).unwrap().into_iter().collect();
+        let knobs = Randomizer.knobs();
+        if fields[&knobs[random::CHANCE].id] == 100. {
+            continue;
+        }
+        count += 1;
+        let bars = match fields[&knobs[random::EVERY].id] {
+            0. => 1,
+            // It is the same luck again and again, so the kick is on each first beat.
+            bars => bars as Ticks,
+        };
+        for key in [36, 38, 42, 46, 48, 60, 64, 67] {
+            let bars = if key == 36 { bars } else { 1 };
+            let notes = (0..bars).map(|bar| note(bar * BAR, bar * BAR + S, key, 100));
+            let played = chain(vec![loaded(Randomizer, index)])
+                .score(&music(notes.collect()), [bars * BAR])
+                .notes();
+            assert_eq!(played.len(), bars as usize, "{} on {key}", preset.name);
+        }
+    }
+    assert_eq!(count, 4);
 }
 
 /// Each of them says "before a Transposer with Song Key" in its purpose.
