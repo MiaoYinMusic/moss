@@ -281,7 +281,9 @@ impl BounceDialog {
                     Edge::End => "bounce-end-way",
                 };
                 let goal = edge.of(range) as f32;
-                widgets::glide_to(id, goal, 0.1 * scale, is_held, window, cx)
+                let at = widgets::glide_to(id, goal, 0.1 * scale, is_held, window, cx);
+                // It can come from behind the song, where the picture has ended at once.
+                at.min(width as f32)
             })
         });
         let frame = self.drawn.map(|edges| edges.map(|tick| tick / scale));
