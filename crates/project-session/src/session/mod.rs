@@ -2,7 +2,7 @@
 
 pub(crate) mod alternatives;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -67,7 +67,7 @@ pub struct Session {
     /// What agents have not been told yet. See [`Session::take_crossings`].
     crossings: Vec<EditConflict>,
     /// What the window has shown already.
-    told_crossings: Vec<EditConflict>,
+    told_crossings: HashSet<(Vec<ChangeId>, ChangeId, Outcome)>,
     /// How many alternatives there were to go to when sharing changed last.
     shown_alternatives: usize,
     groups_active: bool,
@@ -244,18 +244,19 @@ impl Session {
         // An agent can have made hundreds of steps without a connection.
         let mut of_agents = BTreeMap::<String, usize>::new();
         for crossing in crossings {
-            // It was in the song before that was split, and has already been told.
-            if closed.is_some() && self.told_crossings.contains(&crossing) {
-                continue;
-            }
-            self.told_crossings.push(crossing.clone());
+            // If it was in the song before that was split, another alternative has the same. There,
+            // names can be others, but not the edits.
+            let key = (crossing.changes.clone(), crossing.theirs, crossing.outcome);
+            let is_new = self.told_crossings.insert(key);
             let why = self.in_place(closed, crossing.text.clone());
             let Some(agent) = &crossing.author.agent else {
-                self.core.notice(why);
+                if is_new {
+                    self.core.notice(why);
+                }
                 continue;
             };
             // That notes have other ids is of no interest to a person.
-            if crossing.outcome != Outcome::MadeAgain {
+            if is_new && crossing.outcome != Outcome::MadeAgain {
                 let count = of_agents.entry(agent.name.clone()).or_default();
                 *count += 1;
                 if *count <= SHOWN_CROSSINGS {
@@ -410,7 +411,7 @@ impl Session {
             last_agent_task: 0,
             agent_seen: None,
             crossings: Vec::new(),
-            told_crossings: Vec::new(),
+            told_crossings: HashSet::new(),
             shown_alternatives: 0,
             groups_active: true,
             loops_failed: false,

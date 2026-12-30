@@ -54,13 +54,15 @@ use crate::{
 pub struct EditConflict {
     /// Mine, the oldest first. All of one person, or of one task of an agent.
     pub changes: Vec<ChangeId>,
+    /// The other edit.
+    pub theirs: ChangeId,
     pub author: Author,
     pub outcome: Outcome,
     /// What happened and what to do now, in plain words.
     pub text: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Outcome {
     /// They did not fit together with the other edit, and are undone.
     TakenBack,
@@ -3089,6 +3091,7 @@ impl Editor {
                 agent: None,
             }),
             changes: met.changes,
+            theirs: met.theirs,
             outcome: met.outcome,
             text,
         }

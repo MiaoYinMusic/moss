@@ -5,7 +5,7 @@
 
 use std::sync::mpsc;
 
-use moss_project_model::{AllSongs, ChangeId, ClipId, Ticks};
+use moss_project_model::{AllSongs, ChangeId, ClipId, Person, Ticks};
 
 use super::super::NOT_UP_TO_DATE;
 use super::super::settling::IN_VAIN;
@@ -124,27 +124,40 @@ fn what_crossed_in_a_closed_alternative_is_settled_after_coming_back() {
     assert_eq!([told_of_slow(&a), told_of_slow(&b)], [0, 0]);
 }
 
-/// Anna has got both joins in Main and makes “Slow” before Ben has taken his back. He has never
-/// been there.
+/// Anna has got both joins in Main and makes “Split” before Ben has taken his back. He has never
+/// been there, or goes there before his Moss has looked at it. Then she gets another name in Main.
 #[test]
 fn what_crossed_before_the_split_is_settled_in_both_and_told_once() {
-    let (mut a, mut b, _, clips) = with_three_regions();
-    // As if he recorded: his Moss waits with that.
-    b.core.transport.recording = true;
-    cross(&mut a, &mut b, ChangeId::MAIN, clips);
-    let split = a.core.editor.new_alternative("Split").unwrap();
-    a.core.editor.open_alternative(ChangeId::MAIN).unwrap();
-    looks_after([&mut a, &mut b], SOON);
-    agree([&mut a, &mut b]);
-    b.core.transport.recording = false;
-    until([&mut a, &mut b], "one region is left in both", |rigs| {
-        let all = [ChangeId::MAIN, split];
-        rigs.iter()
-            .all(|rig| all.iter().all(|id| is_settled(rig, *id)))
-    });
-    let notices = b.notices();
-    let told = notices.iter().filter(|it| it.contains("Join"));
-    assert_eq!(told.count(), 1, "{notices:?}");
+    for goes_there in [false, true] {
+        let (mut a, mut b, _, clips) = with_three_regions();
+        // As if he recorded: his Moss waits with that.
+        b.core.transport.recording = true;
+        cross(&mut a, &mut b, ChangeId::MAIN, clips);
+        let split = a.core.editor.new_alternative("Split").unwrap();
+        a.core.editor.open_alternative(ChangeId::MAIN).unwrap();
+        let me = Person {
+            id: a.editor().me(),
+            name: "Annabel".to_owned(),
+            colour: None,
+        };
+        a.core.editor.introduce(&me).unwrap();
+        agree([&mut a, &mut b]);
+        b.core.transport.recording = false;
+        if goes_there {
+            b.tick();
+            b.core.shares_alternatives = true;
+            b.open_alternative(split).unwrap();
+        }
+        looks_after([&mut a, &mut b], SOON);
+        until([&mut a, &mut b], "one region is left in both", |rigs| {
+            let all = [ChangeId::MAIN, split];
+            rigs.iter()
+                .all(|rig| all.iter().all(|id| is_settled(rig, *id)))
+        });
+        let notices = b.notices();
+        let told = notices.iter().filter(|it| it.contains("Join"));
+        assert_eq!(told.count(), 1, "{notices:?}");
+    }
 }
 
 #[test]

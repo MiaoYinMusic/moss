@@ -293,6 +293,7 @@ mod tests {
         assert_eq!(author.task, 1);
         let crossing = EditConflict {
             changes: Vec::new(),
+            theirs: ChangeId::MAIN,
             author: moss_project_model::Author {
                 person: rig.editor().me(),
                 agent: Some(author),
@@ -317,8 +318,11 @@ mod tests {
         rig.open_alternative(ChangeId::MAIN).unwrap();
         let agent = rig.agent_edit("Codex", "Look").agent;
         let person = rig.editor().me();
+        let edits = ["1", "2", "3", "4", "5", "6"].map(|name| rig.new_alternative(name).unwrap());
+        rig.open_alternative(ChangeId::MAIN).unwrap();
         let crossing = |number: usize, agent| EditConflict {
-            changes: Vec::new(),
+            changes: vec![edits[number]],
+            theirs: slow,
             author: moss_project_model::Author { person, agent },
             outcome: Outcome::TakenBack,
             text: format!("Edit {number}."),
@@ -338,14 +342,15 @@ mod tests {
         assert_eq!(rig.notices(), all);
         assert_eq!(rig.take_crossings(9, |_| true), (Vec::new(), 0));
 
-        // It was in the song before that was split, so another one has the same.
+        // It was in the song before that was split, so another one has the same. Only the agent
+        // has not heard of it yet, and does when it works there.
+        for crossing in &mut crossings {
+            crossing.text.push_str(" It has another name here.");
+        }
         rig.tell(Some(ChangeId::MAIN), crossings.clone());
-        rig.tick();
-        assert_eq!(rig.notices().len(), all.len());
-        // What is in front of everybody is always told, also to the agent.
         rig.tell(None, crossings);
         rig.tick();
-        assert_eq!(rig.notices()[all.len()], "Edit 0.");
+        assert_eq!(rig.notices(), all);
         assert_eq!(rig.take_crossings(9, |_| true).0.len(), 5);
     }
 
