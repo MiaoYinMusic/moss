@@ -157,6 +157,7 @@ impl Render for AudioEditor {
             .border_color(theme::border())
             .focus(|s| s.border_color(theme::focus()))
             .on_key_down(cx.listener(Self::key_down))
+            .on_key_up(cx.listener(Self::key_up))
             // Over a region, these are about the marker and the view in here.
             .when(self.pitch_mode(), |view| {
                 view.on_action(Self::on::<DeleteSelection>(cx, |e, cx| {
@@ -199,8 +200,12 @@ impl Render for AudioEditor {
                 }))
             })
             .when(
-                !self.pitch_mode() && self.marker.is_some() && self.gesture.is_none(),
-                |view| view.on_action(Self::on::<DeleteSelection>(cx, Self::delete_marker)),
+                !self.pitch_mode() && (self.marker.is_some() || self.delete_is_down),
+                |view| {
+                    view.on_action(cx.listener(|editor, _: &DeleteSelection, window, cx| {
+                        editor.delete_marker(window.last_input_was_keyboard(), cx);
+                    }))
+                },
             )
             .when(self.content.is_some(), |view| {
                 view.on_action(Self::on::<SelectAll>(cx, |e, cx| {

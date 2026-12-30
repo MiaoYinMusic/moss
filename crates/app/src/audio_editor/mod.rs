@@ -16,9 +16,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, Context, EventEmitter, FocusHandle, Focusable, KeyDownEvent, Modifiers,
-    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollEvent, TouchPhase, Window,
-    point, prelude::*, px, size,
+    App, Bounds, Context, EventEmitter, FocusHandle, Focusable, KeyDownEvent, KeyUpEvent,
+    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollEvent, TouchPhase,
+    Window, point, prelude::*, px, size,
 };
 use moss_media_files::Peaks;
 use moss_project_model::{
@@ -265,6 +265,8 @@ pub struct AudioEditor {
     selected: Vec<ClipId>,
     /// The marker that was pressed last.
     marker: Option<(ClipId, i64)>,
+    /// The key that has deleted a marker is still down, and has nothing to do with the region.
+    delete_is_down: bool,
     /// The marker at the pointer when a double click began.
     first_click: Option<(ClipId, i64)>,
     viewport: Viewport,
@@ -291,6 +293,7 @@ impl AudioEditor {
             content: None,
             selected: Vec::new(),
             marker: None,
+            delete_is_down: false,
             first_click: None,
             viewport: Viewport::default(),
             former: FormerViews::default(),
@@ -767,6 +770,8 @@ impl AudioEditor {
 
     pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) {
         self.pitch.drag = None;
+        // The key can come up in another window.
+        self.delete_is_down = false;
         if let Some(Drag::RulerZoom { view, .. }) = self.gesture.take().map(|g| g.drag) {
             self.viewport = view;
         }
@@ -820,9 +825,23 @@ impl AudioEditor {
         cx.emit(AudioEvent::Quantize(grid));
     }
 
-    fn delete_marker(&mut self, cx: &mut Context<Self>) {
+    /// Not while the mouse holds it. A menu has no key that comes up, see `by_key`.
+    fn delete_marker(&mut self, by_key: bool, cx: &mut Context<Self>) {
+        if self.gesture.is_some() {
+            return;
+        }
         if let Some((clip, frame)) = self.marker.take() {
+            self.delete_is_down = by_key;
             cx.emit(AudioEvent::DeleteMarker { clip, frame });
+            cx.notify();
+        }
+    }
+
+    fn key_up(&mut self, event: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let is_delete = matches!(event.keystroke.key.as_str(), "backspace" | "delete");
+        if is_delete && std::mem::take(&mut self.delete_is_down) {
+            // Until it is drawn again, the next press would still end here.
+            cx.notify();
         }
     }
 

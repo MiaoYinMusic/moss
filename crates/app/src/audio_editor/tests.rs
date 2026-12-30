@@ -166,6 +166,20 @@ impl<'a> Rig<'a> {
         self.cx.simulate_event(up);
     }
 
+    fn backspace(&mut self, is_held: bool) {
+        self.cx.simulate_event(KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("backspace").unwrap(),
+            is_held,
+            prefer_character_input: false,
+        });
+    }
+
+    fn let_backspace_go(&mut self) {
+        self.cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("backspace").unwrap(),
+        });
+    }
+
     /// The middles of the notes of a region, from left to right.
     fn notes(&self, clip: ClipId) -> Vec<(u64, Pt)> {
         self.read(|e| {
@@ -313,9 +327,72 @@ fn a_marker_goes_away_by_a_double_click_or_the_delete_key(cx: &mut TestAppContex
     rig.cx.simulate_keystrokes("backspace");
     assert_eq!(rig.apply(), []);
     assert!(rig.passed_on.borrow().is_empty());
+    rig.let_backspace_go();
     // Without a marker, the key is about the region again.
     rig.cx
         .simulate_keystrokes(&crate::commands::pressed("backspace cmd-right"));
+    assert_eq!(*rig.passed_on.borrow(), ["delete"]);
+}
+
+/// One press, however long, is about one thing.
+#[gpui::test]
+fn a_held_delete_key_takes_only_the_marker(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    for frame in [24_000, 60_000] {
+        let at = rig.at(frame, 0.25);
+        rig.click(at, 1);
+        rig.apply();
+    }
+    let at = rig.at(24_000, 0.75);
+    rig.click(at, 1);
+    rig.backspace(false);
+    assert_eq!(rig.apply(), [(60_000, 60_000)]);
+    // X11 does not say that a key repeats.
+    for is_held in [true, true, true, false, false, false] {
+        rig.backspace(is_held);
+    }
+    assert_eq!(rig.take(), []);
+    assert!(rig.passed_on.borrow().is_empty());
+    // The next press is about the region.
+    rig.let_backspace_go();
+    rig.backspace(false);
+    assert_eq!(rig.take(), []);
+    assert_eq!(*rig.passed_on.borrow(), ["delete"]);
+}
+
+#[gpui::test]
+fn the_delete_key_waits_while_a_marker_is_held(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let at = rig.at(24_000, 0.25);
+    rig.click(at, 1);
+    rig.apply();
+    rig.cx.simulate_mouse_down(at, MouseButton::Left, NONE);
+    rig.backspace(false);
+    rig.backspace(true);
+    assert_eq!(rig.take(), []);
+    assert!(rig.passed_on.borrow().is_empty());
+    rig.let_backspace_go();
+    // The drag goes on.
+    let to = at + point(px(20.0), px(0.0));
+    rig.cx.simulate_mouse_move(to, MouseButton::Left, FINE);
+    rig.cx.simulate_mouse_up(to, MouseButton::Left, FINE);
+    let points = rig.apply();
+    let heard = points.iter().find(|(frame, _)| *frame == 24_000).unwrap().1;
+    assert!(heard > 24_000, "{points:?}");
+}
+
+/// Delete in the Edit menu has no key that comes up.
+#[gpui::test]
+fn the_delete_key_works_after_delete_in_the_menu(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let at = rig.at(24_000, 0.25);
+    rig.click(at, 1);
+    rig.apply();
+    rig.click(at, 1);
+    rig.cx.dispatch_action(DeleteSelection);
+    assert_eq!(rig.apply(), []);
+    assert!(rig.passed_on.borrow().is_empty());
+    rig.backspace(false);
     assert_eq!(*rig.passed_on.borrow(), ["delete"]);
 }
 
