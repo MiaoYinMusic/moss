@@ -351,6 +351,14 @@ fn what_changes_nothing_behind_the_notes_needs_no_other_file() {
             false,
             true,
         ),
+        // What it means depends on the parameter that was chosen before it.
+        (
+            "the same data entry again",
+            Controller(6),
+            &[(0, 0.5), (2 * BAR, 0.5)],
+            false,
+            true,
+        ),
     ] {
         let mut e = editor(0);
         let track = e.synth_track("Piano");
