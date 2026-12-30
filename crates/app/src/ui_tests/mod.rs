@@ -3373,6 +3373,7 @@ fn a_bounce_asks_before_it_replaces_a_file(cx: &mut TestAppContext) {
         let dialog = dialog.downcast::<BounceDialog>().unwrap();
         (r.cx).read(|cx| dialog.read(cx).problem().map(str::to_owned))
     };
+    let refusal = |whole| format!("There is already a file named “{whole}”. Choose another name.");
     let mut replaced = Vec::new();
     for (typed, whole) in [("Mix 2", "Mix 2.wav"), ("Song 1.2", "Song 1.2.wav")] {
         let file = folder.join(whole);
@@ -3382,8 +3383,7 @@ fn a_bounce_asks_before_it_replaces_a_file(cx: &mut TestAppContext) {
             replaced.push((typed, r.is_shown("bounce")));
             std::fs::write(&file, EARLIER).unwrap();
         }
-        let why = format!("There is already a file named “{whole}”. Choose another name.");
-        assert_eq!(says(&mut r), Some(why));
+        assert_eq!(says(&mut r), Some(refusal(whole)));
         // The panel has asked about this one.
         bounce_as(&mut r, whole);
         assert!(!r.is_shown("bounce"), "{whole}");
@@ -3396,6 +3396,7 @@ fn a_bounce_asks_before_it_replaces_a_file(cx: &mut TestAppContext) {
         if std::fs::read_link(&link).ok() != Some(away) {
             replaced.push(("Away", r.is_shown("bounce")));
         }
+        assert_eq!(says(&mut r), Some(refusal("Away.wav")));
     }
     // A name that nobody has used needs no question.
     bounce_as(&mut r, "Mix 3");
