@@ -589,10 +589,20 @@ impl Project {
         start: Ticks,
         end: Ticks,
     ) -> Option<Vec<(Passage, Option<Printed>)>> {
+        self.detector_passages_with(id, start, end, Algorithms::Numbered)
+    }
+
+    fn detector_passages_with(
+        &self,
+        id: TrackId,
+        start: Ticks,
+        end: Ticks,
+        algorithms: Algorithms,
+    ) -> Option<Vec<(Passage, Option<Printed>)>> {
         if let Some((source, pair)) = self.track(id)?.input {
             // The bus starts with the instrument file, before the main strip's inserts.
             let mut inputs = Vec::new();
-            for (mut p, _) in self.detector_passages(source, start, end)? {
+            for (mut p, _) in self.detector_passages_with(source, start, end, algorithms)? {
                 if let PassageSound::Notes { version, .. } = p.sound
                     && self.version(version)?.outputs.contains_key(&pair)
                 {
@@ -619,7 +629,9 @@ impl Project {
         }
         let mut found = Vec::new();
         for mut p in self.passages(id).into_iter().filter(|p| p.start < end) {
-            let print = segments.last().and_then(|s| self.exact_print(&p, s));
+            let print = segments
+                .last()
+                .and_then(|s| self.print_with(&p, s, algorithms));
             let mut last = p.end;
             if let Some(print) = print {
                 last = last.max(
@@ -672,7 +684,7 @@ impl Project {
         for &id in &tracks {
             let t = self.track(id)?;
             self.hash_route(id, &tracks, start, end, logarithms, &mut hash)?;
-            for (p, print) in self.detector_passages(id, start, end)? {
+            for (p, print) in self.detector_passages_with(id, start, end, algorithms)? {
                 hash.update((p.start - start).to_le_bytes());
                 if let Some(print) = print {
                     hash.update(print.file.0);
@@ -963,7 +975,9 @@ impl Project {
             for &algorithms in &algorithms[..1 + usize::from(has_number)] {
                 for with in accepted {
                     let (start, end) = (passage.start, passage.end);
-                    hashes.push(self.effect_hash(slot, start, end, *with, algorithms)?);
+                    if let Some(hash) = self.effect_hash(slot, start, end, *with, algorithms) {
+                        hashes.push(hash);
+                    }
                 }
             }
             now.insert(*id, hashes);
@@ -1709,5 +1723,98 @@ mod tempo_tests {
         assert!(older(&e, true).is_some());
         e.add_notes(source, &[note(64)]).unwrap();
         assert!(older(&e, true).is_none());
+    }
+
+    #[test]
+    fn an_old_print_stands_in_when_its_side_chain_also_has_an_old_print() {
+        let (mut e, kick, kick_segment) = song(TrackKind::Audio);
+        let echo = e.project().slot(kick_segment.through[0]).unwrap();
+        let echo = echo.device.clone();
+        let pad = e.add_track(TrackKind::Audio, "Pad", None).unwrap();
+        e.add_slot(pad, echo, None, None).unwrap();
+        for (track, file, effect, name) in [(kick, 2, 5, "Limiter"), (pad, 3, 6, "Gate")] {
+            e.add_recording(
+                track,
+                NewRecording {
+                    file: FileHash([file; 32]),
+                    frames: 96_000,
+                    beat_zero: 0,
+                    bpm: Some(Bpm::default()),
+                    follow_tempo: false,
+                },
+                0,
+                0,
+                "",
+            )
+            .unwrap();
+            let device = Device::BuiltIn(crate::BuiltIn {
+                effect,
+                name: name.into(),
+            });
+            e.add_slot(track, device, Some(0), None).unwrap();
+        }
+        let jobs = |e: &Editor| {
+            e.project()
+                .print_jobs(e.me(), |_| true, |_| true, |_, _| false)
+        };
+        let current = |track| {
+            jobs(&e)
+                .into_iter()
+                .find(|job| job.passage.track == track)
+                .unwrap()
+        };
+        let kick_now = current(kick);
+        let mut kick_old = kick_now.clone();
+        let mut pad_old = current(pad);
+        let gate = pad_old.segment.through[0];
+        e.set_side_chain(&[gate], Some(kick)).unwrap();
+        let same = Logarithms::SAME_EVERYWHERE;
+        (kick_old.recipe, kick_old.effects) = e
+            .project()
+            .print_hashes(
+                &kick_old.passage,
+                &kick_old.segment,
+                same,
+                Algorithms::LeftOut,
+            )
+            .unwrap();
+        publish(&mut e, kick_old);
+        (pad_old.recipe, pad_old.effects) = e
+            .project()
+            .print_hashes(
+                &pad_old.passage,
+                &pad_old.segment,
+                same,
+                Algorithms::LeftOut,
+            )
+            .unwrap();
+        publish(&mut e, pad_old.clone());
+
+        let p = e.project();
+        let (passage, segment) = (&pad_old.passage, &pad_old.segment);
+        let older = p
+            .older_print(passage, segment, |slot| slot == gate, |_| true)
+            .unwrap();
+        assert_eq!(older[0].file, FileHash([9; 32]));
+        assert!(p.exact_print(passage, segment).is_none());
+        assert!(
+            p.detector_passages(kick, passage.start, passage.end)
+                .is_none()
+        );
+        let waiting = jobs(&e);
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0], kick_now);
+
+        publish(&mut e, kick_now);
+        let p = e.project();
+        let key = p
+            .detector_passages(kick, passage.start, passage.end)
+            .unwrap();
+        assert!(key[0].1.is_some());
+        assert!(p.exact_print(passage, segment).is_none());
+        let jobs = jobs(&e);
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].passage.track, pad);
+        assert_ne!(jobs[0].recipe, pad_old.recipe);
     }
 }
