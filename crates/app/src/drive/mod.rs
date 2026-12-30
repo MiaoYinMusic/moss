@@ -1205,11 +1205,17 @@ impl Driver {
     }
 
     async fn press(&self, verb: &str, stroke: Keystroke, cx: &mut AsyncApp) -> Result<()> {
+        let shift = stroke.modifiers.shift;
         #[cfg(not(windows))]
         let stroke = bound_here(&stroke);
+        // Shift is down, although the sign that it makes comes without it.
+        let held = Modifiers {
+            shift: shift || stroke.modifiers.shift,
+            ..stroke.modifiers
+        };
         self.frame(cx)?;
         self.update(cx, |w, cx| {
-            change_modifiers(w, cx, stroke.modifiers);
+            change_modifiers(w, cx, held);
             if verb == "key" {
                 w.dispatch_keystroke(stroke.clone(), cx);
             } else if verb == "keydown" {
@@ -1700,6 +1706,27 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(cx.update(|w, _| w.modifiers()), Modifiers::default());
+    }
+
+    /// A real keyboard says so, too. The pointer goes by it.
+    #[gpui::test]
+    fn shift_is_down_although_its_sign_comes_without_it(cx: &mut gpui::TestAppContext) {
+        let cx = start_window(cx);
+        for (line, held) in [
+            ("keydown alt-shift-'", Modifiers::alt() | Modifiers::shift()),
+            ("keyup alt-shift-'", Modifiers::default()),
+        ] {
+            cx.update(|_, cx| {
+                cx.spawn(async move |cx| {
+                    let mut driver = Driver::default();
+                    driver.follow_windows(cx).await.unwrap();
+                    driver.execute(parse(line).unwrap(), cx).await.unwrap();
+                })
+                .detach();
+            });
+            cx.run_until_parked();
+            assert_eq!(cx.update(|w, _| w.modifiers()), held, "{line}");
+        }
     }
 
     #[gpui::test]
