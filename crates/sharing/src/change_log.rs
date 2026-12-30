@@ -156,7 +156,8 @@ impl Log {
 
 /// Whether a crash can have left this: the beginning of a record, and behind it the end of the
 /// file, or only zeros, if the file got longer before the rest was written. Nobody was told of
-/// such a change. Everything else is a whole record that is damaged.
+/// such a change. Everything else counts as damage. A crash can leave that, too: zeros behind a
+/// part of the sum, or in front of something written. But a confirmed change can look the same.
 fn is_unfinished(mut file: &File, start: u64, size: u64) -> io::Result<bool> {
     // A record says twice how long it is: in front, and behind both IDs.
     let mut head = [0; 4 + 2 * 16 + 5];
