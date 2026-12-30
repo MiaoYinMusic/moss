@@ -1577,7 +1577,10 @@ impl ProjectWindow {
     /// Key commands that are plain characters or must not repeat. Not key bindings, because
     /// those also fire when a held key repeats and while typing in a text field.
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.key == "escape" && self.cancel_file_drag(window, cx) {
+        if event.keystroke.key == "escape"
+            // A dialog has closed with the first press. The repeats are not for the project.
+            && (widgets::is_held(event, cx) || self.cancel_file_drag(window, cx))
+        {
             return cx.stop_propagation();
         }
         if self.typing_key(event, cx) {

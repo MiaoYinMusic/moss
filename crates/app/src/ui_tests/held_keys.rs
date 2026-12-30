@@ -7,6 +7,7 @@ use std::time::Duration;
 use super::question::release;
 use super::*;
 use crate::file_dialogs::{self, Wanted};
+use crate::timeline::Tool;
 use crate::widgets;
 
 pub(super) fn as_on_x11(rig: &mut Rig) {
@@ -50,6 +51,24 @@ fn a_held_key_runs_its_command_once_on_x11(cx: &mut TestAppContext) {
     release(&mut rig, "space");
     rig.press("c", false);
     assert!(rig.is_cycling());
+}
+
+/// The first press closes the dialog. The others are not for what lies behind it.
+#[gpui::test]
+fn a_held_escape_closes_only_the_dialog(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    (rig.timeline).update(rig.cx, |t, _| t.tool = Tool::Scissors);
+    let bounce = Box::new(crate::commands::Bounce);
+    (rig.cx).update(|window, cx| window.dispatch_action(bounce, cx));
+    rig.frames();
+    assert!(rig.shell(|shell| shell.bounce_dialog.is_some()));
+    rig.press("escape", false);
+    rig.frames();
+    assert!(rig.shell(|shell| shell.bounce_dialog.is_none()));
+    rig.press("escape", true);
+    assert_eq!(rig.timeline(|t| t.tool), Tool::Scissors);
+    rig.press("escape", false);
+    assert_eq!(rig.timeline(|t| t.tool), Tool::Pointer);
 }
 
 /// On a French keyboard the dot is the key of the semicolon with Shift, and Shift comes up first.
