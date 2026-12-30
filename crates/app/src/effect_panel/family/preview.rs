@@ -29,7 +29,7 @@ pub(in crate::effect_panel) const DRUMS: Family = Family {
         let width = 218.;
         vec![(
             (623., 5., width, 24.),
-            panel.title_level(2103, n!("Kit Level"), width, (width - 157., 100.), cx),
+            panel.title_level(2103, n!("Level"), width, (width - 157., 100.), cx),
         )]
     },
     stage: drums_stage,
