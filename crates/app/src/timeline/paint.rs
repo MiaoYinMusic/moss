@@ -603,7 +603,9 @@ fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
     });
     match timeline.gesture {
         Some(Gesture::Band(band)) => {
-            painter.rect(band.bounds().intersect(&lanes), theme::text().opacity(0.16));
+            if let Some(area) = timeline.band_bounds(band) {
+                painter.rect(area.intersect(&lanes), theme::text().opacity(0.16));
+            }
         }
         Some(Gesture::Zoom { pressed, now }) => {
             let area = widgets::area_between(pressed, now).intersect(&lanes);

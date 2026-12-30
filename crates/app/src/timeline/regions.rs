@@ -12,7 +12,9 @@ use crate::timeline::region_clipboard::Clipboard;
 use crate::timeline::viewport::Viewport;
 use crate::timeline::{Copied, Gesture, OpenEditor, SIDEWAYS, Timeline, Tool, passed_threshold};
 use crate::widgets;
-use gpui::{App, Bounds, Context, CursorStyle, Modifiers, MouseDownEvent, Pixels, Point, Window};
+use gpui::{
+    App, Bounds, Context, CursorStyle, Modifiers, MouseDownEvent, Pixels, Point, Window, point, px,
+};
 use moss_media_files::Peaks;
 use moss_project_model::{
     Clip, ClipId, ClipTarget, DragMode, EditError, Editor, FileHash, Loop, MAX_TIME, Project,
@@ -94,14 +96,11 @@ impl Workspace {
 #[derive(Clone, Copy, Debug)]
 pub struct Band {
     pressed: Pt,
+    /// The same as a time and as a way from the top of the first track. The view can scroll and
+    /// zoom while the button is down.
+    corner: (f64, f32),
     now: Pt,
     extend: bool,
-}
-
-impl Band {
-    pub fn bounds(self) -> Bounds<Pixels> {
-        widgets::area_between(self.pressed, self.now)
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -864,8 +863,10 @@ impl Timeline {
             if !m.shift {
                 self.select(track, vec![], cx);
             }
+            let y = f32::from(self.lane_position(p).y);
             self.gesture = Some(Gesture::Band(Band {
                 pressed: p,
+                corner: (self.tick_under(p), y - self.viewport.y_of_track(0)),
                 now: p,
                 extend: m.shift,
             }));
@@ -932,19 +933,37 @@ impl Timeline {
         });
     }
 
+    /// Where it is on the screen now, also outside of the lanes.
+    fn corner_of(&self, band: Band) -> Pt {
+        let (tick, y) = band.corner;
+        let y = px(y + self.viewport.y_of_track(0));
+        self.areas.lanes.origin + point(px(self.viewport.x_of(tick)), y)
+    }
+
+    /// Nothing for a click.
+    pub fn band_bounds(&self, band: Band) -> Option<Bounds<Pixels>> {
+        (band.now != band.pressed).then(|| widgets::area_between(self.corner_of(band), band.now))
+    }
+
     pub fn move_band(&mut self, mut band: Band, now: Pt, cx: &mut Context<Self>) -> Band {
         if !passed_threshold(band.pressed, now) && band.now == band.pressed {
             return band;
         }
         band.now = now;
-        let area = band.bounds().intersect(&self.areas.lanes);
+        // Only the pointer stays in the lanes. The corner can have left them, and what it has
+        // caught with it.
+        let lanes = self.areas.lanes;
+        let now = now.clamp(&lanes.origin, &lanes.bottom_right());
+        let corner = self.corner_of(band);
+        let (tick, under) = (band.corner.0, self.tick_under(now));
+        let from = tick.min(under).floor() as Ticks;
+        let to = tick.max(under).ceil() as Ticks;
+        let (top, bottom) = (corner.y.min(now.y), corner.y.max(now.y));
         let mut ids = vec![];
         let w = self.document.read(cx);
-        let from = self.tick_under(area.origin).floor() as Ticks;
-        let to = self.tick_under(area.bottom_right()).ceil() as Ticks;
         for (row, t) in w.session().visible_tracks(false).iter().enumerate() {
             let lane = self.lane_bounds(row);
-            if lane.top() < area.bottom() && lane.bottom() > area.top() {
+            if lane.top() < bottom && lane.bottom() > top {
                 if w.session().closed(t.id, false) {
                     ids.extend(
                         w.overview(t.id)
@@ -957,7 +976,7 @@ impl Timeline {
                 }
             }
         }
-        let track = self.track_under(band.pressed, cx).or_else(|| {
+        let track = self.track_under(corner, cx).or_else(|| {
             ids.first()
                 .and_then(|id| w.project().clip(*id))
                 .map(|c| w.session().visible_parent(c.track, false))
@@ -971,6 +990,8 @@ impl Timeline {
     }
 
     pub fn release_band(&mut self, band: Band, cx: &mut Context<Self>) {
+        // The view can have scrolled under a still pointer.
+        let band = self.move_band(band, band.now, cx);
         if band.extend && band.pressed == band.now {
             self.seek(
                 self.snapped_tick_under(band.pressed, Modifiers::default(), cx),

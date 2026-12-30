@@ -159,6 +159,73 @@ fn leave_only_the_drums(r: &mut Rig) {
 }
 
 #[gpui::test]
+fn a_marquee_keeps_what_it_caught_when_the_view_scrolls(cx: &mut TestAppContext) {
+    for what in ["sideways", "down", "sideways with a still mouse"] {
+        let mut cx = cx.clone();
+        let mut r = Rig::new(&mut cx);
+        // An empty lane for the first corner, and tracks below to scroll to.
+        let tracks = r.project(|p| {
+            let tracks = p.tracks_in_order().into_iter();
+            tracks.map(|t| t.id).collect::<Vec<_>>()
+        });
+        r.edit(|e| {
+            let clips: Vec<_> = e.project().clips_on(tracks[1]).map(|c| c.id).collect();
+            e.delete_clips(&clips).unwrap();
+            for _ in 0..8 {
+                e.add_track(TrackKind::Audio, "More", None).unwrap();
+            }
+        });
+        r.frames();
+        let (from, to) = (r.at(64 * T, 1), r.at(BAR, 4));
+        r.drag_moves(from, to, NONE);
+        let caught = r.selected();
+        assert!(caught.len() >= 3, "{what}: {caught:?}");
+        let before = r.view();
+        if what == "down" {
+            r.scroll(to, point(px(0.), px(-350.)), NONE);
+            r.frames();
+            let below = r.timeline(|t| t.y_of_row(3));
+            assert!(below < 0., "the second row that was caught is in view");
+        } else {
+            // None of them can be seen any more.
+            scroll_bars(&mut r, to, 5);
+        }
+        assert_ne!(r.view(), before, "{what}");
+        let mut end = to;
+        if what != "sideways with a still mouse" {
+            end.x += px(30.);
+            move_to(&mut r, end, NONE);
+        }
+        let under = r.tick_at(end) as Ticks;
+        let_go(&mut r, end, NONE);
+        let last = r.timeline(|t| t.row_at((end.y - t.areas.lanes.top()).into()));
+        let mut wanted = r.project(|p| {
+            let rows = tracks[1..=last.unwrap().min(7)].iter();
+            let clips = rows.flat_map(|id| p.clips_on(*id));
+            let inside = clips.filter(|c| c.start < under && c.repeats_until > 64 * T);
+            inside.map(|c| c.id).collect::<Vec<_>>()
+        });
+        let mut now = r.selected();
+        assert!(caught.iter().all(|id| now.contains(id)), "{what}: {now:?}");
+        now.sort_unstable();
+        wanted.sort_unstable();
+        assert_eq!(now, wanted, "{what}");
+    }
+}
+
+/// The view can still glide on while one clicks.
+#[gpui::test]
+fn a_click_is_no_marquee_when_the_view_scrolls(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lanes = r.timeline(|t| t.areas.lanes);
+    let at = point(lanes.left() + px(300.), lanes.bottom() - px(2.));
+    r.cx.simulate_mouse_down(at, MouseButton::Left, NONE);
+    scroll_bars(&mut r, at, 2);
+    let_go(&mut r, at, NONE);
+    assert!(r.selected().is_empty());
+}
+
+#[gpui::test]
 fn a_region_off_the_grid_keeps_its_time_on_another_track(cx: &mut TestAppContext) {
     for (what, aside, modifiers) in [
         ("straight down", 0., NONE),
