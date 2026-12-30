@@ -557,6 +557,45 @@ fn the_decay_knob_stays_at_its_setting_while_the_picture_hears_the_curve(cx: &mu
 }
 
 #[gpui::test]
+fn a_time_said_as_a_note_follows_the_tempo(cx: &mut TestAppContext) {
+    const SYNCED: Family = Family {
+        notes: |shown| {
+            let eighth = 30_000. / shown.song.bpm;
+            let says = Some(format!("1/8  {eighth} ms").into());
+            [(
+                3,
+                Note {
+                    says,
+                    ..Note::default()
+                },
+            )]
+            .into()
+        },
+        ..example::REVERB
+    };
+    let (view, cx) = setup_as(cx, &[7], &SYNCED);
+    let params = cx.read(|cx| {
+        view.read(cx)
+            .get(7)
+            .unwrap()
+            .panel
+            .read(cx)
+            .parameters
+            .clone()
+    });
+    for (bpm, says) in [(120., "1/8  250 ms"), (100., "1/8  300 ms")] {
+        let song = Song {
+            bpm,
+            ..Song::default()
+        };
+        let news = News { song, ..news(0.) };
+        view.update(cx, |panels, cx| panels.hear(7, &news, cx));
+        let said = cx.read(|cx| params.read(cx).note(3).unwrap().says.clone());
+        assert_eq!(said.as_deref(), Some(says));
+    }
+}
+
+#[gpui::test]
 fn a_family_reopens_where_it_was_and_escape_steps_back_one_place(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx, &[7]);
     view.update(cx, |panels, cx| {

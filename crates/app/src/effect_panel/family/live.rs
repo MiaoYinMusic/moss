@@ -46,6 +46,8 @@ pub(in crate::effect_panel) struct Shown<'a> {
     /// What the place of this device asks of a preset. On a bus that only gets sends a Reverb has
     /// no Dry.
     pub fitted: &'a [(u16, Option<f64>)],
+    /// Its tempo makes milliseconds of a note value. The notes are asked again when it changes.
+    #[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
     pub song: Song,
     pub open: Open,
     scales: &'a Scales,
