@@ -9,8 +9,8 @@ use moss_audio_engine::{Engine, TrackKey};
 use moss_media_files::Store;
 use moss_plugin_host::KeyPress;
 use moss_project_model::{
-    Automated, ClipId, Dirty, EditError, Editor, FileHash, InputChannels, OverlappingAudio,
-    OverlappingMidi, PersonId, Project, SlotId, Ticks, TrackId, TrackKind,
+    Automated, ChangeId, ClipId, Dirty, EditError, Editor, FileHash, InputChannels,
+    OverlappingAudio, OverlappingMidi, PersonId, Project, SlotId, Ticks, TrackId, TrackKind,
 };
 
 use crate::{AutomationMode, Keyboards, PluginHost, Profile, SessionError, Transport};
@@ -27,10 +27,6 @@ pub struct Setup {
     pub keyboards: Rc<Keyboards>,
     pub preferences: Preferences,
     pub output: Output,
-    /// For a window that does not show alternatives. The song opens in Main, also if another one
-    /// was open last, and [`Session::alternatives`](crate::Session::alternatives) gives only that.
-    /// The others in a shared song see that this Moss cannot go to another one.
-    pub only_main: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,8 +124,10 @@ impl Default for Preferences {
 /// playhead and the levels are not in here: ask for them in every frame.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Changed {
-    /// Parts of the project, by anybody's edit, and which alternatives there are to go to.
+    /// Parts of the open project, or a change to the list of alternatives.
     pub project: Dirty,
+    /// Work in an alternative that is closed here.
+    pub alternatives: bool,
     /// Playing, recording, cycle, metronome.
     pub transport: bool,
     /// The selected track, solo, arm, the master volume, and which tracks are frozen.
@@ -181,6 +179,8 @@ pub enum Offer {
     Unfreeze(Vec<TrackId>),
     /// All tracks that have changed since they were frozen.
     FreezeAgain,
+    /// Somebody else has deleted it.
+    RestoreAlternative(ChangeId),
 }
 
 impl Notice {
@@ -306,8 +306,10 @@ pub(crate) struct Core {
     pub plugins: Rc<dyn PluginHost>,
     pub keyboards: Rc<Keyboards>,
     pub preferences: Preferences,
-    /// See [`Setup::only_main`].
-    pub only_main: bool,
+    /// This person has Moss 0.2.14 or an older one. It stays in Main, says nothing of `elsewhere`,
+    /// and takes back nothing in another alternative.
+    #[cfg(test)]
+    pub is_older: bool,
     pub note_rides: BTreeMap<TrackId, crate::sounds::RecordedAutomation>,
     /// Tracks that are not frozen any more, but play their file until their plug-ins run.
     /// The editor knows the frozen ones.
@@ -471,6 +473,13 @@ impl Core {
     pub fn place(&self) -> Option<&Path> {
         let folder = self.editor.folder().map(|folder| folder.path());
         folder.or(self.temporary.as_deref())
+    }
+
+    /// Also of one that is closed or deleted.
+    pub fn alternative_name(&self, id: ChangeId) -> String {
+        let mut all = self.editor.alternatives().into_iter();
+        let it = all.find(|it| it.id == id);
+        it.map_or_else(String::new, |it| it.name)
     }
 
     /// For the files of the tracks that are frozen in this alternative.

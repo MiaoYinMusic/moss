@@ -6,7 +6,7 @@ use moss_project_model::{
 
 use super::super::take_backs::PATIENCE;
 use super::*;
-use crate::support::TempFolder;
+use crate::support::{LIMIT, TempFolder};
 
 /// Anna, who shares, and Ben, with three sections. Anna has looked at them.
 fn together() -> (Rig, Rig, Vec<SongSectionId>) {
@@ -216,6 +216,67 @@ fn whoever_is_there_is_only_waited_for_after_they_go() {
     assert!(is_shown(&anna, him));
     ben.open();
     settle(anna, ben, him);
+}
+
+/// Both are in Main and know of “Slow”. Ben's Moss does not look at a closed one by itself.
+fn with_slow([anna, ben]: [&mut Rig; 2]) -> ChangeId {
+    let slow = anna.core.editor.new_alternative("Slow").unwrap();
+    anna.core.editor.open_alternative(ChangeId::MAIN).unwrap();
+    let pace = &mut ben.sharing.settling.pace;
+    (pace.quiet, pace.latest) = (2 * LIMIT, 2 * LIMIT);
+    until([anna, ben], "he knows of it", |[anna, ben]| {
+        anna.sharing().unsent == 0 && ben.editor().alternatives().len() == 2
+    });
+    slow
+}
+
+/// His Moss looks at Main some seconds later then, and he does not have to go back.
+#[test]
+fn whoever_has_another_alternative_open_is_not_waited_for() {
+    let (mut anna, mut ben, parts) = together();
+    let him = ben.editor().me();
+    let slow = with_slow([&mut anna, &mut ben]);
+    is_busy(&mut ben, true);
+    move_sections([&mut anna, &mut ben], &parts);
+    ben.core.editor.open_alternative(slow).unwrap();
+    is_busy(&mut ben, false);
+    until(
+        [&mut anna, &mut ben],
+        "she sees where he is",
+        |[anna, _]| {
+            let elsewhere = anna.sharing.people.elsewhere(ChangeId::MAIN);
+            elsewhere.get(&him) == Some(&slow)
+        },
+    );
+    assert_eq!(wait(&mut anna), [""; 0]);
+    assert!(!is_shown(&anna, him));
+
+    ben.sharing.settling.pace.quiet = Duration::ZERO;
+    until([&mut anna, &mut ben], "he takes it back", |[anna, _]| {
+        anna.editor().awaited().is_empty()
+    });
+    assert_eq!(ben.editor().alternative(), slow);
+    assert_eq!(wait(&mut anna), [""; 0]);
+}
+
+/// Up to 0.2.14, Moss looks only at Main. So Ben's step stays in “Slow”, although he is there.
+#[test]
+fn an_older_moss_takes_nothing_back_in_another_alternative() {
+    let (mut anna, mut ben, parts) = together();
+    let him = ben.editor().me();
+    ben.core.is_older = true;
+    // He only tells what is new.
+    ben.seek(TICKS_PER_QUARTER);
+    is_busy(&mut ben, true);
+    move_sections([&mut anna, &mut ben], &parts);
+    anna.core.editor.new_alternative("Slow").unwrap();
+    until(
+        [&mut anna, &mut ben],
+        "she sees his version",
+        |[anna, _]| anna.sharing.people.knows_only_main(him),
+    );
+    assert_eq!(wait(&mut anna).len(), 1);
+    assert!(is_shown(&anna, him));
 }
 
 /// What Ben's Moss takes back never comes to a copy of the song.

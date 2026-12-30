@@ -10,8 +10,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use moss_audio_engine::host_time_from_nanos;
 use moss_midi_input::Message;
 use moss_project_model::{
-    Automated, Bpm, ChangeKind, OverlappingMidi, PersonId, Project, TICKS_PER_QUARTER as BEAT,
-    Ticks, TrackKind,
+    AllSongs, Automated, Bpm, ChangeId, ChangeKind, ClipId, OverlappingMidi, PersonId, Project,
+    TICKS_PER_QUARTER as BEAT, Ticks, TrackKind,
 };
 
 use super::capture_tests::send;
@@ -1517,6 +1517,134 @@ fn save_as_asks_the_disk_for_what_a_full_one_has_refused() {
     wait_for_message([&mut carla], "she has it", |[carla]| {
         music(carla.project()) == song
     });
+}
+
+/// Both join regions in “Slow”, one of them in both joins, and go back to Main. The server has
+/// Carla’s join first, so Moss here has to take the other one back. The disk has both.
+fn cross_in_slow(player: &mut Player, carla: &mut Rig) -> ChangeId {
+    let disk = player.rig.recording.copies.disk.take();
+    let has_all = |rig: &Rig| rig.editor().unsent().next().is_none();
+    let editor = &mut player.rig.core.editor;
+    let track = editor.add_track(TrackKind::Instrument, "Line", None);
+    let track = track.unwrap();
+    let clips = [20, 21, 22].map(|bar| {
+        let clip = editor.add_midi_clip(track, bar * BAR, BAR, "Line");
+        clip.unwrap()
+    });
+    let slow = editor.new_alternative("Slow").unwrap();
+    editor.open_alternative(ChangeId::MAIN).unwrap();
+    let both = [&mut player.rig, &mut *carla];
+    wait_for_message(both, "she has it", |[rig, carla]| {
+        has_all(rig) && carla.editor().seen() == rig.editor().seen()
+    });
+    // Nothing is settled before the recording ends.
+    player.rig.core.transport.recording = true;
+    let join = |rig: &mut Rig, clips: &[ClipId]| {
+        let editor = &mut rig.core.editor;
+        editor.open_alternative(slow).unwrap();
+        editor.join_clips(clips).unwrap();
+        editor.open_alternative(ChangeId::MAIN).unwrap();
+    };
+    join(carla, &clips[..2]);
+    join(&mut player.rig, &clips[1..]);
+    wait_for_message([carla], "the server has hers", |[carla]| has_all(carla));
+    let both = [&mut player.rig, &mut *carla];
+    wait_for_message(both, "both know both", |[rig, carla]| {
+        has_all(rig) && carla.editor().seen() == rig.editor().seen()
+    });
+    player.rig.core.transport.recording = false;
+    for song in [player.rig.song(), carla.song()] {
+        assert!(!is_settled_in(&song, slow));
+    }
+    player.rig.advance(Duration::from_millis(300));
+    player.rig.recording.copies.disk = disk;
+    slow
+}
+
+/// Whether only Carla’s join is there.
+fn is_settled_in(song: &Path, slow: ChangeId) -> bool {
+    let songs = AllSongs::read(song).unwrap();
+    let project = songs.song(slow).unwrap();
+    let clips = project.clips().filter(|clip| clip.start >= 20 * BAR);
+    let mut spans: Vec<_> = clips
+        .map(|clip| (clip.start / BAR, clip.end() / BAR))
+        .collect();
+    spans.sort_unstable();
+    match spans[..] {
+        [(20, 22), (22, 23)] => true,
+        [(20, 22), (21, 23)] => false,
+        _ => panic!("{spans:?}"),
+    }
+}
+
+/// Moss here takes it back. What a thread does some seconds later comes in the same way.
+fn settle_elsewhere(player: &mut Player) {
+    let session = &mut *player.rig;
+    // The open one comes first, as in every tick.
+    assert_eq!(session.core.editor.settle_crossings().unwrap(), []);
+    let told = session.sharing.settle_all_elsewhere(&mut session.core);
+    assert!(matches!(&told[..], [(_, Ok(told))] if told.len() == 1));
+}
+
+/// After a power cut, Moss settles a closed alternative once more, too.
+#[test]
+fn what_is_settled_in_a_closed_alternative_waits_for_the_disk() {
+    let mut player = Player::new(What::Notes, How::Straight);
+    let (_server, mut carla) = share(&mut player);
+    let slow = cross_in_slow(&mut player, &mut carla);
+    settle_elsewhere(&mut player);
+    let length = log_length(&player.rig);
+    assert!(is_settled_in(&player.rig.song(), slow));
+    let song = music(carla.project());
+    stays(&mut player, &mut carla, &song);
+    assert!(!is_settled_in(&carla.song(), slow));
+    assert_eq!(player.rig.sharing().unsent, 1);
+    assert!(confirmed(&player.rig) < length);
+    player.answer(true);
+    let both = [&mut player.rig, &mut carla];
+    wait_for_message(both, "she has it", |[_, carla]| {
+        is_settled_in(&carla.song(), slow)
+    });
+    assert!(confirmed(&player.rig) >= length);
+}
+
+/// In the copy, nobody would settle it any more, and she gets only what the disk has.
+#[test]
+fn whoever_leaves_settles_closed_alternatives_before_the_disk_is_asked() {
+    for way in ["Save As", "Close", "Stop Sharing"] {
+        let mut player = Player::new(What::Notes, How::Straight);
+        let (_server, mut carla) = share(&mut player);
+        let slow = cross_in_slow(&mut player, &mut carla);
+        player.disk.let_go();
+        let original = player.rig.song();
+        match way {
+            "Save As" => {
+                let copy = player.rig.folder().join("Copy.moss");
+                player.rig.save_as_confirmed(&copy, true).unwrap();
+                assert!(is_settled_in(&copy, slow));
+            }
+            "Close" => {
+                settle_elsewhere(&mut player);
+                player.rig.close();
+            }
+            _ => {
+                settle_elsewhere(&mut player);
+                player.rig.stop_sharing().unwrap();
+            }
+        }
+        let confirmed = *player.disk.lengths().last().expect(way);
+        wait_for_message([&mut carla], way, |[carla]| {
+            is_settled_in(&carla.song(), slow)
+        });
+        let folder = TempFolder::new("cut");
+        let after_a_cut = folder.path().join("Song.moss");
+        copy_folder(&original, &after_a_cut);
+        let log = File::options()
+            .write(true)
+            .open(after_a_cut.join("changes.log"));
+        log.unwrap().set_len(confirmed).unwrap();
+        assert!(is_settled_in(&after_a_cut, slow), "{way}");
+    }
 }
 
 /// The level in a hand is a change of its own, and what Moss has settled waits for the next one.

@@ -321,6 +321,7 @@ impl Session {
         self.core.changed = self.tick();
         self.recording.forget_undone();
         self.check_last_recording()?;
+        self.core.editor.check_alternative()?;
         // Recording is for oneself: what others do with the transport must not
         // touch it.
         self.sharing.leave_for_recording(&mut self.core);

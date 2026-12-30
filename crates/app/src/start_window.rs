@@ -1450,6 +1450,7 @@ fn online_person(person: &moss_sharing::Person) -> PersonData {
         name: person.name.clone(),
         colour,
         you: false,
+        place: None,
         online: true,
         together: false,
         has_to_take_back: false,
@@ -1775,6 +1776,7 @@ pub(crate) mod preview {
             name: name.into(),
             colour: theme::track(i).wave,
             you: i == 0,
+            place: None,
             online: i != 2,
             together: false,
             has_to_take_back: false,
@@ -1804,6 +1806,7 @@ pub(crate) mod preview {
                         }
                         view.set_data(
                             PeopleData {
+                                is_stuck: false,
                                 people,
                                 together: Some(Together::pretend(Me::Here, &["Jamie"], 1)),
                                 call: Some(CallData {
@@ -1856,7 +1859,6 @@ pub(crate) mod preview {
                                 conflict: i == 2,
                                 can_undo: i % 4 != 0 && i % 3 == 0,
                                 by_agent: false,
-                                is_elsewhere: false,
                             })
                             .collect();
                         view.set_data(lines, cx);
@@ -1968,10 +1970,9 @@ pub(crate) mod preview {
                             by_invitation: false,
                             listing_error: None,
                             target,
-                            cannot_share: None,
                             from_here: is_host || name == "share-moving-new",
                             moving: name == "share-on-its-way",
-                            missing: if name == "share-ask-files" { 2 } else { 0 },
+                            missing: Some(if name == "share-ask-files" { 2 } else { 0 }),
                             not_moved: (name == "share-not-moved").then(|| {
                                 moss_ui_kit::words::say(&not_moved(
                                     "Could not reach studio.moss.test:8443. Check the server.",

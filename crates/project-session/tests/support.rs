@@ -107,8 +107,6 @@ pub struct Rig {
     /// The sharing server of the test that this person uses, see `support/server.rs`. It
     /// runs as long as somebody uses it.
     pub server: Option<Rc<dyn std::any::Any>>,
-    /// See [`Setup::only_main`].
-    pub only_main: bool,
     // Last, so that it goes when nothing uses it any more.
     folder: TempFolder,
 }
@@ -157,7 +155,6 @@ impl Rig {
             behind: 0.0,
             stood_still: Duration::ZERO,
             server: None,
-            only_main: false,
             folder,
         }
     }
@@ -172,7 +169,6 @@ impl Rig {
             keyboards: self.keyboards.clone(),
             preferences: Preferences::default(),
             output: Output::Offline,
-            only_main: self.only_main,
         }
     }
 
@@ -394,7 +390,7 @@ pub fn until<const N: usize>(
 }
 
 /// What arrives with these numbers when Ben makes the alternatives “Slow” and “Gone” of this
-/// song and deletes the second one. No Moss can share that yet, so his model does it alone.
+/// song and deletes the second one. His model does it alone, without a session.
 /// `folder` is for his copy.
 pub fn alternatives_of_ben(editor: &Editor, folder: &Path) -> Vec<(u64, Change)> {
     let person = Person {

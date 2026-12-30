@@ -15,7 +15,8 @@ use moss_ui_kit::words;
 use crate::presenters::together::{Capsule, Shows, Together};
 use crate::project_window::history_panel::{HistoryEvent, HistoryLine, HistoryPanel};
 use crate::project_window::people_panel::{
-    CallData, PeopleData, PeopleEvent, PeoplePanel, PersonData, Transfer, TransferKind, VoiceData,
+    CallData, PeopleData, PeopleEvent, PeoplePanel, PersonData, Place, Transfer, TransferKind,
+    VoiceData,
 };
 use crate::project_window::share_dialog::{self, ShareData, ShareDialog, ShareEvent, ShareState};
 use crate::project_window::workspace::person_colour;
@@ -109,12 +110,13 @@ impl People {
         let places = people.iter().map(|person| (person.id, person.alternative));
         let places: Vec<_> = places.collect();
         let (mut data, mut share) = presence(
-            session.project(),
+            session.editor(),
             session.sharing(),
             people,
             session.follow_state(),
             session.jobs(),
         );
+        data.is_stuck = panel.is_some() && session.check_leaving().is_err();
         let call = call(session);
         if let Some(call) = call {
             for person in &mut data.people {
@@ -144,9 +146,6 @@ impl People {
         }
         if let Some(dialog) = dialog {
             share.target = target;
-            share.cannot_share = (session.check_sharing().err())
-                .filter(|_| share.invite.is_none())
-                .map(|why| words::say(&why.to_string()));
             share.from_here = session.is_shared_from_here();
             share.by_invitation = session.is_by_invitation();
             if share.is_host && matches!(share.target, ShareTarget::Server { .. }) {
@@ -262,6 +261,8 @@ impl People {
 
     pub fn people_event(&self, session: &mut Session, event: &PeopleEvent) {
         match *event {
+            // This is for the window.
+            PeopleEvent::GoThere(_) => {}
             PeopleEvent::SetTogether(on) => session.follow(on),
             PeopleEvent::HearCall(on) => session.set_hears_call(on),
             PeopleEvent::SetVolume { person, db } => {
@@ -326,9 +327,6 @@ impl People {
             Default::default()
         };
         let given = labels_of_agents(&history);
-        // The id of an alternative is that of the change with which it began.
-        let ids = |all: Vec<Alternative>| all.into_iter().map(|it| it.id).collect::<HashSet<_>>();
-        let elsewhere = &ids(editor.alternatives()) - &ids(session.alternatives());
         let mut lines: Vec<HistoryLine> = Vec::with_capacity(history.len());
         let mut groups: HashMap<_, usize> = HashMap::new();
         // Reverse server order, including changes made in the same millisecond.
@@ -374,6 +372,7 @@ impl People {
                     name: author_name(editor, &entry.author),
                     colour,
                     you,
+                    place: None,
                     status: String::new(),
                     online: false,
                     together: false,
@@ -396,7 +395,6 @@ impl People {
                 saved,
                 can_undo: undoable,
                 by_agent: given.is_some(),
-                is_elsewhere: elsewhere.contains(&entry.id),
             });
         }
         lines
@@ -464,7 +462,23 @@ pub fn short(name: &str) -> String {
     }
 }
 
-pub fn person(project: &Project, state: PersonState) -> PersonData {
+/// None while they are offline.
+fn place(state: &PersonState, all: &[Alternative], open: ChangeId) -> Option<Place> {
+    let id = state.alternative.filter(|_| state.is_online)?;
+    let is_here = id == open;
+    if state.knows_only_main {
+        return Some(Place::OnlyMain { is_here });
+    }
+    Some(match all.iter().find(|it| it.id == id).cloned() {
+        Some(it) if is_here => Place::Here(it),
+        Some(it) => Place::There(it),
+        None => Place::Arriving,
+    })
+}
+
+pub fn person(project: &Project, state: PersonState, place: Option<Place>) -> PersonData {
+    // Another alternative has tracks with the same ids, and maybe with other names.
+    let is_here = place.as_ref().is_none_or(Place::is_here);
     let name = |id| {
         project
             .track(id)
@@ -472,6 +486,7 @@ pub fn person(project: &Project, state: PersonState) -> PersonData {
             .unwrap_or(t!("a track"))
     };
     let mut status = match (state.recording, state.is_playing, state.is_following) {
+        (Some(_), ..) if !is_here => t!("Recording" as status).to_owned(),
         (Some(track), ..) => match state.also_recording {
             Some(other) => t!(
                 "Recording on {track} and {other}",
@@ -485,7 +500,7 @@ pub fn person(project: &Project, state: PersonState) -> PersonData {
         (_, false, true) => t!("Play Together is on").to_owned(),
         (_, false, false) => String::new(),
     };
-    if let Some(track) = state.selected_track
+    if let Some(track) = state.selected_track.filter(|_| is_here)
         && state.recording != Some(track)
     {
         if !status.is_empty() {
@@ -498,6 +513,7 @@ pub fn person(project: &Project, state: PersonState) -> PersonData {
         name: state.name,
         colour: person_colour(project, state.id, state.colour),
         you: state.is_me,
+        place,
         status,
         online: state.is_online,
         together: state.is_following,
@@ -549,12 +565,13 @@ fn voice(call: &CallState, talking: &BTreeSet<PersonId>, person: &PersonData) ->
 }
 
 fn presence(
-    project: &Project,
+    editor: &Editor,
     sharing: &SharingState,
     people: Vec<PersonState>,
     follow: FollowState,
     jobs: Vec<Job>,
 ) -> (PeopleData, ShareData) {
+    let project = editor.project();
     let state = match &sharing.status {
         SharingStatus::NotShared => ShareState::NotShared,
         SharingStatus::Connecting => ShareState::Connecting,
@@ -576,10 +593,15 @@ fn presence(
                 .map(|p| p.name.clone())
                 .or_else(|| project.person(id).map(|p| p.name.clone()))
         });
-    let people = people
-        .into_iter()
-        .map(|p| person(project, p))
-        .collect::<Vec<_>>();
+    // While everybody is in Main, there is nothing to say about it.
+    let is_outside = |p: &PersonState| p.is_online && p.alternative != Some(ChangeId::MAIN);
+    let alternatives = (people.iter().any(is_outside)).then(|| editor.alternatives());
+    let people = people.into_iter().map(|p| {
+        let all = alternatives.as_deref();
+        let place = all.and_then(|all| place(&p, all, editor.alternative()));
+        person(project, p, place)
+    });
+    let people: Vec<_> = people.collect();
     let share = ShareData {
         state,
         route: sharing.route,
@@ -626,6 +648,7 @@ fn presence(
             started_by,
             connection: share.connection(),
             call: None,
+            is_stuck: false,
             transfers,
         },
         share,
@@ -1181,7 +1204,7 @@ mod tests {
             playhead: Some(20.),
         };
         let (data, share) = presence(
-            rig.project(),
+            rig.editor(),
             &state,
             vec![person.clone()],
             FollowState {
@@ -1198,11 +1221,143 @@ mod tests {
             also_recording: Some(vocals),
             ..person
         };
-        let both = super::person(rig.project(), both);
+        let both = super::person(rig.project(), both, None);
         assert_eq!(both.status, "Recording on Keys and Vocals");
         assert_eq!(data.people[0].colour, Hsla::from(rgb(0x123456)));
         assert_eq!(data.connection, share.connection());
         assert!(data.connection.contains("2 changes waiting"));
+    }
+
+    /// One line for each place where somebody can be.
+    #[test]
+    fn the_list_says_where_somebody_is_and_who_can_go_there() {
+        let id = |n: u128| ChangeId::from_bytes(n.to_be_bytes());
+        let long = "Ä".repeat(64);
+        let alternative = |id, name: &str| Alternative {
+            id,
+            name: name.into(),
+            is_gone: false,
+            needs_update: false,
+        };
+        let main = ChangeId::MAIN;
+        let all = [
+            alternative(main, "Main"),
+            alternative(id(1), "Slow"),
+            Alternative {
+                is_gone: true,
+                ..alternative(id(2), "Gone")
+            },
+            Alternative {
+                needs_update: true,
+                ..alternative(id(3), "New")
+            },
+            alternative(id(4), &long),
+        ];
+        let rig = Rig::new("Sam");
+        let me = rig.people().remove(0);
+        let deleted = Some("It has been deleted.");
+        let newer = Some("Update Moss to open “New”.");
+        let old = "Only in Main, with an older version of Moss";
+        let in_long = format!("In “{long}”");
+        // Where they are, whether they know only Main, what is open here, what the list says of
+        // it, why there is no way there, and the way.
+        let cases = [
+            (main, false, main, "In Main", None, None),
+            (main, false, id(1), "In Main", None, Some(main)),
+            (id(1), false, id(1), "In “Slow”", None, None),
+            (id(1), false, main, "In “Slow”", None, Some(id(1))),
+            (id(2), false, main, "In “Gone”", deleted, None),
+            (id(2), false, id(2), "In “Gone”", None, None),
+            (id(3), false, main, "In “New”", newer, None),
+            (id(4), false, main, &in_long, None, Some(id(4))),
+            (
+                id(5),
+                false,
+                main,
+                "In an alternative that is still arriving",
+                None,
+                None,
+            ),
+            (main, true, main, old, None, None),
+            (main, true, id(1), old, None, Some(main)),
+        ];
+        for (at, knows_only_main, open, words, why_not, way) in cases {
+            let state = PersonState {
+                is_online: true,
+                alternative: Some(at),
+                knows_only_main,
+                ..me.clone()
+            };
+            let place = place(&state, &all, open).unwrap();
+            assert_eq!((place.words().as_str(), place.way()), (words, way));
+            assert_eq!(place.why_not().as_deref(), why_not, "{words}");
+            assert_eq!(place.is_here(), at == open, "{words}");
+        }
+        let offline = PersonState {
+            is_online: false,
+            alternative: None,
+            ..me
+        };
+        assert_eq!(place(&offline, &all, main), None);
+    }
+
+    /// The tracks have the same ids in all alternatives, but not the same names.
+    #[test]
+    fn tracks_are_named_only_for_those_who_are_here() {
+        let mut rig = Rig::new("Sam");
+        let keys = |e: &mut Editor| e.add_track(TrackKind::Instrument, "Keys", None);
+        let keys = rig.edit(keys).unwrap();
+        let slow = rig.new_alternative("Slow").unwrap();
+        let mut me = rig.people().remove(0);
+        me.is_online = true;
+        let ben = PersonState {
+            id: PersonId::from_raw(2),
+            is_me: false,
+            selected_track: Some(keys),
+            ..me.clone()
+        };
+        let recording = |track| PersonState {
+            recording: Some(track),
+            ..ben.clone()
+        };
+        let at = |place, person: PersonState| PersonState {
+            alternative: Some(place),
+            ..person
+        };
+        let status = |rig: &Rig, people: Vec<PersonState>| {
+            let (sharing, follow) = Default::default();
+            let (data, _) = presence(rig.editor(), &sharing, people, follow, vec![]);
+            let ben = data.people.into_iter().last().unwrap();
+            (ben.place.map(|place| place.words()), ben.status)
+        };
+        let (here, there) = (Some("In “Slow”".into()), Some("In Main".into()));
+        assert_eq!(
+            status(&rig, vec![me.clone(), at(slow, ben.clone())]),
+            (here.clone(), "Keys selected".into())
+        );
+        assert_eq!(
+            status(&rig, vec![me.clone(), at(slow, recording(keys))]),
+            (here, "Recording on Keys".into())
+        );
+        let main = ChangeId::MAIN;
+        assert_eq!(
+            status(&rig, vec![me.clone(), at(main, ben.clone())]),
+            (there.clone(), String::new())
+        );
+        assert_eq!(
+            status(&rig, vec![me.clone(), at(main, recording(keys))]),
+            (there, "Recording".into())
+        );
+        // I am in Main as well, or not connected, so nobody is anywhere else.
+        rig.open_alternative(main).unwrap();
+        for (is_online, place) in [(true, main), (false, slow)] {
+            let me = PersonState {
+                is_online,
+                ..at(place, me.clone())
+            };
+            let expected = (None, "Keys selected".into());
+            assert_eq!(status(&rig, vec![me, at(main, ben.clone())]), expected);
+        }
     }
 
     /// It is them that everybody waits for.
@@ -1217,7 +1372,7 @@ mod tests {
                 has_to_take_back,
                 ..me.clone()
             };
-            let person = super::person(rig.project(), state);
+            let person = super::person(rig.project(), state, None);
             assert!(!person.online);
             assert_eq!(person.has_to_take_back, has_to_take_back);
         }
@@ -1240,7 +1395,7 @@ mod tests {
                 is_following,
                 ..me.clone()
             };
-            assert_eq!(super::person(rig.project(), state).status, status);
+            assert_eq!(super::person(rig.project(), state, None).status, status);
         }
     }
 }

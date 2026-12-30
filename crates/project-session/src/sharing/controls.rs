@@ -270,19 +270,15 @@ impl Session {
     }
 
     /// What [`Session::move_to_server`] would have to wait for now. What only the history
-    /// needs is among it when it has not come in time once.
-    pub fn files_missing_to_move(&self) -> usize {
+    /// needs is among it when it has not come in time once. `None` until somebody has looked into
+    /// the other alternatives. What is new there counts two seconds later.
+    pub fn files_missing_to_move(&self) -> Option<usize> {
         self.sharing.count_missing_to_move(&self.core)
     }
 
     /// Whether the last choice was to keep the project out of the list of its server.
     pub fn is_by_invitation(&self) -> bool {
         self.sharing.is_by_invitation()
-    }
-
-    /// Why this song cannot be shared, wherever it would go.
-    pub fn check_sharing(&self) -> Result<(), SessionError> {
-        super::check_alternatives(&self.core.editor)
     }
 
     pub fn share_target(&self) -> ShareTarget {

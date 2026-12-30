@@ -21,48 +21,19 @@ use super::{DISK_FULL, Session};
 use crate::SessionError;
 use crate::sounds::freeze;
 
-/// Why a shared song has no alternatives, and what to do about it.
-const IS_SHARED: &str = "A shared song cannot have alternatives yet. A later version of Moss \
-     will do this. To try something now, choose Save As and work in the copy.";
-
-/// The same for a song that has them.
-pub(crate) const CANNOT_BE_SHARED: &str = "This song has alternatives, and Moss cannot share \
-     those yet. A later version will. To share what is open now, choose Save as Template, and \
-     begin a new song with it.";
-
-/// The same while one of somebody else is open. Until Moss can share alternatives, everybody in
-/// a shared song is in Main.
-pub(crate) const ONLY_MAIN: &str =
-    "For now, Moss can share only Main. Open Main, and then share the song.";
-
 impl Session {
-    /// Those to which somebody can go here, the deleted ones among them. In a shared song that is
-    /// only Main, also if somebody else has made some. Another version of Moss can have left it
-    /// with one of them open. Then that one is there, too.
+    /// Those to which somebody can go here, the deleted ones among them. In a shared song, everybody
+    /// has the same ones.
     pub fn alternatives(&self) -> Vec<Alternative> {
-        let mut all = self.core.editor.alternatives();
-        if all.len() > 1 && (self.core.only_main || self.keeps_to_main()) {
-            let open = self.core.editor.alternative();
-            all.retain(|it| it.id == ChangeId::MAIN || it.id == open);
-        }
-        all
-    }
-
-    /// Also after Stop Sharing, as long as nobody has made one here: work in one of somebody else
-    /// could not be sent, and then this song could never be shared again.
-    fn keeps_to_main(&self) -> bool {
-        !self.can_have_alternatives()
-            || self.sharing.was_shared() && !self.core.editor.has_own_alternatives()
+        self.core.editor.alternatives()
     }
 
     /// Makes an alternative that begins with the song as it is now, and opens it.
     pub fn new_alternative(&mut self, name: &str) -> Result<ChangeId, SessionError> {
-        if !self.can_have_alternatives() {
-            return Err(SessionError::say(IS_SHARED));
-        }
         self.check_leaving()?;
+        self.sharing.check_arrived(&self.core)?;
         let name = self.core.editor.check_new_alternative(name)?;
-        self.check_name(&name, None)?;
+        Self::check_name(&self.core.editor.alternatives(), &name)?;
         self.fetch_settings()?;
         self.leave_song()?;
         let frozen = self.core.freeze_folder();
@@ -88,9 +59,6 @@ impl Session {
     pub fn open_alternative(&mut self, id: ChangeId) -> Result<(), SessionError> {
         if id == self.core.editor.alternative() {
             return Ok(());
-        }
-        if id != ChangeId::MAIN && self.keeps_to_main() {
-            return Err(SessionError::say(IS_SHARED));
         }
         self.check_leaving()?;
         let there = self.core.editor.read_alternative(id)?;
@@ -119,14 +87,18 @@ impl Session {
     }
 
     pub fn rename_alternative(&mut self, id: ChangeId, name: &str) -> Result<(), SessionError> {
-        self.check_name(name.trim(), Some(id))?;
+        let name = name.trim();
+        let all = self.core.editor.alternatives();
+        if all.iter().any(|it| it.id == id && it.name == name) {
+            return Ok(());
+        }
+        Self::check_name(&all, name)?;
         self.edit_alternatives(|editor| editor.rename_alternative(id, name))
     }
 
-    /// The menu and the answers to agents tell them apart by their names.
-    fn check_name(&self, name: &str, of: Option<ChangeId>) -> Result<(), SessionError> {
-        let all = self.core.editor.alternatives();
-        match all.iter().any(|it| it.name == name && Some(it.id) != of) {
+    /// Two people can still choose the same name before they see each other's edits.
+    fn check_name(all: &[Alternative], name: &str) -> Result<(), SessionError> {
+        match all.iter().any(|it| it.name == name) {
             true => Err(SessionError::say(
                 "There is an alternative with this name already, or a deleted one. Choose another \
                  name.",
@@ -140,25 +112,13 @@ impl Session {
         &mut self,
         edit: impl FnOnce(&mut Editor) -> Result<(), EditError>,
     ) -> Result<(), SessionError> {
-        if self.keeps_to_main() {
-            return Err(SessionError::say(IS_SHARED));
-        }
         edit(&mut self.core.editor)?;
         self.core.changed.project.other = true;
         Ok(())
     }
 
-    /// Whether somebody can make one, apart from what is under way now.
-    pub fn can_have_alternatives(&self) -> bool {
-        !self.sharing.is_shared_or_will_be(&self.core)
-    }
-
     /// Why nobody can go to another alternative now, or make one. A plug-in can still refuse.
-    /// From another one than Main, the way back is always there.
     pub fn check_leaving(&self) -> Result<(), SessionError> {
-        if !self.can_have_alternatives() && self.core.editor.alternative() == ChangeId::MAIN {
-            return Err(SessionError::say(IS_SHARED));
-        }
         self.check_recordings()?;
         if self.recording.is_refused() && !self.can_redo_recording() {
             return Err(SessionError::say(DISK_FULL));
@@ -193,6 +153,8 @@ impl Session {
         self.recording.audition(&mut self.core, None);
         self.sounds.end_parameter_rides(&mut self.core);
         self.automation.close(&mut self.core)?;
+        // A start for which the room still waits is a place in this song.
+        self.sharing.follow(&mut self.core, false);
         self.hold_region_gains(Default::default());
         self.sounds.leave_frozen(&mut self.core);
         Ok(())
@@ -284,6 +246,7 @@ mod tests {
         assert_eq!(author.task, 1);
         let crossing = EditConflict {
             changes: Vec::new(),
+            theirs: ChangeId::MAIN,
             author: moss_project_model::Author {
                 person: rig.editor().me(),
                 agent: Some(author),
@@ -298,6 +261,50 @@ mod tests {
         assert_eq!(rig.agent_edit("Codex", "Look").agent.task, 4);
         assert_eq!(rig.take_crossings(9, |_| true), (Vec::new(), 0));
         assert!(!rig.loops_failed);
+    }
+
+    /// The numbers of its steps say nothing in the alternative that it is working in now.
+    #[test]
+    fn of_a_closed_alternative_only_the_person_hears_what_has_become_of_edits_of_an_agent() {
+        let mut rig = Rig::new("Anna");
+        let slow = rig.new_alternative("Slow").unwrap();
+        rig.open_alternative(ChangeId::MAIN).unwrap();
+        let agent = rig.agent_edit("Codex", "Look").agent;
+        let person = rig.editor().me();
+        let edits = ["1", "2", "3", "4", "5", "6"].map(|name| rig.new_alternative(name).unwrap());
+        rig.open_alternative(ChangeId::MAIN).unwrap();
+        let crossing = |number: usize, agent| EditConflict {
+            changes: vec![edits[number]],
+            theirs: slow,
+            author: moss_project_model::Author { person, agent },
+            outcome: Outcome::TakenBack,
+            text: format!("Edit {number}."),
+        };
+        let mut crossings = vec![crossing(0, None)];
+        crossings.extend((1..=5).map(|number| crossing(number, Some(agent.clone()))));
+
+        rig.tell(Some(slow), crossings.clone());
+        rig.tick();
+        let all = [
+            "In the alternative “Slow”: Edit 0.",
+            "For Codex: In the alternative “Slow”: Edit 1.",
+            "For Codex: In the alternative “Slow”: Edit 2.",
+            "For Codex: In the alternative “Slow”: Edit 3.",
+            "For Codex: In the alternative “Slow”: This has happened to 5 of its edits in all.",
+        ];
+        assert_eq!(rig.notices(), all);
+        assert_eq!(rig.take_crossings(9, |_| true), (Vec::new(), 0));
+
+        // It was in the song before that was split, so another one has the same. Only the agent
+        // has not heard of it yet, and does when it works there.
+        for crossing in &mut crossings {
+            crossing.text.push_str(" It has another name here.");
+        }
+        rig.tell(Some(ChangeId::MAIN), crossings.clone());
+        rig.tell(None, crossings);
+        rig.tick();
+        assert_eq!(rig.notices(), all);
+        assert_eq!(rig.take_crossings(9, |_| true).0.len(), 5);
     }
 
     #[test]

@@ -393,6 +393,9 @@ fn what_they_mean(together: &Together) -> Div {
         .flex()
         .rounded_full()
         .bg(theme::panel())
+        .when(together.only_in_main().is_some(), |halves| {
+            halves.opacity(together::GRAY)
+        })
         .children([half(false), half(true)]);
     let meaning = |playheads: Div, text: &'static str| {
         let words = div().w_full().debug_selector(|| text.to_owned());

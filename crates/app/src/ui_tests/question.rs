@@ -135,7 +135,7 @@ mod with_the_strip {
     use super::*;
 
     fn rig(cx: &mut TestAppContext) -> Rig<'_> {
-        let menus = crate::commands::app_menus(&[], &[], Some(&[]), None, Default::default());
+        let menus = crate::commands::app_menus(&[], &[], &[], None, Default::default());
         cx.update(|cx| cx.set_menus(menus));
         Rig::new(cx)
     }

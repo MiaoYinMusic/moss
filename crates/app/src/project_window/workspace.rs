@@ -981,6 +981,7 @@ impl Workspace {
             Offer::MonitorAnyway => session.monitoring_blocked(),
             Offer::Unfreeze(tracks) => tracks.iter().any(|id| session.editor().is_frozen(*id)),
             Offer::FreezeAgain => !session.changed_since_freeze().is_empty(),
+            Offer::RestoreAlternative(id) => session.editor().alternative_deleted_by(*id).is_some(),
         }
     }
 
@@ -990,6 +991,7 @@ impl Workspace {
             Offer::MonitorAnyway => t!("Monitor Anyway").into(),
             Offer::Unfreeze(_) => t!("Unfreeze").into(),
             Offer::FreezeAgain => freeze_again(self.session().changed_since_freeze().len()),
+            Offer::RestoreAlternative(_) => t!("Restore").into(),
         }
     }
 
@@ -1001,6 +1003,9 @@ impl Workspace {
                 self.change(cx, |session| session.unfreeze_tracks(tracks));
             }
             Offer::FreezeAgain => self.freeze_changed(cx),
+            Offer::RestoreAlternative(id) => {
+                self.change(cx, |session| session.restore_alternative(*id));
+            }
         }
     }
 

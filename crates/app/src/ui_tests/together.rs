@@ -2,8 +2,10 @@
 //! `presenters/together.rs` has the words.
 
 use gpui::{Hsla, Rgba};
+use moss_project_model::ChangeId;
 
 use super::*;
+use crate::presenters::together::GRAY;
 use crate::project_window::together_popup::TogetherPopup;
 use crate::widgets::theme;
 
@@ -121,10 +123,14 @@ fn who_plays_together_moves_nothing(cx: &mut TestAppContext) {
                 };
                 let before = places(&mut rig);
                 for me in me {
-                    for together in 0..=online {
+                    for (together, is_in_main) in (0..=online).flat_map(|n| [(n, true), (n, false)])
+                    {
                         rig.shell.update(rig.cx, |shell, cx| {
-                            let names = &names[..online];
-                            (shell.people).pretend(Together::pretend(me, names, together));
+                            let all = Together::pretend(me, &names[..online], together);
+                            shell.people.pretend(match is_in_main {
+                                true => all,
+                                false => all.pretend_in("Slow, for the Radio"),
+                            });
                             cx.notify();
                         });
                         rig.frames();
@@ -185,7 +191,7 @@ pub(super) fn with_anna(cx: &mut TestAppContext) -> (support::Rig, Rig<'_>) {
     (anna, rig)
 }
 
-fn until(
+pub(super) fn until(
     anna: &mut support::Rig,
     ben: &mut Rig,
     what: &str,
@@ -735,6 +741,66 @@ fn the_words_stay_where_they_are_while_the_light_passes(cx: &mut TestAppContext)
             later(&mut rig, 16);
         }
     }
+}
+
+/// Everything of it works only in Main. In another alternative, it is as gray as a tab that nobody
+/// can open, and says why.
+#[gpui::test]
+fn outside_main_both_halves_are_gray_and_do_nothing(cx: &mut TestAppContext) {
+    let mut rig = alternatives::song(&["Slow"], cx);
+    let _ben = rig.join_ben();
+    rig.click_and_draw("side-people");
+    rig.tick();
+    rig.frames();
+    // The uppermost one, because a half lies below its light.
+    let color = |rig: &mut Rig, id| {
+        let shape = rig.cx.debug_bounds(id).unwrap();
+        let is_near = |one: Pixels, other: Pixels| (one - other).abs() <= px(1.0);
+        let color = rig.cx.update(|window, _| {
+            let mut quads = window.painted_quads().into_iter().filter_map(|quad| {
+                let bounds = quad.bounds.map(|v| px(v.0 / window.scale_factor()));
+                let is_it = is_near(bounds.left(), shape.left())
+                    && is_near(bounds.right(), shape.right())
+                    && is_near(bounds.top(), shape.top())
+                    && is_near(bounds.bottom(), shape.bottom());
+                quad.background.as_solid().filter(|_| is_it)
+            });
+            quads.next_back()
+        });
+        color.expect("it is drawn")
+    };
+    let colors = |rig: &mut Rig| LIGHTS.map(|[light, ..]| color(rig, light));
+    let places = |rig: &mut Rig| LIGHTS.map(|ids| ids.map(|id| rig.cx.debug_bounds(id).unwrap()));
+    let lit = theme::lit();
+    assert_eq!(colors(&mut rig), [lit.opacity(GRAY); 2]);
+    let before = places(&mut rig);
+    for half in LIGHTS.iter().flat_map(|[_, halves @ ..]| halves) {
+        let still = color(&mut rig, half);
+        choose(&mut rig, half);
+        rig.frames();
+        assert!(!rig.is_in(), "{half}");
+        assert_eq!(color(&mut rig, half), still, "{half} below the pointer");
+        assert_eq!(colors(&mut rig), [lit.opacity(GRAY); 2], "{half}");
+    }
+    open_help(&mut rig);
+    assert!(rig.is_shown("Play Together works only in Main. You are in “Slow”."));
+    rig.press("escape", false);
+
+    // Main has all of it, at the same places.
+    rig.open_alternative(ChangeId::MAIN);
+    rig.tick();
+    rig.frames();
+    assert_eq!(colors(&mut rig), [lit; 2]);
+    assert_eq!(places(&mut rig), before);
+    choose(&mut rig, "play-together");
+    assert!(rig.is_in());
+    // Going away ends it, and it is gray at once.
+    let slow = rig.alternatives()[1].id;
+    rig.open_alternative(slow);
+    rig.tick();
+    later(&mut rig, 1000);
+    assert!(!rig.is_in());
+    assert_eq!(colors(&mut rig), [lit.opacity(GRAY); 2]);
 }
 
 /// The colour of the half Together, or of the light over it. The two lines between three faces, each

@@ -31,8 +31,8 @@ const DISTANCE: f32 = 6.0;
 pub enum Card {
     /// It comes if the pointer stays there.
     Waiting { _rest: Task<()> },
-    /// With the time of the last change.
-    Shown(SharedString),
+    /// With the last change when it came.
+    Shown(ChangeId),
     /// A button was pressed. The next one comes when the pointer has left the tab.
     Gone,
 }
@@ -149,7 +149,7 @@ impl ProjectWindow {
 
     fn show_card(&mut self, id: ChangeId, cx: &mut Context<Self>) {
         let last = (self.document.read(cx).session().editor()).last_change(id);
-        self.title_row.card = Some((id, Card::Shown(date(last))));
+        self.title_row.card = Some((id, Card::Shown(last)));
         self.alternatives.update(cx, |it, _| it.want());
         cx.notify();
     }
@@ -159,7 +159,7 @@ impl ProjectWindow {
         it: &Alternative,
         cx: &Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
-        let (_, Card::Shown(time)) = self
+        let (_, Card::Shown(last)) = self
             .title_row
             .card
             .as_ref()
@@ -175,7 +175,12 @@ impl ProjectWindow {
         let difference = known
             .zip(main)
             .and_then(|(it, main)| difference(&it.picture, &main.picture));
-        let time = small(time.clone()).flex_none().text_size(px(11.0));
+        // So the time belongs to the picture. A new one comes in a moment.
+        let when = date(known.map_or(*last, |it| it.last_change()));
+        let time = small(when.clone())
+            .debug_selector(move || format!("alternative-card-date-{when}"))
+            .flex_none()
+            .text_size(px(11.0));
         let name = div()
             .flex()
             .items_baseline()

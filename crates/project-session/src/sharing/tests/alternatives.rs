@@ -1,14 +1,13 @@
-//! A shared song gets alternatives from somebody else. This Moss stays in Main, keeps them and
-//! passes them on.
+//! A shared song gets alternatives from somebody else: their files, who is where, and what plays.
 //!
-//! No Moss can share alternatives yet. So the model of Ben's does here what his window will do
-//! one day.
+//! Where only the song counts, Ben's model does alone what his window does. Then nothing is
+//! rendered or sent that a test does not name.
 
 use std::collections::BTreeSet;
 
 use moss_media_files::{Format, Sound, Store, write_wav};
 use moss_project_model::{
-    AllSongs, Alternative, ChangeId, Clip, ClipId, ClipTarget, Device, FileHash, NewMidiTake,
+    AllSongs, Alternative, Bpm, ChangeId, Clip, ClipId, ClipTarget, Device, FileHash, NewMidiTake,
     NewNote, NewPrint, NewRecording, NewVersion, PersonId, Project, SlotId, TICKS_PER_QUARTER,
     Ticks, TrackId,
 };
@@ -16,13 +15,12 @@ use moss_sharing::{Client, ClientConfig};
 use serde::Serialize;
 
 use super::*;
-use crate::MissingFiles;
 use crate::PersonState;
-use crate::sharing::CREATION;
-use crate::sharing::file_transfers::Pace;
+use crate::sharing::shared_playback::AfterRecording;
 use crate::state::media_hash;
 use crate::support::{difference, effect, instrument, peak};
 use crate::{BounceRange, RegionSound, SAMPLE_RATE, Session, SlotStatus, Template, TemplateCopy};
+use crate::{MissingFiles, Notice, Offer};
 
 /// Ben makes “Slower” and records in it, makes another one and deletes it, and is back in Main.
 fn make_alternatives(ben: &mut Rig) -> (ChangeId, FileHash) {
@@ -60,7 +58,7 @@ fn record_without_the_file(ben: &mut Rig) -> (FileHash, Vec<u8>) {
 }
 
 /// Every alternative that is on the disk here, with its song.
-fn songs(rig: &Rig) -> Vec<(Alternative, Option<Project>)> {
+pub(super) fn songs(rig: &Rig) -> Vec<(Alternative, Option<Project>)> {
     let songs = AllSongs::read(rig.editor().folder().unwrap().path()).unwrap();
     let all = rig.editor().alternatives().into_iter();
     all.map(|it| (it.clone(), songs.song(it.id))).collect()
@@ -76,14 +74,14 @@ fn is_everywhere(rigs: &[&mut Rig]) -> bool {
     rigs.iter().all(|rig| has_all(rig))
 }
 
-fn agree<const N: usize>(rigs: [&mut Rig; N]) {
+pub(super) fn agree<const N: usize>(rigs: [&mut Rig; N]) {
     until(rigs, "everybody has everything", |rigs| {
         is_everywhere(&rigs[..])
     });
 }
 
 /// Anna shares a song with one track from her Mac, and Ben is there.
-fn together() -> (Rig, Rig, TrackId) {
+pub(super) fn together() -> (Rig, Rig, TrackId) {
     let mut a = shared();
     let voice = (a.edit(|e| e.add_track(TrackKind::Audio, "Voice", None))).unwrap();
     let mut b = Rig::without_project("Ben");
@@ -92,7 +90,7 @@ fn together() -> (Rig, Rig, TrackId) {
     (a, b, voice)
 }
 
-fn invite(rig: &Rig) -> String {
+pub(super) fn invite(rig: &Rig) -> String {
     rig.sharing().invite.clone().unwrap()
 }
 
@@ -101,7 +99,7 @@ fn shown(rig: &Rig) -> Vec<String> {
     rig.alternatives().into_iter().map(|it| it.name).collect()
 }
 
-fn names(rig: &Rig) -> Vec<String> {
+pub(super) fn names(rig: &Rig) -> Vec<String> {
     let tracks = rig.project().tracks_in_order().into_iter();
     tracks.map(|track| track.name.clone()).collect()
 }
@@ -155,7 +153,7 @@ fn a_shared_song_stays_in_main_when_somebody_else_makes_alternatives() {
     assert!(songs(&c) == songs(&b) && songs(&a) == songs(&b));
 }
 
-/// Anna passes on what she cannot open, also the recording in it.
+/// Anna passes on what she has never opened, also the recording in it.
 #[test]
 fn a_song_with_alternatives_of_others_moves_to_a_server() {
     if !moss_sharing::test_relay::available() {
@@ -174,7 +172,6 @@ fn a_song_with_alternatives_of_others_moves_to_a_server() {
     let old = invite(&a);
     a.profile.set_tls_options(relay.options());
     (a.profile.set_server(&relay.address().to_string(), "")).unwrap();
-    assert_eq!(a.check_sharing().map_err(|why| why.to_string()), Ok(()));
     a.move_to_server(true, 0).unwrap();
     a.until("the server has everything", |a| {
         !a.sharing().moving && !a.sharing().is_host && a.sharing().uploads == Some(0)
@@ -239,7 +236,10 @@ fn a_recording_of_an_alternative_that_is_not_in_the_folder_any_more_arrives_agai
         has(a, take) && a.sharing.files.knows_elsewhere(ChangeId::MAIN)
     });
     fs::remove_file(a.core.store.path(&media_hash(take)).unwrap()).unwrap();
-    assert_eq!((a.files_on_their_way(), a.files_missing_to_move()), (1, 1));
+    assert_eq!(
+        (a.files_on_their_way(), a.files_missing_to_move()),
+        (1, Some(1))
+    );
     a.sharing.files.look_again();
     until([&mut a, &mut b], "it is here again", |[a, _]| has(a, take));
 }
@@ -263,10 +263,8 @@ fn a_recording_that_only_a_deleted_alternative_plays_arrives() {
 #[test]
 fn a_busy_song_fetches_the_files_of_alternatives_as_well() {
     let (mut a, mut b, voice) = together();
-    a.sharing.files.pace = Pace {
-        quiet: crate::support::LIMIT * 2,
-        latest: Duration::from_millis(500),
-    };
+    a.sharing.files.pace.quiet = crate::support::LIMIT * 2;
+    a.sharing.files.pace.latest = Duration::from_millis(500);
     let (_, take) = make_alternatives(&mut b);
     let mut names = 0;
     until([&mut a, &mut b], "the take is here", |[a, b]| {
@@ -277,7 +275,7 @@ fn a_busy_song_fetches_the_files_of_alternatives_as_well() {
     });
 }
 
-fn note(key: u8) -> NewNote {
+pub(super) fn note(key: u8) -> NewNote {
     NewNote {
         hold: Default::default(),
         start: 0,
@@ -349,9 +347,7 @@ fn after_a_switch_without_a_connection_everything_sounds() {
         e.add_notes(source, &[note(60)])
     })
     .unwrap();
-    // Her window refuses that so far.
-    let session: &mut Session = &mut a;
-    (session.sharing.create(&mut session.core, CREATION, None)).unwrap();
+    a.share().unwrap();
     a.until("Slow is there for the others", is_rendered);
     let in_slow = bounce(&mut a);
     a.open_alternative(ChangeId::MAIN).unwrap();
@@ -381,8 +377,7 @@ fn after_a_switch_without_a_connection_everything_sounds() {
         assert!(difference(same, expected) < 1e-5 && peak(rest) < 1e-3);
     };
     expect(&mut b, &in_main);
-    b.core.editor.open_alternative(slow).unwrap();
-    b.open();
+    b.open_alternative(slow).unwrap();
     expect(&mut b, &in_slow);
 }
 
@@ -401,7 +396,9 @@ fn a_move_waits_for_a_recording_that_only_an_alternative_plays() {
     let relay = moss_sharing::test_relay::Relay::start(server.address(), false);
     a.profile.set_tls_options(relay.options());
     (a.profile.set_server(&relay.address().to_string(), "")).unwrap();
-    assert_eq!(a.files_missing_to_move(), 1);
+    until([&mut a, &mut b], "the thread has said it", |[a, _]| {
+        a.files_missing_to_move() == Some(1)
+    });
     a.move_to_server(true, 0).unwrap();
     let start = Instant::now();
     until([&mut a, &mut b], "some time", |_| {
@@ -549,7 +546,7 @@ fn a_copy_and_a_move_wait_for_the_rendered_sounds_of_alternatives() {
     render(editor, clip.unwrap(), slot, FileHash([7; 32]));
     editor.open_alternative(ChangeId::MAIN).unwrap();
     until([&mut a, &mut b], "she waits for it", |[a, _]| {
-        (a.files_on_their_way(), a.files_missing_to_move()) == (1, 1)
+        (a.files_on_their_way(), a.files_missing_to_move()) == (1, Some(1))
     });
 }
 
@@ -584,13 +581,53 @@ fn a_copy_and_a_move_wait_for_what_the_effects_of_others_make() {
             has(a, recorded) && a.sharing.files.knows_elsewhere(open)
         });
         let missing = (a.files_on_their_way(), a.files_missing_to_move());
-        assert_eq!(missing, (1, 1), "in Main: {}", open == ChangeId::MAIN);
+        assert_eq!(missing, (1, Some(1)), "in Main: {}", open == ChangeId::MAIN);
         // A template has only the open one.
         let rock = Template::named(a.profile.folder(), "Rock").unwrap();
         let copy = a.copy_for(&rock).unwrap();
         assert_eq!(copy.missing(), usize::from(open == slow));
         assert!(a.can_complete(&copy));
     }
+}
+
+/// To read all alternatives here would stop the window of a large song for seconds, each time that
+/// something new comes.
+#[test]
+fn a_move_leaves_it_to_the_thread_to_read_the_other_alternatives() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    let (mut a, mut b, _) = together();
+    a.sharing.files.pace.quiet = 2 * crate::support::LIMIT;
+    a.sharing.files.pace.latest = 2 * crate::support::LIMIT;
+    let (take, bytes) = record_without_the_file(&mut b);
+    agree([&mut a, &mut b]);
+    let server = moss_sharing::Server::start(a.folder().join("relay"), 0).unwrap();
+    let relay = moss_sharing::test_relay::Relay::start(server.address(), false);
+    a.profile.set_tls_options(relay.options());
+    (a.profile.set_server(&relay.address().to_string(), "")).unwrap();
+    a.move_to_server(true, 0).unwrap();
+    // This computer can be slow.
+    a.sharing.moving.as_mut().unwrap().until += crate::support::LIMIT;
+    for _ in 0..3 {
+        let next = a.sharing.moving.as_ref().unwrap().look_at;
+        until([&mut a, &mut b], "it looks again", |[a, _]| {
+            a.sharing.moving.as_ref().unwrap().look_at > next
+        });
+        assert!(
+            a.sharing.files.still_wanted().is_empty(),
+            "the window has read them"
+        );
+    }
+    a.sharing.files.pace.quiet = Duration::ZERO;
+    until([&mut a, &mut b], "the thread has said it", |[a, _]| {
+        a.sharing.files.still_wanted().contains(&take)
+    });
+    assert!(a.sharing().moving && a.sharing().is_host, "it has left");
+    b.core.store.put_bytes(&bytes, "wav").unwrap();
+    b.sharing.files.look_again();
+    until([&mut a, &mut b], "it moves", |[a, _]| !a.sharing().moving);
+    assert_eq!(a.sharing().not_moved, None);
 }
 
 /// Ben has rendered another verse in “Slow” in this moment. What the thread had said before does
@@ -627,7 +664,7 @@ fn a_move_right_after_a_change_waits_for_its_rendered_sound() {
     // This computer can be slow.
     a.sharing.moving.as_mut().unwrap().until += crate::support::LIMIT;
     until([&mut a, &mut b], "she knows of it", |[a, _]| {
-        a.files_missing_to_move() == 1
+        a.files_missing_to_move() == Some(1)
     });
     assert!(a.sharing().moving && a.sharing().is_host, "it has left");
     b.core.store.put_bytes(bytes, "wav").unwrap();
@@ -635,6 +672,104 @@ fn a_move_right_after_a_change_waits_for_its_rendered_sound() {
     until([&mut a, &mut b], "it moves", |[a, _]| !a.sharing().moving);
     assert_eq!(a.sharing().not_moved, None);
     assert!(!a.sharing().is_host && has(&a, file));
+}
+
+/// The window of Share asks for the number after each edit of others.
+#[test]
+fn how_many_files_are_missing_is_what_the_thread_has_said() {
+    let (mut a, mut b, _) = together();
+    let is_held = |a: &mut Rig, it: bool| {
+        a.sharing.files.pace.quiet = 2 * crate::support::LIMIT * u32::from(it);
+        a.sharing.files.pace.latest = 2 * crate::support::LIMIT;
+    };
+    is_held(&mut a, true);
+    assert_eq!(a.files_missing_to_move(), Some(0), "there is only Main");
+    let (take, _) = record_without_the_file(&mut b);
+    agree([&mut a, &mut b]);
+    assert_eq!(a.files_missing_to_move(), None);
+    is_held(&mut a, false);
+    until([&mut a, &mut b], "the thread has said it", |[a, _]| {
+        a.files_missing_to_move() == Some(1)
+    });
+
+    is_held(&mut a, true);
+    let editor = &mut b.core.editor;
+    let slow = editor.alternatives()[1].id;
+    editor.open_alternative(slow).unwrap();
+    let voice = editor.project().tracks_in_order()[0].id;
+    let second = NewRecording {
+        file: FileHash([7; 32]),
+        frames: 1_000,
+        beat_zero: 0,
+        bpm: None,
+        follow_tempo: false,
+    };
+    editor.add_recording(voice, second, 0, 0, "Take").unwrap();
+    editor.open_alternative(ChangeId::MAIN).unwrap();
+    agree([&mut a, &mut b]);
+    assert_eq!(a.files_missing_to_move(), Some(1), "the window has read it");
+    // It comes, so there is one less, without a look.
+    b.core.store.put_bytes(b"only in there", "wav").unwrap();
+    b.sharing.files.look_again();
+    until([&mut a, &mut b], "the first one is here", |[a, _]| {
+        has(a, take)
+    });
+    assert_eq!(a.files_missing_to_move(), Some(0));
+    is_held(&mut a, false);
+    until([&mut a, &mut b], "the thread has said more", |[a, _]| {
+        a.files_missing_to_move() == Some(1)
+    });
+}
+
+/// In a busy song the thread is always behind. When there is no more time, the window reads the
+/// alternatives once, also what an effect of somebody else has made there.
+#[test]
+fn a_move_that_is_late_does_not_leave_without_a_rendered_sound() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    let (mut a, mut b, voice) = together();
+    a.sharing.files.pace.quiet = 2 * crate::support::LIMIT;
+    a.sharing.files.pace.latest = 2 * crate::support::LIMIT;
+    b.plugins.uninstall(&effect());
+    let recorded = FileHash(b.core.store.put_bytes(b"a voice", "wav").unwrap().0);
+    let editor = &mut b.core.editor;
+    editor.new_alternative("Slow").unwrap();
+    (editor.add_slot(voice, Device::Plugin(effect()), None, None)).unwrap();
+    let take = NewRecording {
+        file: recorded,
+        frames: 48_000,
+        beat_zero: 0,
+        bpm: None,
+        follow_tempo: false,
+    };
+    editor.add_recording(voice, take, 0, 0, "Take").unwrap();
+    print(editor, FileHash([7; 32]));
+    editor.open_alternative(ChangeId::MAIN).unwrap();
+    b.sharing.files.look_again();
+    agree([&mut a, &mut b]);
+    let server = moss_sharing::Server::start(a.folder().join("relay"), 0).unwrap();
+    let relay = moss_sharing::test_relay::Relay::start(server.address(), false);
+    a.profile.set_tls_options(relay.options());
+    (a.profile.set_server(&relay.address().to_string(), "")).unwrap();
+    a.core.store.put_bytes(b"a voice", "wav").unwrap();
+
+    // Save As asks the same.
+    assert_eq!(a.files_on_their_way(), 1);
+    a.move_to_server(true, 0).unwrap();
+    // This computer can be slow.
+    a.sharing.moving.as_mut().unwrap().until += crate::support::LIMIT;
+    until([&mut a, &mut b], "nothing has crossed", |[a, _]| {
+        a.sharing.settling.left(&a.core, false).is_empty()
+    });
+    a.sharing.moving.as_mut().unwrap().until = Instant::now();
+    until([&mut a, &mut b], "the time is up", |[a, _]| {
+        !a.sharing().moving
+    });
+    let why = a.sharing().not_moved.clone();
+    let expected = "One file has not arrived from the others yet.";
+    assert_eq!(why.as_deref(), Some(expected));
+    assert!(a.sharing().is_host, "it has left");
 }
 
 /// Stop Sharing has forgotten what the thread had said.
@@ -667,7 +802,7 @@ fn sharing_again_through_a_server_waits_for_the_rendered_sounds_of_alternatives(
     a.sharing.moving.as_mut().unwrap().until += crate::support::LIMIT;
     a.sharing.files.pace.quiet = Duration::from_millis(50);
     until([&mut a, &mut b], "she waits for it", |[a, b]| {
-        a.files_missing_to_move() == 1 && b.sharing().status == SharingStatus::Connected
+        a.files_missing_to_move() == Some(1) && b.sharing().status == SharingStatus::Connected
     });
     assert!(a.sharing().moving && a.sharing().is_host);
     b.core.store.put_bytes(bytes, "wav").unwrap();
@@ -877,7 +1012,7 @@ fn a_template_gives_up_when_the_song_goes_to_a_server() {
 #[test]
 fn a_copy_and_a_move_wait_for_the_settings_of_a_borrowed_instrument() {
     for is_open in [true, false] {
-        let (mut a, mut b, _) = together();
+        let (mut a, mut b, _) = together_and_quick();
         a.plugins.uninstall(&instrument());
         let add = |e: &mut Editor| {
             let [keys, empty] = ["Keys", "Empty"].map(|name| {
@@ -893,7 +1028,7 @@ fn a_copy_and_a_move_wait_for_the_settings_of_a_borrowed_instrument() {
         let (keys, track, clip) = a.edit(add).unwrap();
         agree([&mut a, &mut b]);
         let missing = |rig: &Rig| (rig.files_on_their_way(), rig.files_missing_to_move());
-        assert_eq!(missing(&a), (1, 1));
+        assert_eq!(missing(&a), (1, Some(1)));
 
         let editor = &mut b.core.editor;
         if !is_open {
@@ -908,7 +1043,10 @@ fn a_copy_and_a_move_wait_for_the_settings_of_a_borrowed_instrument() {
             editor.delete_tracks(&[keys]).unwrap();
         }
         agree([&mut a, &mut b]);
-        assert_eq!(missing(&a), (1, 1), "open: {is_open}");
+        assert_eq!(a.files_on_their_way(), 1, "open: {is_open}");
+        until([&mut a, &mut b], "the thread says so, too", |[a, _]| {
+            missing(a) == (1, Some(1))
+        });
     }
 }
 
@@ -925,102 +1063,29 @@ fn alternatives_of_others_do_not_hold_up_the_way_back_after_a_move_that_failed()
     assert!(songs(&a) == all);
 }
 
-/// What she did in one of them could not be sent, and then the song could not be shared again. It
-/// is shared from her Mac, so that would end it for everybody.
-#[test]
-fn whoever_has_stopped_sharing_does_not_get_into_the_alternatives_of_others() {
-    let (mut a, mut b, _) = together();
-    let (slow, _) = make_alternatives(&mut b);
-    agree([&mut a, &mut b]);
-    let gone = a.editor().alternatives()[2].id;
-    a.stop_sharing().unwrap();
-    for _ in 0..2 {
-        assert_eq!(shown(&a), ["Main"]);
-        let refused = [
-            a.open_alternative(slow),
-            a.rename_alternative(slow, "Mine"),
-            a.delete_alternative(slow),
-            a.restore_alternative(gone),
-        ];
-        for result in refused {
-            let why = result.unwrap_err().to_string();
-            assert!(why.contains("choose Save As"), "{why}");
-        }
-        a.open();
-    }
-    a.begin_share().unwrap();
-    agree([&mut a, &mut b]);
-
-    // The dialog says before that one of her own ends it. Then nothing is in the way any more.
-    a.stop_sharing().unwrap();
-    a.new_alternative("Mine").unwrap();
-    assert_eq!(shown(&a), ["Main", "Slower", "Gone", "Mine"]);
-    a.open_alternative(slow).unwrap();
-    assert_eq!(names(&a), ["Slow Voice"]);
-}
-
-/// Cleo joins, and with another version of Moss she has “Slower” open when she closes the song.
+/// Cleo joins and opens “Slower”.
 fn left_in_slower(a: &mut Rig, b: &mut Rig) -> (Rig, ChangeId) {
     let (slow, _) = make_alternatives(b);
     let mut c = Rig::without_project("Cleo");
     c.join(&invite(a));
     agree([a, b, &mut c]);
-    c.core.editor.open_alternative(slow).unwrap();
+    c.open_alternative(slow).unwrap();
     (c, slow)
 }
 
-fn is_told_to_open_main(rig: &Rig) -> bool {
-    matches!(&rig.sharing().status, SharingStatus::Refused(why) if why.contains("Open Main"))
-}
-
 #[test]
-fn from_another_alternative_of_a_shared_song_there_is_a_way_to_main() {
-    let (mut a, mut b, _) = together();
+fn a_song_that_was_left_in_another_alternative_opens_and_connects_there() {
+    let (mut a, mut b, voice) = together();
     let (mut c, slow) = left_in_slower(&mut a, &mut b);
     c.open();
-    assert!(is_told_to_open_main(&c));
-    assert_eq!(shown(&c), ["Main", "Slower"]);
-    let gone = c.editor().alternatives()[2].id;
-    let refused = [
-        c.new_alternative("Mine").map(|_| ()),
-        c.open_alternative(gone),
-        c.rename_alternative(slow, "Mine"),
-    ];
-    for result in refused {
-        let why = result.unwrap_err().to_string();
-        assert!(why.starts_with("A shared song cannot have"), "{why}");
-    }
+    agree([&mut a, &mut b, &mut c]);
+    assert_eq!(c.editor().alternative(), slow);
+    c.edit(|e| e.rename_track(voice, "Choir")).unwrap();
+    agree([&mut a, &mut b, &mut c]);
+    assert_eq!(names(&a), ["Voice"]);
+    assert!(songs(&c) == songs(&b) && songs(&a) == songs(&b));
     c.open_alternative(ChangeId::MAIN).unwrap();
-    assert_eq!(shown(&c), ["Main"]);
-    c.begin_share().unwrap();
-    agree([&mut a, &mut b, &mut c]);
-    assert!(songs(&c) == songs(&b));
-}
-
-/// A released Moss has no way to open Main by hand.
-#[test]
-fn a_song_that_opens_in_main_connects_by_itself() {
-    let (mut a, mut b, _) = together();
-    let (mut c, _) = left_in_slower(&mut a, &mut b);
-    c.only_main = true;
-    c.open();
-    agree([&mut a, &mut b, &mut c]);
-    assert_eq!(c.editor().alternative(), ChangeId::MAIN);
-    assert_eq!(shown(&c), ["Main"]);
-    b.core.editor.new_alternative("One More").unwrap();
-    b.core.editor.open_alternative(ChangeId::MAIN).unwrap();
-    agree([&mut a, &mut b, &mut c]);
-    assert_eq!(c.editor().alternative(), ChangeId::MAIN);
-    assert_eq!(shown(&c), ["Main"]);
-    assert!(songs(&c) == songs(&b));
-
-    // It does not share what is not shared.
-    c.core.editor.open_alternative(songs(&b)[1].0.id).unwrap();
-    c.stop_sharing().unwrap();
-    c.open();
-    assert_eq!(c.editor().alternative(), ChangeId::MAIN);
-    assert_eq!(c.sharing().status, SharingStatus::NotShared);
-    assert_eq!(c.sharing().invite, None);
+    assert_eq!(names(&c), ["Voice"]);
 }
 
 /// Somebody whose Moss stopped in the middle of a recording in “Slower”.
@@ -1060,60 +1125,24 @@ fn interrupted_in_slower(a: &mut Rig, b: &mut Rig, voice: TrackId) -> (Rig, Chan
     (c, slow)
 }
 
-/// A released Moss shows only Main, so it asks there, and everybody gets the recording.
-#[test]
-fn a_recording_from_a_hidden_alternative_does_not_end_the_sharing() {
-    let (mut a, mut b, voice) = together();
-    let (mut c, _) = interrupted_in_slower(&mut a, &mut b, voice);
-    c.only_main = true;
-    c.join(&invite(&a));
-    let path = c.interrupted_recordings()[0].path.clone();
-    c.recover_recording(&path).unwrap();
-    c.until("recovered", |s| s.project().clips().len() == 1);
-    agree([&mut a, &mut b, &mut c]);
-    assert_eq!(a.project().clips().len(), 1);
-}
-
-/// Everybody would get it in Main.
+/// Everybody gets it, but not in Main.
 #[test]
 fn an_interrupted_recording_stays_in_its_alternative_when_somebody_joins_again() {
     let (mut a, mut b, voice) = together();
     let (mut c, slow) = interrupted_in_slower(&mut a, &mut b, voice);
     c.join(&invite(&a));
-    assert_eq!(c.interrupted_recordings().len(), 1);
+    agree([&mut a, &mut b, &mut c]);
     assert_eq!(c.editor().alternative(), slow);
-    assert!(is_told_to_open_main(&c));
     let why = c.open_alternative(ChangeId::MAIN).unwrap_err().to_string();
     assert!(why.contains("the right alternative"), "{why}");
+    let before = c.project().clone();
     let path = c.interrupted_recordings()[0].path.clone();
-    c.discard_recording(&path).unwrap();
-    c.open_alternative(ChangeId::MAIN).unwrap();
-    c.begin_share().unwrap();
+    c.recover_recording(&path).unwrap();
+    c.until("recovered", |s| *s.project() != before);
     agree([&mut a, &mut b, &mut c]);
     assert_eq!(a.project().clips().len(), 0);
-}
-
-/// Otherwise the song would have something of one's own that nobody takes, and could not
-/// connect any more.
-#[test]
-fn the_alternatives_of_others_cannot_be_changed_in_a_shared_song() {
-    let (mut a, mut b, _) = together();
-    let (slow, _) = make_alternatives(&mut b);
-    agree([&mut a, &mut b]);
-    let gone = a.editor().alternatives()[2].id;
-    let refused = [
-        a.new_alternative("Mine").map(|_| ()),
-        a.open_alternative(slow),
-        a.rename_alternative(slow, "Mine"),
-        a.delete_alternative(slow),
-        a.restore_alternative(gone),
-    ];
-    for result in refused {
-        let why = result.unwrap_err().to_string();
-        assert!(why.starts_with("A shared song cannot have"), "{why}");
-    }
-    a.open();
-    agree([&mut a, &mut b]);
+    a.open_alternative(slow).unwrap();
+    assert!(a.project() == c.project());
 }
 
 /// Moss advises this when the server has lost the song, or its invitation is lost.
@@ -1130,38 +1159,32 @@ fn a_copy_of_a_song_with_the_alternatives_of_others_can_be_shared() {
     assert_eq!(shown(&a), ["Main", "Slower", "Gone"]);
     a.open_alternative(slow).unwrap();
     assert_eq!(names(&a), ["Slow Voice"]);
-    let why = a.begin_share().unwrap_err().to_string();
-    assert!(why.contains("Open Main"), "{why}");
-    assert_eq!(a.check_sharing().unwrap_err().to_string(), why);
-    assert_eq!(a.sharing().status, SharingStatus::NotShared);
-    a.open_alternative(ChangeId::MAIN).unwrap();
     a.share().unwrap();
     agree([&mut a]);
-    assert_eq!(shown(&a), ["Main"]);
+    assert_eq!(a.editor().alternative(), slow);
     let mut c = Rig::without_project("Cleo");
     c.join(&invite(&a));
     agree([&mut a, &mut c]);
     assert!(songs(&c) == songs(&a));
 
-    // What Anna does in there herself is only in her copy.
+    // It takes along what Anna has done in there herself.
     let copy = a.folder().join("Another.moss");
     a.save_as(&copy).unwrap();
-    a.open_alternative(slow).unwrap();
     (a.edit(|e| e.add_track(TrackKind::Audio, "Mine", None))).unwrap();
-    a.open_alternative(ChangeId::MAIN).unwrap();
-    let why = a.begin_share().unwrap_err().to_string();
-    assert!(why.starts_with("This song has alternatives"), "{why}");
+    a.share().unwrap();
+    agree([&mut a]);
+    let mut d = Rig::without_project("Dora");
+    d.join(&invite(&a));
+    agree([&mut a, &mut d]);
+    assert!(songs(&d) == songs(&a));
+    d.open_alternative(slow).unwrap();
+    assert_eq!(names(&d), ["Slow Voice", "Mine"]);
 }
 
-/// It is only about that one.
-#[test]
-fn an_alternative_that_is_too_new_does_not_end_the_sharing_of_main() {
-    let (mut a, mut b, voice) = together();
-    let slow = b.core.editor.new_alternative("Slow").unwrap();
-    b.core.editor.rename_track(voice, "Slow Voice").unwrap();
-    let newer = b.core.editor.take_outgoing();
-    b.core.editor.open_alternative(ChangeId::MAIN).unwrap();
-    let client = b.sharing.client.as_ref().unwrap();
+/// What has been edited since the last tick, but as a Moss that does not exist yet would do it.
+pub(super) fn send_as_newer(rig: &mut Rig) {
+    let newer = rig.core.editor.take_outgoing();
+    let client = rig.sharing.client.as_ref().unwrap();
     for change in newer {
         let mut bytes = change.to_bytes();
         // The real change is packed into it, and begins with the same format and date.
@@ -1173,6 +1196,16 @@ fn an_alternative_that_is_too_new_does_not_end_the_sharing_of_main() {
         let id = change.id.to_bytes();
         (client.send(moss_sharing::Change { id, author, bytes })).unwrap();
     }
+}
+
+/// It is only about that one.
+#[test]
+fn an_alternative_that_is_too_new_does_not_end_the_sharing_of_main() {
+    let (mut a, mut b, voice) = together();
+    let slow = b.core.editor.new_alternative("Slow").unwrap();
+    b.core.editor.rename_track(voice, "Slow Voice").unwrap();
+    send_as_newer(&mut b);
+    b.core.editor.open_alternative(ChangeId::MAIN).unwrap();
     a.until("Anna has it", |a| {
         let all = a.editor().alternatives();
         all.iter().any(|it| it.id == slow && it.needs_update)
@@ -1339,9 +1372,9 @@ fn a_recording_in_another_alternative_does_not_block_take_over() {
 
 /// Nobody may wait in another alternative for a Moss that cannot go there.
 #[test]
-fn a_hidden_alternative_tells_nothing() {
+fn an_older_moss_is_known_by_what_it_does_not_tell() {
     #[derive(Serialize)]
-    struct StatusOf0_2_13 {
+    struct StatusOf0_2_14 {
         selected: Option<TrackId>,
         recording: Option<TrackId>,
         is_playing: bool,
@@ -1352,11 +1385,10 @@ fn a_hidden_alternative_tells_nothing() {
         formats: u8,
     }
     let (mut a, mut b, voice) = together();
-    a.only_main = true;
-    a.open();
+    a.core.is_older = true;
     a.select_track(Some(voice));
     a.seek(960);
-    let expected = StatusOf0_2_13 {
+    let expected = StatusOf0_2_14 {
         selected: Some(voice),
         recording: None,
         is_playing: false,
@@ -1387,7 +1419,242 @@ fn a_hidden_alternative_tells_nothing() {
     until([&mut a, &mut b], "Ben sees her", |[_, b]| {
         person(b, "Anna").selected_track == Some(voice)
     });
-    assert!(person(&b, "Anna").knows_only_main && person(&a, "Anna").knows_only_main);
+    assert!(person(&b, "Anna").knows_only_main);
     assert!(!person(&a, "Ben").knows_only_main);
     nobody_is_told_to_update(&[&a, &b]);
+}
+
+// ---- a song that everybody can open elsewhere -----------------------------------------
+
+pub(super) const BAR: Ticks = 4 * TICKS_PER_QUARTER;
+
+/// Anna and Ben share a song with “Slow”, and both are in Main.
+fn with_slow() -> (Rig, Rig, ChangeId) {
+    let (mut a, mut b, _) = together();
+    let slow = a.new_alternative("Slow").unwrap();
+    a.open_alternative(ChangeId::MAIN).unwrap();
+    agree([&mut a, &mut b]);
+    (a, b, slow)
+}
+
+/// What Ben is in, Anna deletes. He goes on in it, and can bring it back for both.
+#[test]
+fn whoever_is_in_a_deleted_alternative_hears_it_once() {
+    let (mut a, mut b, slow) = with_slow();
+    b.open_alternative(slow).unwrap();
+    // The tabs and the history show all of this.
+    a.rename_alternative(slow, "Slower").unwrap();
+    let fast = a.new_alternative("Fast").unwrap();
+    a.open_alternative(ChangeId::MAIN).unwrap();
+    a.delete_alternative(fast).unwrap();
+    a.restore_alternative(fast).unwrap();
+    agree([&mut a, &mut b]);
+    assert_eq!(b.notices(), Vec::<String>::new());
+
+    let told = |rig: &Rig| {
+        let text = "Anna deleted “Slower”. You are still in it and can keep working.";
+        let notices = rig.changes.iter().flat_map(|changed| &changed.notices);
+        let notice = Notice::offering(text, Offer::RestoreAlternative(slow));
+        notices.filter(|it| **it == notice).count()
+    };
+    a.delete_alternative(slow).unwrap();
+    agree([&mut a, &mut b]);
+    assert_eq!((told(&a), told(&b)), (0, 1));
+    let hiss = |e: &mut Editor| e.add_track(TrackKind::Audio, "Hiss", None);
+    a.edit(hiss).unwrap();
+    agree([&mut a, &mut b]);
+    assert_eq!(told(&b), 1, "not again with the next change");
+
+    let come_back = |a: &mut Rig, b: &mut Rig, meanwhile: &dyn Fn(&mut Rig)| {
+        a.close();
+        b.until("she is gone", |b| {
+            matches!(b.sharing().status, SharingStatus::Offline(_))
+        });
+        a.open();
+        meanwhile(a);
+        agree([a, b]);
+    };
+    come_back(&mut a, &mut b, &|_| ());
+    assert_eq!(told(&b), 1, "he knows it already");
+    let hum = |e: &mut Editor| e.add_track(TrackKind::Audio, "Hum", None);
+    b.edit(hum).unwrap();
+    b.restore_alternative(slow).unwrap();
+    agree([&mut a, &mut b]);
+    assert_eq!(songs(&a), songs(&b));
+    a.open_alternative(slow).unwrap();
+    assert_eq!(names(&a), ["Voice", "Hum"]);
+    assert_eq!(a.editor().alternative_deleted_by(slow), None);
+
+    // Also if it happens while he is not connected.
+    a.open_alternative(ChangeId::MAIN).unwrap();
+    come_back(&mut a, &mut b, &|a| a.delete_alternative(slow).unwrap());
+    assert_eq!(told(&b), 2);
+}
+
+/// Ben has joined after “Slow” began, was never in it, and has chosen no color.
+#[test]
+fn whoever_came_later_has_a_name_and_a_color_in_an_older_alternative() {
+    let mut a = shared();
+    let slow = a.new_alternative("Slow").unwrap();
+    let mut b = Rig::without_project("Ben");
+    b.profile.set_me("Ben", None).unwrap();
+    b.join(&invite(&a));
+    agree([&mut a, &mut b]);
+    until([&mut a, &mut b], "he is there", |[a, _]| {
+        a.people().iter().any(|it| it.name == "Ben" && it.is_online)
+    });
+    assert_eq!(person(&a, "Ben").colour, None);
+    b.delete_alternative(slow).unwrap();
+    agree([&mut a, &mut b]);
+    let told = "Ben deleted “Slow”. You are still in it and can keep working.";
+    assert_eq!(a.notices(), [told]);
+}
+
+fn is_in(rig: &Rig) -> bool {
+    rig.follow_state().is_following
+}
+
+/// Anna and Ben play together, from the beginning.
+fn play_together(a: &mut Rig, b: &mut Rig) {
+    a.follow(true);
+    until([a, b], "Ben is brought in", |[_, b]| is_in(b));
+    a.play_from(0);
+    until([a, b], "both play", |rigs| {
+        rigs.iter()
+            .all(|rig| rig.transport().playing && rig.playhead() > 100.0)
+    });
+}
+
+/// Whether the last thing that the room was told is to play.
+fn room_plays(rig: &Rig) -> bool {
+    rig.sharing.room.command.is_some_and(|it| it.playing)
+}
+
+#[test]
+fn together_ends_when_i_go_to_another_alternative() {
+    let (mut a, mut b, slow) = with_slow();
+    let own = (Some((20 * BAR, 21 * BAR)), false);
+    b.set_cycle(own.0, own.1);
+    a.set_cycle(Some((0, 64 * BAR)), true);
+    play_together(&mut a, &mut b);
+    assert_eq!(b.transport().active_cycle(), Some((0, 64 * BAR)));
+
+    b.open_alternative(slow).unwrap();
+    assert!(!is_in(&b) && b.transport().playing);
+    assert_eq!((b.transport().cycle, b.transport().cycle_is_on), own);
+    // Neither of them moves the other now.
+    b.stop();
+    until([&mut a, &mut b], "Anna knows where he is", |[a, _]| {
+        person(a, "Ben").alternative == Some(slow)
+    });
+    assert!(is_in(&a) && a.transport().playing && room_plays(&a));
+    b.play();
+    a.stop();
+    until([&mut a, &mut b], "the room has stopped", |[_, b]| {
+        !room_plays(b)
+    });
+    assert!(b.transport().playing);
+
+    // Coming back does not bring him in. But if he asks for it, he hears what she plays.
+    b.stop();
+    a.play_from(0);
+    until([&mut a, &mut b], "the room plays", |[a, b]| {
+        room_plays(b) && a.playhead() > 100.0
+    });
+    b.open_alternative(ChangeId::MAIN).unwrap();
+    until([&mut a, &mut b], "he sees that she plays", |[_, b]| {
+        person(b, "Anna").is_playing
+    });
+    assert!(!is_in(&b) && !b.transport().playing);
+    b.follow(true);
+    until([&mut a, &mut b], "he plays with her", |[a, b]| {
+        let apart = (a.playhead() - b.playhead()).abs();
+        b.transport().playing && apart < TICKS_PER_QUARTER as f64 / 10.0
+    });
+    assert_eq!(b.follow_state().leader, Some(a.editor().me()));
+}
+
+#[test]
+fn nobody_is_brought_together_while_in_slow() {
+    let (mut a, mut b, slow) = with_slow();
+    b.open_alternative(slow).unwrap();
+    until([&mut a, &mut b], "Anna knows where he is", |[a, _]| {
+        person(a, "Ben").alternative == Some(slow)
+    });
+    b.follow(true);
+    assert!(!is_in(&b), "the room plays only Main");
+    a.follow(true);
+    a.play_from(0);
+    until([&mut a, &mut b], "he sees that she plays", |[_, b]| {
+        room_plays(b) && person(b, "Anna").is_following && person(b, "Anna").is_playing
+    });
+    assert!(!is_in(&b) && !b.transport().playing);
+    b.open_alternative(ChangeId::MAIN).unwrap();
+    b.tick();
+    assert!(!is_in(&b) && !b.transport().playing);
+}
+
+/// He has recorded while they were together, and still listens to it alone when he goes.
+#[test]
+fn whoever_goes_elsewhere_does_not_come_back_after_a_recording() {
+    let (mut a, mut b, slow) = with_slow();
+    b.play_from(0);
+    a.follow(true);
+    until([&mut a, &mut b], "she waits in the room", |[_, b]| {
+        person(b, "Anna").is_following
+    });
+    b.sharing.room.after_recording = AfterRecording::ComesBack;
+    b.tick();
+    assert!(b.follow_state().comes_back);
+    b.open_alternative(slow).unwrap();
+    b.stop();
+    b.tick();
+    assert!(!is_in(&b) && !b.follow_state().comes_back);
+}
+
+/// Moss does not tell the room about a tempo that somebody else has set, because they do it.
+#[test]
+fn the_tempo_of_slow_is_not_that_of_the_room() {
+    let (mut a, mut b, slow) = with_slow();
+    for rig in [&mut a, &mut b] {
+        rig.open_alternative(slow).unwrap();
+    }
+    let tempo = |rig: &mut Rig| {
+        let bpm = Bpm::new(90.0).unwrap();
+        rig.edit(|e| e.set_bpm(bpm)).unwrap();
+    };
+    tempo(&mut a);
+    until([&mut a, &mut b], "Ben has it, too", |[_, b]| {
+        b.project().bpm().get() == 90.0
+    });
+    for rig in [&mut a, &mut b] {
+        rig.open_alternative(ChangeId::MAIN).unwrap();
+    }
+    play_together(&mut a, &mut b);
+    // Now he gives Main the same tempo.
+    let before = b.sharing.room.command;
+    tempo(&mut b);
+    b.tick();
+    let ben = b.editor().me();
+    until([&mut a, &mut b], "the room has a new command", |[_, b]| {
+        b.sharing.room.command != before
+    });
+    let command = b.sharing.room.command.unwrap();
+    assert_eq!((b.follow_state().leader, command.bpm), (Some(ben), 90.0));
+}
+
+#[test]
+fn a_step_that_is_too_large_has_its_own_name_in_slow() {
+    let (_a, mut b, slow) = with_slow();
+    b.open_alternative(slow).unwrap();
+    let name = "x".repeat(moss_sharing::MAX_CHANGE + 1);
+    (b.edit(|e| e.add_track(TrackKind::Audio, &name, None))).unwrap();
+    b.tick();
+    let label = b.history().last().unwrap().label.clone();
+    let notices = b.notices();
+    let expected = format!("“{label}” is too large to be shared");
+    assert!(
+        notices.iter().any(|it| it.starts_with(&expected)),
+        "{notices:?}"
+    );
 }

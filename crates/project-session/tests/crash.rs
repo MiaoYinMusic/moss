@@ -36,7 +36,6 @@ fn setup(dir: &Path) -> Setup {
             ..Default::default()
         },
         output: Output::Offline,
-        only_main: false,
     }
 }
 

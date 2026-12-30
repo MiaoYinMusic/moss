@@ -16,7 +16,7 @@ use std::fmt;
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -149,6 +149,42 @@ pub struct Flush {
 impl Flush {
     pub fn run(self) -> io::Result<()> {
         lock_disk(&self.disk).flush(self.until)
+    }
+}
+
+/// The log at one moment. It is still the same as long as nothing was written.
+pub(crate) struct LogState {
+    /// Whose log it is: Save As goes on in another one, which can be as long. This keeps no file
+    /// open.
+    disk: Weak<Mutex<Disk>>,
+    length: u64,
+}
+
+impl PartialEq for LogState {
+    fn eq(&self, other: &Self) -> bool {
+        self.disk.ptr_eq(&other.disk) && self.length == other.length
+    }
+}
+
+/// Reads the log on any thread. See [`ProjectFolder::read_later`].
+pub(crate) struct ReadLater {
+    disk: Arc<Mutex<Disk>>,
+    written: u64,
+    waiting: Vec<u8>,
+}
+
+impl ReadLater {
+    pub fn read(self) -> io::Result<Vec<Logged>> {
+        let mut bytes = vec![0; self.written as usize];
+        {
+            let mut disk = lock_disk(&self.disk);
+            disk.log.seek(SeekFrom::Start(0))?;
+            disk.log.read_exact(&mut bytes)?;
+        }
+        // The project can have been closed meanwhile, and Windows moves no folder with an open file.
+        drop(self.disk);
+        bytes.extend(&self.waiting);
+        read_whole_log(&bytes)
     }
 }
 
@@ -770,6 +806,26 @@ impl ProjectFolder {
         }
     }
 
+    /// What a copy has settled, all of it or nothing. What the disk refuses does not wait here,
+    /// because the song does not show it either.
+    pub(crate) fn append_settled(&mut self, records: &[Logged]) -> io::Result<()> {
+        let before = self.session;
+        self.hold();
+        let result = records.iter().try_for_each(|record| match record {
+            // Also says whose session it is. What takes an edit back has one of its own.
+            Logged::Change(change) => self.append(change, true),
+            Logged::Told(alternative, through) => self.told(*alternative, *through),
+            Logged::Going(alternative, going) => self.going(*alternative, going),
+            other => unreachable!("settling does not write {other:?}"),
+        });
+        let held = self.held.take().unwrap_or_default();
+        let written = result.and_then(|()| self.write(&together(held)?));
+        if written.is_err() {
+            self.session = before;
+        }
+        written
+    }
+
     /// Tries once more, for whoever leaves the folder and writes no other record.
     pub(crate) fn write_waiting(&mut self) -> io::Result<()> {
         self.write(&[])
@@ -807,6 +863,13 @@ impl ProjectFolder {
         self.log_length + self.waiting.iter().map(Vec::len).sum::<usize>() as u64
     }
 
+    pub(crate) fn log_state(&self) -> LogState {
+        LogState {
+            disk: Arc::downgrade(&self.disk),
+            length: self.log_length(),
+        }
+    }
+
     /// Whether the disk has all changes that the song shows. Anything else that waits says only
     /// how far this computer has looked.
     pub(crate) fn is_written(&self) -> bool {
@@ -823,13 +886,16 @@ impl ProjectFolder {
         log.seek(SeekFrom::Start(self.log_length))?;
         read?;
         bytes.extend(self.waiting.concat());
-        match read_log(&bytes) {
-            Ok(log) if log.length == bytes.len() && bytes.starts_with(LOG_HEADER) => {
-                Ok(log.records)
-            }
-            _ => Err(io::Error::other(
-                "the project has been damaged since it was opened",
-            )),
+        read_whole_log(&bytes)
+    }
+
+    /// The same on whatever thread runs it, with all that is written until now. That one has a
+    /// handle of its own: the next record goes to where this one stands.
+    pub(crate) fn read_later(&self) -> ReadLater {
+        ReadLater {
+            disk: self.disk.clone(),
+            written: self.log_length,
+            waiting: self.waiting.concat(),
         }
     }
 
@@ -1127,6 +1193,16 @@ pub(crate) fn read_log(bytes: &[u8]) -> Result<ReadLog, FolderError> {
         length: at,
         is_damaged,
     })
+}
+
+/// The log of a project that is open. So nothing in there can be damaged.
+fn read_whole_log(bytes: &[u8]) -> io::Result<Vec<Logged>> {
+    match read_log(bytes) {
+        Ok(log) if log.length == bytes.len() && bytes.starts_with(LOG_HEADER) => Ok(log.records),
+        _ => Err(io::Error::other(
+            "the project has been damaged since it was opened",
+        )),
+    }
 }
 
 /// These records behind one that names their sums. If not all of them are there, none counts.

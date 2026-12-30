@@ -16,11 +16,14 @@ use crate::conflicts::Looked;
 use crate::history::{History, Step};
 use crate::project::id::random_session;
 use crate::project::value::Birth;
-use crate::project_folder::{FolderError, Logged, ProjectFolder, last_open};
+use crate::project_folder::{FolderError, LogState, Logged, ProjectFolder, last_open};
 mod frozen;
 mod landing;
+mod others;
+mod settling;
 
 pub use landing::Landed;
+pub use settling::{Kept, Look, Settled, ToSettle};
 
 use crate::{
     Agent, Author, Automated, Change, ChangeId, ChangeKind, ClipId, Dirty, Document, Field,
@@ -31,8 +34,8 @@ use crate::{
 pub struct ReadAlternative {
     id: ChangeId,
     editor: Box<Editor>,
-    /// Of the log. Whatever was written after this is missing here.
-    length: u64,
+    /// Whatever was written after this is missing here.
+    read: LogState,
 }
 
 /// An open project: what it contains, its history, and all the edits.
@@ -75,6 +78,8 @@ pub struct Editor {
     pub(crate) unset_copies: Vec<(crate::SlotId, crate::SlotId)>,
     /// See [`Self::set_frozen`].
     frozen: frozen::Frozen,
+    /// What a copy would have written if it had a folder, see [`ToSettle::settle`].
+    pub(crate) records: Option<Vec<Logged>>,
 }
 
 struct Draft {
@@ -477,6 +482,7 @@ impl Editor {
             looked: Looked::default(),
             unset_copies: Vec::new(),
             frozen: frozen::Frozen::default(),
+            records: None,
         }
     }
 
@@ -625,9 +631,9 @@ impl Editor {
         if !self.alternatives.is_there(id) {
             return Err(NOT_THERE);
         }
-        let length = self.folder.as_ref().ok_or(NOT_SAVED)?.log_length();
+        let read = self.folder.as_ref().ok_or(NOT_SAVED)?.log_state();
         let editor = Box::new(self.look_into(id)?);
-        Ok(ReadAlternative { id, editor, length })
+        Ok(ReadAlternative { id, editor, read })
     }
 
     /// Opens an alternative that was read, as if the project had been closed in between, with
@@ -635,9 +641,8 @@ impl Editor {
     /// after this. If it fails, nothing has changed.
     pub fn go_to(&mut self, there: ReadAlternative) -> Result<(), EditError> {
         self.between_gestures()?;
-        let ReadAlternative { id, editor, length } = there;
-        let folder = self.saved()?;
-        let is_current = folder.log_length() == length;
+        let ReadAlternative { id, editor, read } = there;
+        let is_current = self.saved()?.log_state() == read;
         let mut other = match is_current {
             true => *editor,
             false => self.look_into(id)?,
@@ -1064,6 +1069,14 @@ impl Editor {
         self.seen
     }
 
+    /// Whether this copy has the whole song as it was on the server when somebody joined with it.
+    /// Its first change introduces them, and is sent before anything comes. So its number is
+    /// behind all that was there.
+    pub fn has_joined(&self) -> bool {
+        let first = self.alternatives.with(&self.history.steps).next();
+        first.is_some_and(|it| it.number.or(it.former_number).is_some())
+    }
+
     /// What somebody who edits now has seen: what was here on the server before, too, even if
     /// the new one has not numbered it yet.
     pub(crate) fn knows_until(&self) -> u64 {
@@ -1126,6 +1139,9 @@ impl Editor {
             {
                 result = Err(EditError::Disk(error));
                 break;
+            }
+            if let Some(records) = &mut self.records {
+                records.push(Logged::Change(change.clone()));
             }
             self.outgoing.push(change.clone());
             rebuild |= self.add(change, &mut touched);
@@ -1532,6 +1548,10 @@ impl Editor {
         if let Some(folder) = &mut self.folder {
             let written = folder.append_with_note(change, news);
             written.map_err(EditError::Disk)?;
+        }
+        if let Some(records) = &mut self.records {
+            records.push(Logged::Change(change.clone()));
+            records.extend(news.map(|(open, last)| Logged::Told(open, last)));
         }
         Ok(())
     }
