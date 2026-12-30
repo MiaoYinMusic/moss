@@ -228,6 +228,54 @@ fn a_thread_that_comes_to_a_bad_end_has_not_looked() {
     assert!(is_settled(&b, slow), "{:?}", spans(&b, slow));
 }
 
+/// The disk does not give the song any more. Returns what is to be written there to mend it.
+fn break_the_log(rig: &Rig) -> Vec<u8> {
+    let log = rig.song().join("changes.log");
+    let bytes = fs::read(&log).unwrap();
+    let log = fs::File::options().write(true).open(log).unwrap();
+    log.set_len(100).unwrap();
+    bytes
+}
+
+/// Nobody works. Each try reads the whole song, and says the same again.
+#[test]
+fn what_the_disk_refuses_is_told_once_and_tried_again_less_and_less_often() {
+    let (mut a, mut b, slow, clips) = with_three_regions();
+    cross(&mut a, &mut b, slow, clips);
+    let bytes = break_the_log(&b);
+    looks_after([&mut b], SOON);
+    until([&mut b], "he hears of it", |[b]| told_of_slow(b) == 1);
+    let notices = b.notices();
+    let notice = notices.iter().find(|it| it.starts_with(IN_SLOW)).unwrap();
+    assert!(
+        notice.contains("It tries that again by itself."),
+        "{notice}"
+    );
+    let start = Instant::now();
+    b.until("a moment", |b| {
+        assert!(!b.sharing.settling.is_running(), "it tries it all the time");
+        start.elapsed() > 6 * SOON
+    });
+    let retry = |b: &crate::Session| b.sharing.settling.failures[&slow].retry;
+    for seconds in [4, 8, 16, 32, 60, 60] {
+        let before = retry(&b).at;
+        assert!(before > Instant::now());
+        b.sharing.settling.try_now();
+        b.until("it has failed again", |b| retry(b).at > before);
+        assert_eq!(retry(&b).delay, Duration::from_secs(seconds));
+    }
+    assert_eq!(told_of_slow(&b), 1, "{:?}", b.notices());
+
+    fs::write(b.song().join("changes.log"), bytes).unwrap();
+    b.sharing.settling.try_now();
+    b.until("one region is left", |b| {
+        b.sharing.settling.looks.contains_key(&slow)
+    });
+    assert!(is_settled(&b, slow));
+    assert_eq!(told_of_slow(&b), 2);
+    assert!(b.sharing.settling.failures.is_empty());
+}
+
 /// It has begun while the thread was reading. What comes of it must not land in the middle.
 #[test]
 fn nothing_is_settled_elsewhere_during_a_recording() {
@@ -287,10 +335,7 @@ fn save_as_settles_all_alternatives_first() {
 fn save_as_works_also_if_the_other_alternatives_cannot_be_read() {
     let (mut a, mut b, slow, clips) = with_three_regions();
     cross(&mut a, &mut b, slow, clips);
-    let log = b.song().join("changes.log");
-    let log = fs::File::options().write(true).open(log).unwrap();
-    log.set_len(100).unwrap();
-    drop(log);
+    break_the_log(&b);
     let copy = b.folder().join("Copy.moss");
     b.save_as(&copy).unwrap();
     assert_eq!(names(&b), ["Voice", "Keys"]);
@@ -386,6 +431,35 @@ fn a_move_never_leaves_while_a_closed_alternative_is_still_being_read() {
     assert!(a.sharing().is_host);
 
     open.send(()).unwrap();
+    a.move_to_server(true, 0).unwrap();
+    give_time(&mut a);
+    until([&mut a, &mut b], "it moves", |[a, _]| !a.sharing().moving);
+    assert_moved(&a);
+    assert!(is_settled(&a, slow));
+}
+
+/// Whoever has mended the disk does not have to wait for the next try.
+#[test]
+fn a_move_stays_because_of_the_disk_and_goes_as_soon_as_that_works() {
+    let (mut a, mut b, slow, clips) = with_three_regions();
+    let Some(_remote) = choose_a_server(&a) else {
+        return;
+    };
+    cross(&mut b, &mut a, slow, clips);
+    let bytes = break_the_log(&a);
+    a.move_to_server(true, 0).unwrap();
+    give_time(&mut a);
+    until([&mut a, &mut b], "it has failed", |[a, _]| {
+        !a.sharing.settling.failures.is_empty()
+    });
+    a.sharing.moving.as_mut().unwrap().until = Instant::now();
+    until([&mut a, &mut b], "it is late", |[a, _]| !a.sharing().moving);
+    let reason = a.sharing().not_moved.clone().unwrap();
+    assert!(reason.contains("the disk cannot be read"), "{reason}");
+
+    fs::write(a.song().join("changes.log"), bytes).unwrap();
+    let failure = a.sharing.settling.failures.get_mut(&slow).unwrap();
+    failure.retry.at = Instant::now() + 2 * LIMIT;
     a.move_to_server(true, 0).unwrap();
     give_time(&mut a);
     until([&mut a, &mut b], "it moves", |[a, _]| !a.sharing().moving);

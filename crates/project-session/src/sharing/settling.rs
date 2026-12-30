@@ -5,10 +5,11 @@
 //! began. Then nothing has happened, and it is tried again.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
 
 use moss_project_model::{ChangeId, EditConflict, EditError, Look, PersonId, Settled};
 
-use super::pace::Pace;
+use super::pace::{Pace, Retry};
 use crate::SessionError;
 use crate::sounds::Task;
 use crate::state::Core;
@@ -22,8 +23,8 @@ pub(super) struct Settling {
     /// Never two: both would give the same ids to what they take back. And each needs as much
     /// memory as an open song.
     running: Option<Running>,
-    /// Why the last one did not work, if the disk or this computer is the reason.
-    failure: Option<String>,
+    /// Those that did not work at the last look, because of the disk or of this computer.
+    pub failures: BTreeMap<ChangeId, Failure>,
     /// When to look again. A move does not wait for that.
     pub pace: Pace,
     /// The next thread does this before it reads.
@@ -37,8 +38,14 @@ struct Running {
     task: Task<Result<Settled, EditError>>,
 }
 
-/// What the authors of edits here should know of a closed alternative.
-pub(crate) type Told = (ChangeId, Vec<EditConflict>);
+pub(super) struct Failure {
+    why: String,
+    pub retry: Retry,
+}
+
+/// What the authors of edits here should know of a closed alternative, or why nobody can say it. Of
+/// each reason they hear once, although it is tried again and again.
+pub(crate) type Told = (ChangeId, Result<Vec<EditConflict>, String>);
 
 impl Settling {
     /// Something has got a number.
@@ -62,7 +69,14 @@ impl Settling {
     }
 
     pub fn failure(&self) -> Option<&str> {
-        self.failure.as_deref()
+        self.failures.values().next().map(|it| it.why.as_str())
+    }
+
+    /// Somebody waits for it, and may have mended the disk.
+    pub fn try_now(&mut self) {
+        for failure in self.failures.values_mut() {
+            failure.retry.at = Instant::now();
+        }
     }
 
     /// Once in a tick. `at_once` is without a pause before the next one.
@@ -73,7 +87,10 @@ impl Settling {
             let running = self.running.take()?;
             told = match is_recording {
                 // The recording has begun since. It is compared with what has come when it ends.
-                true => self.try_again(),
+                true => {
+                    self.wait_again();
+                    None
+                }
                 false => self.keep(core, running, result),
             };
         }
@@ -105,9 +122,17 @@ impl Settling {
     }
 
     fn begin(&mut self, core: &Core) {
-        let next = self.left(core).first().copied();
-        if !next.is_some_and(|id| self.start(core, id)) {
-            self.pace.done();
+        let left = self.left(core);
+        self.failures.retain(|id, _| left.contains(id));
+        let now = Instant::now();
+        let may_work = |id: &&ChangeId| {
+            let failure = self.failures.get(id);
+            failure.is_none_or(|it| it.retry.at <= now)
+        };
+        match left.iter().find(may_work) {
+            Some(id) if self.start(core, *id) => {}
+            None if !left.is_empty() => self.wait_again(),
+            _ => self.pace.done(),
         }
     }
 
@@ -138,7 +163,7 @@ impl Settling {
         let Running { id, look, .. } = running;
         let settled = match result {
             Ok(Ok(settled)) => settled,
-            Ok(Err(error @ EditError::Unreadable(_))) => return self.failed(&error.into()),
+            Ok(Err(error @ EditError::Unreadable(_))) => return self.failed(id, &error.into()),
             // It is damaged or too new, and stays so until something new belongs to it.
             Ok(Err(_)) => {
                 self.looks.insert(id, look);
@@ -146,29 +171,35 @@ impl Settling {
                 return None;
             }
             // The thread did not start, or it has panicked. That says nothing about the song.
-            Err(error) => return self.failed(&error),
+            Err(error) => return self.failed(id, &error),
         };
         match core.editor.keep_settled(settled) {
             Ok(Some(kept)) => {
-                self.failure = None;
                 self.looks.insert(id, look);
                 self.awaited.insert(id, kept.awaited);
-                Some((id, kept.told))
+                Some((id, Ok(kept.told)))
             }
-            Ok(None) => self.try_again(),
-            Err(error) => self.failed(&error.into()),
+            Ok(None) => {
+                self.wait_again();
+                None
+            }
+            Err(error) => self.failed(id, &error.into()),
         }
     }
 
-    fn failed(&mut self, error: &SessionError) -> Option<Told> {
-        self.failure = Some(error.to_string());
-        self.try_again()
+    /// Several that fail for the same reason give one message.
+    fn failed(&mut self, id: ChangeId, error: &SessionError) -> Option<Told> {
+        let why = error.to_string();
+        let is_new = self.failures.values().all(|it| it.why != why);
+        let retry = Retry::after(self.failures.get(&id).map(|it| &it.retry));
+        let told = is_new.then(|| (id, Err(why.clone())));
+        self.failures.insert(id, Failure { why, retry });
+        told
     }
 
-    /// After the next pause. Somebody works, and could be faster again and again.
-    fn try_again(&mut self) -> Option<Told> {
+    /// Until the next pause. Somebody works, and could be faster again and again.
+    fn wait_again(&mut self) {
         self.pace.done();
         self.pace.changed();
-        None
     }
 }

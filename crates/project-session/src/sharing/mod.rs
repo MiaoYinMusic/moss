@@ -1036,6 +1036,7 @@ impl Sharing {
             look_at: now,
             until: now + CATCHING_UP,
         });
+        self.settling.try_now();
         self.invitation_only = !listed;
         self.state.moving = true;
         self.state.not_moved = None;

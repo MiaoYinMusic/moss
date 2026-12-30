@@ -20,7 +20,7 @@ use moss_project_model::{
 };
 use moss_sharing::{Client, Event};
 
-use super::pace::Pace;
+use super::pace::{Pace, Retry};
 use super::upload_receipts::{History, Log, Upload};
 use crate::state::{Core, extension_of, file_hash, media_hash};
 use crate::{FileState, Job, JobKind};
@@ -36,23 +36,6 @@ fn linked(name: &str) -> String {
 
 fn is_linked(reason: &str) -> bool {
     reason.ends_with(" is linked to another file and was not shared.")
-}
-
-struct Retry {
-    at: Instant,
-    delay: Duration,
-}
-
-impl Retry {
-    fn after(previous: Option<&Self>) -> Self {
-        let delay = previous.map_or(Duration::from_secs(2), |retry| {
-            (retry.delay * 2).min(Duration::from_secs(60))
-        });
-        Self {
-            at: Instant::now() + delay,
-            delay,
-        }
-    }
 }
 
 #[derive(Default)]

@@ -1,4 +1,5 @@
-//! When to read a whole song again. That takes long, so not at each change.
+//! When to read a whole song again. That takes long, so not at each change. And when to try again
+//! what has failed.
 
 use std::time::{Duration, Instant};
 
@@ -40,5 +41,24 @@ impl Pace {
 
     pub fn done(&mut self) {
         self.changed = None;
+    }
+}
+
+/// It has failed. The longer that goes on, the longer the pauses.
+#[derive(Clone, Copy)]
+pub(super) struct Retry {
+    pub at: Instant,
+    pub delay: Duration,
+}
+
+impl Retry {
+    pub fn after(previous: Option<&Self>) -> Self {
+        let delay = previous.map_or(Duration::from_secs(2), |retry| {
+            (retry.delay * 2).min(Duration::from_secs(60))
+        });
+        Self {
+            at: Instant::now() + delay,
+            delay,
+        }
     }
 }

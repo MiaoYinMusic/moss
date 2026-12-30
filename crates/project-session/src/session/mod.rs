@@ -203,8 +203,31 @@ impl Session {
     fn settle_elsewhere(&mut self) {
         let is_recording = self.is_in_a_recording();
         let told = (self.sharing).settle_elsewhere(&mut self.core, is_recording);
-        if let Some((id, crossings)) = told {
-            self.tell(Some(id), crossings);
+        match told {
+            Some((id, Ok(crossings))) => self.tell(Some(id), crossings),
+            Some((id, Err(why))) => {
+                let why = why.trim_end_matches('.');
+                self.core.notice(self.in_place(
+                    Some(id),
+                    format!(
+                        "Moss could not put together what several people have edited there: {why}. \
+                         It tries that again by itself."
+                    ),
+                ));
+            }
+            None => {}
+        }
+    }
+
+    /// What the window says about an alternative, or about the open one.
+    fn in_place(&self, closed: Option<ChangeId>, why: String) -> String {
+        match closed {
+            None => why,
+            Some(ChangeId::MAIN) => format!("In Main: {why}"),
+            Some(id) => {
+                let alternative = self.core.alternative_name(id);
+                format!("In the alternative “{alternative}”: {why}")
+            }
         }
     }
 
@@ -218,12 +241,6 @@ impl Session {
     /// What has become of edits of this person and their agents, in the open alternative or in a
     /// closed one.
     fn tell(&mut self, closed: Option<ChangeId>, crossings: Vec<EditConflict>) {
-        let place = closed.map(|id| (id, self.core.alternative_name(id)));
-        let in_place = |why: String| match &place {
-            None => why,
-            Some((ChangeId::MAIN, _)) => format!("In Main: {why}"),
-            Some((_, alternative)) => format!("In the alternative “{alternative}”: {why}"),
-        };
         // An agent can have made hundreds of steps without a connection.
         let mut of_agents = BTreeMap::<String, usize>::new();
         for crossing in crossings {
@@ -232,7 +249,7 @@ impl Session {
                 continue;
             }
             self.told_crossings.push(crossing.clone());
-            let why = in_place(crossing.text.clone());
+            let why = self.in_place(closed, crossing.text.clone());
             let Some(agent) = &crossing.author.agent else {
                 self.core.notice(why);
                 continue;
@@ -262,7 +279,7 @@ impl Session {
                 ),
                 Some(_) => {
                     let why = format!("This has happened to {count} of its edits in all.");
-                    let why = in_place(why);
+                    let why = self.in_place(closed, why);
                     format!("For {name}: {why}")
                 }
             });
@@ -534,7 +551,7 @@ impl Session {
         // The others get it with the original. In the copy, everything counts as done.
         self.settle_crossings();
         for (id, crossings) in self.sharing.settle_all_elsewhere(&mut self.core) {
-            self.tell(Some(id), crossings);
+            self.tell(Some(id), crossings.unwrap_or_default());
         }
         // If this fails, a take that the disk has refused must still wait here.
         let rest = self.core.editor.outgoing().to_vec();
