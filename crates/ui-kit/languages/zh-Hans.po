@@ -6991,7 +6991,7 @@ msgid "Use a real Plug-ins folder."
 msgstr "“Plug-ins”必须是一个真正的文件夹。"
 
 msgid "Use only Track Number, Name and your own text."
-msgstr "只能使用“轨道编号”、“名称”和您自己的文字。"
+msgstr "只能使用“轨道编号”、“名称”和你自己的文字。"
 
 msgid "Use your computer keyboard ({key})."
 msgstr "请使用电脑键盘（{key}）。"
