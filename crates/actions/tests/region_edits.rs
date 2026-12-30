@@ -1292,3 +1292,28 @@ fn an_agent_reads_a_late_release_at_zero_and_can_give_it_an_attack() {
     }
     assert_eq!(r.project().performance(track).notes.len(), 2);
 }
+
+#[test]
+fn too_many_copies_are_refused_before_the_first() {
+    let (mut d, mut r) = keys();
+    perform(
+        &mut d,
+        &mut r,
+        json!([{"do":"copy_regions","regions":"r1","to":"2","times":131,"every":"1/16","alias":true}]),
+    )
+    .unwrap();
+    let before = r.project().clone();
+    assert_eq!(before.clips().len(), 132);
+    r.edit(|e| Ok(e.take_outgoing())).unwrap();
+    let copies = |times| json!([{"do":"copy_regions","regions":"all","to":"20","times":times,"every":"12 bars","alias":true}]);
+    let error = perform(&mut d, &mut r, copies(500)).unwrap_err();
+    assert_eq!(
+        error.text,
+        "action 1: copy_regions: Choose fewer regions or copies."
+    );
+    assert_eq!(r.project(), &before);
+    assert!(r.editor().outgoing().is_empty());
+
+    perform(&mut d, &mut r, copies(100)).unwrap();
+    assert_eq!(r.project().clips().len(), 13_332);
+}
