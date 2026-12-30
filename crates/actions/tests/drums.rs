@@ -96,6 +96,33 @@ fn an_agent_swaps_the_snare_only() {
     assert!(text.contains("choose Drums"), "{text}");
 }
 
+#[test]
+fn read_strip_reports_the_automated_pad_sound() {
+    let (mut d, mut s, slot) = start();
+    let drum = s
+        .project()
+        .tracks_in_order()
+        .iter()
+        .find_map(|t| s.project().instrument(t.id))
+        .unwrap()
+        .id;
+    let kick = moss_project_model::Automated::Knob(drum, 2200);
+    s.edit(|e| e.add_points(kick, &[(0, 1. / 127.)])).unwrap();
+
+    let what = json!({"kind":"knobs","slot":slot,"group":"Kick"});
+    let knobs = read(&mut d, &mut s, what).unwrap();
+    let sound = knobs["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["name"] == "Kick Sound")
+        .unwrap();
+    assert_eq!(sound["fixed"].as_f64(), Some(0.));
+    assert_eq!(sound["text"], "Deep Kick");
+    let strip = read(&mut d, &mut s, json!({"kind":"strip","track":"Beat"})).unwrap();
+    assert_eq!(strip["pad_sounds"]["kick"], sound["text"]);
+}
+
 /// All 328 knobs are four pages, and an agent usually asks for one pad.
 #[test]
 fn the_knobs_of_one_pad_are_read_alone() {

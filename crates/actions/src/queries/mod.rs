@@ -1736,7 +1736,7 @@ fn mixer(s: &Session, names: &mut ShortIds, t: &Track, skip: usize) -> Value {
             let sounds = moss_project_session::built_in_parameters(&i.device).unwrap_or_default();
             value["pad_sounds"] = (sounds.iter().filter(|knob| knob.name == "Sound"))
                 .map(|knob| {
-                    let sound = i.knobs.get(&knob.id).copied().unwrap_or(knob.default);
+                    let sound = s.knob(i.id, knob.id).unwrap_or(knob.default);
                     (knob.group.to_lowercase(), json!(knob.text(sound)))
                 })
                 .collect();
