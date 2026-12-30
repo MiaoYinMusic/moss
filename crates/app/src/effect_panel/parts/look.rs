@@ -1,5 +1,6 @@
 //! The finish of the family frame, cards and controls.
 
+use super::tags::Name;
 use super::{Frame, card, heading, placed};
 use crate::effect_panel::{Pos, drawing::orbit, pull::Pull};
 use crate::widgets::editor_paint::path;
@@ -7,15 +8,16 @@ use crate::widgets::icons::{Icon, icon};
 use crate::widgets::parameters::{Handle, Parameters, around, centered, circle, name_of};
 use crate::widgets::words::Text;
 use gpui::{
-    Background, BoxShadow, CursorStyle, Div, FontWeight, Hsla, Stateful, Window, canvas, div, fill,
-    hsla, linear_color_stop, linear_gradient, point, prelude::*, px, rgb, rgba, size,
+    AnyElement, Background, BoxShadow, CursorStyle, Div, FontWeight, Hsla, SharedString, Stateful,
+    Window, canvas, div, fill, hsla, linear_color_stop, linear_gradient, point, prelude::*, px,
+    rgb, rgba, size,
 };
 use moss_effects::Kind;
 
 const FRAME: u32 = 0x242627; // Around the stage and cards.
 const EDGE: u32 = 0xffffff1c; // The frame and title seam.
-const INK: u32 = 0xe8eaea; // Values and pointers.
-const DIM: u32 = 0xb6bcbd; // Secondary labels.
+pub(in crate::effect_panel) const INK: u32 = 0xe8eaea; // Values and pointers.
+pub(super) const DIM: u32 = 0xb6bcbd; // Secondary labels.
 const LEAD: u32 = 0xd4d8d9; // The names of large knobs.
 const FIELD: u32 = 0x363a3c; // Stage choices and the off button.
 const DATUM: u32 = 0x343839; // Compact fields.
@@ -26,8 +28,10 @@ const CARD: [u32; 2] = [0x303334, 0x2c2f30]; // The raised cards.
 const FACE: [u32; 2] = [0x474b4e, 0x303436]; // The center of a knob.
 const RIM: [u32; 2] = [0x74797b, 0x2b2e30]; // The bevel around the face.
 const GRIP: u32 = 0xeef3ee; // A handle on a picture.
-pub(super) const HELD: u32 = 0xc7ff90;
-const VIOLET: Hsla = hsla(268. / 360., 0.70, 0.74, 1.);
+const HELD: u32 = 0xc7ff90; // A grip in the hand.
+pub(super) const HELD_TEXT: u32 = 0xc0f89a; // Its name, and the number that it turns.
+const OUTLINE: u32 = 0x0c100f; // Around a grip.
+pub(super) const VIOLET: Hsla = hsla(268. / 360., 0.70, 0.74, 1.);
 const DISC: u32 = 0x17191a; // The shadow under the knob.
 const MARK: u32 = 0x666b6c; // A short tick around a large knob.
 pub(in crate::effect_panel) const SILVER: u32 = 0x9a9ea0; // The unfilled arc and long ticks.
@@ -87,7 +91,6 @@ pub(in crate::effect_panel) fn stage(frame: Frame, on: bool) -> Div {
 }
 
 /// Marks a picture drawn before there is any real sound to show.
-#[allow(dead_code)] // The example window will show this label.
 pub(in crate::effect_panel) fn example(frame: Frame) -> Div {
     placed(frame)
         .text_right()
@@ -109,13 +112,12 @@ pub(in crate::effect_panel) fn lit_card(frame: Frame, name: Text) -> Stateful<Di
 
 #[cfg(test)]
 pub(in crate::effect_panel) fn grip() -> Div {
-    grip_face(Way::Across, grip_color(false, false, false))
+    grip_face(Way::Across, grip_color(false, false, false), false)
 }
 
 #[derive(Clone, Copy)]
 pub(in crate::effect_panel) enum Way {
     Across,
-    #[allow(dead_code)] // A grip can turn just the vertical axis.
     Up,
     Both,
 }
@@ -130,65 +132,83 @@ fn grip_color(held: bool, other_hand: bool, quiet: bool) -> Hsla {
     }
 }
 
-fn grip_face(way: Way, color: Hsla) -> Div {
-    let cursor = match way {
-        Way::Across => CursorStyle::ResizeLeftRight,
-        Way::Up => CursorStyle::ResizeUpDown,
-        Way::Both => CursorStyle::OpenHand,
+/// The bars of a grip, with a dark edge around both of them and, in the hand, a green line around
+/// the edge.
+fn grip_face(way: Way, color: Hsla, held: bool) -> Div {
+    let (bars, cursor): (&[_], _) = match way {
+        Way::Across => (&[(5., 16.)], CursorStyle::ResizeLeftRight),
+        Way::Up => (&[(16., 5.)], CursorStyle::ResizeUpDown),
+        Way::Both => (&[(5., 16.), (16., 5.)], CursorStyle::OpenHand),
     };
-    let bar = |width, height| {
-        div()
-            .absolute()
-            .left(px((24. - width) * 0.5))
-            .top(px((24. - height) * 0.5))
-            .w(px(width))
-            .h(px(height))
-            .rounded_full()
-            .border_1()
-            .border_color(rgb(0x101213))
-            .bg(color)
-            .group_hover("picture-grip", |s| s.bg(rgb(HELD)))
+    let layer = |edge: f32, color: Hsla, hover: u32| {
+        bars.iter().map(move |&(width, height)| {
+            let (width, height) = (width + 2. * edge, height + 2. * edge);
+            placed(((24. - width) * 0.5, (24. - height) * 0.5, width, height))
+                .rounded_full()
+                .bg(color)
+                .group_hover("picture-grip", move |s| s.bg(rgb(hover)))
+        })
+    };
+    let line = if held {
+        rgb(GREEN).into()
+    } else {
+        gpui::transparent_black()
     };
     centered()
         .size_full()
-        .group("picture-grip")
         .cursor(cursor)
         .child(
             div()
                 .relative()
                 .flex_none()
                 .size(px(24.))
-                .when(matches!(way, Way::Across | Way::Both), |d| {
-                    d.child(bar(5., 16.))
-                })
-                .when(matches!(way, Way::Up | Way::Both), |d| {
-                    d.child(bar(16., 5.))
-                }),
+                .children(layer(2.5, line, GREEN))
+                .children(layer(1.5, rgb(OUTLINE).into(), OUTLINE))
+                .children(layer(0., color, HELD)),
         )
+        .group("picture-grip")
 }
 
-pub(in crate::effect_panel) fn grip_tip(params: &Parameters, pull: &Pull) -> String {
+fn said(params: &Parameters, ids: &[u16]) -> Vec<(String, String)> {
+    let one = |&id: &u16| {
+        let name = name_of(params.parameter(id)).to_owned();
+        (name, params.says(id))
+    };
+    ids.iter().map(one).collect()
+}
+
+fn hand(params: &Parameters, id: u16) -> Option<SharedString> {
+    params.note(id)?.hand.clone()
+}
+
+/// The name of a grip at `at` that turns these numbers, for `tags::names`.
+pub(in crate::effect_panel) fn name(params: &Parameters, at: Pos, ids: &[u16]) -> Name {
+    Name {
+        at,
+        says: said(params, ids),
+        hand: ids.iter().find_map(|&id| hand(params, id)),
+        is_held: ids.iter().any(|&id| params.holds(id)),
+    }
+}
+
+/// What a grip says under the pointer.
+fn grip_tip(params: &Parameters, pull: &Pull) -> String {
     pull.tip().unwrap_or_else(|| {
-        pull.ids()
-            .iter()
-            .map(|&id| {
-                let name = name_of(params.parameter(id));
-                let value = params.says(id);
-                format!("{name} {value}")
-            })
-            .collect::<Vec<_>>()
-            .join(" · ")
+        let said = said(params, pull.ids()).into_iter();
+        let said: Vec<_> = said
+            .map(|(name, value)| format!("{name} {value}"))
+            .collect();
+        said.join(" · ")
     })
 }
 
+/// A grip whose middle is at `at` in the element around it.
 pub(in crate::effect_panel) fn grip_at(params: &Parameters, at: Pos, way: Way, pull: Pull) -> Div {
     let ids = pull.ids();
-    let held = params.in_hand().is_some_and(|id| ids.contains(&id));
-    let other_hand = ids
-        .iter()
-        .any(|&id| params.note(id).is_some_and(|note| note.hand.is_some()));
+    let held = ids.iter().any(|&id| params.holds(id));
+    let others = ids.iter().any(|&id| hand(params, id).is_some());
     let quiet = ids.iter().all(|&id| is_quiet(params, id));
-    let face = grip_face(way, grip_color(held, other_hand, quiet));
+    let face = grip_face(way, grip_color(held, others, quiet), held);
     let tip = grip_tip(params, &pull);
     placed((f32::from(at.x) - 12., f32::from(at.y) - 12., 24., 24.))
         .child(params.handle(face, pull.says(tip)).occlude())
@@ -298,7 +318,7 @@ pub(in crate::effect_panel) fn knob(params: &Parameters, id: u16, ring: Ring, on
     let unit = params.unit(id);
     let note = params.note(id);
     let quiet = is_quiet(params, id);
-    let hand = note.is_some_and(|note| note.hand.is_some());
+    let others = hand(params, id).is_some();
     let turned = note.is_some_and(|note| note.turned);
     let zero = match p.kind {
         Kind::Range { min, max, .. } if min < 0. && max > 0. => {
@@ -309,13 +329,17 @@ pub(in crate::effect_panel) fn knob(params: &Parameters, id: u16, ring: Ring, on
     };
     let from = zero.unwrap_or(if turned { 1. } else { 0. });
     let large = ring.large();
-    let ink = if large && !quiet { LEAD } else { DIM };
+    let ink = if params.holds(id) {
+        signal(on, HELD_TEXT)
+    } else {
+        rgb(if large && !quiet { LEAD } else { DIM }).into()
+    };
     let name = centered()
         .h(px(17.))
         .max_w_full()
         .gap(px(4.))
         .text_size(px(if large { 12. } else { 11. }))
-        .text_color(rgb(ink))
+        .text_color(ink)
         .when(large, |d| d.font_weight(FontWeight::SEMIBOLD))
         .child(div().min_w_0().truncate().child(name_of(p)))
         .children(automation(params, id, on))
@@ -330,7 +354,7 @@ pub(in crate::effect_panel) fn knob(params: &Parameters, id: u16, ring: Ring, on
                 |_, _, _| (),
                 move |b, (), w, _| {
                     ring.paint(b, zero, [from, unit], on, w);
-                    if hand {
+                    if others {
                         orbit(w, b, ring.diameter() * 0.5 + 3., 1.5, VIOLET);
                     }
                 },
@@ -342,9 +366,7 @@ pub(in crate::effect_panel) fn knob(params: &Parameters, id: u16, ring: Ring, on
     let value = centered()
         .h(px(17.))
         .text_size(px(if large { 14. } else { 12. }))
-        .font_weight(FontWeight::SEMIBOLD)
-        .when(quiet, |d| d.text_color(rgb(DIM)))
-        .child(params.says(id));
+        .child(value(params, id, on));
     let face = centered()
         .size_full()
         .flex_col()
@@ -364,7 +386,7 @@ pub(in crate::effect_panel) struct Slot {
     id: u16,
     ring: Ring,
     width: Option<f32>,
-    beside: Vec<Div>,
+    beside: Vec<AnyElement>,
 }
 
 impl Slot {
@@ -382,9 +404,8 @@ impl Slot {
         self
     }
 
-    #[allow(dead_code)] // For controls that belong to the knob beside them.
-    pub fn beside(mut self, element: Div) -> Self {
-        self.beside.push(element);
+    pub fn beside(mut self, element: impl IntoElement) -> Self {
+        self.beside.push(element.into_any_element());
         self
     }
 }
@@ -510,7 +531,7 @@ pub(in crate::effect_panel) fn datum(params: &Parameters, id: u16) -> Div {
                 .children(automation(params, id, true)),
         )
         .children(hand_tag(params, id))
-        .child(value(params, id));
+        .child(value(params, id, true));
     edited(params, id, face)
 }
 
@@ -521,7 +542,7 @@ pub(in crate::effect_panel) fn choice(params: &Parameters, id: u16) -> Div {
         .shadow(vec![shade(1., 0., UPPER_LIGHT).inset()])
         .children(automation(params, id, true))
         .children(hand_tag(params, id))
-        .child(value(params, id))
+        .child(value(params, id, true))
         .child(icon(Icon::TriangleDown, 11., field_color(INK, quiet)));
     edited(params, id, face)
 }
@@ -539,7 +560,7 @@ fn automation(params: &Parameters, id: u16, on: bool) -> Option<Div> {
 }
 
 fn hand_tag(params: &Parameters, id: u16) -> Option<Div> {
-    let name = params.note(id)?.hand.clone()?;
+    let name = hand(params, id)?;
     Some(
         div()
             .max_w(px(56.))
@@ -568,12 +589,56 @@ fn field(background: u32, inset: f32, quiet: bool) -> Div {
         .cursor_pointer()
 }
 
-fn value(params: &Parameters, id: u16) -> Div {
+fn value(params: &Parameters, id: u16, on: bool) -> Div {
     div()
         .flex_none()
         .font_weight(FontWeight::SEMIBOLD)
         .when(is_quiet(params, id), |d| d.text_color(rgb(DIM)))
+        .when(params.holds(id), |d| d.text_color(signal(on, HELD_TEXT)))
         .child(params.says(id))
+}
+
+/// A button that is green while its switch is on. It is as wide as its name unless it is told
+/// otherwise.
+pub(in crate::effect_panel) fn switch(params: &Parameters, id: u16, name: Text) -> Stateful<Div> {
+    let is_lit = params.value(id) != 0.;
+    let face = button(is_lit, is_quiet(params, id))
+        .children(params.place(id))
+        .child(name.look_up())
+        .children(automation(params, id, true))
+        .children(hand_tag(params, id));
+    params.knob(face, id)
+}
+
+/// The items of a choice as buttons side by side; the chosen one is green.
+pub(in crate::effect_panel) fn tabs(params: &Parameters, id: u16) -> Div {
+    let quiet = is_quiet(params, id);
+    let frame = div()
+        .relative()
+        .flex()
+        .gap(px(4.))
+        .children(params.place(id));
+    params.each_item(frame, id, |label, is_lit| {
+        let dot = automation(params, id, true).filter(|_| is_lit);
+        button(is_lit, quiet).flex_1().child(label).children(dot)
+    })
+}
+
+fn button(is_lit: bool, quiet: bool) -> Div {
+    let (ink, background) = if is_lit {
+        (LIT, LIT_FIELD)
+    } else {
+        (INK, FIELD)
+    };
+    let hover = if is_lit { LIT_FIELD } else { HOVER };
+    field(background, 10., quiet)
+        .h(px(24.))
+        .w_auto()
+        .flex_none()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(if quiet { DIM } else { ink }))
+        .shadow(vec![shade(1., 0., UPPER_LIGHT).inset()])
+        .hover(move |s| s.bg(field_color(hover, quiet)))
 }
 
 fn edited(params: &Parameters, id: u16, face: Div) -> Div {
@@ -588,7 +653,6 @@ fn edited(params: &Parameters, id: u16, face: Div) -> Div {
 }
 
 /// A field that gives each of its numbers a turn and a stop of its own.
-#[allow(dead_code)] // Used by devices with two or more values for one setting.
 pub(in crate::effect_panel) fn double(
     params: &Parameters,
     name: Text,
@@ -617,7 +681,7 @@ pub(in crate::effect_panel) fn double(
                 .cursor(CursorStyle::ResizeUpDown)
                 .children(automation(params, id, true))
                 .children(hand_tag(params, id))
-                .child(value(params, id));
+                .child(value(params, id, true));
             let part = div().relative().h_full();
             let part = if let Some(editor) = params.editor(id) {
                 // Leave room for the same readout while the other numbers keep their places.

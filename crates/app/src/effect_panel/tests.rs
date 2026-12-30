@@ -48,7 +48,7 @@ pub(super) fn center(cx: &mut VisualTestContext, id: &'static str) -> Pos {
         .center()
 }
 
-fn click(cx: &mut VisualTestContext, id: &'static str) {
+pub(super) fn click(cx: &mut VisualTestContext, id: &'static str) {
     let at = center(cx, id);
     cx.simulate_click(at, Modifiers::none());
 }

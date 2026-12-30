@@ -1,17 +1,17 @@
 //! Shared keyboard pictures, hit testing and the grips for a key range.
 
-// The Wave Synth uses the places. The example will use the new controls.
-#![allow(dead_code)]
-
 use super::{Frame, look, placed};
 use crate::effect_panel::drawing::{Shape, circle_contour};
 use crate::effect_panel::pull::Pull;
 use crate::effect_panel::{Pos, Rect};
 use crate::widgets::parameters::Parameters;
 use gpui::{
-    Div, Hsla, PathBuilder, Pixels, linear_color_stop, linear_gradient, point, prelude::*, px, rgb,
-    size,
+    App, Div, Hsla, MouseButton, PathBuilder, Pixels, Window, canvas, div, linear_color_stop,
+    linear_gradient, point, prelude::*, px, rgb, size,
 };
+
+use std::cell::Cell;
+use std::rc::Rc;
 
 const EDGE: u32 = 0xe8eaea;
 const OUTLINE: u32 = 0x3a3f41;
@@ -30,10 +30,6 @@ pub(in crate::effect_panel) struct Marks {
     /// Keys in a color of their own, sounding or pressed.
     pub lit: Vec<(u8, u32)>,
     pub dots: Vec<u8>,
-    /// Under the pointer.
-    pub over: Option<u8>,
-    /// Where the arrow keys are.
-    pub cursor: Option<u8>,
 }
 
 fn sharp(key: u8) -> bool {
@@ -68,17 +64,17 @@ impl Keys {
             let mut faces = Vec::new();
             let mut outlines = None;
             let mut dots = None;
-            let mut edges = None;
             for (key, _, rect) in self.places(b).filter(|&(_, sharp, _)| sharp == sharps) {
                 if marks
                     .range
                     .is_some_and(|(lo, hi)| !(lo..=hi).contains(&key))
                 {
-                    edge(
-                        outlines.get_or_insert_with(PathBuilder::fill),
-                        rect,
-                        px(0.75),
-                    );
+                    if sharp(key) {
+                        // The outlines of the naturals end where a sharp lies on them.
+                        face(&mut faces, rect, [0x121514; 2]);
+                    }
+                    let outlines = outlines.get_or_insert_with(PathBuilder::fill);
+                    edge(outlines, rect, px(0.75));
                 } else {
                     let colors = marks
                         .lit
@@ -90,14 +86,10 @@ impl Keys {
                 if marks.dots.contains(&key) {
                     dot(dots.get_or_insert_with(PathBuilder::fill), rect);
                 }
-                if marks.cursor == Some(key) || marks.over == Some(key) {
-                    let width = if marks.cursor == Some(key) { 2. } else { 1. };
-                    edge(edges.get_or_insert_with(PathBuilder::fill), rect, px(width));
-                }
             }
             shapes.extend(fills(faces, true));
             shapes.extend(
-                [(outlines, OUTLINE), (dots, EDGE), (edges, EDGE)]
+                [(outlines, OUTLINE), (dots, EDGE)]
                     .into_iter()
                     .filter_map(|(path, color)| filled(path?, [color; 2], true)),
             );
@@ -142,6 +134,67 @@ impl Keys {
             shapes.extend(fills(faces, on));
         }
         shapes
+    }
+}
+
+/// Lies on a keyboard that `Keys::draw` painted below: a light edge on the key under the pointer
+/// and a stronger one on the key that the arrows have reached. A press gives its key, and how far
+/// down it was hit, from 0 to 1.
+#[derive(IntoElement)]
+pub(in crate::effect_panel) struct Touch {
+    pub id: &'static str,
+    pub keys: Keys,
+    pub cursor: Option<u8>,
+    pub press: Box<Press>,
+}
+
+type Press = dyn Fn(u8, f32, &mut Window, &mut App);
+
+impl RenderOnce for Touch {
+    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self { id, keys, .. } = self;
+        let over = w.use_keyed_state(id, cx, |_, _| None);
+        let edges = [(*over.read(cx), 1.), (self.cursor, 2.)];
+        let place = Rc::new(Cell::new(Rect::default()));
+        let (moved, pressed) = (place.clone(), place.clone());
+        let light = move |to: Option<u8>, cx: &mut App| {
+            if *over.read(cx) != to {
+                over.write(cx, to);
+            }
+        };
+        let left = light.clone();
+        let paint = move |b, (), w: &mut Window, _: &mut App| {
+            place.set(b);
+            let mut path = PathBuilder::fill();
+            for (key, width) in edges {
+                if let Some(rect) = key.and_then(|key| keys.place(b, key)) {
+                    edge(&mut path, rect, px(width));
+                }
+            }
+            if let Some((path, color)) = filled(path, [EDGE; 2], true) {
+                w.paint_path(path, color);
+            }
+        };
+        div()
+            .id(id)
+            .debug_selector(|| id.into())
+            .size_full()
+            .cursor_pointer()
+            .on_mouse_move(move |e, _, cx| {
+                light(keys.at(moved.get(), e.position).map(|(key, _)| key), cx)
+            })
+            .on_hover(move |is_over, _, cx| {
+                if !is_over {
+                    left(None, cx);
+                }
+            })
+            .on_mouse_down(MouseButton::Left, move |e, w, cx| {
+                if let Some((key, depth)) = keys.at(pressed.get(), e.position) {
+                    cx.stop_propagation();
+                    (self.press)(key, depth, w, cx);
+                }
+            })
+            .child(canvas(|_, _, _| (), paint).size_full())
     }
 }
 

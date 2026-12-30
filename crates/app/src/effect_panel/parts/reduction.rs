@@ -1,19 +1,21 @@
 //! The surface and reading for gain reduction.
 
-// The example will use this reading.
-#![allow(dead_code)]
-
 use super::{Frame, look, placed};
 use crate::effect_panel::Pos;
 use crate::effect_panel::drawing::{Shape, below, straight};
 use crate::widgets::even_digits;
 use gpui::{Div, FontWeight, Pixels, prelude::*, px};
 
-pub(in crate::effect_panel) fn strip(line: &[Pos], top: Pixels, on: bool) -> Vec<Shape> {
+pub(in crate::effect_panel) fn strip(
+    line: &[Pos],
+    top: Pixels,
+    on: bool,
+    active: bool,
+) -> Vec<Shape> {
     if line.len() < 2 {
         return Vec::new();
     }
-    let gold = look::signal(on, look::GOLD);
+    let gold = look::signal(on, look::GOLD).opacity(if active { 1. } else { 0.45 });
     below(line, top, gold.opacity(0.32))
         .into_iter()
         .chain(straight(line, 1.55, gold))

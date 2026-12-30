@@ -1,62 +1,90 @@
-//! Places for names beside the grips of a picture.
+//! The names beside the grips of a picture, and where they have room.
 
+use super::look::{DIM, HELD_TEXT, INK, VIOLET};
 use crate::effect_panel::{Pos, Rect};
 use gpui::{
-    Canvas, ContentMask, FontWeight, Hsla, Pixels, Size, TextAlign, TextRun, canvas, fill, point,
-    px, rgb, size,
+    Canvas, ContentMask, FontWeight, Hsla, Pixels, SharedString, Size, TextAlign, TextRun, canvas,
+    fill, point, px, rgb, size,
 };
 
-use super::look::HELD;
+const LINE: f32 = 16.;
+const INSET: f32 = 4.;
+const GROUND: u32 = 0x131716;
 
+/// What stands beside a grip. `look::name` makes it from the numbers that the grip turns.
 pub(in crate::effect_panel) struct Name {
     pub at: Pos,
-    pub says: String,
+    /// Names and values.
+    pub says: Vec<(String, String)>,
+    /// Somebody else has it in the hand: their name.
+    pub hand: Option<SharedString>,
     pub is_held: bool,
 }
 
+impl Name {
+    /// The words, each with its weight and color.
+    fn words(&self) -> Vec<(String, FontWeight, Hsla)> {
+        let (medium, bold) = (FontWeight::MEDIUM, FontWeight::SEMIBOLD);
+        let color = |ink: u32| match (self.is_held, &self.hand) {
+            (true, _) => rgb(HELD_TEXT).into(),
+            (_, Some(_)) => VIOLET,
+            _ => rgb(ink).into(),
+        };
+        let mut words = Vec::new();
+        for (n, (name, value)) in self.says.iter().enumerate() {
+            let before = if n == 0 { "" } else { "   " };
+            words.push((format!("{before}{name} "), medium, color(DIM)));
+            words.push((value.clone(), bold, color(INK)));
+        }
+        if let Some(hand) = &self.hand {
+            words.push((format!("   {hand}"), bold, VIOLET));
+        }
+        words
+    }
+}
+
+/// The names that have room, and always that of a grip in the hand. `taken` is what they must not
+/// cover, inside this canvas.
 pub(in crate::effect_panel) fn names(names: Vec<Name>, taken: Vec<Rect>) -> Canvas<()> {
-    canvas(
-        |_, _, _| (),
-        move |b: Rect, (), w, cx| {
-            let mut font = crate::widgets::font();
-            font.weight = FontWeight::MEDIUM;
-            let lines: Vec<_> = names
-                .into_iter()
-                .map(|name| {
-                    let color = if name.is_held { HELD } else { 0xb6bcbd };
-                    let run = TextRun {
-                        len: name.says.len(),
-                        font: font.clone(),
-                        color: rgb(color).into(),
-                        background_color: None,
-                        underline: None,
-                        strikethrough: None,
-                    };
-                    let line = w
-                        .text_system()
-                        .shape_line(name.says.into(), px(11.), &[run], None);
-                    let padding = px(if name.is_held { 6. } else { 0. });
-                    let grip = (name.at, size(line.width + padding, px(14.)), name.is_held);
-                    (grip, line)
-                })
-                .collect();
-            let grips: Vec<_> = lines.iter().map(|(grip, _)| *grip).collect();
-            let places = name_places(&grips, taken, Rect::new(Pos::default(), b.size));
-            w.with_content_mask(Some(ContentMask { bounds: b }), |w| {
-                for (index, mut place) in places {
-                    let ((_, _, held), line) = &lines[index];
-                    place.origin += b.origin;
-                    if *held {
-                        let dark = Hsla::from(rgb(0x101213)).opacity(0.8);
-                        w.paint_quad(fill(place, dark).corner_radii(px(4.)));
-                    }
-                    let inset = if *held { 3. } else { 0. };
-                    let at = place.origin + point(px(inset), px(0.));
-                    line.paint(at, px(14.), TextAlign::Left, None, w, cx).ok();
-                }
-            });
-        },
-    )
+    let paint = move |b: Rect, (), w: &mut gpui::Window, cx: &mut gpui::App| {
+        let lines: Vec<_> = names
+            .iter()
+            .map(|name| {
+                let words = name.words();
+                let run = |(text, weight, color): &(String, FontWeight, Hsla)| TextRun {
+                    len: text.len(),
+                    font: gpui::Font {
+                        weight: *weight,
+                        ..crate::widgets::font()
+                    },
+                    color: *color,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let runs: Vec<_> = words.iter().map(run).collect();
+                let text: String = words.into_iter().map(|(text, ..)| text).collect();
+                let system = w.text_system();
+                system.shape_line(text.into(), px(11.), &runs, None)
+            })
+            .collect();
+        let grips = names.iter().zip(&lines).map(|(name, line)| {
+            let size = size(line.width + px(2. * INSET), px(LINE));
+            (name.at, size, name.is_held)
+        });
+        let grips: Vec<_> = grips.collect();
+        let places = name_places(&grips, taken, Rect::new(Pos::default(), b.size));
+        w.with_content_mask(Some(ContentMask { bounds: b }), |w| {
+            for (index, mut place) in places {
+                place.origin += b.origin;
+                w.paint_quad(fill(place, rgb(GROUND)).corner_radii(px(3.)));
+                let at = place.origin + point(px(INSET), px(0.));
+                let line = &lines[index];
+                line.paint(at, px(LINE), TextAlign::Left, None, w, cx).ok();
+            }
+        });
+    };
+    canvas(|_, _, _| (), paint)
 }
 
 fn name_places(

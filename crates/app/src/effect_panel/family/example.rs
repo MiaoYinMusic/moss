@@ -1,14 +1,14 @@
-//! Today's Reverb in a family frame for hidden tests and screenshots.
+//! Family frames for hidden tests and screenshots.
 
 use super::*;
-use crate::widgets::parameters::name_of;
 use drawing::{sketch, spot, straight};
 use live::Picture;
-use parts::look::{
-    GREEN, Ring::*, Slot, Way, choice, detail_card, grip_at, grip_tip, knob_row, signal,
-};
-use parts::tags::{Name, names};
+use parts::look::{GREEN, Ring::*, Slot, Way, choice, detail_card, grip_at, knob_row, signal};
+use parts::tags::names;
 use pull::Pull;
+
+pub(in crate::effect_panel) mod dynamics;
+pub(in crate::effect_panel) mod notes;
 
 const DECAY: u16 = 2;
 const SIZE: u16 = 1;
@@ -31,6 +31,18 @@ pub(in crate::effect_panel) const REVERB: Family = Family {
             })
             .collect()
     },
+};
+
+#[cfg(feature = "capture")]
+pub(in crate::effect_panel) const OTHERS: Family = Family {
+    notes: |shown| {
+        let mut notes = notes(shown);
+        for id in [SIZE, 5] {
+            notes.entry(id).or_default().hand = Some("Anna".into());
+        }
+        notes
+    },
+    ..REVERB
 };
 
 /// Without reverb in the sound, what shapes it has no effect.
@@ -62,6 +74,12 @@ fn end(decay: f64, size: f64, w: f32, h: f32) -> (f32, f32) {
     )
 }
 
+pub(in crate::effect_panel) fn tail_at(params: &Parameters, layout: Layout) -> Pos {
+    let (x, y, w, h) = plot(layout);
+    let (end_x, end_y) = end(params.value(DECAY), params.value(SIZE), w, h);
+    point(px(x) + px(end_x), px(y) + px(end_y))
+}
+
 fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let params = panel.parameters.read(cx);
     let (right, top, wide, _) = layout.stage_end();
@@ -74,24 +92,13 @@ fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
 fn tail_handle(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let params = panel.parameters.read(cx);
     let (x, y, w, h) = plot(layout);
-    let (end_x, end_y) = end(params.value(DECAY), params.value(SIZE), w, h);
     let pull = Pull::new(
         "reverb-tail".into(),
         Some((DECAY, 0.86 * w)),
         Some((SIZE, 0.4 * h)),
     );
-    let at = point(px(end_x), px(end_y));
-    let is_held = matches!(params.in_hand(), Some(DECAY | SIZE));
-    let says = if is_held {
-        grip_tip(params, &pull)
-    } else {
-        format!(
-            "{} · {}",
-            name_of(params.parameter(DECAY)),
-            name_of(params.parameter(SIZE)),
-        )
-    };
-    let name = Name { at, says, is_held };
+    let at = tail_at(params, layout) - point(px(x), px(y));
+    let name = look::name(params, at, &[DECAY, SIZE]);
     area(x, y, w, h)
         .child(names(vec![name], Vec::new()).size_full())
         .child(grip_at(params, at, Way::Both, pull))
@@ -198,7 +205,29 @@ fn level_picture(shown: &Shown, at: Frame, [l, r]: [f32; 2]) -> Picture {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{FocusHandle, TestAppContext};
+    use gpui::{FocusHandle, TestAppContext, VisualTestContext};
+
+    pub(super) fn open_example<'a>(
+        cx: &'a mut TestAppContext,
+        device: Face,
+        family: &'static Family,
+    ) -> (Entity<Panels>, &'a mut VisualTestContext) {
+        let (panels, cx) = cx.add_window_view(|_, cx| {
+            let sound = Sound {
+                device: Some(device),
+                ..Sound::default()
+            };
+            let mut data = preview::data(device, 7, sound);
+            if device == Face::Midi(MidiEffect::Velocity) {
+                notes::set_limits(&mut data);
+            }
+            let mut panels = Panels::default();
+            panels.open_as(data, Some(family), cx);
+            panels
+        });
+        cx.simulate_resize(size(px(1120.), px(BELOW_TITLE_ROW + 480.)));
+        (panels, cx)
+    }
 
     struct Host {
         panels: Entity<Panels>,

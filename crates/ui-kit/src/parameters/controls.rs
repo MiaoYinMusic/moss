@@ -478,20 +478,24 @@ impl Parameters {
 
     /// Panics if the ID is unknown or does not name a choice.
     pub fn tabs(&self, frame: Div, id: u16) -> Div {
+        self.each_item(frame.flex().gap(px(3.)), id, |label, on| {
+            button(label, on)
+                .relative()
+                .flex_1()
+                .h_full()
+                .when(on, |d| d.children(self.mark(id)))
+                .when(!on, |d| d.hover(|s| s.bg(theme::control_hover())))
+        })
+    }
+
+    /// A face for each item of a choice, which a press chooses. The chosen one is the stop for Tab.
+    /// Panics if the ID is unknown or does not name a choice.
+    pub fn each_item(&self, frame: Div, id: u16, face: impl Fn(&'static str, bool) -> Div) -> Div {
         let items = self.parameter(id).items().expect("tabs need a choice");
-        frame
-            .flex()
-            .gap(px(3.))
-            .children(items.iter().enumerate().map(|(i, &label)| {
-                let on = self.value(id) == i as f64;
-                let tab = button(words::text("", label), on)
-                    .relative()
-                    .flex_1()
-                    .h_full()
-                    .when(on, |d| d.children(self.mark(id)));
-                self.target(tab, Target::Tab(id, i))
-                    .when(!on, |d| d.hover(|s| s.bg(theme::control_hover())))
-            }))
+        frame.children(items.iter().enumerate().map(|(i, &label)| {
+            let on = self.value(id) == i as f64;
+            self.target(face(words::text("", label), on), Target::Tab(id, i))
+        }))
     }
 
     pub fn panel(&self, frame: Div, extent: Size<Pixels>) -> Div {

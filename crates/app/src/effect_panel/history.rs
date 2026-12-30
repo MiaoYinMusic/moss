@@ -1,8 +1,5 @@
 //! Eight beats of levels, with a separate cached picture for each beat.
 
-// The example will call this from capture builds.
-#![cfg_attr(feature = "capture", allow(dead_code))]
-
 use super::drawing::Shape;
 use super::family::live::Picture;
 use super::parts::Frame;
@@ -60,11 +57,13 @@ fn slot(column: f64) -> usize {
 
 impl<const N: usize> History<N> {
     /// `beat` is the place in the song that these levels belong to, in beats.
-    pub fn add(&mut self, beat: f64, levels: [f32; N]) {
+    /// Returns true when a picture changes.
+    pub fn add(&mut self, beat: f64, levels: [f32; N]) -> bool {
         let to = column(beat);
         if !to.is_finite() {
-            return;
+            return false;
         }
+        let before = (self.resting, self.revision);
         self.resting = false;
         let end = slot(to);
         let mut start = end;
@@ -74,7 +73,7 @@ impl<const N: usize> History<N> {
             if to <= from && from - to <= 2. {
                 self.write(previous, levels);
                 self.beat = Some(last.max(beat));
-                return;
+                return before != (self.resting, self.revision);
             }
             if to > from && beat - last < JUMP {
                 start = previous + 1;
@@ -94,6 +93,7 @@ impl<const N: usize> History<N> {
         for index in start..=end {
             self.write(index, levels);
         }
+        before != (self.resting, self.revision)
     }
 
     fn write(&mut self, index: usize, mut levels: [f32; N]) {
@@ -121,15 +121,9 @@ impl<const N: usize> History<N> {
     }
 
     /// The song stands still. The picture stays, quieter.
-    pub fn rest(&mut self) {
-        self.resting = true;
-    }
-
-    pub fn clear(&mut self) {
-        // The window can still have the old pictures when the first new sample arrives.
-        self.beats = Default::default();
-        self.beat = None;
-        self.resting = false;
+    /// Returns true the first time the song comes to rest.
+    pub fn rest(&mut self) -> bool {
+        !std::mem::replace(&mut self.resting, true)
     }
 
     /// The write head, from 0 to 1 of the whole width, once something was added.
@@ -145,7 +139,8 @@ impl<const N: usize> History<N> {
         of: &[f64],
         draw: impl Fn(&Piece<N>, Rect) -> Vec<Shape> + Clone + 'static,
     ) -> Vec<Picture> {
-        let width = width / BEATS as f32;
+        // Between two whole points there is no seam.
+        let edge = |n: usize| (x + n as f32 * width / BEATS as f32).round();
         self.beats
             .iter()
             .enumerate()
@@ -173,7 +168,7 @@ impl<const N: usize> History<N> {
                 };
                 let draw = draw.clone();
                 Picture {
-                    at: (x + number as f32 * width, y, width, height),
+                    at: (edge(number), y, edge(number + 1) - edge(number), height),
                     of: numbers,
                     draw: Box::new(move |b| draw(&piece, b)),
                 }
@@ -425,14 +420,15 @@ mod tests {
     }
 
     #[test]
-    fn clearing_removes_the_levels_and_fresh_data_gets_a_new_revision() {
-        let mut history = History::default();
-        history.add(0.041, [0.1]);
-        let before = numbers(&history);
-        history.clear();
-        assert_eq!(history.head(), None);
-        assert!(read(&history, 0).1.is_empty());
-        history.add(0.041, [0.2]);
-        assert_eq!(changed(&before, &numbers(&history)), [0]);
+    fn neighbors_meet_at_a_whole_point_whatever_the_width_is() {
+        let history = History::<1>::default();
+        let pictures = history.pieces((68., 52., 594., 144.), &[], |_, _| Vec::new());
+        assert_eq!(pictures[0].at.0, 68.);
+        for pair in pictures.windows(2) {
+            let [left, right] = [pair[0].at, pair[1].at];
+            assert_eq!(left.0 + left.2, right.0);
+            assert_eq!(right.0.fract(), 0.);
+        }
+        assert_eq!(pictures[7].at.0 + pictures[7].at.2, 68. + 594.);
     }
 }

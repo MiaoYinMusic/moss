@@ -328,6 +328,11 @@ impl Parameters {
         self.drag.as_ref().map(|drag| drag.id)
     }
 
+    /// Whether a hand turns it, on its knob or with a grip.
+    pub fn holds(&self, id: u16) -> bool {
+        (self.drag.as_ref()).is_some_and(|drag| drag.id == id || drag.holds(id))
+    }
+
     /// Somebody else has taken away what a hand turns. Nothing more comes of it.
     pub fn let_go(&mut self, cx: &mut Context<Self>) {
         self.drag = None;
