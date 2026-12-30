@@ -50,3 +50,23 @@ pub fn clean(v: f64) -> f64 {
         0.
     }
 }
+
+/// Ends what nobody hears any more, before the numbers get so small that a processor takes long
+/// for them. Also what a broken file has made so large that it would never come back. Between two
+/// steps, so it is at the same place in each block size.
+pub fn settle<'a>(numbers: impl IntoIterator<Item = &'a mut f32>) {
+    for x in numbers {
+        // This is also false for a number that is none.
+        if !(1e-20..1e12).contains(&x.abs()) {
+            *x = 0.;
+        }
+    }
+}
+
+/// Two numbers that differ in one bit become as different as any two.
+#[inline]
+pub fn scatter(mut x: u32) -> u32 {
+    x = (x ^ (x >> 16)).wrapping_mul(0x85eb_ca6b);
+    x = (x ^ (x >> 13)).wrapping_mul(0xc2b2_ae35);
+    x ^ (x >> 16)
+}

@@ -14,7 +14,9 @@ use moss_project_model::{
     Automated, Bend, Curve, Editor, MAX_TIME, Motion, Point as CurvePoint, PointId, Project, Slot,
     Ticks, TrackId,
 };
-use moss_project_session::{Session, built_in_parameter, wave_synth::is_wave_synth};
+use moss_project_session::{
+    Session, built_in_parameter, thin_automation, wave_synth::is_wave_synth,
+};
 use moss_ui_kit::{parameters, words};
 
 use crate::menus::Popup;
@@ -1417,7 +1419,7 @@ impl Timeline {
             let project = w.project();
             let strips = project.strips_in_order().into_iter();
             let curves: Vec<_> = strips.flat_map(|it| project.automated(it.id)).collect();
-            let dropped = w.edit(cx, |e| e.thin_automation(&curves, REDUNDANT));
+            let dropped = w.edit(cx, |e| thin_automation(e, &curves, REDUNDANT));
             let text = match dropped {
                 None => return,
                 Some(0) => t!("There are no redundant automation points.").into(),

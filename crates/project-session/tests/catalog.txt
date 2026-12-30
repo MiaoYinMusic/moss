@@ -112,6 +112,254 @@
 2177|Tone|Shaker|range 0 50 100 Percent|50
 2178|Level|Shaker|range -60 -27 6 Decibels|0
 2179|Pan|Shaker|range -100 0 100 Percent|-15
+2180|Vary||range 0 50 100 Percent|35
+2181|Room Decay||range 0.1 0.3 1.1 Seconds|0.4
+2182|Room Level||range -60 -27 6 Decibels|0
+2183|Room Gate||range 0 30 510 Milliseconds|0
+2184|Glue||range 0 50 100 Percent|15
+2185|Drive||range 0 12 24 Decibels|8
+2186|Lo-Fi||range 0 50 100 Percent|0
+2187|Level||range -60 -27 6 Decibels|0
+2200|Sound|Kick|list 128 ["Studio Kick", "Deep Kick", "Punch Kick", "Hard Kick", "Box Kick", "Studio Snare", "Tight Snare", "Wire Snare", "Punch Snare", "Brush", "Rim", "Block", "Clap", "Low Tom", "Mid Tom", "High Tom", "Low Synth Tom", "Mid Synth Tom", "High Synth Tom", "Conga", "Cowbell", "Closed Hat", "Pedal Hat", "Open Hat", "Closed Thin Hat", "Open Thin Hat", "Crash", "Ride", "Ride Bell", "Thin Cymbal", "Tambourine", "Shaker"]|0
+2201|Strike|Kick|range -60 -24 12 Decibels|0
+2202|Body|Kick|range -60 -24 12 Decibels|0
+2203|Noise|Kick|range -60 -24 12 Decibels|0
+2204|Noise Decay|Kick|range 25 100 400 Percent|100
+2205|Sweep|Kick|range -48 0 48 Semitones|0
+2206|Sweep Time|Kick|range 12.5 100 800 Percent|100
+2207|Attack|Kick|range 0 3 99 Milliseconds|0
+2208|Hold|Kick|range 0 30 510 Milliseconds|0
+2209|Drive|Kick|range 0 12 24 Decibels|0
+2210|Filter|Kick|range -100 0 100 Percent|0
+2211|Room|Kick|range 0 50 100 Percent|10
+2212|Velocity|Kick|range 0 30 60 Decibels|40
+2213|Vel Tone|Kick|range 0 50 100 Percent|50
+2214|Choke|Kick|choice ["Off", "1", "2", "3", "4", "5", "6", "7", "8"]|0
+2220|Sound|Snare|list 128 ["Studio Kick", "Deep Kick", "Punch Kick", "Hard Kick", "Box Kick", "Studio Snare", "Tight Snare", "Wire Snare", "Punch Snare", "Brush", "Rim", "Block", "Clap", "Low Tom", "Mid Tom", "High Tom", "Low Synth Tom", "Mid Synth Tom", "High Synth Tom", "Conga", "Cowbell", "Closed Hat", "Pedal Hat", "Open Hat", "Closed Thin Hat", "Open Thin Hat", "Crash", "Ride", "Ride Bell", "Thin Cymbal", "Tambourine", "Shaker"]|5
+2221|Strike|Snare|range -60 -24 12 Decibels|0
+2222|Body|Snare|range -60 -24 12 Decibels|0
+2223|Noise|Snare|range -60 -24 12 Decibels|0
+2224|Noise Decay|Snare|range 25 100 400 Percent|100
+2225|Sweep|Snare|range -48 0 48 Semitones|0
+2226|Sweep Time|Snare|range 12.5 100 800 Percent|100
+2227|Attack|Snare|range 0 3 99 Milliseconds|0
+2228|Hold|Snare|range 0 30 510 Milliseconds|0
+2229|Drive|Snare|range 0 12 24 Decibels|0
+2230|Filter|Snare|range -100 0 100 Percent|0
+2231|Room|Snare|range 0 50 100 Percent|25
+2232|Velocity|Snare|range 0 30 60 Decibels|40
+2233|Vel Tone|Snare|range 0 50 100 Percent|50
+2234|Choke|Snare|choice ["Off", "1", "2", "3", "4", "5", "6", "7", "8"]|0
+2240|Sound|Rim|list 128 ["Studio Kick", "Deep Kick", "Punch Kick", "Hard Kick", "Box Kick", "Studio Snare", "Tight Snare", "Wire Snare", "Punch Snare", "Brush", "Rim", "Block", "Clap", "Low Tom", "Mid Tom", "High Tom", "Low Synth Tom", "Mid Synth Tom", "High Synth Tom", "Conga", "Cowbell", "Closed Hat", "Pedal Hat", "Open Hat", "Closed Thin Hat", "Open Thin Hat", "Crash", "Ride", "Ride Bell", "Thin Cymbal", "Tambourine", "Shaker"]|10
+2241|Strike|Rim|range -60 -24 12 Decibels|0
+2242|Body|Rim|range -60 -24 12 Decibels|0
+2243|Noise|Rim|range -60 -24 12 Decibels|0
+2244|Noise Decay|Rim|range 25 100 400 Percent|100
+2245|Sweep|Rim|range -48 0 48 Semitones|0
+2246|Sweep Time|Rim|range 12.5 100 800 Percent|100
+2247|Attack|Rim|range 0 3 99 Milliseconds|0
+2248|Hold|Rim|range 0 30 510 Milliseconds|0
+2249|Drive|Rim|range 0 12 24 Decibels|0
+2250|Filter|Rim|range -100 0 100 Percent|0
+2251|Room|Rim|range 0 50 100 Percent|25
+2252|Velocity|Rim|range 0 30 60 Decibels|40
+2253|Vel Tone|Rim|range 0 50 100 Percent|50
+2254|Choke|Rim|choice ["Off", "1", "2", "3", "4", "5", "6", "7", "8"]|0
+2260|Sound|Clap|list 128 ["Studio Kick", "Deep Kick", "Punch Kick", "Hard Kick", "Box Kick", "Studio Snare", "Tight Snare", "Wire Snare", "Punch Snare", "Brush", "Rim", "Block", "Clap", "Low Tom", "Mid Tom", "High Tom", "Low Synth Tom", "Mid Synth Tom", "High Synth Tom", "Conga", "Cowbell", "Closed Hat", "Pedal Hat", "Open Hat", "Closed Thin Hat", "Open Thin Hat", "Crash", "Ride", "Ride Bell", "Thin Cymbal", "Tambourine", "Shaker"]|12
+2261|Strike|Clap|range -60 -24 12 Decibels|0
+2262|Body|Clap|range -60 -24 12 Decibels|0
+2263|Noise|Clap|range -60 -24 12 Decibels|0
+2264|Noise Decay|Clap|range 25 100 400 Percent|100
+2265|Sweep|Clap|range -48 0 48 Semitones|0
+2266|Sweep Time|Clap|range 12.5 100 800 Percent|100
+2267|Attack|Clap|range 0 3 99 Milliseconds|0
+2268|Hold|Clap|range 0 30 510 Milliseconds|0
+2269|Drive|Clap|range 0 12 24 Decibels|0
+2270|Filter|Clap|range -100 0 100 Percent|0
+2271|Room|Clap|range 0 50 100 Percent|30
+2272|Velocity|Clap|range 0 30 60 Decibels|40
+2273|Vel Tone|Clap|range 0 50 100 Percent|50
+2274|Choke|Clap|choice ["Off", "1", "2", "3", "4", "5", "6", "7", "8"]|0
+2280|Sound|Closed Hat|list 128 ["Studio Kick", "Deep Kick", "Punch Kick", "Hard Kick", "Box Kick", "Studio Snare", "Tight Snare", "Wire Snare", "Punch Snare", "Brush", "Rim", "Block", "Clap", "Low Tom", "Mid Tom", "High Tom", "Low Synth Tom", "Mid Synth Tom", "High Synth Tom", "Conga", "Cowbell", "Closed Hat", "Pedal Hat", "Open Hat", "Closed Thin Hat", "Open Thin Hat", "Crash", "Ride", "Ride Bell", "Thin Cymbal", "Tambourine", "Shaker"]|21
+2281|Strike|Closed Hat|range -60 -24 12 Decibels|0
+2282|Body|Closed Hat|range -60 -24 12 Decibels|0
+2283|Noise|Closed Hat|range -60 -24 12 Decibels|0
+2284|Noise Decay|Closed Hat|range 25 100 400 Percent|100
+2285|Sweep|Closed Hat|range -48 0 48 Semitones|0
+2286|Sweep Time|Closed Hat|range 12.5 100 800 Percent|100
+2287|Attack|Closed Hat|range 0 3 99 Milliseconds|0
+2288|Hold|Closed Hat|range 0 30 510 Milliseconds|0
+2289|Drive|Closed Hat|range 0 12 24 Decibels|0
+2290|Filter|Closed Hat|range -100 0 100 Percent|0
+2291|Room|Closed Hat|range 0 50 100 Percent|20
+2292|Velocity|Closed Hat|range 0 30 60 Decibels|40
+2293|Vel Tone|Closed Hat|range 0 50 100 Percent|50
+2294|Choke|Closed Hat|choice ["Off", "1", "2", "3", "4", "5", "6", "7", "8"]|1
+2300|Sound|Pedal Hat|list 128 ["Studio Kick", "Deep Kick", "Punch Kick", "Hard Kick", "Box Kick", "Studio Snare", "Tight Snare", "Wire Snare", "Punch Snare", "Brush", "Rim", "Block", "Clap", "Low Tom", "Mid Tom", "High Tom", "Low Synth Tom", "Mid Synth Tom", "High Synth Tom", "Conga", "Cowbell", "Closed Hat", "Pedal Hat", "Open Hat", "Closed Thin Hat", "Open Thin Hat", "Crash", "Ride", "Ride Bell", "Thin Cymbal", "Tambourine", "Shaker"]|22
+2301|Strike|Pedal Hat|range -60 -24 12 Decibels|0
+2302|Body|Pedal Hat|range -60 -24 12 Decibels|0
+2303|Noise|Pedal Hat|range -60 -24 12 Decibels|0
+2304|Noise Decay|Pedal Hat|range 25 100 400 Percent|100
+2305|Sweep|Pedal Hat|range -48 0 48 Semitones|0
+2306|Sweep Time|Pedal Hat|range 12.5 100 800 Percent|100
+2307|Attack|Pedal Hat|range 0 3 99 Milliseconds|0
+2308|Hold|Pedal Hat|range 0 30 510 Milliseconds|0
+2309|Drive|Pedal Hat|range 0 12 24 Decibels|0
+2310|Filter|Pedal Hat|range -100 0 100 Percent|0
+2311|Room|Pedal Hat|range 0 50 100 Percent|20
+2312|Velocity|Pedal Hat|range 0 30 60 Decibels|40
+2313|Vel Tone|Pedal Hat|range 0 50 100 Percent|50
+2314|Choke|Pedal Hat|choice ["Off", "1", "2", "3", "4", "5", "6", "7", "8"]|1
+2320|Sound|Open Hat|list 128 ["Studio Kick", "Deep Kick", "Punch Kick", "Hard Kick", "Box Kick", "Studio Snare", "Tight Snare", "Wire Snare", "Punch Snare", "Brush", "Rim", "Block", "Clap", "Low Tom", "Mid Tom", "High Tom", "Low Synth Tom", "Mid Synth Tom", "High Synth Tom", "Conga", "Cowbell", "Closed Hat", "Pedal Hat", "Open Hat", "Closed Thin Hat", "Open Thin Hat", "Crash", "Ride", "Ride Bell", "Thin Cymbal", "Tambourine", "Shaker"]|23
+2321|Strike|Open Hat|range -60 -24 12 Decibels|0
+2322|Body|Open Hat|range -60 -24 12 Decibels|0
+2323|Noise|Open Hat|range -60 -24 12 Decibels|0
+2324|Noise Decay|Open Hat|range 25 100 400 Percent|100
+2325|Sweep|Open Hat|range -48 0 48 Semitones|0
+2326|Sweep Time|Open Hat|range 12.5 100 800 Percent|100
+2327|Attack|Open Hat|range 0 3 99 Milliseconds|0
+2328|Hold|Open Hat|range 0 30 510 Milliseconds|0
+2329|Drive|Open Hat|range 0 12 24 Decibels|0
+2330|Filter|Open Hat|range -100 0 100 Percent|0
+2331|Room|Open Hat|range 0 50 100 Percent|20
+2332|Velocity|Open Hat|range 0 30 60 Decibels|40
+2333|Vel Tone|Open Hat|range 0 50 100 Percent|50
+2334|Choke|Open Hat|choice ["Off", "1", "2", "3", "4", "5", "6", "7", "8"]|1
+2340|Sound|Tight Snare|list 128 ["Studio Kick", "Deep Kick", "Punch Kick", "Hard Kick", "Box Kick", "Studio Snare", "Tight Snare", "Wire Snare", "Punch Snare", "Brush", "Rim", "Block", "Clap", "Low Tom", "Mid Tom", "High Tom", "Low Synth Tom", "Mid Synth Tom", "High Synth Tom", "Conga", "Cowbell", "Closed Hat", "Pedal Hat", "Open Hat", "Closed Thin Hat", "Open Thin Hat", "Crash", "Ride", "Ride Bell", "Thin Cymbal", "Tambourine", "Shaker"]|6
+2341|Strike|Tight Snare|range -60 -24 12 Decibels|0
+2342|Body|Tight Snare|range -60 -24 12 Decibels|0
+2343|Noise|Tight Snare|range -60 -24 12 Decibels|0
+2344|Noise Decay|Tight Snare|range 25 100 400 Percent|100
+2345|Sweep|Tight Snare|range -48 0 48 Semitones|0
+2346|Sweep Time|Tight Snare|range 12.5 100 800 Percent|100
+2347|Attack|Tight Snare|range 0 3 99 Milliseconds|0
+2348|Hold|Tight Snare|range 0 30 510 Milliseconds|0
+2349|Drive|Tight Snare|range 0 12 24 Decibels|0
+2350|Filter|Tight Snare|range -100 0 100 Percent|0
+2351|Room|Tight Snare|range 0 50 100 Percent|20
+2352|Velocity|Tight Snare|range 0 30 60 Decibels|40
+2353|Vel Tone|Tight Snare|range 0 50 100 Percent|50
+2354|Choke|Tight Snare|choice ["Off", "1", "2", "3", "4", "5", "6", "7", "8"]|0
+2360|Sound|Low Tom|list 128 ["Studio Kick", "Deep Kick", "Punch Kick", "Hard Kick", "Box Kick", "Studio Snare", "Tight Snare", "Wire Snare", "Punch Snare", "Brush", "Rim", "Block", "Clap", "Low Tom", "Mid Tom", "High Tom", "Low Synth Tom", "Mid Synth Tom", "High Synth Tom", "Conga", "Cowbell", "Closed Hat", "Pedal Hat", "Open Hat", "Closed Thin Hat", "Open Thin Hat", "Crash", "Ride", "Ride Bell", "Thin Cymbal", "Tambourine", "Shaker"]|13
+2361|Strike|Low Tom|range -60 -24 12 Decibels|0
+2362|Body|Low Tom|range -60 -24 12 Decibels|0
+2363|Noise|Low Tom|range -60 -24 12 Decibels|0
+2364|Noise Decay|Low Tom|range 25 100 400 Percent|100
+2365|Sweep|Low Tom|range -48 0 48 Semitones|0
+2366|Sweep Time|Low Tom|range 12.5 100 800 Percent|100
+2367|Attack|Low Tom|range 0 3 99 Milliseconds|0
+2368|Hold|Low Tom|range 0 30 510 Milliseconds|0
+2369|Drive|Low Tom|range 0 12 24 Decibels|0
+2370|Filter|Low Tom|range -100 0 100 Percent|0
+2371|Room|Low Tom|range 0 50 100 Percent|30
+2372|Velocity|Low Tom|range 0 30 60 Decibels|40
+2373|Vel Tone|Low Tom|range 0 50 100 Percent|50
+2374|Choke|Low Tom|choice ["Off", "1", "2", "3", "4", "5", "6", "7", "8"]|0
+2380|Sound|Mid Tom|list 128 ["Studio Kick", "Deep Kick", "Punch Kick", "Hard Kick", "Box Kick", "Studio Snare", "Tight Snare", "Wire Snare", "Punch Snare", "Brush", "Rim", "Block", "Clap", "Low Tom", "Mid Tom", "High Tom", "Low Synth Tom", "Mid Synth Tom", "High Synth Tom", "Conga", "Cowbell", "Closed Hat", "Pedal Hat", "Open Hat", "Closed Thin Hat", "Open Thin Hat", "Crash", "Ride", "Ride Bell", "Thin Cymbal", "Tambourine", "Shaker"]|14
+2381|Strike|Mid Tom|range -60 -24 12 Decibels|0
+2382|Body|Mid Tom|range -60 -24 12 Decibels|0
+2383|Noise|Mid Tom|range -60 -24 12 Decibels|0
+2384|Noise Decay|Mid Tom|range 25 100 400 Percent|100
+2385|Sweep|Mid Tom|range -48 0 48 Semitones|0
+2386|Sweep Time|Mid Tom|range 12.5 100 800 Percent|100
+2387|Attack|Mid Tom|range 0 3 99 Milliseconds|0
+2388|Hold|Mid Tom|range 0 30 510 Milliseconds|0
+2389|Drive|Mid Tom|range 0 12 24 Decibels|0
+2390|Filter|Mid Tom|range -100 0 100 Percent|0
+2391|Room|Mid Tom|range 0 50 100 Percent|30
+2392|Velocity|Mid Tom|range 0 30 60 Decibels|40
+2393|Vel Tone|Mid Tom|range 0 50 100 Percent|50
+2394|Choke|Mid Tom|choice ["Off", "1", "2", "3", "4", "5", "6", "7", "8"]|0
+2400|Sound|High Tom|list 128 ["Studio Kick", "Deep Kick", "Punch Kick", "Hard Kick", "Box Kick", "Studio Snare", "Tight Snare", "Wire Snare", "Punch Snare", "Brush", "Rim", "Block", "Clap", "Low Tom", "Mid Tom", "High Tom", "Low Synth Tom", "Mid Synth Tom", "High Synth Tom", "Conga", "Cowbell", "Closed Hat", "Pedal Hat", "Open Hat", "Closed Thin Hat", "Open Thin Hat", "Crash", "Ride", "Ride Bell", "Thin Cymbal", "Tambourine", "Shaker"]|15
+2401|Strike|High Tom|range -60 -24 12 Decibels|0
+2402|Body|High Tom|range -60 -24 12 Decibels|0
+2403|Noise|High Tom|range -60 -24 12 Decibels|0
+2404|Noise Decay|High Tom|range 25 100 400 Percent|100
+2405|Sweep|High Tom|range -48 0 48 Semitones|0
+2406|Sweep Time|High Tom|range 12.5 100 800 Percent|100
+2407|Attack|High Tom|range 0 3 99 Milliseconds|0
+2408|Hold|High Tom|range 0 30 510 Milliseconds|0
+2409|Drive|High Tom|range 0 12 24 Decibels|0
+2410|Filter|High Tom|range -100 0 100 Percent|0
+2411|Room|High Tom|range 0 50 100 Percent|30
+2412|Velocity|High Tom|range 0 30 60 Decibels|40
+2413|Vel Tone|High Tom|range 0 50 100 Percent|50
+2414|Choke|High Tom|choice ["Off", "1", "2", "3", "4", "5", "6", "7", "8"]|0
+2420|Sound|Cowbell|list 128 ["Studio Kick", "Deep Kick", "Punch Kick", "Hard Kick", "Box Kick", "Studio Snare", "Tight Snare", "Wire Snare", "Punch Snare", "Brush", "Rim", "Block", "Clap", "Low Tom", "Mid Tom", "High Tom", "Low Synth Tom", "Mid Synth Tom", "High Synth Tom", "Conga", "Cowbell", "Closed Hat", "Pedal Hat", "Open Hat", "Closed Thin Hat", "Open Thin Hat", "Crash", "Ride", "Ride Bell", "Thin Cymbal", "Tambourine", "Shaker"]|20
+2421|Strike|Cowbell|range -60 -24 12 Decibels|0
+2422|Body|Cowbell|range -60 -24 12 Decibels|0
+2423|Noise|Cowbell|range -60 -24 12 Decibels|0
+2424|Noise Decay|Cowbell|range 25 100 400 Percent|100
+2425|Sweep|Cowbell|range -48 0 48 Semitones|0
+2426|Sweep Time|Cowbell|range 12.5 100 800 Percent|100
+2427|Attack|Cowbell|range 0 3 99 Milliseconds|0
+2428|Hold|Cowbell|range 0 30 510 Milliseconds|0
+2429|Drive|Cowbell|range 0 12 24 Decibels|0
+2430|Filter|Cowbell|range -100 0 100 Percent|0
+2431|Room|Cowbell|range 0 50 100 Percent|20
+2432|Velocity|Cowbell|range 0 30 60 Decibels|40
+2433|Vel Tone|Cowbell|range 0 50 100 Percent|50
+2434|Choke|Cowbell|choice ["Off", "1", "2", "3", "4", "5", "6", "7", "8"]|0
+2440|Sound|Crash|list 128 ["Studio Kick", "Deep Kick", "Punch Kick", "Hard Kick", "Box Kick", "Studio Snare", "Tight Snare", "Wire Snare", "Punch Snare", "Brush", "Rim", "Block", "Clap", "Low Tom", "Mid Tom", "High Tom", "Low Synth Tom", "Mid Synth Tom", "High Synth Tom", "Conga", "Cowbell", "Closed Hat", "Pedal Hat", "Open Hat", "Closed Thin Hat", "Open Thin Hat", "Crash", "Ride", "Ride Bell", "Thin Cymbal", "Tambourine", "Shaker"]|26
+2441|Strike|Crash|range -60 -24 12 Decibels|0
+2442|Body|Crash|range -60 -24 12 Decibels|0
+2443|Noise|Crash|range -60 -24 12 Decibels|0
+2444|Noise Decay|Crash|range 25 100 400 Percent|100
+2445|Sweep|Crash|range -48 0 48 Semitones|0
+2446|Sweep Time|Crash|range 12.5 100 800 Percent|100
+2447|Attack|Crash|range 0 3 99 Milliseconds|0
+2448|Hold|Crash|range 0 30 510 Milliseconds|0
+2449|Drive|Crash|range 0 12 24 Decibels|0
+2450|Filter|Crash|range -100 0 100 Percent|0
+2451|Room|Crash|range 0 50 100 Percent|20
+2452|Velocity|Crash|range 0 30 60 Decibels|40
+2453|Vel Tone|Crash|range 0 50 100 Percent|50
+2454|Choke|Crash|choice ["Off", "1", "2", "3", "4", "5", "6", "7", "8"]|0
+2460|Sound|Ride|list 128 ["Studio Kick", "Deep Kick", "Punch Kick", "Hard Kick", "Box Kick", "Studio Snare", "Tight Snare", "Wire Snare", "Punch Snare", "Brush", "Rim", "Block", "Clap", "Low Tom", "Mid Tom", "High Tom", "Low Synth Tom", "Mid Synth Tom", "High Synth Tom", "Conga", "Cowbell", "Closed Hat", "Pedal Hat", "Open Hat", "Closed Thin Hat", "Open Thin Hat", "Crash", "Ride", "Ride Bell", "Thin Cymbal", "Tambourine", "Shaker"]|27
+2461|Strike|Ride|range -60 -24 12 Decibels|0
+2462|Body|Ride|range -60 -24 12 Decibels|0
+2463|Noise|Ride|range -60 -24 12 Decibels|0
+2464|Noise Decay|Ride|range 25 100 400 Percent|100
+2465|Sweep|Ride|range -48 0 48 Semitones|0
+2466|Sweep Time|Ride|range 12.5 100 800 Percent|100
+2467|Attack|Ride|range 0 3 99 Milliseconds|0
+2468|Hold|Ride|range 0 30 510 Milliseconds|0
+2469|Drive|Ride|range 0 12 24 Decibels|0
+2470|Filter|Ride|range -100 0 100 Percent|0
+2471|Room|Ride|range 0 50 100 Percent|15
+2472|Velocity|Ride|range 0 30 60 Decibels|40
+2473|Vel Tone|Ride|range 0 50 100 Percent|50
+2474|Choke|Ride|choice ["Off", "1", "2", "3", "4", "5", "6", "7", "8"]|0
+2480|Sound|Tambourine|list 128 ["Studio Kick", "Deep Kick", "Punch Kick", "Hard Kick", "Box Kick", "Studio Snare", "Tight Snare", "Wire Snare", "Punch Snare", "Brush", "Rim", "Block", "Clap", "Low Tom", "Mid Tom", "High Tom", "Low Synth Tom", "Mid Synth Tom", "High Synth Tom", "Conga", "Cowbell", "Closed Hat", "Pedal Hat", "Open Hat", "Closed Thin Hat", "Open Thin Hat", "Crash", "Ride", "Ride Bell", "Thin Cymbal", "Tambourine", "Shaker"]|30
+2481|Strike|Tambourine|range -60 -24 12 Decibels|0
+2482|Body|Tambourine|range -60 -24 12 Decibels|0
+2483|Noise|Tambourine|range -60 -24 12 Decibels|0
+2484|Noise Decay|Tambourine|range 25 100 400 Percent|100
+2485|Sweep|Tambourine|range -48 0 48 Semitones|0
+2486|Sweep Time|Tambourine|range 12.5 100 800 Percent|100
+2487|Attack|Tambourine|range 0 3 99 Milliseconds|0
+2488|Hold|Tambourine|range 0 30 510 Milliseconds|0
+2489|Drive|Tambourine|range 0 12 24 Decibels|0
+2490|Filter|Tambourine|range -100 0 100 Percent|0
+2491|Room|Tambourine|range 0 50 100 Percent|20
+2492|Velocity|Tambourine|range 0 30 60 Decibels|40
+2493|Vel Tone|Tambourine|range 0 50 100 Percent|50
+2494|Choke|Tambourine|choice ["Off", "1", "2", "3", "4", "5", "6", "7", "8"]|0
+2500|Sound|Shaker|list 128 ["Studio Kick", "Deep Kick", "Punch Kick", "Hard Kick", "Box Kick", "Studio Snare", "Tight Snare", "Wire Snare", "Punch Snare", "Brush", "Rim", "Block", "Clap", "Low Tom", "Mid Tom", "High Tom", "Low Synth Tom", "Mid Synth Tom", "High Synth Tom", "Conga", "Cowbell", "Closed Hat", "Pedal Hat", "Open Hat", "Closed Thin Hat", "Open Thin Hat", "Crash", "Ride", "Ride Bell", "Thin Cymbal", "Tambourine", "Shaker"]|31
+2501|Strike|Shaker|range -60 -24 12 Decibels|0
+2502|Body|Shaker|range -60 -24 12 Decibels|0
+2503|Noise|Shaker|range -60 -24 12 Decibels|0
+2504|Noise Decay|Shaker|range 25 100 400 Percent|100
+2505|Sweep|Shaker|range -48 0 48 Semitones|0
+2506|Sweep Time|Shaker|range 12.5 100 800 Percent|100
+2507|Attack|Shaker|range 0 3 99 Milliseconds|0
+2508|Hold|Shaker|range 0 30 510 Milliseconds|0
+2509|Drive|Shaker|range 0 12 24 Decibels|0
+2510|Filter|Shaker|range -100 0 100 Percent|0
+2511|Room|Shaker|range 0 50 100 Percent|20
+2512|Velocity|Shaker|range 0 30 60 Decibels|40
+2513|Vel Tone|Shaker|range 0 50 100 Percent|50
+2514|Choke|Shaker|choice ["Off", "1", "2", "3", "4", "5", "6", "7", "8"]|0
 [Sampler]
 2000|Filter||choice ["Low Pass", "Band Pass", "High Pass", "Off"]|3
 2001|Cutoff||range 20 1200 20080 Hertz|1800
@@ -130,6 +378,68 @@
 2014|Level||range -60 -27 6 Decibels|0
 2015|Voices||range 1 32.5 64 Factor|64
 2040|Mode||choice ["Classic", "One Shot", "Slice"]|0
+2041|Play Mode||list 8 ["Poly", "Mono", "Legato"]|0
+2042|Glide||range 0 200 6600 Milliseconds|0
+2043|Bend Range||range 0 12 24 Semitones|2
+2044|Tune||range -24 0 24 Semitones|0
+2045|Fixed Pitch||switch|0
+2046|Gate||switch|0
+2047|Start||range 0 50 100 Percent|0
+2048|Layer Fade||range 0 20 40 Factor|0
+2049|Wheel Vibrato||range 0 50 100 Cents|50
+2050|Slope||list 8 ["12 dB", "24 dB"]|0
+2051|Drive||range 0 12 24 Decibels|0
+2052|Sample Rate||range 6000 20000 48000 Hertz|48000
+2053|Bits||range 4 10 16 Factor|16
+2054|Amp Hold||range 0 200 6600 Milliseconds|0
+2055|Mod Env Attack||range 0 200 6600 Milliseconds|0
+2056|Mod Env Decay||range 0 200 6600 Milliseconds|380
+2057|Mod Env Sustain||range 0 50 100 Percent|0
+2058|Mod Env Release||range 0 200 6600 Milliseconds|240
+2060|Shape|LFO 1|list 16 ["Sine", "Triangle", "Saw Up", "Saw Down", "Square", "Random"]|0
+2061|Rate|LFO 1|range 0 2 34 Hertz|2
+2062|Sync|LFO 1|switch|0
+2063|Note|LFO 1|list 64 ["1/64 T", "1/64", "1/64 D", "1/32 T", "1/32", "1/32 D", "1/16 T", "1/16", "1/16 D", "1/8 T", "1/8", "1/8 D", "1/4 T", "1/4", "1/4 D", "1/2 T", "1/2", "1/2 D", "1/1 T", "1/1", "1/1 D", "2 Bars", "4 Bars", "8 Bars"]|13
+2064|Mode|LFO 1|list 8 ["Free", "Retrigger", "Once"]|1
+2065|Fade In|LFO 1|range 0 200 6600 Milliseconds|0
+2070|Shape|LFO 2|list 16 ["Sine", "Triangle", "Saw Up", "Saw Down", "Square", "Random"]|0
+2071|Rate|LFO 2|range 0 2 34 Hertz|2
+2072|Sync|LFO 2|switch|0
+2073|Note|LFO 2|list 64 ["1/64 T", "1/64", "1/64 D", "1/32 T", "1/32", "1/32 D", "1/16 T", "1/16", "1/16 D", "1/8 T", "1/8", "1/8 D", "1/4 T", "1/4", "1/4 D", "1/2 T", "1/2", "1/2 D", "1/1 T", "1/1", "1/1 D", "2 Bars", "4 Bars", "8 Bars"]|13
+2074|Mode|LFO 2|list 8 ["Free", "Retrigger", "Once"]|1
+2075|Fade In|LFO 2|range 0 200 6600 Milliseconds|0
+7000|to Pitch|LFO 1|range -12 0 12 Semitones|0
+7001|to Cutoff|LFO 1|range -72 0 72 Semitones|0
+7002|to Level|LFO 1|range -24 0 24 Decibels|0
+7003|to Pan|LFO 1|range -100 0 100 Percent|0
+7004|to Start|LFO 1|range -100 0 100 Percent|0
+7010|to Pitch|LFO 2|range -12 0 12 Semitones|0
+7011|to Cutoff|LFO 2|range -72 0 72 Semitones|0
+7012|to Level|LFO 2|range -24 0 24 Decibels|0
+7013|to Pan|LFO 2|range -100 0 100 Percent|0
+7014|to Start|LFO 2|range -100 0 100 Percent|0
+7020|to Pitch|Random|range -12 0 12 Semitones|0
+7021|to Cutoff|Random|range -72 0 72 Semitones|0
+7022|to Level|Random|range -24 0 24 Decibels|0
+7023|to Pan|Random|range -100 0 100 Percent|0
+7024|to Start|Random|range -100 0 100 Percent|0
+7030|to Pitch|Mod Env|range -48 0 48 Semitones|0
+7031|to Cutoff|Mod Env|range -72 0 72 Semitones|0
+7032|to Level|Mod Env|range -24 0 24 Decibels|0
+7033|to Pan|Mod Env|range -100 0 100 Percent|0
+7040|to Pitch|Velocity|range -12 0 12 Semitones|0
+7041|to Cutoff|Velocity|range -72 0 72 Semitones|0
+7042|to Level|Velocity|range -24 0 24 Decibels|0
+7044|to Start|Velocity|range -100 0 100 Percent|0
+7052|to Level|Key|range -24 0 24 Decibels|0
+7053|to Pan|Key|range -100 0 100 Percent|0
+7060|to Pitch|Mod Wheel|range -12 0 12 Semitones|0
+7061|to Cutoff|Mod Wheel|range -72 0 72 Semitones|0
+7062|to Level|Mod Wheel|range -24 0 24 Decibels|0
+7064|to Start|Mod Wheel|range -100 0 100 Percent|0
+7070|to Pitch|Pressure|range -12 0 12 Semitones|0
+7071|to Cutoff|Pressure|range -72 0 72 Semitones|0
+7072|to Level|Pressure|range -24 0 24 Decibels|0
 [Gain]
 0|Gain||range -96 -12 24 Decibels|0
 1|Balance||range -100 0 100 Percent|0
@@ -138,40 +448,103 @@
 4|Invert Left||switch|0
 5|Invert Right||switch|0
 6|Swap Channels||switch|0
+7|Channel||choice ["Stereo", "Left", "Right"]|0
+8|Mid Level||range -96 -12 24 Decibels|0
+9|Side Level||range -96 -12 24 Decibels|0
+10|Bass Mono||range 0 120 500 Hertz|0
+11|DC Filter||switch|0
 [EQ]
-100|On|Low Cut|switch|0
-101|Frequency|Low Cut|range 20 1000 20000 Hertz|30
-102|Slope|Low Cut|choice ["12 dB/oct", "24 dB/oct", "48 dB/oct"]|0
-103|Q|Low Cut|range 0.1 2 100 Factor|0.7071067811865476
-200|On|Low Shelf|switch|1
-201|Frequency|Low Shelf|range 20 1000 20000 Hertz|100
-202|Gain|Low Shelf|range -24 0 24 Decibels|0
-203|Q|Low Shelf|range 0.1 2 100 Factor|0.7071067811865476
+100|On|Band 1|switch|0
+105|Type|Band 1|choice ["Bell", "Low Shelf", "High Shelf", "Low Cut", "High Cut", "Notch", "Tilt"]|3
+101|Frequency|Band 1|range 20 1000 20000 Hertz|30
+104|Gain|Band 1|range -24 0 24 Decibels|0
+103|Q|Band 1|range 0.1 2 100 Factor|0.7071067811865476
+102|Slope|Band 1|choice ["6 dB/oct", "12 dB/oct", "18 dB/oct", "24 dB/oct", "36 dB/oct", "48 dB/oct"] [0.2, 0.0, 0.4, 1.0, 1.4, 2.0]|0
+107|Channels|Band 1|choice ["Stereo", "Left", "Right", "Mid", "Side"]|0
+108|Range|Band 1|range -24 0 24 Decibels|0
+109|Threshold|Band 1|range -60 -30 0 Decibels|-24
+110|Attack|Band 1|range 1 20 200 Milliseconds|10
+111|Release|Band 1|range 10 200 2000 Milliseconds|120
+200|On|Band 2|switch|1
+205|Type|Band 2|choice ["Bell", "Low Shelf", "High Shelf", "Low Cut", "High Cut", "Notch", "Tilt"]|1
+201|Frequency|Band 2|range 20 1000 20000 Hertz|100
+202|Gain|Band 2|range -24 0 24 Decibels|0
+203|Q|Band 2|range 0.1 2 100 Factor|0.7071067811865476
+206|Slope|Band 2|choice ["6 dB/oct", "12 dB/oct", "18 dB/oct", "24 dB/oct", "36 dB/oct", "48 dB/oct"] [0.2, 0.0, 0.4, 1.0, 1.4, 2.0]|0
+207|Channels|Band 2|choice ["Stereo", "Left", "Right", "Mid", "Side"]|0
+208|Range|Band 2|range -24 0 24 Decibels|0
+209|Threshold|Band 2|range -60 -30 0 Decibels|-24
+210|Attack|Band 2|range 1 20 200 Milliseconds|10
+211|Release|Band 2|range 10 200 2000 Milliseconds|120
 300|On|Band 3|switch|1
+305|Type|Band 3|choice ["Bell", "Low Shelf", "High Shelf", "Low Cut", "High Cut", "Notch", "Tilt"]|0
 301|Frequency|Band 3|range 20 1000 20000 Hertz|250
 302|Gain|Band 3|range -24 0 24 Decibels|0
 303|Q|Band 3|range 0.1 2 100 Factor|1
+306|Slope|Band 3|choice ["6 dB/oct", "12 dB/oct", "18 dB/oct", "24 dB/oct", "36 dB/oct", "48 dB/oct"] [0.2, 0.0, 0.4, 1.0, 1.4, 2.0]|0
+307|Channels|Band 3|choice ["Stereo", "Left", "Right", "Mid", "Side"]|0
+308|Range|Band 3|range -24 0 24 Decibels|0
+309|Threshold|Band 3|range -60 -30 0 Decibels|-24
+310|Attack|Band 3|range 1 20 200 Milliseconds|10
+311|Release|Band 3|range 10 200 2000 Milliseconds|120
 400|On|Band 4|switch|1
+405|Type|Band 4|choice ["Bell", "Low Shelf", "High Shelf", "Low Cut", "High Cut", "Notch", "Tilt"]|0
 401|Frequency|Band 4|range 20 1000 20000 Hertz|600
 402|Gain|Band 4|range -24 0 24 Decibels|0
 403|Q|Band 4|range 0.1 2 100 Factor|1
+406|Slope|Band 4|choice ["6 dB/oct", "12 dB/oct", "18 dB/oct", "24 dB/oct", "36 dB/oct", "48 dB/oct"] [0.2, 0.0, 0.4, 1.0, 1.4, 2.0]|0
+407|Channels|Band 4|choice ["Stereo", "Left", "Right", "Mid", "Side"]|0
+408|Range|Band 4|range -24 0 24 Decibels|0
+409|Threshold|Band 4|range -60 -30 0 Decibels|-24
+410|Attack|Band 4|range 1 20 200 Milliseconds|10
+411|Release|Band 4|range 10 200 2000 Milliseconds|120
 500|On|Band 5|switch|1
+505|Type|Band 5|choice ["Bell", "Low Shelf", "High Shelf", "Low Cut", "High Cut", "Notch", "Tilt"]|0
 501|Frequency|Band 5|range 20 1000 20000 Hertz|1500
 502|Gain|Band 5|range -24 0 24 Decibels|0
 503|Q|Band 5|range 0.1 2 100 Factor|1
+506|Slope|Band 5|choice ["6 dB/oct", "12 dB/oct", "18 dB/oct", "24 dB/oct", "36 dB/oct", "48 dB/oct"] [0.2, 0.0, 0.4, 1.0, 1.4, 2.0]|0
+507|Channels|Band 5|choice ["Stereo", "Left", "Right", "Mid", "Side"]|0
+508|Range|Band 5|range -24 0 24 Decibels|0
+509|Threshold|Band 5|range -60 -30 0 Decibels|-24
+510|Attack|Band 5|range 1 20 200 Milliseconds|10
+511|Release|Band 5|range 10 200 2000 Milliseconds|120
 600|On|Band 6|switch|1
+605|Type|Band 6|choice ["Bell", "Low Shelf", "High Shelf", "Low Cut", "High Cut", "Notch", "Tilt"]|0
 601|Frequency|Band 6|range 20 1000 20000 Hertz|3500
 602|Gain|Band 6|range -24 0 24 Decibels|0
 603|Q|Band 6|range 0.1 2 100 Factor|1
-700|On|High Shelf|switch|1
-701|Frequency|High Shelf|range 20 1000 20000 Hertz|8000
-702|Gain|High Shelf|range -24 0 24 Decibels|0
-703|Q|High Shelf|range 0.1 2 100 Factor|0.7071067811865476
-800|On|High Cut|switch|0
-801|Frequency|High Cut|range 20 1000 20000 Hertz|18000
-802|Slope|High Cut|choice ["12 dB/oct", "24 dB/oct", "48 dB/oct"]|0
-803|Q|High Cut|range 0.1 2 100 Factor|0.7071067811865476
+606|Slope|Band 6|choice ["6 dB/oct", "12 dB/oct", "18 dB/oct", "24 dB/oct", "36 dB/oct", "48 dB/oct"] [0.2, 0.0, 0.4, 1.0, 1.4, 2.0]|0
+607|Channels|Band 6|choice ["Stereo", "Left", "Right", "Mid", "Side"]|0
+608|Range|Band 6|range -24 0 24 Decibels|0
+609|Threshold|Band 6|range -60 -30 0 Decibels|-24
+610|Attack|Band 6|range 1 20 200 Milliseconds|10
+611|Release|Band 6|range 10 200 2000 Milliseconds|120
+700|On|Band 7|switch|1
+705|Type|Band 7|choice ["Bell", "Low Shelf", "High Shelf", "Low Cut", "High Cut", "Notch", "Tilt"]|2
+701|Frequency|Band 7|range 20 1000 20000 Hertz|8000
+702|Gain|Band 7|range -24 0 24 Decibels|0
+703|Q|Band 7|range 0.1 2 100 Factor|0.7071067811865476
+706|Slope|Band 7|choice ["6 dB/oct", "12 dB/oct", "18 dB/oct", "24 dB/oct", "36 dB/oct", "48 dB/oct"] [0.2, 0.0, 0.4, 1.0, 1.4, 2.0]|0
+707|Channels|Band 7|choice ["Stereo", "Left", "Right", "Mid", "Side"]|0
+708|Range|Band 7|range -24 0 24 Decibels|0
+709|Threshold|Band 7|range -60 -30 0 Decibels|-24
+710|Attack|Band 7|range 1 20 200 Milliseconds|10
+711|Release|Band 7|range 10 200 2000 Milliseconds|120
+800|On|Band 8|switch|0
+805|Type|Band 8|choice ["Bell", "Low Shelf", "High Shelf", "Low Cut", "High Cut", "Notch", "Tilt"]|4
+801|Frequency|Band 8|range 20 1000 20000 Hertz|18000
+804|Gain|Band 8|range -24 0 24 Decibels|0
+803|Q|Band 8|range 0.1 2 100 Factor|0.7071067811865476
+802|Slope|Band 8|choice ["6 dB/oct", "12 dB/oct", "18 dB/oct", "24 dB/oct", "36 dB/oct", "48 dB/oct"] [0.2, 0.0, 0.4, 1.0, 1.4, 2.0]|0
+807|Channels|Band 8|choice ["Stereo", "Left", "Right", "Mid", "Side"]|0
+808|Range|Band 8|range -24 0 24 Decibels|0
+809|Threshold|Band 8|range -60 -30 0 Decibels|-24
+810|Attack|Band 8|range 1 20 200 Milliseconds|10
+811|Release|Band 8|range 10 200 2000 Milliseconds|120
 0|Output Gain||range -24 0 24 Decibels|0
+1|Auto Gain||switch|0
+2|Amount||range 0 100 200 Percent|100
 [Compressor]
 0|Threshold||range -60 -30 0 Decibels|-18
 1|Ratio||range 1 4 30 Ratio|4
@@ -185,12 +558,16 @@
 10|Detector||choice ["Peak", "RMS"]|0
 11|Stereo Link||range 0 50 100 Percent|100
 12|Detector Low Cut||range 0 100 1000 Hertz|0
-20|Character||choice ["Digital", "Opto"]|0
+20|Character||choice ["Digital", "Opto", "VCA"]|0|at [0.0, 1.0, 0.3333333333333333]
 21|Filter||choice ["Off", "Low Cut", "High Cut"]|0
 22|Frequency||range 20 1000 20000 Hertz|100
 23|Listen||switch|0
+24|Range||range 0 12 60 Decibels|60
+25|Hold||range 0 50 500 Milliseconds|0
+26|Lookahead||choice ["Off", "1 ms", "5 ms"]|0|fixed
+28|Delta||switch|0
 [Reverb]
-0|Type||choice ["Room", "Hall", "Plate"]|1
+0|Type||choice ["Room", "Hall", "Plate", "Chamber", "Bloom", "Foil"]|1|grown 3
 1|Size||range 25 100 175 Percent|100
 2|Decay||range 0.2 2 20 Seconds|2.4
 3|Pre-Delay||range 0 35 250 Milliseconds|24
@@ -202,6 +579,16 @@
 9|Width||range 0 100 200 Percent|100
 10|Dry||range 0 50 100 Percent|100
 11|Wet||range 0 50 100 Percent|25
+12|Distance||range 0 50 100 Percent|60
+13|Low Decay||range 25 100 400 Percent|100
+14|Low Decay Frequency||range 50 250 1000 Hertz|250
+15|Damping Frequency||range 1000 5000 16000 Hertz|7000
+16|Pre-Delay Sync||switch|0
+17|Pre-Delay Note||choice ["1/64 T", "1/64", "1/64 D", "1/32 T", "1/32", "1/32 D", "1/16 T", "1/16", "1/16 D", "1/8 T", "1/8", "1/8 D", "1/4 T", "1/4"]|1
+18|Ducking||range 0 6 24 Decibels|0
+19|Ducking Release||range 50 300 1500 Milliseconds|300
+20|Freeze||switch|0
+21|Shimmer||range 0 50 100 Percent|0
 [Delay]
 0|Sync||switch|1
 1|Note||choice ["1/64 T", "1/64", "1/64 D", "1/32 T", "1/32", "1/32 D", "1/16 T", "1/16", "1/16 D", "1/8 T", "1/8", "1/8 D", "1/4 T", "1/4", "1/4 D", "1/2 T", "1/2", "1/2 D", "1/1 T", "1/1", "1/1 D"]|10
@@ -212,14 +599,28 @@
 6|Low Cut||range 20 160 2000 Hertz|80
 7|High Cut||range 1000 6000 20000 Hertz|12000
 8|Modulation||range 0 50 100 Percent|0
-9|Time Change||choice ["Tape", "Crossfade"]|1
+9|Time Change||choice ["Glide", "Crossfade"]|1
 10|Dry||range 0 50 100 Percent|100
 11|Wet||range 0 50 100 Percent|25
+12|Character||list 16 ["Digital", "Tape", "Analog"]|0
+13|Drive||range 0 12 24 Decibels|0
+14|Modulation Rate||range 0.05 0.6 8 Hertz|0.37
+15|Diffusion||range 0 50 100 Percent|0
+16|Dual||switch|0
+17|Right Note||choice ["1/64 T", "1/64", "1/64 D", "1/32 T", "1/32", "1/32 D", "1/16 T", "1/16", "1/16 D", "1/8 T", "1/8", "1/8 D", "1/4 T", "1/4", "1/4 D", "1/2 T", "1/2", "1/2 D", "1/1 T", "1/1", "1/1 D"]|11
+18|Right Time||range 1 250 2000 Milliseconds|375
+20|Width||range 0 50 100 Percent|100
+21|Input||range 0 50 100 Percent|100
+22|Freeze||switch|0
+23|Ducking||range 0 6 24 Decibels|0
+24|Ducking Release||range 50 300 1500 Milliseconds|300
 [Limiter]
 0|Input Gain||range -24 0 24 Decibels|0
 1|Ceiling||range -24 -6 0 Decibels|-1
 2|Release||range 5 100 3000 Milliseconds|100
 3|Auto Release||switch|1
+26|Lookahead||choice ["2 ms", "6 ms"]|0|fixed
+28|Delta||switch|0
 [Gate]
 0|Threshold||range -90 -45 0 Decibels|-40
 1|Hysteresis||range 0 10 30 Decibels|3
@@ -230,6 +631,9 @@
 21|Filter||choice ["Off", "Low Cut", "High Cut"]|0
 22|Frequency||range 20 1000 20000 Hertz|100
 23|Listen||switch|0
+12|Detector Low Cut||range 0 100 1000 Hertz|0
+24|Mode||choice ["Gate", "Duck"]|0
+26|Lookahead||choice ["Off", "1 ms", "5 ms"]|0|fixed
 [Arpeggiator]
 3000|Order||choice ["Up", "Down", "Up & Down", "Random", "As Played"]|0
 3001|Rate||choice ["1/4.", "1/4", "1/4T", "1/8.", "1/8", "1/8T", "1/16.", "1/16", "1/16T", "1/32.", "1/32", "1/32T"]|7
@@ -238,6 +642,14 @@
 3004|Swing||range 50 62.5 75 Percent|50
 3005|Latch||switch|0
 3006|Seed||range 0 32767.5 65535 Factor|1
+4000|Variation||choice ["Straight", "There and Back", "Outside In", "Leapfrog", "Low Pedal", "High Pedal", "Twice", "Shuffled", "Shuffled Once"]|0
+4001|Restart||choice ["Bar", "2 Bars", "4 Bars", "8 Bars", "Song", "Chord"]|0
+4002|Catch||range 0 60 120 Ticks|48
+4003|Legato||range 0 50 100 Percent|0
+4004|Chance||range 0 50 100 Percent|100
+4005|Steps||range 1 16.5 32 Factor|16
+4006|Velocity Steps||range 0 16 32 Factor|0
+4008|Pitch Steps||range 0 16 32 Factor|0
 [Chord]
 3010|Mode||choice ["Transpose", "Per Key"]|0
 3011|Voice 1||range -24 0.5 25 Semitones|0
@@ -246,23 +658,62 @@
 3014|Voice 4||range -24 0.5 25 Semitones|25
 3015|Voice 5||range -24 0.5 25 Semitones|25
 3016|Voice 6||range -24 0.5 25 Semitones|25
+4256|Strum||range 0 480 960 Ticks|0
+4257|Strum Direction||choice ["Low to High", "High to Low", "Alternate 1/8", "Alternate 1/16"]|0
+4258|Velocity Tilt||range -100 0 100 Percent|0
+4259|Voicing||choice ["As Set", "Close", "Open", "Close and Bass", "Open and Bass"]|0
+4260|Lowest Note||range 24 60 96 Key|55
+4261|Low Key||range 0 63.5 127 Key|0
+4262|High Key||range 0 63.5 127 Key|127
 [Transposer]
 3020|Transpose||range -24 0 24 Semitones|0
 3021|Scale||choice ["Chromatic", "Major", "Minor", "Major Pentatonic", "Minor Pentatonic", "Dorian", "Mixolydian"]|0
 3022|Root||choice ["C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B"]|0
+4288|Outside Notes||choice ["Down", "Up", "Leave Out"]|0
+4289|More Scales||choice ["Off", "Song Key", "Own Notes", "Harmonic Minor", "Melodic Minor", "Phrygian", "Lydian", "Locrian", "Major Blues", "Minor Blues", "Phrygian Dominant", "Hungarian Minor", "Whole Tone", "Half-Whole", "Hirajoshi", "In-sen"]|0
+4290|Scale Steps||range -14 0 14 Factor|0
+4291|Own C||switch|1
+4292|Own C♯||switch|0
+4293|Own D||switch|1
+4294|Own E♭||switch|0
+4295|Own E||switch|1
+4296|Own F||switch|1
+4297|Own F♯||switch|0
+4298|Own G||switch|1
+4299|Own A♭||switch|0
+4300|Own A||switch|1
+4301|Own B♭||switch|0
+4302|Own B||switch|1
 [Velocity]
 3030|Scale||range 0 100 200 Percent|100
 3031|Fixed||range 0 63.5 127 Factor|0
 3032|Minimum||range 1 64 127 Factor|1
 3033|Maximum||range 1 64 127 Factor|127
 3034|Key Track||range -127 0 127 Factor|0
+4320|Curve||range -100 0 100 Percent|0
+4321|Dynamics||range 0 100 200 Percent|100
+4322|Center||range 1 64 127 Factor|80
+4323|Low Key||range 0 63.5 127 Key|0
+4324|High Key||range 0 63.5 127 Key|127
 [Note Repeater]
 3040|Repeats||range 1 8.5 16 Factor|3
 3041|Interval||choice ["1/4.", "1/4", "1/4T", "1/8.", "1/8", "1/8T", "1/16.", "1/16", "1/16T", "1/32.", "1/32", "1/32T"]|4
 3042|Velocity||range -127 0 127 Factor|-15
 3043|Pitch||range -24 0 24 Semitones|0
+4352|Velocity Ratio||range 0 50 100 Percent|100
+4353|Spacing||range 50 100 150 Percent|100
+4354|Chance||range 0 50 100 Percent|100
+4355|Seed||range 0 32767.5 65535 Factor|1
+4356|Low Key||range 0 63.5 127 Key|0
+4357|High Key||range 0 63.5 127 Key|127
 [Randomizer]
 3050|Pitch||range 0 12 24 Semitones|0
 3051|Velocity||range 0 63.5 127 Factor|12
 3052|Delay Ticks||range 0 480 960 Factor|0
 3053|Seed||range 0 32767.5 65535 Factor|1
+4384|Chance||range 0 50 100 Percent|100
+4385|Human Timing||range 0 30 60 Ticks|0
+4386|Human Velocity||range 0 15 30 Factor|0
+4387|Repeat Every||choice ["Never", "1 Bar", "2 Bars", "4 Bars", "8 Bars"]|0
+4388|Low Key||range 0 63.5 127 Key|0
+4389|High Key||range 0 63.5 127 Key|127

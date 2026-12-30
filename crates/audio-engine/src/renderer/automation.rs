@@ -1,5 +1,7 @@
 //! All automation reads the same clock, including after a loop or seek.
 
+use moss_project_model::{Motion, Ticks};
+
 use crate::engine::playback_plan::{PlanParameter, PlanTrack};
 use crate::processor::{MAX_BLOCK, MAX_EVENTS, MAX_LATENCY, NoteEvent, NoteKind};
 use crate::renderer::mixer::DelayLine;
@@ -21,6 +23,8 @@ pub(crate) struct Timeline {
 pub(crate) struct Position {
     pub tick: f64,
     pub span: [f64; 2],
+    /// The ticks that notes in this frame can have, including the start and excluding the end.
+    jump_span: [f64; 2],
     pub step: usize,
     pub offset: usize,
 }
@@ -59,7 +63,15 @@ impl Timeline {
             .tick
     }
 
-    pub fn push(&mut self, frame: u64, frames: usize, playing: bool, tick: impl Fn(u64) -> f64) {
+    pub fn push(
+        &mut self,
+        frame: u64,
+        frames: usize,
+        playing: bool,
+        mut from: f64,
+        tick: impl Fn(u64) -> f64,
+        before: impl Fn(u64) -> f64,
+    ) {
         if self.frames.capacity() == 0 {
             return;
         }
@@ -72,12 +84,15 @@ impl Timeline {
             let at = frame + i as u64;
             let offset = at as usize % STEP;
             let start = at - offset as u64;
+            let until = if playing { before(at + 1) } else { from };
             let position = Position {
                 tick: tick(at),
                 span: [tick(start), tick(start + STEP as u64 - 1)],
+                jump_span: [from, until],
                 offset,
                 step: (STEP - offset).min(frames - i),
             };
+            from = until;
             // Capacity is reserved at compilation. Replacing a plan does
             // not need to zero a second copy of the whole history.
             if self.frames.len() < LENGTH {
@@ -94,6 +109,7 @@ impl Timeline {
             return Position {
                 tick: 0.0,
                 span: [0.; 2],
+                jump_span: [0.; 2],
                 offset: 0,
                 step: STEP,
             };
@@ -104,6 +120,7 @@ impl Timeline {
             return Position {
                 tick: first.tick,
                 span: [first.tick; 2],
+                jump_span: [first.tick; 2],
                 offset: 0,
                 step: (back - self.start).min(STEP),
             };
@@ -114,7 +131,7 @@ impl Timeline {
 
 #[derive(Default)]
 pub(crate) struct TrackState {
-    last: Vec<f32>,
+    parameters: Vec<ParameterState>,
     pub residual: [f32; 2],
     /// An instrument accepting other tracks must wait for them too.
     pub instrument_delay: Option<DelayLine>,
@@ -123,6 +140,32 @@ pub(crate) struct TrackState {
     pub midi: Option<moss_project_model::MidiPlayer>,
     /// The notes that playback from the middle can start late.
     pub notes_by_key: Vec<usize>,
+}
+
+struct ParameterState {
+    last: f32,
+    jumps: Vec<Ticks>,
+}
+
+impl ParameterState {
+    fn new(parameter: &PlanParameter) -> Self {
+        let points = parameter.curve.points();
+        let step = parameter.curve.motion() == Motion::Step;
+        let mut held = points[0].1;
+        let jumps = points
+            .chunk_by(|a, b| a.0 == b.0)
+            .filter_map(|points| {
+                let &(tick, after, _) = points.last()?;
+                let before = if step { held } else { points[0].1 };
+                held = after;
+                (before != after).then_some(tick)
+            })
+            .collect();
+        Self {
+            last: f32::NAN,
+            jumps,
+        }
+    }
 }
 
 impl TrackState {
@@ -138,7 +181,12 @@ impl TrackState {
             prints: PrintInput::prepare(track, sample_rate),
             midi: track.midi_fx.as_ref().map(|_| Default::default()),
             residual: [0.0; 2],
-            last: vec![f32::NAN; track.automation.parameters.len()],
+            parameters: track
+                .automation
+                .parameters
+                .iter()
+                .map(ParameterState::new)
+                .collect(),
             pair_delay: None,
             instrument_delay: (has_input && track.is_instrument).then(DelayLine::new),
         }
@@ -147,6 +195,10 @@ impl TrackState {
     pub fn inherit(&mut self, new: &PlanTrack, old: &mut Self, previous: &PlanTrack) {
         if crate::renderer::midi_performance::same_score(new, previous) {
             std::mem::swap(&mut self.midi, &mut old.midi);
+        } else if let (Some(player), Some(old)) = (&mut self.midi, &old.midi)
+            && let (Some(score), Some(before)) = (&new.midi_fx, &previous.midi_fx)
+        {
+            player.carry_on(score, old, before);
         }
         for (value, extra) in self.residual.iter_mut().zip(old.residual) {
             *value += extra;
@@ -167,16 +219,16 @@ impl TrackState {
             .automation
             .parameters
             .iter()
-            .zip(&old.last)
+            .zip(&old.parameters)
             .peekable();
-        for (parameter, value) in new.automation.parameters.iter().zip(&mut self.last) {
+        for (parameter, state) in new.automation.parameters.iter().zip(&mut self.parameters) {
             while before.peek().is_some_and(|(p, _)| key(p) < key(parameter)) {
                 before.next();
             }
-            if let Some(&(p, v)) = before.peek()
+            if let Some(&(p, old)) = before.peek()
                 && key(p) == key(parameter)
             {
-                *value = *v;
+                state.last = old.last;
             }
         }
     }
@@ -207,9 +259,11 @@ impl Knobs {
             return;
         }
         let knobs = &all[start..end];
-        let last = &mut automation.state.last[start..end];
+        let states = &mut automation.state.parameters[start..end];
         if std::mem::take(&mut self.inserted) {
-            last.fill(f32::NAN);
+            for state in &mut *states {
+                state.last = f32::NAN;
+            }
         }
         let mut i = 0;
         let timeline = automation.timeline;
@@ -217,35 +271,59 @@ impl Knobs {
             let position = timeline.at(delay, i);
             let end = (i + position.step).min(automation.frames);
             let previous = timeline.at(delay + 1, i).tick;
-            let until = timeline.at(delay, end - 1).tick;
+            let last = timeline.at(delay, end - 1);
             let first = self.next % knobs.len();
             for n in 0..knobs.len() {
                 let index = (first + n) % knobs.len();
                 let knob = &knobs[index];
+                let ParameterState { last: value, jumps } = &mut states[index];
                 // A move can fit entirely between two regular updates. Visit
                 // its points without rechecking every other knob each time.
                 let points = knob.curve.points();
+                let mut jump = jumps.partition_point(|&t| (t as f64) < position.jump_span[0]);
                 let mut at = i;
                 while at < end {
-                    let tick = timeline.at(delay, at).tick;
+                    let here = timeline.at(delay, at);
+                    let tick = here.tick;
                     let next = points.partition_point(|p| p.0 as f64 <= tick);
-                    let due = at != i
-                        || position.offset == 0
-                        || !last[index].is_finite()
-                        || (next > 0 && points[next - 1].0 as f64 > previous);
-                    if due && !send_value(knob, tick, at as u32, &mut last[index], events) {
+                    let through =
+                        jump + jumps[jump..].partition_point(|&t| (t as f64) < here.jump_span[1]);
+                    let sent = if through > jump {
+                        // A note within this frame must hear the value at the jump itself.
+                        jumps[jump..through]
+                            .iter()
+                            .all(|&t| send_value(knob, t as f64, at as u32, value, events))
+                    } else {
+                        let due = if jumps.is_empty() {
+                            at != i
+                                || position.offset == 0
+                                || !value.is_finite()
+                                || (next > 0 && points[next - 1].0 as f64 > previous)
+                        } else {
+                            (at == i && (position.offset == 0 || !value.is_finite()))
+                                || (next > 0
+                                    && points[next - 1].0 as f64 > timeline.at(delay + 1, at).tick
+                                    && jumps.binary_search(&points[next - 1].0).is_err())
+                        };
+                        !due || send_value(knob, tick, at as u32, value, events)
+                    };
+                    if !sent {
                         // Retry this knob first next block.
                         self.next = index;
                         return;
                     }
-                    let Some(&(point, ..)) = points.get(next) else {
-                        break;
-                    };
-                    if point as f64 > until {
+                    jump = through;
+                    let point = points.get(next).map_or(f64::INFINITY, |p| p.0 as f64);
+                    let next_jump = jumps.get(jump).map_or(f64::INFINITY, |&t| t as f64);
+                    if point > last.tick && next_jump >= last.jump_span[1] {
                         break;
                     }
                     at += 1;
-                    while at < end && timeline.at(delay, at).tick < point as f64 {
+                    while at < end {
+                        let here = timeline.at(delay, at);
+                        if here.tick >= point || next_jump < here.jump_span[1] {
+                            break;
+                        }
                         at += 1;
                     }
                 }

@@ -21,8 +21,9 @@ use moss_project_model::{
     Change, ChangeId, Editor, Person, PersonId, Plugin, SlotId, TrackId, TrackKind,
 };
 use moss_project_session::{
-    AudioConfig, Changed, Health, KeyPress, Keyboards, LoadedPlugin, Offer, Output, PluginError,
-    PluginHost, Preferences, Profile, Reply, SAMPLE_RATE, Session, SessionError, Setup,
+    AudioConfig, Changed, Effect, Health, KeyPress, Keyboards, LoadedPlugin, MidiEffect, Offer,
+    Output, PluginError, PluginHost, Preferences, Profile, Reply, SAMPLE_RATE, Session,
+    SessionError, Setup,
 };
 
 // ---- folders ----------------------------------------------------------------
@@ -279,6 +280,26 @@ impl Rig {
             .unwrap();
         let slot = self.insert_plugin(track, instrument(), None).unwrap();
         (track, slot)
+    }
+
+    /// Everything that comes with Moss, on tracks of its own: instruments, MIDI effects, effects.
+    pub fn every_device(&mut self) -> Vec<SlotId> {
+        let mut slots = Vec::new();
+        for kind in moss_project_session::Instrument::ALL {
+            let track = self.edit(|e| e.add_track(TrackKind::Instrument, kind.name(), None));
+            slots.push(self.insert_instrument(track.unwrap(), kind).unwrap());
+        }
+        let track = self.edit(|e| e.add_track(TrackKind::Instrument, "MIDI", None));
+        let track = track.unwrap();
+        for effect in MidiEffect::ALL {
+            slots.push(self.insert_midi_effect(track, effect, None).unwrap());
+        }
+        let track = self.edit(|e| e.add_track(TrackKind::Audio, "Effects", None));
+        let track = track.unwrap();
+        for effect in Effect::ALL {
+            slots.push(self.insert_effect(track, *effect, None).unwrap());
+        }
+        slots
     }
 
     /// The newest plugin that this session has started and not closed yet.

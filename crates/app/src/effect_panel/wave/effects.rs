@@ -6,7 +6,7 @@ use super::stage::{Live, Shape, below, curve, dot, straight};
 use super::*;
 use crate::widgets::editor_paint::label;
 use gpui::PathBuilder;
-use moss_effects::{compressor_curve, eq_response};
+use moss_effects::{EqChannels, EqCurve, compressor_curve};
 
 /// An effect as the window has it. Its switch is `id`, and its place among the others `id + 1`.
 struct Shown {
@@ -479,10 +479,10 @@ impl Live {
                     down(10. * (re * re + im * im).max(1e-6).log10(), 15., -30.)
                 })
             }
-            EQ => Box::new(move |x| {
-                let twin = |id| self.twin(EQ, id);
-                down(eq_response(&twin, 48000., hertz(x)), 26., -26.)
-            }),
+            EQ => {
+                let curve = EqCurve::new(|id| self.twin(EQ, id), 48000.);
+                Box::new(move |x| down(curve.sum(EqChannels::Stereo, hertz(x)), 26., -26.))
+            }
             COMPRESSOR => {
                 let wet = self.heard(6607) * 0.01;
                 let loud = |db: f64| 10_f64.powf(db / 20.);

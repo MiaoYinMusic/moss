@@ -1,9 +1,10 @@
 //! Effects that only one person has, on tracks that everybody hears.
 
+use crate::tests::playback::clip_with;
 use crate::tests::*;
 use crate::{
     Automated, Bpm, BuiltIn, ClipTarget, Fit, Loop, NewPrint, NewTake, NewTakes, Passage,
-    PassageSound, PrintId, PrintJob, Printed, SAMPLE_RATE, SlotId, Tap,
+    PassageSound, PrintId, PrintJob, PrintRecipe, Printed, SAMPLE_RATE, SlotId, Tap,
 };
 
 const ANYTHING: fn(&Device) -> bool = |_| true;
@@ -498,11 +499,12 @@ fn a_side_chain_keeps_existing_print_keys() {
 }
 
 /// The LFOs of a Wave Synth and the phases of its waves go with the song, so it sounds different
-/// in each place. For the older instruments one print is enough for all copies.
+/// in each place. For the other instruments one print is enough for all copies: Drums vary their
+/// hits only within a bar.
 #[test]
 fn a_wave_synth_is_printed_in_each_place() {
     for steers in [false, true] {
-        for number in [0, 3] {
+        for number in [0, 1, 3] {
             let mut e = editor(0);
             let name = "Synth".to_owned();
             let [lead, pad] = [number, 0].map(|number| {
@@ -544,14 +546,53 @@ fn a_wave_synth_is_printed_in_each_place() {
     }
 }
 
+/// So are the LFOs of a Sampler and what it leaves to chance, but only if they move something.
+#[test]
+fn a_moving_print_belongs_to_its_place() {
+    let mut e = editor(0);
+    let name = "Sampler".to_owned();
+    let track = e.add_track(TrackKind::Instrument, "", None).unwrap();
+    let device = Device::Instrument { number: 2, name };
+    let slot = e.add_slot(track, device, None, None).unwrap();
+    let clip = e.chords(track, 0, BAR);
+    let start = 2 * BAR;
+    let copy = ClipTarget { clip, track, start };
+    e.copy_clips(&[copy], false).unwrap();
+    e.add_slot(track, plugin("Gate", false), None, None)
+        .unwrap();
+    let is_moving = |e: &Editor| {
+        let p = e.project();
+        let segment = &p.segments(track)[0];
+        let recipe = |passage| p.print_recipe(passage, segment).unwrap();
+        let all: Vec<_> = p.passages(track).iter().map(recipe).collect();
+        let [first, copy] = all.try_into().unwrap();
+        first != copy
+    };
+    // Rate, and Mod Wheel to Pitch.
+    for (id, value) in [(2061, 5.), (7060, 3.)] {
+        e.turn_knobs(slot, &[(id, Some(value))]).unwrap();
+        assert!(!is_moving(&e), "{id}");
+    }
+    for id in [7000, 7012, 7024] {
+        e.turn_knobs(slot, &[(id, Some(3.))]).unwrap();
+        assert!(is_moving(&e), "{id}");
+        e.turn_knobs(slot, &[(id, Some(0.))]).unwrap();
+        assert!(!is_moving(&e), "{id}");
+    }
+    let of = Automated::Knob(slot, 7021);
+    e.add_points(of, &[(0, 0.5), (BAR, 0.7)]).unwrap();
+    assert!(is_moving(&e));
+}
+
 /// What a region cuts rings on for 50 ms, and the curves go on with it. For the older instruments
 /// the files that people have must still fit.
 #[test]
-fn a_curve_just_behind_the_end_counts_for_a_wave_synth() {
+fn a_curve_just_behind_the_end_counts_for_what_goes_with_the_song() {
     // How long that is at most, by the clock of the song or by the tempo of the region. A print
     // without a side chain goes by the second.
     for (bpm, moment) in [(60., BEAT / 10), (120., BEAT / 10), (240., BEAT / 5)] {
-        for (number, is_steered) in [(0, false), (0, true), (3, false), (3, true)] {
+        let all = [0, 2, 3].map(|number| [(number, false), (number, true)]);
+        for (number, is_steered) in all.into_iter().flatten() {
             let mut e = editor(0);
             let [lead, kick] = [number, 0].map(|number| {
                 let track = e.add_track(TrackKind::Instrument, "", None).unwrap();
@@ -561,6 +602,10 @@ fn a_curve_just_behind_the_end_counts_for_a_wave_synth() {
                 e.chords(track, 0, BAR);
                 (track, slot)
             });
+            if number == 2 {
+                // An LFO moves this Sampler.
+                e.turn_knobs(lead.1, &[(7000, Some(3.))]).unwrap();
+            }
             let gate = plugin("Gate", false);
             let gate = e.add_slot(lead.0, gate, None, None).unwrap();
             if is_steered {
@@ -582,7 +627,7 @@ fn a_curve_just_behind_the_end_counts_for_a_wave_synth() {
             };
             let what = format!("{number}, {is_steered}, {bpm} bpm");
             let is_heard = recipe(moment - 2, 0.2) != recipe(moment - 2, 0.9);
-            assert_eq!(is_heard, number == 3, "{what}");
+            assert_eq!(is_heard, number != 0, "{what}");
             assert_eq!(recipe(moment + 2, 0.2), recipe(moment + 2, 0.9), "{what}");
         }
     }
@@ -698,6 +743,19 @@ fn shared_instrument_knobs_stay_on_the_track_and_change_the_effect_print() {
     let mut recipes = std::collections::BTreeSet::from([job.recipe]);
     a.change_zone(first, z).unwrap();
     assert!(recipes.insert(jobs(a)[0].recipe));
+    a.set_loop_bounce(first, true).unwrap();
+    assert!(recipes.insert(jobs(a)[0].recipe));
+    a.set_loop_release(second, false).unwrap();
+    assert!(recipes.insert(jobs(a)[0].recipe));
+    let turns = [first, second].map(|zone| {
+        let turn = a.add_round_robin(zone, z, "").unwrap();
+        assert!(recipes.insert(jobs(a)[0].recipe));
+        a.set_loop_bounce(turn, true).unwrap();
+        assert!(recipes.insert(jobs(a)[0].recipe));
+        a.remove_zone(turn).unwrap();
+        turn
+    });
+    assert_ne!(turns[0], turns[1]);
     a.turn_knobs(slot, &[(2000, Some(1.))]).unwrap();
     assert!(recipes.insert(jobs(a)[0].recipe));
     a.add_points(lane, &[(2 * BAR + BEAT, 0.1)]).unwrap();
@@ -1254,4 +1312,330 @@ fn a_moving_fader_gives_the_same_recipe_on_every_computer() {
     e.set_clip_gain(&[clip], -6.0).unwrap();
     assert_eq!(exact(&e, voice), [0]);
     assert_eq!(older(&e, voice).is_some(), is_mac);
+}
+
+fn built_in(effect: u16, name: &str) -> Device {
+    let name = name.to_owned();
+    Device::BuiltIn(BuiltIn { effect, name })
+}
+
+/// Ben's plug-in behind an effect of Moss. With `heard`, that effect is a Compressor, and what
+/// it listens to is a bus with the other one.
+fn behind(effect: (u16, &str), heard: bool) -> (Band, TrackId, SlotId) {
+    let (mut band, track, ..) = duet();
+    let anna = &mut band.editors[0];
+    let device = built_in(effect.0, effect.1);
+    let slot = if heard {
+        let (name, kind) = ("", TrackKind::Bus);
+        let bus = anna.add_track(kind, name, None).unwrap();
+        let kick = anna.audio_track();
+        anna.add_recording(kick, two_bars(2), BAR, 0, "").unwrap();
+        anna.set_output(&[kick], bus).unwrap();
+        let slot = anna.add_slot(bus, device, None, None).unwrap();
+        let compressor = built_in(2, "Compressor");
+        let compressor = anna.add_slot(track, compressor, Some(0), None).unwrap();
+        anna.set_side_chain(&[compressor], Some(bus)).unwrap();
+        slot
+    } else {
+        anna.add_slot(track, device, Some(0), None).unwrap()
+    };
+    anna.turn_knobs(slot, &[(1, Some(50.0))]).unwrap();
+    let line = [(0, 0.25), (4 * BAR, 0.75)];
+    anna.add_points(Automated::Knob(slot, 2), &line).unwrap();
+    band.sync_all();
+    (band, track, slot)
+}
+
+/// What the same songs gave in 0.2.13: the recipe of Ben's print and the hash of the effect in
+/// front of his, then the recipe of an instrument's file and the key of a frozen track.
+fn hashes_of_0_2_13(effect: u16, heard: bool) -> [[u8; 32]; 4] {
+    let texts = match (effect, heard) {
+        (1, false) => [
+            "a45e49766d86b0a1662483a625e9bed454fb37e14aab6383971259cb7eab56ee",
+            "b69e116015a97b3949b88a28ebd17e1cd6380f2bf597bbf004c3fa45ff57d8d0",
+            "670c696d2c7bcdf3a84f4991acb429cacf847e07c209ad7185ac5f8cd12715e7",
+            "8e4d7f24aaffa2fc538ce7d3d6afd8cb7015cf4e7ace4e04cf8590e214a32a3c",
+        ],
+        (3, false) => [
+            "9a1f45b35888df8f0fe27c404a06014b1a7916b145bbdae79e7775ad2c2d0e4d",
+            "ad797ce7f6c3354500dd0486c31af2b5e646028011e06565f2a214711e4dc99d",
+            "f5c5750989dd2222225c9b0a21b923af3e0c62a48f04678af9f8f78af3cec645",
+            "de2a600fce2cacc0d51057862cd713c8a1c9fe31d4ebafc6b7b35f839f6c2ffe",
+        ],
+        (3, true) => [
+            "198383c74bbafb4d1cbeb038cc1e9bd38ebc55d8f6654a5d76f518b4f6078d6d",
+            "16f41ab80142636305e657e3da97411b24c584dac64d70994bf2cd4851654ac1",
+            "f5c5750989dd2222225c9b0a21b923af3e0c62a48f04678af9f8f78af3cec645",
+            "de2a600fce2cacc0d51057862cd713c8a1c9fe31d4ebafc6b7b35f839f6c2ffe",
+        ],
+        (4, false) => [
+            "97579f988c11434aada3ad65b9d3b3525f786b036f151073506c65f9f38a8b39",
+            "958329f31baae58aa2f6c7d8a2a4fe74a5524bf6a998a759bdf5b4fa06678f10",
+            "5141ce8f184e50e17958e93f1ed5a3358dec2f59b9b168160e91a4d87d49e8ab",
+            "297d7026c1a609830f8359f74217e73a6fd7b162561c14d8b1672813f4b841d8",
+        ],
+        (4, true) => [
+            "bb127e75975ad92e3b709abd14213f806b5bf3987ae78444a7b9b77ae9d22aae",
+            "191d36aa754880d64e792a7ba51fcac06bc0a43cd8d9cdbcb554d4d0e73738dc",
+            "5141ce8f184e50e17958e93f1ed5a3358dec2f59b9b168160e91a4d87d49e8ab",
+            "297d7026c1a609830f8359f74217e73a6fd7b162561c14d8b1672813f4b841d8",
+        ],
+        _ => unreachable!(),
+    };
+    texts.map(|text| text.parse::<FileHash>().unwrap().0)
+}
+
+const EQ: (u16, &str) = (1, "EQ");
+const REVERB: (u16, &str) = (3, "Reverb");
+const DELAY: (u16, &str) = (4, "Delay");
+
+/// Two people with different versions would take each other's files for their own sound.
+#[test]
+fn an_effect_with_a_new_algorithm_gets_another_recipe_and_the_others_keep_theirs() {
+    for (effect, heard, is_new) in [
+        // Knob 1 is its Auto Gain, which 0.2.13 did not have. The others have an EQ that nobody
+        // has touched.
+        (EQ, false, [true, true, false, false]),
+        (DELAY, false, [true; 4]),
+        (DELAY, true, [true; 4]),
+        (REVERB, false, [true; 4]),
+        (REVERB, true, [true; 4]),
+    ] {
+        let (band, ..) = behind(effect, heard);
+        let job = jobs(&band.editors[1]).remove(0);
+        let mut e = editor(0);
+        let track = e.synth_track("Keys");
+        let clip = clip_with(&mut e, track, 0, &[]);
+        let source = e.project().clip(clip).unwrap().source;
+        let device = built_in(effect.0, effect.1);
+        e.add_slot(track, device, None, None).unwrap();
+        let echo = plugin("Echo", false);
+        e.add_slot(track, echo, None, None).unwrap();
+        let now = [
+            job.recipe,
+            job.effects[0].1,
+            e.project().recipe(source, track).unwrap().full,
+            e.project().freeze_key(track).unwrap().own,
+        ];
+        let old = hashes_of_0_2_13(effect.0, heard);
+        for ((now, old), is_new) in now.into_iter().zip(old).zip(is_new) {
+            assert_eq!(now != old, is_new, "{effect:?} {}", FileHash(now));
+        }
+    }
+}
+
+/// Freeze of Anna's Reverb or Delay goes on and off at these times, counted from the end of her
+/// region. Its Wet goes down behind the end. The recipe of Ben's plug-in behind that.
+fn recipe_of_a_hold(
+    effect: (u16, &str),
+    [on, off]: [Ticks; 2],
+    wet: f64,
+    heard: bool,
+) -> PrintRecipe {
+    let (mut band, track, slot) = behind(effect, heard);
+    let freeze_knob = if effect == REVERB { 20 } else { 22 };
+    let anna = &mut band.editors[0];
+    let end = anna.project().passages(track)[0].end;
+    let [on, off] = [end + on, end + off];
+    let freeze = [(0, 0.), (on - 1, 0.), (on, 1.), (off - 1, 1.), (off, 0.)];
+    let down = [(end, 1.), (end + BAR, wet)];
+    anna.add_points(Automated::Knob(slot, freeze_knob), &freeze)
+        .unwrap();
+    anna.add_points(Automated::Knob(slot, 11), &down).unwrap();
+    band.sync_all();
+    jobs(&band.editors[1]).remove(0).recipe
+}
+
+#[test]
+fn a_print_knows_the_song_behind_its_end_only_while_something_is_held_there() {
+    for effect in [REVERB, DELAY] {
+        let recipe = |on, off, wet| recipe_of_a_hold(effect, [on, off], wet, false);
+        // It has ended before the end of the region, or begins when nothing can ring any more.
+        for (on, off) in [(-BAR, -BEAT), (20 * BAR, 21 * BAR)] {
+            assert_eq!(recipe(on, off, 0.5), recipe(on, off, 0.25));
+        }
+        for on in [-BEAT, 0, BEAT] {
+            let short = recipe(on, BAR, 0.5);
+            assert_ne!(short, recipe(on, 2 * BAR, 0.5));
+            assert_ne!(short, recipe(on, BAR, 0.25));
+        }
+    }
+}
+
+#[test]
+fn a_print_knows_when_its_side_chain_holds_a_sound_behind_the_end() {
+    for effect in [REVERB, DELAY] {
+        let recipe = |on, off, wet| recipe_of_a_hold(effect, [on, off], wet, true);
+        let short = recipe(-BEAT, BAR, 0.5);
+        assert_ne!(short, recipe(-BEAT, 2 * BAR, 0.5));
+        assert_eq!(recipe(-BAR, -BEAT, 0.5), recipe(-BAR, -BEAT, 0.25));
+    }
+}
+
+/// Anna does not have Ben's plug-in. Its last print has gone through the old effect, but
+/// without it she would not hear his plug-in at all.
+#[test]
+fn an_old_print_stands_in_until_there_is_a_new_one() {
+    let more = [REVERB, DELAY].map(|effect| [(effect, false), (effect, true)]);
+    for (effect, heard) in [(EQ, false)].into_iter().chain(more.concat()) {
+        let (mut band, track, slot) = behind(effect, heard);
+        let mut job = jobs(&band.editors[1]).remove(0);
+        let old = hashes_of_0_2_13(effect.0, heard);
+        (job.recipe, job.effects[0].1) = (old[0], old[1]);
+        publish(&mut band.editors[1], &job, 100);
+        band.sync_all();
+        let anna = &band.editors[0];
+        assert_eq!(exact(anna, track), [0], "it is another sound");
+        let file = |parts: Option<Vec<Printed>>| parts.map(|parts| parts[0].file);
+        assert_eq!(file(older(anna, track)), Some(hash(100)));
+
+        // Ben's Moss makes a new one.
+        assert_eq!(print(&mut band.editors[1], 101), 1);
+        band.sync_all();
+        assert_eq!(exact(&band.editors[0], track), [101]);
+
+        // With other settings, neither is right.
+        let anna = &mut band.editors[0];
+        anna.turn_knobs(slot, &[(1, Some(51.0))]).unwrap();
+        assert_eq!(exact(anna, track), [0]);
+        assert_eq!(file(older(anna, track)), None);
+    }
+}
+
+#[test]
+fn an_old_print_stands_in_when_a_freeze_curve_goes_on_behind_it() {
+    let (mut band, track, delay) = behind(DELAY, false);
+    let anna = &mut band.editors[0];
+    let passage = &anna.project().passages(track)[0];
+    let freeze = [
+        (passage.start, 0.),
+        (passage.end, 1.),
+        (passage.end + BAR, 0.),
+    ];
+    anna.add_points(Automated::Knob(delay, 22), &freeze)
+        .unwrap();
+    band.sync_all();
+
+    let mut job = jobs(&band.editors[1]).remove(0);
+    // 0.2.13 hashed both curves only up to the end of the passage.
+    let [recipe, effect] = [
+        "157a5c5d4e2cd2bc9ba8c7bc260b5c91905e3b159cf443e6dd3035e5e630d6b3",
+        "4e04a0a73486b48ae0c0e125efb3156e82639abebc3b5fafe9dc9e9f7e431e62",
+    ]
+    .map(|text| text.parse::<FileHash>().unwrap().0);
+    (job.recipe, job.effects[0].1) = (recipe, effect);
+    publish(&mut band.editors[1], &job, 100);
+    band.sync_all();
+
+    let anna = &band.editors[0];
+    assert_eq!(exact(anna, track), [0]);
+    assert_eq!(
+        older(anna, track).map(|parts| parts[0].file),
+        Some(hash(100))
+    );
+}
+
+/// Hashes of Keys with a device of Moss and one of somebody else behind it: the recipe of its
+/// notes, the key of the frozen track, and, with the device behind a recording in place of
+/// the notes, the recipe of the other plug-in's print.
+fn hashes_behind(effect: u16, set_up: impl Fn(&mut Editor, SlotId)) -> [String; 3] {
+    let device = || {
+        Device::BuiltIn(BuiltIn {
+            effect,
+            name: String::new(),
+        })
+    };
+    let mut e = editor(0);
+    let track = e.synth_track("Keys");
+    let clip = clip_with(&mut e, track, 0, &[]);
+    let source = e.project().clip(clip).unwrap().source;
+    let slot = e.add_slot(track, device(), None, None).unwrap();
+    set_up(&mut e, slot);
+    let echo = plugin("Echo", false);
+    e.add_slot(track, echo, None, None).unwrap();
+    let recipe = e.project().recipe(source, track).unwrap().full;
+    let key = e.project().freeze_key(track).unwrap().own;
+
+    let (mut band, track, ..) = duet();
+    let anna = &mut band.editors[0];
+    let slot = anna.add_slot(track, device(), Some(0), None).unwrap();
+    set_up(anna, slot);
+    band.sync_all();
+    let job = jobs(&band.editors[1]).remove(0);
+    [recipe, key, job.recipe].map(|hash| FileHash(hash).to_string())
+}
+
+/// Two people with different versions would take each other's files for their own sound.
+#[test]
+fn a_changed_effect_has_another_recipe() {
+    let of_0_2_13 = [
+        (
+            2,
+            [
+                "a6ef3dc52b81c52e344864127d3cb345bfc64759e8247ea0a2b966b252490cc4",
+                "fc87365715ef4c425c772885bb43b567645d216e3fad6ff0123b2331c14a17f6",
+                "2fd9c57d13f579f1630c09556da98d18cc7184471d8f077290fea8ec778238e3",
+            ],
+        ),
+        (
+            5,
+            [
+                "ea8ee1725ff29fa2c69900625bf626dfa2af7231f310b277a9ffda93013fa870",
+                "dc6b7f14e649774e89b8a35921e63c7135e1667b7a5b5d5c7c606842a99d5106",
+                "a13c51c9d3d72169eac8196f341118e72a513caac9cab684ca23bba61792e526",
+            ],
+        ),
+        (
+            6,
+            [
+                "962d28706304525bcc7248f42593cc98ec7cc9d0e00aebc64be3f08084afb992",
+                "924e7e252c100d2419f0f61a45df1ffe60dfa1b121bac056df7bf7d578a4640a",
+                "07f147a837333b95622b88e8ae0e48970e86b819f31924097c9cf228c794675a",
+            ],
+        ),
+    ];
+    for (effect, of_0_2_13) in of_0_2_13 {
+        let now = hashes_behind(effect, |_, _| ());
+        for (now, old) in now.iter().zip(of_0_2_13) {
+            assert_ne!(now, old, "{effect}: {now}");
+        }
+    }
+}
+
+/// A Gain is on many tracks. Only its new numbers make another sound.
+#[test]
+fn a_plain_gain_keeps_its_recipe() {
+    let turn = |e: &mut Editor, slot, knob, value| {
+        e.turn_knobs(slot, &[(knob, Some(value))]).unwrap();
+    };
+    let old = [
+        "ab56e9b62c9dc149dc00ae7a5a20221ff01f1341fbe3b5eae2ab186f5491ba94",
+        "5cb8b179a6f9314ff5e2141e43f4a9fa21f4e4de8dbfb015b636c0d76e0d47bb",
+        "4f12136d0e88d4901759fcca768612f161bf42d0e1692e1f7322a15035663800",
+    ];
+    assert_eq!(hashes_behind(0, |e, slot| turn(e, slot, 0, -6.)), old);
+    // 0.2.13 hears nothing of number 8, so its own hash would promise the same sound.
+    let old = [
+        "c8ff2690d94975446d69191ebadbc2f54a00d091982dc1089689f085aed8a250",
+        "bde4a7cd3b0b651b3ee583e63c646061996fba414bd07cdceffe32e7d0ab7231",
+        "33297cecf1e5ab38b429d7e5548b38f92a18ce6d70f275b636f597499ee99024",
+    ];
+    let now = hashes_behind(0, |e, slot| turn(e, slot, 8, -6.));
+    for (now, old) in now.iter().zip(old) {
+        assert_ne!(now, old, "{now}");
+    }
+    let old = [
+        "182caa260d1c0adc77b176d9ffe79d039325c018a74c3690394a4665222cea0a",
+        "eaf2634806a1111bf0417ede3c1b089f60e72d60282832d4927c00fbd5f8e6be",
+        "7ad1da1425a2c72d94900c3d588746c3dca5630a2becacc317c2d7715ee129d4",
+    ];
+    let now = hashes_behind(0, |e, slot| {
+        let line = [(0, 0.25), (4 * BAR, 0.75)];
+        e.add_points(Automated::Knob(slot, 8), &line).unwrap();
+    });
+    // The file of the notes ends in front of a device that a curve moves.
+    assert_eq!(now[0], old[0]);
+    for (now, old) in now.iter().zip(old).skip(1) {
+        assert_ne!(now, old, "{now}");
+    }
 }

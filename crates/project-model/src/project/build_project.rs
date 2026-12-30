@@ -54,6 +54,7 @@ impl Project {
         let mut take_folders = BTreeSet::new();
         // Something may go somewhere else now.
         let mut rerouted = false;
+        let mut new_key = false;
         // A clip can arrive before the take or comp it refers to.
         let mut new_member = false;
         // Whether a clip that is hidden may have got what it was missing.
@@ -82,7 +83,7 @@ impl Project {
             }
             if let Some(tick) = id.as_signature() {
                 if (0..=MAX_TIME).contains(&tick) {
-                    self.refresh_signatures(tick, record, &mut dirty);
+                    new_key |= self.refresh_signatures(tick, record, &mut dirty);
                 }
                 continue;
             }
@@ -130,11 +131,30 @@ impl Project {
                 }
                 Some(Birth::Zone(slot)) => {
                     let id = crate::ZoneId(id);
-                    if let Value::Zone(zone) = record.raw(Field::ZONE)
+                    let (zone, turn_of) = match (record.raw(Field::ZONE), record.raw(Field::TURN)) {
+                        (Value::Zone(zone), _) => (Some(zone), None),
+                        (_, Value::Zone(zone)) => match record.raw(Field::TURN_OF) {
+                            Value::Object(of) => (Some(zone), Some(crate::ZoneId(*of))),
+                            _ => (None, None),
+                        },
+                        _ => (None, None),
+                    };
+                    if let Some(zone) = zone
                         && !record.is_deleted()
                         && zone.valid()
                     {
-                        self.zones.insert(id, (*slot, **zone));
+                        let release = match record.raw(Field::LOOP_RELEASE) {
+                            Value::Flag(on) => Some(*on),
+                            _ => None,
+                        };
+                        let sound = crate::Sound {
+                            id,
+                            zone: **zone,
+                            bounce: record.flag(Field::LOOP_BOUNCE),
+                            release,
+                            turn_of,
+                        };
+                        self.zones.insert(id, (*slot, sound));
                     } else {
                         self.zones.remove(&id);
                     }
@@ -420,6 +440,12 @@ impl Project {
             // that borrows the instrument on another track.
             sounds.extend(&dirty.tracks);
         }
+        if new_key {
+            let tracks = self.midi_strips.keys().copied();
+            let tracks: Vec<_> = tracks.filter(|track| self.can_hear_key(*track)).collect();
+            dirty.tracks.extend(&tracks);
+            sounds.extend(&tracks);
+        }
         // A built-in effect with automation can change where the rendered
         // segment ends, also for clips that borrow this instrument.
         dirty.tracks.extend(&strips);
@@ -474,7 +500,8 @@ impl Project {
         }
     }
 
-    fn refresh_signatures(&mut self, tick: Ticks, record: &Record, dirty: &mut Dirty) {
+    /// Whether the key is another one there.
+    fn refresh_signatures(&mut self, tick: Ticks, record: &Record, dirty: &mut Dirty) -> bool {
         let signature = match record.raw(Field::SIGNATURE) {
             Value::Signature(beats, unit) => TimeSignature::new(*beats, *unit),
             _ => None,
@@ -491,7 +518,9 @@ impl Project {
         };
         let old = self.keys.change_at(tick);
         self.keys.set(tick, key);
-        dirty.other |= self.keys.change_at(tick) != old;
+        let is_new = self.keys.change_at(tick) != old;
+        dirty.other |= is_new;
+        is_new
     }
 
     fn refresh_strip(&mut self, track: TrackId) {

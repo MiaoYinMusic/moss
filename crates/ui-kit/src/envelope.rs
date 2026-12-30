@@ -98,20 +98,19 @@ impl Envelope {
         let level = |stage, t| (self.level)(stage, t, s);
         let mut points = vec![self.at(0., 0.), self.at(ends[0], level(Stage::Attack, 1.))];
         points.extend(self.hold.map(|_| self.position(Hold)));
-        if d > 0. {
-            for i in 1..=64 {
-                let t = i as f64 / 64.;
-                points.push(self.at(ends[1] + d * t, level(Stage::Decay, t)));
-            }
-        }
+        let fall = |stage, start: f64, length: f64, steps: u8| {
+            (1..=steps).map(move |i| {
+                let t = f64::from(i) / f64::from(steps);
+                self.at(start + length * t, (self.level)(stage, t, s))
+            })
+        };
+        points.extend(fall(Stage::Decay, ends[1], d, if d > 0. { 64 } else { 0 }));
         points.extend([self.position(Decay), self.position(Sustain)]);
         if self.release {
-            // The one of the old instruments is a line.
-            let steps = if self.hold.is_some() { 32 } else { 1 };
-            for i in 1..=steps {
-                let t = i as f64 / steps as f64;
-                points.push(self.at(ends[3] + r * t, level(Stage::Release, t)));
-            }
+            // A line, as in the Synth, needs only its end.
+            let is_line = (level(Stage::Release, 0.5) - s / 2.).abs() < 1e-9;
+            let steps = if is_line { 1 } else { 64 };
+            points.extend(fall(Stage::Release, ends[3], r, steps));
         }
         points
     }

@@ -136,6 +136,13 @@ impl Field {
     pub const TRANSPOSE: Self = Self(84);
     pub const FINE_TUNE: Self = Self(85);
     pub const ZONE: Self = Self(90);
+    /// Whether the loop of a zone runs back and forth.
+    pub const LOOP_BOUNCE: Self = Self(87);
+    /// Whether it goes on after the key is up. Not set: as up to 0.2.14, see [`crate::Sound`].
+    pub const LOOP_RELEASE: Self = Self(88);
+    /// Instead of [`Self::ZONE`], of a recording that takes turns with a zone. Versions up to
+    /// 0.2.14 do not know it, and play only that zone.
+    pub const TURN: Self = Self(89);
     /// Of a note in a recording, see [`PitchNote`](crate::PitchNote).
     pub const SHIFT: Self = Self(91);
     pub const DRIFT_IN: Self = Self(92);
@@ -174,6 +181,8 @@ impl Field {
     pub const MACRO_NAMES: [Self; 4] = [Self(117), Self(118), Self(119), Self(120)];
     /// The name of the sound that a Wave Synth got last.
     pub const PRESET: Self = Self(121);
+    /// The zone with which a [`Self::TURN`] takes turns.
+    pub const TURN_OF: Self = Self(122);
     const PARAMETERS: u16 = 1000;
 
     /// A knob of a built-in effect. Each is a value of its own, so that two people
@@ -549,12 +558,14 @@ impl Device {
         )
     }
 
-    /// Compressor and Gate have stable built-in numbers. External effects
+    /// EQ, Compressor and Gate have stable built-in numbers. External effects
     /// negotiate their inputs only when the instance starts.
     pub fn accepts_side_chain(&self) -> bool {
         !self.is_instrument()
             && (self.plugin().is_some()
-                || self.built_in().is_some_and(|b| matches!(b.effect, 2 | 6)))
+                || self
+                    .built_in()
+                    .is_some_and(|b| matches!(b.effect, 1 | 2 | 6)))
     }
 
     pub fn built_in(&self) -> Option<&BuiltIn> {

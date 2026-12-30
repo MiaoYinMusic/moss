@@ -3,8 +3,8 @@ use gpui::{
     Context, Entity, Modifiers, MouseButton, TestAppContext, Window, div, point, prelude::*, px,
     size,
 };
-use moss_sound_kit::{Mode, Patch};
-use moss_ui_kit::parameters::{Edit, Parameters};
+use moss_sound_kit::{Mode, Patch, envelope_level};
+use moss_ui_kit::parameters::{Edit, EnvelopeKnobs, Parameters};
 use std::collections::BTreeMap;
 #[path = "../../sound-kit/examples/bell/patch.rs"]
 mod patch;
@@ -54,6 +54,12 @@ impl Bell {
     }
 }
 
+const ADSR: EnvelopeKnobs = EnvelopeKnobs {
+    ids: [1, 2, 3, 4],
+    release: true,
+    level: envelope_level,
+};
+
 impl Render for Bell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.params.read(cx);
@@ -62,7 +68,7 @@ impl Render for Bell {
         let body = div()
             .w(px(435.))
             .h(px(266.))
-            .child(p.envelope_card(envelope, "Level", [1, 2, 3, 4], true, false, 28.))
+            .child(p.envelope_card(envelope, "Level", ADSR, false, 28.))
             .child(p.tabs(div().w_full().h(px(26.)), 8))
             .child(p.card(knobs, "Tone", &[5, 6, 7]));
         p.panel(body, size(px(435.), px(266.)))

@@ -1,11 +1,14 @@
 //! Parameters and pitched voices for built-in instruments and effects.
 
 mod envelope;
+mod half;
+pub mod level;
 mod math;
 mod voice;
 
 pub use envelope::{Adsr, Stage, envelope_level};
-pub use math::{clean, log2, octaves, sine};
+pub use half::{Half, StereoHalf};
+pub use math::{clean, log2, octaves, scatter, settle, sine};
 pub use voice::{Frame, Mode, Patch, Voice};
 
 use Unit::*;
@@ -24,7 +27,20 @@ pub struct Parameter {
     pub kind: Kind,
     /// Plain units, like all values outside this crate except knob positions.
     pub default: f64,
+    /// How many items of a choice the curves in songs knew first, see [`Parameter::grown`]. 0 for
+    /// all.
+    pub first_items: usize,
+    /// Where a curve finds each item of a choice, see [`Parameter::at`]. Empty if they are
+    /// spread evenly.
+    pub positions: &'static [f64],
+    /// The value of each item of a choice, if that is not its place, see [`Parameter::stored`].
+    pub values: &'static [f64],
+    /// Only a hand or an agent changes it, and no curve moves it: see [`Parameter::fixed`].
+    pub fixed: bool,
 }
+
+/// Room for this many items between the first and the second position of a grown choice.
+const LATER_ITEMS: f64 = 1024.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
@@ -61,6 +77,42 @@ pub enum Unit {
     WholeSemitones,
     Cents,
     Beats,
+    /// 960 in a quarter note.
+    Ticks,
+    /// A key of the keyboard, 60 is C3.
+    Key,
+}
+
+/// The names of the keys in an octave, as the piano roll shows them.
+const KEYS: [&str; 12] = [
+    "C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B",
+];
+
+/// Reads “G2”, “f#3” or “Bb-1”, already in small letters.
+fn key_of(text: &str) -> Option<f64> {
+    let mut rest = text.chars();
+    let step = match rest.next()? {
+        'c' => 0,
+        'd' => 2,
+        'e' => 4,
+        'f' => 5,
+        'g' => 7,
+        'a' => 9,
+        'b' => 11,
+        _ => return None,
+    };
+    let sign = match rest.clone().next()? {
+        '#' | '♯' => 1,
+        'b' | '♭' => -1,
+        _ => 0,
+    };
+    if sign != 0 {
+        rest.next();
+    }
+    let octave: i32 = rest.as_str().trim().parse().ok()?;
+    Some(f64::from(
+        octave.checked_add(2)?.checked_mul(12)? + step + sign,
+    ))
 }
 
 pub const fn range(
@@ -77,27 +129,16 @@ pub const fn range(
         "range needs finite limits and an interior midpoint"
     );
     assert!(min <= default && default <= max, "default outside range");
-    Parameter {
-        id,
-        name,
-        group: "",
-        kind: Kind::Range {
-            min,
-            mid,
-            max,
-            unit,
-        },
-        default,
-    }
+    let kind = Kind::Range {
+        min,
+        mid,
+        max,
+        unit,
+    };
+    Parameter::new(id, name, kind, default)
 }
 pub const fn switch(id: u16, name: &'static str, on: bool) -> Parameter {
-    Parameter {
-        id,
-        name,
-        group: "",
-        kind: Kind::Switch,
-        default: if on { 1. } else { 0. },
-    }
+    Parameter::new(id, name, Kind::Switch, if on { 1. } else { 0. })
 }
 pub const fn choice(
     id: u16,
@@ -112,13 +153,7 @@ pub const fn choice(
             && default == default as usize as f64,
         "invalid choice default"
     );
-    Parameter {
-        id,
-        name,
-        group: "",
-        kind: Kind::Choice(options),
-        default,
-    }
+    Parameter::new(id, name, Kind::Choice(options), default)
 }
 pub const fn list(
     id: u16,
@@ -146,6 +181,104 @@ fn choice_label(text: &str) -> String {
 }
 
 impl Parameter {
+    /// Outside a group, and with nothing special. The functions beside it also check the numbers.
+    pub const fn new(id: u16, name: &'static str, kind: Kind, default: f64) -> Self {
+        Self {
+            id,
+            name,
+            group: "",
+            kind,
+            default,
+            first_items: 0,
+            positions: &[],
+            values: &[],
+            fixed: false,
+        }
+    }
+
+    /// The items of a choice for `grown`, `at` and `stored`. Each of these says in its own way
+    /// what a curve finds where, so a choice has one of them at most.
+    const fn plain_items(&self) -> &'static [&'static str] {
+        let Kind::Choice(items) = self.kind else {
+            panic!("only a choice has items");
+        };
+        let is_plain = self.first_items == 0 && self.positions.is_empty() && self.values.is_empty();
+        assert!(is_plain, "only one of grown, at and stored");
+        items
+    }
+
+    /// A choice that began with `first` items and has got more at its end. A curve holds the
+    /// position from 0 to 1, so the first items keep theirs. The later ones sit right beside 0
+    /// and count only at their exact positions. Other positions still choose among the first
+    /// items. A Moss without the later items takes their positions for the first item.
+    pub const fn grown(mut self, first: usize) -> Self {
+        let items = self.plain_items();
+        assert!(first >= 2 && first < items.len() && items.len() - first < 100);
+        self.first_items = first;
+        self
+    }
+
+    /// Writes down the position from 0 to 1 of each item of a choice, because curves hold
+    /// positions. So a choice can get more items at its end, and those that it had keep theirs.
+    /// Keep them well apart: a ride is thinned to 0.002 of the travel, a drawn line to 0.004.
+    pub const fn at(mut self, positions: &'static [f64]) -> Self {
+        let items = self.plain_items();
+        assert!(items.len() == positions.len(), "one position for each item");
+        let mut i = 0;
+        while i < positions.len() {
+            assert!(0. <= positions[i] && positions[i] <= 1.);
+            let mut j = 0;
+            while j < i {
+                assert!((positions[i] - positions[j]).abs() > 0.05);
+                j += 1;
+            }
+            i += 1;
+        }
+        self.positions = positions;
+        self
+    }
+
+    /// For a choice that has got new items between those that are in songs. Each item has the
+    /// value that songs and curves hold for it, and the nearest one counts, so the old items keep
+    /// theirs, and an older Moss, which rounds, plays a new one as its nearest old one. A curve
+    /// holds the share of the greatest value. `default` was the place of an item.
+    pub const fn stored(mut self, values: &'static [f64]) -> Self {
+        let items = self.plain_items();
+        assert!(items.len() == values.len(), "each item needs one value");
+        self.default = values[self.default as usize];
+        self.values = values;
+        self
+    }
+
+    /// For what changes the latency: a render cuts that off once, at its end.
+    pub const fn fixed(mut self) -> Self {
+        self.fixed = true;
+        self
+    }
+
+    /// Where the item of this value stands in the menu.
+    pub fn item(&self, value: f64) -> usize {
+        let value = self.clamp(value);
+        match self.values {
+            [] => value as usize,
+            values => (values.iter().position(|it| *it == value)).unwrap_or_default(),
+        }
+    }
+
+    /// The value of the item in this place of the menu.
+    pub fn value_of(&self, item: usize) -> f64 {
+        self.values.get(item).copied().unwrap_or(item as f64)
+    }
+
+    /// The value of a choice at the end of its curves, unless its items have positions.
+    fn most(&self, items: usize) -> f64 {
+        match (self.values, self.first_items) {
+            ([], 0) => (items - 1) as f64,
+            ([], first) => (first - 1) as f64,
+            (values, _) => values.iter().copied().fold(0., f64::max),
+        }
+    }
+
     /// The last setting for this ID wins.
     fn initial(&self, values: &[(u16, f64)]) -> f64 {
         values
@@ -171,11 +304,12 @@ impl Parameter {
         }
     }
 
-    /// A number could mean either the label or its position in the menu.
-    pub fn has_numeric_choices(&self) -> bool {
+    /// A number could mean either the label or its position in the menu, or a value that nobody
+    /// sees.
+    pub fn needs_text(&self) -> bool {
         self.items().is_some_and(|items| {
             let mut labels = items.iter().map(|item| choice_label(item));
-            labels.all(|label| label.parse::<f64>().is_ok())
+            !self.values.is_empty() || labels.all(|label| label.parse::<f64>().is_ok())
         })
     }
 
@@ -186,7 +320,21 @@ impl Parameter {
         match self.kind {
             Kind::Range { min, max, .. } => plain.clamp(min, max),
             Kind::Switch => plain.round().clamp(0., 1.),
-            Kind::Choice(items) => plain.round().clamp(0., (items.len() - 1) as f64),
+            Kind::Choice(items) if self.values.is_empty() => {
+                plain.round().clamp(0., (items.len() - 1) as f64)
+            }
+            Kind::Choice(items) => {
+                let plain = plain.clamp(0., self.most(items.len()));
+                let nearer = |a: f64, b: f64| {
+                    let (to_a, to_b) = ((a - plain).abs(), (b - plain).abs());
+                    if to_b < to_a || to_b == to_a && b < a {
+                        b
+                    } else {
+                        a
+                    }
+                };
+                self.values.iter().copied().fold(f64::INFINITY, nearer)
+            }
             Kind::List { room, .. } => plain.round().clamp(0., f64::from(room - 1)),
         }
     }
@@ -204,7 +352,11 @@ impl Parameter {
                     ((fraction * (ratio * ratio - 1.)).ln_1p() / (2. * ratio.ln())).clamp(0., 1.)
                 }
             }
-            Kind::Choice(items) => v / (items.len() - 1) as f64,
+            Kind::Choice(_) if !self.positions.is_empty() => self.positions[v as usize],
+            Kind::Choice(_) if self.first_items > 0 && v >= self.first_items as f64 => {
+                (v - self.first_items as f64 + 1.) / LATER_ITEMS
+            }
+            Kind::Choice(items) => v / self.most(items.len()),
             Kind::List { room, .. } => v / f64::from(room - 1),
             Kind::Switch => v,
         }
@@ -234,7 +386,23 @@ impl Parameter {
                 };
                 min + (max - min) * fraction
             }
-            Kind::Choice(items) => t * (items.len() - 1) as f64,
+            Kind::Choice(_) if !self.positions.is_empty() => {
+                let distance = |i: &usize| (self.positions[*i] - t).abs();
+                let nearest =
+                    (0..self.positions.len()).min_by(|a, b| distance(a).total_cmp(&distance(b)));
+                nearest.unwrap_or(0) as f64
+            }
+            Kind::Choice(items) if self.first_items > 0 => {
+                let later = (t * LATER_ITEMS).round();
+                let is_hit = t == later / LATER_ITEMS;
+                if is_hit && later >= 1. && later <= (items.len() - self.first_items) as f64 {
+                    self.first_items as f64 - 1. + later
+                } else {
+                    // The first items only, also between two of them.
+                    (t * self.most(items.len())).round()
+                }
+            }
+            Kind::Choice(items) => t * self.most(items.len()),
             Kind::List { room, .. } => t * f64::from(room - 1),
             Kind::Switch => t,
         })
@@ -244,13 +412,20 @@ impl Parameter {
         let v = self.clamp(plain);
         match self.kind {
             Kind::Switch => if v == 0. { "Off" } else { "On" }.into(),
-            Kind::Choice(items) => items[v as usize].into(),
+            Kind::Choice(items) => items[self.item(v)].into(),
             Kind::List { items, .. } => {
                 (items.get(v as usize)).map_or_else(|| v.to_string(), |item| (*item).into())
+            }
+            Kind::Range { unit: Key, .. } => {
+                let key = v.round() as i32;
+                let name = KEYS[key.rem_euclid(12) as usize];
+                format!("{name}{}", key.div_euclid(12) - 2).replace('-', "−")
             }
             Kind::Range { unit, .. } => {
                 let (number, suffix, precision) = match unit {
                     Hertz if v >= 1000. => (v / 1000., " kHz", 3),
+                    // 0.05 Hz and 0.1 Hz are two waves, one twice as fast as the other.
+                    Hertz if v < 10. => (v, " Hz", 2),
                     Hertz => (v, " Hz", 1),
                     Decibels => (v, " dB", 1),
                     Milliseconds => (v, " ms", 2),
@@ -264,6 +439,8 @@ impl Parameter {
                     WholeSemitones => (v.round(), " st", 1),
                     Cents => (v, " ct", 1),
                     Beats => (v, " beats", 3),
+                    Ticks => (v, " ticks", 1),
+                    Key => (v, "", 0),
                 };
                 let s = format!("{number:.precision$}");
                 let s = s.trim_end_matches('0').trim_end_matches('.');
@@ -294,13 +471,18 @@ impl Parameter {
                     .iter()
                     .position(|item| choice_label(item).eq_ignore_ascii_case(&label))
                 {
-                    return Some(i as f64);
+                    return Some(self.value_of(i));
                 }
-                if self.has_numeric_choices() {
+                if self.needs_text() {
                     return None;
                 }
             }
             Kind::Range { unit, .. } => {
+                if unit == Key
+                    && let Some(key) = key_of(value)
+                {
+                    return Some(key);
+                }
                 let suffix = match unit {
                     Hertz => {
                         value = value.strip_suffix("hz").unwrap_or(value).trim_end();
@@ -327,6 +509,8 @@ impl Parameter {
                     Semitones | WholeSemitones => "st",
                     Cents => "ct",
                     Beats => "beats",
+                    Ticks => "ticks",
+                    Key => "",
                 };
                 value = value.strip_suffix(suffix).unwrap_or(value);
             }

@@ -357,6 +357,9 @@ pub(crate) struct Mix {
     /// the project.
     pub held: BTreeMap<Automated, f64>,
     pub held_parameters: BTreeSet<(SlotId, u32)>,
+    /// Steps of an arpeggiator that somebody draws just now. They are not in `held`, because
+    /// they never become automation.
+    pub drawn: Option<moss_project_model::DrawnSteps>,
     /// Those that are not Read.
     pub modes: BTreeMap<TrackId, AutomationMode>,
     /// The engine does not know the newest state yet.
@@ -441,7 +444,9 @@ impl Mix {
     pub fn writes(&self, project: &Project, of: Automated) -> bool {
         let track = project.track_of(of).and_then(|track| project.track(track));
         let is_heard = track.is_some_and(|track| !track.ignores_automation);
-        is_heard && self.mode_of(project, of) != AutomationMode::Read
+        is_heard
+            && self.mode_of(project, of) != AutomationMode::Read
+            && crate::effects::can_move(project, of)
     }
 }
 

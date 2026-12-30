@@ -1,12 +1,15 @@
 //! The effects that Moss brings along: what their knobs mean in a project.
 
-use moss_effects::Effect;
+use moss_effects::{Effect, Slice as EffectSlice};
 use moss_project_model::{
-    Automated, BuiltIn, Device, EditError, Editor, Project, Slot, SlotId, TrackId, TrackKind,
+    Automated, BuiltIn, Curve, Device, DrawnSteps, EditError, Editor, MidiLights, PlayNote,
+    Project, Slot, SlotId, Ticks, TrackId, TrackKind,
 };
+use std::collections::BTreeMap;
 
+use crate::presets::{preset_knobs, write_as_a_whole};
 use crate::wave_synth::stored;
-use crate::{Session, SessionError};
+use crate::{Session, SessionError, eq_bands};
 
 /// `None` if a newer Moss has put it there.
 pub(crate) fn effect_of(device: &BuiltIn) -> Option<Effect> {
@@ -25,10 +28,12 @@ pub(crate) fn device_of(effect: Effect) -> Device {
 /// that only gets sends, a reverb or a delay gives nothing but its own sound: the
 /// tracks are heard already.
 fn fitting(project: &Project, track: TrackId, effect: Effect) -> Vec<(u16, Option<f64>)> {
-    let is_bus = (project.track(track)).is_some_and(|track| track.kind == TrackKind::Bus);
+    let is_bus_without_input = project
+        .track(track)
+        .is_some_and(|strip| strip.kind == TrackKind::Bus && strip.input.is_none());
     let strips = project.strips_in_order().into_iter();
     let has_tracks = strips.map(|strip| strip.output).any(|to| to == Some(track));
-    if !is_bus || has_tracks {
+    if !is_bus_without_input || has_tracks {
         return Vec::new();
     }
     let knobs = effect.parameters().iter();
@@ -84,6 +89,20 @@ pub fn parameter(slot: &Slot, id: u16) -> Option<&'static moss_effects::Paramete
     }
 }
 
+/// Whether curves can move it. A knob that changes the latency stands still.
+pub(crate) fn can_move(project: &Project, of: Automated) -> bool {
+    let Automated::Knob(slot, id) = of else {
+        return true;
+    };
+    let parameter = project.slot(slot).and_then(|slot| parameter(slot, id));
+    parameter.is_none_or(|parameter| !parameter.fixed)
+}
+
+/// The curve that moves it now. None moves a fixed knob, whatever somebody has written down.
+pub(crate) fn moving_curve(project: &Project, of: Automated) -> Option<&Curve> {
+    project.heard_curve(of).filter(|_| can_move(project, of))
+}
+
 /// Where the knobs stand that have been turned, in their own units.
 pub(crate) fn knobs_of(slot: &Slot) -> Vec<(u16, f64)> {
     slot.knobs.iter().map(|(id, value)| (*id, *value)).collect()
@@ -91,8 +110,12 @@ pub(crate) fn knobs_of(slot: &Slot) -> Vec<(u16, f64)> {
 
 /// Where the travel of a knob ends: at the last item of a list that this version knows.
 pub(crate) fn knob_end(slot: &Slot, id: u16) -> f64 {
-    let last = |it: &moss_effects::Parameter| Some(it.to_unit(it.items()?.len() as f64 - 1.0));
-    parameter(slot, id).and_then(last).unwrap_or(1.0)
+    let end = |it: &moss_effects::Parameter| match it.kind {
+        moss_effects::Kind::List { items, .. } => it.to_unit(items.len() as f64 - 1.0),
+        // The last item of a choice can stand anywhere, but always one of them at the end.
+        _ => 1.0,
+    };
+    parameter(slot, id).map_or(1.0, end)
 }
 
 /// Where a fader, a knob or a switch stands while no curve moves it, in the units
@@ -165,22 +188,49 @@ impl Session {
         slot: SlotId,
         index: usize,
     ) -> Result<(), EditError> {
-        let device = &editor
-            .project()
-            .slot(slot)
-            .ok_or(EditError::NoSuchSlot(slot))?
-            .device;
-        if device.midi_effect().is_some() {
-            return editor.load_midi_preset(slot, index);
+        Self::load_preset_with(editor, slot, index, &[])
+    }
+
+    /// A preset with knobs that somebody wants elsewhere than it has them. `None` is where a new
+    /// device has it. All of it is written at once, or not at all if it stands already: a preset
+    /// that is left out because it stands would let the knobs of somebody else come between.
+    pub fn load_preset_with(
+        editor: &mut Editor,
+        slot: SlotId,
+        index: usize,
+        given: &[(u16, Option<f64>)],
+    ) -> Result<(), EditError> {
+        let there = editor.project().slot(slot);
+        let Slot { device, track, .. } = there.ok_or(EditError::NoSuchSlot(slot))?;
+        let effect = device.built_in().and_then(effect_of);
+        let label = match (effect, instrument_of(device)) {
+            (Some(_), _) => Some("Load Preset"),
+            (None, Some(_)) => Some("Load Instrument Preset"),
+            // The model writes those of a MIDI effect.
+            (None, None) if device.midi_effect().is_some() => None,
+            (None, None) => {
+                return Err(EditError::WrongKind(
+                    "choose an instrument or an effect of Moss",
+                ));
+            }
+        };
+        let none = EditError::OutOfRange("choose a preset in the list");
+        let mut knobs = preset_knobs(device, index).ok_or(none)?;
+        // A bus that only gets sends still gives nothing but the sound of the effect.
+        let fitting = effect.map(|effect| fitting(editor.project(), *track, effect));
+        for (id, value) in fitting.into_iter().flatten() {
+            let knob = knobs.iter_mut().find(|knob| knob.0 == id);
+            if let (Some(knob), Some(value)) = (knob, value) {
+                knob.1 = value;
+            }
         }
-        let patch =
-            instrument_of(device)
-                .and_then(|i| i.preset(index))
-                .ok_or(EditError::WrongKind(
-                    "choose a preset of a built-in instrument",
-                ))?;
-        let knobs: Vec<_> = patch.into_iter().map(|(id, v)| (id, Some(v))).collect();
-        editor.group("Load Instrument Preset", |e| e.turn_knobs(slot, &knobs))
+        knobs.retain(|(id, _)| given.iter().all(|knob| knob.0 != *id));
+        let knobs = knobs.into_iter().map(|(id, value)| (id, Some(value)));
+        let knobs: Vec<_> = knobs.chain(given.iter().copied()).collect();
+        match label {
+            Some(label) => write_as_a_whole(editor, label, slot, &knobs),
+            None => editor.write_midi_preset(slot, &knobs),
+        }
     }
 
     /// Initial knob settings for the routing in this snapshot.
@@ -265,6 +315,12 @@ impl Session {
                 value
             });
         }
+        Self::standing_knob(slot, id)
+    }
+
+    /// Where a knob stands in the song, without its curve and the hands on it.
+    pub fn standing_knob(slot: &Slot, id: u16) -> Option<f64> {
+        let parameter = parameter(slot, id)?;
         Some(slot.knobs.get(&id).copied().unwrap_or(parameter.default))
     }
 
@@ -278,6 +334,7 @@ impl Session {
         let Some(there) = self.project().slot(slot) else {
             return Err(SessionError::say("Choose a built-in instrument or effect."));
         };
+        let knobs = eq_bands::with_usual_q(there, knobs);
         let limited = knobs.iter().map(|(id, value)| {
             let parameter = parameter(there, *id);
             let parameter = parameter.ok_or_else(|| SessionError::say("There is no such knob."))?;
@@ -288,7 +345,11 @@ impl Session {
             ))
         });
         let limited = limited.collect::<Result<Vec<_>, SessionError>>()?;
-        Ok(self.core.editor.turn_knobs(slot, &limited)?)
+        Ok(eq_bands::write_knobs(
+            &mut self.core.editor,
+            slot,
+            &limited,
+        )?)
     }
 
     /// The same for what one gesture moves, until `finished`: as
@@ -301,7 +362,21 @@ impl Session {
         finished: bool,
     ) -> Result<(), SessionError> {
         let mut limited = Vec::with_capacity(knobs.len());
-        for &(id, value) in knobs {
+        let there = self.project().slot(slot);
+        let with_type = knobs.iter().filter_map(|&(id, value)| {
+            // Also when somebody has gone through other types and comes back to the first one.
+            let with = eq_bands::q_of_type(there?, id, value)?;
+            if knobs.iter().any(|knob| knob.0 == with.0) {
+                return None;
+            }
+            let project = self.project();
+            let of = Automated::Knob(slot, id);
+            // In Read the curve keeps its type, and the Q would change alone.
+            let is_kept = project.heard_curve(of).is_some() && !self.core.mix.writes(project, of);
+            (!is_kept).then_some(with)
+        });
+        let knobs: Vec<_> = knobs.iter().copied().chain(with_type).collect();
+        for (id, value) in knobs {
             let there = self.project().slot(slot);
             let (there, parameter) = there
                 .and_then(|slot| Some((slot, parameter(slot, id)?)))
@@ -319,7 +394,8 @@ impl Session {
                 self.hold(of, unit);
                 continue;
             }
-            let has_curve = self.project().heard_curve(of).is_some();
+            let project = self.project();
+            let has_curve = moving_curve(project, of).is_some();
             let is_written =
                 self.core.transport.playing && self.core.mix.writes(self.core.editor.project(), of);
             if !has_curve && !is_written {
@@ -351,12 +427,75 @@ impl Session {
         self.sounds.instrument_shown(slot)
     }
 
+    /// Where the notes of a Sampler are in their samples, and what moves them.
+    pub fn sampler_shown(&self, slot: SlotId) -> Option<moss_instruments::sampler::View> {
+        self.sounds.sampler_shown(slot)
+    }
+
+    /// The same for the Drums: which pads were hit, how loud they are, and what the kit does.
+    pub fn drums_shown(&self, slot: SlotId) -> Option<moss_instruments::drums::View> {
+        self.sounds.drums_shown(slot)
+    }
+
     /// What comes out of one of Moss's own effects, for a spectrum: the last frames,
     /// mono, the oldest first. Returns how many there are. The first call may find
     /// none, because nobody keeps them until somebody asks.
     pub fn effect_output(&self, slot: SlotId, into: &mut [f32]) -> usize {
         let controls = self.sounds.controls(slot);
         controls.map_or(0, |controls| controls.recent(into))
+    }
+
+    /// The same for what comes into an EQ. Ask for both one after the other.
+    pub fn effect_input(&self, slot: SlotId, into: &mut [f32]) -> usize {
+        let controls = self.sounds.controls(slot);
+        controls.map_or(0, |controls| controls.recent_input(into))
+    }
+
+    /// What each band of an EQ hears and how far that moves its gain now, in dB. `None` while
+    /// it does not run.
+    pub fn eq_bands(&self, slot: SlotId) -> Option<[(f32, f32); 8]> {
+        self.sounds.controls(slot).map(|controls| controls.bands())
+    }
+
+    /// The highest level that a band of an EQ, from 1 to 8, has heard since the last call. The
+    /// first call makes it listen, for a second.
+    pub fn loudest_in_band(&self, slot: SlotId, band: u16) -> Option<f32> {
+        let band = usize::from(band.checked_sub(1)?);
+        self.sounds.controls(slot)?.loudest(band)
+    }
+
+    /// Lets this person alone hear only what a band of an EQ, from 1 to 8, works on. It ends a
+    /// second after the last call, so call it again while it should go on. `None` ends it now.
+    pub fn listen_to_band(&self, slot: SlotId, band: Option<u16>) {
+        let band = band.and_then(|band| band.checked_sub(1)).map(usize::from);
+        if let Some(controls) = self.sounds.controls(slot) {
+            controls.listen(band);
+        }
+    }
+
+    /// The same for both sides of a Gain.
+    pub fn effect_output_pair(&self, slot: SlotId, left: &mut [f32], right: &mut [f32]) -> usize {
+        let controls = self.sounds.controls(slot);
+        controls.map_or(0, |controls| controls.recent_pair(left, right))
+    }
+
+    /// What a Compressor, a Gate or a Limiter has done since the `seen` slices that a window
+    /// knows, for its picture over time. See [`moss_effects::Controls::since`].
+    pub fn effect_history(&self, slot: SlotId, seen: u64, into: &mut [EffectSlice]) -> u64 {
+        let controls = self.sounds.controls(slot);
+        controls.map_or(0, |controls| controls.since(seen, into))
+    }
+
+    /// How loud a Limiter's sound has been since playing began, or since somebody has called
+    /// [`Self::restart_effect_loudness`].
+    pub fn effect_loudness(&self, slot: SlotId) -> Option<moss_effects::Loudness> {
+        self.sounds.controls(slot)?.loudness()
+    }
+
+    pub fn restart_effect_loudness(&self, slot: SlotId) {
+        if let Some(controls) = self.sounds.controls(slot) {
+            controls.restart_loudness();
+        }
     }
 }
 
@@ -371,7 +510,11 @@ pub fn midi_parameters(fx: crate::MidiEffect) -> &'static [moss_effects::Paramet
                 .map(|k| {
                     let kind = if k.choices.is_empty() {
                         let unit = match k.id {
-                            3003 | 3004 | 3030 => Unit::Percent,
+                            3003 | 3004 | 3030 | 4003 | 4004 | 4258 | 4320 | 4321 => Unit::Percent,
+                            4352..=4354 | 4384 => Unit::Percent,
+                            4002 | 4256 | 4385 => Unit::Ticks,
+                            4260..=4262 | 4323 | 4324 | 4356 | 4357 => Unit::Key,
+                            4388 | 4389 => Unit::Key,
                             3011..=3016 | 3020 | 3043 | 3050 => Unit::Semitones,
                             _ => Unit::Factor,
                         };
@@ -381,18 +524,12 @@ pub fn midi_parameters(fx: crate::MidiEffect) -> &'static [moss_effects::Paramet
                             max: k.max.into(),
                             unit,
                         }
-                    } else if k.id == 3005 {
+                    } else if k.choices == ["Off", "On"] {
                         Kind::Switch
                     } else {
                         Kind::Choice(k.choices)
                     };
-                    Parameter {
-                        id: k.id,
-                        name: k.name,
-                        group: "",
-                        kind,
-                        default: k.default.into(),
-                    }
+                    Parameter::new(k.id, k.name, kind, k.default.into())
                 })
                 .collect()
         })
@@ -419,6 +556,44 @@ impl Session {
         notes: &[u8],
     ) -> Result<(), SessionError> {
         Ok(self.core.editor.set_midi_chord(slot, key, notes)?)
+    }
+    /// Draws steps of an arpeggiator. Until `finished`, only this computer plays them.
+    pub fn draw_midi_steps(
+        &mut self,
+        drawn: DrawnSteps,
+        finished: bool,
+    ) -> Result<(), SessionError> {
+        self.core.mix.is_new = true;
+        if !finished {
+            self.core.mix.drawn = Some(drawn);
+            return Ok(());
+        }
+        self.core.mix.drawn = None;
+        Ok(self.core.editor.set_midi_steps(&drawn)?)
+    }
+    /// Lets go of the steps as if nobody had drawn them.
+    pub fn cancel_midi_steps(&mut self) {
+        self.core.mix.is_new |= self.core.mix.drawn.take().is_some();
+    }
+    /// What a MIDI effect has besides its knobs: the pitches of Chord for each key, and the
+    /// drawn steps of an arpeggiator, also while somebody draws them.
+    pub fn midi_fields(&self, slot: SlotId) -> BTreeMap<u16, f64> {
+        let project = self.project();
+        let drawn = self.core.mix.drawn.as_ref();
+        project.midi_fields(slot, drawn).unwrap_or_default()
+    }
+    /// What one MIDI effect makes of these notes until this time, with the numbers that
+    /// somebody here holds or draws just now. For the picture in its window.
+    pub fn midi_preview(&self, slot: SlotId, notes: &[PlayNote], until: Ticks) -> Vec<PlayNote> {
+        let mix = &self.core.mix;
+        let held = |of| mix.held.get(&of).copied();
+        let preview = self.project();
+        let preview = preview.midi_preview(slot, held, mix.drawn.as_ref(), notes, until);
+        preview.unwrap_or_default()
+    }
+    /// What the MIDI effects of a track do just now. See [`Project::midi_place`].
+    pub fn midi_lights(&self, track: TrackId) -> Option<&MidiLights> {
+        self.core.engine.midi_lights(crate::state::key_of(track))
     }
     pub fn apply_midi_effects(
         &mut self,

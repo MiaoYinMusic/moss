@@ -364,6 +364,9 @@ impl Project {
                     Device::BuiltIn(effect) => {
                         let mut id = *b"Moss effect     ";
                         id[14..].copy_from_slice(&effect.effect.to_le_bytes());
+                        if let Some(number) = self.algorithm(slot) {
+                            id[13] = number;
+                        }
                         (id, Some(hash_of(&slot.knobs)))
                     }
                 })

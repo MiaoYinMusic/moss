@@ -22,7 +22,20 @@ fn built_in_parameter_tables_keep_their_order_and_values() {
                 Kind::List { items, room } => write!(table, "list {room} {items:?}"),
             }
             .unwrap();
-            writeln!(table, "|{}", p.default).unwrap();
+            if !p.values.is_empty() {
+                write!(table, " {:?}", p.values).unwrap();
+            }
+            write!(table, "|{}", p.default).unwrap();
+            if p.first_items > 0 {
+                write!(table, "|grown {}", p.first_items).unwrap();
+            }
+            if !p.positions.is_empty() {
+                write!(table, "|at {:?}", p.positions).unwrap();
+            }
+            if p.fixed {
+                write!(table, "|fixed").unwrap();
+            }
+            writeln!(table).unwrap();
         }
     };
     for i in Instrument::known() {
@@ -47,5 +60,5 @@ fn built_in_parameter_tables_keep_their_order_and_values() {
         }
     }
     assert_eq!(lines.next(), None, "extra parameter after {device}");
-    assert_eq!(hash, 0x8c50d2264770a97b);
+    assert_eq!(hash, 0xf7decce0c59d8089);
 }

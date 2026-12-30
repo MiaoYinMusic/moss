@@ -3,11 +3,14 @@ use crate::{
     ActionRunner, Problem,
     action_context::{ActionContext, Regions, TrackRef},
     actions::{Act, Action, action, presets::PresetWork},
-    musical_input::Position,
+    musical_input::{Position, pitch},
     short_ids::Thing,
 };
-use moss_project_model::{ClipId, SlotId, TrackId, TrackKind};
-use moss_project_session::{AgentEdit, FileImport, GainMethod, GainProcess, GainTarget, Joined};
+use moss_project_model::{ClipId, SlotId, TrackId, TrackKind, Zone, ZoneId};
+use moss_project_session::eq_bands::ThresholdFromSound;
+use moss_project_session::{
+    AgentEdit, FileImport, GainMethod, GainProcess, GainTarget, Joined, MatchLoudness, SampleSearch,
+};
 use moss_project_session::{
     BounceRange, BounceSource, ExportOptions, FileFormat, FileKind, FileRate, FilesPerBounce,
     Format, InPlaceOptions, JobId, Late, NameTemplate, NamedRange, NamedRanges, SavingTemplate,
@@ -134,7 +137,9 @@ impl Local {
 
 pub(crate) enum Work {
     Slice(ClipId, moss_project_session::SliceAt, bool),
-    Sample(PathBuf, SlotId),
+    /// The last is the zone that it takes turns with.
+    Sample(PathBuf, SlotId, Option<ZoneId>),
+    Search(Search),
     Import(Vec<PathBuf>, Option<TrackId>, i64, bool),
     Normalize(Vec<ClipId>, GainTarget),
     Levels(ClipId, std::ops::Range<i64>),
@@ -145,11 +150,73 @@ pub(crate) enum Work {
     Freeze(Vec<TrackId>),
     Unfreeze(Vec<TrackId>),
     Local(Vec<TrackId>, Local),
-    Join { ids: Vec<ClipId>, flatten: bool },
+    Join {
+        ids: Vec<ClipId>,
+        flatten: bool,
+    },
     Place(BounceSource, InPlaceOptions, bool),
     Export(Option<BounceSource>, ExportOptions, NameTemplate, bool),
     Measure(Box<measure::Plan>),
     Template(String, bool),
+    Threshold(SlotId, u16),
+    Match(SlotId),
+}
+
+/// What a thread listens for in the samples of a Sampler.
+#[derive(Clone, Copy)]
+pub(crate) enum Search {
+    Loop(ZoneId),
+    Pitches(SlotId),
+}
+
+impl Search {
+    fn start(self, s: &Session, by: AgentEdit) -> Result<SampleSearch, SessionError> {
+        match self {
+            Self::Loop(zone) => s.find_loop(zone, Some(by)),
+            Self::Pitches(slot) => s.map_by_pitch(slot, Some(by)),
+        }
+    }
+
+    /// What it has set.
+    fn answer(
+        self,
+        s: &Session,
+        names: &mut crate::short_ids::ShortIds,
+        step: Option<u64>,
+    ) -> Value {
+        let project = s.project();
+        match self {
+            Self::Loop(id) => {
+                let zone = project.zone(id).map(|(_, zone)| *zone);
+                let seconds = |frames, zone: &Zone| crate::musical_input::seconds(frames, zone.end);
+                json!({
+                    "step": step,
+                    "zone": names.of(Thing::Zone(id)),
+                    "loop_seconds": zone.and_then(|zone| {
+                        let (start, end) = zone.sustain?;
+                        Some([seconds(start, &zone), seconds(end, &zone)])
+                    }),
+                    "crossfade_seconds": zone.map(|zone| seconds(zone.crossfade, &zone)),
+                })
+            }
+            Self::Pitches(slot) => {
+                let zones = project.sounds_in_order(slot).map(|sound| {
+                    let zone = sound.zone;
+                    let mut row = json!({
+                        "zone": names.of(Thing::Zone(sound.id)),
+                        "root": pitch(zone.root),
+                        "cents": zone.cents,
+                        "keys": [pitch(zone.keys.0), pitch(zone.keys.1)],
+                    });
+                    if let Some(first) = sound.turn_of {
+                        row["round_robin_of"] = json!(names.of(Thing::Zone(first)));
+                    }
+                    row
+                });
+                json!({"step": step, "zones": zones.collect::<Vec<_>>()})
+            }
+        }
+    }
 }
 
 /// Capture as Recording. Keep what the person played on a MIDI keyboard or with
@@ -655,10 +722,13 @@ pub(crate) struct Jobs {
 enum Pending {
     Template(SavingTemplate),
     Plugin(std::rc::Rc<std::cell::RefCell<Value>>),
-    Sample(Box<FileImport>, SlotId, u64),
+    Sample(Box<FileImport>, SlotId, Option<ZoneId>, u64),
+    Search(Box<SampleSearch>, Search, u64),
     Import(Box<FileImport>, u64, Option<TrackId>),
     Cancelled,
     Freezing(Freezing),
+    Threshold(Box<ThresholdFromSound>, SlotId, u64),
+    Match(Box<MatchLoudness>, SlotId, u64),
     Levels(JobId, Option<u64>, String),
     Rendering(
         JobId,
@@ -844,6 +914,14 @@ fn render(
         }
     }
 }
+
+fn changed(s: &Session, step: u64) -> bool {
+    s.history().iter().any(|h| {
+        h.author.person == s.editor().me()
+            && h.author.agent.as_ref().is_some_and(|a| a.task == step)
+    })
+}
+
 impl Jobs {
     pub fn start(
         &mut self,
@@ -868,6 +946,8 @@ impl Jobs {
         let mut place = None;
         let targets = match &work {
             Work::Slice(id, ..) | Work::Levels(id, _) => vec![Thing::Region(*id)],
+            Work::Search(Search::Loop(id)) => vec![Thing::Zone(*id)],
+            Work::Search(Search::Pitches(id)) => vec![Thing::Slot(*id)],
             Work::Normalize(ids, _) | Work::Join { ids, .. } => {
                 ids.iter().copied().map(Thing::Region).collect()
             }
@@ -970,9 +1050,13 @@ impl Jobs {
                 place = Some(step);
                 s.slice_region_for(clip, at, Some(by))
             }
-            Work::Sample(path, slot) => {
-                let job = FileImport::start(s, path, None, 0, false, by);
-                return Ok(self.queue(owner, Pending::Sample(Box::new(job), slot, step)));
+            Work::Sample(path, slot, turn_of) => {
+                let job = Box::new(FileImport::start_sample(s, path, by));
+                return Ok(self.queue(owner, Pending::Sample(job, slot, turn_of, step)));
+            }
+            Work::Search(what) => {
+                let search = what.start(s, by).map_err(|e| refused(e, &prefix))?;
+                return Ok(self.queue(owner, Pending::Search(Box::new(search), what, step)));
             }
             Work::Import(paths, track, at, midi) => {
                 let job = FileImport::start_many(s, paths, track, at, midi, by);
@@ -1038,6 +1122,15 @@ impl Jobs {
             Work::Template(name, replace) => {
                 let saving = save_template(s, &name, replace)?;
                 return Ok(self.queue(owner, Pending::Template(saving)));
+            }
+            Work::Threshold(slot, band) => {
+                let listening = ThresholdFromSound::start(s, slot, band, Some(by))?;
+                let pending = Pending::Threshold(Box::new(listening), slot, step);
+                return Ok(self.queue(owner, pending));
+            }
+            Work::Match(slot) => {
+                let matching = Box::new(MatchLoudness::start(s, slot, Some(by))?);
+                return Ok(self.queue(owner, Pending::Match(matching, slot, step)));
             }
             Work::Preset(work) => {
                 let nowhere = |_: &Path| Err("There is no Trash here.".into());
@@ -1270,6 +1363,32 @@ impl Jobs {
                 };
                 Ok(done(result))
             }
+            Pending::Threshold(mut listening, slot, step) => {
+                let Some(result) = listening.poll(s) else {
+                    let progress = listening.progress();
+                    let pending = Pending::Threshold(listening, slot, step);
+                    self.pending.insert(number, pending);
+                    return Ok(running(Some(progress)));
+                };
+                let slot = names.of(Thing::Slot(slot));
+                let answer = result.map(|db| {
+                    json!({"step":changed(s, step).then_some(step), "slot":slot, "threshold_db":db})
+                });
+                Ok(done(answer.map_err(|e| e.to_string())))
+            }
+            Pending::Match(mut matching, slot, step) => {
+                let Some(result) = matching.poll(s) else {
+                    let progress = matching.progress();
+                    self.pending
+                        .insert(number, Pending::Match(matching, slot, step));
+                    return Ok(running(Some(progress)));
+                };
+                let slot = names.of(Thing::Slot(slot));
+                let answer = result.map(|db| {
+                    json!({"step":changed(s, step).then_some(step), "slot":slot, "makeup_db":db})
+                });
+                Ok(done(answer.map_err(|e| e.to_string())))
+            }
             Pending::Template(saving) => {
                 let Some(result) = saving.poll() else {
                     self.pending.insert(number, Pending::Template(saving));
@@ -1282,11 +1401,21 @@ impl Jobs {
                 });
                 Ok(done(saved.map_err(|e| e.to_string())))
             }
-            Pending::Sample(task, slot, step) => {
-                let Some(result) = task.poll_zone(s, slot) else {
+            Pending::Search(search, what, step) => {
+                let Some(result) = search.poll(s) else {
+                    let progress = search.progress();
+                    self.pending
+                        .insert(number, Pending::Search(search, what, step));
+                    return Ok(running(Some(progress)));
+                };
+                let answer = result.map(|changed| what.answer(s, names, changed.then_some(step)));
+                Ok(done(answer.map_err(|e| e.to_string())))
+            }
+            Pending::Sample(task, slot, turn_of, step) => {
+                let Some(result) = task.poll_zone(s, slot, turn_of) else {
                     let progress = task.progress();
                     self.pending
-                        .insert(number, Pending::Sample(task, slot, step));
+                        .insert(number, Pending::Sample(task, slot, turn_of, step));
                     return Ok(running(Some(progress)));
                 };
                 let answer = result.map(|id| {
@@ -1358,12 +1487,8 @@ impl Jobs {
                                 .map(|id| names.of(Thing::Region(id)))
                                 .collect::<Vec<_>>()
                         };
-                        let changed = s.history().iter().any(|h| {
-                            h.author.person == s.editor().me()
-                                && h.author.agent.as_ref().is_some_and(|a| a.task == step)
-                        });
                         json!({
-                            "step":changed.then_some(step),
+                            "step":changed(s, step).then_some(step),
                             "gain_db":gains, "limited":region_names(levels.limited),
                             "skipped":region_names(levels.skipped),
                             "measured":levels.regions.len()
@@ -1451,7 +1576,13 @@ impl Jobs {
                 state.replace(json!({"finished":true,"error":"Cancelled"}));
                 true
             }
-            Some(Pending::Import(..) | Pending::Sample(..)) => {
+            Some(
+                Pending::Import(..)
+                | Pending::Sample(..)
+                | Pending::Search(..)
+                | Pending::Threshold(..)
+                | Pending::Match(..),
+            ) => {
                 self.pending.insert(number, Pending::Cancelled);
                 true
             }

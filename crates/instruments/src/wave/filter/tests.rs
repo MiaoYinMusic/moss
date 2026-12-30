@@ -2,10 +2,10 @@
 
 use super::*;
 use crate::wave::{
-    half::Half,
     parameters::{KNOBS, number},
     transform::transform,
 };
+use moss_sound_kit::Half;
 
 const FRAMES: usize = 1 << 13;
 

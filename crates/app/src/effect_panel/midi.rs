@@ -44,29 +44,38 @@ impl Panel {
 
     fn arpeggio(&self, cx: &App) -> Div {
         let mut chart = area(12., 46., 552., 94.).bg(theme::lcd()).rounded(px(7.));
-        let notes =
-            moss_project_model::MidiChain::arpeggio_preview(self.parameters.read(cx).values());
-        let scale = 528. / notes[16].start as f32;
-        let range = 12. * self.value(3002, cx).round() as f32 - 1.;
-        for (i, note) in notes.iter().take(16).enumerate() {
-            let start = 12. + scale * note.start as f32;
+        let mut knobs = self.parameters.read(cx).values().clone();
+        // The drawn steps are no knobs.
+        knobs.extend(&self.data.values);
+        let (lines, notes) = moss_project_model::MidiChain::arpeggio_preview(&knobs);
+        let scale = 528. / lines[16] as f32;
+        for (i, line) in lines[..16].iter().enumerate() {
+            let line = area(12. + scale * *line as f32, 8., 1., 78.);
+            chart = chart.child(line.bg(if i % 4 == 0 {
+                theme::outline()
+            } else {
+                theme::card()
+            }));
+        }
+        // A drawn step can lie below the lowest key, and all of them can be silent.
+        let octaves = self.value(3002, cx).round() as u8;
+        let keys = || notes.iter().map(|note| note.key);
+        let lowest = keys().fold(60, u8::min);
+        let highest = keys().fold(59 + 12 * octaves, u8::max);
+        for (i, note) in notes.iter().enumerate() {
+            let height = f32::from(note.key - lowest) / f32::from(highest - lowest);
             let width = scale * (note.end - note.start) as f32;
-            chart = chart
-                .child(area(start, 8., 1., 78.).bg(if i % 4 == 0 {
-                    theme::outline()
-                } else {
-                    theme::card()
-                }))
-                .child(
-                    area(
-                        start,
-                        77. - 68. * f32::from(note.key - 60) / range,
-                        (width - 1.).max(2.),
-                        7.,
-                    )
-                    .rounded(px(2.))
-                    .bg(theme::accent()),
-                );
+            chart = chart.child(
+                area(
+                    12. + scale * note.start as f32,
+                    77. - 68. * height,
+                    (width - 1.).max(2.),
+                    7.,
+                )
+                .rounded(px(2.))
+                .bg(theme::accent())
+                .debug_selector(move || format!("arpeggio-note-{i}")),
+            );
         }
         chart
     }

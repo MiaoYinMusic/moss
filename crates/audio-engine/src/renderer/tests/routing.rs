@@ -298,6 +298,50 @@ fn parameters_merge_with_notes_and_chase_only_changes() {
 }
 
 #[test]
+fn a_parameter_jump_shares_the_frame_of_a_note() {
+    // At 140 bpm these ticks fall at frames 32 + 1/7 and 64 + 2/7.
+    let note = (32, 60, NoteKind::On { velocity: 1. });
+    let off = (64, 60, NoteKind::Off);
+    let run = |curve: Curve, block| {
+        let mut track = instrument(&[(24, 48, 60)]);
+        track.automation.parameters = [knob(0, 33, &curve)].into();
+        let mut rig = Rig::new(plan(140., vec![track]));
+        rig.insert(0, Some(rig.recorder()));
+        rig.send(Message::Play);
+        rig.run(512, block);
+        rig.take_events()
+    };
+    for block in [1, 33, 64, 512] {
+        for (motion, points) in [
+            (Motion::Step, vec![(0, 0.), (24, 1.)]),
+            (Motion::Straight, vec![(0, 0.), (24, 0.), (24, 1.)]),
+        ] {
+            let curve = Curve::new(motion, points).unwrap();
+            assert_eq!(
+                run(curve, block),
+                [(0, 0, parameter(0.)), note, (32, 0, parameter(1.)), off],
+                "{motion:?}, {block} frames"
+            );
+        }
+        let line = Curve::new(Motion::Straight, [(0, 0.), (24, 0.25), (96, 1.)]).unwrap();
+        // The point is first seen at frame 33. The line is at 7/900 of its rise per frame.
+        assert_eq!(
+            run(line, block),
+            [
+                (0, 0, parameter(0.)),
+                note,
+                (33, 0, parameter(77. / 300.)),
+                off,
+                (64, 0, parameter(112. / 225.)),
+                (128, 0, parameter(224. / 225.)),
+                (129, 0, parameter(1.)),
+            ],
+            "{block} frames"
+        );
+    }
+}
+
+#[test]
 fn parameters_follow_the_slot_input_across_the_loop() {
     let curve = Curve::new(Motion::Step, [(0, 0.0), (8 * T, 1.0)]).unwrap();
     let mut b = bus(2, None, 1.0);
@@ -316,6 +360,29 @@ fn parameters_follow_the_slot_input_across_the_loop() {
             (381, 0, parameter(1.0)),
             (573, 0, parameter(0.0)),
             (765, 0, parameter(1.0))
+        ]
+    );
+}
+
+#[test]
+fn delayed_parameter_jumps_stay_inside_the_loop() {
+    let curve = Curve::new(Motion::Step, [(0, 0.), (24, 1.), (48, 0.5), (49, 0.75)]).unwrap();
+    let mut b = bus(2, None, 1.);
+    b.automation.parameters = [knob(1, 33, &curve)].into();
+    let mut rig = Rig::new(plan(140., vec![bus(1, Some(2), 1.), b]));
+    rig.insert(1, Some(Box::new(Late::new(189))));
+    rig.send(Message::Insert(2, 1, Some(rig.recorder())));
+    rig.send(Message::Loop(Some((0, 48))));
+    rig.send(Message::Play);
+    rig.run(335, 33);
+    assert_eq!(
+        rig.take_events(),
+        [
+            (0, 0, parameter(0.)),
+            (221, 0, parameter(1.)),
+            (253, 0, parameter(0.)),
+            (285, 0, parameter(1.)),
+            (317, 0, parameter(0.)),
         ]
     );
 }

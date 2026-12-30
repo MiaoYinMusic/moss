@@ -5,9 +5,9 @@ use crate::piano_roll::key_name;
 #[path = "waveform.rs"]
 mod waveform;
 use moss_project_model::{Zone, ZoneId};
-use moss_project_session::{FileState, PADS, SAMPLE_RATE};
+use moss_project_session::{FileState, PADS, SAMPLE_RATE, sampler::stage_level};
 use waveform::Trim;
-use widgets::parameters::button;
+use widgets::parameters::{EnvelopeKnobs, button, envelope_level};
 use widgets::{MenuLine, Menus};
 
 #[derive(Default)]
@@ -63,13 +63,13 @@ fn captioned(title: &'static str, value: String) -> Div {
 
 impl Menus for Panel {
     fn menu_lines(&self, _: &App) -> Vec<MenuLine<Self>> {
-        let names = self.selection.menu.then(|| self.presets());
-        let names = names.into_iter().flatten().enumerate();
-        names
-            .map(|(index, name)| {
+        let presets = self.selection.menu.then(|| self.data.effect.presets());
+        let presets = presets.into_iter().flatten().enumerate();
+        presets
+            .map(|(index, preset)| {
                 MenuLine::new(
-                    name,
-                    preset_name(name),
+                    preset.name,
+                    preset_name(preset.name),
                     false,
                     move |p: &mut Self, _, cx| {
                         p.choose_preset(index, cx);
@@ -91,14 +91,6 @@ impl Menus for Panel {
 }
 
 impl Panel {
-    fn presets(&self) -> Vec<&'static str> {
-        match self.data.effect {
-            Face::Instrument(i) => i.presets(),
-            Face::Midi(fx) => fx.presets(),
-            _ => Vec::new(),
-        }
-    }
-
     fn choose_preset(&mut self, index: usize, cx: &mut Context<Self>) {
         self.selection.menu = false;
         self.selection.menu_keys.reset();
@@ -108,13 +100,13 @@ impl Panel {
     }
 
     pub(super) fn preset_button(&self, cx: &Context<Self>) -> Option<gpui::Stateful<Div>> {
-        let names = self.presets();
-        if names.is_empty() {
+        let presets = self.data.effect.presets();
+        if presets.is_empty() {
             return None;
         }
 
-        let chosen = self.selection.preset.and_then(|i| names.get(i));
-        let name = chosen.map_or(t!("Presets"), |name| preset_name(name));
+        let chosen = self.selection.preset.and_then(|i| presets.get(i));
+        let name = chosen.map_or(t!("Presets"), |preset| preset_name(preset.name));
         Some(
             widgets::findable(
                 button(format!("{name}   ▾"), self.selection.menu).relative(),
@@ -135,19 +127,25 @@ impl Panel {
             ),
         )
     }
-    pub(super) fn preset_menu(&self, cx: &Context<Self>) -> Option<Div> {
-        let names = self.presets();
-        if names.is_empty() || !self.selection.menu {
+    pub(super) fn preset_menu(&self, cx: &Context<Self>) -> Option<gpui::Stateful<Div>> {
+        let presets = self.data.effect.presets();
+        if presets.is_empty() || !self.selection.menu {
             return None;
         }
 
+        let panel = dimensions(self.data.effect);
+        let room = f32::from(panel.height) - 38.;
         Some(
             area(
-                f32::from(dimensions(self.data.effect).width) - 229.,
+                f32::from(panel.width) - 229.,
                 32.,
                 194.,
-                10. + 26. * names.len() as f32,
+                (10. + 26. * presets.len() as f32).min(room),
             )
+            .id("preset-list")
+            .debug_selector(|| "preset-list".into())
+            .overflow_y_scroll()
+            .track_scroll(&self.selection.menu_keys.scroll)
             .bg(theme::panel())
             .rounded(px(6.))
             .border_1()
@@ -156,8 +154,9 @@ impl Panel {
             .p(px(4.))
             .occlude()
             .on_mouse_down_out(cx.listener(|p, _, window, cx| p.close_menu(window, cx)))
-            .children(names.into_iter().enumerate().map(|(i, name)| {
-                let name = preset_name(name);
+            .children(presets.into_iter().enumerate().map(|(i, preset)| {
+                let name = preset_name(preset.name);
+                let good_for = preset.good_for.map(|text| widgets::words::text("", text));
                 let row = widgets::findable(div().relative(), format!("preset-{i}"), name)
                     .w_full()
                     .h(px(26.))
@@ -166,6 +165,7 @@ impl Panel {
                     .items_center()
                     .cursor_pointer()
                     .id(("preset", i))
+                    .when_some(good_for, |row, text| row.tooltip(widgets::tip(text)))
                     .debug_selector(move || format!("preset-{i}"))
                     .accessibility_id(format!("preset-{i}"))
                     .rounded(px(4.))
@@ -324,9 +324,15 @@ impl Panel {
         }
     }
 
+    /// Whether the Sampler listens when a key goes up.
+    pub(super) fn has_release(&self, cx: &App) -> bool {
+        self.value(2040, cx) == 0. || self.value(2046, cx) != 0.
+    }
+
     fn envelope_cards(&self, mut body: Div, y: f32, sampler: bool, cx: &Context<Self>) -> Div {
         let params = self.parameters.read(cx);
-        let release = !sampler || self.value(2040, cx) == 0.;
+        let release = !sampler || self.has_release(cx);
+        let level = if sampler { stage_level } else { envelope_level };
         for (x, title, ids, knobs) in [
             (
                 10.,
@@ -362,7 +368,12 @@ impl Panel {
                     knobs,
                 ));
             }
-            body = body.child(params.envelope_card(card, title, ids, release, dim, top));
+            let knobs = EnvelopeKnobs {
+                ids,
+                release,
+                level,
+            };
+            body = body.child(params.envelope_card(card, title, knobs, dim, top));
         }
         body
     }

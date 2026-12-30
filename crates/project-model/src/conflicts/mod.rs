@@ -2693,7 +2693,10 @@ impl Editor {
                 _ => return None,
             },
             Birth::Send { track, .. } | Birth::Membership { track, .. } => track.0,
-            Birth::Zone(slot) => slot.0,
+            Birth::Zone(slot) => match record.raw(Field::TURN_OF) {
+                Value::Object(first) => *first,
+                _ => slot.0,
+            },
             Birth::Point { of, .. } => match of {
                 Automated::Volume(track) | Automated::Pan(track) | Automated::Mute(track) => {
                     track.0

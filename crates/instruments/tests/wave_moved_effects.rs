@@ -266,7 +266,10 @@ fn a_bounce_sounds_as_it_is_played() {
         for (mode, sync) in [(FREE, 0.), (FREE, 1.), (1., 0.)] {
             for target in [6103, 6203, 6204, 6304, DELAY_MIX, 6403, 6408, 6502, 6606] {
                 let lfo = [(4401, 3.3), (4402, sync), (4404, mode)];
-                let route = route("LFO 1", target, 60.);
+                // The echoes follow Time as fast as a tape can. From far away they would not be
+                // back when the song ends.
+                let amount = if target == 6304 { 10. } else { 60. };
+                let route = route("LFO 1", target, amount);
                 // They all ring behind the song.
                 let echo = [(DELAY, 1.), (6302, 0.), (6305, 60.)];
                 // Playback has a limiter, and a file has none.
@@ -374,8 +377,10 @@ fn a_start_does_not_click_in_an_echo() {
         // bottom, because a ring that jumps to a higher tone bends harder without a click.
         let lfo = [(4400, SAW_UP), (4401, 0.5), (4404, FREE)];
         let more = [(6305, 100.), (6104, 100.), (6205, 100.)];
+        // The start of the note comes back as an echo while we look, so it is a soft one.
+        let soft = [(4300, 60.)];
         let moves = [route("LFO 1", target, 100.)];
-        let knobs = [&around(target)[..], &more, &lfo, &moves].concat();
+        let knobs = [&around(target)[..], &more, &soft, &lfo, &moves].concat();
         for gone in [0, 5, 16, 27] {
             let mut player = Player::new(&knobs);
             player.play(9000, &[on(0, 40), off(7000, 40)]);

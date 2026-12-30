@@ -6,6 +6,7 @@ use std::str::FromStr;
 
 use sha2::{Digest, Sha256};
 
+use crate::playback::algorithms::Algorithms;
 use crate::playback::track_renders::PassageSound;
 use crate::project::logarithms::Logarithms;
 use crate::{
@@ -179,7 +180,9 @@ impl Project {
         hash.update((passages.len() as u64).to_le_bytes());
         for passage in &passages {
             hash.update(passage.start.to_le_bytes());
-            hash.update(postcard::to_stdvec(&self.hashed_pieces(passage)?).ok()?);
+            hash.update(
+                postcard::to_stdvec(&self.hashed_pieces(passage, Algorithms::Numbered)?).ok()?,
+            );
             match &passage.sound {
                 // Another render of the same notes can be another performance.
                 PassageSound::Notes { version, .. } => {
@@ -238,10 +241,11 @@ impl Project {
             plugin_build: None,
             ..slot.clone()
         };
-        hash.update(self.settings_hash(&slot, 0, end)?);
+        hash.update(self.settings_hash(&slot, 0, end, Algorithms::Numbered)?);
         if let Device::Instrument { number: 3, .. } = slot.device {
             // The Wave Synth. Versions that do not know it froze silence under the key without
-            // this. Another number if Moss plays the same settings in another way.
+            // this. Another number if Moss plays the same settings in another way, also if only one
+            // of the effects of the mixer does that it plays inside.
             hash.update(b"wave 1");
         }
         if let Some(source) = slot.side_chain {

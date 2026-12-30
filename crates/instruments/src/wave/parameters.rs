@@ -50,7 +50,7 @@ const fn low_cut(id: u16, default: f64) -> Parameter {
 }
 
 /// Lengths of notes in a song. A Delay ends at 1/1 D, as in the mixer.
-const NOTES: &[&str] = &[
+pub(crate) const NOTES: &[&str] = &[
     "1/64 T", "1/64", "1/64 D", "1/32 T", "1/32", "1/32 D", "1/16 T", "1/16", "1/16 D", "1/8 T",
     "1/8", "1/8 D", "1/4 T", "1/4", "1/4 D", "1/2 T", "1/2", "1/2 D", "1/1 T", "1/1", "1/1 D",
     "2 Bars", "4 Bars", "8 Bars",
@@ -236,7 +236,13 @@ const DELAY: [Parameter; 10] = [
 const REVERB: [Parameter; 9] = [
     switch(6400, "On", false),
     place(6401, 70.),
-    list(6402, "Type", &["Room", "Hall", "Plate"], 16, 1.),
+    list(
+        6402,
+        "Type",
+        &["Room", "Hall", "Plate", "Chamber", "Bloom", "Foil"],
+        16,
+        1.,
+    ),
     range(6403, "Size", Percent, 25., 100., 175., 100.),
     range(6404, "Decay", Seconds, 0.2, 2., 20., 2.4),
     range(6405, "Pre-Delay", Milliseconds, 0., 35., 250., 24.),

@@ -225,6 +225,15 @@ fn assert_same_sound(a: &[f32], b: &[f32]) {
     assert!(rest < 1e-3, "one of them goes on: {rest}");
 }
 
+/// The same up to the end of the region. There the Sampler fades for 5 ms, so that no cut clicks.
+#[track_caller]
+fn assert_same_slices(region: &[f32], slices: &[f32]) {
+    let (heard, fade) = slices.split_at(region.len().min(slices.len()));
+    assert_same_sound(region, heard);
+    let rest = peak(&fade[fade.len().min(2 * 250)..]);
+    assert!(rest < 1e-3, "the slices go on: {rest}");
+}
+
 /// Waits until everything has been printed, and returns what both hear.
 #[track_caller]
 fn hear_the_same(a: &mut Rig, b: &mut Rig) -> Vec<f32> {
@@ -3814,7 +3823,7 @@ fn sampler_conversion_keeps_the_audio_and_undo_restores_the_source() {
         .map(|(_, z)| (z.keys, z.start, z.end))
         .collect();
     assert_eq!(zones, [((36, 36), 0, 24000), ((37, 37), 24000, 96000)]);
-    assert_same_sound(&before, &bounce(&mut rig));
+    assert_same_slices(&before, &bounce(&mut rig));
     let (first, &current_zone) = rig.zones(slot).next().unwrap();
     let mut trim = current_zone;
     trim.end = 20000;
@@ -3839,7 +3848,8 @@ fn sampler_conversion_keeps_the_audio_and_undo_restores_the_source() {
     zone.crossfade = 2;
     assert!(rig.change_zone(id, zone).is_err());
     rig.load_preset(slot, 1).unwrap();
-    assert!(rig.load_preset(slot, 9).is_err());
+    let presets = Instrument::Sampler.presets().len();
+    assert!(rig.load_preset(slot, presets).is_err());
 }
 
 #[test]
@@ -3875,6 +3885,51 @@ fn side_chain_print_changes_only_with_what_the_detector_hears() {
     agree(&mut anna, &mut ben);
     assert_eq!(printed(&ben), original);
     assert_same_sound(&ducked, &hear_the_same(&mut anna, &mut ben));
+}
+
+#[test]
+fn a_print_refuses_an_unknown_drums_sound_in_its_side_chain() {
+    use moss_project_session::Instrument;
+
+    let mut anna = Rig::new("Anna");
+    let (main, _) = sing(&mut anna, 1);
+    let key = anna
+        .edit(|e| e.add_track(TrackKind::Instrument, "Beat", None))
+        .unwrap();
+    let drums = anna.insert_instrument(key, Instrument::Drums).unwrap();
+    play_notes(&mut anna, key, 0, &[36; 4]);
+    let compressor = add_effect(&mut anna, main, effect(), 64);
+    let kick = moss_instruments::drums::sound_knobs().next().unwrap();
+    anna.edit(|e| {
+        e.set_output(&[key], None)?;
+        e.set_side_chain(&[compressor], Some(key))?;
+        e.turn_knobs(drums, &[(kick, Some(100.))])
+    })
+    .unwrap();
+    let has_print = |s: &Session| {
+        let p = s.project();
+        p.exact_print(&p.passages(main)[0], &p.segments(main)[0])
+            .is_some()
+    };
+    let refused = anna.render_track(main).unwrap_err();
+    let why = "“Drums” on “Beat” does not run. Update Moss to use “Drums”.";
+    assert_eq!(refused.to_string(), why);
+    assert!(!has_print(&anna));
+
+    let set_sound = |anna: &mut Rig, sound| {
+        anna.edit(|e| e.turn_knobs(drums, &[(kick, Some(sound))]))
+            .unwrap();
+    };
+    // The detector can also change after the request and before the render starts.
+    set_sound(&mut anna, 1.);
+    anna.render_track(main).unwrap();
+    set_sound(&mut anna, 100.);
+    anna.until("the request is no longer queued", |s| s.jobs().is_empty());
+    assert!(!has_print(&anna));
+
+    set_sound(&mut anna, 1.);
+    anna.render_track(main).unwrap();
+    anna.until("the known detector is printed", has_print);
 }
 
 #[test]
@@ -4473,7 +4528,7 @@ fn check_slices(start: Ticks, end: Ticks, frame: i64) {
     let result = rig.take_finished().pop().unwrap().1.unwrap();
     let new = rig.project().clip(result.regions[0]).unwrap();
     assert_eq!((new.start, new.repeats_until), (start, end));
-    assert_same_sound(&before, &bounce(&mut rig));
+    assert_same_slices(&before, &bounce(&mut rig));
 }
 
 #[test]
@@ -4535,6 +4590,58 @@ fn missing_sampler_layer_is_reported_and_kept() {
         "{remarks}"
     );
     assert!(!rig.project().clip(clip).unwrap().muted);
+}
+
+#[test]
+fn missing_sampler_layer_fading_in_is_reported() {
+    let mut rig = Rig::new("Anna");
+    let (_, audio) = sing(&mut rig, 1);
+    let source = rig.project().clip(audio).unwrap().source;
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Layers", None))
+        .unwrap();
+    let slot = rig
+        .insert_instrument(track, moss_project_session::Instrument::Sampler)
+        .unwrap();
+    let low = rig.add_zone_from_recording(slot, source).unwrap();
+    let missing = FileHash([81; 32]);
+    rig.edit(|e| {
+        let mut zone = *e.project().zone(low).unwrap().1;
+        zone.velocities = (1, 63);
+        e.change_zone(low, zone)
+    })
+    .unwrap();
+    let mut high = moss_project_model::Zone::new(missing, 48000);
+    high.velocities = (64, 127);
+    rig.add_zone(slot, high).unwrap();
+    let clip = rig
+        .edit(|e| {
+            let clip = e.add_midi_clip(track, 0, BAR, "Line")?;
+            let source = e.project().clip(clip).unwrap().source;
+            e.add_notes(
+                source,
+                &[NewNote {
+                    hold: Default::default(),
+                    start: 0,
+                    length: BEAT / 2,
+                    key: 60,
+                    velocity: 60,
+                }],
+            )?;
+            Ok(clip)
+        })
+        .unwrap();
+    for (width, reported) in [(16., true), (0., false)] {
+        rig.edit(|e| e.turn_knobs(slot, &[(2048, Some(width))]))
+            .unwrap();
+        let clip = rig.project().clip(clip).unwrap();
+        let unavailable = rig.unavailable_audio(clip, 0..BAR);
+        assert_eq!(
+            unavailable.iter().any(|audio| audio.file == missing),
+            reported,
+            "{width}"
+        );
+    }
 }
 
 #[test]
@@ -5014,10 +5121,14 @@ fn sampler_panel_preserves_manual_ranges_and_undo_restores_the_whole_keyboard() 
     assert_eq!(rig.project().zone(third).unwrap().1.root, 78);
     assert_eq!(*rig.project().zone(first).unwrap().1, custom);
     rig.remove_zone(third).unwrap();
+    // On the whole keyboard it makes room, also with another root: a dropped file gets that of
+    // its pitch.
     custom.root = 70;
     custom.keys = (0, 127);
     rig.change_zone(first, custom).unwrap();
-    assert!(rig.add_zone_from_recording(slot, source).is_err());
+    rig.add_zone_from_recording(slot, source).unwrap();
+    assert_eq!(rig.project().zone(first).unwrap().1.keys, (48, 48));
+    rig.undo(UndoScope::Edits).unwrap();
     assert_eq!(rig.zones(slot).count(), 1);
     assert_eq!(*rig.project().zone(first).unwrap().1, custom);
 }
@@ -5707,4 +5818,109 @@ fn a_crossing_on_the_other_half_stops_a_join_of_a_stretched_one() {
     }
     let why = "The regions were not joined. The regions changed. Join them again.";
     assert_eq!(done.unwrap_err(), why);
+}
+
+/// Anna's Delay or Reverb holds the end of her region until a time behind it, and Ben has a file
+/// of that because her plug-in comes after it.
+#[test]
+fn somebody_without_the_plug_in_hears_a_hold_end_where_its_curve_ends() {
+    // One echo after a quarter of a second, and nothing else.
+    let echo = [(0, 0.), (2, 250.), (3, 0.), (10, 0.), (11, 100.)];
+    a_hold_ends_where_its_curve_ends(Effect::Delay, &echo, 22);
+    // A Decay of one second, and nothing but the reverb.
+    a_hold_ends_where_its_curve_ends(Effect::Reverb, &[(2, 1.), (10, 0.), (11, 100.)], 20);
+}
+
+fn a_hold_ends_where_its_curve_ends(effect: Effect, knobs: &[(u16, f64)], freeze: u16) {
+    let mut anna = Rig::new("Anna");
+    let (track, clip) = sing(&mut anna, 1);
+    // Something else goes on, so that a bounce does not end with the region.
+    let late = anna
+        .edit(|e| {
+            let late = e.add_track(TrackKind::Audio, "Late", None)?;
+            e.copy_clips(&[to(clip, late, 6 * BAR)], false)?;
+            Ok(late)
+        })
+        .unwrap();
+    anna.edit(|e| e.set_volume(late, -60.)).unwrap();
+    let slot = anna.insert_effect(track, effect, None).unwrap();
+    let knobs = knobs.iter().map(|(id, value)| (*id, Some(*value)));
+    anna.turn_knobs(slot, &knobs.collect::<Vec<_>>()).unwrap();
+    let freeze = Automated::Knob(slot, freeze);
+    let hold = |end| [(3 * BEAT - 1, 0.), (3 * BEAT, 1.), (end - 1, 1.), (end, 0.)];
+    anna.edit(|e| e.add_points(freeze, &hold(2 * BAR))).unwrap();
+    add_effect(&mut anna, track, self::effect(), 1);
+    let mut ben = share(&mut anna);
+    agree(&mut anna, &mut ben);
+    for bars in [2, 4] {
+        until([&mut anna, &mut ben], "both hear everything", |[a, b]| {
+            have_the_same(a, b) && is_complete(a) && is_complete(b)
+        });
+        let (sound, other) = (bounce(&mut anna), bounce(&mut ben));
+        // A print ends at -90 dB.
+        let length = sound.len().min(other.len());
+        let most = difference(&sound[..length], &other[..length]);
+        assert!(
+            most < 1e-4,
+            "{effect:?}, {bars} bars: they differ by {most}"
+        );
+        let end = 4 * bars;
+        let held = loudness(&sound, end - 1, end);
+        assert!(held > 0.01, "{effect:?}: {held} at the end of {bars} bars");
+        assert!(loudness(&sound, end + 3, end + 4) < 0.05 * held);
+        if bars == 2 {
+            let points = anna.project().points(freeze);
+            let last: Vec<_> = points[2..].iter().map(|point| point.id).collect();
+            anna.edit(|e| {
+                e.delete_points(freeze, &last)?;
+                e.add_points(freeze, &hold(4 * BAR)[2..])
+            })
+            .unwrap();
+            agree(&mut anna, &mut ben);
+        }
+    }
+}
+
+#[test]
+fn a_print_keeps_the_echo_that_a_late_hold_brings_back() {
+    let mut rig = Rig::new("Anna");
+    rig.edit(|e| e.set_bpm(moss_project_model::Bpm::new(60.).unwrap()))
+        .unwrap();
+    let (track, _) = sing(&mut rig, 1);
+    let delay = rig.insert_effect(track, Effect::Delay, None).unwrap();
+    let knobs = [
+        (0, 1.),
+        (1, 7.),
+        (3, 0.),
+        (6, 20.),
+        (7, 20_000.),
+        (10, 0.),
+        (11, 100.),
+    ];
+    rig.turn_knobs(delay, &knobs.map(|(id, value)| (id, Some(value))))
+        .unwrap();
+    let end = rig.project().passages(track)[0].end;
+    let (on, off) = (end + 3 * BEAT, end + 5 * BEAT);
+    // After the short echo is over, a whole note can still reach the sound.
+    let times = [(on - 1, 7. / 20.), (on, 19. / 20.)];
+    let hold = [(on - 1, 0.), (on, 1.), (off - 1, 1.), (off, 0.)];
+    rig.edit(|e| {
+        e.add_points(Automated::Knob(delay, 1), &times)?;
+        e.add_points(Automated::Knob(delay, 22), &hold)
+    })
+    .unwrap();
+    add_effect(&mut rig, track, effect(), 1);
+    rig.render_track(track).unwrap();
+    let printed = |s: &Session| {
+        let p = s.project();
+        p.exact_print(&p.passages(track)[0], &p.segments(track)[0])
+            .map(|print| print.file)
+    };
+    rig.until("the print is there", |s| printed(s).is_some());
+    let file = printed(&rig).unwrap();
+    let store = Store::open(rig.song().join("files")).unwrap();
+    let path = store.path(&moss_media_files::Hash(file.0)).unwrap();
+    let sound = read(&path);
+    let echo = sound.get(11 * 48_000..).map_or(0., peak);
+    assert!(echo > 0.01, "late echo peak: {echo}");
 }
