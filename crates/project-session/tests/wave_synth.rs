@@ -782,6 +782,30 @@ fn another_source_takes_the_amount_along_in_one_step() {
     assert_eq!(all(&rig), now);
 }
 
+/// Cmd-W does not wait until the hand lets go of the arc around a knob.
+#[test]
+fn a_song_that_closes_keeps_the_amount_in_the_hand() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = lead(&mut rig);
+    let to = places("LFO 1", "Filter Cutoff");
+    let wheel = SOURCES.iter().position(|it| *it == "Mod Wheel");
+    rig.edit(|e| wave_synth::assign(e, slot, to, 40.0, Some(false), wheel))
+        .unwrap();
+    let before = wave_synth::modulations(rig.project(), slot);
+    let amount = pair(to.0, to.1, Part::Amount);
+    rig.turn_by_hand(slot, &[(amount, -30.0)], false).unwrap();
+    assert_eq!(wave_synth::modulations(rig.project(), slot), before);
+    rig.open();
+    let now = wave_synth::modulations(rig.project(), slot);
+    let amount = now[0].amount;
+    assert!((amount + 30.0).abs() < 1e-9, "{amount}");
+    let turned = Modulation {
+        amount,
+        ..before[0]
+    };
+    assert_eq!(now, [turned]);
+}
+
 #[test]
 fn two_people_assign_two_pairs_and_keep_both() {
     let (mut a, mut b) = together();
