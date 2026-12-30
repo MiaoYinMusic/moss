@@ -970,6 +970,7 @@ impl Panel {
                         !self.data.bypassed,
                         self.is_browsing(),
                         self.open,
+                        p.pulls(),
                         cx,
                     );
                     (family.notes)(&live.shown())

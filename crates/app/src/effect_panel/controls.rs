@@ -157,6 +157,9 @@ impl Render for Panel {
         if let Some(dots) = &self.dots {
             dots.read(cx).forget();
         }
+        if let Some((_, live)) = &self.family {
+            live.read(cx).move_scales(w, cx);
+        }
         let layout = self.layout(w);
         let extent = self.extent(layout);
         let family_title = self

@@ -1,7 +1,7 @@
 //! Pictures and readings that can move without redrawing the controls.
 
 use super::super::drawing::{Kept, Shape, dot, orbit};
-use super::super::{Rect, look, parts, room};
+use super::super::{Panel, Rect, look, parts, room};
 use super::{Family, Layout, Open};
 use crate::widgets::Scales;
 use gpui::{
@@ -45,13 +45,37 @@ pub(in crate::effect_panel) struct Shown<'a> {
     pub is_on: bool,
     pub song: Song,
     pub open: Open,
-    #[allow(dead_code)] // A picture with a changing scale shares it with its grips.
-    pub scales: &'a Scales,
+    scales: &'a Scales,
+}
+
+impl Shown<'_> {
+    /// What is seen now of a scale from `Alive::scales`. A picture that uses it names it in
+    /// `Picture::of`.
+    pub fn scale(&self, name: &'static str) -> f32 {
+        seen(self.scales, name)
+    }
+}
+
+fn seen(scales: &Scales, name: &'static str) -> f32 {
+    scales.seen(name).expect("a scale from `Alive::scales`")
+}
+
+impl Panel {
+    /// The same for the grips and the labels on the pictures.
+    pub(in crate::effect_panel) fn scale(&self, name: &'static str, cx: &App) -> f32 {
+        let (_, live) = self.family.as_ref().expect("a family window");
+        seen(&live.read(cx).scales, name)
+    }
 }
 
 pub(in crate::effect_panel) trait Alive {
     /// Returns true when the news changes what is drawn.
     fn hear(&mut self, news: &News) -> bool;
+    /// How much its pictures should show, by name, such as decibels or milliseconds, never 0.
+    /// While a hand is on a grip, what is seen stays. After that it glides there.
+    fn scales(&self, _: &Shown) -> Vec<(&'static str, f32)> {
+        Vec::new()
+    }
     /// Returns the same number of pictures in the same order.
     fn pictures(&self, shown: &Shown, layout: Layout) -> Vec<Picture>;
     /// Numbers that move above the pictures.
@@ -71,6 +95,7 @@ pub(in crate::effect_panel) struct Live {
     open: Open,
     browsing: bool,
     scales: Scales,
+    is_pulled: bool,
     pub(super) kept: Kept<usize>,
 }
 
@@ -92,6 +117,7 @@ impl Live {
             open,
             browsing: false,
             scales: Scales::default(),
+            is_pulled: false,
             kept: Kept::default(),
         }
     }
@@ -102,12 +128,14 @@ impl Live {
         is_on: bool,
         browsing: bool,
         open: Open,
+        is_pulled: bool,
         cx: &mut Context<Self>,
     ) {
         if self.values != *values
             || self.is_on != is_on
             || self.browsing != browsing
             || self.open != open
+            || self.is_pulled != is_pulled
         {
             // Where no curve moves the knob, the picture follows a hand at once.
             for (&id, &value) in values {
@@ -119,6 +147,7 @@ impl Live {
             self.is_on = is_on;
             self.browsing = browsing;
             self.open = open;
+            self.is_pulled = is_pulled;
             cx.notify();
         }
     }
@@ -135,10 +164,12 @@ impl Live {
         }
     }
 
-    /// The scales of its pictures, for the grips that lie on them.
-    #[allow(dead_code)] // The devices with a scale that changes use it.
-    pub(in crate::effect_panel) fn scales(&self) -> Scales {
-        self.scales.clone()
+    /// The controls and the pictures are two views. Whichever is drawn first moves the scales, so
+    /// that a grip and the picture below it have the same one in each frame.
+    pub(in crate::effect_panel) fn move_scales(&self, w: &mut Window, cx: &App) {
+        for (name, goal) in self.alive.scales(&self.shown()) {
+            self.scales.at(name, goal, self.is_pulled, w, cx);
+        }
     }
 
     pub(in crate::effect_panel) fn shown(&self) -> Shown<'_> {
@@ -156,6 +187,7 @@ impl Live {
 
 impl Render for Live {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.move_scales(w, cx);
         let shown = self.shown();
         let layout = self.family.layout(shown.open, room(w));
         let is_on = shown.is_on;
@@ -354,7 +386,7 @@ mod tests {
         let live = cx.new(|_| Live::new(&REVERB, &set(100., 2.4), true, Open::default()));
         live.update(cx, |live, cx| {
             live.hear(&news(&BTreeMap::from([(2, 3.5)])), cx);
-            live.follow(&set(80., 5.), true, false, Open::default(), cx);
+            live.follow(&set(80., 5.), true, false, Open::default(), false, cx);
             assert_eq!(*live.shown().heard, set(80., 3.5));
         });
     }

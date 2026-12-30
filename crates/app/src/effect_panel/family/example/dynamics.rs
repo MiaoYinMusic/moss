@@ -11,7 +11,8 @@ use pull::Pull;
 
 const THRESHOLD: u16 = 0;
 const AUTO_RELEASE: u16 = 5;
-const LEVEL_DB: f32 = 60.;
+/// The name of its scale: how many decibels below 0 the pictures show.
+const LEVEL: &str = "level";
 const REDUCTION_DB: f32 = 24.;
 
 pub(in crate::effect_panel) const DYNAMICS: Family = Family {
@@ -38,20 +39,21 @@ fn plot(layout: Layout) -> Frame {
     (x + 56., y + 52., w - 202., h - 68.)
 }
 
-fn level_y(db: f32) -> f32 {
-    (-db / LEVEL_DB).clamp(0., 1.)
+fn level_y(db: f32, seen: f32) -> f32 {
+    (-db / seen).clamp(0., 1.)
 }
 
 fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let params = panel.parameters.read(cx);
     let (x, y, w, h) = plot(layout);
-    let at = point(px(18.), px(level_y(params.value(THRESHOLD) as f32) * h));
-    let pull = Pull::to(
-        "compressor-threshold".into(),
-        vec![THRESHOLD],
-        at,
-        move |at| vec![(THRESHOLD, f64::from(-LEVEL_DB * (at.y / px(h))))],
+    let seen = panel.scale(LEVEL, cx);
+    let at = point(
+        px(18.),
+        px(level_y(params.value(THRESHOLD) as f32, seen) * h),
     );
+    let ids = vec![THRESHOLD];
+    let value = move |at: Pos| vec![(THRESHOLD, f64::from(-seen * (at.y / px(h))))];
+    let pull = Pull::to("compressor-threshold".into(), ids, at, value);
     let name = look::name(params, at, &[THRESHOLD]);
     div()
         .child(
@@ -59,12 +61,18 @@ fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
                 .child(names(vec![name], Vec::new()).size_full())
                 .child(grip_at(params, at, Way::Up, pull)),
         )
-        .children([(0., "0"), (h * 0.5, "−30"), (h, "−60")].map(|(dy, db)| {
-            area(x - 48., y + dy - 8., 42., 16.)
+        .children([0_u8, 12, 24, 36, 48, 60].into_iter().filter_map(|db| {
+            let dy = f32::from(db) / seen * h;
+            let label = area(x - 48., y + dy - 8., 42., 16.)
                 .text_right()
                 .text_color(theme::text_dim())
                 .text_size(px(11.))
-                .child(t!("{db} dB", db))
+                .child(if db == 0 {
+                    "0".into()
+                } else {
+                    format!("−{db}")
+                });
+            (dy <= h).then_some(label)
         }))
         .child(
             area(x + w + 16., y, 96., 18.)
@@ -141,11 +149,18 @@ impl Alive for Dynamics {
         changed || old != meters.reduction
     }
 
+    fn scales(&self, shown: &Shown) -> Vec<(&'static str, f32)> {
+        let is_low = shown.values[&THRESHOLD] < -30.;
+        vec![(LEVEL, if is_low { 60. } else { 36. })]
+    }
+
     fn pictures(&self, shown: &Shown, layout: Layout) -> Vec<Picture> {
         let on = shown.is_on;
+        let seen = shown.scale(LEVEL);
         let (x, y, w, h) = plot(layout);
-        let draw = move |piece: &Piece<3>, b| trace(piece, b, on);
-        let mut pictures = self.history.pieces((x, y, w, h), &[], draw);
+        let draw = move |piece: &Piece<3>, b| trace(piece, b, seen, on);
+        let of = [f64::from(seen)];
+        let mut pictures = self.history.pieces((x, y, w, h), &of, draw);
         let head = self.history.head();
         pictures.push(Picture {
             at: (x + head.unwrap_or(0.) * w, y, 1., h),
@@ -175,8 +190,8 @@ fn upright(b: Rect, color: Hsla) -> Option<Shape> {
     straight(&[b.origin, b.bottom_left()], 1., color)
 }
 
-fn trace(piece: &Piece<3>, b: Rect, on: bool) -> Vec<Shape> {
-    let level = |peak: f32| level_y(20. * peak.max(0.001).log10());
+fn trace(piece: &Piece<3>, b: Rect, seen: f32, on: bool) -> Vec<Shape> {
+    let level = |peak: f32| level_y(20. * peak.max(0.001).log10(), seen);
     let strength = if piece.number.is_multiple_of(4) {
         0.16
     } else {
@@ -261,6 +276,48 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_grip_stays_under_the_hand_and_then_glides_with_its_scale(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, MouseButton::Left};
+        let (panels, cx) = open_example(cx, Face::Fx(Effect::Compressor), &DYNAMICS);
+        let panel = cx.read(|cx| panels.read(cx).get(7).unwrap().panel.clone());
+        let looks = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|w, cx| w.draw(cx).clear(cx));
+            let grip = cx.debug_bounds("compressor-threshold").unwrap().center().y;
+            cx.read(|cx| {
+                let panel = panel.read(cx);
+                let (_, live) = panel.family.as_ref().unwrap();
+                let drawn = live.read(cx).kept.made_of(0)[3];
+                assert_eq!(drawn, f64::from(panel.scale(LEVEL, cx)));
+                (grip, drawn)
+            })
+        };
+        let (start, seen) = looks(cx);
+        assert_eq!(seen, 36.);
+        let at = cx.debug_bounds("compressor-threshold").unwrap().center();
+        let to = at + point(px(0.), px(72.));
+        cx.simulate_mouse_down(at, Left, Modifiers::none());
+        cx.simulate_mouse_move(to, Left, Modifiers::none());
+        assert_eq!(looks(cx), (start + px(72.), 36.));
+
+        cx.simulate_mouse_up(to, Left, Modifiers::none());
+        let mut before = 36.;
+        for _ in 0..60 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(16));
+            cx.update(|w, cx| w.simulate_next_frame(cx));
+            let (_, seen) = looks(cx);
+            assert!(before <= seen && seen <= 60.);
+            before = seen;
+        }
+        // From half of 36 dB to 36 of 60 dB, on 144 points.
+        let (grip, seen) = looks(cx);
+        assert_eq!(seen, 60.);
+        assert!((grip - start - px(14.4)).abs() < px(0.6), "{grip:?}");
+        assert_eq!(cx.update(|w, cx| w.simulate_next_frame(cx)), 0);
+    }
+
+    #[gpui::test]
     fn the_threshold_grip_turns_only_threshold(cx: &mut TestAppContext) {
         let (panels, cx) = open_example(cx, Face::Fx(Effect::Compressor), &DYNAMICS);
         let mut events = cx.events(&panels);
@@ -276,7 +333,7 @@ mod tests {
             let [(THRESHOLD, db)] = knobs[..] else {
                 panic!("expected only Threshold: {knobs:?}");
             };
-            assert!((db + 3.).abs() < 0.01, "Threshold was {db} dB");
+            assert!((db + 9.).abs() < 0.01, "Threshold was {db} dB");
             finished = done;
         }
         assert!(finished);

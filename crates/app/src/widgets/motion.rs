@@ -122,7 +122,6 @@ impl Opening {
 
 /// The scales of the pictures in a window: how many bars, milliseconds or decibels are seen, never
 /// 0. All views that draw one keep the same.
-#[allow(dead_code)] // The example window will use these scales.
 #[derive(Clone, Default)]
 pub struct Scales(Rc<RefCell<HashMap<&'static str, Scale>>>);
 
@@ -144,7 +143,6 @@ impl Scale {
     }
 }
 
-#[allow(dead_code)]
 impl Scales {
     /// What is seen now. While a hand holds a grip on the picture, its scale stays, so that the
     /// grip stays under the hand. Then it glides to its goal.
