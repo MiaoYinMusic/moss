@@ -126,6 +126,8 @@ pub(super) struct PitchDrag {
     pub handle: Option<Handle>,
     pub notes: Vec<PitchNote>,
     primary: PitchNote,
+    /// See [`Grid::goes_aside`](crate::timeline::grid::Grid::goes_aside).
+    was_aside: bool,
     pub action: Option<PitchAction>,
     pub label: String,
 }
@@ -170,9 +172,10 @@ impl AudioEditor {
             return;
         }
         if self.pitch.drag.is_none() {
-            let clip = self
-                .selected_regions()
-                .next()
+            // Of several, the one whose notes were pressed, and not the first one after each edit.
+            let is_open = |r: &&AudioRegion| Some(r.clip.id) == self.pitch.clip;
+            let clip = (self.selected_regions().find(is_open))
+                .or_else(|| self.selected_regions().next())
                 .or_else(|| self.regions().first())
                 .map(|r| r.clip.id);
             if clip != self.pitch.clip {
@@ -325,6 +328,7 @@ impl AudioEditor {
             handle: hit.map(|(_, h)| h),
             primary: hit.map_or(PitchNote::new(0, 1, 0), |(n, _)| n),
             notes: self.chosen_notes(false),
+            was_aside: false,
             action: None,
             label: String::new(),
         });
@@ -356,11 +360,12 @@ impl AudioEditor {
             } else {
                 handle
             };
-            if dx.abs().max(dy.abs()) < 2. {
+            let is_aside = self.grid.goes_aside(dx, m, &mut drag.was_aside);
+            let moves = matches!(h, Handle::Left | Handle::Right)
+                || (h == Handle::Body && dx.abs() > dy.abs());
+            if dx.abs().max(dy.abs()) < 2. || moves && !is_aside {
                 drag.action = None;
-            } else if matches!(h, Handle::Left | Handle::Right)
-                || (h == Handle::Body && dx.abs() > dy.abs())
-            {
+            } else if moves {
                 let reverse = r.clip.reversed;
                 let end = if reverse {
                     h != Handle::Right
@@ -499,15 +504,24 @@ impl AudioEditor {
                 }
             }
             (false, false, "left" | "right") => {
-                let current = self.pitch.selected.first().copied();
-                let next = if key == "right" {
-                    all.iter().find(|n| current.is_none_or(|k| n.from > k))
+                // The notes are in the order of the recording.
+                let is_later = (key == "right") != r.clip.reversed;
+                let chosen = &self.pitch.selected;
+                let from = if is_later {
+                    chosen.last()
                 } else {
-                    all.iter()
-                        .rev()
-                        .find(|n| current.is_none_or(|k| n.from < k))
+                    chosen.first()
                 };
-                if let Some(n) = next {
+                let Some(&from) = from else {
+                    return false;
+                };
+                let next = match is_later {
+                    true => all.iter().find(|n| n.from > from),
+                    false => all.iter().rev().find(|n| n.from < from),
+                };
+                if let Some(n) = next
+                    && self.pitch.drag.is_none()
+                {
                     self.pitch.selected = BTreeSet::from([n.from]);
                 }
             }

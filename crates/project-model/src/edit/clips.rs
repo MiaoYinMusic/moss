@@ -970,7 +970,9 @@ impl Editor {
                 if clip.reversed {
                     let high = clip.source_end - SHORTEST;
                     let start = wanted.clamp(editor.find_limits(&clip)?.0.min(high), high);
-                    editor.put(clip.id, Field::LEFT, start);
+                    if start != clip.source_start {
+                        editor.put(clip.id, Field::LEFT, start);
+                    }
                     continue;
                 }
                 let last = match clip.kind {
