@@ -826,7 +826,8 @@ fn direct_peers_die_together_and_keep_their_keys_private() {
     }
 }
 
-/// What is broken in the project on the server, and what the reason in the log begins with.
+/// What is broken in the project on the server, and what the reason in the log begins with, or
+/// the whole line if nobody is refused.
 struct Fault {
     reason: &'static str,
     /// Before the server starts.
@@ -861,6 +862,16 @@ fn the_log_says_why_somebody_is_refused_and_names_nobody() {
         Fault {
             reason: "The key of this project on the sharing server is damaged.",
             damage: |project| fs::write(project.join("key"), [1; 5]).unwrap(),
+            then: None,
+            is_noticed_late: false,
+        },
+        Fault {
+            reason: "put 7 bytes of an unfinished change into changes.damaged-1",
+            damage: |project| {
+                let path = project.join("changes");
+                let mut log = fs::OpenOptions::new().append(true).open(path).unwrap();
+                log.write_all(&[0, 0, 0, 40, 4, 3, 2]).unwrap();
+            },
             then: None,
             is_noticed_late: false,
         },
@@ -944,18 +955,16 @@ fn the_log_says_why_somebody_is_refused_and_names_nobody() {
             .is_noticed_late
             .then(|| Client::join(guest(address, "Carl")));
         let mut lines = Vec::new();
-        while !lines.iter().any(|line: &String| line.contains("refused")) {
+        let is_told = |line: &str| line.contains("refused") || line.contains(" put ");
+        while !lines.iter().any(|line: &String| is_told(line)) {
             lines.push(rx.recv_timeout(WAIT).expect("no line in the log"));
         }
         drop((ben, carl, server));
         lines.extend(rx);
         let all = lines.concat();
         // At most one a minute, however often he tries again.
-        let refused: Vec<_> = all
-            .lines()
-            .filter(|line| line.contains("refused"))
-            .collect();
-        let [line] = refused[..] else {
+        let told: Vec<_> = all.lines().filter(|line| is_told(line)).collect();
+        let [line] = told[..] else {
             panic!("{n}: {all}");
         };
         let reason = line
@@ -966,7 +975,7 @@ fn the_log_says_why_somebody_is_refused_and_names_nobody() {
                 // Only what the system says.
                 "" => reason.contains(" (os error "),
                 expected => reason.starts_with(expected),
-            }),
+            }) || line.strip_prefix("03030303 ") == Some(fault.reason),
             "{n}: {all}"
         );
         let private = [

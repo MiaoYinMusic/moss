@@ -1232,7 +1232,13 @@ fn torn_record_prefix_recovers_the_same_sequence() {
             let mut log = change_log::Log::open(&path)
                 .unwrap_or_else(|e| panic!("{cut} bytes and {} zeros: {e}", size - cut));
             assert_eq!(log.count(), whole as u64, "{cut} bytes");
-            assert!(fs::read(&path).unwrap() == bytes[..starts[whole]]);
+            let (kept, rest) = torn.split_at(starts[whole]);
+            assert!(fs::read(&path).unwrap() == kept);
+            if !rest.is_empty() {
+                let aside = path.with_extension("damaged-1");
+                assert!(fs::read(&aside).unwrap() == rest, "{cut} bytes");
+                fs::remove_file(aside).unwrap();
+            }
             assert_eq!(log.append(&batch).unwrap(), [2, 3]);
             assert!(fs::read(&path).unwrap() == bytes);
         }
@@ -1243,6 +1249,32 @@ fn torn_record_prefix_recovers_the_same_sequence() {
         damaged.push(1);
         fs::write(&path, &damaged).unwrap();
         assert!(is_refused_whole(&path), "{cut} bytes");
+    }
+}
+
+/// The sum of a confirmed change that the disk has lost looks like a crash.
+#[test]
+fn what_is_cut_off_a_log_stays_beside_it() {
+    let temp = Temp::new();
+    let path = temp.0.join("record");
+    let starts = write_log(&path, &[&[change(1), change(2)]]);
+    let mut damaged = fs::read(&path).unwrap();
+    let sum = damaged.len() - 32;
+    damaged[sum..].fill(0);
+    fs::write(&path, &damaged).unwrap();
+    let aside = |n| path.with_extension(format!("damaged-{n}"));
+
+    let mut space = crate::storage_limits::StorageLimits::default();
+    space.fail_sync = Some(temp.0.clone());
+    assert!(change_log::Log::open_in(&path, space).is_err());
+    assert!(fs::read(&path).unwrap() == damaged);
+    assert!(!aside(1).exists(), "every try would leave one");
+
+    for n in 1..=2 {
+        fs::write(&path, &damaged).unwrap();
+        let log = change_log::Log::open(&path).unwrap();
+        assert_eq!(log.count(), 1);
+        assert!(fs::read(aside(n)).unwrap() == damaged[starts[1]..]);
     }
 }
 

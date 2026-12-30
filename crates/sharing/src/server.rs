@@ -745,7 +745,7 @@ impl Projects {
         if let Some(project) = &*entry {
             return Ok(Ok(project.clone()));
         }
-        let log = Log::open_in(&folder.join("changes"), space.clone())?;
+        let log = self.open_log(hello.project)?;
         // Welcome covers the project directory, its key and the new history.
         // Retry both syncs even if the names survived a previous failed attempt.
         space.sync_folder(&folder)?;
@@ -780,8 +780,17 @@ impl Projects {
         match fs::metadata(&changes) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
             Err(e) => Err(e),
-            Ok(_) => Ok(Log::open_in(&changes, self.space.project(project))?.count()),
+            Ok(_) => Ok(self.open_log(project)?.count()),
         }
+    }
+
+    fn open_log(&self, project: Id) -> io::Result<Log> {
+        let path = self.root.join(hex(&project)).join("changes");
+        let log = Log::open_in(&path, self.space.project(project))?;
+        if let Some(text) = &log.put_aside {
+            report(format!("{} {text}", hex(&project[..4])));
+        }
+        Ok(log)
     }
 
     fn list(&self, wait: Duration) -> Result<Vec<ListedSession>, &'static str> {

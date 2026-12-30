@@ -26,6 +26,8 @@ pub struct Log {
     numbers: HashMap<Id, u64>,
     // End of record n, including the empty prefix at index 0.
     ends: Vec<u64>,
+    /// What the owner of the server should read about the opening.
+    pub put_aside: Option<String>,
     /// How often it has waited for the disk.
     #[cfg(test)]
     pub syncs: usize,
@@ -51,6 +53,7 @@ impl Log {
             file,
             numbers: HashMap::new(),
             ends: vec![0],
+            put_aside: None,
             #[cfg(test)]
             syncs: 0,
         };
@@ -75,7 +78,7 @@ impl Log {
                     if !is_unfinished(&log.file, log.end(), size)? {
                         return Err(invalid(DAMAGED));
                     }
-                    log.file.set_len(log.end())?;
+                    log.put_aside(path)?;
                     break;
                 }
                 Err(e) => return Err(e),
@@ -84,6 +87,35 @@ impl Log {
         // Everybody is told of what is in here, also if a server was stopped before its sync.
         log.sync()?;
         Ok(log)
+    }
+
+    /// Takes the unfinished end out of the log. If the disk has damaged the end of a confirmed
+    /// change, it looks the same. So it stays beside the log, as in the folder of a project.
+    fn put_aside(&mut self, log: &Path) -> io::Result<()> {
+        let end = self.end();
+        self.file.seek(SeekFrom::Start(end))?;
+        let mut names = (1..).map(|n| log.with_extension(format!("damaged-{n}")));
+        let path = names
+            .find(|name| name.symlink_metadata().is_err())
+            .expect("a folder has fewer files than there are numbers");
+        let mut copy = File::create_new(&path)?;
+        let mut keep = || {
+            let bytes = io::copy(&mut self.file, &mut copy)?;
+            copy.sync_all()?;
+            let folder = log.parent().ok_or(io::ErrorKind::InvalidInput)?;
+            self.space.sync_folder(folder)?;
+            Ok(bytes)
+        };
+        let bytes = keep().inspect_err(|_: &io::Error| {
+            // Every new try would leave another one.
+            let _ = std::fs::remove_file(&path);
+        })?;
+        self.file.set_len(end)?;
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        self.put_aside = Some(format!(
+            "put {bytes} bytes of an unfinished change into {name}"
+        ));
+        Ok(())
     }
 
     fn sync(&mut self) -> io::Result<()> {
