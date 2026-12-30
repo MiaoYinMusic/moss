@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use super::project_folder::Scratch;
 use super::*;
+use crate::project_file::REFUSED;
 use crate::{
     Automated, BuiltIn, ChangeKind, Choice, EditError, FolderError, InputChannels, NewMidiTake,
     NewTake, NewTakes, ProjectFolder, Snapshot, UndoScope,
@@ -405,6 +406,44 @@ fn a_template_is_replaced_as_a_whole() {
     assert!(matches!(refused, Err(FolderError::InUse(_))));
     drop(open);
     rack.begin("Open", 0);
+}
+
+/// The old one goes away right after that, so a power cut must not take the new one.
+#[test]
+fn a_template_is_only_replaced_when_the_disk_has_the_new_one() {
+    let rack = Rack::new("template-and-the-disk");
+    put_files(&rack.files(), [2]);
+    let mut e = editor(0);
+    let voice = e.audio_track();
+    e.add_recording(voice, two_bars(2), 0, 0, "Whistling")
+        .unwrap();
+    rack.save(&e);
+    e.rename_track(voice, "Lead").unwrap();
+    let before = bytes(&rack.template());
+    let count = (1..).find(|nth| {
+        REFUSED.set(Some(*nth));
+        let snapshot = e.snapshot().unwrap();
+        let written = snapshot.write(&rack.template(), "Rock", "", &rack.files(), true);
+        if REFUSED.take().is_some() {
+            written.unwrap();
+            return true;
+        }
+        assert!(matches!(written, Err(FolderError::Io(..))), "{written:?}");
+        assert!(bytes(&rack.template()) == before, "{nth}");
+        assert_eq!(names(&rack.scratch.0).len(), 2, "{nth}");
+        false
+    });
+    let after = Snapshot::read(&rack.template(), person(0).id).unwrap();
+    assert_eq!(after.files().len(), 1);
+    assert!(bytes(&rack.template()) != before);
+    // The recording, the folder `files`, and what is asked for with each new project.
+    let of_a_new_one = match () {
+        () if cfg!(windows) => 1,
+        () if cfg!(target_os = "macos") => 2,
+        () => 3,
+    };
+    let folder = usize::from(cfg!(unix));
+    assert_eq!(count, Some(1 + folder + of_a_new_one + 1));
 }
 
 /// Windows renames no folder with an open file.

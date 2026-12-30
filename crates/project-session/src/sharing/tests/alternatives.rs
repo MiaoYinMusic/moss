@@ -16,6 +16,7 @@ use moss_sharing::{Client, ClientConfig};
 use serde::Serialize;
 
 use super::*;
+use crate::MissingFiles;
 use crate::PersonState;
 use crate::sharing::CREATION;
 use crate::sharing::file_transfers::Pace;
@@ -437,6 +438,65 @@ fn a_copy_waits_for_a_recording_that_only_an_alternative_plays() {
         }
         assert_eq!(has(&a, take), waits);
     }
+}
+
+/// Whoever is there can still be sending it, and Moss knows of that only when it has come. So it
+/// says of no file too early that nobody has it: the copy would be silent there for good.
+#[test]
+fn a_file_that_nobody_has_is_told_apart() {
+    let (mut a, mut b, voice) = together_and_quick();
+    b.sharing.files.pace.quiet = Duration::from_millis(50);
+    let (take, bytes) = record_without_the_file(&mut b);
+    let is_absent = |rig: &Rig| rig.sharing.files.is_absent(take);
+    until([&mut a, &mut b], "the server does not have it", |[a, b]| {
+        is_everywhere(&[a, b]) && is_absent(a) && is_absent(b)
+    });
+    let missing = |coming: &[FileHash], nobody: &[FileHash]| MissingFiles {
+        coming: coming.iter().copied().collect(),
+        nobody: nobody.iter().copied().collect(),
+        received: None,
+    };
+    assert_eq!(a.missing_files(), missing(&[take], &[]));
+    b.close();
+    a.until("Ben is gone", |s| s.sharing.people.online().is_empty());
+    assert_eq!(a.missing_files(), missing(&[], &[take]));
+
+    // This one the server has.
+    sing(&mut a, voice, 0, 220.0);
+    a.until("it is there", |s| s.sharing().uploads == Some(0));
+    let clips = a.project().clips_on(voice);
+    let sung = clips.filter_map(|clip| a.project().recording(clip.source));
+    let sung = sung.last().unwrap().file;
+    fs::remove_file(a.core.store.path(&media_hash(sung)).unwrap()).unwrap();
+    assert_eq!(a.missing_files(), missing(&[sung], &[take]));
+    a.sharing.files.look_again();
+    a.until("it is here again", |s| s.missing_files().coming.is_empty());
+    assert_eq!(a.missing_files(), missing(&[], &[take]));
+
+    b.open();
+    b.core.store.put_bytes(&bytes, "wav").unwrap();
+    b.sharing.files.look_again();
+    until([&mut a, &mut b], "it comes after all", |[a, _]| {
+        a.missing_files() == MissingFiles::default()
+    });
+}
+
+/// It is often there again after a moment, and then somebody can still have it.
+#[test]
+fn without_a_connection_nobody_knows_who_has_a_file() {
+    let (mut a, mut b, _) = together();
+    b.sharing.files.pace.quiet = Duration::from_millis(50);
+    let (take, _) = record_without_the_file(&mut b);
+    until([&mut a, &mut b], "the server does not have it", |[_, b]| {
+        b.sharing.files.is_absent(take)
+    });
+    a.close();
+    b.until("Anna’s server is gone", |s| {
+        matches!(s.sharing().status, SharingStatus::Offline(_))
+    });
+    let missing = b.missing_files();
+    assert_eq!(missing.coming, [take].into());
+    assert!(missing.nobody.is_empty());
 }
 
 /// An instrument of Ben’s.

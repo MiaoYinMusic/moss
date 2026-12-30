@@ -1,5 +1,6 @@
 //! What the window can ask about sharing.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use moss_project_model::{ChangeId, FileHash, PersonId, ProjectFolder, TrackId};
@@ -36,6 +37,17 @@ pub struct SharingState {
     pub moving: bool,
     /// Why the project is still shared on this Mac, after Share Through Server.
     pub not_moved: Option<String>,
+}
+
+/// What a shared project with all its alternatives needs, and is not on this computer.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MissingFiles {
+    /// These can still come.
+    pub coming: BTreeSet<FileHash>,
+    /// The server does not have these, and nobody else is there who could send them.
+    pub nobody: BTreeSet<FileHash>,
+    /// How much of the file that is just coming is here.
+    pub received: Option<f32>,
 }
 
 /// Where Share takes a project. [`Session::is_shared_from_here`] says whether others may
@@ -358,6 +370,7 @@ impl Session {
     pub fn stop_sharing(&mut self) -> Result<(), SessionError> {
         // Nobody is heard any more while the last edits go out.
         self.call.close(&mut self.core, &mut self.recording);
+        self.finish_copies();
         self.sharing.stop_sharing(&mut self.core)
     }
 

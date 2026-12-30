@@ -26,6 +26,10 @@ msgstr "、"
 msgid "/{division} triplet"
 msgstr "/{division} 三连音"
 
+msgid "1 file of this song has not come. Perhaps nobody who is here has it."
+msgid_plural "{n} files of this song have not come. Perhaps nobody who is here has them."
+msgstr[0] "这首歌还有 {n} 个文件没有传到，可能在线的人都没有。"
+
 msgid "1/16 Triplet"
 msgstr "1/16 三连音"
 
@@ -3864,6 +3868,10 @@ msgstr "现在没有其他人选“一起”。"
 msgid "Nobody plays together right now."
 msgstr "现在没有人选“一起”。"
 
+msgid "Nobody who is here has 1 file of this song."
+msgid_plural "Nobody who is here has {n} files of this song."
+msgstr[0] "这首歌有 {n} 个文件，在线的人都没有。"
+
 msgid "Noise"
 msgstr "噪声"
 
@@ -5053,6 +5061,12 @@ msgstr "仍要保存为新项目吗？"
 
 msgid "Save As…"
 msgstr "保存为…"
+
+msgid "Save Without It"
+msgstr "不带此文件保存"
+
+msgid "Save Without Them"
+msgstr "不带这些文件保存"
 
 msgid "Save as Template"
 msgstr "保存为模板"
@@ -7239,6 +7253,10 @@ msgstr "没有服务器时，只有这台 {computer} 上的 Moss 才能加入。
 
 msgid "Without effects · "
 msgstr "不含效果 · "
+
+msgid "Without it, its regions stay silent in the copy for good."
+msgid_plural "Without them, their regions stay silent in the copy for good."
+msgstr[0] "副本里用到缺少文件的片段会一直没有声音。"
 
 msgid "Without them, their regions stay silent in the copy for good. Moss can wait, and then save the copy by itself."
 msgstr "缺少这些文件，副本里对应的片段会一直没有声音。Moss 可以等文件传齐，再自动保存副本。"
