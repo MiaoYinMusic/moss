@@ -53,8 +53,12 @@ pub enum Unit {
     Percent,
     Ratio,
     Factor,
+    /// Whole numbers. What lies between two of them counts as the nearest one.
+    Count,
     Degrees,
     Semitones,
+    /// Semitones that count like [`Unit::Count`].
+    WholeSemitones,
     Cents,
     Beats,
 }
@@ -254,8 +258,10 @@ impl Parameter {
                     Percent => (v, " %", 1),
                     Ratio => (v, ":1", 2),
                     Factor => (v, "", 3),
+                    Count => (v.round(), "", 1),
                     Degrees => (v, "°", 1),
                     Semitones => (v, " st", 2),
+                    WholeSemitones => (v.round(), " st", 1),
                     Cents => (v, " ct", 1),
                     Beats => (v, " beats", 3),
                 };
@@ -316,9 +322,9 @@ impl Parameter {
                     Decibels => "db",
                     Percent => "%",
                     Ratio => ":1",
-                    Factor => "x",
+                    Factor | Count => "x",
                     Degrees => "°",
-                    Semitones => "st",
+                    Semitones | WholeSemitones => "st",
                     Cents => "ct",
                     Beats => "beats",
                 };

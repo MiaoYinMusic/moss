@@ -144,9 +144,10 @@ impl Live {
     /// The voices of an oscillator, from the lowest to the highest and as high as they are loud.
     pub(super) fn unison(&mut self, picture: Picture, osc: usize, b: Rect, w: &mut Window) {
         let id = oscillator_id(osc) + 8;
-        let knobs = [0, 1, 2, 3].map(|knob| self.heard(id + knob));
-        self.keep((picture, true), b, knobs.to_vec(), w, |live| {
-            let [voices, detune, blend, width] = knobs;
+        let [detune, blend, width] = [1, 2, 3].map(|knob| self.heard(id + knob));
+        let voices = self.count(id);
+        let knobs = vec![voices, detune, blend, width];
+        self.keep((picture, true), b, knobs, w, |live| {
             let voices = unison(voices as usize, detune, blend, width);
             let loud = |[left, right]: [f32; 2]| left.hypot(right);
             let loudest = voices

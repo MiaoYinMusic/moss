@@ -127,6 +127,11 @@ impl Live {
         self.values[&id]
     }
 
+    /// A number of voices, octaves or semitones, as it is heard.
+    pub(super) fn count(&self, id: u16) -> f64 {
+        self.set(id).round()
+    }
+
     pub(super) fn is_on(&self, id: u16) -> bool {
         self.set(id) != 0.
     }
@@ -156,8 +161,7 @@ impl Live {
     /// The semitones of an oscillator above the note.
     fn pitch(&self, osc: usize, is_heard: bool) -> f64 {
         let id = oscillator_id(osc);
-        let at = |id| self.at(id, is_heard);
-        12. * at(id + 5) + at(id + 6) + 0.01 * at(id + 7)
+        12. * self.count(id + 5) + self.count(id + 6) + 0.01 * self.at(id + 7, is_heard)
     }
 
     /// A cycle of an oscillator at a position of its table.
@@ -204,7 +208,7 @@ impl Live {
             }
         }
         if self.is_on(4160) {
-            let octave = 12. * self.set(4162);
+            let octave = 12. * self.count(4162);
             add(self.sub(), octave - pitch, self.heard(4163), 4209);
         }
         if wet.iter().any(|x| *x != 0.) {
@@ -371,7 +375,7 @@ impl Live {
         let all = if self.is_on(4002) {
             1
         } else {
-            self.set(4001) as usize
+            self.count(4001) as usize
         };
         let meter = canvas(
             |_, _, _| (),

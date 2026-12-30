@@ -1,5 +1,5 @@
 4000|Level||range -60 -27 6 Decibels|-12
-4001|Voices||range 1 8.5 16 Factor|16
+4001|Voices||range 1 8.5 16 Count|16
 4002|Play Mode||list 16 ["Poly", "Mono", "Legato"]|0
 4003|Glide||range 0 200 6600 Milliseconds|0
 4004|Bend Range||range 0 12 24 Semitones|2
@@ -14,10 +14,10 @@
 4102|Position|Osc A|range 0 50 100 Percent|66.66666666666667
 4103|Warp|Osc A|list 16 ["Off", "Bend", "Sync", "Mirror", "Fold", "Pulse Width", "FM"]|0
 4104|Warp Amount|Osc A|range -100 0 100 Percent|0
-4105|Octave|Osc A|range -4 0 4 Factor|0
-4106|Semitone|Osc A|range -12 0 12 Semitones|0
+4105|Octave|Osc A|range -4 0 4 Count|0
+4106|Semitone|Osc A|range -12 0 12 WholeSemitones|0
 4107|Fine|Osc A|range -100 0 100 Cents|0
-4108|Unison|Osc A|range 1 8.5 16 Factor|1
+4108|Unison|Osc A|range 1 8.5 16 Count|1
 4109|Detune|Osc A|range 0 50 100 Cents|12
 4110|Blend|Osc A|range 0 50 100 Percent|100
 4111|Width|Osc A|range 0 50 100 Percent|50
@@ -30,10 +30,10 @@
 4132|Position|Osc B|range 0 50 100 Percent|0
 4133|Warp|Osc B|list 16 ["Off", "Bend", "Sync", "Mirror", "Fold", "Pulse Width", "FM"]|0
 4134|Warp Amount|Osc B|range -100 0 100 Percent|0
-4135|Octave|Osc B|range -4 0 4 Factor|0
-4136|Semitone|Osc B|range -12 0 12 Semitones|0
+4135|Octave|Osc B|range -4 0 4 Count|0
+4136|Semitone|Osc B|range -12 0 12 WholeSemitones|0
 4137|Fine|Osc B|range -100 0 100 Cents|0
-4138|Unison|Osc B|range 1 8.5 16 Factor|1
+4138|Unison|Osc B|range 1 8.5 16 Count|1
 4139|Detune|Osc B|range 0 50 100 Cents|12
 4140|Blend|Osc B|range 0 50 100 Percent|100
 4141|Width|Osc B|range 0 50 100 Percent|50
@@ -43,7 +43,7 @@
 4145|Level|Osc B|range 0 50 100 Percent|70
 4160|On|Sub|switch|0
 4161|Shape|Sub|list 16 ["Sine", "Triangle", "Saw", "Square"]|0
-4162|Octave|Sub|range -3 -1.5 0 Factor|-1
+4162|Octave|Sub|range -3 -1.5 0 Count|-1
 4163|Level|Sub|range 0 50 100 Percent|50
 4170|On|Noise|switch|0
 4171|Color|Noise|list 16 ["White", "Pink", "Brown"]|0

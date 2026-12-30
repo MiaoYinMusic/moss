@@ -58,7 +58,7 @@ const NOTES: &[&str] = &[
 
 const GLOBAL: [Parameter; 11] = [
     linear(4000, "Level", Decibels, -60., 6., -12.),
-    linear(4001, "Voices", Factor, 1., 16., 16.),
+    linear(4001, "Voices", Count, 1., 16., 16.),
     list(4002, "Play Mode", &["Poly", "Mono", "Legato"], 16, 0.),
     range(4003, "Glide", Milliseconds, 0., 200., 6600., 0.),
     linear(4004, "Bend Range", Semitones, 0., 24., 2.),
@@ -79,10 +79,10 @@ const fn oscillator(id: u16, is_on: bool) -> [Parameter; 16] {
         percent(id + 2, "Position", if id == 4100 { 200. / 3. } else { 0. }),
         list(id + 3, "Warp", &Warp::NAMES, 16, 0.),
         signed(id + 4, "Warp Amount"),
-        linear(id + 5, "Octave", Factor, -4., 4., 0.),
-        linear(id + 6, "Semitone", Semitones, -12., 12., 0.),
+        linear(id + 5, "Octave", Count, -4., 4., 0.),
+        linear(id + 6, "Semitone", WholeSemitones, -12., 12., 0.),
         linear(id + 7, "Fine", Cents, -100., 100., 0.),
-        linear(id + 8, "Unison", Factor, 1., 16., 1.),
+        linear(id + 8, "Unison", Count, 1., 16., 1.),
         linear(id + 9, "Detune", Cents, 0., 100., 12.),
         percent(id + 10, "Blend", 100.),
         percent(id + 11, "Width", 50.),
@@ -102,7 +102,7 @@ const SUB: [Parameter; 4] = [
         16,
         0.,
     ),
-    linear(4162, "Octave", Factor, -3., 0., -1.),
+    linear(4162, "Octave", Count, -3., 0., -1.),
     percent(4163, "Level", 50.),
 ];
 const NOISE: [Parameter; 3] = [

@@ -490,7 +490,7 @@ fn row(params: &Parameters, frame: Div, ids: &[u16]) -> Div {
         cell.child(match parameter(id).kind {
             // Few steps, which one reads and not sees.
             Kind::Range {
-                unit: Unit::Factor | Unit::Semitones,
+                unit: Unit::Factor | Unit::Count | Unit::Semitones | Unit::WholeSemitones,
                 ..
             }
             | Kind::Choice(_)

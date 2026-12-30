@@ -56,6 +56,20 @@ fn text_accepts_units_spacing_and_choice_labels() {
     assert_eq!(octave.parse("3"), None);
 }
 
+/// A curve goes through what lies between two of them, and the sound takes the nearest one.
+#[test]
+fn a_count_is_written_as_the_number_that_counts() {
+    let voices = range(1, "Voices", Count, 1., 8.5, 16., 16.);
+    assert_eq!([7.43, 7.5, 9.6].map(|n| voices.text(n)), ["7", "8", "10"]);
+    let octave = range(1, "Octave", Count, -4., 0., 4., 0.);
+    assert_eq!([-0.4, -1.5].map(|n| octave.text(n)), ["0", "−2"]);
+    let semitone = range(1, "Semitone", WholeSemitones, -12., 0., 12., 0.);
+    assert_eq!(semitone.text(6.6), "7 st");
+    for knob in [voices, semitone] {
+        assert_eq!(knob.parse(&knob.text(6.6)), Some(7.));
+    }
+}
+
 #[test]
 fn a_list_keeps_its_positions_when_it_grows() {
     let today = list(1, "Table", &["Saw", "Glass"], 128, 0.);

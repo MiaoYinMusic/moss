@@ -533,6 +533,29 @@ fn a_level_is_drawn_as_it_is_heard(cx: &mut TestAppContext) {
     }
 }
 
+/// A curve goes through what lies between two numbers. The sound takes the nearest one.
+#[gpui::test]
+fn a_number_between_two_is_drawn_as_it_is_heard(cx: &mut TestAppContext) {
+    let (layer, cx) = setup(cx);
+    let live = live(&layer, cx);
+    let mut wave = |id: u16, value: f64| {
+        let knobs = [(4100, 1.), (4130, 1.), (4160, 1.), (id, value)];
+        show(&layer, &knobs, cx);
+        live.read_with(cx, |live, _| live.wave(0.))
+    };
+    for (id, between, whole) in [(4135, 0.6, 1.), (4136, 6.6, 7.), (4162, -1.6, -2.)] {
+        assert!(wave(id, between) == wave(id, whole), "{id}");
+        assert!(wave(id, whole) != wave(id, 0.), "{id}");
+    }
+    open(cx, "Osc A");
+    let mut unison = |voices: f64| {
+        show(&layer, &[(4108, voices)], cx);
+        live.read_with(cx, |live, _| live.made_of((Picture::Unison(0), true)))
+    };
+    assert_eq!(unison(6.6), unison(7.));
+    assert_ne!(unison(6.4), unison(7.));
+}
+
 #[gpui::test]
 fn formant_and_comb_have_a_curve(cx: &mut TestAppContext) {
     let (layer, cx) = setup(cx);

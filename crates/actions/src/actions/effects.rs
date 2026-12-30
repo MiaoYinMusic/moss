@@ -178,9 +178,9 @@ pub(crate) fn info(p: &Parameter) -> Value {
                 Unit::Seconds => "s",
                 Unit::Percent => "%",
                 Unit::Ratio => ":1",
-                Unit::Factor => "x",
+                Unit::Factor | Unit::Count => "x",
                 Unit::Degrees => "°",
-                Unit::Semitones => "st",
+                Unit::Semitones | Unit::WholeSemitones => "st",
                 Unit::Cents => "ct",
                 Unit::Beats => "beats",
             };
