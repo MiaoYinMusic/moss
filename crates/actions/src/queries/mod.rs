@@ -27,6 +27,7 @@ use crate::{ActionRunner, Problem};
 mod audio;
 mod effect_settings;
 mod history;
+mod people;
 mod plugins;
 pub(crate) mod project_check;
 mod waveform;
@@ -1409,6 +1410,7 @@ impl ActionRunner {
             "project" => self.overview(s, pointing, skip, told),
             "audio" => audio::files(s, &mut self.names(), skip, q.unused),
             "pointing" => self.overview(s, pointing, 0, told)["pointing"].take(),
+            "people" => people::read(s, &mut self.names(), skip),
             "midi_activity" => {
                 let inputs = s.keyboards().inputs();
                 let used = inputs.iter().filter(|input| input.online && input.enabled);

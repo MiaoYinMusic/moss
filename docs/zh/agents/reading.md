@@ -19,6 +19,7 @@
 | kind | 还要给什么 |
 | --- | --- |
 | `pointing` | 无需参数。返回当前选择、播放头位置、循环范围 `cycle` 和自动插入范围 `punch_range`。范围用两个位置表示，如 `["3","5"]`，没设时是 `null`。关掉后范围还在，开关分别看 `cycle_is_on` 和 `punch_is_on`。按住琴键时，`held_keys` 按从低到高的顺序列出响的音。[键盘移调](../features/instruments-and-routing.md#换一个调弹) 不是 0 时，`keyboard_transpose` 给出半音数。 |
+| `people` | 无需参数。每人一行：`name`、`online`，智能体的用户有 `me`。`alternative` 是对方打开的[备选](mcp.md#用户打开另一个备选时)的名称，对方离线或这个备选尚未传到这里时省略。`selected` 和 `recording` 是对方轨道的短编号，只有对方和用户在同一个备选中才有。`playing` 表示对方正在播放，`together` 表示对方选择了“一起”。`only_main` 表示对方的 Moss 版本较旧，打不开其他备选。没有内容的字段会省略。智能体不能自己打开另一个备选，只有用户可以 |
 | `midi_activity` | 无需参数。`messages` 是 Moss 启动后，这台电脑的 MIDI 键盘一共发来多少条消息，读两次就知道有没有东西进来。`inputs` 是已连接并启用的输入有几个。不给音符，也不给设备名。只数通道上的消息，例如音符、控制器和弯音，时钟、active sensing、SysEx 和音乐键入都不算 |
 | `project`、`tempo`、`signatures`、`history`、`plugins` | 无。`plugins` 的 `items` 只读已安装插件的缓存，`format` 是 AU、VST3 或 CLAP。另列 `built_in` 下的乐器 `instruments`、音频效果 `effects` 和 MIDI 效果 `midi_effects`。`starred` 和 `group` 见[个人收藏和插件分组](#个人收藏和插件分组) |
 | `keys`、`chords` | 无。调号按位置列出，如 `["1","Am"]`。没人定过调时是空的，从某处起又没有调时写 `not set`。和弦有短编号、位置、和弦符号、长度和组成音，指定的低音排在最前面 |

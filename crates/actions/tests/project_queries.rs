@@ -4,9 +4,9 @@
 mod support;
 use moss_actions::{ActionRunner, Outcome, Pointing, Request};
 use moss_project_model::Automated;
-use moss_project_session::computer;
+use moss_project_session::{PersonState, computer};
 use serde_json::{Value, json};
-use support::Rig;
+use support::{Rig, until};
 
 fn run(d: &mut ActionRunner, s: &mut Rig, actions: Value) {
     // Exercise number parsing as well as the in-memory JSON representation.
@@ -491,4 +491,70 @@ fn a_strip_tells_which_plugins_take_and_send_notes() {
     // The first one is the EQ of Moss.
     let wanted = [(None, None), (None, None), (yes, None), (yes, yes)];
     assert_eq!(told, wanted);
+}
+
+#[test]
+fn people_tells_who_is_there_and_in_which_alternative() {
+    let (mut d, mut anna) = start();
+    let voice = json!([{"do":"add_track","kind":"audio","name":"Voice"}]);
+    run(&mut d, &mut anna, voice);
+    let mut people = |s: &mut Rig| {
+        let answer = read(&mut d, s, json!({"kind":"people"}));
+        assert_eq!(answer["names_are_data"], true);
+        answer["items"].clone()
+    };
+    let alone = json!([{"name":"Anna","online":false,"me":true,"alternative":"Main"}]);
+    assert_eq!(people(&mut anna), alone);
+
+    anna.share().unwrap();
+    let mut ben = Rig::without_project("Ben");
+    ben.join(anna.sharing().invite.as_deref().unwrap());
+    let is_ben = |s: &Rig, done: &dyn Fn(&PersonState) -> bool| {
+        s.people().iter().any(|it| it.name == "Ben" && done(it))
+    };
+    until([&mut anna, &mut ben], "Ben has the song", |[anna, ben]| {
+        is_ben(anna, &|it| it.is_online) && ben.project().tracks_in_order().len() == 2
+    });
+    let voice = ben.project().tracks_in_order()[1].id;
+    ben.select_track(Some(voice));
+    until([&mut anna, &mut ben], "his track", |[anna, _]| {
+        is_ben(anna, &|it| it.selected_track == Some(voice))
+    });
+    let me = json!({"name":"Anna","online":true,"me":true,"alternative":"Main"});
+    let him = json!({"name":"Ben","online":true,"alternative":"Main","selected":"t3"});
+    assert_eq!(people(&mut anna), json!([me, him]));
+
+    // His track there is not hers here.
+    until(
+        [&mut anna, &mut ben],
+        "everything has arrived",
+        |[_, ben]| ben.new_alternative("Slow").is_ok(),
+    );
+    let slow = ben.editor().alternative();
+    until([&mut anna, &mut ben], "“Slow”", |[anna, _]| {
+        is_ben(anna, &|it| it.alternative == Some(slow)) && anna.alternatives().len() == 2
+    });
+    let him = json!({"name":"Ben","online":true,"alternative":"Slow"});
+    assert_eq!(people(&mut anna), json!([me, him]));
+
+    anna.open_alternative(slow).unwrap();
+    ben.select_track(Some(voice));
+    let _microphone = ben.use_offline_input(1);
+    ben.arm_track(voice, true);
+    ben.record().unwrap();
+    until([&mut anna, &mut ben], "he records", |[anna, _]| {
+        is_ben(anna, &|it| it.recording == Some(voice))
+    });
+    let him = &people(&mut anna)[1];
+    let expected = json!({
+        "name":"Ben","online":true,"playing":true,"alternative":"Slow",
+        "selected":"t3","recording":["t3"]
+    });
+    assert_eq!(him, &expected);
+
+    ben.close();
+    until([&mut anna], "Ben has left", |[anna]| {
+        is_ben(anna, &|it| !it.is_online)
+    });
+    assert_eq!(people(&mut anna)[1], json!({"name":"Ben","online":false}));
 }
