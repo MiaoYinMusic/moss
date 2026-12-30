@@ -1384,7 +1384,7 @@ impl Editor {
                     }
                 }
                 editor.restore(*id, &gone_steps, values, &born, by, false)?;
-                editor.restore_places(*id, &gone_steps, deleted, &mut notices);
+                editor.restore_places(*id, &gone_steps, deleted, &undone, &mut notices);
                 if let Some(before) = before {
                     editor.check_result(*id, ids, keep, by, &mut notices)?;
                     editor.check_later_music(&before, *id, by)?;

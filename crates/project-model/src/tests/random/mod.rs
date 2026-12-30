@@ -1142,6 +1142,14 @@ fn redo_is_the_opposite_of_undo_after_a_rearrangement() {
     }
 }
 
+/// Undo, redo and undo of a Go Back while sections came and went.
+#[test]
+fn undo_after_redo_is_the_first_undo_again() {
+    for seed in [709186, 713209] {
+        Session::new(seed).run();
+    }
+}
+
 #[test]
 fn everybody_ends_with_the_same_project() {
     let seeds = std::env::var("MOSS_SEEDS").ok();

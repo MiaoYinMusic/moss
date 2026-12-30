@@ -2130,3 +2130,167 @@ fn clap_births_and_restored_addresses_require_format_three() {
     e.undo(UndoScope::Everything).unwrap();
     assert_eq!(version(&e), 3);
 }
+
+/// Go Back brings a section back that is then removed and put back.
+#[test]
+fn what_was_undone_meanwhile_moves_nothing() {
+    let mut e = editor(0);
+    e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+    let last = |e: &Editor| e.history().last().unwrap().id;
+    let start = last(&e);
+    let verse = e.add_song_section("Verse", 4 * BAR).unwrap();
+    let with_verse = last(&e);
+    e.go_back_to(start).unwrap();
+    let marker = e.add_marker(9 * BAR, "Here").unwrap();
+    let place = |e: &Editor| {
+        let mut markers = e.project().markers().iter();
+        markers.find(|it| it.id == marker).map(|it| it.tick)
+    };
+    e.go_back_to(with_verse).unwrap();
+    assert_eq!(place(&e), None);
+    e.remove_song_sections(&[verse]).unwrap();
+    undo(&mut e).unwrap();
+    undo(&mut e).unwrap();
+    assert_eq!(place(&e), Some(9 * BAR));
+}
+
+/// All undone, all redone and undone again.
+#[test]
+fn twice_through_go_back() {
+    let mut e = editor(0);
+    e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+    let last = |e: &Editor| e.history().last().unwrap().id;
+    let start = last(&e);
+    e.add_song_section("Verse", 4 * BAR).unwrap();
+    e.add_song_section("Chorus", 4 * BAR).unwrap();
+    let with_both = last(&e);
+    let marker = e.add_marker(9 * BAR, "Here").unwrap();
+    let place = |e: &Editor| {
+        let mut markers = e.project().markers().iter();
+        markers.find(|it| it.id == marker).map(|it| it.tick)
+    };
+    e.go_back_to(start).unwrap();
+    e.add_song_section("Intro", 2 * BAR).unwrap();
+    e.go_back_to(with_both).unwrap();
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        for i in 0..5 {
+            undo(&mut e).unwrap();
+            if i == 2 {
+                seen.push(place(&e));
+            }
+        }
+        for _ in 0..5 {
+            redo(&mut e).unwrap();
+        }
+    }
+    assert_eq!(seen, [Some(9 * BAR); 3]);
+}
+
+/// Ben moves a marker that Anna has deleted, and does not know her section.
+#[test]
+fn undo_and_redo_in_between_move_nothing() {
+    let mut band = Band::new(2);
+    let marker = band.editors[1].add_marker(7 * BAR, "Here").unwrap();
+    band.sync_all();
+    let [anna, ben] = band.editors.as_mut_slice() else {
+        unreachable!()
+    };
+    anna.add_song_section("Verse", 4 * BAR).unwrap();
+    anna.delete_markers(&[marker]).unwrap();
+    ben.move_markers(&[marker], 2 * BAR).unwrap();
+    band.sync_all();
+    let e = &mut band.editors[0];
+    let place = |e: &Editor| {
+        let mut markers = e.project().markers().iter();
+        markers.find(|it| it.id == marker).map(|it| it.tick)
+    };
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        undo(e).unwrap();
+        seen.push(place(e));
+        undo(e).unwrap();
+        redo(e).unwrap();
+        redo(e).unwrap();
+        assert_eq!(place(e), None);
+    }
+    assert_eq!(seen, [Some(9 * BAR); 3]);
+    band.sync_all();
+}
+
+/// Two steps in one undo: the older one had been there when the marker was deleted, so this
+/// undo has moved the border since then.
+#[test]
+fn an_undo_of_an_older_step_still_counts() {
+    let mut e = editor(0);
+    let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+    let verse = e.add_song_section("Verse", 4 * BAR).unwrap();
+    let chorus = e.add_song_section("Chorus", 4 * BAR).unwrap();
+    let marker = e.add_marker(5 * BAR, "Here").unwrap();
+    let (older, _) = as_agent(&mut e, |e| e.resize_song_section(verse, 6 * BAR).unwrap());
+    e.delete_markers(&[marker]).unwrap();
+    let (newer, _) = as_agent(&mut e, |e| e.rename_track(track, "Piano").unwrap());
+    e.undo_agent_changes(&[older[0], newer[0]], agent(2), 1)
+        .unwrap();
+    e.set_agent(Some(agent(5)));
+    e.move_song_sections(&[chorus], Some(verse)).unwrap();
+    e.set_agent(None);
+    undo(&mut e).unwrap();
+    assert_eq!(e.project().markers()[0].tick, BAR);
+}
+
+/// Ben has moved the marker into a section that Carla then takes away again. He did not know
+/// that Anna had deleted it.
+#[test]
+fn the_end_of_a_section_somebody_moved_it_into_still_counts() {
+    let mut band = Band::new(3);
+    let marker = band.editors[0].add_marker(BAR, "Here").unwrap();
+    let verse = band.editors[0].add_song_section("Verse", 4 * BAR).unwrap();
+    band.sync_all();
+    band.editors[0].delete_markers(&[marker]).unwrap();
+    band.editors[2].add_song_section("Bridge", 4 * BAR).unwrap();
+    band.sync(2);
+    band.sync(1);
+    let by = 4 * BAR + BAR / 2;
+    band.editors[1].move_markers(&[marker], by).unwrap();
+    band.sync_all();
+    band.editors[1]
+        .copy_song_sections(&[verse], Some(verse))
+        .unwrap();
+    band.sync_all();
+    band.editors[2].undo(UndoScope::Edits).unwrap();
+    band.sync_all();
+    let (_, notices) = band.editors[0].undo_with_reasons(UndoScope::Edits).unwrap();
+    assert!(notices.is_empty(), "{notices:?}");
+    assert_eq!(
+        band.editors[0].project().markers()[0].tick,
+        9 * BAR + BAR / 2
+    );
+}
+
+/// Ben moves a border and takes that back, but in between Carla has moved the sections as they
+/// were then.
+#[test]
+fn what_was_moved_between_a_step_and_its_undo_still_counts() {
+    let mut band = Band::new(3);
+    let e = &mut band.editors[0];
+    let verse = e.add_song_section("Verse", 4 * BAR).unwrap();
+    let chorus = e.add_song_section("Chorus", 4 * BAR).unwrap();
+    let marker = e.add_marker(4 * BAR + BAR / 2, "Here").unwrap();
+    band.sync_all();
+    band.editors[0].delete_markers(&[marker]).unwrap();
+    band.sync_all();
+    band.editors[1].resize_song_section(verse, 5 * BAR).unwrap();
+    band.sync_all();
+    band.editors[2]
+        .move_song_sections(&[chorus], Some(verse))
+        .unwrap();
+    band.sync_all();
+    band.editors[1].undo(UndoScope::Edits).unwrap();
+    band.sync_all();
+    undo(&mut band.editors[0]).unwrap();
+    assert_eq!(
+        band.editors[0].project().markers()[0].tick,
+        7 * BAR + BAR / 2
+    );
+}

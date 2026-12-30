@@ -264,6 +264,7 @@ impl Editor {
         id: ChangeId,
         gone: &[ChangeId],
         back: Vec<(ObjectId, Field)>,
+        undone: &Undone,
         notices: &mut LeftOut,
     ) {
         let Some(at) = self.history.place(id) else {
@@ -273,16 +274,89 @@ impl Editor {
         let moves = |w: &Write| {
             matches!(w.field, Field::ORDER | Field::DELETED) && self.is_section(w.object)
         };
-        let gone = gone.iter().copied().collect();
-        let mut later = steps[at + 1..].iter().map(|step| &step.change);
-        if back.is_empty()
-            || !later.any(|c| c.writes.iter().any(moves) && !self.history.is_gone(c, &gone))
-        {
+        let later = || steps[at + 1..].iter().map(|step| &step.change);
+        if back.is_empty() || !later().any(|c| c.writes.iter().any(moves)) {
             return;
         }
         let back = back.into_iter().map(|(object, field)| (object, field, at));
-        let things = self.things_at(back.collect());
-        self.follow_sections(things, &gone, notices);
+        let mut things = self.things_at(back.collect());
+        things.sort_unstable_by_key(|(from, thing, _)| (*from, thing.object, thing.field));
+        let groups = things.chunk_by(|a, b| a.0 == b.0).map(|things| {
+            let mut gone = gone.iter().copied().collect();
+            self.leave_out_cancelled(at.max(things[0].0), undone, &mut gone);
+            (things.to_vec(), gone)
+        });
+        let mut groups: Vec<_> = groups.collect();
+        groups.retain(|(_, gone)| {
+            later().any(|c| c.writes.iter().any(moves) && !self.history.is_gone(c, gone))
+        });
+        for (things, gone) in groups {
+            self.follow_sections(things, &gone, notices);
+        }
+    }
+
+    /// Adds the steps after this one that have moved nothing together with their undo, and
+    /// each undo with its redo. That is only so if nothing else has moved sections in between,
+    /// because it was built on them, and if the undo has not taken back an older step, too.
+    fn leave_out_cancelled(&self, after: usize, undone: &Undone, gone: &mut HashSet<ChangeId>) {
+        let history = &self.history;
+        let later = history.steps.iter().enumerate().skip(after + 1);
+        let later = later.map(|(place, step)| (place, &step.change));
+        let has_sections = |c: &Change| c.writes.iter().any(|w| self.is_section(w.object));
+        let later: Vec<_> = later.filter(|(_, change)| has_sections(change)).collect();
+        let redone = later.iter().filter_map(|(_, change)| match change.kind {
+            ChangeKind::Redo(undo) if !history.taken_back.contains_key(&change.id) => {
+                Some((change.id, undo))
+            }
+            _ => None,
+        });
+        let redone: HashMap<_, _> = redone.collect();
+        let undos: HashSet<_> = redone.values().copied().collect();
+        for (place, change) in &later {
+            let ids = match redone.get(&change.id) {
+                Some(undo) => std::slice::from_ref(undo),
+                None if undos.contains(&change.id) => continue,
+                None => history.undone_by(change.id),
+            };
+            let is_whole = |id| undos.contains(id) || undone.is_whole(*id);
+            if ids.is_empty() || !ids.iter().all(is_whole) {
+                continue;
+            }
+            // An undo can come here before its step.
+            let places = || (ids.iter().map(|id| history.place(*id))).chain([Some(*place)]);
+            let (Some(Some(first)), Some(Some(last))) = (places().min(), places().max()) else {
+                continue;
+            };
+            let mut between = later.iter().filter(|(at, _)| (first..=last).contains(at));
+            if first > after
+                && between.all(|(_, other)| {
+                    other.id == change.id || ids.contains(&other.id) || history.is_gone(other, gone)
+                })
+            {
+                gone.extend(ids);
+                gone.insert(change.id);
+            }
+        }
+    }
+
+    /// What an undo writes is the value of an older step. If that one is `gone` as well, it
+    /// is what had been there before.
+    fn value_without(&self, write: &Write, gone: &HashSet<ChangeId>) -> Value {
+        let history = &self.history;
+        let is_same = |w: &&Write| (w.object, w.field) == (write.object, write.field);
+        let mut from = write;
+        while let Some(origin) = from.origin.and_then(|id| history.step(id))
+            && history.is_gone(&origin.change, gone)
+        {
+            let older = history.steps.iter().map(|step| &step.change);
+            let older = older.filter(|c| c.id < origin.change.id && !history.is_gone(c, gone));
+            let older = older.filter_map(|c| Some((c.id, c.writes.iter().find(is_same)?)));
+            let Some((_, older)) = older.max_by_key(|(id, _)| *id) else {
+                return Value::Unset;
+            };
+            from = older;
+        }
+        from.value.clone()
     }
 
     /// Moves what had come back before along when a step with sections is undone or redone,
@@ -489,7 +563,9 @@ impl Editor {
                 .peekable();
             if writes.peek().is_some() && !self.history.is_gone(change, gone) {
                 for w in writes {
-                    document.write(w.object, w.field, w.entry(change.id));
+                    let mut entry = w.entry(change.id);
+                    entry.value = self.value_without(w, gone);
+                    document.write(w.object, w.field, entry);
                     ids.insert(w.object);
                 }
                 let mut project = Project::default();
