@@ -1999,46 +1999,48 @@ fn selecting_another_sample_cancels_the_hidden_cut(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn horizontal_band_drag_holds_resonance_from_press(cx: &mut TestAppContext) {
+fn a_horizontal_band_drag_leaves_a_collaborators_q_alone(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx, Effect::Eq);
     let mut events = cx.events(&view);
-    let start = center(cx, "point-100");
+    let notch = f64::from(moss_effects::EqType::Notch as u8);
+    let cut = f64::from(moss_effects::EqType::HighCut as u8);
+    let usual = moss_effects::EqType::HighCut.usual_q();
+    view.update(cx, |v, cx| {
+        v.set_values(7, &[(301, 1000.), (305, notch), (303, 10.)].into(), cx);
+    });
+    let start = center(cx, "point-300");
+    let middle = start + point(px(15.), px(0.));
     let end = start + point(px(30.), px(0.));
     let none = Modifiers::none();
     cx.simulate_mouse_down(start, MouseButton::Left, none);
+    cx.simulate_mouse_move(middle, MouseButton::Left, none);
+    let frequency = |event, finished| {
+        let PanelEvent::Turn {
+            knobs,
+            finished: done,
+            ..
+        } = event
+        else {
+            panic!("expected a turn");
+        };
+        assert_eq!(done, finished);
+        assert!(matches!(knobs.as_slice(), [(301, _)]), "{knobs:?}");
+        knobs[0].1
+    };
+    let first = frequency(events.try_recv().unwrap(), false);
     view.update(cx, |v, cx| {
-        let panel = &v.get(7).unwrap().panel;
-        let before = panel.read(cx).value(103, cx);
-        v.set_values(7, &[(100, 1.), (103, 1.5)].into(), cx);
-        let panel = v.get(7).unwrap().panel.read(cx);
-        assert_eq!((panel.value(100, cx), panel.value(103, cx)), (0., before));
+        v.set_values(7, &[(305, cut), (303, usual)].into(), cx);
     });
     cx.simulate_mouse_move(end, MouseButton::Left, none);
-    let PanelEvent::Turn {
-        knobs,
-        finished: false,
-        ..
-    } = events.try_recv().unwrap()
-    else {
-        panic!()
-    };
-    assert_eq!(
-        knobs.iter().map(|p| p.0).collect::<Vec<_>>(),
-        [100, 101, 103]
-    );
-    view.update(cx, |v, cx| {
-        v.set_values(7, &BTreeMap::from([(103, 1.5)]), cx);
-        assert_eq!(v.get(7).unwrap().panel.read(cx).value(103, cx), knobs[2].1);
-    });
+    let second = frequency(events.try_recv().unwrap(), false);
+    assert!(second > first && first > 1000.);
     cx.simulate_mouse_up(end, MouseButton::Left, none);
-    assert_eq!(
-        events.try_recv().unwrap(),
-        PanelEvent::Turn {
-            slot: 7,
-            knobs,
-            finished: true
-        }
-    );
+    assert_eq!(frequency(events.try_recv().unwrap(), true), second);
+    cx.read(|cx| {
+        let panel = view.read(cx).get(7).unwrap().panel.read(cx);
+        assert_eq!(panel.value(305, cx), cut);
+        assert_eq!(panel.value(303, cx), usual);
+    });
     assert!(events.try_recv().is_err());
 }
 
@@ -2127,7 +2129,7 @@ fn sampler_knobs_precede_their_envelopes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn vertical_band_drag_holds_enable_and_frequency_but_leaves_q_free(cx: &mut TestAppContext) {
+fn a_vertical_band_drag_keeps_turning_gain_when_it_comes_back(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx, Effect::Eq);
     let mut events = cx.events(&view);
     view.update(cx, |v, cx| {
@@ -2141,6 +2143,7 @@ fn vertical_band_drag_holds_enable_and_frequency_but_leaves_q_free(cx: &mut Test
         v.set_values(7, &[(400, 0.), (401, 300.), (403, 1.5)].into(), cx);
         let panel = v.get(7).unwrap().panel.read(cx);
         assert_eq!(panel.value(400, cx), 1.);
+        assert_eq!(panel.value(401, cx), 300.);
         assert_eq!(panel.value(403, cx), 1.5);
     });
     cx.simulate_mouse_move(end, MouseButton::Left, none);
@@ -2152,8 +2155,18 @@ fn vertical_band_drag_holds_enable_and_frequency_but_leaves_q_free(cx: &mut Test
     else {
         panic!()
     };
-    assert!(matches!(knobs.as_slice(), [(401, 700.), (402, gain)] if *gain > 0.));
-    cx.simulate_mouse_up(end, MouseButton::Left, none);
+    assert!(matches!(knobs.as_slice(), [(402, gain)] if *gain > 0.));
+    cx.simulate_mouse_move(start, MouseButton::Left, none);
+    let PanelEvent::Turn {
+        knobs,
+        finished: false,
+        ..
+    } = events.try_recv().unwrap()
+    else {
+        panic!()
+    };
+    assert!(matches!(knobs.as_slice(), [(402, gain)] if gain.abs() < 1e-6));
+    cx.simulate_mouse_up(start, MouseButton::Left, none);
     assert_eq!(
         events.try_recv().unwrap(),
         PanelEvent::Turn {

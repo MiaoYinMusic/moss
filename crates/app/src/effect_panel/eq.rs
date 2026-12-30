@@ -372,8 +372,7 @@ impl Handle for Point {
         &self.ids
     }
     fn held(&self) -> Vec<u16> {
-        let band = self.band;
-        vec![band.on, band.frequency, self.level]
+        vec![self.band.on]
     }
     fn wheel(&self) -> u16 {
         self.band.q
@@ -383,8 +382,9 @@ impl Handle for Point {
     }
     fn drag(&self) -> Box<Movement> {
         let (band, level) = (self.band, self.level);
-        Box::new(move |params, delta, _, held| {
-            let enabling = held.iter().any(|k| k.0 == band.on) || params.value(band.on) == 0.;
+        Box::new(move |params, delta, _, previous| {
+            let moved = |id| previous.iter().any(|k| k.0 == id);
+            let enabling = moved(band.on) || params.value(band.on) == 0.;
             let mut turns = Vec::with_capacity(3);
             if enabling {
                 turns.push((band.on, 1.));
@@ -395,7 +395,9 @@ impl Handle for Point {
             } else {
                 hz(x_at(f) + f64::from(delta.x / px(1.))).clamp(20., 20000.)
             };
-            turns.push((band.frequency, freq));
+            if moved(band.frequency) || freq != f {
+                turns.push((band.frequency, freq));
+            }
             if let Some(p) = Effect::Eq.parameter(level) {
                 let v = params.value(level);
                 let unit = p.to_unit(v) - f64::from(delta.y / px(HEIGHT));
@@ -404,7 +406,9 @@ impl Handle for Point {
                 } else {
                     p.from_unit(unit)
                 };
-                turns.push((level, next));
+                if moved(level) || next != v {
+                    turns.push((level, next));
+                }
             }
             turns
         })
