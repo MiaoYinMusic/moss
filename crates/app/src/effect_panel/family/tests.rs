@@ -561,7 +561,7 @@ fn a_time_said_as_a_note_follows_the_tempo(cx: &mut TestAppContext) {
     const SYNCED: Family = Family {
         notes: |shown| {
             let eighth = 30_000. / shown.song.bpm;
-            let says = Some(format!("1/8  {eighth} ms").into());
+            let says = Some(format!("1/8  {eighth} ms"));
             [(
                 3,
                 Note {
