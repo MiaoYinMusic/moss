@@ -99,6 +99,39 @@ fn an_unknown_table_is_told_and_not_frozen() {
     });
 }
 
+/// The first place without an item in each menu, on the knob and in a curve.
+#[test]
+fn a_new_item_of_each_menu_is_told() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = lead(&mut rig);
+    let menus = Instrument::WaveSynth.parameters().iter();
+    for menu in menus.filter(|it| it.items().is_some()) {
+        let last = menu.items().unwrap().len() as f64 - 1.0;
+        for is_curve in [false, true] {
+            let mut status = |item: f64| {
+                rig.edit(|e| {
+                    if !is_curve {
+                        return e.turn_knobs(slot, &[(menu.id, Some(item))]);
+                    }
+                    e.set_knob_end(|_, _| 1.0);
+                    let points = [(0, menu.to_unit(item)), (BAR, 0.0)];
+                    e.add_points(Automated::Knob(slot, menu.id), &points)
+                        .map(drop)
+                })
+                .unwrap();
+                rig.tick();
+                let status = rig.slot_state(slot).status;
+                rig.undo(UndoScope::Everything).unwrap();
+                rig.tick();
+                status
+            };
+            let what = format!("{} {}, on a curve: {is_curve}", menu.group, menu.name);
+            assert_eq!(status(last + 1.0), told(), "{what}");
+            assert_ne!(status(last), told(), "{what}");
+        }
+    }
+}
+
 #[test]
 fn an_unknown_id_is_told() {
     assert_told("a knob", |e, slot| e.turn_knobs(slot, &[(4999, Some(1.0))]));

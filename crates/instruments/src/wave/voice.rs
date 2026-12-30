@@ -464,7 +464,7 @@ fn sub_aim(values: &Values, sound: &Sound, pitch: f64) -> Aim {
     let own = 12. * values.of(4162).round();
     let hz = hertz(pitch + shift(values, sound) + own);
     // Sine, triangle, saw and square are the corners of the table.
-    let position = values.of(4161) as f32 * ((tables::FRAMES - 1) / 3) as f32;
+    let position = values.known(4161) as f32 * ((tables::FRAMES - 1) / 3) as f32;
     let increment = [increment(hz, sound.rate); UNISON];
     Aim {
         table: sound.shapes,

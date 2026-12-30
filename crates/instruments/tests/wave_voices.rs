@@ -7,6 +7,7 @@ use moss_audio_engine::{
     NoteKind::{Control, On, PitchBend},
     allocation_violations,
 };
+use moss_instruments::Instrument::WaveSynth;
 use player::*;
 
 /// In semitones, as the keys.
@@ -79,7 +80,7 @@ fn events() -> Vec<NoteEvent> {
         off(3300, 73),
         turn(3400, 4103, 2. / 15.),
         turn(3400, 4100, 1.),
-        turn(3500, 4002, 0.5),
+        turn(3500, 4002, 1. / 15.),
         on(3700, 50),
         on(3950, 62),
         off(4200, 62),
@@ -511,6 +512,39 @@ fn a_switch_does_not_click() {
             // From the top of the wave to nothing in a step of 32 frames.
             let limit = plain + 0.25 * 0.75 / 32.;
             assert!(largest_step(&sound) < limit, "{id} {frame}");
+        }
+    }
+}
+
+/// The slot of such a synth falls silent, but a curve can be here a moment earlier.
+#[test]
+fn an_item_that_is_not_there_sounds_like_one_that_is() {
+    let menus = [
+        (4002, 16., &[][..]),
+        (4161, 16., &[(4100, 0.), (4160, 1.)]),
+        (4171, 16., &[(4170, 1.)]),
+        (4400, 32., &[(4402, 1.), (4403, 7.)]),
+        (4403, 32., &[(4402, 1.)]),
+        (4404, 16., &[(4402, 1.), (4403, 7.)]),
+        (6002, 16., &[(6000, 1.), (6003, 24.)]),
+        (6303, 32., &[(6300, 1.), (6309, 100.)]),
+        (6402, 16., &[(6400, 1.), (6408, 100.)]),
+    ];
+    for (id, room, with) in menus {
+        let knobs = [with, &[route("LFO 1", 4115, 50.)]].concat();
+        // Before the first note, and while it sounds.
+        for frame in [0, 5000] {
+            let sound = |item: f64| {
+                let comes = turn(frame, id.into(), (item / (room - 1.)) as f32);
+                let mut events = [on(0, 48), comes, on(9000, 60)];
+                events.sort_by_key(|event| (event.offset, event.key));
+                Player::new(&knobs).play(24000, &events)
+            };
+            let items = WaveSynth.parameter(id).unwrap().items().unwrap().len();
+            let known: Vec<_> = (0..items).map(|item| sound(item as f64)).collect();
+            for item in [items as f64, room - 1.] {
+                assert!(known.contains(&sound(item)), "{id}: {item} in {frame}");
+            }
         }
     }
 }

@@ -43,6 +43,13 @@ fn turn(frame: usize, id: u16, value: f32) -> NoteEvent {
     event(frame, 0, Parameter { id, value })
 }
 
+/// So far along the travel of a knob. That of a menu ends at the last item that there is.
+fn along(id: u16, way: f64) -> f64 {
+    let p = Instrument::WaveSynth.parameter(id).unwrap();
+    let end = p.items().map(|items| p.to_unit((items.len() - 1) as f64));
+    way * end.unwrap_or(1.)
+}
+
 /// A processor in a song at 120 BPM, on the audio thread.
 struct Player {
     processor: Box<dyn AudioProcessor>,
@@ -139,7 +146,7 @@ fn turned(effects: &[u16]) -> Vec<(u16, f64)> {
     let mut all: Vec<_> = knobs
         .map(|p| match p.name {
             "On" => (p.id, f64::from(u8::from(effects.contains(&p.id)))),
-            _ => (p.id, p.from_unit(0.35)),
+            _ => (p.id, p.from_unit(along(p.id, 0.35))),
         })
         .collect();
     // Louder than the default, to be heard.
@@ -514,7 +521,8 @@ fn nothing_is_louder_on_its_way() {
     for amount in [12., 24.] {
         for (sound, room) in [(&[][..], &echo[..]), (&saws, &echo), (&saws, &reverb)] {
             let knobs = [sound, room, &[(DRIVE, 1.), (6003, amount)]].concat();
-            for (id, value) in [(DRIVE + 1, 1.), (6002, 0.5), (6002, 1.)] {
+            for (id, way) in [(DRIVE + 1, 1.), (6002, 0.5), (6002, 1.)] {
+                let value = along(id, way) as f32;
                 check(&format!("a drive of {amount} dB"), &knobs, id, value);
             }
         }
@@ -525,7 +533,7 @@ fn nothing_is_louder_on_its_way() {
 fn a_new_type_does_not_click() {
     // Soft bends the tone, and Hard leaves it as it is.
     let knobs = [&TONE[..], &[(DRIVE, 1.), (6003, 0.)]].concat();
-    let hard = |frame| vec![turn(frame, 6002, 0.5)];
+    let hard = |frame| vec![turn(frame, 6002, along(6002, 0.5) as f32)];
     check_for_clicks("a new type", &knobs, hard);
     let there = play(&knobs, 12000, &[vec![on(0, 40)], hard(0)].concat());
     let knobs = [&knobs[..], &[(6002, 1.)]].concat();
@@ -751,7 +759,10 @@ fn storm() -> Vec<NoteEvent> {
             match (i + n) % 4 {
                 0 => events.push(turn(frame, effect, value.round())),
                 1 => events.push(turn(frame, effect + 1, value)),
-                knob => events.push(turn(frame, effect + knob as u16, value)),
+                knob => {
+                    let id = effect + knob as u16;
+                    events.push(turn(frame, id, along(id, value.into()) as f32));
+                }
             }
         }
     }

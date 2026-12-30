@@ -163,12 +163,17 @@ fn a_file_with_something_that_no_knob_can_have_is_refused() {
         "4101 40",  // table 41
         "19542 20", // via source 20
     ];
-    for line in newer {
+    // The first place without an item in the other menus.
+    let later_items = [
+        "4002 3", "4161 4", "4171 3", "4201 11", "4400 7", "4403 24", "4404 3", "6002 3",
+        "6303 21", "6402 3",
+    ];
+    for line in newer.into_iter().chain(later_items) {
         assert_eq!(with(line), Err(Unreadable::Newer), "{line}");
     }
     let damaged = [
         "4001", "4001 ", "4001 1 2", "4001 one", "4001 nan", "4001 inf", "4001 17", "4001 0",
-        "4101 1.5", "4101 128", "4200 2", "70000 1", "4001x 1",
+        "4101 1.5", "4101 128", "4002 16", "4400 32", "4200 2", "70000 1", "4001x 1",
     ];
     for line in damaged {
         assert_eq!(with(line), Err(Unreadable::Damaged), "{line}");

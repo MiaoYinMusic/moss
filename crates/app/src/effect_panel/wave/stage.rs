@@ -217,11 +217,12 @@ impl Live {
         dry
     }
 
-    /// Sine, triangle, saw and square are the corners of the first table.
+    /// Sine, triangle, saw and square are the corners of the first table, which ends there also for
+    /// a shape of a newer Moss.
     pub(super) fn sub(&self) -> Vec<f32> {
         let wave = Wave {
             table: 0,
-            position: self.set(4161) * 100. / 3.,
+            position: self.set(4161).min(3.) * 100. / 3.,
             pitch: 0.,
         };
         cycle(wave, 0, 0., wave, POINTS)

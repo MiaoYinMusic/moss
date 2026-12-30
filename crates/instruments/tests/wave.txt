@@ -1,6 +1,6 @@
 4000|Level||range -60 -27 6 Decibels|-12
 4001|Voices||range 1 8.5 16 Factor|16
-4002|Play Mode||choice ["Poly", "Mono", "Legato"]|0
+4002|Play Mode||list 16 ["Poly", "Mono", "Legato"]|0
 4003|Glide||range 0 200 6600 Milliseconds|0
 4004|Bend Range||range 0 12 24 Semitones|2
 4005|Velocity||range 0 50 100 Percent|65
@@ -42,11 +42,11 @@
 4144|Pan|Osc B|range -100 0 100 Percent|0
 4145|Level|Osc B|range 0 50 100 Percent|70
 4160|On|Sub|switch|0
-4161|Shape|Sub|choice ["Sine", "Triangle", "Saw", "Square"]|0
+4161|Shape|Sub|list 16 ["Sine", "Triangle", "Saw", "Square"]|0
 4162|Octave|Sub|range -3 -1.5 0 Factor|-1
 4163|Level|Sub|range 0 50 100 Percent|50
 4170|On|Noise|switch|0
-4171|Color|Noise|choice ["White", "Pink", "Brown"]|0
+4171|Color|Noise|list 16 ["White", "Pink", "Brown"]|0
 4172|Level|Noise|range 0 50 100 Percent|25
 4200|On|Filter|switch|0
 4201|Type|Filter|list 32 ["Low Pass 12", "Low Pass 24", "High Pass 12", "High Pass 24", "Band Pass 12", "Band Pass 24", "Notch 12", "Notch 24", "Comb +", "Comb −", "Formant"]|0
@@ -74,11 +74,11 @@
 4342|Decay|Env 3|range 0 300 19500 Milliseconds|500
 4343|Sustain|Env 3|range 0 50 100 Percent|0
 4344|Release|Env 3|range 0 300 19500 Milliseconds|30
-4400|Shape|LFO 1|choice ["Sine", "Triangle", "Saw Up", "Saw Down", "Square", "Random", "Drawn"]|0
+4400|Shape|LFO 1|list 32 ["Sine", "Triangle", "Saw Up", "Saw Down", "Square", "Random", "Drawn"]|0
 4401|Rate|LFO 1|range 0 2 34 Hertz|2
 4402|Sync|LFO 1|switch|0
-4403|Note|LFO 1|choice ["1/64 T", "1/64", "1/64 D", "1/32 T", "1/32", "1/32 D", "1/16 T", "1/16", "1/16 D", "1/8 T", "1/8", "1/8 D", "1/4 T", "1/4", "1/4 D", "1/2 T", "1/2", "1/2 D", "1/1 T", "1/1", "1/1 D", "2 Bars", "4 Bars", "8 Bars"]|13
-4404|Mode|LFO 1|choice ["Free", "Retrigger", "Once"]|1
+4403|Note|LFO 1|list 32 ["1/64 T", "1/64", "1/64 D", "1/32 T", "1/32", "1/32 D", "1/16 T", "1/16", "1/16 D", "1/8 T", "1/8", "1/8 D", "1/4 T", "1/4", "1/4 D", "1/2 T", "1/2", "1/2 D", "1/1 T", "1/1", "1/1 D", "2 Bars", "4 Bars", "8 Bars"]|13
+4404|Mode|LFO 1|list 16 ["Free", "Retrigger", "Once"]|1
 4405|Phase|LFO 1|range 0 180 360 Degrees|0
 4410|Point 1 On|LFO 1|switch|0
 4411|Point 1 Time|LFO 1|range 0 50 100 Percent|0
@@ -144,11 +144,11 @@
 4471|Point 16 Time|LFO 1|range 0 50 100 Percent|0
 4472|Point 16 Level|LFO 1|range 0 50 100 Percent|0
 4473|Point 16 Curve|LFO 1|range -100 0 100 Percent|0
-4500|Shape|LFO 2|choice ["Sine", "Triangle", "Saw Up", "Saw Down", "Square", "Random", "Drawn"]|0
+4500|Shape|LFO 2|list 32 ["Sine", "Triangle", "Saw Up", "Saw Down", "Square", "Random", "Drawn"]|0
 4501|Rate|LFO 2|range 0 2 34 Hertz|2
 4502|Sync|LFO 2|switch|0
-4503|Note|LFO 2|choice ["1/64 T", "1/64", "1/64 D", "1/32 T", "1/32", "1/32 D", "1/16 T", "1/16", "1/16 D", "1/8 T", "1/8", "1/8 D", "1/4 T", "1/4", "1/4 D", "1/2 T", "1/2", "1/2 D", "1/1 T", "1/1", "1/1 D", "2 Bars", "4 Bars", "8 Bars"]|13
-4504|Mode|LFO 2|choice ["Free", "Retrigger", "Once"]|1
+4503|Note|LFO 2|list 32 ["1/64 T", "1/64", "1/64 D", "1/32 T", "1/32", "1/32 D", "1/16 T", "1/16", "1/16 D", "1/8 T", "1/8", "1/8 D", "1/4 T", "1/4", "1/4 D", "1/2 T", "1/2", "1/2 D", "1/1 T", "1/1", "1/1 D", "2 Bars", "4 Bars", "8 Bars"]|13
+4504|Mode|LFO 2|list 16 ["Free", "Retrigger", "Once"]|1
 4505|Phase|LFO 2|range 0 180 360 Degrees|0
 4510|Point 1 On|LFO 2|switch|0
 4511|Point 1 Time|LFO 2|range 0 50 100 Percent|0
@@ -214,11 +214,11 @@
 4571|Point 16 Time|LFO 2|range 0 50 100 Percent|0
 4572|Point 16 Level|LFO 2|range 0 50 100 Percent|0
 4573|Point 16 Curve|LFO 2|range -100 0 100 Percent|0
-4600|Shape|LFO 3|choice ["Sine", "Triangle", "Saw Up", "Saw Down", "Square", "Random", "Drawn"]|0
+4600|Shape|LFO 3|list 32 ["Sine", "Triangle", "Saw Up", "Saw Down", "Square", "Random", "Drawn"]|0
 4601|Rate|LFO 3|range 0 2 34 Hertz|2
 4602|Sync|LFO 3|switch|0
-4603|Note|LFO 3|choice ["1/64 T", "1/64", "1/64 D", "1/32 T", "1/32", "1/32 D", "1/16 T", "1/16", "1/16 D", "1/8 T", "1/8", "1/8 D", "1/4 T", "1/4", "1/4 D", "1/2 T", "1/2", "1/2 D", "1/1 T", "1/1", "1/1 D", "2 Bars", "4 Bars", "8 Bars"]|13
-4604|Mode|LFO 3|choice ["Free", "Retrigger", "Once"]|1
+4603|Note|LFO 3|list 32 ["1/64 T", "1/64", "1/64 D", "1/32 T", "1/32", "1/32 D", "1/16 T", "1/16", "1/16 D", "1/8 T", "1/8", "1/8 D", "1/4 T", "1/4", "1/4 D", "1/2 T", "1/2", "1/2 D", "1/1 T", "1/1", "1/1 D", "2 Bars", "4 Bars", "8 Bars"]|13
+4604|Mode|LFO 3|list 16 ["Free", "Retrigger", "Once"]|1
 4605|Phase|LFO 3|range 0 180 360 Degrees|0
 4610|Point 1 On|LFO 3|switch|0
 4611|Point 1 Time|LFO 3|range 0 50 100 Percent|0
@@ -284,11 +284,11 @@
 4671|Point 16 Time|LFO 3|range 0 50 100 Percent|0
 4672|Point 16 Level|LFO 3|range 0 50 100 Percent|0
 4673|Point 16 Curve|LFO 3|range -100 0 100 Percent|0
-4700|Shape|LFO 4|choice ["Sine", "Triangle", "Saw Up", "Saw Down", "Square", "Random", "Drawn"]|0
+4700|Shape|LFO 4|list 32 ["Sine", "Triangle", "Saw Up", "Saw Down", "Square", "Random", "Drawn"]|0
 4701|Rate|LFO 4|range 0 2 34 Hertz|2
 4702|Sync|LFO 4|switch|0
-4703|Note|LFO 4|choice ["1/64 T", "1/64", "1/64 D", "1/32 T", "1/32", "1/32 D", "1/16 T", "1/16", "1/16 D", "1/8 T", "1/8", "1/8 D", "1/4 T", "1/4", "1/4 D", "1/2 T", "1/2", "1/2 D", "1/1 T", "1/1", "1/1 D", "2 Bars", "4 Bars", "8 Bars"]|13
-4704|Mode|LFO 4|choice ["Free", "Retrigger", "Once"]|1
+4703|Note|LFO 4|list 32 ["1/64 T", "1/64", "1/64 D", "1/32 T", "1/32", "1/32 D", "1/16 T", "1/16", "1/16 D", "1/8 T", "1/8", "1/8 D", "1/4 T", "1/4", "1/4 D", "1/2 T", "1/2", "1/2 D", "1/1 T", "1/1", "1/1 D", "2 Bars", "4 Bars", "8 Bars"]|13
+4704|Mode|LFO 4|list 16 ["Free", "Retrigger", "Once"]|1
 4705|Phase|LFO 4|range 0 180 360 Degrees|0
 4710|Point 1 On|LFO 4|switch|0
 4711|Point 1 Time|LFO 4|range 0 50 100 Percent|0
@@ -356,7 +356,7 @@
 4773|Point 16 Curve|LFO 4|range -100 0 100 Percent|0
 6000|On|Drive|switch|0
 6001|Place|Drive|range 0 50 100 Factor|10
-6002|Type|Drive|choice ["Soft", "Hard", "Fold"]|0
+6002|Type|Drive|list 16 ["Soft", "Hard", "Fold"]|0
 6003|Amount|Drive|range 0 12 24 Decibels|12
 6004|Tone|Drive|range 0 50 100 Percent|50
 6005|Mix|Drive|range 0 50 100 Percent|100
@@ -377,7 +377,7 @@
 6300|On|Delay|switch|0
 6301|Place|Delay|range 0 50 100 Factor|60
 6302|Sync|Delay|switch|1
-6303|Note|Delay|choice ["1/64 T", "1/64", "1/64 D", "1/32 T", "1/32", "1/32 D", "1/16 T", "1/16", "1/16 D", "1/8 T", "1/8", "1/8 D", "1/4 T", "1/4", "1/4 D", "1/2 T", "1/2", "1/2 D", "1/1 T", "1/1", "1/1 D"]|10
+6303|Note|Delay|list 32 ["1/64 T", "1/64", "1/64 D", "1/32 T", "1/32", "1/32 D", "1/16 T", "1/16", "1/16 D", "1/8 T", "1/8", "1/8 D", "1/4 T", "1/4", "1/4 D", "1/2 T", "1/2", "1/2 D", "1/1 T", "1/1", "1/1 D"]|10
 6304|Time|Delay|range 1 250 2000 Milliseconds|250
 6305|Feedback|Delay|range 0 55 110 Percent|35
 6306|Ping-Pong|Delay|switch|0
@@ -386,7 +386,7 @@
 6309|Mix|Delay|range 0 50 100 Percent|25
 6400|On|Reverb|switch|0
 6401|Place|Reverb|range 0 50 100 Factor|70
-6402|Type|Reverb|choice ["Room", "Hall", "Plate"]|1
+6402|Type|Reverb|list 16 ["Room", "Hall", "Plate"]|1
 6403|Size|Reverb|range 25 100 175 Percent|100
 6404|Decay|Reverb|range 0.2 2 20 Seconds|2.4
 6405|Pre-Delay|Reverb|range 0 35 250 Milliseconds|24

@@ -67,7 +67,7 @@ impl Lfo {
         Self {
             shape: knob(0) as usize,
             mode: knob(4),
-            note: (knob(2) != 0.).then_some(knob(3) as u32),
+            note: (knob(2) != 0.).then_some(knobs.known(4403 + 100 * n as u16) as u32),
             points: Points::new(n, |id| knobs.of(id)),
         }
     }

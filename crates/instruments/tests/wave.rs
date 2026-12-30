@@ -85,6 +85,33 @@ fn songs_find_everything_where_they_left_it() {
     assert_eq!(table.len(), expected.len());
 }
 
+/// A point of a curve counts the places of a menu. If a menu had only as many as it has items,
+/// one more would move every point to another item.
+#[test]
+fn every_menu_has_room_for_more_items() {
+    let mut menus = 0;
+    for p in WaveSynth.parameters().iter().chain(pair_parameters()) {
+        let Some(items) = p.items() else {
+            continue;
+        };
+        let Kind::List { room, .. } = p.kind else {
+            panic!("{} can never get another item", title(p));
+        };
+        // Via has one place for each of the 32 sources that a song can hold, and one for none.
+        let is_via = p.name.ends_with(" Via");
+        assert!(if is_via {
+            room == 33
+        } else {
+            room.is_power_of_two()
+        });
+        assert!(items.len() < room.into(), "{} is full", title(p));
+        menus += usize::from(!is_via);
+    }
+    // Play Mode, two each of the oscillators, Sub, Noise, Filter, three each of the LFOs, Drive,
+    // Delay and Reverb.
+    assert_eq!(menus, 1 + 2 * 2 + 3 + 3 * 4 + 3);
+}
+
 /// The audio thread knows the way from a position to a value only for these. Effects of the
 /// mixer get the position and find the value themselves.
 #[test]

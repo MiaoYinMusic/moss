@@ -556,6 +556,29 @@ fn formant_and_comb_have_a_curve(cx: &mut TestAppContext) {
     }
 }
 
+/// Somebody with a newer Moss chose them. The synth is silent, but its window can be open.
+#[gpui::test]
+fn an_item_that_is_not_there_breaks_no_picture(cx: &mut TestAppContext) {
+    let (layer, cx) = setup(cx);
+    let live = live(&layer, cx);
+    let b = Rect::new(point(px(0.), px(0.)), size(px(492.), px(144.)));
+    // Each menu so many places behind its last item, with everything on and in time.
+    let mut lines = |more: usize| {
+        let knobs = Instrument::WaveSynth.parameters().iter();
+        let values = knobs.filter_map(|p| match p.items() {
+            Some(items) => Some((p.id, (items.len() - 1 + more) as f64)),
+            None if ["On", "Sync"].contains(&p.name) => Some((p.id, 1.)),
+            None => None,
+        });
+        show(&layer, &values.collect::<Vec<_>>(), cx);
+        for page in PAGES {
+            open(cx, page);
+        }
+        live.read_with(cx, |live, _| [live.sub_line(b), live.noise_line(b)])
+    };
+    assert_eq!(lines(0), lines(1));
+}
+
 /// What the panel wants an LFO to become.
 fn drawn(layer: &Entity<Panels>, cx: &mut VisualTestContext) -> Rc<RefCell<Vec<LfoPoint>>> {
     let drawn = Rc::<RefCell<Vec<LfoPoint>>>::default();

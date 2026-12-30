@@ -154,13 +154,13 @@ impl Drive {
 impl Effect for Drive {
     /// Another curve would be a jump in the wave.
     fn waits(&mut self, now: &Moment) -> bool {
-        self.kind != now.knobs.of(6002) as usize
+        self.kind != now.knobs.known(6002) as usize
     }
 
     fn next(&mut self, now: &Moment, is_heard: bool) {
         let knobs = now.knobs;
         if !is_heard {
-            self.kind = knobs.of(6002) as usize;
+            self.kind = knobs.known(6002) as usize;
         }
         let amount = knobs.of(6003);
         // A fold needs less for as many harmonics.

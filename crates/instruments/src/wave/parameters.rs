@@ -1,11 +1,12 @@
 //! All knobs of the Wave Synth, and an amount for each pair of a source and a target.
-//! Songs hold these numbers: what is here never changes, and more goes to the end.
+//! Songs hold these numbers: what is here never changes, and more goes to the end. Each menu
+//! is a list with room, because the points of a curve count its places.
 
 use super::{osc::Warp, tables};
 use moss_sound_kit::{
     Parameter,
     Unit::{self, *},
-    choice, list, percent, range, switch,
+    list, percent, range, switch,
 };
 use std::sync::OnceLock;
 
@@ -53,7 +54,7 @@ const NOTES: &[&str] = &[
 const GLOBAL: [Parameter; 11] = [
     linear(4000, "Level", Decibels, -60., 6., -12.),
     linear(4001, "Voices", Factor, 1., 16., 16.),
-    choice(4002, "Play Mode", &["Poly", "Mono", "Legato"], 0.),
+    list(4002, "Play Mode", &["Poly", "Mono", "Legato"], 16, 0.),
     range(4003, "Glide", Milliseconds, 0., 200., 6600., 0.),
     linear(4004, "Bend Range", Semitones, 0., 24., 2.),
     percent(4005, "Velocity", 65.),
@@ -89,13 +90,19 @@ const fn oscillator(id: u16, is_on: bool) -> [Parameter; 16] {
 
 const SUB: [Parameter; 4] = [
     switch(4160, "On", false),
-    choice(4161, "Shape", &["Sine", "Triangle", "Saw", "Square"], 0.),
+    list(
+        4161,
+        "Shape",
+        &["Sine", "Triangle", "Saw", "Square"],
+        16,
+        0.,
+    ),
     linear(4162, "Octave", Factor, -3., 0., -1.),
     percent(4163, "Level", 50.),
 ];
 const NOISE: [Parameter; 3] = [
     switch(4170, "On", false),
-    choice(4171, "Color", &["White", "Pink", "Brown"], 0.),
+    list(4171, "Color", &["White", "Pink", "Brown"], 16, 0.),
     percent(4172, "Level", 25.),
 ];
 const FILTERS: &[&str] = &[
@@ -156,11 +163,11 @@ const POINTS: [[&str; 4]; 16] = points!(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16);
 
 const fn lfo(n: u16) -> [Parameter; 70] {
     let id = 4400 + 100 * (n - 1);
-    let mut all = [choice(id, "Shape", SHAPES, 0.); 70];
+    let mut all = [list(id, "Shape", SHAPES, 32, 0.); 70];
     all[1] = range(id + 1, "Rate", Hertz, 0., 2., 34., 2.);
     all[2] = switch(id + 2, "Sync", false);
-    all[3] = choice(id + 3, "Note", NOTES, 13.);
-    all[4] = choice(id + 4, "Mode", &["Free", "Retrigger", "Once"], 1.);
+    all[3] = list(id + 3, "Note", NOTES, 32, 13.);
+    all[4] = list(id + 4, "Mode", &["Free", "Retrigger", "Once"], 16, 1.);
     all[5] = linear(id + 5, "Phase", Degrees, 0., 360., 0.);
     let mut k = 0;
     while k < POINTS.len() {
@@ -182,7 +189,7 @@ const fn place(id: u16, default: f64) -> Parameter {
 const DRIVE: [Parameter; 6] = [
     switch(6000, "On", false),
     place(6001, 10.),
-    choice(6002, "Type", &["Soft", "Hard", "Fold"], 0.),
+    list(6002, "Type", &["Soft", "Hard", "Fold"], 16, 0.),
     linear(6003, "Amount", Decibels, 0., 24., 12.),
     percent(6004, "Tone", 50.),
     percent(6005, "Mix", 100.),
@@ -213,7 +220,7 @@ const DELAY: [Parameter; 10] = [
     switch(6300, "On", false),
     place(6301, 60.),
     switch(6302, "Sync", true),
-    choice(6303, "Note", NOTES.split_at(21).0, 10.),
+    list(6303, "Note", NOTES.split_at(21).0, 32, 10.),
     range(6304, "Time", Milliseconds, 1., 250., 2000., 250.),
     range(6305, "Feedback", Percent, 0., 55., 110., 35.),
     switch(6306, "Ping-Pong", false),
@@ -224,7 +231,7 @@ const DELAY: [Parameter; 10] = [
 const REVERB: [Parameter; 9] = [
     switch(6400, "On", false),
     place(6401, 70.),
-    choice(6402, "Type", &["Room", "Hall", "Plate"], 1.),
+    list(6402, "Type", &["Room", "Hall", "Plate"], 16, 1.),
     range(6403, "Size", Percent, 25., 100., 175., 100.),
     range(6404, "Decay", Seconds, 0.2, 2., 20., 2.4),
     range(6405, "Pre-Delay", Milliseconds, 0., 35., 250., 24.),
@@ -314,6 +321,15 @@ impl Values {
     #[inline(always)]
     pub fn of(&self, id: u16) -> f64 {
         self.0[number(id)]
+    }
+
+    /// The same, but the last item of a menu for one that only a newer Moss has. A synth with
+    /// such an item falls silent, and a curve can be here a moment earlier.
+    #[inline(always)]
+    pub fn known(&self, id: u16) -> f64 {
+        let at = number(id);
+        let last = KNOBS[at].items().map(|items| (items.len() - 1) as f64);
+        self.0[at].min(last.unwrap_or(f64::INFINITY))
     }
 
     /// All at their defaults but these.
