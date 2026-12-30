@@ -82,6 +82,7 @@ pub(super) struct SharedPlayback {
 struct Pending {
     server_time_us: i64,
     until: Instant,
+    /// Somebody here has pressed Play or jumped, and wants to begin there.
     play: Option<Ticks>,
 }
 
@@ -337,6 +338,10 @@ impl SharedPlayback {
             _ => here.round() as Ticks,
         };
         self.tell(core, Some(client), playing, tick);
+        if let Some(pending) = &mut self.pending {
+            // Nobody has pressed Play. Until the answer comes, the song goes on from there.
+            pending.play = None;
+        }
     }
 
     // ---- what the room does -------------------------------------------------
@@ -544,8 +549,9 @@ impl SharedPlayback {
     /// What was sent last may be lost. Then this computer does it alone.
     pub fn connection_lost(&mut self, core: &mut Core) {
         if let Some(pending) = self.pending.take() {
-            (self.start, self.is_in_step) = (None, false);
-            if let Some(tick) = pending.play {
+            let start = self.start.take().filter(|start| !start.plays_on);
+            self.is_in_step = false;
+            if let Some(tick) = pending.play.or(start.map(|start| start.tick)) {
                 core.play_from(tick);
             }
         }
@@ -751,6 +757,20 @@ mod tests {
         pending.until = Instant::now();
         room.tick(&mut session.core, Some(client), true);
         assert!(room.pending.is_none());
+    }
+
+    /// The answer to what this computer has told the room, which everybody gets.
+    fn what_is_told(client: &Client) -> Command {
+        let answer = |()| {
+            std::thread::sleep(Duration::from_millis(1));
+            let mut events = client.poll().into_iter();
+            events.find_map(|event| match event {
+                Event::Room(command) => Some(command),
+                _ => None,
+            })
+        };
+        let mut attempts = crate::support::attempts();
+        attempts.find_map(answer).expect("the server has answered")
     }
 
     /// Ben has shared a song, and the server has said who is there and what time it is.
@@ -1464,8 +1484,41 @@ mod tests {
             let session: &mut crate::Session = &mut rig;
             let client = session.sharing.client.as_ref();
             room.tick_at(&mut session.core, now, client);
-            let told = room.pending.as_ref().unwrap().play.unwrap() as f64 / BEAT;
+            let told = what_is_told(client.unwrap()).beat;
             assert!((64.0..67.).contains(&told), "{told}");
+        }
+    }
+
+    /// Anna has told the room about a new tempo, and the line breaks before the answer. She plays on
+    /// where she is, or begins if she still waits for the tempo of the others.
+    #[test]
+    fn a_lost_answer_about_a_new_tempo_moves_nobody() {
+        for plays in [true, false] {
+            let mut rig = connected();
+            let session: &mut crate::Session = &mut rig;
+            let command = Command {
+                bpm: 60.,
+                ..an_old_play(session, 100.)
+            };
+            let mut room = SharedPlayback {
+                command: Some(command),
+                is_following: true,
+                ..SharedPlayback::default()
+            };
+            let (core, client) = (&mut session.core, session.sharing.client.as_ref().unwrap());
+            if plays {
+                core.play_from(ticks(64.));
+            }
+            room.obey(core, client.server_time_us(), None);
+            let starts = core.starts;
+            room.go_on(core, client);
+            room.connection_lost(core);
+            assert_eq!(core.starts - starts, u64::from(!plays));
+            let beat = core.engine.playhead() / BEAT;
+            match plays {
+                true => assert_eq!(beat, 64.),
+                false => assert!((119.0..125.).contains(&beat), "{beat}"),
+            }
         }
     }
 

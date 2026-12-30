@@ -201,6 +201,35 @@ fn play_together(a: &mut Rig, b: &mut Rig, from: i64, to: i64) {
     panic!("they do not stay together");
 }
 
+/// Goes on until `done`, and returns who has jumped meanwhile, from which beat to which one. What
+/// the test itself has held up is no jump, nor what a sound card is away from the clock.
+fn jumps_until(
+    rigs: [&mut Rig; 2],
+    what: &str,
+    mut done: impl FnMut(&mut [&mut Rig; 2]) -> bool,
+) -> Vec<(usize, f64, f64)> {
+    let beat = |rig: &Rig| rig.playhead() / TICKS_PER_QUARTER as f64;
+    let mut last = [beat(rigs[0]), beat(rigs[1])];
+    let mut at = Instant::now();
+    let mut jumps = Vec::new();
+    until(rigs, what, |rigs| {
+        let passed = at.elapsed().as_secs_f64();
+        at = Instant::now();
+        for (nth, rig) in rigs.iter().enumerate() {
+            // Nothing here is faster than 200 BPM.
+            let beats = |seconds: f64| seconds * 200. / 60.;
+            let by_test = beats(rig.stood_still.as_secs_f64()) + 0.25;
+            let now = beat(rig);
+            if now < last[nth] - by_test || now > last[nth] + beats(passed) + by_test {
+                jumps.push((nth, last[nth], now));
+            }
+            last[nth] = now;
+        }
+        done(rigs)
+    });
+    jumps
+}
+
 /// Enough for whatever is on its way to arrive.
 fn pass_time<const N: usize>(rigs: [&mut Rig; N]) {
     let start = Instant::now();
@@ -4243,4 +4272,68 @@ fn play_and_stop() -> bool {
         stopped.elapsed() >= Duration::from_millis(1300)
     });
     on_time
+}
+
+/// Until the answer comes, the last command is still the old one, and Anna tells the room more than
+/// once where she is. Each time, that is another place.
+#[test]
+fn nobody_goes_back_when_the_time_changes_far_from_the_server() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    type Change = fn(&mut Rig);
+    fn set_bpm(rig: &mut Rig, bpm: f64) {
+        rig.edit(|e| e.set_bpm(Bpm::new(bpm).unwrap())).unwrap();
+    }
+    let cases: [(&str, &[Change]); 4] = [
+        ("one tempo", &[|a| set_bpm(a, 130.)]),
+        ("two tempos", &[|a| set_bpm(a, 140.), |a| set_bpm(a, 150.)]),
+        (
+            "two cycles",
+            &[
+                |a| a.set_cycle(Some((0, 400 * BAR)), true),
+                |a| a.set_cycle(Some((0, 500 * BAR)), true),
+            ],
+        ),
+        (
+            "back from a rest",
+            &[|a| {
+                a.follow(false);
+                a.stop();
+                set_bpm(a, 160.);
+                a.follow(true);
+            }],
+        ),
+    ];
+    let (_folder, _server, relay, mut a) = far_from_the_server();
+    let mut b = Rig::without_project("Ben");
+    b.profile.set_tls_options(relay.options());
+    a.until("shared", |a| is_connected(a) && a.sharing().unsent == 0);
+    b.join(&invite(&a));
+    agree(&mut a, &mut b);
+    a.follow(true);
+    b.follow(true);
+    a.play_from(0);
+    let mut wrong = Vec::new();
+    for (case, changes) in cases {
+        play_together(&mut a, &mut b, 0, 400 * BAR);
+        let mut moved = Vec::new();
+        for change in changes {
+            change(&mut a);
+            // The next one comes long before the answer.
+            let start = Instant::now();
+            moved.extend(jumps_until([&mut a, &mut b], case, |_| {
+                start.elapsed() > Duration::from_millis(250)
+            }));
+        }
+        // What was told last begins 2 s later.
+        let start = Instant::now();
+        moved.extend(jumps_until([&mut a, &mut b], case, |_| {
+            start.elapsed() > Duration::from_millis(4500)
+        }));
+        let back = moved.into_iter().filter(|(_, from, to)| to < from);
+        wrong.extend(back.map(|it| format!("{case}: {it:?}")));
+        assert_eq!(b.follow_state().leader, Some(a.editor().me()), "{case}");
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
