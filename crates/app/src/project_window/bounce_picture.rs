@@ -122,6 +122,16 @@ fn lanes(count: usize, pixel: f32) -> impl Iterator<Item = (f32, f32)> {
     (0..count).map(move |i| (whole(first + i as f32 * pitch), height))
 }
 
+/// The marks in the ruler from bar `index`, which has a number, to `last`, with their heights:
+/// one for each quarter of the way to the next number that is a bar line.
+fn marks(bars: &Bars, index: i64, every: i64, last: Ticks) -> impl Iterator<Item = (Ticks, f32)> {
+    let quarters = [(0, 7.0), (1, 3.0), (2, 5.0), (3, 3.0)];
+    (quarters.into_iter())
+        .filter(move |(quarter, _)| every * quarter % 4 == 0)
+        .map(move |(quarter, height)| (bars.get(index + every * quarter / 4).start, height))
+        .take_while(move |&(line, _)| line <= last)
+}
+
 // ---- drawing ---------------------------------------------------------------
 
 pub struct Picture {
@@ -191,14 +201,12 @@ impl Picture {
                 brush.block(stripe, rgba(0xffffff06), window);
             }
             let every = bars_between(bar.signature, APART, scale);
-            for (part, height) in [(0, 7.0), (1, 3.0), (2, 5.0), (3, 3.0)] {
-                let line = self.bars.get(bar.index + every * part / 4).start;
-                if every * part % 4 != 0 || (part > 0 && line >= end) {
-                    continue;
-                }
-                let [mark, below] = match part {
-                    0 => [0xffffff4a, 0xffffff22],
-                    _ => [0xffffff26, 0xffffff09],
+            // The next number has a mark of its own. The end of the picture has only this one.
+            let last = next.map_or(self.width, |next| next.start - 1);
+            for (line, height) in marks(&self.bars, bar.index, every, last) {
+                let [mark, below] = match line == bar.start {
+                    true => [0xffffff4a, 0xffffff22],
+                    false => [0xffffff26, 0xffffff09],
                 };
                 brush.block([x(line), -height, 1.0, height], rgba(mark), window);
                 if line < self.width {
@@ -321,6 +329,21 @@ mod tests {
             assert!((above - below).abs() <= 1.0, "{count}: {above} {below}");
             assert!(height <= 10.0, "{count}: {height}");
         }
+    }
+
+    #[test]
+    fn the_ruler_has_a_mark_at_the_end_of_the_picture() {
+        let bars = Bars::default();
+        let places = |index, last| {
+            let marks = marks(&bars, index, 4, last);
+            marks.map(|(line, _)| line / BAR).collect::<Vec<_>>()
+        };
+        // Until the next number, or until the end of the picture.
+        assert_eq!(places(16, 20 * BAR - 1), [16, 17, 18, 19]);
+        assert_eq!(places(20, 23 * BAR), [20, 21, 22, 23]);
+        assert_eq!(places(20, 22 * BAR), [20, 21, 22]);
+        let heights: Vec<_> = marks(&bars, 0, 2, 2 * BAR - 1).collect();
+        assert_eq!(heights, [(0, 7.0), (BAR, 5.0)]);
     }
 
     #[test]
