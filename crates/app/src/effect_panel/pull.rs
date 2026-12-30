@@ -12,6 +12,7 @@ pub(super) struct Pull {
     key: String,
     ids: Vec<u16>,
     grip: Grip,
+    tip: Option<String>,
 }
 
 enum Grip {
@@ -28,12 +29,12 @@ impl Pull {
             key,
             ids,
             grip: Grip::By(ways),
+            tip: None,
         }
     }
 
     /// A grip whose place in the picture says the values. `value` reads the place using the
     /// scale of the picture at the press, which the pull keeps until the hand lets go.
-    #[allow(dead_code)] // The example window will use this grip.
     pub(super) fn to(
         key: String,
         ids: Vec<u16>,
@@ -44,7 +45,13 @@ impl Pull {
             key,
             ids,
             grip: Grip::To(from, Rc::new(value)),
+            tip: None,
         }
+    }
+
+    pub(super) fn says(mut self, tip: String) -> Self {
+        self.tip = Some(tip);
+        self
     }
 }
 
@@ -54,6 +61,9 @@ impl Handle for Pull {
     }
     fn ids(&self) -> &[u16] {
         &self.ids
+    }
+    fn tip(&self) -> Option<String> {
+        self.tip.clone()
     }
     fn drag(&self) -> Box<Movement> {
         let ways = match &self.grip {

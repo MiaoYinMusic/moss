@@ -14,7 +14,21 @@ type Values = BTreeMap<u16, f64>;
 type ChoicePosition = fn(u16, f32) -> (f32, f32);
 type Changes = Vec<(u16, f64)>;
 /// Where the rings and the fields of numbers were drawn last, for somebody who draws on them.
-pub type Places = Rc<RefCell<BTreeMap<u16, gpui::Bounds<Pixels>>>>;
+pub type Places = Rc<RefCell<BTreeMap<u16, Place>>>;
+
+/// Where a knob was drawn last, and how its ring shows a value.
+#[derive(Clone)]
+pub struct Place {
+    pub bounds: Bounds<Pixels>,
+    parameter: &'static Parameter,
+    turned: bool,
+}
+
+impl Place {
+    pub fn unit(&self, value: f64) -> f32 {
+        notes::ring_unit(self.parameter, value, self.turned)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
@@ -404,12 +418,21 @@ impl Parameters {
     /// Lies on something that turns this knob, and says where that is.
     pub fn place(&self, id: u16) -> Option<gpui::Canvas<()>> {
         let places = self.places.clone()?;
+        let parameter = self.parameter(id);
+        let turned = self.direction(id) < 0;
         let note = canvas(
             |_, _, _| (),
-            move |b: Bounds<Pixels>, (), w, _| {
+            move |bounds: Bounds<Pixels>, (), w, _| {
                 // It may be covered, or on a page that opens only now.
-                if w.content_mask().bounds.contains(&b.center()) {
-                    places.borrow_mut().insert(id, b);
+                if w.content_mask().bounds.contains(&bounds.center()) {
+                    places.borrow_mut().insert(
+                        id,
+                        Place {
+                            bounds,
+                            parameter,
+                            turned,
+                        },
+                    );
                 }
             },
         );

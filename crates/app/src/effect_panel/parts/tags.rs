@@ -1,12 +1,134 @@
 //! Places for names beside the grips of a picture.
 
 use crate::effect_panel::{Pos, Rect};
-use gpui::{Pixels, Size, point, px, size};
+use gpui::{
+    Canvas, ContentMask, FontWeight, Hsla, Pixels, Size, TextAlign, TextRun, canvas, fill, point,
+    px, rgb, size,
+};
+
+use super::look::HELD;
+
+pub(in crate::effect_panel) struct Name {
+    pub at: Pos,
+    pub says: String,
+    pub is_held: bool,
+}
+
+pub(in crate::effect_panel) fn names(names: Vec<Name>, taken: Vec<Rect>) -> Canvas<()> {
+    canvas(
+        |_, _, _| (),
+        move |b: Rect, (), w, cx| {
+            let mut font = crate::widgets::font();
+            font.weight = FontWeight::MEDIUM;
+            let lines: Vec<_> = names
+                .into_iter()
+                .map(|name| {
+                    let color = if name.is_held { HELD } else { 0xb6bcbd };
+                    let run = TextRun {
+                        len: name.says.len(),
+                        font: font.clone(),
+                        color: rgb(color).into(),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let line = w
+                        .text_system()
+                        .shape_line(name.says.into(), px(11.), &[run], None);
+                    let padding = px(if name.is_held { 6. } else { 0. });
+                    let grip = (name.at, size(line.width + padding, px(14.)), name.is_held);
+                    (grip, line)
+                })
+                .collect();
+            let grips: Vec<_> = lines.iter().map(|(grip, _)| *grip).collect();
+            let places = name_places(&grips, taken, Rect::new(Pos::default(), b.size));
+            w.with_content_mask(Some(ContentMask { bounds: b }), |w| {
+                for (index, mut place) in places {
+                    let ((_, _, held), line) = &lines[index];
+                    place.origin += b.origin;
+                    if *held {
+                        let dark = Hsla::from(rgb(0x101213)).opacity(0.8);
+                        w.paint_quad(fill(place, dark).corner_radii(px(4.)));
+                    }
+                    let inset = if *held { 3. } else { 0. };
+                    let at = place.origin + point(px(inset), px(0.));
+                    line.paint(at, px(14.), TextAlign::Left, None, w, cx).ok();
+                }
+            });
+        },
+    )
+}
+
+fn name_places(
+    grips: &[(Pos, Size<Pixels>, bool)],
+    mut taken: Vec<Rect>,
+    within: Rect,
+) -> Vec<(usize, Rect)> {
+    let mut placed = Vec::new();
+    let mut rest = Vec::new();
+    let mut indices = Vec::new();
+    for (index, &(at, name, held)) in grips.iter().enumerate() {
+        if held {
+            let options = beside(at, name);
+            let place = options
+                .into_iter()
+                .find(|&b| fits(b, within))
+                .unwrap_or_else(|| {
+                    let right = options[0];
+                    let x = right.left().clamp(
+                        within.left(),
+                        (within.right() - name.width).max(within.left()),
+                    );
+                    let y = right.top().clamp(
+                        within.top(),
+                        (within.bottom() - name.height).max(within.top()),
+                    );
+                    Rect::new(point(x, y), name)
+                });
+            taken.push(place);
+            taken.push(target(at));
+            placed.push((index, place));
+        } else {
+            rest.push((at, name));
+            indices.push(index);
+        }
+    }
+    placed.extend(
+        indices
+            .into_iter()
+            .zip(tags(&rest, &taken, within))
+            .filter_map(|(i, b)| b.map(|b| (i, b))),
+    );
+    placed
+}
+
+fn target(at: Pos) -> Rect {
+    Rect::centered_at(at, size(px(16.), px(16.)))
+}
+
+fn beside(at: Pos, name: Size<Pixels>) -> [Rect; 4] {
+    let away = px(14.); // Half the grip and six points of space.
+    let x = at.x - name.width * 0.5;
+    let y = at.y - name.height * 0.5;
+    [
+        point(at.x + away, y),
+        point(at.x - away - name.width, y),
+        point(x, at.y - away - name.height),
+        point(x, at.y + away),
+    ]
+    .map(|origin| Rect::new(origin, name))
+}
+
+fn fits(b: Rect, within: Rect) -> bool {
+    b.left() >= within.left()
+        && b.right() <= within.right()
+        && b.top() >= within.top()
+        && b.bottom() <= within.bottom()
+}
 
 /// Where the names of the grips have room. Each grip takes 16 × 16 around its place.
 /// Names fit inside `within` and clear the grips, earlier names and anything in `taken`.
 /// A name that has no room is only shown in the tip.
-#[allow(dead_code)] // The example window will place these names.
 pub(in crate::effect_panel) fn tags(
     grips: &[(Pos, Size<Pixels>)],
     taken: &[Rect],
@@ -14,33 +136,13 @@ pub(in crate::effect_panel) fn tags(
 ) -> Vec<Option<Rect>> {
     // Even a grip later in the list needs its whole target free.
     let mut occupied = taken.to_vec();
-    occupied.extend(
-        grips
-            .iter()
-            .map(|&(at, _)| Rect::centered_at(at, size(px(16.), px(16.)))),
-    );
-    let away = px(14.); // Half the grip and six points of space.
+    occupied.extend(grips.iter().map(|&(at, _)| target(at)));
     grips
         .iter()
         .map(|&(at, name)| {
-            let x = at.x - name.width * 0.5;
-            let y = at.y - name.height * 0.5;
-            let places = [
-                point(at.x + away, y),
-                point(at.x - away - name.width, y),
-                point(x, at.y - away - name.height),
-                point(x, at.y + away),
-            ];
-            let place = places
+            let place = beside(at, name)
                 .into_iter()
-                .map(|origin| Rect::new(origin, name))
-                .find(|b| {
-                    b.left() >= within.left()
-                        && b.right() <= within.right()
-                        && b.top() >= within.top()
-                        && b.bottom() <= within.bottom()
-                        && occupied.iter().all(|other| !b.intersects(other))
-                });
+                .find(|&b| fits(b, within) && occupied.iter().all(|other| !b.intersects(other)));
             if let Some(b) = place {
                 occupied.push(b);
             }
@@ -91,6 +193,20 @@ mod tests {
                 Some(rect(16., 45., 20., 10.)),
                 Some(rect(86., 45., 20., 10.))
             ],
+        );
+    }
+
+    #[test]
+    fn the_held_name_gets_its_first_place_even_without_room() {
+        let within = rect(0., 0., 100., 100.);
+        let name = size(px(20.), px(14.));
+        let grips = [
+            (point(px(20.), px(30.)), name, false),
+            (point(px(50.), px(50.)), name, true),
+        ];
+        assert_eq!(
+            name_places(&grips, vec![within], within),
+            [(1, rect(64., 43., 20., 14.))],
         );
     }
 

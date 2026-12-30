@@ -1,20 +1,26 @@
 //! Today's Reverb in a family frame for hidden tests and screenshots.
 
 use super::*;
-use drawing::{sketch, straight};
+use crate::widgets::parameters::name_of;
+use drawing::{sketch, spot, straight};
 use live::Picture;
-use parts::look::{GREEN, Ring::*, choice, detail_card, grip, knob_row, signal};
+use parts::look::{
+    GREEN, Ring::*, Slot, Way, choice, detail_card, grip_at, grip_tip, knob_row, signal,
+};
+use parts::tags::{Name, names};
 use pull::Pull;
 
 const DECAY: u16 = 2;
 const SIZE: u16 = 1;
+const DRY: u16 = 10;
+const WET: u16 = 11;
 
 pub(in crate::effect_panel) const REVERB: Family = Family {
     sizes: |_| &[Layout::EFFECT],
     title: |_, _, _| Vec::new(),
     stage,
     cards,
-    notes: |_| BTreeMap::new(),
+    notes,
     escape: |_, _| false,
     live: || Box::new(Reverb::default()),
     sketch: |v| {
@@ -26,6 +32,22 @@ pub(in crate::effect_panel) const REVERB: Family = Family {
             .collect()
     },
 };
+
+/// Without reverb in the sound, what shapes it has no effect.
+fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
+    if shown.values.get(&WET) != Some(&0.) {
+        return BTreeMap::new();
+    }
+    let quiet = Some(t!("Wet is at 0 %"));
+    let note = |id| {
+        let note = Note {
+            quiet,
+            ..Note::default()
+        };
+        (id, note)
+    };
+    (0..DRY).map(note).collect()
+}
 
 fn plot(layout: Layout) -> Frame {
     let (x, y, w, h) = layout.stage();
@@ -58,19 +80,33 @@ fn tail_handle(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         Some((DECAY, 0.86 * w)),
         Some((SIZE, 0.4 * h)),
     );
-    area(x + end_x - 12., y + end_y - 12., 24., 24.).child(params.handle(grip(), pull))
+    let at = point(px(end_x), px(end_y));
+    let is_held = matches!(params.in_hand(), Some(DECAY | SIZE));
+    let says = if is_held {
+        grip_tip(params, &pull)
+    } else {
+        format!(
+            "{} · {}",
+            name_of(params.parameter(DECAY)),
+            name_of(params.parameter(SIZE)),
+        )
+    };
+    let name = Name { at, says, is_held };
+    area(x, y, w, h)
+        .child(names(vec![name], Vec::new()).size_full())
+        .child(grip_at(params, at, Way::Both, pull))
 }
 
 fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let params = panel.parameters.read(cx);
     let on = !panel.data.bypassed;
     let dials = [
-        (DECAY, Large),
-        (3, Middle),
-        (SIZE, Middle),
-        (9, Small),
-        (10, Middle),
-        (11, Large),
+        Slot::new(DECAY, Large),
+        Slot::new(3, Middle).wide(156.),
+        Slot::new(SIZE, Middle),
+        Slot::new(9, Small),
+        Slot::new(DRY, Middle),
+        Slot::new(WET, Large),
     ];
     let [tone, texture] = Layout::split(layout.cards(), None);
     let color = signal(on, GREEN);
@@ -78,26 +114,20 @@ fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let taps = sketch(&[0., 1., -0.8, 0.7, -0.5, 0.4, -0.3, 0.2, 0.], color);
 
     div()
-        .child(knob_row(layout.knobs(), n!("Reverb"), params, on, &dials))
+        .child(knob_row(layout.knobs(), n!("Reverb"), params, on, dials))
         .child(detail_card(tone, n!("Tone"), tail, params, &[4, 5, 6]))
         .child(detail_card(texture, n!("Texture"), taps, params, &[8, 7]))
 }
 
-#[derive(Default, PartialEq)]
+#[derive(Default)]
 struct Reverb {
     level: [f32; 2],
-    tail: [Option<f64>; 2],
 }
 
 impl Alive for Reverb {
     fn hear(&mut self, news: &News) -> bool {
-        let now = Self {
-            level: news.meters.output,
-            tail: [DECAY, SIZE].map(|id| news.heard.get(&id).copied()),
-        };
-        let changed = *self != now;
-        *self = now;
-        changed
+        let old = std::mem::replace(&mut self.level, news.meters.output);
+        old != self.level
     }
 
     fn pictures(&self, shown: &Shown, layout: Layout) -> Vec<Picture> {
@@ -111,29 +141,39 @@ impl Alive for Reverb {
 
 fn tail_picture(shown: &Shown, layout: Layout) -> Picture {
     let (_, _, w, h) = plot(layout);
-    let (decay, size) = (shown.heard[&DECAY], shown.heard[&SIZE]);
-    let (x, y) = end(decay, size, w, h);
+    let heard = (shown.heard[&DECAY], shown.heard[&SIZE]);
+    let set = (shown.values[&DECAY], shown.values[&SIZE]);
+    let heard_at = end(heard.0, heard.1, w, h);
+    let set_at = end(set.0, set.1, w, h);
     let color = signal(shown.is_on, GREEN);
     Picture {
         at: plot(layout),
-        of: vec![decay, size],
+        of: vec![heard.0, heard.1, set.0, set.1],
         draw: Box::new(move |b| {
-            (0..18)
+            let tail = |(x, y): (f32, f32), band: f32| {
+                let peak = h * (0.1 + 0.55 * band);
+                (0..49)
+                    .map(|i| {
+                        let t = i as f32 / 48.;
+                        let rise = (t / 0.08).min(1.);
+                        let fall = ((t - 0.08) / 0.92).max(0.).powf(0.7);
+                        b.origin + point(px(t * x), px(h + (peak - h) * rise + (y - peak) * fall))
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let mut shapes: Vec<_> = (0..18)
                 .filter_map(|n| {
                     let band = n as f32 / 17.;
-                    let peak = h * (0.1 + 0.55 * band);
-                    let points = (0..49)
-                        .map(|i| {
-                            let t = i as f32 / 48.;
-                            let rise = (t / 0.08).min(1.);
-                            let fall = ((t - 0.08) / 0.92).max(0.).powf(0.7);
-                            b.origin
-                                + point(px(t * x), px(h + (peak - h) * rise + (y - peak) * fall))
-                        })
-                        .collect::<Vec<_>>();
-                    straight(&points, 1.2, color.opacity(0.35 + 0.6 * band))
+                    straight(&tail(heard_at, band), 1.2, color.opacity(0.35 + 0.6 * band))
                 })
-                .collect()
+                .collect();
+            if heard != set {
+                let white = gpui::Hsla::from(gpui::rgb(0xffffff));
+                shapes.extend(straight(&tail(set_at, 0.5), 1.4, white.opacity(0.55)));
+                let at = b.origin + point(px(heard_at.0), px(heard_at.1));
+                shapes.extend(spot(at, 3., white));
+            }
+            shapes
         }),
     }
 }
@@ -152,5 +192,101 @@ fn level_picture(shown: &Shown, at: Frame, [l, r]: [f32; 2]) -> Picture {
                 })
                 .collect()
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{FocusHandle, TestAppContext};
+
+    struct Host {
+        panels: Entity<Panels>,
+        focus: FocusHandle,
+        tabs: usize,
+        spaces: usize,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .track_focus(&self.focus)
+                .child(self.panels.clone())
+                .capture_key_down(cx.listener(|host, event: &KeyDownEvent, w, cx| {
+                    let typing = w
+                        .context_stack()
+                        .into_iter()
+                        .any(|it| it.contains("TextField"));
+                    let handled = host
+                        .panels
+                        .update(cx, |panels, cx| panels.page_key(event, typing, w, cx));
+                    if handled {
+                        if event.keystroke.key == "tab" {
+                            host.tabs += 1;
+                        }
+                        cx.stop_propagation();
+                    }
+                }))
+                .on_key_down(cx.listener(|host, event: &KeyDownEvent, _, _| {
+                    if event.keystroke.key == "space" {
+                        host.spaces += 1;
+                    }
+                }))
+        }
+    }
+
+    #[gpui::test]
+    fn a_family_tabs_from_the_search_and_space_still_reaches_the_window(cx: &mut TestAppContext) {
+        let (host, cx) = cx.add_window_view(|w, cx| {
+            let focus = cx.focus_handle();
+            focus.focus(w, cx);
+            let panels = cx.new(|cx| {
+                let mut panels = Panels::default();
+                let device = Face::Fx(Effect::Reverb);
+                let sound = Sound {
+                    device: Some(device),
+                    ..Sound::default()
+                };
+                panels.open_as(preview::data(device, 7, sound), Some(&REVERB), cx);
+                panels
+            });
+            Host {
+                panels,
+                focus,
+                tabs: 0,
+                spaces: 0,
+            }
+        });
+        cx.simulate_resize(size(px(1120.), px(BELOW_TITLE_ROW + 480.)));
+        let panels = cx.read(|cx| host.read(cx).panels.clone());
+        let panel = cx.read(|cx| panels.read(cx).get(7).unwrap().panel.clone());
+        let params = cx.read(|cx| panel.read(cx).parameters.clone());
+        let in_panel = |w: &mut Window, cx: &mut App| {
+            assert!(params.read(cx).has_focus(w));
+            w.focused(cx).unwrap()
+        };
+
+        cx.simulate_keystrokes("tab");
+        let first = cx.update(in_panel);
+        cx.simulate_keystrokes("tab shift-tab space");
+        assert_eq!(cx.update(in_panel), first);
+        cx.read(|cx| assert_eq!((host.read(cx).tabs, host.read(cx).spaces), (3, 1)));
+
+        cx.update(|w, cx| params.update(cx, |p, cx| p.type_value(DECAY, w, cx)));
+        cx.simulate_keystrokes("tab");
+        cx.read(|cx| assert_eq!(host.read(cx).tabs, 3));
+        cx.update(|_, cx| assert!(params.update(cx, Parameters::escape)));
+
+        cx.update(|w, cx| panel.update(cx, |p, cx| p.search(w, cx)));
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            let p = panel.read(cx);
+            assert!(p.is_browsing());
+            assert!(p.browser.has_focus(w, cx));
+        });
+        cx.simulate_keystrokes("tab space");
+        cx.update(in_panel);
+        cx.read(|cx| assert_eq!((host.read(cx).tabs, host.read(cx).spaces), (4, 2)));
     }
 }

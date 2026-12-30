@@ -12,6 +12,7 @@ use moss_effects::{Kind, Unit};
 pub(super) mod look;
 pub(super) mod notes;
 pub(super) mod reduction;
+#[cfg_attr(not(any(test, feature = "capture")), allow(dead_code))]
 pub(super) mod tags;
 
 /// Where something is in the window: x, y, width and height.

@@ -25,6 +25,9 @@ pub trait Handle: 'static {
     fn double_click(&self) -> Option<(u16, f64)> {
         None
     }
+    fn tip(&self) -> Option<String> {
+        None
+    }
     /// Whether a press is for this handle. It leaves the others to its owner.
     fn takes(&self, _: &MouseDownEvent) -> bool {
         true
@@ -193,7 +196,18 @@ impl Parameters {
         };
         let pressed = target.clone();
         let value = self.value(id);
-        let quiet = self.note(id).and_then(|note| note.quiet);
+        let (tip, ids) = match &target {
+            Target::Handle(h) => (h.tip(), h.ids()),
+            _ => (None, std::slice::from_ref(&id)),
+        };
+        let quiet = ids
+            .iter()
+            .find_map(|&id| self.note(id).and_then(|note| note.quiet));
+        let tip = match (tip, quiet) {
+            (Some(tip), Some(why)) => Some(format!("{tip} · {why}")),
+            (Some(tip), None) => Some(tip),
+            (None, why) => why.map(str::to_owned),
+        };
         let button = element
             .id(key.clone())
             .debug_selector(|| key.clone())
@@ -243,7 +257,7 @@ impl Parameters {
             })
             .on_any_mouse_down(self.listener(move |p, e, w, cx| p.press(pressed.clone(), e, w, cx)))
             .on_scroll(self.listener(move |p, e, _, cx| p.wheel(wheel, e, cx)));
-        let button = button.when_some(quiet, |button, quiet| button.tooltip(widgets::tip(quiet)));
+        let button = button.when_some(tip, |button, tip| button.tooltip(widgets::tip(tip)));
         match target {
             Target::Tab(_, i) if value == i as f64 => widgets::findable(
                 self.knob_stop(button, id),

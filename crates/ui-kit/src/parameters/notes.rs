@@ -74,16 +74,7 @@ impl Parameters {
 
     /// Where the ring stands, from 0 at its left end to 1 at its right end.
     pub fn unit(&self, id: u16) -> f32 {
-        let p = self.parameter(id);
-        let end = p
-            .items()
-            .map_or(1., |items| p.to_unit((items.len() - 1) as f64));
-        let unit = (p.to_unit(self.value(id)) / end).min(1.) as f32;
-        if self.direction(id) < 0 {
-            1. - unit
-        } else {
-            unit
-        }
+        ring_unit(self.parameter(id), self.value(id), self.direction(id) < 0)
     }
 
     pub(super) fn description(&self, id: u16) -> Option<String> {
@@ -98,5 +89,32 @@ impl Parameters {
             words.push(crate::t!("{who} is turning this control", who));
         }
         (!words.is_empty()).then(|| words.join(crate::t!(", " as list)))
+    }
+}
+
+pub(super) fn ring_unit(p: &Parameter, value: f64, turned: bool) -> f32 {
+    let end = p
+        .items()
+        .map_or(1., |items| p.to_unit((items.len() - 1) as f64));
+    let unit = (p.to_unit(value) / end).min(1.) as f32;
+    if turned { 1. - unit } else { unit }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_turned_place_runs_backwards_and_ends_at_the_last_known_item() {
+        static MODE: Parameter = moss_sound_kit::list(3, "Mode", &["A", "B", "C"], 128, 1.);
+        let place = Place {
+            bounds: Bounds::default(),
+            parameter: &MODE,
+            turned: true,
+        };
+        assert_eq!(place.unit(0.), 1.);
+        assert_eq!(place.unit(1.), 0.5);
+        assert_eq!(place.unit(2.), 0.);
+        assert_eq!(place.unit(75.), 0.);
     }
 }

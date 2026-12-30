@@ -54,6 +54,16 @@ impl Panel {
         cx: &mut Context<Self>,
     ) -> bool {
         let key = &event.keystroke;
+        let mut other = key.modifiers;
+        other.shift = false;
+        if self.family.is_some()
+            && !self.is_wave()
+            && key.key == "tab"
+            && !other.modified()
+            && (!is_typing || self.browser.has_focus(w, cx))
+        {
+            return Parameters::tab(&[&self.parameters], key.modifiers.shift, w, cx);
+        }
         if is_typing {
             let is_free = matches!(key.key.as_str(), "up" | "down") && !key.modifiers.modified();
             return is_free && self.browser.has_focus(w, cx) && self.preset_key(event, w, cx);
@@ -62,8 +72,8 @@ impl Panel {
         if self.is_wave() {
             return self.wave_key(event, w, cx);
         }
-        if self.is_browsing() {
-            return self.preset_key(event, w, cx);
+        if self.is_browsing() && self.preset_key(event, w, cx) {
+            return true;
         }
         self.family.is_some() && self.parameters.update(cx, |p, cx| p.key(event, w, cx))
     }

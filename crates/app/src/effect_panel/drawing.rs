@@ -2,6 +2,8 @@
 //! that are kept.
 
 use super::{Pos, Rect};
+use crate::widgets::editor_paint::path;
+use crate::widgets::parameters::around;
 use crate::widgets::theme;
 use gpui::{Background, Hsla, Path, PathBuilder, Pixels, Window, canvas, point, px, size};
 use std::collections::HashMap;
@@ -133,6 +135,33 @@ pub(super) fn dot(w: &mut Window, at: Pos, radius: f32, color: Hsla) {
         let b = Rect::centered_at(at, size(px(2. * radius), px(2. * radius)));
         w.paint_quad(gpui::fill(b, color).corner_radii(px(radius)));
     }
+}
+
+/// A filled dot that can be kept with the rest of the picture.
+#[allow(dead_code)] // The example tail shows a heard value here.
+pub(super) fn spot(at: Pos, radius: f32, color: impl Into<Background>) -> Option<Shape> {
+    let mut path = PathBuilder::fill();
+    circle_contour(&mut path, at, px(radius));
+    Some((path.build().ok()?, color.into()))
+}
+
+pub(super) fn circle_contour(path: &mut PathBuilder, at: Pos, radius: Pixels) {
+    let delta = point(radius, px(0.));
+    let radii = point(radius, radius);
+    path.move_to(at - delta);
+    path.arc_to(radii, px(0.), false, true, at + delta);
+    path.arc_to(radii, px(0.), false, true, at - delta);
+    path.close();
+}
+
+/// A line from one end of a knob's travel to the other.
+pub(super) fn orbit(w: &mut Window, b: Rect, radius: f32, width: f32, color: Hsla) {
+    path(
+        w,
+        (0..=48).map(|i| around(b, i as f32 / 48., radius)),
+        width,
+        color,
+    );
 }
 
 /// How a source looks, whatever its shape.

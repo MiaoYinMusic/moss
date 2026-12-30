@@ -102,9 +102,9 @@ impl Rings {
     fn target_at(&self, at: Pos, now: Option<usize>) -> Option<usize> {
         let places = self.places.borrow();
         let find = |holds: &dyn Fn(usize, Rect) -> bool| {
-            let mut found = places.iter().filter_map(|(id, b)| {
+            let mut found = places.iter().filter_map(|(id, drawn)| {
                 let target = TARGETS.iter().position(|target| target == id)?;
-                holds(target, *b).then_some(target)
+                holds(target, drawn.bounds).then_some(target)
             });
             found.next()
         };
@@ -213,9 +213,9 @@ impl Rings {
     /// The targets that are on this page.
     fn targets(&self) -> Vec<(usize, u16, Rect)> {
         let places = self.places.borrow();
-        let targets = places.iter().filter_map(|(id, b)| {
+        let targets = places.iter().filter_map(|(id, drawn)| {
             let target = TARGETS.iter().position(|target| target == id)?;
-            Some((target, *id, *b))
+            Some((target, *id, drawn.bounds))
         });
         targets.collect()
     }

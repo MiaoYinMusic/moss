@@ -15,7 +15,7 @@ pub(in crate::effect_panel) const NARROW: Family = Family {
             n!("Gain"),
             params,
             !panel.data.bypassed,
-            &[(0, Ring::Large), (1, Ring::Middle), (2, Ring::Middle)],
+            [(0, Ring::Large), (1, Ring::Middle), (2, Ring::Middle)],
         ))
     },
     live: || Box::new(Gain::default()),
@@ -173,7 +173,7 @@ fn drums_cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let on = !panel.data.bypassed;
     let dials = [2100, 2101, 2102, 2103, 2104].map(|id| (id, Ring::Small));
     div()
-        .child(knob_row(layout.knobs(), n!("Kick"), params, on, &dials))
+        .child(knob_row(layout.knobs(), n!("Kick"), params, on, dials))
         .child(
             parts::look::lit_card(layout.cards(), n!("Room"))
                 .p(px(8.))

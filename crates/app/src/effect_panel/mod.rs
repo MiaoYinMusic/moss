@@ -1011,7 +1011,7 @@ impl Panel {
         let full = StyleRefinement::default().size_full();
         let layer = div().absolute().inset_0();
         if let Some(dots) = &self.dots {
-            return Some(layer.child(dots.clone().cached(full)));
+            return Some(layer.child(dots.clone()));
         }
         Some(layer.child(self.rings.clone()?.cached(full)))
     }

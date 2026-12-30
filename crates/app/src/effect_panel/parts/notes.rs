@@ -4,9 +4,10 @@
 #![allow(dead_code)]
 
 use super::{Frame, look, placed};
-use crate::effect_panel::drawing::Shape;
+use crate::effect_panel::drawing::{Shape, circle_contour};
+use crate::effect_panel::pull::Pull;
 use crate::effect_panel::{Pos, Rect};
-use crate::widgets::parameters::{Handle, Movement, Parameters};
+use crate::widgets::parameters::Parameters;
 use gpui::{
     Div, Hsla, PathBuilder, Pixels, linear_color_stop, linear_gradient, point, prelude::*, px, rgb,
     size,
@@ -163,12 +164,7 @@ fn edge(path: &mut PathBuilder, b: Rect, width: Pixels) {
 fn dot(path: &mut PathBuilder, b: Rect) {
     let radius = px(1.5).min(b.size.width * 0.4).min(b.size.height * 0.2);
     let middle = point(b.center().x, b.top() + b.size.height * 0.75);
-    let delta = point(radius, px(0.));
-    let radii = point(radius, radius);
-    path.move_to(middle - delta);
-    path.arc_to(radii, px(0.), false, true, middle + delta);
-    path.arc_to(radii, px(0.), false, true, middle - delta);
-    path.close();
+    circle_contour(path, middle, radius);
 }
 
 fn face(faces: &mut Vec<([u32; 2], PathBuilder)>, rect: Rect, colors: [u32; 2]) {
@@ -226,48 +222,16 @@ pub(in crate::effect_panel) fn range_grips(
     placed(at).children(grips.filter_map(|((id, rect), offset)| {
         let x = rect?.center().x;
         // The two pictures meet at the middle, with room to press the center of each.
-        let y = height * 0.5 + if close { offset } else { 0. };
-        let grip = RangeGrip {
-            id: [id],
-            keys,
-            b,
-            x,
-        };
-        let target = look::grip().occlude();
-        let area = placed((f32::from(x) - 12., y - 12., 24., 24.));
-        Some(area.child(params.handle(target, grip)))
+        let at = point(x, px(height * 0.5 + if close { offset } else { 0. }));
+        let grip = Pull::to(format!("range-grip-{id}"), vec![id], at, move |at| {
+            keys.places(b)
+                .min_by_key(|&(_, _, rect)| (rect.center().x - at.x).abs())
+                .map(|(key, _, _)| (id, f64::from(key)))
+                .into_iter()
+                .collect()
+        });
+        Some(look::grip_at(params, at, look::Way::Across, grip))
     }))
-}
-
-struct RangeGrip {
-    id: [u16; 1],
-    keys: Keys,
-    b: Rect,
-    x: Pixels,
-}
-
-impl Handle for RangeGrip {
-    fn key(&self) -> String {
-        format!("range-grip-{}", self.id[0])
-    }
-
-    fn ids(&self) -> &[u16] {
-        &self.id
-    }
-
-    fn drag(&self) -> Box<Movement> {
-        let (keys, b, x, [id]) = (self.keys, self.b, self.x, self.id);
-        Box::new(move |params, _, travel, _| {
-            let x = x + travel.x;
-            let nearest = keys
-                .places(b)
-                .min_by_key(|&(_, _, rect)| (rect.center().x - x).abs());
-            let Some((key, _, _)) = nearest else {
-                return Vec::new();
-            };
-            vec![(id, params.parameter(id).clamp(f64::from(key)))]
-        })
-    }
 }
 
 #[cfg(test)]
