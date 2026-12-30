@@ -4424,9 +4424,6 @@ msgstr "只有收到邀请的人才能加入。"
 msgid "Only people you share a project with see your name and color. If you choose none, you get one that nobody else has."
 msgstr "只有和你共享项目的人才能看到你的名字和颜色。如果不选颜色，你会得到一种别人都没有的颜色。"
 
-msgid "Only the snares on keys 38 to 40"
-msgstr "只作用于 38 到 40 号键的小军鼓"
-
 msgid "Only you can edit this track’s notes now. Others hear your rendered instrument."
 msgstr "现在只有你能编辑这个轨道的音符。其他人听到的是你渲染好的乐器声音。"
 
@@ -6069,6 +6066,9 @@ msgstr "小军鼓：一击变三击"
 
 msgid "Snare, two strokes for one"
 msgstr "小军鼓：一击变两击"
+
+msgid "Snares on keys 38 to 40. The clap on 39 of Drums rolls, too"
+msgstr "38 到 40 号键的小军鼓。Drums 在 39 上的拍手也会滚奏"
 
 msgid "Snares: soft strokes step back, accents stay"
 msgstr "小军鼓：轻击退后，重音不变"

@@ -519,7 +519,7 @@ const REPEATER: &[MidiPreset] = &[
     ),
     preset(
         "Snare Roll",
-        "Only the snares on keys 38 to 40",
+        "Snares on keys 38 to 40. The clap on 39 of Drums rolls, too",
         &[
             (repeat::REPEATS, 8),
             (repeat::INTERVAL, 10),
