@@ -253,6 +253,45 @@ fn both_people_get_the_whole_preset_that_wins_a_concurrent_load() {
     assert_eq!(sound(&ben, slot), wanted);
 }
 
+/// Neither preset says anything about the key that only the other one has.
+#[test]
+fn both_people_get_the_pitches_of_the_per_key_preset_that_wins() {
+    let rig = Rig::new("Mei");
+    let presets = rig.instrument_presets();
+    let mut anna = editor("Anna", 8);
+    let mut ben = editor("Ben", 7);
+    let track = anna.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+    for (name, key) in [("Low", 60), ("High", 62)] {
+        let slot = anna
+            .insert_midi_effect(track, MidiEffect::Chord, None)
+            .unwrap();
+        anna.set_midi_chord(slot, key, &[key, key + 4, key + 7])
+            .unwrap();
+        presets
+            .save(&mut anna, slot, name, "", None, false)
+            .unwrap();
+    }
+    let slot = anna
+        .insert_midi_effect(track, MidiEffect::Chord, None)
+        .unwrap();
+    let base: Vec<_> = (1..)
+        .zip(anna.take_outgoing().into_iter().chain(ben.take_outgoing()))
+        .collect();
+    anna.receive(base.clone()).unwrap();
+    ben.receive(base.clone()).unwrap();
+
+    load(&mut anna, slot, &presets.named(CHORD, "High").unwrap()).unwrap();
+    load(&mut ben, slot, &presets.named(CHORD, "Low").unwrap()).unwrap();
+    let wanted = sound(&anna, slot);
+    let loads: Vec<_> = (base.len() as u64 + 1..)
+        .zip(ben.take_outgoing().into_iter().chain(anna.take_outgoing()))
+        .collect();
+    anna.receive(loads.clone()).unwrap();
+    ben.receive(loads).unwrap();
+    assert_eq!(sound(&anna, slot), wanted);
+    assert_eq!(sound(&ben, slot), wanted);
+}
+
 #[test]
 fn the_other_devices_file_is_refused_and_extra_text_survives_a_save() {
     let mut rig = Rig::new("Anna");

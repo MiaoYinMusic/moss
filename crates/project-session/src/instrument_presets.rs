@@ -19,6 +19,7 @@ pub use moss_instruments::wave::preset::{CATEGORIES, values_of};
 use moss_project_model::project_file::{self, id_at};
 use moss_project_model::{EditError, Editor, Project, Slot, SlotId, file_name};
 
+use crate::device::PITCHES;
 use crate::effects::fitting;
 use crate::plugin_favorites::{FavoritesFile, write_safely};
 use crate::templates::sorting_key;
@@ -212,10 +213,9 @@ impl InstrumentPreset {
             })
             .collect();
         if self.device.has_pitches(&sound.values) {
-            // Those of the slot, too, because the preset can have fewer.
-            let ids: BTreeSet<_> = stored.keys().chain(sound.values.keys()).copied().collect();
-            let pitches = ids.into_iter().filter(|&id| self.device.is_pitch(id));
-            knobs.extend(pitches.map(|id| (id, sound.values.get(&id).copied())));
+            // Also those that neither the slot nor the preset has. Somebody else can load one
+            // with other keys at the same time.
+            knobs.extend(PITCHES.map(|id| (id, sound.values.get(&id).copied())));
         }
         knobs
     }

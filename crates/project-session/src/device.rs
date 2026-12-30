@@ -1,6 +1,7 @@
 //! The controls and presets of each device that comes with Moss.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use moss_effects::{Effect, Parameter};
 use moss_instruments::preset_text::{Format, Preset, Unreadable};
@@ -9,6 +10,9 @@ use moss_project_model::{Device, MidiEffect};
 
 use crate::Instrument;
 use crate::effects::{effect_of, instrument_of, midi_parameters};
+
+/// Six for each of the 128 keys that a Chord hears.
+pub(crate) const PITCHES: Range<u16> = 3100..3868;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FactoryDevice {
@@ -77,7 +81,7 @@ impl FactoryDevice {
 
     /// Whether this is one of the pitches that a Chord has for each key.
     pub(crate) fn is_pitch(self, id: u16) -> bool {
-        self == Self::Midi(MidiEffect::Chord) && (3100..3868).contains(&id)
+        self == Self::Midi(MidiEffect::Chord) && PITCHES.contains(&id)
     }
 
     /// Whether a sound with these values needs its pitches: a Chord in the Mode Per Key.
