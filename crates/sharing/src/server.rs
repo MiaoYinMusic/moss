@@ -1143,9 +1143,10 @@ impl Refusals {
         self.report_as(reason, prefix, reason);
     }
 
-    /// An error that ends a connection. Each damaged project has a line of its own, so that the
-    /// owner finds them all. All others count together: they come before anybody has shown an
-    /// invitation, and a stranger with invented projects must not fill the log.
+    /// An error that ends a connection, or stops one file. Each damaged project has a line of its
+    /// own, so that the owner finds them all. All others count together: they can come before
+    /// anybody has shown an invitation, and a stranger with invented projects must not fill the
+    /// log.
     fn failed(&mut self, prefix: &str, error: &io::Error) {
         let reason = error.to_string();
         match error.kind() {
@@ -1346,11 +1347,7 @@ fn serve(socket: &Arc<TcpStream>, projects: &Projects, deadline: Instant) -> io:
         let stopped = &closed;
         let failed = &failed;
         let uploader = thread::Builder::new().spawn_scoped(scope, move || {
-            if let Err(e) = upload_loop(upload_project, &upload_tx, requests, stopped) {
-                // Only what the disk says, not that somebody has left or sent nonsense.
-                if e.raw_os_error().is_some() {
-                    failed(&e);
-                }
+            if upload_loop(upload_project, &upload_tx, requests, stopped, failed).is_err() {
                 wire::hang_up(socket);
             }
         });
@@ -1590,10 +1587,10 @@ fn read_loop(
                 } else {
                     crate::CHUNK_SIZE
                 };
-                let reply = project
-                    .files
-                    .get(hash, offset, limit)
-                    .inspect_err(&failed)?;
+                let reply = project.files.get(hash, offset, limit).unwrap_or_else(|e| {
+                    failed(&e);
+                    Reply::BadHash(hash)
+                });
                 let missing = matches!(reply, Reply::Missing(_));
                 enqueue(tx, reply)?;
                 // A rename and broadcast could have raced the Missing reply.
@@ -1606,8 +1603,11 @@ fn read_loop(
     }
 }
 
-fn upload_refusal(hash: crate::Hash, reason: &str) -> Reply {
-    if reason == storage_limits::PROJECT_FULL {
+fn upload_refusal(hash: crate::Hash, error: &io::Error) -> Reply {
+    if !storage_limits::full(error) {
+        // All versions of Moss name the file and offer it again later.
+        Reply::Missing(hash)
+    } else if storage_limits::reason(error) == storage_limits::PROJECT_FULL {
         Reply::ProjectFull(hash)
     } else {
         Reply::UploadFull(hash)
@@ -1619,6 +1619,7 @@ fn upload_loop(
     tx: &Outbox,
     requests: mpsc::Receiver<Request>,
     closed: &AtomicBool,
+    failed: &(dyn Fn(&io::Error) + Sync),
 ) -> io::Result<()> {
     let mut upload = None;
     let mut refused = None;
@@ -1643,11 +1644,11 @@ fn upload_loop(
                 bytes,
             } => {
                 // Account for every request in a pipelined transfer, even
-                // if the first chunk exhausted the remaining space.
-                if let Some((h, reason)) = refused
-                    && h == hash
+                // if the first chunk could not be written.
+                if let Some((h, error)) = &refused
+                    && *h == hash
                 {
-                    enqueue(tx, upload_refusal(hash, reason))?;
+                    enqueue(tx, upload_refusal(hash, error))?;
                     continue;
                 }
                 if upload.take() != Some((hash, total, offset)) {
@@ -1669,10 +1670,13 @@ fn upload_loop(
             _ => return Err(invalid("Expected an upload request.")),
         };
         match result {
-            Err(e) if storage_limits::full(&e) => {
-                let reason = storage_limits::reason(&e);
-                refused = Some((hash, reason));
-                enqueue(tx, upload_refusal(hash, reason))?;
+            // Only what the disk says, not that somebody has left or sent nonsense.
+            Err(e) if storage_limits::full(&e) || e.raw_os_error().is_some() => {
+                if !storage_limits::full(&e) {
+                    failed(&e);
+                }
+                enqueue(tx, upload_refusal(hash, &e))?;
+                refused = Some((hash, e));
             }
             result => enqueue(tx, result?)?,
         }

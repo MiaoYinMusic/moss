@@ -4160,3 +4160,77 @@ fn a_small_file_leaves_during_a_long_download() {
     assert!(line.arrived() == small, "the download came first");
     assert_eq!(line.arrived(), long);
 }
+
+#[test]
+fn a_file_that_cannot_be_read_disconnects_nobody() {
+    let temp = Temp::new();
+    let server = temp.server();
+    let mut anna = Guest::create(server.address(), 1);
+    let mut ben = Guest::join(server.address(), 2);
+    let file = |name: &str| {
+        let path = temp.0.join(name);
+        fs::write(&path, name).unwrap();
+        (Hash::from(Sha256::digest(name)), path)
+    };
+    let ((bell, bell_path), (pad, pad_path)) = (file("bell"), file("pad"));
+    // A folder in the place of a file cannot be read, also not by root.
+    let in_the_way = temp.folder().join(hex(&bell));
+    fs::create_dir(&in_the_way).unwrap();
+    fs::write(in_the_way.join("something"), "").unwrap();
+    let failed = |e: &Event| matches!(e, Event::FileError { .. }) || is_end(e);
+    let is_the_bell = |e: &Event| matches!(e, Event::FileError { hash, .. } if *hash == bell);
+
+    anna.client.upload(bell, &bell_path);
+    anna.client.upload(pad, &pad_path);
+    let told = anna.wait(failed);
+    assert!(is_the_bell(&told), "Anna, who has it: {told:?}");
+    anna.wait(|e| *e == Event::Uploaded { hash: pad });
+
+    let folder = temp.0.join("in");
+    ben.client.download(bell, &folder);
+    ben.client.download(pad, &folder);
+    let told = ben.wait(failed);
+    assert!(is_the_bell(&told), "Ben, who needs it: {told:?}");
+    ben.wait(|e| matches!(e, Event::FileReady { hash, .. } if *hash == pad));
+
+    fs::remove_dir_all(&in_the_way).unwrap();
+    anna.client.upload(bell, &bell_path);
+    anna.wait(|e| *e == Event::Uploaded { hash: bell });
+    ben.client.download(bell, &folder);
+    ben.wait(|e| matches!(e, Event::FileReady { hash, .. } if *hash == bell));
+    for guest in [&anna, &ben] {
+        assert!(!guest.events.iter().any(failed), "{:?}", guest.events);
+    }
+}
+
+/// Several parts of it are on their way when the first one fails. If one of them got no answer,
+/// or two, the file could not be sent again on the same connection.
+#[test]
+fn a_file_that_cannot_be_written_disconnects_nobody() {
+    let temp = Temp::new();
+    let server = temp.server();
+    let mut anna = Guest::create(server.address(), 1);
+    let take = vec![5; 6_000_000];
+    let hash = Hash::from(Sha256::digest(&take));
+    let path = temp.0.join("take");
+    fs::write(&path, &take).unwrap();
+    let there = temp.folder().join(hex(&hash));
+    let in_the_way = there.with_extension("part");
+    fs::create_dir(&in_the_way).unwrap();
+    let failed = |e: &Event| matches!(e, Event::FileError { .. }) || is_end(e);
+
+    anna.client.upload(hash, &path);
+    let told = anna.wait(failed);
+    assert!(
+        matches!(&told, Event::FileError { hash: it, .. } if *it == hash),
+        "{told:?}"
+    );
+    anna.client.send(change(1)).unwrap();
+    anna.wait(|e| matches!(e, Event::Acknowledged { .. }));
+
+    fs::remove_dir(&in_the_way).unwrap();
+    anna.client.upload(hash, &path);
+    anna.wait(|e| *e == Event::Uploaded { hash });
+    assert!(!anna.events.iter().any(failed), "{:?}", anna.events);
+    assert!(fs::read(there).unwrap() == take);
+}

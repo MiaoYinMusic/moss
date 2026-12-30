@@ -148,7 +148,7 @@ Moss gives separate warnings for space and change limits. In either case, it kee
 
 After changing limits, rerun the installer to restart the service. Update the server and Moss on both Macs together.
 
-If the server finds damage in a project, it refuses everyone who needs the damaged part, and Moss stops until you click **Try Again**.
+If the server finds damage in a project’s history or key, it refuses everyone who needs the damaged part, and Moss stops until you click **Try Again**.
 
 - `The server is missing part of this project’s history. …` The history on the server is damaged or incomplete. Follow [these steps](#if-the-server-loses-data).
 - `The key of this project on the sharing server is damaged. Ask the server's owner to restore it from a backup.` Copy only the file `key` from a backup into the project’s folder in `~/moss-relay/data`, then click **Try Again**. A project’s key never changes, so an old copy is safe. Never restore the whole folder.
@@ -156,6 +156,8 @@ If the server finds damage in a project, it refuses everyone who needs the damag
   The server notices this only if the file has the wrong length. Otherwise everyone suddenly reads `This invitation is not valid, or not any more. Ask for a new one.` A new invitation does not help then, but the old key does.
 
 The service log says why the server refuses someone or loses a connection because of its disk, for example `1a2b3c4d refused: Permission denied (os error 13) (0 similar refusals omitted)`. The first eight characters are the beginning of the project’s folder name. The line contains no names, addresses or invitations. Each reason appears at most once a minute, but every damaged project gets its own line. `All connections of this server are in use.` means the whole server has reached its limit, not one project.
+
+The log has such a line, too, when the server cannot read one file of a project, or cannot write it although there is space. Everyone stays connected, and Moss tries that file again by itself.
 
 The first time you open a project folder from someone else, Moss asks before connecting if the folder contains a remote invitation. Choose **Stay Offline** to work offline and confirm later in **Share**. Moss saves your choice locally by project ID and server address.
 
