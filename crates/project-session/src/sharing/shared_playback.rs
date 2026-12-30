@@ -92,6 +92,10 @@ struct Start {
     at: i64,
     /// Plays already, and has drifted away.
     is_correction: bool,
+    /// Plays already, and goes on where it is if this does not come.
+    plays_on: bool,
+    /// The others have begun long ago, and nobody goes back to that place.
+    is_late: bool,
 }
 
 impl SharedPlayback {
@@ -200,7 +204,7 @@ impl SharedPlayback {
     /// Plays on alone. The cycle stays as it is on the screen, because a recording
     /// that begins now uses it.
     pub fn leave(&mut self, core: &mut Core) {
-        let start = self.start.filter(|start| !start.is_correction);
+        let start = self.start.filter(|start| !start.plays_on);
         let start = start.map(|start| start.tick);
         if let Some(tick) = start.or(self.asked()) {
             core.play_from(tick);
@@ -318,11 +322,15 @@ impl SharedPlayback {
         }
         let playing = core.transport.playing;
         let here = core.shared_playhead().max(0.0);
-        let tick = match self.start {
-            Some(start) if !start.is_correction => start.tick,
+        let (lead, tempo) = (lead_time(client), core.editor.project().tempo());
+        let tick = match (self.start, &self.command) {
+            (Some(start), Some(room)) if start.is_late && !start.plays_on => {
+                position(room, client.server_time_us().saturating_add(lead), tempo).round() as Ticks
+            }
+            (Some(start), _) if !start.plays_on => start.tick,
             _ if playing => {
                 let now = command(core, true, here as Ticks, 0);
-                position(&now, lead_time(client), core.editor.project().tempo()).round() as Ticks
+                position(&now, lead, tempo).round() as Ticks
             }
             _ => here.round() as Ticks,
         };
@@ -400,20 +408,27 @@ impl SharedPlayback {
             return;
         }
         let start = self.start.take();
-        let plays = core.transport.playing && start.is_none_or(|start| start.is_correction);
+        let plays = core.transport.playing && start.is_none_or(|start| start.plays_on);
         let here = core.engine.playhead();
         let tempo = core.editor.project().tempo();
         if plays && ahead(&command, here, now, tempo).abs() <= LIMIT {
             return;
         }
+        let is_correction = plays
+            && old.is_some_and(|old| {
+                let here = (here, tempo.bpm_at(here).get());
+                goes_on(&old, &command, here, now)
+            });
+        let is_late = now.saturating_sub(command.server_time_us) as f64 > LIMIT;
         self.start = Some(Start {
-            tick: ticks(command.beat),
+            tick: match is_late {
+                true => position(&command, now, tempo).round() as Ticks,
+                false => ticks(command.beat),
+            },
             at: command.server_time_us,
-            is_correction: plays
-                && old.is_some_and(|old| {
-                    let here = (here, tempo.bpm_at(here).get());
-                    goes_on(&old, &command, here, now)
-                }),
+            is_correction,
+            plays_on: is_correction || plays && is_late,
+            is_late,
         });
         core.stop_file();
         core.transport.playing = true;
@@ -431,7 +446,7 @@ impl SharedPlayback {
             self.connection_lost(core);
         }
         let Some(client) = client else {
-            if let Some(start) = self.start.take().filter(|start| !start.is_correction) {
+            if let Some(start) = self.start.take().filter(|start| !start.plays_on) {
                 core.play_from(start.tick);
             }
             return;
@@ -649,6 +664,8 @@ fn next_seam(command: &Command, project: &Project, now: i64) -> Start {
         tick,
         at: earliest.saturating_add(wait.round() as i64),
         is_correction: true,
+        plays_on: true,
+        is_late: false,
     }
 }
 
@@ -1358,6 +1375,8 @@ mod tests {
             tick: ticks(beat),
             at: at(second),
             is_correction: true,
+            plays_on: true,
+            is_late: false,
         };
         assert_eq!(seam(&playing(None), 10.5), start(8.0, 12.0));
         assert_eq!(seam(&playing(Some((3.0, 6.0))), 10.5), start(3.0, 11.0));

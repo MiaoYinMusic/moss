@@ -1556,6 +1556,44 @@ fn everybody_gets_a_new_tempo_as_soon_as_somebody_begins_to_play() {
     }
 }
 
+/// The last command is that of the old tempo, and the song has gone on since.
+#[test]
+fn who_comes_back_with_a_new_tempo_takes_nobody_back() {
+    for is_slow in [false, true] {
+        for (stands, changes_mind) in [(false, false), (false, true), (true, false)] {
+            let mut player = Player::new(What::Notes, How::Straight);
+            let (_server, mut carla) = share(&mut player);
+            if !is_slow {
+                player.disk.let_go();
+            }
+            let ben = &mut player.rig;
+            follow_each_other(ben, &mut carla);
+            ben.play_from(0);
+            crate::support::until([&mut *ben, &mut carla], "both play", |rigs| {
+                rigs.iter().all(|rig| rig.playhead() > 2. * BEAT as f64)
+            });
+            let bpm = Bpm::new(200.).unwrap();
+            ben.follow(false);
+            if stands {
+                ben.stop();
+            }
+            ben.edit(|e| e.set_bpm(bpm)).unwrap();
+            ben.tick();
+            ben.follow(true);
+            ben.tick();
+            if changes_mind {
+                let here = ben.playhead();
+                ben.follow(false);
+                assert!(ben.playhead() >= here, "{here}, {}", ben.playhead());
+                ben.follow(true);
+            }
+            let case = format!("slow {is_slow}, stands {stands}, changes {changes_mind}");
+            let leader = ben.editor().me();
+            go_on_together(ben, &mut carla, bpm, leader, &case);
+        }
+    }
+}
+
 /// A message about an edit must not hide the one about a take.
 #[test]
 fn a_disk_that_has_refused_an_edit_still_says_so_of_a_take() {
