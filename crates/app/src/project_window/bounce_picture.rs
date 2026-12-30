@@ -19,8 +19,10 @@ pub const RULER: f32 = 29.0;
 pub const LANES: f32 = 88.0;
 /// On both sides of the song, for the grips and half of a number.
 pub const MARGIN: f32 = 20.0;
-const FIRST_LANE: f32 = 6.0;
-const MOST_PITCH: f32 = 10.0;
+/// From one lane to the next, at most. A line takes this much of it.
+const MOST_PITCH: f32 = 16.0;
+const FILLED: f32 = 0.6;
+
 /// Of the numbers in the ruler, at least.
 const APART: f64 = 34.0;
 
@@ -54,6 +56,7 @@ impl Lines {
             };
             let (track, is_quiet) = (tracks[lane], clip.muted || quiet[lane]);
             let color = colors(track.created, clip.colour.or(track.colour), is_quiet).wave;
+
             lanes[lane].push(Line {
                 from: clip.start,
                 to: clip.repeats_until,
@@ -109,12 +112,13 @@ fn blocks(lane: &[Line], width: Ticks, points: f32, pixel: f32) -> Vec<Line<f32>
     blocks
 }
 
-/// The upper edge and the height of each of `count` lanes.
+/// The upper edge and the height of each of `count` lanes. Together they stand in the middle.
 fn lanes(count: usize, pixel: f32) -> impl Iterator<Item = (f32, f32)> {
     let pitch = (80.0 / count as f32).min(MOST_PITCH);
     let whole = move |x: f32| (x / pixel).round() * pixel;
-    let height = whole(0.6 * pitch).max(pixel);
-    (0..count).map(move |i| (whole(FIRST_LANE + i as f32 * pitch), height))
+    let height = whole(FILLED * pitch).max(pixel);
+    let first = (LANES - (count as f32 - 1.0 + FILLED) * pitch) / 2.0;
+    (0..count).map(move |i| (whole(first + i as f32 * pitch), height))
 }
 
 // ---- drawing ---------------------------------------------------------------
