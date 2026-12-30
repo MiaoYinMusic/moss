@@ -1,7 +1,7 @@
 //! Presence and transfers. Everyone who follows listens to the same room.
 
 use gpui::{Context, Div, ElementId, EventEmitter, Hsla, Window, div, prelude::*, px};
-use moss_project_model::PersonId;
+use moss_project_model::{Alternative, ChangeId, PersonId};
 use moss_project_session::MOST_VOLUME_DB;
 use std::collections::BTreeSet;
 
@@ -18,6 +18,8 @@ pub struct PersonData {
     pub name: String,
     pub colour: Hsla,
     pub you: bool,
+    /// None while everybody is in Main.
+    pub place: Option<Place>,
     pub status: String,
     pub online: bool,
     /// Has chosen Together.
@@ -26,6 +28,19 @@ pub struct PersonData {
     pub has_to_take_back: bool,
     /// None is not in the call.
     pub voice: Option<VoiceData>,
+}
+
+/// Where somebody is, as seen from the alternative that is open here.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Place {
+    Here(Alternative),
+    There(Alternative),
+    /// It can arrive here a moment after its people.
+    Arriving,
+    /// Their Moss knows no other one.
+    OnlyMain {
+        is_here: bool,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -106,6 +121,42 @@ impl PeoplePanel {
     }
 }
 
+impl Place {
+    pub fn is_here(&self) -> bool {
+        matches!(self, Self::Here(_) | Self::OnlyMain { is_here: true })
+    }
+
+    /// Where Go There goes.
+    pub fn way(&self) -> Option<ChangeId> {
+        match self {
+            Self::There(it) => (!it.is_gone && !it.needs_update).then_some(it.id),
+            Self::OnlyMain { is_here } => (!is_here).then_some(ChangeId::MAIN),
+            Self::Here(_) | Self::Arriving => None,
+        }
+    }
+
+    pub fn words(&self) -> String {
+        match self {
+            Self::Here(it) | Self::There(it) if it.id == ChangeId::MAIN => t!("In Main").into(),
+            Self::Here(it) | Self::There(it) => t!("In “{alternative}”", alternative = it.name),
+            Self::Arriving => t!("In an alternative that is still arriving").into(),
+            Self::OnlyMain { .. } => t!("Only in Main, with an older version of Moss").into(),
+        }
+    }
+
+    /// Why nobody can go there, if the words do not say it.
+    pub fn why_not(&self) -> Option<String> {
+        match self {
+            Self::There(it) if it.is_gone => Some(t!("It has been deleted.").into()),
+            Self::There(it) if it.needs_update => Some(t!(
+                "Update Moss to open “{alternative}”.",
+                alternative = it.name
+            )),
+            _ => None,
+        }
+    }
+}
+
 impl PersonData {
     /// Right now.
     pub(crate) fn talks(&self) -> bool {
@@ -150,10 +201,12 @@ impl PersonData {
     }
 
     pub(crate) fn row(&self) -> Div {
-        let detail = if self.online {
-            self.status.clone()
-        } else {
-            t!("Offline").into()
+        let place = self.place.as_ref();
+        let detail = match (self.online, place.map(Place::words)) {
+            (false, _) => t!("Offline").into(),
+            (true, None) => self.status.clone(),
+            (true, Some(place)) if self.status.is_empty() => place,
+            (true, Some(place)) => format!("{place} · {}", self.status),
         };
         div()
             .flex()
@@ -178,6 +231,9 @@ impl PersonData {
                     .when(!detail.is_empty(), |row| {
                         row.child(dim(detail).line_clamp(2))
                     })
+                    .children(
+                        (place.and_then(Place::why_not)).map(|reason| dim(reason).line_clamp(2)),
+                    )
                     .when(self.has_to_take_back, |row| {
                         // It matters just as much while they are offline.
                         let line = dim(t!("A step is not taken back yet"));
@@ -393,6 +449,7 @@ pub(crate) fn person(id: u8) -> PersonData {
         name: format!("Player {id}"),
         colour: theme::accent(),
         you: id == 0,
+        place: None,
         status: String::new(),
         online: true,
         together: false,

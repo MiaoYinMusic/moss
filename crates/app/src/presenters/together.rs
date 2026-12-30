@@ -156,7 +156,7 @@ impl Together {
         let people = session.people().into_iter();
         let (myself, mut others): (Vec<_>, Vec<_>) = people
             .filter(|person| person.is_online || person.is_me)
-            .map(|person| people::person(session.project(), person))
+            .map(|person| people::person(session.project(), person, None))
             .partition(|person| person.you);
         others.sort_by_key(|person| !person.together);
         Some(Self {

@@ -2402,12 +2402,18 @@ msgstr "输入"
 msgid "In Curve"
 msgstr "渐强曲线"
 
+msgid "In Main"
+msgstr "在主版本中"
+
 msgid "In Main: {why}"
 msgstr "在主版本中：{why}"
 
 msgctxt "preset"
 msgid "In Order"
 msgstr "按顺序"
+
+msgid "In an alternative that is still arriving"
+msgstr "在一个尚未传到这里的备选中"
 
 msgid "In the alternative “{alternative}”: {why}"
 msgstr "在备选“{alternative}”中：{why}"
@@ -2420,6 +2426,9 @@ msgstr "{key}，比主版本 {changes}"
 
 msgid "In {name}"
 msgstr "在“{name}”中"
+
+msgid "In “{alternative}”"
+msgstr "在“{alternative}”中"
 
 msgid "Include Audio Tail"
 msgstr "包括音频尾音"
@@ -2540,6 +2549,9 @@ msgstr "它没有响应。请等待，或用它最后的设置重新启动。"
 
 msgid "It does not take its settings: {why}"
 msgstr "它无法载入自己的设置：{why}"
+
+msgid "It has been deleted."
+msgstr "它已被删除。"
 
 msgid "It has everything that the project has now, and none of its history. Find it in File > New from Template."
 msgstr "模板包含项目现在的全部内容，但不包含历史记录。可在“文件 > 从模板新建”中找到它。"
@@ -4083,6 +4095,9 @@ msgstr "只有音频轨道有输入。"
 msgid "Only copies of Moss on this {computer} can join."
 msgstr "只有这台 {computer} 上的 Moss 才能加入。"
 
+msgid "Only in Main, with an older version of Moss"
+msgstr "只能在主版本中，Moss 版本较旧"
+
 msgid "Only people with the invitation can join."
 msgstr "只有收到邀请的人才能加入。"
 
@@ -4678,6 +4693,10 @@ msgstr "由 {who} 录制 · {date}"
 
 msgid "Recording"
 msgstr "录音"
+
+msgctxt "status"
+msgid "Recording"
+msgstr "正在录音"
 
 msgid "Recording Delay"
 msgstr "录音延迟"
@@ -7019,6 +7038,9 @@ msgstr "上混与下混"
 
 msgid "Update Moss automatically"
 msgstr "自动更新 Moss"
+
+msgid "Update Moss to open “{alternative}”."
+msgstr "更新 Moss 以打开“{alternative}”。"
 
 msgid "Update Moss to use “{name}”."
 msgstr "请更新 Moss 以使用“{name}”。"

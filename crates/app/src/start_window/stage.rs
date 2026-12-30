@@ -357,6 +357,7 @@ pub(super) fn more_people(count: usize) -> Div {
         name: String::new(),
         colour: rgb(0xaeb3b5).into(),
         you: false,
+        place: None,
         online: false,
         together: false,
         has_to_take_back: false,
