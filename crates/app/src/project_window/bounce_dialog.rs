@@ -587,6 +587,21 @@ pub(super) mod tests {
         }
     }
 
+    /// Off, Overload Protection Only and On, in English and with words that are longer.
+    #[test]
+    fn long_names_of_a_setting_stay_in_the_window() {
+        let taken = |inside: f32, names: [f32; 3]| {
+            let beside = look::beside_choice(inside, &names);
+            names.map(|name| name + beside).iter().sum::<f32>() + 6.0
+        };
+        let short = [21.0, 154.0, 20.0];
+        assert_eq!(taken(486.0, short), 387.0);
+        let long = [36.0, 224.0, 26.0];
+        assert!(taken(451.0, long) <= 451.0, "{}", taken(451.0, long));
+        // The names themselves are never cut.
+        assert_eq!(taken(300.0, long), 442.0);
+    }
+
     #[gpui::test]
     fn a_long_name_leaves_length_and_size_alone(cx: &mut TestAppContext) {
         let (_parts, document, _dialog, cx) = open(cx);

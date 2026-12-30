@@ -10,14 +10,14 @@ use moss_project_session::{FileKind, FileRate, Format, NamedRange, Normalize, WR
 use super::BounceDialog;
 use super::input::{Choice, Drag, Part, Stop};
 use crate::project_window::bounce_picture::{self, Picture};
-use crate::project_window::bounce_range::{Edge, NAMES};
+use crate::project_window::bounce_range::{Edge, NAMES, size_text};
 use crate::project_window::cards;
 use crate::widgets::icons::{Icon, icon};
 use crate::widgets::{self, theme};
 
 /// Of the window, unless a language needs more.
 const WIDTH: f32 = 592.0;
-pub const MOST_WIDTH: f32 = 620.0;
+const MOST_WIDTH: f32 = 620.0;
 /// Of a field, if the words are long: room for “401 4 4 240”.
 const NARROW: f32 = 87.0;
 /// While it asks for a resolution. Its place on the screen is that of a window of this height,
@@ -28,6 +28,10 @@ const RANGE: f32 = 199.0;
 const FOOT: f32 = 62.0;
 const PICTURE: f32 = 128.0;
 const PADDING: f32 = 20.0;
+/// Between two buttons of a group.
+const GAP: f32 = 3.0;
+/// Between the name of a setting and its buttons.
+const BESIDE_LABEL: f32 = 18.0;
 
 const LABEL: u32 = 0xc6cacb;
 const DIM: u32 = 0xabb0b2;
@@ -52,9 +56,9 @@ impl Room {
         };
         let words = NAMES.map(|name| name_of(Choice::Range(name)).1);
         // Between the buttons, beside the fields, and between both.
-        let gaps = 2.0 * 3.0 + 3.0 * 8.0 + 5.0 + 12.0;
+        let gaps = 2.0 * GAP + 3.0 * 8.0 + 5.0 + 12.0;
         let texts = sum(&words, 12.0) + sum(&[t!("Start"), t!("End")], 12.0) + gaps;
-        let (with_icons, without) = (texts + 3.0 * 42.0, texts + 3.0 * 22.0);
+        let [with_icons, without] = [true, false].map(|it| texts + 3.0 * beside_name(it));
         let labels = SETTINGS.map(|name| width_of(name.look_up(), 13.0, window));
         let label = labels.into_iter().fold(76.0, f32::max);
         let inside = WIDTH - 2.0 * PADDING;
@@ -82,6 +86,20 @@ const SETTINGS: [moss_ui_kit::words::Text; 4] = [
     n!("Normalize"),
 ];
 
+/// What the button of a range needs beside its name: room at both sides, and that of its icon.
+fn beside_name(has_icon: bool) -> f32 {
+    if has_icon { 42.0 } else { 20.0 }
+}
+
+/// What each button of a setting needs beside its name, if all of them have `inside`: as much room
+/// at both sides as the check mark takes on the left. Only long names have to do with less.
+pub fn beside_choice(inside: f32, names: &[f32]) -> f32 {
+    let gaps = GAP * (names.len() as f32 - 1.0);
+    let rest = inside - gaps - names.iter().sum::<f32>();
+    (rest / names.len() as f32).clamp(50.0, 62.0)
+}
+
+/// As wide as it gets when it is lit, so that nothing moves then.
 fn width_of(text: &str, size: f32, window: &Window) -> f32 {
     let mut style = window.text_style();
     style.font_weight = FontWeight::SEMIBOLD;
@@ -195,9 +213,12 @@ fn section(padding: [f32; 2]) -> Div {
 }
 
 impl BounceDialog {
-    fn header(&self, cx: &App) -> Div {
+    fn header(&self, window: &Window, cx: &App) -> Div {
         let song = self.document.read(cx).project().name().to_owned();
         let [length, size] = self.length_and_size(cx);
+        // Room for most of them, or the length would move while somebody drags.
+        let length_width = width_of("0:00", 13.0, window);
+        let size_width = width_of(&size_text(99.9e6), 12.0, window) + 13.0;
         let title = div()
             .flex_none()
             .flex()
@@ -227,12 +248,12 @@ impl BounceDialog {
             .gap(px(6.0))
             .text_color(rgb(0xd4d8d9))
             .child(icon(Icon::Clock, 16.0, rgb(DIM).into()))
-            .child(widgets::text("bounce-length", length))
+            .child(widgets::text("bounce-length", length).min_w(px(length_width)))
             .tooltip(widgets::tip(t!("Length of the range")));
         let size = div()
             .id("bounce-size-tip")
             .flex_none()
-            .min_w(px(78.0))
+            .min_w(px(size_width.max(78.0)))
             .pl(px(12.0))
             .line_height(px(19.0))
             .border_l_1()
@@ -353,7 +374,7 @@ impl BounceDialog {
 
     fn range_row(&self, room: &Room, window: &Window, cx: &Context<Self>) -> Div {
         // In a language with long words the names give way, and never a field.
-        let ranges = self.group(Stop::Ranges, t!("Range"), room.has_icons, window, cx);
+        let ranges = self.group(Stop::Ranges, t!("Range"), room, window, cx);
         let ranges = ranges.flex_initial().min_w_0();
         let fields = Edge::BOTH.map(|edge| {
             let (id, label) = match edge {
@@ -426,14 +447,26 @@ impl BounceDialog {
         &self,
         group: Stop,
         name: &'static str,
-        has_icons: bool,
+        room: &Room,
         window: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let is_range = group == Stop::Ranges;
+        let choices = self.choices(group);
+        let size = if is_range { 12.0 } else { 13.0 };
+        let widths: Vec<f32> = (choices.iter())
+            .map(|&choice| width_of(name_of(choice).1, size, window))
+            .collect();
+        let beside = match is_range {
+            true => beside_name(room.has_icons),
+            false => {
+                let inside = room.width - 2.0 * PADDING - room.label - BESIDE_LABEL;
+                beside_choice(inside, &widths)
+            }
+        };
         let at_hand = self.at_hand(group);
         let ringed = self.ring(group, window).and(at_hand);
-        let buttons = self.choices(group).into_iter().map(|choice| {
+        let buttons = choices.into_iter().zip(widths).map(|(choice, width)| {
             let (id, label) = name_of(choice);
             let (is_lit, is_there) = (self.is_lit(choice), self.is_there(choice));
             let look = match (is_there, is_lit) {
@@ -443,14 +476,14 @@ impl BounceDialog {
                 (_, false) => Look::quiet(),
             };
             let content = match choice {
-                Choice::Range(name) => {
-                    let (sign, size) = sign_of(name);
+                Choice::Range(range) => {
+                    let (sign, size) = sign_of(range);
                     div()
                         .min_w_0()
                         .flex()
                         .items_center()
                         .gap(px(5.0))
-                        .when(has_icons, |it| {
+                        .when(room.has_icons, |it| {
                             let beside = px((15.0 - size) / 2.0);
                             it.child(look.icon(sign, size).mx(beside))
                         })
@@ -473,10 +506,10 @@ impl BounceDialog {
                 })
                 .children((ringed == Some(choice)).then(ring));
             let button = match is_range {
-                true => (button.min_w_0().h(px(28.0)))
-                    .px(px(11.0))
-                    .text_size(px(12.0)),
-                false => button.flex_1().px(px(25.0)),
+                true => (button.h(px(28.0)).min_w_0().w(px(width + beside)))
+                    .px(px(10.0))
+                    .text_size(px(size)),
+                false => (button.flex_1().min_w(px(width + beside))).px(px(25.0)),
             };
             match is_there {
                 true => button.on_click(cx.listener(move |this, _, _, cx| this.choose(choice, cx))),
@@ -490,7 +523,7 @@ impl BounceDialog {
             .track_focus(self.handle(group))
             .flex_1()
             .flex()
-            .gap(px(3.0))
+            .gap(px(GAP))
             .children(buttons)
     }
 
@@ -524,9 +557,9 @@ impl BounceDialog {
             div()
                 .flex()
                 .items_center()
-                .gap(px(18.0))
+                .gap(px(BESIDE_LABEL))
                 .child(label)
-                .child(self.group(group, name, false, window, cx))
+                .child(self.group(group, name, room, window, cx))
                 .children(why)
         });
         section([16.0, 16.0]).gap(px(9.0)).children(rows)
@@ -589,7 +622,11 @@ impl BounceDialog {
         let is_ready = self.ready().is_some();
         let look = match is_ready {
             true => Look::go(),
-            false => Look::dimmed(0x363a3c, 0xb6bcbf),
+            // As wide as when it can be pressed.
+            false => Look {
+                weight: FontWeight::SEMIBOLD,
+                ..Look::dimmed(0x363a3c, 0xb6bcbf)
+            },
         };
         let label = t!("Bounce…");
         let content = div()
@@ -794,7 +831,7 @@ impl Render for BounceDialog {
             .child(self.range_row(&room, window, cx));
         let content = div()
             .w(px(room.width))
-            .child(self.header(cx))
+            .child(self.header(window, cx))
             .child(range)
             .child(self.settings(&room, window, cx))
             .child(self.foot(window, cx));
