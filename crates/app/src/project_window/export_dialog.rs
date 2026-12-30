@@ -679,7 +679,7 @@ impl Render for Dialog {
                     match event.keystroke.key.as_str() {
                         "escape" => cx.emit(DismissEvent),
                         // The key that has chosen the folder can still be down.
-                        "enter" if !event.is_held => this.submit(cx),
+                        "enter" if !widgets::is_held(event, cx) => this.submit(cx),
                         _ => {}
                     }
                 }
