@@ -8,6 +8,7 @@ pub mod alternative_pictures;
 mod alternatives;
 pub(crate) mod audio_panel;
 pub(super) mod bounce_dialog;
+mod bounce_range;
 pub(super) mod control_bar;
 pub(super) mod control_bar_input;
 pub mod history_panel;

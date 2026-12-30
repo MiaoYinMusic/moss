@@ -3,36 +3,42 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    Context, DismissEvent, Div, Entity, EventEmitter, Focusable, MouseButton, SharedString,
+    App, Context, DismissEvent, Div, Entity, EventEmitter, Focusable, MouseButton, SharedString,
     Subscription, Window, div, prelude::*, px,
 };
-use moss_project_model::{Bars, TICKS_PER_WHOLE, TempoMap, Ticks};
+use moss_project_model::{ClipId, Ticks};
 use moss_project_session::{
-    BounceRange, ExportOptions, FileFormat, FileKind, FileRate, Format, Normalize, RenderOptions,
-    WRITES_M4A,
+    BounceRange, ExportOptions, FileFormat, FileKind, FileRate, Format, NamedRange, NamedRanges,
+    Normalize, RenderOptions, WRITES_M4A,
 };
 use moss_ui_kit::words;
 
-use crate::musical_time::{Position, parse_position};
+use crate::project_window::bounce_range::{Edge, NAMES, Range, read, text_of};
 use crate::project_window::workspace::Workspace;
 use crate::widgets::Floating;
 use crate::widgets::text_field::{TextField, TextFieldEvent};
 use crate::{file_dialogs, widgets, widgets::theme};
 
-const DIVISION: Ticks = TICKS_PER_WHOLE / 16;
-
 pub struct BounceDialog {
     document: Entity<Workspace>,
-    /// The fields show it only to the next tick of the display.
-    proposed: (Ticks, Ticks),
+    range: Range,
+    /// Where the names were last.
+    named: NamedRanges,
+    /// The last range with a name that the fields have shown. They show it only to the next tick
+    /// of the display, and its texts still mean it after something else was typed.
+    offered: (Ticks, Ticks),
+    /// When the window opened. A recording that ends later selects its regions by itself.
+    selected: Vec<ClipId>,
     start: Entity<TextField>,
     end: Entity<TextField>,
+    /// The fields say no range, and `range` is the one before.
+    is_unread: bool,
     format: FileFormat,
     /// What a WAV file gets, also while M4A is chosen.
     resolution: Format,
     normalize: Normalize,
     problem: Option<SharedString>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<DismissEvent> for BounceDialog {}
@@ -41,25 +47,45 @@ impl BounceDialog {
     /// Proposes the cycle if it is on, or else the whole song.
     pub fn new(document: Entity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let w = document.read(cx);
-        let project = w.project();
-        let cycle = w.session().transport().active_cycle();
-        let proposed = cycle.unwrap_or((0, project.end()));
-        let [start, end] = [proposed.0, proposed.1].map(|tick| text_of(tick, project.bars()));
+        let selected = w.selection().regions.clone();
+        let transport = w.session().transport();
+        let named = NamedRanges::of(w.project(), transport.cycle, &selected);
+        let range = Range::Named(match transport.cycle_is_on {
+            true => NamedRange::Cycle,
+            false => NamedRange::Song,
+        });
+        let offered = range.place(&named).unwrap_or_default();
+        let [start, end] = Edge::BOTH.map(|edge| text_of(edge.of(offered), w.project().bars()));
         let start = cx.new(|cx| TextField::with_value(start, cx));
         let end = cx.new(|cx| TextField::with_value(end, cx));
         start.focus_handle(cx).focus(window, cx);
-        let subscriptions = [&start, &end].map(|field| {
-            cx.subscribe_in(field, window, |this, _, event, _, cx| match event {
-                TextFieldEvent::Changed => this.check(cx),
-                TextFieldEvent::Confirmed => this.choose_file(cx),
-                TextFieldEvent::Cancelled => cx.emit(DismissEvent),
-            })
-        });
+        let mut subscriptions = vec![cx.observe(&document, |this, _, cx| this.follow(cx))];
+        for (edge, field) in Edge::BOTH.into_iter().zip([&start, &end]) {
+            subscriptions.push(cx.subscribe_in(
+                field,
+                window,
+                |this, _, event, _, cx| match event {
+                    TextFieldEvent::Changed => this.read_fields(cx),
+                    TextFieldEvent::Confirmed => this.choose_file(cx),
+                    TextFieldEvent::Cancelled => cx.emit(DismissEvent),
+                },
+            ));
+            let focus = field.focus_handle(cx);
+            // Also when another program comes to the front.
+            let left = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                this.write_field(edge, true, cx);
+            };
+            subscriptions.push(cx.on_blur(&focus, window, left));
+        }
         Self {
             document,
-            proposed,
+            range,
+            named,
+            offered,
+            selected,
             start,
             end,
+            is_unread: false,
             format: Format::Pcm24.into(),
             resolution: Format::Pcm24,
             normalize: Normalize::Off,
@@ -68,22 +94,90 @@ impl BounceDialog {
         }
     }
 
-    fn range(&self, cx: &Context<Self>) -> Result<(Ticks, Ticks), SharedString> {
-        let project = self.document.read(cx).project();
-        let read = |field: &Entity<TextField>, proposed| {
-            read(
-                field.read(cx).text(),
-                proposed,
-                project.bars(),
-                project.tempo(),
-            )
-        };
-        let (start, end) = self.proposed;
-        match (read(&self.start, start), read(&self.end, end)) {
-            (Some(start), Some(end)) if start < end => Ok((start, end)),
-            (Some(_), Some(_)) => Err(t!("The end must come after the start.").into()),
-            _ => Err(t!("Enter a bar, or bar, beat, division and tick: 9 1 1 1").into()),
+    // ---- the range ---------------------------------------------------------
+
+    fn place(&self) -> Option<(Ticks, Ticks)> {
+        self.range.place(&self.named)
+    }
+
+    fn field(&self, edge: Edge) -> &Entity<TextField> {
+        match edge {
+            Edge::Start => &self.start,
+            Edge::End => &self.end,
         }
+    }
+
+    /// What the field says.
+    fn typed(&self, edge: Edge, cx: &App) -> Option<Ticks> {
+        let project = self.document.read(cx).project();
+        let exact = [self.place().unwrap_or_default(), self.offered].map(|range| edge.of(range));
+        let text = self.field(edge).read(cx).text();
+        read(text, &exact, project.bars(), project.tempo())
+    }
+
+    /// After somebody has typed, or the window has filled them in, which changes nothing.
+    fn read_fields(&mut self, cx: &mut Context<Self>) {
+        let shown = self.place().unwrap_or_default();
+        let typed = Edge::BOTH.map(|edge| self.typed(edge, cx));
+        let problem = match typed {
+            [Some(start), Some(end)] if (start, end) == shown => None,
+            [Some(start), Some(end)] if start < end => {
+                self.range = Range::Ticks(start, end);
+                None
+            }
+            [Some(_), Some(_)] => Some(t!("The end must come after the start.")),
+            _ => Some(t!("Enter a bar, or bar, beat, division and tick: 9 1 1 1")),
+        };
+        self.is_unread = problem.is_some();
+        if self.is_unread {
+            // It is no longer the range of that name.
+            self.range = Range::Ticks(shown.0, shown.1);
+        }
+        self.problem = problem.map(Into::into);
+        cx.notify();
+    }
+
+    /// `in_full` turns “17” into “17 1 1 1”. A text that is wrong stays, or somebody who types
+    /// a later start before a later end would lose it.
+    fn write_field(&mut self, edge: Edge, in_full: bool, cx: &mut Context<Self>) {
+        let tick = edge.of(self.place().unwrap_or_default());
+        if self.is_unread || (!in_full && self.typed(edge, cx) == Some(tick)) {
+            return;
+        }
+        let text = text_of(tick, self.document.read(cx).project().bars());
+        let field = self.field(edge).clone();
+        if field.read(cx).text() != text {
+            field.update(cx, |field, cx| field.set_value(text, true, cx));
+        }
+    }
+
+    fn set_range(&mut self, range: Range, cx: &mut Context<Self>) {
+        self.range = range;
+        if let (Range::Named(_), Some(place)) = (range, self.place()) {
+            self.offered = place;
+        }
+        for edge in Edge::BOTH {
+            self.write_field(edge, false, cx);
+        }
+        cx.notify();
+    }
+
+    fn choose(&mut self, name: NamedRange, cx: &mut Context<Self>) {
+        (self.is_unread, self.problem) = (false, None);
+        self.set_range(Range::Named(name), cx);
+    }
+
+    /// Somebody may have changed the song, the cycle, its bars or its tempo.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let w = self.document.read(cx);
+        if w.is_closed() {
+            return;
+        }
+        let cycle = w.session().transport().cycle;
+        let named = NamedRanges::of(w.project(), cycle, &self.selected);
+        let range = self.range.followed(&self.named, &named);
+        self.named = named;
+        self.set_range(range, cx);
     }
 
     fn set_wav(&mut self, is_wav: bool) {
@@ -98,19 +192,12 @@ impl BounceDialog {
         self.set_wav(true);
     }
 
-    fn check(&mut self, cx: &mut Context<Self>) {
-        self.problem = self.range(cx).err();
-        cx.notify();
-    }
-
     fn choose_file(&mut self, cx: &mut Context<Self>) {
-        let range = match self.range(cx) {
-            Ok((start, end)) => BounceRange::Ticks(start, end),
-            Err(problem) => {
-                self.problem = Some(problem);
-                return cx.notify();
-            }
+        let place = self.place().filter(|_| !self.is_unread);
+        let Some((start, end)) = place else {
+            return;
         };
+        let range = BounceRange::Ticks(start, end);
         let session = self.document.read(cx).session();
         let folder = (session.path())
             .and_then(|path| path.parent().map(Path::to_owned))
@@ -226,8 +313,34 @@ impl BounceDialog {
                 .px_3()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     choose(this, choice);
-                    this.check(cx);
+                    if !this.is_unread {
+                        this.problem = None;
+                    }
+                    cx.notify();
                 }))
+        });
+        div().flex().flex_wrap().gap_1().children(buttons)
+    }
+
+    /// The range that is chosen, if it has a name.
+    fn lit(&self) -> Option<NamedRange> {
+        self.range.lit(&self.named).filter(|_| !self.is_unread)
+    }
+
+    fn ranges(&self, cx: &Context<Self>) -> Div {
+        let lit = self.lit();
+        let buttons = NAMES.map(|name| {
+            let (id, label) = match name {
+                NamedRange::Song => ("bounce-song", t!("Whole Song")),
+                NamedRange::Cycle => ("bounce-cycle", t!("Cycle Range")),
+                NamedRange::Regions => ("bounce-selected", t!("Selected Regions")),
+            };
+            if self.named.get(name).is_none() {
+                return widgets::placeholder(id, label).px_3();
+            }
+            widgets::toggle(id, label, lit == Some(name))
+                .px_3()
+                .on_click(cx.listener(move |this, _, _, cx| this.choose(name, cx)))
         });
         div().flex().flex_wrap().gap_1().children(buttons)
     }
@@ -303,6 +416,7 @@ impl Render for BounceDialog {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(t!("Bounce")),
             )
+            .child(row(t!("Range"), self.ranges(cx)))
             .child(row(t!("Start"), self.start.clone()))
             .child(row(t!("End"), self.end.clone()))
             .child(row(t!("File Type"), kinds))
@@ -349,33 +463,11 @@ impl Render for BounceDialog {
     }
 }
 
-fn text_of(tick: Ticks, bars: &Bars) -> String {
-    Position::of(tick, bars, DIVISION).to_string()
-}
-
-/// What a field says. A recording ends between two shown ticks. If nobody has typed
-/// anything else, its end is meant, or what rings on behind it would be cut.
-fn read(text: &str, proposed: Ticks, bars: &Bars, bpm: &TempoMap) -> Option<Ticks> {
-    if text == text_of(proposed, bars) {
-        return Some(proposed);
-    }
-    parse_position(text, bars, DIVISION, bpm)
-}
-
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-
-    #[test]
-    fn the_end_of_a_recording_is_not_rounded_down() {
-        let (bars, bpm) = (Bars::default(), &TempoMap::default());
-        let end = 2 * TICKS_PER_WHOLE + 7_331;
-        let text = text_of(end, &bars);
-        assert_ne!(parse_position(&text, &bars, DIVISION, bpm), Some(end));
-        assert_eq!(read(&text, end, &bars, bpm), Some(end));
-        assert_eq!(read("2", end, &bars, bpm), Some(TICKS_PER_WHOLE));
-        assert_eq!(read("2 x", end, &bars, bpm), None);
-    }
+    use crate::project_window::cards;
+    use moss_project_model::{Bpm, TICKS_PER_WHOLE as BAR, TrackKind};
 
     #[test]
     fn names_with_a_dot_still_become_wav_files() {
@@ -521,5 +613,265 @@ pub(super) mod tests {
         cx.simulate_new_path_selection(|_| Some(old.clone()));
         cx.run_until_parked();
         assert_eq!(jobs(&document, cx), 1);
+    }
+    // ---- the range ---------------------------------------------------------
+
+    /// Bars 1 to 9 of a song with a region from 3 to 5 and one from 8 to 9. The cycle from 5 to 7
+    /// is off. `prepare` gets both regions before the window opens.
+    fn open_song(
+        cx: &mut TestAppContext,
+        prepare: impl FnOnce(&mut Workspace, [ClipId; 2], &mut Context<Workspace>),
+    ) -> (
+        support::Rig,
+        Entity<Workspace>,
+        Entity<BounceDialog>,
+        &mut VisualTestContext,
+    ) {
+        let parts = support::Rig::without_project("bounce-range");
+        let editor = moss_project_model::demo::editor(0, 7);
+        let session = moss_project_session::Session::with_editor(editor, parts.setup()).unwrap();
+        let document = cx.new(|_| Workspace::new(session));
+        document.update(cx, |w, cx| {
+            let regions = w.edit(cx, |e| {
+                let track = e.add_track(TrackKind::Instrument, "Keys", None)?;
+                Ok([
+                    e.add_midi_clip(track, 2 * BAR, 2 * BAR, "")?,
+                    e.add_midi_clip(track, 7 * BAR, BAR, "")?,
+                ])
+            });
+            w.with_session(cx, |s| s.set_cycle(Some((4 * BAR, 6 * BAR)), false));
+            prepare(w, regions.unwrap(), cx);
+        });
+        let (dialog, cx) =
+            cx.add_window_view(|window, cx| BounceDialog::new(document.clone(), window, cx));
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        (parts, document, dialog, cx)
+    }
+
+    fn select_first(w: &mut Workspace, [first, _]: [ClipId; 2], cx: &mut Context<Workspace>) {
+        w.select(None, vec![first], cx);
+    }
+
+    fn texts(dialog: &Entity<BounceDialog>, cx: &mut VisualTestContext) -> [String; 2] {
+        let text = |edge, cx: &App| dialog.read(cx).field(edge).read(cx).text().to_owned();
+        cx.read(|cx| Edge::BOTH.map(|edge| text(edge, cx)))
+    }
+
+    /// In bars from 0.
+    fn place(dialog: &Entity<BounceDialog>, cx: &mut VisualTestContext) -> Option<[f64; 2]> {
+        let place = cx.read(|cx| dialog.read(cx).place())?;
+        Some([place.0, place.1].map(|tick| tick as f64 / BAR as f64))
+    }
+
+    fn lit(dialog: &Entity<BounceDialog>, cx: &mut VisualTestContext) -> Option<NamedRange> {
+        cx.read(|cx| dialog.read(cx).lit())
+    }
+
+    /// As somebody who goes there with the keys, and types.
+    fn enter(dialog: &Entity<BounceDialog>, edge: Edge, text: &str, cx: &mut VisualTestContext) {
+        dialog.update_in(cx, |this, window, cx| {
+            cards::enter_field(this.field(edge), window, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_input(text);
+        cx.run_until_parked();
+    }
+
+    fn asks_for_a_file(cx: &mut VisualTestContext) -> bool {
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.did_prompt_for_new_path()
+    }
+
+    #[gpui::test]
+    fn one_click_fills_in_both_fields(cx: &mut TestAppContext) {
+        let (_parts, _document, dialog, cx) = open_song(cx, select_first);
+        assert_eq!(texts(&dialog, cx), ["1 1 1 1", "9 1 1 1"]);
+        assert_eq!(lit(&dialog, cx), Some(NamedRange::Song));
+        for (id, name, expected) in [
+            ("bounce-cycle", NamedRange::Cycle, ["5 1 1 1", "7 1 1 1"]),
+            (
+                "bounce-selected",
+                NamedRange::Regions,
+                ["3 1 1 1", "5 1 1 1"],
+            ),
+            ("bounce-song", NamedRange::Song, ["1 1 1 1", "9 1 1 1"]),
+        ] {
+            click(cx, id);
+            assert_eq!(texts(&dialog, cx), expected, "{id}");
+            assert_eq!(lit(&dialog, cx), Some(name));
+            // Filling in the fields is no typing.
+            let range = cx.read(|cx| dialog.read(cx).range);
+            assert_eq!(range, Range::Named(name));
+        }
+    }
+
+    #[gpui::test]
+    fn selected_regions_are_never_proposed(cx: &mut TestAppContext) {
+        for (is_on, name) in [(false, NamedRange::Song), (true, NamedRange::Cycle)] {
+            let (_parts, _document, dialog, cx) = open_song(cx, |w, regions, cx| {
+                select_first(w, regions, cx);
+                w.with_session(cx, |s| s.set_cycle(Some((4 * BAR, 6 * BAR)), is_on));
+            });
+            assert_eq!(lit(&dialog, cx), Some(name));
+        }
+        // Nothing is selected, so there is nothing to click.
+        let (_parts, _document, dialog, cx) = open_song(cx, |_, _, _| ());
+        click(cx, "bounce-selected");
+        assert_eq!(lit(&dialog, cx), Some(NamedRange::Song));
+    }
+
+    #[gpui::test]
+    fn typing_clears_the_choice_and_a_fit_lights_it_again(cx: &mut TestAppContext) {
+        let (_parts, _document, dialog, cx) = open_song(cx, |_, _, _| ());
+        enter(&dialog, Edge::End, "7", cx);
+        assert_eq!(place(&dialog, cx), Some([0., 6.]));
+        assert_eq!(lit(&dialog, cx), None);
+        assert_eq!(texts(&dialog, cx), ["1 1 1 1", "7"], "not while one types");
+        enter(&dialog, Edge::Start, "5", cx);
+        assert_eq!(lit(&dialog, cx), Some(NamedRange::Cycle));
+        // A field that nobody types in says it in full.
+        assert_eq!(texts(&dialog, cx), ["5", "7 1 1 1"]);
+    }
+
+    #[gpui::test]
+    fn a_range_behind_the_old_one_can_be_typed_from_its_start(cx: &mut TestAppContext) {
+        let (_parts, _document, dialog, cx) = open_song(cx, |_, _, _| ());
+        enter(&dialog, Edge::Start, "30", cx);
+        assert_eq!(lit(&dialog, cx), None, "nothing is chosen for now");
+        assert!(!asks_for_a_file(cx));
+        enter(&dialog, Edge::End, "40", cx);
+        assert_eq!(texts(&dialog, cx)[0], "30");
+        assert_eq!(place(&dialog, cx), Some([29., 39.]));
+        assert!(asks_for_a_file(cx));
+    }
+
+    #[gpui::test]
+    fn the_window_follows_the_song_and_the_cycle(cx: &mut TestAppContext) {
+        let (_parts, document, dialog, cx) = open_song(cx, select_first);
+        let edit = |cx: &mut VisualTestContext, start| {
+            document.update(cx, |w, cx| {
+                let track = w.project().clips().next().unwrap().track;
+                w.edit(cx, |e| e.add_midi_clip(track, start * BAR, BAR, ""));
+            });
+            cx.run_until_parked();
+        };
+        edit(cx, 11);
+        assert_eq!(texts(&dialog, cx), ["1 1 1 1", "13 1 1 1"]);
+        assert_eq!(lit(&dialog, cx), Some(NamedRange::Song));
+
+        click(cx, "bounce-cycle");
+        document.update(cx, |w, cx| {
+            w.with_session(cx, |s| s.set_cycle(Some((BAR, 5 * BAR)), false))
+        });
+        cx.run_until_parked();
+        assert_eq!(texts(&dialog, cx), ["2 1 1 1", "6 1 1 1"]);
+        edit(cx, 19);
+        assert_eq!(place(&dialog, cx), Some([1., 5.]));
+
+        // Somebody deletes the regions: it stays where it was, and nothing is chosen.
+        click(cx, "bounce-selected");
+        document.update(cx, |w, cx| {
+            let gone = w.selection().regions.clone();
+            w.edit(cx, |e| e.delete_clips(&gone));
+        });
+        cx.run_until_parked();
+        assert_eq!(place(&dialog, cx), Some([2., 4.]));
+        assert_eq!(lit(&dialog, cx), None);
+    }
+
+    #[gpui::test]
+    fn typed_positions_that_fit_the_cycle_do_not_follow_it(cx: &mut TestAppContext) {
+        let (_parts, document, dialog, cx) = open_song(cx, |_, _, _| ());
+        enter(&dialog, Edge::Start, "5", cx);
+        enter(&dialog, Edge::End, "7", cx);
+        assert_eq!(lit(&dialog, cx), Some(NamedRange::Cycle));
+        document.update(cx, |w, cx| {
+            w.with_session(cx, |s| s.set_cycle(Some((BAR, 5 * BAR)), true))
+        });
+        cx.run_until_parked();
+        assert_eq!(place(&dialog, cx), Some([4., 6.]));
+        assert_eq!(texts(&dialog, cx), ["5 1 1 1", "7"]);
+        assert_eq!(lit(&dialog, cx), None);
+    }
+
+    /// Between two shown ticks, so that no text says it.
+    #[gpui::test]
+    fn the_end_of_a_recording_survives_every_way_in(cx: &mut TestAppContext) {
+        const END: Ticks = 10 * BAR + 7_331;
+        let (_parts, document, dialog, cx) = open_song(cx, |w, _, cx| {
+            let track = w.project().clips().next().unwrap().track;
+            let clip = w.edit(cx, |e| e.add_midi_clip(track, 9 * BAR, END - 9 * BAR, ""));
+            w.select(None, vec![clip.unwrap()], cx);
+        });
+        let end = |cx: &mut VisualTestContext| cx.read(|cx| dialog.read(cx).place()).unwrap().1;
+        let shown = texts(&dialog, cx)[1].clone();
+        assert_eq!(end(cx), END, "the proposal");
+        for id in [
+            "bounce-cycle",
+            "bounce-selected",
+            "bounce-cycle",
+            "bounce-song",
+        ] {
+            click(cx, id);
+            assert!(id == "bounce-cycle" || end(cx) == END, "{id}");
+        }
+        for edge in [Edge::End, Edge::Start, Edge::End] {
+            dialog.update_in(cx, |this, window, cx| {
+                cards::enter_field(this.field(edge), window, cx);
+            });
+            cx.run_until_parked();
+            assert_eq!(end(cx), END, "through the fields");
+        }
+        enter(&dialog, Edge::End, "4", cx);
+        enter(&dialog, Edge::Start, "2", cx);
+        assert_eq!(end(cx), 3 * BAR);
+        enter(&dialog, Edge::End, &shown, cx);
+        assert_eq!(end(cx), END, "typed again");
+        document.update(cx, |w, cx| {
+            w.edit(cx, |e| e.set_bpm(Bpm::new(90.).unwrap()));
+        });
+        cx.run_until_parked();
+        assert_eq!(end(cx), END, "another tempo");
+    }
+
+    #[gpui::test]
+    fn a_wrong_text_stays_and_bounces_nothing(cx: &mut TestAppContext) {
+        let (_parts, _document, dialog, cx) = open_song(cx, |_, _, _| ());
+        let problem = |cx: &mut VisualTestContext| cx.read(|cx| dialog.read(cx).problem.clone());
+        enter(&dialog, Edge::End, "x", cx);
+        assert!(problem(cx).unwrap().contains("9 1 1 1"));
+        // Another program comes to the front, and Moss again.
+        cx.deactivate_window();
+        cx.run_until_parked();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert_eq!(texts(&dialog, cx), ["1 1 1 1", "x"]);
+        assert!(!asks_for_a_file(cx));
+        click(cx, "bounce-ok");
+        assert!(!cx.did_prompt_for_new_path());
+        assert_eq!(lit(&dialog, cx), None);
+        click(cx, "bounce-16");
+        assert!(problem(cx).is_some(), "it is still wrong");
+
+        click(cx, "bounce-song");
+        assert_eq!(texts(&dialog, cx), ["1 1 1 1", "9 1 1 1"]);
+        assert_eq!(problem(cx), None);
+        assert!(asks_for_a_file(cx));
+    }
+
+    /// Moss selects what was just recorded, by itself.
+    #[gpui::test]
+    fn a_new_take_does_not_move_the_selected_regions(cx: &mut TestAppContext) {
+        let (_parts, document, dialog, cx) = open_song(cx, select_first);
+        document.update(cx, |w, cx| {
+            let last = w.project().clips().find(|clip| clip.start == 7 * BAR);
+            let last = last.unwrap().id;
+            w.select(None, vec![last], cx);
+        });
+        cx.run_until_parked();
+        click(cx, "bounce-selected");
+        assert_eq!(place(&dialog, cx), Some([2., 4.]));
     }
 }

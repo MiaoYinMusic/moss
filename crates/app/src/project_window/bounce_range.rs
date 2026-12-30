@@ -1,0 +1,156 @@
+//! Which part of the song a bounce takes, apart from the window that asks for it.
+
+use moss_project_model::{Bars, TICKS_PER_WHOLE, TempoMap, Ticks};
+use moss_project_session::{NamedRange, NamedRanges};
+
+use crate::musical_time::{Position, parse_position};
+
+const DIVISION: Ticks = TICKS_PER_WHOLE / 16;
+/// In the order of the buttons. If two ranges are the same, the first one is lit.
+pub const NAMES: [NamedRange; 3] = [NamedRange::Song, NamedRange::Cycle, NamedRange::Regions];
+
+/// What somebody has chosen. Only the proposal, a click or an arrow key among the buttons gives
+/// a name, and such a range follows the song. Typed and dragged positions get none, also if
+/// they fit one, or the next edit of a friend would move them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Range {
+    Named(NamedRange),
+    Ticks(Ticks, Ticks),
+}
+
+impl Range {
+    /// Where it is now. `None` if it is empty or not there.
+    pub fn place(self, named: &NamedRanges) -> Option<(Ticks, Ticks)> {
+        match self {
+            Self::Named(name) => named.get(name),
+            Self::Ticks(start, end) => (start < end).then_some((start, end)),
+        }
+    }
+
+    /// The button that is lit.
+    pub fn lit(self, named: &NamedRanges) -> Option<NamedRange> {
+        let place = self.place(named)?;
+        match self {
+            Self::Named(name) => Some(name),
+            Self::Ticks(..) => (NAMES.into_iter()).find(|&name| named.get(name) == Some(place)),
+        }
+    }
+
+    /// After an edit. A name that is gone leaves the place where it was.
+    pub fn followed(self, old: &NamedRanges, new: &NamedRanges) -> Self {
+        match (self.place(old), self.place(new)) {
+            (Some((start, end)), None) => Self::Ticks(start, end),
+            _ => self,
+        }
+    }
+}
+
+/// One of its ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edge {
+    Start,
+    End,
+}
+
+impl Edge {
+    pub const BOTH: [Self; 2] = [Self::Start, Self::End];
+
+    pub fn of(self, (start, end): (Ticks, Ticks)) -> Ticks {
+        match self {
+            Self::Start => start,
+            Self::End => end,
+        }
+    }
+}
+
+pub fn text_of(tick: Ticks, bars: &Bars) -> String {
+    Position::of(tick, bars, DIVISION).to_string()
+}
+
+/// What a field says. A recording ends between two shown ticks. If the text is what Moss has
+/// written for one of the `exact` ones, that is meant, or what rings on behind it would be cut.
+pub fn read(text: &str, exact: &[Ticks], bars: &Bars, bpm: &TempoMap) -> Option<Ticks> {
+    let mut exact = exact.iter().copied();
+    exact
+        .find(|&tick| text == text_of(tick, bars))
+        .or_else(|| parse_position(text, bars, DIVISION, bpm))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::presenters::support::Rig;
+    use moss_project_model::{ClipId, TICKS_PER_WHOLE as BAR, TrackKind};
+
+    /// The whole song has eight bars, and a region from 3 to 5 is selected.
+    fn song() -> (Rig, ClipId) {
+        let mut rig = Rig::new("Anna");
+        let clip = rig.edit(|e| {
+            let track = e.add_track(TrackKind::Instrument, "Keys", None)?;
+            e.add_midi_clip(track, 7 * BAR, BAR, "")?;
+            e.add_midi_clip(track, 2 * BAR, 2 * BAR, "")
+        });
+        (rig, clip.unwrap())
+    }
+
+    #[test]
+    fn positions_light_the_range_that_fits() {
+        let (rig, clip) = song();
+        let of = |cycle| NamedRanges::of(rig.project(), cycle, &[clip]);
+        let named = of(Some((4 * BAR, 6 * BAR)));
+        let lit = |range: Range| range.lit(&named);
+        assert_eq!(lit(Range::Ticks(0, 8 * BAR)), Some(NamedRange::Song));
+        assert_eq!(lit(Range::Ticks(4 * BAR, 6 * BAR)), Some(NamedRange::Cycle));
+        assert_eq!(
+            lit(Range::Ticks(2 * BAR, 4 * BAR)),
+            Some(NamedRange::Regions)
+        );
+        assert_eq!(lit(Range::Ticks(2 * BAR, 4 * BAR + 1)), None);
+
+        // The cycle is the whole song: what somebody has clicked, or else the first one.
+        let named = of(Some((0, 8 * BAR)));
+        for name in [NamedRange::Song, NamedRange::Cycle] {
+            assert_eq!(Range::Named(name).lit(&named), Some(name));
+        }
+        assert_eq!(Range::Ticks(0, 8 * BAR).lit(&named), Some(NamedRange::Song));
+
+        // Nothing is as empty as a range that is not there.
+        let nothing = NamedRanges::default();
+        for range in [Range::Ticks(0, 0), Range::Named(NamedRange::Song)] {
+            assert_eq!((range.place(&nothing), range.lit(&nothing)), (None, None));
+        }
+    }
+
+    #[test]
+    fn only_a_name_follows_the_song() {
+        let (rig, clip) = song();
+        let of = |cycle, regions: &[ClipId]| NamedRanges::of(rig.project(), Some(cycle), regions);
+        let old = of((2 * BAR, 4 * BAR), &[clip]);
+        let new = of((BAR, 3 * BAR), &[]);
+        let follow = |range: Range| range.followed(&old, &new).place(&new);
+        assert_eq!(
+            follow(Range::Named(NamedRange::Cycle)),
+            Some((BAR, 3 * BAR))
+        );
+        let typed = Range::Ticks(2 * BAR, 4 * BAR);
+        assert_eq!(follow(typed), Some((2 * BAR, 4 * BAR)));
+        // The regions are gone, and it stays where it was, without a name.
+        let left = Range::Named(NamedRange::Regions).followed(&old, &new);
+        assert_eq!(left, typed);
+        // An empty song has always been the whole song.
+        let empty = NamedRanges::default();
+        let song = Range::Named(NamedRange::Song).followed(&empty, &new);
+        assert_eq!(song.place(&new), Some((0, 8 * BAR)));
+    }
+
+    #[test]
+    fn the_end_of_a_recording_is_not_rounded_down() {
+        let (bars, bpm) = (Bars::default(), &TempoMap::default());
+        let end = 2 * BAR + 7_331;
+        let text = text_of(end, &bars);
+        assert_ne!(read(&text, &[], &bars, bpm), Some(end));
+        assert_eq!(read(&text, &[0, end], &bars, bpm), Some(end));
+        assert_eq!(read("2", &[end], &bars, bpm), Some(BAR));
+        assert_eq!(read("2 x", &[end], &bars, bpm), None);
+    }
+}
