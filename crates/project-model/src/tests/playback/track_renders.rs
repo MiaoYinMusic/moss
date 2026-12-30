@@ -587,11 +587,12 @@ fn a_moving_print_belongs_to_its_place() {
 /// What a region cuts rings on for 50 ms, and the curves go on with it. For the older instruments
 /// the files that people have must still fit.
 #[test]
-fn a_curve_just_behind_the_end_counts_for_a_wave_synth() {
+fn a_curve_just_behind_the_end_counts_for_what_goes_with_the_song() {
     // How long that is at most, by the clock of the song or by the tempo of the region. A print
     // without a side chain goes by the second.
     for (bpm, moment) in [(60., BEAT / 10), (120., BEAT / 10), (240., BEAT / 5)] {
-        for (number, is_steered) in [(0, false), (0, true), (3, false), (3, true)] {
+        let all = [0, 2, 3].map(|number| [(number, false), (number, true)]);
+        for (number, is_steered) in all.into_iter().flatten() {
             let mut e = editor(0);
             let [lead, kick] = [number, 0].map(|number| {
                 let track = e.add_track(TrackKind::Instrument, "", None).unwrap();
@@ -601,6 +602,10 @@ fn a_curve_just_behind_the_end_counts_for_a_wave_synth() {
                 e.chords(track, 0, BAR);
                 (track, slot)
             });
+            if number == 2 {
+                // An LFO moves this Sampler.
+                e.turn_knobs(lead.1, &[(7000, Some(3.))]).unwrap();
+            }
             let gate = plugin("Gate", false);
             let gate = e.add_slot(lead.0, gate, None, None).unwrap();
             if is_steered {
@@ -622,7 +627,7 @@ fn a_curve_just_behind_the_end_counts_for_a_wave_synth() {
             };
             let what = format!("{number}, {is_steered}, {bpm} bpm");
             let is_heard = recipe(moment - 2, 0.2) != recipe(moment - 2, 0.9);
-            assert_eq!(is_heard, number == 3, "{what}");
+            assert_eq!(is_heard, number != 0, "{what}");
             assert_eq!(recipe(moment + 2, 0.2), recipe(moment + 2, 0.9), "{what}");
         }
     }
