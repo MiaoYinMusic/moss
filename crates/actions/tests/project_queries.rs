@@ -558,3 +558,19 @@ fn people_tells_who_is_there_and_in_which_alternative() {
     });
     assert_eq!(people(&mut anna)[1], json!({"name":"Ben","online":false}));
 }
+
+/// Ben has joined after it began, and was never in it.
+#[test]
+fn people_have_their_names_in_an_older_alternative() {
+    let (mut d, mut anna) = start();
+    anna.share().unwrap();
+    anna.new_alternative("Slow").unwrap();
+    let mut ben = Rig::without_project("Ben");
+    ben.join(anna.sharing().invite.as_deref().unwrap());
+    until([&mut anna, &mut ben], "Ben is there", |[anna, ben]| {
+        ben.sharing().unsent == 0 && anna.people().len() == 2
+    });
+    let people = read(&mut d, &mut anna, json!({"kind":"people"}));
+    let ben = json!({"name":"Ben","online":true,"alternative":"Main"});
+    assert_eq!(people["items"][1], ben);
+}

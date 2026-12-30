@@ -43,7 +43,7 @@ use crate::history::Step;
 use crate::project_folder::{FolderError, ProjectFolder};
 use crate::{
     AudioFile, Author, Change, ChangeError, ChangeId, ChangeKind, Document, EditError, Editor,
-    FileHash, PersonId, Project,
+    Field, FileHash, PersonId, Project, Value,
 };
 
 impl ChangeId {
@@ -482,6 +482,17 @@ impl Alternatives {
             Some((_, bytes)) => (it.change.unpack(bytes)).is_ok_and(|made| is_like_this(&made)),
             None => is_like_this(&it.change),
         })
+    }
+
+    /// What somebody was called last in Main, where everybody begins, while another one is open.
+    pub fn name_in_main(&self, person: PersonId) -> Option<&str> {
+        let changes = self.closed.iter().rev().map(|it| &it.change);
+        let mut writes = changes.flat_map(|it| &it.writes);
+        let last = writes.find(|it| it.object == person.into() && it.field == Field::NAME);
+        match &last?.value {
+            Value::Text(name) => Some(name),
+            _ => None,
+        }
     }
 
     /// Whether nobody has ever made one.

@@ -2384,8 +2384,10 @@ impl Editor {
     }
 
     pub(crate) fn person_name(&self, id: PersonId) -> String {
-        let person = self.project.person(id);
-        let name = person.map(|p| p.name.as_str()).filter(|n| !n.is_empty());
+        let person = self.project.person(id).map(|p| p.name.as_str());
+        // Whoever has come since this alternative began is only in Main.
+        let name = person.or_else(|| self.alternatives.name_in_main(id));
+        let name = name.filter(|name| !name.is_empty());
         name.unwrap_or("somebody else").to_owned()
     }
 

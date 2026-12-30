@@ -333,14 +333,16 @@ impl People {
         people
     }
 
-    /// With name and colour. Of somebody who has just come, the project does not know
-    /// them yet.
+    /// With name and colour. Of somebody who has just come, the project does not know them yet, and
+    /// an alternative that began before they came never does.
     fn everybody(&self, project: &Project) -> Vec<(PersonId, String, Option<u32>)> {
         let known = project.people();
         let known = known.map(|person| (person.id, person.name.clone(), person.colour));
         let others = self.others.iter();
         let new = others.filter(|(id, _)| project.person(**id).is_none());
-        let new = new.map(|(id, other)| (*id, other.name.clone(), Some(other.colour)));
+        // The greeting has 0 for somebody who has chosen none.
+        let colour = |other: &Other| Some(other.colour).filter(|it| *it != 0);
+        let new = new.map(|(id, other)| (*id, other.name.clone(), colour(other)));
         known.chain(new).collect()
     }
 }

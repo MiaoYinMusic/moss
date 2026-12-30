@@ -166,6 +166,28 @@ fn alternatives_are_renamed_deleted_and_restored() {
     assert!(e.undo(UndoScope::Everything).is_err());
 }
 
+/// Ben has joined later, and was never in it.
+#[test]
+fn somebody_has_a_name_in_an_alternative_that_began_before_they_came() {
+    let scratch = Scratch::new("name-of-main");
+    let mut band = band(&scratch, 2);
+    let slow = band.editors[0].new_alternative("Slow").unwrap();
+    let ben = person(1).id;
+    let name = |band: &Band| band.editors[0].name_of(ben);
+    assert_eq!(name(&band), "somebody else", "nobody knows him yet");
+    (0..2).for_each(|_| (0..2).for_each(|who| band.sync(who)));
+    assert_eq!(band.editors[0].alternative(), slow);
+    assert!(band.editors[0].project().person(ben).is_none());
+    assert_eq!(name(&band), "Ben");
+    let me = Person {
+        name: "Benjamin".into(),
+        ..person(1)
+    };
+    band.editors[1].introduce(&me).unwrap();
+    (0..2).rev().for_each(|who| band.sync(who));
+    assert_eq!(name(&band), "Benjamin");
+}
+
 #[test]
 fn what_is_not_possible_leaves_no_trace() {
     let mut e = editor(0);

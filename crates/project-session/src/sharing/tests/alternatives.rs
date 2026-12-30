@@ -1493,6 +1493,25 @@ fn whoever_is_in_a_deleted_alternative_hears_it_once() {
     assert_eq!(told(&b), 2);
 }
 
+/// Ben has joined after “Slow” began, was never in it, and has chosen no color.
+#[test]
+fn whoever_came_later_has_a_name_and_a_color_in_an_older_alternative() {
+    let mut a = shared();
+    let slow = a.new_alternative("Slow").unwrap();
+    let mut b = Rig::without_project("Ben");
+    b.profile.set_me("Ben", None).unwrap();
+    b.join(&invite(&a));
+    agree([&mut a, &mut b]);
+    until([&mut a, &mut b], "he is there", |[a, _]| {
+        a.people().iter().any(|it| it.name == "Ben" && it.is_online)
+    });
+    assert_eq!(person(&a, "Ben").colour, None);
+    b.delete_alternative(slow).unwrap();
+    agree([&mut a, &mut b]);
+    let told = "Ben deleted “Slow”. You are still in it and can keep working.";
+    assert_eq!(a.notices(), [told]);
+}
+
 fn is_in(rig: &Rig) -> bool {
     rig.follow_state().is_following
 }
