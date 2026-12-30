@@ -218,3 +218,19 @@ fn every_key_of_a_chord_sounds_while_all_voices_hold_others() {
         assert_eq!(heard, layers * keys, "{keys} keys with {layers} layers");
     }
 }
+
+/// What is left of voices that had to go at once must not go on in numbers that nobody hears.
+#[test]
+fn it_sleeps_after_a_burst_and_a_stop() {
+    let hum = sample(1, 48000, |i| 0.5 * wave(100., i));
+    let mut player = Player::new(&[(2009, 5.)], vec![hum]);
+    let chord: Vec<_> = (0..64).map(|i| on(0, 20 + i)).collect();
+    player.play(4800, &chord);
+    for burst in [90, 106] {
+        let more: Vec<_> = (0..16).map(|i| on(0, burst + i)).collect();
+        player.play(64, &more);
+    }
+    player.device.reset();
+    player.play(9600, &[]);
+    assert!(player.left(512, &[]).iter().all(|x| *x == 0.));
+}

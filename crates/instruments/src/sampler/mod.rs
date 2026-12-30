@@ -285,6 +285,8 @@ impl Player {
             *free = free.wrapping_add(u128::from(speed) * FRAMES as u128);
         }
         self.patch.keep_time(transport, at + FRAMES as i64);
+        // It can be longer than the last voice.
+        settle(&mut self.tail);
         if is_silent {
             return;
         }
@@ -298,7 +300,6 @@ impl Player {
         }
         self.halves.iter_mut().for_each(Half::settle);
         self.level = self.level.to(self.patch.knobs.now(2014) as f32);
-        settle(&mut self.tail);
     }
 
     /// When the song starts or jumps, the steps and the free LFOs go to where the song has
