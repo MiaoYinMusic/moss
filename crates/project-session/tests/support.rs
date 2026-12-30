@@ -369,7 +369,7 @@ pub fn until<const N: usize>(
 }
 
 /// What arrives with these numbers when Ben makes the alternatives “Slow” and “Gone” of this
-/// song and deletes the second one. No Moss can share that yet, so his model does it alone.
+/// song and deletes the second one. His model does it alone, without a session.
 /// `folder` is for his copy.
 pub fn alternatives_of_ben(editor: &Editor, folder: &Path) -> Vec<(u64, Change)> {
     let person = Person {
