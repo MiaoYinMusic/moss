@@ -51,8 +51,9 @@ for name in moss moss-server; do
 done
 
 # Nothing that the programs are linked with may be newer than this macOS. Apple's headers say when
-# it came. If clang does not know a name, add its header. Without one are only what the compiler
-# calls in Objective-C, and two old functions of pthread.
+# it came. If clang does not know a name, add its header. Not looked at: weak names, which macOS may
+# lack, names that begin with an underscore, such as all of C++, what the compiler calls in
+# Objective-C, and two old functions of pthread.
 names=$(nm -mu "$app"/Contents/MacOS/* | sed -nE '/ weak | _objc_| _pthread_f?chdir_np /d
     s/.* external _([A-Za-z][A-Za-z0-9_]*).*/(void)\&\1;/p')
 [ -n "$names" ] || { echo "nm names nothing that Moss is linked with." >&2; exit 1; }
