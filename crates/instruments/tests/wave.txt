@@ -385,7 +385,7 @@
 6309|Mix|Delay|range 0 50 100 Percent|25
 6400|On|Reverb|switch|0
 6401|Place|Reverb|range 0 50 100 Factor|70
-6402|Type|Reverb|choice ["Room", "Hall", "Plate"]|1
+6402|Type|Reverb|choice ["Room", "Hall", "Plate", "Chamber", "Bloom", "Foil"]|1
 6403|Size|Reverb|range 25 100 175 Percent|100
 6404|Decay|Reverb|range 0.2 2 20 Seconds|2.4
 6405|Pre-Delay|Reverb|range 0 35 250 Milliseconds|24

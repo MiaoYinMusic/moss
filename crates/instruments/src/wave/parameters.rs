@@ -218,7 +218,12 @@ const DELAY: [Parameter; 10] = [
 const REVERB: [Parameter; 9] = [
     switch(6400, "On", false),
     place(6401, 70.),
-    choice(6402, "Type", &["Room", "Hall", "Plate"], 1.),
+    choice(
+        6402,
+        "Type",
+        &["Room", "Hall", "Plate", "Chamber", "Bloom", "Foil"],
+        1.,
+    ),
     range(6403, "Size", Percent, 25., 100., 175., 100.),
     range(6404, "Decay", Seconds, 0.2, 2., 20., 2.4),
     range(6405, "Pre-Delay", Milliseconds, 0., 35., 250., 24.),
