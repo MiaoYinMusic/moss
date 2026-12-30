@@ -1721,6 +1721,10 @@ fn playback_moves_the_painted_faders_in_all_three_views(cx: &mut TestAppContext)
     r.press("space", false);
     // Read the actual handles. The header moves right, the two strips move up.
     let handles = |r: &mut Rig| {
+        // The strips look at the values only in every third tick.
+        for _ in 0..3 {
+            r.tick();
+        }
         let row = r.header(0, 160., 53.);
         let left = r.timeline(|t| t.areas.headers.left());
         r.cx.update(|window, _| {
