@@ -975,14 +975,19 @@ impl Editor {
         &self.outgoing
     }
 
-    /// What [`Self::take_outgoing`] gives, for whoever leaves this folder for good, as
-    /// [`Self::save_as`] does. First it tries once more to write what the disk has refused. They
-    /// stay, because Save As can fail.
-    pub fn last_outgoing(&mut self) -> Vec<Change> {
+    /// Tries once more to write what the disk has refused, for whoever makes no other change
+    /// here. If it refuses again, [`Self::is_written`] says so.
+    pub fn write_waiting(&mut self) {
         if let Some(folder) = &mut self.folder {
-            // If the disk refuses it again, `is_written` says so.
             folder.write_waiting().ok();
         }
+    }
+
+    /// What [`Self::take_outgoing`] gives, for whoever leaves this folder for good, as
+    /// [`Self::save_as`] does. First it does the same as [`Self::write_waiting`]. They stay,
+    /// because Save As can fail.
+    pub fn last_outgoing(&mut self) -> Vec<Change> {
+        self.write_waiting();
         match self.is_written() {
             true => self.outgoing.clone(),
             false => Vec::new(),

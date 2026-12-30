@@ -1416,6 +1416,29 @@ fn a_flush_does_not_confirm_what_a_full_disk_has_refused() {
     send_to(&mut player, &mut carla, &song);
 }
 
+/// There is room again, and Save As is the first to write what Moss has settled.
+#[test]
+fn save_as_asks_the_disk_for_what_a_full_one_has_refused() {
+    let mut player = Player::new(What::Notes, How::Straight);
+    let (_server, mut carla) = share(&mut player);
+    cross(&mut player, &mut carla);
+    player.rig.core.editor.folder_mut().unwrap().break_log();
+    player.rig.tick();
+    assert!(is_settled(&player.rig) && !player.rig.editor().is_written());
+    player.disk.let_go();
+    player.until("nobody asks", |s| !s.recording.copies.is_flushing());
+    player.rig.core.editor.folder_mut().unwrap().mend_log();
+    let song = music(player.rig.project());
+    let original = player.rig.song();
+    let copy = player.rig.folder().join("Copy.moss");
+    player.rig.save_as_confirmed(&copy, true).unwrap();
+    let asked_for = *player.disk.lengths().last().unwrap();
+    assert_eq!(asked_for, length_in(&original));
+    wait_for_message([&mut carla], "she has it", |[carla]| {
+        music(carla.project()) == song
+    });
+}
+
 /// The Share window, agents and whoever leaves ask for this number.
 #[test]
 fn an_edit_that_waits_for_the_disk_is_not_sent() {

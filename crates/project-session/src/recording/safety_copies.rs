@@ -207,10 +207,12 @@ impl SafetyCopies {
     }
 
     /// Before the song closes, goes to another folder or leaves the others. Asks once for the
-    /// takes that are left, or for all edits. Returns the same as [`look`](Self::look), because
-    /// Save As can fail and the song goes on.
+    /// takes that are left, or for all edits, also those that a full disk has refused if there is
+    /// room again. Returns the same as [`look`](Self::look), because Save As can fail and the song
+    /// goes on.
     pub fn finish(&mut self, core: &mut Core, for_edits: bool) -> Vec<FileHash> {
         let mut found = self.wait(core);
+        core.editor.write_waiting();
         self.look_for_edits(core);
         self.start(core, for_edits);
         found.extend(self.wait(core));
