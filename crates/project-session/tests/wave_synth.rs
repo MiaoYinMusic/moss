@@ -81,7 +81,8 @@ fn assert_told(what: &str, edit: Edit) {
     assert!(!path.exists(), "{what}");
     let stems = rig.folder().join("Stems");
     std::fs::create_dir(&stems).unwrap();
-    let refused = export_named(&mut rig, track, &stems, ExportOptions::default()).unwrap_err();
+    let source = BounceSource::Tracks(vec![track]);
+    let refused = export_named(&mut rig, source, &stems, ExportOptions::default()).unwrap_err();
     assert!(refused.ends_with(UPDATE), "{what}: {refused}");
     assert_eq!(std::fs::read_dir(&stems).unwrap().count(), 0, "{what}");
 
@@ -891,15 +892,14 @@ fn the_end_of_a_bounce_leaves_no_hole() {
 
 // ---- the kinds of files ---------------------------------------------------------------
 
-/// The track alone, in a file with a name of its own.
+/// Each track or region alone, in a file with a name of its own.
 fn export_named(
     rig: &mut Rig,
-    track: TrackId,
+    source: BounceSource,
     folder: &Path,
     options: ExportOptions,
 ) -> Result<BounceResult, String> {
     let template: NameTemplate = "{number} {name} Night Drive".parse().unwrap();
-    let source = BounceSource::Tracks(vec![track]);
     let job = rig.export_named(source, folder, options, &template);
     finish(rig, job.unwrap())
 }
@@ -956,7 +956,8 @@ fn each_kind_of_file_has_the_sound_of_the_song() {
     let mut alone = float;
     alone.render.include_tail = true;
     alone.render.include_volume_pan = true;
-    let made = export_named(&mut rig, track, &folder, alone).unwrap();
+    let source = BounceSource::Tracks(vec![track]);
+    let made = export_named(&mut rig, source, &folder, alone).unwrap();
     let stem = folder.join("01 Lead Night Drive.wav");
     assert_eq!(made.files, [stem.as_path()]);
     let stem = samples(&stem);
@@ -973,6 +974,73 @@ fn each_kind_of_file_has_the_sound_of_the_song() {
         let whole = energy(&mut song.iter().copied());
         assert!(lost < 0.01 * whole, "{lost} of {whole}");
     }
+}
+
+/// A free LFO and a curve go by the place in the song, so a file from the middle has to begin
+/// where they are. The files of the tracks are together that of the song.
+#[test]
+fn files_from_the_middle_sound_as_the_song_does_there() {
+    let mut rig = Rig::new("Anna");
+    let (lead, lead_slot) = lead(&mut rig);
+    let pad = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Pad", None))
+        .unwrap();
+    let pad_slot = rig.insert_instrument(pad, Instrument::WaveSynth).unwrap();
+    for (track, bar) in [(pad, 0), (lead, 2), (pad, 3), (lead, 5)] {
+        play_notes(&mut rig, track, bar * BAR, BAR);
+    }
+    let wobble = places("LFO 1", "Filter Cutoff");
+    // Mode is Free, and no bar begins with the same phase as another.
+    let knobs = [(4200, 1.), (4202, 900.), (4404, 0.), (4401, 1.3)];
+    let knobs = knobs.map(|(id, value)| (id, Some(value)));
+    for slot in [lead_slot, pad_slot] {
+        rig.edit(|e| {
+            e.turn_knobs(slot, &knobs)?;
+            wave_synth::assign(e, slot, wobble, 60., None, None)?;
+            let tables = [(0, 26. / 127.), (6 * BAR, 29. / 127.)];
+            e.add_points(Automated::Knob(slot, TABLE), &tables)
+        })
+        .unwrap();
+    }
+    for track in [lead, pad] {
+        until_all_play(&mut rig, track);
+    }
+    let folder = rig.folder().join("Files");
+    std::fs::create_dir(&folder).unwrap();
+    let path = folder.join("Song.wav");
+    let mut options = ExportOptions {
+        format: Format::Float32.into(),
+        ..ExportOptions::default()
+    };
+    options.render.include_tail = true;
+    options.render.include_volume_pan = true;
+    let bounce = |rig: &mut Rig, options: ExportOptions| {
+        let job = rig.bounce_as(&path, options).unwrap();
+        finish(rig, job).unwrap();
+        samples(&path)
+    };
+    let song = bounce(&mut rig, options);
+    let bars = |from: usize, to: usize| &song[from * BAR_SAMPLES..to * BAR_SAMPLES];
+    // The same notes sound otherwise in another bar.
+    assert!(difference(bars(2, 3), bars(5, 6)) > 0.01);
+
+    options.range = BounceRange::Ticks(2 * BAR, 4 * BAR);
+    let mix = bounce(&mut rig, options);
+    assert!(difference(&mix[..2 * BAR_SAMPLES], bars(2, 4)) < 1e-6);
+    let source = BounceSource::Tracks(vec![lead, pad]);
+    let made = export_named(&mut rig, source, &folder, options).unwrap();
+    assert!(made.remarks.is_empty(), "{:?}", made.remarks);
+    let [a, b] = [0, 1].map(|n| samples(&made.files[n]));
+    assert_eq!([a.len(), b.len()], [mix.len(); 2]);
+    let both: Vec<_> = a.iter().zip(&b).map(|(a, b)| a + b).collect();
+    assert!(difference(&both, &mix) < 1e-6);
+
+    let last = rig.project().clips_on(lead).find(|c| c.start == 5 * BAR);
+    let source = BounceSource::Regions(vec![last.unwrap().id]);
+    options.range = BounceRange::Song;
+    options.render.include_tail = false;
+    let made = export_named(&mut rig, source, &folder, options).unwrap();
+    assert!(difference(&samples(&made.files[0]), bars(5, 6)) < 1e-6);
 }
 
 // ---- presets --------------------------------------------------------------------------
