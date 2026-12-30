@@ -2594,7 +2594,8 @@ mod tests {
             let _ = socket.shutdown(Shutdown::Both);
         });
         let project = projects.get(&hello, || Ok(())).unwrap().unwrap();
-        assert!(project.log.lock().unwrap().syncs <= 3);
+        // One of them for the opening.
+        assert!(project.log.lock().unwrap().syncs <= 4);
         fs::remove_dir_all(root).unwrap();
     }
 }

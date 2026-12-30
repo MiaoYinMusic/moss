@@ -76,13 +76,22 @@ impl Log {
                         return Err(invalid(DAMAGED));
                     }
                     log.file.set_len(log.end())?;
-                    log.file.sync_all()?;
                     break;
                 }
                 Err(e) => return Err(e),
             }
         }
+        // Everybody is told of what is in here, also if a server was stopped before its sync.
+        log.sync()?;
         Ok(log)
+    }
+
+    fn sync(&mut self) -> io::Result<()> {
+        #[cfg(test)]
+        {
+            self.syncs += 1;
+        }
+        self.file.sync_all()
     }
 
     fn end(&self) -> u64 {
@@ -138,11 +147,7 @@ impl Log {
         self.file.seek(SeekFrom::Start(self.end()))?;
         self.space
             .grow(records.len() as u64, None, || self.file.write_all(&records))?;
-        self.file.sync_all()?;
-        #[cfg(test)]
-        {
-            self.syncs += 1;
-        }
+        self.sync()?;
         self.numbers.extend(new);
         self.ends.extend(ends);
         Ok(numbers)

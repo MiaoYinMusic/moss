@@ -1246,6 +1246,26 @@ fn torn_record_prefix_recovers_the_same_sequence() {
     }
 }
 
+/// Without a sync.
+fn write_record(path: &std::path::Path, change: &Change) {
+    let bytes = wire::encode(change).unwrap();
+    let mut record = (bytes.len() as u32).to_be_bytes().to_vec();
+    record.extend(&bytes);
+    record.extend(Sha256::digest(&bytes));
+    fs::write(path, record).unwrap();
+}
+
+#[test]
+fn what_a_stopped_server_left_is_synced_before_anybody_is_told() {
+    let temp = Temp::new();
+    let path = temp.0.join("record");
+    write_record(&path, &change(1));
+    let mut log = change_log::Log::open(&path).unwrap();
+    // Sent again by somebody who has no answer yet.
+    assert_eq!(log.append(&[change(1)]).unwrap(), [1]);
+    assert_eq!(log.syncs, 1, "syncs before the answer");
+}
+
 #[test]
 fn repeated_greetings_and_shutdown_with_an_incomplete_hello() {
     let temp = Temp::new();
@@ -1608,11 +1628,7 @@ fn adding_a_key_keeps_a_preexisting_folder_readable() {
     let folder = temp.folder();
     fs::create_dir_all(&folder).unwrap();
     fs::write(folder.join("key"), Sha256::digest([2; 32])).unwrap();
-    let bytes = wire::encode(&change(7)).unwrap();
-    let mut record = (bytes.len() as u32).to_be_bytes().to_vec();
-    record.extend(&bytes);
-    record.extend(Sha256::digest(&bytes));
-    fs::write(folder.join("changes"), record).unwrap();
+    write_record(&folder.join("changes"), &change(7));
     let server = Server::start_with_key(temp.0.join("server"), 0, Some(SERVER_KEY)).unwrap();
     assert!(sessions(&server).is_empty());
     let mut guest = Guest::join(server.address(), 4);
