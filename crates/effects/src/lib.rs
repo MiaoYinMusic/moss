@@ -436,6 +436,7 @@ impl<D: Dsp> Processor<D> {
         let end = self.shared.sliced.load(Relaxed);
         let place = &self.shared.slices[(end % SLICES as u64) as usize];
         let values = [slice.input, slice.output, slice.level, slice.reduction];
+        fence(Release); // A reader that sees an overwrite must see the preceding count.
         for (place, value) in place.iter().zip(values) {
             place.store(value.to_bits(), Relaxed);
         }

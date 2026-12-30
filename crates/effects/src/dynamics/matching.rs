@@ -118,6 +118,7 @@ impl Listener {
         self.frames = 0;
         let end = self.pieces.written.load(Relaxed);
         let place = &self.pieces.ring[(end % PIECES as u64) as usize];
+        fence(Release); // A reader that sees an overwrite must see the preceding count.
         for (place, sum) in place.iter().zip(&mut self.sums) {
             let mean = std::mem::take(sum) / self.piece as f64;
             place.store((mean as f32).to_bits(), Relaxed);
