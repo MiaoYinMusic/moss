@@ -143,9 +143,11 @@ msgstr "收到的确认与项目的历史记录不一致。"
 msgid "Acknowledgement out of order."
 msgstr "收到的确认顺序不对。"
 
+msgctxt "preset"
 msgid "Acoustic"
 msgstr "原声"
 
+msgctxt "preset"
 msgid "Acoustic Guitar"
 msgstr "原声吉他"
 
@@ -301,6 +303,7 @@ msgstr "振幅衰减"
 msgid "Amp Envelope"
 msgstr "振幅包络"
 
+msgctxt "preset"
 msgid "Amp Hum"
 msgstr "音箱嗡声"
 
@@ -530,15 +533,22 @@ msgctxt "category"
 msgid "Bass"
 msgstr "贝斯"
 
+msgctxt "preset"
 msgid "Bass Even"
 msgstr "均匀贝斯"
 
+msgctxt "preset"
 msgid "Bass Grip"
 msgstr "抓紧贝斯"
 
 msgid "Bass Mono"
 msgstr "低频单声道"
 
+msgctxt "preset"
+msgid "Bass Mono"
+msgstr "低频单声道"
+
+msgctxt "preset"
 msgid "Bass Steady"
 msgstr "稳定贝斯"
 
@@ -611,6 +621,7 @@ msgctxt "preset"
 msgid "Bowed Strings"
 msgstr "弓奏弦乐"
 
+msgctxt "preset"
 msgid "Breaths"
 msgstr "呼吸声"
 
@@ -1119,6 +1130,7 @@ msgctxt "preset"
 msgid "Classic"
 msgstr "经典"
 
+msgctxt "preset"
 msgid "Clean Up"
 msgstr "清理"
 
@@ -1158,6 +1170,7 @@ msgstr "请关闭正在使用这个文件夹的另一个 Moss 服务器。"
 msgid "Closed Hat"
 msgstr "合音踏钹"
 
+msgctxt "preset"
 msgid "Club Loud"
 msgstr "俱乐部响度"
 
@@ -1499,6 +1512,7 @@ msgstr "项目日志已损坏。请用备份恢复服务器。"
 msgid "Damping"
 msgstr "阻尼"
 
+msgctxt "preset"
 msgid "De-Ess"
 msgstr "去齿音"
 
@@ -1802,6 +1816,7 @@ msgstr "中断"
 msgid "Drum"
 msgstr "鼓"
 
+msgctxt "preset"
 msgid "Drum Bus"
 msgstr "鼓总线"
 
@@ -1822,6 +1837,7 @@ msgstr "干爽律动"
 msgid "Duck"
 msgstr "闪避"
 
+msgctxt "preset"
 msgid "Duck to Side Chain"
 msgstr "跟随侧链闪避"
 
@@ -1884,9 +1900,11 @@ msgstr "编辑采样"
 msgid "Editor"
 msgstr "编辑器"
 
+msgctxt "preset"
 msgid "Electric Guitar"
 msgstr "电吉他"
 
+msgctxt "preset"
 msgid "Electronic"
 msgstr "电子"
 
@@ -2137,7 +2155,7 @@ msgid "Fine Tune Audio"
 msgstr "微调音频的音高"
 
 msgid "Firm hold on a picked or slapped bass"
-msgstr "稳稳抓住拨片或击弦贝斯"
+msgstr "稳稳抓住拨片或拍弦贝斯"
 
 msgid "First Key"
 msgstr "起始键"
@@ -2181,6 +2199,7 @@ msgstr "开/关 Flex"
 msgid "Flex Pitch"
 msgstr "Flex Pitch"
 
+msgctxt "preset"
 msgid "Flip Polarity"
 msgstr "反转极性"
 
@@ -2374,6 +2393,7 @@ msgstr "移交 {name}"
 msgid "Headphones that leak into a voice"
 msgstr "耳机漏进人声的声音"
 
+msgctxt "preset"
 msgid "Headroom"
 msgstr "余量"
 
@@ -2387,6 +2407,7 @@ msgctxt "preset"
 msgid "Held Pulse"
 msgstr "持续脉动"
 
+msgctxt "preset"
 msgid "Hi-Hat"
 msgstr "踩镲"
 
@@ -2799,12 +2820,19 @@ msgstr "按键"
 msgid "Kick"
 msgstr "底鼓"
 
+msgctxt "preset"
+msgid "Kick"
+msgstr "底鼓"
+
+msgctxt "preset"
 msgid "Kick Ducks Bass"
 msgstr "底鼓压低贝斯"
 
+msgctxt "preset"
 msgid "Kick Ducks Pads"
 msgstr "底鼓压低铺底"
 
+msgctxt "preset"
 msgid "Kick Punch"
 msgstr "底鼓冲击"
 
@@ -2885,6 +2913,7 @@ msgstr "←"
 msgid "Left and right in the wrong place"
 msgstr "左右放反了"
 
+msgctxt "preset"
 msgid "Left to Both"
 msgstr "左侧到两边"
 
@@ -2991,6 +3020,7 @@ msgstr "循环片段"
 msgid "Loop Regions"
 msgstr "循环片段"
 
+msgctxt "preset"
 msgid "Lossy Safe"
 msgstr "有损格式安全"
 
@@ -3114,6 +3144,7 @@ msgstr "3月"
 msgid "Marker"
 msgstr "标记"
 
+msgctxt "preset"
 msgid "Master Gentle"
 msgstr "柔和母带"
 
@@ -3183,6 +3214,7 @@ msgstr "中间电平"
 msgid "Mid Tom"
 msgstr "中音嗵嗵鼓"
 
+msgctxt "preset"
 msgid "Middle Only"
 msgstr "只留中间"
 
@@ -3241,9 +3273,11 @@ msgstr "混合"
 msgid "Mix B"
 msgstr "B 混合"
 
+msgctxt "preset"
 msgid "Mix Bus"
 msgstr "混音总线"
 
+msgctxt "preset"
 msgid "Mix Glue"
 msgstr "混音粘合"
 
@@ -3741,6 +3775,7 @@ msgctxt "preset"
 msgid "Narrow Pulse Lead"
 msgstr "窄脉冲主音"
 
+msgctxt "preset"
 msgid "Narrower"
 msgstr "更窄"
 
@@ -4368,6 +4403,7 @@ msgctxt "controller"
 msgid "Pan"
 msgstr "声像"
 
+msgctxt "preset"
 msgid "Parallel Drums"
 msgstr "平行鼓组"
 
@@ -4463,6 +4499,10 @@ msgstr "没有权限（错误 {n}）"
 msgid "Permission denied. Check the file's sharing and permissions."
 msgstr "没有权限。请检查文件的“共享与权限”。"
 
+msgid "Piano"
+msgstr "钢琴"
+
+msgctxt "preset"
 msgid "Piano"
 msgstr "钢琴"
 
@@ -4597,6 +4637,7 @@ msgstr "指针工具。按住 {key} 切换为铅笔"
 msgid "Polyphonic"
 msgstr "复音"
 
+msgctxt "preset"
 msgid "Pop"
 msgstr "流行"
 
@@ -5140,6 +5181,7 @@ msgctxt "key"
 msgid "Right"
 msgstr "→"
 
+msgctxt "preset"
 msgid "Right to Both"
 msgstr "右侧到两边"
 
@@ -5176,6 +5218,7 @@ msgstr "橡胶贝斯"
 msgid "Run one command in Terminal, then restart the client."
 msgstr "请在“终端”中运行其中一条命令，然后重新打开客户端。"
 
+msgctxt "preset"
 msgid "Safety Net"
 msgstr "安全网"
 
@@ -5624,6 +5667,7 @@ msgstr "侧链"
 msgid "Side Level"
 msgstr "两侧电平"
 
+msgctxt "preset"
 msgid "Sides Only"
 msgstr "只留两侧"
 
@@ -5700,6 +5744,11 @@ msgstr "吸附到网格"
 msgid "Snare"
 msgstr "小军鼓"
 
+msgctxt "preset"
+msgid "Snare"
+msgstr "小军鼓"
+
+msgctxt "preset"
 msgid "Snare Snap"
 msgstr "军鼓脆响"
 
@@ -5770,6 +5819,9 @@ msgctxt "who"
 msgid "Somebody"
 msgstr "某人"
 
+msgid "Somebody changed the Compressor while it listened. Match the loudness again."
+msgstr "有人在 Compressor 聆听时改了它的设置。请重新匹配响度。"
+
 msgid "Somebody else has edited the song at the same moment as you, and Moss could not put both together: {error}. Check that the music is where it belongs."
 msgstr "有人和你同时编辑了歌曲，Moss 无法把两者合在一起：{error}。请检查音乐是否在正确的位置。"
 
@@ -5816,11 +5868,9 @@ msgstr "空格键"
 msgid "Spatial"
 msgstr "空间"
 
+msgctxt "preset"
 msgid "Speech"
 msgstr "语音"
-
-msgid "Somebody changed the Compressor while it listened. Match the loudness again."
-msgstr "有人在 Compressor 聆听时改了它的设置。请重新匹配响度。"
 
 msgid "Split Notes"
 msgstr "拆分音符"
@@ -5933,6 +5983,7 @@ msgstr "存到此键"
 msgid "Straight"
 msgstr "直线"
 
+msgctxt "preset"
 msgid "Streaming"
 msgstr "流媒体"
 
@@ -5956,6 +6007,7 @@ msgstr "录音室"
 msgid "Sub"
 msgstr "低音"
 
+msgctxt "preset"
 msgid "Sub Mono"
 msgstr "超低频单声道"
 
@@ -5979,6 +6031,7 @@ msgstr "松开延音踏板（{value}）"
 msgid "Swap Channels"
 msgstr "交换声道"
 
+msgctxt "preset"
 msgid "Swap Sides"
 msgstr "左右互换"
 
@@ -6871,6 +6924,7 @@ msgstr "通过服务器的入口连接。传输大文件可能需要更长时间
 msgid "Tick"
 msgstr "音位"
 
+msgctxt "preset"
 msgid "Tight Room"
 msgstr "收紧房间"
 
@@ -6934,6 +6988,7 @@ msgstr "开关通道条独奏"
 msgid "Toggle Track Record Enable"
 msgstr "开关轨道录音启用"
 
+msgctxt "preset"
 msgid "Toms"
 msgstr "通鼓"
 
@@ -7252,12 +7307,15 @@ msgstr "颤音  {percent}%"
 msgid "View"
 msgstr "显示"
 
+msgctxt "preset"
 msgid "Vocal Level"
 msgstr "人声平稳"
 
+msgctxt "preset"
 msgid "Vocal Peaks"
 msgstr "人声峰值"
 
+msgctxt "preset"
 msgid "Vocal Spill"
 msgstr "人声漏音"
 
@@ -7282,9 +7340,11 @@ msgstr "声部 5"
 msgid "Voice 6"
 msgstr "声部 6"
 
+msgctxt "preset"
 msgid "Voice Down"
 msgstr "压低人声"
 
+msgctxt "preset"
 msgid "Voice Ducks Music"
 msgstr "人声压低音乐"
 
@@ -7408,6 +7468,7 @@ msgctxt "piano"
 msgid "White"
 msgstr "白键"
 
+msgctxt "preset"
 msgid "Wider"
 msgstr "更宽"
 

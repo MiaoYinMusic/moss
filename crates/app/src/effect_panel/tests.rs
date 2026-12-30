@@ -2102,3 +2102,15 @@ fn vertical_band_drag_holds_enable_and_frequency_but_leaves_q_free(cx: &mut Test
     );
     assert!(events.try_recv().is_err());
 }
+
+/// The panel asks for the name of a preset as such, and one without this context stays English.
+#[test]
+fn each_preset_of_an_effect_has_its_name_in_chinese() {
+    let words = include_str!("../../../ui-kit/languages/zh-Hans.po");
+    for effect in Effect::ALL {
+        for preset in effect.presets() {
+            let entry = format!("msgctxt \"preset\"\nmsgid \"{}\"\n", preset.name);
+            assert!(words.contains(&entry), "{effect:?}: {}", preset.name);
+        }
+    }
+}
