@@ -2311,6 +2311,46 @@ fn go_back_after_a_track_was_deleted_can_be_undone() {
     }
 }
 
+/// Go Back takes a border back as well, and then the border is dragged again. Whoever undoes Go
+/// Back in the History window and redoes it finds the same places each time.
+#[test]
+fn go_back_can_be_undone_from_the_history_again_and_again() {
+    let last = |e: &Editor| e.history().last().unwrap().id;
+    for is_region in [false, true] {
+        let mut e = editor(0);
+        let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+        let verse = e.add_song_section("Verse", 4 * BAR).unwrap();
+        let marker = e.add_marker(9 * BAR, "Here").unwrap();
+        let clip = e.add_midi_clip(track, 9 * BAR, BAR, "Riff").unwrap();
+        let delete = |e: &mut Editor| match is_region {
+            true => e.delete_clips(&[clip]).unwrap(),
+            false => e.delete_markers(&[marker]).unwrap(),
+        };
+        delete(&mut e);
+        let without = last(&e);
+        undo(&mut e).unwrap();
+        match is_region {
+            true => e.move_clips(&[to(clip, track, 10 * BAR)]).unwrap(),
+            false => e.move_markers(&[marker], BAR).unwrap(),
+        }
+        e.resize_song_section(verse, 3 * BAR).unwrap();
+        e.go_back_to(without).unwrap();
+        let back = last(&e);
+        e.resize_song_section(verse, 2 * BAR).unwrap();
+        e.copy_song_sections(&[verse], Some(verse)).unwrap();
+        for _ in 0..4 {
+            e.undo_changes(&[back]).unwrap();
+            let start = match is_region {
+                true => e.project().clip(clip).unwrap().start,
+                false => e.project().markers()[0].tick,
+            };
+            // The copy has pushed it by its two bars.
+            assert_eq!(start, 12 * BAR);
+            redo(&mut e).unwrap();
+        }
+    }
+}
+
 /// Ben has deleted the track after Anna had deleted the region, or at the same time.
 #[test]
 fn a_region_without_a_track_does_not_come_back_unnoticed() {
