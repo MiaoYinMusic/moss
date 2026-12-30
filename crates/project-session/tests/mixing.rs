@@ -292,9 +292,7 @@ fn levels(sound: &[f32]) -> Vec<f64> {
     sound.as_chunks().0.iter().map(level).collect()
 }
 
-#[test]
-fn a_bounce_plays_on_while_a_reverb_holds_the_last_note() {
-    let mut rig = Rig::new("Anna");
+fn reverb_holding_a_note(rig: &mut Rig, off: Ticks) -> moss_project_model::SlotId {
     let track = rig.edit(|e| e.add_track(TrackKind::Instrument, "Keys", None));
     let track = track.unwrap();
     rig.insert_instrument(track, moss_project_session::Instrument::Synth)
@@ -311,13 +309,13 @@ fn a_bounce_plays_on_while_a_reverb_holds_the_last_note() {
         key: 60,
         velocity: 100,
     };
-    // The note ends, the hold begins, the region ends, and a bar later the hold.
+    // The hold starts as the note ends and goes on behind the end of the region.
     let points = [
         (0, 0.),
         (2 * BEAT - 1, 0.),
         (2 * BEAT, 1.),
-        (2 * BAR - 1, 1.),
-        (2 * BAR, 0.),
+        (off - 1, 1.),
+        (off, 0.),
     ];
     let made = rig.edit(|e| {
         e.group("Song", |e| {
@@ -328,6 +326,13 @@ fn a_bounce_plays_on_while_a_reverb_holds_the_last_note() {
         })
     });
     made.unwrap();
+    reverb
+}
+
+#[test]
+fn a_bounce_plays_on_while_a_reverb_holds_the_last_note() {
+    let mut rig = Rig::new("Anna");
+    reverb_holding_a_note(&mut rig, 2 * BAR);
     rig.tick();
     rig.play_from(0);
     let live = levels(&rig.play_for(5 * BAR_TIME / 2));
@@ -345,6 +350,33 @@ fn a_bounce_plays_on_while_a_reverb_holds_the_last_note() {
     for (live, bounce) in live.iter().zip(&bounce) {
         assert!((live - bounce).abs() < 1., "{live:.1} {bounce:.1}");
     }
+}
+
+#[test]
+fn a_bounce_keeps_a_hold_that_returns_after_silence() {
+    let mut rig = Rig::new("Anna");
+    let reverb = reverb_holding_a_note(&mut rig, 3 * BAR);
+    let wet = [
+        (0, 1.),
+        (3 * BEAT, 1.),
+        (7 * BEAT / 2, 0.),
+        (19 * BEAT / 2, 0.),
+        (10 * BEAT, 1.),
+    ];
+    rig.edit(|e| e.add_points(Automated::Knob(reverb, 11), &wet))
+        .unwrap();
+    let path = rig.folder().join("Bounce.wav");
+    rig.bounce(&path, BounceRange::Song, Format::Float32)
+        .unwrap();
+    rig.until("the bounce is done", |s| s.bounce_jobs().next().is_none());
+    let bounce = levels(&samples(&path));
+    // The tail is silent from 2 to 4.5 seconds. The held sound is back at 5 seconds.
+    assert!(bounce.len() >= 12, "{bounce:.1?}");
+    assert!(bounce[4..9].iter().all(|&db| db < -100.), "{bounce:.1?}");
+    assert!(
+        bounce[2] > -80. && bounce[10] > bounce[2] - 6.,
+        "{bounce:.1?}"
+    );
 }
 
 #[test]

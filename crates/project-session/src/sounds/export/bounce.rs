@@ -568,7 +568,7 @@ impl Bouncing {
                     Purpose::Freeze(_) => Tail::Playing {
                         may_return: piece.lead.plays_on_to.is_some(),
                     },
-                    _ if piece.lead.plays_on_to.is_some() => Tail::Playing { may_return: false },
+                    _ if piece.lead.plays_on_to.is_some() => Tail::Playing { may_return: true },
                     _ => Tail::Stopped,
                 };
                 let task = Task::start(move |signals| {

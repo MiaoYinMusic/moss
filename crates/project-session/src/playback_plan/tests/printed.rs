@@ -99,6 +99,29 @@ struct Song {
 /// Of `file(1)` and `file(2)`.
 const RECORDED: [u64; 2] = [144_000, 192_777];
 
+#[test]
+fn a_print_tail_can_resume_after_silence_during_a_hold() {
+    use moss_audio_engine::Tail;
+    use moss_project_model::BuiltIn;
+
+    let mut song = Song::new();
+    song.record_takes(1, 0, BAR).unwrap();
+    let reverb = Device::BuiltIn(BuiltIn {
+        effect: 3,
+        name: "Reverb".into(),
+    });
+    let e = &mut song.editor;
+    let slot = e.add_slot(song.track, reverb, Some(0), None).unwrap();
+    let freeze = [(0, 0.), (BAR / 2, 1.), (2 * BAR, 1.), (2 * BAR + 1, 0.)];
+    e.add_points(Automated::Knob(slot, 20), &freeze).unwrap();
+    let job = e
+        .project()
+        .print_jobs(e.me(), |_| true, |_| true, |_, _| false)
+        .remove(0);
+    let plan = PrintPlan::new(e.project(), &song.anna, &job).unwrap();
+    assert!(matches!(plan.tail, Tail::Playing { may_return: true }));
+}
+
 impl Song {
     fn new() -> Self {
         let mut editor = editor();
