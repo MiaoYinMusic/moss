@@ -1,11 +1,12 @@
 //! The filters that read a sample between its frames, one for each quarter of an octave that a
-//! note can be above the pitch of the file. The higher it is, the more of the file they take
-//! away, because it would fold back.
+//! note can be above the pitch of the file, and one more for the first eighth, where songs at
+//! 44.1 kHz are. The higher it is, the more of the file they take away, because it would fold
+//! back.
 
 use moss_sound_kit::{log2, octaves, sine};
 use std::{f64::consts::PI, sync::LazyLock};
 
-const COUNT: usize = 21;
+const COUNT: usize = 22;
 /// The most frames that a bank reads.
 pub const LONGEST: usize = 256;
 
@@ -18,7 +19,7 @@ pub struct Bank {
     rows: Box<[f32]>,
 }
 
-/// All samplers share them: 2.2 MB.
+/// All samplers share them: 2.3 MB.
 static BANKS: LazyLock<[Bank; COUNT]> = LazyLock::new(|| std::array::from_fn(Bank::new));
 
 /// Before the audio thread needs them.
@@ -26,11 +27,25 @@ pub fn build() {
     LazyLock::force(&BANKS);
 }
 
+/// So many octaves a bank takes away.
+fn octaves_of(number: usize) -> f64 {
+    match number {
+        0 => 0.,
+        1 => 0.125,
+        _ => (number - 1) as f64 / 4.,
+    }
+}
+
 /// The one for a sample that is read with this speed, in frames of the file. The borders lie
 /// between two keys, so a vibrato does not go back and forth over one.
 pub fn bank(speed: f64) -> &'static Bank {
-    let quarter = (4. * log2(speed.max(1.)) - 0.2).ceil().max(0.);
-    &BANKS[(quarter as usize).min(COUNT - 1)]
+    let up = log2(speed.max(1.)) - 0.05;
+    let number = match up {
+        ..=0. => 0,
+        ..=0.125 => 1,
+        _ => 1 + (4. * up).ceil() as usize,
+    };
+    &BANKS[number.min(COUNT - 1)]
 }
 
 impl Bank {
@@ -38,9 +53,10 @@ impl Bank {
         /// How soon the window falls. More would let less through that is wrong, but take away
         /// more of what is right.
         const BETA: f64 = 8.;
-        let cut = octaves(-(number as f64) / 4.);
+        let away = octaves_of(number);
+        let cut = octaves(-away);
         let points = (8 * (48. / cut / 8. - 1e-9).ceil() as usize).min(LONGEST);
-        let phases = (512 >> (number / 4)).max(64);
+        let phases = (512 >> away as usize).max(64);
         let half = (points / 2) as f64;
         let mut rows = vec![0.; (phases + 1) * points];
         let mut row = vec![0.; points];
@@ -138,7 +154,7 @@ mod tests {
         for semitones in 0..=72 {
             let speed = octaves(f64::from(semitones) / 12.);
             let number = BANKS.iter().position(|b| std::ptr::eq(b, bank(speed)));
-            let cut = octaves(-(number.unwrap() as f64) / 4.);
+            let cut = octaves(-octaves_of(number.unwrap()));
             // What is left ends less than 4 % above half of the rate, or folds from up there.
             assert!(
                 cut * speed < 1.04 || number == Some(COUNT - 1),

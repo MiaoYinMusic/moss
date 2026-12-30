@@ -74,3 +74,22 @@ fn the_end_of_a_file_is_silence_on_both_sides() {
     assert!(peak(&x) < 0.56, "{}", peak(&x));
     assert!(x[end + 245..].iter().all(|x| *x == 0.));
 }
+
+/// In a song at 44.1 kHz every key is read a little faster than the file.
+#[test]
+fn a_song_at_another_rate_keeps_the_top() {
+    for (rate, semitones) in [(44100., 0), (48000., 1), (48000., 2), (96000., 0)] {
+        for (hz, most) in [(1000., 0.05), (15000., 0.05), (18000., 0.1), (19500., 1.)] {
+            let speed = 2f64.powf(f64::from(semitones) / 12.);
+            let key = (60 + semitones) as u8;
+            let zone = vec![tone(hz, 48000, 0.5)];
+            let x = Player::at(rate, &[], zone).left(24000, &[on(0, key)]);
+            let (level, _) = fit(&x[4000..], hz * speed, rate);
+            let loss = db(level / 0.5);
+            assert!(
+                loss.abs() < most,
+                "{rate}, {semitones} st, {hz} Hz: {loss:.2} dB"
+            );
+        }
+    }
+}

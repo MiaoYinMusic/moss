@@ -546,9 +546,9 @@ fn instrument_samples_match_at_every_block_size() {
         (Synth, 1, [0xe6e9ff54a4b62361u64, 0xf3c8d168770b37a5]),
         (Synth, 3, [0xec1167c1ed283d52u64, 0xabd17a0392c900eb]),
         (Drums, 2, [0xc4d4361d8cd3d685u64, 0xd3e1e7da01209874]),
-        (Sampler, 0, [0x8ecfdbba7f377d23u64, 0xad97af886630c529]),
-        (Sampler, 1, [0x55a84824654f0b5eu64, 0x832f8a7029c29000]),
-        (Sampler, 2, [0x8bdd9a156a21bd2bu64, 0x42c64d0ef8ad369e]),
+        (Sampler, 0, [0x914e875c275fa3fdu64, 0xad97af886630c529]),
+        (Sampler, 1, [0x604535feff3f78c7u64, 0x832f8a7029c29000]),
+        (Sampler, 2, [0x2b3424dabc830928u64, 0x42c64d0ef8ad369e]),
     ] {
         let mut values = kind.preset(preset).unwrap();
         if kind == Synth && preset == 0 {
