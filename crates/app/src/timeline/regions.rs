@@ -1250,6 +1250,14 @@ impl Timeline {
                 .update(cx, |w, cx| w.complain(NO_REGIONS.look_up(), cx));
         }
         if drag.part == Part::Move && !preview.is_empty() {
+            let has_moved = |c: &Clip| {
+                let old = w.project().clip(c.id);
+                old.is_some_and(|old| (old.track, old.start) != (c.track, c.start))
+            };
+            // To drop a region cuts what lies there. A copy is new, also in the same place.
+            if !drag.copy && !preview.iter().any(has_moved) {
+                return;
+            }
             let Some(anchor) = preview.iter().find(|c| c.id == drag.target()) else {
                 return;
             };
@@ -1318,10 +1326,14 @@ impl Timeline {
                         w.edit(cx, |e| e.stretch_from_edge(&ids, ratio, left));
                         return;
                     }
-                    let edges: Vec<_> = preview
-                        .iter()
-                        .map(|c| (c.id, if left { c.start } else { c.end() }))
-                        .collect();
+                    let edge = |c: &Clip| if left { c.start } else { c.end() };
+                    let moved = preview.iter().filter(|c| {
+                        (w.project().clip(c.id)).is_some_and(|old| edge(old) != edge(c))
+                    });
+                    let edges: Vec<_> = moved.map(|c| (c.id, edge(c))).collect();
+                    if edges.is_empty() {
+                        return;
+                    }
                     w.edit(cx, |e| {
                         if left {
                             e.trim_left(&edges)

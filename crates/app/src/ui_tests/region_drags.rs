@@ -3,7 +3,7 @@
 
 use super::stacks::ben_edits;
 use super::*;
-use moss_project_model::{Clip, Loop};
+use moss_project_model::{Clip, DragMode, Loop};
 
 const NONE: Modifiers = Modifiers {
     alt: false,
@@ -350,5 +350,105 @@ fn a_trim_stays_at_its_place_in_the_music_when_somebody_moves_the_region(cx: &mu
         };
         let found = (now.start, now.end());
         assert_eq!(found, wanted, "{edge}, reversed {reversed}, by {by}");
+    }
+}
+
+/// A short region that lies on the drums.
+fn add_short_one(r: &mut Rig) -> ClipId {
+    let track = r.clip(DRUMS).0;
+    let start = r.clip(DRUMS).1 + BAR;
+    let id = r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| {
+            e.group("Short", |e| {
+                let clip = DRUMS;
+                let short = e.copy_clips(&[ClipTarget { clip, track, start }], false)?[0];
+                e.trim_right(&[(short, start + BAR / 2)])?;
+                Ok(short)
+            })
+        })
+        .unwrap()
+    });
+    r.frames();
+    id
+}
+
+#[gpui::test]
+fn a_drag_that_ends_where_it_began_cuts_nothing(cx: &mut TestAppContext) {
+    for mode in [DragMode::Overlap, DragMode::NoOverlap, DragMode::XFade] {
+        for what in ["there and back", "a slip", "a slip aside", "off the grid"] {
+            let mut cx = cx.clone();
+            let mut r = Rig::new(&mut cx);
+            if what == "off the grid" {
+                put(&mut r, DRUMS, 100 * T);
+            }
+            let short = add_short_one(&mut r);
+            r.timeline.update(r.cx, |t, _| t.drag_mode = mode);
+            let (before, count) = (regions(&mut r), steps(&mut r));
+            let from = r.at(100 * T + BEAT, 1);
+            let end = match what {
+                "there and back" => {
+                    let far = r.at(4 * BAR, 1);
+                    r.drag_moves(from, far, NONE);
+                    from
+                }
+                "a slip aside" => {
+                    r.drag_moves(from, from + point(px(5.), px(0.)), NONE);
+                    from + point(px(5.), px(0.))
+                }
+                _ => {
+                    r.drag_moves(from, from + SLIP, NONE);
+                    from + SLIP
+                }
+            };
+            move_to(&mut r, end, NONE);
+            let_go(&mut r, end, NONE);
+            let after = regions(&mut r);
+            let is_there = after.iter().any(|c| c.id == short);
+            assert!(is_there, "{mode:?}, {what}: the short one is gone");
+            assert!(after == before, "{mode:?}, {what}");
+            assert_eq!(steps(&mut r), count, "{mode:?}, {what}");
+        }
+    }
+}
+
+#[gpui::test]
+fn a_move_and_a_copy_still_cut_what_they_cover(cx: &mut TestAppContext) {
+    for mode in [DragMode::NoOverlap, DragMode::XFade] {
+        let mut other = cx.clone();
+        let mut r = Rig::new(&mut other);
+        let short = add_short_one(&mut r);
+        r.timeline.update(r.cx, |t, _| t.drag_mode = mode);
+        let (from, to) = (r.at(BEAT, 1), r.at(BEAT + BAR, 1));
+        drag_with(&mut r, from, to, NONE);
+        assert_eq!(r.clip(DRUMS).1, BAR);
+        assert!(r.project(|p| p.clip(short).is_none()), "{mode:?}");
+
+        // A copy that lands on its original takes its place.
+        let mut other = cx.clone();
+        let mut r = Rig::new(&mut other);
+        r.timeline.update(r.cx, |t, _| t.drag_mode = mode);
+        let count = regions(&mut r).len();
+        r.drag_moves(from, to, ALT);
+        move_to(&mut r, from, ALT);
+        let_go(&mut r, from, ALT);
+        assert_eq!(regions(&mut r).len(), count, "{mode:?}");
+        assert!(r.project(|p| p.clip(DRUMS).is_none()), "{mode:?}");
+    }
+}
+
+#[gpui::test]
+fn a_slip_on_the_edge_of_a_reversed_region_makes_no_step(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.edit(|e| e.set_region_reverse(&[DRUMS], true).unwrap());
+    r.frames();
+    let (before, count) = (region(&mut r, DRUMS), steps(&mut r));
+    for edge in ["right", "left"] {
+        let from = match edge {
+            "right" => r.at(before.end() - 32 * T, 1),
+            _ => r.at(before.start + 32 * T, 1),
+        } + LOW;
+        drag_with(&mut r, from, from + SLIP, NONE);
+        assert!(region(&mut r, DRUMS) == before, "{edge}");
+        assert_eq!(steps(&mut r), count, "{edge}");
     }
 }
