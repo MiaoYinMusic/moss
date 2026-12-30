@@ -200,6 +200,8 @@ pub(crate) struct Prints {
     by_recipe: BTreeMap<PrintRecipe, Vec<PrintId>>,
     /// By the last effect. The newest last.
     by_effect: BTreeMap<SlotId, Vec<PrintId>>,
+    /// The frames of the longest one.
+    longest: u64,
 }
 
 /// What is hashed. Adding something changes all recipes, and everything would be
@@ -774,13 +776,8 @@ impl Project {
         }
         let mut found = Vec::new();
         for mut p in self.passages(id).into_iter().filter(|p| p.start < end) {
-            let print = segments.last().and_then(|s| print_of(&p, s));
-            let mut last = p.end;
-            if let Some(print) = print {
-                last = last.max(
-                    p.start + self.tempo.after_frames(p.start, print.frames as f64).ceil() as Ticks,
-                );
-            } else if let PassageSound::Notes {
+            let mut own_end = p.end;
+            if let PassageSound::Notes {
                 version,
                 zero,
                 rings,
@@ -789,15 +786,21 @@ impl Project {
             {
                 let v = self.version(version)?;
                 if rings {
-                    last = last.max(
-                        zero + self
-                            .tempo
-                            .after_frames(zero, v.frames as f64 - v.beat_zero as f64)
-                            .ceil() as Ticks,
-                    );
+                    let frames = v.frames as f64 - v.beat_zero as f64;
+                    let rings_until = zero + self.tempo.after_frames(zero, frames).ceil() as Ticks;
+                    own_end = own_end.max(rings_until);
                 }
             }
-            if last <= start {
+            let ends = |frames: u64| {
+                let ticks = self.tempo.after_frames(p.start, frames as f64).ceil() as Ticks;
+                p.start.saturating_add(ticks).max(p.end)
+            };
+            // To look for a print takes a while, and most passages have died away long ago.
+            if own_end.max(ends(self.prints.longest)) <= start {
+                continue;
+            }
+            let print = segments.last().and_then(|s| print_of(&p, s));
+            if print.map_or(own_end, |print| ends(print.frames)) <= start {
                 continue;
             }
             if !segments.is_empty() && print.is_none() {
@@ -1497,6 +1500,7 @@ impl Prints {
         };
         let recipe = print.recipe;
         let last = print.effects.last().map(|(slot, _)| *slot);
+        self.longest = self.longest.max(print.frames);
         if self.all.insert(id, (created, print)).is_some() {
             return;
         }
@@ -1737,6 +1741,52 @@ mod tempo_tests {
             let found = p.exact_print(&p.passages(voice)[0], &segment);
             assert_eq!(found.is_some(), is_same || cfg!(target_os = "macos"));
         }
+    }
+
+    /// A song with a side chain and many regions was too slow to edit.
+    #[test]
+    fn a_side_chain_looks_only_for_prints_that_can_still_sound() {
+        let (mut e, kick, _) = song(TrackKind::Audio);
+        for (number, file) in [3, 2, 2, 2, 2, 2].into_iter().enumerate() {
+            let recording = NewRecording {
+                file: FileHash([file; 32]),
+                frames: 96_000,
+                beat_zero: 0,
+                bpm: Some(Bpm::default()),
+                follow_tempo: false,
+            };
+            let start = 8 * Q * number as Ticks;
+            e.add_recording(kick, recording, start, 0, "").unwrap();
+        }
+        let p = e.project();
+        let jobs = p.print_jobs(e.me(), |_| true, |_| true, |_, _| false);
+        let publish = |e: &mut Editor, job: &PrintJob, frames| {
+            e.publish_print(&NewPrint {
+                job: job.clone(),
+                file: FileHash([9; 32]),
+                gain: 1.,
+                bpm: Bpm::default(),
+                frames,
+            })
+            .unwrap();
+        };
+        jobs.iter().for_each(|job| publish(&mut e, job, 98_400));
+        let look = |e: &Editor| {
+            let p = e.project();
+            let looked_for = std::cell::Cell::new(0);
+            let print_of = |passage: &Passage, segment: &Segment| {
+                looked_for.set(looked_for.get() + 1);
+                p.exact_print(passage, segment)
+            };
+            let last = p.passages(kick).pop().unwrap();
+            let found = p.detector_passages_with(kick, last.start, last.end, &print_of);
+            let found = found.unwrap().into_iter().map(|(p, _)| p.start / (8 * Q));
+            (looked_for.get(), found.collect::<Vec<_>>())
+        };
+        assert_eq!(look(&e), (1, vec![5]));
+        // An echo of the first one goes on into the last.
+        publish(&mut e, &jobs[0], 48_000 * 60);
+        assert_eq!(look(&e).1, [0, 5]);
     }
 
     #[test]
