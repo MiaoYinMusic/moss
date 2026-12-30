@@ -5,6 +5,7 @@ use super::spaces::STAGE_SIGNS;
 use super::{Block, LINES, Part, Stereo};
 use crate::cells::{CELL, Glide, Ring, STEPS};
 use std::array::from_fn;
+use std::f64::consts::FRAC_PI_4;
 
 const CHIRPS: usize = 16;
 
@@ -119,6 +120,13 @@ impl Diffusion {
         }
         lines
     }
+}
+
+/// The cosine and the sine of the angle by which Diffusion, from 0 to 1, mixes pairs.
+pub(super) fn mixes(diffusion: f64) -> [f64; 2] {
+    let open = 1. - diffusion;
+    let (sin, cos) = (FRAC_PI_4 * (1. - open * open)).sin_cos();
+    [cos, sin]
 }
 
 #[inline(always)]

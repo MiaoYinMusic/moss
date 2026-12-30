@@ -24,7 +24,7 @@ use early::Early;
 pub use presets::PRESETS;
 use spaces::{SPACES, Shape, Space};
 use std::array::from_fn;
-use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, LN_10, PI, SQRT_2};
+use std::f64::consts::{FRAC_PI_2, LN_10, PI, SQRT_2};
 use tank::{Loss, NO_LOSS, Tank, WIDEST};
 
 const LINES: usize = 16;
@@ -504,8 +504,7 @@ impl Dsp for Reverb {
         };
         self.tank.shimmer.share.set([climbs as f32], quick);
 
-        let open = 1. - share(knob::DIFFUSION);
-        let (sin, cos) = (FRAC_PI_4 * (1. - open * open)).sin_cos();
+        let [cos, sin] = diffusion::mixes(share(knob::DIFFUSION));
         self.diffusion.angle.set([cos as f32, sin as f32], quick);
         let smear = 0.5 * share(knob::DIFFUSION);
         self.early.smear_factor.set([smear as f32], quick);
