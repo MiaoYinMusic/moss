@@ -22,6 +22,10 @@ use crate::{
     PersonId, PrintId, Project, SAMPLE_RATE, Slot, SlotId, Ticks, TrackId, TrackKind, VersionId,
 };
 
+/// For so many frames a print goes on behind the end of its passage, because what is cut there
+/// rings on for a moment. The curves of the effects go on, too.
+pub const PRINT_RINGS_ON: f64 = 0.05 * SAMPLE_RATE;
+
 /// Neighbouring effects with one owner, and Moss's own effects in front of them
 /// and between them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -367,9 +371,14 @@ impl Project {
         logarithms: Logarithms,
     ) -> Option<(PrintRecipe, Vec<EffectHash>)> {
         let (start, end) = (passage.start, passage.end);
+        let until = match self.goes_with_the_song(passage) {
+            true => end + self.moment_after(start, end),
+            // What people have printed before the Wave Synth must still fit.
+            false => end,
+        };
         let effects = segment.through.iter().map(|id| {
             let slot = self.slot(*id)?;
-            Some((*id, self.effect_hash(slot, start, end, logarithms)?))
+            Some((*id, self.effect_hash(slot, start, until, logarithms)?))
         });
         let effects: Vec<_> = effects.collect::<Option<_>>()?;
         let bar = self.bars().at(start);
@@ -391,6 +400,14 @@ impl Project {
         hash.update(postcard::to_stdvec(&ingredients).ok()?);
         self.tempo.from(start, end).hash_changes(&mut hash);
         Some((hash.finalize().into(), effects))
+    }
+
+    /// The most that [`PRINT_RINGS_ON`] can be behind this end. A print without a side chain keeps
+    /// the tempo of its end.
+    fn moment_after(&self, start: Ticks, end: Ticks) -> Ticks {
+        let of_the_song = self.tempo.after_frames(end, PRINT_RINGS_ON);
+        let own = (self.tempo.from(start, end)).after_frames(end - start, PRINT_RINGS_ON);
+        of_the_song.max(own).ceil() as Ticks
     }
 
     /// Whether an instrument plays that sounds different in each place of the song. In a Wave
