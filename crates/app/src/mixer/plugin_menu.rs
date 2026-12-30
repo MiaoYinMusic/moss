@@ -627,7 +627,7 @@ impl PluginMenu {
         let in_browser = matches!(self.purpose, Purpose::NewTrack { .. });
         match event.keystroke.key.as_str() {
             "d" if as_mac(event.keystroke.modifiers) == Modifiers::command() => {
-                if !event.is_held {
+                if !widgets::is_held(event, cx) {
                     self.star_selected(cx);
                 }
             }

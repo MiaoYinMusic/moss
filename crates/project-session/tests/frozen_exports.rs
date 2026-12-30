@@ -94,12 +94,13 @@ fn steered_song(rig: &mut Rig) -> Song {
 fn whole(range: BounceRange) -> ExportOptions {
     ExportOptions {
         range,
-        format: Format::Float32,
+        format: Format::Float32.into(),
         render: RenderOptions {
             include_tail: true,
             include_volume_pan: true,
             ..RenderOptions::default()
         },
+        ..ExportOptions::default()
     }
 }
 

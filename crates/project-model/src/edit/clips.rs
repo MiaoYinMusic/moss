@@ -1170,6 +1170,16 @@ impl Editor {
                     "these regions are played by different instruments",
                 ));
             }
+            // The others hear nothing of the new region before its owner has rendered it.
+            editor.check_player(first)?;
+            // Its file for a region is heard with the gain of that region.
+            if editor.project.has_rendered_instrument(first.sound_from)
+                && others.iter().any(|clip| clip.gain_db != first.gain_db)
+            {
+                return Err(EditError::Impossible(
+                    "Give these regions the same Gain before joining them.",
+                ));
+            }
 
             editor.join_midi_clips(&clips)
         })

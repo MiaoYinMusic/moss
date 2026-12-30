@@ -81,6 +81,7 @@ pub(crate) fn waiting(state: FileState) -> Problem {
             Problem::new("Wait for the recording to arrive or choose another region.")
         }
         FileState::Damaged => Problem::new("Replace the damaged recording."),
+        FileState::Unsupported(reason) => Problem::new(reason),
         _ => Problem::early("Moss is still looking for pitch notes in the recording."),
     }
 }

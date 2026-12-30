@@ -1,4 +1,5 @@
-//! Audio files can't be decoded on Linux and Windows yet. Callers see an invalid file.
+//! Audio files can't be decoded on Linux and Windows yet. Callers see an invalid file, and
+//! [`CANNOT_READ`] tells that from a damaged one.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -9,6 +10,8 @@ const REASON: &str = match cfg!(windows) {
     true => "Audio files can't be read on Windows yet.",
     false => "Audio files can't be read on Linux yet.",
 };
+/// Why no audio file can be read on this system, if that is so.
+pub const CANNOT_READ: Option<&str> = Some(REASON);
 const UNAVAILABLE: MediaError = MediaError::Invalid(REASON);
 
 #[derive(Clone, Debug)]

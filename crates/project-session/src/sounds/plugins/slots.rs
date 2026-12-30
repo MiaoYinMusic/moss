@@ -38,6 +38,8 @@ pub(in crate::sounds) struct Slots {
     pub(in crate::sounds) unset_at_open: BTreeSet<SlotId>,
     /// These tracks play a file, so nothing of them runs here.
     frozen: BTreeSet<TrackId>,
+    /// Those of a plug-in that is not installed here, and whether Moss is still looking for it.
+    unfound: BTreeMap<SlotId, bool>,
     /// One for each slot whose plugin runs here, in the order of the project.
     pub(in crate::sounds) live: Vec<Live>,
     leaving: Vec<Leaving>,
@@ -90,7 +92,13 @@ impl Slots {
         let now = Instant::now();
         if has_edits || self.look_at.is_some_and(|at| now >= at) {
             self.look_at = None;
+            let unfound = std::mem::take(&mut self.unfound);
             self.follow(core, now);
+            // These do not run, so `tell` does not see that the search has ended.
+            let turned = self.unfound.iter().filter(|(slot, is_searching)| {
+                unfound.get(slot).is_some_and(|it| it != *is_searching)
+            });
+            core.changed.slots.extend(turned.map(|(slot, _)| *slot));
             self.enter_frozen_builds(core);
             for live in &mut self.live {
                 if crate::effects::instrument_of(&live.device) != Some(crate::Instrument::Sampler) {
@@ -138,14 +146,19 @@ impl Slots {
                 0
             };
             let rebuild = live.build != build;
-            let reroute = rebuild
-                || matches!(
-                    live.device.plugin_key(),
-                    Some(moss_project_model::PluginKey::Vst3(_))
-                ) && (connected != live.side_chain || outputs != live.outputs)
-                    && !live.keeper().is_some_and(PluginStateSaver::is_unsaved)
-                    && !live.running().is_some_and(|r| r.parameters.is_setting());
+            let is_other = matches!(
+                live.device.plugin_key(),
+                Some(moss_project_model::PluginKey::Vst3(_))
+            ) && (connected != live.side_chain || outputs != live.outputs);
+            if !is_other {
+                live.saving_route = None;
+            }
+            let reroute = rebuild || is_other && live.is_saved_for_route(now);
             if reroute {
+                if let Phase::Running(running) = &mut live.phase {
+                    // The automation that is being written would end with this one.
+                    running.parameters.hands.tick(core, live.slot, true);
+                }
                 if live.running().is_some_and(|r| r.plugin.is_editor_open()) {
                     self.to_open.insert(live.slot);
                 }
@@ -252,6 +265,8 @@ impl Slots {
                 let plugin = slot.device.plugin();
                 if plugin.is_some() && !core.plugins.is_installed(&slot.device) {
                     self.look_at = Some(now + LOOK_AGAIN);
+                    let is_searching = core.plugins.is_searching(&slot.device);
+                    self.unfound.insert(slot.id, is_searching);
                     continue;
                 }
                 let known = old.remove(&slot.id);
@@ -267,7 +282,7 @@ impl Slots {
                 live.track = track.id;
                 live.track_name.clone_from(&track.name);
                 if live.is_mine && !is_mine {
-                    live.close_window();
+                    live.give_away();
                 }
                 live.is_mine = is_mine;
                 live.bypassed = slot.bypassed;
@@ -466,6 +481,7 @@ impl Slots {
         }
         let status = match why_not_here(core, slot) {
             Some(WhyNot::SomebodyElses { owner, .. }) => SlotStatus::SomebodyElses(owner),
+            Some(WhyNot::Searching { .. }) => SlotStatus::Searching,
             Some(WhyNot::NotInstalled { .. }) => SlotStatus::NotInstalled,
             Some(WhyNot::NeedsUpdate) => SlotStatus::NeedsUpdate,
             None if self.is_frozen(core, slot) => SlotStatus::Frozen,
@@ -657,10 +673,10 @@ impl Slots {
         changed
     }
 
-    /// See [`Sounds::unsaved_plugin`](crate::sounds::Sounds::unsaved_plugin).
-    pub fn unsaved_plugin(&self) -> Option<(String, String)> {
-        let live = self.live.iter().find(|live| live.owes_settings())?;
-        Some((live.device.name().to_owned(), live.track_name.clone()))
+    /// See [`Sounds::unsaved_plugins`](crate::sounds::Sounds::unsaved_plugins).
+    pub fn unsaved_plugins(&self) -> impl Iterator<Item = (String, String)> {
+        let unsaved = self.live.iter().filter(|live| live.owes_settings());
+        unsaved.map(|live| (live.device.name().to_owned(), live.track_name.clone()))
     }
 
     /// See [`Sounds::song_changed`](crate::sounds::Sounds::song_changed).
@@ -784,6 +800,7 @@ pub(in crate::sounds) fn config(core: &Core) -> AudioConfig {
 /// Why the plugin of a slot does not run on this computer, or must not be changed here.
 pub(in crate::sounds) enum WhyNot {
     SomebodyElses { owner: String, plugin: String },
+    Searching { plugin: String },
     NotInstalled { plugin: String },
     NeedsUpdate,
     Removed,
@@ -804,10 +821,18 @@ pub(in crate::sounds) fn why_not_here(core: &Core, slot: SlotId) -> Option<WhyNo
     {
         return Some(why);
     }
-    let is_installed = core.plugins.is_installed(&slot.device);
-    (!is_installed).then(|| WhyNot::NotInstalled {
-        plugin: plugin.name.clone(),
+    if core.plugins.is_installed(&slot.device) {
+        return None;
+    }
+    let plugin = plugin.name.clone();
+    Some(match core.plugins.is_searching(&slot.device) {
+        true => WhyNot::Searching { plugin },
+        false => WhyNot::NotInstalled { plugin },
     })
+}
+
+pub(crate) fn still_looking_for(plugin: &str) -> String {
+    format!("Moss is still looking for “{plugin}”. Try again in a moment.")
 }
 
 fn why_not_mine(core: &Core, slot: SlotId) -> Option<WhyNot> {
@@ -845,6 +870,7 @@ impl From<WhyNot> for SessionError {
                 "“{plugin}” belongs to {owner}, who sets it on their computer. Choose Take Over \
                  first if you have it."
             ),
+            WhyNot::Searching { plugin } => still_looking_for(&plugin),
             WhyNot::NotInstalled { plugin } => {
                 format!(
                     "“{plugin}” is not installed on this {computer}.",

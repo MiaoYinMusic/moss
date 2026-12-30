@@ -730,14 +730,14 @@ impl ProjectWindow {
         if search.is_some_and(|search| search.field.focus_handle(cx).is_focused(window)) {
             match event.keystroke.key.as_str() {
                 "up" | "down" => {}
-                "enter" if event.is_held || self.popup_keys.has_mark() => {}
+                "enter" if widgets::is_held(event, cx) || self.popup_keys.has_mark() => {}
                 _ => return false,
             }
         }
         let items = self.popup_items(popup, window, cx).into_iter().flatten();
         let mut items: Vec<_> = items.collect();
         let enabled: Vec<_> = items.iter().map(|i| i.is_enabled(window, cx)).collect();
-        match self.popup_keys.press(event, &enabled) {
+        match self.popup_keys.press(event, &enabled, cx) {
             Some(MenuKey::Choose(index)) => {
                 let item = items.swap_remove(index);
                 self.close_popup(window, cx);

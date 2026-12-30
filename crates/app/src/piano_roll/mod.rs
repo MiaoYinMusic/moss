@@ -1508,7 +1508,7 @@ impl PianoRoll {
         }
         let key = event.keystroke.key.as_str();
         let modifiers = as_mac(event.keystroke.modifiers);
-        if (event.is_held
+        if (widgets::is_held(event, cx)
             && matches!(key, "q" | "p" | "e" | ";" | "；")
             && modifiers == Modifiers::default())
             || self.command(key, modifiers, cx)

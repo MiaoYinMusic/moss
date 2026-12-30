@@ -1,7 +1,7 @@
 //! MIDI keyboards. They stay connected while projects come and go.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 
 use moss_audio_engine::{Heard, LiveInput, NoteKind};
@@ -26,6 +26,8 @@ struct Router {
     transposer: Mutex<Transposer>,
     target: Mutex<Option<Target>>,
     has_changed: AtomicBool,
+    /// How many have come, also those that no instrument gets.
+    messages: AtomicU64,
 }
 
 /// See [`Preferences::keyboard_transpose`](crate::Preferences::keyboard_transpose).
@@ -74,6 +76,7 @@ impl Played {
 
 impl Router {
     fn send(&self, event: MidiEvent) {
+        self.messages.fetch_add(1, Relaxed);
         let Some((kind, key)) = translate(event.message) else {
             return;
         };
@@ -202,6 +205,12 @@ impl Keyboards {
         self.router.has_changed.swap(false, Relaxed)
     }
 
+    /// How many messages have come from the inputs that are used, since Moss started. No clock
+    /// and no active sensing, which many keyboards send all the time.
+    pub fn messages(&self) -> u64 {
+        self.router.messages.load(Relaxed)
+    }
+
     /// Acts as if a keyboard had sent this.
     pub fn inject(&self, event: MidiEvent) {
         self.router.send(event);
@@ -286,6 +295,27 @@ mod tests {
         drop(new);
         keyboards.inject(off);
         assert!(keyboards.router.target.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn every_message_of_a_keyboard_is_counted_also_without_an_instrument() {
+        let keyboards = Keyboards::none();
+        assert_eq!(keyboards.messages(), 0);
+        let (key, velocity) = (60, 100);
+        let messages = [
+            Message::NoteOn { key, velocity },
+            Message::Control {
+                controller: 64,
+                value: 127,
+            },
+            // No instrument gets this one.
+            Message::ProgramChange(1),
+            Message::NoteOff { key, velocity },
+        ];
+        for (message, count) in messages.into_iter().zip(1..) {
+            keyboards.inject(event(message));
+            assert_eq!(keyboards.messages(), count);
+        }
     }
 
     #[cfg(not(target_os = "macos"))]

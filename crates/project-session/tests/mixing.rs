@@ -451,7 +451,7 @@ fn a_bent_line_is_the_same_played_bounced_exported_and_opened_again() {
         let folder = rig.folder().join("Tracks");
         std::fs::create_dir(&folder).unwrap();
         let mut options = ExportOptions {
-            format: Format::Float32,
+            format: Format::Float32.into(),
             ..ExportOptions::default()
         };
         options.render.include_volume_pan = true;

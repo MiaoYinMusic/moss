@@ -7,10 +7,12 @@ mod links;
 mod support;
 
 use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request, all, find};
-use moss_project_model::{ClipId, TICKS_PER_QUARTER, Ticks};
-use moss_project_session::{Format, FreezeState, SharingStatus, SlotStatus, catalog_key};
+use moss_project_model::{Automated, ClipId, TICKS_PER_QUARTER, Ticks, TrackKind};
+use moss_project_session::{
+    BounceRange, Format, FreezeState, SharingStatus, SlotStatus, catalog_key,
+};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use support::{Rig, Saving, until};
 
 const BEAT: Ticks = TICKS_PER_QUARTER;
@@ -2513,6 +2515,63 @@ fn damaged_audio_is_not_pending_analysis() {
     assert!(error.text.contains("damaged"), "{error}");
 }
 
+/// Linux and Windows read no audio files yet. An agent must not wait for that, nor ask for
+/// another copy of a good file.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn audio_that_cannot_be_read_here_is_neither_damaged_nor_pending() {
+    use moss_project_model::{FileHash, NewRecording, TrackKind};
+
+    let mut rig = Rig::new("Anna");
+    let [used, unused] = [0.25, 0.5].map(|level| {
+        let path = rig.folder().join("Take.wav");
+        moss_media_files::write_wav(&path, &[level; 96_000], 48_000., 1, Format::Float32).unwrap();
+        let store = moss_media_files::Store::open(rig.song().join("files")).unwrap();
+        NewRecording {
+            file: FileHash(store.put_file(&path).unwrap().0),
+            frames: 96_000,
+            beat_zero: 0,
+            bpm: None,
+            follow_tempo: false,
+        }
+    });
+    let track = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+    let track = track.unwrap();
+    rig.edit(|e| e.add_recording(track, used, 0, 0, "Take"))
+        .unwrap();
+    let clip = rig.edit(|e| e.add_recording(track, unused, 8 * BEAT, 8 * BEAT, "Idea"));
+    let clip = clip.unwrap();
+    rig.edit(|e| e.delete_clips(&[clip])).unwrap();
+    rig.open();
+
+    let mut desk = ActionRunner::new("Claude");
+    let is_the_reason = |text: &str| {
+        text.contains("Audio files can't be read on") && !text.to_lowercase().contains("damaged")
+    };
+    let list = read(&mut desk, &mut rig, json!({"kind":"audio"}));
+    let rows = list["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{list}");
+    for row in rows {
+        // One of them is in no region, and nothing has tried to read it.
+        let add = json!([{"do":"add_audio","recording":row["recording"],"at":"9"}]);
+        let error = perform(&mut desk, &mut rig, &request(add)).unwrap_err();
+        assert!(is_the_reason(&error.text), "{error}");
+    }
+    let list = read(&mut desk, &mut rig, json!({"kind":"audio"}));
+    for row in list["items"].as_array().unwrap() {
+        assert_eq!(row["state"], "unsupported", "{row}");
+    }
+    let slice = request(json!([{"do":"slice_at_hits","regions":"all"}]));
+    let answer = perform(&mut desk, &mut rig, &slice).unwrap();
+    let why = &answer["done"][0]["left_out"][0]["reason"];
+    assert!(is_the_reason(why.as_str().unwrap()), "{answer}");
+    let flex = request(json!([{"do":"set_strip","track":"Voice","flex":"pitch"}]));
+    perform(&mut desk, &mut rig, &flex).unwrap();
+    let correct = json!([{"do":"correct_pitch","region":"r1","scale":"A minor"}]);
+    let error = perform(&mut desk, &mut rig, &request(correct)).unwrap_err();
+    assert!(is_the_reason(&error.text), "{error}");
+}
+
 #[test]
 fn manual_notes_survive_agent_undo_but_history_can_remove_the_region() {
     let mut rig = Rig::new("Anna");
@@ -3756,6 +3815,133 @@ fn several_parameters_are_one_request_that_is_undone_together() {
     }
 }
 
+/// A plug-in on a bus goes on running for everybody.
+#[test]
+fn knobs_that_wait_end_when_somebody_takes_over() {
+    let (mut anna, mut ben) = together();
+    let (keys, _) = anna.add_instrument("Organ");
+    (anna.edit(|e| e.add_midi_clip(keys, 0, 4 * BEAT, "Verse"))).unwrap();
+    let bus = (anna.edit(|e| e.add_track(TrackKind::Bus, "Room", None))).unwrap();
+    let slot = anna.insert_plugin(bus, support::effect(), None).unwrap();
+    anna.until("the effect runs", |s| s.plugin_parameters(slot).is_some());
+    two_knobs(&mut anna, slot);
+    anna.until("how it has started", |s| {
+        s.project().slot(slot).unwrap().state.is_some()
+    });
+    agree(&mut anna, &mut ben);
+    let mut desk = ActionRunner::new("Band");
+    desk.look(&anna, &Pointing::default());
+
+    // The plug-in still turns the first one, and the second one waits.
+    let plugin = anna.plugin();
+    plugin.delay_set.set(true);
+    let values = json!({"Cutoff":0.8,"Resonance":0.2});
+    let set = request(json!([{"do":"set_parameter","slot":"s2","parameters":values}]));
+    let step = perform(&mut desk, &mut anna, &set).unwrap()["pending_step"]
+        .as_u64()
+        .unwrap();
+    ben.take_over_plugins(&[slot]).unwrap();
+    agree(&mut anna, &mut ben);
+    plugin.delay_set.set(false);
+    for _ in 0..100 {
+        anna.tick();
+    }
+    let is_pending = anna.parameter_edit_pending(slot, step);
+
+    let path = anna.folder().join("Song.wav");
+    (anna.bounce(&path, BounceRange::Song, Format::Pcm24)).unwrap();
+    let start = Instant::now();
+    let mut is_late = false;
+    anna.until("it is bounced", |s| {
+        is_late = start.elapsed() > Duration::from_secs(5);
+        is_late || s.jobs().is_empty()
+    });
+
+    let before = plugin.sets.borrow().len();
+    anna.take_over_plugins(&[slot]).unwrap();
+    for _ in 0..100 {
+        anna.tick();
+    }
+    let turned = plugin.sets.borrow()[before..].to_vec();
+    assert_eq!((is_pending, is_late, turned), (false, false, vec![]));
+}
+
+/// The plug-in has turned the knob of Anna's agent, and its settings are still on their way.
+#[test]
+fn a_knob_of_an_agent_does_not_become_an_edit_of_the_person_after_take_over() {
+    let (mut anna, mut ben) = together();
+    let bus = (anna.edit(|e| e.add_track(TrackKind::Bus, "Room", None))).unwrap();
+    let slot = anna.insert_plugin(bus, support::effect(), None).unwrap();
+    anna.until("the effect runs", |s| s.plugin_parameters(slot).is_some());
+    anna.until("how it has started", |s| {
+        s.project().slot(slot).unwrap().state.is_some()
+    });
+    agree(&mut anna, &mut ben);
+    let started = anna.project().slot(slot).unwrap().state;
+    let mut desk = ActionRunner::new("Band");
+    desk.look(&anna, &Pointing::default());
+    let plugin = anna.plugin();
+    plugin.keeps_settings.set(true);
+    let step = set_knob(&mut desk, &mut anna, 0.8);
+    anna.until("the knob is turned", |_| plugin.knob() == 204);
+    ben.take_over_plugins(&[slot]).unwrap();
+    agree(&mut anna, &mut ben);
+    assert!(!anna.parameter_edit_pending(slot, step));
+    plugin.keeps_settings.set(false);
+    anna.until("it sounds as the project says", |_| plugin.knob() == 0);
+    let before = anna.history().len();
+    anna.take_over_plugins(&[slot]).unwrap();
+    // Longer than a change has to rest until it is saved.
+    let start = Instant::now();
+    anna.until("a rest", |_| start.elapsed() > Duration::from_millis(2_500));
+    assert_eq!(anna.history().len(), before + 1, "only Take Over");
+    assert_eq!(anna.project().slot(slot).unwrap().state, started);
+    assert_eq!(plugin.knob(), 0);
+}
+
+/// Anna turns a knob in Moss, and the plug-in has not answered yet.
+#[test]
+fn a_hand_on_a_knob_ends_when_somebody_takes_over() {
+    for way in ["typed", "held", "held and let go"] {
+        let (mut anna, mut ben) = together();
+        let (keys, _) = anna.add_instrument("Organ");
+        (anna.edit(|e| e.add_midi_clip(keys, 0, 4 * BEAT, "Verse"))).unwrap();
+        let bus = (anna.edit(|e| e.add_track(TrackKind::Bus, "Room", None))).unwrap();
+        let slot = anna.insert_plugin(bus, support::effect(), None).unwrap();
+        anna.until("the effect runs", |s| s.plugin_parameters(slot).is_some());
+        agree(&mut anna, &mut ben);
+        let plugin = anna.plugin();
+        let knob = Automated::Parameter(slot, 7);
+        plugin.delay_set.set(true);
+        match way {
+            "typed" => anna.set_plugin_parameter(slot, 7, 0.8).unwrap(),
+            _ => anna.hold(knob, 0.8),
+        }
+        ben.take_over_plugins(&[slot]).unwrap();
+        agree(&mut anna, &mut ben);
+        if way == "held and let go" {
+            anna.release(knob).unwrap();
+        }
+        assert!(!anna.is_held(knob), "{way}");
+        plugin.delay_set.set(false);
+
+        let path = anna.folder().join("Song.wav");
+        (anna.bounce(&path, BounceRange::Song, Format::Pcm24)).unwrap();
+        let start = Instant::now();
+        anna.until("it is bounced", |s| s.jobs().is_empty());
+        assert!(start.elapsed() < Duration::from_secs(10), "{way}");
+
+        // It may have turned the knob after all, but not once more.
+        plugin.sets.take();
+        anna.take_over_plugins(&[slot]).unwrap();
+        for _ in 0..100 {
+            anna.tick();
+        }
+        assert_eq!(plugin.sets.take(), [], "{way}");
+        assert!(!anna.is_held(knob), "{way}");
+    }
+}
+
 #[test]
 fn a_parameter_that_does_not_exist_is_answered_with_the_nearest_names() {
     let (mut desk, mut anna, _ben, slot) = organ();
@@ -4919,6 +5105,10 @@ fn closing_waits_as_long_as_a_slow_plugin_goes_on_answering() {
     desk.look(&rig, &Pointing::default());
     let req = request(json!([{"do":"set_parameter","slot":"s2","parameters":{"7":0.8,"8":0.2}}]));
     perform(&mut desk, &mut rig, &req).unwrap();
+    let why = rig.try_to_close().unwrap().unwrap();
+    let lost = "the last settings of “Fake Organ” on “Stuck”.";
+    assert_eq!(why.matches("did not get").count(), 1, "{why}");
+    assert!(why.contains(lost), "{why}");
     rig.open();
     rig.until("the settings are restored", |s| {
         let is_ready = |slot| s.slot_state(slot).status == SlotStatus::Ready;
@@ -4964,4 +5154,84 @@ fn automation_reports_the_first_gap_in_a_plugins_regions() {
         "{answer}"
     );
     assert!(written.get("returns_to").is_none());
+}
+
+#[test]
+fn an_agent_finds_a_click_on_one_side() {
+    let mut rig = Rig::new("Anna");
+    // Two bars of a quiet tone, with a click on the left on the third beat of bar 2.
+    let mut samples: Vec<_> = (0..192_000)
+        .flat_map(|i| [(i as f32 * 0.05).sin() * 0.1; 2])
+        .collect();
+    samples[2 * 144_100] = 0.9;
+    let path = rig.folder().join("Click.wav");
+    moss_media_files::write_wav(&path, &samples, 48_000.0, 2, Format::Float32).unwrap();
+    rig.import_audio(&path, None, 0).unwrap();
+    rig.until("it is imported", |session| {
+        session.project().clips().len() == 1 && session.jobs().is_empty()
+    });
+    let mut d = ActionRunner::new("Band");
+    d.look(&rig, &Pointing::default());
+    let loud = |answer: &Value| -> Vec<_> {
+        let rows = answer["rows"].as_array().unwrap().iter();
+        let rows = rows.filter(|row| row[2].as_f64().unwrap() > 0.5);
+        rows.map(|row| row[0].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let whole = json!({"kind":"waveform","region":"r1"});
+    let whole = read(&mut d, &mut rig, whole);
+    assert_eq!(whole["stereo"], true);
+    let columns = json!(["at", "left_low", "left_high", "right_low", "right_high"]);
+    assert_eq!(whole["columns"], columns);
+    let rows = whole["rows"].as_array().unwrap();
+    assert_eq!((rows.len(), &rows[0][0]), (100, &json!("1")));
+    let is_quiet = |row: &Value| row[4].as_f64().unwrap() < 0.11;
+    assert!(rows.iter().all(is_quiet), "{rows:?}");
+    // The row before touches the same 256 frames.
+    let found = loud(&whole);
+    assert!(
+        found.len() <= 2 && found.last().unwrap() == "2.3",
+        "{found:?}"
+    );
+    // A closer look at the place that was found.
+    let close = json!({"kind":"waveform","region":"r1","from":"2.3","to":"2.3.2"});
+    let close = read(&mut d, &mut rig, close);
+    assert_eq!(loud(&close), ["2.3"]);
+    assert!(close["rows"].as_array().unwrap().len() < 100);
+
+    let mut refused = |what| {
+        let answer = d.read(&mut rig, &Pointing::default(), what);
+        answer.unwrap_err().text
+    };
+    assert_eq!(
+        refused(json!({"kind":"waveform","region":"r1","from":"5"})),
+        "read waveform: Choose from and to inside r1, which plays from 1 to 3."
+    );
+    assert_eq!(
+        refused(json!({"kind":"details","region":"r1","from":"5"})),
+        "read details: Give from and to only for kind check or waveform."
+    );
+    let nothing = refused(json!({"kind":"waveform"}));
+    assert!(nothing.contains("Choose a region id"), "{nothing}");
+}
+
+#[test]
+fn the_same_sound_on_both_sides_is_told_once_and_notes_have_no_waveform() {
+    let (mut d, mut rig) = prepare();
+    // Clicks on straight eighth notes, and takes of them.
+    for region in ["r3", "r4"] {
+        let what = json!({"kind":"waveform","region":region});
+        let answer = read(&mut d, &mut rig, what);
+        assert_eq!(answer["stereo"], false, "{region}");
+        assert_eq!(answer["columns"], json!(["at", "low", "high"]));
+        let rows = answer["rows"].as_array().unwrap().iter();
+        let loud = rows.filter(|row| row[2].as_f64().unwrap() > 0.6);
+        assert!(loud.count() >= 8, "{region}: {answer}");
+    }
+    let what = json!({"kind":"waveform","region":"r1"});
+    let error = d.read(&mut rig, &Pointing::default(), what).unwrap_err();
+    assert_eq!(
+        error.text,
+        "read waveform: r1 is MIDI. Use kind region for its notes."
+    );
 }

@@ -263,12 +263,15 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `automation-bend` | 用小圆点和 ⌃⇧ 拖弯一段渐强和一段渐弱。在弯的线上加点、移动点，拷贝一条弯的线，再把一条变直。点和弯度由脚本自己核对。比较矮的和高的轨道 | dots.png、bending.png、bent.png、cut.png、copied.png、low.png、high.png |
 | `automation-regions` | 拖动、粘贴、重复一个下面有音量曲线的片段。回答提问，记住回答，再移到没有这个发送的轨道。带走的点和片段的位置由脚本自己核对 | question.png、moved.png、pasted.png、remember.png、repeated.png、menu.png、left-behind.png、settings.png |
 | `autopunch` | 用假的麦克风在一段音里自动插入，没到范围就停，从范围后面开始，录按住的键，把范围之前弹的也留下来，再重新打开这首歌。punched.wav 里只有第 2 到 6 秒是新的音 | strip.png、inside.png、punched.png、nothing.png、refused.png、notes.png、captured.png、reopened.png |
+| `bounce-kinds` | 并轨成 CD 用的 WAV，在通知里看响度。下一次并轨又从平常的格式开始 | wav-24.png、wav-16.png、done.png、again.png |
+| `bounce-m4a` | 在 Mac 上并轨成 M4A，在通知里看响度 | m4a.png、done.png |
 | `capture-midi` | 不录音弹几个音，再用 ⇧R 留下来，绕着循环时留成几个分段。没有人弹过时，有一条提示说明 | nothing.png、playing.png、menu.png、takes.png |
 | `chain` | 导入合成底鼓和贝斯，比较“没有输出”、侧链压缩、独奏和 Gate 的并轨 | menu.png、compressor.png、solo.png、gate.png |
 | `chords` | 共同写和弦，移动段落后核对位置 | chords.png |
 | `drag-preview` | 拖进来的文件在松手之前只改变预览，按住 ⌃⇧ 时也一样 | anna/preview.png、exited.png、dropped.png |
 | `everything` | 只用自带乐器编曲、校音、选分段、混音和导出，对比宽窄窗口 | arp-1440.png、pitch-1120.png、comp-1120.png、mixer-1440.png、export-1120.png |
 | `export` | 比较分轨文件，并轨中继续编辑，并轨前后声音相同 | dialog.png、bounced.png |
+| `export-names` | 用轨道编号、名称和自己的文字组合文件名，也在较矮的窗口里试。向同一个文件夹导出两次：第二次先显示新的名称，然后才写入 | names.png, template.png, low.png, taken.png |
 | `favorites` | 乙给一个插件加星标，把另一个放进新的分组。甲都看不到，歌曲也不变。乙重新启动后两样都在，设置里也有 | ben/star.png、menu.png、group.png、search.png、settings.png、groups.png、favorites.png |
 | `flexpitch` | 合成单声部旋律，同时改音高和增益，撤销、六个把手、移动、修剪、拆分接合、校音、转 MIDI 和整段移调，逐采样比较 | 两边的 editor.png 看选中音和把手，anna/menu.png 看右键菜单，anna/tracks.png 看拉高的轨道和片段检查器 |
 | `freeze` | 从菜单冻结轨道，拖动被拒绝，在提示里解冻，移动片段，撤销后重新冻结 | frozen.png、menu.png、refused.png、plug-in.png、moved.png、changed.png、again.png |

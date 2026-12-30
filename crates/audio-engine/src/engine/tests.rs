@@ -336,19 +336,20 @@ fn muting_silences_the_speakers_but_not_the_meters() {
     assert!(meters.levels[0] > 0.1 && meters.load > 0.0);
 }
 
-/// Opens the real output, muted. Run it with
-/// Windows tells the latency of an output only once it plays.
+/// Only the Mac tells the latency of an output before it plays.
 #[test]
 fn the_latency_that_the_callback_measures_is_that_of_the_output() {
     let mut engine = Engine::offline(song(&[1]), 48_000.0);
     // Micros, and what is known then.
     for (measured, known) in [(0, 0), (3_000, 3_000), (32_000, 32_000), (32_900, 32_000)] {
-        engine.shared.heard_after.store(measured * 1_000, Relaxed);
+        let after = Duration::from_micros(measured);
+        engine.shared.set_heard_after(after);
         assert!(engine.poll().is_empty());
         assert_eq!(engine.output().latency, Duration::from_micros(known));
     }
 }
 
+/// Opens the real output, muted. Run it with
 /// `cargo test -p moss-audio-engine -- --ignored --nocapture real_output`.
 #[test]
 #[ignore = "needs a sound card"]
@@ -453,6 +454,8 @@ mod without_a_sink {
     const MIC: (&str, cpal::DeviceDirection) = ("alsa_input.usb-mic.mono-fallback", Input);
     const SINK: (&str, cpal::DeviceDirection) =
         ("alsa_output.pci-0000_01_00.1.hdmi-stereo", Duplex);
+    const INTERFACE: (&str, cpal::DeviceDirection) =
+        ("alsa_output.usb-interface.analog-stereo", Duplex);
 
     fn start(output: Option<&str>) -> Engine {
         let options = EngineOptions {
@@ -494,6 +497,76 @@ mod without_a_sink {
         assert_eq!(engine.problem(), None);
     }
 
+    /// Unplugged while it plays, or not switched on yet when the song opens.
+    #[test]
+    fn a_chosen_output_that_comes_back_is_used_again() {
+        let mut played = Vec::new();
+        for is_there_at_first in [true, false] {
+            let all = [SINK, INTERFACE];
+            let first = test_host::install(&all[..1 + usize::from(is_there_at_first)]);
+            let mut engine = start(Some(INTERFACE.0));
+            assert_eq!(engine.output().id == INTERFACE.0, is_there_at_first);
+            drop(first);
+            let without = test_host::install(&[SINK]);
+            if is_there_at_first {
+                engine.shared.failed.store(true, Relaxed);
+            }
+            drop(engine.poll());
+            assert_eq!(engine.output().id, "output_default");
+            assert_eq!(engine.problem(), None);
+            drop(without);
+            let _host = test_host::install(&all);
+            let limit = Instant::now() + 5 * RETRY;
+            while engine.output().id != INTERFACE.0 && Instant::now() < limit {
+                std::thread::sleep(millis(20));
+                drop(engine.poll());
+                engine.look_for_output();
+            }
+            played.push(engine.output().id.clone());
+        }
+        assert_eq!(played, [INTERFACE.0; 2]);
+    }
+
+    /// Each try is a gap in the sound.
+    #[test]
+    fn a_chosen_output_that_cannot_be_opened_is_tried_once() {
+        const BUSY: (&str, cpal::DeviceDirection) = (test_host::BUSY, Duplex);
+        let look = |engine: &mut Engine| {
+            engine.retry_at = Instant::now();
+            let has_tried = engine.look_for_output();
+            assert_eq!(engine.output().id, "output_default");
+            has_tried
+        };
+        let with = test_host::install(&[SINK, BUSY]);
+        let mut engine = start(Some(BUSY.0));
+        assert_eq!([(); 3].map(|()| look(&mut engine)), [true, false, false]);
+        drop(with);
+        let without = test_host::install(&[SINK]);
+        assert!(!look(&mut engine));
+        drop(without);
+        let _with = test_host::install(&[SINK, BUSY]);
+        assert_eq!([(); 3].map(|()| look(&mut engine)), [true, false, false]);
+        assert_eq!(engine.problem(), None);
+    }
+
+    /// Nobody has to choose another one in between, or to wait.
+    #[test]
+    fn the_same_output_can_be_chosen_again_while_another_one_plays() {
+        let without = test_host::install(&[SINK]);
+        let mut engine = start(Some(INTERFACE.0));
+        assert!(engine.choose_output_again().is_err());
+        assert_eq!(engine.output().id, "output_default");
+        drop(without);
+        let with = test_host::install(&[SINK, INTERFACE]);
+        engine.choose_output_again().unwrap();
+        assert_eq!(engine.output().id, INTERFACE.0);
+        // It plays, so nothing is opened. That would fail now.
+        drop(with);
+        let _without = test_host::install(&[SINK]);
+        engine.choose_output_again().unwrap();
+        assert_eq!(engine.output().id, INTERFACE.0);
+    }
+
     #[test]
     fn losing_the_last_sink_while_playing_warns() {
         let host = test_host::install(&[MIC, SINK]);
@@ -505,5 +578,48 @@ mod without_a_sink {
         drop(engine.poll());
         drop(engine.poll());
         assert_eq!(engine.problem(), Some(no_output().as_str()));
+    }
+
+    #[test]
+    fn an_input_beside_any_output_is_a_risk() {
+        let _host = test_host::install(&[MIC, SINK]);
+        let engine = start(None);
+        let input = engine.open_input(None).unwrap();
+        assert!(engine.feedback_risk(&input));
+    }
+
+    /// PipeWire says when a cycle begins, and how long the sound then takes to the device.
+    #[test]
+    fn the_way_to_the_device_counts() {
+        const WAY: u64 = 20_000_000;
+        let _host = test_host::install(&[MIC, SINK]);
+        let mut engine = start(None);
+        engine.play();
+        let start = crate::now_nanos();
+        for buffer in 0..4 {
+            test_host::play_a_buffer(start + nanos_of(256 * buffer, RATE), WAY);
+        }
+        drop(engine.poll());
+        assert_eq!(engine.output().latency, Duration::from_nanos(WAY));
+        let tick = |after: u64| {
+            let at = crate::host_time_from_nanos(start + after);
+            engine.heard_at(at).map_or(0.0, |heard| heard.tick)
+        };
+        assert_eq!(tick(WAY / 2), 0.0, "it is still on its way");
+        assert!(tick(WAY + 10_000_000) > 0.0);
+    }
+
+    /// PipeWire moves a stream from Bluetooth to an output that takes no time at all.
+    #[test]
+    fn the_way_to_the_last_device_does_not_count_for_the_next() {
+        const WAY: u64 = 200_000_000;
+        let _host = test_host::install(&[MIC, SINK]);
+        let mut engine = start(None);
+        let start = crate::now_nanos();
+        for (buffer, way) in [WAY, 0].into_iter().enumerate() {
+            test_host::play_a_buffer(start + nanos_of(256 * buffer as u64, RATE), way);
+            drop(engine.poll());
+            assert_eq!(engine.output().latency, Duration::from_nanos(way));
+        }
     }
 }

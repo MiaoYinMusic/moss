@@ -533,7 +533,7 @@ fn export_and_bounce_in_place_bake_pitch_and_fades_once() {
         &[clip],
         &folder,
         ExportOptions {
-            format: Format::Float32,
+            format: Format::Float32.into(),
             ..Default::default()
         },
     )

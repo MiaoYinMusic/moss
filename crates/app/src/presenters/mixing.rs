@@ -744,6 +744,7 @@ fn slot_status(status: SlotStatus) -> SlotState {
         SlotStatus::Frozen => SlotState::Frozen,
         SlotStatus::Late => SlotState::Late,
         SlotStatus::Crashed(reason) => SlotState::Crashed(words::say(&reason)),
+        SlotStatus::Searching => SlotState::Searching,
         SlotStatus::NotInstalled => {
             SlotState::Missing(t!("Install the plug-in and rescan it in Settings.").into())
         }
@@ -779,7 +780,11 @@ fn region(session: &Session, clip: &Clip, single: bool) -> RegionData {
             Some(RegionSound::UpToDate) => t!("Up to date"),
             Some(RegionSound::Older) => t!("Older"),
             Some(RegionSound::Pinned) => t!("Pinned"),
-            Some(RegionSound::Loading) => t!("Loading…"),
+            // Where Moss reads no audio files, no waiting helps.
+            Some(RegionSound::Loading) => match moss_media_files::CANNOT_READ {
+                Some(_) => t!("Can't be read yet"),
+                None => t!("Loading…"),
+            },
             Some(RegionSound::WithoutEffects) => t!("Without Effects"),
             _ => t!("No Sound"),
         };
@@ -1272,6 +1277,48 @@ mod tests {
         });
     }
 
+    /// The file is not here.
+    fn publish(rig: &mut Rig, track: TrackId, slot: SlotId, source: SourceId) -> VersionId {
+        rig.edit(|e| {
+            e.publish_version(NewVersion {
+                is_cut: false,
+                source,
+                slots: vec![slot],
+                recipe: e.project().recipe(source, track).unwrap(),
+                file: FileHash([12; 32]),
+                gain: 1.,
+                bpm: e.project().bpm(),
+                beat_zero: 0,
+                frames: 48000,
+                length: TICKS_PER_QUARTER * 2,
+            })
+        })
+        .unwrap()
+    }
+
+    #[gpui::test]
+    fn the_sound_of_a_region_does_not_load_where_moss_reads_none(cx: &mut TestAppContext) {
+        let mut rig = Rig::new("Sam");
+        let (track, slot) = rig.add_instrument("Keys");
+        let clip = rig
+            .edit(|e| e.add_midi_clip(track, 0, TICKS_PER_QUARTER * 2, "Verse"))
+            .unwrap();
+        let source = rig.project().clip(clip).unwrap().source;
+        publish(&mut rig, track, slot, source);
+        rig.plugins.uninstall(&instrument());
+        rig.open();
+        rig.select_track(Some(track));
+        let (panel, cx) = cx.add_window_view(|_, cx| Panel::new(rig, vec![clip], true, cx));
+        let says = match cfg!(target_os = "macos") {
+            true => "Loading…",
+            false => "Can't be read yet",
+        };
+        cx.read(|cx| {
+            let region = &panel.read(cx).mixing.regions[0];
+            assert_eq!(region.version.as_ref().unwrap().status, says);
+        });
+    }
+
     #[gpui::test]
     fn quantize_keys_and_choose_a_version(cx: &mut TestAppContext) {
         let mut rig = Rig::new("Sam");
@@ -1293,22 +1340,7 @@ mod tests {
             )
         })
         .unwrap();
-        let version = rig
-            .edit(|e| {
-                e.publish_version(NewVersion {
-                    is_cut: false,
-                    source,
-                    slots: vec![slot],
-                    recipe: e.project().recipe(source, track).unwrap(),
-                    file: FileHash([12; 32]),
-                    gain: 1.,
-                    bpm: e.project().bpm(),
-                    beat_zero: 0,
-                    frames: 48000,
-                    length: TICKS_PER_QUARTER * 2,
-                })
-            })
-            .unwrap();
+        let version = publish(&mut rig, track, slot, source);
         rig.select_track(Some(track));
         let (panel, cx) = cx.add_window_view(|_, cx| Panel::new(rig, vec![clip], true, cx));
         cx.simulate_resize(size(px(224.), px(800.)));

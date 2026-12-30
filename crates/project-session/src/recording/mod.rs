@@ -87,6 +87,9 @@ const NO_PLUGIN: &str = "This recording has only knob movements, and their plug-
                          it over, then open the project again to recover the recording.";
 const NO_INPUT: &str = "Nothing comes from the input. Check whether the \
                         microphone is switched on, or choose another input in the settings.";
+const STOP_FIRST: &str = "Stop recording first, and then choose another input.";
+const DISCONNECTED: &str = "The input was disconnected. Reconnect it or choose another input in \
+                            the settings.";
 /// On Windows, Moss cannot read yet what it would record.
 const HAS_INPUTS: bool = !cfg!(windows);
 const NO_CALL_INPUT: &str = "The input for calls is not on this device. Choose another one in \
@@ -118,8 +121,8 @@ pub(crate) struct Recording {
     input_is_fed: bool,
     /// Why there is none, as the user was told.
     input_problem: Option<String>,
-    /// Unplugged while it was needed. It is opened again when it comes back, but a
-    /// selection change must never open a replacement microphone.
+    /// Unplugged while it was needed. It is opened again when it comes back. Arming, monitoring,
+    /// recording and a test never take another one for it. That is a choice for the settings.
     lost: Option<Lost>,
     is_testing: bool,
     talking: Option<Talking>,
@@ -247,6 +250,7 @@ impl Recording {
         self.recovering = recovering;
         self.unwanted.retain_mut(|take| !take.is_put_away());
         self.look_at_input(core);
+        self.look_at_output(core);
         self.check_monitor(core);
         self.tell_what_is_missing(core);
         self.update_overlay();
@@ -1244,9 +1248,7 @@ impl Recording {
             .iter()
             .any(|id| !core.mix.inputs.contains_key(id));
         if changes_input || (uses_default && core.preferences.default_input != new.default_input) {
-            return Err(SessionError::say(
-                "Stop recording first, and then choose another input.",
-            ));
+            return Err(SessionError::say(STOP_FIRST));
         }
         Ok(())
     }
@@ -1257,18 +1259,14 @@ impl Recording {
         core: &mut Core,
         old: &Preferences,
     ) -> Result<(), SessionError> {
-        if (old.input != core.preferences.input
-            || (old.buffer_frames != core.preferences.buffer_frames && !self.is_recording_audio()))
-            && self.needs_input(core)
-            && HAS_INPUTS
-            && !core.is_offline
-            && !self.input_is_fed
-        {
-            let input = open_input(core)?;
-            self.use_input(core, input);
-            self.input_problem = None;
-        } else if let Some(input) = &mut self.input {
+        if let Some(id) = self.input_to_open(core, old) {
+            self.change_input(core, id.as_deref())?;
+        }
+        if let Some(input) = &mut self.input {
             correct(input, &core.preferences);
+        }
+        if old.input != core.preferences.input {
+            self.lost = None;
         }
         if old.default_input != core.preferences.default_input {
             self.levels
@@ -1289,9 +1287,54 @@ impl Recording {
         Ok(())
     }
 
+    /// The one for the new preferences: its ID, or `None` for what the system uses. No answer if
+    /// all can stay as it is.
+    fn input_to_open(&self, core: &Core, old: &Preferences) -> Option<Option<String>> {
+        let new = &core.preferences;
+        if old.input != new.input {
+            return Some(new.input.clone());
+        }
+        // One that is away gets the new size when it comes back. The system can use another one by
+        // now than the one that is open, and nobody has chosen that.
+        let open = self.input.as_ref().filter(|input| input.is_connected())?;
+        let is_new_size = old.buffer_frames != new.buffer_frames && !self.is_recording_audio();
+        is_new_size.then(|| Some(open.info().id.clone()))
+    }
+
+    /// Takes this one instead of the one that is open, unless nobody needs any.
+    fn change_input(&mut self, core: &mut Core, id: Option<&str>) -> Result<(), SessionError> {
+        if self.needs_input(core) && HAS_INPUTS && !core.is_offline && !self.input_is_fed {
+            let input = core.engine.open_input(id)?;
+            self.use_input(core, input);
+            self.input_problem = None;
+        }
+        Ok(())
+    }
+
+    /// The input of the settings, chosen once more.
+    pub fn input_chosen_again(&mut self, core: &mut Core) -> Result<(), SessionError> {
+        if self.is_recording_audio() {
+            return Err(SessionError::say(STOP_FIRST));
+        }
+        let id = core.preferences.input.clone();
+        self.change_input(core, id.as_deref())?;
+        self.lost = None;
+        self.route(core);
+        core.changed.devices = true;
+        Ok(())
+    }
+
     /// Opens the input for its level only, or closes it unless it is needed.
     pub fn test_input(&mut self, core: &mut Core, on: bool) -> Result<(), SessionError> {
+        if on {
+            // It can have gone since the last tick.
+            self.look_at_input(core);
+        }
         self.is_testing = on;
+        if !on {
+            self.close_unused_input(core);
+            return Ok(());
+        }
         let result = self.fit_input(core);
         self.is_testing &= result.is_ok();
         result
@@ -1388,10 +1431,26 @@ impl Recording {
         if self.input.as_ref().is_some_and(AudioInput::is_connected) {
             return Ok(());
         }
+        // The default input is another microphone by now, and nobody has chosen that. Only a click
+        // on the microphone of a call takes it, while no track needs the input.
+        let is_for_call = core.mix.armed.is_empty() && !self.has_monitors() && !self.is_testing;
+        if self.lost.is_some() && !is_for_call {
+            return match self.bring_back(core, find_input) {
+                true => Ok(()),
+                false => Err(SessionError::say(DISCONNECTED)),
+            };
+        }
         self.input = None;
         let input = open_input(core)?;
         self.use_input(core, input);
         Ok(())
+    }
+
+    /// Before somebody arms or monitors a track. The first notice may be long gone.
+    fn remind_of_lost(&mut self, core: &mut Core) {
+        if self.lost.is_some() && !self.is_recording_audio() && !self.bring_back(core, find_input) {
+            core.notice(DISCONNECTED);
+        }
     }
 
     fn needs_input(&self, core: &Core) -> bool {
@@ -1406,6 +1465,13 @@ impl Recording {
     fn is_recording_audio(&self) -> bool {
         !self.running.audio.is_empty()
             || (!self.finishing.audio.is_empty() && self.is_being_written())
+    }
+
+    /// The chosen output comes back, too, but not into a performance that is being recorded.
+    fn look_at_output(&self, core: &mut Core) {
+        if !core.transport.recording && !self.is_recording_audio() {
+            core.changed.devices |= core.engine.look_for_output();
+        }
     }
 
     /// An input that was unplugged is opened again for the next recording.
@@ -1463,9 +1529,7 @@ impl Recording {
             return true;
         }
         if is_needed {
-            core.notice(
-                "The input was disconnected. Reconnect it or choose another input in the settings.",
-            );
+            core.notice(DISCONNECTED);
         }
         true
     }
@@ -1502,6 +1566,10 @@ impl Recording {
         core: &mut Core,
         channels: Option<InputChannels>,
     ) -> Result<(), SessionError> {
+        if channels.is_some() {
+            // It can have gone since the last tick.
+            self.look_at_input(core);
+        }
         let device = self.talking.take().and_then(|talking| talking.device);
         if let Some(channels) = channels {
             self.talking = Some(Talking {

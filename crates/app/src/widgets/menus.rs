@@ -65,7 +65,7 @@ pub trait Menus: Sized + 'static {
             return false;
         }
         let enabled: Vec<_> = lines.iter().map(|line| line.enabled).collect();
-        match self.menu_keys().press(event, &enabled) {
+        match self.menu_keys().press(event, &enabled, cx) {
             Some(MenuKey::Choose(line)) => self.choose_line(&lines[line].run, window, cx),
             Some(MenuKey::Close) => {
                 self.menu_keys().reset();
