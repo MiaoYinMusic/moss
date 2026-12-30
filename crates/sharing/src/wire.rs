@@ -481,6 +481,7 @@ pub fn server_time() -> i64 {
 }
 
 // Not CLOCK_MONOTONIC: on a Mac the system steers it with the calendar, on Linux it stops.
+// No test notices another clock here, because none can put a computer to sleep.
 #[cfg(target_os = "macos")]
 const COUNTS_SLEEP: libc::clockid_t = libc::CLOCK_MONOTONIC_RAW;
 #[cfg(all(unix, not(target_os = "macos")))]

@@ -1136,6 +1136,8 @@ mod tests {
             t.receive(Reply::Resume(take, n * CHUNK)).unwrap();
         }
         get(&mut t, first);
+        // A turn ends with its file, so the upload does not get only what is left of it.
+        t.turn_ends = is_over;
         assert!(t.request().is_none());
         t.receive(Reply::Chunk {
             hash: first,
@@ -1242,6 +1244,29 @@ mod tests {
         assert!(fs::read(path).unwrap() == bytes);
         assert!(t.request().is_none());
         assert_eq!(t.outstanding(), 0);
+    }
+
+    #[test]
+    fn the_pace_of_one_direction_does_not_count_for_the_other() {
+        let temp = crate::tests::Temp::new();
+        let path = temp.0.join("take");
+        fs::write(&path, vec![7; 4 * CHUNK_SIZE]).unwrap();
+        let mut t = Transfers::default();
+        t.enable_short_chunks(100_000);
+        for (n, upload) in [(1, false), (2, true)] {
+            t.push(Job {
+                hash: [n; 32],
+                path: path.clone(),
+                upload,
+            });
+        }
+        let relay = t.relay.as_mut().unwrap();
+        relay.recent.push_back(1_000);
+        relay.window = WINDOW;
+        assert_eq!((t.window(), t.chunk_size()), (WINDOW, CHUNK_SIZE));
+        t.turn_ends = Some(Instant::now());
+        assert!(matches!(t.request(), Some(Ok(Request::Offer { .. }))));
+        assert_eq!((t.window(), t.chunk_size()), (1, files::SHORT_CHUNK));
     }
 
     #[test]
