@@ -10,7 +10,7 @@ use moss_audio_engine::{
 };
 use moss_media_files::{Format, Store, write_wav};
 use moss_project_model::{
-    Bars, Bpm, ChangeId, Device, EditError, FileHash, Loop, NewPrint, NewVersion, PersonId,
+    Bars, Bpm, ChangeId, Clip, Device, EditError, FileHash, Loop, NewPrint, NewVersion, PersonId,
     PrintJob, Project, RenderJob, Segment, SlotId, SourceKind, Ticks, TrackId, TrackKind,
 };
 
@@ -77,6 +77,8 @@ struct Asked {
     /// The files of its notes can be made here.
     has_notes: bool,
     has_failed: bool,
+    /// Why some of it cannot be made here.
+    why: Option<String>,
     /// What has got a new file since.
     done: BTreeSet<RecipeHash>,
 }
@@ -616,8 +618,11 @@ impl Renders {
             let Some(name) = name.filter(|_| !asked.has_failed) else {
                 continue;
             };
+            let is_its = |it: &Clip| !it.muted && [it.track, it.sound_from].contains(&track);
+            let has_regions = core.editor.project().clips().any(is_its);
+            let nothing = || format!("There are no regions on “{name}” that can be rendered.");
             core.notice(match asked.done.is_empty() {
-                true => format!("There are no regions on “{name}” that can be rendered."),
+                true => (asked.why.filter(|_| has_regions)).unwrap_or_else(nothing),
                 false => format!("“{name}” is rendered."),
             });
         }
@@ -674,16 +679,17 @@ impl Renders {
         let later = later
             .iter()
             .map(|it| why_not(&it.through[it.before..]).or_else(|| why_side_chains_lack(core, it)));
-        let mut problems: Vec<_> = of_notes.into_iter().chain(later).collect();
+        let problems: Vec<_> = of_notes.into_iter().chain(later).collect();
+        let is_blocked = problems.iter().all(Option::is_some);
+        let why = match problems.into_iter().flatten().next() {
+            Some(why) if is_blocked => return Err(why),
+            why => why.map(|why| why.to_string()),
+        };
         let asked = Asked {
             has_notes,
+            why,
             ..Asked::default()
         };
-        if problems.iter().all(Option::is_some)
-            && let Some(why) = problems.swap_remove(0)
-        {
-            return Err(why);
-        }
         self.failures.clear();
         self.missing.clear();
         self.asked.insert(track, asked);

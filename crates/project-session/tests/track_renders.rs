@@ -648,6 +648,87 @@ fn render_for_others_goes_through_what_somebody_else_steers_it_with() {
     assert_eq!(anna.notices()[count..], ["“Pad” is rendered."]);
 }
 
+/// An effect of Anna, steered by a Vocoder on the bus "Key", and one of Ben behind it. She has all
+/// of them and is alone.
+fn pad_with_two_groups() -> (Rig, TrackId, Plugin) {
+    let mut anna = Rig::new("Anna");
+    let tracks = [(TrackKind::Instrument, "Pad"), (TrackKind::Bus, "Key")];
+    let [pad, key] =
+        tracks.map(|(kind, name)| (anna.edit(|e| e.add_track(kind, name, None))).unwrap());
+    let synth = moss_project_session::Instrument::Synth;
+    anna.insert_instrument(pad, synth).unwrap();
+    let vocoder = Plugin {
+        class_id: [5; 16],
+        name: "Vocoder".into(),
+        ..effect()
+    };
+    let gain = add_effect(&mut anna, pad, effect(), 64);
+    add_effect(&mut anna, key, vocoder.clone(), 0);
+    anna.edit(|e| e.set_side_chain(&[gain], Some(key))).unwrap();
+    let mut ben = share(&mut anna);
+    agree(&mut anna, &mut ben);
+    add_effect(&mut ben, pad, bens_effect(), 32);
+    agree(&mut anna, &mut ben);
+    drop(ben);
+    anna.until("she is alone", is_alone);
+    anna.plugins.install(&bens_effect());
+    assert_eq!(anna.project().segments(pad).len(), 2);
+    (anna, pad, vocoder)
+}
+
+/// What Moss says in the end.
+fn ask_for(anna: &mut Rig, track: TrackId) -> String {
+    let count = anna.notices().len();
+    anna.render_track(track).unwrap();
+    anna.until("there is an answer", |anna| anna.jobs().is_empty());
+    anna.notices()[count..].last().cloned().unwrap()
+}
+
+/// Ben's could be printed, but has nothing to work on before hers is.
+#[test]
+fn render_for_others_names_what_steers_one_of_two_groups() {
+    let (mut anna, pad, vocoder) = pad_with_two_groups();
+    let nothing = "There are no regions on “Pad” that can be rendered.";
+    assert_eq!(ask_for(&mut anna, pad), nothing);
+    anna.plugins.uninstall(&vocoder);
+    assert_eq!(ask_for(&mut anna, pad), nothing);
+    play_notes(&mut anna, pad, 0, &[60]);
+    let said = ask_for(&mut anna, pad);
+    let why = "“Vocoder” on “Key” does not run. “Vocoder” is not installed on this ";
+    assert!(said.starts_with(why), "{said}");
+}
+
+/// Nobody has made a file of her notes, so there is nothing for his effect behind it.
+#[test]
+fn render_for_others_names_the_instrument_that_is_missing() {
+    let mut anna = Rig::new("Anna");
+    let (keys, _) = anna.add_instrument("Organ");
+    let mut ben = share(&mut anna);
+    agree(&mut anna, &mut ben);
+    add_effect(&mut ben, keys, bens_effect(), 32);
+    agree(&mut anna, &mut ben);
+    drop(ben);
+    anna.until("she is alone", is_alone);
+    anna.plugins.install(&bens_effect());
+    anna.plugins.uninstall(&instrument());
+    play_notes(&mut anna, keys, 0, &[60]);
+    let said = ask_for(&mut anna, keys);
+    let why = "“Fake Organ” is not installed on this ";
+    assert!(said.starts_with(why), "{said}");
+}
+
+#[test]
+fn render_for_others_makes_the_group_that_can_be_made() {
+    let (mut anna, pad, vocoder) = pad_with_two_groups();
+    play_notes(&mut anna, pad, 0, &[60]);
+    assert_eq!(ask_for(&mut anna, pad), "“Pad” is rendered.");
+    // The file of her effect is there, for Ben's.
+    anna.plugins.uninstall(&vocoder);
+    let before = anna.editor().document().clone();
+    assert_eq!(ask_for(&mut anna, pad), "“Pad” is rendered.");
+    assert_ne!(anna.editor().document(), &before);
+}
+
 #[test]
 fn a_pinned_render_does_not_go_through_its_effects_again() {
     let mut anna = Rig::new("Anna");
