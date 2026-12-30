@@ -240,6 +240,8 @@ struct Floating {
     slot: u128,
     effect: Face,
     origin: Option<Pos>,
+    /// As it was drawn last.
+    extent: Size<Pixels>,
     panel: Entity<Panel>,
 }
 
@@ -302,6 +304,7 @@ impl Panels {
             slot,
             effect,
             origin: None,
+            extent: Size::default(),
             panel,
         });
         cx.notify();
@@ -359,7 +362,7 @@ impl Panels {
     fn panel_at(&self, point: Pos) -> Option<&Floating> {
         self.stack.iter().rev().find(|f| {
             f.origin
-                .is_some_and(|o| Rect::new(o, dimensions(f.effect)).contains(&point))
+                .is_some_and(|o| Rect::new(o, f.extent).contains(&point))
         })
     }
 
@@ -643,6 +646,7 @@ impl Render for Panels {
             );
             let at = inside(f.origin.unwrap_or(initial), extent, viewport);
             f.origin = Some(at);
+            f.extent = extent;
             let effect = f.effect;
             let holds = move |x| match layout {
                 Some(layout) => layout.holds_title(x, effect),

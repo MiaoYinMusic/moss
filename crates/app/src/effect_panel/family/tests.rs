@@ -300,6 +300,31 @@ fn the_title_drags_the_window_and_the_power_button_only_switches_it(cx: &mut Tes
     });
 }
 
+/// The older windows of these devices have another size.
+#[gpui::test]
+fn a_file_is_over_a_window_only_where_one_sees_it(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, _| Panels::default());
+    cx.simulate_resize(size(px(1120.), px(BELOW_TITLE_ROW + 480.)));
+    for family in [&example::REVERB, &preview::SMALL] {
+        view.update(cx, |panels, cx| {
+            let device = Face::Fx(Effect::Reverb);
+            panels.close(7, cx);
+            let data = preview::data(device, 7, Sound::default());
+            panels.open_as(data, Some(family), cx);
+        });
+        cx.update(|w, cx| w.draw(cx).clear(cx));
+        let frame = cx.debug_bounds("effect-7").unwrap();
+        cx.read(|cx| {
+            let covers = |x, y| view.read(cx).covers(point(x, y));
+            let (middle, inside) = (frame.center(), px(2.));
+            assert!(covers(frame.right() - inside, middle.y));
+            assert!(covers(middle.x, frame.bottom() - inside));
+            assert!(!covers(frame.right() + inside, middle.y));
+            assert!(!covers(middle.x, frame.bottom() + inside));
+        });
+    }
+}
+
 #[gpui::test]
 fn a_window_without_room_keeps_its_title_and_scrolls(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx, &[7]);
