@@ -78,11 +78,18 @@ impl Piece {
             });
         let mut lead = back(from, tail);
         if effects {
-            // What has been held in this time is older than that.
-            let slots = sources.iter().flat_map(|&id| p.slots(id));
-            let slots = slots.map(|slot| slot.id);
-            if let Some(start) = p.hold_begins_after(slots, lead..from) {
-                lead = lead.min(back(start, tail));
+            // What has been held in this time is older than that, and can come from an earlier
+            // hold, such as that of a Delay in front of a Reverb.
+            let slots = || {
+                let slots = sources.iter().flat_map(|&id| p.slots(id));
+                slots.map(|slot| slot.id)
+            };
+            while let Some(start) = p.hold_begins_after(slots(), lead..from) {
+                let earlier = back(start, tail);
+                if earlier >= lead {
+                    break;
+                }
+                lead = earlier;
             }
         }
         let tail = lead;

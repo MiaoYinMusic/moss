@@ -2,6 +2,9 @@
 
 mod support;
 
+#[path = "support/freezing.rs"]
+mod freezing;
+
 use std::path::Path;
 use std::time::Duration;
 
@@ -540,6 +543,64 @@ fn a_bounce_keeps_a_hold_that_returns_after_silence() {
         bounce[2] > -80. && bounce[10] > bounce[2] - 6.,
         "{bounce:.1?}"
     );
+}
+
+/// The second hold keeps what the first one has kept, so the bounce listens far enough back to
+/// find the note itself.
+#[test]
+fn a_range_in_a_hold_has_what_an_earlier_hold_kept() {
+    let second = |seconds: f64| (seconds * 2. * BEAT as f64) as Ticks;
+    let hold = |on: Ticks, off: Ticks| [(0, 0.), (on - 1, 0.), (on, 1.), (off - 1, 1.), (off, 0.)];
+    for effects in [
+        [Effect::Delay, Effect::Reverb],
+        [Effect::Delay, Effect::Delay],
+        [Effect::Reverb, Effect::Reverb],
+    ] {
+        let mut rig = Rig::new("Anna");
+        let track = rig.edit(|e| e.add_track(TrackKind::Instrument, "Keys", None));
+        let track = track.unwrap();
+        rig.insert_instrument(track, Instrument::Synth).unwrap();
+        let note = NewNote {
+            hold: Default::default(),
+            start: second(40.5),
+            length: BEAT / 2,
+            key: 69,
+            velocity: 100,
+        };
+        rig.edit(|e| {
+            let clip = e.add_midi_clip(track, 0, 60 * BAR, "Line")?;
+            let source = e.project().clip(clip).unwrap().source;
+            e.add_notes(source, &[note])
+        })
+        .unwrap();
+        let holds = [(41., 69.75), (71.25, 105.)];
+        for (effect, (on, off)) in effects.into_iter().zip(holds) {
+            let slot = rig.insert_effect(track, effect, None).unwrap();
+            // Only the echoes, and a Reverb that does not move.
+            let (knobs, freeze) = match effect {
+                Effect::Delay => ([(0, 0.), (2, 1000.), (10, 0.), (11, 100.)], 22),
+                _ => ([(2, 20.), (7, 0.), (10, 0.), (11, 100.)], 20),
+            };
+            rig.turn_knobs(slot, &knobs.map(|(id, value)| (id, Some(value))))
+                .unwrap();
+            let points = hold(second(on), second(off));
+            rig.edit(|e| e.add_points(Automated::Knob(slot, freeze), &points))
+                .unwrap();
+        }
+        let mut bounce = |range| {
+            let path = rig.folder().join("Bounce.wav");
+            rig.bounce(&path, range, Format::Float32).unwrap();
+            rig.until("the bounce is done", |s| s.bounce_jobs().next().is_none());
+            freezing::samples(&path)
+        };
+        let whole = bounce(BounceRange::Ticks(0, second(101.)));
+        let part = bounce(BounceRange::Ticks(second(100.), second(101.)));
+        let expected = &whole[2 * 48_000 * 100..2 * 48_000 * 101];
+        let loud = peak(expected);
+        assert!(loud > 0.01, "{effects:?}: {loud}");
+        let most = difference(expected, &part[..2 * 48_000]);
+        assert!(most < 0.01 * loud, "{effects:?}: {most} of {loud}");
+    }
 }
 
 #[test]
