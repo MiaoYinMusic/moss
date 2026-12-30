@@ -7,7 +7,7 @@ mod links;
 mod support;
 
 use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request, all, find};
-use moss_project_model::{ClipId, TICKS_PER_QUARTER, Ticks, TrackKind};
+use moss_project_model::{Automated, ClipId, TICKS_PER_QUARTER, Ticks, TrackKind};
 use moss_project_session::{
     BounceRange, Format, FreezeState, SharingStatus, SlotStatus, catalog_key,
 };
@@ -3807,6 +3807,49 @@ fn knobs_that_wait_end_when_somebody_takes_over() {
     }
     let turned = plugin.sets.borrow()[before..].to_vec();
     assert_eq!((is_pending, is_late, turned), (false, false, vec![]));
+}
+
+/// Anna turns a knob in Moss, and the plug-in has not answered yet.
+#[test]
+fn a_hand_on_a_knob_ends_when_somebody_takes_over() {
+    for way in ["typed", "held", "held and let go"] {
+        let (mut anna, mut ben) = together();
+        let (keys, _) = anna.add_instrument("Organ");
+        (anna.edit(|e| e.add_midi_clip(keys, 0, 4 * BEAT, "Verse"))).unwrap();
+        let bus = (anna.edit(|e| e.add_track(TrackKind::Bus, "Room", None))).unwrap();
+        let slot = anna.insert_plugin(bus, support::effect(), None).unwrap();
+        anna.until("the effect runs", |s| s.plugin_parameters(slot).is_some());
+        agree(&mut anna, &mut ben);
+        let plugin = anna.plugin();
+        let knob = Automated::Parameter(slot, 7);
+        plugin.delay_set.set(true);
+        match way {
+            "typed" => anna.set_plugin_parameter(slot, 7, 0.8).unwrap(),
+            _ => anna.hold(knob, 0.8),
+        }
+        ben.take_over_plugins(&[slot]).unwrap();
+        agree(&mut anna, &mut ben);
+        if way == "held and let go" {
+            anna.release(knob).unwrap();
+        }
+        assert!(!anna.is_held(knob), "{way}");
+        plugin.delay_set.set(false);
+
+        let path = anna.folder().join("Song.wav");
+        (anna.bounce(&path, BounceRange::Song, Format::Pcm24)).unwrap();
+        let start = Instant::now();
+        anna.until("it is bounced", |s| s.jobs().is_empty());
+        assert!(start.elapsed() < Duration::from_secs(10), "{way}");
+
+        // It may have turned the knob after all, but not once more.
+        plugin.sets.take();
+        anna.take_over_plugins(&[slot]).unwrap();
+        for _ in 0..100 {
+            anna.tick();
+        }
+        assert_eq!(plugin.sets.take(), [], "{way}");
+        assert!(!anna.is_held(knob), "{way}");
+    }
 }
 
 #[test]

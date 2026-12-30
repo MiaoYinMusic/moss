@@ -664,11 +664,13 @@ impl Live {
         Some(format!("“{}” has no window: {why}.", self.device.name()))
     }
 
-    /// Somebody else says from now on how it sounds.
+    /// Somebody else says from now on how it sounds. Knobs that Moss was still turning, for a
+    /// person or an agent, cannot be saved any more. So it gets the settings of the project
+    /// again: otherwise it would hand over those knobs once it is mine again.
     pub fn give_away(&mut self) {
         self.close_window();
         if let Phase::Running(running) = &mut self.phase {
-            running.parameters.forget_agents();
+            running.is_moved |= running.parameters.forget_requests();
             if let Some(keeper) = &mut running.keeper {
                 keeper.take_author();
             }

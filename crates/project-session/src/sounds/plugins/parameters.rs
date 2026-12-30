@@ -247,10 +247,12 @@ impl Parameters {
         Ok(false)
     }
 
-    /// What agents have asked for ends here. The hand of the user still has to let go.
-    pub fn forget_agents(&mut self) {
+    /// Returns whether there were any. The plug-in can still turn those that it has got.
+    pub fn forget_requests(&mut self) -> bool {
+        let is_setting = self.is_setting();
         self.rest.clear();
-        self.setting.retain(|setting| setting.agent.is_none());
+        self.setting.clear();
+        is_setting
     }
 
     pub fn waiting_for_agent(&self) -> bool {
@@ -322,6 +324,13 @@ impl Sounds {
         let mut touched = None;
         let playing = &self.slots.playing;
         for live in &mut self.slots.live {
+            if !live.is_mine
+                && let Phase::Running(running) = &mut live.phase
+            {
+                // Somebody has taken it over, so nobody here can let go of its knobs.
+                running.parameters.hands.tick(core, live.slot, true);
+                running.parameters.hands.take_returns();
+            }
             if live.device.plugin().is_none() || live.keeper().is_none() {
                 continue;
             }
