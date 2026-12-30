@@ -79,11 +79,7 @@ impl Panel {
                             .flex_none()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(14.))
-                            .child(if family {
-                                widgets::words::text("", self.data.effect.name())
-                            } else {
-                                self.data.effect.name()
-                            }),
+                            .child(self.data.effect.name()),
                     )
                     .child(
                         div()
