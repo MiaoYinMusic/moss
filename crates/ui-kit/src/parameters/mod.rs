@@ -505,7 +505,8 @@ impl Parameters {
         )
     }
 
-    fn dot(&self, id: u16) -> Option<Div> {
+    /// The automation mark, with the default color.
+    pub fn dot(&self, id: u16) -> Option<Div> {
         let dot = div().size(px(5.)).rounded_full().bg(theme::cycle());
         self.automated.contains(&id).then_some(dot)
     }

@@ -77,6 +77,9 @@ impl PartialEq for ZoneView {
 }
 mod drawing;
 mod eq;
+// Card placement and the picture inputs first have a caller in the example.
+#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
+mod family;
 mod layout;
 mod paint;
 mod parts;
@@ -104,7 +107,9 @@ use moss_effects::{Effect, Meters, Parameter};
 
 use crate::project_window::layout::BELOW_TITLE_ROW;
 use crate::{widgets, widgets::theme};
+use family::{Family, Layout};
 use paint::Monitor;
+use parts::look;
 use spectrum::Spectrum;
 use widgets::parameters::{Edit, OwnList, Parameters, area, centered};
 use widgets::{Menus, inside};
@@ -239,6 +244,8 @@ pub struct Panels {
     stack: Vec<Floating>,
     /// Counts the pictures of [`Self::set_waves`].
     turn: usize,
+    /// The same for [`Self::set_meters`].
+    meter_turn: usize,
     moving: Option<(u128, Pos)>,
     /// The one that was opened or touched last, until a press outside.
     in_hand: Option<u128>,
@@ -272,6 +279,16 @@ impl Panels {
     }
 
     pub fn open(&mut self, data: PanelData, cx: &mut Context<Self>) {
+        let family = Family::of(data.effect);
+        self.open_as(data, family, cx);
+    }
+
+    fn open_as(
+        &mut self,
+        data: PanelData,
+        family: Option<&'static Family>,
+        cx: &mut Context<Self>,
+    ) {
         let PanelData { slot, effect, .. } = data;
         self.in_hand = Some(slot);
         if let Some(view) = self.get(slot) {
@@ -285,7 +302,7 @@ impl Panels {
             self.close(slot, cx);
         }
         let open = self.left.remove(&slot).unwrap_or_default();
-        let panel = cx.new(|cx| Panel::new(data, open, cx));
+        let panel = cx.new(|cx| Panel::new(data, open, family, cx));
         cx.subscribe(&panel, |this, _, event, cx| {
             if let PanelEvent::Close { slot } = event {
                 this.close(*slot, cx);
@@ -516,11 +533,19 @@ impl Panels {
         }
     }
 
-    pub fn set_meters(&mut self, slot: u128, meters: Meters, cx: &mut App) {
-        if let Some(f) = self.get(slot)
-            && let Some(m) = f.panel.read(cx).monitor.clone()
-        {
-            m.update(cx, |m, cx| m.update(meters, cx));
+    /// What the open effects take in and give out now. The windows of a [`Family`] take turns.
+    pub fn set_meters(&mut self, read: impl Fn(u128) -> Meters, cx: &mut App) {
+        let mut families = Vec::new();
+        for f in &self.stack {
+            let panel = f.panel.read(cx);
+            if let Some((_, live)) = &panel.family {
+                families.push((f.slot, live.clone()));
+            } else if let Some(monitor) = panel.monitor.clone() {
+                monitor.update(cx, |m, cx| m.update(read(f.slot), cx));
+            }
+        }
+        for (slot, live) in turn(families, &mut self.meter_turn).into_iter().flatten() {
+            live.update(cx, |live, cx| live.hear(read(slot), cx));
         }
     }
 
@@ -561,11 +586,11 @@ impl Panels {
 
 /// Which of these windows, the front one last, get a new picture now: the front one, and of those
 /// behind it one after the other. Ten at once would take longer than a frame.
-fn turn<T: Copy>(mut windows: Vec<T>, count: &mut usize) -> [Option<T>; 2] {
+fn turn<T>(mut windows: Vec<T>, count: &mut usize) -> [Option<T>; 2] {
     let front = windows.pop();
     *count = count.wrapping_add(1);
-    let behind = windows.get(*count % windows.len().max(1)).copied();
-    [front, behind]
+    let index = *count % windows.len().max(1);
+    [front, windows.into_iter().nth(index)]
 }
 
 fn dimensions(effect: Face) -> Size<Pixels> {
@@ -611,7 +636,9 @@ impl Render for Panels {
         let mut layer = div().absolute().inset_0();
         for (index, f) in self.stack.iter_mut().enumerate() {
             let slot = f.slot;
-            let extent = dimensions(f.effect);
+            let panel = f.panel.read(cx);
+            let layout = panel.layout(window);
+            let extent = panel.extent(layout);
             let offset = px(28. * (index % 6) as f32);
             let initial = point(
                 (viewport.width - extent.width) * 0.5 + offset,
@@ -620,7 +647,21 @@ impl Render for Panels {
             let at = inside(f.origin.unwrap_or(initial), extent, viewport);
             f.origin = Some(at);
             let effect = f.effect;
-            let frame = div()
+            let holds = move |x| match layout {
+                Some(layout) => layout.holds_title(x, effect),
+                None => holds_panel(effect, x),
+            };
+            let frame = if layout.is_some() {
+                look::frame(div())
+            } else {
+                div()
+                    .rounded(px(10.))
+                    .shadow_lg()
+                    .bg(theme::panel())
+                    .border_1()
+                    .border_color(theme::outline())
+            };
+            let frame = frame
                 .absolute()
                 .left(at.x)
                 .top(at.y)
@@ -628,11 +669,6 @@ impl Render for Panels {
                 .h(extent.height.min(room(window)))
                 .id(format!("effect-{slot}"))
                 .debug_selector(move || format!("effect-{slot}"))
-                .rounded(px(10.))
-                .shadow_lg()
-                .bg(theme::panel())
-                .border_1()
-                .border_color(theme::outline())
                 .occlude()
                 .capture_any_mouse_down(cx.listener(move |this, e: &MouseDownEvent, w, cx| {
                     this.raise(slot, cx);
@@ -640,10 +676,7 @@ impl Render for Panels {
                         cx.notify();
                     }
                     let local = e.position - at;
-                    if e.button == MouseButton::Left
-                        && local.y < px(TITLE)
-                        && holds_panel(effect, local.x)
-                    {
+                    if e.button == MouseButton::Left && local.y < px(TITLE) && holds(local.x) {
                         this.moving = Some((slot, local));
                         cx.notify();
                     }
@@ -670,7 +703,6 @@ impl Render for Panels {
             // Keep live displays in a sibling cache unless they must scroll with the controls.
             let full = StyleRefinement::default().size_full();
             let has_room = extent.height <= room(window);
-            let panel = f.panel.read(cx);
             layer = layer.child(
                 frame
                     .when(has_room, |d| d.child(panel.displays()))
@@ -684,8 +716,9 @@ impl Render for Panels {
                 let _ = view.update(cx, |this, cx| {
                     if let Some(pos) = pos {
                         if let Some(f) = this.stack.iter_mut().find(|f| f.slot == slot) {
-                            let next =
-                                inside(pos - offset, dimensions(f.effect), w.viewport_size());
+                            let panel = f.panel.read(cx);
+                            let extent = panel.extent(panel.layout(w));
+                            let next = inside(pos - offset, extent, w.viewport_size());
                             if f.origin != Some(next) {
                                 f.origin = Some(next);
                                 cx.notify();
@@ -708,6 +741,8 @@ struct Panel {
     rate: f64,
     parameters: Entity<Parameters>,
     monitor: Option<Entity<Monitor>>,
+    /// With the pictures below its controls.
+    family: Option<(&'static Family, Entity<family::Live>)>,
     spectrum: Option<Entity<Spectrum>>,
     curves: eq::Curves,
 
@@ -758,7 +793,12 @@ impl PanelEvent {
 }
 
 impl Panel {
-    fn new(mut data: PanelData, wave: wave::Open, cx: &mut Context<Self>) -> Self {
+    fn new(
+        mut data: PanelData,
+        wave: wave::Open,
+        family: Option<&'static Family>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let parameters = cx.new(|cx| {
             let mut p = Parameters::new(
                 data.effect.parameters(),
@@ -781,13 +821,20 @@ impl Panel {
         cx.subscribe_self(|p, event: &PanelEvent, _| p.browser.note(event))
             .detach();
         let monitor = match data.effect {
-            Face::Fx(Effect::Gate | Effect::Compressor | Effect::Gain | Effect::Limiter) => {
+            Face::Fx(Effect::Gate | Effect::Compressor | Effect::Gain | Effect::Limiter)
+                if family.is_none() =>
+            {
                 Some(cx.new(|cx| Monitor::new(data.effect, parameters.read(cx).values())))
             }
             _ => None,
         };
-        let spectrum =
-            (data.effect == Face::Fx(Effect::Eq)).then(|| cx.new(|_| Spectrum::default()));
+        let spectrum = (family.is_none() && data.effect == Face::Fx(Effect::Eq))
+            .then(|| cx.new(|_| Spectrum::default()));
+        let family = family.map(|family| {
+            let live = cx
+                .new(|cx| family::Live::new(family, parameters.read(cx).values(), !data.bypassed));
+            (family, live)
+        });
         let motion = wave::Motion::default();
         let live = (data.effect == Face::Instrument(Instrument::WaveSynth)).then(|| {
             let opening = motion.opening.clone();
@@ -826,6 +873,7 @@ impl Panel {
             preview: None,
             rate,
             monitor,
+            family,
             spectrum,
             curves,
             parameters,
@@ -870,12 +918,36 @@ impl Panel {
         });
     }
 
+    fn layout(&self, w: &Window) -> Option<Layout> {
+        let (family, _) = self.family.as_ref()?;
+        Some(family.layout(room(w)))
+    }
+
+    fn extent(&self, layout: Option<Layout>) -> Size<Pixels> {
+        layout.map_or_else(|| dimensions(self.data.effect), Layout::extent)
+    }
+
+    fn follow_family(&self, cx: &mut App) {
+        if let Some((_, live)) = &self.family {
+            self.parameters.update(cx, |p, cx| {
+                live.update(cx, |live, cx| {
+                    live.follow(p.values(), !self.data.bypassed, cx)
+                });
+            });
+        }
+    }
+
     fn displays(&self) -> Div {
         let full = StyleRefinement::default().size_full();
         div()
             .absolute()
             .inset_0()
             .children(self.live.clone().map(|live| live.cached(full.clone())))
+            .children(
+                self.family
+                    .as_ref()
+                    .map(|(_, live)| live.clone().cached(full.clone())),
+            )
             .when_some(self.monitor.clone(), |d, m| {
                 d.child(paint::monitor_area(self.data.effect).child(m.cached(full.clone())))
             })
@@ -936,6 +1008,7 @@ impl Panel {
             self.parameters
                 .update(cx, |p, cx| m.update(cx, |m, cx| m.follow(p.values(), cx)));
         }
+        self.follow_family(cx);
         self.follow(cx);
         cx.notify();
     }

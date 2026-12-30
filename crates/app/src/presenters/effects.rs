@@ -65,7 +65,6 @@ impl Effects {
     pub fn frame(&mut self, session: &Session, cx: &mut App) {
         for slot in self.slots(cx) {
             let values = values(session, slot);
-            let meters = session.effect_meters(slot).unwrap_or_default();
             let frames = session.effect_output(slot, &mut self.sound);
             let sound = &self.sound[..frames];
             self.panels.update(cx, |panels, cx| {
@@ -77,13 +76,20 @@ impl Effects {
                         cx,
                     );
                 }
-                panels.set_meters(slot.raw(), meters, cx);
                 if frames == FRAMES {
                     panels.set_sound(slot.raw(), sound, SAMPLE_RATE, cx);
                 }
             });
         }
         self.panels.update(cx, |panels, cx| {
+            panels.set_meters(
+                |slot| {
+                    session
+                        .effect_meters(SlotId::from_raw(slot))
+                        .unwrap_or_default()
+                },
+                cx,
+            );
             panels.set_waves(|slot| session.instrument_shown(SlotId::from_raw(slot)), cx);
         });
     }

@@ -7,6 +7,10 @@ use crate::widgets::theme;
 use gpui::{Div, FontWeight, Stateful, StyleRefinement, Window, div, prelude::*, px, size};
 use moss_effects::{Kind, Unit};
 
+// The frame is wired in, and the example is the first caller of the new controls.
+#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
+pub(super) mod look;
+
 /// Where something is in the window: x, y, width and height.
 pub(super) type Frame = (f32, f32, f32, f32);
 

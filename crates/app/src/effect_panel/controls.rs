@@ -7,6 +7,7 @@ impl Panel {
     fn title(&self, cx: &Context<Self>) -> Div {
         let slot = self.data.slot;
         let on = !self.data.bypassed;
+        let family = self.family.is_some();
         let button = |id: &'static str, name: &'static str, shape, color| {
             centered()
                 .size(px(26.))
@@ -21,30 +22,30 @@ impl Panel {
                 .hover(move |s| s.bg(theme::control_hover()))
                 .child(icon(shape, 18., color))
         };
-        let power = button(
-            "effect-power",
-            t!("Bypass"),
-            Icon::Power,
-            if on {
-                theme::accent()
-            } else {
-                theme::text_dim()
-            },
-        )
-        .role(gpui::Role::Switch)
-        .aria_toggled(match on {
-            true => gpui::Toggled::False,
-            false => gpui::Toggled::True,
-        })
-        .when(on, |d| d.bg(theme::accent_soft()))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |p, _, _, cx| {
-                p.data.bypassed = on;
-                cx.emit(PanelEvent::Bypass { slot, bypassed: on });
-                cx.notify();
-            }),
-        );
+        let (color, behind) = if family {
+            let (color, behind) = look::power(on);
+            (color, Some(behind))
+        } else if on {
+            (theme::accent(), Some(theme::accent_soft()))
+        } else {
+            (theme::text_dim(), None)
+        };
+        let power = button("effect-power", t!("Bypass"), Icon::Power, color)
+            .role(gpui::Role::Switch)
+            .aria_toggled(match on {
+                true => gpui::Toggled::False,
+                false => gpui::Toggled::True,
+            })
+            .when_some(behind, |d, behind| d.bg(behind))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |p, _, _, cx| {
+                    p.data.bypassed = on;
+                    p.follow_family(cx);
+                    cx.emit(PanelEvent::Bypass { slot, bypassed: on });
+                    cx.notify();
+                }),
+            );
         let close = button("effect-close", t!("Close"), Icon::Close, theme::text()).on_mouse_down(
             MouseButton::Left,
             cx.listener(move |_, _, _, cx| cx.emit(PanelEvent::Close { slot })),
@@ -57,7 +58,11 @@ impl Panel {
             .gap(px(10.))
             .px(px(8.))
             .border_b_1()
-            .border_color(theme::outline())
+            .border_color(if family {
+                look::title_edge()
+            } else {
+                theme::outline()
+            })
             .child(widgets::findable(power, "effect-power", t!("Bypass")))
             .child(
                 div()
@@ -74,7 +79,11 @@ impl Panel {
                             .flex_none()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(14.))
-                            .child(self.data.effect.name()),
+                            .child(if family {
+                                widgets::words::text("", self.data.effect.name())
+                            } else {
+                                self.data.effect.name()
+                            }),
                     )
                     .child(
                         div()
@@ -84,7 +93,7 @@ impl Panel {
                             .child(self.data.track.clone()),
                     ),
             )
-            .children(self.preset_button(cx))
+            .when(!family, |header| header.children(self.preset_button(cx)))
             .children(self.wave_header(cx).into_iter().flatten())
             .when(
                 matches!(
@@ -127,12 +136,15 @@ impl Render for Panel {
             rings.read(cx).forget();
             self.move_on(w, cx);
         }
-        let body = if self.data.effect == Face::Fx(Effect::Eq) {
+        let layout = self.layout(w);
+        let body = if let Some(((family, _), layout)) = self.family.as_ref().zip(layout) {
+            (family.body)(self, layout, cx)
+        } else if self.data.effect == Face::Fx(Effect::Eq) {
             self.eq(cx)
         } else {
             self.groups(cx)
         };
-        let extent = dimensions(self.data.effect);
+        let extent = self.extent(layout);
         let height = extent.height;
         let preview = self.preview.as_ref();
         let mut body = self
@@ -178,7 +190,9 @@ impl Render for Panel {
             })
             .child(self.title(cx))
             .child(body)
-            .children(self.preset_menu(cx))
+            .when(layout.is_none(), |panel| {
+                panel.children(self.preset_menu(cx))
+            })
             .children(self.sample_tracker(cx))
     }
 }

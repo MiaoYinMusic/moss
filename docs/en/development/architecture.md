@@ -133,6 +133,19 @@ application             App-wide profile, keyboard, plug-in list, start window, 
 - **Texts** of the window are marked with `t!` and translated in `ui-kit/languages`. `main` picks the language from the settings or the computer before the first window opens, and it stays until Moss quits. Whatever goes into the song, a file, a log or an answer to an agent stays English. A third language is one more `.po` file in that folder, and the build finds it by itself. Its first entry holds the name of the language for Settings, which computers get it, and its plural rule. The [guide](../../../crates/ui-kit/languages/README.md) shows how to add a text or a language.
 - **Parameter panels** start with the [Bell example](../../../crates/ui-kit/examples/bell.rs). Give one `Parameters` entity the table, values and automation marks. Lay out rows, cards and envelopes, then listen for `Edit`. The kit handles drags and typing. The app adds the slot, routes undo and keeps EQ band rules, waveforms and slices.
 
+### A window for one of our own devices
+
+Follow the [Reverb example](../../../crates/app/src/effect_panel/family/example.rs).
+Give the device one `Family` with its supported sizes in largest-first order.
+Use `body` and `Layout` to place the stage controls, knob row and cards.
+Leave `Layout::preset_row` for the browser and put stage choices in `stage_end`.
+Use the frame's knobs, fields and `Pull` with the panel's `Parameters`.
+In `pictures`, give each picture a stable position in the list, a frame and the numbers it depends on.
+Read heard levels from `Shown::meters` in their own picture so a meter can move without rebuilding the plot.
+Use the shared signal colors for bypass and provide a small `sketch` for the preset list.
+Register the device in `Family::of` when its window is ready.
+The hidden example opens with `--mute --show effect-family --capture PATH 0`.
+
 ### Selection and linked controls
 
 - Track headers and the mixer share the local selection in `Session`. `selected_track()` returns the focus. `selected_tracks()` lists selected tracks in Tracks area order, with hidden strips last.

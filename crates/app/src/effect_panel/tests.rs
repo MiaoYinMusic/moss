@@ -40,7 +40,7 @@ fn setup(cx: &mut TestAppContext, effect: Effect) -> (Entity<Panels>, &mut Visua
     (view, cx)
 }
 
-fn center(cx: &mut VisualTestContext, id: &'static str) -> Pos {
+pub(super) fn center(cx: &mut VisualTestContext, id: &'static str) -> Pos {
     cx.debug_bounds(id)
         .unwrap_or_else(|| panic!("missing {id}"))
         .center()
@@ -51,7 +51,7 @@ fn click(cx: &mut VisualTestContext, id: &'static str) {
     cx.simulate_click(at, Modifiers::none());
 }
 
-fn double(cx: &mut VisualTestContext, id: &'static str) {
+pub(super) fn double(cx: &mut VisualTestContext, id: &'static str) {
     let position = center(cx, id);
     cx.simulate_event(MouseDownEvent {
         position,
@@ -346,8 +346,7 @@ fn only_changed_readings_notify(cx: &mut TestAppContext) {
             v.set_data(vec![data(Effect::Gain)], cx);
             v.set_values(7, &BTreeMap::from([(0, 0.)]), cx);
             v.set_meters(
-                7,
-                Meters {
+                |_| Meters {
                     input: [input; 2],
                     output: [0.6, 0.3],
                     reduction: 0.,

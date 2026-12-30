@@ -1,0 +1,245 @@
+//! Exercise the family frame and its Reverb in hidden GPUI windows.
+
+use super::*;
+use crate::effect_panel::tests::{center, double};
+use gpui::{Modifiers, TestAppContext, VisualTestContext};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+fn setup<'a>(
+    cx: &'a mut TestAppContext,
+    slots: &[u128],
+) -> (Entity<Panels>, &'a mut VisualTestContext) {
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut panels = Panels::default();
+        for &slot in slots {
+            open_example(&mut panels, slot, cx);
+        }
+        panels
+    });
+    cx.simulate_resize(size(px(1120.), px(BELOW_TITLE_ROW + 480.)));
+    (view, cx)
+}
+
+fn drag(cx: &mut VisualTestContext, id: &'static str, offset: Pos) {
+    let at = center(cx, id);
+    let to = at + offset;
+    let none = Modifiers::none();
+    cx.simulate_mouse_down(at, MouseButton::Left, none);
+    cx.simulate_mouse_move(to, MouseButton::Left, none);
+    cx.simulate_mouse_up(to, MouseButton::Left, none);
+}
+
+#[test]
+fn a_window_takes_the_largest_size_that_has_room() {
+    const { assert!(Layout::LARGE.height == 672. && Layout::DRUMS.height == 672.) };
+    const { assert!(Layout::LOW_DRUMS.height == 480. && Layout::EFFECT.height == 480.) };
+    const { assert!(Layout::SMALL.height == 312.) };
+    let drums = Family {
+        sizes: &[Layout::DRUMS, Layout::LOW_DRUMS],
+        ..example::REVERB
+    };
+    let height = |room| drums.layout(px(room)).height;
+    assert_eq!(
+        [900., 672., 671., 480., 300.].map(height),
+        [672., 672., 480., 480., 480.]
+    );
+}
+
+#[test]
+fn cards_share_a_row_evenly_or_as_wide_as_they_say() {
+    let row = (12., 44., 200., 72.);
+    assert_eq!(
+        Layout::split(row, Some([80., 112.])),
+        [(12., 44., 80., 72.), (100., 44., 112., 72.)]
+    );
+    assert_eq!(
+        Layout::split::<2>(row, None),
+        [(12., 44., 96., 72.), (116., 44., 96., 72.)]
+    );
+}
+
+#[gpui::test]
+fn a_knob_turns_by_drag_and_opens_a_value_editor_on_double_click(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx, &[7]);
+    let value = |cx: &mut VisualTestContext| {
+        cx.read(|cx| view.read(cx).get(7).unwrap().panel.read(cx).value(2, cx))
+    };
+    let before = value(cx);
+    drag(cx, "knob-2", point(px(0.), px(-20.)));
+    assert!(value(cx) > before);
+    double(cx, "knob-2");
+    assert!(cx.debug_bounds("text-field").is_some());
+    cx.simulate_input("1.5 s");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(value(cx), 1.5);
+}
+
+#[gpui::test]
+fn the_tail_handle_turns_decay_and_size_together(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx, &[7]);
+    let mut events = cx.events(&view);
+    drag(cx, "reverb-tail", point(px(25.), px(-12.)));
+    let PanelEvent::Turn {
+        knobs,
+        finished: false,
+        ..
+    } = events.try_recv().unwrap()
+    else {
+        panic!("the drag must send a preview");
+    };
+    assert_eq!(knobs.len(), 2);
+    assert_eq!(knobs[0].0, 2);
+    assert!(knobs[0].1 > 2.4);
+    assert_eq!(knobs[1].0, 1);
+    assert!(knobs[1].1 > 100.);
+    assert_eq!(
+        events.try_recv().unwrap(),
+        PanelEvent::Turn {
+            slot: 7,
+            knobs,
+            finished: true
+        }
+    );
+}
+
+#[gpui::test]
+fn a_level_change_reuses_the_decay_picture_and_a_knob_change_rebuilds_it(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx, &[7]);
+    let counts = |cx: &mut VisualTestContext| {
+        cx.update(|w, cx| {
+            w.draw(cx).clear(cx);
+            let live = view
+                .read(cx)
+                .get(7)
+                .unwrap()
+                .panel
+                .read(cx)
+                .family
+                .as_ref()
+                .map(|(_, live)| live)
+                .unwrap();
+            let kept = &live.read(cx).kept;
+            (kept.times_made(0), kept.times_made(1))
+        })
+    };
+    let before = counts(cx);
+    assert!(before.0 > 0);
+    let redraws = Rc::new(Cell::new(0));
+    cx.update(|_, cx| {
+        let live = view
+            .read(cx)
+            .get(7)
+            .unwrap()
+            .panel
+            .read(cx)
+            .family
+            .as_ref()
+            .map(|(_, live)| live.clone())
+            .unwrap();
+        let count = redraws.clone();
+        cx.observe(&live, move |_, _| count.set(count.get() + 1))
+            .detach();
+    });
+    view.update(cx, |p, cx| p.set_meters(|_| Meters::default(), cx));
+    cx.run_until_parked();
+    assert_eq!(redraws.get(), 0);
+    view.update(cx, |p, cx| {
+        p.set_meters(
+            |_| Meters {
+                output: [0.5; 2],
+                ..Meters::default()
+            },
+            cx,
+        )
+    });
+    assert_eq!(counts(cx), (before.0, before.1 + 1));
+    view.update(cx, |p, cx| p.set_values(7, &BTreeMap::from([(2, 3.)]), cx));
+    assert_eq!(counts(cx), (before.0 + 1, before.1 + 1));
+    view.update(cx, |p, cx| {
+        p.set_meters(
+            |_| Meters {
+                output: [0.5; 2],
+                ..Meters::default()
+            },
+            cx,
+        )
+    });
+    assert_eq!(counts(cx), (before.0 + 1, before.1 + 1));
+    cx.run_until_parked();
+    assert_eq!(redraws.get(), 2);
+}
+
+#[gpui::test]
+fn the_front_example_gets_every_meter_reading_and_two_behind_take_turns(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx, &[7, 8, 9]);
+    for (behind, level) in [(8, 0.3), (7, 0.5), (8, 0.7), (7, 0.9)] {
+        let read = RefCell::new(Vec::new());
+        view.update(cx, |p, cx| {
+            p.set_meters(
+                |slot| {
+                    read.borrow_mut().push(slot);
+                    Meters {
+                        output: [level; 2],
+                        ..Meters::default()
+                    }
+                },
+                cx,
+            );
+        });
+        assert_eq!(read.into_inner(), [9, behind]);
+        cx.read(|cx| {
+            let heard = |slot| {
+                view.read(cx)
+                    .get(slot)
+                    .unwrap()
+                    .panel
+                    .read(cx)
+                    .family
+                    .as_ref()
+                    .map(|(_, live)| live)
+                    .unwrap()
+                    .read(cx)
+                    .meters
+                    .output[0]
+            };
+            assert_eq!(heard(9), level);
+            assert_eq!(heard(behind), level);
+            assert!(heard(if behind == 7 { 8 } else { 7 }) < level);
+        });
+    }
+}
+
+#[gpui::test]
+fn the_title_drags_the_window_and_the_power_button_only_switches_it(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx, &[7]);
+    cx.simulate_resize(size(px(1120.), px(BELOW_TITLE_ROW + 672.)));
+    let start = cx.debug_bounds("effect-7").unwrap();
+    let offset = point(px(-30.), px(25.));
+    drag(cx, "title-7", offset);
+    let moved = cx.debug_bounds("effect-7").unwrap();
+    assert_eq!(moved.origin, start.origin + offset);
+    drag(cx, "effect-power", offset);
+    assert_eq!(cx.debug_bounds("effect-7"), Some(moved));
+    cx.read(|cx| {
+        let panel = view.read(cx).get(7).unwrap().panel.read(cx);
+        assert!(panel.data.bypassed);
+        let (_, live) = panel.family.as_ref().unwrap();
+        assert!(!live.read(cx).is_on);
+    });
+}
+
+#[gpui::test]
+fn a_window_without_room_keeps_its_title_and_scrolls(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx, &[7]);
+    cx.simulate_resize(size(px(1120.), px(BELOW_TITLE_ROW + 300.)));
+    let frame = cx.debug_bounds("effect-7").unwrap();
+    assert_eq!(frame.top(), px(BELOW_TITLE_ROW));
+    assert_eq!(frame.size, size(px(820.), px(300.)));
+    cx.read(|cx| {
+        let panel = view.read(cx).get(7).unwrap().panel.read(cx);
+        assert_eq!(panel.reveal.scroll.max_offset().y, px(180.));
+    });
+}

@@ -18,22 +18,41 @@ fn preview(show: &str, args: &crate::args::Args) -> Result<(), String> {
     let Some((path, delay)) = args.capture.as_ref().filter(|_| args.mute) else {
         return Err("Use --mute --capture PATH 0 with --show.".into());
     };
-    let Some(&effect) = Effect::ALL
+    let effect = Effect::ALL
         .iter()
-        .find(|e| show == format!("effect-{}", e.name().to_lowercase()))
-    else {
-        return Err("Choose effect-eq, effect-compressor, effect-reverb, effect-delay, effect-limiter or effect-gain.".into());
-    };
+        .copied()
+        .find(|e| show == format!("effect-{}", e.name().to_lowercase()));
+    if effect.is_none() && show != "effect-family" {
+        return Err("Choose effect-family, effect-eq, effect-compressor, effect-reverb, effect-delay, effect-limiter or effect-gain.".into());
+    }
     let mut cx = HeadlessAppContext::with_platform(
         gpui_platform::current_platform(true).text_system(),
         std::sync::Arc::new(()),
         gpui_platform::current_headless_renderer,
     );
-    let extent = dimensions(Face::Fx(effect));
+    let extent = effect.map_or_else(
+        || Layout::EFFECT.extent(),
+        |effect| dimensions(Face::Fx(effect)),
+    );
+    let overhead = if show == "effect-family" {
+        BELOW_TITLE_ROW + 24.
+    } else {
+        32.
+    };
     let window = cx
         .open_window(
-            size(extent.width + px(32.), extent.height + px(32.)),
-            |_, cx| cx.new(|cx| example(effect, cx)),
+            size(extent.width + px(32.), extent.height + px(overhead)),
+            |_, cx| {
+                cx.new(|cx| match effect {
+                    Some(effect) => example(effect, cx),
+                    None => {
+                        let mut panels = Panels::default();
+                        family::open_example(&mut panels, 1, cx);
+                        readings(&mut panels, cx);
+                        panels
+                    }
+                })
+            },
         )
         .map_err(|e| e.to_string())?;
     cx.advance_clock(*delay);
@@ -78,19 +97,22 @@ pub(super) fn example(effect: Effect, cx: &mut Context<Panels>) -> Panels {
         },
         cx,
     );
+    readings(&mut panels, cx);
+    if effect == Effect::Eq {
+        panels.set_sound(1, &example_sound(), 48000., cx);
+    }
+    panels
+}
+
+fn readings(panels: &mut Panels, cx: &mut App) {
     panels.set_meters(
-        1,
-        Meters {
+        |_| Meters {
             input: [0.93, 0.75],
             output: [0.63, 0.58],
             reduction: 6.8,
         },
         cx,
     );
-    if effect == Effect::Eq {
-        panels.set_sound(1, &example_sound(), 48000., cx);
-    }
-    panels
 }
 
 fn example_sound() -> Vec<f32> {

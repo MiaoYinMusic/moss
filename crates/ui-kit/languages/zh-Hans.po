@@ -5313,6 +5313,9 @@ msgctxt "search"
 msgid "Reverb"
 msgstr "混响"
 
+msgid "Reverb Level"
+msgstr "混响电平"
+
 msgid "Reverse"
 msgstr "倒转"
 

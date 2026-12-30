@@ -15,6 +15,8 @@ pub(super) type Shape = (Path, Background);
 struct Picture {
     of: Option<(Rect, Vec<f64>)>,
     shapes: Vec<Shape>,
+    #[cfg(test)]
+    times_made: usize,
 }
 
 /// The pictures a window has drawn, by their keys.
@@ -42,6 +44,11 @@ impl<K: Eq + Hash> Kept<K> {
         self.0[&key].of.clone().unwrap().1
     }
 
+    #[cfg(test)]
+    pub(super) fn times_made(&self, key: K) -> usize {
+        self.0.get(&key).map_or(0, |picture| picture.times_made)
+    }
+
     /// Paints what is kept of a picture, and makes it again only if its bounds or numbers change.
     pub(super) fn paint(
         &mut self,
@@ -56,6 +63,10 @@ impl<K: Eq + Hash> Kept<K> {
         if kept.of != of {
             kept.shapes = make();
             kept.of = of;
+            #[cfg(test)]
+            {
+                kept.times_made += 1;
+            }
         }
         for (path, color) in &kept.shapes {
             w.paint_path(path.clone(), *color);
