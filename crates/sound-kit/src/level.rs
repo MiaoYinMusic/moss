@@ -112,14 +112,27 @@ impl SlidingMax {
     #[inline(never)]
     fn close(&mut self) {
         let n = self.ring.len();
-        while self.len > 0 && self.ring[(self.first + self.len - 1) % n].1 <= self.newest {
-            self.len -= 1;
+        let place = |i: usize| if i >= n { i - n } else { i };
+        // From the first one that the new one covers they all go. They fall, so a few halvings
+        // find it. One by one it would be a thousand steps behind a note that has died away.
+        let covers = |i: usize| self.ring[place(self.first + i)].1 <= self.newest;
+        let mut kept = self.len;
+        if kept > 0 && covers(kept - 1) {
+            let mut low = 0;
+            while low < kept {
+                let middle = (low + kept) / 2;
+                if covers(middle) {
+                    kept = middle;
+                } else {
+                    low = middle + 1;
+                }
+            }
         }
-        self.ring[(self.first + self.len) % n] = (self.now, self.newest);
-        self.len += 1;
+        self.ring[place(self.first + kept)] = (self.now, self.newest);
+        self.len = kept + 1;
         self.now = self.now.wrapping_add(1);
         while self.now.wrapping_sub(self.ring[self.first].0) > self.window && self.len > 0 {
-            self.first = (self.first + 1) % n;
+            self.first = place(self.first + 1);
             self.len -= 1;
         }
         self.oldest = if self.len > 0 {
@@ -439,7 +452,19 @@ mod tests {
             f64::from(seed >> 8)
         };
         for window in [1, 16, 47, 960] {
-            let values: Vec<f64> = (0..20000).map(|_| noise().powi(9)).collect();
+            // In between, hits that die away. Every other one covers only the end of the last.
+            let dying = |i: usize| {
+                let hit = [1e60, 5e58][i / 700 % 2];
+                hit * (-((i % 700) as f64) / 200.).exp()
+            };
+            let value = |i: usize| {
+                if (i / 5000).is_multiple_of(2) {
+                    noise().powi(9)
+                } else {
+                    dying(i)
+                }
+            };
+            let values: Vec<f64> = (0..20000).map(value).collect();
             let mut sliding = SlidingMax::new(2000);
             sliding.look(window);
             let mut copy = SlidingMax::new(2000);
