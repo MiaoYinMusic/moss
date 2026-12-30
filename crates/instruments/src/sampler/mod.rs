@@ -522,7 +522,8 @@ impl Player {
             }
         }
         if self.voices.len() == ROOM {
-            let going = self.voices.iter().enumerate();
+            // The one that has faded longest. Those that play are at most 64.
+            let going = (self.voices.iter().enumerate()).filter(|(_, voice)| voice.is_going());
             let (i, _) = (going.max_by_key(|(_, voice)| voice.gone())).expect("there are many");
             self.voices.remove(i).leave(&mut self.tail);
         }

@@ -196,3 +196,25 @@ fn what_is_cut_by_a_bypass_does_not_come_back() {
     let fresh = play(&[(2000, 0.)], vec![bass()], 9600, &[on(0, 60)]);
     assert_eq!(x, fresh);
 }
+
+/// 64 keys play silence, and the new ones the same level each, so that says how many are heard.
+#[test]
+fn every_key_of_a_chord_sounds_while_all_voices_hold_others() {
+    for (layers, keys) in [(1, 16), (1, 17), (1, 30), (4, 5), (4, 10)] {
+        let mut kit = vec![sample(1, 48000, |_| 0.)];
+        kit[0].0.zone.keys = (0, 83);
+        for i in 0..layers {
+            let mut layer = sample(2 + i, 48000, |_| 0.01);
+            layer.0.zone.keys = (84, 127);
+            layer.0.zone.sustain = Some((0, 48000));
+            kit.push(layer);
+        }
+        let mut player = Player::new(&[], kit);
+        let held: Vec<_> = (0..64).map(|i| on(0, 20 + i)).collect();
+        player.play(4800, &held);
+        let chord: Vec<_> = (0..keys).map(|i| on(0, 84 + i)).collect();
+        let x = player.left(4800, &chord);
+        let heard = (x[4799] / 0.01).round() as u8;
+        assert_eq!(heard, layers * keys, "{keys} keys with {layers} layers");
+    }
+}
