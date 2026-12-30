@@ -167,6 +167,35 @@ fn an_eq_that_0_2_13_would_play_otherwise_gets_another_recipe() {
 }
 
 #[test]
+fn a_high_cut_before_a_moving_band_changes_the_recipe() {
+    let frequencies = (2..=7).map(|band| band * 100 + 1);
+    let bell_qs = (3..=6).map(|band| band * 100 + 3);
+    for knob in frequencies.chain(bell_qs) {
+        let base = knob / 100 * 100;
+        let mut e = editor(0);
+        let track = e.audio_track();
+        let device = Device::BuiltIn(BuiltIn {
+            effect: 1,
+            name: "EQ".to_owned(),
+        });
+        let eq = e.add_slot(track, device, None, None).unwrap();
+        e.add_points(Automated::Knob(eq, knob), &[(0, 0.2), (BAR, 0.6)])
+            .unwrap();
+        for (knobs, algorithm) in [
+            ([(100, 1.), (800, 0.), (base, 1.), (base + 2, 6.)], None),
+            ([(100, 0.), (800, 1.), (base, 0.), (base + 2, 6.)], None),
+            ([(100, 0.), (800, 1.), (base, 1.), (base + 2, 0.)], None),
+            ([(100, 0.), (800, 1.), (base, 1.), (base + 2, 6.)], Some(2)),
+        ] {
+            let knobs = knobs.map(|(id, value)| (id, Some(value)));
+            e.turn_knobs(eq, &knobs).unwrap();
+            let actual = e.project().algorithm(e.project().slot(eq).unwrap());
+            assert_eq!(actual, algorithm, "{knob}: {knobs:?}");
+        }
+    }
+}
+
+#[test]
 fn a_shelfs_q_changes_the_recipe_only_when_it_is_heard() {
     for base in [200, 700] {
         let mut e = editor(0);

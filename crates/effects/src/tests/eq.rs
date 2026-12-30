@@ -221,6 +221,31 @@ fn old_settings_sound_as_before() {
     assert!(distance < -200., "moving: {distance} dB");
 }
 
+#[test]
+fn a_high_cut_changes_the_sound_of_a_moving_bell_across_versions() {
+    let distance = |cut| {
+        let knobs = [
+            (BELL + 1, 1000.),
+            (BELL + 2, 12.),
+            (BELL + 3, 4.),
+            (cut, 1.),
+            (cut + 1, 1000.),
+            (cut + 2, 2.),
+        ];
+        distance_to_the_old(&knobs, &|time| {
+            if time >= 0.1 {
+                vec![(BELL + 1, 250.)]
+            } else {
+                vec![]
+            }
+        })
+    };
+    let high = distance(HIGH_CUT);
+    let low = distance(LOW_CUT);
+    assert!(high > -100., "{high} dB");
+    assert!(low < -200., "{low} dB");
+}
+
 /// Shelves with a high Q had no correction near the top and were up to 10 dB off.
 #[test]
 fn every_shape_follows_the_analogue_one() {

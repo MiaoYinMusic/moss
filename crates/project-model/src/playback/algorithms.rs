@@ -55,7 +55,15 @@ fn is_new_eq(knob: impl Fn(u16) -> Option<f64>, curved: impl Fn(u16) -> bool) ->
                 !is_as_before && curved(base + knob)
             })
     };
-    is_new || (1..=8).any(is_new_band)
+    if is_new || (1..=8).any(is_new_band) {
+        return true;
+    }
+    // The high cut has played behind the bands and now plays in front of them. That is the same
+    // only as long as they stand still.
+    !is_at(800, 0.)
+        && (2..=7)
+            .map(|band| band * 100)
+            .any(|base| is_heard(base) && (curved(base + 1) || curved(base + 3)))
 }
 
 impl Project {
