@@ -210,22 +210,25 @@ impl Band {
         }
     }
 
-    /// The live set begins with the newest numbers and empty states.
+    /// The live set begins with the newest numbers and empty states, where the sound has moved the
+    /// one before it.
     fn begin(&mut self, room: &Room) {
         self.knobs = self.newest;
         self.now = self.knobs.point();
         self.left = 0;
-        self.moved = 0.;
-        self.is_steered = false;
         self.ear.close();
         let shape = self.knobs.shape;
+        let range = shape.map_or(0., |_| self.knobs.range);
+        self.moved = self.moved.clamp(range.min(0.), range.max(0.));
+        self.is_steered = self.moved != 0.;
         self.sets[self.live] = Set {
             shape,
             is_front: shape.is_some_and(Shape::is_front),
             row: Row::default(),
         };
         if !self.knobs.is_resting() {
-            self.make_still(room, 0);
+            let Knobs { hz, q, gain, .. } = self.knobs;
+            self.make(room, hz, q, gain + self.moved, 0);
         }
         if let Some(shape) = shape.filter(|shape| shape.kind.can_move())
             && self.knobs.range != 0.

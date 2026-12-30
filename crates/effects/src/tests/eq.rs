@@ -739,6 +739,29 @@ fn a_moved_band_changes_and_ends_without_a_click() {
     }
 }
 
+/// Its new filters begin where the sound has put the old ones. They began at 0 dB, and the tone
+/// was up to 6 dB louder until the band had followed it again.
+#[test]
+fn a_band_stays_down_while_its_channels_change() {
+    let mut knobs = DYNAMIC;
+    knobs[4].1 = 100.;
+    let mut device = Playing::new(RATE, &knobs);
+    let sound = tone(1000., RATE, -12.);
+    device.play(96000, &sound);
+    // The same on both sides, so all of it is in the middle.
+    for channels in [3., 0.] {
+        device.set(&[(BELL + 7, channels)]);
+        let level = peak(&device.play(24000, &sound));
+        assert!((level + 20.).abs() < 0.5, "to {channels}: {level} dB");
+    }
+    // One that goes off and on again begins anew.
+    device.set(&[(BELL, 0.)]);
+    device.play(9600, &sound);
+    device.set(&[(BELL, 1.)]);
+    let level = peak(&device.play(4800, &sound));
+    assert!((level + 12.).abs() < 0.5, "{level} dB");
+}
+
 /// A kick of 60 Hz makes room in a bass that is not loud enough to move its band itself.
 #[test]
 fn a_side_chain_moves_a_band_instead_of_the_sound() {
