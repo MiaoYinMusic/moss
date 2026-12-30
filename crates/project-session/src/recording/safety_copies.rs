@@ -89,6 +89,8 @@ struct Flushing {
     edits: usize,
     /// In host time.
     began: u64,
+    /// The disk has done something else since. If it refuses this one, that can have been before.
+    is_older: bool,
     /// Returns the files that were missing in the project.
     task: Task<Vec<FileHash>>,
 }
@@ -235,6 +237,9 @@ impl SafetyCopies {
     pub fn disk_is_well(&mut self) {
         self.again_at = None;
         self.refusals = 0;
+        if let Some(flushing) = &mut self.flushing {
+            flushing.is_older = true;
+        }
     }
 
     /// What the disk has not confirmed stays in the folder that the song has left. The next
@@ -316,6 +321,7 @@ impl SafetyCopies {
             takes,
             edits,
             began: core.engine.host_time(),
+            is_older: false,
             task,
         });
     }
@@ -342,6 +348,10 @@ impl SafetyCopies {
                 self.refusals = 0;
                 self.has_told_refusal = false;
                 found
+            }
+            Err(_) if ended.is_older => {
+                self.landed.splice(0..0, takes);
+                Vec::new()
             }
             Err(_) => {
                 let is_about_a_take = !takes.is_empty();

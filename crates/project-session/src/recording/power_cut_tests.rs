@@ -1315,6 +1315,25 @@ fn a_disk_that_is_well_again_is_soon_asked_for_edits() {
     }
 }
 
+/// What the disk has just done for Command-S is newer than that.
+#[test]
+fn a_refusal_from_before_command_s_is_no_reason_to_wait() {
+    let mut player = Player::new(What::Notes, How::Straight);
+    let (_server, mut partner) = share(&mut player);
+    edit(&mut player, 9);
+    player.rig.tick();
+    let disk = player.disk.0.clone();
+    player.until("the disk is asked", |_| disk.waits_for_an_answer());
+    disk.answer(false);
+    disk.let_go();
+    player.rig.save().unwrap();
+    player.until("Moss knows", |s| !s.recording.copies.is_flushing());
+    let song = edit(&mut player, 10);
+    player.rig.advance(Duration::from_millis(300));
+    // No time passes, so nothing goes out without its word.
+    send_to(&mut player, &mut partner, &song);
+}
+
 /// While the disk writes, the window waits with the next edit. So a slow one gets more rest.
 #[test]
 fn a_slow_disk_is_asked_less_often() {
