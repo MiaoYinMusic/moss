@@ -783,6 +783,53 @@ fn an_equalizer_depends_on_its_side_chain_only_if_a_band_can_move() {
     }
 }
 
+/// The snare steers the bass. The kick is the side chain of an EQ on one of them.
+#[test]
+fn nothing_behind_an_equalizer_depends_on_a_side_chain_that_it_ignores() {
+    let reverb = Device::BuiltIn(BuiltIn {
+        effect: 3,
+        name: "Reverb".into(),
+    });
+    for (on, range) in [(1, 0.), (1, -6.), (2, 0.), (2, -6.)] {
+        let listens = range != 0.;
+        let what = format!("Range {range} on track {on}");
+        let mut e = editor(0);
+        let tracks @ [kick, snare, bass] = [1, 2, 3].map(|file| {
+            let track = e.audio_track();
+            e.add_recording(track, two_bars(file), 0, 0, "").unwrap();
+            track
+        });
+        let eq = e.add_slot(tracks[on], equalizer(), None, None).unwrap();
+        let duck = e.add_slot(bass, plugin("Duck", false), None, None).unwrap();
+        e.turn_knobs(eq, &[(308, Some(range))]).unwrap();
+        e.set_side_chain(&[duck], Some(snare)).unwrap();
+        let found = |e: &Editor| {
+            let p = e.project();
+            let (passage, segment) = (&p.passages(bass)[0], &p.segments(bass)[0]);
+            let recipe = p.print_recipe(passage, segment).unwrap();
+            let holds_on = p.print_end(passage, segment) > passage.end;
+            (p.freeze_key(bass), recipe, holds_on)
+        };
+        let alone = found(&e);
+        e.set_side_chain(&[eq], Some(kick)).unwrap();
+        let steered = found(&e);
+        assert_eq!(steered != alone, listens, "{what}");
+        assert_eq!(
+            e.project().steering(bass).contains(&kick),
+            listens,
+            "{what}"
+        );
+
+        // Another sound, which still holds behind the end of the regions.
+        let reverb = e.add_slot(kick, reverb.clone(), None, None).unwrap();
+        let hold = [(0, 0.), (BAR, 1.)];
+        e.add_points(Automated::Knob(reverb, 20), &hold).unwrap();
+        let after = found(&e);
+        assert_eq!(after != steered, listens, "{what}");
+        assert_eq!(after.2, listens, "{what}");
+    }
+}
+
 #[test]
 fn a_side_chain_that_closes_a_loop_is_refused_and_changes_nothing() {
     let mut s = Chain::new(editor(0));
