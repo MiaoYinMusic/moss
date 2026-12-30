@@ -41,6 +41,20 @@ fn play(stages: Vec<Stage>) -> Vec<PlayNote> {
 }
 
 #[test]
+fn writing_neutral_values_keeps_the_chain_and_changing_a_per_key_pitch_changes_it() {
+    let neutral = [(StepLane::Kind.id(0), step::NOTE), (3003, 80)];
+    let arp = |values: &[_]| chain(vec![stage(Arpeggiator, values)]);
+    assert_eq!(arp(&neutral), arp(&[]));
+
+    let chord = |pitch| [(3010, 1), (chord_start(60), pitch)];
+    let with_chord = |values: &[_]| chain(vec![stage(Chord, values)]);
+    let mut neutral = chord(64).to_vec();
+    neutral.push((4256, 0));
+    assert_eq!(with_chord(&neutral), with_chord(&chord(64)));
+    assert_ne!(with_chord(&chord(64)), with_chord(&chord(67)));
+}
+
+#[test]
 fn pitches_velocity_and_repeats_are_exact() {
     assert_eq!(
         play(vec![stage(Chord, &[])]),

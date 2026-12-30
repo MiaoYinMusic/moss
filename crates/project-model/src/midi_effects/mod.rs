@@ -566,7 +566,7 @@ impl Device {
 #[derive(Clone, Debug, PartialEq)]
 struct Stage {
     effect: MidiEffect,
-    /// What the song says. The player looks here only for the pitches of Chord for each key.
+    /// The pitches of Chord for each key. Everything else is in `values`, `curves` or `pattern`.
     knobs: BTreeMap<u16, f64>,
     /// In the order of [`MidiEffect::knobs`], which only ever gets longer.
     values: Vec<i32>,
@@ -582,7 +582,7 @@ struct Stage {
 impl Stage {
     fn new(
         effect: MidiEffect,
-        knobs: BTreeMap<u16, f64>,
+        mut knobs: BTreeMap<u16, f64>,
         curves: Vec<(usize, Curve)>,
         ordinal: u8,
     ) -> Self {
@@ -590,11 +590,14 @@ impl Stage {
             let v = knobs.get(&p.id).copied().unwrap_or(p.default.into());
             (v.round() as i32).clamp(p.min, p.max)
         };
+        let values = effect.knobs().iter().map(value).collect();
+        let pattern = (effect == MidiEffect::Arpeggiator)
+            .then(|| arpeggiator::Pattern::new(&knobs))
+            .flatten();
+        knobs.retain(|id, _| effect == MidiEffect::Chord && CHORD_KEYS.contains(id));
         Self {
-            values: effect.knobs().iter().map(value).collect(),
-            pattern: (effect == MidiEffect::Arpeggiator)
-                .then(|| arpeggiator::Pattern::new(&knobs))
-                .flatten(),
+            values,
+            pattern,
             effect,
             knobs,
             curves,
