@@ -137,17 +137,22 @@ application             App-wide profile, keyboard, plug-in list, start window, 
 
 ### A window for one of our own devices
 
-Follow the [Reverb example](../../../crates/app/src/effect_panel/family/example.rs).
+Follow the examples: [Reverb](../../../crates/app/src/effect_panel/family/example.rs), [Compressor](../../../crates/app/src/effect_panel/family/example/dynamics.rs) with a side chain and a history, and the narrow [Velocity](../../../crates/app/src/effect_panel/family/example/notes.rs) with keys.
 Give the device one `Family` with its supported sizes in largest-first order for each page.
 Use `EFFECT` or `PLAIN` at 820 × 480, and `NARROW` or `NARROW_PLAIN` at 560 × 480. The plain sizes have two rows.
 Use `LARGE` (900 × 672) and `LOW` (900 × 480) for a stage with a browser on its right.
 Return the title controls with their frames so a press there goes to the control. Use `title_side_chain` for a side chain or `title_level` for a level. The frame adds a divider before Close when there are title controls.
 Use `Layout` to place the controls in `stage` and the knob row and cards in `cards`.
 Leave `Layout::preset_row` for the browser and put stage choices in `stage_end`. Both use the preset width of the layout. Set it with `with_preset_width` when the device needs a different width.
-Use the frame's knobs, fields and `Pull` with the panel's `Parameters`.
+Build the knob row with `knob_row` and the cards from the fields in `parts/look.rs`, all with the panel's `Parameters`. For a grip use `grip_at` with a `Pull`. `names` puts its name and value where there is room.
+`Parameters` has the keys for all of them. Tab goes to the next knob or field, the arrows, Page Up and Page Down turn it, Return does what a click does, ⌥⌫ brings back the usual value, and Space always plays the song. The ring around the control appears only after a key. Use `stop_button` for a button of your own. While Musical Typing is open, Tab is its pedal.
+Say in `notes` why a control has no effect now, and which words stand for its value. `Shown::fitted` is what the place of the device asks of a preset, such as no Dry on a bus that only gets sends.
 In `Alive::pictures`, give each picture a stable position in the list, a frame and the numbers it depends on.
 Put the levels in their own picture so a meter can move without rebuilding the plot.
-The controls show the settings. `Alive::hear` gets the heard values, meters, sound and song position.
+The pictures lie below the controls. For a picture in a card, name the card in `Alive::grounds` and put its controls in an `open_card`.
+The controls show the settings. `Alive::hear` gets the heard values, meters, sound and song position. A ring has a white dot where a curve is heard and not the setting.
+Name the scales of the pictures in `Alive::scales`. They keep still while a hand is on a grip and glide afterwards.
+`History` keeps eight beats of levels and draws only the beat of now again. `parts/reduction.rs` draws what a compressor takes away, `parts/notes.rs` a keyboard and a strip of all keys.
 Use the shared signal colors for bypass.
 For presets, provide a `sketch` that reads plain parameter values with defaults filled in, and choose the browser position in each `Layout`.
 The browser below starts 216 points above the bottom. It leaves the stage above it usable and clips what it covers. On the right it takes the height of the stage.
@@ -156,7 +161,8 @@ The factory category shelves appear when presets use them. Save As… offers cat
 Choosing a preset in the shared browser starts a local trial. Escape and Undo can give it up without a history step. An edit to the sound keeps it first. The arrows beside the name load one preset per step when the browser is closed. Revert needs a changed preset that Moss can read, and Save also requires a preset of your own. The window gives the result of saving to the browser. If saving fails, the browser shows why and keeps the form and its name available for another try.
 Register the device in `Family::of` when its window is ready.
 The hidden example opens with `--mute --show effect-family --capture PATH 0`.
-Use `effect-family-presets` for the browser below the stage and `effect-family-drums` for the browser on the right. Use `effect-family-narrow` for the narrow window.
+Use `effect-family-presets` for the browser below the stage and `effect-family-drums` for the browser on the right. Use `effect-family-narrow` for the narrow window. `effect-family-dynamics` and `effect-family-notes` show the other two examples.
+`effect-family-focus`, `-hand`, `-others`, `-automation`, `-quiet`, `-bus` and `-off` show the Reverb after Tab, with a grip in the hand, with a control in the hand of somebody else, under a curve, without effect, on a bus and bypassed.
 
 ### Selection and linked controls
 

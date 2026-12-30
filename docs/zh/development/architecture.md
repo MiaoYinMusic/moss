@@ -135,17 +135,22 @@ application     整个 app：配置文件夹、键盘、插件列表、启动窗
 
 ### Moss 自带设备的窗口
 
-从[混响示例](../../../crates/app/src/effect_panel/family/example.rs)开始。
+从示例开始：[混响](../../../crates/app/src/effect_panel/family/example.rs)，带侧链和历史图的[压缩器](../../../crates/app/src/effect_panel/family/example/dynamics.rs)，带琴键的窄窗口 [Velocity](../../../crates/app/src/effect_panel/family/example/notes.rs)。
 给设备写一个 `Family`，把各页支持的尺寸从大到小列出来。
 820 × 480 用 `EFFECT` 或 `PLAIN`，560 × 480 用 `NARROW` 或 `NARROW_PLAIN`。带 `PLAIN` 的尺寸有两行。
 主显示区右侧有浏览器时，用 `LARGE`（900 × 672）和 `LOW`（900 × 480）。
 返回标题栏控件及其范围，使按下时由控件接收。侧链用 `title_side_chain`，电平用 `title_level`。有标题栏控件时，窗口框架会在关闭按钮前画一条分隔线。
 用 `Layout` 排好 `stage` 中的主显示区控件，以及 `cards` 中的旋钮行和卡片。
 把 `Layout::preset_row` 留给预置浏览器，主显示区的选项放进 `stage_end`。两处共用布局里的预置行宽度。设备需要不同宽度时，用 `with_preset_width` 设置。
-让框架里的旋钮、字段和 `Pull` 共用面板的 `Parameters`。
+用 `knob_row` 排旋钮行，用 `parts/look.rs` 里的字段填卡片，它们都用面板的 `Parameters`。图上的手柄用 `grip_at` 加 `Pull`。`names` 会把它的名称和数值放在有空位的地方。
+`Parameters` 统一处理按键。Tab 移到下一个旋钮或字段，方向键、Page Up 和 Page Down 调节数值，Return 与点按相同，⌥⌫ 恢复默认值，空格键始终播放歌曲。只有用过键盘后才显示焦点环。自己的按钮用 `stop_button`。音乐键入打开时，Tab 是它的延音键。
+在 `notes` 里写明控件此刻为什么不起作用，以及用什么文字代替数值。`Shown::fitted` 是设备所在位置对预置的要求，例如只接收发送的总线上不需要 Dry。
 在 `Alive::pictures` 中固定每张图在列表中的顺序，给出它的位置和所依赖的数值。
 单独画电平，这样电平变化时可以沿用主图。
-控件显示设定值。`Alive::hear` 收到听到的数值、电平、声音和歌曲位置。
+图画在控件下面。要在卡片里放会动的图，就在 `Alive::grounds` 里列出这张卡片，并把它的控件放进 `open_card`。
+控件显示设定值。`Alive::hear` 收到听到的数值、电平、声音和歌曲位置。自动化曲线使听到的数值与设定不同时，旋钮环上有一个白点。
+在 `Alive::scales` 里给图的刻度命名。手按着手柄时刻度不动，松手后平滑移到新的范围。
+`History` 保存八拍电平，只重画当前这一拍。`parts/reduction.rs` 画出压缩器减去的部分，`parts/notes.rs` 提供小键盘和包含所有琴键的长条。
 使用共用的信号颜色处理旁通。
 为预置列表提供小图 `sketch`，它读取已补齐默认值的参数。为每个 `Layout` 选定浏览器的位置。
 下方的浏览器从离窗口底边 216 点处开始。上方的主显示区仍可操作，遮住的部分会被裁去。右侧的浏览器与主显示区等高。
@@ -154,7 +159,8 @@ application     整个 app：配置文件夹、键盘、插件列表、启动窗
 在共用的浏览器里选中预置后，先在本机试用。按 Esc 或执行撤销可结束试用，历史里不会新增一步。编辑声音会先保留试用中的预置。浏览器关闭时，名称旁的箭头每按一次就载入一个预置。“复原”需要一个可读取且已改动的预置，“保存”还要求它是自己的预置。窗口把保存结果交给浏览器。保存失败时，浏览器会说明原因，保留表单和已输入的名称，方便重试。
 窗口做好后，在 `Family::of` 注册设备。
 用 `--mute --show effect-family --capture PATH 0` 可以截取隐藏的示例窗口。
-用 `effect-family-presets` 查看主显示区下方的浏览器，用 `effect-family-drums` 查看右侧的浏览器。用 `effect-family-narrow` 查看窄窗口。
+用 `effect-family-presets` 查看主显示区下方的浏览器，用 `effect-family-drums` 查看右侧的浏览器。用 `effect-family-narrow` 查看窄窗口。`effect-family-dynamics` 和 `effect-family-notes` 是另外两个示例。
+`effect-family-focus`、`-hand`、`-others`、`-automation`、`-quiet`、`-bus` 和 `-off` 显示混响的各种状态：按过 Tab、手里拿着手柄、别人正在调节、跟随曲线、不起作用、在总线上、已旁通。
 
 ### 选择与联动
 
