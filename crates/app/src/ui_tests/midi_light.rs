@@ -3,6 +3,7 @@
 use moss_midi_input::Message;
 
 use super::*;
+use crate::widgets::theme;
 
 const NOTE: Message = Message::NoteOn {
     key: 60,
@@ -42,6 +43,20 @@ impl Rig<'_> {
         (dot["description"].as_str().map(str::to_owned), frame)
     }
 
+    /// Whether the dot is painted in the color of what is on.
+    fn midi_dot_is_green(&mut self) -> bool {
+        let button = self.cx.debug_bounds(Popup::Display.id()).unwrap();
+        self.cx.update(|window, _| {
+            let quads = window.painted_quads();
+            let mut dot = quads.iter().filter(|quad| {
+                let bounds = quad.bounds.map(|v| px(v.0 / window.scale_factor()));
+                bounds.size == size(px(5.0), px(5.0)) && button.contains(&bounds.center())
+            });
+            let color = dot.next().expect("a dot").background.as_solid();
+            color == Some(theme::accent())
+        })
+    }
+
     /// Whether the button of the display says this to somebody who rests on it.
     fn display_says(&mut self, tip: &'static str) -> bool {
         let button = self.center(Popup::Display.id());
@@ -77,6 +92,7 @@ fn midi_lights_the_display_for_a_moment(cx: &mut TestAppContext) {
     let before = places(&mut r);
     let (state, frame) = r.midi_light();
     assert_eq!(state.as_deref(), Some("None"));
+    assert!(!r.midi_dot_is_green());
     r.pass(200);
     assert_eq!(r.midi_light(), (Some("None".into()), frame));
 
@@ -85,11 +101,13 @@ fn midi_lights_the_display_for_a_moment(cx: &mut TestAppContext) {
         send(&r.parts, message);
         r.pass(20);
         assert_eq!(r.midi_light(), (Some("Receiving".into()), frame + 1));
+        assert!(r.midi_dot_is_green());
         assert_eq!(places(&mut r), before);
         r.pass(100);
         assert_eq!(r.midi_light(), (Some("Receiving".into()), frame + 1));
         r.pass(1000);
         assert_eq!(r.midi_light(), (Some("None".into()), frame + 2));
+        assert!(!r.midi_dot_is_green());
     }
 
     // Musical Typing needs no cable.
