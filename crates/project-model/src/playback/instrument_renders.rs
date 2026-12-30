@@ -208,8 +208,9 @@ impl Project {
                 }
                 // Nothing is held at the end, so whatever goes up behind it is up already.
                 kind if kind.is_held() => c.tick > end && c.tick < to && c.amount != 0.0,
-                // Each of these is one more step up or down, whatever its amount.
-                ControlKind::Controller(96 | 97) => c.tick < to,
+                // The same amount again does something here: a value for the parameter that was
+                // chosen before it, one more step up or down, or a reset.
+                ControlKind::Controller(6 | 38 | 96..=101 | 120..) => c.tick < to,
                 // Many keyboards send the same amount again and again. What an instrument does
                 // before the first one is not known.
                 kind => c.tick < to && before(i, kind).is_none_or(|b| b.amount != c.amount),

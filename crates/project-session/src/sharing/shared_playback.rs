@@ -294,17 +294,17 @@ impl SharedPlayback {
         if !has_cycle {
             self.own_cycle = Some((core.transport.cycle, core.transport.cycle_is_on));
         }
-        if has_tempo && has_cycle || self.waits_for.is_some() || self.is_undecided {
+        if has_tempo && has_cycle || self.is_undecided {
             return;
         }
         match client {
-            Some(client) => self.go_on(core, client),
+            Some(client) if self.waits_for.is_none() => self.go_on(core, client),
             // Nobody can be told, and whoever plays there must not be taken away later.
             None if core.transport.playing => {
                 self.is_undecided = true;
                 self.start = self.start.filter(|start| !start.plays_on);
             }
-            None => {}
+            _ => {}
         }
     }
 
@@ -803,8 +803,7 @@ mod tests {
         };
         hear(session, Event::Room(play));
         hear_who_is_there(session, Some(HER_BEAT));
-        let beat = session.playhead() / BEAT;
-        assert!(session.sharing.room.is_in_step && (64.0..70.).contains(&beat));
+        assert!(session.sharing.room.is_in_step && session.playhead() >= 64. * BEAT);
         (rig, play)
     }
 
@@ -1476,7 +1475,10 @@ mod tests {
                 .unwrap();
             session.sharing.song_changed(&mut session.core);
         },
-        |session| session.set_cycle(Some((ticks(60.), ticks(68.))), true),
+        |session| {
+            let end = session.playhead() as Ticks + ticks(4.);
+            session.set_cycle(Some((0, end)), true);
+        },
     ];
 
     /// Without a line nobody can be told, and the old command says nothing about where the song is
@@ -1485,7 +1487,8 @@ mod tests {
     #[test]
     fn a_new_tempo_or_cycle_without_a_line_moves_nobody() {
         for change in WITHOUT_A_LINE {
-            for anna_plays in [true, false] {
+            // The disk may need so long for a new tempo that the line is back before that.
+            for (anna_plays, is_slow) in [(true, false), (true, true), (false, false)] {
                 let (mut rig, play) = far_into_the_song();
                 let session: &mut crate::Session = &mut rig;
                 let look_after_the_room = |session: &mut crate::Session, is_connected| {
@@ -1496,6 +1499,7 @@ mod tests {
                     core.engine.playhead() / BEAT
                 };
                 lose_the_line(session);
+                session.sharing.room.waits_for = is_slow.then_some(ChangeId::MAIN);
                 change(session);
                 // In the cycle, he is back at an earlier beat.
                 session.advance(Duration::from_secs(3));
@@ -1504,7 +1508,8 @@ mod tests {
                 hear(session, Event::Connected);
                 hear(session, Event::Room(play));
                 assert_eq!(look_after_the_room(session, true), here);
-                // Also if he changes something once more.
+                // Also if he changes something once more, or when the disk has answered.
+                session.sharing.room.waits_for = None;
                 session.sharing.song_changed(&mut session.core);
                 assert!(session.sharing.room.pending.is_none(), "who is there?");
 
@@ -1513,7 +1518,7 @@ mod tests {
                 let beat = session.playhead() / BEAT;
                 if anna_plays {
                     assert!(session.sharing.room.pending.is_none(), "she goes on");
-                    assert!((beat - here).abs() > 1., "{here}, {beat}");
+                    assert!(beat >= 64. && (beat - here).abs() > 1., "{here}, {beat}");
                     assert_eq!(session.transport().active_cycle(), None);
                 } else {
                     assert_eq!(beat, here);

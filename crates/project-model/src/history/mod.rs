@@ -1981,6 +1981,9 @@ impl Editor {
         // To redo a join gives back what it had copied then. What has come since is not in it,
         // even if it is older.
         let has_come = |origin| self.has_come_since(origin, id, by, redo);
+        // To undo Go Back takes away all that it had brought back.
+        let step = self.history.step(id);
+        let went_back = step.is_some_and(|it| matches!(it.change.kind, ChangeKind::GoBack(_)));
         let is_music = matches!(
             self.birth(object),
             Some(Birth::Clip | Birth::Note { .. } | Birth::Control { .. })
@@ -1988,8 +1991,8 @@ impl Editor {
         let record = self.document.record(object);
         let mut entries = record.into_iter().flat_map(Record::entries);
         entries.try_for_each(|(field, entry)| {
-            let is_later =
-                self.later_work(entry.origin, id, by) || is_music && has_come(entry.origin);
+            let is_later = self.later_work(entry.origin, id, by)
+                || (is_music || went_back) && has_come(entry.origin);
             match is_later {
                 true => Err(self.changed_since(object, field, entry)),
                 false => Ok(()),
