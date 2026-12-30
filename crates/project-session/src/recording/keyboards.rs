@@ -206,7 +206,8 @@ impl Keyboards {
     }
 
     /// How many messages have come from the inputs that are used, since Moss started. No clock
-    /// and no active sensing, which many keyboards send all the time.
+    /// and no active sensing, which many keyboards send all the time. If an input goes away while
+    /// a key or a pedal is down, its release counts too.
     pub fn messages(&self) -> u64 {
         self.router.messages.load(Relaxed)
     }
