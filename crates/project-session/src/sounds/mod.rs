@@ -388,11 +388,6 @@ impl Sounds {
             None => format!(
                 "“{name}” is not heard here. Its sound comes from {who}, who is not connected."
             ),
-            // Whoever sees only Main cannot find another one.
-            Some(_) if core.only_main => format!(
-                "“{name}” is not heard here. Its sound comes from {who}, who is working on \
-                 something else now."
-            ),
             Some((ChangeId::MAIN, _)) => format!(
                 "“{name}” is not heard here. Its sound comes from {who}, who is in Main now."
             ),
@@ -583,6 +578,7 @@ impl Sounds {
     /// the former song has left a controller somewhere of which this one does not know.
     pub fn song_changed(&mut self, core: &mut Core, moved: &BTreeSet<SlotId>) {
         self.renders = Renders::default();
+        self.was_refused = false;
         self.frozen.open(core);
         self.slots.set_frozen(self.frozen.without_plugins());
         self.slots.unset_at_open = unset_slots(core.editor.project());

@@ -149,7 +149,7 @@ The page must show `{"moss":1}`.
 
 If this copy of Moss hosts the project locally, choose a server, click **Share Through Server…**, then click **Share Through Server** to confirm. Moss moves the project to the server and creates a new invitation.
 
-If you do this right after opening the project, or again right after a move that failed, Moss waits up to 6 seconds so that the others can connect again and send what they did meanwhile. If someone who is connected and recording still has to take back an edit that does not fit together with someone else’s, Moss waits up to 10 seconds. If they are still recording then, the project stays on this Mac. Try again when they stop. Anything that has not arrived when the project moves, such as an unfinished recording, stays only in that person’s copy.
+If you do this right after opening the project, or again right after a move that failed, Moss waits up to 6 seconds so that the others can connect again and send what they did meanwhile. If someone who is connected has made an edit that does not fit together with someone else’s, their Moss first has to take it back or make it again. That can take until they stop recording, and Moss waits up to 10 seconds for it. If they are still recording then, the project stays on this Mac. Try again when they stop. Anything that has not arrived when the project moves, such as an unfinished recording, stays only in that person’s copy.
 
 ## Invite others
 

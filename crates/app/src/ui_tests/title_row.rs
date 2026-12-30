@@ -1,12 +1,14 @@
 //! The row at the top of the window: the name of the song, and the alternatives as tabs.
 
 use moss_media_files::{Format, write_wav};
-use moss_project_model::ChangeId;
+use moss_project_model::{Alternative, ChangeId};
+use moss_project_session::Offer;
 
 use super::*;
 use crate::commands::{EditAlternatives, NewAlternative};
-use crate::project_window::alternative_card::REST;
+use crate::project_window::alternative_card::{REST, date};
 use crate::project_window::layout::{MENUS_HEIGHT, TITLE_ROW_HEIGHT};
+use crate::project_window::people_panel::{PeopleData, PersonData, Place};
 
 impl Rig<'_> {
     /// A place in the row where nothing is.
@@ -331,6 +333,186 @@ fn whoever_records_sees_and_hears_that_no_tab_can_be_opened(cx: &mut TestAppCont
     assert_eq!((r.told(), r.open_name()), (None, "Main".into()));
 }
 
+// ---- Go There, in the People panel --------------------------------------------
+
+/// What the panel says of the others, and whether there is a way to them.
+fn places(r: &mut Rig) -> Vec<(Option<String>, bool)> {
+    let people = r.shell(|shell| shell.people_panel.clone());
+    let people = r.cx.read(|cx| people.read(cx).data().people.clone());
+    let others = people
+        .into_iter()
+        .enumerate()
+        .filter(|(_, person)| !person.you);
+    let words = |person: PersonData| person.place.map(|place| place.words());
+    let others: Vec<_> = others.map(|(row, person)| (row, words(person))).collect();
+    let is_shown = |(row, words)| (words, r.is_shown(["go-there-0", "go-there-1"][row]));
+    others.into_iter().map(is_shown).collect()
+}
+
+/// Anna is in “Slow”, and it has arrived in the window of Ben, who looks at People.
+fn with_anna_in_slow(cx: &mut TestAppContext) -> (support::Rig, Rig<'_>) {
+    let (mut anna, mut r) = together::with_anna(cx);
+    r.click_and_draw("side-people");
+    let slow = anna.new_alternative("Slow").unwrap();
+    anna.open_alternative(ChangeId::MAIN).unwrap();
+    // Nobody has a place, as before there were alternatives, because everybody is in Main.
+    together::until(&mut anna, &mut r, "the second tab", |_, r| {
+        r.frames();
+        r.tabs() == [0, 1] && places(r) == [(None, false)]
+    });
+    anna.open_alternative(slow).unwrap();
+    let place = Some("In “Slow”".into());
+    together::until(&mut anna, &mut r, "her place", |_, r| {
+        r.frames();
+        places(r) == [(place.clone(), true)]
+    });
+    (anna, r)
+}
+
+#[gpui::test]
+fn go_there_opens_what_the_tab_opens(cx: &mut TestAppContext) {
+    let (mut anna, mut r) = with_anna_in_slow(cx);
+    let button = r.cx.debug_bounds("go-there-1").unwrap();
+    r.click_widget("go-there-1");
+    // The tab is open at once, and the song comes after it.
+    assert!(r.has_arrow(1));
+    assert_eq!(r.open_name(), "Main");
+    r.frames();
+    r.tick();
+    r.frames();
+    assert_eq!((r.told(), r.open_name()), (None, "Slow".into()));
+    assert!(r.has_arrow(1));
+    assert_eq!(places(&mut r), [(Some("In “Slow”".into()), false)]);
+
+    // She goes back to Main, and he can follow her there as well.
+    anna.open_alternative(ChangeId::MAIN).unwrap();
+    together::until(&mut anna, &mut r, "Anna is in Main", |_, r| {
+        r.frames();
+        places(r) == [(Some("In Main".into()), true)]
+    });
+    assert_eq!(r.cx.debug_bounds("go-there-1").unwrap(), button);
+    r.click_and_draw("go-there-1");
+    r.tick();
+    r.frames();
+    assert_eq!(r.open_name(), "Main");
+    assert_eq!(places(&mut r), [(None, false)]);
+}
+
+#[gpui::test]
+fn whoever_records_sees_and_hears_why_there_is_no_way_to_others(cx: &mut TestAppContext) {
+    let (_anna, mut r) = with_anna_in_slow(cx);
+    let is_stuck = |r: &mut Rig| {
+        r.frames();
+        let people = r.shell(|shell| shell.people_panel.clone());
+        r.cx.read(|cx| people.read(cx).data().is_stuck)
+    };
+    assert!(!is_stuck(&mut r));
+    (r.document).update(r.cx, |w, _| w.session_mut().use_offline_input(1));
+    r.press("r", false);
+    r.tick();
+    assert!(is_stuck(&mut r) && r.transport().recording);
+    r.click_and_draw("go-there-1");
+    assert!(r.told().unwrap().starts_with("Stop recording first"));
+    assert_eq!(r.open_name(), "Main");
+    r.press("cmd-.", false);
+    r.tick();
+    assert!(!is_stuck(&mut r));
+}
+
+/// It is on its way, or deleted, or too new. A long name leaves room for the button.
+#[gpui::test]
+fn a_button_is_only_where_somebody_can_go_and_always_inside(cx: &mut TestAppContext) {
+    let (mut anna, mut r) = with_anna_in_slow(cx);
+    let button = r.cx.debug_bounds("go-there-1").unwrap();
+    let people = r.shell(|shell| shell.people_panel.clone());
+    let right = r.cx.debug_bounds("title-row").unwrap().right();
+    assert!(button.right() <= right - px(12.) && button.left() >= right - px(280. - 12.));
+    let slow = r.alternatives()[1].clone();
+    let long = Alternative {
+        name: "Ä very long name ".repeat(7),
+        ..slow.clone()
+    };
+    let gone = Alternative {
+        is_gone: true,
+        ..slow.clone()
+    };
+    let newer = Alternative {
+        needs_update: true,
+        ..slow
+    };
+    for (place, is_shown) in [
+        (Place::There(long), true),
+        (Place::OnlyMain { is_here: false }, true),
+        (Place::OnlyMain { is_here: true }, false),
+        (Place::Arriving, false),
+        (Place::There(gone), false),
+        (Place::There(newer), false),
+    ] {
+        people.update(r.cx, |panel, cx| {
+            let mut data = PeopleData {
+                people: panel.data().people.clone(),
+                ..Default::default()
+            };
+            data.people[1].name = "Anna with a Very Long Name for This Row".into();
+            data.people[1].place = Some(place.clone());
+            panel.set_data(data, cx);
+        });
+        r.frames();
+        let shown = r.cx.debug_bounds("go-there-1");
+        assert_eq!(shown.is_some(), is_shown, "{place:?}");
+        if let Some(shown) = shown {
+            assert_eq!((shown.right(), shown.size), (button.right(), button.size));
+        }
+    }
+    anna.tick();
+}
+
+/// He can restore it from the line at the top, and later from the list of all of them, also
+/// after he has gone to Main.
+#[gpui::test]
+fn a_notice_restores_the_alternative_that_somebody_else_deleted(cx: &mut TestAppContext) {
+    let (mut anna, mut r) = with_anna_in_slow(cx);
+    let slow = r.alternatives()[1].id;
+    r.click_and_draw("go-there-1");
+    r.tick();
+    r.frames();
+    anna.open_alternative(ChangeId::MAIN).unwrap();
+    let deleted = |r: &mut Rig, anna: &mut support::Rig| {
+        anna.delete_alternative(slow).unwrap();
+        together::until(anna, r, "it is deleted", |_, r| r.alternatives()[1].is_gone);
+    };
+    deleted(&mut r, &mut anna);
+    let text = "Anna deleted “Slow”. You are still in it and can keep working.";
+    let banner = |r: &Rig| {
+        let banner = |w: &Workspace| w.notices.banner().map(|notice| notice.text.to_string());
+        r.document.read_with(r.cx, |w, _| banner(w))
+    };
+    assert_eq!(banner(&r).as_deref(), Some(text));
+    r.click_and_draw("restore-alternative");
+    assert_eq!((banner(&r), r.open_name()), (None, "Slow".into()));
+    together::until(&mut anna, &mut r, "she has it again", |anna, _| {
+        !anna.alternatives()[1].is_gone
+    });
+
+    std::thread::sleep(Duration::from_millis(2));
+    deleted(&mut r, &mut anna);
+    r.open_alternative(ChangeId::MAIN);
+    let offers = |r: &Rig| -> Vec<bool> {
+        let offers = |w: &Workspace| {
+            let all = w.notices.newest_first();
+            let offers = all.filter_map(|notice| notice.offer.as_ref());
+            offers.map(|offer| w.is_open(offer)).collect()
+        };
+        r.document.read_with(r.cx, |w, _| offers(w))
+    };
+    assert_eq!(offers(&r), [true]);
+    (r.document).update(r.cx, |w, cx| w.accept(&Offer::RestoreAlternative(slow), cx));
+    assert!(!r.alternatives()[1].is_gone);
+    assert_eq!(offers(&r), [false], "there is nothing left to do");
+}
+
+// ---- what is in the way -------------------------------------------------------
+
 /// It would go on with the range of the song that was left.
 #[gpui::test]
 fn no_tab_opens_behind_a_dialog_that_was_faster(cx: &mut TestAppContext) {
@@ -487,6 +669,31 @@ fn a_name_is_typed_in_its_tab_until_return_or_escape(cx: &mut TestAppContext) {
     assert_eq!(r.open_name(), "Main");
     assert!(!r.is_shown("alternative-tab-name"));
     assert_eq!(r.shown_names(), ["Main", "Slow", "Shorter"]);
+}
+
+#[gpui::test]
+fn leaving_an_untouched_tab_name_keeps_the_name_somebody_else_gave_it(cx: &mut TestAppContext) {
+    let mut r = alternatives::song(&["Slow"], cx);
+    r.cx.update(|window, _| window.activate_window());
+    let slow = r.alternatives()[1].id;
+    let mut ben = r.join_ben();
+    for (enter, name) in [(true, "Slower"), (false, "Slowest")] {
+        r.right_click_tab(1);
+        r.click_and_draw("Rename");
+        assert!(r.is_shown("alternative-tab-name"));
+        ben.rename_alternative(slow, name).unwrap();
+        r.follow_ben(&mut ben, "the new name is there", |anna, _| {
+            anna.alternatives()[1].name == name
+        });
+        assert!(r.is_shown("alternative-tab-name"));
+        if enter {
+            r.type_keys("enter");
+        } else {
+            r.click_and_draw(TABS[0]);
+        }
+        assert!(!r.is_shown("alternative-tab-name"));
+        assert_eq!(r.shown_names(), ["Main", name]);
+    }
 }
 
 #[gpui::test]
@@ -760,6 +967,33 @@ fn the_card_comes_when_the_pointer_rests_and_goes_when_it_leaves(cx: &mut TestAp
     assert!(r.rests_at(tab.center(), REST));
     r.leaves_the_window();
     assert!(!r.lets_pass(REST));
+}
+
+#[gpui::test]
+fn the_card_shows_the_time_of_a_newer_picture(cx: &mut TestAppContext) {
+    let mut r = alternatives::song(&["Slow"], cx);
+    let slow = r.alternatives()[1].id;
+    let tab = r.tab(1).center();
+    let last = |r: &Rig| {
+        r.document
+            .read_with(r.cx, |w, _| w.session().editor().last_change(slow))
+    };
+    let before = date(last(&r));
+    assert!(r.rests_at(tab, REST));
+    assert!(r.is_shown(format!("alternative-card-date-{before}").leak()));
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| {
+            e.set_clock_correction(120_000);
+            e.add_track(TrackKind::Audio, "Bass", None)
+        })
+        .unwrap();
+    });
+    let after = date(last(&r));
+    assert_ne!(before, after);
+    r.tick();
+    r.frames();
+    assert_eq!(r.known(slow).unwrap().picture.tracks, 2);
+    assert!(r.is_shown(format!("alternative-card-date-{after}").leak()));
 }
 
 #[gpui::test]

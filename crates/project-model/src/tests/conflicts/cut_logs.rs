@@ -483,6 +483,26 @@ fn an_edit_and_its_note_are_both_there_or_neither() {
     }
 }
 
+/// A copy of a closed alternative has no folder. It collects what it would have written there, and
+/// the open song writes that down.
+#[test]
+fn a_copy_collects_the_note_with_the_edit() {
+    for is_in_main in [true, false] {
+        let folders = ["anna", "ben"].map(|who| Scratch::new(&format!("collected-note-{who}")));
+        let (mut band, _, keys) = before_a_take_lands(&folders, is_in_main);
+        let read = || read_log(&log_of(&folders[0])).unwrap().records;
+        let count = read().len();
+        let anna = &mut band.editors[0];
+        anna.records = Some(Vec::new());
+        land(anna, keys).unwrap();
+        let mut written = read().split_off(count);
+        // Whoever writes them down adds whose session it is.
+        written.retain(|it| !matches!(it, Logged::Here(_)));
+        assert!(matches!(written[..], [Logged::Change(_), Logged::Told(..)]));
+        assert_eq!(anna.records.take().unwrap(), written);
+    }
+}
+
 /// Then the log and the others have nothing of it, and the next try writes both.
 #[test]
 fn a_refused_note_refuses_the_edit() {

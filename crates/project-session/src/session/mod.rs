@@ -2,7 +2,7 @@
 
 pub(crate) mod alternatives;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -66,8 +66,8 @@ pub struct Session {
     agent_seen: Option<u64>,
     /// What agents have not been told yet. See [`Session::take_crossings`].
     crossings: Vec<EditConflict>,
-    /// How many alternatives there were to go to when sharing changed last.
-    shown_alternatives: usize,
+    /// What the window has shown already.
+    told_crossings: HashSet<(Vec<ChangeId>, ChangeId, Outcome)>,
     groups_active: bool,
     /// Their edges cannot be saved. Do not try again in every tick.
     loops_failed: bool,
@@ -178,41 +178,11 @@ impl Session {
     /// Takes back what does not fit together with what others did at the same time. Tells
     /// the person in the window, and keeps it for the agent that has done it.
     fn settle_crossings(&mut self) {
-        // Nothing that is recorded over may move, and the recording itself is compared with
-        // what has come meanwhile. And not in the middle of a gesture, but the editor sees
-        // to that.
-        if self.core.transport.recording || self.recording.is_finishing() {
+        if self.is_in_a_recording() {
             return;
         }
         match self.core.editor.settle_crossings() {
-            Ok(crossings) => {
-                // An agent can have made hundreds of steps without a connection.
-                let mut of_agents = BTreeMap::<String, usize>::new();
-                for crossing in crossings {
-                    let Some(agent) = &crossing.author.agent else {
-                        self.core.notice(crossing.text);
-                        continue;
-                    };
-                    // That notes have other ids is of no interest to a person.
-                    if crossing.outcome != Outcome::MadeAgain {
-                        let count = of_agents.entry(agent.name.clone()).or_default();
-                        *count += 1;
-                        if *count <= SHOWN_CROSSINGS {
-                            let (agent, why) = (&agent.name, &crossing.text);
-                            self.core.notice(format!("For {agent}: {why}"));
-                        }
-                    }
-                    self.crossings.push(crossing);
-                }
-                for (name, count) in of_agents {
-                    if count > SHOWN_CROSSINGS {
-                        self.core.notice(format!(
-                            "For {name}: This has happened to {count} of its edits in all. \
-                             {name} gets the whole list when it goes on."
-                        ));
-                    }
-                }
-            }
+            Ok(crossings) => self.tell(None, crossings),
             // The song shows it already. What their authors should know comes in the next tick.
             Err(EditError::Disk(error)) => self.core.notice(format!(
                 "Somebody else has edited the song at the same moment as you. Moss has put both \
@@ -223,6 +193,95 @@ impl Session {
                 "Somebody else has edited the song at the same moment as you, and Moss could \
                  not put both together: {error}. Check that the music is where it belongs."
             )),
+        }
+    }
+
+    /// The same in the alternatives that are closed here, some time after it has come. A thread
+    /// does the work.
+    fn settle_elsewhere(&mut self) {
+        let is_recording = self.is_in_a_recording();
+        let told = (self.sharing).settle_elsewhere(&mut self.core, is_recording);
+        match told {
+            Some((id, Ok(crossings))) => self.tell(Some(id), crossings),
+            Some((id, Err(why))) => {
+                let why = why.trim_end_matches('.');
+                self.core.notice(self.in_place(
+                    Some(id),
+                    format!(
+                        "Moss could not put together what several people have edited there: {why}. \
+                         It tries that again by itself."
+                    ),
+                ));
+            }
+            None => {}
+        }
+    }
+
+    /// What the window says about an alternative, or about the open one.
+    fn in_place(&self, closed: Option<ChangeId>, why: String) -> String {
+        match closed {
+            None => why,
+            Some(ChangeId::MAIN) => format!("In Main: {why}"),
+            Some(id) => {
+                let alternative = self.core.alternative_name(id);
+                format!("In the alternative “{alternative}”: {why}")
+            }
+        }
+    }
+
+    /// Nothing that is recorded over may move, and the recording itself is compared with what has
+    /// come meanwhile. Nothing is settled in the middle of a gesture either, but the editor sees to
+    /// that.
+    fn is_in_a_recording(&self) -> bool {
+        self.core.transport.recording || self.recording.is_finishing()
+    }
+
+    /// What has become of edits of this person and their agents, in the open alternative or in a
+    /// closed one.
+    fn tell(&mut self, closed: Option<ChangeId>, crossings: Vec<EditConflict>) {
+        // An agent can have made hundreds of steps without a connection.
+        let mut of_agents = BTreeMap::<String, usize>::new();
+        for crossing in crossings {
+            // If it was in the song before that was split, another alternative has the same. There,
+            // names can be others, but not the edits.
+            let key = (crossing.changes.clone(), crossing.theirs, crossing.outcome);
+            let is_new = self.told_crossings.insert(key);
+            let why = self.in_place(closed, crossing.text.clone());
+            let Some(agent) = &crossing.author.agent else {
+                if is_new {
+                    self.core.notice(why);
+                }
+                continue;
+            };
+            // That notes have other ids is of no interest to a person.
+            if is_new && crossing.outcome != Outcome::MadeAgain {
+                let count = of_agents.entry(agent.name.clone()).or_default();
+                *count += 1;
+                if *count <= SHOWN_CROSSINGS {
+                    let agent = &agent.name;
+                    self.core.notice(format!("For {agent}: {why}"));
+                }
+            }
+            // It works in the open one, and its numbers mean nothing in another.
+            if closed.is_none() {
+                self.crossings.push(crossing);
+            }
+        }
+        for (name, count) in of_agents {
+            if count <= SHOWN_CROSSINGS {
+                continue;
+            }
+            self.core.notice(match closed {
+                None => format!(
+                    "For {name}: This has happened to {count} of its edits in all. {name} gets \
+                     the whole list when it goes on."
+                ),
+                Some(_) => {
+                    let why = format!("This has happened to {count} of its edits in all.");
+                    let why = self.in_place(closed, why);
+                    format!("For {name}: {why}")
+                }
+            });
         }
     }
 
@@ -272,11 +331,6 @@ impl Session {
         editor.set_knob_end(crate::effects::knob_end);
         // Before the first edit. All later ones are dated after it.
         crate::sharing::recall_clock(&mut editor, &setup.profile);
-        // Before anything goes on, such as an import or an interrupted recording. In another one,
-        // nobody would see it, and a shared song could not connect.
-        if setup.only_main {
-            editor.open_alternative(ChangeId::MAIN)?;
-        }
         // The folder remembers its person. The name and the colour may be new.
         let me = setup.profile.me().clone();
         if editor.me() == me.id && editor.project().person(me.id) != Some(&me) {
@@ -318,7 +372,8 @@ impl Session {
                 plugins: setup.plugins,
                 keyboards: setup.keyboards,
                 preferences: setup.preferences,
-                only_main: setup.only_main,
+                #[cfg(test)]
+                is_older: false,
                 note_rides: Default::default(),
                 thawing: Default::default(),
                 transport: Transport::default(),
@@ -349,7 +404,7 @@ impl Session {
             last_agent_task: 0,
             agent_seen: None,
             crossings: Vec::new(),
-            shown_alternatives: 0,
+            told_crossings: HashSet::new(),
             groups_active: true,
             loops_failed: false,
             stack_view: StackView::default(),
@@ -361,7 +416,6 @@ impl Session {
         session.recording.open(&mut session.core);
         session.sounds.open(&mut session.core);
         session.sharing.open(&mut session.core);
-        session.shown_alternatives = session.alternatives().len();
         Ok(session)
     }
 
@@ -496,6 +550,15 @@ impl Session {
             check_media_tree(&folder.files())?;
         }
         self.stop_file();
+        // The others get it with the original. In the copy, everything counts as done.
+        self.settle_crossings();
+        let mut not_settled = Vec::new();
+        for (id, told) in self.sharing.settle_all_elsewhere(&mut self.core) {
+            match told {
+                Ok(crossings) => self.tell(Some(id), crossings),
+                Err(why) => not_settled.push((id, why)),
+            }
+        }
         // This song stays behind, and nobody asks the disk for it any more.
         self.finish_copies();
         // If this fails, a take that the disk has refused must still wait here.
@@ -503,6 +566,17 @@ impl Session {
         let before = self.core.place().map(Path::to_owned);
         self.core.editor.save_as(path)?;
         self.sharing.send_last(&mut self.core, rest);
+        for (id, why) in not_settled {
+            let why = why.trim_end_matches('.');
+            self.core.notice(self.in_place(
+                Some(id),
+                format!(
+                    "Moss could not put together what several people have edited there: {why}. In \
+                     the copy, nobody does that any more. Check in the copy that the music is \
+                     where it belongs."
+                ),
+            ));
+        }
         let store = open_store(&self.core.editor, None)?;
         if let Some(from) = before
             && let Err(error) = freeze::copy_all(&from, path, &self.core.editor)
@@ -1747,6 +1821,7 @@ impl Session {
         self.recording.hear(core);
         self.sharing.receive(core);
         self.settle_crossings();
+        self.settle_elsewhere();
         self.sharing.look_at_take_backs(&mut self.core);
         if self.core.transport.playing && self.core.is_heard_alone() {
             // The room plays. Its first automation must not land where one listened alone.
@@ -1837,12 +1912,6 @@ impl Session {
         changed.files.extend(news.files);
         changed.files.extend(arrived);
         add(&mut changed.project, &dirty);
-        if changed.sharing {
-            // It can hide those of others, or show them again.
-            let count = self.alternatives().len();
-            changed.project.other |= count != self.shown_alternatives;
-            self.shown_alternatives = count;
-        }
         changed
     }
 

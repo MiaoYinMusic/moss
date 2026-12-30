@@ -1,7 +1,7 @@
 //! Presence and transfers. Everyone who follows listens to the same room.
 
 use gpui::{Context, Div, ElementId, EventEmitter, Hsla, Window, div, prelude::*, px};
-use moss_project_model::PersonId;
+use moss_project_model::{Alternative, ChangeId, PersonId};
 use moss_project_session::MOST_VOLUME_DB;
 use std::collections::BTreeSet;
 
@@ -18,6 +18,8 @@ pub struct PersonData {
     pub name: String,
     pub colour: Hsla,
     pub you: bool,
+    /// None while everybody is in Main.
+    pub place: Option<Place>,
     pub status: String,
     pub online: bool,
     /// Has chosen Together.
@@ -26,6 +28,19 @@ pub struct PersonData {
     pub has_to_take_back: bool,
     /// None is not in the call.
     pub voice: Option<VoiceData>,
+}
+
+/// Where somebody is, as seen from the alternative that is open here.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Place {
+    Here(Alternative),
+    There(Alternative),
+    /// It can arrive here a moment after its people.
+    Arriving,
+    /// Their Moss knows no other one.
+    OnlyMain {
+        is_here: bool,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -67,14 +82,21 @@ pub struct PeopleData {
     pub connection: String,
     /// None while there can be no call.
     pub call: Option<CallData>,
+    /// Nobody can leave this alternative now. A click on Go There says why.
+    pub is_stuck: bool,
     pub transfers: Vec<Transfer>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PeopleEvent {
+    /// As a click on the tab of that alternative does.
+    GoThere(ChangeId),
     SetTogether(bool),
     HearCall(bool),
-    SetVolume { person: [u8; 16], db: f32 },
+    SetVolume {
+        person: [u8; 16],
+        db: f32,
+    },
 }
 
 #[derive(Default)]
@@ -103,6 +125,42 @@ impl PeoplePanel {
 
     pub fn data(&self) -> &PeopleData {
         &self.data
+    }
+}
+
+impl Place {
+    pub fn is_here(&self) -> bool {
+        matches!(self, Self::Here(_) | Self::OnlyMain { is_here: true })
+    }
+
+    /// Where Go There goes.
+    pub fn way(&self) -> Option<ChangeId> {
+        match self {
+            Self::There(it) => (!it.is_gone && !it.needs_update).then_some(it.id),
+            Self::OnlyMain { is_here } => (!is_here).then_some(ChangeId::MAIN),
+            Self::Here(_) | Self::Arriving => None,
+        }
+    }
+
+    pub fn words(&self) -> String {
+        match self {
+            Self::Here(it) | Self::There(it) if it.id == ChangeId::MAIN => t!("In Main").into(),
+            Self::Here(it) | Self::There(it) => t!("In “{alternative}”", alternative = it.name),
+            Self::Arriving => t!("In an alternative that is still arriving").into(),
+            Self::OnlyMain { .. } => t!("Only in Main, with an older version of Moss").into(),
+        }
+    }
+
+    /// Why nobody can go there, if the words do not say it.
+    pub fn why_not(&self) -> Option<String> {
+        match self {
+            Self::There(it) if it.is_gone => Some(t!("It has been deleted.").into()),
+            Self::There(it) if it.needs_update => Some(t!(
+                "Update Moss to open “{alternative}”.",
+                alternative = it.name
+            )),
+            _ => None,
+        }
     }
 }
 
@@ -149,11 +207,25 @@ impl PersonData {
             .child(initials)
     }
 
-    pub(crate) fn row(&self) -> Div {
-        let detail = if self.online {
-            self.status.clone()
-        } else {
-            t!("Offline").into()
+    /// The same place on the right for each person who has a way there.
+    fn go_there(&self, row: usize, panel: &PeoplePanel, cx: &Context<PeoplePanel>) -> Option<Div> {
+        let id = self.place.as_ref()?.way()?;
+        let button = widgets::button(format!("go-there-{row}"), t!("Go There"))
+            .h(px(20.0))
+            .px_2()
+            .text_xs()
+            .when(panel.data.is_stuck, |button| button.opacity(0.45))
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(PeopleEvent::GoThere(id))));
+        Some(div().flex_none().child(button))
+    }
+
+    pub(crate) fn row(&self, go_there: Option<Div>) -> Div {
+        let place = self.place.as_ref();
+        let detail = match (self.online, place.map(Place::words)) {
+            (false, _) => t!("Offline").into(),
+            (true, None) => self.status.clone(),
+            (true, Some(place)) if self.status.is_empty() => place,
+            (true, Some(place)) => format!("{place} · {}", self.status),
         };
         div()
             .flex()
@@ -178,12 +250,16 @@ impl PersonData {
                     .when(!detail.is_empty(), |row| {
                         row.child(dim(detail).line_clamp(2))
                     })
+                    .children(
+                        (place.and_then(Place::why_not)).map(|reason| dim(reason).line_clamp(2)),
+                    )
                     .when(self.has_to_take_back, |row| {
                         // It matters just as much while they are offline.
                         let line = dim(t!("A step is not taken back yet"));
                         row.child(line.text_color(theme::cycle()).line_clamp(2))
                     }),
             )
+            .children(go_there)
             .children(self.voice.map(|voice| {
                 let (shape, color) = match voice.microphone {
                     true => (Icon::Microphone, theme::accent()),
@@ -309,10 +385,10 @@ fn halves(together: &Together, window: &mut Window, cx: &mut Context<PeoplePanel
 impl Render for PeoplePanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let data = &self.data;
-        let people: Vec<_> = (data.people.iter())
-            .map(|person| {
+        let people: Vec<_> = (data.people.iter().enumerate())
+            .map(|(row, person)| {
                 div()
-                    .child(person.row())
+                    .child(person.row(person.go_there(row, self, cx)))
                     .children(person.volume(window, cx))
             })
             .collect();
@@ -393,6 +469,7 @@ pub(crate) fn person(id: u8) -> PersonData {
         name: format!("Player {id}"),
         colour: theme::accent(),
         you: id == 0,
+        place: None,
         status: String::new(),
         online: true,
         together: false,

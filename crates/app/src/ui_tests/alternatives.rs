@@ -4,10 +4,9 @@ use moss_project_model::{Alternative, Change, ChangeId};
 use moss_project_session::Profile;
 
 use super::*;
-use crate::commands::{
-    EditAlternatives, ExportMidi, NewAlternative, OpenAlternative, ToggleUndoHistory,
-};
-use crate::project_window::{Shown, layout::TITLE_ROW_HEIGHT};
+use crate::commands::{EditAlternatives, ExportMidi, NewAlternative, OpenAlternative};
+use crate::project_window::alternative_card::date;
+use crate::project_window::layout::TITLE_ROW_HEIGHT;
 use crate::widgets::theme;
 
 /// A song with an empty audio track and these alternatives. The last one is open.
@@ -56,19 +55,133 @@ impl Rig<'_> {
         self.frames();
     }
 
-    fn wait_for_refusal(&mut self) {
-        let is_refused = |w: &Workspace| {
-            let status = &w.session().sharing().status;
-            matches!(status, SharingStatus::Refused(_))
-        };
+    pub(super) fn join_ben(&mut self) -> support::Rig {
+        let mut ben = self
+            .document
+            .update(self.cx, |w, _| join_ben(w.session_mut()));
+        self.follow_ben(&mut ben, "both have the same changes", |anna, ben| {
+            anna.sharing().status == SharingStatus::Connected
+                && ben.sharing().status == SharingStatus::Connected
+                && anna.editor().seen() == ben.editor().seen()
+                && anna.editor().unsent().count() == 0
+                && ben.editor().unsent().count() == 0
+        });
+        ben
+    }
+
+    pub(super) fn follow_ben(
+        &mut self,
+        ben: &mut support::Rig,
+        what: &str,
+        done: impl Fn(&Session, &Session) -> bool,
+    ) {
         for () in support::attempts() {
+            ben.tick();
             self.tick();
-            if self.document.read_with(self.cx, |w, _| is_refused(w)) {
+            if self
+                .document
+                .read_with(self.cx, |w, _| done(w.session(), ben))
+            {
+                self.frames();
                 return;
             }
-            std::thread::sleep(Duration::from_millis(5));
+            std::thread::sleep(Duration::from_millis(2));
         }
-        panic!("the share goes on");
+        panic!("waited for too long: {what}");
+    }
+}
+
+pub(crate) fn join_ben(anna: &mut Session) -> support::Rig {
+    anna.share().unwrap();
+    let mut ben = support::Rig::without_project("Ben");
+    ben.join(anna.sharing().invite.as_deref().unwrap());
+    ben
+}
+
+#[gpui::test]
+fn the_open_list_gets_the_time_and_picture_of_work_elsewhere(cx: &mut TestAppContext) {
+    let mut r = song(&["Slow"], cx);
+    let slow = r.alternatives()[1].id;
+    r.open_alternative(ChangeId::MAIN);
+    let mut ben = r.join_ben();
+    ben.open_alternative(slow).unwrap();
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| e.add_track(TrackKind::Audio, "Choir", None))
+            .unwrap();
+    });
+    r.tick();
+    r.cx.dispatch_action(EditAlternatives);
+    r.tick();
+    r.frames();
+    let before = date(ben.editor().last_change(slow));
+    assert!(r.is_shown(format!("alternative-date-1-{before}").leak()));
+    assert_eq!(r.known(slow).unwrap().picture.tracks, 1);
+    ben.edit(|e| {
+        e.set_clock_correction(120_000);
+        e.add_track(TrackKind::Audio, "Bass", None)
+    })
+    .unwrap();
+    let last = ben.editor().last_change(slow);
+    let after = date(last);
+    assert_ne!(before, after);
+    r.follow_ben(&mut ben, "the edit is there", |anna, _| {
+        anna.editor().last_change(slow) == last
+    });
+    r.tick();
+    r.frames();
+    assert!(r.is_shown("edit-alternatives"));
+    assert!(r.is_shown(format!("alternative-date-1-{after}").leak()));
+    assert_eq!(r.known(slow).unwrap().picture.tracks, 2);
+}
+
+#[gpui::test]
+fn a_row_deleted_by_somebody_else_gives_the_keys_back_to_the_list(cx: &mut TestAppContext) {
+    let mut r = song(&["Slow", "Short", "Live"], cx);
+    let slow = r.alternatives()[1].id;
+    let mut ben = r.join_ben();
+    r.cx.dispatch_action(EditAlternatives);
+    r.click_and_draw("alternative-rename-1");
+    r.type_keys("cmd-a");
+    r.cx.simulate_input("Slower");
+    assert!(r.is_shown("alternative-name"));
+    ben.delete_alternative(slow).unwrap();
+    r.follow_ben(&mut ben, "Slow is deleted", |anna, _| {
+        anna.alternatives()[1].is_gone
+    });
+    assert!(!r.is_shown("alternative-1"));
+    assert!(!r.is_shown("alternative-name"));
+    r.type_keys("up backspace");
+    assert_eq!(r.shown_names(), ["Main", "Live"]);
+    r.click_and_draw("alternatives-done");
+    assert_eq!(r.alternatives()[1].name, "Slow");
+}
+
+#[gpui::test]
+fn leaving_an_untouched_name_in_the_list_keeps_the_name_somebody_else_gave_it(
+    cx: &mut TestAppContext,
+) {
+    let mut r = song(&["Slow"], cx);
+    r.cx.update(|window, _| window.activate_window());
+    let slow = r.alternatives()[1].id;
+    let mut ben = r.join_ben();
+    for (end, name) in [("enter", "Slower"), ("done", "Slowest"), ("click", "Fast")] {
+        r.cx.dispatch_action(EditAlternatives);
+        r.click_and_draw("alternative-rename-1");
+        ben.rename_alternative(slow, name).unwrap();
+        r.follow_ben(&mut ben, "the new name is there", |anna, _| {
+            anna.alternatives()[1].name == name
+        });
+        assert!(r.is_shown("alternative-name"));
+        match end {
+            "enter" => r.type_keys("enter"),
+            "done" => r.click_and_draw("alternatives-done"),
+            _ => r.click_and_draw("alternative-0"),
+        }
+        assert!(!r.is_shown("alternative-name"), "{end}");
+        assert_eq!(r.open_name(), name, "{end}");
+        if end != "done" {
+            r.type_keys("escape");
+        }
     }
 }
 
@@ -303,9 +416,8 @@ fn a_dialog_ends_menus_and_fields(cx: &mut TestAppContext) {
     }
 }
 
-/// From now on, songs are shared through this server. It takes the call and says nothing, and when
-/// it is dropped, the share fails.
-pub(crate) fn silent_server(profile: &Profile) -> std::net::TcpListener {
+/// From now on, songs are shared through this server. It takes the call and says nothing.
+fn silent_server(profile: &Profile) -> std::net::TcpListener {
     let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     profile.set_tls_options(moss_sharing::TlsOptions {
         resolve: Some(("nobody.test".into(), server.local_addr().unwrap())),
@@ -313,61 +425,6 @@ pub(crate) fn silent_server(profile: &Profile) -> std::net::TcpListener {
     });
     profile.set_server("nobody.test:8443", "").unwrap();
     server
-}
-
-/// Otherwise somebody sets up a server first, and hears afterwards that it was in vain.
-#[gpui::test]
-fn the_share_dialog_only_says_that_alternatives_cannot_be_shared(cx: &mut TestAppContext) {
-    for (names, can_share) in [(&["Slow"][..], false), (&[], true)] {
-        let mut r = song(names, cx);
-        let windows = r.cx.windows().len();
-        let shell = r.shell.clone();
-        (r.cx).update(|window, cx| shell.update(cx, |it, cx| it.open_share(window, cx)));
-        r.tick();
-        assert_eq!(r.cx.windows().len() > windows, can_share, "the settings");
-        assert_eq!(r.is_shown("cannot-share"), !can_share);
-        for id in ["share", "choose-server"] {
-            assert_eq!(r.is_shown(id), can_share, "{id}");
-        }
-        assert!(r.is_shown("share-join"));
-    }
-}
-
-/// A share that has failed leaves the song as it was, so it can get alternatives.
-#[gpui::test]
-fn the_share_dialog_says_it_also_after_a_share_that_failed(cx: &mut TestAppContext) {
-    let mut r = song(&[], cx);
-    drop(silent_server(&r.parts.profile));
-    let share = |w: &mut Workspace| w.session_mut().begin_share().unwrap();
-    r.document.update(r.cx, |w, _| share(w));
-    r.wait_for_refusal();
-    let shell = r.shell.clone();
-    (r.cx).update(|window, cx| shell.update(cx, |it, cx| it.open_share(window, cx)));
-    for can_share in [true, false] {
-        if !can_share {
-            let make = |w: &mut Workspace| w.session_mut().new_alternative("Slow").map(|_| ());
-            r.document.update(r.cx, |w, _| make(w)).unwrap();
-        }
-        r.tick();
-        assert_eq!(r.is_shown("cannot-share"), !can_share);
-        assert_eq!(r.is_shown("share"), can_share);
-    }
-}
-
-/// The menu shows New Alternative in grey, and cannot say why.
-#[gpui::test]
-fn the_list_of_a_shared_song_says_why_there_is_only_main(cx: &mut TestAppContext) {
-    let mut r = song(&[], cx);
-    for is_shared in [false, true] {
-        if is_shared {
-            let share = |w: &mut Workspace| w.session_mut().begin_share().unwrap();
-            r.document.update(r.cx, |w, _| share(w));
-        }
-        r.cx.dispatch_action(EditAlternatives);
-        r.frames();
-        assert_eq!(r.is_shown("alternatives-hint"), is_shared);
-        r.type_keys("escape");
-    }
 }
 
 /// Anna shares a song, and Ben makes “Slow” and “Gone” in it.
@@ -392,65 +449,69 @@ fn shared_with_ben(cx: &mut TestAppContext) -> Rig<'_> {
     r
 }
 
-/// This Moss shows only Main of it, so it has to look as before. Only the history says something,
-/// and why there is nothing to see.
+/// Anna sees what Ben has made, as if it were hers, and goes there.
 #[gpui::test]
-fn a_shared_song_looks_as_before_when_somebody_else_makes_alternatives(cx: &mut TestAppContext) {
+fn a_shared_song_shows_the_alternatives_of_everybody(cx: &mut TestAppContext) {
     let mut r = shared_with_ben(cx);
-    let names = ["Main", "Slow", "Gone"];
-    assert_eq!(
-        r.alternatives()
-            .iter()
-            .map(|it| &it.name)
-            .collect::<Vec<_>>(),
-        names
-    );
-    assert_eq!((r.tabs(), r.told()), (vec![], None));
+    assert_eq!(r.tabs(), [0, 1]);
     r.cx.dispatch_action(EditAlternatives);
     r.frames();
-    let list = [
-        "alternative-0",
-        "alternatives-hint",
-        "alternative-1",
-        "alternatives-deleted",
-    ];
-    assert_eq!(list.map(|it| r.is_shown(it)), [true, true, false, false]);
+    let list = ["alternative-0", "alternative-1", "alternatives-deleted"];
+    assert_eq!(list.map(|it| r.is_shown(it)), [true; 3]);
     r.type_keys("escape");
-
-    r.cx.dispatch_action(ToggleUndoHistory);
-    r.tick();
-    r.frames();
-    let lines = r.shell.read_with(r.cx, |shell, cx| {
-        let lines = shell.history.read(cx).lines().iter().take(4);
-        let lines = lines.map(|line| (line.label.clone(), line.is_elsewhere));
-        lines.collect::<Vec<_>>()
-    });
-    let expected = [
-        ("Delete Alternative “Gone”", false),
-        ("New Alternative “Gone”", true),
-        ("New Alternative “Slow”", true),
-        ("Set Name and Color", false),
-    ];
-    assert_eq!(
-        lines,
-        expected.map(|(label, hint)| (label.to_owned(), hint))
-    );
-    let [plain, new] = ["edit-0", "edit-1"].map(|it| r.cx.debug_bounds(it).unwrap());
-    assert!(new.size.height > plain.size.height, "it says why");
-
-    // That stays so when she stops sharing. Work in one of them would end it for good.
-    let stop = |w: &mut Workspace| w.session_mut().stop_sharing().unwrap();
-    r.document.update(r.cx, |w, _| stop(w));
-    r.tick();
-    r.cx.dispatch_action(EditAlternatives);
-    r.frames();
-    assert_eq!(list.map(|it| r.is_shown(it)), [true, true, false, false]);
-    r.type_keys("escape");
-    assert_eq!(r.tabs(), [0_usize; 0]);
-    // One of her own ends it, too, and the dialog has said so. Now she sees all.
+    r.click_and_draw("alternative-tab-1");
+    assert_eq!(r.open_name(), "Slow");
+    let tracks = r.project(|project| project.tracks_in_order().len());
+    assert_eq!(tracks, 2, "what only Ben has made there");
+    // She can make one herself. The dialog has nothing to warn of.
     r.cx.dispatch_action(NewAlternative);
     r.type_keys("enter");
     assert_eq!(r.tabs(), [0, 1, 2]);
+    let status = |w: &Workspace| w.session().sharing().status.clone();
+    let status = r.document.read_with(r.cx, |w, _| status(w));
+    assert_eq!(status, SharingStatus::Connected);
+}
+
+/// Share, for a song that has alternatives, and in whichever of them somebody is.
+#[gpui::test]
+fn the_share_dialog_shares_a_song_with_alternatives(cx: &mut TestAppContext) {
+    let mut r = song(&["Slow"], cx);
+    assert_eq!(r.open_name(), "Slow");
+    let server = silent_server(&r.parts.profile);
+    let shell = r.shell.clone();
+    (r.cx).update(|window, cx| shell.update(cx, |it, cx| it.open_share(window, cx)));
+    r.tick();
+    r.click_and_draw("share");
+    r.tick();
+    let begins = |w: &Workspace| w.session().sharing().status == SharingStatus::Connecting;
+    assert!(r.document.read_with(r.cx, |w, _| begins(w)));
+    assert_eq!((r.tabs(), r.open_name()), (vec![0, 1], "Slow".to_owned()));
+    drop(server);
+}
+
+/// The song is shared on this computer, and a server has been chosen since. Nobody else is there,
+/// so nothing else draws the dialog again.
+#[gpui::test]
+fn the_share_dialog_says_when_the_files_have_been_checked(cx: &mut TestAppContext) {
+    let mut r = song(&["Slow"], cx);
+    (r.document).update(r.cx, |w, _| w.session_mut().share().unwrap());
+    let server = silent_server(&r.parts.profile);
+    let shell = r.shell.clone();
+    (r.cx).update(|window, cx| shell.update(cx, |it, cx| it.open_share(window, cx)));
+    r.tick();
+    r.click_and_draw("move-to-server");
+    let is_known = |w: &Workspace| w.session().files_missing_to_move() == Some(0);
+    for () in support::attempts() {
+        r.tick();
+        if r.document.read_with(r.cx, |w, _| is_known(w)) {
+            break;
+        }
+        assert!(r.is_shown("files-missing"));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    r.frames();
+    assert!(r.is_shown("confirm-move") && !r.is_shown("files-missing"));
+    drop(server);
 }
 
 /// Their playhead is at another place of another song, on a track that has the same id.
@@ -509,95 +570,6 @@ fn a_playhead_in_another_alternative_is_not_drawn(cx: &mut TestAppContext) {
     }
 }
 
-/// A released Moss does not say what it shows only Main of.
-#[gpui::test]
-fn undo_history_does_not_speak_of_main_if_alternatives_are_hidden(cx: &mut TestAppContext) {
-    let mut r = shared_with_ben(cx);
-    r.cx.dispatch_action(ToggleUndoHistory);
-    let mut heights = |are_shown| {
-        r.cx.update(|_, cx| cx.set_global(Shown(are_shown)));
-        r.shell.update(r.cx, |shell, cx| {
-            shell.history.update(cx, |_, cx| cx.notify());
-        });
-        r.tick();
-        r.frames();
-        ["edit-0", "edit-1"].map(|it| r.cx.debug_bounds(it).unwrap().size.height)
-    };
-    let [shown, hidden] = [true, false].map(&mut heights);
-    assert_eq!(shown[0], hidden[0]);
-    assert!(shown[1] > hidden[1], "only with alternatives, it says why");
-    assert_eq!(r.tabs(), [0_usize; 0]);
-}
-
-/// Her own alternatives would be in the way of sharing it again, and those of others are not.
-#[gpui::test]
-fn a_new_alternative_warns_as_long_as_the_song_can_be_shared(cx: &mut TestAppContext) {
-    let mut r = shared_with_ben(cx);
-    let stop = |w: &mut Workspace| w.session_mut().stop_sharing().unwrap();
-    r.document.update(r.cx, |w, _| stop(w));
-    r.tick();
-    for warns in [true, false] {
-        r.cx.dispatch_action(NewAlternative);
-        r.frames();
-        assert_eq!(r.is_shown("alternative-warning"), warns);
-        r.type_keys("enter");
-        assert!(!r.is_shown("new-alternative"));
-    }
-}
-
-/// A copy can be shared, also if Main is not open now.
-#[gpui::test]
-fn a_new_alternative_warns_in_a_copy_that_has_those_of_others(cx: &mut TestAppContext) {
-    let mut r = shared_with_ben(cx);
-    let copy = r.parts.folder().join("Copy.moss");
-    let save = |w: &mut Workspace| w.session_mut().save_as(&copy).unwrap();
-    r.document.update(r.cx, |w, _| save(w));
-    r.tick();
-    let slow = r.alternatives()[1].id;
-    for id in [ChangeId::MAIN, slow] {
-        r.open_alternative(id);
-        r.cx.dispatch_action(NewAlternative);
-        r.frames();
-        assert!(r.is_shown("alternative-warning"), "{}", r.open_name());
-        r.type_keys("escape");
-    }
-}
-
-/// While it is shared, everybody is in Main, and a share can fail.
-#[gpui::test]
-fn what_a_copy_shows_of_the_alternatives_of_others_follows_its_sharing(cx: &mut TestAppContext) {
-    let mut r = shared_with_ben(cx);
-    r.cx.dispatch_action(ToggleUndoHistory);
-    r.tick();
-    let hints = |r: &mut Rig| {
-        r.shell.read_with(r.cx, |shell, cx| {
-            let lines = shell.history.read(cx).lines().iter();
-            lines.filter(|line| line.is_elsewhere).count()
-        })
-    };
-    assert_eq!((r.tabs(), hints(&mut r)), (vec![], 2));
-    let copy = r.parts.folder().join("Copy.moss");
-    let save = |w: &mut Workspace| w.session_mut().save_as(&copy).unwrap();
-    r.document.update(r.cx, |w, _| save(w));
-    r.tick();
-    assert_eq!((r.tabs(), hints(&mut r)), (vec![0, 1], 0));
-
-    let server = silent_server(&r.parts.profile);
-    let share = |w: &mut Workspace| w.session_mut().begin_share().unwrap();
-    r.document.update(r.cx, |w, _| share(w));
-    r.tick();
-    assert_eq!((r.tabs(), hints(&mut r)), (vec![], 2));
-    r.cx.dispatch_action(EditAlternatives);
-    r.frames();
-    assert!(!r.is_shown("alternative-1"));
-
-    drop(server);
-    r.wait_for_refusal();
-    assert!(r.is_shown("alternative-1"), "the list is still open");
-    r.type_keys("escape");
-    assert_eq!((r.tabs(), hints(&mut r)), (vec![0, 1], 0));
-}
-
 #[gpui::test]
 fn whoever_records_hears_why_no_other_one_can_be_opened(cx: &mut TestAppContext) {
     let mut r = song(&["Slow"], cx);
@@ -625,7 +597,7 @@ fn whoever_records_hears_why_no_other_one_can_be_opened(cx: &mut TestAppContext)
 }
 
 /// Moss has stopped in the middle of a recording in “Slow”.
-pub(crate) fn interrupted_in_slow() -> support::Rig {
+fn interrupted_in_slow() -> support::Rig {
     let mut parts = support::Rig::new("window");
     let (keys, _) = parts.add_instrument("Keys");
     parts.new_alternative("Slow").unwrap();

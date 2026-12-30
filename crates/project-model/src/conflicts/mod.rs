@@ -42,7 +42,7 @@ use crate::change_table::{Entry, Record};
 use crate::history::Step;
 use crate::project::arrangement::SongSection;
 use crate::project::value::Birth;
-use crate::project_folder::ProjectFolder;
+use crate::project_folder::{Logged, ProjectFolder};
 use crate::time::chord::chord_start;
 use crate::{
     Author, Automated, Change, ChangeId, ChangeKind, Clip, ClipId, Document, EditError, Editor,
@@ -54,13 +54,15 @@ use crate::{
 pub struct EditConflict {
     /// Mine, the oldest first. All of one person, or of one task of an agent.
     pub changes: Vec<ChangeId>,
+    /// The other edit.
+    pub theirs: ChangeId,
     pub author: Author,
     pub outcome: Outcome,
     /// What happened and what to do now, in plain words.
     pub text: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Outcome {
     /// They did not fit together with the other edit, and are undone.
     TakenBack,
@@ -585,7 +587,7 @@ impl Change {
 
     /// Whether it holds something that cannot be played again. Of recorded notes only
     /// the label says so.
-    fn is_recording(&self) -> bool {
+    pub(crate) fn is_recording(&self) -> bool {
         let is_audio = |w: &Write| matches!(w.value, Value::Birth(Birth::Recording(_)));
         (self.label == "Record" || self.writes.iter().any(is_audio))
             && !self.mix_edits().any(|e| matches!(e, MixEdit::Print(_)))
@@ -915,7 +917,13 @@ impl Editor {
     }
 
     pub(crate) fn write_told(&mut self) {
-        if let (Some((open, last)), Some(folder)) = (self.told_so_far(), self.folder_mut()) {
+        let Some((open, last)) = self.told_so_far() else {
+            return;
+        };
+        if let Some(records) = &mut self.records {
+            records.push(Logged::Told(open, last));
+        }
+        if let Some(folder) = self.folder_mut() {
             // If the disk refuses it, something is told twice. That is better than not now.
             folder.told(open, last).ok();
         }
@@ -926,6 +934,9 @@ impl Editor {
         let ids = going.iter().map(|(at, reason)| (id(at), id(reason)));
         let ids: Vec<_> = ids.collect();
         let open = self.alternatives.open;
+        if let Some(records) = &mut self.records {
+            records.push(Logged::Going(open, ids.clone()));
+        }
         if let Some(folder) = self.folder_mut() {
             // It is held until this look is over, so the disk cannot refuse it here.
             folder.going(open, &ids).ok();
@@ -3099,6 +3110,7 @@ impl Editor {
                 agent: None,
             }),
             changes: met.changes,
+            theirs: met.theirs,
             outcome: met.outcome,
             text,
         }

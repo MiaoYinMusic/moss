@@ -57,6 +57,51 @@ fn all_are_read_after_opening_and_then_only_the_one_that_was_left(cx: &mut TestA
 }
 
 #[gpui::test]
+fn an_older_edit_that_arrives_late_changes_the_picture_when_somebody_looks(
+    cx: &mut TestAppContext,
+) {
+    let mut r = alternatives::song(&["Slow"], cx);
+    let slow = r.alternatives()[1].id;
+    let mut ben = r.join_ben();
+    ben.open_alternative(slow).unwrap();
+    ben.edit(|e| e.add_track(TrackKind::Audio, "Bass", None))
+        .unwrap();
+    let older = ben.editor().last_change(slow);
+    let last = r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| {
+            e.set_clock_correction(120_000);
+            e.add_track(TrackKind::Audio, "Choir", None)
+        })
+        .unwrap();
+        w.session().editor().last_change(slow)
+    });
+    assert!(older < last);
+    r.open_alternative(ChangeId::MAIN);
+    r.tick();
+    assert_eq!(r.known(slow).unwrap().picture.tracks, 2);
+
+    let seen = ben.editor().seen();
+    r.follow_ben(
+        &mut ben,
+        "the older edit is sent and received",
+        |anna, ben| {
+            ben.editor().seen() > seen
+                && ben.editor().unsent().count() == 0
+                && anna.editor().seen() == ben.editor().seen()
+        },
+    );
+    assert_eq!(r.known(slow).unwrap().picture.tracks, 2);
+    let latest = r
+        .document
+        .read_with(r.cx, |w, _| w.session().editor().last_change(slow));
+    assert_eq!(latest, last);
+    let pictures = r.shell(|shell| shell.alternatives.clone());
+    pictures.update(r.cx, |it, _| it.want());
+    r.tick();
+    assert_eq!(r.known(slow).unwrap().picture.tracks, 3);
+}
+
+#[gpui::test]
 fn a_song_without_alternatives_is_not_read(cx: &mut TestAppContext) {
     let mut r = alternatives::song(&[], cx);
     r.add_audio_track();

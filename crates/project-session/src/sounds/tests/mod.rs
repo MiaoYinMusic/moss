@@ -1363,22 +1363,6 @@ fn imports_go_on_after_the_project_was_closed() {
     assert_eq!(imports.close(&rig.core), ["the file “One.wav”"]);
 }
 
-/// A window that does not show alternatives opens Main at once. The file goes there, too.
-#[test]
-fn an_import_goes_on_in_main_if_alternatives_are_hidden() {
-    let mut rig = Rig::new("Anna");
-    rig.new_alternative("Slow").unwrap();
-    let path = rig.folder().join("One.wav");
-    write_wav(&path, &[0.5; 4_800], SAMPLE_RATE, 2, Format::Float32).unwrap();
-    rig.import_audio(&path, None, BAR).unwrap();
-    let imports = std::mem::take(&mut rig.sounds.imports);
-    assert!(imports.close(&rig.core).is_empty(), "nothing is lost");
-    rig.only_main = true;
-    rig.open();
-    rig.until("it is there", |s| s.project().clips().len() == 1);
-    assert_eq!(rig.editor().alternative(), ChangeId::MAIN);
-}
-
 #[test]
 fn a_project_import_list_is_ignored_with_one_notice() {
     let mut rig = Rig::new("Anna");
@@ -1566,6 +1550,46 @@ fn the_file_from_before_a_knob_change_is_not_printed_while_the_new_one_is_on_its
     );
 }
 
+/// A second bounce goes on without what is late, because somebody asks for the same again. In
+/// another alternative, it is another song.
+#[test]
+fn a_bounce_in_another_alternative_waits_again() {
+    let mut stage = Stage::new();
+    let other = ben(&mut stage);
+    let (track, slot, source) = stage.add_song("Keys", 1);
+    stage.rig.render_track(track).unwrap();
+    stage.until("the first file", |s| {
+        s.project().versions_of(source).count() == 1
+    });
+    (stage.rig)
+        .edit(|e| {
+            e.set_slot_state(slot, FileHash([77; 32]))?;
+            e.hand_over_slot(slot, other)
+        })
+        .unwrap();
+    let slow = stage.rig.new_alternative("Slow").unwrap();
+    stage.rig.open_alternative(ChangeId::MAIN).unwrap();
+    stage.online.insert(other);
+    stage.rig.plugins.uninstall(&instrument());
+    let bounce = |stage: &mut Stage| {
+        // Ben is there. The stage knows this, and the session does not.
+        stage.tick(&[]);
+        let source = BounceSource::Tracks(vec![track]);
+        let place = (stage.rig).bounce_in_place(source, Default::default());
+        stage.until("the bounce", |s| s.bounce_jobs().next().is_none());
+        let result = stage.rig.take_finished_job(place.unwrap()).unwrap();
+        result.map(|result| result.remarks.concat())
+    };
+    let is_refused = |result: Result<String, String>| {
+        let why = result.unwrap_err();
+        assert!(why.contains("on its way"), "{why}");
+    };
+    is_refused(bounce(&mut stage));
+    stage.rig.open_alternative(slow).unwrap();
+    is_refused(bounce(&mut stage));
+    assert!(bounce(&mut stage).is_ok(), "he asks for the same again");
+}
+
 #[test]
 fn it_says_in_which_alternative_the_owner_of_a_plugin_is() {
     let mut stage = Stage::new();
@@ -1589,16 +1613,8 @@ fn it_says_in_which_alternative_the_owner_of_a_plugin_is() {
     assert_eq!(whose(unknown), "Ben, who is in another alternative now.");
     assert_eq!(whose(ChangeId::MAIN), "Ben, who is in Main now.");
 
-    // A window that shows only Main has no “Slow” to look for.
-    stage.rig.core.only_main = true;
     stage.elsewhere = [(ben, slow)].into();
     stage.tick(&[]);
-    let why = stage.rig.why_not_heard(slot).unwrap();
-    assert!(
-        why.ends_with("Ben, who is working on something else now."),
-        "{why}"
-    );
-
     // Nothing is on its way, so a bounce does not wait for it.
     let path = stage.rig.folder().join("Song.wav");
     let job = (stage.rig)

@@ -122,6 +122,7 @@ impl Picture {
             name: person.name.clone(),
             colour: person_colour(project, person.id, person.colour),
             you: false,
+            place: None,
             status: String::new(),
             online: false,
             together: false,

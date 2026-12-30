@@ -187,8 +187,8 @@ pub struct ActionRunner {
     pub(crate) numbers: ListNumbers,
     /// The alternative that it has read last. It cannot edit another one.
     alternative: Option<ChangeId>,
-    /// How much of the history of which alternative it has heard of, see [`Self::others`].
-    pub(crate) told: Option<(ChangeId, usize)>,
+    /// How much of the history of each alternative it has heard of, see [`Self::others`].
+    pub(crate) told: BTreeMap<ChangeId, usize>,
 }
 
 /// Its name, if the window shows several.
@@ -241,7 +241,7 @@ impl ActionRunner {
             steps: BTreeSet::new(),
             numbers,
             alternative: None,
-            told: None,
+            told: BTreeMap::new(),
         }
     }
 

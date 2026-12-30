@@ -43,7 +43,7 @@ use crate::history::Step;
 use crate::project_folder::{FolderError, ProjectFolder};
 use crate::{
     AudioFile, Author, Change, ChangeError, ChangeId, ChangeKind, Document, EditError, Editor,
-    FileHash, PersonId, Project,
+    Field, FileHash, PersonId, Project, Value,
 };
 
 impl ChangeId {
@@ -184,6 +184,13 @@ impl Change {
         (packed.0 != ChangeId::MAIN && self.does_nothing()).then_some(packed)
     }
 
+    /// What the history calls it in the alternative where it was made. As it is stored, one from
+    /// another alternative than Main has the label that hides it in older versions.
+    pub fn step_label(&self) -> String {
+        let made = self.packed().and_then(|(_, bytes)| self.unpack(bytes).ok());
+        made.map_or_else(|| self.label.clone(), |made| made.label)
+    }
+
     /// Of a change as it is stored.
     pub(crate) fn made_in(&self) -> ChangeId {
         self.packed().map_or(ChangeId::MAIN, |(made_in, _)| made_in)
@@ -223,16 +230,6 @@ impl Change {
         change.author.person = person;
         Some(change)
     }
-
-    /// Whether this person has done something in an alternative or with the list. The change is
-    /// as it is stored.
-    fn is_work_elsewhere(&self, by: PersonId) -> bool {
-        let made = match self.packed() {
-            Some((_, bytes)) => self.unpack(bytes).ok().filter(Self::is_work),
-            None => self.with_author(),
-        };
-        made.is_some_and(|made| made.author.person == by)
-    }
 }
 
 /// A version of the song, see [`Editor::alternatives`].
@@ -266,6 +263,13 @@ impl AllSongs {
     /// Main first, each with what [`Editor::last_change`] says.
     pub fn last_changes(&self) -> impl Iterator<Item = (ChangeId, ChangeId)> {
         self.last.iter().map(|(id, last)| (*id, *last))
+    }
+
+    /// How many changes were made in one of them. Whoever was offline sends some that are older
+    /// than the last one.
+    pub fn changes_in(&self, id: ChangeId) -> usize {
+        let made_here = |change: &&Change| !change.is_of_list() && change.made_in() == id;
+        self.changes.iter().filter(made_here).count()
     }
 
     /// The song of one of them. A large one needs a lot of memory, so let it go before the next.
@@ -311,7 +315,7 @@ pub(crate) struct Alternatives {
     /// Something in the open one cannot be read.
     locked: Option<ChangeError>,
     /// The files of the closed ones, and what was open and how many changes were closed and
-    /// alternatives there when they were looked up. See [`Editor::files_elsewhere`].
+    /// alternatives there when they were looked up. See [`Editor::files_of_closed`].
     pub files: RefCell<Option<FilesOfClosed>>,
 }
 
@@ -363,7 +367,7 @@ impl Alternatives {
 
     /// Whether a change belongs to an alternative: the rule at the top of this file. The change
     /// is as it is stored.
-    fn belongs(&self, change: &Change, made_in: ChangeId, mut to: ChangeId) -> bool {
+    pub fn belongs(&self, change: &Change, made_in: ChangeId, mut to: ChangeId) -> bool {
         // This ends, because every parent is older.
         while to != made_in {
             match self.begins.get(&to) {
@@ -478,6 +482,17 @@ impl Alternatives {
             Some((_, bytes)) => (it.change.unpack(bytes)).is_ok_and(|made| is_like_this(&made)),
             None => is_like_this(&it.change),
         })
+    }
+
+    /// What somebody was called last in Main, where everybody begins, while another one is open.
+    pub fn name_in_main(&self, person: PersonId) -> Option<&str> {
+        let changes = self.closed.iter().rev().map(|it| &it.change);
+        let mut writes = changes.flat_map(|it| &it.writes);
+        let last = writes.find(|it| it.object == person.into() && it.field == Field::NAME);
+        match &last?.value {
+            Value::Text(name) => Some(name),
+            _ => None,
+        }
     }
 
     /// Whether nobody has ever made one.
@@ -685,6 +700,18 @@ impl Editor {
         all.ids().map(alternative).collect()
     }
 
+    /// Who has deleted it. None if it is there.
+    pub fn alternative_deleted_by(&self, id: ChangeId) -> Option<PersonId> {
+        let (change, _) = self.alternatives.gone.get(&id).filter(|(_, gone)| *gone)?;
+        // The list belongs to Main, so it is in the history while that is open.
+        let step = self.history.step(*change);
+        let author = step.map(|step| step.change.author.person);
+        author.or_else(|| {
+            let change = self.alternatives.closed(*change)?.change.with_author()?;
+            Some(change.author.person)
+        })
+    }
+
     /// The one that is open. The project, the history and all edits are about this one.
     pub fn alternative(&self) -> ChangeId {
         self.alternatives.open
@@ -764,25 +791,6 @@ impl Editor {
         a_name(name)
     }
 
-    /// Whether something about alternatives comes only from here: what I have done and no server
-    /// has numbered. If the number of what somebody else has done is not on the disk, the server
-    /// says it again. In a copy made with Save As, nothing has a number, but what others have
-    /// done there is still theirs. And what Moss does by itself when I look into one, such as
-    /// writing my name there, is no change that anybody misses.
-    ///
-    /// It can read the whole history.
-    pub fn has_own_alternatives(&self) -> bool {
-        if self.alternatives.is_empty() {
-            return false;
-        }
-        let mut all = self.alternatives.with(&self.history.steps);
-        all.any(|it| {
-            // A copy made with Save As has the former ones in memory, but not on the disk.
-            let former = it.former_number.filter(|_| self.is_shared());
-            it.number.or(former).is_none() && it.change.is_work_elsewhere(self.me)
-        })
-    }
-
     /// When something was changed last in an alternative, or when it was made.
     pub fn last_change(&self, id: ChangeId) -> ChangeId {
         self.last_changes().get(&id).copied().unwrap_or(id)
@@ -794,29 +802,48 @@ impl Editor {
         last_changes(&self.alternatives, changes.map(|it| it.change))
     }
 
-    /// What other alternatives need than the open one, also deleted ones, which can come back:
-    /// the files that they play, and the settings of their plug-ins. Nobody can say it of one
-    /// that a newer Moss has edited, so that one is left out.
+    /// The songs of the others than the open one, also of deleted ones, which can come back. `None`
+    /// for one that a newer Moss has edited.
     ///
-    /// After a change in one of them, it reads the whole history.
-    pub fn files_elsewhere(&self) -> BTreeSet<FileHash> {
-        let closed = self.files_of_closed();
-        let known = closed.iter().filter_map(|(_, files)| files.as_ref());
-        known.flatten().copied().collect()
+    /// Each reads the whole history, and a large one needs a lot of memory, so let it go before the
+    /// next.
+    pub fn closed_songs(&self) -> impl Iterator<Item = (ChangeId, Option<Project>)> + '_ {
+        let all = &self.alternatives;
+        let closed = all.ids().filter(|id| *id != all.open);
+        closed.map(|id| {
+            let changes = all.with(&self.history.steps).map(|it| it.change);
+            let song = Alternatives::song(id, changes).ok();
+            (id, song.map(|song| Project::of(&song)))
+        })
+    }
+
+    /// The alternatives that have this change: the one in which it was made, and those that began
+    /// with it.
+    pub fn alternatives_with(&self, change: &Change) -> Vec<Alternative> {
+        let mut all = self.alternatives();
+        all.retain(|it| self.alternatives.belongs(change, change.made_in(), it.id));
+        all
+    }
+
+    /// Whether somebody can go on in the open one. A newer Moss can have edited it meanwhile.
+    pub fn check_alternative(&self) -> Result<(), EditError> {
+        self.alternatives.check()
+    }
+
+    /// Another number says that a closed one has changed, also by what Moss settles there.
+    pub fn closed_changes(&self) -> usize {
+        self.alternatives.count()
     }
 
     fn files_of_closed(&self) -> Ref<'_, [(ChangeId, Option<BTreeSet<FileHash>>)]> {
         let all = &self.alternatives;
         let key = (all.open, all.count(), all.begins.len());
         let is_old = |it: &Option<FilesOfClosed>| it.as_ref().is_none_or(|(of, _)| *of != key);
-        // While this one is open, the others change only by what somebody else has done.
+        // Whatever changes another one while this one is open is a change more, also what Moss
+        // settles there.
         if is_old(&all.files.borrow()) {
-            let closed = all.ids().filter(|id| *id != key.0);
-            let files = closed.map(|id| {
-                let changes = all.with(&self.history.steps).map(|it| it.change);
-                let song = Alternatives::song(id, changes).ok();
-                (id, song.map(|song| Project::of(&song).files_needed()))
-            });
+            let closed = self.closed_songs();
+            let files = closed.map(|(id, song)| (id, song.map(|song| song.files_needed())));
             let files = files.collect();
             *all.files.borrow_mut() = Some((key, files));
         }

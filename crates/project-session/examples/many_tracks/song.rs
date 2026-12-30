@@ -97,7 +97,6 @@ impl Song {
                 Clock::SoundCard => Output::Device { muted: true },
                 Clock::Own => Output::Offline,
             },
-            only_main: true,
         };
         let mut session = Session::create(&folder.join("Song.moss"), setup).map_err(text)?;
         if let Some(problem) = session.output_problem() {

@@ -6,11 +6,12 @@
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
+use super::super::closed_alternatives::{settle_a_copy, settle_beside};
 use super::super::project_folder::Scratch;
 use super::*;
 use crate::alternatives::with_largest;
 use crate::project_folder::ProjectFolder;
-use crate::{AllSongs, Document};
+use crate::{AllSongs, Document, Look};
 
 struct Versions {
     s: Session,
@@ -28,6 +29,34 @@ struct Versions {
     /// The parent of each alternative, and what its maker had of that.
     begins: BTreeMap<ChangeId, (ChangeId, HashSet<ChangeId>)>,
     restarts: u64,
+    /// Whoever looks at what has come also settles the closed ones.
+    settles_all: bool,
+    /// What each remembers of the closed ones when Moss looks only at those that need it.
+    looks: Vec<BTreeMap<ChangeId, Look>>,
+    visits: Visits,
+    /// Everybody also finds out whose Moss is about to make something.
+    expects: bool,
+    expected: Expected,
+}
+
+/// How often somebody's Moss was about to make something, for each of the others.
+#[derive(Clone, Copy, Debug, Default)]
+struct Expected {
+    known: usize,
+    missed: usize,
+    /// Nothing came of one who was awaited.
+    in_vain: usize,
+}
+
+/// How often a closed alternative was settled, and what came of it, so that nobody believes a test
+/// in which nothing happens.
+#[derive(Clone, Copy, Debug, Default)]
+struct Visits {
+    count: usize,
+    /// Those that Moss would have left out.
+    spared: usize,
+    made: usize,
+    told: usize,
 }
 
 fn members(e: &Editor) -> HashSet<ChangeId> {
@@ -82,6 +111,11 @@ impl Versions {
             withheld: HashSet::new(),
             begins: BTreeMap::new(),
             restarts: 0,
+            settles_all: false,
+            looks: vec![BTreeMap::new(); count],
+            visits: Visits::default(),
+            expects: false,
+            expected: Expected::default(),
         };
         all.go_to_a_new_server();
         let first = all.s.changes.iter().map(|it| (it.id, ChangeId::MAIN));
@@ -91,6 +125,7 @@ impl Versions {
 
     /// Everybody has everything after this.
     fn go_to_a_new_server(&mut self) {
+        self.looks.iter_mut().for_each(BTreeMap::clear);
         self.s.changes.clear();
         self.waiting.iter_mut().for_each(Vec::clear);
         let mut there = HashSet::new();
@@ -109,13 +144,18 @@ impl Versions {
 
     /// Looks at what somebody has just done.
     fn note(&mut self, who: usize) {
+        self.note_in(who, self.s.editors[who].alternative());
+    }
+
+    fn note_in(&mut self, who: usize, alternative: ChangeId) {
         let e = &mut self.s.editors[who];
         for change in e.take_outgoing() {
             let made_in = match change.is_of_list() {
                 true => ChangeId::MAIN,
-                false => e.alternative(),
+                false => alternative,
             };
-            assert!(change.is_of_list() || e.history.step(change.id).is_some());
+            let is_open = e.history.step(change.id).is_some();
+            assert!(change.is_of_list() || is_open == (e.alternative() == alternative));
             let twice = self.made_in.insert(change.id, made_in);
             assert_eq!(twice, None, "an id was given twice");
             match change.is_too_large() {
@@ -131,6 +171,14 @@ impl Versions {
     }
 
     fn meet(&mut self, who: usize, all: bool) {
+        self.get(who, all);
+        if self.is_server && (all || self.s.below(3) > 0) {
+            self.settle(who);
+        }
+    }
+
+    /// Sends what is new, and gets some of what is missing or all of it, without a look at it.
+    fn get(&mut self, who: usize, all: bool) {
         let changes = std::mem::take(&mut self.waiting[who]);
         if !self.is_server {
             self.s.publish(who, changes);
@@ -150,9 +198,6 @@ impl Versions {
         let come = come.map(|index| (index as u64 + 1, self.s.changes[index].clone()));
         let come: Vec<_> = come.collect();
         self.s.editors[who].receive(come).unwrap();
-        if all || self.s.below(3) > 0 {
-            self.settle(who);
-        }
     }
 
     /// Some of what is missing, in any order, and some of it twice. But those of one writing
@@ -189,6 +234,79 @@ impl Versions {
     fn settle(&mut self, who: usize) {
         self.s.editors[who].settle_crossings().unwrap();
         self.note(who);
+        if self.settles_all {
+            self.settle_elsewhere(who);
+        }
+    }
+
+    /// Settles each closed alternative, also those that need no look: nothing comes of them. The
+    /// open song stays as it was.
+    fn settle_elsewhere(&mut self, who: usize) {
+        let of = |e: &Editor| {
+            let steps = e.history.steps.iter().map(|step| step.change.clone());
+            (
+                (e.alternatives(), e.seen(), e.knows_until()),
+                (e.document().clone(), e.project().clone(), e.history()),
+                (steps.collect::<Vec<_>>(), e.history.undo_and_redo()),
+                (e.awaited(), e.is_settled()),
+            )
+        };
+        let e = &self.s.editors[who];
+        let before = of(e);
+        let open = e.alternative();
+        for it in e.alternatives().iter().filter(|it| it.id != open) {
+            let sent = |all: &Self| all.waiting[who].len() + all.withheld.len();
+            let count = sent(self);
+            let e = &mut self.s.editors[who];
+            let needs_look = e.to_settle(&self.looks[who], false).contains(&it.id);
+            let look = e.plan_settling(it.id).unwrap().look;
+            let settled = settle_beside(e, it.id).unwrap();
+            self.note_in(who, it.id);
+            let made = sent(self) - count;
+            match needs_look {
+                true => drop(self.looks[who].insert(it.id, look)),
+                false => assert_eq!((made, &settled.told), (0, &vec![]), "it needed a look"),
+            }
+            self.visits.count += 1;
+            self.visits.spared += usize::from(!needs_look);
+            self.visits.made += made;
+            self.visits.told += settled.told.len();
+        }
+        assert!(
+            before == of(&self.s.editors[who]),
+            "the open song has changed"
+        );
+    }
+
+    /// Everybody gets everything, and before anybody looks at it, all of them compare what they
+    /// expect of the others with what those would do.
+    fn compare_what_all_expect(&mut self) {
+        let count = self.s.editors.len();
+        for who in (0..count).chain(0..count) {
+            self.get(who, true);
+        }
+        let ids = self.s.editors[0].alternatives().into_iter();
+        let ids: Vec<_> = ids.map(|it| it.id).collect();
+        for id in ids {
+            let is_to_make = |e: &Editor| {
+                let mut there = e.look_into(id).unwrap();
+                let before = there.history.steps.len();
+                there.settle_crossings().unwrap();
+                let mut new = there.history.steps.iter().skip(before);
+                new.any(|step| !matches!(step.change.kind, ChangeKind::Kept(_)))
+            };
+            for e in &self.s.editors {
+                let awaited = settle_a_copy(e, id).unwrap().kept.awaited;
+                for other in self.s.editors.iter().filter(|other| other.me() != e.me()) {
+                    match (is_to_make(other), awaited.contains(&other.me())) {
+                        (true, true) => self.expected.known += 1,
+                        (true, false) => self.expected.missed += 1,
+                        (false, true) => self.expected.in_vain += 1,
+                        (false, false) => {}
+                    }
+                }
+            }
+        }
     }
 
     /// Until nobody has anything to add.
@@ -255,6 +373,7 @@ impl Versions {
 
     /// Whether Moss shows the same after it is started again.
     fn restart(&mut self, who: usize) {
+        self.looks[who].clear();
         self.restarts += 1;
         // Far from the others, see `editor`.
         let session = (100 + 10 * self.restarts + who as u64) << 40;
@@ -467,6 +586,10 @@ impl Versions {
     fn run(&mut self) {
         for step in 0..60 + self.s.below(80) {
             let who = self.s.below(self.s.editors.len());
+            if self.expects {
+                // As in every tick of Moss, so nobody edits what they have not looked at.
+                self.settle(who);
+            }
             let others = (self.s.below(12) == 0).then(|| documents(&self.s.editors[who]));
             let path = self.paths[who].clone();
             self.act(who);
@@ -484,6 +607,9 @@ impl Versions {
             }
             if self.s.is_online[who] {
                 self.meet(who, false);
+            }
+            if self.expects && self.s.below(20) == 0 {
+                self.compare_what_all_expect();
             }
             if step % 40 == 39 && self.is_server && self.s.below(4) == 0 {
                 self.go_to_a_new_server();
@@ -509,6 +635,47 @@ fn seeds(count: u64, run: impl Fn(u64) + std::panic::RefUnwindSafe) {
 #[test]
 fn everybody_ends_with_the_same_in_each_alternative() {
     seeds(40, |seed| Versions::new(seed, true).run());
+}
+
+#[test]
+fn closed_alternatives_are_settled_beside_the_open_song() {
+    let sum = std::sync::Mutex::new(Visits::default());
+    seeds(40, |seed| {
+        let mut all = Versions::new(seed, true);
+        all.settles_all = true;
+        all.run();
+        let mut sum = sum.lock().unwrap();
+        sum.count += all.visits.count;
+        sum.spared += all.visits.spared;
+        sum.made += all.visits.made;
+        sum.told += all.visits.told;
+    });
+    let sum = sum.into_inner().unwrap();
+    println!("{sum:?}");
+    assert!(sum.made > 0 && sum.told > 0, "{sum:?}");
+    // Most of them, or Moss would read a long log after each edit in the open one.
+    assert!(sum.spared > sum.count / 2, "{sum:?}");
+}
+
+/// Otherwise a song would leave its server without that.
+#[test]
+fn everybody_knows_whose_moss_is_about_to_make_something() {
+    let sum = std::sync::Mutex::new(Expected::default());
+    seeds(60, |seed| {
+        let mut all = Versions::new(seed, true);
+        all.settles_all = seed % 2 == 0;
+        all.expects = true;
+        all.run();
+        println!("seed {seed}: {:?}", all.expected);
+        let mut sum = sum.lock().unwrap();
+        sum.known += all.expected.known;
+        sum.missed += all.expected.missed;
+        sum.in_vain += all.expected.in_vain;
+    });
+    let sum = sum.into_inner().unwrap();
+    println!("{sum:?}");
+    assert_eq!(sum.missed, 0, "{sum:?}");
+    assert!(sum.known > sum.in_vain, "{sum:?}");
 }
 
 #[test]

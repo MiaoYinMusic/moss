@@ -31,9 +31,7 @@ pub mod new_track;
 mod template_dialog;
 mod title_row;
 pub mod together_popup;
-#[cfg(any(test, feature = "drive"))]
-pub(crate) use alternatives::Shown;
-pub(crate) use alternatives::{are_shown, shown_name};
+pub(crate) use alternatives::shown_name;
 
 use crate::timeline::files::{self, Placement};
 
@@ -351,11 +349,18 @@ impl ProjectWindow {
             this.roll_event(event, window, cx);
         })
         .detach();
-        cx.subscribe(&people_panel, |this, _, event: &PeopleEvent, cx| {
-            this.document.update(cx, |w, cx| {
-                w.with_session(cx, |session| this.people.people_event(session, event));
-            });
-        })
+        cx.subscribe_in(
+            &people_panel,
+            window,
+            |this, _, event: &PeopleEvent, window, cx| {
+                if let PeopleEvent::GoThere(id) = *event {
+                    return this.open_tab(id, window, cx);
+                }
+                this.document.update(cx, |w, cx| {
+                    w.with_session(cx, |session| this.people.people_event(session, event));
+                });
+            },
+        )
         .detach();
         cx.subscribe(&history, |this, _, event: &HistoryEvent, cx| {
             this.document.update(cx, |w, cx| {
@@ -1397,10 +1402,7 @@ impl ProjectWindow {
             ShareTarget::Unsaved => true,
             _ => false,
         };
-        if is_first
-            && session.sharing().status == SharingStatus::NotShared
-            && session.check_sharing().is_ok()
-        {
+        if is_first && session.sharing().status == SharingStatus::NotShared {
             // That comes first. The dialog waits behind the settings.
             cx.defer(crate::settings_window::open_sharing);
         }
@@ -1828,6 +1830,7 @@ impl ProjectWindow {
             Offer::MonitorAnyway => "monitor-anyway",
             Offer::Unfreeze(_) => "unfreeze",
             Offer::FreezeAgain => "freeze-again",
+            Offer::RestoreAlternative(_) => "restore-alternative",
         };
         let label = self.document.read(cx).offer_label(&offer);
         widgets::button(format!("{prefix}{id}"), label)

@@ -10,6 +10,7 @@
 //! * `invite.rs`: reads invitations, and keeps them with the project.
 //! * `local_server.rs`: the server in this process.
 //! * `file_transfers.rs`: sends and fetches recordings, renders and settings.
+//! * `settling.rs`: takes back what has crossed in an alternative that is closed here.
 //! * `presence.rs`: who is there, and what they are doing.
 //! * `shared_playback.rs`: listening together.
 //!
@@ -21,7 +22,9 @@ mod controls;
 mod file_transfers;
 mod invite;
 mod local_server;
+mod pace;
 mod presence;
+mod settling;
 mod shared_playback;
 mod take_backs;
 mod upload_receipts;
@@ -42,12 +45,12 @@ pub use controls::{
 };
 
 use crate::plugin_ownership::Belongings;
-use crate::session::alternatives::{CANNOT_BE_SHARED, ONLY_MAIN};
 use crate::state::{Core, media_hash};
-use crate::{FileState, Job, Profile, SessionError};
+use crate::{FileState, Job, Notice, Offer, Profile, SessionError};
 use file_transfers::Files;
 use local_server::{Closed, LocalServer};
 use presence::People;
+use settling::{Settling, Told};
 pub(crate) use shared_playback::lead;
 use shared_playback::{AfterRecording, SharedPlayback};
 use take_backs::TakeBacks;
@@ -98,17 +101,6 @@ const NO_SERVER: &str = "Choose a server in Settings → Sharing first.";
 
 const OTHER_SERVER: &str = "Another choice has been made in Settings → Sharing.";
 
-/// Those of others are no reason. This copy keeps them and passes them on, and stays in Main.
-fn check_alternatives(editor: &Editor) -> Result<(), SessionError> {
-    if editor.has_own_alternatives() {
-        return Err(SessionError::say(CANNOT_BE_SHARED));
-    }
-    match editor.alternative() {
-        ChangeId::MAIN => Ok(()),
-        _ => Err(SessionError::say(ONLY_MAIN)),
-    }
-}
-
 const LOCAL_START_FAILED: &str = concat!(
     "Moss could not start sharing on this ",
     crate::computer!(),
@@ -150,6 +142,8 @@ pub(crate) struct Sharing {
     retry_at: Option<Instant>,
     /// When it connected, or the last change of others came in.
     heard_at: Option<Instant>,
+    /// The song may still be on its way, see [`Sharing::check_arrived`].
+    is_arriving: bool,
     /// After a long time without a connection, changes come in hundreds of parts. The editor
     /// compares each part with everything that was done here meanwhile, which takes nearly as
     /// long as for all of them. So they wait here, as if the connection were slower, until
@@ -161,6 +155,7 @@ pub(crate) struct Sharing {
     // Cancel can be followed by another Close before the next tick.
     pending_settings: bool,
     files: Files,
+    settling: Settling,
     people: People,
     take_backs: TakeBacks,
     room: SharedPlayback,
@@ -247,6 +242,8 @@ impl Sharing {
         }
         let invite = core.editor.folder().map(|folder| &folder.local().invite);
         let Some(Some(text)) = invite else { return };
+        // One of my own can have no number either, when it has just gone to this server.
+        self.is_arriving = core.editor.seen() > 0 || core.editor.project().track_count() == 0;
         match invite::read(text) {
             Ok(invite) => match core.profile.connection(&invite) {
                 Some(true) => {
@@ -306,12 +303,6 @@ impl Sharing {
     /// Makes a new client. It gets everything that is waiting.
     pub fn connect(&mut self, core: &mut Core) {
         self.disconnect(core);
-        // Moss 0.2.10 does not see them, and can have shared the song.
-        if let Err(error) = check_alternatives(&core.editor) {
-            self.state.status = SharingStatus::Refused(error.to_string());
-            self.state.invite = self.invite.as_ref().map(ToString::to_string);
-            return;
-        }
         self.state.status = match self.try_connect(core) {
             Ok(()) => SharingStatus::Connecting,
             Err(error) => {
@@ -352,6 +343,7 @@ impl Sharing {
         self.client = Some(Client::join(Self::config(core, &invite)));
         self.client_number = next_number();
         self.start_files(core, &invite);
+        self.settling.project_changed();
         self.catch_up(core);
         Ok(())
     }
@@ -745,14 +737,35 @@ impl Sharing {
         }
         let tempo = core.editor.project().tempo().clone();
         let mine = Belongings::of_me(core);
+        let alternatives = core.editor.alternatives();
+        let closed = core.editor.closed_changes();
+        let could_go_on = core.editor.check_alternative().is_ok();
+        let open = core.editor.alternative();
+        let was_deleted = core.editor.alternative_deleted_by(open).is_some();
         let received = core.editor.receive(readable);
+        core.changed.project.other |= core.editor.alternatives() != alternatives;
+        core.changed.alternatives |= core.editor.closed_changes() > closed;
+        if let Err(why) = core.editor.check_alternative()
+            && could_go_on
+        {
+            core.notice(why);
+        }
+        let deleted_by = core.editor.alternative_deleted_by(open);
+        if let Some(who) = deleted_by.filter(|_| !was_deleted) {
+            let (who, alternative) = (core.editor.name_of(who), core.editor.alternative_name());
+            let text =
+                format!("{who} deleted “{alternative}”. You are still in it and can keep working.");
+            core.notice(Notice::offering(text, Offer::RestoreAlternative(open)));
+        }
         mine.tell_what_is_gone(core);
         let new_tempo = core.editor.project().tempo();
-        if *new_tempo != tempo {
+        // The room plays Main. Another alternative has a tempo of its own.
+        if *new_tempo != tempo && core.editor.alternative() == ChangeId::MAIN {
             let now = self.client.as_ref().map(Client::server_time_us);
             self.room.others_have_set(&tempo, new_tempo.clone(), now);
         }
         self.files.project_changed();
+        self.settling.project_changed();
         if let Err(error) = received {
             self.give_up(
                 core,
@@ -775,6 +788,26 @@ impl Sharing {
             };
             self.give_up(core, SharingStatus::Refused(why.into()));
         }
+    }
+
+    /// Once in a tick, after the open alternative: takes back what has crossed in the closed ones,
+    /// and returns what the authors here should know of one of them. Never waits.
+    pub fn settle_elsewhere(&mut self, core: &mut Core, is_recording: bool) -> Option<Told> {
+        // After Stop Sharing, no number comes any more.
+        if !self.is_shared() {
+            return None;
+        }
+        #[cfg(test)]
+        if core.is_older {
+            return None;
+        }
+        (self.settling).go_on(core, is_recording, self.moving.is_some())
+    }
+
+    /// The same for all of them, before the song goes on in a copy where nobody would do it any
+    /// more. Waits for the disk.
+    pub fn settle_all_elsewhere(&mut self, core: &mut Core) -> Vec<Told> {
+        self.settling.finish(core)
     }
 
     /// Files that have come into the store since the last call.
@@ -865,11 +898,7 @@ impl Sharing {
             if sent.is_err() && size > MAX_CHANGE {
                 // Nobody has to wait for what will never go.
                 self.unsent.remove(&change.id);
-                core.notice(format!(
-                    "“{}” is too large to be shared, so the others do not get it. Undo it, and \
-                     do it again in several smaller steps.",
-                    change.label
-                ));
+                core.notice(too_large(core, &change));
             }
         }
     }
@@ -926,7 +955,6 @@ impl Sharing {
             }
             return Ok(());
         }
-        check_alternatives(&core.editor)?;
         let Some(folder) = core.editor.folder() else {
             return Err(SessionError::say(
                 "Save the project first. Then it can be shared.",
@@ -935,7 +963,8 @@ impl Sharing {
         let mut from = None;
         match invite::last_known(folder) {
             Some(invite) if goes_to_server(core, &invite) => {
-                // Since Stop Sharing, nobody knows the rendered sounds of other alternatives.
+                // Since Stop Sharing, nobody knows the rendered sounds of other alternatives, or
+                // what has crossed there.
                 let is_complete = core.editor.is_settled()
                     && self.knows_elsewhere(core)
                     && self.missing_to_move(core, Some(&invite)).is_empty();
@@ -996,7 +1025,6 @@ impl Sharing {
                 "."
             )));
         }
-        check_alternatives(&core.editor)?;
         self.move_soon(core, listed, without)
     }
 
@@ -1016,6 +1044,7 @@ impl Sharing {
             look_at: now,
             until: now + CATCHING_UP,
         });
+        self.settling.move_soon();
         self.invitation_only = !listed;
         self.state.moving = true;
         self.state.not_moved = None;
@@ -1040,10 +1069,13 @@ impl Sharing {
         if server.is_none_or(|server| *server.address() != it.to) {
             return self.stay(core, OTHER_SERVER.into());
         }
-        let missing = self.missing_to_move(core, Some(invite));
-        let count = missing.len();
-        self.files.fetch_too(missing);
-        let reason = match self.waits_for(core, count.saturating_sub(without), is_late) {
+        // The thread says it soon, and before that the project does not leave.
+        if is_late || self.knows_elsewhere(core) {
+            let missing = self.missing_to_move(core, Some(invite));
+            self.files.fetch_too(missing);
+        }
+        let missing = self.files.still_wanted().len().saturating_sub(without);
+        let reason = match self.waits_for(core, missing, is_late) {
             Some(reason) => reason,
             None => match close_here(core, invite) {
                 Ok(Some(closed)) => return self.leave(core, closed),
@@ -1084,13 +1116,33 @@ impl Sharing {
         {
             return Some(NOT_UP_TO_DATE.into());
         }
+        // On the new server, nobody would do it any more. What others do in the open one is only
+        // known after a look, and in a busy song, each edit asks for another.
+        if !self.settling.left(core, !is_late).is_empty() {
+            let failure = self.settling.failure();
+            return Some(failure.unwrap_or(NOT_UP_TO_DATE).into());
+        }
         // Who is not there now would do that only in the copy that they have. The others do it
-        // at once, or when they have recorded. If not, there is nothing to take back.
+        // soon, or when they have recorded. If not, there is nothing to take back.
         let online = self.people.online();
-        let is_busy = |person| !is_late || self.people.is_recording(person);
+        let is_there = |person| !is_late && online.contains(&person);
+        let records = |person| self.people.is_recording(person);
         let mut awaited = core.editor.awaited().into_iter();
-        if awaited.any(|person| online.contains(&person) && is_busy(person)) {
+        if awaited.any(|person| is_there(person) || records(person)) {
             return Some(STILL_CROSSED.into());
+        }
+        let open = core.editor.alternative();
+        for (id, awaited) in self.settling.awaited() {
+            // Up to 0.2.14, Moss never does it outside Main.
+            let does_it = |person| id == ChangeId::MAIN || !self.people.knows_only_main(person);
+            let mut awaited = awaited.iter().copied();
+            let busy = awaited.find(|it| is_there(*it) || records(*it) && does_it(*it));
+            if let Some(person) = busy {
+                return Some(match id == open {
+                    true => STILL_CROSSED.into(),
+                    false => still_crossed_in(core, id, person),
+                });
+            }
         }
         match missing {
             0 => None,
@@ -1349,11 +1401,16 @@ impl Sharing {
     }
 
     /// The same for a project that goes from this Mac to a server, with those that have not
-    /// come the last time that it tried.
-    pub fn count_missing_to_move(&self, core: &Core) -> usize {
-        let mut missing = self.missing_in_all(core);
+    /// come the last time that it tried. Of the other alternatives, it is what the thread has said
+    /// the last time, and `None` before that: the window asks after each edit of others.
+    pub fn count_missing_to_move(&self, core: &Core) -> Option<usize> {
+        let mut files = self.files_of_the_open_one(core);
+        if core.editor.alternatives().len() > 1 {
+            files.extend(self.files.all_elsewhere()?);
+        }
+        let mut missing = not_here(core, files);
         missing.extend(self.files.still_wanted());
-        missing.len()
+        Some(missing.len())
     }
 
     /// Files that the project needs to go to a server, and that are not here. Those of the other
@@ -1362,12 +1419,7 @@ impl Sharing {
     /// back what they are for.
     pub fn missing_to_move(&self, core: &Core, at: Option<&Invite>) -> BTreeSet<FileHash> {
         let mut files = self.files_of_the_open_one(core);
-        // The thread also knows the rendered sounds, but not yet what came in the last moment. To
-        // read that here takes long in a large song.
-        files.extend(self.files.all_elsewhere());
-        if !self.files.knows_elsewhere(core.editor.alternative()) {
-            files.extend(core.editor.files_elsewhere());
-        }
+        files.extend(self.files.read_elsewhere(core));
         files.extend(
             at.iter()
                 .flat_map(|it| local_server::files_of(&core.profile, &it.project)),
@@ -1395,25 +1447,21 @@ impl Sharing {
         self.invite.is_some()
     }
 
-    /// Others have it, also if it is not shared now.
-    pub fn was_shared(&self) -> bool {
-        self.previously_shared
-    }
-
-    /// Also while a question is open, whether to go to its server.
-    pub fn is_shared_or_will_be(&self, core: &Core) -> bool {
-        let folder = core.editor.folder();
-        self.is_shared()
-            || self.pending.is_some()
-            || folder.is_some_and(|folder| folder.local().invite.is_some())
-    }
-
     /// Whether what others did is probably all here. What Moss writes by itself
     /// is newer than any of it, and must not win against a person.
     pub fn is_quiet(&self) -> bool {
         match self.is_shared() || self.previously_shared {
             true => self.is_connected() && self.heard_at.is_some_and(|at| at.elapsed() >= QUIET),
             false => true,
+        }
+    }
+
+    /// An alternative that begins with a part of the song has only that for ever. A line that is
+    /// quiet can also stand still.
+    pub fn check_arrived(&self, core: &Core) -> Result<(), SessionError> {
+        match self.is_arriving && self.is_shared() && !core.editor.has_joined() {
+            true => Err(SessionError::say(NOT_UP_TO_DATE)),
+            false => Ok(()),
         }
     }
 
@@ -1452,8 +1500,10 @@ impl Sharing {
 
     // ---- the room -----------------------------------------------------------
 
-    /// I have pressed the button.
+    /// I have pressed the button, or go to another alternative. The room plays only Main, so
+    /// nobody gets in from anywhere else.
     pub fn follow(&mut self, core: &mut Core, on: bool) {
+        let on = on && core.editor.alternative() == ChangeId::MAIN;
         if core.transport.recording {
             self.room.after_recording = match on {
                 true => AfterRecording::ComesBack,
@@ -1623,6 +1673,16 @@ fn is_from_here(core: &Core, invite: &Invite) -> bool {
         && local_server::is_host_of(core.profile.folder(), &invite.project)
 }
 
+/// [`STILL_CROSSED`] in a closed alternative.
+fn still_crossed_in(core: &Core, id: ChangeId, person: PersonId) -> String {
+    let who = core.editor.name_of(person);
+    let alternative = core.alternative_name(id);
+    format!(
+        "{who} is recording, and has made an edit in “{alternative}” that does not fit together \
+         with another one. Wait until they stop, and try again."
+    )
+}
+
 /// Closes the project on this Mac, if everything that the others have sent is in this copy.
 fn close_here(core: &Core, invite: &Invite) -> Result<Option<Closed>, SessionError> {
     let host = LocalServer::start(&core.profile)?;
@@ -1642,6 +1702,30 @@ fn close_here(core: &Core, invite: &Invite) -> Result<Option<Closed>, SessionErr
     })?;
     // Something can have come in between.
     Ok((closed.changes() == seen).then_some(closed))
+}
+
+/// Undo in one alternative takes a step back only there.
+fn too_large(core: &Core, change: &Change) -> String {
+    let label = change.step_label();
+    let mut have_it = core.editor.alternatives_with(change);
+    have_it.retain(|it| !it.is_gone);
+    if have_it.iter().all(|it| it.id == core.editor.alternative()) {
+        return format!(
+            "“{label}” is too large to be shared, so the others do not get it. Undo it, and do it \
+             again in several smaller steps."
+        );
+    }
+    // Main last, so that the language files need no other list than that of names.
+    have_it.sort_by_key(|it| it.id == ChangeId::MAIN);
+    let names = have_it.into_iter().map(|it| match it.id {
+        ChangeId::MAIN => "Main".to_owned(),
+        _ => format!("“{}”", it.name),
+    });
+    let items = names.collect::<Vec<_>>().join(", ");
+    format!(
+        "“{label}” is too large to be shared, so the others do not get it. Undo it in each \
+         alternative that has it ({items}), and do it again in several smaller steps."
+    )
 }
 
 fn not_here(core: &Core, files: Vec<FileHash>) -> BTreeSet<FileHash> {

@@ -182,9 +182,6 @@ msgstr "有选中的片段在范围之外。请选取“整首歌曲”，或调
 msgid "A server link shows all listed songs of a server. Whoever has the server finds it in Settings › Sharing › Copy Link."
 msgstr "用服务器链接可以看到服务器上列出的所有歌曲。服务器的所有者可以在“设置 > 共享 > 拷贝链接”中找到它。"
 
-msgid "A shared song cannot have alternatives yet. A later version of Moss will do this. To try something now, choose Save As and work in the copy."
-msgstr "共享的歌曲目前还不能有备选。以后的 Moss 版本会支持。现在想尝试新想法，请选取“保存为…”，然后在副本中工作。"
-
 msgid "A sharing server keeps a copy of the projects that you share, so that people on other computers can work on them with you."
 msgstr "共享服务器会保存一份你共享的项目，让其他电脑上的人能和你一起制作。"
 
@@ -199,9 +196,6 @@ msgstr "无法到达对方的电脑（错误 {n}）"
 
 msgid "A socket operation was attempted to an unreachable network. (os error {n})"
 msgstr "无法连接到网络（错误 {n}）"
-
-msgid "A song with alternatives cannot be shared yet, even after you delete them. A later version of Moss will share them."
-msgstr "有备选的歌曲目前还不能共享，删除备选后也不行。以后的 Moss 版本会支持。"
 
 msgid "A step is not taken back yet"
 msgstr "有步骤尚未收回"
@@ -2883,9 +2877,6 @@ msgstr "跟随速度"
 msgid "Follow Track Stacks"
 msgstr "跟随 Track Stack"
 
-msgid "For now, Moss can share only Main. Open Main, and then share the song."
-msgstr "目前 Moss 只能共享主版本。请打开主版本，然后共享歌曲。"
-
 msgid "For {agent}: This has happened to {n} of its edits in all. {agent} gets the whole list when it goes on."
 msgstr "给 {agent} 的消息：它一共有 {n} 个编辑遇到了这种情况。{agent} 继续工作时会收到完整的列表。"
 
@@ -3033,6 +3024,9 @@ msgstr "回到以前的状态"
 
 msgid "Go Back to Here"
 msgstr "回到这里"
+
+msgid "Go There"
+msgstr "前往"
 
 msgid "Go to Beginning"
 msgstr "跳到开头"
@@ -3357,12 +3351,21 @@ msgstr "输入"
 msgid "In Curve"
 msgstr "渐强曲线"
 
+msgid "In Main"
+msgstr "在主版本中"
+
+msgid "In Main: {why}"
+msgstr "在主版本中：{why}"
+
 msgctxt "preset"
 msgid "In Order"
 msgstr "按顺序"
 
-msgid "In a shared song, this version of Moss shows only Main."
-msgstr "在共享的歌曲中，这个版本的 Moss 只显示主版本。"
+msgid "In an alternative that is still arriving"
+msgstr "在一个尚未传到这里的备选中"
+
+msgid "In the alternative “{alternative}”: {why}"
+msgstr "在备选“{alternative}”中：{why}"
 
 msgid "In {key} instead of {main}"
 msgstr "{key}，主版本是 {main}"
@@ -3372,6 +3375,9 @@ msgstr "{key}，比主版本 {changes}"
 
 msgid "In {name}"
 msgstr "在“{name}”中"
+
+msgid "In “{alternative}”"
+msgstr "在“{alternative}”中"
 
 msgid "In-sen"
 msgstr "阴旋"
@@ -3498,6 +3504,9 @@ msgstr "它没有响应。请等待，或用它最后的设置重新启动。"
 
 msgid "It does not take its settings: {why}"
 msgstr "它无法载入自己的设置：{why}"
+
+msgid "It has been deleted."
+msgstr "它已被删除。"
 
 msgid "It has everything that the project has now, and none of its history. Find it in File > New from Template."
 msgstr "模板包含项目现在的全部内容，但不包含历史记录。可在“文件 > 从模板新建”中找到它。"
@@ -4145,6 +4154,10 @@ msgctxt "alternatives"
 msgid "Main"
 msgstr "主版本"
 
+msgctxt "items"
+msgid "Main"
+msgstr "主版本"
+
 msgid "Main cannot be renamed or deleted"
 msgstr "主版本不能重新命名或删除"
 
@@ -4571,6 +4584,12 @@ msgstr "Moss 无法创建模板文件夹"
 
 msgid "Moss could not make the folder for templates. {error}"
 msgstr "Moss 无法创建模板文件夹。{error}"
+
+msgid "Moss could not put together what several people have edited there: {why}. In the copy, nobody does that any more. Check in the copy that the music is where it belongs."
+msgstr "Moss 无法把几个人在那里做的编辑合在一起：{why}。在副本里不会再有人做这件事。请在副本里检查音乐是否在正确的位置。"
+
+msgid "Moss could not put together what several people have edited there: {why}. It tries that again by itself."
+msgstr "Moss 无法把几个人在那里做的编辑合在一起：{why}。Moss 会自动重试。"
 
 msgid "Moss could not remember which files it has sent. Check your settings folder. {error}"
 msgstr "Moss 无法记住哪些文件已经传出去。请检查你的设置文件夹。{error}"
@@ -5549,6 +5568,9 @@ msgstr "只有这台 {computer} 上的 Moss 才能加入。"
 msgid "Only for accidents, just below full scale"
 msgstr "只防意外，略低于满刻度"
 
+msgid "Only in Main, with an older version of Moss"
+msgstr "只能在主版本中，Moss 版本较旧"
+
 msgid "Only people with the invitation can join."
 msgstr "只有收到邀请的人才能加入。"
 
@@ -5708,9 +5730,6 @@ msgstr "其他窗口会断开连接，但会保留各自的本地副本。"
 
 msgid "Others can arrange and record. They hear your plug-ins as audio and cannot change their settings."
 msgstr "其他人可以编曲和录音。他们能听到你的插件的声音，但不能更改插件的设置。"
-
-msgid "Others have this song, too, and this version of Moss shows only Main of it. To open another alternative, choose Save As and work in the copy."
-msgstr "其他人也有这首歌，这个版本的 Moss 只显示它的主版本。想打开其他备选，请选取“保存为…”，然后在副本中工作。"
 
 msgctxt "fade"
 msgid "Out"
@@ -6060,6 +6079,9 @@ msgstr "“一起播放”帮助"
 msgid "Play Together is on"
 msgstr "已打开“一起播放”"
 
+msgid "Play Together works only in Main. You are in “{alternative}”."
+msgstr "“一起播放”只能在主版本中使用。你在“{alternative}”中。"
+
 msgid "Play a key…"
 msgstr "弹一个键…"
 
@@ -6408,6 +6430,10 @@ msgstr "由 {who} 录制 · {date}"
 
 msgid "Recording"
 msgstr "录音"
+
+msgctxt "status"
+msgid "Recording"
+msgstr "正在录音"
 
 msgid "Recording Delay"
 msgstr "录音延迟"
@@ -8811,6 +8837,9 @@ msgstr "这个文件夹里现在是另一个项目。请从更新后的列表中
 msgid "This has been removed."
 msgstr "这一项已移除。"
 
+msgid "This has happened to {count} of its edits in all."
+msgstr "它一共有 {count} 个编辑遇到了这种情况。"
+
 msgid "This input has only one channel. Choose input 1 and a mono format."
 msgstr "这个输入只有一个通道。请选取输入 1 和单声道格式。"
 
@@ -8951,9 +8980,6 @@ msgstr "这台共享服务器的版本太旧，不支持通话。请让服务器
 
 msgid "This slot needs a newer Moss."
 msgstr "这个插槽需要更高版本的 Moss。"
-
-msgid "This song has alternatives, and Moss cannot share those yet. A later version will. To share what is open now, choose Save as Template, and begin a new song with it."
-msgstr "这首歌曲有备选，Moss 目前还不能共享备选。以后的版本会支持。要共享现在打开的内容，请选取“保存为模板…”，然后用它新建一首歌曲。"
 
 msgid "This take is gone. Choose another take."
 msgstr "这个分段已不存在。请选择其他分段。"
@@ -9332,6 +9358,9 @@ msgstr "上混与下混"
 
 msgid "Update Moss automatically"
 msgstr "自动更新 Moss"
+
+msgid "Update Moss to open “{alternative}”."
+msgstr "更新 Moss 以打开“{alternative}”。"
 
 msgid "Update Moss to use “{name}”."
 msgstr "请更新 Moss 以使用“{name}”。"
@@ -9876,9 +9905,6 @@ msgstr "你、{names} 都选了“一起”。"
 
 msgid "Your Servers"
 msgstr "你的服务器"
-
-msgid "Your copy of this song has alternatives, and Moss cannot share those yet. Move it to another folder and join again, to get a new copy. What the others do not have yet stays in the old one."
-msgstr "你的这份歌曲副本有备选，Moss 目前还不能共享备选。请把它移到其他文件夹，然后重新加入，以获取新的副本。其他人还没有收到的内容会留在旧副本里。"
 
 msgid "Your microphone is off because its input has changed or was disconnected. Click the microphone to talk again."
 msgstr "输入已更改或断开连接，所以你的麦克风已关闭。点按麦克风可以继续通话。"
@@ -11731,6 +11757,9 @@ msgid "{who} and {n} other"
 msgid_plural "{who} and {n} others"
 msgstr[0] "{who} 和另外 {n} 人"
 
+msgid "{who} deleted “{alternative}”. You are still in it and can keep working."
+msgstr "{who} 删除了“{alternative}”。你还在其中，可以继续工作。"
+
 msgid "{who} did “{label}” at the same moment as {mine}."
 msgstr "{who} 的“{label}”与{mine}同时发生。"
 
@@ -11760,6 +11789,9 @@ msgstr "{who} 接手了“{track}”上的{items}。"
 
 msgid "{who} is recording on “{track}”. Wait until the recording is finished."
 msgstr "{who} 正在“{track}”上录音。请等录音结束。"
+
+msgid "{who} is recording, and has made an edit in “{alternative}” that does not fit together with another one. Wait until they stop, and try again."
+msgstr "{who} 正在录音，对方在“{alternative}”中的一项编辑和另一项编辑有冲突。请等对方录完再试。"
 
 msgid "{who} moved {track} into {stack}"
 msgstr "{who} 后来将 {track:thing} 移到了 {stack:thing} 中"
@@ -11810,6 +11842,9 @@ msgstr "“{file}”渲染时没有经过{items}。"
 
 msgid "“{label}” is not possible: {why}"
 msgstr "无法执行“{label}”：{why}"
+
+msgid "“{label}” is too large to be shared, so the others do not get it. Undo it in each alternative that has it ({items}), and do it again in several smaller steps."
+msgstr "“{label}”太大，无法共享，所以其他人收不到。请在每个有它的备选（{items}）里撤销它，再分成几个小步骤重做。"
 
 msgid "“{label}” is too large to be shared, so the others do not get it. Undo it, and do it again in several smaller steps."
 msgstr "“{label}”太大，无法共享，所以其他人收不到。请撤销它，再分成几个小步骤重做。"
@@ -11947,9 +11982,6 @@ msgstr "这里听不到“{name}”。它的声音来自 {who}，而对方现在
 
 msgid "“{name}” is not heard here. Its sound comes from {who}, who is not connected."
 msgstr "这里听不到“{name}”。它的声音来自 {who}，而对方没有连接。"
-
-msgid "“{name}” is not heard here. Its sound comes from {who}, who is working on something else now."
-msgstr "这里听不到“{name}”。它的声音来自 {who}，而对方现在在做别的。"
 
 msgid "“{name}” is not heard yet. Its sound is on its way, try again in a few seconds."
 msgstr "现在还听不到“{name}”。它的声音正在传来，请过几秒再试。"

@@ -759,12 +759,12 @@ fn item<A: Action + Default>() -> MenuItem {
 
 /// The menu bar at the top of the screen, with the same menus as in Logic Pro.
 /// `recent` are the projects of File > Open Recent, and `templates` those of New from Template.
-/// Of the alternatives of the open project, one is open. Without a list, they are not shown.
+/// Of the alternatives of the open project, one is open.
 /// `update` is the version that is ready to be installed.
 pub fn app_menus(
     recent: &[PathBuf],
     templates: &[Template],
-    alternatives: Option<&[(bool, Alternative)]>,
+    alternatives: &[(bool, Alternative)],
     update: Option<Version>,
     overlapping: Overlapping,
 ) -> Vec<Menu> {
@@ -791,22 +791,18 @@ pub fn app_menus(
         line(),
         MenuItem::action(SHOW_TEMPLATES.look_up(), ShowTemplates),
     ]);
-    let project_alternatives = alternatives.map(|all| {
-        let mut rows: Vec<_> = (all.iter())
-            .filter(|(_, it)| !it.is_gone)
-            .map(|(is_open, it)| {
-                MenuItem::action(shown_name(it), OpenAlternative { id: it.id })
-                    .checked(*is_open)
-                    .disabled(it.needs_update)
-            })
-            .collect();
-        if !rows.is_empty() {
-            rows.push(line());
-        }
-        rows.extend([item::<NewAlternative>(), item::<EditAlternatives>()]);
-        let menu = Menu::new(t!("Project Alternatives")).items(rows);
-        [MenuItem::submenu(menu), line()]
-    });
+    let mut project_alternatives: Vec<_> = (alternatives.iter())
+        .filter(|(_, it)| !it.is_gone)
+        .map(|(is_open, it)| {
+            MenuItem::action(shown_name(it), OpenAlternative { id: it.id })
+                .checked(*is_open)
+                .disabled(it.needs_update)
+        })
+        .collect();
+    if !project_alternatives.is_empty() {
+        project_alternatives.push(line());
+    }
+    project_alternatives.extend([item::<NewAlternative>(), item::<EditAlternatives>()]);
     let update = match update {
         Some(version) => {
             MenuItem::action(t!("Update to Moss {version}…", version), CheckForUpdates)
@@ -823,44 +819,40 @@ pub fn app_menus(
             line(),
             item::<Quit>(),
         ]),
-        Menu::new(t!("File")).items(
-            [
-                item::<New>(),
-                MenuItem::submenu(Menu::new(t!("New from Template")).items(from_template)),
-                item::<Open>(),
-                item::<JoinProject>(),
-                MenuItem::submenu(Menu::new(t!("Open Recent")).items(recent)),
-                item::<CloseProject>(),
+        Menu::new(t!("File")).items([
+            item::<New>(),
+            MenuItem::submenu(Menu::new(t!("New from Template")).items(from_template)),
+            item::<Open>(),
+            item::<JoinProject>(),
+            MenuItem::submenu(Menu::new(t!("Open Recent")).items(recent)),
+            item::<CloseProject>(),
+            line(),
+            item::<Save>(),
+            item::<SaveAs>(),
+            item::<SaveAsTemplate>(),
+            line(),
+            MenuItem::submenu(Menu::new(t!("Project Alternatives")).items(project_alternatives)),
+            line(),
+            item::<Share>(),
+            item::<ToggleCallMicrophone>(),
+            line(),
+            MenuItem::submenu(Menu::new(t!("Import")).items([
+                MenuItem::action(t!("Audio File…"), ImportAudio),
+                item::<ImportMidi>(),
+            ])),
+            MenuItem::submenu(Menu::new(t!("Export")).items([
+                item::<ExportTrack>(),
+                item::<ExportAllTracks>(),
+                item::<ExportRegions>(),
                 line(),
-                item::<Save>(),
-                item::<SaveAs>(),
-                item::<SaveAsTemplate>(),
-                line(),
-            ]
-            .into_iter()
-            .chain(project_alternatives.into_iter().flatten())
-            .chain([
-                item::<Share>(),
-                item::<ToggleCallMicrophone>(),
-                line(),
-                MenuItem::submenu(Menu::new(t!("Import")).items([
-                    MenuItem::action(t!("Audio File…"), ImportAudio),
-                    item::<ImportMidi>(),
-                ])),
-                MenuItem::submenu(Menu::new(t!("Export")).items([
-                    item::<ExportTrack>(),
-                    item::<ExportAllTracks>(),
-                    item::<ExportRegions>(),
-                    line(),
-                    item::<ExportMidi>(),
-                ])),
-                MenuItem::submenu(Menu::new(t!("Bounce")).items([
-                    item::<Bounce>(),
-                    item::<BounceRegions>(),
-                    item::<BounceTrack>(),
-                ])),
-            ]),
-        ),
+                item::<ExportMidi>(),
+            ])),
+            MenuItem::submenu(Menu::new(t!("Bounce")).items([
+                item::<Bounce>(),
+                item::<BounceRegions>(),
+                item::<BounceTrack>(),
+            ])),
+        ]),
         Menu::new(t!("Edit")).items([
             item::<Undo>(),
             item::<Redo>(),
@@ -1072,7 +1064,7 @@ mod tests {
     #[test]
     fn whats_new_follows_the_update_command_even_when_a_release_is_ready() {
         for ready in [None, Some(Version::current())] {
-            let moss = &app_menus(&[], &[], Some(&[]), ready, Default::default())[0];
+            let moss = &app_menus(&[], &[], &[], ready, Default::default())[0];
             assert_eq!(moss.name, "Moss");
             assert!(
                 matches!(&moss.items[0], MenuItem::Action { action, .. } if action.partial_eq(&CheckForUpdates))
@@ -1104,7 +1096,7 @@ mod tests {
             (false, one("No Drums", true, false)),
             (false, one("Bright", false, true)),
         ];
-        let menus = app_menus(&[], &[], Some(&all), None, Default::default());
+        let menus = app_menus(&[], &[], &all, None, Default::default());
         let file = menus.into_iter().find(|menu| menu.name == "File").unwrap();
         let menu = file.items.into_iter().find_map(|item| match item {
             MenuItem::Submenu(menu) if menu.name == "Project Alternatives" => Some(menu),
@@ -1132,30 +1124,9 @@ mod tests {
     }
 
     #[test]
-    fn hidden_alternatives_are_not_in_the_file_menu() {
-        let file = |alternatives| {
-            let menus = app_menus(&[], &[], alternatives, None, Default::default());
-            let file = menus.into_iter().find(|menu| menu.name == "File").unwrap();
-            let rows = file.items.into_iter().map(|item| match item {
-                MenuItem::Action { name, .. } => name.to_string(),
-                MenuItem::Submenu(menu) => menu.name.to_string(),
-                _ => "line".into(),
-            });
-            rows.collect::<Vec<_>>()
-        };
-        let mut rest = file(Some(&[]));
-        let at = rest.iter().position(|it| it == "Project Alternatives");
-        let at = at.unwrap();
-        let gone: Vec<_> = rest.drain(at..at + 2).collect();
-        assert_eq!(gone, ["Project Alternatives", "line"]);
-        assert_eq!(file(None), rest);
-        assert!(rest.windows(2).all(|it| it != ["line", "line"]), "{rest:?}");
-    }
-
-    #[test]
     #[cfg(not(target_os = "linux"))]
     fn midi_file_menus_and_shortcuts() {
-        let file = app_menus(&[], &[], Some(&[]), None, Default::default())
+        let file = app_menus(&[], &[], &[], None, Default::default())
             .into_iter()
             .find(|m| m.name == "File")
             .unwrap();
@@ -1272,7 +1243,7 @@ mod tests {
 
     #[test]
     fn octaves_follow_the_semitones_in_the_functions_menu() {
-        let functions = app_menus(&[], &[], Some(&[]), None, Default::default())
+        let functions = app_menus(&[], &[], &[], None, Default::default())
             .into_iter()
             .find(|m| m.name == "Functions")
             .unwrap();

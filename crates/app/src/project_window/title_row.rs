@@ -11,7 +11,7 @@ use moss_project_model::{Alternative, ChangeId};
 
 use super::alternative_card::Card;
 use super::layout::{MENUS_HEIGHT, TITLE_ROW_HEIGHT};
-use super::{ProjectWindow, are_shown, shown_name};
+use super::{ProjectWindow, shown_name};
 use crate::commands::{NewAlternative, OpenAlternative};
 use crate::menus::{OpenMenu, Popup};
 use crate::widgets::icons::{Icon, icon};
@@ -118,7 +118,7 @@ impl ProjectWindow {
         let open = opening.unwrap_or(session.editor().alternative());
         let mut all = session.alternatives();
         all.retain(|it| !it.is_gone || it.id == open);
-        let has_tabs = all.len() > 1 && are_shown(cx);
+        let has_tabs = all.len() > 1;
         let room = f32::from(window.viewport_size().width) - 2.0 * SIDE;
         let longest = if has_tabs { room / 3.0 } else { room };
         let name = widgets::text("song-name", song.clone())
@@ -205,7 +205,6 @@ impl ProjectWindow {
         let session = self.document.read(cx).session();
         // Whoever presses all the same hears the reason.
         let may_leave = session.check_leaving().is_ok();
-        let can_add = may_leave && session.can_have_alternatives();
         let tabs = shown.into_iter().map(|place| {
             let (it, width) = (&all[place], widths[place]);
             let width = width.name.min(longest) + width.around;
@@ -241,7 +240,7 @@ impl ProjectWindow {
             .rounded(px(5.0))
             .cursor_pointer()
             .hover(|style| style.bg(theme::capsule()))
-            .when(!can_add, |add| add.opacity(0.45))
+            .when(!may_leave, |add| add.opacity(0.45))
             .tooltip(widgets::tip(t!("New Alternative…")))
             .child(icon(Icon::Plus, 16.0, theme::text().opacity(0.8)))
             .on_click(|_, window, cx| window.dispatch_action(Box::new(NewAlternative), cx));
@@ -386,7 +385,12 @@ impl ProjectWindow {
         let Some(it) = all.into_iter().find(|it| it.id == id) else {
             return;
         };
+        let original = it.name.clone();
         let accept = move |this: &mut Self, name: &str, cx: &mut Context<Self>| {
+            // Somebody else can have given it another name meanwhile.
+            if name == original.as_str() {
+                return true;
+            }
             let renamed = this.document.update(cx, |w, cx| {
                 w.change(cx, |session| session.rename_alternative(id, name))
             });

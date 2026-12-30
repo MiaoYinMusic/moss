@@ -9,7 +9,8 @@ use moss_project_model::{ChangeId, PersonId};
 use super::{Sharing, SharingStatus};
 use crate::state::Core;
 
-/// Whoever is there takes it back at once. A warning about that would only flicker.
+/// Whoever is there takes it back at once, or some seconds later if they have another alternative
+/// open. A warning about that would only flicker.
 pub(super) const PATIENCE: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
@@ -21,7 +22,7 @@ pub(super) struct TakeBacks {
 }
 
 pub(super) struct Wait {
-    /// Its author is offline, records or has another alternative open.
+    /// Its author is offline or records, or their Moss does not look at this alternative.
     pub is_away: bool,
     pub since: Instant,
     /// It has come since the song was opened, and nobody has read about it yet.
@@ -80,14 +81,15 @@ impl Sharing {
         }
         let mut awaited = core.editor.awaited_steps();
         awaited.retain(|_, person| *person != core.editor.me());
+        let online = self.people.online();
+        // Up to 0.2.14, Moss never does it outside Main.
+        let is_main = core.editor.alternative() == ChangeId::MAIN;
         let steps = self.take_backs.steps.get_or_insert_default();
         steps.retain(|id, _| awaited.contains_key(id));
         for (id, person) in awaited {
-            let is_away = !self
-                .people
-                .here(core.editor.alternative())
-                .contains(&person)
-                || self.people.is_recording(person);
+            let is_away = !online.contains(&person)
+                || self.people.is_recording(person)
+                || !is_main && self.people.knows_only_main(person);
             let now = Instant::now();
             let wait = steps.entry(id).or_insert(Wait {
                 is_away,
