@@ -160,6 +160,13 @@ pub fn use_up_key(cx: &mut App) {
     cx.default_global::<Keys>().is_used = true;
 }
 
+/// This key has gone down in a panel, which is another program, so no window has seen it. If it
+/// goes down now, it only repeats.
+pub fn key_is_down(key: &str, cx: &mut App) {
+    let now = cx.background_executor().now();
+    cx.default_global::<Keys>().repeats(key, now);
+}
+
 /// Whether the key that goes down is for the strip alone. GPUI asks the first who listens on the
 /// way to what has the keys even then, so that one has to know.
 pub fn has_taken_key(cx: &App) -> bool {
