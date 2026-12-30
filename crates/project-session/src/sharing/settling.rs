@@ -4,9 +4,9 @@
 //! What comes of it can be thrown away: it is only about the project as it was when the thread
 //! began. Then nothing has happened, and it is tried again.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use moss_project_model::{ChangeId, EditConflict, EditError, Look, Settled};
+use moss_project_model::{ChangeId, EditConflict, EditError, Look, PersonId, Settled};
 
 use super::pace::Pace;
 use crate::sounds::Task;
@@ -16,9 +16,13 @@ use crate::state::Core;
 pub(super) struct Settling {
     /// See [`moss_project_model::Editor::to_settle`].
     pub looks: BTreeMap<ChangeId, Look>,
+    /// Whose Moss still has to take something back there, as it was at the last look.
+    awaited: BTreeMap<ChangeId, BTreeSet<PersonId>>,
     /// Never two: both would give the same ids to what they take back. And each needs as much
     /// memory as an open song.
     running: Option<Running>,
+    /// Why the last one did not work, if the disk is the reason.
+    disk_error: Option<String>,
     /// When to look again. A move does not wait for that.
     pub pace: Pace,
     /// The next thread waits for this before it reads.
@@ -46,9 +50,18 @@ impl Settling {
         core.editor.to_settle(&self.looks)
     }
 
+    /// Whose Moss still has to take something back, for each closed one.
+    pub fn awaited(&self) -> impl Iterator<Item = (ChangeId, &BTreeSet<PersonId>)> {
+        self.awaited.iter().map(|(id, people)| (*id, people))
+    }
+
     #[cfg(test)]
     pub fn is_running(&self) -> bool {
         self.running.is_some()
+    }
+
+    pub fn disk_error(&self) -> Option<&str> {
+        self.disk_error.as_deref()
     }
 
     /// Once in a tick. `at_once` is without a pause before the next one.
@@ -127,16 +140,22 @@ impl Settling {
             // It is damaged or too new, and stays so until something new belongs to it.
             Some(Err(_)) | None => {
                 self.looks.insert(id, look);
+                self.awaited.remove(&id);
                 return None;
             }
         };
         match kept {
             Ok(Some(kept)) => {
+                self.disk_error = None;
                 self.looks.insert(id, look);
+                self.awaited.insert(id, kept.awaited);
                 Some((id, kept.told))
             }
             Ok(None) => self.try_again(),
-            Err(_) => self.try_again(),
+            Err(error) => {
+                self.disk_error = Some(error.to_string());
+                self.try_again()
+            }
         }
     }
 

@@ -7,7 +7,8 @@ use std::sync::mpsc;
 
 use moss_project_model::{AllSongs, ChangeId, ClipId, Ticks};
 
-use super::alternatives::{BAR, agree, names, together};
+use super::super::NOT_UP_TO_DATE;
+use super::alternatives::{BAR, agree, invite, names, together};
 use super::*;
 use crate::support::LIMIT;
 
@@ -271,4 +272,247 @@ fn save_as_works_also_if_the_other_alternatives_cannot_be_read() {
     b.save_as(&copy).unwrap();
     assert_eq!(names(&b), ["Voice", "Keys"]);
     assert_eq!(spans(&b, slow).len(), 2);
+}
+
+type Remote = (moss_sharing::Server, moss_sharing::test_relay::Relay);
+
+/// Where the song is to go. None on a computer that cannot do this.
+fn choose_a_server(rig: &Rig) -> Option<Remote> {
+    if !moss_sharing::test_relay::available() {
+        return None;
+    }
+    let server = moss_sharing::Server::start(rig.folder().join("relay"), 0).unwrap();
+    let relay = moss_sharing::test_relay::Relay::start(server.address(), false);
+    rig.profile.set_tls_options(relay.options());
+    (rig.profile.set_server(&relay.address().to_string(), "")).unwrap();
+    Some((server, relay))
+}
+
+/// However slow this computer is, it is not late.
+fn give_time(rig: &mut Rig) {
+    rig.sharing.moving.as_mut().unwrap().until += 2 * LIMIT;
+}
+
+/// The song does not leave, although everything else is there.
+fn until_only_that_is_missing(rigs: [&mut Rig; 2], is_so: impl Fn(&Rig) -> bool) {
+    let [a, b] = rigs;
+    a.sharing.files.pace.quiet = SOON;
+    let mut ticks = 0;
+    until([a, b], "all the rest is there", |[a, _]| {
+        assert!(a.sharing().moving && a.sharing().is_host, "it has left");
+        ticks += usize::from(is_so(a) && a.sharing.knows_elsewhere(&a.core));
+        ticks > 20
+    });
+}
+
+fn assert_moved(rig: &Rig) {
+    assert_eq!(rig.sharing().not_moved, None);
+    assert!(!rig.sharing().is_host);
+}
+
+#[test]
+fn a_move_takes_the_doubled_region_of_a_closed_alternative_back() {
+    for is_hers in [true, false] {
+        let (mut a, mut b, slow, clips) = with_three_regions();
+        let Some((_server, relay)) = choose_a_server(&a) else {
+            return;
+        };
+        match is_hers {
+            true => cross(&mut b, &mut a, slow, clips),
+            false => cross(&mut a, &mut b, slow, clips),
+        }
+        a.move_to_server(true, 0).unwrap();
+        give_time(&mut a);
+        if !is_hers {
+            // She has nothing to do herself, but knows that he has.
+            until_only_that_is_missing([&mut a, &mut b], |a| {
+                a.sharing.settling.looks.contains_key(&slow)
+            });
+            looks_after([&mut b], SOON);
+        }
+        until([&mut a, &mut b], "it moves", |[a, _]| !a.sharing().moving);
+        assert_moved(&a);
+        agree([&mut a]);
+        let mut cleo = Rig::without_project("Cleo");
+        cleo.profile.set_tls_options(relay.options());
+        cleo.join(&invite(&a));
+        agree([&mut a, &mut cleo]);
+        for rig in [&a, &cleo] {
+            assert!(is_settled(rig, slow), "{:?}", spans(rig, slow));
+        }
+        assert_eq!(told_of_slow(&a), usize::from(is_hers));
+    }
+}
+
+/// Whoever has to go too long without that stays. The next try goes on where this one has ended.
+#[test]
+fn a_move_never_leaves_while_a_closed_alternative_is_still_being_read() {
+    let (mut a, mut b, slow, clips) = with_three_regions();
+    let Some(_remote) = choose_a_server(&a) else {
+        return;
+    };
+    cross(&mut b, &mut a, slow, clips);
+    let (open, gate) = mpsc::channel();
+    a.sharing.settling.gate = Some(gate);
+    a.move_to_server(true, 0).unwrap();
+    give_time(&mut a);
+    until_only_that_is_missing([&mut a, &mut b], |a| a.sharing.settling.is_running());
+    a.sharing.moving.as_mut().unwrap().until = Instant::now();
+    until([&mut a, &mut b], "it is late", |[a, _]| !a.sharing().moving);
+    assert_eq!(a.sharing().not_moved.as_deref(), Some(NOT_UP_TO_DATE));
+    assert!(a.sharing().is_host);
+
+    open.send(()).unwrap();
+    a.move_to_server(true, 0).unwrap();
+    give_time(&mut a);
+    until([&mut a, &mut b], "it moves", |[a, _]| !a.sharing().moving);
+    assert_moved(&a);
+    assert!(is_settled(&a, slow));
+}
+
+/// Stop Sharing has forgotten what was looked at.
+#[test]
+fn share_again_after_stop_sharing_settles_closed_alternatives() {
+    let (mut a, mut b, slow, clips) = with_three_regions();
+    let Some(_remote) = choose_a_server(&a) else {
+        return;
+    };
+    cross(&mut b, &mut a, slow, clips);
+    a.stop_sharing().unwrap();
+    a.share().unwrap();
+    give_time(&mut a);
+    until([&mut a, &mut b], "it moves", |[a, _]| !a.sharing().moving);
+    assert_moved(&a);
+    assert!(is_settled(&a, slow), "{:?}", spans(&a, slow));
+    assert_eq!(told_of_slow(&a), 1);
+}
+
+/// His edits throw away what the thread has read, but ask for no look at “Slow”. It is never quiet
+/// long enough to find out which files that needs, so the song goes when it is late.
+#[test]
+fn somebody_edits_in_main_all_the_time_and_the_song_still_moves() {
+    let (mut a, mut b, slow, clips) = with_three_regions();
+    let Some(_remote) = choose_a_server(&a) else {
+        return;
+    };
+    cross(&mut b, &mut a, slow, clips);
+    a.move_to_server(true, 0).unwrap();
+    give_time(&mut a);
+    let (mut edits, mut last, mut is_looked_at) = (0, Instant::now(), false);
+    until([&mut a, &mut b], "it moves", |[a, b]| {
+        if last.elapsed() > SOON / 2 {
+            (edits, last) = (edits + 1, Instant::now());
+            let name = format!("Voice {edits}");
+            (b.edit(|e| e.add_track(TrackKind::Audio, &name, None))).unwrap();
+        }
+        let settling = &a.sharing.settling;
+        if !is_looked_at && settling.looks.contains_key(&slow) && settling.left(&a.core).is_empty()
+        {
+            is_looked_at = true;
+            a.sharing.moving.as_mut().unwrap().until = Instant::now();
+        }
+        !a.sharing().moving
+    });
+    assert!(is_looked_at && edits > 0, "it has left without a look");
+    assert_moved(&a);
+    assert!(is_settled(&a, slow));
+}
+
+/// Ben has renamed the track in “Slow”, but what the server gets of that is different.
+fn rename_in_slow(b: &mut Rig, slow: ChangeId, as_it_arrives: impl Fn(&mut [u8])) {
+    let editor = &mut b.core.editor;
+    editor.open_alternative(slow).unwrap();
+    let track = editor.project().tracks_in_order()[0].id;
+    editor.rename_track(track, "Slow Voice").unwrap();
+    let made = editor.take_outgoing();
+    editor.open_alternative(ChangeId::MAIN).unwrap();
+    assert_eq!(made.len(), 1);
+    let mut bytes = made[0].to_bytes();
+    // The real change is packed into it, and begins with the same format and date.
+    let inside = bytes.windows(8).rposition(|it| *it == bytes[..8]).unwrap();
+    as_it_arrives(&mut bytes[inside..]);
+    let author = made[0].author.person.to_bytes();
+    let id = made[0].id.to_bytes();
+    let client = b.sharing.client.as_ref().unwrap();
+    (client.send(moss_sharing::Change { id, author, bytes })).unwrap();
+}
+
+/// Anna's song moves, although nobody can look into “Slow”.
+fn moves_without_a_look(as_it_arrives: impl Fn(&mut [u8]), needs_update: bool) {
+    let (mut a, mut b, slow, _) = with_three_regions();
+    let Some(_remote) = choose_a_server(&a) else {
+        return;
+    };
+    let seen = a.editor().seen();
+    rename_in_slow(&mut b, slow, as_it_arrives);
+    a.until("Anna has it", |a| a.editor().seen() > seen);
+    let all = a.editor().alternatives();
+    let it = all.iter().find(|it| it.id == slow).unwrap();
+    assert_eq!(it.needs_update, needs_update);
+    assert!(a.core.editor.read_alternative(slow).is_err());
+    a.move_to_server(true, 0).unwrap();
+    give_time(&mut a);
+    a.until("it moves", |a| !a.sharing().moving);
+    assert_moved(&a);
+}
+
+#[test]
+fn a_move_does_not_wait_for_an_alternative_that_needs_a_newer_moss() {
+    moves_without_a_look(|made| made[0] = 99, true);
+}
+
+#[test]
+fn a_move_does_not_wait_for_a_damaged_alternative() {
+    // It is about another change than the one around it says.
+    moves_without_a_look(|made| made[1] ^= 1, false);
+}
+
+/// 0.2.13 and before take back in Main what has crossed there, and never look into “Slow”. A
+/// newer one does when the recording has ended.
+#[test]
+fn a_move_is_not_refused_because_of_an_old_moss_that_records() {
+    for is_old in [false, true] {
+        let (mut a, mut b, slow, clips) = with_three_regions();
+        let Some(_remote) = choose_a_server(&a) else {
+            return;
+        };
+        b.core.only_main = is_old;
+        let (keys, _) = b.add_instrument("Organ");
+        agree([&mut a, &mut b]);
+        cross(&mut a, &mut b, slow, clips);
+        b.core.preferences.count_in_bars = 0;
+        b.select_track(Some(keys));
+        b.record().unwrap();
+        let him = b.editor().me();
+        looks_after([&mut b], SOON);
+        until([&mut a, &mut b], "she knows that he records", |[a, _]| {
+            let people = &a.sharing.people;
+            people.is_recording(him) && people.knows_only_main(him) == is_old
+        });
+        a.move_to_server(false, 0).unwrap();
+        give_time(&mut a);
+        until([&mut a, &mut b], "she has looked", |[a, _]| {
+            a.sharing
+                .settling
+                .awaited()
+                .any(|(_, who)| who.contains(&him))
+        });
+        let start = Instant::now();
+        until([&mut a, &mut b], "a moment", |[a, _]| {
+            assert!(a.sharing().moving && a.sharing().is_host, "it has left");
+            start.elapsed() > Duration::from_millis(300)
+        });
+        a.sharing.moving.as_mut().unwrap().until = Instant::now();
+        until([&mut a, &mut b], "it is late", |[a, _]| !a.sharing().moving);
+        match is_old {
+            true => assert_moved(&a),
+            false => assert_eq!(
+                a.sharing().not_moved.as_deref(),
+                Some(
+                    "Ben is recording, and has made an edit in “Slow” that does not fit together \
+                     with another one. Wait until they stop, and try again."
+                )
+            ),
+        }
+    }
 }

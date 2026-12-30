@@ -189,6 +189,13 @@ impl People {
         other.is_some_and(|other| other.status.place().recording.is_some())
     }
 
+    /// Whether their Moss does nothing in another alternative, not even take back what has crossed.
+    /// One that only hides them says the same and does.
+    pub fn knows_only_main(&self, person: PersonId) -> bool {
+        let other = self.others.get(&person);
+        other.is_some_and(|other| other.knows_only_main)
+    }
+
     /// Somebody else is listening to what the room plays, in the alternative that is open here.
     pub fn somebody_follows(&self, here: ChangeId) -> bool {
         self.followers(here).next().is_some()

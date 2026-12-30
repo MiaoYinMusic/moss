@@ -956,6 +956,7 @@ impl Sharing {
             Some(invite) if goes_to_server(core, &invite) => {
                 // Since Stop Sharing, nobody knows the rendered sounds of other alternatives.
                 let is_complete = core.editor.is_settled()
+                    && self.settling.left(core).is_empty()
                     && self.knows_elsewhere(core)
                     && self.missing_to_move(core, Some(&invite)).is_empty();
                 let closed = match is_complete {
@@ -1103,13 +1104,29 @@ impl Sharing {
         {
             return Some(NOT_UP_TO_DATE.into());
         }
+        // On the new server, nobody would do it any more.
+        if !self.settling.left(core).is_empty() {
+            let error = self.settling.disk_error();
+            return Some(error.unwrap_or(NOT_UP_TO_DATE).into());
+        }
         // Who is not there now would do that only in the copy that they have. The others do it
-        // at once, or when they have recorded. If not, there is nothing to take back.
+        // soon, or when they have recorded. If not, there is nothing to take back.
         let online = self.people.online();
-        let is_busy = |person| !is_late || self.people.is_recording(person);
+        let is_there = |person| !is_late && online.contains(&person);
+        let records = |person| self.people.is_recording(person);
         let mut awaited = core.editor.awaited().into_iter();
-        if awaited.any(|person| online.contains(&person) && is_busy(person)) {
+        if awaited.any(|person| is_there(person) || records(person)) {
             return Some(STILL_CROSSED.into());
+        }
+        let open = core.editor.alternative();
+        for (id, awaited) in self.settling.awaited().filter(|(id, _)| *id != open) {
+            // Up to 0.2.13, Moss never does it outside Main.
+            let does_it = |person| id == ChangeId::MAIN || !self.people.knows_only_main(person);
+            let mut awaited = awaited.iter().copied();
+            let busy = awaited.find(|it| is_there(*it) || records(*it) && does_it(*it));
+            if let Some(person) = busy {
+                return Some(still_crossed_in(core, id, person));
+            }
         }
         match missing {
             0 => None,
@@ -1589,6 +1606,17 @@ fn is_only_here(core: &Core, invite: &Invite) -> bool {
 fn is_from_here(core: &Core, invite: &Invite) -> bool {
     matches!(invite.address, Address::Local(_))
         && local_server::is_host_of(core.profile.folder(), &invite.project)
+}
+
+/// [`STILL_CROSSED`] in a closed alternative.
+fn still_crossed_in(core: &Core, id: ChangeId, person: PersonId) -> String {
+    let who = core.editor.project().person(person);
+    let who = who.map_or("Somebody", |who| &who.name);
+    let alternative = core.alternative_name(id);
+    format!(
+        "{who} is recording, and has made an edit in “{alternative}” that does not fit together \
+         with another one. Wait until they stop, and try again."
+    )
 }
 
 /// Closes the project on this Mac, if everything that the others have sent is in this copy.
