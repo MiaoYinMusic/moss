@@ -516,8 +516,12 @@ impl Dsp for Reverb {
         }
     }
 
-    fn listens(&self, v: &[f64]) -> bool {
-        v[knob::SYNC] != 0. || v[knob::FREEZE] != 0.
+    fn listens_to_tempo(&self, v: &[f64]) -> bool {
+        v[knob::SYNC] != 0.
+    }
+
+    fn listens_to_transport(&self, v: &[f64]) -> bool {
+        v[knob::FREEZE] != 0.
     }
 
     fn tick(&mut self, _: Frame) -> Frame {

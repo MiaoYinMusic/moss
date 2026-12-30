@@ -168,7 +168,7 @@ impl Dsp for Delay {
         })
     }
 
-    fn listens(&self, v: &[f64]) -> bool {
+    fn listens_to_tempo(&self, v: &[f64]) -> bool {
         v[0] != 0.
     }
     fn at_rest(&self) -> bool {

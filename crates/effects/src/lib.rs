@@ -170,8 +170,10 @@ trait Dsp: Send {
     fn picture(&self, i: usize, l: &[f32], r: &[f32]) -> f32 {
         l[i] * 0.5 + r[i] * 0.5
     }
-    /// Whether the tempo and the transport count with these settings.
-    fn listens(&self, _v: &[f64]) -> bool {
+    fn listens_to_tempo(&self, _v: &[f64]) -> bool {
+        false
+    }
+    fn listens_to_transport(&self, _v: &[f64]) -> bool {
         false
     }
     fn keyed(&mut self, x: Frame, _key: Frame) -> Frame {
@@ -239,8 +241,9 @@ impl<D: Dsp> Processor<D> {
         } else {
             120.
         };
-        let moved = self.settings.bpm != bpm || self.settings.playing != t.playing;
-        let mut change = self.settings.glide == 0 || moved && self.dsp.listens(&self.values);
+        let mut change = self.settings.glide == 0
+            || self.settings.bpm != bpm && self.dsp.listens_to_tempo(&self.values)
+            || self.settings.playing != t.playing && self.dsp.listens_to_transport(&self.values);
         self.settings.bpm = bpm;
         self.settings.playing = t.playing;
         for (i, k) in self.shared.knobs.iter().enumerate() {

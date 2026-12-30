@@ -343,6 +343,28 @@ fn delay_times_and_tempo_changes() {
 }
 
 #[test]
+fn stopping_the_song_does_not_move_a_synced_delays_modulation() {
+    let echo = |middle: &Transport| {
+        let (mut p, _) = create(
+            Effect::Delay,
+            RATE,
+            &[(0, 1.), (1, 0.), (3, 0.), (8, 100.), (10, 0.), (11, 100.)],
+        );
+        let (mut l, mut r) = ([0.; 4096], [0.; 4096]);
+        process(&mut *p, &TRANSPORT, &mut l, &mut r);
+        process(&mut *p, middle, &mut l, &mut r);
+        render(&mut *p, &impulse(2048))
+    };
+    let stopped = Transport {
+        playing: false,
+        ..TRANSPORT
+    };
+    let playing = echo(&TRANSPORT);
+    assert!(playing.0.iter().any(|&x| x != 0.));
+    assert!(echo(&stopped) == playing);
+}
+
+#[test]
 fn ping_pong_and_runaway_feedback() {
     let (mut p, _) = create(
         Effect::Delay,
@@ -537,7 +559,7 @@ impl<const LISTENS: bool> Dsp for Teller<LISTENS> {
         l.fill(self.level);
         r.fill(self.asked);
     }
-    fn listens(&self, _: &[f64]) -> bool {
+    fn listens_to_tempo(&self, _: &[f64]) -> bool {
         LISTENS
     }
     fn reset(&mut self) {

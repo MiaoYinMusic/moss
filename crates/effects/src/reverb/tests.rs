@@ -807,15 +807,23 @@ fn silence_shows_no_reduction() {
 }
 
 #[test]
-fn the_song_wakes_it_only_for_a_note_value_or_a_hold() {
+fn sync_listens_to_the_tempo_and_freeze_to_the_transport() {
+    let reverb = Reverb::new(RATE);
     let listens = |set: &[(u16, f64)]| {
         let value = knobs(set);
-        let all: Vec<_> = Effect::Reverb.parameters().iter().collect();
-        Reverb::new(RATE).listens(&all.iter().map(|p| value(p.id)).collect::<Vec<_>>())
+        let values: Vec<_> = Effect::Reverb
+            .parameters()
+            .iter()
+            .map(|p| value(p.id))
+            .collect();
+        (
+            reverb.listens_to_tempo(&values),
+            reverb.listens_to_transport(&values),
+        )
     };
-    assert!(!listens(&[]));
-    assert!(listens(&[(16, 1.)]));
-    assert!(listens(&[(FREEZE, 1.)]));
+    assert_eq!(listens(&[]), (false, false));
+    assert_eq!(listens(&[(16, 1.)]), (true, false));
+    assert_eq!(listens(&[(FREEZE, 1.)]), (false, true));
 }
 
 /// Plays `seconds` of silence.
