@@ -91,6 +91,8 @@ struct Shared {
     rate: f64,
     /// Goes up with each knob that somebody turns, so that a block need not look at all of them.
     turns: AtomicU64,
+    /// See [`Controls::only_move`].
+    only_move: AtomicBool,
     peaks: [AtomicU32; 6],
     held: AtomicBool,
     /// Where each number stands in the table, by its id. An EQ gets hundreds of events in a
@@ -136,6 +138,12 @@ impl Controls {
             k.manual.set(plain);
             self.0.turns.fetch_add(1, Release);
         }
+    }
+    /// Tells that what turns the knobs from now on only moves them, such as the LFO of a synth.
+    /// Otherwise four knobs that are set at the same moment are settings that somebody has loaded
+    /// as a whole, and a Delay jumps to them.
+    pub fn only_move(&self) {
+        self.0.only_move.store(true, Relaxed);
     }
     pub fn get(&self, parameter: u16) -> f64 {
         self.knob(parameter).map_or(0., |k| k.manual.get())
@@ -308,6 +316,7 @@ pub fn create(
         knobs,
         rate,
         turns: AtomicU64::new(0),
+        only_move: AtomicBool::new(false),
         peaks: Default::default(),
         held: AtomicBool::new(false),
         places: places.into(),
@@ -510,7 +519,8 @@ impl<D: Dsp> Processor<D> {
             }
         }
         change |= turned > 0;
-        self.settings.is_other |= turned >= AS_A_WHOLE;
+        let is_whole = turned >= AS_A_WHOLE && !self.shared.only_move.load(Relaxed);
+        self.settings.is_other |= is_whole;
         change
     }
 
