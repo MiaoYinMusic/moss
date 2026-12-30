@@ -208,14 +208,16 @@ impl Facts {
     /// How far the passes through a punch range go that nobody has stopped, from the parts of the
     /// file and where each one ends in the song. The pass that goes on furthest can be stopped
     /// although an earlier one is complete. Without one, nothing is complete behind the left edge,
-    /// and it is a punch all the same.
+    /// and it is a punch all the same. A part that has become longer in a new tempo goes no further
+    /// than it was sung.
     pub fn complete_until<'a>(
         &self,
         parts: impl Iterator<Item = (&'a Stretch, Ticks)>,
     ) -> Option<Ticks> {
         let punch = self.punch?;
         let complete = parts.filter(|(stretch, _)| self.is_complete(stretch));
-        Some(complete.map(|(_, end)| end).max().unwrap_or(punch.left))
+        let ends = complete.map(|(stretch, end)| end.min(stretch.end));
+        Some(ends.max().unwrap_or(punch.left))
     }
 
     /// Leaves out the last pass if it is so short that it was only played until
