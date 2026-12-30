@@ -58,6 +58,11 @@ impl Action {
     fn in_place(self) -> bool {
         matches!(self, Self::PlaceTrack | Self::PlaceRegions)
     }
+    /// Why this computer cannot do it, whatever somebody chooses.
+    fn refusal(self) -> Option<String> {
+        let refused = moss_project_session::NO_BOUNCE_IN_PLACE.filter(|_| self.in_place());
+        refused.map(words::say)
+    }
     /// Files outside the project, with names from a template.
     fn exports(self) -> bool {
         matches!(self, Self::Track | Self::All | Self::Regions)
@@ -278,9 +283,7 @@ impl Dialog {
             cycle: false,
             float: false,
             tempo: false,
-            problem: (moss_project_session::NO_BOUNCE_IN_PLACE)
-                .filter(|_| action.in_place())
-                .map(words::say),
+            problem: action.refusal(),
             names: Ok(Vec::new()),
             chosen: None,
             _subscriptions: [typed, changed],
@@ -554,7 +557,7 @@ impl Dialog {
             .px_2()
             .on_click(cx.listener(move |this, _, _, cx| {
                 set(this, i, cx);
-                this.problem = None;
+                this.problem = this.action.refusal();
                 cx.notify();
             }))
         });
@@ -959,10 +962,15 @@ fn bounce_in_place_says_when_it_opens_that_it_is_not_available(cx: &mut gpui::Te
     for (action, is_refused) in [(Action::PlaceTrack, true), (Action::Track, false)] {
         let (dialog, cx) =
             cx.add_window_view(|window, cx| Dialog::new(document.clone(), action, window, cx));
-        dialog.read_with(cx, |d, _| {
-            let says = d.problem.as_deref().unwrap_or_default();
-            assert_eq!(says.contains("not available on"), is_refused, "{says}");
-        });
+        let is_told = |cx: &mut gpui::VisualTestContext| {
+            let says = dialog.read_with(cx, |d, _| d.problem.clone().unwrap_or_default());
+            says.contains("not available on")
+        };
+        assert_eq!(is_told(cx), is_refused);
+        let option = cx.debug_bounds("audio-Normalize-1").unwrap().center();
+        cx.simulate_click(option, gpui::Modifiers::none());
+        assert_eq!(dialog.read_with(cx, |d, _| d.choices.normalize), 1);
+        assert_eq!(is_told(cx), is_refused);
     }
 }
 
