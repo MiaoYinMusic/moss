@@ -830,7 +830,10 @@ impl MidiPlayer {
                 if let Some(Reverse(edge)) = self.pending.pop() {
                     if self.edge(score, edge, &mut collect) {
                         let (key, velocity) = (edge.key, edge.velocity);
-                        show(index, MidiLightKind::Note { key, velocity });
+                        let pair = &self.voices[index * 128 + usize::from(key)];
+                        if velocity != 0 || pair[1 - edge.owner].velocity == 0 {
+                            show(index, MidiLightKind::Note { key, velocity });
+                        }
                     }
                     work += 1;
                     if work > CAPACITY * 4 {

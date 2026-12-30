@@ -1863,6 +1863,29 @@ fn after_a_stop_or_a_jump_the_lights_say_what_sounds() {
     assert_eq!(seen(&mut player, BAR + 1, true), (1, vec![]));
 }
 
+#[test]
+fn the_lights_hold_a_key_until_both_owners_release_it() {
+    for (region_up, keyboard_up) in [(Q / 2, Q), (Q, Q / 2)] {
+        let region = music(vec![note(0, region_up, 60, 100)]);
+        let score = chain(vec![stage(Velocity, &[])]).score(&region, [2 * Q]);
+        let lights = MidiLights::default();
+        let live = [press(Q / 4, 60, 100), press(keyboard_up, 60, 0)];
+        MidiPlayer::default().run_lit(&score, Q + 1, true, &live, Some(&lights), |_, _, _| {});
+        let mut releases = Vec::new();
+        lights.read(&mut 0, |light| {
+            if light.kind
+                == (MidiLightKind::Note {
+                    key: 60,
+                    velocity: 0,
+                })
+            {
+                releases.push((light.tick, light.passed));
+            }
+        });
+        assert_eq!(releases, [(Q, 0), (Q, 1)]);
+    }
+}
+
 fn loaded(effect: MidiEffect, index: usize) -> Stage {
     let fields = effect.preset(index).unwrap().into_iter().collect();
     Stage::new(effect, fields, Vec::new(), 0)
