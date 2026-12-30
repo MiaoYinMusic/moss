@@ -147,7 +147,7 @@ impl Song {
             let project = self.editor.project();
             let jobs = project.print_jobs(self.editor.me(), |_| true, |_| true, |_, _| false);
             let plans = jobs.into_iter().filter_map(|job| {
-                let PrintPlan { plan, range } = PrintPlan::new(project, &self.anna, &job)?;
+                let PrintPlan { plan, range, .. } = PrintPlan::new(project, &self.anna, &job)?;
                 Some((job, render(&plan, range)))
             });
             // A recording can end before the part of it that a region shows.

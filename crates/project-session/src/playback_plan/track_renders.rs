@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
-use moss_audio_engine::{Fade, Plan, PlanAutomation, PlanClip, PlanParameter, PlanTrack};
+use moss_audio_engine::{Fade, Plan, PlanAutomation, PlanClip, PlanParameter, PlanTrack, Tail};
 use moss_project_model::{
     AudioSpan, Automated, Bars, ClipId, Curve, FileHash, Fit, Passage, PassageSound, PrintJob,
     Printed, Project, SAMPLE_RATE, Segment, SlotId, Ticks, TrackId, TrackKind,
@@ -320,6 +320,8 @@ pub(crate) struct PrintPlan {
     pub plan: Plan,
     /// From the beginning of the passage until the files that go in have died away.
     pub range: Range<Ticks>,
+    /// Plays on where an effect holds a sound behind the end, see [`Project::held_until`].
+    pub tail: Tail,
 }
 
 impl PrintPlan {
@@ -403,9 +405,9 @@ impl PrintPlan {
     /// The files that go in.
     pub fn needs(project: &Project, job: &PrintJob) -> Vec<Need> {
         let mut needs = Self::passage_needs(project, &job.passage, job.input);
+        let end = project.print_end(&job.passage, &job.segment);
         for id in project.detector_tracks(&job.segment) {
-            if let Some(inputs) = project.detector_passages(id, job.passage.start, job.passage.end)
-            {
+            if let Some(inputs) = project.detector_passages(id, job.passage.start, end) {
                 for (p, print) in inputs {
                     needs.extend(Self::passage_needs(project, &p, print.map(|p| p.print)));
                 }
@@ -439,6 +441,11 @@ impl PrintPlan {
         let mut clips = Self::passage_clips(project, material, passage, job.input)?;
         let own = &job.segment.through[job.segment.before..];
         let notes_of_file = project.notes_of_file(job);
+        let until = project.print_end(passage, &job.segment);
+        let tail = match until > passage.end {
+            true => Tail::Playing { may_return: false },
+            false => Tail::Stopped,
+        };
         if !sources.is_empty() {
             // Keep the original clock for all strips, including bus automation.
             let mixer = crate::state::Mix::default();
@@ -446,7 +453,7 @@ impl PrintPlan {
             for &id in &sources {
                 let mut track = mixer.strip(project, material, id, &[]);
                 let mut audio = Vec::new();
-                let inputs = project.detector_passages(id, passage.start, passage.end)?;
+                let inputs = project.detector_passages(id, passage.start, until)?;
                 let live = inputs.iter().filter(|(_, print)| print.is_none());
                 Self::play(project, live.map(|(passage, _)| passage), &mut track);
                 for (p, print) in inputs {
@@ -494,15 +501,16 @@ impl PrintPlan {
                 },
                 range: passage.start
                     ..end + project.tempo().after_frames(end, 0.05 * SAMPLE_RATE).ceil() as Ticks,
+                tail,
             });
         }
         // It begins in the first bar, wherever it is, so that a copy sounds the same.
         let first = project.bars().at(passage.start);
-        let tempo = project.tempo().from(first.start, passage.end);
+        let tempo = project.tempo().from(first.start, until);
         for clip in &mut clips {
             clip.start -= first.start;
             // Releases keep their seconds. The print clock has no changes
-            // at or after the end of the music.
+            // at or after the end of the music, or of what the song holds behind it.
             if clip.end > passage.end && project.tempo().constant().is_none() {
                 let frames = project.tempo().frames_between(passage.end, clip.end);
                 let end = passage.end - first.start;
@@ -514,7 +522,7 @@ impl PrintPlan {
         let mut bars = Bars::default();
         bars.set(0, Some(first.signature));
         for (start, signature) in project.bars().signatures() {
-            if (passage.start + 1..passage.end).contains(&start) {
+            if (passage.start + 1..until).contains(&start) {
                 bars.set(start - first.start, Some(signature));
             }
         }
@@ -581,6 +589,7 @@ impl PrintPlan {
                 master_gain: 1.0,
             },
             range: start..end,
+            tail,
         })
     }
 }
