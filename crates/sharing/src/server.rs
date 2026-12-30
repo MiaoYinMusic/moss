@@ -244,6 +244,7 @@ impl Server {
             thread::sleep(Duration::from_millis(10));
         }
         let space = open_space(&root)?;
+        space.notices().into_iter().for_each(report);
         let listener = listen()?;
         let address = listener.local_addr()?;
         listener.set_nonblocking(true)?;
@@ -511,6 +512,7 @@ fn accept(listener: TcpListener, projects: &Projects) {
                     if !projects.stop.load(Ordering::Acquire) && projects.space.refresh().is_err() {
                         report("Check the server folder and its permissions.".into());
                     }
+                    projects.space.notices().into_iter().for_each(report);
                 }
             })
         });

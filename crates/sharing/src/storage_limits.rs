@@ -1,6 +1,7 @@
 //! The folder is locked by one server. Account for all projects together,
 //! including partial uploads and the framing and checksums of history.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -68,6 +69,9 @@ struct Totals {
 struct Usage {
     project_max: u64,
     projects: HashMap<Id, Totals>,
+    /// Folders in the root that cannot be read, or not all of them.
+    unreadable: HashSet<OsString>,
+    notices: Vec<String>,
     root: std::path::PathBuf,
     max: u64,
     reserve: u64,
@@ -81,20 +85,23 @@ impl StorageLimits {
         if max == u64::MAX && reserve == 0 && project_max == u64::MAX {
             return Ok(Self::default());
         }
-        let (used, projects) = scan(root)?;
+        let mut usage = Usage {
+            root: root.to_owned(),
+            max,
+            reserve,
+            project_max,
+            projects: HashMap::new(),
+            unreadable: HashSet::new(),
+            notices: Vec::new(),
+            used: 0,
+            available: 0,
+            measured: None,
+        };
+        usage.count()?;
         Ok(Self {
             #[cfg(test)]
             fail_sync: None,
-            usage: Some(Arc::new(Mutex::new(Usage {
-                root: root.to_owned(),
-                max,
-                reserve,
-                project_max,
-                projects,
-                used,
-                available: 0,
-                measured: None,
-            }))),
+            usage: Some(Arc::new(Mutex::new(usage))),
             project: [0; 16],
             max_changes: crate::Server::DEFAULT_PROJECT_CHANGES,
             max_files: 20_000,
@@ -114,11 +121,16 @@ impl StorageLimits {
 
     pub fn refresh(&self) -> io::Result<()> {
         if let Some(usage) = &self.usage {
-            let mut usage = usage.lock().expect("server space");
-            (usage.used, usage.projects) = scan(&usage.root)?;
-            usage.measured = None;
+            usage.lock().expect("server space").count()?;
         }
         Ok(())
+    }
+
+    /// What the owner of the server should read about the counts since the last call.
+    pub fn notices(&self) -> Vec<String> {
+        self.usage.as_ref().map_or_else(Vec::new, |usage| {
+            std::mem::take(&mut usage.lock().expect("server space").notices)
+        })
     }
 
     pub fn check(&self, bytes: u64, new_file: bool) -> io::Result<()> {
@@ -222,6 +234,44 @@ impl StorageLimits {
 }
 
 impl Usage {
+    // Only names immediately under the root identify projects. All
+    // files still count towards the folder limit, even outside projects.
+    fn count(&mut self) -> io::Result<()> {
+        let now = SystemTime::now();
+        let (mut used, mut projects) = (0_u64, HashMap::new());
+        let (mut unreadable, mut notices) = (HashSet::new(), Vec::new());
+        for entry in fs::read_dir(&self.root)? {
+            let entry = entry?;
+            let mut failed = None;
+            let mut totals = count_entry(&entry, now, &mut failed)?;
+            let name = entry.file_name();
+            let project = name.to_str().and_then(|s| crate::decode(s).ok());
+            if let Some(error) = failed {
+                // Whoever has the project open still writes into it, so what was known
+                // of it counts. Otherwise its limit would begin again with every count.
+                if let Some(known) = project.and_then(|id| self.projects.get(&id)) {
+                    totals.bytes = totals.bytes.max(known.bytes);
+                    totals.files = totals.files.max(known.files);
+                }
+                if !self.unreadable.contains(&name) {
+                    let start: String = name.to_string_lossy().chars().take(8).collect();
+                    notices.push(format!(
+                        "{start} cannot be read, so its space cannot be counted: {error}"
+                    ));
+                }
+                unreadable.insert(name);
+            }
+            used = used.saturating_add(totals.bytes);
+            if let Some(id) = project {
+                projects.insert(id, totals);
+            }
+        }
+        (self.used, self.projects, self.unreadable) = (used, projects, unreadable);
+        self.notices.append(&mut notices);
+        self.measured = None;
+        Ok(())
+    }
+
     fn check(&mut self, space: &StorageLimits, bytes: u64, new_file: bool) -> io::Result<()> {
         let totals = self
             .projects
@@ -296,55 +346,53 @@ fn available(root: &Path) -> Option<u64> {
     Some(u64::try_from(bytes).unwrap_or(u64::MAX))
 }
 
-fn scan(root: &Path) -> io::Result<(u64, HashMap<Id, Totals>)> {
-    let mut projects = HashMap::new();
-    let totals = scan_folder(root, SystemTime::now(), Some(&mut projects))?;
-    Ok((totals.bytes, projects))
+/// What can be read of a folder. If that is not all, `failed` says why.
+fn count_folder(folder: &Path, now: SystemTime, failed: &mut Option<io::Error>) -> Totals {
+    let mut totals = Totals::default();
+    let mut count = || -> io::Result<()> {
+        for entry in fs::read_dir(folder)? {
+            let more = count_entry(&entry?, now, failed)?;
+            totals.bytes = totals.bytes.saturating_add(more.bytes);
+            totals.files += more.files;
+        }
+        Ok(())
+    };
+    if let Err(error) = count() {
+        *failed = Some(error);
+    }
+    totals
 }
 
-// Only directories immediately under the root identify projects. All
-// files still count towards the folder limit, even outside projects.
-fn scan_folder(
-    folder: &Path,
+fn count_entry(
+    entry: &fs::DirEntry,
     now: SystemTime,
-    mut projects: Option<&mut HashMap<Id, Totals>>,
+    failed: &mut Option<io::Error>,
 ) -> io::Result<Totals> {
-    let mut totals = Totals::default();
-    for entry in fs::read_dir(folder)? {
-        let entry = entry?;
-        let meta = entry.metadata()?;
-        if meta.is_dir() {
-            let nested = scan_folder(&entry.path(), now, None)?;
-            if let Some(projects) = &mut projects
-                && let Some(id) = entry
-                    .file_name()
-                    .to_str()
-                    .and_then(|s| crate::decode(s).ok())
-            {
-                projects.insert(id, nested);
-            }
-            totals.bytes = totals.bytes.saturating_add(nested.bytes);
-            totals.files += nested.files;
-        } else if meta.is_file() {
-            let path = entry.path();
-            let media = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
-            if media
-                && path.extension().is_some_and(|ext| ext == "part")
-                && now
-                    .duration_since(meta.modified()?)
-                    .is_ok_and(|age| age >= DAY)
-                && fs::remove_file(&path).is_ok()
-            {
-                continue;
-            }
-            totals.bytes = totals.bytes.saturating_add(meta.len());
-            totals.files += u64::from(media);
-        }
+    let meta = entry.metadata()?;
+    if meta.is_dir() {
+        return Ok(count_folder(&entry.path(), now, failed));
     }
-    Ok(totals)
+    if !meta.is_file() {
+        return Ok(Totals::default());
+    }
+    let path = entry.path();
+    let media = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+    if media
+        && path.extension().is_some_and(|ext| ext == "part")
+        && now
+            .duration_since(meta.modified()?)
+            .is_ok_and(|age| age >= DAY)
+        && fs::remove_file(&path).is_ok()
+    {
+        return Ok(Totals::default());
+    }
+    Ok(Totals {
+        bytes: meta.len(),
+        files: u64::from(media),
+    })
 }
 
 #[cfg(test)]
@@ -362,5 +410,121 @@ mod tests {
         let long = folder.join("a".repeat(200)).join("b".repeat(200));
         fs::create_dir_all(&long).unwrap();
         assert!(available(&long).is_some_and(|bytes| bytes > 0));
+    }
+
+    #[cfg(unix)]
+    mod rights {
+        use super::*;
+        use crate::tests::{Temp, closed_folder::Closed};
+
+        const SONG: Id = [1; 16];
+        const OTHER: Id = [2; 16];
+        const LINE: &str = "01010101 cannot be read, so its space cannot be counted: \
+                            Permission denied (os error 13)";
+
+        /// A data folder in which the song has one recording of 100 bytes.
+        fn data() -> (Temp, std::path::PathBuf) {
+            let temp = Temp::new();
+            let song = temp.0.join(crate::hex(&SONG));
+            fs::create_dir(&song).unwrap();
+            fs::write(song.join("ab".repeat(32)), [0; 100]).unwrap();
+            (temp, song)
+        }
+
+        /// The bytes of the whole folder, and those of the song.
+        fn counts(space: &StorageLimits) -> (u64, u64) {
+            let usage = space.usage.as_ref().unwrap().lock().unwrap();
+            let song = usage.projects.get(&SONG).copied().unwrap_or_default();
+            (usage.used, song.bytes)
+        }
+
+        #[test]
+        fn a_song_that_cannot_be_read_any_more_keeps_its_count() {
+            let (temp, song) = data();
+            let space = StorageLimits::open(&temp.0, 1000, 0, 300).unwrap();
+            let mut song_space = space.project(SONG);
+            song_space.max_files = 1;
+            let Some(closed) = Closed::new(song) else {
+                return;
+            };
+            space.refresh().unwrap();
+            assert_eq!(space.notices(), [LINE]);
+            assert_eq!(counts(&space), (100, 100));
+            // Whoever is connected goes on writing into the open history.
+            song_space.grow(150, None, || Ok(())).unwrap();
+            space.refresh().unwrap();
+            assert_eq!(space.notices(), [""; 0], "it was told already");
+            assert_eq!(counts(&space), (250, 250));
+            assert_eq!(
+                reason(&song_space.check(51, false).unwrap_err()),
+                PROJECT_FULL
+            );
+            assert_eq!(
+                reason(&song_space.check(1, true).unwrap_err()),
+                PROJECT_FULL
+            );
+            // The others go on, and what is new in the folder counts.
+            fs::write(temp.0.join("extra"), [0; 700]).unwrap();
+            space.refresh().unwrap();
+            assert_eq!(counts(&space), (950, 250));
+            let others = space.project(OTHER);
+            others.check(50, true).unwrap();
+            assert_eq!(reason(&others.check(51, true).unwrap_err()), FULL);
+            // Nothing was written in this test, so 100 is right again.
+            drop(closed);
+            space.refresh().unwrap();
+            assert_eq!(counts(&space), (800, 100));
+            assert_eq!(space.notices(), [""; 0]);
+        }
+
+        #[test]
+        fn a_song_that_could_not_be_read_at_the_start_counts_as_soon_as_it_can() {
+            let (temp, song) = data();
+            let Some(closed) = Closed::new(song.clone()) else {
+                return;
+            };
+            let space = StorageLimits::open(&temp.0, 120, 0, 120).unwrap();
+            assert_eq!(space.notices(), [LINE]);
+            assert_eq!(counts(&space), (0, 0));
+            drop(closed);
+            space.refresh().unwrap();
+            assert_eq!(counts(&space), (100, 100));
+            let others = space.project(OTHER);
+            assert_eq!(reason(&others.check(21, false).unwrap_err()), FULL);
+            // The next time is told again.
+            let Some(_closed) = Closed::new(song) else {
+                return;
+            };
+            space.refresh().unwrap();
+            assert_eq!(space.notices(), [LINE]);
+        }
+
+        #[test]
+        fn what_can_be_read_of_a_song_counts() {
+            let (temp, song) = data();
+            for name in ["old", "older"] {
+                fs::create_dir(song.join(name)).unwrap();
+                fs::write(song.join(name).join("copy"), [0; 10]).unwrap();
+            }
+            let Some(_closed) = Closed::new(song.join("old")) else {
+                return;
+            };
+            let space = StorageLimits::open(&temp.0, 1000, 0, 1000).unwrap();
+            assert_eq!(counts(&space), (110, 110));
+            assert_eq!(space.notices(), [LINE]);
+        }
+
+        #[test]
+        fn a_data_folder_that_cannot_be_read_does_not_count_as_empty() {
+            let (temp, _) = data();
+            let open = || StorageLimits::open(&temp.0, 1000, 0, 1000);
+            let space = open().unwrap();
+            let Some(_closed) = Closed::new(temp.0.clone()) else {
+                return;
+            };
+            assert!(open().is_err());
+            assert!(space.refresh().is_err());
+            assert_eq!(counts(&space), (100, 100));
+        }
     }
 }
