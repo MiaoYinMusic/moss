@@ -383,6 +383,10 @@ impl Renders {
                     let segment = &job.segment;
                     // What comes before is in a file already.
                     segment.through[segment.before..].iter().all(matches_build)
+                        // Its side chains play the instruments of Moss.
+                        && (project.detector_tracks(segment).into_iter())
+                            .flat_map(|track| project.detector_effects(track))
+                            .all(|slot| unknown_in(slot, project).is_none())
                 }
             })
             .collect()

@@ -292,6 +292,37 @@ fn who_lacks_an_effect_hears_each_bar_as_it_is() {
     }
 }
 
+/// This version cannot play what presses the pad down, so its file would be wrong for everybody.
+#[test]
+fn what_only_a_newer_moss_plays_steers_no_file() {
+    let mut rig = Rig::new("Anna");
+    let (lead, slot) = lead(&mut rig);
+    let pad = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Pad", None))
+        .unwrap();
+    rig.insert_instrument(pad, Instrument::Synth).unwrap();
+    play_notes(&mut rig, pad, 0, BAR);
+    let gain = rig.insert_plugin(pad, effect(), None).unwrap();
+    wait_for(&mut rig, gain);
+    rig.edit(|e| {
+        e.turn_knobs(slot, &[(TABLE, Some(100.0))])?;
+        e.set_side_chain(&[gain], Some(lead)).map(drop)
+    })
+    .unwrap();
+    let has_file = |rig: &mut Rig| {
+        rig.render_track(pad).unwrap();
+        rig.until("the file is there, or none is made", |rig| {
+            rig.jobs().is_empty()
+        });
+        let project = rig.project();
+        let print = project.exact_print(&project.passages(pad)[0], &project.segments(pad)[0]);
+        print.is_some()
+    };
+    assert!(!has_file(&mut rig));
+    rig.edit(|e| e.turn_knobs(slot, &[(TABLE, None)])).unwrap();
+    assert!(has_file(&mut rig));
+}
+
 // ---- curves on lists ----------------------------------------------------------------
 
 /// The last table that this version knows, as a place on a curve.
