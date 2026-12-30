@@ -1206,8 +1206,14 @@ impl PianoRoll {
                 }
             }
             Drag::Draw(n) if g.moved => {
-                let end = self.snap(self.tick(p.x), m) - self.offset();
-                n.length = (end - n.start).clamp(1, MAX_TIME - n.start);
+                let length = self.snap(self.tick(p.x), m) - self.offset() - n.start;
+                let is_aside = p.x - g.pressed.x >= px(SIDEWAYS);
+                // Otherwise it was a click, and the note has the length of one.
+                n.length = match is_aside && length >= TICKS_PER_SHOWN_TICK {
+                    true => length,
+                    false => self.last_length,
+                }
+                .min(MAX_TIME - n.start);
             }
             Drag::Band { extend } if g.moved => {
                 self.selected.clear();

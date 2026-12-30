@@ -269,6 +269,52 @@ fn pencil_remembers_the_last_note_and_double_click_is_safe(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn a_slip_of_the_pencil_draws_a_whole_note(cx: &mut TestAppContext) {
+    const FREE: Modifiers = Modifiers {
+        control: true,
+        shift: true,
+        ..CMD
+    };
+    let mut r = Rig::new(cx);
+    r.roll.update(r.cx, |r, _| r.last_length = 480 * T);
+    let slip = |x, y| point(px(x), px(y));
+    for (what, tick, slip, m) in [
+        ("down", 2430, slip(0., 5.), CMD),
+        ("up", 2430, slip(0., -5.), CMD),
+        ("left", 2430, slip(-4., 0.), CMD),
+        ("far left", 2430, slip(-20., 0.), CMD),
+        // To the next line of the grid, where the note begins.
+        ("right, up to a line", 2385, slip(4., 0.), CMD),
+        // Without the grid, each pixel is a length.
+        ("down and a little right", 2430, slip(2., 5.), FREE),
+    ] {
+        let at = r.at(tick * T, 61);
+        r.drag(at, at + slip, m);
+        r.cx.simulate_click(at, CMD);
+        let lengths: Vec<_> = (r.edits().into_iter())
+            .map(|event| match event {
+                RollEvent::Add { length, .. } => length / T,
+                other => panic!("{what}: {other:?}"),
+            })
+            .collect();
+        assert_eq!(lengths, [480, 480], "{what}, and a click after it");
+    }
+    // A way to the right is a length, and coming back takes it away again.
+    let (a, b) = (r.at(2430 * T, 61), r.at(3120 * T, 61));
+    for (to, length) in [(b, 720), (a, 480)] {
+        r.roll.update(r.cx, |r, _| r.last_length = 480 * T);
+        r.cx.simulate_mouse_down(a, MouseButton::Left, CMD);
+        for at in [b, to] {
+            r.cx.simulate_mouse_move(at, MouseButton::Left, CMD);
+        }
+        r.cx.simulate_mouse_up(to, MouseButton::Left, CMD);
+        let edits = r.edits();
+        let is_right = matches!(edits[..], [RollEvent::Add { length: l, .. }] if l == length * T);
+        assert!(is_right, "{length}: {edits:?}");
+    }
+}
+
+#[gpui::test]
 fn a_note_off_the_grid_keeps_its_time_on_another_key(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let mut c = content();
