@@ -184,6 +184,27 @@ fn the_reverb_preset_uses_the_strip_routing_and_ignores_automation() {
 }
 
 #[test]
+fn a_preset_saved_on_a_bus_of_sends_keeps_its_wet_level() {
+    let mut rig = Rig::new("Anna");
+    let bus = rig
+        .edit(|e| e.add_track(TrackKind::Bus, "Return", None))
+        .unwrap();
+    let slot = rig.insert_effect(bus, Effect::Reverb, None).unwrap();
+    rig.turn_knobs(slot, &[(11, Some(40.))]).unwrap();
+    rig.save_instrument_preset(slot, "Far", "", None, false)
+        .unwrap();
+    let preset = rig.instrument_presets().named(REVERB, "Far").unwrap();
+    let there = rig.project().slot(slot).unwrap();
+    let fitted = InstrumentPreset::fitted(rig.project(), there);
+    assert!(!fitted.is_empty());
+    assert!(!preset.differs_from(&Sound::of(there), &fitted));
+    rig.turn_knobs(slot, &[(11, Some(70.))]).unwrap();
+    rig.load_instrument_preset(slot, &preset).unwrap();
+    let loaded = sound(rig.editor(), slot);
+    assert_eq!((loaded.knobs[&10], loaded.knobs[&11]), (0., 40.));
+}
+
+#[test]
 fn a_second_load_writes_nothing() {
     let mut rig = Rig::new("Anna");
     let slot = insert(&mut rig, DELAY);

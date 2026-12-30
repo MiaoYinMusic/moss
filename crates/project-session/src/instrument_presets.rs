@@ -190,6 +190,15 @@ impl InstrumentPreset {
         fitted: &[(u16, Option<f64>)],
         sound: &Preset,
     ) -> Vec<(u16, Option<f64>)> {
+        // One without a dry sound comes from such a bus, so its own level fits there.
+        let is_wet = |(id, value): &(u16, Option<f64>)| {
+            *value == Some(0.) && sound.values.get(id) == Some(&0.)
+        };
+        let fitted = if fitted.iter().any(is_wet) {
+            &[]
+        } else {
+            fitted
+        };
         let mut knobs: Vec<_> = self
             .device
             .parameters()
