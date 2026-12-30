@@ -249,6 +249,8 @@ fn whoever_sets_the_old_scale_hears_it() {
     let blues = turned(&mut e, track, slots[0], &[(4289, 8.)]);
     assert_ne!(major, blues);
     assert_eq!(turned(&mut e, track, slots[0], &[(3021, 1.)]), major);
+    e.undo(UndoScope::Everything).unwrap();
+    assert_eq!(e.project().performance(track).notes, blues);
     // Who names both means both.
     let both = turned(&mut e, track, slots[0], &[(3021, 1.), (4289, 8.)]);
     assert_eq!(both, blues);
@@ -331,6 +333,35 @@ fn of_two_presets_at_once_one_is_there_whole() {
             assert!(presets.contains(&now), "{}: {now:?}", effect.name());
             let sound = |e: &Editor| e.project().performance(track).notes;
             assert_eq!(sound(&band.editors[0]), sound(&band.editors[1]));
+        }
+    }
+}
+
+#[test]
+fn a_later_scale_edit_is_heard_over_a_concurrent_preset() {
+    for first in [0, 1] {
+        let mut band = Band::new(2);
+        let (track, slots) = keys_with(&mut band.editors[0], &[Transposer]);
+        let key = crate::KeySignature::parse("G major");
+        band.editors[0].set_key(0, key, false).unwrap();
+        band.sync_all();
+        let [before_preset, before_scale] = [0, 1].map(|i| band.editors[i].history_len());
+        let slot = slots[0];
+        band.editors[0].load_midi_preset(slot, 0).unwrap();
+        let major = turned(&mut band.editors[1], track, slot, &[(3021, 1.)]);
+        let preset = band.editors[0].changes_since(before_preset).last().unwrap();
+        let scale = band.editors[1].changes_since(before_scale).last().unwrap();
+        assert!(scale.id > preset.id);
+        assert_eq!(
+            band.editors[0].project().performance(track).notes[6].key,
+            66
+        );
+        assert_eq!(major[6].key, 65);
+
+        band.sync(first);
+        band.sync_all();
+        for e in &band.editors {
+            assert_eq!(e.project().performance(track).notes, major);
         }
     }
 }

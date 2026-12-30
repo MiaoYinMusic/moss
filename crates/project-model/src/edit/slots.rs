@@ -625,16 +625,19 @@ impl Editor {
                     editor.put_again(slot.into(), field, value.into());
                 }
             }
-            // Who sets the one wants to hear it, but More Scales would win.
             let (scale, more) = MidiEffect::SCALES;
             let sets = |id| knobs.iter().any(|(knob, _)| *knob == id);
             if old.device.midi_effect() == Some(MidiEffect::Transposer)
                 && sets(scale)
                 && !sets(more)
-                && old.knobs.contains_key(&more)
                 && let Some(field) = Field::parameter(more)
             {
-                editor.put(slot, field, None::<f64>);
+                // Unsetting a field that was never written would lose to a concurrent preset.
+                let off = match editor.document.entry(slot.0, field) {
+                    Some(_) => Value::Unset,
+                    None => Value::Number(0.),
+                };
+                editor.put_again(slot.0, field, off);
             }
             Ok(())
         })
