@@ -272,7 +272,7 @@ fn a_busy_song_fetches_the_files_of_alternatives_as_well() {
     });
 }
 
-fn note(key: u8) -> NewNote {
+pub(super) fn note(key: u8) -> NewNote {
     NewNote {
         hold: Default::default(),
         start: 0,

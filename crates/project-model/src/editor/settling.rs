@@ -43,7 +43,7 @@ pub struct Settled {
     pub(crate) records: Vec<Logged>,
     objects: u64,
     next_number: u64,
-    kept: Kept,
+    pub(crate) kept: Kept,
 }
 
 /// What is known of a closed alternative that was settled.
@@ -51,7 +51,7 @@ pub struct Kept {
     /// What the authors of edits here should know, as [`Editor::settle_crossings`] says it for
     /// the open one. It is said only once.
     pub told: Vec<EditConflict>,
-    /// Whose Moss still has to take something back there, see [`Editor::awaited`].
+    /// Whose Moss still has to take something back there or to make it again.
     pub awaited: BTreeSet<PersonId>,
 }
 
@@ -65,16 +65,16 @@ impl ToSettle {
         (copy.objects, copy.next_number) = (self.objects, self.next_number);
         copy.records = Some(Vec::new());
         let told = copy.settle_crossings()?;
+        let records = copy.records.take().unwrap_or_default();
+        let (next_number, mut awaited) = (copy.next_number, copy.awaited());
+        awaited.extend(copy.who_has_more_to_do());
         Ok(Settled {
             id: self.id,
             read: self.read,
-            records: copy.records.take().unwrap_or_default(),
+            records,
             objects: self.objects,
-            next_number: copy.next_number,
-            kept: Kept {
-                told,
-                awaited: copy.awaited(),
-            },
+            next_number,
+            kept: Kept { told, awaited },
         })
     }
 }
@@ -87,11 +87,14 @@ impl Editor {
     /// that says something about this alternative: it was missing there at the last look, or it is
     /// that of a change that has come since. Most of the time, that is so for none of them, but
     /// this can go through the whole list of changes: do not ask in every frame.
-    pub fn to_settle(&self, looks: &BTreeMap<ChangeId, Look>) -> Vec<ChangeId> {
+    ///
+    /// `with_open`: also the open one, for whoever needs [`Kept::awaited`] of it. Nothing else
+    /// comes of that.
+    pub fn to_settle(&self, looks: &BTreeMap<ChangeId, Look>, with_open: bool) -> Vec<ChangeId> {
         let mut ids: Vec<_> = self.alternatives.ids().collect();
         ids.retain(|id| {
             let last = looks.get(id).map_or(0, |look| look.seen);
-            *id != self.alternatives.open && last != self.seen
+            (with_open || *id != self.alternatives.open) && last != self.seen
         });
         let looks = |id: &ChangeId| looks.get(id);
         let Some(first) = ids.iter().filter_map(looks).map(|look| look.count).min() else {
@@ -112,7 +115,7 @@ impl Editor {
             .belongs(it.change, it.change.made_in(), to)
     }
 
-    fn stored(&self) -> impl Iterator<Item = Stored<'_>> {
+    pub(super) fn stored(&self) -> impl Iterator<Item = Stored<'_>> {
         self.alternatives.with(&self.history.steps)
     }
 
@@ -153,7 +156,8 @@ impl Editor {
         })
     }
 
-    /// Writes down what a copy has settled, all of it or nothing. The open song stays as it is.
+    /// Writes down what a copy has settled, all of it or nothing. The open song stays as it is,
+    /// also if the copy was of that one.
     ///
     /// None if it is not about the project as it is now, or if nobody can edit now, as in a
     /// gesture. Then nothing has happened, just as after an error, and it has to be planned again.
@@ -161,9 +165,15 @@ impl Editor {
         // Whatever was written meanwhile can have used the same ids, or decide something else.
         let is_current =
             self.saved()?.log_state() == settled.read && self.objects == settled.objects;
-        let is_open = self.alternatives.open == settled.id;
-        if !is_current || is_open || !self.can_edit_by_itself() {
+        if !is_current || !self.can_edit_by_itself() {
             return Ok(None);
+        }
+        if self.alternatives.open == settled.id {
+            let awaited = settled.kept.awaited;
+            return Ok(Some(Kept {
+                told: Vec::new(),
+                awaited,
+            }));
         }
         let written = self.saved()?.append_settled(&settled.records);
         written.map_err(EditError::Disk)?;

@@ -5,7 +5,7 @@
 //! began. Then nothing has happened, and it is tried again.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use moss_project_model::{ChangeId, EditConflict, EditError, Look, PersonId, Settled};
 
@@ -18,7 +18,11 @@ use crate::state::Core;
 /// pause: each of them reads the whole song.
 pub(super) const IN_VAIN: u32 = 5;
 
-#[derive(Default)]
+/// In a busy song, a look comes so long after the first new number. A move to another server gives
+/// others the time for it twice, because nobody there makes up for what they have not sent before.
+const LATEST: Duration = Duration::from_secs(5);
+const _: () = assert!(2 * LATEST.as_secs() <= super::CATCHING_UP.as_secs());
+
 pub(super) struct Settling {
     /// See [`moss_project_model::Editor::to_settle`].
     pub looks: BTreeMap<ChangeId, Look>,
@@ -34,6 +38,20 @@ pub(super) struct Settling {
     /// The next thread does this before it reads.
     #[cfg(test)]
     pub before_reading: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl Default for Settling {
+    fn default() -> Self {
+        Self {
+            looks: BTreeMap::new(),
+            running: None,
+            failures: BTreeMap::new(),
+            pace: Pace::new(LATEST),
+            in_vain: 0,
+            #[cfg(test)]
+            before_reading: None,
+        }
+    }
 }
 
 struct Running {
@@ -58,11 +76,12 @@ impl Settling {
     }
 
     /// The closed ones that are still to be settled. Goes through the whole list of changes.
-    pub fn left(&self, core: &Core) -> Vec<ChangeId> {
-        core.editor.to_settle(&self.looks)
+    /// `with_open`: also the open one, if nobody has looked yet what others still have to do there.
+    pub fn left(&self, core: &Core, with_open: bool) -> Vec<ChangeId> {
+        core.editor.to_settle(&self.looks, with_open)
     }
 
-    /// Whose Moss still has to take something back, for each closed one.
+    /// Whose Moss still has to do something, for each one that was looked at.
     pub fn awaited(&self) -> impl Iterator<Item = (ChangeId, &BTreeSet<PersonId>)> {
         self.looks.iter().map(|(id, look)| (*id, &look.awaited))
     }
@@ -76,15 +95,17 @@ impl Settling {
         self.failures.values().next().map(|it| it.why.as_str())
     }
 
-    /// Somebody waits for it, and may have mended the disk.
-    pub fn try_now(&mut self) {
+    /// The song is about to leave. Somebody may have mended the disk for that.
+    pub fn move_soon(&mut self) {
+        self.pace.changed();
         for failure in self.failures.values_mut() {
             failure.retry.at = Instant::now();
         }
     }
 
-    /// Once in a tick. `at_once` is without a pause before the next one.
-    pub fn go_on(&mut self, core: &mut Core, is_recording: bool, at_once: bool) -> Option<Told> {
+    /// Once in a tick. A song that is to move has no time for a pause, and also needs to know of
+    /// the open one what others still have to do.
+    pub fn go_on(&mut self, core: &mut Core, is_recording: bool, is_moving: bool) -> Option<Told> {
         let mut told = None;
         if let Some(running) = &self.running {
             let result = running.task.poll()?;
@@ -95,10 +116,10 @@ impl Settling {
                 false => self.keep(core, running, result),
             };
         }
-        let is_time = self.pace.is_due() || at_once && !self.pace.is_done();
+        let is_time = self.pace.is_due() || is_moving && !self.pace.is_done();
         // Not in a gesture either, and never in a project that is only to be read.
         if is_time && !is_recording && core.editor.is_settled() {
-            self.begin(core);
+            self.begin(core, is_moving);
         }
         told
     }
@@ -112,7 +133,7 @@ impl Settling {
         if !core.editor.is_settled() {
             return told;
         }
-        for id in self.left(core) {
+        for id in self.left(core, false) {
             self.failures.clear();
             if self.start(core, id)
                 && let Some(running) = self.running.take()
@@ -124,8 +145,8 @@ impl Settling {
         told
     }
 
-    fn begin(&mut self, core: &Core) {
-        let left = self.left(core);
+    fn begin(&mut self, core: &Core, with_open: bool) {
+        let left = self.left(core, with_open);
         self.failures.retain(|id, _| left.contains(id));
         let now = Instant::now();
         let may_work = |id: &&ChangeId| {
@@ -166,14 +187,16 @@ impl Settling {
         let Running { id, mut look, .. } = running;
         let settled = match result {
             Ok(Ok(settled)) => settled,
-            Ok(Err(error @ EditError::Unreadable(_))) => return self.failed(id, &error.into()),
+            Ok(Err(error @ EditError::Unreadable(_))) => {
+                return self.failed(core, id, &error.into());
+            }
             // It is damaged or too new, and stays so until something new belongs to it.
             Ok(Err(_)) => {
                 self.looks.insert(id, look);
                 return None;
             }
             // The thread did not start, or it has panicked. That says nothing about the song.
-            Err(error) => return self.failed(id, &error),
+            Err(error) => return self.failed(core, id, &error),
         };
         match core.editor.keep_settled(settled) {
             Ok(Some(kept)) => {
@@ -189,14 +212,16 @@ impl Settling {
                 }
                 None
             }
-            Err(error) => self.failed(id, &error.into()),
+            Err(error) => self.failed(core, id, &error.into()),
         }
     }
 
-    /// Several that fail for the same reason give one message.
-    fn failed(&mut self, id: ChangeId, error: &SessionError) -> Option<Told> {
+    /// Several that fail for the same reason give one message. The open one gives none, because
+    /// nothing is to be done there.
+    fn failed(&mut self, core: &Core, id: ChangeId, error: &SessionError) -> Option<Told> {
         let why = error.to_string();
-        let is_new = self.failures.values().all(|it| it.why != why);
+        let is_new =
+            id != core.editor.alternative() && self.failures.values().all(|it| it.why != why);
         let retry = Retry::after(self.failures.get(&id).map(|it| &it.retry));
         let told = is_new.then(|| (id, Err(why.clone())));
         self.failures.insert(id, Failure { why, retry });

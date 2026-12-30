@@ -6,7 +6,7 @@
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
-use super::super::closed_alternatives::settle_beside;
+use super::super::closed_alternatives::{settle_a_copy, settle_beside};
 use super::super::project_folder::Scratch;
 use super::*;
 use crate::alternatives::with_largest;
@@ -34,6 +34,18 @@ struct Versions {
     /// What each remembers of the closed ones when Moss looks only at those that need it.
     looks: Vec<BTreeMap<ChangeId, Look>>,
     visits: Visits,
+    /// Everybody also finds out whose Moss is about to make something.
+    expects: bool,
+    expected: Expected,
+}
+
+/// How often somebody's Moss was about to make something, for each of the others.
+#[derive(Clone, Copy, Debug, Default)]
+struct Expected {
+    known: usize,
+    missed: usize,
+    /// Nothing came of one who was awaited.
+    in_vain: usize,
 }
 
 /// How often a closed alternative was settled, and what came of it, so that nobody believes a test
@@ -102,6 +114,8 @@ impl Versions {
             settles_all: false,
             looks: vec![BTreeMap::new(); count],
             visits: Visits::default(),
+            expects: false,
+            expected: Expected::default(),
         };
         all.go_to_a_new_server();
         let first = all.s.changes.iter().map(|it| (it.id, ChangeId::MAIN));
@@ -157,6 +171,14 @@ impl Versions {
     }
 
     fn meet(&mut self, who: usize, all: bool) {
+        self.get(who, all);
+        if self.is_server && (all || self.s.below(3) > 0) {
+            self.settle(who);
+        }
+    }
+
+    /// Sends what is new, and gets some of what is missing or all of it, without a look at it.
+    fn get(&mut self, who: usize, all: bool) {
         let changes = std::mem::take(&mut self.waiting[who]);
         if !self.is_server {
             self.s.publish(who, changes);
@@ -176,9 +198,6 @@ impl Versions {
         let come = come.map(|index| (index as u64 + 1, self.s.changes[index].clone()));
         let come: Vec<_> = come.collect();
         self.s.editors[who].receive(come).unwrap();
-        if all || self.s.below(3) > 0 {
-            self.settle(who);
-        }
     }
 
     /// Some of what is missing, in any order, and some of it twice. But those of one writing
@@ -239,7 +258,7 @@ impl Versions {
             let sent = |all: &Self| all.waiting[who].len() + all.withheld.len();
             let count = sent(self);
             let e = &mut self.s.editors[who];
-            let needs_look = e.to_settle(&self.looks[who]).contains(&it.id);
+            let needs_look = e.to_settle(&self.looks[who], false).contains(&it.id);
             let look = e.plan_settling(it.id).unwrap().look;
             let settled = settle_beside(e, it.id).unwrap();
             self.note_in(who, it.id);
@@ -257,6 +276,37 @@ impl Versions {
             before == of(&self.s.editors[who]),
             "the open song has changed"
         );
+    }
+
+    /// Everybody gets everything, and before anybody looks at it, all of them compare what they
+    /// expect of the others with what those would do.
+    fn compare_what_all_expect(&mut self) {
+        let count = self.s.editors.len();
+        for who in (0..count).chain(0..count) {
+            self.get(who, true);
+        }
+        let ids = self.s.editors[0].alternatives().into_iter();
+        let ids: Vec<_> = ids.map(|it| it.id).collect();
+        for id in ids {
+            let is_to_make = |e: &Editor| {
+                let mut there = e.look_into(id).unwrap();
+                let before = there.history.steps.len();
+                there.settle_crossings().unwrap();
+                let mut new = there.history.steps.iter().skip(before);
+                new.any(|step| !matches!(step.change.kind, ChangeKind::Kept(_)))
+            };
+            for e in &self.s.editors {
+                let awaited = settle_a_copy(e, id).unwrap().kept.awaited;
+                for other in self.s.editors.iter().filter(|other| other.me() != e.me()) {
+                    match (is_to_make(other), awaited.contains(&other.me())) {
+                        (true, true) => self.expected.known += 1,
+                        (true, false) => self.expected.missed += 1,
+                        (false, true) => self.expected.in_vain += 1,
+                        (false, false) => {}
+                    }
+                }
+            }
+        }
     }
 
     /// Until nobody has anything to add.
@@ -536,6 +586,10 @@ impl Versions {
     fn run(&mut self) {
         for step in 0..60 + self.s.below(80) {
             let who = self.s.below(self.s.editors.len());
+            if self.expects {
+                // As in every tick of Moss, so nobody edits what they have not looked at.
+                self.settle(who);
+            }
             let others = (self.s.below(12) == 0).then(|| documents(&self.s.editors[who]));
             let path = self.paths[who].clone();
             self.act(who);
@@ -553,6 +607,9 @@ impl Versions {
             }
             if self.s.is_online[who] {
                 self.meet(who, false);
+            }
+            if self.expects && self.s.below(20) == 0 {
+                self.compare_what_all_expect();
             }
             if step % 40 == 39 && self.is_server && self.s.below(4) == 0 {
                 self.go_to_a_new_server();
@@ -598,6 +655,27 @@ fn closed_alternatives_are_settled_beside_the_open_song() {
     assert!(sum.made > 0 && sum.told > 0, "{sum:?}");
     // Most of them, or Moss would read a long log after each edit in the open one.
     assert!(sum.spared > sum.count / 2, "{sum:?}");
+}
+
+/// Otherwise a song would leave its server without that.
+#[test]
+fn everybody_knows_whose_moss_is_about_to_make_something() {
+    let sum = std::sync::Mutex::new(Expected::default());
+    seeds(60, |seed| {
+        let mut all = Versions::new(seed, true);
+        all.settles_all = seed % 2 == 0;
+        all.expects = true;
+        all.run();
+        println!("seed {seed}: {:?}", all.expected);
+        let mut sum = sum.lock().unwrap();
+        sum.known += all.expected.known;
+        sum.missed += all.expected.missed;
+        sum.in_vain += all.expected.in_vain;
+    });
+    let sum = sum.into_inner().unwrap();
+    println!("{sum:?}");
+    assert_eq!(sum.missed, 0, "{sum:?}");
+    assert!(sum.known > sum.in_vain, "{sum:?}");
 }
 
 #[test]

@@ -585,7 +585,7 @@ impl Change {
 
     /// Whether it holds something that cannot be played again. Of recorded notes only
     /// the label says so.
-    fn is_recording(&self) -> bool {
+    pub(crate) fn is_recording(&self) -> bool {
         let is_audio = |w: &Write| matches!(w.value, Value::Birth(Birth::Recording(_)));
         (self.label == "Record" || self.writes.iter().any(is_audio))
             && !self.mix_edits().any(|e| matches!(e, MixEdit::Print(_)))

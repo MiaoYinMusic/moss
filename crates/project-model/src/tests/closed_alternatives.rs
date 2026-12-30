@@ -38,7 +38,7 @@ pub(super) fn settle_beside(e: &mut Editor, id: ChangeId) -> Result<Kept, EditEr
     Ok(kept)
 }
 
-fn settle_a_copy(e: &Editor, id: ChangeId) -> Result<Settled, EditError> {
+pub(super) fn settle_a_copy(e: &Editor, id: ChangeId) -> Result<Settled, EditError> {
     let plan = e.plan_settling(id)?;
     std::thread::spawn(|| plan.settle()).join().unwrap()
 }
@@ -145,6 +145,48 @@ fn what_has_crossed_before_the_split_is_settled_in_both() {
     for e in &band.editors {
         assert_eq!(spans(e, slow), ONCE);
     }
+}
+
+/// Anna joins two regions, and Ben writes a note into one of them at the same moment. Only his
+/// Moss writes it again into the new one, so she has to know that this still comes.
+#[test]
+fn a_note_that_is_still_to_be_made_again_is_awaited() {
+    let scratch = Scratch::new("closed-note");
+    let mut band = band(&scratch, 2);
+    let track = plain_track(&mut band.editors[0]);
+    let clips = [0, 1].map(|bar| band.editors[0].chords(track, bar * BAR, BAR));
+    let slow = band.editors[0].new_alternative("Slow").unwrap();
+    band.editors[0].open_alternative(ChangeId::MAIN).unwrap();
+    exchange(&mut band);
+    let source = band.editors[1].project().clip(clips[1]).unwrap().source;
+    let in_slow = |e: &mut Editor, edit: &dyn Fn(&mut Editor)| {
+        e.open_alternative(slow).unwrap();
+        edit(e);
+        e.open_alternative(ChangeId::MAIN).unwrap();
+    };
+    in_slow(&mut band.editors[0], &|e| {
+        e.join_clips(&clips).unwrap();
+    });
+    let new = note(0, BAR, 99);
+    in_slow(&mut band.editors[1], &|e| {
+        e.add_notes(source, &[new.clone()]).unwrap();
+    });
+    exchange(&mut band);
+    let is_heard = |e: &Editor| {
+        let there = e.look_into(slow).unwrap();
+        let project = there.project();
+        let mut clips = project.clips().map(|clip| project.notes(clip.source));
+        clips.any(|notes| notes.iter().any(|note| note.key == 99))
+    };
+    let ben = BTreeSet::from([person(1).id]);
+    let look = |band: &mut Band, who: usize| {
+        let awaited = settle_beside(&mut band.editors[who], slow).unwrap().awaited;
+        (awaited, is_heard(&band.editors[who]))
+    };
+    assert_eq!(look(&mut band, 0), (ben, false));
+    assert_eq!(look(&mut band, 1), (BTreeSet::new(), true));
+    exchange(&mut band);
+    assert_eq!(look(&mut band, 0), (BTreeSet::new(), true));
 }
 
 /// Somebody else has built on the last step, and Cmd-Z has gone past it.
@@ -463,7 +505,7 @@ fn what_was_read_before_save_as_does_not_get_into_the_new_project() {
     assert_eq!(ben.project().name(), name);
 }
 
-/// The open song would not show it.
+/// The open song would not show it. It only says whose Moss has something to do there.
 #[test]
 fn a_copy_never_settles_the_open_alternative() {
     let scratch = Scratch::new("closed-open");
@@ -471,7 +513,7 @@ fn a_copy_never_settles_the_open_alternative() {
     let ben = &mut band.editors[1];
     let length = log_length(ben);
     let settled = settle_a_copy(ben, ChangeId::MAIN).unwrap();
-    assert!(ben.keep_settled(settled).unwrap().is_none());
+    assert_eq!(ben.keep_settled(settled).unwrap().unwrap().told, []);
     assert_eq!(log_length(ben), length);
     assert_eq!(ben.settle_crossings().unwrap().len(), 1);
 }
@@ -542,7 +584,7 @@ fn a_new_start_knows_that_the_take_back_is_his() {
 /// As Moss does it: looks at those that need it, and remembers what was there before that.
 fn look(e: &mut Editor, looks: &mut BTreeMap<ChangeId, Look>) -> Vec<(ChangeId, usize)> {
     let mut told = Vec::new();
-    while let Some(id) = e.to_settle(looks).first().copied() {
+    while let Some(id) = e.to_settle(looks, false).first().copied() {
         let look = e.plan_settling(id).unwrap().look;
         told.push((id, settle_beside(e, id).unwrap().told.len()));
         looks.insert(id, look);
@@ -588,13 +630,13 @@ fn only_what_is_done_there_asks_for_another_look_at_a_closed_alternative() {
     band.editors[1].rename_track(track, "Voice").unwrap();
     exchange(&mut band);
     for (e, looks) in band.editors.iter().zip(&looks) {
-        assert_eq!(e.to_settle(looks), []);
+        assert_eq!(e.to_settle(looks, false), []);
     }
     let anna = &mut band.editors[0];
     anna.open_alternative(slow).unwrap();
     anna.audio_track();
     exchange(&mut band);
-    assert_eq!(band.editors[1].to_settle(&looks[1]), [slow]);
+    assert_eq!(band.editors[1].to_settle(&looks[1], false), [slow]);
 }
 
 /// The server never takes it, so it never gets a number. Nobody waits for that.
@@ -619,7 +661,7 @@ fn a_step_that_is_too_large_for_the_server_does_not_ask_for_look_after_look() {
     assert_eq!(look(&mut band.editors[0], &mut looks), [(slow, 0)]);
     band.editors[0].audio_track();
     send(&mut band);
-    assert_eq!(band.editors[0].to_settle(&looks), []);
+    assert_eq!(band.editors[0].to_settle(&looks, false), []);
 }
 
 #[test]
@@ -630,7 +672,7 @@ fn without_a_server_nothing_is_ever_to_be_settled() {
     let slow = e.new_alternative("Slow").unwrap();
     e.audio_track();
     e.open_alternative(ChangeId::MAIN).unwrap();
-    assert_eq!(e.to_settle(&BTreeMap::new()), []);
+    assert_eq!(e.to_settle(&BTreeMap::new(), false), []);
     band.sync(0);
-    assert_eq!(band.editors[0].to_settle(&BTreeMap::new()), [slow]);
+    assert_eq!(band.editors[0].to_settle(&BTreeMap::new(), false), [slow]);
 }

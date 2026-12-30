@@ -14,15 +14,19 @@ pub(super) struct Pace {
 
 impl Default for Pace {
     fn default() -> Self {
-        Self {
-            changed: None,
-            quiet: Duration::from_secs(2),
-            latest: Duration::from_secs(30),
-        }
+        Self::new(Duration::from_secs(30))
     }
 }
 
 impl Pace {
+    pub fn new(latest: Duration) -> Self {
+        Self {
+            changed: None,
+            quiet: Duration::from_secs(2),
+            latest,
+        }
+    }
+
     pub fn changed(&mut self) {
         let now = Instant::now();
         self.changed = Some([self.changed.map_or(now, |[first, _]| first), now]);

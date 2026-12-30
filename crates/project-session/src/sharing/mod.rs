@@ -1031,7 +1031,7 @@ impl Sharing {
             look_at: now,
             until: now + CATCHING_UP,
         });
-        self.settling.try_now();
+        self.settling.move_soon();
         self.invitation_only = !listed;
         self.state.moving = true;
         self.state.not_moved = None;
@@ -1103,8 +1103,9 @@ impl Sharing {
         {
             return Some(NOT_UP_TO_DATE.into());
         }
-        // On the new server, nobody would do it any more.
-        if !self.settling.left(core).is_empty() {
+        // On the new server, nobody would do it any more. What others do in the open one is only
+        // known after a look, and in a busy song, each edit asks for another.
+        if !self.settling.left(core, !is_late).is_empty() {
             let failure = self.settling.failure();
             return Some(failure.unwrap_or(NOT_UP_TO_DATE).into());
         }
@@ -1118,13 +1119,16 @@ impl Sharing {
             return Some(STILL_CROSSED.into());
         }
         let open = core.editor.alternative();
-        for (id, awaited) in self.settling.awaited().filter(|(id, _)| *id != open) {
+        for (id, awaited) in self.settling.awaited() {
             // Up to 0.2.13, Moss never does it outside Main.
             let does_it = |person| id == ChangeId::MAIN || !self.people.knows_only_main(person);
             let mut awaited = awaited.iter().copied();
             let busy = awaited.find(|it| is_there(*it) || records(*it) && does_it(*it));
             if let Some(person) = busy {
-                return Some(still_crossed_in(core, id, person));
+                return Some(match id == open {
+                    true => STILL_CROSSED.into(),
+                    false => still_crossed_in(core, id, person),
+                });
             }
         }
         match missing {

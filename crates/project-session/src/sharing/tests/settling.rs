@@ -9,7 +9,7 @@ use moss_project_model::{AllSongs, ChangeId, ClipId, Ticks};
 
 use super::super::NOT_UP_TO_DATE;
 use super::super::settling::IN_VAIN;
-use super::alternatives::{BAR, agree, invite, names, together};
+use super::alternatives::{BAR, agree, invite, names, note, together};
 use super::*;
 use crate::support::LIMIT;
 
@@ -81,7 +81,7 @@ fn is_settled(rig: &Rig, alternative: ChangeId) -> bool {
 
 fn is_done(rig: &Rig) -> bool {
     let settling = &rig.sharing.settling;
-    !settling.is_running() && settling.pace.is_done() && settling.left(&rig.core).is_empty()
+    !settling.is_running() && settling.pace.is_done() && settling.left(&rig.core, false).is_empty()
 }
 
 const IN_SLOW: &str = "In the alternative “Slow”: ";
@@ -292,14 +292,14 @@ fn what_the_disk_refuses_is_told_once_and_tried_again_less_and_less_often() {
     for seconds in [4, 8, 16, 32, 60, 60] {
         let before = retry(&b).at;
         assert!(before > Instant::now());
-        b.sharing.settling.try_now();
+        b.sharing.settling.move_soon();
         b.until("it has failed again", |b| retry(b).at > before);
         assert_eq!(retry(&b).delay, Duration::from_secs(seconds));
     }
     assert_eq!(told_of_slow(&b), 1, "{:?}", b.notices());
 
     fs::write(b.song().join("changes.log"), bytes).unwrap();
-    b.sharing.settling.try_now();
+    b.sharing.settling.move_soon();
     b.until("one region is left", |b| {
         b.sharing.settling.looks.contains_key(&slow)
     });
@@ -405,11 +405,13 @@ fn give_time(rig: &mut Rig) {
 fn until_only_that_is_missing(rigs: [&mut Rig; 2], is_so: impl Fn(&Rig) -> bool) {
     let [a, b] = rigs;
     a.sharing.files.pace.quiet = SOON;
-    let mut ticks = 0;
+    let (mut looks, mut last) = (0, None);
     until([a, b], "all the rest is there", |[a, _]| {
         assert!(a.sharing().moving && a.sharing().is_host, "it has left");
-        ticks += usize::from(is_so(a) && a.sharing.knows_elsewhere(&a.core));
-        ticks > 20
+        let next = a.sharing.moving.as_ref().map(|it| it.look_at);
+        let is_new = std::mem::replace(&mut last, next) != next;
+        looks += usize::from(is_new && is_so(a) && a.sharing.knows_elsewhere(&a.core));
+        looks > 3
     });
 }
 
@@ -449,6 +451,52 @@ fn a_move_takes_the_doubled_region_of_a_closed_alternative_back() {
             assert!(is_settled(rig, slow), "{:?}", spans(rig, slow));
         }
         assert_eq!(told_of_slow(&a), usize::from(is_hers));
+    }
+}
+
+/// Only his Moss writes the note again into the region that she has joined. If the song left before
+/// that, nobody would ever hear it. In Main, his recording keeps it waiting.
+#[test]
+fn a_move_waits_until_somebody_has_made_their_note_again() {
+    for in_main in [false, true] {
+        let (mut a, mut b, slow, clips) = with_three_regions();
+        let Some(_remote) = choose_a_server(&a) else {
+            return;
+        };
+        let place = if in_main { ChangeId::MAIN } else { slow };
+        b.core.transport.recording = in_main;
+        join_in(&mut a, place, &clips[..2]);
+        let editor = &mut b.core.editor;
+        editor.open_alternative(place).unwrap();
+        let source = editor.project().clip(clips[1]).unwrap().source;
+        editor.add_notes(source, &[note(77)]).unwrap();
+        editor.open_alternative(ChangeId::MAIN).unwrap();
+        agree([&mut b]);
+        agree([&mut a]);
+        agree([&mut a, &mut b]);
+        let hears_it = |rig: &Rig| {
+            let songs = AllSongs::read(&rig.song()).unwrap();
+            let project = songs.song(place).unwrap();
+            let mut notes = project.clips().map(|clip| project.notes(clip.source));
+            notes.any(|notes| notes.iter().any(|note| note.key == 77))
+        };
+        // Then the open one is all that is left to be looked at.
+        looks_after([&mut a], SOON);
+        until([&mut a, &mut b], "she has looked", |[a, _]| is_done(a));
+        looks_after([&mut a], 2 * LIMIT);
+        let (open, gate) = mpsc::channel();
+        a.sharing.settling.before_reading = Some(wait_for(gate));
+        a.move_to_server(true, 0).unwrap();
+        give_time(&mut a);
+        until_only_that_is_missing([&mut a, &mut b], |a| a.sharing.settling.is_running());
+        open.send(()).unwrap();
+        until_only_that_is_missing([&mut a, &mut b], is_done);
+        assert!(!hears_it(&a));
+        b.core.transport.recording = false;
+        looks_after([&mut b], SOON);
+        until([&mut a, &mut b], "it moves", |[a, _]| !a.sharing().moving);
+        assert_moved(&a);
+        assert!(hears_it(&a));
     }
 }
 
@@ -543,7 +591,9 @@ fn somebody_edits_in_main_all_the_time_and_the_song_still_moves() {
             (b.edit(|e| e.add_track(TrackKind::Audio, &name, None))).unwrap();
         }
         let settling = &a.sharing.settling;
-        if !is_looked_at && settling.looks.contains_key(&slow) && settling.left(&a.core).is_empty()
+        if !is_looked_at
+            && settling.looks.contains_key(&slow)
+            && settling.left(&a.core, false).is_empty()
         {
             is_looked_at = true;
             a.sharing.moving.as_mut().unwrap().until = Instant::now();
@@ -699,7 +749,10 @@ fn how_long_a_tick_takes_while_30_closed_alternatives_are_settled() {
     measure(&mut a, "before", |_| true);
     assert!(a.sharing.settling.looks.is_empty());
     let ask = Instant::now();
-    assert_eq!(a.sharing.settling.left(&a.core).len(), alternatives + 1);
+    assert_eq!(
+        a.sharing.settling.left(&a.core, false).len(),
+        alternatives + 1
+    );
     println!("to ask {:.1?}", ask.elapsed());
     looks_after([&mut a], SOON);
     measure(&mut a, "while they are settled", is_done);

@@ -19,6 +19,7 @@ use crate::project::value::Birth;
 use crate::project_folder::{FolderError, LogState, Logged, ProjectFolder, last_open};
 mod frozen;
 mod landing;
+mod others;
 mod settling;
 
 pub use landing::Landed;
