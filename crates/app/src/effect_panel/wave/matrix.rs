@@ -10,6 +10,8 @@ use moss_project_session::wave_synth::is_centred;
 const CARD: Frame = (12., 44., 1040., 616.);
 const HEADER: f32 = 38.;
 const LINE: f32 = 48.;
+/// So many lines have room.
+const ROOM: f32 = 12. * LINE;
 /// The columns: where each begins and how wide it is.
 const COLUMNS: [(f32, f32); 6] = [
     (28., 180.),
@@ -78,6 +80,7 @@ pub(in crate::effect_panel) struct Matrix {
     /// What the last line has so far.
     new: (Option<usize>, Option<usize>),
     scroll: UniformListScrollHandle,
+    rail: widgets::Rail,
 }
 
 #[cfg(test)]
@@ -377,9 +380,12 @@ impl Panel {
             lines.collect::<Vec<_>>()
         });
         let list = uniform_list("matrix", count, lines).track_scroll(&self.matrix.scroll);
-        let list = area(0., HEADER, CARD.2, CARD.3 - HEADER - 6.).child(list.size_full());
+        let list = area(0., HEADER, CARD.2, ROOM).child(list.size_full());
+        // Without it nobody sees that there are more lines, with the one for a new pair at the end.
+        let rail = area(CARD.2 - 14., HEADER, 10., ROOM);
+        let rail = rail.child((self.matrix.rail).draw(&self.matrix.scroll.0.borrow().base_handle));
         let page = card(CARD, t!("Matrix")).bg(theme::card()).rounded(px(7.));
-        body.child(page.children(titles).child(list))
+        body.child(page.children(titles).child(list).child(rail))
             .children(self.matrix_menu(cx))
     }
 

@@ -111,6 +111,7 @@ pub(in crate::effect_panel) struct Browser {
     /// Why something did not happen.
     problem: Option<String>,
     scroll: UniformListScrollHandle,
+    rail: widgets::Rail,
 }
 
 impl Browser {
@@ -857,6 +858,8 @@ impl Panel {
         let list = uniform_list("presets", count, rows).track_scroll(&self.browser.scroll);
         let (x, y, wide, high) = LIST;
         let list = area(x, y, wide, high).child(list.size_full());
+        let rail = (self.browser.rail).draw(&self.browser.scroll.0.borrow().base_handle);
+        let rail = area(x + wide, y, 10., high).child(rail);
         let problem = self.browser.problem.clone();
         let problem = problem.filter(|_| self.browser.form.is_none()).map(|text| {
             let line = area(x, y + high + 1., wide, 18.).truncate();
@@ -869,6 +872,7 @@ impl Panel {
             .children(shelves)
             .children(search)
             .child(list)
+            .child(rail)
             .children(nothing)
             .children(problem);
         body.child(page).children(self.preset_menus(cx))

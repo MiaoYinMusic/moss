@@ -682,6 +682,34 @@ fn assign_many(r: &mut Rig, slot: SlotId, which: std::ops::Range<usize>) {
     r.tick();
 }
 
+#[gpui::test]
+fn a_rail_goes_to_the_lines_that_have_no_room(cx: &mut TestAppContext) {
+    if !has_wave_synth(
+        "wave_synth::a_rail_goes_to_the_lines_that_have_no_room",
+        &["en"],
+    ) {
+        return;
+    }
+    let (mut r, slot) = opened(cx);
+    // Eleven and the one for a new pair have room.
+    assign_many(&mut r, slot, 0..11);
+    click(&mut r, "wave-Matrix");
+    let press_its_end = |r: &mut Rig| {
+        let rail = r.cx.debug_bounds("rail").unwrap();
+        r.click(point(rail.center().x, rail.bottom() - px(2.)));
+        r.frames();
+    };
+    let [first, last] = ["matrix-source-0", "matrix-source-11"].map(|it| r.center(it));
+    press_its_end(&mut r);
+    assert_eq!(r.center("matrix-source-0"), first);
+    assert_eq!(r.center("matrix-source-11"), last);
+
+    assign_many(&mut r, slot, 11..40);
+    assert!(r.is_shown("matrix-source-0") && !r.is_shown("matrix-source-40"));
+    press_its_end(&mut r);
+    assert!(r.is_shown("matrix-source-40") && !r.is_shown("matrix-source-0"));
+}
+
 /// The page is higher than this window, so it scrolls with the mark.
 #[gpui::test]
 fn the_smallest_window_shows_what_the_keys_mark(cx: &mut TestAppContext) {
