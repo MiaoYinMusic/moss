@@ -162,10 +162,22 @@ fn an_agent_lets_recordings_take_turns() {
         assert_eq!(all[1][field], value, "{field}");
     }
 
+    // Nothing that belongs to the first, and its name says where to go.
+    for change in [
+        json!({"root":"C3"}),
+        json!({"keys":["C1","C2"]}),
+        json!({"key":"D2"}),
+        json!({"insert_frame":4000}),
+        json!({"join_left":true}),
+    ] {
+        let mut action = json!({"do":"set_zone","zone":"z2"});
+        (action.as_object_mut().unwrap()).extend(change.as_object().unwrap().clone());
+        refused(&mut band, action, &["z2", "Change z1"]);
+    }
     refused(
         &mut band,
-        json!({"do":"set_zone","zone":"z2","keys":["C1","C2"]}),
-        &["z2", "z1"],
+        json!({"do":"slice_zone","zone":"z2","by":"equal","count":4}),
+        &["z2", "Change z1"],
     );
     let own = json!([{"do":"set_zone","zone":"z2","gain_db":-1,"cents":4}]);
     act(&mut band, own).unwrap();
@@ -174,6 +186,17 @@ fn an_agent_lets_recordings_take_turns() {
         (&all[1]["gain_db"], &all[0]["gain_db"]),
         (&json!(-1.), &json!(-3.))
     );
+    // They go with the first to other keys.
+    act(
+        &mut band,
+        json!([{"do":"map_zones","slot":"s1","first":"C1"}]),
+    )
+    .unwrap();
+    let roots: Vec<_> = zones(&mut band)
+        .iter()
+        .map(|zone| zone["root"].clone())
+        .collect();
+    assert_eq!(roots, ["C1", "C1", "C1", "C#1"]);
     act(&mut band, json!([{"do":"remove_zone","zone":"z1"}])).unwrap();
     assert_eq!(zones(&mut band).len(), 1);
 }
@@ -241,6 +264,26 @@ fn an_agent_spreads_samples_by_their_pitch() {
         assert_eq!((&zone["root"], &zone["keys"]), (&json!(root), &json!(keys)));
         assert_eq!((&told["zone"], &told["keys"]), (&zone["id"], &zone["keys"]));
     }
+    // Another recording of the second one, a little higher, takes turns with it in tune.
+    let path = tone(&band.1, "Again.wav", 55.3);
+    job(
+        &mut band,
+        json!({"do":"add_round_robin","zone":"z2","path":path}),
+    );
+    let done = job(&mut band, json!({"do":"map_by_pitch","slot":"s1"}));
+    let all = zones(&mut band);
+    assert_eq!(
+        (&all[2]["round_robin_of"], &all[2]["root"]),
+        (&json!("z2"), &json!("G2"))
+    );
+    let cents = all[2]["cents"].as_f64().unwrap();
+    assert!((cents + 30.).abs() < 5., "{cents}");
+    let told = done["result"]["zones"].as_array().unwrap();
+    assert_eq!((told.len(), &told[2]["zone"]), (4, &all[2]["id"]));
+    assert_eq!(
+        (&told[2]["round_robin_of"], &told[2]["cents"]),
+        (&json!("z2"), &all[2]["cents"])
+    );
     refused(
         &mut band,
         json!({"do":"map_by_pitch","slot":"s9"}),

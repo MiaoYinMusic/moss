@@ -190,13 +190,18 @@ impl Search {
                 })
             }
             Self::Pitches(slot) => {
-                let zones = project.zones(slot).map(|(id, zone)| {
-                    json!({
-                        "zone": names.of(Thing::Zone(id)),
+                let zones = project.sounds_in_order(slot).map(|sound| {
+                    let zone = sound.zone;
+                    let mut row = json!({
+                        "zone": names.of(Thing::Zone(sound.id)),
                         "root": pitch(zone.root),
                         "cents": zone.cents,
                         "keys": [pitch(zone.keys.0), pitch(zone.keys.1)],
-                    })
+                    });
+                    if let Some(first) = sound.turn_of {
+                        row["round_robin_of"] = json!(names.of(Thing::Zone(first)));
+                    }
+                    row
                 });
                 json!({"step": step, "zones": zones.collect::<Vec<_>>()})
             }

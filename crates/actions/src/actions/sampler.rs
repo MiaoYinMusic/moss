@@ -116,7 +116,7 @@ impl Source {
 }
 
 /// Add another recording of what a zone plays. Repeated notes take turns between them in random order, at most 16.
-/// Its root, cents, gain and pan start as those of the zone. Its keys, velocities and choke group always follow the zone.
+/// Its cents, gain and pan start as those of the zone. Its root, keys, velocities and choke group always follow the zone.
 /// Give one source as for add_zone. Change or remove it with set_zone and remove_zone. Slices cannot be cut further while they have one.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -151,6 +151,17 @@ impl Act for Turn {
 
 fn gone() -> Problem {
     Problem::new("Read zones again.")
+}
+
+/// A recording that takes turns has no root, keys or slices of its own.
+fn check_is_first(s: &mut ActionContext, id: ZoneId) -> Result<(), Problem> {
+    let Some(first) = s.project().sound(id).ok_or_else(gone)?.turn_of else {
+        return Ok(());
+    };
+    let [name, first] = [id, first].map(|id| s.name_of(Thing::Zone(id)));
+    Err(Problem::new(format!(
+        "{name} takes turns with {first} and follows its root, keys, velocities, choke group and slices. Change {first}."
+    )))
 }
 
 /// The beginning of the hash. The whole would be most of what an agent reads of
@@ -205,6 +216,7 @@ fn zone(s: &ActionContext, name: &str) -> Result<ZoneId, Problem> {
 /// Change a Sampler zone. For one slice edit give only key (swaps), insert_frame (inside this zone),
 /// border_frame (move the left edge, stops 1 ms before the next one) or join_left (remove the left edge).
 /// File times are seconds, end excluded. In audible Slice mode a shared edge trims its neighbour too.
+/// A round robin follows the root, keys, velocities and choke group of its zone. Tune it with cents.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Set {
@@ -262,7 +274,15 @@ impl Act for Set {
             self.border_frame.map(SliceEdit::Move),
             self.join_left.filter(|v| *v).map(|_| SliceEdit::Join),
         ];
-        let mut edits = edits.into_iter().flatten();
+        let mut edits = edits.into_iter().flatten().peekable();
+        if edits.peek().is_some()
+            || self.root.is_some()
+            || self.keys.is_some()
+            || self.velocities.is_some()
+            || self.choke.is_some()
+        {
+            check_is_first(s, id)?;
+        }
         if let Some(edit) = edits.next() {
             if edits.next().is_some()
                 || self.root.is_some()
@@ -286,14 +306,6 @@ impl Act for Set {
         }
         let mut z = original;
         let name = s.name_of(Thing::Zone(id));
-        if let Some(first) = sound.turn_of
-            && (self.keys.is_some() || self.velocities.is_some() || self.choke.is_some())
-        {
-            let first = s.name_of(Thing::Zone(first));
-            return Err(Problem::new(format!(
-                "{name} takes turns with {first} and follows its keys, velocities and choke group. Change {first}."
-            )));
-        }
         if let Some(k) = self.root {
             z.root = k.read()?;
         }
@@ -399,8 +411,9 @@ impl Act for Set {
         if let Some(on) = self.back_and_forth {
             s.editor.set_loop_bounce(id, on)?;
         }
+        let root = s.project().sound(id).ok_or_else(gone)?.zone.root;
         Ok(
-            json!({"zone":s.name_of(Thing::Zone(id)),"root":pitch(z.root),"start_seconds":seconds(z.start,z.end),"end_seconds":seconds(z.end,z.end)}),
+            json!({"zone":s.name_of(Thing::Zone(id)),"root":pitch(root),"start_seconds":seconds(z.start,z.end),"end_seconds":seconds(z.end,z.end)}),
         )
     }
 }
@@ -419,7 +432,7 @@ impl Act for Remove {
     }
 }
 
-/// Map each sample to one consecutive key in read zones order, beginning at first.
+/// Map each sample to one consecutive key in read zones order, beginning at first. Round robins go with their zone.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Map {
@@ -441,7 +454,7 @@ impl Act for Map {
 }
 
 /// Listen to all samples of a Sampler. Each with a steady pitch gets its root and cents, and plays as far as the middle to the next root.
-/// The others keep their keys. Send alone and poll job.
+/// The others keep their keys. A round robin gets the cents that bring its pitch on the root of its zone. Send alone and poll job.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ByPitch {
@@ -496,6 +509,7 @@ impl Act for Slice {
     fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         use moss_project_session::{SliceBy, slice_tempo};
         let id = zone(s, &self.zone)?;
+        check_is_first(s, id)?;
         let set = s.editor.slice_set(id)?;
         let z = set[0].1;
         let first = self.first.map(|k| k.read()).transpose()?;

@@ -84,8 +84,8 @@ pub struct Sound {
     /// Whether its loop goes on after the key is up. `None` is for a zone that was made with
     /// 0.2.13 or before. It plays to its end then, and its loop is shorter by its fade.
     pub release: Option<bool>,
-    /// It takes turns with this zone when a key is played again. Then its keys, velocities and
-    /// choke group are those of that zone.
+    /// It takes turns with this zone when a key is played again. Then its root, keys, velocities
+    /// and choke group are those of that zone. What brings its own pitch there is `cents`.
     pub turn_of: Option<ZoneId>,
 }
 
@@ -109,7 +109,8 @@ impl Project {
             (is_first && self.slot(slot).is_some()).then_some((id, &sound.zone))
         })
     }
-    /// Also a recording that takes turns with a zone, as long as that is there.
+    /// Also a recording that takes turns with a zone, as long as that is there. What it has from
+    /// that one only [`Self::sound`] knows.
     pub fn zone(&self, id: ZoneId) -> Option<(SlotId, &Zone)> {
         let (slot, sound) = self.zones.get(&id)?;
         self.slot(*slot)?;
@@ -127,6 +128,7 @@ impl Project {
     fn resolved(&self, slot: SlotId, sound: &Sound) -> Option<Sound> {
         let first = self.first_of(slot, sound)?.zone;
         let zone = Zone {
+            root: first.root,
             keys: first.keys,
             velocities: first.velocities,
             choke: first.choke,
@@ -143,6 +145,11 @@ impl Project {
         sounds
             .filter(move |_| self.slot(slot).is_some())
             .filter_map(move |(_, sound)| self.resolved(slot, sound))
+    }
+    /// The same, and those that take turns with a zone come behind it, as people read them.
+    pub fn sounds_in_order(&self, slot: SlotId) -> impl Iterator<Item = Sound> {
+        let with_turns = move |(id, _)| self.sound(id).into_iter().chain(self.turns_of(id));
+        self.zones(slot).flat_map(with_turns)
     }
     /// The recordings that take turns with a zone, without itself.
     pub fn turns_of(&self, zone: ZoneId) -> impl Iterator<Item = Sound> {
@@ -246,7 +253,7 @@ impl Editor {
         })
     }
     /// Another recording of what `zone` plays, which takes turns with it. `turn` says which file
-    /// and how, but keys, velocities and choke group are those of the zone.
+    /// and how, but root, keys, velocities and choke group are those of the zone.
     pub fn add_round_robin(
         &mut self,
         zone: ZoneId,

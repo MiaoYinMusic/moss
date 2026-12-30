@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use moss_project_model::{SlotId, Zone, ZoneId};
+use moss_project_model::{SlotId, Sound, Zone, ZoneId};
 use moss_time_stretch::steady_pitch;
 
 use super::background_task::Task;
@@ -52,14 +52,15 @@ impl Session {
     }
 
     /// Puts each sample that has a pitch on the key of that pitch. It plays as far as the
-    /// middle between two of them. The others keep their keys.
+    /// middle between two of them. The others keep their keys. Recordings that take turns with
+    /// one of them get into tune with it.
     pub fn map_by_pitch(
         &self,
         slot: SlotId,
         by: Option<AgentEdit>,
     ) -> Result<SampleSearch, SessionError> {
-        let zones = self.project().zones(slot);
-        let samples = zones.map(|(id, zone)| Ok((id, *zone, self.loaded(zone)?)));
+        let sounds = self.project().sounds_in_order(slot);
+        let samples = sounds.map(|it| Ok((it.id, it.zone, self.loaded(&it.zone)?)));
         let samples = samples.collect::<Result<Vec<_>, SessionError>>()?;
         let task = Task::start(move |signals| {
             let count = samples.len() as f32;
@@ -119,12 +120,15 @@ impl SampleSearch {
                 ("Find Loop", vec![(id, zone)], Some(id))
             }
             Found::Pitches(all) => {
-                let mut zones: Vec<_> = (all.into_iter())
+                let heard = (all.into_iter())
                     .filter(|(id, heard, _)| is_as_heard(*id, heard))
-                    .filter_map(|(id, _, cents)| {
-                        let mut zone = *project.zone(id)?.1;
-                        tune(&mut zone, cents?);
-                        Some((id, zone))
+                    .filter_map(|(id, _, cents)| Some((project.sound(id)?, cents?)));
+                let (firsts, turns): (Vec<_>, Vec<_>) =
+                    heard.partition(|(sound, _)| sound.turn_of.is_none());
+                let mut zones: Vec<_> = (firsts.into_iter())
+                    .map(|(Sound { id, mut zone, .. }, cents)| {
+                        tune(&mut zone, cents);
+                        (id, zone)
                     })
                     .collect();
                 if zones.is_empty() {
@@ -136,6 +140,17 @@ impl SampleSearch {
                 for (_, zone) in &mut zones {
                     zone.keys = keys_of(zone.root, &roots);
                 }
+                let in_tune = |(turn, cents): &(Sound, f64)| {
+                    let first = zones.iter().find(|(id, _)| Some(*id) == turn.turn_of)?;
+                    let zone = Zone {
+                        cents: f64::from(first.1.root) * 100. - cents,
+                        ..turn.zone
+                    };
+                    // Further away it is another sound.
+                    zone.valid().then_some((turn.id, zone))
+                };
+                let turns: Vec<_> = turns.iter().filter_map(in_tune).collect();
+                zones.extend(turns);
                 ("Map by Pitch", zones, None)
             }
         };

@@ -1531,9 +1531,7 @@ impl ActionRunner {
                         if s.instrument(id) != Some(moss_project_session::Instrument::Sampler) {
                             return Err(Problem::new("Choose a Sampler slot."));
                         }
-                        let sounds = p
-                            .zones(id)
-                            .flat_map(|(id, _)| p.sound(id).into_iter().chain(p.turns_of(id)));
+                        let sounds = p.sounds_in_order(id);
                         page(skip, sounds.map(|sound| zone(s, &mut self.names(), &sound)))
                     }
                     _ => knobs(s, id, skip)?,

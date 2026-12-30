@@ -166,6 +166,79 @@ fn recordings_that_take_turns_play_on_the_keys_of_the_first() {
     check(e);
 }
 
+/// The keys on which a recording sounds as in its file, and those that play it.
+fn roots(e: &Editor, slot: SlotId) -> Vec<(u8, (u8, u8))> {
+    let sounds = sounds(e, slot).into_iter();
+    sounds.map(|it| (it.zone.root, it.zone.keys)).collect()
+}
+
+/// Another recording of what a zone plays, as the session and an agent add it.
+fn alternate(e: &mut Editor, first: ZoneId, file: u8) -> ZoneId {
+    let zone = e.project().sound(first).unwrap().zone;
+    let turn = zone.taking_turns(Zone::new(hash(file), 24000));
+    e.add_round_robin(first, turn, "").unwrap()
+}
+
+#[test]
+fn recordings_that_take_turns_stay_in_tune_when_the_first_gets_another_key() {
+    let mut band = Band::new(1);
+    let e = &mut band.editors[0];
+    let (_, slot) = sampler(e);
+    let first = Zone::new(hash(80), 48000);
+    let first = e.add_chromatic_zone(slot, first, "").unwrap();
+    let other = alternate(e, first, 81);
+    // The next sample gets a key of its own, and so does this one.
+    let next = Zone::new(hash(90), 48000);
+    let next = e.add_chromatic_zone(slot, next, "").unwrap();
+    let [low, high] = [(48, (48, 48)), (49, (49, 49))];
+    assert_eq!(roots(e, slot), [low, low, high]);
+    e.remove_zone(next).unwrap();
+    e.edit_slices(first, SliceEdit::Key(70)).unwrap();
+    assert_eq!(roots(e, slot), [(70, (70, 70)); 2]);
+    // What it is beside that pitch stays its own.
+    let zone = e.project().sound(other).unwrap().zone;
+    e.change_zone(other, Zone { cents: 30., ..zone }).unwrap();
+    let cents: Vec<_> = sounds(e, slot).iter().map(|it| it.zone.cents).collect();
+    assert_eq!(cents, [0., 30.]);
+    check(e);
+}
+
+#[test]
+fn a_new_cut_leaves_the_alternates_of_later_slices_in_tune() {
+    let mut band = Band::new(1);
+    let e = &mut band.editors[0];
+    let (_, slot) = sampler(e);
+    let whole = e.add_zone(slot, Zone::new(hash(1), 48000)).unwrap();
+    let cut = SliceEdit::Cut(vec![12000, 24000], 36, SliceMapping::Chromatic);
+    let set = e.edit_slices(whole, cut).unwrap();
+    alternate(e, set[2].0, 2);
+    let insert = SliceEdit::Insert(6000, SliceMapping::Chromatic);
+    e.edit_slices(set[0].0, insert).unwrap();
+    let mut roots = roots(e, slot);
+    roots.sort_unstable();
+    let wanted = [36, 37, 38, 39, 39].map(|key| (key, (key, key)));
+    assert_eq!(roots, wanted);
+}
+
+#[test]
+fn an_alternate_and_a_new_key_at_once_are_in_tune() {
+    let mut band = Band::new(2);
+    let (_, slot) = sampler(&mut band.editors[0]);
+    let first = band.editors[0].add_zone(slot, looped()).unwrap();
+    band.sync_all();
+    alternate(&mut band.editors[1], first, 81);
+    let moved = Zone {
+        root: 50,
+        keys: (50, 50),
+        ..looped()
+    };
+    band.editors[0].change_zone(first, moved).unwrap();
+    band.sync_all();
+    for e in &band.editors {
+        assert_eq!(roots(e, slot), [(50, (50, 50)); 2]);
+    }
+}
+
 #[test]
 fn a_removed_zone_takes_its_alternates_along() {
     let mut band = Band::new(2);

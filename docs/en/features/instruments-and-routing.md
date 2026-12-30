@@ -96,7 +96,7 @@ The Sampler has 79 knobs. The panel shows mode, filter, two envelopes, velocity,
 
 ### Several recordings of one sound
 
-A snare that repeats exactly sounds like a machine. Give a zone up to 16 recordings that take turns. They share its keys, velocities and choke group, and each has its own trim, loop, tuning, gain and pan. Moss chooses at random and never plays one twice in a row. The same song sounds the same on every Mac and in each bounce. Ask an agent for a round robin, as in “let these four snares take turns”. The panel shows only the first recording so far.
+A snare that repeats exactly sounds like a machine. Give a zone up to 16 recordings that take turns. They share its root, keys, velocities and choke group, and each has its own trim, loop, cents, gain and pan. Moss chooses at random and never plays one twice in a row. The same song sounds the same on every Mac and in each bounce. Ask an agent for a round robin, as in “let these four snares take turns”. The panel shows only the first recording so far.
 
 An agent also finds a loop with its fade in a held sound, lets a loop run back and forth or go on after the key is up, and spreads samples over the keys by their pitch.
 
