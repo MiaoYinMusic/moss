@@ -950,7 +950,8 @@ impl Act for Pattern {
                     own
                 };
                 if let Some(knob) = knob {
-                    s.editor.turn_knobs(id, &[(knob, Some(length as f64))])?;
+                    // Like the steps, also if it is that long already.
+                    s.editor.set_knobs(id, &[(knob, Some(length as f64))])?;
                 } else if length > count {
                     return Err(Problem::new(format!(
                         "{name} has {length} values, but the pattern has {count} steps. Give steps with as many letters, or turn the knob Steps."
