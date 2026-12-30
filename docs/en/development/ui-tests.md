@@ -265,6 +265,7 @@ Run one story with `scripts/test-all.sh story-name`. For two-player stories, loo
 | `autopunch` | Punch into a tone with the pretended microphone, stop before the range, start behind it, record held keys, capture what was played before the range and reopen the song. In punched.wav, only seconds 2 to 6 have the new tone | strip.png, inside.png, punched.png, nothing.png, refused.png, notes.png, captured.png, reopened.png |
 | `bounce-kinds` | Bounce a WAV file for a CD, and read the loudness in the notice. The next bounce begins with the usual kind again | wav-24.png, wav-16.png, done.png, again.png |
 | `bounce-m4a` | Bounce an M4A file on a Mac, and read the loudness in the notice | m4a.png, done.png |
+| `bounce-range` | Choose what a bounce contains: by name, by dragging both edges and the middle, with the keys and by typing. A wrong position bounces nothing. The edges glide, except with Reduce Motion | whole.png, selected.png, cycle.png, dragging.png, dragged.png, wrong.png, typed.png, keys.png, motion-0.png to motion-4.png, reduced.png, lowest.png |
 | `capture-midi` | Play without recording, then keep it with ⇧R, also round a cycle as takes. A notice says so if nobody has played | nothing.png, playing.png, menu.png, takes.png |
 | `chain` | Import synthetic kick and bass. Compare bounces with No Output, side-chain compression, solo and Gate | menu.png, compressor.png, solo.png, gate.png |
 | `chords` | Write chords together and check positions after moving sections | chords.png |

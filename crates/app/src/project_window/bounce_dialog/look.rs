@@ -214,7 +214,7 @@ impl BounceDialog {
             .text_size(px(14.0))
             .font_weight(FontWeight(550.0))
             .text_color(rgb(0xc9cdce))
-            .tooltip(widgets::tip(song));
+            .tooltip(widgets::tip(song.clone()));
         let length = div()
             .id("bounce-length-tip")
             .flex_none()
@@ -251,7 +251,8 @@ impl BounceDialog {
             .border_color(rgba(RULE))
             .bg(downwards(0x2d3031, 0x292c2d))
             .child(title)
-            .child(div().flex_1().min_w_0().flex().child(name))
+            // A song that was never saved has none yet.
+            .child((div().flex_1().min_w_0().flex()).when(!song.is_empty(), |it| it.child(name)))
             .child(
                 div()
                     .flex_none()
@@ -290,7 +291,7 @@ impl BounceDialog {
             frame.map(|frame| Edge::BOTH.map(|edge| self.grip(edge, frame, points, window, cx)));
         let middle = frame.map(|[start, end]| {
             let is_held = self.drag.is_some();
-            div()
+            let middle = div()
                 .id("bounce-range")
                 .debug_selector(|| "bounce-range".into())
                 .absolute()
@@ -307,7 +308,8 @@ impl BounceDialog {
                     cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                         this.press(Part::Whole, event.position, points, cx);
                     }),
-                )
+                );
+            widgets::findable(middle, "bounce-range", "")
         });
         let this = cx.weak_entity();
         let tracker = self.drag.is_some().then(|| {
@@ -414,9 +416,9 @@ impl BounceDialog {
                     .when(has_icons, |it| it.child(look.icon(sign_of(name), 15.0)))
                     .child(label),
                 _ => div().relative().child(label).children(is_lit.then(|| {
-                    (look.icon(Icon::Check, 14.0).absolute())
-                        .left(px(-21.0))
-                        .top(px(2.0))
+                    (look.icon(Icon::Check, 17.0).absolute())
+                        .left(px(-23.0))
+                        .top(px(1.5))
                 })),
             };
             let button = button(id, label, look, content)
