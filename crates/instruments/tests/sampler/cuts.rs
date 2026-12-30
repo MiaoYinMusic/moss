@@ -234,3 +234,21 @@ fn it_sleeps_after_a_burst_and_a_stop() {
     player.play(9600, &[]);
     assert!(player.left(512, &[]).iter().all(|x| *x == 0.));
 }
+
+/// A file can hold a number that is far too large, which spreads in a filter.
+#[test]
+fn a_broken_file_does_not_silence_the_others() {
+    let mut broken = sample(1, 4800, |i| match i {
+        1000 => 3e38,
+        1001 => -3e38,
+        _ => 0.1,
+    });
+    broken.0.zone.keys = (60, 60);
+    let mut other = sample(2, 48000, |i| 0.5 * wave(200., i));
+    other.0.zone.keys = (62, 62);
+    let mut player = Player::new(&[(2000, 0.), (2051, 6.)], vec![broken, other]);
+    player.play_anything(9600, &[on(0, 60), off(4800, 60)]);
+    player.play_anything(48000, &[]);
+    let x = player.left(9600, &[on(0, 62)]);
+    assert!(peak(&x) > 0.05);
+}

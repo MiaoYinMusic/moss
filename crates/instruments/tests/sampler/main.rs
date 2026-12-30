@@ -113,6 +113,13 @@ impl Player {
 
     /// The next frames on both sides. The events are in order and count from here.
     fn play(&mut self, frames: usize, events: &[NoteEvent]) -> [Vec<f32>; 2] {
+        let sides = self.play_anything(frames, events);
+        assert!(sides.iter().flatten().all(|x| x.abs() < 100.));
+        sides
+    }
+
+    /// Also what is so loud that a file must be broken.
+    fn play_anything(&mut self, frames: usize, events: &[NoteEvent]) -> [Vec<f32>; 2] {
         let [mut left, mut right] = [vec![0.; frames], vec![0.; frames]];
         let blocks = left.chunks_mut(self.block);
         for (i, (left, right)) in blocks.zip(right.chunks_mut(self.block)).enumerate() {
@@ -140,7 +147,6 @@ impl Player {
             self.device.process(&transport, &events, now, left, right);
         }
         self.frame += if self.playing { frames } else { 0 };
-        assert!(left.iter().chain(&right).all(|x| x.abs() < 100.));
         [left, right]
     }
 
