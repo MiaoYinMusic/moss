@@ -98,6 +98,60 @@ fn a_preset_is_as_loud_as_the_sound_without_it() {
     assert!(wrong.is_empty(), "{wrong:?}");
 }
 
+/// How much the space changes: the mean difference in decibels over windows of 50 ms and third
+/// octaves, wherever the dry sound is within 40 dB of its loudest place.
+fn change(dry: &Music, mix: &Music) -> f64 {
+    const WINDOW: usize = 2400;
+    let cells = |sound: &Music| -> Vec<f64> {
+        let one = |x: &[f64; WINDOW]| {
+            let shaped = x.iter().enumerate();
+            let shaped: Vec<_> = shaped
+                .map(|(i, x)| x * (PI * i as f64 / WINDOW as f64).sin())
+                .collect();
+            let power = spectrum(&shaped, 1 << 13);
+            let bands = (0..24).map(|i| 63. * 2f64.powf(f64::from(i) / 3.));
+            let level = |hz: f64| decibels(band(&power, RATE, hz * 0.89, hz * 1.122));
+            bands.map(level).collect::<Vec<_>>()
+        };
+        side(sound).as_chunks().0.iter().flat_map(one).collect()
+    };
+    let (dry, mix) = (cells(dry), cells(mix));
+    let top = dry.iter().copied().fold(f64::MIN, f64::max);
+    let heard = dry.iter().zip(&mix).filter(|(dry, _)| **dry > top - 40.);
+    let all: Vec<_> = heard.map(|(dry, mix)| mix - dry).collect();
+    (energy(&all) / all.len() as f64).sqrt()
+}
+
+#[test]
+fn a_preset_can_be_heard() {
+    let mut wrong = vec![];
+    for (index, preset) in Effect::Reverb.presets().iter().enumerate() {
+        let sound = music_for(preset.name);
+        let played = settled(&Effect::Reverb.preset(index).unwrap(), &sound);
+        let change = change(&sound, &played);
+        println!("{:16} changes the sound by {change:.2} dB", preset.name);
+        if change < 0.6 {
+            wrong.push(preset.name);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// Or two names would stand for one sound.
+#[test]
+fn no_two_presets_share_a_space_of_nearly_the_same_size_and_decay() {
+    let all = Effect::Reverb.presets().iter().map(|preset| preset.name);
+    let all: Vec<_> = all.map(|name| (name, preset(name))).collect();
+    let value = |knobs: &[(u16, f64)], id| knobs.iter().find(|knob| knob.0 == id).unwrap().1;
+    for (i, (name, a)) in all.iter().enumerate() {
+        for (other, b) in &all[..i] {
+            let is_near = |id| (value(a, id) / value(b, id)).ln().abs() < 0.15;
+            let is_same = value(a, TYPE) == value(b, TYPE) && is_near(SIZE) && is_near(DECAY);
+            assert!(!is_same, "{name} and {other}");
+        }
+    }
+}
+
 #[test]
 fn a_preset_names_only_knobs_that_the_reverb_has() {
     let reverb = Effect::Reverb;
@@ -162,6 +216,13 @@ fn the_presets_do_what_they_are_for() {
         let left = decibels(last / energy(&sound));
         println!("{name}: {left:.1} dB left after {most} s");
         assert!(left < -50., "{name}: {left}");
+    }
+    // Air takes the highs away in a building of this size.
+    for (hz, most) in [(4000., 3.4), (8000., 1.6)] {
+        let highs = filtered(&answer("Cathedral", 11.), RATE, around(hz, 1.));
+        let seconds = decay(&highs, RATE);
+        println!("Cathedral: {seconds:.2} s at {hz} Hz");
+        assert!(seconds < most, "Cathedral: {seconds} s at {hz} Hz");
     }
     // A cloud comes slowly, and what is for drums at once.
     let middle = |name: &str| {

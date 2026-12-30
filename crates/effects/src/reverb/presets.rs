@@ -17,6 +17,7 @@ const WIDTH: u16 = knob::WIDTH as u16;
 const WET: u16 = knob::WET as u16;
 const DISTANCE: u16 = knob::DISTANCE as u16;
 const LOW_DECAY: u16 = knob::LOW_DECAY as u16;
+const DAMPING_HZ: u16 = knob::DAMPING_HZ as u16;
 const SYNC: u16 = knob::SYNC as u16;
 const NOTE: u16 = knob::NOTE as u16;
 const DUCKING: u16 = knob::DUCKING as u16;
@@ -118,11 +119,12 @@ pub const PRESETS: &[Preset] = &[
             (SIZE, 60.),
             (DECAY, 0.3),
             (PRE_DELAY, 0.),
-            (DISTANCE, 15.),
+            (DISTANCE, 30.),
             (DAMPING, 30.),
             (LOW_CUT, 150.),
             (HIGH_CUT, 12000.),
             (DIFFUSION, 100.),
+            (WET, 18.),
         ],
     },
     Preset {
@@ -144,15 +146,16 @@ pub const PRESETS: &[Preset] = &[
         name: "Percussion",
         purpose: "Congas, shakers and claps",
         knobs: &[
-            (TYPE, CHAMBER),
-            (DECAY, 1.6),
+            (TYPE, ROOM),
+            (SIZE, 150.),
+            (DECAY, 1.2),
             (PRE_DELAY, 15.),
-            (DISTANCE, 55.),
+            (DISTANCE, 45.),
             (LOW_DECAY, 60.),
             (LOW_CUT, 250.),
-            (HIGH_CUT, 10000.),
+            (HIGH_CUT, 12000.),
             (DIFFUSION, 100.),
-            (WET, 18.),
+            (WET, 20.),
         ],
     },
     Preset {
@@ -166,10 +169,10 @@ pub const PRESETS: &[Preset] = &[
             (DISTANCE, 30.),
             (DAMPING, 60.),
             (LOW_DECAY, 50.),
-            (LOW_CUT, 250.),
+            (LOW_CUT, 200.),
             (HIGH_CUT, 5000.),
             (WIDTH, 60.),
-            (WET, 20.),
+            (WET, 40.),
         ],
     },
     Preset {
@@ -270,9 +273,10 @@ pub const PRESETS: &[Preset] = &[
             (DECAY, 8.),
             (PRE_DELAY, 40.),
             (DISTANCE, 90.),
-            (DAMPING, 55.),
+            (DAMPING, 100.),
+            (DAMPING_HZ, 4000.),
             (LOW_DECAY, 120.),
-            (HIGH_CUT, 7000.),
+            (HIGH_CUT, 9000.),
             (WIDTH, 130.),
             (WET, 16.),
         ],
@@ -285,12 +289,11 @@ pub const PRESETS: &[Preset] = &[
             (SIZE, 70.),
             (DECAY, 0.5),
             (PRE_DELAY, 0.),
-            (DISTANCE, 40.),
             (DAMPING, 45.),
             (LOW_DECAY, 60.),
             (LOW_CUT, 300.),
             (HIGH_CUT, 9000.),
-            (WET, 8.),
+            (WET, 20.),
         ],
     },
 ];
