@@ -212,12 +212,13 @@ fn tone_makes_all_sounds_brighter_but_not_louder() {
             rows.near(name, loudness(sound) - loudness(&middle), -4. ..=4.);
         }
         let name = *name;
-        if is_metal(name) || ["Clap", "Shaker", "Brush"].contains(&name) {
-            let [dark, bright] = [&dark, &bright].map(|x| centroid(&x[0], RATE));
-            rows.near(name, bright / dark, 1.3..=10.);
-        } else if name.contains("Kick") || name.contains("Tom") {
+        if name.contains("Kick") || name.contains("Tom") {
             let [dark, bright] = [&dark, &bright].map(|x| above(&x[0], 1000., RATE));
             rows.near(name, bright - dark, 6. ..=60.);
+        } else {
+            let [dark, middle, bright] = [&dark, &middle, &bright].map(|x| centroid(&x[0], RATE));
+            rows.near(name, middle / dark, 1.1..=10.);
+            rows.near(name, bright / middle, 1.1..=10.);
         }
     }
 }

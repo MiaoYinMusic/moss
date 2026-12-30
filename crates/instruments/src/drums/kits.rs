@@ -112,7 +112,7 @@ const KITS: [Kit; 14] = [
             (All::Vary, 60.),
             (All::RoomDecay, 0.6),
             (All::Glue, 10.),
-            (All::Level, 2.5),
+            (All::Level, 2.3),
         ],
         each: &[(Of::Tone, 38.), (Of::VelTone, 75.), (Of::Room, 35.)],
         pads: &[
@@ -283,7 +283,7 @@ const KITS: [Kit; 14] = [
             (All::RoomDecay, 0.3),
             (All::Glue, 45.),
             (All::Drive, 9.),
-            (All::Level, 1.2),
+            (All::Level, 1.),
         ],
         each: &[(Of::Tone, 60.)],
         pads: &[
@@ -311,7 +311,7 @@ const KITS: [Kit; 14] = [
             (All::RoomDecay, 0.8),
             (All::Glue, 45.),
             (All::Drive, 12.),
-            (All::Level, 1.1),
+            (All::Level, 0.7),
         ],
         each: &[(Of::Tone, 42.), (Of::Room, 45.)],
         pads: &[
@@ -425,7 +425,7 @@ const KITS: [Kit; 14] = [
             (All::RoomGate, 180.),
             (All::Glue, 30.),
             (All::Drive, 9.),
-            (All::Level, -0.4),
+            (All::Level, -0.8),
         ],
         each: &[],
         pads: &[
@@ -451,7 +451,7 @@ const KITS: [Kit; 14] = [
             (All::RoomDecay, 0.3),
             (All::Glue, 20.),
             (All::Drive, 9.),
-            (All::Level, 0.8),
+            (All::Level, 0.7),
         ],
         each: &[],
         pads: &[

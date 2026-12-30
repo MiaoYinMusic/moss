@@ -360,9 +360,16 @@ pub static SOUNDS: [Sound; 32] = [
             1.4,
         ),
         body_gain: 0.5,
-        hiss: wires(band(High, 1800., 0.7, 0.4, 0.22), NO_BAND, 0., 0.),
+        // Bands on both sides of what one hears best, so that Tone moves the middle of them.
+        hiss: wires(
+            band(Middle, 3800., 0.9, 0.5, 0.19),
+            band(Middle, 7500., 0.7, 0.2, 0.13),
+            0.,
+            0.,
+        ),
+        strike: strike([1., 0.], [4500., 0.005, 0.5]),
         drive: 15.,
-        level: 3.,
+        level: 4.9,
         ..NOTHING
     },
     Sound {
@@ -378,14 +385,14 @@ pub static SOUNDS: [Sound; 32] = [
         }),
         body_gain: 0.55,
         hiss: wires(
-            band(Middle, 1200., 0.7, 0.4, 0.16),
-            band(High, 4000., 0.7, 0.35, 0.28),
+            band(Middle, 1400., 0.7, 0.4, 0.16),
+            band(Middle, 6000., 0.6, 0.45, 0.28),
             0.,
             0.,
         ),
-        strike: strike([0.8, 0.4], [3000., 0.01, 0.]),
+        strike: strike([0.8, 0.4], [4500., 0.008, 0.6]),
         drive: 15.,
-        level: 3.9,
+        level: 4.,
         ..NOTHING
     },
     Sound {
@@ -393,12 +400,12 @@ pub static SOUNDS: [Sound; 32] = [
         body: snare(185., 1., 1.7),
         body_gain: 0.06,
         hiss: wires(
-            band(High, 1500., 0.6, 0.3, 0.25),
-            band(Middle, 4200., 0.8, 0.3, 0.25),
+            band(Middle, 3000., 0.5, 0.45, 0.25),
+            band(Middle, 6000., 0.8, 0.3, 0.22),
             0.007,
             0.,
         ),
-        level: -2.1,
+        level: -1.9,
         ..NOTHING
     },
     Sound {
@@ -456,9 +463,9 @@ pub static SOUNDS: [Sound; 32] = [
     Sound {
         name: "Conga",
         body: skin(250., 0.18, sweep(0.8, 0.02), 2.),
-        strike: strike([1., 0.], [2000., 0.005, 0.8]),
+        strike: strike([1., 0.], [2600., 0.01, 2.]),
         drive: 12.,
-        level: 3.9,
+        level: 3.8,
         ..NOTHING
     },
     Sound {
