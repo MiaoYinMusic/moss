@@ -78,6 +78,28 @@ fn a_key_that_is_still_down_gets_the_sound_back() {
 }
 
 #[test]
+fn a_mono_or_legato_press_returns_to_the_held_key_after_switching_to_poly() {
+    let keys = [on(0, 48), on(9600, 72), off(19200, 72)];
+    for mode in [MONO, LEGATO] {
+        let expected = play(&[mode], two(), 28800, &keys);
+        let events = [keys[0], keys[1], turn(14400, 2041, 0.), keys[2]];
+        let x = play(&[mode], two(), 28800, &events);
+        assert!(x[20000..] == expected[20000..], "{mode:?}");
+    }
+}
+
+#[test]
+fn a_poly_press_does_not_restrike_a_held_key_after_switching_to_mono_or_legato() {
+    let keys = [on(0, 48), on(9600, 72), off(19200, 72)];
+    let expected = play(&[], two(), 28800, &keys);
+    for (id, mode) in [MONO, LEGATO] {
+        let events = [keys[0], keys[1], turn(14400, id, mode), keys[2]];
+        let x = play(&[], two(), 28800, &events);
+        assert!(x[20000..] == expected[20000..], "{mode}");
+    }
+}
+
+#[test]
 fn legato_over_two_zones_changes_the_sample() {
     let keys = [on(0, 48), on(9600, 72), off(19200, 72)];
     let x = play(&[LEGATO, CLASSIC], two(), 48000, &keys);

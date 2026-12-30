@@ -130,6 +130,7 @@ struct Player {
     /// Where the newest event is in the song, as [`place`]. While the song stands it counts.
     place: u32,
     keys: [Press; 128],
+    play_mode: f64,
     /// How many notes there were.
     notes: u32,
     /// The newest of them and where its pitch is, as a key. The next one glides from there.
@@ -192,6 +193,7 @@ impl Player {
             clock: Clock::default(),
             place: 0,
             keys: [Press::default(); 128],
+            play_mode: POLY,
             notes: 0,
             last: None,
             turns: Turns(Box::new([[[Turns::NONE; 2]; _]; _])),
@@ -374,6 +376,7 @@ impl Player {
                 controller: 120, ..
             } => {
                 self.keys.fill(Press::default());
+                self.play_mode = POLY;
                 self.end(|_| true);
             }
             NoteKind::Control {
@@ -391,7 +394,8 @@ impl Player {
             return;
         }
         let is_joined = self.voices.iter().any(|voice| self.is_joined(voice));
-        let is_legato = self.patch.knobs.goal(2041) == LEGATO;
+        self.play_mode = self.patch.knobs.goal(2041);
+        let is_legato = self.play_mode == LEGATO;
         if !(is_legato && is_joined && self.go_to(key, velocity)) {
             self.play(key, velocity, is_joined);
         }
@@ -437,7 +441,7 @@ impl Player {
     /// All zones for this key begin to sound.
     fn play(&mut self, key: u8, velocity: f64, is_joined: bool) {
         self.notes += 1;
-        let mode = self.patch.knobs.goal(2041);
+        let mode = self.play_mode;
         if mode != POLY {
             self.end(|_| true);
         }
@@ -533,9 +537,15 @@ impl Player {
     fn key_up(&mut self, key: u8) {
         self.keys[usize::from(key)] = Press::default();
         let is_of_key = |voice: &Voice| voice.key == key && voice.is_gated && voice.is_held();
-        let is_single = self.patch.knobs.goal(2041) != POLY;
-        if is_single
-            && let Some((next, velocity)) = self.newest_key()
+        let next = if self.play_mode != POLY {
+            self.newest_key()
+        } else {
+            None
+        };
+        if next.is_none() {
+            self.play_mode = POLY;
+        }
+        if let Some((next, velocity)) = next
             && (self.voices.iter()).any(|voice| is_of_key(voice) && !voice.is_going())
         {
             // A key that is still down gets the sound back. But a hit does not come again
@@ -562,6 +572,7 @@ impl Player {
 
     fn all_keys_up(&mut self, has_pedal: bool) {
         self.keys.fill(Press::default());
+        self.play_mode = POLY;
         for voice in &mut self.voices {
             let take = self.maps.take(voice.is_old, voice.take);
             voice.key_up(has_pedal, take, &self.patch);
