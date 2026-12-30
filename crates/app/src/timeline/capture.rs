@@ -60,6 +60,8 @@ pub fn capture(show: &str, args: &Args) -> Result<(), String> {
                         makes_takes: false,
                         new_region: false,
                         previous: None,
+                        passes: vec![(3 * BAR, 5 * BAR)],
+                        complete_until: None,
                     });
                 }
                 w

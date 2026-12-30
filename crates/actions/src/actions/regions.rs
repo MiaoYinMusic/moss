@@ -97,8 +97,12 @@ impl Act for AddAudio {
             .file;
         use moss_project_session::FileState;
         let state = (s.hits)(file).err();
-        if state == Some(FileState::Damaged) {
-            return Err(Problem::new("Replace the damaged audio file."));
+        match state {
+            Some(FileState::Damaged) => {
+                return Err(Problem::new("Replace the damaged audio file."));
+            }
+            Some(FileState::Unsupported(reason)) => return Err(Problem::new(reason)),
+            _ => {}
         }
         if s.lost_files.contains(&file) {
             return Err(Problem::new("Nobody here has this file. Import it again."));

@@ -113,7 +113,19 @@ impl Facts {
             }
         }
         // A tempo change can divide even the shortest region.
-        found.retain(|s| s.end - s.start >= TICKS_PER_SHOWN_TICK);
+        let is_long = |s: &Stretch| s.end - s.start >= TICKS_PER_SHOWN_TICK;
+        found.retain(is_long);
+        // After a dropout, the same pass goes on, perhaps a little earlier. Of a stretch between
+        // two of them, nothing can be left.
+        for i in (1..found.len()).rev() {
+            let next = found[i];
+            let last = &mut found[i - 1];
+            if last.pass == next.pass {
+                last.start = last.start.min(next.start);
+                last.end = last.end.min(next.start);
+            }
+        }
+        found.retain(is_long);
         found
     }
 
@@ -191,6 +203,21 @@ impl Facts {
                 s.pass > self.first_pass + stretch.pass
                     && self.until.is_none_or(|(_, pass)| s.pass <= pass)
             })
+    }
+
+    /// How far the passes through a punch range go that nobody has stopped, from the parts of the
+    /// file and where each one ends in the song. The pass that goes on furthest can be stopped
+    /// although an earlier one is complete. Without one, nothing is complete behind the left edge,
+    /// and it is a punch all the same. A part that has become longer in a new tempo goes no further
+    /// than it was sung.
+    pub fn complete_until<'a>(
+        &self,
+        parts: impl Iterator<Item = (&'a Stretch, Ticks)>,
+    ) -> Option<Ticks> {
+        let punch = self.punch?;
+        let complete = parts.filter(|(stretch, _)| self.is_complete(stretch));
+        let ends = complete.map(|(stretch, end)| end.min(stretch.end));
+        Some(ends.max().unwrap_or(punch.left))
     }
 
     /// Leaves out the last pass if it is so short that it was only played until
@@ -465,6 +492,23 @@ mod tests {
         assert_eq!(found[0].0, 2 * BAR);
         assert_eq!((found[1].0, found[1].2), (3 * BAR, 100_800));
         assert!((found[1].1 - 4 * BAR).abs() < 20);
+    }
+
+    #[test]
+    fn no_part_of_a_pass_is_there_twice_after_dropouts() {
+        // From each of these frames on, everything is heard 30 ms later. The first one is at once,
+        // and two in a row leave nothing of what is between them.
+        let late = [&[480][..], &[BAR_FRAMES], &[BAR_FRAMES, BAR_FRAMES + 480]];
+        for (frames, count) in late.into_iter().zip([1, 2, 2]) {
+            let mut segments = vec![segment(0, 2.0 * BAR as f64, 0)];
+            for (i, &frame) in frames.iter().enumerate() {
+                let heard = frame as f64 - 1_440.0 * (i + 1) as f64;
+                segments.push(segment(frame, 2.0 * BAR as f64 + heard * PER_FRAME, 0));
+            }
+            let found = places(&facts(&segments), 2 * BAR_FRAMES);
+            assert_eq!(found.len(), count, "{found:?}");
+            assert!(found.windows(2).all(|it| it[0].1 == it[1].0), "{found:?}");
+        }
     }
 
     #[test]

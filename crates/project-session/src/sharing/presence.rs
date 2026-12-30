@@ -161,6 +161,11 @@ impl People {
         self.others.keys().copied().collect()
     }
 
+    /// For sure. Right after a new connection, the server has not told yet who is there.
+    pub fn nobody_else_is_online(&self) -> bool {
+        self.is_known && self.others.is_empty()
+    }
+
     /// Who has this alternative open.
     pub fn here(&self, alternative: ChangeId) -> BTreeSet<PersonId> {
         let places = self.places();
@@ -311,6 +316,7 @@ impl People {
                     colour,
                     is_me,
                     is_online,
+                    has_to_take_back: false,
                     alternative: place.map(|place| place.alternative),
                     knows_only_main,
                     selected_track: place.and_then(|place| place.selected),
@@ -441,11 +447,17 @@ mod tests {
     #[test]
     fn nobody_is_there_only_when_the_server_has_said_so() {
         let mut people = People::default();
-        assert!(!people.nobody_else_is_there());
+        let is_alone = |people: &People| {
+            [
+                people.nobody_else_is_there(),
+                people.nobody_else_is_online(),
+            ]
+        };
+        assert_eq!(is_alone(&people), [false; 2]);
         people.set(vec![], PersonId::from_raw(1));
-        assert!(people.nobody_else_is_there());
+        assert_eq!(is_alone(&people), [true; 2]);
         people.forget();
-        assert!(!people.nobody_else_is_there());
+        assert_eq!(is_alone(&people), [false; 2]);
     }
 
     #[test]

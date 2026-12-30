@@ -485,3 +485,308 @@ fn the_timeline_steps_from_a_child_selected_in_the_independent_mixer(cx: &mut Te
     r.press("down", false);
     assert_eq!(r.selected_track(), bass);
 }
+
+/// Where each region is and how long it is.
+fn places(r: &mut Rig) -> std::collections::BTreeMap<ClipId, (TrackId, Ticks, Ticks)> {
+    r.project(|p| {
+        let clips = p.clips();
+        clips
+            .map(|c| (c.id, (c.track, c.start, c.length)))
+            .collect()
+    })
+}
+
+/// Whatever is selected while the button is down.
+#[gpui::test]
+fn a_drag_moves_what_was_held_at_the_press(cx: &mut TestAppContext) {
+    let option = Modifiers {
+        alt: true,
+        ..Default::default()
+    };
+    let none = Modifiers::default();
+    for (what, modifiers) in [
+        ("one", none),
+        ("three", none),
+        ("a trim", none),
+        ("a stretch", option),
+        ("a closed stack", none),
+    ] {
+        // Another one is also selected when a recording lands.
+        for key in ["cmd-a", "down", "another"] {
+            let mut cx = cx.clone();
+            let mut r = Rig::new(&mut cx);
+            if what == "a closed stack" {
+                closed_drums(&mut r);
+            }
+            if what == "three" {
+                r.document.update(r.cx, |w, cx| {
+                    let track = w.project().clip(DRUMS).unwrap().track;
+                    let ids = w.project().clips_on(track).map(|c| c.id).take(3);
+                    let ids = ids.collect();
+                    w.select(Some(track), ids, cx);
+                });
+                r.frames();
+            }
+            let (from, to) = if matches!(what, "a trim" | "a stretch") {
+                // Its lower right corner.
+                let end = r.project(|p| p.clip(MIDI).unwrap().end()) - 32 * T;
+                let low = point(px(0.), px(36.));
+                (r.at(end, 0) + low, r.at(end - BAR / 4, 0) + low)
+            } else {
+                (r.at(BAR / 8, 1), r.at(BAR + BAR / 8, 1))
+            };
+            let before = places(&mut r);
+            r.drag_moves(from, from + (to - from) * 0.5, modifiers);
+            let mut held = r.selected();
+            assert_eq!(what == "three", held.len() == 3, "{what}: {held:?}");
+            if key == "another" {
+                r.document.update(r.cx, |w, cx| {
+                    let other = w.project().clips().find(|c| !held.contains(&c.id));
+                    let (track, id) = other.map(|c| (c.track, c.id)).unwrap();
+                    w.select(Some(track), vec![id], cx);
+                });
+            } else {
+                r.press(key, false);
+            }
+            r.frames();
+            assert_ne!(r.selected(), held, "{what}, {key}");
+            r.cx.simulate_mouse_move(to, MouseButton::Left, modifiers);
+            r.cx.simulate_mouse_up(to, MouseButton::Left, modifiers);
+            r.frames();
+            let after = places(&mut r);
+            let changed = before.iter().filter(|(id, place)| after[id] != **place);
+            let mut changed: Vec<_> = changed.map(|(id, _)| *id).collect();
+            changed.sort_unstable();
+            held.sort_unstable();
+            assert_eq!(changed, held, "{what}, {key}");
+            assert_eq!(after.len(), before.len());
+        }
+    }
+}
+
+/// Rows can come and go while the button is down and the mouse is still.
+#[gpui::test]
+fn a_region_lands_on_the_track_under_the_pointer(cx: &mut TestAppContext) {
+    use moss_project_model::TrackKind::Audio;
+
+    for what in [
+        "Ben adds one above",
+        "Ben deletes one above",
+        "undo takes one away above",
+        "redo brings one back above",
+        "a stack above is closed",
+        "a stack above is opened",
+    ] {
+        let mut cx = cx.clone();
+        let mut r = Rig::new(&mut cx);
+        let add_first = |e: &mut moss_project_model::Editor, name: &str| {
+            let new = e.add_track(Audio, name, None).unwrap();
+            let first = e.project().tracks_in_order()[0].id;
+            e.move_tracks(&[new], Some(first)).unwrap();
+            new
+        };
+        let ids = r.document.update(r.cx, |w, cx| {
+            w.edit(cx, |e| {
+                e.group(
+                    "Add Tracks",
+                    |e| Ok(["One", "Two"].map(|n| add_first(e, n))),
+                )
+            })
+            .unwrap()
+        });
+        r.frames();
+        if what.starts_with("a stack") {
+            stack(&mut r, 0, 1);
+            // The next window gets the same key.
+            super::question::release(&mut r, "shift-cmd-g");
+            if what.ends_with("opened") {
+                let arrow = r.header(0, 15., 39.);
+                r.click(arrow);
+            }
+        } else if what.starts_with("undo") || what.starts_with("redo") {
+            r.document.update(r.cx, |w, cx| {
+                w.edit(cx, |e| e.group("Add Track", |e| Ok(add_first(e, "Three"))))
+                    .unwrap()
+            });
+            if what.starts_with("redo") {
+                r.press("cmd-z", false);
+            }
+        }
+        r.frames();
+        // All tracks below it are for audio.
+        let (home, start) = r.clip(DRUMS);
+        let row_of = |r: &mut Rig, id| {
+            let rows = r.document.read_with(r.cx, |w, _| {
+                let rows = w.session().visible_tracks(false);
+                rows.iter().map(|t| t.id).collect::<Vec<_>>()
+            });
+            rows.iter().position(|t| *t == id).unwrap()
+        };
+        let row = row_of(&mut r, home);
+        let (from, to) = (r.at(start + BAR / 8, row), r.at(start + BAR / 8, row + 2));
+        r.drag_moves(from, to, Modifiers::default());
+        let aimed = r.timeline(|t| t.preview[0].track);
+        assert_ne!(aimed, home, "{what}");
+        match what {
+            "Ben adds one above" => ben_edits(&mut r, |e| {
+                add_first(e, "Ben");
+            }),
+            "Ben deletes one above" => ben_edits(&mut r, |e| e.delete_tracks(&[ids[0]]).unwrap()),
+            "undo takes one away above" => r.press("cmd-z", false),
+            "redo brings one back above" => r.press("shift-cmd-z", false),
+            _ => {
+                let main = r.project(|p| p.tracks_in_order()[0].id);
+                r.document
+                    .update(r.cx, |w, cx| w.toggle_stack(main, false, false, cx));
+            }
+        }
+        r.frames();
+        let under = r.timeline.read_with(r.cx, |t, cx| t.track_under(to, cx));
+        let under = under.unwrap();
+        assert_ne!(under, aimed, "{what}: the rows have not moved");
+        let shown = r.timeline(|t| t.preview.iter().map(|c| c.track).collect::<Vec<_>>());
+        r.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+        r.frames();
+        let landed = r.clip(DRUMS).0;
+        assert_eq!((shown, landed), (vec![under], under), "{what}");
+    }
+}
+
+#[gpui::test]
+fn a_drag_to_a_track_that_is_deleted_moves_nothing(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let before = r.clip(DRUMS);
+    let audio = r.project(|p| {
+        let kinds = p.tracks_in_order().into_iter().map(|t| (t.id, t.kind));
+        kinds.collect::<Vec<_>>()
+    });
+    // Another one comes up under the pointer.
+    assert_eq!(
+        [audio[2].1, audio[3].1],
+        [moss_project_model::TrackKind::Audio; 2]
+    );
+    let (from, to) = (r.at(BAR / 8, 1), r.at(BAR / 8, 2));
+    r.drag_moves(from, to, Modifiers::default());
+    assert_eq!(r.timeline(|t| t.preview[0].track), audio[2].0);
+    ben_edits(&mut r, |e| e.delete_tracks(&[audio[2].0]).unwrap());
+    assert!(r.timeline(|t| t.gesture.is_none() && t.preview.is_empty()));
+    assert_eq!(r.told().as_deref(), Some("This track has been deleted."));
+    r.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    r.frames();
+    assert_eq!(r.clip(DRUMS), before);
+    assert_eq!(r.told(), None);
+    // Of a region that goes with its track, nobody has chosen another track.
+    let to = r.at(BAR + BAR / 8, 1);
+    r.drag_moves(from, to, Modifiers::default());
+    ben_edits(&mut r, |e| e.delete_tracks(&[before.0]).unwrap());
+    assert!(r.timeline(|t| t.gesture.is_none() && t.preview.is_empty()));
+    assert_eq!(r.told(), None);
+}
+
+/// What else is selected can lie in a closed stack, which moves only in time.
+#[gpui::test]
+fn select_all_does_not_keep_a_region_on_its_track(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    stack(&mut r, 3, 3);
+    super::question::release(&mut r, "shift-cmd-g");
+    let arrow = r.header(3, 15., 39.);
+    r.click(arrow);
+    let (from, to) = (r.at(BAR / 8, 1), r.at(BAR / 8, 2));
+    r.drag_moves(from, to, Modifiers::default());
+    r.press("cmd-a", false);
+    let is_hidden = |w: &crate::project_window::workspace::Workspace, id: &ClipId| {
+        let track = w.project().clip(*id).unwrap().track;
+        w.session().visible_parent(track, false) != track
+    };
+    let ids = r.selected();
+    let hidden = (r.document).read_with(r.cx, |w, _| ids.iter().any(|id| is_hidden(w, id)));
+    assert!(hidden, "nothing of the closed stack is selected");
+    r.cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+    r.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    r.frames();
+    assert_eq!(r.clip(DRUMS).0, r.project(|p| p.tracks_in_order()[2].id));
+}
+
+/// Nobody has moved the mouse or let go of the key when the drag is worked out again.
+#[gpui::test]
+fn a_copy_stays_a_copy_when_the_rows_change(cx: &mut TestAppContext) {
+    let option = Modifiers {
+        alt: true,
+        ..Default::default()
+    };
+    let mut r = Rig::new(cx);
+    let before = places(&mut r);
+    let (from, to) = (r.at(BAR / 8, 1), r.at(BAR / 8, 2));
+    r.drag_moves(from, to, option);
+    ben_edits(&mut r, |e| {
+        let new = e.add_track(moss_project_model::TrackKind::Audio, "Ben", None);
+        let first = e.project().tracks_in_order()[0].id;
+        e.move_tracks(&[new.unwrap()], Some(first)).unwrap();
+    });
+    r.cx.simulate_mouse_up(to, MouseButton::Left, option);
+    r.frames();
+    let after = places(&mut r);
+    assert_eq!(after.len(), before.len() + 1);
+    assert!(before.iter().all(|(id, place)| after[id] == *place));
+}
+
+/// The lanes of its takes go with a track, and what lies below comes up by more than a row.
+#[gpui::test]
+fn a_drag_follows_the_rows_also_when_the_selection_changes_first(cx: &mut TestAppContext) {
+    use moss_project_model::{FileHash, NewTake, NewTakes, TrackKind::Audio};
+
+    let mut r = Rig::new(cx);
+    let folder = r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| {
+            e.group("Record", |e| {
+                let new = e.add_track(Audio, "Takes", None)?;
+                let first = e.project().tracks_in_order()[0].id;
+                e.move_tracks(&[new], Some(first))?;
+                let pass = |index: usize| NewTake {
+                    start: 0,
+                    end: BAR,
+                    frame: (index * 96_000) as f64,
+                };
+                let takes = NewTakes {
+                    file: FileHash([77; 32]),
+                    frames: 6 * 96_000,
+                    bpm: e.project().bpm(),
+                    takes: (0..6).map(pass).collect(),
+                };
+                Ok((new, e.record_takes(new, &takes, "")?))
+            })
+        })
+        .unwrap()
+    });
+    r.timeline
+        .update(r.cx, |t, cx| t.show_takes(&folder.1, true, cx));
+    r.frames();
+    assert!(r.timeline(|t| t.takes_height(0)) > 0.);
+    let (from, to) = (r.at(BAR / 8, 2), r.at(BAR / 8, 3));
+    r.drag_moves(from, to, Modifiers::default());
+    r.document.update(r.cx, |w, cx| {
+        w.select(Some(folder.0), folder.1.clone(), cx);
+        w.edit(cx, |e| e.delete_tracks(&[folder.0])).unwrap();
+    });
+    let under = r.timeline.read_with(r.cx, |t, cx| t.track_under(to, cx));
+    r.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    r.frames();
+    assert_eq!(r.clip(DRUMS).0, under.unwrap());
+}
+
+/// A click is no drag, also if somebody else edits the song in the middle of it.
+#[gpui::test]
+fn a_press_that_does_not_move_moves_nothing_when_the_rows_change(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let before = r.clip(DRUMS);
+    let from = r.at(BAR / 8, 1);
+    r.cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+    ben_edits(&mut r, |e| {
+        let new = e.add_track(moss_project_model::TrackKind::Audio, "Ben", None);
+        let first = e.project().tracks_in_order()[0].id;
+        e.move_tracks(&[new.unwrap()], Some(first)).unwrap();
+    });
+    r.cx.simulate_mouse_up(from, MouseButton::Left, Modifiers::default());
+    r.frames();
+    assert_eq!(r.clip(DRUMS), before);
+}

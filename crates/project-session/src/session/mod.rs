@@ -19,7 +19,7 @@ use moss_project_model::{
 use crate::automation::Automation;
 use crate::playback_plan::{Need, Overlay, Planner};
 use crate::recording::Recording;
-use crate::sharing::Sharing;
+use crate::sharing::{MissingFiles, Sharing};
 use crate::sounds::{Analysis, News, Sounds, Surroundings, freeze};
 use crate::state::{
     Changed, Core, FinishedRecording, Mix, Output, Preferences, Setup, TrackState, file_hash,
@@ -474,6 +474,18 @@ impl Session {
         self.sharing.missing_in_all(&self.core).len()
     }
 
+    /// The same files, and which of them nobody can send now. Do not ask in every frame.
+    pub fn missing_files(&self) -> MissingFiles {
+        self.sharing.missing_files(&self.core)
+    }
+
+    /// Those of these files that the project still needs and does not have, also if it is not
+    /// shared any more. Do not ask in every frame.
+    pub fn missing_of(&self, files: &BTreeSet<FileHash>) -> BTreeSet<FileHash> {
+        let missing = self.sharing.missing_to_move(&self.core, None);
+        missing.intersection(files).copied().collect()
+    }
+
     /// Like [`save_as`](Self::save_as), also if files have not arrived: their
     /// regions stay silent in the copy. For somebody who does not want to wait, or if
     /// nobody is there who has them. Still protects outgoing work.
@@ -547,8 +559,6 @@ impl Session {
             check_media_tree(&folder.files())?;
         }
         self.stop_file();
-        // This song stays behind, and nobody asks the disk for it any more.
-        self.recording.finish_copies(&mut self.core);
         // The others get it with the original. In the copy, everything counts as done.
         self.settle_crossings();
         let mut not_settled = Vec::new();
@@ -558,8 +568,10 @@ impl Session {
                 Err(why) => not_settled.push((id, why)),
             }
         }
+        // This song stays behind, and nobody asks the disk for it any more.
+        self.finish_copies();
         // If this fails, a take that the disk has refused must still wait here.
-        let rest = self.core.editor.outgoing().to_vec();
+        let rest = self.core.editor.last_outgoing();
         let before = self.core.place().map(Path::to_owned);
         self.core.editor.save_as(path)?;
         self.sharing.send_last(&mut self.core, rest);
@@ -611,6 +623,7 @@ impl Session {
     /// and waits for the disk.
     pub fn save(&mut self) -> Result<(), SessionError> {
         self.core.editor.save()?;
+        self.recording.disk_is_well();
         match self.saved_from {
             Some(_) => self.flush_song(),
             None => Ok(()),
@@ -619,38 +632,64 @@ impl Session {
 
     /// Ends a recording and keeps it, stops the sound, closes the plugins. Can take
     /// a second or two, and longer with a slow disk. Files that are still being imported
-    /// go on with that when the project is opened again.
-    pub fn close(mut self) -> Result<(), SessionError> {
+    /// go on with that when the project is opened again. The error says what the disk refuses.
+    /// Without one, the song is whole, and what comes back names the plug-ins that did not give
+    /// their last settings.
+    pub fn close(mut self) -> Result<Option<String>, SessionError> {
         self.shut_down()
     }
 
-    fn shut_down(&mut self) -> Result<(), SessionError> {
+    fn shut_down(&mut self) -> Result<Option<String>, SessionError> {
         if std::mem::replace(&mut self.is_closed, true) {
-            return Ok(());
+            return Ok(None);
         }
         // Nobody is heard any more while the rest takes its time. The recording also ends the music.
         self.stop_file();
         self.call.close(&mut self.core, &mut self.recording);
         self.sounds.end_note_rides(&mut self.core);
         self.recording.close(&mut self.core);
-        if let Err(error) = self.automation.close(&mut self.core) {
-            self.core.notice(error.to_string());
-        }
+        // Not as a notice: the session is gone before anybody can read one.
+        let refused = self.automation.close(&mut self.core).err();
         let mut lost = self.recording.lost();
-        lost.extend(self.close_sounds());
+        let (files, unsaved) = self.close_sounds();
+        lost.extend(files);
+        if self.sharing.is_shared() {
+            // What closing has changed comes after what the recording has waited for.
+            self.finish_copies();
+        }
         self.sharing.send_rest(&mut self.core);
         self.sharing.close(Some(&mut self.core));
         if let Some(temporary) = self.core.temporary.take() {
             remove_temporary(&temporary);
         }
-        self.flush_song()?;
-        match lost.is_empty() {
-            true => Ok(()),
-            false => Err(SessionError::Say(format!(
+        let refused = refused.into_iter().chain(self.flush_song().err());
+        let mut told = Vec::from_iter(refused.map(|error| error.to_string()));
+        if !lost.is_empty() {
+            told.push(format!(
                 "This could not be saved, because the disk refuses it: {}.",
                 lost.join(", ")
-            ))),
+            ));
         }
+        let is_whole = told.is_empty();
+        // Of a song that is on no disk, nothing is left to open again.
+        if self.path().is_some() && !unsaved.is_empty() {
+            told.extend(unsaved.iter().map(|(plugin, track)| {
+                format!("Moss did not get the last settings of “{plugin}” on “{track}”.")
+            }));
+            // Another song can be open by the time that somebody reads it.
+            let name = self.project().name();
+            told.push(format!("Open “{name}” again and check the sound."));
+        }
+        if !is_whole {
+            return Err(SessionError::Say(told.join(" ")));
+        }
+        Ok((!told.is_empty()).then(|| told.join(" ")))
+    }
+
+    /// The last edits go to the others when the disk here has them.
+    pub(crate) fn finish_copies(&mut self) {
+        let is_shared = self.sharing.is_shared();
+        self.recording.finish_copies(&mut self.core, is_shared);
     }
 
     /// The folder of the project. `None` if it is not on disk.
@@ -1744,6 +1783,18 @@ impl Session {
         result
     }
 
+    /// For somebody who chooses the same input in the settings once more. With the system setting,
+    /// that can be another device by now.
+    pub fn choose_input_again(&mut self) -> Result<(), SessionError> {
+        self.recording.input_chosen_again(&mut self.core)
+    }
+
+    /// The same for the output, if another one plays in its place.
+    pub fn choose_output_again(&mut self) -> Result<(), SessionError> {
+        self.core.changed.devices = true;
+        Ok(self.core.engine.choose_output_again()?)
+    }
+
     /// The output that plays now, with its latency.
     pub fn output(&self) -> &OutputInfo {
         self.core.engine.output()
@@ -1780,6 +1831,7 @@ impl Session {
         self.sharing.receive(core);
         self.settle_crossings();
         self.settle_elsewhere();
+        self.sharing.look_at_take_backs(&mut self.core);
         if self.core.transport.playing && self.core.is_heard_alone() {
             // The room plays. Its first automation must not land where one listened alone.
             self.end_audition();
@@ -1828,14 +1880,16 @@ impl Session {
         self.unseen = core.editor.take_dirty();
         add(&mut dirty, &self.unseen);
 
-        if dirty.time {
-            self.sharing.song_changed(core);
+        let is_shared = self.sharing.is_shared();
+        self.recording.look_at_copies(core, is_shared);
+        if self.sharing.begins_in_new_tempo(dirty.time) {
+            self.recording.hold_back_no_longer();
         }
-        self.recording.look_at_copies(core);
         let changes = match self.recording.held_back(core) {
-            Some(take) => core.editor.take_outgoing_before(take),
+            Some(edit) => core.editor.take_outgoing_before(edit),
             None => core.editor.take_outgoing(),
         };
+        self.sharing.look_at_time(core, dirty.time);
         let missing = self.sounds.missing();
         self.sharing.show_recording(self.recording.main_tracks());
         self.sharing.send(core, changes, &missing);

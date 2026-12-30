@@ -8,6 +8,8 @@ pub mod alternative_pictures;
 mod alternatives;
 pub(crate) mod audio_panel;
 pub(super) mod bounce_dialog;
+mod bounce_picture;
+mod bounce_range;
 pub(super) mod control_bar;
 pub(super) mod control_bar_input;
 pub mod history_panel;
@@ -23,6 +25,7 @@ pub mod workspace;
 
 mod cards;
 mod export_dialog;
+mod missing_files;
 pub mod new_stack;
 pub mod new_track;
 mod template_dialog;
@@ -48,8 +51,8 @@ use moss_project_model::{
     Automated, OverlappingAudio, OverlappingMidi, SendId, SlotId, Ticks, TrackId, TrackKind,
 };
 use moss_project_session::{
-    Audition, Changed, KEYBOARD_TRANSPOSE, Meters, Notice, Offer, Session, ShareTarget,
-    SharingStatus,
+    Audition, Changed, KEYBOARD_TRANSPOSE, Meters, MissingFiles, Notice, Offer, Session,
+    ShareTarget, SharingStatus,
 };
 use moss_ui_kit::words;
 
@@ -96,12 +99,12 @@ const HOUSEKEEPING_INTERVAL: Duration = Duration::from_millis(10);
 const METERS_EVERY: u64 = 3;
 /// How long the display tells that the sound was interrupted.
 const DROPOUTS_SHOWN: Duration = Duration::from_secs(10);
+/// How long the dot in the display stays lit after a MIDI message.
+const MIDI_SHOWN: Duration = Duration::from_millis(150);
 /// Below the bars and the ruler.
 const BANNER_TOP: f32 = BARS_HEIGHT + 84.0;
 /// The state of the window is kept at most this often.
 const SAVE_INTERVAL: Duration = Duration::from_secs(1);
-/// How often a copy that waits for files looks whether they are here.
-const FILES_EVERY: Duration = Duration::from_millis(500);
 
 enum ImportFrom {
     Panel(file_dialogs::Wanted),
@@ -139,6 +142,7 @@ pub struct ProjectWindow {
     pub output_problem: Option<SharedString>,
     /// What else the control bar shows about the engine.
     pub status: Status,
+    midi: MidiLight,
     /// What takes time now.
     pub jobs: JobProgress,
     /// A number in the LCD is being dragged.
@@ -182,6 +186,25 @@ pub struct Status {
     /// The audible position.
     pub playhead: f64,
     pub cpu_percent: u32,
+    /// A MIDI keyboard has sent something a moment ago.
+    pub midi_is_lit: bool,
+}
+
+/// Kept apart from [`Status`], or each message of a knob that is turned would draw the window.
+struct MidiLight {
+    /// How many messages had come when the window last looked.
+    seen: u64,
+    until: Option<Instant>,
+}
+
+impl MidiLight {
+    fn is_lit(&mut self, messages: u64, now: Instant) -> bool {
+        if messages != self.seen {
+            self.seen = messages;
+            self.until = Some(now + MIDI_SHOWN);
+        }
+        self.until.is_some_and(|until| now < until)
+    }
 }
 
 impl ProjectWindow {
@@ -379,6 +402,11 @@ impl ProjectWindow {
             has_dropouts: false,
             output_problem: output_problem(w.session()),
             status: Status::default(),
+            // The keyboards have been there before this window. It does not begin with a flash.
+            midi: MidiLight {
+                seen: w.session().keyboards().messages(),
+                until: None,
+            },
             jobs: JobProgress::new(w.session().jobs()),
             number_drag: None,
             together_popup: None,
@@ -462,9 +490,12 @@ impl ProjectWindow {
                 self.awake = is_busy.then(Awake::new);
             }
         }
+        let messages = self.document.read(cx).session().keyboards().messages();
+        let now = cx.background_executor().now();
         let status = Status {
             playhead: self.document.read(cx).playhead(),
             cpu_percent: (self.meters.load * 100.0).round() as u32,
+            midi_is_lit: self.midi.is_lit(messages, now),
         };
         // While playing, every frame is drawn anyway.
         if self.status != status && !playing {
@@ -1118,22 +1149,9 @@ impl ProjectWindow {
                     return;
                 }
             };
-            let Ok(question) = this.update_in(cx, Self::ask_about_files) else {
+            let Some(without) = missing_files::wait(&this, cx).await else {
                 return;
             };
-            let answer = match question {
-                Some(answer) => answer.await,
-                None => Some(0),
-            };
-            let as_it_is = match answer {
-                Some(0) => false,
-                Some(1) => true,
-                _ => return,
-            };
-            let is_waiting = |this: &Self, cx: &App| !as_it_is && this.files_on_their_way(cx) > 0;
-            while this.read_with(cx, is_waiting).unwrap_or(false) {
-                cx.background_executor().timer(FILES_EVERY).await;
-            }
             // Edits and uploads can start while we wait for incoming files.
             let Ok(document) = this.read_with(cx, |this, _| this.document.clone()) else {
                 return;
@@ -1144,7 +1162,13 @@ impl ProjectWindow {
                 }
                 application::ask_to_leave(application::Leaving::SaveAs, cx, move |cx| {
                     document.update(cx, |w, cx| {
-                        let save = |s: &mut Session| s.save_as_confirmed(&path, as_it_is);
+                        let save = |s: &mut Session| {
+                            // Another one can have gone missing while the question was open.
+                            let MissingFiles { coming, nobody, .. } = s.missing_files();
+                            let mut missing = coming.union(&nobody);
+                            let as_it_is = missing.all(|file| without.contains(file));
+                            s.save_as_confirmed(&path, as_it_is)
+                        };
                         if !w.is_closed() && w.change(cx, save).is_some() {
                             application::remember(w.session(), cx);
                         }
@@ -1162,27 +1186,6 @@ impl ProjectWindow {
         let document = self.document.clone();
         let dialog = cx.new(|cx| TemplateDialog::new(document, window, cx));
         self.show_bounce(dialog, previous, window, cx);
-    }
-
-    fn files_on_their_way(&self, cx: &App) -> usize {
-        let w = self.document.read(cx);
-        match w.is_closed() {
-            true => 0,
-            false => w.session().files_on_their_way(),
-        }
-    }
-
-    fn ask_about_files(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Task<Option<usize>>> {
-        let files = self.files_on_their_way(cx);
-        let detail = t!(
-            "Without them, their regions stay silent in the copy for good. \
-             Moss can wait, and then save the copy by itself."
-        );
-        (files > 0).then(|| ask_to_wait(files, detail, window, cx))
     }
 
     /// Onto the selected audio track, or else a new one.
@@ -1424,7 +1427,10 @@ impl ProjectWindow {
         self.layout.inspector = !self.layout.inspector;
         if !self.layout.inspector {
             let inspector = &self.mixing.inspector;
-            inspector.update(cx, |inspector, cx| inspector.close_popups(cx));
+            inspector.update(cx, |inspector, cx| {
+                inspector.close_popups(cx);
+                inspector.let_go(cx);
+            });
         }
         cx.notify();
     }
@@ -1443,7 +1449,10 @@ impl ProjectWindow {
     fn leave_mixer(&mut self, cx: &mut Context<Self>) {
         if self.layout.lower == Some(Lower::Mixer) {
             let mixer = &self.mixing.mixer;
-            mixer.update(cx, |mixer, cx| mixer.close_popups(cx));
+            mixer.update(cx, |mixer, cx| {
+                mixer.close_popups(cx);
+                mixer.let_go(cx);
+            });
         }
     }
 
@@ -1568,7 +1577,10 @@ impl ProjectWindow {
     /// Key commands that are plain characters or must not repeat. Not key bindings, because
     /// those also fire when a held key repeats and while typing in a text field.
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.key == "escape" && self.cancel_file_drag(window, cx) {
+        if event.keystroke.key == "escape"
+            // A dialog has closed with the first press. The repeats are not for the project.
+            && (widgets::is_held(event, cx) || self.cancel_file_drag(window, cx))
+        {
             return cx.stop_propagation();
         }
         if self.typing_key(event, cx) {
@@ -1605,13 +1617,7 @@ impl ProjectWindow {
         if command.regions_only() && !regions_have_focus {
             return;
         }
-        if !event.is_held {
-            // X11 does not say that a key is held. A key without Ctrl may come from an input
-            // method, which never says that it comes up.
-            #[cfg(target_os = "linux")]
-            if command.once() {
-                crate::app_menu_linux::use_up_key(cx);
-            }
+        if !widgets::is_held(event, cx) {
             window.dispatch_action((command.action)(), cx);
         }
         cx.stop_propagation();
@@ -1660,7 +1666,9 @@ impl ProjectWindow {
             Some(track_dialogs::Dialog::Automation(..))
         ) {
             match event.keystroke.key.as_str() {
-                "enter" if !event.is_held && !event.keystroke.modifiers.modified() => {
+                "enter"
+                    if !widgets::is_held(event, cx) && !event.keystroke.modifiers.modified() =>
+                {
                     self.timeline.update(cx, |t, cx| {
                         t.answer_automation(crate::settings::MoveAutomation::Always, cx);
                     })
@@ -1816,7 +1824,8 @@ impl ProjectWindow {
             }))
     }
 
-    /// Lies over the first track, below the global tracks. Nothing moves for it.
+    /// Lies over the first track, below the global tracks and between the panels. Nothing moves for
+    /// it.
     fn render_banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let w = self.document.read(cx);
         let notice = w.notices.banner()?;
@@ -1827,10 +1836,16 @@ impl ProjectWindow {
             true => top.max(BELOW_TITLE_ROW + together_popup::BELOW_BUBBLE),
             false => top,
         };
+        let left = match self.layout.inspector {
+            true => INSPECTOR_WIDTH + 1.0,
+            false => 0.0,
+        };
+        let right = self.layout.side.map_or(0.0, Side::width);
         let banner = div()
             .debug_selector(|| "notice".into())
             .occlude()
             .max_w(px(620.0))
+            .min_w_0()
             .flex()
             .items_start()
             .gap_2()
@@ -1850,8 +1865,8 @@ impl ProjectWindow {
             div()
                 .absolute()
                 .top(px(top))
-                .left_0()
-                .right_0()
+                .left(px(left))
+                .right(px(right))
                 .px_4()
                 .flex()
                 .justify_center()

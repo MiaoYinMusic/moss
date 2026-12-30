@@ -492,14 +492,6 @@ impl Alternatives {
         self.begins.is_empty()
     }
 
-    /// Forgets the last ones of those that [`Self::sort_in`] has kept, until only so many are
-    /// left.
-    pub fn forget_after(&mut self, count: usize) {
-        for closed in self.closed.drain(count..) {
-            self.places.remove(&closed.change.id);
-        }
-    }
-
     pub fn closed(&self, id: ChangeId) -> Option<&Closed> {
         self.places.get(&id).map(|place| &self.closed[*place])
     }

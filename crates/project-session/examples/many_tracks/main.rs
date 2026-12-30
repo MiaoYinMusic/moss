@@ -7,7 +7,8 @@
 //! ```sh
 //! cargo build --release -p moss-project-session --example many_tracks
 //! cargo build --release -p moss-plugin-host --example clap_fixture
-//! target/release/examples/many_tracks most load:3 256
+//! tool=target/release/examples/many_tracks
+//! $tool --steps "$($tool steps)" most load:3 256
 //! ```
 
 #[cfg_attr(not(target_os = "macos"), path = "cores_elsewhere.rs")]
@@ -63,12 +64,15 @@ impl Options {
         };
         let mut arguments = arguments.peekable();
         while let Some(argument) = arguments.next() {
-            let mut number = || arguments.next()?.parse::<f64>().ok().filter(|n| *n > 0.0);
+            let mut count = || arguments.next()?.parse().ok().filter(|n: &usize| *n > 0);
             match argument.as_str() {
-                "--seconds" => options.seconds = Duration::from_secs_f64(number()?),
-                "--rounds" => options.rounds = number()? as usize,
-                "--first" => options.first = number()? as usize,
-                "--steps" => options.steps = Some(number()? as usize),
+                "--rounds" => options.rounds = count()?,
+                "--first" => options.first = count()?,
+                "--steps" => options.steps = Some(count()?),
+                "--seconds" => {
+                    let time = Duration::try_from_secs_f64(arguments.next()?.parse().ok()?);
+                    options.seconds = time.ok().filter(|time| !time.is_zero())?;
+                }
                 "--own-clock" => options.clock = Clock::Own,
                 "--behind" => options.is_behind = true,
                 flag if flag.starts_with('-') => return None,
@@ -187,6 +191,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_number_that_makes_no_sense_is_refused() {
+        let parse = |text: &str| Options::parse(text.split(' ').map(str::to_owned));
+        for text in [
+            "--rounds 0.5",
+            "--rounds 0",
+            "--first -1",
+            "--steps many",
+            "--seconds",
+            "--seconds 0",
+            "--seconds inf",
+            "--seconds NaN",
+        ] {
+            assert!(parse(text).is_none(), "{text}");
+        }
+        let options = parse("--seconds 0.5 --rounds 2 --first 8 --steps 700 most empty 128");
+        let options = options.unwrap();
+        assert_eq!(options.seconds, Duration::from_millis(500));
+        assert_eq!((options.rounds, options.first), (2, 8));
+        assert_eq!(options.steps, Some(700));
+        assert_eq!(options.words, ["most", "empty", "128"]);
+    }
+
+    #[test]
     fn it_plays_and_measures_without_a_sound_card() {
         let _folder = song::RemoveFolder;
         let kind = "moss".parse().unwrap();
@@ -198,6 +225,9 @@ mod tests {
         assert!((1..=50).contains(&run.blocks()), "{run}");
         assert!(run.middle_load() > 0.0, "{run}");
         song.resize(1).unwrap();
+        assert_eq!(song.tracks(), 1);
+        // The engine would leave out the last one, and the numbers would be those of fewer.
+        assert!(song.resize(song::MOST + 1).is_err());
         assert_eq!(song.tracks(), 1);
     }
 }

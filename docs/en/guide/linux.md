@@ -4,9 +4,11 @@
 
 Linux support is early. You build Moss from source. It opens and saves songs, plays the built-in instruments and effects, and lets you enter notes with the mouse or the computer keyboard.
 
-Some features are not available on Linux yet: audio-file import, recording audio, Bounce in Place, MIDI keyboards, voice calls, plug-ins, moving projects and templates to the Trash, and sharing a project with a Mac. To delete a project or template, choose **Show in Files** and delete its folder there. You can record notes with Musical Typing.
+Some features are not available on Linux yet: audio-file import, recording audio, Bounce in Place, MIDI keyboards, voice calls, plug-ins, and sharing a project with a Mac. You can record notes with Musical Typing.
 
-Moss writes audio files on Linux but cannot read them yet. You can bounce a song or a track to a file. After Bounce in Place, though, the new region is silent, and what it was made from is muted. A frozen track stays frozen only until you close the song.
+Moss writes audio files on Linux but cannot read them yet. Recordings and samples in a song from a Mac are silent, and Moss marks them with **Can't be read yet**. That does not mean that a file is damaged, so do not replace it. You can bounce a song or a track to a WAV file. M4A files need a Mac. Bounce in Place says that it is not available, because the new region would be silent. A frozen track stays frozen only until you close the song.
+
+**Move to Trash…** puts a project or template into the Trash of your home folder. It is not in the menu of a project on another disk. There, choose **Show in Files** and delete the folder of the project.
 
 GNOME on Wayland leaves it to each program to draw its title bar, and Moss does not draw one yet. There, a window of Moss has no bar to move or close it with.
 
@@ -60,6 +62,8 @@ Without an output, Moss still opens the song. The control bar and **Settings →
 
 Moss warns the same way when PipeWire has only a microphone and no output, and when the output you play through disappears.
 
+If only the output that you chose is missing, Moss plays through the default one. A few seconds after you connect yours, Moss moves back to it, but not while you record.
+
 Some setups have WirePlumber create a placeholder output called **Dummy Output** when no real one is left. It accepts sound and discards it. Moss cannot tell it from a real output, so playback runs but stays silent. If you hear nothing, run `wpctl status` and look under **Sinks**. If only **Dummy Output** is listed, connect a device or choose another output in your desktop's sound settings.
 
 ## Menus
@@ -76,10 +80,6 @@ Mouse gestures that use Command on a Mac use the Super key (the Windows or logo 
 - In the Piano Roll, Super-click empty space to draw a note. Hold Super to switch between Pencil and Pointer.
 
 Many desktops reserve Super for their own shortcuts, so these gestures may not reach Moss. Use Shift-click to select a range, and choose Pencil in the Piano Roll toolbar to draw.
-
-## Held keys on X11
-
-X11 does not tell Moss that a held key repeats. Keys that type a character, such as R for Record or Space for Play, act again as long as you hold them, so press them briefly. On Wayland, they act once. Ctrl+Shift+H and Ctrl+Shift+G make one track stack on both.
 
 ## Check by hand
 

@@ -18,7 +18,7 @@ Choose a server in Settings → Sharing. Follow the [invitation steps](../guide/
 - Anyone can bypass or remove effects after an instrument. MIDI effects before it follow the instrument. If it has an owner, only that person can edit, bypass or remove them.
 - The owner of the instrument a region uses can edit its notes. Built-in instruments have no owner, so everyone can edit their notes.
 - If several instruments share a source, you need permission to edit notes on all of them. Otherwise, select the region on your own instrument and press ⌃A to make an independent copy first.
-- Everyone can edit other material, including recordings, comps, region positions and track volume. Only the person who recorded a take can delete it. This holds for MIDI takes too. Choosing a MIDI take changes notes, so the owner of the instrument does that.
+- Everyone can edit other material, including recordings, comps, region positions and track volume. Only the person who recorded a take can delete it. This holds for MIDI takes too. Choosing a MIDI take or joining MIDI regions changes notes, so the owner of the instrument does that. Everyone can join the halves of a split region again.
 - Members with the same plug-in installed can choose Take Over. History records the change so work can continue after the original owner leaves.
 
 Taking over an instrument also transfers the same owner’s effects that follow it, up to the first active third-party effect owned by someone else. Built-in and bypassed effects do not break the group. One ⌘Z returns them all. The previous owner gets a message naming the new owner, track and plug-in and explaining how to take it back.
@@ -53,6 +53,12 @@ When the owner is offline, a collaborator with the same plug-in version can rend
 Splitting one region at different positions leaves both cuts. Two cuts at the same position make one split. When both people move sections, the first operation to reach the server stands. Moss rolls back the later operation as a whole, including changes that depend on it.
 
 If someone else has already built on that work, both operations stand. Moss tells you where to check. Recordings always survive. See the [simultaneous edits table](../development/project-model.md#when-two-people-edit-at-once) for more cases.
+
+### A step is not taken back yet
+
+Only the Moss of the person who made an operation can roll it back, and only while it is connected and not recording. Until then, everybody else has both operations. A region can be in the wrong place, or music can play twice. If that lasts longer than five seconds, Moss tells you once, and an orange line appears below that person in People.
+
+You don’t have to do anything. The line goes when their Moss has taken the step back, or has found that both can stay. If you open the project before that, you see the line again, without another message.
 
 ## Undo and history
 

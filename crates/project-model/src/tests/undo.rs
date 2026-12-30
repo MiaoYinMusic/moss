@@ -1,5 +1,6 @@
 //! Test undo and redo across changes.
 
+use super::project_folder::Scratch;
 use super::*;
 use crate::demo::SplitMix64;
 use crate::{
@@ -2129,4 +2130,460 @@ fn clap_births_and_restored_addresses_require_format_three() {
     e.delete_controls(source, &[control.id]).unwrap();
     e.undo(UndoScope::Everything).unwrap();
     assert_eq!(version(&e), 3);
+}
+
+/// Go Back brings a section back that is then removed and put back.
+#[test]
+fn what_was_undone_meanwhile_moves_nothing() {
+    let mut e = editor(0);
+    e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+    let last = |e: &Editor| e.history().last().unwrap().id;
+    let start = last(&e);
+    let verse = e.add_song_section("Verse", 4 * BAR).unwrap();
+    let with_verse = last(&e);
+    e.go_back_to(start).unwrap();
+    let marker = e.add_marker(9 * BAR, "Here").unwrap();
+    let place = |e: &Editor| {
+        let mut markers = e.project().markers().iter();
+        markers.find(|it| it.id == marker).map(|it| it.tick)
+    };
+    e.go_back_to(with_verse).unwrap();
+    assert_eq!(place(&e), None);
+    e.remove_song_sections(&[verse]).unwrap();
+    undo(&mut e).unwrap();
+    undo(&mut e).unwrap();
+    assert_eq!(place(&e), Some(9 * BAR));
+}
+
+/// All undone, all redone and undone again.
+#[test]
+fn twice_through_go_back() {
+    let mut e = editor(0);
+    e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+    let last = |e: &Editor| e.history().last().unwrap().id;
+    let start = last(&e);
+    e.add_song_section("Verse", 4 * BAR).unwrap();
+    e.add_song_section("Chorus", 4 * BAR).unwrap();
+    let with_both = last(&e);
+    let marker = e.add_marker(9 * BAR, "Here").unwrap();
+    let place = |e: &Editor| {
+        let mut markers = e.project().markers().iter();
+        markers.find(|it| it.id == marker).map(|it| it.tick)
+    };
+    e.go_back_to(start).unwrap();
+    e.add_song_section("Intro", 2 * BAR).unwrap();
+    e.go_back_to(with_both).unwrap();
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        for i in 0..5 {
+            undo(&mut e).unwrap();
+            if i == 2 {
+                seen.push(place(&e));
+            }
+        }
+        for _ in 0..5 {
+            redo(&mut e).unwrap();
+        }
+    }
+    assert_eq!(seen, [Some(9 * BAR); 3]);
+}
+
+/// The place where the first undo puts the region is one where it had been before.
+#[test]
+fn a_region_follows_its_section_only_once() {
+    let mut e = editor(0);
+    let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+    e.add_song_section("Verse", 4 * BAR).unwrap();
+    let chorus = e.add_song_section("Chorus", 4 * BAR).unwrap();
+    e.add_song_section("Outro", 12 * BAR).unwrap();
+    let clip = e.add_midi_clip(track, 12 * BAR, BAR, "").unwrap();
+    let place = |e: &Editor| e.project().clip(clip).map(|clip| clip.start);
+    let last = |e: &Editor| e.history().last().unwrap().id;
+    e.delete_clips(&[clip]).unwrap();
+    let without = last(&e);
+    undo(&mut e).unwrap();
+    e.move_clips(&[to(clip, track, 16 * BAR)]).unwrap();
+    e.go_back_to(without).unwrap();
+    let back = last(&e);
+    e.remove_song_sections(&[chorus]).unwrap();
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        assert_eq!(place(&e), None);
+        e.undo_changes(&[back]).unwrap();
+        seen.push(place(&e));
+        redo(&mut e).unwrap();
+    }
+    assert_eq!(seen, [Some(12 * BAR); 3]);
+}
+
+/// Carla does not know that Anna has moved the marker and gone back to before it. In her song
+/// it comes by chance to the tick where the undo of that puts it, but in another section.
+#[test]
+fn the_same_tick_by_chance_is_no_reason() {
+    let mut band = Band::new(3);
+    let e = &mut band.editors[0];
+    let intro = e.add_song_section("Intro", 2 * BAR).unwrap();
+    let verse = e.add_song_section("Verse", 4 * BAR).unwrap();
+    e.add_song_section("Chorus", 4 * BAR).unwrap();
+    let bridge = e.add_song_section("Bridge", 4 * BAR).unwrap();
+    let marker = e.add_marker(7 * BAR, "Here").unwrap();
+    e.delete_markers(&[marker]).unwrap();
+    let without = e.history().last().unwrap().id;
+    undo(e).unwrap();
+    band.sync_all();
+    let place = |e: &Editor| e.project().markers().first().map(|it| it.tick);
+    band.editors[2].remove_song_sections(&[intro]).unwrap();
+    assert_eq!(place(&band.editors[2]), Some(5 * BAR));
+    let e = &mut band.editors[0];
+    // Twice, so that hers is the later place.
+    e.move_markers(&[marker], -3 * BAR).unwrap();
+    e.move_markers(&[marker], -BAR).unwrap();
+    e.go_back_to(without).unwrap();
+    band.sync_all();
+    band.editors[1]
+        .move_song_sections(&[bridge], Some(verse))
+        .unwrap();
+    band.sync_all();
+    let e = &mut band.editors[0];
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        assert_eq!(place(e), None);
+        undo(e).unwrap();
+        seen.push(place(e));
+        redo(e).unwrap();
+    }
+    assert_eq!(seen, [Some(5 * BAR); 3]);
+}
+
+/// Ben moves a marker that Anna has deleted, and does not know her section.
+#[test]
+fn undo_and_redo_in_between_move_nothing() {
+    let mut band = Band::new(2);
+    let marker = band.editors[1].add_marker(7 * BAR, "Here").unwrap();
+    band.sync_all();
+    let [anna, ben] = band.editors.as_mut_slice() else {
+        unreachable!()
+    };
+    anna.add_song_section("Verse", 4 * BAR).unwrap();
+    anna.delete_markers(&[marker]).unwrap();
+    ben.move_markers(&[marker], 2 * BAR).unwrap();
+    band.sync_all();
+    let e = &mut band.editors[0];
+    let place = |e: &Editor| {
+        let mut markers = e.project().markers().iter();
+        markers.find(|it| it.id == marker).map(|it| it.tick)
+    };
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        undo(e).unwrap();
+        seen.push(place(e));
+        undo(e).unwrap();
+        redo(e).unwrap();
+        redo(e).unwrap();
+        assert_eq!(place(e), None);
+    }
+    assert_eq!(seen, [Some(9 * BAR); 3]);
+    band.sync_all();
+}
+
+/// Go Back also takes away what a deleted track had hidden before. Nobody has done anything
+/// since that could be in the way of its undo.
+#[test]
+fn go_back_after_a_track_was_deleted_can_be_undone() {
+    let mut e = editor(0);
+    e.add_track(TrackKind::Instrument, "Bass", None).unwrap();
+    let start = e.history().last().unwrap().id;
+    let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+    let clip = e.add_midi_clip(track, 0, BAR, "Riff").unwrap();
+    e.delete_tracks(&[track]).unwrap();
+    let deleted = e.history().last().unwrap().id;
+    e.go_back_to(start).unwrap();
+    // The other way round this one brings the hidden region back.
+    e.go_back_to(deleted).unwrap();
+    for _ in 0..2 {
+        assert_eq!(undo(&mut e).unwrap(), "Go Back");
+        assert_eq!(undo(&mut e).unwrap(), "Go Back");
+        undo(&mut e).unwrap();
+        assert_eq!(e.project().clip(clip).unwrap().track, track);
+        for _ in 0..3 {
+            redo(&mut e).unwrap();
+        }
+        assert!(e.project().clip(clip).is_none());
+    }
+}
+
+/// Go Back takes a border back as well, and then the border is dragged again. Whoever undoes Go
+/// Back in the History window and redoes it finds the same places each time.
+#[test]
+fn go_back_can_be_undone_from_the_history_again_and_again() {
+    let last = |e: &Editor| e.history().last().unwrap().id;
+    for is_region in [false, true] {
+        let mut e = editor(0);
+        let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+        let verse = e.add_song_section("Verse", 4 * BAR).unwrap();
+        let marker = e.add_marker(9 * BAR, "Here").unwrap();
+        let clip = e.add_midi_clip(track, 9 * BAR, BAR, "Riff").unwrap();
+        let delete = |e: &mut Editor| match is_region {
+            true => e.delete_clips(&[clip]).unwrap(),
+            false => e.delete_markers(&[marker]).unwrap(),
+        };
+        delete(&mut e);
+        let without = last(&e);
+        undo(&mut e).unwrap();
+        match is_region {
+            true => e.move_clips(&[to(clip, track, 10 * BAR)]).unwrap(),
+            false => e.move_markers(&[marker], BAR).unwrap(),
+        }
+        e.resize_song_section(verse, 3 * BAR).unwrap();
+        e.go_back_to(without).unwrap();
+        let back = last(&e);
+        e.resize_song_section(verse, 2 * BAR).unwrap();
+        e.copy_song_sections(&[verse], Some(verse)).unwrap();
+        for _ in 0..4 {
+            e.undo_changes(&[back]).unwrap();
+            let start = match is_region {
+                true => e.project().clip(clip).unwrap().start,
+                false => e.project().markers()[0].tick,
+            };
+            // The copy has pushed it by its two bars.
+            assert_eq!(start, 12 * BAR);
+            redo(&mut e).unwrap();
+        }
+    }
+}
+
+/// The chorus is gone with its marker, came back with Go Back, and is gone again after that is
+/// undone. So the undo of Go Back says that the chorus is gone, but only because of the step that
+/// is undone last.
+#[test]
+fn a_section_comes_back_with_its_music_after_go_back_was_undone() {
+    let last = |e: &Editor| e.history().last().unwrap().id;
+    let mut e = editor(0);
+    let verse = e.add_song_section("Verse", 4 * BAR).unwrap();
+    let chorus = e.add_song_section("Chorus", 4 * BAR).unwrap();
+    e.add_song_section("Outro", 4 * BAR).unwrap();
+    e.add_marker(5 * BAR, "Here").unwrap();
+    let with_it = last(&e);
+    e.remove_song_sections(&[chorus]).unwrap();
+    let removal = last(&e);
+    assert!(e.project().markers().is_empty());
+    e.go_back_to(with_it).unwrap();
+    let back = last(&e);
+    e.copy_song_sections(&[verse], Some(verse)).unwrap();
+    e.undo_changes(&[back]).unwrap();
+    assert!(e.project().markers().is_empty());
+    // The music stays where it is.
+    e.resize_song_section(verse, 3 * BAR).unwrap();
+    assert_eq!(e.undo_changes(&[removal]).unwrap(), [""; 0]);
+    assert_eq!(e.project().markers()[0].tick, 9 * BAR);
+}
+
+/// In a song that nobody shares, no server has numbered the steps. All the same, whoever has made
+/// one knew what they had done before, also if the song was closed in between.
+#[test]
+fn go_back_can_be_undone_after_opening_the_song_again() {
+    let scratch = Scratch::new("undo-opened-again");
+    let path = scratch.project();
+    let open = || Editor::open(&path, person(0)).unwrap().0;
+    let mut e = Editor::create(&path, person(0)).unwrap();
+    let start = e.history().last().unwrap().id;
+    let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+    e.add_midi_clip(track, 0, BAR, "Riff").unwrap();
+    e.delete_tracks(&[track]).unwrap();
+    drop(e);
+    let mut e = open();
+    e.go_back_to(start).unwrap();
+    drop(e);
+    assert_eq!(undo(&mut open()).unwrap(), "Go Back");
+}
+
+/// Ben has deleted the track after Anna had deleted the region, or at the same time.
+#[test]
+fn a_region_without_a_track_does_not_come_back_unnoticed() {
+    for knows in [true, false] {
+        let mut band = Band::new(2);
+        let e = &mut band.editors[0];
+        let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+        let clip = e.add_midi_clip(track, 0, BAR, "Riff").unwrap();
+        band.sync_all();
+        if knows {
+            band.editors[0].delete_clips(&[clip]).unwrap();
+            band.sync_all();
+            band.editors[1].delete_tracks(&[track]).unwrap();
+        } else {
+            band.editors[1].delete_tracks(&[track]).unwrap();
+            band.editors[0].rename_track(track, "Piano").unwrap();
+            band.editors[0].delete_clips(&[clip]).unwrap();
+        }
+        assert_blocked(&mut band);
+    }
+}
+
+/// Ben has moved the region to a track that Anna has deleted, without knowing that. She sees it
+/// elsewhere or not at all, because of what she has done since. Undoing that would show his move,
+/// and the region would be gone without a word.
+#[test]
+fn a_region_does_not_vanish_on_a_track_that_was_deleted_before() {
+    for deletes in [false, true] {
+        let mut band = Band::new(2);
+        let e = &mut band.editors[0];
+        let [bass, keys] =
+            ["Bass", "Keys"].map(|name| e.add_track(TrackKind::Instrument, name, None).unwrap());
+        let clip = e.add_midi_clip(bass, 0, BAR, "Riff").unwrap();
+        band.sync_all();
+        band.editors[1].move_clips(&[to(clip, keys, 0)]).unwrap();
+        let e = &mut band.editors[0];
+        e.delete_tracks(&[keys]).unwrap();
+        match deletes {
+            true => e.delete_clips(&[clip]).unwrap(),
+            false => e.move_clips(&[to(clip, bass, BAR)]).unwrap(),
+        }
+        band.sync_all();
+        let e = &mut band.editors[0];
+        let before = e.document().clone();
+        let error = undo(e).unwrap_err().to_string();
+        assert!(error.contains("deleted the track of"), "{error}");
+        assert_eq!(*e.document(), before);
+    }
+}
+
+/// The person has deleted the track to which an agent had moved the region. The agent takes its
+/// move back, alone or with a later step, so the region is there again. To redo that would lose it.
+#[test]
+fn a_region_does_not_vanish_when_an_agent_redoes_its_move() {
+    for with_later in [false, true] {
+        let mut e = editor(0);
+        let [bass, keys] =
+            ["Bass", "Keys"].map(|name| e.add_track(TrackKind::Instrument, name, None).unwrap());
+        let clip = e.add_midi_clip(bass, 0, BAR, "Riff").unwrap();
+        let (mut ids, _) = as_agent(&mut e, |e| e.move_clips(&[to(clip, keys, BAR)]).unwrap());
+        e.delete_tracks(&[keys]).unwrap();
+        if with_later {
+            ids.extend(as_agent(&mut e, |e| e.rename_track(bass, "Low").unwrap()).0);
+        }
+        e.undo_agent_changes(&ids, agent(2), 1).unwrap();
+        let undo = e.history().last().unwrap().id;
+        let before = e.document().clone();
+        let error = e.undo_agent_changes(&[undo], agent(3), 2).unwrap_err();
+        assert!(
+            error.to_string().contains("deleted the track of"),
+            "{error}"
+        );
+        assert_eq!(*e.document(), before);
+        assert_eq!(e.project().clip(clip).unwrap().track, bass);
+    }
+}
+
+/// Two steps in one undo: the older one had been there when the marker was deleted, so this
+/// undo has moved the border since then.
+#[test]
+fn an_undo_of_an_older_step_still_counts() {
+    let mut e = editor(0);
+    let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+    let verse = e.add_song_section("Verse", 4 * BAR).unwrap();
+    let chorus = e.add_song_section("Chorus", 4 * BAR).unwrap();
+    let marker = e.add_marker(5 * BAR, "Here").unwrap();
+    let (older, _) = as_agent(&mut e, |e| e.resize_song_section(verse, 6 * BAR).unwrap());
+    e.delete_markers(&[marker]).unwrap();
+    let (newer, _) = as_agent(&mut e, |e| e.rename_track(track, "Piano").unwrap());
+    e.undo_agent_changes(&[older[0], newer[0]], agent(2), 1)
+        .unwrap();
+    e.set_agent(Some(agent(5)));
+    e.move_song_sections(&[chorus], Some(verse)).unwrap();
+    e.set_agent(None);
+    undo(&mut e).unwrap();
+    assert_eq!(e.project().markers()[0].tick, BAR);
+}
+
+/// Ben has moved the marker into a section that Carla then takes away again. He did not know
+/// that Anna had deleted it.
+#[test]
+fn the_end_of_a_section_somebody_moved_it_into_still_counts() {
+    let mut band = Band::new(3);
+    let marker = band.editors[0].add_marker(BAR, "Here").unwrap();
+    let verse = band.editors[0].add_song_section("Verse", 4 * BAR).unwrap();
+    band.sync_all();
+    band.editors[0].delete_markers(&[marker]).unwrap();
+    band.editors[2].add_song_section("Bridge", 4 * BAR).unwrap();
+    band.sync(2);
+    band.sync(1);
+    let by = 4 * BAR + BAR / 2;
+    band.editors[1].move_markers(&[marker], by).unwrap();
+    band.sync_all();
+    band.editors[1]
+        .copy_song_sections(&[verse], Some(verse))
+        .unwrap();
+    band.sync_all();
+    band.editors[2].undo(UndoScope::Edits).unwrap();
+    band.sync_all();
+    let (_, notices) = band.editors[0].undo_with_reasons(UndoScope::Edits).unwrap();
+    assert!(notices.is_empty(), "{notices:?}");
+    assert_eq!(
+        band.editors[0].project().markers()[0].tick,
+        9 * BAR + BAR / 2
+    );
+}
+
+/// Ben moves a border and takes that back, but in between Carla has moved the sections as they
+/// were then.
+#[test]
+fn what_was_moved_between_a_step_and_its_undo_still_counts() {
+    let mut band = Band::new(3);
+    let e = &mut band.editors[0];
+    let verse = e.add_song_section("Verse", 4 * BAR).unwrap();
+    let chorus = e.add_song_section("Chorus", 4 * BAR).unwrap();
+    let marker = e.add_marker(4 * BAR + BAR / 2, "Here").unwrap();
+    band.sync_all();
+    band.editors[0].delete_markers(&[marker]).unwrap();
+    band.sync_all();
+    band.editors[1].resize_song_section(verse, 5 * BAR).unwrap();
+    band.sync_all();
+    band.editors[2]
+        .move_song_sections(&[chorus], Some(verse))
+        .unwrap();
+    band.sync_all();
+    band.editors[1].undo(UndoScope::Edits).unwrap();
+    band.sync_all();
+    undo(&mut band.editors[0]).unwrap();
+    assert_eq!(
+        band.editors[0].project().markers()[0].tick,
+        7 * BAR + BAR / 2
+    );
+}
+
+/// Ben was offline. What he had made before arrives on a track that Anna has deleted and brought
+/// back meanwhile, and there both see it.
+#[test]
+fn what_arrives_on_a_track_that_came_back_does_not_go_with_it() {
+    let cases = |nth: u8| [nth & 1 > 0, nth & 2 > 0, nth & 4 > 0];
+    for [goes_back, is_note, is_first] in (0..8).map(cases) {
+        let (mut band, track, clip) = pair();
+        let source = band.editors[0].project().clip(clip).unwrap().source;
+        let [anna, ben] = &mut band.editors[..] else {
+            panic!("two people");
+        };
+        let before = anna.history().last().unwrap().id;
+        if is_note {
+            ben.add_notes(source, &[note(BAR, BEAT, 67)]).unwrap();
+        } else {
+            ben.add_midi_clip(track, 8 * BAR, BAR, "Ben's").unwrap();
+        }
+        anna.delete_tracks(&[track]).unwrap();
+        match goes_back {
+            true => anna.go_back_to(before).unwrap(),
+            false => drop(undo(anna).unwrap()),
+        }
+        // Whose edits reach the server first.
+        band.sync(usize::from(is_first));
+        band.sync_all();
+        let song = band.editors[0].project().clone();
+        let error = match goes_back {
+            true => undo(&mut band.editors[0]),
+            false => redo(&mut band.editors[0]),
+        };
+        let case = format!("goes back {goes_back}, note {is_note}, first {is_first}");
+        let error = error.expect_err(&case).to_string();
+        assert!(error.contains(": Ben has "), "{case}: {error}");
+        assert_eq!(*band.editors[0].project(), song, "{case}");
+    }
 }

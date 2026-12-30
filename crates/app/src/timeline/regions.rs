@@ -11,10 +11,7 @@ use crate::timeline::region_automation::Placement;
 use crate::timeline::region_clipboard::Clipboard;
 use crate::timeline::{Copied, Gesture, OpenEditor, Timeline, Tool, passed_threshold};
 use crate::widgets;
-use gpui::{
-    App, Bounds, Context, CursorStyle, Modifiers, MouseDownEvent, MouseMoveEvent, Pixels, Point,
-    Window,
-};
+use gpui::{App, Bounds, Context, CursorStyle, Modifiers, MouseDownEvent, Pixels, Point, Window};
 use moss_media_files::Peaks;
 use moss_project_model::{
     Clip, ClipId, ClipTarget, DragMode, EditError, Editor, FileHash, Loop, MAX_TIME, Project,
@@ -136,6 +133,13 @@ pub struct RegionDrag {
     pub copy: bool,
     pub alias: bool,
     stretch: Option<f64>,
+    /// At the last movement.
+    pub(super) modifiers: Modifiers,
+}
+
+/// Those that are still there.
+fn clips<'a>(ids: &'a [ClipId], project: &'a Project) -> impl Iterator<Item = &'a Clip> {
+    ids.iter().filter_map(|id| project.clip(*id))
 }
 
 /// Regions that were copied, or pasted together. The next copy does not land on them,
@@ -184,9 +188,9 @@ impl RegionDrag {
         }
     }
 
-    fn horizontal_only(self, w: &Workspace) -> bool {
+    fn horizontal_only(self, held: &[ClipId], w: &Workspace) -> bool {
         self.overview.is_some()
-            || w.selected_regions()
+            || clips(held, w.project())
                 .any(|c| w.session().visible_parent(c.track, false) != c.track)
     }
 
@@ -306,11 +310,8 @@ impl Timeline {
     }
 
     pub fn selection_range(&self, cx: &Context<Self>) -> Option<(Ticks, Ticks)> {
-        let mut clips = self.document.read(cx).selected_regions();
-        let first = clips.next()?;
-        Some(clips.fold((first.start, first.repeats_until), |(a, b), c| {
-            (a.min(c.start), b.max(c.repeats_until))
-        }))
+        let w = self.document.read(cx);
+        moss_project_session::range_of_regions(w.project(), &w.selection().regions)
     }
 
     pub fn edit_selection(
@@ -896,6 +897,7 @@ impl Timeline {
         let w = self.document.read(cx);
         let overview = w.session().closed(track, false).then_some(track);
         let toggle = self.select_for_drag(track, clicked, event.modifiers, cx);
+        self.held = self.document.read(cx).selection().regions.clone();
         self.gesture = Some(Gesture::Region(RegionDrag {
             id: clicked[0],
             pressed: event.position,
@@ -906,6 +908,7 @@ impl Timeline {
             copy: false,
             alias: false,
             stretch: None,
+            modifiers: event.modifiers,
         }));
     }
 
@@ -981,7 +984,7 @@ impl Timeline {
         let w = self.document.read(cx);
         let project = w.project();
         let c = project.clip(drag.id)?;
-        if c.muted || drag.horizontal_only(w) {
+        if c.muted || drag.horizontal_only(&self.held, w) {
             return None;
         }
         let mut view = crate::effect_panel::SamplePreview::new(slot, c.name.clone());
@@ -995,10 +998,11 @@ impl Timeline {
     pub fn move_region(
         &mut self,
         mut drag: RegionDrag,
-        event: &MouseMoveEvent,
+        position: Pt,
+        modifiers: Modifiers,
         cx: &Context<Self>,
     ) -> RegionDrag {
-        if self.preview.is_empty() && !passed_threshold(drag.pressed, event.position) {
+        if self.preview.is_empty() && !passed_threshold(drag.pressed, position) {
             return drag;
         }
         let w = self.document.read(cx);
@@ -1006,12 +1010,13 @@ impl Timeline {
         let Some(anchor) = project.clip(drag.target()) else {
             return drag;
         };
-        drag.now = event.position;
+        drag.now = position;
+        drag.modifiers = modifiers;
         if matches!(drag.part, Part::Pitch(_)) {
             return drag;
         }
-        drag.copy = drag.part == Part::Move && event.modifiers.alt;
-        drag.alias = drag.copy && event.modifiers.shift;
+        drag.copy = drag.part == Part::Move && modifiers.alt;
+        drag.alias = drag.copy && modifiers.shift;
         let at = match drag.part {
             Part::Left | Part::Move => anchor.start,
             Part::Loop => anchor.repeats_until,
@@ -1023,24 +1028,24 @@ impl Timeline {
             at as f64 + self.tick_under(drag.now) - self.tick_under(drag.pressed)
         };
         let snapped = if drag.part == Part::Loop {
-            self.loop_end(anchor, tick, event.modifiers, cx)
+            self.loop_end(anchor, tick, modifiers, cx)
         } else {
-            self.snapped(tick, event.modifiers, cx)
+            self.snapped(tick, modifiers, cx)
         };
         let mut delta = snapped - at;
         drag.stretch = None;
-        if event.modifiers.alt && matches!(drag.part, Part::Left | Part::Right) {
+        if modifiers.alt && matches!(drag.part, Part::Left | Part::Right) {
             let left = drag.part == Part::Left;
             let mut ratio = if left {
                 (anchor.end() - snapped) as f64 / anchor.length as f64
             } else {
                 anchor.stretch_ratio_to(snapped)
             };
-            if left && w.selected_regions().any(|c| c.kind == TrackKind::Audio) {
+            if left && clips(&self.held, project).any(|c| c.kind == TrackKind::Audio) {
                 self.preview.clear();
                 return drag;
             }
-            for c in w.selected_regions() {
+            for c in clips(&self.held, project) {
                 ratio = c.limit_stretch_ratio(ratio);
                 if left {
                     ratio = ratio.min(c.end() as f64 / c.length as f64);
@@ -1052,13 +1057,13 @@ impl Timeline {
         let index = |id| tracks.iter().position(|t| t.id == id);
         let mut rows = 0;
         if drag.part == Part::Move {
-            if !drag.horizontal_only(w)
+            if !drag.horizontal_only(&self.held, w)
                 && let Some(row) = self.row_at((drag.now.y - self.areas.lanes.top()).into())
                 && let Some(home) = index(anchor.track)
             {
                 rows = row as isize - home as isize;
             }
-            for c in w.selected_regions() {
+            for c in clips(&self.held, project) {
                 delta = delta.clamp(-c.start, MAX_TIME - c.repeats_until);
                 let new = index(c.track)
                     .and_then(|i| i.checked_add_signed(rows))
@@ -1069,8 +1074,8 @@ impl Timeline {
             }
         }
         self.preview.clear();
-        let extra = (!w.is_selected(anchor.id)).then_some(anchor);
-        for c in w.selected_regions().chain(extra) {
+        let extra = (!self.held.contains(&anchor.id)).then_some(anchor);
+        for c in clips(&self.held, project).chain(extra) {
             let takes_part = match drag.part {
                 Part::Curve { .. } | Part::Fade { .. } => false,
                 // One that loops to another time keeps doing so.
@@ -1199,7 +1204,7 @@ impl Timeline {
             return;
         }
         let w = self.document.read(cx);
-        let horizontal = drag.horizontal_only(w);
+        let horizontal = drag.horizontal_only(&self.held, w);
         if !horizontal
             && drag.part == Part::Move
             && passed_threshold(drag.pressed, drag.now)

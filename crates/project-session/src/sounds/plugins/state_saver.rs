@@ -13,9 +13,9 @@ use crate::sounds::background_task::Task;
 use crate::state::{file_hash, media_hash};
 
 /// A change is saved once there was none for this long.
-const REST: Duration = Duration::from_secs(1);
+pub(super) const REST: Duration = Duration::from_secs(1);
 /// Some plugins report changes all the time. Those are saved this often.
-const LONGEST: Duration = Duration::from_secs(10);
+pub(super) const LONGEST: Duration = Duration::from_secs(10);
 
 /// Looks after one plugin, from the moment when it has its settings.
 pub(in crate::sounds) struct PluginStateSaver {
@@ -41,6 +41,8 @@ pub(in crate::sounds) struct PluginStateSaver {
     /// The last changes were none: it reports some without a reason, perhaps all
     /// the time.
     is_restless: bool,
+    /// Asked without a reported change. What it says then counts only if it says it twice.
+    is_look: bool,
     has_complained: bool,
 }
 
@@ -84,6 +86,7 @@ impl PluginStateSaver {
             author: None,
             hurry: None,
             is_restless: false,
+            is_look: false,
             has_complained: false,
         }
     }
@@ -272,15 +275,17 @@ impl PluginStateSaver {
             }
             bytes = ordered;
         }
+        // Some settings are different each time, also if nobody has turned anything.
+        let is_by_hand = self.was_open && !(self.is_look && changes == self.schedule.saved);
         // Who has tried out something and gone back to the first sound has chosen it.
         // A newer version of the plugin may start with another one.
-        let is_chosen = self.was_open && !self.has_settings;
+        let is_chosen = is_by_hand && !self.has_settings;
         let is_new = self.known.as_ref() != Some(&bytes);
-        if self.author.is_none() && is_new && !self.was_open && before.is_none() {
+        if self.author.is_none() && is_new && !is_by_hand && before.is_none() {
             // Is it really another setting, or does it always say something else?
             return self.ask(plugin, Some(bytes));
         }
-        let is_reliable = self.was_open || before.as_ref() == Some(&bytes);
+        let is_reliable = is_by_hand || before.as_ref() == Some(&bytes);
         if self.author.is_none() && !is_chosen && !(is_new && is_reliable) {
             self.is_restless = true;
             self.finish(plugin, bytes, changes);
@@ -296,6 +301,7 @@ impl PluginStateSaver {
 
     fn finish(&mut self, plugin: &dyn LoadedPlugin, bytes: Vec<u8>, changes: u32) {
         self.known = Some(bytes);
+        self.is_look = false;
         self.was_open = plugin.is_editor_open();
         self.schedule.saved(changes);
         // The number starts again after the greatest one.
@@ -309,6 +315,7 @@ impl PluginStateSaver {
     fn fail(&mut self, why: String, now: Instant) -> Option<Result<FileHash, String>> {
         self.author = None;
         self.hurry = None;
+        self.is_look = false;
         self.schedule.failed(now);
         let is_first = !std::mem::replace(&mut self.has_complained, true);
         is_first.then_some(Err(why))
@@ -322,6 +329,11 @@ impl PluginStateSaver {
         self.schedule.saved = self.schedule.saved.wrapping_sub(1);
         self.schedule.failed(now);
         !std::mem::replace(&mut self.has_complained, true)
+    }
+
+    /// Something else waits for the settings now, so the next failure is worth another word.
+    pub fn complain_again(&mut self) {
+        self.has_complained = false;
     }
 
     /// Whether nothing is under way, so that the settings can be asked for.
@@ -339,6 +351,16 @@ impl PluginStateSaver {
         (self.was_open || plugin.is_editor_open()) && !self.is_saved(plugin)
     }
 
+    /// Whether the last answer had nothing new in it, although it had reported a change.
+    pub fn is_restless(&self) -> bool {
+        self.is_restless
+    }
+
+    /// Whether it has reported changes for so long without a rest.
+    pub fn is_busy(&self, so_long: Duration, now: Instant) -> bool {
+        now < self.schedule.changed_at + REST && now >= self.schedule.busy_since + so_long
+    }
+
     pub fn has_failed(&self) -> bool {
         self.schedule.has_failed
     }
@@ -350,11 +372,19 @@ impl PluginStateSaver {
         self.step = self.ask(plugin, None);
     }
 
-    /// Saves what is not saved yet without waiting for a rest.
+    /// Saves what is not saved yet without waiting for a rest. Whoever has asked with
+    /// [`look`](Self::look) still gets an answer.
     pub fn hurry(&mut self, plugin: &dyn LoadedPlugin, now: Instant) {
         let changes = plugin.changes();
         self.schedule.look(changes, now);
-        self.hurry = self.schedule.is_unsaved().then_some(changes);
+        self.hurry = (self.is_look || self.schedule.is_unsaved()).then_some(changes);
+    }
+
+    /// Asks for the settings although no change was reported: plug-ins do not tell all that
+    /// somebody does in their windows.
+    pub fn look(&mut self, plugin: &dyn LoadedPlugin) {
+        self.hurry = Some(plugin.changes());
+        self.is_look = true;
     }
 
     /// Whether all that [`hurry`](Self::hurry) has asked for is done, or cannot be
@@ -430,6 +460,8 @@ struct Schedule {
     saved: u32,
     seen: u32,
     changed_at: Instant,
+    /// The first change after the last rest.
+    busy_since: Instant,
     unsaved_since: Instant,
     retry_at: Instant,
     delay: Duration,
@@ -442,6 +474,7 @@ impl Schedule {
             saved: changes,
             seen: changes,
             changed_at: now,
+            busy_since: now,
             unsaved_since: now,
             retry_at: now,
             delay: REST,
@@ -455,6 +488,9 @@ impl Schedule {
         }
         if !self.is_unsaved() {
             self.unsaved_since = now;
+        }
+        if now >= self.changed_at + REST {
+            self.busy_since = now;
         }
         self.seen = changes;
         self.changed_at = now;

@@ -113,6 +113,8 @@ struct Entry {
 pub enum SoundMark {
     /// Nothing is heard until its file is here.
     Waiting,
+    /// Nothing is heard, for this reason. Its file may be here.
+    Unsupported(&'static str),
     /// The sound from before the last changes plays.
     Older,
     /// Effects of somebody else are not in it yet.
@@ -120,10 +122,17 @@ pub enum SoundMark {
 }
 
 impl SoundMark {
+    /// Where Moss reads no audio files, no waiting helps.
+    const SILENT: Self = match moss_media_files::CANNOT_READ {
+        Some(reason) => Self::Unsupported(reason),
+        None => Self::Waiting,
+    };
+
     /// In front of the name of the region.
     pub fn label(self) -> &'static str {
         match self {
             Self::Waiting => t!("Waiting for sound · "),
+            Self::Unsupported(_) => t!("Can't be read yet · "),
             Self::Older => t!("Older sound · "),
             Self::WithoutEffects => t!("Without effects · "),
         }
@@ -221,12 +230,12 @@ impl Workspace {
     }
 
     /// Ends a recording and keeps it, and closes the plugins. Can take a second.
-    /// Nothing else may be asked afterwards.
-    pub fn close(&mut self) -> Result<(), SessionError> {
+    /// Nothing else may be asked afterwards. See [`Session::close`].
+    pub fn close(&mut self) -> Result<Option<String>, SessionError> {
         if let Some(s) = self.session.as_mut() {
             self.agents.stop(s);
         }
-        self.session.take().map_or(Ok(()), Session::close)
+        self.session.take().map_or(Ok(None), Session::close)
     }
 
     /// Carries on with everything that takes time, about 100 times a second.
@@ -623,13 +632,15 @@ impl Workspace {
 
     /// The record button and the key R.
     pub fn record(&mut self, cx: &mut Context<Self>) {
-        if !self.session().transport().recording {
-            self.session_mut().end_audition();
-            self.before_recording = self.playhead() as Ticks;
+        if self.session().transport().recording {
+            // Whatever is selected by now. This needs no microphone.
+            self.change(cx, Session::record);
+            return;
         }
+        self.session_mut().end_audition();
+        self.before_recording = self.playhead() as Ticks;
         let selected = (self.selection.track).and_then(|id| self.project().track(id));
-        let is_free = !self.has_armed_track() && !self.session().transport().recording;
-        if is_free
+        if !self.has_armed_track()
             && selected.is_some_and(|track| {
                 !track.kind.has_clips()
                     && self.project().stack_kind(track.id)
@@ -649,11 +660,23 @@ impl Workspace {
             self.change(cx, Session::record);
             return;
         };
-        self.with_microphone(cx, move |this, cx| {
-            this.session_mut().arm_track(selected, true);
-            this.armed_by_key = Some(selected);
+        self.with_microphone(cx, self.when_allowed_to_record(selected));
+    }
+
+    fn when_allowed_to_record(
+        &self,
+        track: TrackId,
+    ) -> impl FnOnce(&mut Self, &mut Context<Self>) + use<> {
+        move |this, cx| {
+            // One can click again while macOS asks, and Record is a switch. Without the track, it
+            // would record whatever is selected by now.
+            if this.session().transport().recording || this.project().track(track).is_none() {
+                return;
+            }
+            this.session_mut().arm_track(track, true);
+            this.armed_by_key = Some(track);
             this.change(cx, Session::record);
-        });
+        }
     }
 
     pub fn discard_recording(&mut self, cx: &mut Context<Self>) {
@@ -1093,12 +1116,12 @@ impl Workspace {
         match sound? {
             RegionSound::UpToDate | RegionSound::Pinned => None,
             RegionSound::Older => Some(SoundMark::Older),
-            RegionSound::Loading => Some(SoundMark::Waiting),
+            RegionSound::Loading => Some(SoundMark::SILENT),
             // My own track without an instrument is silent, as in Logic.
             RegionSound::NoSound => self
                 .locked
                 .contains_key(&clip.source)
-                .then_some(SoundMark::Waiting),
+                .then_some(SoundMark::SILENT),
             RegionSound::WithoutEffects => Some(SoundMark::WithoutEffects),
         }
     }
@@ -1110,6 +1133,7 @@ impl Workspace {
                 "Its sound file is not on this {computer} yet. It arrives by itself.",
                 computer = computer!()
             ),
+            SoundMark::Unsupported(reason) => moss_ui_kit::words::text("", reason).to_owned(),
             SoundMark::Older => {
                 t!("You hear it as it was before the last changes. The new sound follows.")
                     .to_owned()
@@ -1317,6 +1341,78 @@ fn late_permission_does_not_rejoin_a_call(cx: &mut gpui::TestAppContext) {
         let allowed = w.when_allowed_to_talk();
         w.close().unwrap();
         allowed(w, cx);
+    });
+}
+
+/// Nothing in the window has changed while macOS asks, so one clicks again.
+#[gpui::test]
+fn late_permission_does_not_end_a_recording(cx: &mut gpui::TestAppContext) {
+    use crate::presenters::support::Rig;
+    use gpui::AppContext;
+    let rig = Rig::without_project("late-permission");
+    let mut e = Editor::in_memory(rig.profile.me().clone());
+    let voice = e.add_track(TrackKind::Audio, "Voice", None).unwrap();
+    let mut session = Session::with_editor(e, rig.setup()).unwrap();
+    let _input = session.use_offline_input(1);
+    let document = cx.new(|_| Workspace::new(session));
+    document.update(cx, |w, cx| {
+        w.select_track(voice, cx);
+        let [first, second] = [(); 2].map(|()| w.when_allowed_to_record(voice));
+        first(w, cx);
+        assert!(w.session().transport().recording);
+        second(w, cx);
+        assert!(w.session().transport().recording);
+        // Once it records, a click ends it.
+        w.record(cx);
+        assert!(!w.session().transport().recording);
+    });
+}
+
+/// A collaborator can delete the track while macOS asks, and then something else is selected.
+#[gpui::test]
+fn late_permission_records_nothing_for_a_deleted_track(cx: &mut gpui::TestAppContext) {
+    use crate::presenters::support::{Rig, instrument};
+    use gpui::AppContext;
+    let rig = Rig::without_project("late-permission-deleted");
+    let mut e = Editor::in_memory(rig.profile.me().clone());
+    let [voice, keys] = [(TrackKind::Audio, "Voice"), (TrackKind::Instrument, "Keys")]
+        .map(|(kind, name)| e.add_track(kind, name, None).unwrap());
+    let mut session = Session::with_editor(e, rig.setup()).unwrap();
+    session.insert_plugin(keys, instrument(), None).unwrap();
+    let _input = session.use_offline_input(1);
+    let document = cx.new(|_| Workspace::new(session));
+    document.update(cx, |w, cx| {
+        w.select_track(voice, cx);
+        let allowed = w.when_allowed_to_record(voice);
+        w.session_mut().edit(|e| e.delete_tracks(&[voice])).unwrap();
+        w.select_track(keys, cx);
+        allowed(w, cx);
+        assert!(!w.session().transport().recording);
+        assert_eq!(w.armed_by_key, None);
+    });
+}
+
+/// Another track can be selected by then. To end a recording needs no microphone either.
+#[gpui::test]
+fn the_click_that_ends_a_recording_arms_no_track(cx: &mut gpui::TestAppContext) {
+    use crate::presenters::support::{Rig, instrument};
+    use gpui::AppContext;
+    let rig = Rig::without_project("ends-a-recording");
+    let mut e = Editor::in_memory(rig.profile.me().clone());
+    let [voice, keys] = [(TrackKind::Audio, "Voice"), (TrackKind::Instrument, "Keys")]
+        .map(|(kind, name)| e.add_track(kind, name, None).unwrap());
+    let mut session = Session::with_editor(e, rig.setup()).unwrap();
+    session.insert_plugin(keys, instrument(), None).unwrap();
+    let _input = session.use_offline_input(1);
+    let document = cx.new(|_| Workspace::new(session));
+    document.update(cx, |w, cx| {
+        w.select_track(keys, cx);
+        w.record(cx);
+        assert!(w.session().transport().recording);
+        w.select_track(voice, cx);
+        w.record(cx);
+        assert!(!w.session().transport().recording);
+        assert!(!w.session().track_state(voice).armed);
     });
 }
 

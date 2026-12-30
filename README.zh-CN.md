@@ -4,7 +4,7 @@
 <h1 align="center">Moss</h1>
 <p align="center">Moss 是一款数字音频工作站（DAW），支持 Mac，对 Linux 的支持还在早期。即使只有一个人装了插件，两个人也能同时做同一首歌。</p>
 <p align="center">
-  <img src="https://img.shields.io/badge/macOS%2014%2B-Apple%20silicon-40566b" alt="仅支持搭载 Apple 芯片、运行 macOS 14 或更高版本的 Mac">
+  <img src="https://img.shields.io/badge/macOS%2014.4%2B-Apple%20silicon-40566b" alt="仅支持搭载 Apple 芯片、运行 macOS 14.4 或更高版本的 Mac">
   <img src="https://img.shields.io/badge/Rust-1.100.1-995331" alt="Rust 1.100.1">
   <img src="https://img.shields.io/badge/Audio%20Units%20%2B%20VST3%20%2B%20CLAP-Instruments%20%26%20effects-584d86" alt="支持音频单元（Audio Units）、VST3 和 CLAP 乐器和效果器">
   <img src="https://img.shields.io/badge/Sharing-Experimental-356658" alt="共享项目还在试验阶段">
@@ -30,7 +30,7 @@
 
 ## 快速开始
 
-Moss 还在开发早期。需要一台**搭载 Apple 芯片、运行 macOS 14 或更高版本的 Mac**。这里介绍仓库里的代码，发布版可能还没有全部功能。
+Moss 还在开发早期。需要一台**搭载 Apple 芯片、运行 macOS 14.4 或更高版本的 Mac**。这里介绍仓库里的代码，发布版可能还没有全部功能。
 
 ### 安装
 
@@ -188,7 +188,7 @@ Moss 的窗口布局和键盘命令沿用 Logic Pro 的习惯。双击 MIDI 片�
 
 </details>
 
-按 `A` 显示自动化，在轨道上画音量、声像、发送量或插件参数的变化，或者把轨道设成 **Touch**，播放时直接动推子。点可以随时再改。按 `⌘B` 把循环范围或整首歌并轨成 WAV 文件。
+按 `A` 显示自动化，在轨道上画音量、声像、发送量或插件参数的变化，或者把轨道设成 **Touch**，播放时直接动推子。点可以随时再改。按 `⌘B` 把循环范围或整首歌并轨成 WAV 或 M4A 文件，并显示它有多响。
 
 按 `⌘E` 导出所选轨道，按 `⇧⌘E` 导出所有有片段的轨道。每条轨道一个 WAV，起点相同，不经过发送、总线和 Stereo Out。选**文件 → 导出 → 片段为音频文件…** 可按片段导出。要在项目里把片段变成可编辑的音频，按 `⌃B`，整条轨道用 `⌃⌘B`。一次撤销就能还原。
 
@@ -252,7 +252,7 @@ Moss 把编排和声音分开同步。拆分片段不会拆开音符。你改了
 
 | 进度 | 功能 |
 | --- | --- |
-| 现在能用 | MIDI 文件导入和导出、MIDI 和麦克风录音、录音时经过轨道效果器监听输入、音频单元、VST3、CLAP、编排、速度变化、标记、段落、拍号、调号和和弦、Flex Time 和 Flex Pitch、自动化、总线、发送和侧链、组和 Track Stack、自带乐器、效果器和 MIDI 效果、智能体通过 MCP 编辑项目和写插件、听到搭档的插件效果、并轨成 WAV、分轨和片段导出、原位并轨、共享项目（同一台 Mac 上的两个 Moss，或者几台 Mac 通过[自己的服务器](docs/zh/guide/sharing-server.md)，还可以语音通话） |
+| 现在能用 | MIDI 文件导入和导出、MIDI 和麦克风录音、录音时经过轨道效果器监听输入、音频单元、VST3、CLAP、编排、速度变化、标记、段落、拍号、调号和和弦、Flex Time 和 Flex Pitch、自动化、总线、发送和侧链、组和 Track Stack、自带乐器、效果器和 MIDI 效果、智能体通过 MCP 编辑项目和写插件、听到搭档的插件效果、并轨成 WAV 或 M4A、分轨和片段导出、原位并轨、共享项目（同一台 Mac 上的两个 Moss，或者几台 Mac 通过[自己的服务器](docs/zh/guide/sharing-server.md)，还可以语音通话） |
 | 接下来 | 在不同网络的 Mac 之间多测试共享 |
 | 只有设计 | 跟着项目走的插件，见 [扩展设计](docs/zh/agents/extensions.md) |
 | 不打算做 | 隔着网络实时合奏、杜比全景声、音色库、分轨拆分 |

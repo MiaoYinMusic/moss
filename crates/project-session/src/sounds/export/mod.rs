@@ -6,6 +6,7 @@ pub(super) mod bounce_in_place;
 pub(super) mod bounce_plan;
 pub(super) mod join;
 pub(super) mod levels;
+mod names;
 pub(super) mod offline_plugins;
 pub(super) mod true_peak;
 
@@ -13,20 +14,33 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use moss_media_files::Format;
-use moss_project_model::{ClipId, FileHash, MAX_TIME, Project, Ticks, TrackId, file_name};
+use moss_media_files::{Format, WRITES_M4A};
+use moss_project_model::{ClipId, FileHash, MAX_TIME, Project, Ticks, TrackId};
 use serde::{Deserialize, Serialize};
 
-use crate::{BounceRange, Session, SessionError};
+use crate::{BounceRange, NamedRange, NamedRanges, Session, SessionError};
+pub use names::NameTemplate;
+
+/// Why nothing can be bounced in place on this system, if that is so. The new region would be
+/// silent, and what it was made from muted.
+pub const NO_BOUNCE_IN_PLACE: Option<&str> = match moss_media_files::CANNOT_READ {
+    None => None,
+    Some(_) if cfg!(windows) => {
+        Some("Bounce in Place is not available on Windows yet. Export to a file instead.")
+    }
+    Some(_) => Some("Bounce in Place is not available on Linux yet. Export to a file instead."),
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct JobId(pub(super) u64);
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct BounceResult {
     pub tracks: Vec<TrackId>,
     pub regions: Vec<ClipId>,
     pub files: Vec<PathBuf>,
+    /// Of a bounce or an export: one for each of the files.
+    pub levels: Vec<FileLevels>,
     pub recordings: Vec<FileHash>,
     pub remarks: Vec<String>,
     /// Exported alone, with the strip that blocks the sound and why.
@@ -67,10 +81,101 @@ pub enum Late {
     GoOn,
 }
 
+/// What a bounce or an export writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileFormat {
+    pub kind: FileKind,
+    pub rate: FileRate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileKind {
+    Wav(Format),
+    /// AAC with 256 kbit/s, see [`WRITES_M4A`].
+    M4a,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileRate {
+    Hz44100,
+    Hz48000,
+}
+
+impl From<Format> for FileFormat {
+    fn from(format: Format) -> Self {
+        Self {
+            kind: FileKind::Wav(format),
+            rate: FileRate::Hz48000,
+        }
+    }
+}
+
+impl FileFormat {
+    /// Of the name of its files.
+    pub fn extension(self) -> &'static str {
+        match self.kind {
+            FileKind::Wav(_) => "wav",
+            FileKind::M4a => "m4a",
+        }
+    }
+
+    /// How large a file of this length gets. Exact for WAV, but for its header. The encoder of an
+    /// M4A file begins with more than its rate and needs less for a thin sound, down to two
+    /// thirds for a single tone. This is measured with a dense one.
+    pub fn expected_bytes(self, seconds: f64) -> f64 {
+        let frames = seconds
+            * match self.rate {
+                FileRate::Hz44100 => 44_100.0,
+                FileRate::Hz48000 => 48_000.0,
+            };
+        match self.kind {
+            FileKind::Wav(Format::Pcm16) => frames * 4.0,
+            FileKind::Wav(Format::Pcm24) => frames * 6.0,
+            FileKind::Wav(Format::Float32) => frames * 8.0,
+            FileKind::M4a => 60_000.0 + 32_500.0 * seconds,
+        }
+    }
+
+    /// The highest true peak that Overload Protection leaves alone. On brings it there, but for
+    /// what rounding adds.
+    pub fn highest_dbtp(self) -> f64 {
+        20.0 * self.room().0.log10()
+    }
+
+    /// Whether what is above 0 dB gets lost.
+    fn cuts_peaks(self) -> bool {
+        match self.kind {
+            FileKind::Wav(Format::Pcm16 | Format::Pcm24) => true,
+            FileKind::Wav(Format::Float32) | FileKind::M4a => false,
+        }
+    }
+
+    /// Whether this computer can write it.
+    pub fn check(self) -> Result<(), SessionError> {
+        match self.kind {
+            FileKind::M4a if !WRITES_M4A => Err(SessionError::say(
+                "M4A files can only be written on a Mac. Choose WAV.",
+            )),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// What a meter shows for a written file, with its tail. Silence is negative infinity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FileLevels {
+    /// Integrated. Also negative infinity below 0.4 seconds.
+    pub loudness_lufs: f64,
+    /// Before a file of whole numbers cuts it off at 0 dB.
+    pub true_peak_dbtp: f64,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct ExportOptions {
     pub range: BounceRange,
-    pub format: Format,
+    pub format: FileFormat,
+    /// A WAV file says its tempo, its beats and its time signature, if the tempo stays the same.
+    pub include_tempo: bool,
     pub render: RenderOptions,
 }
 
@@ -78,7 +183,8 @@ impl Default for ExportOptions {
     fn default() -> Self {
         Self {
             range: BounceRange::Song,
-            format: Format::Pcm24,
+            format: Format::Pcm24.into(),
+            include_tempo: false,
             render: RenderOptions::default(),
         }
     }
@@ -314,7 +420,8 @@ pub(super) struct Request {
     pub pieces: Vec<Piece>,
     pub skipped_muted: bool,
     pub render: RenderOptions,
-    pub format: Format,
+    pub format: FileFormat,
+    pub include_tempo: bool,
     pub purpose: Purpose,
 }
 
@@ -359,14 +466,59 @@ impl Session {
         }
     }
 
-    /// The save panel has already asked before replacing a mix.
+    /// See [`Self::bounce_as`].
     pub fn bounce(
         &mut self,
         path: &Path,
         range: BounceRange,
         format: Format,
     ) -> Result<JobId, SessionError> {
-        self.render_mix(path, range, format, Purpose::Mix)
+        let options = ExportOptions {
+            range,
+            format: format.into(),
+            ..Default::default()
+        };
+        self.bounce_as(path, options)
+    }
+
+    /// Writes the mix, always with its tail and its volume. The save panel has already asked
+    /// before replacing one.
+    pub fn bounce_as(
+        &mut self,
+        path: &Path,
+        options: ExportOptions,
+    ) -> Result<JobId, SessionError> {
+        options.format.check()?;
+        let range = self.bounce_range(options.range)?;
+        // A bare filename has an empty parent and goes in the current directory.
+        let exists = |dir: &Path| dir.as_os_str().is_empty() || dir.is_dir();
+        if !path.parent().is_some_and(exists) || path.file_name().is_none() {
+            return Err(SessionError::say(
+                "The folder for the bounce does not exist. Choose another one.",
+            ));
+        }
+        let piece = Piece {
+            name: path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            path: Some(path.into()),
+            ..Piece::mix(range)
+        };
+        self.enqueue(Request {
+            pieces: vec![piece],
+            skipped_muted: false,
+            purpose: Purpose::Mix,
+            format: options.format,
+            include_tempo: options.include_tempo,
+            render: RenderOptions {
+                include_tail: true,
+                include_volume_pan: true,
+                normalize: options.render.normalize,
+                ..Default::default()
+            },
+        })
     }
 
     /// One snapshot, one strip at a time in caller order. Stereo Out taps the mix.
@@ -423,45 +575,9 @@ impl Session {
             purpose: Purpose::Measure(Box::new(move |editor, analysis| {
                 Ok(prepare(editor, analysis)?.map(|meter| Box::new(meter) as Meter))
             })),
-            format: Format::Float32,
+            format: Format::Float32.into(),
+            include_tempo: false,
             render: RenderOptions {
-                include_volume_pan: true,
-                ..Default::default()
-            },
-        })
-    }
-
-    fn render_mix(
-        &mut self,
-        path: &Path,
-        range: BounceRange,
-        format: Format,
-        purpose: Purpose,
-    ) -> Result<JobId, SessionError> {
-        let range = self.bounce_range(range)?;
-        // A bare filename has an empty parent and goes in the current directory.
-        let exists = |dir: &Path| dir.as_os_str().is_empty() || dir.is_dir();
-        if !path.parent().is_some_and(exists) || path.file_name().is_none() {
-            return Err(SessionError::say(
-                "The folder for the bounce does not exist. Choose another one.",
-            ));
-        }
-        let piece = Piece {
-            name: path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
-            path: Some(path.into()),
-            ..Piece::mix(range)
-        };
-        self.enqueue(Request {
-            pieces: vec![piece],
-            skipped_muted: false,
-            purpose,
-            format,
-            render: RenderOptions {
-                include_tail: true,
                 include_volume_pan: true,
                 ..Default::default()
             },
@@ -474,12 +590,8 @@ impl Session {
         folder: &Path,
         options: ExportOptions,
     ) -> Result<JobId, SessionError> {
-        self.export(
-            BounceSource::Tracks(tracks.to_vec()),
-            folder,
-            options,
-            Purpose::Export,
-        )
+        let source = BounceSource::Tracks(tracks.to_vec());
+        self.export_named(source, folder, options, &NameTemplate::default())
     }
 
     pub fn export_regions(
@@ -488,46 +600,22 @@ impl Session {
         folder: &Path,
         options: ExportOptions,
     ) -> Result<JobId, SessionError> {
-        self.export(
-            BounceSource::Regions(regions.to_vec()),
-            folder,
-            options,
-            Purpose::Export,
-        )
+        let source = BounceSource::Regions(regions.to_vec());
+        self.export_named(source, folder, options, &NameTemplate::default())
     }
 
-    fn export(
+    /// Writes the files that [`Session::export_names`] tells for the same folder.
+    pub fn export_named(
         &mut self,
         source: BounceSource,
         folder: &Path,
         options: ExportOptions,
-        purpose: Purpose,
+        template: &NameTemplate,
     ) -> Result<JobId, SessionError> {
-        if !folder.is_dir() {
-            return Err(SessionError::say(
-                "Choose an existing folder for the audio files.",
-            ));
-        }
+        options.format.check()?;
+        names::check_folder(folder)?;
         let (mut pieces, skipped_muted) = self.export_pieces(&source, options.range)?;
-        let mut used = BTreeSet::new();
-        for piece in &mut pieces {
-            let base = safe_name(&piece.name);
-            for number in 1.. {
-                let name = if number == 1 {
-                    format!("{base}.wav")
-                } else {
-                    format!("{base} {number}.wav")
-                };
-                let path = folder.join(&name);
-                if used.insert(file_key(&path))
-                    && path.symlink_metadata().is_err()
-                    && !self.sounds.reserved(&path)
-                {
-                    piece.path = Some(path);
-                    break;
-                }
-            }
-        }
+        self.name_files(&mut pieces, Some(folder), template, options.format);
         if matches!(source, BounceSource::Tracks(_))
             && pieces.len() > 1
             && options.render.include_tail
@@ -545,7 +633,8 @@ impl Session {
             skipped_muted,
             render: options.render,
             format: options.format,
-            purpose,
+            include_tempo: options.include_tempo,
+            purpose: Purpose::Export,
         })
     }
 
@@ -576,9 +665,10 @@ impl Session {
     }
 
     fn bounce_range(&self, range: BounceRange) -> Result<(Ticks, Ticks), SessionError> {
+        let named = NamedRanges::of(self.project(), self.core.transport.cycle, &[]);
         let (start, end) = match range {
-            BounceRange::Song => (0, self.project().end()),
-            BounceRange::Cycle => self.core.transport.cycle.ok_or_else(|| {
+            BounceRange::Song => named.get(NamedRange::Song).unwrap_or_default(),
+            BounceRange::Cycle => named.get(NamedRange::Cycle).ok_or_else(|| {
                 SessionError::say("There is no cycle range. Drag one in the ruler first.")
             })?,
             BounceRange::Ticks(start, end) => (start, end),
@@ -605,6 +695,9 @@ impl Session {
         options: InPlaceOptions,
         by: Option<crate::AgentEdit>,
     ) -> Result<JobId, SessionError> {
+        if let Some(why) = NO_BOUNCE_IN_PLACE {
+            return Err(SessionError::say(why));
+        }
         let tracks = matches!(source, BounceSource::Tracks(_));
         let (mut pieces, skipped_muted) = source.pieces(self.project(), options.files, true)?;
         if options.changes_sources() {
@@ -625,7 +718,8 @@ impl Session {
             pieces,
             skipped_muted,
             render: options.render,
-            format: Format::Float32,
+            format: Format::Float32.into(),
+            include_tempo: false,
             purpose: Purpose::Place(Placement {
                 options,
                 tracks,
@@ -881,18 +975,6 @@ pub(super) fn file_key(path: &Path) -> PathBuf {
     match path.file_name().and_then(|n| n.to_str()) {
         Some(name) => path.with_file_name(name.to_lowercase()),
         None => path.into(),
-    }
-}
-
-fn safe_name(name: &str) -> String {
-    let name = file_name::cleaned(name, '-').replace('\\', "-");
-    let name = name.trim().trim_matches('.').trim();
-    // Leave space for a sequence number and extension, also for UTF-8 names.
-    let end = name.floor_char_boundary(name.len().min(230));
-    if end == 0 {
-        "Untitled".into()
-    } else {
-        name[..end].to_owned()
     }
 }
 

@@ -11,9 +11,9 @@
 # than its block, and the system reported no overload. The Mac should have nothing else to do:
 # then the column "others" shows 30 to 50 on an M4. A block has 128 frames when Moss is new.
 #
-# Rounds of plug-ins can differ by much. macOS moves plug-ins to its fast cores only when they
-# have much to do, so 30 tracks can lose a block where 60 lose none. Another program that keeps
-# a core busy can therefore make more tracks play, not fewer.
+# Plug-ins tell macOS their deadline, so that it gives them its fast cores: "on fast" is about
+# 90 for load:3. If it is far below, that does not work on this Mac. macOS then moves them there
+# only when they have much to do, so 30 tracks can lose a block where 60 lose none.
 #
 # Kinds of tracks:
 #   load:P    our own CLAP test plug-in, which computes for P % of the time of a fast core. A
@@ -98,7 +98,8 @@ steps=$("$tool" steps)
     echo "load average"
 } | tee "$out"
 
-# What matters most comes first. Each line begins only if it probably ends in time.
+# What matters most comes first. Each line begins only if it probably ends in time. The fills take
+# seconds, and the other lines are read against them.
 begin=$SECONDS longest=0
 while read -r what; do
     [ -n "$what" ] || continue
@@ -111,6 +112,9 @@ while read -r what; do
     run $what </dev/null
     if ((SECONDS - started > longest)); then longest=$((SECONDS - started)); fi
 done <<'LIST'
+fill load:3 128
+fill apple 128
+fill moss 128
 most song 128
 most load:3 128
 most apple 128
@@ -129,5 +133,4 @@ most load:3 1024
 most moss 1024
 most empty 128
 LIST
-for kind in load:3 apple moss; do run fill $kind 128; done
 echo "Saved in $out" >&2

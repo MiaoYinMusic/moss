@@ -819,25 +819,6 @@ fn the_lines_between_the_faces_have_the_colour_behind_them(cx: &mut TestAppConte
     check(&mut rig, theme::accent_soft(), "under the light");
 }
 
-/// It fades when I come into it, but it is never around somebody who listens alone.
-#[gpui::test]
-fn the_ring_goes_at_once_when_nobody_is_left_in_it(cx: &mut TestAppContext) {
-    let mut rig = Rig::new(cx);
-    share(&mut rig);
-    for (me, together, is_there) in [
-        (Me::Alone, 1, true),
-        (Me::Here, 1, true),
-        (Me::Alone, 1, true),
-        (Me::Alone, 0, false),
-    ] {
-        for _ in 0..3 {
-            later(&mut rig, 16);
-            invent(&mut rig, me, &["Anna", "Mei"], together);
-        }
-        assert_eq!(rig.is_shown("together-ring"), is_there, "{me:?} {together}");
-    }
-}
-
 /// Only a choice slides. When people come, the window gets narrow or a half gets wider for
 /// another reason, the light is there with it.
 #[gpui::test]

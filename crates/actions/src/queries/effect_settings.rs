@@ -101,6 +101,9 @@ fn one(s: &Session, names: &mut ShortIds, slot: &Slot) -> Result<Value, Problem>
             SlotStatus::Frozen => Some("Its track is frozen. Unfreeze it first.".into()),
             SlotStatus::Crashed(why) => Some(why),
             SlotStatus::NeedsUpdate => Some("This slot needs a newer Moss.".into()),
+            SlotStatus::Searching => {
+                Some("Moss is still looking for plug-ins. Read it again in a moment.".into())
+            }
             SlotStatus::NotInstalled => Some(
                 concat!(
                     "It is not installed on this ",

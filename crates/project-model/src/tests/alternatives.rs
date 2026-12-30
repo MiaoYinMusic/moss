@@ -2049,7 +2049,7 @@ fn a_log_that_is_cut_off_anywhere_is_an_earlier_state() {
     let mut moments = vec![Moment::of(&band.editors[0])];
     let mut slow = ChangeId::MAIN;
     let mut track = TrackId::from_raw(0);
-    for step in 0..17 {
+    for step in 0..18 {
         let e = &mut band.editors[0];
         match step {
             0 => track = plain_track(e),
@@ -2066,7 +2066,8 @@ fn a_log_that_is_cut_off_anywhere_is_an_earlier_state() {
             13 => e.delete_alternative(slow).unwrap(),
             14 => e.open_alternative(slow).unwrap(),
             15 => e.leave_server().unwrap(),
-            _ => drop(e.redo(UndoScope::Edits).unwrap()),
+            16 => drop(e.redo(UndoScope::Edits).unwrap()),
+            _ => e.rename_track(track, "Bass").unwrap(),
         }
         moments.push(Moment::of(&band.editors[0]));
     }

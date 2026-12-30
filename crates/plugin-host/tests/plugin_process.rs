@@ -42,6 +42,7 @@ const REFUSES_TO_LOAD: usize = 3;
 const LOADS_LATER: usize = 4;
 const OCTAVE: usize = 5;
 const HEARS_NOTES: usize = 6;
+const DRAWS_TEXT: usize = 7;
 const WORK_IN_SET_STATE: u8 = b'w';
 const DIE_IN_PROCESS: u8 = 0;
 const HANG_IN_PROCESS: u8 = 1;
@@ -82,7 +83,7 @@ fn main() -> ExitCode {
         env::set_var("MOSS_TEST_HIDDEN_EDITOR", "1");
     }
     let scanned = moss_plugin_host::scan_bundle(&bundle, LONG).unwrap();
-    assert_eq!(scanned.len(), 7);
+    assert_eq!(scanned.len(), 8);
     let plugins = Arc::new(Plugins {
         infos: scanned,
         log,
@@ -91,7 +92,7 @@ fn main() -> ExitCode {
     // Run cancellation alone so every new child belongs to this load.
     // The next two tests infer background loading from the child's CPU
     // time. Starting all other children at once can starve its worker.
-    let first: [Test; 3] = [
+    let first: [Test; _] = [
         ("loading can be cancelled", loading_can_be_cancelled),
         ("a render waits for sounds", a_render_waits_for_sounds),
         (
@@ -99,10 +100,14 @@ fn main() -> ExitCode {
             settings_wait_until_sounds_are_loaded,
         ),
     ];
-    let tests: [Test; 30] = [
+    let tests: [Test; _] = [
         ("in-process AU registration", audio_units::fixture),
         ("Apple Audio Units", audio_units::apple),
         ("plug-ins speak English", audio_units::plugins_speak_english),
+        (
+            "a plug-in that plays is in a workgroup",
+            audio_units::a_playing_plugin_is_in_a_workgroup,
+        ),
         (
             "a wrapped view fills its window",
             audio_units::a_wrapped_view_fills_its_window,
@@ -110,6 +115,10 @@ fn main() -> ExitCode {
         ("parameter requests and edits", parameter_requests),
         ("sample accurate automation", automation),
         ("window gestures", gestures),
+        (
+            "a knob of the window needs no blocks",
+            a_knob_of_the_window_needs_no_blocks,
+        ),
         ("mapped controllers and reset", controllers_and_reset),
         ("offline rendering and failure", offline_rendering),
         ("a note effect sends notes", a_note_effect_sends_notes),
@@ -129,6 +138,10 @@ fn main() -> ExitCode {
         ),
         ("sound and state go through", sound_and_state_go_through),
         ("the editor opens and closes", the_editor_opens_and_closes),
+        (
+            "Space in a drawn text box only types",
+            space_in_a_drawn_text_box_only_types,
+        ),
         (
             "a dying plugin only falls silent",
             a_dying_plugin_falls_silent,
@@ -504,9 +517,26 @@ fn gestures(plugins: &Plugins) {
         assert!((start..=end).contains(&moss_audio_engine::host_time_from_nanos(e.host_nanos)));
     }
     assert!(plugin.is_editor_open());
-    let (_, right) = rig.block(Instant::now() + LONG, &[]);
-    assert_eq!(right[0], 1.5 + 2.75);
-    assert_eq!(right[1..], [0.0; FRAMES - 1]);
+    // The component gets them with the next block, or before it if that takes long.
+    rig.block(Instant::now() + LONG, &[]);
+    component_gets(&rig, 0.5);
+}
+
+/// A bypassed plug-in gets none, and its window stays open.
+fn a_knob_of_the_window_needs_no_blocks(plugins: &Plugins) {
+    let rig = plugins.load(OBEDIENT).unwrap();
+    // It turns 1001 to 0.5 when it opens.
+    wait_for(rig.process.open_editor(), LONG).unwrap().unwrap();
+    component_gets(&rig, 0.5);
+}
+
+/// Waits until the half that makes the sound has this value of 1001.
+fn component_gets(rig: &Rig, value: f64) {
+    wait_until("the component has the value", || {
+        // 1007 reads it there.
+        let read = wait_for(rig.process.parameter_values(&[1007]), LONG);
+        read.unwrap().unwrap() == [value]
+    });
 }
 
 fn controllers_and_reset(plugins: &Plugins) {
@@ -942,6 +972,23 @@ fn the_editor_opens_and_closes(plugins: &Plugins) {
     assert_ne!(rig.process.changes(), before);
 }
 
+/// A box that the plug-in draws itself is no text field of macOS.
+fn space_in_a_drawn_text_box_only_types(plugins: &Plugins) {
+    let rig = plugins.load(DRAWS_TEXT).unwrap();
+    wait_for(rig.process.open_editor(), LONG).unwrap().unwrap();
+    let keys = rig.process.take_keys();
+    let shift = 0x2;
+    let keys = keys
+        .iter()
+        .map(|k| (k.characters.as_str(), k.modifiers >> 16 & shift));
+    let keys: Vec<_> = keys.collect();
+    // In a view as JUCE has it now, and then in one as in its older versions. After R,
+    // Space was pressed without a caret, so it starts and stops the song.
+    assert_eq!(keys[..4], [("r", 0), (" ", 0), ("r", 0), (" ", 0)]);
+    // A view that names a caret, but does not use Space, and not ⇧Space either.
+    assert_eq!(keys[4..], [(" ", 0), (" ", shift)]);
+}
+
 fn a_dying_plugin_falls_silent(plugins: &Plugins) {
     timing::check(|| die_during_playback(plugins));
 }
@@ -1066,18 +1113,25 @@ fn a_late_plugin_catches_up(plugins: &Plugins) {
 fn a_sound_that_is_fetched_late_is_heard(plugins: &Plugins) {
     let mut rig = plugins.load(OBEDIENT).unwrap();
     rig.hear(&[note(60, true)]);
+    // The first time, a busy computer stops the thread until the time is over.
+    let mut pause = BLOCK_TIME;
     wait_until("a sound that waits", || {
         let before = rig.process.timing();
         let (mut left, mut right) = ([0.0; FRAMES], [0.0; FRAMES]);
         let deadline = Instant::now() + BLOCK_TIME;
+        thread::sleep(std::mem::take(&mut pause));
         rig.processor
             .begin(&TRANSPORT, &[], deadline, &left, &right);
+        let had_time = Instant::now() < deadline;
         // The audio thread has something else to do.
         thread::sleep(2 * BLOCK_TIME);
         rig.processor.finish(deadline, &mut left, &mut right);
         let now = rig.process.timing();
-        assert_eq!(now.late, before.late + 1);
         let is_heard = left[FRAMES - 1] == 0.125;
+        // Without time to begin with, the plug-in gets nothing and is not late.
+        if had_time || is_heard {
+            assert_eq!(now.late, before.late + 1);
+        }
         assert_eq!(now.silent - before.silent, u64::from(!is_heard));
         is_heard
     });

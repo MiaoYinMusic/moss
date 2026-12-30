@@ -7,7 +7,11 @@ use std::rc::Rc;
 
 use moss_audio_engine::AudioProcessor;
 use moss_media_files::{Format, write_wav};
-use moss_plugin_host::{AudioConfig, Health, KeyPress, Timing};
+use moss_plugin_host::{
+    AudioConfig, Health, KeyPress,
+    ParameterEdit::{Moved, Released, Touched},
+    TimedEdit, Timing,
+};
 use moss_project_model::{
     ChangeId, Device, NewNote, SourceId, TICKS_PER_QUARTER, Ticks, TrackKind, project_file,
 };
@@ -15,7 +19,7 @@ use moss_project_model::{
 use super::*;
 use crate::links::symlink;
 use crate::state::{file_hash, media_hash};
-use crate::support::{FakePlugins, LIMIT, Rig, TICK, difference, effect, instrument, peak};
+use crate::support::{FakePlugins, LIMIT, Rig, Saving, TICK, difference, effect, instrument, peak};
 use crate::{BounceRange, JobKind, SAMPLE_RATE, Session, SlotStatus};
 
 const BAR: Ticks = 4 * TICKS_PER_QUARTER;
@@ -782,6 +786,10 @@ impl PluginHost for MoodyHost {
 }
 
 impl LoadedPlugin for Moody {
+    fn output_names(&self) -> &[String] {
+        self.0.output_names()
+    }
+
     fn health(&self) -> Health {
         match self.1.is_stuck.get() {
             true => Health::NotResponding,
@@ -812,7 +820,10 @@ impl LoadedPlugin for Moody {
         })
     }
 
-    fn load_state(&self, state: Vec<u8>) -> Reply<()> {
+    fn load_state(&self, mut state: Vec<u8>) -> Reply<()> {
+        if self.1.is_forgetful.get() {
+            state.pop();
+        }
         self.0.load_state(state)
     }
 
@@ -834,6 +845,10 @@ impl LoadedPlugin for Moody {
 
     fn take_quit_request(&self) -> bool {
         self.0.take_quit_request()
+    }
+
+    fn take_edits(&self) -> Vec<TimedEdit> {
+        self.0.take_edits()
     }
 
     fn latency(&self) -> u32 {
@@ -960,6 +975,323 @@ fn a_plugin_that_cannot_save_says_so_once() {
     assert_eq!(stage.rig.core.changed.notices, []);
     let jobs = stage.rig.jobs();
     assert!(jobs.iter().all(|job| job.kind != JobKind::Bouncing));
+}
+
+/// A VST3 effect on a voice, with its window open, and a track that can be its side chain.
+fn effect_with_a_key(stage: &mut Stage) -> (SlotId, TrackId) {
+    let [voice, key] = ["Voice", "Key"].map(|name| {
+        let track = stage
+            .rig
+            .edit(|e| e.add_track(TrackKind::Audio, name, None));
+        track.unwrap()
+    });
+    let slot = stage.rig.insert_plugin(voice, effect(), None).unwrap();
+    stage.until("it has started", |session| {
+        is_ready(session, slot) && state(session, slot).is_some()
+    });
+    stage.rig.open_plugin_window(slot).unwrap();
+    stage.tick(&[]);
+    (slot, key)
+}
+
+/// A VST3 has to start again for a side chain.
+#[test]
+fn a_new_side_chain_waits_until_a_knob_is_saved() {
+    let (host, mut stage) = moody();
+    let (slot, key) = effect_with_a_key(&mut stage);
+    host.fakes.running()[0].turn_knob(9);
+    stage.tick(&[]);
+    (stage.rig.edit(|e| e.set_side_chain(&[slot], Some(key)))).unwrap();
+    stage.until("another one is there", |session| {
+        host.fakes.loads.get() == 2 && is_ready(session, slot)
+    });
+    assert_eq!(host.fakes.running()[0].knob(), 9);
+}
+
+/// Somebody tries a knob and puts it back, and sets it to 9 later. A plug-in that says all
+/// the time that something has changed is saved only every ten seconds.
+fn turn_a_knob_to_nine(host: &MoodyHost, stage: &mut Stage, reports_all_the_time: bool) {
+    let plugin = host.fakes.running().remove(0);
+    plugin.turn_knob(5);
+    stage.tick(&[]);
+    plugin.turn_knob(0);
+    stage.rest(1_300);
+    host.mood.is_restless.set(reports_all_the_time);
+    plugin.turn_knob(9);
+    drop(plugin);
+    stage.rest(if reports_all_the_time { 3_000 } else { 300 });
+}
+
+/// The knob of the instance that has taken the place of the first one.
+fn knob_of_the_next_one(host: &MoodyHost, stage: &mut Stage, slot: SlotId) -> u8 {
+    stage.until("another one is there", |session| {
+        host.fakes.loads.get() == 2 && is_ready(session, slot)
+    });
+    host.fakes.running()[0].knob()
+}
+
+#[test]
+fn a_new_side_chain_does_not_take_back_a_knob() {
+    let knobs = [false, true].map(|reports_all_the_time| {
+        let (host, mut stage) = moody();
+        let (slot, key) = effect_with_a_key(&mut stage);
+        turn_a_knob_to_nine(&host, &mut stage, reports_all_the_time);
+        (stage.rig.edit(|e| e.set_side_chain(&[slot], Some(key)))).unwrap();
+        knob_of_the_next_one(&host, &mut stage, slot)
+    });
+    assert_eq!(knobs, [9, 9]);
+}
+
+/// Everybody can add an output, also to somebody else's instrument.
+#[test]
+fn a_new_output_does_not_take_back_a_knob() {
+    let knobs = [false, true].map(|reports_all_the_time| {
+        let (host, mut stage) = moody();
+        host.fakes
+            .outputs
+            .replace(vec!["Main".into(), "Room".into()]);
+        let (track, slot, _) = stage.add_song("Keys", 1);
+        stage.until("it has started", |session| {
+            is_ready(session, slot) && state(session, slot).is_some()
+        });
+        stage.rig.open_plugin_window(slot).unwrap();
+        turn_a_knob_to_nine(&host, &mut stage, reports_all_the_time);
+        (stage.rig.edit(|e| e.add_output_bus(track))).unwrap();
+        knob_of_the_next_one(&host, &mut stage, slot)
+    });
+    assert_eq!(knobs, [9, 9]);
+}
+
+#[test]
+fn a_plugin_that_cannot_be_saved_goes_on_without_a_new_side_chain() {
+    let (host, mut stage) = moody();
+    let (slot, key) = effect_with_a_key(&mut stage);
+    let first = host.fakes.running().remove(0);
+    first.saving.set(Saving::Refused);
+    first.turn_knob(9);
+    stage.until("Moss says so", |session| {
+        let notices = &session.core.changed.notices;
+        notices.iter().any(|it| it.text.contains("cannot be saved"))
+    });
+    (stage.rig.edit(|e| e.set_side_chain(&[slot], Some(key)))).unwrap();
+    stage.rest(1_300);
+    assert_eq!(host.fakes.loads.get(), 1, "its settings are only in there");
+    let notices = &stage.rig.core.changed.notices;
+    let of_side_chain = notices.iter().filter(|it| it.text.contains("side chain"));
+    assert_eq!(of_side_chain.count(), 1, "{notices:?}");
+    first.saving.set(Saving::Works);
+    drop(first);
+    assert_eq!(knob_of_the_next_one(&host, &mut stage, slot), 9);
+}
+
+/// Its settings are different at each save, and it reports changes all the time.
+#[test]
+fn a_new_side_chain_does_not_wait_until_the_window_is_closed() {
+    let (host, mut stage) = moody();
+    host.mood.is_forgetful.set(true);
+    let (slot, key) = effect_with_a_key(&mut stage);
+    host.mood.is_restless.set(true);
+    host.fakes.running()[0].turn_knob(9);
+    stage.tick(&[]);
+    (stage.rig.edit(|e| e.set_side_chain(&[slot], Some(key)))).unwrap();
+    let start = Instant::now();
+    stage.until("another one is there, or nothing happens", |_| {
+        host.fakes.loads.get() == 2 || start.elapsed() > Duration::from_secs(15)
+    });
+    assert_eq!(host.fakes.loads.get(), 2, "the window is still open");
+    assert_eq!(knob_of_the_next_one(&host, &mut stage, slot), 9);
+}
+
+/// A big sampler can take two seconds to hand over its settings, and somebody goes on with it
+/// meanwhile.
+#[test]
+fn a_new_side_chain_keeps_a_knob_that_is_turned_while_the_settings_are_on_their_way() {
+    let ways = [(false, true), (true, true), (true, false)];
+    let knobs = ways.map(|(reports_all_the_time, is_turned_before)| {
+        let (host, mut stage) = moody();
+        let (slot, key) = effect_with_a_key(&mut stage);
+        host.mood.is_restless.set(reports_all_the_time);
+        let plugin = host.fakes.running().remove(0);
+        plugin.takes.set(Duration::from_millis(2_000));
+        let turn = |value| {
+            // Its window reports the hand, too.
+            plugin.gesture(0, Touched(7));
+            plugin.turn_knob(value);
+            plugin.gesture(0, Released(7));
+        };
+        if is_turned_before {
+            turn(5);
+            stage.tick(&[]);
+        }
+        (stage.rig.edit(|e| e.set_side_chain(&[slot], Some(key)))).unwrap();
+        stage.rest(2_500);
+        if is_turned_before {
+            turn(7);
+        }
+        stage.rest(1_700);
+        turn(9);
+        drop(plugin);
+        knob_of_the_next_one(&host, &mut stage, slot)
+    });
+    assert_eq!(knobs, [9, 9, 9]);
+}
+
+#[test]
+fn a_new_side_chain_waits_for_a_hand_that_does_not_rest() {
+    let (host, mut stage) = moody();
+    let (slot, key) = effect_with_a_key(&mut stage);
+    let plugin = host.fakes.running().remove(0);
+    plugin.takes.set(Duration::from_millis(300));
+    (stage.rig.edit(|e| e.set_side_chain(&[slot], Some(key)))).unwrap();
+    let start = Instant::now();
+    let mut last = 0;
+    while start.elapsed() < Duration::from_secs(6) {
+        last = 1 + (start.elapsed().as_millis() / 25) as u8;
+        plugin.turn_knob(last);
+        stage.rest(25);
+    }
+    assert_eq!(host.fakes.loads.get(), 1, "the hand is on it");
+    drop(plugin);
+    assert_eq!(knob_of_the_next_one(&host, &mut stage, slot), last);
+}
+
+#[test]
+fn a_new_side_chain_waits_until_a_knob_is_let_go() {
+    let (host, mut stage) = moody();
+    let (slot, key) = effect_with_a_key(&mut stage);
+    let started = state(&stage.rig, slot);
+    let plugin = host.fakes.running().remove(0);
+    plugin.gesture(0, Touched(7));
+    plugin.gesture(0, Moved(7, 0.2));
+    stage.until("it is saved", |session| state(session, slot) != started);
+    (stage.rig.edit(|e| e.set_side_chain(&[slot], Some(key)))).unwrap();
+    stage.rest(1_000);
+    assert_eq!(host.fakes.loads.get(), 1, "the hand is on it");
+    plugin.gesture(0, Moved(7, 0.4));
+    plugin.gesture(0, Released(7));
+    drop(plugin);
+    assert_eq!(knob_of_the_next_one(&host, &mut stage, slot), 102);
+}
+
+/// The first choice has asked for the settings, but the second one needs newer ones.
+#[test]
+fn a_side_chain_that_is_undone_does_not_hurry_the_next_one() {
+    let (host, mut stage) = moody();
+    let (slot, key) = effect_with_a_key(&mut stage);
+    host.mood.is_restless.set(true);
+    let plugin = host.fakes.running().remove(0);
+    plugin.takes.set(Duration::from_millis(1_000));
+    (stage.rig.edit(|e| e.set_side_chain(&[slot], Some(key)))).unwrap();
+    stage.rest(3_300);
+    (stage.rig.edit(|e| e.set_side_chain(&[slot], None))).unwrap();
+    stage.rest(1_500);
+    assert_eq!(host.fakes.loads.get(), 1, "nothing is new");
+    plugin.turn_knob(9);
+    drop(plugin);
+    stage.tick(&[]);
+    (stage.rig.edit(|e| e.set_side_chain(&[slot], Some(key)))).unwrap();
+    assert_eq!(knob_of_the_next_one(&host, &mut stage, slot), 9);
+}
+
+#[test]
+fn a_new_side_chain_waits_for_a_knob_of_moss_that_is_still_turning() {
+    let mut stage = Stage::new();
+    let (slot, key) = effect_with_a_key(&mut stage);
+    stage.rig.close_plugin_window(slot);
+    stage.until("its knobs are known", |session| {
+        session.plugin_parameters(slot).is_some()
+    });
+    let plugin = stage.rig.plugin();
+    plugin.delay_set.set(true);
+    stage.rig.set_plugin_parameter(slot, 7, 0.4).unwrap();
+    (stage.rig.edit(|e| e.set_side_chain(&[slot], Some(key)))).unwrap();
+    stage.rest(500);
+    let loads = stage.rig.plugins.clone();
+    assert_eq!(loads.loads.get(), 1, "it has not answered yet");
+    plugin.delay_set.set(false);
+    drop(plugin);
+    stage.until("another one is there", |session| {
+        loads.loads.get() == 2 && is_ready(session, slot)
+    });
+    assert_eq!(stage.rig.plugin().knob(), 102);
+}
+
+/// It has reported a change of its own, and there is nothing of anybody in it.
+#[test]
+fn an_untouched_plugin_that_cannot_be_saved_gets_its_side_chain() {
+    let (host, mut stage) = moody();
+    let (slot, key) = effect_with_a_key(&mut stage);
+    stage.rig.close_plugin_window(slot);
+    let started = state(&stage.rig, slot);
+    let plugin = host.fakes.running().remove(0);
+    plugin.turn_knob(9);
+    stage.until("it is saved", |session| state(session, slot) != started);
+    plugin.saving.set(Saving::Refused);
+    plugin.turn_knob(5);
+    drop(plugin);
+    stage.until("Moss says so", |session| {
+        let notices = &session.core.changed.notices;
+        notices.iter().any(|it| it.text.contains("cannot be saved"))
+    });
+    (stage.rig.edit(|e| e.set_side_chain(&[slot], Some(key)))).unwrap();
+    assert_eq!(knob_of_the_next_one(&host, &mut stage, slot), 9);
+}
+
+/// Many do not tell that somebody has loaded a sample, for example.
+#[test]
+fn a_new_side_chain_keeps_what_the_plugin_has_not_reported() {
+    let (host, mut stage) = moody();
+    let (slot, key) = effect_with_a_key(&mut stage);
+    host.fakes.running()[0].turn_silently(9);
+    (stage.rig.edit(|e| e.set_side_chain(&[slot], Some(key)))).unwrap();
+    assert_eq!(knob_of_the_next_one(&host, &mut stage, slot), 9);
+}
+
+/// A bounce, a template or Disconnect asks all plug-ins while this one still gives its settings.
+#[test]
+fn another_question_for_the_settings_does_not_end_the_wait_of_a_side_chain() {
+    let ways: [fn(&mut Stage); 2] = [
+        |stage| stage.rig.sounds.slots.hurry(),
+        |stage| {
+            stage.rig.finish_settings(false);
+        },
+    ];
+    let knobs = ways.map(|ask| {
+        let (host, mut stage) = moody();
+        let (slot, key) = effect_with_a_key(&mut stage);
+        let plugin = host.fakes.running().remove(0);
+        plugin.takes.set(Duration::from_millis(500));
+        plugin.turn_silently(9);
+        drop(plugin);
+        (stage.rig.edit(|e| e.set_side_chain(&[slot], Some(key)))).unwrap();
+        stage.tick(&[]);
+        assert!(!stage.rig.sounds.slots.is_saved(), "it has been asked");
+        ask(&mut stage);
+        knob_of_the_next_one(&host, &mut stage, slot)
+    });
+    assert_eq!(knobs, [9, 9]);
+}
+
+/// Its settings are different at each save. If those became an edit, Redo would be gone.
+#[test]
+fn a_side_chain_can_be_undone_and_redone_while_the_window_is_open() {
+    let (host, mut stage) = moody();
+    host.mood.is_forgetful.set(true);
+    let (slot, key) = effect_with_a_key(&mut stage);
+    let started = state(&stage.rig, slot);
+    (stage.rig.edit(|e| e.set_side_chain(&[slot], Some(key)))).unwrap();
+    knob_of_the_next_one(&host, &mut stage, slot);
+    stage.until("its window is open again", |session| {
+        session.slot_state(slot).window_is_open
+    });
+    let scope = moss_project_model::UndoScope::Everything;
+    stage.rig.undo(scope).unwrap();
+    stage.until("the third one is there", |session| {
+        host.fakes.loads.get() == 3 && is_ready(session, slot)
+    });
+    stage.rig.redo(scope).unwrap();
+    let slot = stage.rig.project().slot(slot).unwrap();
+    assert_eq!((slot.side_chain, slot.state), (Some(key), started));
 }
 
 mod flex;
@@ -1280,7 +1612,7 @@ fn it_says_in_which_alternative_the_owner_of_a_plugin_is() {
     let ben = ben(&mut stage);
     let slow = stage.rig.new_alternative("Slow").unwrap();
     stage.rig.open_alternative(ChangeId::MAIN).unwrap();
-    let (track, slot, _) = stage.add_song("Keys", 1);
+    let (_, slot, _) = stage.add_song("Keys", 1);
     (stage.rig.edit(|editor| editor.hand_over_slot(slot, ben))).unwrap();
     stage.rig.plugins.uninstall(&instrument());
     let mut whose = |alternative| {
@@ -1308,11 +1640,12 @@ fn it_says_in_which_alternative_the_owner_of_a_plugin_is() {
     );
 
     // Nothing is on its way, so a bounce does not wait for it.
-    let place = (stage.rig)
-        .bounce_in_place(BounceSource::Tracks(vec![track]), Default::default())
+    let path = stage.rig.folder().join("Song.wav");
+    let job = (stage.rig)
+        .bounce(&path, BounceRange::Song, Format::Float32)
         .unwrap();
     stage.until("the bounce", |s| s.bounce_jobs().next().is_none());
-    let result = stage.rig.take_finished_job(place).unwrap().unwrap();
+    let result = stage.rig.take_finished_job(job).unwrap().unwrap();
     let remarks = result.remarks.concat();
     assert!(remarks.contains("the sound is missing here"), "{remarks}");
 }
@@ -1512,7 +1845,7 @@ mod linux {
     use std::path::Path;
 
     use moss_plugin_host::{PluginError, PluginLibrary, default_plugin_dirs};
-    use moss_project_model::NewRecording;
+    use moss_project_model::{NewRecording, NewTake, NewTakes};
 
     use super::*;
     use crate::support::TempFolder;
@@ -1529,40 +1862,179 @@ mod linux {
         assert_ne!(key("/Songs/Take.wav"), key("/songs/Take.wav"));
     }
 
-    #[test]
-    fn a_region_whose_file_is_here_is_unreadable_and_silent_with_one_notice() {
-        let mut rig = Rig::new("Anna");
+    /// A good file in the folder of the project.
+    fn store(rig: &Rig, level: f32) -> NewRecording {
         let path = rig.folder().join("Take.wav");
-        write_wav(&path, &[0.25; 96_000], SAMPLE_RATE, 2, Format::Float32).unwrap();
-        let file = file_hash(rig.core.store.put_file(&path).unwrap());
-        let recording = NewRecording {
-            file,
+        write_wav(&path, &[level; 96_000], SAMPLE_RATE, 2, Format::Float32).unwrap();
+        NewRecording {
+            file: file_hash(rig.core.store.put_file(&path).unwrap()),
             frames: 48_000,
             beat_zero: 0,
             bpm: None,
             follow_tempo: false,
-        };
+        }
+    }
+
+    fn cannot_read() -> String {
+        format!("Audio files can't be read on {SYSTEM} yet.")
+    }
+
+    #[test]
+    fn a_region_whose_file_is_here_is_silent_with_one_notice_and_not_called_damaged() {
+        let mut rig = Rig::new("Anna");
+        let recording = store(&rig, 0.25);
+        let file = recording.file;
         let track = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
         let track = track.unwrap();
-        rig.edit(|e| e.add_recording(track, recording, 0, 0, "Take"))
-            .unwrap();
+        let clip = rig.edit(|e| e.add_recording(track, recording, 0, 0, "Take"));
+        let clip = clip.unwrap();
         assert!(rig.core.store.contains(&media_hash(file)));
 
         rig.until("it cannot be read", |s| {
-            s.file_state(file) == FileState::Damaged
+            matches!(s.file_state(file), FileState::Unsupported(_))
         });
         rig.play_from(0);
         let heard = rig.play_for(Duration::from_millis(500));
 
         assert!(!heard.is_empty());
         assert_eq!(peak(&heard), 0.0);
-        assert_eq!(rig.file_state(file), FileState::Damaged);
+        let silent = format!("“Take” is silent. {}", cannot_read());
+        assert_eq!(rig.notices().join("\n"), silent);
+        assert_eq!(rig.file_state(file).state_name(), "unsupported");
+        let why = rig.play_file(file, 0).unwrap_err().to_string();
+        assert_eq!(why, cannot_read());
+        let clip = rig.project().clip(clip).unwrap();
+        let [audio] = &rig.unavailable_audio(clip, 0..BAR)[..] else {
+            panic!("one file is silent");
+        };
+        assert_eq!(audio.message(), silent);
+    }
+
+    /// Its source would be muted for a print that is silent.
+    #[test]
+    fn a_bounce_in_place_that_nobody_can_hear_is_refused() {
+        let mut rig = Rig::new("Anna");
+        let track = rig.edit(|e| e.add_track(TrackKind::Instrument, "Beat", None));
+        let track = track.unwrap();
+        rig.insert_instrument(track, crate::Instrument::Drums)
+            .unwrap();
+        let clip = rig.edit(|e| e.add_midi_clip(track, 0, BAR, "Beat"));
+        let source = BounceSource::Regions(vec![clip.unwrap()]);
+        let why = rig.bounce_in_place(source, Default::default()).unwrap_err();
         assert_eq!(
-            rig.notices(),
-            [format!(
-                "“Take” is silent. Audio files can't be read on {SYSTEM} yet."
-            )]
+            why.to_string(),
+            format!("Bounce in Place is not available on {SYSTEM} yet. Export to a file instead.")
         );
+        assert!(rig.bounce_jobs().next().is_none());
+    }
+
+    #[test]
+    fn a_bounce_does_not_call_a_file_absent_that_cannot_be_read_here() {
+        let mut rig = Rig::new("Anna");
+        let recording = store(&rig, 0.25);
+        let track = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+        let track = track.unwrap();
+        rig.edit(|e| e.add_recording(track, recording, 0, 0, "Take"))
+            .unwrap();
+        let path = rig.folder().join("Song.wav");
+        let job = rig.bounce(&path, BounceRange::Song, Format::Float32);
+        let job = job.unwrap();
+        rig.until("it is bounced", |s| s.bounce_jobs().next().is_none());
+        let result = rig.take_finished_job(job).unwrap().unwrap();
+        let remarks = result.remarks.join(" ");
+        let why = format!("Not in it: “Take”. {}", cannot_read());
+        assert!(remarks.contains(&why), "{remarks}");
+        assert!(!remarks.contains("missing"), "{remarks}");
+    }
+
+    #[test]
+    fn a_take_that_cannot_be_read_here_is_not_called_damaged() {
+        let mut rig = Rig::new("Anna");
+        let file = store(&rig, 0.25).file;
+        let track = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+        let track = track.unwrap();
+        let takes = [0., 24_000.].map(|frame| NewTake {
+            start: 0,
+            end: BAR / 4,
+            frame,
+        });
+        let takes = NewTakes {
+            file,
+            frames: 48_000,
+            bpm: rig.project().bpm(),
+            takes: takes.into(),
+        };
+        rig.edit(|e| e.record_takes(track, &takes, "Take")).unwrap();
+        rig.until("Moss has tried to read it", |s| {
+            matches!(s.file_state(file), FileState::Unsupported(_))
+        });
+        let clip = rig.project().clips_on(track).next().unwrap();
+        let take = rig.project().takes_of(clip).unwrap().takes[0].id;
+        let clip = clip.id;
+        let why = rig.audition_take(clip, take, None, true).unwrap_err();
+        let silent = format!("is silent. {}", cannot_read());
+        assert!(why.to_string().ends_with(&silent), "{why}");
+    }
+
+    #[test]
+    fn a_file_that_nothing_uses_says_at_once_that_it_cannot_be_read_here() {
+        let mut rig = Rig::new("Anna");
+        let file = store(&rig, 0.25).file;
+        rig.open();
+        assert_eq!(rig.file_state(file).state_name(), "unsupported");
+        let why = rig.play_file(file, 0).unwrap_err().to_string();
+        assert_eq!(why, cannot_read());
+        assert!(rig.listening().is_none());
+    }
+
+    #[test]
+    fn play_ends_for_a_file_that_cannot_be_read_here() {
+        let mut rig = Rig::new("Anna");
+        let recording = store(&rig, 0.25);
+        let file = recording.file;
+        let track = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+        let track = track.unwrap();
+        rig.edit(|e| e.add_recording(track, recording, 0, 0, "Take"))
+            .unwrap();
+        rig.until("the song reads it", |s| {
+            matches!(s.file_state(file), FileState::Loading(_))
+        });
+        rig.play_file(file, 0).unwrap();
+        rig.until("it ends", |s| s.listening().is_none());
+        assert_eq!(rig.file_state(file).state_name(), "unsupported");
+        assert_eq!(rig.notices().len(), 1, "{:?}", rig.notices());
+    }
+
+    #[test]
+    fn a_join_and_a_render_do_not_wait_for_a_file_that_cannot_be_read_here() {
+        let mut stage = Stage::new();
+        let rig = &mut stage.rig;
+        let track = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+        let track = track.unwrap();
+        let mut files = Vec::new();
+        let clips = [(0.25, 0), (0.5, 2 * BAR)].map(|(level, at)| {
+            let recording = store(rig, level);
+            files.push(recording.file);
+            let clip = rig.edit(|e| e.add_recording(track, recording, at, at, "Take"));
+            clip.unwrap()
+        });
+        let effect = rig.insert_plugin(track, effect(), None).unwrap();
+        stage.tick(&files);
+        stage.until("the effect is ready", |s| {
+            is_ready(s, effect) && state(s, effect).is_some() && s.jobs().is_empty()
+        });
+
+        let why = stage.rig.join_regions(&clips, None).err().unwrap();
+        let silent = format!("“Take” is silent. {}", cannot_read());
+        assert_eq!(why.to_string(), silent);
+
+        stage.rig.core.changed.notices.clear();
+        stage.rig.render_track(track).unwrap();
+        stage.until("the render gives up", |s| {
+            !s.core.changed.notices.is_empty() && !s.sounds.renders.is_rendering()
+        });
+        let notices = format!("{:?}", stage.rig.core.changed.notices);
+        assert!(notices.contains(&cannot_read()), "{notices}");
     }
 
     #[test]

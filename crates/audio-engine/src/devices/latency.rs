@@ -253,6 +253,11 @@ pub fn has_input(id: &str) -> bool {
     of_device(Some(id), Direction::Input).is_some()
 }
 
+/// The same for an output.
+pub(crate) fn has_output(id: &str) -> bool {
+    of_device(Some(id), Direction::Output).is_some()
+}
+
 /// Estimate before an input is open, without starting it.
 pub fn input_delay(id: Option<&str>, frames: u32) -> Option<Duration> {
     let device = of_device(id, Direction::Input)?;

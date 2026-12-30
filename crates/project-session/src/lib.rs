@@ -52,16 +52,17 @@ pub use profile::{Profile, SavedServer};
 pub use recording::{InterruptedRecording, Keyboards, LiveEvent, PreviousPass, RecordingPreview};
 pub use session::{AgentEdit, Session, StackView, TrackSetup, TracksToAdd};
 pub use sharing::{
-    FollowState, Others, PersonState, PreparedJoin, Sent, ShareTarget, SharedCopy, SharingState,
-    SharingStatus,
+    FollowState, MissingFiles, Others, PersonState, PreparedJoin, Sent, ShareTarget, SharedCopy,
+    SharingState, SharingStatus,
 };
 pub use sounds::{
     Analysis, BounceRange, BounceResult, BounceSource, BuildWait, Destination, ExportOptions,
-    FileImport, FileOverview, FileState, FilesPerBounce, FreezeState, GainMethod, GainProcess,
-    GainTarget, InPlaceOptions, JobId, Joined, Late, LevelResult, Listening, LoadedPlugin,
-    Meter as LevelMeter, Normalize, Pitches, PluginHost, RegionLevels, RenderOptions, Reply,
-    SampleTarget, SliceAt, SliceBy, SlotState, SlotStatus, SourceAction, SystemPlugins,
-    UnavailableAudio, has_regions, recorded_tempos, slice_tempo,
+    FileFormat, FileImport, FileKind, FileLevels, FileOverview, FileRate, FileState,
+    FilesPerBounce, FreezeState, GainMethod, GainProcess, GainTarget, InPlaceOptions, JobId,
+    Joined, Late, LevelResult, Listening, LoadedPlugin, Meter as LevelMeter, NO_BOUNCE_IN_PLACE,
+    NameTemplate, NamedRange, NamedRanges, Normalize, Pitches, PluginHost, RegionLevels,
+    RenderOptions, Reply, SampleTarget, SliceAt, SliceBy, SlotState, SlotStatus, SourceAction,
+    SystemPlugins, UnavailableAudio, has_regions, range_of_regions, recorded_tempos, slice_tempo,
 };
 pub use state::{
     Changed, FinishedRecording, InputMonitoring, Job, JobKind, KEYBOARD_TRANSPOSE, Notice, Offer,
@@ -79,8 +80,8 @@ pub use moss_audio_engine::{
 pub use moss_effects::{
     Effect, Kind, Meters as EffectMeters, Parameter, Unit, compressor_curve, eq_response,
 };
-pub use moss_media_files::{FileFacts, Format, Peaks};
-pub use moss_midi_input::{InputId, InputInfo, MidiEvent};
+pub use moss_media_files::{Channel, FileFacts, Format, Peaks, WRITES_M4A};
+pub use moss_midi_input::{InputId, InputInfo, Message as MidiMessage, MidiEvent};
 pub use moss_plugin_host::{
     AudioConfig, Health, KeyPress, ParameterEdit, ParameterInfo, PluginError, PluginInfo, TimedEdit,
 };

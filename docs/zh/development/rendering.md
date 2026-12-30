@@ -48,7 +48,9 @@
 
   整个声源的文件里没有这段声音，所以剪出来的这一段单独渲染一份，按左右边区分。固定版本的片段不单独渲染。截去的范围没有音符或相关控制器、也没有踏板等保持的值时不用。拆开的两半挨在一起连续播放时，接缝也不用。边相同的替身和循环各遍共用一份，边外面的音符改了不用重做。
 
-  它到之前先放整个声源的文件，刀口后面没有尾音，片段标着“旧声音”。整个声源照样渲染：往外拖边时马上有声音，0.2.3 也只认识它。那一段的版本不在版本菜单里。
+  整个声源的文件到最后一个有音符的小节为止，踏板在那里松开。片段可以更长。如果到了那条小节线，踏板或某个轮子还没有回位，后面还有控制器或插件参数在动，或者 MIDI 效果还在继续演奏，Moss 也把片段的这一段单独渲染一份，配方里的速度表一直算到它自己的右边。这一份到来之前，整个声源的文件算作旧的，所以并轨会等它。0.2.13 及更早的版本不认识这种情况，照旧播放整个声源的文件。如果乐器的主人还在用这些版本，就没有人渲染这一份，较新的版本里片段一直标着“旧声音”。
+
+  剪出来的那一段到来之前，先放整个声源的文件，刀口后面没有尾音，片段标着“旧声音”。整个声源照样渲染：往外拖边时马上有声音，0.2.3 也只认识它。那一段的版本不在版本菜单里。
 
 ### 渲染顺序和开销
 
@@ -79,7 +81,7 @@
 
 ## 别人听到的：渲染好的声音
 
-- 渲染乐器的配方里，原来的 BPM 换成“这一遍所在位置的速度表，从来源的第 0 拍算起，到来源的结尾”。速度不变时哈希必须和以前一样，否则打开老项目时全部要重新渲染。以后往配方里加内容也是这样：没用到新设置的项目，配方一个字节都不能变。`recipe_bytes_stay_compatible`、`constant_tempo_keeps_existing_render_and_print_keys` 和 `a_bend_changes_what_a_file_is_made_from_and_straight_lines_keep_it` 三个测试核对固定的哈希。
+- 渲染乐器的配方里，原来的 BPM 换成“这一遍所在位置的速度表，从来源的第 0 拍算起，到来源的结尾；如果片段[在它后面还有声音](#声音怎么算出来)，就到片段的右边”。速度不变时哈希必须和以前一样，否则打开老项目时全部要重新渲染。以后往配方里加内容也是这样：没用到新设置的项目，配方一个字节都不能变。`recipe_bytes_stay_compatible`、`constant_tempo_keeps_existing_render_and_print_keys` 和 `a_bend_changes_what_a_file_is_made_from_and_straight_lines_keep_it` 三个测试核对固定的哈希。
 - 同一个来源放在速度不同的两处，是两个配方，渲染两份。循环的每一遍也是。相同的只渲染一次。
 - `Version` 记下渲染时的速度表（版本对象上的 `Field::TEMPO`）。配方对不上时，用两张表合成 `FlexMap`，先把旧文件伸展到现在的速度放着听，等新的渲染。
 - 变速项目并轨时，如果一个乐器每遍的渲染都已在本机、配方都对，插件也没有待保存的改动，乐器所有者也用这些渲染。这样循环起点落在两帧之间时，两个人不会因为取整顺序不同而错开一帧。实时播放仍用乐器。
@@ -237,18 +239,20 @@ Limiter 的“上限”是峰值上限。现在用八倍过采样。最高频率
 
 测量在线程里分块读内存中的渲染结果，不写临时文件。
 
-- `Session::bounce` 保留整个混音，包括总线、Stereo Out 和当前的独奏。`export_tracks` 和 `export_regions` 从轨道取声音，绕过发送和输出。
+- `Session::bounce_as` 保留整个混音，包括总线、Stereo Out 和当前的独奏。`Session::bounce` 是它的简写，写 48 kHz 的 WAV，不做正常化。`export_named` 从轨道或片段取声音，绕过发送和输出，按 `NameTemplate` 给文件起名。`export_names` 在写入之前给出这些名称。
 
 - `bounce_in_place` 用同一套渲染，写进项目的文件库，成为记有原速度、跟随速度的录音。输出、发送和发送量曲线复制到新轨道。音量、声像没做进文件时，复制推子、声像和曲线。
 
 - 开始时记住项目和范围，排队时也一样。文件齐了才用一次 `Editor::group_within` 产生“原位并轨”。源轨道没了就在末尾加，替换整轨时保留改过的轨道。
 
-- 无窗口时，用 `ExportOptions::default()` 和 `InPlaceOptions::default()` 取默认值。`Session::export_tracks(&ids, folder, options)` 和 `Session::export_regions(&ids, folder, options)` 各写一组文件。
+- 无窗口时，用 `ExportOptions::default()` 和 `InPlaceOptions::default()` 取默认值。`Session::export_named(source, folder, options, &NameTemplate::default())` 写一组文件，`source` 是 `BounceSource::Tracks(ids)` 或 `BounceSource::Regions(ids)`。
 
-  原位并轨用 `Session::bounce_in_place(source, options)`，其中 `source` 是 `BounceSource::Tracks(ids)` 或 `BounceSource::Regions(ids)`。
+  原位并轨用 `Session::bounce_in_place(source, options)`，`source` 与上面相同。
 - 这三种操作和 `Session::bounce` 提交成功都返回 `JobId`。`bounce_jobs()` 按排队顺序给出编号和进度，`cancel(id)` 只取消这一项。
 
   `tick()` 报告 `Changed.jobs` 时，用 `take_finished()` 一次取走所有完成的编号和结果，包括失败和取消。成功的结果列出新轨道、片段、文件路径、录音哈希和提示。
+
+  渲染都用 48 kHz。并轨或导出时，后台随后测量响度，按需要转换成 44.1 kHz，正常化，再写文件。[resample.rs](../../../crates/media-files/src/resample.rs) 的滤波器完整保留 20 kHz 以下的声音，放不下的部分留在 -100 dB 以下。真峰值说的是写出的文件，所以 M4A 写完后再读回来测。`BounceResult::levels` 按文件给出这两个数。
 
   开着项目窗口时，`Workspace::tick` 会取走结果，同一会话的其他调用者不能再取一次。
 

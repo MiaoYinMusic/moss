@@ -377,6 +377,7 @@ impl People {
                     status: String::new(),
                     online: false,
                     together: false,
+                    has_to_take_back: false,
                     voice: None,
                 },
                 label: match entry.label.as_str() {
@@ -500,6 +501,7 @@ pub fn person(project: &Project, state: PersonState) -> PersonData {
         status,
         online: state.is_online,
         together: state.is_following,
+        has_to_take_back: state.has_to_take_back,
         voice: None,
     }
 }
@@ -1168,6 +1170,7 @@ mod tests {
             colour: Some(0x123456),
             is_me: false,
             is_online: true,
+            has_to_take_back: false,
             alternative: Some(ChangeId::MAIN),
             knows_only_main: false,
             selected_track: Some(keys),
@@ -1200,6 +1203,24 @@ mod tests {
         assert_eq!(data.people[0].colour, Hsla::from(rgb(0x123456)));
         assert_eq!(data.connection, share.connection());
         assert!(data.connection.contains("2 changes waiting"));
+    }
+
+    /// It is them that everybody waits for.
+    #[test]
+    fn somebody_offline_can_still_have_a_step_to_take_back() {
+        let rig = Rig::new("Sam");
+        let me = rig.people().remove(0);
+        for has_to_take_back in [false, true] {
+            let state = PersonState {
+                is_me: false,
+                is_online: false,
+                has_to_take_back,
+                ..me.clone()
+            };
+            let person = super::person(rig.project(), state);
+            assert!(!person.online);
+            assert_eq!(person.has_to_take_back, has_to_take_back);
+        }
     }
 
     /// The words are those of the control bar.

@@ -1,7 +1,14 @@
-//! The macOS extras on Linux: the callers stay unchanged, and each extra either
+//! The macOS extras on Linux: the callers stay unchanged, and each extra but the Trash either
 //! does nothing or refuses.
 
 use std::ffi::OsString;
+use std::fmt::Write as _;
+use std::fs::{self, DirBuilder, File};
+use std::io::{self, ErrorKind, Write as _};
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use gpui::{App, CursorStyle, GpuSpecs, Hsla, Task, Window};
 
@@ -50,13 +57,101 @@ fn gpu_problem(specs: Option<GpuSpecs>) -> Option<String> {
     }
 }
 
-/// Never deletes: removing a plug-in fails until Linux has a trash to move it to. An agent reads
-/// the error, too, so it is in English.
-pub(crate) fn trash(_path: &std::path::Path) -> Result<(), String> {
-    Err(n!("Moving to the Trash is not available on Linux yet.")
-        .0
-        .into())
+/// Into the Trash of the home folder. No test may call it, or it fills the one of a person. An
+/// agent reads the error, too, so it is in English.
+pub(crate) fn trash(path: &Path) -> Result<(), String> {
+    let trash = home_trash().ok_or(n!("Moss cannot find your home folder.").0)?;
+    move_into(&trash, path).map_err(|error| match error.kind() {
+        ErrorKind::CrossesDevices => {
+            n!("It is on another disk than the Trash, so you have to delete it yourself.")
+                .0
+                .into()
+        }
+        _ => error.to_string(),
+    })
 }
+
+/// Whether [`trash`] can move it there. It never copies, so it reaches no other disk.
+pub(crate) fn can_trash(path: &Path) -> bool {
+    home_trash().is_some_and(|trash| is_on_the_disk_of(path, &trash))
+}
+
+fn home_trash() -> Option<PathBuf> {
+    Some(crate::args::data_home()?.join("Trash"))
+}
+
+/// Also if one of them is not there yet: then where it would be made.
+fn is_on_the_disk_of(path: &Path, other: &Path) -> bool {
+    let disk = |path: &Path| {
+        path.ancestors()
+            .find_map(|it| Some(it.metadata().ok()?.dev()))
+    };
+    disk(path).is_some_and(|it| disk(other) == Some(it))
+}
+
+/// The ending of what tells file managers where something in the Trash was.
+const NOTE: &str = ".trashinfo";
+
+/// By the rule of freedesktop.org, so that every file manager can put it back: first the note that
+/// says where it was, then the thing itself. Never copies and never deletes.
+fn move_into(trash: &Path, path: &Path) -> io::Result<()> {
+    let name = path.file_name().filter(|_| path.is_absolute());
+    let name = name.ok_or(ErrorKind::InvalidInput)?;
+    let [files, info] = ["files", "info"].map(|folder| trash.join(folder));
+    for folder in [&files, &info] {
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(folder)?;
+    }
+    let note = note(path);
+    for number in 1..10_000 {
+        let mut name = name.to_owned();
+        if number > 1 {
+            name.push(format!(".{number}"));
+        }
+        let place = files.join(&name);
+        // Moving would put it into the place of an empty folder without a word.
+        if place.symlink_metadata().is_ok() {
+            continue;
+        }
+        name.push(NOTE);
+        let about = info.join(name);
+        let mut file = match File::create_new(&about) {
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            file => file?,
+        };
+        let written = file.write_all(note.as_bytes());
+        let moved = written.and_then(|()| fs::rename(path, &place));
+        return moved.inspect_err(|_| drop(fs::remove_file(&about)));
+    }
+    Err(ErrorKind::AlreadyExists.into())
+}
+
+/// What a file manager reads to put it back.
+fn note(path: &Path) -> String {
+    let mut text = String::from("[Trash Info]\nPath=");
+    for &byte in path.as_os_str().as_bytes() {
+        match byte {
+            b'/' | b'-' | b'.' | b'_' | b'~' => text.push(char::from(byte)),
+            _ if byte.is_ascii_alphanumeric() => text.push(char::from(byte)),
+            // Writing to a string cannot fail.
+            _ => {
+                let _ = write!(text, "%{byte:02X}");
+            }
+        }
+    }
+    text.push('\n');
+    let fields = crate::project_window::history_panel::local_fields(SystemTime::now());
+    if let Some([second, minute, hour, day, month, year, ..]) = fields {
+        let (year, month) = (year + 1900, month + 1);
+        let date = format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}");
+        let _ = writeln!(text, "DeletionDate={date}");
+    }
+    text
+}
+
+pub fn hear_keys_that_come_up_under_command() {}
 
 pub fn list_windows_in(_title: &str) {}
 
@@ -149,17 +244,118 @@ mod tests {
         assert_eq!(empty, Some(unset));
     }
 
+    /// Makes a song there, with something in it.
+    fn song(folder: &Path, name: &str, inside: &str) -> PathBuf {
+        let song = folder.join(name);
+        fs::create_dir_all(song.join("files")).unwrap();
+        fs::write(song.join("changes.log"), inside).unwrap();
+        song
+    }
+
+    /// Everything that lies in a folder.
+    fn names(folder: &Path) -> Vec<String> {
+        let entries = fs::read_dir(folder).unwrap();
+        let names = entries.map(|it| it.unwrap().file_name().into_string().unwrap());
+        let mut names: Vec<_> = names.collect();
+        names.sort();
+        names
+    }
+
+    /// Where the note says that it was, as a file manager reads it.
+    fn old_place(note: &str) -> PathBuf {
+        let path = note.lines().find_map(|line| line.strip_prefix("Path="));
+        let mut parts = path.unwrap().split('%');
+        let mut bytes = parts.next().unwrap().as_bytes().to_vec();
+        for part in parts {
+            bytes.push(u8::from_str_radix(&part[..2], 16).unwrap());
+            bytes.extend(part[2..].bytes());
+        }
+        std::ffi::OsStr::from_bytes(&bytes).into()
+    }
+
     #[test]
-    fn trash_refuses_and_keeps_the_folder() {
+    fn what_goes_into_the_trash_can_be_put_back() {
         let dir = TempFolder::new("linux-trash");
-        let folder = dir.path().join("Gain.clap");
-        std::fs::create_dir(&folder).unwrap();
-        std::fs::write(folder.join("binary"), b"kept").unwrap();
+        let trash = dir.path().join("share/Trash");
+        let old = song(&dir.path().join("100 % new"), "My Song 歌.moss", "kept");
+        // Moss holds it closed meanwhile.
+        let lock = File::open(old.join("changes.log")).unwrap();
+        lock.try_lock().unwrap();
 
-        let result = trash(&folder);
+        move_into(&trash, &old).unwrap();
 
-        assert!(result.is_err());
-        assert_eq!(std::fs::read(folder.join("binary")).unwrap(), b"kept");
+        assert!(!old.exists());
+        let note = fs::read_to_string(trash.join("info/My Song 歌.moss.trashinfo")).unwrap();
+        let lines: Vec<_> = note.lines().collect();
+        assert_eq!(lines[0], "[Trash Info]");
+        let shape = |c: char| if c.is_ascii_digit() { '0' } else { c };
+        let date: String = lines[2].chars().map(shape).collect();
+        assert_eq!(date, "DeletionDate=0000-00-00T00:00:00");
+        for folder in ["", "files", "info"] {
+            let mode = trash.join(folder).metadata().unwrap().mode();
+            assert_eq!(
+                mode & 0o777,
+                0o700,
+                "nobody else reads what is in {folder:?}"
+            );
+        }
+        assert!(lines[1].is_ascii(), "{}", lines[1]);
+        assert_eq!(old_place(&note), old);
+        fs::rename(trash.join("files/My Song 歌.moss"), &old).unwrap();
+        assert_eq!(fs::read(old.join("changes.log")).unwrap(), b"kept");
+    }
+
+    #[test]
+    fn two_of_the_same_name_both_stay_in_the_trash() {
+        let dir = TempFolder::new("linux-trash");
+        let trash = dir.path().join("Trash");
+        for (number, inside) in ["first", "second", "third"].into_iter().enumerate() {
+            let song = song(dir.path(), "Song.moss", inside);
+            if number == 1 {
+                // An empty folder of another program, which has no note.
+                fs::create_dir(trash.join("files/Song.moss.2")).unwrap();
+            }
+            move_into(&trash, &song).unwrap();
+        }
+        let inside = |name: &str| fs::read_to_string(trash.join("files").join(name));
+        assert_eq!(inside("Song.moss/changes.log").unwrap(), "first");
+        assert_eq!(inside("Song.moss.3/changes.log").unwrap(), "second");
+        assert_eq!(inside("Song.moss.4/changes.log").unwrap(), "third");
+        let notes = [".3", ".4", ""].map(|number| format!("Song.moss{number}.trashinfo"));
+        assert_eq!(names(&trash.join("info")), notes);
+    }
+
+    #[test]
+    fn the_trash_of_the_home_folder_reaches_only_its_own_disk() {
+        let dir = TempFolder::new("linux-trash");
+        let song = song(dir.path(), "Song.moss", "");
+        assert!(is_on_the_disk_of(&song, &dir.path().join("share/Trash")));
+        // This one is always apart.
+        assert!(!is_on_the_disk_of(&song, Path::new("/proc/Trash")));
+    }
+
+    #[test]
+    fn what_cannot_be_moved_stays_and_leaves_no_note() {
+        let dir = TempFolder::new("linux-trash");
+        let trash = dir.path().join("Trash");
+        let gone = dir.path().join("Gone.moss");
+        assert!(move_into(&trash, &gone).is_err());
+        assert!(names(&trash.join("info")).is_empty());
+
+        // A folder cannot go into itself.
+        let around = song(dir.path(), "Around.moss", "kept");
+        let inner = around.join("Trash");
+        assert!(move_into(&inner, &around).is_err());
+        assert!(names(&inner.join("info")).is_empty());
+
+        let song = song(dir.path(), "Song.moss", "kept");
+        let file = dir.path().join("No folder");
+        fs::write(&file, "").unwrap();
+        assert!(move_into(&file, &song).is_err());
+        assert!(move_into(&trash, Path::new("Song.moss")).is_err());
+        for song in [song, around] {
+            assert_eq!(fs::read(song.join("changes.log")).unwrap(), b"kept");
+        }
     }
 
     #[test]

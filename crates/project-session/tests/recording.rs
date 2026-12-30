@@ -495,6 +495,26 @@ fn what_is_clicked_on_the_screen_is_not_transposed() {
     assert!(rig.held_keys().next().is_none());
 }
 
+/// Somebody else can do that at any time, and the button still comes up.
+#[test]
+fn a_pad_whose_instrument_is_deleted_lets_go_of_its_key() {
+    let (mut rig, track) = pianist();
+    let drums = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Kit", None))
+        .unwrap();
+    let pads = rig
+        .insert_instrument(drums, moss_project_session::Instrument::Drums)
+        .unwrap();
+    rig.select_track(Some(track));
+    rig.play_pad(pads, 36, true).unwrap();
+    rig.tick();
+    assert!(rig.held_keys().eq([36]));
+    rig.edit(|e| e.remove_slot(pads)).unwrap();
+    rig.play_pad(pads, 36, false).unwrap();
+    rig.tick();
+    assert!(rig.held_keys().next().is_none());
+}
+
 #[test]
 fn a_region_that_shows_a_part_of_its_source_takes_the_notes_where_they_were_heard() {
     let (mut rig, track) = pianist();
@@ -779,12 +799,11 @@ fn what_cannot_be_recorded_is_refused_with_a_reason() {
     let voice = add(&mut rig, TrackKind::Audio, "Voice");
     rig.select_track(Some(voice));
     refuse(&mut rig, "Arm");
-    // There is no device, and Windows does not even look for one yet.
+    // There is no device, and only the Mac looks for one yet.
     rig.arm_track(voice, true);
-    let why = if cfg!(windows) {
-        "on Windows yet"
-    } else {
-        "input"
+    let why = match cfg!(target_os = "macos") {
+        true => "input",
+        false => "is not available on",
     };
     refuse(&mut rig, why);
     rig.disarm_tracks();

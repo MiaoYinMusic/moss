@@ -12,6 +12,7 @@
 #   unlimited_server_skips_unrelated_folders
 # - A process that may only write small files, for which the disk is full:
 #   nothing_ends_on_a_full_disk
+#   closing_says_that_a_full_disk_refused_the_level_in_a_hand
 # - The user and the mode of a file, or a folder that is renamed while it is locked:
 #   both_ends_check_the_user_and_private_modes
 #   a_leftover_profile_cannot_make_a_key_public

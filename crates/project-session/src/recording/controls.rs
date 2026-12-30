@@ -55,6 +55,13 @@ pub struct RecordingPreview {
     pub new_region: bool,
     /// The pass before this one, which will be a take of its own. Only for audio.
     pub previous: Option<PreviousPass>,
+    /// All passes until now, this one last, each from its start to its end. After a dropout, a pass
+    /// is two of them. Only for audio.
+    pub passes: Vec<(Ticks, Ticks)>,
+    /// How far those through a punch range go that nobody has stopped, or its left edge if there
+    /// is none. For [`Editor::take_numbers`](moss_project_model::Editor::take_numbers), like the
+    /// passes.
+    pub complete_until: Option<Ticks>,
 }
 
 /// Fields as in [`RecordingPreview`].
@@ -261,7 +268,7 @@ impl Session {
                 }
             }
             Some(TrackKind::Audio) if on => {
-                self.recording.lost = None;
+                self.recording.remind_of_lost(&mut self.core);
                 self.arm_alone(track);
             }
             Some(TrackKind::Audio) => {
@@ -350,6 +357,11 @@ impl Session {
     pub fn held_keys(&self) -> impl Iterator<Item = u8> + use<> {
         let held = self.recording.held();
         (0..128).filter(move |key| held & (1 << key) != 0)
+    }
+
+    /// The MIDI keyboards of this computer. They stay when the project closes.
+    pub fn keyboards(&self) -> &crate::Keyboards {
+        &self.core.keyboards
     }
 
     /// Moves what MIDI keyboards play by semitones, for keys that go down from now on.

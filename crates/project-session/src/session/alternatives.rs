@@ -185,7 +185,7 @@ impl Session {
     fn fetch_settings(&mut self) -> Result<(), SessionError> {
         self.core.editor.check_disk()?;
         self.finish_settings(false);
-        let Some((plugin, track)) = self.sounds.unsaved_plugin() else {
+        let Some((plugin, track)) = self.sounds.unsaved_plugins().next() else {
             return Ok(());
         };
         Err(SessionError::Say(format!(
@@ -222,6 +222,7 @@ impl Session {
         let moved = missing.into_iter().map(|(slot, _)| slot).collect();
         self.sounds.song_changed(&mut self.core, &moved);
         self.crossings.clear();
+        self.sharing.forget_take_backs(&mut self.core);
         self.agent_seen = None;
         self.loops_failed = false;
         let here = self.core.engine.playhead().max(0.0) as Ticks;

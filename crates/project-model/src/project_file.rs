@@ -8,6 +8,7 @@ use std::io::{self, Read, Write};
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 // O_NOFOLLOW from <fcntl.h>. The model has no libc dependency.
@@ -181,6 +182,72 @@ pub fn read(path: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The disk refuses this thread when it is asked for something the first, second ... time.
+    pub(crate) static REFUSED: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn ask() -> io::Result<()> {
+    match REFUSED.take() {
+        Some(1) => Err(io::Error::other("The disk is broken.")),
+        nth => {
+            REFUSED.set(nth.map(|nth| nth - 1));
+            Ok(())
+        }
+    }
+}
+
+/// Gives the disk all of this file. On a Mac, the disk can still have it only in a memory of its
+/// own, and [`sync_log`] of any file there empties that. So this is for many files with one of
+/// those at the end. Elsewhere, it waits until the disk has the file, see [`copy_all`].
+pub(crate) fn hand_over(file: &File) -> io::Result<()> {
+    #[cfg(test)]
+    ask()?;
+    flush(file)
+}
+
+/// Waits until what was written to this file, and what was [handed over](hand_over) before, is on
+/// the disk itself.
+///
+/// On a Mac, not every disk can be asked for that, such as a folder of another computer. Then
+/// this does what such a disk can do. It is no error of the disk.
+pub(crate) fn sync_log(file: &File) -> io::Result<()> {
+    #[cfg(test)]
+    ask()?;
+    match file.sync_data() {
+        Err(error) if cfg!(target_os = "macos") && error.kind() == io::ErrorKind::Unsupported => {
+            flush(file)
+        }
+        synced => synced,
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn flush(file: &File) -> io::Result<()> {
+    file.sync_all()
+}
+
+/// `File::sync_all` is F_FULLFSYNC here, and this is only fsync.
+#[cfg(target_os = "macos")]
+fn flush(file: &File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    unsafe extern "C" {
+        fn fsync(file: i32) -> i32;
+    }
+    loop {
+        // SAFETY: The file stays open during the call.
+        if unsafe { fsync(file.as_raw_fd()) } == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
 /// Wait until this file is on the disk. Windows does that only for a file that is open for
 /// writing.
 pub fn sync(path: &Path) -> io::Result<()> {
@@ -193,7 +260,14 @@ pub fn sync_folder(path: &Path) -> io::Result<()> {
     if cfg!(windows) {
         return Ok(());
     }
-    File::open(path)?.sync_all()
+    sync_names(&File::open(path)?)
+}
+
+/// The same for a folder that is open.
+pub(crate) fn sync_names(folder: &File) -> io::Result<()> {
+    #[cfg(test)]
+    ask()?;
+    folder.sync_all()
 }
 
 /// Not every kind of disk can do this for a folder. That is no error of the disk.
@@ -256,21 +330,63 @@ pub fn write(path: &Path, bytes: impl AsRef<[u8]>) -> io::Result<()> {
 
 /// A regular scratch file may already be reserved by the importer.
 pub fn copy(from: &Path, to: &Path) -> io::Result<()> {
+    copy_and(from, to, |_| Ok(()))
+}
+
+/// The same, but the copy gets its name only after the disk was [given](hand_over) its contents.
+/// Later, a virus scanner on Windows could have the file open, and refuse that for a moment.
+pub(crate) fn copy_to_disk(from: &Path, to: &Path) -> io::Result<()> {
+    copy_and(from, to, hand_over)
+}
+
+fn copy_and(from: &Path, to: &Path, then: Then) -> io::Result<()> {
     if let Err(error) = check_file(to)
         && error.kind() != io::ErrorKind::NotFound
     {
         return Err(error);
     }
-    copy_via(open(from)?, temporary(to), to)
+    copy_via(open(from)?, temporary(to), to, then)
 }
 
-/// Copies those of these files that are there. Their names begin with their hash.
+/// How many files wait for the disk at the same time. The system writes them down together, which
+/// is several times faster than one after the other. On a Mac, none has to wait.
+const AT_ONCE: usize = if cfg!(target_os = "macos") { 1 } else { 16 };
+
+/// The same for many files, each with its new place.
+pub(crate) fn copy_all(files: &[(PathBuf, PathBuf)]) -> io::Result<()> {
+    let threads = files.len().min(AT_ONCE);
+    #[cfg(test)]
+    let threads = if REFUSED.get().is_some() { 1 } else { threads };
+    let next = AtomicUsize::new(0);
+    let copy = || -> io::Result<()> {
+        while let Some((from, to)) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
+            // The others need not go on then.
+            copy_to_disk(from, to).inspect_err(|_| next.store(files.len(), Ordering::Relaxed))?;
+        }
+        Ok(())
+    };
+    std::thread::scope(|scope| {
+        // If the system has no more of them, those that are there copy all of it.
+        let begin = |_| std::thread::Builder::new().spawn_scoped(scope, copy).ok();
+        let others: Vec<_> = (1..threads).map_while(begin).collect();
+        let copied = copy();
+        let others = others.into_iter().map(|it| it.join().expect("no panic"));
+        others.fold(copied, io::Result::and)
+    })
+}
+
+/// What is done with a copy before it gets its name.
+type Then = fn(&File) -> io::Result<()>;
+
+/// Copies those of these files that are there. Their names begin with their hash. The disk gets
+/// all of them, and has them after the next flush of a log there.
 pub(crate) fn copy_named(
     from: &Path,
     to: &Path,
     wanted: &BTreeSet<crate::FileHash>,
 ) -> io::Result<()> {
     check_directory(from)?;
+    let mut files = Vec::new();
     for file in fs::read_dir(from)? {
         let file = file?;
         let name = file.file_name();
@@ -278,10 +394,11 @@ pub(crate) fn copy_named(
             .to_str()
             .and_then(|name| name.split('.').next()?.parse().ok());
         if hash.is_some_and(|hash| wanted.contains(&hash)) {
-            copy(&file.path(), &to.join(name))?;
+            files.push((file.path(), to.join(name)));
         }
     }
-    Ok(())
+    copy_all(&files)?;
+    if_possible(sync_folder(to))
 }
 
 /// Gives a folder another name. Windows refuses that while somebody has a file in it open.
@@ -356,18 +473,22 @@ fn exchange_names(a: &Path, b: &Path) -> io::Result<()> {
     }
 }
 
-fn copy_via(mut source: File, temp: PathBuf, to: &Path) -> io::Result<()> {
+fn copy_via(mut source: File, temp: PathBuf, to: &Path, then: Then) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     if clone_new(&source, &temp).is_ok() {
         use std::os::unix::fs::PermissionsExt;
         // A clone inherits the original permissions. Keep project copies private.
         let mode = fs::Permissions::from_mode(0o600);
-        let result = open(&temp).and_then(|file| file.set_permissions(mode));
+        let result = open(&temp).and_then(|file| {
+            file.set_permissions(mode)?;
+            then(&file)
+        });
         return finish(temp, to, result);
     }
     // Other volumes may not support cloning. Still never open an existing name.
     let mut file = create_new(&temp)?;
-    finish(temp, to, io::copy(&mut source, &mut file).map(|_| ()))
+    let written = io::copy(&mut source, &mut file).and_then(|_| then(&file));
+    finish(temp, to, written)
 }
 
 /// Clone the already opened source. Unlike fs::copy, this never falls back
@@ -481,7 +602,7 @@ fn copying_never_writes_through_a_link_at_the_temporary_name() {
     fs::write(&source, b"music").unwrap();
     fs::write(&target, b"unchanged").unwrap();
     if links::symlink(&target, &temp) {
-        assert!(copy_via(open(&source).unwrap(), temp.clone(), &dest).is_err());
+        assert!(copy_via(open(&source).unwrap(), temp.clone(), &dest, |_| Ok(())).is_err());
         assert_eq!(fs::read(&target).unwrap(), b"unchanged");
         // Windows may write the target of a link in another way.
         assert!(temp.is_symlink());
@@ -503,4 +624,44 @@ fn a_disk_that_cannot_sync_folders_has_not_refused() {
     let strange: Vec<_> = strange.collect();
     assert!(!strange.is_empty());
     strange.into_iter().for_each(|it| if_possible(it).unwrap());
+}
+
+#[test]
+fn many_files_are_copied_or_the_first_error_is_told() {
+    let folder = std::env::temp_dir().join(format!("moss-many-files-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(folder.join("from")).unwrap();
+    fs::create_dir(folder.join("to")).unwrap();
+    let place = |nth: usize| ["from", "to"].map(|it| folder.join(it).join(nth.to_string()));
+    let files = (0..100).map(|nth| {
+        let [from, to] = place(nth);
+        fs::write(&from, nth.to_string()).unwrap();
+        (from, to)
+    });
+    let files: Vec<_> = files.collect();
+    copy_all(&files).unwrap();
+    copy_all(&[]).unwrap();
+    for (nth, (_, to)) in files.iter().enumerate() {
+        assert_eq!(fs::read_to_string(to).unwrap(), nth.to_string());
+    }
+    for missing in [0, 57, 99] {
+        fs::rename(&files[missing].0, folder.join("away")).unwrap();
+        let error = copy_all(&files).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound, "{missing}");
+        fs::rename(folder.join("away"), &files[missing].0).unwrap();
+    }
+    fs::remove_dir_all(&folder).unwrap();
+}
+
+/// As with a folder of another computer. The system makes this one up, and nothing flushes it.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_disk_without_a_full_flush_is_asked_in_another_way() {
+    let folder = File::open("/dev").unwrap();
+    let error = folder.sync_all().unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    sync_log(&folder).unwrap();
+    // An error of the disk stays one.
+    let nothing = File::open("/dev/null").unwrap();
+    assert!(sync_log(&nothing).is_err());
 }

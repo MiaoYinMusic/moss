@@ -34,7 +34,7 @@ fn center(cx: &mut VisualTestContext, id: &'static str) -> Pos {
         .center()
 }
 
-fn click(cx: &mut VisualTestContext, id: &'static str) {
+pub(super) fn click(cx: &mut VisualTestContext, id: &'static str) {
     let at = center(cx, id);
     cx.simulate_click(at, Modifiers::none());
 }
@@ -709,7 +709,7 @@ fn sampler_panel_pinch_anchors_the_pointer_and_dragging_past_the_edge_pans(
     assert_eq!(center(cx, "sample-bar"), bar.center());
 }
 
-fn sliced_panel(cx: &mut TestAppContext) -> (Entity<Panels>, &mut VisualTestContext) {
+pub(super) fn sliced_panel(cx: &mut TestAppContext) -> (Entity<Panels>, &mut VisualTestContext) {
     let (view, cx) = sampler_panel(cx, 12000);
     view.update(cx, |v, cx| {
         let mut data = v.get(7).unwrap().panel.read(cx).data.clone();
@@ -1026,7 +1026,7 @@ fn sampler_panel_zoom_makes_crowded_play_buttons_reachable(cx: &mut TestAppConte
     assert!(cx.debug_bounds("slice-play-1").is_some());
 }
 
-fn change_zones(
+pub(super) fn change_zones(
     view: &Entity<Panels>,
     cx: &mut VisualTestContext,
     change: impl FnOnce(&mut Vec<ZoneView>),
@@ -2045,6 +2045,35 @@ fn another_pad_cancels_text_and_finishes_a_drag_before_play(cx: &mut TestAppCont
         }
         assert!(events.try_recv().is_err());
     }
+}
+
+/// “V” hides all panels, also while the button is down on a pad.
+#[gpui::test]
+fn a_panel_that_closes_lets_go_of_its_pad(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut layer = Panels::default();
+        layer.open(
+            PanelData {
+                effect: Face::Instrument(Instrument::Drums),
+                ..data(Effect::Gain)
+            },
+            cx,
+        );
+        layer
+    });
+    cx.simulate_resize(MIN_WINDOW);
+    let mut events = cx.events(&view);
+    let pad = center(cx, "pad-38");
+    cx.simulate_mouse_down(pad, MouseButton::Left, Modifiers::none());
+    assert_eq!(events.try_recv().unwrap(), PanelEvent::Play(7, 38, true));
+    view.update(cx, |panels, cx| panels.close(7, cx));
+    cx.run_until_parked();
+    cx.simulate_mouse_up(pad, MouseButton::Left, Modifiers::none());
+    assert_eq!(
+        events.try_recv().ok(),
+        Some(PanelEvent::Play(7, 38, false)),
+        "the note sounds on"
+    );
 }
 
 #[cfg(feature = "drive")]

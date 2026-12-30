@@ -56,11 +56,14 @@ crates/app/src/args.rs
 crates/app/src/benchmark/mod.rs
 crates/app/src/issue_report.rs
 crates/app/src/macos_linux.rs ", "
+crates/app/src/macos_linux.rs ".trashinfo"
 crates/app/src/macos_linux.rs "DISPLAY"
+crates/app/src/macos_linux.rs "DeletionDate={date}"
 crates/app/src/macos_linux.rs "Install the Vulkan driver for your graphics card."
 crates/app/src/macos_linux.rs "Moss found no Vulkan GPU to draw with. {ADVICE}"
 crates/app/src/macos_linux.rs "Moss found no Vulkan GPU, only {} drawing on the CPU. {ADVICE}"
 crates/app/src/macos_linux.rs "Moss needs a Wayland or X11 desktop, and none of {} is set."
+crates/app/src/macos_linux.rs "[Trash Info]\nPath="
 crates/ui-kit/src/words/plural.rs
 
 # Drawings, and the names of places where keys work.
@@ -85,6 +88,12 @@ crates/ui-kit/src/words/mod.rs "English"
 # Units, what stays as it is in Logic Pro, and the id of a button.
 crates/app/src/project_window/audio_panel/draw.rs "{:.1} MB"
 crates/app/src/project_window/audio_panel/draw.rs "{} · {} kHz{bits} · {channels} · {mb:.1} MB"
+crates/app/src/project_window/bounce_dialog/look.rs "44.1 kHz"
+crates/app/src/project_window/bounce_dialog/look.rs "48 kHz"
+crates/app/src/project_window/bounce_range.rs "{:.1} GB"
+crates/app/src/project_window/bounce_range.rs "{:.1} MB"
+crates/app/src/project_window/bounce_range.rs "{kb} KB"
+crates/app/src/project_window/bounce_dialog/look.rs "WAV"
 crates/app/src/project_window/export_dialog.rs "LUFS"
 crates/app/src/project_window/inspector.rs "EqP"
 crates/app/src/project_window/inspector.rs "Out"
@@ -196,8 +205,7 @@ crates/app/src/timeline/global_tracks/sections_and_markers.rs "Chorus"
 crates/app/src/timeline/global_tracks/sections_and_markers.rs "Intro"
 crates/app/src/timeline/global_tracks/sections_and_markers.rs "Outro"
 crates/app/src/timeline/global_tracks/sections_and_markers.rs "Verse"
-crates/app/src/timeline/paint.rs "Take {take}"
-crates/app/src/timeline/paint.rs "Take {}"
+crates/app/src/timeline/paint.rs "Take {number}"
 
 # Files, commands, addresses, a font and a short name, for Settings and updates. Also whose
 # name a new profile has.
@@ -293,7 +301,7 @@ crates/project-model/src/template.rs ".moss-unfinished-"
 crates/project-model/src/time/chord.rs
 
 # Only agents get these from the session.
-crates/project-session/src/sounds/availability.rs " {count} files are not here, see read check."
+crates/project-session/src/sounds/availability.rs " {count} files are affected, see read check."
 crates/project-session/src/sounds/export/mod.rs "Choose a track that is still in the song."
 crates/project-session/src/sounds/export/mod.rs "Choose tracks for measurement."
 crates/project-session/src/sounds/import.rs "Give the absolute path of a regular file outside hidden folders."
@@ -316,7 +324,7 @@ crates/project-session/src/sounds/audio_cache.rs "A region"
 crates/project-session/src/sounds/availability.rs "Untitled"
 crates/project-session/src/sounds/export/bounce_in_place.rs "Untitled"
 crates/project-session/src/sounds/export/bounce_plan.rs "Untitled"
-crates/project-session/src/sounds/export/mod.rs "Untitled"
+crates/project-session/src/sounds/export/names.rs "Untitled"
 crates/project-session/src/take_audition.rs "Take"
 
 # What only Moss reads again: threads, files and an address.
@@ -329,7 +337,6 @@ crates/project-session/src/recording/notes/recovery_log.rs "track = {:032x}\nnam
 crates/project-session/src/recording/take_placement.rs "track = {:032x}\nfrom = {}\nbpm = {}\npass = {}\nrate = {}\n"
 crates/project-session/src/sharing/upload_receipts.rs "failed {}"
 crates/project-session/src/sounds/export/bounce.rs "MOSSBOUNCE1\n"
-crates/project-session/src/sounds/export/mod.rs "{base} {number}.wav"
 crates/project-session/src/sounds/freeze.rs "{:032x}-{key}.wav"
 crates/project-session/src/sounds/import.rs "sample {key} {path}\n"
 crates/project-session/src/sounds/import.rs "samples {key} {paths}\n"
@@ -372,7 +379,6 @@ crates/voice-chat/src/
 crates/media-files/src/file_store.rs "Expected a SHA-256 hash of 64 hexadecimal digits."
 crates/media-files/src/file_store.rs "Invalid hash."
 crates/media-files/src/lib.rs "Choose a positive sample rate in Hz."
-crates/media-files/src/peaks.rs "Invalid waveform data. Rebuild it from the audio file."
 crates/media-files/src/peaks.rs "Supply a whole number of audio frames."
 crates/media-files/src/record_and_export.rs "Choose a valid channel count for recording."
 crates/media-files/src/record_and_export.rs "Choose a whole sample rate and fewer channels for WAV."

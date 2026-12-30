@@ -9,8 +9,9 @@ use crate::{
 use moss_project_model::{ClipId, SlotId, TrackId, TrackKind};
 use moss_project_session::{AgentEdit, FileImport, GainMethod, GainProcess, GainTarget, Joined};
 use moss_project_session::{
-    BounceRange, BounceSource, ExportOptions, FilesPerBounce, Format, InPlaceOptions, JobId, Late,
-    SavingTemplate, Session, SessionError, SourceAction, Template,
+    BounceRange, BounceSource, ExportOptions, FileFormat, FileKind, FileRate, FilesPerBounce,
+    Format, InPlaceOptions, JobId, Late, NameTemplate, NamedRange, NamedRanges, SavingTemplate,
+    Session, SessionError, SourceAction, Template,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -145,7 +146,7 @@ pub(crate) enum Work {
     Local(Vec<TrackId>, Local),
     Join { ids: Vec<ClipId>, flatten: bool },
     Place(BounceSource, InPlaceOptions, bool),
-    Export(Option<BounceSource>, BounceRange, bool),
+    Export(Option<BounceSource>, ExportOptions, NameTemplate, bool),
     Measure(Box<measure::Plan>),
     Template(String, bool),
 }
@@ -357,7 +358,7 @@ fn source(
                     s.leave_out(
                         &chosen,
                         c,
-                        "Outside the export range. Adjust from or to to include this region."
+                        "Outside the export range. Choose another range, or another from and to."
                             .into(),
                     )?;
                 } else {
@@ -444,8 +445,49 @@ impl Act for Bounce {
     }
 }
 
-/// Export WAV files in the project. Track stems include faders and the mix tail, even with from/to.
-/// Choose strips feeding Stereo Out, including returns. Muted strips export alone. Send alone.
+#[derive(Clone, Copy, PartialEq, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum File {
+    Wav,
+    M4a,
+}
+// As the buttons in File > Bounce.
+#[derive(Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum Named {
+    Song,
+    Cycle,
+    Selected,
+}
+impl Named {
+    fn place(self, s: &ActionContext) -> Result<(i64, i64), Problem> {
+        let pointing = s.pointing;
+        let ranges = NamedRanges::of(s.project(), pointing.cycle, &pointing.regions);
+        let (name, missing) = match self {
+            Self::Song => (NamedRange::Song, "The song has no regions. Add one first."),
+            Self::Cycle => (
+                NamedRange::Cycle,
+                "There is no cycle range. Use from and to, or ask the person to drag one in the ruler.",
+            ),
+            Self::Selected => (
+                NamedRange::Regions,
+                "No regions are selected. Use from and to, or ask the person to select some.",
+            ),
+        };
+        ranges.get(name).ok_or_else(|| Problem::new(missing))
+    }
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum Level {
+    Off,
+    OverloadProtection,
+    On,
+}
+
+/// Export WAV or M4A files in the project. Track stems include faders and the mix tail, even with from/to.
+/// Choose strips feeding Stereo Out, including returns. Muted strips export alone. The answer has
+/// the loudness and the true peak of each file. Send alone.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Export {
@@ -454,15 +496,92 @@ struct Export {
     without_missing: bool,
     tracks: Option<Vec<TrackRef>>,
     regions: Option<Regions>,
+    /// In place of from and to: song, the cycle, also while it is off, or selected, which is the
+    /// time from the first start to the last end of the regions that the person has selected.
+    range: Option<Named>,
     from: Option<Position>,
     to: Option<Position>,
+    /// How each file of tracks or regions is called: text, {name} and {number}, the one that a
+    /// person sees beside the track, such as 02. Hidden buses come after them. Default {name}.
+    name: Option<String>,
+    /// Default wav. m4a is AAC with 256 kbit/s, and only a Mac can write it.
+    file: Option<File>,
+    /// 16, 24 or 32 (float), only for wav. Default 32.
+    bits: Option<u32>,
+    /// 44100 or 48000. Default 48000.
+    sample_rate: Option<u32>,
+    /// A wav file says its tempo, beats and time signature, for programs that look for loops.
+    /// A file in which the tempo changes says nothing, and remarks tells it.
+    #[serde(default)]
+    include_tempo: bool,
+    /// To a true peak of 0 dBTP, or -1 for m4a. overload_protection only turns down what is
+    /// above it. Default off.
+    normalize: Option<Level>,
+}
+impl Export {
+    fn format(&self) -> Result<FileFormat, Problem> {
+        let kind = match (self.file, self.bits) {
+            (Some(File::M4a), None) => FileKind::M4a,
+            (Some(File::M4a), Some(_)) => {
+                return Err(Problem::new("An m4a file has no bits. Leave them out."));
+            }
+            (_, Some(16)) => FileKind::Wav(Format::Pcm16),
+            (_, Some(24)) => FileKind::Wav(Format::Pcm24),
+            (_, None | Some(32)) => FileKind::Wav(Format::Float32),
+            _ => return Err(Problem::new("Choose 16, 24 or 32 bits.")),
+        };
+        let rate = match self.sample_rate {
+            Some(44_100) => FileRate::Hz44100,
+            None | Some(48_000) => FileRate::Hz48000,
+            _ => return Err(Problem::new("Choose a sample_rate of 44100 or 48000.")),
+        };
+        if kind == FileKind::M4a && self.include_tempo {
+            return Err(Problem::new(
+                "Only a wav file can say its tempo. Leave include_tempo out.",
+            ));
+        }
+        let format = FileFormat { kind, rate };
+        format.check()?;
+        Ok(format)
+    }
 }
 impl Act for Export {
     fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
-        let (a, b) = range(s, self.from, self.to)?;
+        let format = self.format()?;
+        let (a, b) = match self.range {
+            None => range(s, self.from, self.to)?,
+            Some(named) if self.from.is_none() && self.to.is_none() => named.place(s)?,
+            Some(_) => return Err(Problem::new("Give either range or from and to.")),
+        };
+        let mut options = ExportOptions {
+            range: BounceRange::Ticks(a, b),
+            format,
+            include_tempo: self.include_tempo,
+            ..Default::default()
+        };
+        options.render.normalize = match self.normalize {
+            None | Some(Level::Off) => moss_project_session::Normalize::Off,
+            Some(Level::OverloadProtection) => moss_project_session::Normalize::OverloadProtection,
+            Some(Level::On) => moss_project_session::Normalize::On,
+        };
+        let template = match &self.name {
+            None => NameTemplate::default(),
+            Some(_) if self.tracks.is_none() && self.regions.is_none() => {
+                return Err(Problem::new(
+                    "The mix is always called Mix. Use name with tracks or regions.",
+                ));
+            }
+            Some(name) => name.parse().map_err(|_| {
+                Problem::new("Put name together from your own text, {name} and {number}.")
+            })?,
+        };
+        let source = source(s, self.tracks, self.regions, Some((a, b)))?;
+        options.render.include_volume_pan = true;
+        options.render.include_tail = matches!(source, Some(BounceSource::Tracks(_)));
         *s.work = Some(Work::Export(
-            source(s, self.tracks, self.regions, Some((a, b)))?,
-            BounceRange::Ticks(a, b),
+            source,
+            options,
+            template,
             self.without_missing,
         ));
         Ok(json!({"queued":true}))
@@ -710,19 +829,15 @@ fn render(
     s: &mut Session,
     path: &std::path::Path,
     src: Option<BounceSource>,
-    range: BounceRange,
+    options: ExportOptions,
+    template: &NameTemplate,
 ) -> Result<JobId, moss_project_session::SessionError> {
-    let mut options = ExportOptions {
-        format: Format::Float32,
-        range,
-        ..Default::default()
-    };
-    options.render.include_volume_pan = true;
-    options.render.include_tail = matches!(src, Some(BounceSource::Tracks(_)));
     match src {
-        Some(BounceSource::Tracks(ids)) => s.export_tracks(&ids, path, options),
-        Some(BounceSource::Regions(ids)) => s.export_regions(&ids, path, options),
-        None => s.bounce(&path.join("Mix.wav"), range, options.format),
+        Some(source) => s.export_named(source, path, options, template),
+        None => {
+            let name = format!("Mix.{}", options.format.extension());
+            s.bounce_as(&path.join(name), options)
+        }
     }
 }
 impl Jobs {
@@ -771,16 +886,20 @@ impl Jobs {
             Work::Place(src, options, false) => {
                 s.unavailable_for_render(Some(src), BounceRange::Song, Some(options))
             }
-            Work::Export(src, range, false) => s.unavailable_for_render(src.as_ref(), *range, None),
+            Work::Export(src, options, _, false) => {
+                s.unavailable_for_render(src.as_ref(), options.range, None)
+            }
             Work::Slice(id, _, false) => s.unavailable_for_sample(*id),
             _ => Ok(Vec::new()),
         }
         .map_err(|e| Problem::new(format!("{prefix}{e}")))?;
-        if let Work::Export(None, BounceRange::Ticks(from, to), _) = work {
+        if let Work::Export(None, options, ..) = &work
+            && let BounceRange::Ticks(from, to) = options.range
+        {
             missing.retain(|(track, _)| s.project().needed_in_mix(*track, (from, to)));
         }
         let late = match &work {
-            Work::Place(_, _, true) | Work::Export(_, _, true) | Work::Slice(_, _, true) => {
+            Work::Place(_, _, true) | Work::Export(.., true) | Work::Slice(_, _, true) => {
                 Some(Late::GoOn)
             }
             Work::Place(..) | Work::Export(..) | Work::Slice(..) => Some(Late::Refuse(ANYWAY)),
@@ -893,7 +1012,7 @@ impl Jobs {
                 notes = RenderNotes::bounce(s.project(), &src, &options, names);
                 s.bounce_in_place_for(src, options, Some(by))
             }
-            Work::Export(src, range, _) => {
+            Work::Export(src, options, template, _) => {
                 if src.is_none() && solo() {
                     notes.remarks.push(SOLO.into());
                 }
@@ -901,7 +1020,7 @@ impl Jobs {
                     .path()
                     .ok_or_else(|| Problem::new("save the project before exporting"))?;
                 let dest = folder(base, "Export")?;
-                let result = render(s, &dest, src, range);
+                let result = render(s, &dest, src, options, &template);
                 if let Ok(id) = result {
                     s.remove_empty_render_folder(id, dest);
                 } else {
@@ -1283,11 +1402,23 @@ impl Jobs {
                     .iter()
                     .map(|id| names.of(Thing::Region(*id)))
                     .collect();
-                Ok(done(Ok(json!({
+                let mut answer = json!({
                     "step":step, "tracks":tracks, "regions":regions, "files":result.files,
                     "remarks":remarks,
                     "recordings":result.recordings.iter().map(ToString::to_string).collect::<Vec<_>>()
-                }))))
+                });
+                if !result.levels.is_empty() {
+                    // Silence has none.
+                    let db = |v: f64| v.is_finite().then(|| (v * 10.).round() / 10.);
+                    let levels = result.levels.iter().map(|level| {
+                        json!({
+                            "loudness_lufs":db(level.loudness_lufs),
+                            "true_peak_dbtp":db(level.true_peak_dbtp)
+                        })
+                    });
+                    answer["levels"] = levels.collect();
+                }
+                Ok(done(Ok(answer)))
             }
         }
     }

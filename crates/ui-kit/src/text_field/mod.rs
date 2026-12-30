@@ -180,6 +180,7 @@ pub struct TextField {
     masked: bool,
     /// Whoever shows it draws the box around it, and chooses the size and colour of the text.
     is_bare: bool,
+    is_centered: bool,
     /// Keep readable text, such as an invitation, out of diagnostic dumps.
     sensitive: bool,
     tall: Option<f32>,
@@ -219,6 +220,7 @@ impl TextField {
             is_wrong: false,
             masked: false,
             is_bare: false,
+            is_centered: false,
             sensitive: false,
             tall: None,
         }
@@ -235,6 +237,12 @@ impl TextField {
     /// Without a box of its own. It is as high as what it is in.
     pub fn bare(mut self) -> Self {
         self.is_bare = true;
+        self
+    }
+
+    /// The text is in the middle as long as there is room.
+    pub fn centered(mut self) -> Self {
+        self.is_centered = true;
         self
     }
 
@@ -397,8 +405,8 @@ impl TextField {
         }
         let end = self.text().len();
         let to = match key {
-            "enter" if !event.is_held => return cx.emit(TextFieldEvent::Confirmed),
-            "escape" if !event.is_held => return cx.emit(TextFieldEvent::Cancelled),
+            "enter" if !crate::is_held(event, cx) => return cx.emit(TextFieldEvent::Confirmed),
+            "escape" if !crate::is_held(event, cx) => return cx.emit(TextFieldEvent::Cancelled),
             "backspace" | "delete" => return self.delete(key == "delete", m, window, cx),
             "home" | "up" => 0,
             "end" | "down" => end,
@@ -691,6 +699,11 @@ impl TextField {
                 .min(line.width - width)
                 .max(caret - width)
                 .max(px(0.));
+        }
+        // One point is for the caret.
+        let room = bounds.size.width - px(1.) - line.width;
+        if self.is_centered && room > px(0.) {
+            scroll = -(room / 2.);
         }
         Layout {
             bounds,

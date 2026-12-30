@@ -48,6 +48,8 @@ unsafe extern "C" {
     #[link_name = "objc_msgSend"]
     fn send_for_number(receiver: Object, selector: Object, argument: Object) -> isize;
     #[link_name = "objc_msgSend"]
+    fn send_for_bits(receiver: Object, selector: Object) -> u64;
+    #[link_name = "objc_msgSend"]
     fn send_two(receiver: Object, selector: Object, first: Object, second: Object);
     #[link_name = "objc_msgSend"]
     fn send_options(receiver: Object, selector: Object, options: u64, reason: Object) -> Object;
@@ -69,6 +71,12 @@ unsafe extern "C" {
     ) -> i8;
     #[link_name = "objc_msgSend"]
     fn send_at(receiver: Object, selector: Object, argument: Object, at: Place) -> Object;
+}
+
+/// Whether [`trash`] can move it there. Almost every disk of a Mac has a Trash. For one without,
+/// macOS says so when it refuses.
+pub(crate) fn can_trash(_path: &std::path::Path) -> bool {
+    true
 }
 
 /// An agent reads the error, too, so it is in English.
@@ -114,6 +122,84 @@ pub(crate) fn trash(path: &std::path::Path) -> Result<(), String> {
 struct Place {
     x: f64,
     y: f64,
+}
+
+// ---- blocks --------------------------------------------------------------------
+
+/// One without captured variables, so it lives as long as the program.
+#[repr(C)]
+struct Block<Function> {
+    class: *const c_void,
+    flags: i32,
+    reserved: i32,
+    /// Gets the block itself first.
+    invoke: Function,
+    descriptor: &'static Descriptor,
+}
+
+#[repr(C)]
+struct Descriptor {
+    reserved: usize,
+    size: usize,
+}
+
+// SAFETY: immutable, and the pointer is the address of a class.
+unsafe impl<Function: Sync> Sync for Block<Function> {}
+
+impl<Function> Block<Function> {
+    const fn new(invoke: Function) -> Self {
+        const IS_GLOBAL: i32 = 1 << 28;
+        static DESCRIPTOR: Descriptor = Descriptor {
+            reserved: 0,
+            size: size_of::<Block<extern "C" fn()>>(),
+        };
+        Self {
+            class: &raw const _NSConcreteGlobalBlock,
+            flags: IS_GLOBAL,
+            reserved: 0,
+            invoke,
+            descriptor: &DESCRIPTOR,
+        }
+    }
+}
+
+// ---- keys ----------------------------------------------------------------------
+
+const KEY_UP: u64 = 11;
+const COMMAND: u64 = 1 << 20;
+
+/// AppKit is said to keep it from a window that a key has come up while ⌘ is down, and only a real
+/// key can show it. A note of Musical Typing would sound on, so the window gets that from here.
+/// To be called once.
+pub fn hear_keys_that_come_up_under_command() {
+    // SAFETY: +addLocalMonitorForEventsMatchingMask:handler: takes an NSEventMask and a block that
+    // gets an NSEvent and returns one. AppKit keeps the monitor that it returns.
+    unsafe {
+        send_options(
+            objc_getClass(c"NSEvent".as_ptr()),
+            sel_registerName(c"addLocalMonitorForEventsMatchingMask:handler:".as_ptr()),
+            1 << KEY_UP,
+            ptr::from_ref(&TELL_THE_WINDOW).cast(),
+        );
+    }
+}
+
+static TELL_THE_WINDOW: Block<extern "C" fn(Object, Object) -> Object> =
+    Block::new(tell_the_window);
+
+/// AppKit goes on with the event that this returns.
+extern "C" fn tell_the_window(_: Object, event: Object) -> Object {
+    // SAFETY: AppKit calls this on the main thread with an NSEvent, whose type and modifiers are
+    // an NSUInteger each. Its window can be nil, and nil does nothing.
+    unsafe {
+        let kind = send_for_bits(event, sel_registerName(c"type".as_ptr()));
+        let modifiers = send_for_bits(event, sel_registerName(c"modifierFlags".as_ptr()));
+        if kind == KEY_UP && modifiers & COMMAND != 0 {
+            let window = send(event, sel_registerName(c"window".as_ptr()));
+            set_object(window, sel_registerName(c"sendEvent:".as_ptr()), event);
+        }
+    }
+    event
 }
 
 // ---- windows -------------------------------------------------------------------
@@ -311,34 +397,8 @@ pub fn must_ask_for_microphone() -> bool {
 pub fn ask_for_microphone(cx: &App) -> Task<MicrophoneAccess> {
     // AVFoundation wants somebody to tell the answer to. It is read below instead,
     // so that nothing has to cross from its thread to this one.
-    extern "C" fn ignore(_: *const Block, _: i8) {}
-    #[repr(C)]
-    struct Block {
-        class: *const c_void,
-        flags: i32,
-        reserved: i32,
-        invoke: extern "C" fn(*const Block, i8),
-        descriptor: &'static Descriptor,
-    }
-    #[repr(C)]
-    struct Descriptor {
-        reserved: usize,
-        size: usize,
-    }
-    // SAFETY: immutable, and the pointer is the address of a class.
-    unsafe impl Sync for Block {}
-    const IS_GLOBAL: i32 = 1 << 28;
-    static DESCRIPTOR: Descriptor = Descriptor {
-        reserved: 0,
-        size: size_of::<Block>(),
-    };
-    static IGNORE: Block = Block {
-        class: &raw const _NSConcreteGlobalBlock,
-        flags: IS_GLOBAL,
-        reserved: 0,
-        invoke: ignore,
-        descriptor: &DESCRIPTOR,
-    };
+    extern "C" fn ignore(_: Object, _: i8) {}
+    static IGNORE: Block<extern "C" fn(Object, i8)> = Block::new(ignore);
     // SAFETY: +requestAccessForMediaType:completionHandler: takes an NSString and
     // a block that gets a BOOL. `IGNORE` has the layout of a block without captured
     // variables, and lives as long as the program.
@@ -448,6 +508,115 @@ mod tests {
     #[test]
     fn a_program_that_does_not_say_what_for_never_asks() {
         assert!(!must_ask_for_microphone());
+    }
+
+    /// The events are real ones, but they belong to no window, so another object is asked for
+    /// what it has been sent. It is its own window.
+    #[test]
+    fn only_a_release_with_command_goes_straight_to_the_window() {
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+        #[link(name = "objc")]
+        #[allow(clashing_extern_declarations, reason = "see objc_msgSend above")]
+        unsafe extern "C" {
+            fn objc_allocateClassPair(parent: Object, name: *const c_char, extra: usize) -> Object;
+            fn objc_registerClassPair(class: Object);
+            fn class_addMethod(
+                class: Object,
+                selector: Object,
+                method: *const c_void,
+                types: *const c_char,
+            ) -> bool;
+            #[link_name = "objc_msgSend"]
+            fn key_event(
+                class: Object,
+                selector: Object,
+                kind: u64,
+                at: Place,
+                modifiers: u64,
+                time: f64,
+                window: isize,
+                context: Object,
+                text: Object,
+                plain_text: Object,
+                is_repeat: bool,
+                key: u16,
+            ) -> Object;
+        }
+        static KIND: AtomicU64 = AtomicU64::new(0);
+        static MODIFIERS: AtomicU64 = AtomicU64::new(0);
+        static SENT: AtomicU64 = AtomicU64::new(0);
+        extern "C" fn kind(_: Object, _: Object) -> u64 {
+            KIND.load(Relaxed)
+        }
+        extern "C" fn modifiers(_: Object, _: Object) -> u64 {
+            MODIFIERS.load(Relaxed)
+        }
+        extern "C" fn window(this: Object, _: Object) -> Object {
+            this
+        }
+        extern "C" fn hear(this: Object, _: Object, event: Object) {
+            SENT.fetch_add(u64::from(this == event), Relaxed);
+        }
+        // SAFETY: the methods have the signatures that their names and types say. The new class
+        // has another name in each run, and its object is never released.
+        let (fake, real) = unsafe {
+            let name = std::ffi::CString::new(format!("MossEvent{}", std::process::id())).unwrap();
+            let parent = objc_getClass(c"NSObject".as_ptr());
+            let class = objc_allocateClassPair(parent, name.as_ptr(), 0);
+            for (name, method, types) in [
+                (c"type", kind as *const c_void, c"Q@:"),
+                (c"modifierFlags", modifiers as *const c_void, c"Q@:"),
+                (c"window", window as *const c_void, c"@@:"),
+                (c"sendEvent:", hear as *const c_void, c"v@:@"),
+            ] {
+                let selector = sel_registerName(name.as_ptr());
+                assert!(class_addMethod(class, selector, method, types.as_ptr()));
+            }
+            objc_registerClassPair(class);
+            let real = |kind, modifiers| {
+                let selector = c"keyEventWithType:location:modifierFlags:timestamp:windowNumber:\
+                    context:characters:charactersIgnoringModifiers:isARepeat:keyCode:";
+                key_event(
+                    objc_getClass(c"NSEvent".as_ptr()),
+                    sel_registerName(selector.as_ptr()),
+                    kind,
+                    Place { x: 0., y: 0. },
+                    modifiers,
+                    0.,
+                    0,
+                    ptr::null(),
+                    string(c"a".as_ptr()),
+                    string(c"a".as_ptr()),
+                    false,
+                    0,
+                )
+            };
+            (send(class, sel_registerName(c"new".as_ptr())), real)
+        };
+        const KEY_DOWN: u64 = 10;
+        const SHIFT: u64 = 1 << 17;
+        for (kind, modifiers, is_sent) in [
+            (KEY_UP, COMMAND, true),
+            (KEY_UP, COMMAND | SHIFT, true),
+            (KEY_UP, SHIFT, false),
+            (KEY_UP, 0, false),
+            (KEY_DOWN, COMMAND, false),
+        ] {
+            KIND.store(kind, Relaxed);
+            MODIFIERS.store(modifiers, Relaxed);
+            SENT.store(0, Relaxed);
+            // The block gives back what it got, also without a window.
+            for event in [fake, real(kind, modifiers)] {
+                assert!(!event.is_null());
+                assert_eq!((TELL_THE_WINDOW.invoke)(ptr::null(), event), event);
+            }
+            assert_eq!(
+                SENT.load(Relaxed),
+                u64::from(is_sent),
+                "{kind} {modifiers:#x}"
+            );
+        }
     }
 
     /// GPUI asks macOS for it by this name.

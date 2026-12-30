@@ -209,6 +209,8 @@ pub(crate) struct Renderer {
     continuous_samples: i64,
     /// See [`with_lead_in`](Self::with_lead_in).
     leads_in: bool,
+    /// How many frames the song has stood still at this place.
+    waited: u64,
 
     /// What the playhead is told. The beginning of a new run is filled in when its
     /// first block is published.
@@ -316,6 +318,7 @@ impl Renderer {
             looping: None,
             continuous_samples: 0,
             leads_in: false,
+            waited: 0,
             run: Run::default(),
             run_is_new: true,
             due_at: None,
@@ -342,7 +345,8 @@ impl Renderer {
 
     /// Until it plays, plugins are told that it does, and hear nothing. Some let
     /// their filters and oscillators settle only then: a first note that comes
-    /// together with the start would have a thump of its own.
+    /// together with the start would have a thump of its own. Behind the song they
+    /// are told so as well.
     pub fn with_lead_in(mut self) -> Self {
         self.leads_in = true;
         self
@@ -709,7 +713,7 @@ impl Renderer {
     fn go_to(&mut self, position: f64, notes_from: f64) {
         self.set_clock();
         self.stretch.origin = position;
-        self.frame = 0;
+        (self.frame, self.waited) = (0, 0);
         self.notes_from = notes_from;
         self.automation_from = notes_from;
     }
@@ -1048,7 +1052,9 @@ impl Renderer {
         self.mix_tracks(frames, deadline);
 
         self.continuous_samples += frames as i64;
-        if self.state != State::Stopped {
+        if self.state == State::Stopped {
+            self.waited += frames as u64;
+        } else {
             self.frame += frames as u64;
             self.notes_from = until;
             if let Some((end, start)) = turn {
@@ -1084,11 +1090,9 @@ impl Renderer {
         let position = match self.state {
             // They are not meant to play yet, and some cannot count below zero.
             State::CountIn(start) => start as f64,
-            // For the same reason it goes on from the start, and then jumps back.
-            _ if leads_in => {
-                let frame = self.frame + self.continuous_samples.max(0) as u64;
-                self.stretch.tick_at(frame)
-            }
+            // For the same reason it goes on from the start, and then jumps back. Behind the
+            // song it goes on from the end.
+            _ if leads_in => self.stretch.tick_at(self.frame + self.waited),
             _ => self.position(),
         };
         // The bar that begins within the first frame counts already, as it does

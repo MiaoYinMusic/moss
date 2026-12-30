@@ -448,15 +448,15 @@ fn a_template_says_what_has_not_arrived() {
     copy.write(false).unwrap();
     let song = begin(&rig, &rock, "New");
     assert_eq!(song.project().clips().len(), 1);
-    // Of a deleted region, nothing is missing. But a copy that has it waits for nothing.
+    // Of a deleted region, nothing is missing. But a copy that has it waits on.
     let copy = rig.copy_for(&rock).unwrap();
     assert!(rig.can_complete(&copy));
     rig.edit(|e| e.delete_tracks(&[track])).unwrap();
     assert_eq!(rig.copy_for(&rock).unwrap().missing(), 0);
-    assert!(copy.missing() == 1 && !rig.can_complete(&copy));
+    assert!(copy.missing() == 1 && rig.can_complete(&copy));
     rig.undo(UndoScope::Edits).unwrap();
     assert!(rig.can_complete(&copy));
-    // Neither does one whose project is not shared any more, or goes on elsewhere.
+    // Not so if the project is not shared any more, or goes on elsewhere.
     let elsewhere = rig.folder().join("Elsewhere.moss");
     rig.save_as_confirmed(&elsewhere, true).unwrap();
     assert!(!rig.can_complete(&copy));

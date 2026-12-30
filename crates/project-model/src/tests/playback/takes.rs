@@ -46,7 +46,7 @@ impl Editor {
     fn punch(&mut self, track: TrackId, new: &NewTakes) -> Vec<ClipId> {
         let (tempo, mode) = (new.bpm.into(), OverlappingAudio::TakeFolder);
         let end = new.takes.iter().map(|take| take.end).max();
-        self.place_recording(track, new, "Voice", &tempo, mode, end)
+        self.place_recording(track, new, "Voice", &tempo, mode, crate::MAX_TIME, end)
             .unwrap()
     }
 
@@ -1475,6 +1475,83 @@ fn recording_never_changes_what_was_not_recorded() {
             }
         }
     }
+}
+
+/// The window shows it while the recording goes on.
+#[test]
+fn the_number_of_a_take_is_known_before_it_lands() {
+    let mut takes = 0;
+    for seed in 0..1_000 {
+        let mut rng = SplitMix64(seed);
+        let mut e = editor(0);
+        let track = e.audio_track();
+        add_some_regions(&mut e, track, &mut rng);
+        for file in 100..104 {
+            // Halves of a folder share a take, copies do not, and a deleted one keeps its number.
+            let clips: Vec<_> = e.project().clips_on(track).cloned().collect();
+            for clip in clips {
+                match rng.below(8) {
+                    0 => drop(e.split_clips(&[clip.id], rng.below(60) as Ticks * BEAT)),
+                    1 => {
+                        let (clip, start) = (clip.id, clip.end());
+                        let target = ClipTarget { clip, track, start };
+                        drop(e.copy_clips(&[target], false));
+                    }
+                    2 if clip.chosen.is_some() => {
+                        let first = Choice::Take(e.take(clip.id, 0));
+                        drop(e.delete_take(first));
+                    }
+                    _ => {}
+                }
+            }
+            let mut new = some_passes(file, e.project().bpm(), &mut rng);
+            // The first one can begin before the cycle or in it.
+            if let [first, _, ..] = &mut new.takes[..] {
+                let start = first.start + (rng.below(40) as Ticks - 20) * BEAT;
+                first.start = start.clamp(0, first.end - BEAT / 4);
+            }
+            let passes: Vec<_> = (new.takes.iter())
+                .map(|take| (take.start, take.end))
+                .collect();
+            let mode = match rng.below(4) {
+                0 => OverlappingAudio::NewRegion,
+                _ => OverlappingAudio::TakeFolder,
+            };
+            // Up to the right end, or stopped before it in every pass.
+            let punched = match rng.below(6) {
+                0 | 1 => passes.iter().map(|pass| pass.1).max(),
+                2 => passes.iter().map(|pass| pass.0).min(),
+                _ => None,
+            };
+            let numbers = e.take_numbers(track, &passes, mode, punched);
+            let sung_until = passes.iter().map(|pass| pass.1).max().unwrap();
+            // Somebody makes the song faster before it lands.
+            if let ([take], None, 0) = (&mut new.takes[..], punched, rng.below(3)) {
+                take.end += (take.end - take.start) / 2;
+            }
+            let tempo = new.bpm.into();
+            let made = e.place_recording(track, &new, "Voice", &tempo, mode, sung_until, punched);
+            let mut landed = vec![None; passes.len()];
+            for clip in made.unwrap() {
+                let clip = e.project().clip(clip).unwrap();
+                for take in e.project().takes_of(clip).iter().flat_map(|it| &it.takes) {
+                    let recording = e.project().recording(take.source).unwrap();
+                    if recording.file == new.file {
+                        // This is how they were made.
+                        let pass = (recording.frame_of(take.start) / 1e6).round() as usize;
+                        let number = take.name["Take ".len()..].parse::<usize>().unwrap();
+                        landed[pass] = landed[pass].max(Some(number));
+                        takes += 1;
+                    }
+                }
+            }
+            assert_eq!(
+                numbers, landed,
+                "seed {seed}, file {file}: {passes:?}, {mode:?}"
+            );
+        }
+    }
+    assert!(takes > 1_000, "{takes}");
 }
 
 #[test]
