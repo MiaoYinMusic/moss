@@ -3,7 +3,7 @@
 //! Most rows that are not tested here are tested in `conflicts.rs`.
 
 use super::*;
-use crate::{Agent, ClipTarget, EditError, Loop, TimeSignature, UndoScope};
+use crate::{Agent, BuiltIn, ClipTarget, EditError, Loop, TimeSignature, UndoScope};
 
 /// Anna has a region on a track of her own, and Ben has seen it.
 fn band() -> (Band, TrackId, ClipId) {
@@ -154,6 +154,109 @@ fn both_choose_an_instrument_for_the_same_track() {
     let slots = band.editors[0].project().slots(track);
     assert_eq!(slots.len(), 1);
     assert_eq!(slots[0].device.name(), "Korg");
+}
+
+/// Two presets at the same moment. A mixture of both is a sound that nobody has chosen.
+#[test]
+fn both_set_the_same_knobs_and_one_has_all_of_them() {
+    for later in [0, 1] {
+        let mut band = Band::new(2);
+        let track = band.editors[0].audio_track();
+        let device = Device::BuiltIn(BuiltIn {
+            effect: 3,
+            name: "Reverb".to_owned(),
+        });
+        let slot = band.editors[0].add_slot(track, device, None, None).unwrap();
+        // Each keeps a value that is there already.
+        band.editors[0]
+            .set_knobs(slot, &[(1, Some(50.)), (2, Some(3.))])
+            .unwrap();
+        band.sync_all();
+        let wanted = [
+            [(0, Some(1.)), (1, Some(50.)), (2, Some(9.))],
+            [(0, Some(2.)), (1, Some(75.)), (2, Some(3.))],
+        ];
+        for who in [1 - later, later] {
+            band.editors[who].set_knobs(slot, &wanted[who]).unwrap();
+        }
+        band.sync_all();
+        let of = |i: usize| band.editors[i].project().slot(slot).unwrap().knobs.clone();
+        assert_eq!(of(0), of(1));
+        let found = of(0).into_iter().map(|(id, value)| (id, Some(value)));
+        let found: Vec<_> = found.collect();
+        assert!(wanted.iter().any(|it| found == it), "{found:?}");
+    }
+}
+
+#[test]
+fn a_preset_can_keep_a_knob_at_its_previous_value() {
+    let mut band = Band::new(2);
+    let anna = &mut band.editors[0];
+    let track = anna.audio_track();
+    let device = Device::BuiltIn(BuiltIn {
+        effect: 3,
+        name: "Reverb".into(),
+    });
+    let slot = anna.add_slot(track, device, None, None).unwrap();
+    anna.turn_knobs(slot, &[(2, Some(3.))]).unwrap();
+    band.sync_all();
+    band.editors[0]
+        .set_knobs(slot, &[(0, Some(1.)), (2, Some(1.8))])
+        .unwrap();
+    let ben = &mut band.editors[1];
+    ben.set_clock_correction(1000);
+    ben.group("Set Reverb", |e| {
+        e.set_knobs(slot, &[(0, Some(2.)), (2, Some(2.6))])?;
+        e.set_knobs(slot, &[(2, Some(3.))])
+    })
+    .unwrap();
+    band.sync_all();
+    let knobs = &band.editors[0].project().slot(slot).unwrap().knobs;
+    assert_eq!(knobs.get(&0), Some(&2.));
+    assert_eq!(knobs.get(&2), Some(&3.));
+}
+
+/// A preset that gives a knob back its usual value says so to everybody, although nothing was
+/// stored there. In both orders one of the two sounds is there whole.
+#[test]
+fn a_usual_value_in_a_preset_wins_against_a_number() {
+    for later in [0, 1] {
+        for wait in [false, true] {
+            let mut band = Band::new(2);
+            let track = band.editors[0].audio_track();
+            let device = Device::BuiltIn(BuiltIn {
+                effect: 3,
+                name: "Reverb".to_owned(),
+            });
+            let slot = band.editors[0].add_slot(track, device, None, None).unwrap();
+            band.sync_all();
+            let wanted = [
+                [(0, Some(1.)), (1, None), (2, Some(9.))],
+                [(0, None), (1, Some(75.)), (2, None)],
+            ];
+            for who in [1 - later, later] {
+                let e = &mut band.editors[who];
+                if wait {
+                    // Inside a group, as every preset is loaded.
+                    e.group("Load Preset", |e| {
+                        e.turn_knobs(slot, &[(1, Some(3.))])?;
+                        e.set_knobs(slot, &wanted[who])
+                    })
+                    .unwrap();
+                } else {
+                    e.set_knobs(slot, &wanted[who]).unwrap();
+                }
+            }
+            band.sync_all();
+            let of = |i: usize| band.editors[i].project().slot(slot).unwrap().knobs.clone();
+            assert_eq!(of(0), of(1));
+            let found = of(0);
+            let is = |it: &[(u16, Option<f64>); 3]| {
+                (it.iter()).all(|(id, value)| found.get(id) == value.as_ref())
+            };
+            assert!(wanted.iter().any(is), "{later} {wait} {found:?}");
+        }
+    }
 }
 
 #[test]
