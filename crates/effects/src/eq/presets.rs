@@ -266,7 +266,7 @@ pub const PRESETS: &[Preset] = &[
         name: "Telephone",
         purpose: "Small speaker as an effect",
         knobs: &[
-            (0, -0.5),
+            (0, 2.3),
             (100, 1.),
             (101, 350.),
             (102, DB_24),

@@ -6,8 +6,8 @@ use crate::tests::music::{self, FRAMES, Sound, clips};
 /// What a preset is for, and what plays into its side chain.
 fn music_for(name: &str) -> (Sound, Option<Sound>) {
     let sound = match name {
-        "Vocal Clear" | "Vocal Less Harsh" | "Telephone" => music::voice(),
-        "Speech" => music::speech(),
+        "Vocal Clear" | "Vocal Less Harsh" => music::voice(),
+        "Speech" | "Telephone" => music::speech(),
         "Kick Punch" => music::kick(),
         "Snare Body" => music::snare(),
         "Overheads" => music::overheads(),
