@@ -531,6 +531,11 @@ impl Session {
         self.stop_file();
         // This song stays behind, and nobody asks the disk for it any more.
         self.recording.finish_copies(&mut self.core);
+        // The others get it with the original. In the copy, everything counts as done.
+        self.settle_crossings();
+        for (id, crossings) in self.sharing.settle_all_elsewhere(&mut self.core) {
+            self.tell(Some(id), crossings);
+        }
         // If this fails, a take that the disk has refused must still wait here.
         let rest = self.core.editor.outgoing().to_vec();
         let before = self.core.place().map(Path::to_owned);

@@ -230,3 +230,45 @@ fn nothing_is_settled_elsewhere_during_a_recording() {
     assert!(is_settled(&b, slow));
     assert_eq!(told_of_slow(&b), 1);
 }
+
+// ---- before the song leaves its server ----------------------------------------------
+
+/// The copy goes on with new numbers, and what has crossed before would stay twice for ever.
+#[test]
+fn save_as_settles_all_alternatives_first() {
+    let (mut a, mut b, slow, clips) = with_three_regions();
+    b.core.transport.recording = true;
+    cross(&mut a, &mut b, slow, clips);
+    cross(&mut a, &mut b, ChangeId::MAIN, clips);
+    b.core.transport.recording = false;
+    let copy = b.folder().join("Copy.moss");
+    b.save_as(&copy).unwrap();
+    assert_eq!(b.path(), Some(copy));
+    for id in [ChangeId::MAIN, slow] {
+        assert!(is_settled(&b, id), "{:?}", spans(&b, id));
+    }
+    b.tick();
+    assert_eq!(told_of_slow(&b), 1);
+    // The others get it, too, although he has left them.
+    a.until("one region is left for her", |a| {
+        a.editor().unsent().count() == 0 && a.editor().awaited().is_empty()
+    });
+    for id in [ChangeId::MAIN, slow] {
+        assert!(is_settled(&a, id), "{:?}", spans(&a, id));
+    }
+}
+
+/// It is written from memory. That is the way out if the disk does not give the song any more.
+#[test]
+fn save_as_works_also_if_the_other_alternatives_cannot_be_read() {
+    let (mut a, mut b, slow, clips) = with_three_regions();
+    cross(&mut a, &mut b, slow, clips);
+    let log = b.song().join("changes.log");
+    let log = fs::File::options().write(true).open(log).unwrap();
+    log.set_len(100).unwrap();
+    drop(log);
+    let copy = b.folder().join("Copy.moss");
+    b.save_as(&copy).unwrap();
+    assert_eq!(names(&b), ["Voice", "Keys"]);
+    assert_eq!(spans(&b, slow).len(), 2);
+}

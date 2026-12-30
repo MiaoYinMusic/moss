@@ -792,6 +792,12 @@ impl Sharing {
         told
     }
 
+    /// The same for all of them, before the song goes on in a copy where nobody would do it any
+    /// more. Waits for the disk.
+    pub fn settle_all_elsewhere(&mut self, core: &mut Core) -> Vec<Told> {
+        self.settling.finish(core)
+    }
+
     /// Files that have come into the store since the last call.
     pub fn take_arrived(&mut self) -> Vec<FileHash> {
         self.files.take_arrived()

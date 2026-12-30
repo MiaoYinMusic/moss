@@ -71,6 +71,25 @@ impl Settling {
         told
     }
 
+    /// Settles all that is left, and waits for that. What the disk refuses stays as it is.
+    pub fn finish(&mut self, core: &mut Core) -> Vec<Told> {
+        // This one has not begun with what is here now.
+        self.running = None;
+        let mut told = Vec::new();
+        if !core.editor.is_settled() {
+            return told;
+        }
+        for id in self.left(core) {
+            if self.start(core, id)
+                && let Some(running) = self.running.take()
+            {
+                let result = running.task.wait();
+                told.extend(self.keep(core, running, result.ok()));
+            }
+        }
+        told
+    }
+
     fn begin(&mut self, core: &Core) {
         let next = self.left(core).first().copied();
         if !next.is_some_and(|id| self.start(core, id)) {
