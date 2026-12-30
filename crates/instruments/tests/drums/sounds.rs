@@ -186,9 +186,25 @@ fn soft_hits_are_softer_by_the_same_on_all_sounds() {
 #[test]
 fn soft_hits_are_darker() {
     let mut rows = Rows::default();
-    for name in ["Closed Hat", "Open Hat", "Closed Thin Hat", "Crash"] {
+    for (name, most) in [
+        ("Closed Hat", 0.87),
+        ("Open Hat", 0.87),
+        ("Closed Thin Hat", 0.87),
+        ("Crash", 0.87),
+        ("Rim", 0.87),
+        ("Block", 0.87),
+        ("Conga", 0.87),
+        ("Cowbell", 0.87),
+        ("Punch Snare", 0.87),
+        ("Wire Snare", 0.87),
+        ("Ride Bell", 0.87),
+        // They are more tone than noise.
+        ("Studio Snare", 0.93),
+        ("Tight Snare", 0.93),
+        ("Ride", 0.93),
+    ] {
         let middle = |velocity| centroid(&play(name, &[], velocity, 0.4)[0], RATE);
-        rows.near(name, middle(32) / middle(127), 0. ..=0.87);
+        rows.near(name, middle(32) / middle(127), 0. ..=most);
     }
     for name in [
         "Studio Kick",

@@ -430,6 +430,7 @@ impl Voice {
             pitch,
             decay,
             tilt: 3. * tone,
+            soft: 16. * self.touch * soft,
         };
         match &mut self.body {
             Ringing::Nothing => {}

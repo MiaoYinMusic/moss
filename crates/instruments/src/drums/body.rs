@@ -5,7 +5,7 @@
 
 use super::step::{FRAMES, Fall, Lane, Slope, highest, sine};
 use crate::wave::settle;
-use moss_sound_kit::octaves;
+use moss_sound_kit::{log2, octaves};
 
 pub const MODES: usize = 8;
 
@@ -61,6 +61,9 @@ pub struct BodyAim {
     pub decay: f64,
     /// How much louder each mode of a skin is than the one below it, in decibels.
     pub tilt: f64,
+    /// How much softer a mode of a skin is for each octave over the lowest, in decibels: a soft
+    /// hit wakes what is high less.
+    pub soft: f64,
 }
 
 /// More does not end within what a bounce waits for.
@@ -118,7 +121,8 @@ impl Modes {
         let skin = self.skin;
         let mut gains = skin.gains;
         for (mode, gain) in gains.iter_mut().enumerate() {
-            *gain *= crate::db(aim.tilt * mode as f64);
+            let over = log2(skin.ratios[mode].max(1.));
+            *gain *= crate::db(aim.tilt * mode as f64 - aim.soft * over);
         }
         // What is brighter must not be louder.
         let energy = |gains: &[f64; MODES]| -> f64 {
