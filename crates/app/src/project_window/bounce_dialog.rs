@@ -1517,6 +1517,35 @@ pub(super) mod tests {
         assert_eq!(closes.get(), 2);
     }
 
+    /// The key that has answered the file panel can still be down. The panel is another program, so
+    /// Moss has not seen it go down, and on X11 each repeat looks like a new press.
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn the_key_of_the_file_panel_does_nothing_more_on_x11(cx: &mut TestAppContext) {
+        use std::time::Duration;
+        let (parts, _document, dialog, cx) = open_song(cx, |_, _, _| ());
+        let closes = closes(&dialog, cx);
+        let taken = parts.folder().join("Song.wav");
+        std::fs::write(&taken, "old").unwrap();
+        cx.update(|_, cx| crate::app_menu_linux::pretend_x11(cx));
+        // Enter chooses a name that is taken, so this window stays. Escape cancels the panel.
+        for (key, chosen) in [("enter", Some(taken.with_extension(""))), ("escape", None)] {
+            cx.simulate_keystrokes("enter");
+            cx.simulate_new_path_selection(|_| chosen);
+            cx.run_until_parked();
+            for wait in [660, 40, 40] {
+                cx.executor().advance_clock(Duration::from_millis(wait));
+                cx.simulate_keystrokes(key);
+                assert!(!cx.did_prompt_for_new_path(), "{key}");
+                assert_eq!(closes.get(), 0, "{key}");
+            }
+            // Long enough for a new press.
+            cx.executor().advance_clock(Duration::from_secs(2));
+        }
+        cx.simulate_keystrokes("escape");
+        assert_eq!(closes.get(), 1);
+    }
+
     /// ⌘Return is not for this window, and an input method needs these keys to end or choose.
     #[gpui::test]
     fn only_plain_keys_outside_of_an_input_method_are_for_the_window(cx: &mut TestAppContext) {

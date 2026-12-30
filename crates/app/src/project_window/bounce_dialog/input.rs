@@ -12,6 +12,7 @@ use crate::project_window::bounce_range::{Edge, NAMES, Range};
 use crate::project_window::cards;
 use crate::timeline::passed_threshold;
 use crate::timeline::ruler::nearest_bar_line;
+use crate::widgets;
 
 /// What can have the keys. A group of buttons is one of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -241,7 +242,7 @@ impl BounceDialog {
             // GPUI makes a click of it when the key comes up.
             "enter" if now == Some(Stop::Cancel) => return,
             // A held key would open one panel after another.
-            "enter" | "escape" if event.is_held => {}
+            "enter" | "escape" if widgets::is_held(event, cx) => {}
             "enter" => self.choose_file(cx),
             "escape" => cx.emit(DismissEvent),
             key => {
