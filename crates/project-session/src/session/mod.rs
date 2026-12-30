@@ -578,7 +578,7 @@ impl Session {
         if let Some(temporary) = self.core.temporary.take() {
             remove_temporary(&temporary);
         }
-        self.flush_song()?;
+        let refused = refused.into_iter().chain(self.flush_song().err());
         let mut told = Vec::from_iter(refused.map(|error| error.to_string()));
         if !lost.is_empty() {
             told.push(format!(

@@ -1439,6 +1439,26 @@ fn save_as_asks_the_disk_for_what_a_full_one_has_refused() {
     });
 }
 
+/// The level in a hand is a change of its own, and what Moss has settled waits for the next one.
+#[test]
+fn closing_says_all_that_a_full_disk_has_refused() {
+    let mut player = Player::new(What::Notes, How::Straight);
+    let (_server, mut carla) = share(&mut player);
+    cross(&mut player, &mut carla);
+    player.rig.core.editor.folder_mut().unwrap().break_log();
+    player.rig.tick();
+    assert!(is_settled(&player.rig) && !player.rig.editor().is_written());
+    player.disk.let_go();
+    let track = player.rig.project().tracks_in_order()[0].id;
+    player.rig.hold(Automated::Volume(track), -20.0);
+    let why = player.rig.try_to_close().unwrap_err().to_string();
+    let told = [
+        "The change could not be saved",
+        "The project could not be saved",
+    ];
+    assert!(told.iter().all(|it| why.contains(it)), "{why}");
+}
+
 /// The Share window, agents and whoever leaves ask for this number.
 #[test]
 fn an_edit_that_waits_for_the_disk_is_not_sent() {
