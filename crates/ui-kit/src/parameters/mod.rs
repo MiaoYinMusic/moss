@@ -89,9 +89,11 @@ enum Of {
 pub struct List {
     pub items: Vec<gpui::SharedString>,
     pub chosen: Option<usize>,
-    /// Gets the number of the item.
-    pub choose: Rc<dyn Fn(usize, &mut App)>,
+    pub choose: Rc<Choose>,
 }
+
+/// Gets the number of the item.
+type Choose = dyn Fn(usize, &mut App);
 
 pub struct Parameters {
     catalog: &'static [Parameter],

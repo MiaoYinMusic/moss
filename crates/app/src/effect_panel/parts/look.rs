@@ -353,7 +353,7 @@ fn knob(params: &Parameters, slot: &Slot, on: bool) -> Div {
         .child(div().min_w_0().truncate().child(name_of(p)))
         .children(automation(params, id, on))
         .children(hand_tag(params, id));
-    let marks = large.then(|| marks(p)).unwrap_or_default();
+    let marks = if large { marks(p) } else { Vec::new() };
     let square = div()
         .relative()
         .flex_none()

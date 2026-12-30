@@ -118,7 +118,7 @@ impl Panel {
             .when(others.is_some(), |thumb| thumb.bg(look::VIOLET));
         let slider = slider.when(quiet, |slider| slider.opacity(0.45));
         let slider = slider.child(area(5., 9., track, 6.).children(params.place(id)));
-        let pull = Pull::new(format!("knob-{id}"), Some((id, track)), None).as_knob();
+        let pull = Pull::new(format!("knob-{id}"), Some((id, track)), None).with_stop();
         let slider = params.handle(slider.child(thumb), pull).aria_label(name);
         let value = params.editor(id).unwrap_or_else(|| {
             div()

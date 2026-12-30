@@ -102,6 +102,51 @@ const FAMILIES: &[(&str, FamilyCapture)] = &[
         },
     ),
     (
+        "effect-family-list",
+        FamilyCapture {
+            input: Some(|panels, w, cx| open_list(panels, 0, w, cx)),
+            ..REVERB
+        },
+    ),
+    (
+        "effect-family-list-above",
+        FamilyCapture {
+            input: Some(|panels, w, cx| open_list(panels, 21, w, cx)),
+            ..FamilyCapture::new(
+                Face::Fx(Effect::Compressor),
+                Layout::EFFECT,
+                &examples::dynamics::DYNAMICS,
+            )
+        },
+    ),
+    (
+        "effect-family-typed",
+        FamilyCapture {
+            browse: true,
+            input: Some(type_at_tail),
+            ..REVERB
+        },
+    ),
+    (
+        "effect-family-form",
+        FamilyCapture {
+            browse: true,
+            input: Some(save_as),
+            ..REVERB
+        },
+    ),
+    (
+        "effect-family-level",
+        FamilyCapture {
+            input: Some(tab_to_level),
+            ..FamilyCapture::new(
+                Face::Instrument(Instrument::Drums),
+                Layout::LARGE,
+                &families::DRUMS,
+            )
+        },
+    ),
+    (
         "effect-family-others",
         FamilyCapture {
             family: &examples::OTHERS,
@@ -305,15 +350,49 @@ fn velocity(panels: &mut Panels, mut data: PanelData, cx: &mut Context<Panels>) 
     panels.set_data(vec![data], cx);
 }
 
-fn tab(_: &Entity<Panels>, w: &mut Window, cx: &mut App) {
-    let tab = Keystroke::parse("tab").expect("Tab is a keystroke");
-    for _ in 0..3 {
-        w.dispatch_keystroke(tab.clone(), cx);
-        w.draw(cx).clear(cx);
+/// To the first knob, behind the title and the preset.
+fn tab(panels: &Entity<Panels>, w: &mut Window, cx: &mut App) {
+    let params = parameters(panels, cx);
+    while params.read(cx).focused(w).is_none() {
+        press_tab(w, cx);
     }
 }
 
-fn pull_tail(panels: &Entity<Panels>, w: &mut Window, cx: &mut App) {
+fn press_tab(w: &mut Window, cx: &mut App) {
+    let tab = Keystroke::parse("tab").expect("Tab is a keystroke");
+    w.dispatch_keystroke(tab, cx);
+    w.draw(cx).clear(cx);
+}
+
+fn tab_to_level(_: &Entity<Panels>, w: &mut Window, cx: &mut App) {
+    press_tab(w, cx);
+    press_tab(w, cx);
+}
+
+fn parameters(panels: &Entity<Panels>, cx: &App) -> Entity<Parameters> {
+    let floating = panels.read(cx).get(1).expect("the window");
+    floating.panel.read(cx).parameters.clone()
+}
+
+fn open_list(panels: &Entity<Panels>, id: u16, w: &mut Window, cx: &mut App) {
+    // The list opens where its field has been drawn.
+    w.draw(cx).clear(cx);
+    let click = crate::widgets::parameters::Press::Click;
+    parameters(panels, cx).update(cx, |params, cx| params.apply(id, click, w, cx));
+}
+
+fn save_as(panels: &Entity<Panels>, w: &mut Window, cx: &mut App) {
+    let panel = panels.read(cx).get(1).expect("the window").panel.clone();
+    panel.update(cx, |panel, cx| panel.open_form(None, w, cx));
+    w.draw(cx).clear(cx);
+    press_tab(w, cx);
+}
+
+fn type_at_tail(panels: &Entity<Panels>, w: &mut Window, cx: &mut App) {
+    press_tail(panels, 2, w, cx);
+}
+
+fn press_tail(panels: &Entity<Panels>, click_count: usize, w: &mut Window, cx: &mut App) -> Pos {
     let at = {
         let floating = panels.read(cx).get(1).expect("the Reverb window");
         let panel = floating.panel.read(cx);
@@ -325,11 +404,16 @@ fn pull_tail(panels: &Entity<Panels>, w: &mut Window, cx: &mut App) {
         PlatformInput::MouseDown(MouseDownEvent {
             position: at,
             button: MouseButton::Left,
-            click_count: 1,
+            click_count,
             ..MouseDownEvent::default()
         }),
         cx,
     );
+    at
+}
+
+fn pull_tail(panels: &Entity<Panels>, w: &mut Window, cx: &mut App) {
+    let at = press_tail(panels, 1, w, cx);
     w.refresh();
     w.draw(cx).clear(cx);
     w.dispatch_event(

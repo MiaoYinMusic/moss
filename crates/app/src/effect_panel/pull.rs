@@ -58,7 +58,7 @@ impl Pull {
     }
 
     /// Its number has no other knob in the window, so Tab stops here.
-    pub(super) fn as_knob(mut self) -> Self {
+    pub(super) fn with_stop(mut self) -> Self {
         self.is_knob = true;
         self
     }
