@@ -13,6 +13,7 @@ use crate::support::{Rig, until};
 use crate::{LiveEvent, Session};
 
 mod alternatives;
+mod apart;
 mod settling;
 mod take_backs;
 
@@ -68,61 +69,6 @@ fn a_template_does_not_wait_for_a_server_that_refuses() {
     rig.begin_share().unwrap();
     let copy = rig.copy_for(&rock).unwrap();
     assert!(rig.can_complete(&copy));
-}
-
-/// Moss 0.2.10 does not see the alternatives of a song, and can have shared it.
-#[test]
-fn a_song_with_alternatives_does_not_connect() {
-    let mut rig = shared();
-    let invite = rig.sharing.invite.clone().unwrap();
-    rig.stop_sharing().unwrap();
-    let slow = rig.new_alternative("Slow").unwrap();
-    let folder = rig.core.editor.folder_mut().unwrap();
-    super::invite::remember(folder, &invite).unwrap();
-    rig.open();
-    let refused = |rig: &Rig| match &rig.sharing().status {
-        SharingStatus::Refused(why) => why.contains("has alternatives"),
-        _ => false,
-    };
-    assert!(refused(&rig));
-    // With it, the dialog offers a way out.
-    assert_eq!(rig.sharing().invite, Some(invite.to_string()));
-    rig.begin_share().unwrap();
-    assert!(refused(&rig) && rig.sharing.client.is_none());
-    let why = rig.move_to_server(true, 0).unwrap_err().to_string();
-    assert!(why.contains("has alternatives"), "{why}");
-    rig.open_alternative(moss_project_model::ChangeId::MAIN)
-        .unwrap();
-    assert!(rig.open_alternative(slow).is_err());
-    rig.stop_sharing().unwrap();
-    rig.open_alternative(slow).unwrap();
-}
-
-/// It would be shared with them a moment later.
-#[test]
-fn a_song_that_is_about_to_be_shared_gets_no_alternatives() {
-    let mut rig = Rig::new("Anna");
-    rig.begin_share().unwrap();
-    assert!(rig.sharing().invite.is_none(), "it still begins");
-    assert!(rig.new_alternative("Slow").is_err());
-
-    if !moss_sharing::test_relay::available() {
-        return;
-    }
-    let (mut rig, _server, _relay) = on_server();
-    let invite = rig.sharing.invite.clone().unwrap();
-    rig.profile.remember_connection(&invite, false).unwrap();
-    rig.open();
-    // Moss may not go to its server, but others still work on it.
-    assert!(!rig.sharing.is_shared() && rig.pending_connection().is_none());
-    assert!(rig.new_alternative("Slow").is_err());
-    rig.stop_sharing().unwrap();
-    // Moss asks first whether it may go to that server.
-    rig.begin_share().unwrap();
-    assert!(!rig.sharing.is_shared() && rig.pending_connection().is_some());
-    assert!(rig.new_alternative("Slow").is_err());
-    rig.answer_connection(false).unwrap();
-    rig.new_alternative("Slow").unwrap();
 }
 
 /// Otherwise the folder says that nobody else has these changes.

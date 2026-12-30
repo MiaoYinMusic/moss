@@ -3,9 +3,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, UNIX_EPOCH};
 
 use gpui::{App, Div, Entity, EntityId, Stateful, prelude::*, px};
-use moss_project_model::{
-    Alternative, Author, ChangeId, ChangeKind, Editor, HistoryEntry, PersonId, Project,
-};
+use moss_project_model::{Author, ChangeId, ChangeKind, Editor, HistoryEntry, PersonId, Project};
 use moss_project_session::{
     CallState, CallStatus, Changed, FollowState, Job, JobKind, PersonState, Session, SessionError,
     ShareTarget, SharingState, SharingStatus,
@@ -144,9 +142,6 @@ impl People {
         }
         if let Some(dialog) = dialog {
             share.target = target;
-            share.cannot_share = (session.check_sharing().err())
-                .filter(|_| share.invite.is_none())
-                .map(|why| words::say(&why.to_string()));
             share.from_here = session.is_shared_from_here();
             share.by_invitation = session.is_by_invitation();
             if share.is_host && matches!(share.target, ShareTarget::Server { .. }) {
@@ -326,9 +321,6 @@ impl People {
             Default::default()
         };
         let given = labels_of_agents(&history);
-        // The id of an alternative is that of the change with which it began.
-        let ids = |all: Vec<Alternative>| all.into_iter().map(|it| it.id).collect::<HashSet<_>>();
-        let elsewhere = &ids(editor.alternatives()) - &ids(session.alternatives());
         let mut lines: Vec<HistoryLine> = Vec::with_capacity(history.len());
         let mut groups: HashMap<_, usize> = HashMap::new();
         // Reverse server order, including changes made in the same millisecond.
@@ -396,7 +388,6 @@ impl People {
                 saved,
                 can_undo: undoable,
                 by_agent: given.is_some(),
-                is_elsewhere: elsewhere.contains(&entry.id),
             });
         }
         lines

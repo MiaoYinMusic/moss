@@ -500,59 +500,9 @@ fn slow_of_ben(scratch: &Scratch) -> (Band, ChangeId) {
     (band, slow)
 }
 
-#[test]
-fn what_somebody_else_has_made_does_not_come_only_from_here() {
-    let scratch = Scratch::new("alternative-own");
-    let (mut band, slow) = slow_of_ben(&scratch);
-    let is_own = Editor::has_own_alternatives;
-    assert!(is_own(&band.editors[1]), "nobody has it yet");
-    band.sync_all_in_main();
-    for (who, e) in band.editors.drain(..).enumerate() {
-        assert!(!is_own(&e));
-        let (mut e, _) = reopen(e, 1);
-        assert!(!is_own(&e));
-        // Everybody still has it, also if the next server has not numbered it yet.
-        e.leave_server().unwrap();
-        assert!(!is_own(&e));
-        let (mut e, _) = reopen(e, 2);
-        assert!(!is_own(&e));
-        e.open_alternative(slow).unwrap();
-        assert!(!is_own(&e), "this was only a look");
-
-        // No server knows this one. But what is in it has not been made here.
-        let copy = scratch.0.join(format!("{who} Copy.moss"));
-        let original = e.folder().unwrap().path().to_owned();
-        e.save_as(&copy).unwrap();
-        assert_eq!(is_own(&e), who == 1);
-        let (mut e, _) = reopen(e, 3);
-        assert_eq!(is_own(&e), who == 1);
-        e.audio_track();
-        assert!(is_own(&e), "she has worked in “Slower”");
-
-        let work: [fn(&mut Editor, ChangeId); 3] = [
-            |e, _| {
-                e.audio_track();
-            },
-            |e, slow| e.delete_alternative(slow).unwrap(),
-            |e, _| {
-                e.new_alternative("Mine").unwrap();
-            },
-        ];
-        for (n, work) in (4..).zip(work) {
-            let bytes = fs::read(original.join("changes.log")).unwrap();
-            let (me, clock) = (person(who), Clock::fixed(1_000_000));
-            let (mut e, _) = Editor::open_with(&original, me, n << 40, clock).unwrap();
-            work(&mut e, slow);
-            assert!(is_own(&e));
-            drop(e);
-            fs::write(original.join("changes.log"), bytes).unwrap();
-        }
-    }
-}
-
 /// Moss has written a change of Ben's, and then the disk was full or the power was gone.
 #[test]
-fn what_has_lost_its_number_does_not_come_from_here() {
+fn what_has_lost_its_number_gets_it_again() {
     let scratch = Scratch::new("alternative-number-lost");
     let (mut band, _) = slow_of_ben(&scratch);
     band.sync_all_in_main();
@@ -566,7 +516,6 @@ fn what_has_lost_its_number_does_not_come_from_here() {
     fs::write(&log, bytes).unwrap();
     let (anna, _) = reopen(anna, 1);
     assert_eq!(anna.unsent().count(), 1);
-    assert!(!anna.has_own_alternatives());
     band.editors.insert(0, anna);
     band.sync(0);
     let anna = &band.editors[0];
@@ -866,36 +815,6 @@ fn cut_off(scratch: &Scratch) -> (Band, TrackId, ClipId) {
     let ben = &mut band.editors[1];
     ben.trim_right(&[(region, 2 * BAR)]).unwrap();
     (band, track, region)
-}
-
-/// Another version of Moss has left somebody in “Slow”, where an edit of theirs has crossed one of
-/// the other's. What Moss does about that at the next start is no work of theirs, so the song can
-/// still be shared from Main.
-#[test]
-fn what_moss_settles_in_an_alternative_does_not_come_only_from_here() {
-    let scratch = Scratch::new("alternative-settled-by-moss");
-    let (mut crossed, _, _) = cut_off(&scratch);
-    crossed.sync(1);
-    crossed.sync(0);
-    let slow = crossed.editors[1].new_alternative("Slow").unwrap();
-    crossed.sync_all_in_main();
-    let anna = (crossed.editors.remove(0), slow, Outcome::Recovered);
-
-    let scratch = Scratch::new("alternative-taken-back-by-moss");
-    let (mut crossed, slow) = joined(&scratch);
-    crossed.sync(1);
-    let ben = (crossed.editors.remove(1), slow, Outcome::TakenBack);
-    for (mut e, slow, outcome) in [anna, ben] {
-        e.open_alternative(slow).unwrap();
-        let (mut e, _) = reopen(e, 1);
-        assert_eq!((e.alternative(), e.unsent().count()), (slow, 0));
-        assert_eq!(outcomes(&mut e), [outcome]);
-        assert!(e.unsent().count() > 0);
-        for id in [slow, ChangeId::MAIN] {
-            e.open_alternative(id).unwrap();
-            assert!(!e.has_own_alternatives());
-        }
-    }
 }
 
 /// Does something that nobody else gets, because it is too large.

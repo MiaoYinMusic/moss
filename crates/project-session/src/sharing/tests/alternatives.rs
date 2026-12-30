@@ -1,8 +1,7 @@
-//! A shared song gets alternatives from somebody else. This Moss stays in Main, keeps them and
-//! passes them on.
+//! A shared song gets alternatives from somebody else: their files, who is where, and what plays.
 //!
-//! No Moss can share alternatives yet. So the model of Ben's does here what his window will do
-//! one day.
+//! Where only the song counts, Ben's model does alone what his window does. Then nothing is
+//! rendered or sent that a test does not name.
 
 use std::collections::BTreeSet;
 
@@ -18,7 +17,6 @@ use serde::Serialize;
 use super::*;
 use crate::MissingFiles;
 use crate::PersonState;
-use crate::sharing::CREATION;
 use crate::sharing::shared_playback::AfterRecording;
 use crate::state::media_hash;
 use crate::support::{difference, effect, instrument, peak};
@@ -60,7 +58,7 @@ fn record_without_the_file(ben: &mut Rig) -> (FileHash, Vec<u8>) {
 }
 
 /// Every alternative that is on the disk here, with its song.
-fn songs(rig: &Rig) -> Vec<(Alternative, Option<Project>)> {
+pub(super) fn songs(rig: &Rig) -> Vec<(Alternative, Option<Project>)> {
     let songs = AllSongs::read(rig.editor().folder().unwrap().path()).unwrap();
     let all = rig.editor().alternatives().into_iter();
     all.map(|it| (it.clone(), songs.song(it.id))).collect()
@@ -155,7 +153,7 @@ fn a_shared_song_stays_in_main_when_somebody_else_makes_alternatives() {
     assert!(songs(&c) == songs(&b) && songs(&a) == songs(&b));
 }
 
-/// Anna passes on what she cannot open, also the recording in it.
+/// Anna passes on what she has never opened, also the recording in it.
 #[test]
 fn a_song_with_alternatives_of_others_moves_to_a_server() {
     if !moss_sharing::test_relay::available() {
@@ -174,7 +172,6 @@ fn a_song_with_alternatives_of_others_moves_to_a_server() {
     let old = invite(&a);
     a.profile.set_tls_options(relay.options());
     (a.profile.set_server(&relay.address().to_string(), "")).unwrap();
-    assert_eq!(a.check_sharing().map_err(|why| why.to_string()), Ok(()));
     a.move_to_server(true, 0).unwrap();
     a.until("the server has everything", |a| {
         !a.sharing().moving && !a.sharing().is_host && a.sharing().uploads == Some(0)
@@ -347,9 +344,7 @@ fn after_a_switch_without_a_connection_everything_sounds() {
         e.add_notes(source, &[note(60)])
     })
     .unwrap();
-    // Her window refuses that so far.
-    let session: &mut Session = &mut a;
-    (session.sharing.create(&mut session.core, CREATION, None)).unwrap();
+    a.share().unwrap();
     a.until("Slow is there for the others", is_rendered);
     let in_slow = bounce(&mut a);
     a.open_alternative(ChangeId::MAIN).unwrap();
@@ -379,8 +374,7 @@ fn after_a_switch_without_a_connection_everything_sounds() {
         assert!(difference(same, expected) < 1e-5 && peak(rest) < 1e-3);
     };
     expect(&mut b, &in_main);
-    b.core.editor.open_alternative(slow).unwrap();
-    b.open();
+    b.open_alternative(slow).unwrap();
     expect(&mut b, &in_slow);
 }
 
@@ -963,76 +957,29 @@ fn alternatives_of_others_do_not_hold_up_the_way_back_after_a_move_that_failed()
     assert!(songs(&a) == all);
 }
 
-/// What she did in one of them could not be sent, and then the song could not be shared again. It
-/// is shared from her Mac, so that would end it for everybody.
-#[test]
-fn whoever_has_stopped_sharing_does_not_get_into_the_alternatives_of_others() {
-    let (mut a, mut b, _) = together();
-    let (slow, _) = make_alternatives(&mut b);
-    agree([&mut a, &mut b]);
-    let gone = a.editor().alternatives()[2].id;
-    a.stop_sharing().unwrap();
-    for _ in 0..2 {
-        assert_eq!(shown(&a), ["Main"]);
-        let refused = [
-            a.open_alternative(slow),
-            a.rename_alternative(slow, "Mine"),
-            a.delete_alternative(slow),
-            a.restore_alternative(gone),
-        ];
-        for result in refused {
-            let why = result.unwrap_err().to_string();
-            assert!(why.contains("choose Save As"), "{why}");
-        }
-        a.open();
-    }
-    a.begin_share().unwrap();
-    agree([&mut a, &mut b]);
-
-    // The dialog says before that one of her own ends it. Then nothing is in the way any more.
-    a.stop_sharing().unwrap();
-    a.new_alternative("Mine").unwrap();
-    assert_eq!(shown(&a), ["Main", "Slower", "Gone", "Mine"]);
-    a.open_alternative(slow).unwrap();
-    assert_eq!(names(&a), ["Slow Voice"]);
-}
-
-/// Cleo joins, and with another version of Moss she has “Slower” open when she closes the song.
+/// Cleo joins and opens “Slower”.
 fn left_in_slower(a: &mut Rig, b: &mut Rig) -> (Rig, ChangeId) {
     let (slow, _) = make_alternatives(b);
     let mut c = Rig::without_project("Cleo");
     c.join(&invite(a));
     agree([a, b, &mut c]);
-    c.core.editor.open_alternative(slow).unwrap();
+    c.open_alternative(slow).unwrap();
     (c, slow)
 }
 
-fn is_told_to_open_main(rig: &Rig) -> bool {
-    matches!(&rig.sharing().status, SharingStatus::Refused(why) if why.contains("Open Main"))
-}
-
 #[test]
-fn from_another_alternative_of_a_shared_song_there_is_a_way_to_main() {
-    let (mut a, mut b, _) = together();
+fn a_song_that_was_left_in_another_alternative_opens_and_connects_there() {
+    let (mut a, mut b, voice) = together();
     let (mut c, slow) = left_in_slower(&mut a, &mut b);
     c.open();
-    assert!(is_told_to_open_main(&c));
-    assert_eq!(shown(&c), ["Main", "Slower"]);
-    let gone = c.editor().alternatives()[2].id;
-    let refused = [
-        c.new_alternative("Mine").map(|_| ()),
-        c.open_alternative(gone),
-        c.rename_alternative(slow, "Mine"),
-    ];
-    for result in refused {
-        let why = result.unwrap_err().to_string();
-        assert!(why.starts_with("A shared song cannot have"), "{why}");
-    }
-    c.open_alternative(ChangeId::MAIN).unwrap();
-    assert_eq!(shown(&c), ["Main"]);
-    c.begin_share().unwrap();
     agree([&mut a, &mut b, &mut c]);
-    assert!(songs(&c) == songs(&b));
+    assert_eq!(c.editor().alternative(), slow);
+    c.edit(|e| e.rename_track(voice, "Choir")).unwrap();
+    agree([&mut a, &mut b, &mut c]);
+    assert_eq!(names(&a), ["Voice"]);
+    assert!(songs(&c) == songs(&b) && songs(&a) == songs(&b));
+    c.open_alternative(ChangeId::MAIN).unwrap();
+    assert_eq!(names(&c), ["Voice"]);
 }
 
 /// A released Moss has no way to open Main by hand.
@@ -1112,46 +1059,24 @@ fn a_recording_from_a_hidden_alternative_does_not_end_the_sharing() {
     assert_eq!(a.project().clips().len(), 1);
 }
 
-/// Everybody would get it in Main.
+/// Everybody gets it, but not in Main.
 #[test]
 fn an_interrupted_recording_stays_in_its_alternative_when_somebody_joins_again() {
     let (mut a, mut b, voice) = together();
     let (mut c, slow) = interrupted_in_slower(&mut a, &mut b, voice);
     c.join(&invite(&a));
-    assert_eq!(c.interrupted_recordings().len(), 1);
+    agree([&mut a, &mut b, &mut c]);
     assert_eq!(c.editor().alternative(), slow);
-    assert!(is_told_to_open_main(&c));
     let why = c.open_alternative(ChangeId::MAIN).unwrap_err().to_string();
     assert!(why.contains("the right alternative"), "{why}");
+    let before = c.project().clone();
     let path = c.interrupted_recordings()[0].path.clone();
-    c.discard_recording(&path).unwrap();
-    c.open_alternative(ChangeId::MAIN).unwrap();
-    c.begin_share().unwrap();
+    c.recover_recording(&path).unwrap();
+    c.until("recovered", |s| *s.project() != before);
     agree([&mut a, &mut b, &mut c]);
     assert_eq!(a.project().clips().len(), 0);
-}
-
-/// Otherwise the song would have something of one's own that nobody takes, and could not
-/// connect any more.
-#[test]
-fn the_alternatives_of_others_cannot_be_changed_in_a_shared_song() {
-    let (mut a, mut b, _) = together();
-    let (slow, _) = make_alternatives(&mut b);
-    agree([&mut a, &mut b]);
-    let gone = a.editor().alternatives()[2].id;
-    let refused = [
-        a.new_alternative("Mine").map(|_| ()),
-        a.open_alternative(slow),
-        a.rename_alternative(slow, "Mine"),
-        a.delete_alternative(slow),
-        a.restore_alternative(gone),
-    ];
-    for result in refused {
-        let why = result.unwrap_err().to_string();
-        assert!(why.starts_with("A shared song cannot have"), "{why}");
-    }
-    a.open();
-    agree([&mut a, &mut b]);
+    a.open_alternative(slow).unwrap();
+    assert!(a.project() == c.project());
 }
 
 /// Moss advises this when the server has lost the song, or its invitation is lost.
@@ -1168,27 +1093,26 @@ fn a_copy_of_a_song_with_the_alternatives_of_others_can_be_shared() {
     assert_eq!(shown(&a), ["Main", "Slower", "Gone"]);
     a.open_alternative(slow).unwrap();
     assert_eq!(names(&a), ["Slow Voice"]);
-    let why = a.begin_share().unwrap_err().to_string();
-    assert!(why.contains("Open Main"), "{why}");
-    assert_eq!(a.check_sharing().unwrap_err().to_string(), why);
-    assert_eq!(a.sharing().status, SharingStatus::NotShared);
-    a.open_alternative(ChangeId::MAIN).unwrap();
     a.share().unwrap();
     agree([&mut a]);
-    assert_eq!(shown(&a), ["Main"]);
+    assert_eq!(a.editor().alternative(), slow);
     let mut c = Rig::without_project("Cleo");
     c.join(&invite(&a));
     agree([&mut a, &mut c]);
     assert!(songs(&c) == songs(&a));
 
-    // What Anna does in there herself is only in her copy.
+    // It takes along what Anna has done in there herself.
     let copy = a.folder().join("Another.moss");
     a.save_as(&copy).unwrap();
-    a.open_alternative(slow).unwrap();
     (a.edit(|e| e.add_track(TrackKind::Audio, "Mine", None))).unwrap();
-    a.open_alternative(ChangeId::MAIN).unwrap();
-    let why = a.begin_share().unwrap_err().to_string();
-    assert!(why.starts_with("This song has alternatives"), "{why}");
+    a.share().unwrap();
+    agree([&mut a]);
+    let mut d = Rig::without_project("Dora");
+    d.join(&invite(&a));
+    agree([&mut a, &mut d]);
+    assert!(songs(&d) == songs(&a));
+    d.open_alternative(slow).unwrap();
+    assert_eq!(names(&d), ["Slow Voice", "Mine"]);
 }
 
 /// It is only about that one.
@@ -1434,13 +1358,9 @@ fn a_hidden_alternative_tells_nothing() {
 
 pub(super) const BAR: Ticks = 4 * TICKS_PER_QUARTER;
 
-/// Anna and Ben share a song with “Slow”, and both are in Main. No released Moss lets them go
-/// there yet.
+/// Anna and Ben share a song with “Slow”, and both are in Main.
 fn with_slow() -> (Rig, Rig, ChangeId) {
     let (mut a, mut b, _) = together();
-    for rig in [&mut a, &mut b] {
-        rig.core.shares_alternatives = true;
-    }
     let slow = a.new_alternative("Slow").unwrap();
     a.open_alternative(ChangeId::MAIN).unwrap();
     agree([&mut a, &mut b]);

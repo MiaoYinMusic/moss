@@ -6,7 +6,6 @@ use gpui::{
     Window, canvas, div, prelude::*,
 };
 use moss_project_model::{Alternative, ChangeId};
-use moss_project_session::Session;
 use moss_ui_kit::words;
 
 use super::alternative_list::{AlternativeList, Kept};
@@ -41,7 +40,6 @@ impl ProjectWindow {
         if !are_shown(cx) {
             return root;
         }
-        let can_have_some = self.document.read(cx).session().can_have_alternatives();
         root.on_action(cx.listener(|this, action: &OpenAlternative, window, cx| {
             this.open_alternative(action.id, window, cx);
         }))
@@ -54,21 +52,18 @@ impl ProjectWindow {
             this.show_bounce(dialog.clone(), previous, window, cx);
             this.bounce_dialog = Some(cx.new(|_| Kept(dialog)).into());
         }))
-        // In a shared song the menu shows it in grey.
-        .when(can_have_some, |root| {
-            root.on_action(cx.listener(|this, _: &NewAlternative, window, cx| {
-                this.close_fields(window, cx);
-                if !this.may_leave_song(window, cx) {
-                    return;
-                }
-                let previous = window.focused(cx).unwrap_or_else(|| this.focus.clone());
-                let document = this.document.clone();
-                let dialog = cx.new(|cx| NewDialog::new(document, window, cx));
-                cx.subscribe(&dialog, |this, _, _: &Created, cx| this.song_changed(cx))
-                    .detach();
-                this.show_bounce(dialog, previous, window, cx);
-            }))
-        })
+        .on_action(cx.listener(|this, _: &NewAlternative, window, cx| {
+            this.close_fields(window, cx);
+            if !this.may_leave_song(window, cx) {
+                return;
+            }
+            let previous = window.focused(cx).unwrap_or_else(|| this.focus.clone());
+            let document = this.document.clone();
+            let dialog = cx.new(|cx| NewDialog::new(document, window, cx));
+            cx.subscribe(&dialog, |this, _, _: &Created, cx| this.song_changed(cx))
+                .detach();
+            this.show_bounce(dialog, previous, window, cx);
+        }))
     }
 
     /// Also what is typed somewhere in the window. Return would put it into the other song.
@@ -190,25 +185,6 @@ pub(super) fn small(text: impl Into<SharedString>) -> Div {
     div().text_xs().text_color(color).child(text.into())
 }
 
-/// Below the list of a song that others have, if it is only Main.
-pub(super) fn why_only_main(session: &Session) -> Option<Div> {
-    let hint = if session.alternatives().len() < session.editor().alternatives().len() {
-        small(t!(
-            "Others have this song, too, and this version of Moss shows only Main of it. To open \
-             another alternative, choose Save As and work in the copy."
-        ))
-    } else {
-        let why = (!session.can_have_alternatives()).then(|| session.check_leaving().err())??;
-        small(words::say(&why.to_string()))
-    };
-    Some(hint.debug_selector(|| "alternatives-hint".into()))
-}
-
-/// Why nobody sees here what somebody else has made.
-pub(super) fn shows_only_main() -> &'static str {
-    t!("In a shared song, this version of Moss shows only Main.")
-}
-
 pub(super) fn problem(text: SharedString) -> Div {
     small(text)
         .debug_selector(|| "alternative-problem".into())
@@ -277,16 +253,9 @@ impl NewDialog {
 
 impl Render for NewDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let editor = self.document.read(cx).session().editor();
-        // Also if another one than Main is open now.
-        let can_share = !editor.has_own_alternatives();
         let hint = t!(
             "It begins with the song as it is now. What you change in it stays out of the other \
              alternatives."
-        );
-        let warning = t!(
-            "A song with alternatives cannot be shared yet, even after you delete them. A later \
-             version of Moss will share them."
         );
         let name = div()
             .flex()
@@ -311,10 +280,6 @@ impl Render for NewDialog {
             .child(match &self.problem {
                 Some(text) => problem(text.clone()),
                 None => small(hint),
-            })
-            // Afterwards it is too late to say so.
-            .when(can_share, |d| {
-                d.child(small(warning).debug_selector(|| "alternative-warning".into()))
             })
             .child(buttons);
         over_window(dialog)

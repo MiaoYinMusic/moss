@@ -160,7 +160,7 @@ fn numbers_of_another_alternative_stay_forgotten_after_a_reconnect() {
     assert!(why.contains("another alternative"), "{why}");
 }
 
-/// The window shows only Main, and the agent works there as before.
+/// The song is as before for the agent that works in Main.
 #[test]
 fn an_agent_goes_on_in_main_when_somebody_else_makes_alternatives() {
     let (mut r, mut a) = song();
@@ -181,14 +181,15 @@ fn an_agent_goes_on_in_main_when_somebody_else_makes_alternatives() {
     let history = read(&mut a, &mut r, json!({"kind":"history"})).to_string();
     assert!(history.contains("New Alternative “Slow”"), "{history}");
     assert!(!history.contains("New Audio Track"), "{history}");
+    send(&mut a, &mut r, bpm(90)).unwrap();
     let look = a.look(&r, &Pointing::default());
-    assert_eq!(look["alternative"], Value::Null);
-    let project = read(&mut a, &mut r, json!({"kind":"project"}));
-    assert_eq!(project["alternative"], Value::Null);
+    assert_eq!(look["alternative"], "Main");
+    // One that has just connected reads first in which alternative the person is.
     let mut b = ActionRunner::new("Another");
-    for agent in [&mut a, &mut b] {
-        send(agent, &mut r, bpm(90)).unwrap();
-    }
+    refused(&mut b, &mut r, NOW_MAIN);
+    let project = read(&mut b, &mut r, json!({"kind":"project"}));
+    assert_eq!(project["alternative"], "Main");
+    send(&mut b, &mut r, bpm(91)).unwrap();
     let why = r.edit(|e| e.undo_changes(&[slow])).unwrap_err();
     assert!(why.to_string().contains("own changes"), "{why}");
 }
@@ -254,27 +255,4 @@ fn an_agent_need_not_read_main_first_if_alternatives_are_hidden() {
     assert_eq!(a.look(&r, &Pointing::default())["alternative"], Value::Null);
     let project = read(&mut a, &mut r, json!({"kind":"project"}));
     assert_eq!(project["alternative"], Value::Null);
-}
-
-/// As soon as the song is shared, the window shows only Main. The agent still means “Slow”.
-#[test]
-fn an_agent_reads_again_when_the_other_alternatives_are_hidden() {
-    let (mut r, mut a) = song();
-    r.share().unwrap();
-    r.until("shared", |s| s.sharing().unsent == 0);
-    let new = alternatives_of_ben(r.editor(), r.folder());
-    r.edit(|e| e.receive(new)).unwrap();
-    let copy = r.folder().join("Copy.moss");
-    r.save_as(&copy).unwrap();
-    let slow = r.editor().alternatives()[1].id;
-    r.open_alternative(slow).unwrap();
-    assert_eq!(a.look(&r, &Pointing::default())["alternative"], "Slow");
-
-    r.open_alternative(ChangeId::MAIN).unwrap();
-    r.share().unwrap();
-    assert_eq!(r.alternatives().len(), 1);
-    refused(&mut a, &mut r, NOW_MAIN);
-    let tempo = json!({"kind":"tempo"});
-    assert_eq!(read(&mut a, &mut r, tempo)["alternative"], "Main");
-    send(&mut a, &mut r, bpm(90)).unwrap();
 }

@@ -379,8 +379,6 @@ impl Session {
                 keyboards: setup.keyboards,
                 preferences: setup.preferences,
                 only_main: setup.only_main,
-                #[cfg(test)]
-                shares_alternatives: false,
                 note_rides: Default::default(),
                 thawing: Default::default(),
                 transport: Transport::default(),

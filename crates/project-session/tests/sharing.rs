@@ -1292,42 +1292,6 @@ fn a_wrong_invitation_says_what_is_wrong() {
 }
 
 /// Until Moss can share alternatives.
-#[test]
-fn a_song_has_alternatives_or_is_shared_but_not_both() {
-    let (mut a, mut b) = together();
-    let invitation = invite(&a);
-    for rig in [&mut a, &mut b] {
-        let why = rig.new_alternative("Slow").unwrap_err().to_string();
-        assert!(
-            why.starts_with("A shared song cannot have alternatives yet."),
-            "{why}"
-        );
-        assert_eq!(rig.editor().alternatives().len(), 1);
-    }
-    b.stop_sharing().unwrap();
-    b.new_alternative("Slow").unwrap();
-    let why = b.begin_share().unwrap_err().to_string();
-    assert!(
-        why.starts_with("This song has alternatives, and Moss cannot share those yet."),
-        "{why}"
-    );
-    assert_eq!(b.sharing().status, SharingStatus::NotShared);
-    b.close();
-    let Err(error) = Session::join(&invitation, &b.song(), b.setup()) else {
-        panic!("joined with alternatives");
-    };
-    let why = error.to_string();
-    assert!(
-        why.starts_with("Your copy of this song has alternatives"),
-        "{why}"
-    );
-    // The new copy does not have what Ben has done meanwhile.
-    assert!(why.ends_with("stays in the old one."), "{why}");
-    b.open();
-    assert_eq!(b.sharing().status, SharingStatus::NotShared);
-    assert_eq!(b.editor().alternatives().len(), 2);
-}
-
 /// Only Anna can write this knob. Ben would wait in vain until it works.
 #[test]
 fn a_ride_that_belongs_to_somebody_else_does_not_hold_a_switch_up() {
@@ -1338,7 +1302,6 @@ fn a_ride_that_belongs_to_somebody_else_does_not_hold_a_switch_up() {
     let knob = Automated::Knob(slot, midi_parameters(effect)[0].id);
     a.edit(|e| e.add_points(knob, &[(0, 0.0)])).unwrap();
     agree(&mut a, &mut b);
-    b.stop_sharing().unwrap();
     b.new_alternative("Slow").unwrap();
     // This mode also writes what nobody touches.
     b.set_automation_mode(&[track], AutomationMode::Write);

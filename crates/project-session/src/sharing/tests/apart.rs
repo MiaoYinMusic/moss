@@ -1,0 +1,415 @@
+//! People of one shared song who work in different alternatives of it, or in one that somebody else
+//! renames, deletes or makes at the same moment. Everything goes through what the window calls.
+
+use moss_project_model::{ChangeId, TrackId};
+
+use super::alternatives::{agree, invite, names, note, songs, together};
+use super::settling::{SOON, looks_after, note_against_join, with_three_regions};
+use super::*;
+
+fn list(rig: &Rig) -> Vec<(String, bool)> {
+    let all = rig.alternatives().into_iter();
+    all.map(|it| (it.name, it.is_gone)).collect()
+}
+
+fn listed(names: &[(&str, bool)]) -> Vec<(String, bool)> {
+    let names = names.iter();
+    names
+        .map(|(name, gone)| (name.to_string(), *gone))
+        .collect()
+}
+
+fn add_track(rig: &mut Rig, name: &str) -> TrackId {
+    rig.edit(|e| e.add_track(TrackKind::Audio, name, None))
+        .unwrap()
+}
+
+/// Anna has made this alternative with a track of the same name, and is back in Main.
+fn make(rig: &mut Rig, name: &str) -> ChangeId {
+    let id = rig.new_alternative(name).unwrap();
+    add_track(rig, name);
+    rig.open_alternative(ChangeId::MAIN).unwrap();
+    id
+}
+
+/// What this one plays, wherever this person is now.
+fn tracks_in(rig: &Rig, id: ChangeId) -> Vec<String> {
+    let all = songs(rig);
+    let (_, song) = all.iter().find(|(it, _)| it.id == id).unwrap();
+    let tracks = song.as_ref().unwrap().tracks_in_order().into_iter();
+    tracks.map(|track| track.name.clone()).collect()
+}
+
+#[test]
+fn a_song_with_alternatives_is_shared_from_whichever_is_open() {
+    for from_slow in [false, true] {
+        let mut a = Rig::new("Anna");
+        add_track(&mut a, "Voice");
+        let slow = make(&mut a, "Slow");
+        let gone = make(&mut a, "Gone");
+        let dub = make(&mut a, "Dub");
+        a.delete_alternative(gone).unwrap();
+        if from_slow {
+            a.open_alternative(slow).unwrap();
+        }
+        a.share().unwrap();
+        agree([&mut a]);
+        assert_eq!(a.editor().alternative() == slow, from_slow);
+
+        let mut b = Rig::without_project("Ben");
+        b.join(&invite(&a));
+        agree([&mut a, &mut b]);
+        // It begins in Main, wherever Anna is.
+        assert_eq!(b.editor().alternative(), ChangeId::MAIN);
+        let all = [
+            ("Main", false),
+            ("Slow", false),
+            ("Gone", true),
+            ("Dub", false),
+        ];
+        assert_eq!(list(&b), listed(&all));
+        assert!(songs(&b) == songs(&a));
+        for (id, tracks) in [
+            (slow, ["Voice", "Slow"]),
+            (dub, ["Voice", "Dub"]),
+            (gone, ["Voice", "Gone"]),
+        ] {
+            if id == gone {
+                b.restore_alternative(id).unwrap();
+            }
+            b.open_alternative(id).unwrap();
+            assert_eq!(names(&b), tracks);
+        }
+        add_track(&mut b, "Bass");
+        agree([&mut a, &mut b]);
+        assert_eq!(tracks_in(&a, gone), ["Voice", "Gone", "Bass"]);
+        assert!(songs(&b) == songs(&a));
+        assert_eq!([a.notices(), b.notices()], [vec![], Vec::<String>::new()]);
+    }
+}
+
+/// The first history goes out while she already works elsewhere.
+#[test]
+fn an_alternative_can_be_made_while_the_sharing_begins() {
+    let mut a = Rig::new("Anna");
+    a.begin_share().unwrap();
+    assert!(a.sharing().invite.is_none(), "it still begins");
+    let slow = a.new_alternative("Slow").unwrap();
+    add_track(&mut a, "Only There");
+    a.until("it is shared", |s| s.sharing().invite.is_some());
+    agree([&mut a]);
+    let mut b = Rig::without_project("Ben");
+    b.join(&invite(&a));
+    agree([&mut a, &mut b]);
+    assert_eq!(names(&b), [""; 0]);
+    b.open_alternative(slow).unwrap();
+    assert_eq!(names(&b), ["Only There"]);
+}
+
+#[test]
+fn work_without_a_connection_in_slow_is_there_after_a_new_start() {
+    let (mut a, mut b, voice) = together();
+    let slow = make(&mut a, "Slow");
+    agree([&mut a, &mut b]);
+    a.close();
+    b.until("Ben is alone", |s| {
+        matches!(s.sharing().status, SharingStatus::Offline(_))
+    });
+    b.open_alternative(slow).unwrap();
+    add_track(&mut b, "Bass");
+    let mine = b.new_alternative("Mine").unwrap();
+    add_track(&mut b, "Drums");
+    b.rename_alternative(slow, "Slower").unwrap();
+    b.open_alternative(slow).unwrap();
+    b.open();
+    assert_eq!(b.editor().alternative(), slow);
+    assert_eq!(names(&b), ["Voice", "Slow", "Bass"]);
+    b.edit(|e| e.rename_track(voice, "Choir")).unwrap();
+
+    a.open();
+    add_track(&mut a, "Lead");
+    agree([&mut a, &mut b]);
+    assert_eq!(b.editor().alternative(), slow);
+    assert_eq!(names(&a), ["Voice", "Lead"]);
+    let all = [("Main", false), ("Slower", false), ("Mine", false)];
+    assert_eq!(list(&a), listed(&all));
+    assert_eq!(tracks_in(&a, slow), ["Choir", "Slow", "Bass"]);
+    assert_eq!(tracks_in(&a, mine), ["Voice", "Slow", "Bass", "Drums"]);
+    assert!(songs(&b) == songs(&a));
+}
+
+/// Ben stays where he is. His work goes on to everybody, and whoever wants it restores it.
+#[test]
+fn an_alternative_that_somebody_deletes_under_me_stays_open() {
+    let (mut a, mut b, _) = together();
+    let slow = make(&mut a, "Slow");
+    agree([&mut a, &mut b]);
+    b.open_alternative(slow).unwrap();
+    let before = b.project().clone();
+    a.delete_alternative(slow).unwrap();
+    agree([&mut a, &mut b]);
+    assert_eq!(b.editor().alternative(), slow);
+    assert!(*b.project() == before);
+    assert_eq!(list(&b), listed(&[("Main", false), ("Slow", true)]));
+
+    add_track(&mut b, "Bass");
+    agree([&mut a, &mut b]);
+    // Also after a new start.
+    b.open();
+    assert_eq!(b.editor().alternative(), slow);
+    add_track(&mut b, "Drums");
+    agree([&mut a, &mut b]);
+    assert_eq!(tracks_in(&a, slow), ["Voice", "Slow", "Bass", "Drums"]);
+
+    // He can go on from it, although it is deleted.
+    let new = b.new_alternative("Slow Again").unwrap();
+    b.open_alternative(ChangeId::MAIN).unwrap();
+    b.open_alternative(slow).unwrap();
+    b.restore_alternative(slow).unwrap();
+    agree([&mut a, &mut b]);
+    let all = [("Main", false), ("Slow", false), ("Slow Again", false)];
+    assert_eq!(list(&a), listed(&all));
+    assert_eq!(tracks_in(&a, new), tracks_in(&a, slow));
+    assert!(songs(&b) == songs(&a));
+}
+
+/// His take is written after somebody has deleted the alternative, and is in it.
+#[test]
+fn a_recording_goes_on_in_an_alternative_that_somebody_deletes() {
+    let (mut a, mut b, voice) = together();
+    let slow = make(&mut a, "Slow");
+    agree([&mut a, &mut b]);
+    b.open_alternative(slow).unwrap();
+    b.core.preferences.count_in_bars = 0;
+    let mut mic = b.use_offline_input(1);
+    b.arm_track(voice, true);
+    b.record().unwrap();
+    let mut sing = |a: &mut Rig, b: &mut Rig, blocks: usize| {
+        for _ in 0..blocks {
+            a.tick();
+            b.tick();
+            let at = b.host_time();
+            let heard = b.let_pass(crate::support::TICK);
+            mic.feed(&vec![0.2; heard.len() / 2], at);
+        }
+    };
+    sing(&mut a, &mut b, 40);
+    a.delete_alternative(slow).unwrap();
+    until([&mut a, &mut b], "he knows it", |[_, b]| {
+        b.alternatives().iter().any(|it| it.is_gone)
+    });
+    let why = b.open_alternative(ChangeId::MAIN).unwrap_err();
+    assert!(why.to_string().contains("recording"), "{why}");
+    sing(&mut a, &mut b, 40);
+    b.stop();
+    b.until("the take is there", |s| s.project().clips().len() == 1);
+    agree([&mut a, &mut b]);
+    assert_eq!(a.project().clips().len(), 0);
+    a.restore_alternative(slow).unwrap();
+    a.open_alternative(slow).unwrap();
+    assert_eq!(a.project().clips().len(), 1);
+}
+
+/// Both stay. Which one is called what is up to the people.
+#[test]
+fn two_who_make_slow_at_once_get_both() {
+    let (mut a, mut b, _) = together();
+    let of_anna = a.new_alternative("Slow").unwrap();
+    add_track(&mut a, "Hers");
+    let of_ben = b.new_alternative("Slow").unwrap();
+    add_track(&mut b, "His");
+    agree([&mut a, &mut b]);
+    assert_ne!(of_anna, of_ben);
+    let both = [("Main", false), ("Slow", false), ("Slow", false)];
+    for (rig, open, track) in [(&a, of_anna, "Hers"), (&b, of_ben, "His")] {
+        assert_eq!(list(rig), listed(&both));
+        assert_eq!(rig.editor().alternative(), open);
+        assert_eq!(names(rig), ["Voice", track]);
+    }
+    assert!(songs(&b) == songs(&a));
+
+    b.open_alternative(of_anna).unwrap();
+    assert_eq!(names(&b), ["Voice", "Hers"]);
+    b.open_alternative(ChangeId::MAIN).unwrap();
+    b.rename_alternative(of_ben, "Slower").unwrap();
+    let why = b.rename_alternative(of_ben, "Slow").unwrap_err();
+    assert!(why.to_string().contains("this name already"), "{why}");
+    agree([&mut a, &mut b]);
+    let name = |rig: &Rig, id| {
+        let all = rig.alternatives();
+        all.into_iter().find(|it| it.id == id).unwrap().name
+    };
+    assert_eq!(name(&a, of_ben), "Slower");
+    assert_eq!(name(&a, of_anna), "Slow");
+}
+
+/// One renames it while the other one deletes it: both count, whichever comes first.
+#[test]
+fn an_alternative_can_be_renamed_and_deleted_at_once() {
+    let (mut a, mut b, _) = together();
+    let slow = make(&mut a, "Slow");
+    agree([&mut a, &mut b]);
+    a.delete_alternative(slow).unwrap();
+    b.rename_alternative(slow, "Slower").unwrap();
+    agree([&mut a, &mut b]);
+    a.rename_alternative(slow, "Anna’s").unwrap();
+    b.rename_alternative(slow, "Ben’s").unwrap();
+    agree([&mut a, &mut b]);
+    assert_eq!(list(&a), list(&b));
+    assert!(list(&a)[1].1, "it is deleted");
+    assert!(songs(&b) == songs(&a));
+}
+
+/// Whoever stops sharing goes on in every alternative, and brings all of it back.
+#[test]
+fn work_in_the_alternatives_of_others_comes_along_when_a_song_is_shared_again() {
+    let (mut a, mut b, _) = together();
+    let slow = make(&mut b, "Slow");
+    agree([&mut a, &mut b]);
+    a.stop_sharing().unwrap();
+    a.open_alternative(slow).unwrap();
+    add_track(&mut a, "Bass");
+    a.rename_alternative(slow, "Slower").unwrap();
+    let mine = make(&mut a, "Mine");
+    a.open_alternative(slow).unwrap();
+    a.open();
+    assert_eq!(a.sharing().status, SharingStatus::NotShared);
+    assert_eq!(a.editor().alternative(), slow);
+    a.begin_share().unwrap();
+    agree([&mut a, &mut b]);
+    assert_eq!(a.editor().alternative(), slow);
+    let all = [("Main", false), ("Slower", false), ("Mine", false)];
+    assert_eq!(list(&b), listed(&all));
+    assert_eq!(tracks_in(&b, slow), ["Voice", "Slow", "Bass"]);
+    assert_eq!(tracks_in(&b, mine), ["Voice", "Slow", "Bass", "Mine"]);
+    assert!(songs(&b) == songs(&a));
+}
+
+/// Somebody has left the song, works in an own alternative, and comes back with that copy.
+#[test]
+fn whoever_joins_again_with_a_copy_brings_its_alternatives() {
+    let (mut a, mut b, _) = together();
+    b.stop_sharing().unwrap();
+    let mine = b.new_alternative("Mine").unwrap();
+    add_track(&mut b, "Bass");
+    b.close();
+    add_track(&mut a, "Lead");
+    b.join(&invite(&a));
+    agree([&mut a, &mut b]);
+    assert_eq!(b.editor().alternative(), mine);
+    assert_eq!(names(&b), ["Voice", "Bass"]);
+    assert_eq!(list(&a), listed(&[("Main", false), ("Mine", false)]));
+    assert!(songs(&b) == songs(&a));
+}
+
+/// Everybody is somewhere else, and Anna’s Mac gives the song to a server.
+#[test]
+fn a_song_moves_while_everybody_is_in_another_alternative() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    let (mut a, mut b, _) = together();
+    let slow = make(&mut a, "Slow");
+    agree([&mut a, &mut b]);
+    a.open_alternative(slow).unwrap();
+    let mine = b.new_alternative("Mine").unwrap();
+    add_track(&mut b, "Bass");
+    let server = moss_sharing::Server::start(a.folder().join("relay"), 0).unwrap();
+    let relay = moss_sharing::test_relay::Relay::start(server.address(), false);
+    a.profile.set_tls_options(relay.options());
+    (a.profile.set_server(&relay.address().to_string(), "")).unwrap();
+    a.move_to_server(true, 0).unwrap();
+    // This computer can be slow.
+    a.sharing.moving.as_mut().unwrap().until += crate::support::LIMIT;
+    until([&mut a, &mut b], "it moves", |[a, _]| !a.sharing().moving);
+    assert_eq!(a.sharing().not_moved, None);
+    agree([&mut a]);
+    assert_eq!(a.editor().alternative(), slow);
+    assert_eq!(names(&a), ["Voice", "Slow"]);
+    assert_eq!(tracks_in(&a, mine), ["Voice", "Bass"]);
+}
+
+/// Ben is back for a second, and has not told what his Moss has taken back in “Slow”. Until every
+/// Moss could share alternatives, his song could never be shared again after that.
+#[test]
+fn a_line_that_breaks_before_the_settling_is_sent() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    let mut a = Rig::new("Anna");
+    let server = moss_sharing::Server::start(a.folder().join("relay"), 0).unwrap();
+    let relays = [0, 1].map(|_| moss_sharing::test_relay::Relay::start(server.address(), false));
+    a.profile.set_tls_options(relays[0].options());
+    (a.profile.set_server(&relays[0].address().to_string(), "")).unwrap();
+    let (keys, clips) = a
+        .edit(|e| {
+            let keys = e.add_track(TrackKind::Instrument, "Keys", None)?;
+            let bar = 4 * TICKS_PER_QUARTER;
+            let mut add = |at| e.add_midi_clip(keys, at * bar, bar, "Line");
+            Ok((keys, [add(0)?, add(1)?, add(2)?]))
+        })
+        .unwrap();
+    a.share().unwrap();
+    agree([&mut a]);
+    let mut b = Rig::without_project("Ben");
+    b.profile.set_tls_options(relays[1].options());
+    b.join(&invite(&a));
+    agree([&mut a, &mut b]);
+    looks_after([&mut b], 2 * crate::support::LIMIT);
+
+    let is_connected = |rig: &Session| rig.sharing().status == SharingStatus::Connected;
+    let source = b.project().clip(clips[1]).unwrap().source;
+    relays[0].cut(true);
+    a.until("Anna is alone", |a| !is_connected(a));
+    a.edit(|e| e.join_clips(&clips[..2])).unwrap();
+    b.edit(|e| e.add_notes(source, &[note(77)])).unwrap();
+    b.until("it is sent", |b| b.editor().unsent().count() == 0);
+    relays[1].cut(true);
+    b.until("Ben is alone", |b| !is_connected(b));
+    relays[0].cut(false);
+    a.until("Anna has both", |a| {
+        is_connected(a) && a.editor().unsent().count() == 0 && a.project().clips().len() == 2
+    });
+    let slow = a.new_alternative("Slow").unwrap();
+    agree([&mut a]);
+
+    relays[1].cut(false);
+    b.until("Ben has it", |b| {
+        is_connected(b) && b.alternatives().len() == 2 && b.editor().unsent().count() == 0
+    });
+    relays[1].cut(true);
+    b.until("he is alone again", |b| !is_connected(b));
+    looks_after([&mut b], SOON);
+    b.until("his Moss has settled it", |b| {
+        b.editor().unsent().count() > 0
+    });
+    b.close();
+    relays[1].cut(false);
+    b.open();
+    agree([&mut a, &mut b]);
+    assert!(songs(&b) == songs(&a));
+    // Anna's join has come after his note, so his Moss has put it into the joined region.
+    for id in [ChangeId::MAIN, slow] {
+        b.open_alternative(id).unwrap();
+        let first = b.project().clips_on(keys).find(|clip| clip.start == 0);
+        let notes = b.project().notes(first.unwrap().source);
+        let heard: Vec<_> = notes.iter().map(|note| note.key).collect();
+        assert_eq!(heard, [77]);
+    }
+}
+
+/// Nothing holds up what was settled where nobody was.
+#[test]
+fn a_crossing_in_a_closed_alternative_reaches_whoever_is_in_it() {
+    let (mut a, mut b, slow, clips) = with_three_regions();
+    note_against_join(&mut a, &mut b, slow, clips);
+    a.open_alternative(slow).unwrap();
+    looks_after([&mut a, &mut b], SOON);
+    until([&mut a, &mut b], "both have the same", |[a, b]| {
+        a.editor().unsent().count() + b.editor().unsent().count() == 0
+            && a.editor().awaited().is_empty()
+            && songs(a) == songs(b)
+    });
+    agree([&mut a, &mut b]);
+    assert!(songs(&b) == songs(&a));
+}

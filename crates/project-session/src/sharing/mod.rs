@@ -45,7 +45,6 @@ pub use controls::{
 };
 
 use crate::plugin_ownership::Belongings;
-use crate::session::alternatives::{CANNOT_BE_SHARED, ONLY_MAIN};
 use crate::state::{Core, media_hash};
 use crate::{FileState, Job, Profile, SessionError};
 use file_transfers::Files;
@@ -101,17 +100,6 @@ const STILL_CROSSED: &str = "Somebody who is recording has made an edit that doe
 const NO_SERVER: &str = "Choose a server in Settings → Sharing first.";
 
 const OTHER_SERVER: &str = "Another choice has been made in Settings → Sharing.";
-
-/// Those of others are no reason. This copy keeps them and passes them on, and stays in Main.
-fn check_alternatives(editor: &Editor) -> Result<(), SessionError> {
-    if editor.has_own_alternatives() {
-        return Err(SessionError::say(CANNOT_BE_SHARED));
-    }
-    match editor.alternative() {
-        ChangeId::MAIN => Ok(()),
-        _ => Err(SessionError::say(ONLY_MAIN)),
-    }
-}
 
 const LOCAL_START_FAILED: &str = concat!(
     "Moss could not start sharing on this ",
@@ -311,12 +299,6 @@ impl Sharing {
     /// Makes a new client. It gets everything that is waiting.
     pub fn connect(&mut self, core: &mut Core) {
         self.disconnect(core);
-        // Moss 0.2.10 does not see them, and can have shared the song.
-        if let Err(error) = check_alternatives(&core.editor) {
-            self.state.status = SharingStatus::Refused(error.to_string());
-            self.state.invite = self.invite.as_ref().map(ToString::to_string);
-            return;
-        }
         self.state.status = match self.try_connect(core) {
             Ok(()) => SharingStatus::Connecting,
             Err(error) => {
@@ -950,7 +932,6 @@ impl Sharing {
             }
             return Ok(());
         }
-        check_alternatives(&core.editor)?;
         let Some(folder) = core.editor.folder() else {
             return Err(SessionError::say(
                 "Save the project first. Then it can be shared.",
@@ -1021,7 +1002,6 @@ impl Sharing {
                 "."
             )));
         }
-        check_alternatives(&core.editor)?;
         self.move_soon(core, listed, without)
     }
 
@@ -1442,19 +1422,6 @@ impl Sharing {
 
     pub fn is_shared(&self) -> bool {
         self.invite.is_some()
-    }
-
-    /// Others have it, also if it is not shared now.
-    pub fn was_shared(&self) -> bool {
-        self.previously_shared
-    }
-
-    /// Also while a question is open, whether to go to its server.
-    pub fn is_shared_or_will_be(&self, core: &Core) -> bool {
-        let folder = core.editor.folder();
-        self.is_shared()
-            || self.pending.is_some()
-            || folder.is_some_and(|folder| folder.local().invite.is_some())
     }
 
     /// Whether what others did is probably all here. What Moss writes by itself

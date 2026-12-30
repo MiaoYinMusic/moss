@@ -230,16 +230,6 @@ impl Change {
         change.author.person = person;
         Some(change)
     }
-
-    /// Whether this person has done something in an alternative or with the list. The change is
-    /// as it is stored.
-    fn is_work_elsewhere(&self, by: PersonId) -> bool {
-        let made = match self.packed() {
-            Some((_, bytes)) => self.unpack(bytes).ok().filter(Self::is_work),
-            None => self.with_author(),
-        };
-        made.is_some_and(|made| made.author.person == by)
-    }
 }
 
 /// A version of the song, see [`Editor::alternatives`].
@@ -769,25 +759,6 @@ impl Editor {
             }
         }
         a_name(name)
-    }
-
-    /// Whether something about alternatives comes only from here: what I have done and no server
-    /// has numbered. If the number of what somebody else has done is not on the disk, the server
-    /// says it again. In a copy made with Save As, nothing has a number, but what others have
-    /// done there is still theirs. And what Moss does by itself when I look into one, such as
-    /// writing my name there, is no change that anybody misses.
-    ///
-    /// It can read the whole history.
-    pub fn has_own_alternatives(&self) -> bool {
-        if self.alternatives.is_empty() {
-            return false;
-        }
-        let mut all = self.alternatives.with(&self.history.steps);
-        all.any(|it| {
-            // A copy made with Save As has the former ones in memory, but not on the disk.
-            let former = it.former_number.filter(|_| self.is_shared());
-            it.number.or(former).is_none() && it.change.is_work_elsewhere(self.me)
-        })
     }
 
     /// When something was changed last in an alternative, or when it was made.

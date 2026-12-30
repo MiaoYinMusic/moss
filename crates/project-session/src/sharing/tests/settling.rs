@@ -1,7 +1,6 @@
 //! Edits that have crossed in an alternative that is closed on both computers.
 //!
-//! No Moss lets anybody into an alternative of a shared song yet. So the models do here what the
-//! windows will do one day.
+//! Mostly the models do here what the windows do. So nothing happens before a test says so.
 
 use std::sync::mpsc;
 
@@ -13,11 +12,11 @@ use super::alternatives::{BAR, agree, invite, names, note, together};
 use super::*;
 use crate::support::LIMIT;
 
-const SOON: Duration = Duration::from_millis(50);
+pub(super) const SOON: Duration = Duration::from_millis(50);
 
 /// Anna shares a song with three regions in a row, and Ben is there. Both are in Main, and “Slow”
 /// begins with the same. Nobody looks at it before a test says so.
-fn with_three_regions() -> (Rig, Rig, ChangeId, [ClipId; 3]) {
+pub(super) fn with_three_regions() -> (Rig, Rig, ChangeId, [ClipId; 3]) {
     let (mut a, mut b, _) = together();
     let clips = a.edit(|e| {
         let keys = e.add_track(TrackKind::Instrument, "Keys", None)?;
@@ -31,7 +30,7 @@ fn with_three_regions() -> (Rig, Rig, ChangeId, [ClipId; 3]) {
     (a, b, slow, clips.unwrap())
 }
 
-fn looks_after<const N: usize>(rigs: [&mut Rig; N], quiet: Duration) {
+pub(super) fn looks_after<const N: usize>(rigs: [&mut Rig; N], quiet: Duration) {
     for rig in rigs {
         rig.sharing.settling.pace.quiet = quiet;
         rig.sharing.settling.pace.latest = quiet;
@@ -67,7 +66,12 @@ fn cross(first: &mut Rig, second: &mut Rig, alternative: ChangeId, clips: [ClipI
 }
 
 /// One writes a note into the second region while the other joins it with the first one.
-fn note_against_join(writes: &mut Rig, joins: &mut Rig, alternative: ChangeId, clips: [ClipId; 3]) {
+pub(super) fn note_against_join(
+    writes: &mut Rig,
+    joins: &mut Rig,
+    alternative: ChangeId,
+    clips: [ClipId; 3],
+) {
     join_in(joins, alternative, &clips[..2]);
     let editor = &mut writes.core.editor;
     editor.open_alternative(alternative).unwrap();
@@ -158,7 +162,6 @@ fn what_crossed_before_the_split_is_settled_in_both_and_told_once() {
         b.core.transport.recording = false;
         if goes_there {
             b.tick();
-            b.core.shares_alternatives = true;
             b.open_alternative(split).unwrap();
         }
         looks_after([&mut a, &mut b], SOON);

@@ -1505,7 +1505,7 @@ mod tests {
     use super::*;
     use crate::presenters::support::{Rig, alternatives_of_ben};
     use crate::project_window::Shown;
-    use crate::ui_tests::alternatives::{interrupted_in_slow, silent_server};
+    use crate::ui_tests::alternatives::interrupted_in_slow;
     use crate::updates::tests::Place;
 
     /// Moss as it is after the start, without a sound card.
@@ -2885,7 +2885,6 @@ mod tests {
 
         let mut window = in_project_window(cx);
         window.dispatch_action(commands::NewAlternative);
-        assert!(window.debug_bounds("alternative-warning").is_some());
         window.simulate_keystrokes(&crate::commands::pressed("cmd-a backspace enter"));
         assert!(window.debug_bounds("new-alternative").is_some(), "no name");
         window.simulate_input("Slow");
@@ -2896,11 +2895,6 @@ mod tests {
             shown("Low Tide – Slow", &["Main", "✓ Slow"])
         );
         add_track("Pad", cx);
-        // Now everybody knows what it costs.
-        window.dispatch_action(commands::NewAlternative);
-        assert!(window.debug_bounds("new-alternative").is_some());
-        assert!(window.debug_bounds("alternative-warning").is_none());
-        window.simulate_keystrokes("escape");
 
         let main = commands::OpenAlternative { id: ChangeId::MAIN };
         window.dispatch_action(main);
@@ -2922,30 +2916,19 @@ mod tests {
         assert_eq!(alternatives(cx), expected);
         assert_eq!(tracks(cx), ["Pad"]);
 
-        // Nobody can make one in a shared song.
+        // The same in a shared song, also with those of somebody else.
         let document = cx.update(|cx| project(cx).unwrap().clone());
-        let is_offered = |cx: &mut TestAppContext| {
-            let mut window = in_project_window(cx);
-            window.update(|window, cx| window.is_action_available(&commands::NewAlternative, cx))
-        };
-        assert!(is_offered(cx));
-        document.update(cx, |w, _| {
-            assert!(w.session_mut().share().is_err());
-        });
+        document.update(cx, |w, _| w.session_mut().share().unwrap());
+        assert_eq!(alternatives(cx), expected);
         new_project(&rig, "Together", cx);
         let document = cx.update(|cx| project(cx).unwrap().clone());
-        assert_eq!(alternatives(cx), shown("Together", &["✓ Main"]));
         document.update(cx, |w, _| w.session_mut().share().unwrap());
-        assert_eq!(alternatives(cx), shown("Together", &["✓ Main"]));
-        assert!(!is_offered(cx));
-        // Nor open one that somebody else has made.
         document.update(cx, |w, cx| {
             let new = alternatives_of_ben(w.session().editor(), rig.folder());
             w.edit(cx, |e| e.receive(new)).unwrap();
-            assert_eq!(w.session().editor().alternatives().len(), 3);
         });
         cx.run_until_parked();
-        assert_eq!(alternatives(cx), shown("Together", &["✓ Main"]));
+        assert_eq!(alternatives(cx), shown("Together", &["✓ Main", "Slow"]));
     }
 
     /// Whether somebody meets alternatives in the menu bar or in the window.
@@ -3027,41 +3010,6 @@ mod tests {
             cx.run_until_parked();
             perform_and_wait(open.clone(), cx);
         }
-    }
-
-    /// While it is shared, everybody is in Main, and a share can fail.
-    #[gpui::test]
-    fn the_file_menu_of_a_copy_follows_its_sharing(cx: &mut TestAppContext) {
-        let rig = Rig::without_project("Ann");
-        begin(&rig, &[], cx);
-        new_project(&rig, "Low Tide", cx);
-        let document = cx.update(|cx| project(cx).unwrap().clone());
-        document.update(cx, |w, cx| {
-            let new = alternatives_of_ben(w.session().editor(), rig.folder());
-            w.edit(cx, |e| e.receive(new)).unwrap();
-        });
-        assert_eq!(
-            alternatives(cx),
-            shown("Low Tide", &["✓ Main", "Slow"]),
-            "it has never been shared"
-        );
-        let copy = rig.folder().join("Copy.moss");
-        document.update(cx, |w, _| w.session_mut().save_as(&copy).unwrap());
-        assert_eq!(alternatives(cx).1, ["✓ Main", "Slow"]);
-
-        let server = silent_server(&rig.profile);
-        document.update(cx, |w, _| w.session_mut().begin_share().unwrap());
-        assert_eq!(alternatives(cx).1, ["✓ Main"]);
-        drop(server);
-        for () in crate::presenters::support::attempts() {
-            let status = document.read_with(cx, |w, _| w.session().sharing().status.clone());
-            if matches!(status, moss_project_session::SharingStatus::Refused(_)) {
-                break;
-            }
-            alternatives(cx);
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert_eq!(alternatives(cx).1, ["✓ Main", "Slow"]);
     }
 
     #[gpui::test]

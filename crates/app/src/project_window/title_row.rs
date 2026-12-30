@@ -205,7 +205,6 @@ impl ProjectWindow {
         let session = self.document.read(cx).session();
         // Whoever presses all the same hears the reason.
         let may_leave = session.check_leaving().is_ok();
-        let can_add = may_leave && session.can_have_alternatives();
         let tabs = shown.into_iter().map(|place| {
             let (it, width) = (&all[place], widths[place]);
             let width = width.name.min(longest) + width.around;
@@ -241,7 +240,7 @@ impl ProjectWindow {
             .rounded(px(5.0))
             .cursor_pointer()
             .hover(|style| style.bg(theme::capsule()))
-            .when(!can_add, |add| add.opacity(0.45))
+            .when(!may_leave, |add| add.opacity(0.45))
             .tooltip(widgets::tip(t!("New Alternative…")))
             .child(icon(Icon::Plus, 16.0, theme::text().opacity(0.8)))
             .on_click(|_, window, cx| window.dispatch_action(Box::new(NewAlternative), cx));

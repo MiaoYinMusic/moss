@@ -1396,10 +1396,7 @@ impl ProjectWindow {
             ShareTarget::Unsaved => true,
             _ => false,
         };
-        if is_first
-            && session.sharing().status == SharingStatus::NotShared
-            && session.check_sharing().is_ok()
-        {
+        if is_first && session.sharing().status == SharingStatus::NotShared {
             // That comes first. The dialog waits behind the settings.
             cx.defer(crate::settings_window::open_sharing);
         }
