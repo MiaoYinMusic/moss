@@ -28,6 +28,7 @@ pub struct MatchLoudness {
     seen: u64,
     /// Where the song was at the last call, and what has played since the first one, in frames.
     at: f64,
+    seeks: u64,
     played: f64,
     by: Option<AgentEdit>,
 }
@@ -60,6 +61,7 @@ impl MatchLoudness {
             pieces: Vec::new(),
             seen: 0,
             at: place(session),
+            seeks: session.core.engine.seeks(),
             played: 0.0,
             by,
         };
@@ -83,9 +85,13 @@ impl MatchLoudness {
     /// The new Makeup Gain in dB, as soon as it has heard enough or the song stands still.
     pub fn poll(&mut self, session: &mut Session) -> Option<Result<f64, SessionError>> {
         let at = place(session);
-        // A cycle goes back.
-        self.played += (at - self.at).max(0.0);
+        let seeks = session.core.engine.seeks();
+        // A seek plays nothing between the two positions. A cycle goes back.
+        if seeks == self.seeks {
+            self.played += (at - self.at).max(0.0);
+        }
         self.at = at;
+        self.seeks = seeks;
         // A number for the knobs of before and those of now together would be right for neither.
         // Somebody who removes it can take that back.
         let now = grip(session, self.slot);

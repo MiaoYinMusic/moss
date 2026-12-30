@@ -143,6 +143,28 @@ fn matched(rig: &mut Rig, mut matching: MatchLoudness) -> Result<f64, SessionErr
 }
 
 #[test]
+fn match_loudness_counts_only_what_played_across_a_seek() {
+    let mut rig = Rig::new("Anna");
+    let track = organ(&mut rig);
+    let slot = rig.insert_effect(track, Effect::Compressor, None).unwrap();
+    rig.play_from(0);
+    rig.play_for(Duration::from_millis(100));
+    let mut matching = MatchLoudness::start(&rig, slot, None).unwrap();
+    rig.play_for(Duration::from_millis(600));
+    assert!(matching.poll(&mut rig).is_none());
+    let heard = matching.progress();
+
+    let to = 20 * BEAT + rig.playhead() as Ticks;
+    rig.seek(to);
+    assert!(matching.poll(&mut rig).is_none());
+    assert_eq!(matching.progress(), heard);
+    rig.play_for(Duration::from_millis(4300));
+    assert!(matching.poll(&mut rig).is_none());
+    rig.play_for(Duration::from_millis(200));
+    assert!(matching.poll(&mut rig).unwrap().is_ok());
+}
+
+#[test]
 fn match_loudness_makes_a_track_as_loud_as_without_its_compressor() {
     let mut rig = Rig::new("Anna");
     let track = organ(&mut rig);
