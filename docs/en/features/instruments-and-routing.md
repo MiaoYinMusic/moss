@@ -48,9 +48,10 @@ Only the owner of a third-party instrument can edit its notes and settings. Othe
 | --- | --- |
 | Sampler | Plays audio files. Use one file as in Logic’s Quick Sampler, or map several files to pitch and velocity zones as in Sampler |
 | Synth | Uses subtractive synthesis with two oscillators, noise, a filter, two envelopes and one LFO. Presets include bass, pad, electric piano, pluck and lead sounds |
+| Wave Synth | Moves through 40 wavetables, with two oscillators, sub and noise, a filter, three envelopes, four LFOs you can draw and seven effects. See [Use the Wave Synth](#use-the-wave-synth) |
 | Drums | Synthesizes kicks, snares, claps, hi-hats, toms and percussion on General MIDI keys. Each sound has pitch, length, tone, volume and pan controls |
 
-Synth and Drums generate sound in real time without samples. You can play immediately in an empty project without finding or licensing samples.
+Synth, Wave Synth and Drums generate sound in real time without samples. You can play immediately in an empty project without finding or licensing samples.
 
 When you stop, jump or cycle back, Synth and Sampler’s Classic mode release keys. Drums decay naturally. One Shot and Slice fade briefly. Playback restores the modulation wheel at the starting position. Starting midway through held notes brings them in, except for drums, One Shot and Slice.
 
@@ -71,6 +72,29 @@ In Synth and Sampler, drag the first and last points of the Amp or Filter envelo
 Use the tabs above the waveform to pick a mode. Classic plays while you hold a key and can loop. One Shot plays to the end. Slice ignores key releases. Changing Mode alone leaves the zones in place. When you switch back to Classic, notes you already released stay out of the loop.
 
 Files stay silent on your collaborator’s Mac until they arrive. Zones show progress. Export and measurement list regions with missing samples, checking only zones in use. Bounce in place keeps those source regions.
+
+### Use the Wave Synth
+
+**Drag a source onto a knob, and it moves that knob.** Everything that the newest note does shows in the window while you play.
+
+![The Wave Synth with its sound on the Stage, the four macros, a tile for each part, three envelopes and four LFOs](../../images/wave-synth.png)
+
+- The Stage shows the wave as it sounds now. Below it are four macros, a tile for each part and the envelopes and LFOs. Click a tile to open that part, and press Escape to go back.
+- Click the name on the Stage to browse the presets. A click on a preset loads it at once, also while the song plays. Return keeps it and Escape brings back the sound from before. What somebody else has changed meanwhile stays. ⌘F opens the list from every page. The arrows beside the name go through the list that is shown, such as your favorites or Bass.
+- Save writes the sound into your own preset. Save As… asks for a name and a category. Your presets are files with the ending `.mosspreset` in the profile. Show in Finder finds them, and you can send them to a friend who puts them into the same folder. A song keeps its sound even if you change or delete the preset.
+- Drag the dots beside an envelope, LFO or macro onto a knob, or onto a tile or tab first to open it. Key, Velocity, Mod Wheel and other sources are at the bottom of each part. The colored arc around a knob shows how far it moves, and the white dot where the newest note hears it. Drag the arc to change the amount. Right-click a knob to assign a source or remove one. With Both Ways the source moves the knob to both sides.
+- Draw an LFO: double-click its picture for a point, drag points, and ⇧-drag a line to bend it. A new point turns the shape from the menu into a drawing.
+- Click the name of a macro to change it. A macro can move many knobs together, and it can have a curve in the song.
+
+![The Matrix of the Wave Synth, with a line for each modulation](../../images/wave-synth-matrix.png)
+
+- Matrix lists all modulations. Change a source, a target or an amount there. Via names a second source that turns the amount up, such as the Mod Wheel for a vibrato.
+- Effects has Drive, Chorus, Phaser, EQ, Compressor, Delay and Reverb. Drag a tile to change the order. These effects belong to the sound and are saved in its presets.
+- Sources move the knobs of Drive, Chorus and Phaser within about 5 ms, and those of EQ, Compressor, Delay and Reverb within about 20 ms. A very fast LFO is softer there than on the filter.
+
+The LFOs and the first phase of each note follow the position in the song. So both people and every bounce hear the same movement.
+
+**Everybody in the song needs a Moss that has the Wave Synth.** An older one keeps the track, plays silence there and asks for an update. See [older versions](collaboration.md#older-versions).
 
 ### Third-party effects after a built-in instrument
 

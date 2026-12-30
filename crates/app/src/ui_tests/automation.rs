@@ -167,12 +167,11 @@ impl Rig<'_> {
     }
 }
 
-/// Runs a test of the window again in a process for each language, where the Wave Synth is
-/// offered: the other tests must not see it. Returns whether this is such a process.
-pub(super) fn has_wave_synth(test: &str, languages: &[&str]) -> bool {
-    const CHILD: &str = "MOSS_TEST_WAVE_SYNTH";
+/// Runs a test of the window again in a process for each language, because a process has only
+/// one. Returns whether this is such a process.
+pub(super) fn in_each(test: &str, languages: &[&str]) -> bool {
+    const CHILD: &str = "MOSS_TEST_LANGUAGE";
     if let Ok(language) = std::env::var(CHILD) {
-        moss_project_session::offer_wave_synth();
         assert!(words::start(&language));
         return true;
     }
@@ -198,9 +197,6 @@ fn close(a: f64, b: f64) {
 /// The list has room for tables of later versions, which nobody can choose here.
 #[gpui::test]
 fn the_top_of_the_lane_is_the_last_table(cx: &mut TestAppContext) {
-    if !has_wave_synth("automation::the_top_of_the_lane_is_the_last_table", &["en"]) {
-        return;
-    }
     let mut r = Rig::new(cx);
     let table = Automated::Knob(r.wave_synth(), 4101);
     r.press("a", false);
@@ -230,12 +226,6 @@ fn the_top_of_the_lane_is_the_last_table(cx: &mut TestAppContext) {
 /// another knob stop at the last table that is known here.
 #[gpui::test]
 fn copied_points_keep_the_tables_of_a_newer_moss(cx: &mut TestAppContext) {
-    if !has_wave_synth(
-        "automation::copied_points_keep_the_tables_of_a_newer_moss",
-        &["en"],
-    ) {
-        return;
-    }
     let mut r = Rig::new(cx);
     let slot = r.wave_synth();
     let [table, cutoff] = [4101, 4202].map(|id| Automated::Knob(slot, id));
@@ -279,7 +269,7 @@ fn copied_points_keep_the_tables_of_a_newer_moss(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn an_amount_has_a_name_everywhere(cx: &mut TestAppContext) {
-    if !has_wave_synth(
+    if !in_each(
         "automation::an_amount_has_a_name_everywhere",
         &["en", "zh-Hans"],
     ) {

@@ -114,7 +114,7 @@ impl Catalog {
                 let built_in = Effect::ALL
                     .iter()
                     .map(|e| e.name())
-                    .chain(Instrument::known().iter().map(|i| i.name()))
+                    .chain(Instrument::ALL.iter().map(|i| i.name()))
                     .chain(MidiEffect::ALL.into_iter().map(|fx| fx.name()))
                     .collect::<Vec<_>>()
                     .join(", ");
@@ -150,7 +150,7 @@ pub(crate) fn built_in(name: &str) -> Option<Device> {
             name: e.name().into(),
         }));
     }
-    if let Some(i) = (Instrument::known().iter()).find(|i| i.name().eq_ignore_ascii_case(name)) {
+    if let Some(i) = (Instrument::ALL.iter()).find(|i| i.name().eq_ignore_ascii_case(name)) {
         return Some(Device::Instrument {
             number: i.number(),
             name: i.name().into(),
@@ -470,7 +470,7 @@ fn index(
     }
 }
 
-/// Insert Gain, EQ, Compressor, Gate, Reverb, Delay, Limiter, Synth, Drums, Sampler or an installed plug-in by name (append the format from read plugins in parentheses to distinguish formats).
+/// Insert Gain, EQ, Compressor, Gate, Reverb, Delay, Limiter, Synth, Wave Synth, Drums, Sampler or an installed plug-in by name (append the format from read plugins in parentheses to distinguish formats).
 /// MIDI effects go before the instrument. Choose Arpeggiator, Chord, Transposer, Velocity, Note Repeater or Randomizer.
 /// An instrument takes the place of the current instrument.
 /// Returns supplied knobs by slot, or all knobs with a preset. Read knobs with slot set to a built-in name for defaults before inserting.

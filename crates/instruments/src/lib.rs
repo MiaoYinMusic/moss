@@ -11,7 +11,7 @@ use moss_project_model::Zone;
 use moss_sound_kit::{
     Adsr, Frame, Kind, Manual, Mode, Parameter, Patch, clean, octaves, sample_rate_or_default, sine,
 };
-pub use parameters::{Instrument, PADS, offer_wave_synth};
+pub use parameters::{Instrument, PADS};
 use std::{
     sync::{
         Arc,

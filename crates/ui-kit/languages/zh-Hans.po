@@ -7603,6 +7603,10 @@ msgstr "变形量"
 msgid "Wave Synth"
 msgstr "Wave Synth"
 
+msgctxt "search"
+msgid "Wave Synth"
+msgstr "波表合成器"
+
 msgid "Welcome to\nMoss"
 msgstr "欢迎使用\nMoss"
 

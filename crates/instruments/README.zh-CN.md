@@ -6,4 +6,5 @@
 
 - [lib.rs](src/lib.rs) 把音符交给乐器，[parameters.rs](src/parameters.rs) 定义音色和可调参数。
 - [synth.rs](src/synth.rs) 生成波形，[drums.rs](src/drums.rs) 合成鼓声，[sample.rs](src/sample.rs) 按音高读取采样。
+- [wave](src/wave/mod.rs) 是 Wave Synth，包括波表、调制、效果和预置。
 - [tests/sound.rs](tests/sound.rs) 检查音色和松键后的声音。

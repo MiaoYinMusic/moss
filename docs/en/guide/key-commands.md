@@ -6,7 +6,7 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 
 ⌃ means Control, ⌥ Option, ⇧ Shift, ⌘ Command and ⌫ Backspace. In text fields you can type normally, including spaces. Moss treats the Chinese punctuation ，。；·／ as comma, period, semicolon, backtick and slash respectively.
 
-On Linux, use the keys in the Linux column: ⌘ becomes Ctrl, ⌃ becomes Ctrl+Alt, ⌥ is Alt and ⇧ is Shift. A few keys move instead, so that they do not clash with another command or a key the desktop keeps: ⌃⌘B is Ctrl+Alt+Shift+B, ⌥⌘A is Ctrl+Alt+Shift+A, ⌃⌘F is Ctrl+Alt+Shift+F, ⌃L is Ctrl+Alt+Shift+L, ⌃⌥⌘I is Ctrl+Alt+Shift+I, ⌃⌥⌘O is Ctrl+Alt+Shift+O, ⌃⌘⌫ is Ctrl+Shift+Backspace and ⌥Space is Ctrl+Alt+Space. Mouse gestures with ⌘ use Super, those with ⌥ use Alt and those with ⌃ keep Ctrl, as [Moss on Linux](linux.md#command-click-is-super-click) explains. Same means the key or gesture is the one a Mac uses. Keys named in the Result column are Mac keys. The Linux column covers what Moss has today, so the keys under [Current limitations](#current-limitations) are Mac keys only. Not on Linux yet marks a command whose feature [Moss on Linux](linux.md) lists as not available there yet.
+On Linux, use the keys in the Linux column: ⌘ becomes Ctrl, ⌃ becomes Ctrl+Alt, ⌥ is Alt and ⇧ is Shift. A few keys move instead, so that they do not clash with another command or a key the desktop keeps: ⌃⌘B is Ctrl+Alt+Shift+B, ⌥⌘A is Ctrl+Alt+Shift+A, ⌃⌘F is Ctrl+Alt+Shift+F, ⌃L is Ctrl+Alt+Shift+L, ⌃⌥⌘I is Ctrl+Alt+Shift+I, ⌃⌥⌘O is Ctrl+Alt+Shift+O, ⌃⌘⌫ is Ctrl+Shift+Backspace and ⌥Space is Ctrl+Alt+Space. ⌃Tab stays Ctrl+Tab. Mouse gestures with ⌘ use Super, those with ⌥ use Alt and those with ⌃ keep Ctrl, as [Moss on Linux](linux.md#command-click-is-super-click) explains. Same means the key or gesture is the one a Mac uses. Keys named in the Result column are Mac keys. The Linux column covers what Moss has today, so the keys under [Current limitations](#current-limitations) are Mac keys only. Not on Linux yet marks a command whose feature [Moss on Linux](linux.md) lists as not available there yet.
 
 ## Transport and ruler
 
@@ -331,7 +331,7 @@ On Linux, Moss cannot read audio files yet. Audio regions are silent there, and 
 | Mixer | ⇧G / Groups Active | Shift+G / Groups Active | Suspend or resume groups for yourself. Suspended strips show Groups Off |
 | Mixer | Click a send slot / drag the adjacent knob | Same | Select or create a bus. Choose Post Pan, Post Fader or Pre Fader / set the level. ⌥-click the name to bypass or the knob to return to 0 dB |
 | Mixer | Click the output slot | Same | Route to Stereo Out, a bus or a new bus |
-| Channel strip | Instrument slot | Same | Find Synth, Drums and Sampler under Moss. Click Presets or the current preset name in the panel header to change sounds |
+| Channel strip | Instrument slot | Same | Find Synth, Wave Synth, Drums and Sampler under Moss. Click Presets or the current preset name in the panel header to change sounds |
 | Sampler | Drag a file or audio region | Not on Linux yet | Drop on the panel, an empty instrument track header or empty space below the headers. Regions include track effects |
 | Sampler | Drag waveform handles or drag zone values vertically | Same | Trim, loop, crossfade, change pitch, velocity range or choke group |
 | Audio region | Right-click → Convert to New Sampler Track | Not on Linux yet | Choose Hits or Flex Markers. Moss mutes the original and creates a MIDI region on a new track to trigger slices at their original positions |
@@ -343,6 +343,25 @@ On Linux, Moss cannot read audio files yet. Audio regions are silent there, and 
 | Plug-in slot menu | Right-click a plug-in / a group of your own | Same | Choose its groups or make a new one / rename, move or delete the group |
 | Built-in effects | Drag a knob or EQ point / ⇧-drag / ⌥-click / double-click | Drag a knob or EQ point / Shift-drag / Alt-click / double-click | Adjust / fine-tune / reset to default / type a value. Double-clicking an EQ point turns off that band |
 | Built-in effects | Right-click a knob | Same | Show or delete its automation |
+
+### Wave Synth
+
+These keys work after a click in its window. All others, such as Space, still go to the song. See [Use the Wave Synth](../features/instruments-and-routing.md#use-the-wave-synth).
+
+| Area | Key or gesture | Linux | Result |
+| --- | --- | --- | --- |
+| Everywhere | ⌃Tab / ⌃⇧Tab | Ctrl+Tab / Ctrl+Shift+Tab | Go to the next or previous of Sound, Effects and Matrix |
+| Everywhere | Esc | Same | Go back to the page Sound, and there close the window. During a drag, put back what you hold |
+| Everywhere | ⌘F | Ctrl+F | Open the presets and search them |
+| Knob | Right-click | Same | Assign a source, let it move the knob to both sides with Both Ways, turn it up with another source or remove it. Automation is in the same menu. The Matrix also sets amounts with the keys |
+| Knob | Drop a source on it / drag its arc / ⇧-drag the arc | Drop a source on it / drag its arc / Shift-drag the arc | Assign the source / change its amount / change it finely |
+| LFO | Double-click the picture / drag a point / ⇧-drag a line | Double-click the picture / drag a point / Shift-drag a line | Add or remove a point / move it / bend the line |
+| Presets | Click the name on the Stage / the arrows beside it | Same | Open the list / load the next or previous preset of the list |
+| Presets | ↑ and ↓ / ← and → | Up and Down / Left and Right | Load the previous or next one / change the category |
+| Presets | Return / Esc | Enter / Esc | Keep the sound and close the list / bring back the sound from before, but keep what others have changed since |
+| Presets | ⌃Return or right-click | Ctrl+Alt+Enter or right-click | Star, save, rename, show or remove a preset |
+| Effects | ← and → / ⌥← and ⌥→ | Left and Right / Alt+Left and Alt+Right | Open the next effect / move the open one |
+| Matrix | ↑ ↓ ← → / Return / ⌫ | Arrow keys / Enter / Backspace | Choose a field / change it / remove the modulation of the row |
 
 ## Import, export and bounce
 

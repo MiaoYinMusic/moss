@@ -12,7 +12,7 @@ mod musical_input;
 
 use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request, all};
 use moss_project_model::{Bars, Clock, Editor, Person, PersonId, Project, Ticks, TrackKind};
-use moss_project_session::Session;
+use moss_project_session::{Instrument, Session};
 use musical_input::{Length, Pitch, Position};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -731,6 +731,22 @@ struct Counts {
     requests: usize,
 }
 
+impl Counts {
+    /// One action that nothing refuses.
+    fn send(&mut self, desk: &mut ActionRunner, rig: &mut Rig, action: Value) -> Value {
+        let name = string(&action["do"]).to_owned();
+        let request = Request {
+            label: name.clone(),
+            actions: vec![action],
+            id: None,
+        };
+        let answer = perform(desk, rig, &request).unwrap();
+        self.requests += 1;
+        *self.ok.entry(name).or_default() += 1;
+        answer
+    }
+}
+
 fn perform(d: &mut ActionRunner, s: &mut Session, req: &Request) -> Result<Value, Problem> {
     match d.perform(s, &Pointing::default(), req)? {
         Outcome::Done(v) => Ok(v),
@@ -1342,19 +1358,7 @@ fn plugin_requests(seed: u64, counts: &mut Counts) {
         .unwrap();
     let mut desk = ActionRunner::new("Band");
     desk.look(&rig, &Pointing::default());
-    let mut send = |desk: &mut ActionRunner, rig: &mut Rig, action: Value| {
-        let name = string(&action["do"]).to_owned();
-        let request = Request {
-            label: name.clone(),
-            actions: vec![action],
-            id: None,
-        };
-        let answer = perform(desk, rig, &request).unwrap();
-        counts.requests += 1;
-        *counts.ok.entry(name).or_default() += 1;
-        answer
-    };
-    send(
+    counts.send(
         &mut desk,
         &mut rig,
         json!({"do":"take_over","slots":["s1"]}),
@@ -1370,7 +1374,7 @@ fn plugin_requests(seed: u64, counts: &mut Counts) {
     rig.play_live(LiveEvent::NoteOn { key, velocity: 90 });
     rig.play_for(10 * support::TICK);
     rig.play_live(LiveEvent::NoteOff { key });
-    let capture = send(&mut desk, &mut rig, json!({"do":"capture_midi"}));
+    let capture = counts.send(&mut desk, &mut rig, json!({"do":"capture_midi"}));
     rig.stop();
     let step = capture["step"].as_u64().unwrap();
     desk.undo(&mut rig, step).unwrap();
@@ -1391,7 +1395,7 @@ fn plugin_requests(seed: u64, counts: &mut Counts) {
     plugin.slow.set(r.next(2) == 1);
     let [a, b] = [(); 2].map(|_| (1 + r.next(255)) as u8);
     let values = json!({"7": a as f64 / 255., "Second": b as f64 / 255.});
-    let answer = send(
+    let answer = counts.send(
         &mut desk,
         &mut rig,
         json!({"do":"set_parameter","slot":"s1","parameters":values}),
@@ -1401,6 +1405,67 @@ fn plugin_requests(seed: u64, counts: &mut Counts) {
     assert_eq!((plugin.knob(), plugin.other()), (a, b));
     desk.undo(&mut rig, step).unwrap();
     assert_eq!(rig.project().slot(slot).unwrap().state, before);
+}
+
+/// What only a Wave Synth has.
+fn wave_synth_requests(seed: u64, counts: &mut Counts) {
+    use moss_project_session::instrument_presets::Sound;
+    use moss_project_session::wave_synth::{self, Part, SOURCES, TARGETS, pair};
+
+    let mut r = Random(seed);
+    let mut rig = Rig::new("Band");
+    let mut desk = ActionRunner::new("Band");
+    let add = json!({"do":"add_track","kind":"instrument","instrument":"Wave Synth","name":"Lead"});
+    let slot = counts.send(&mut desk, &mut rig, add)["done"][0]["slot"].clone();
+    let id = {
+        let lead = rig.project().strips_in_order();
+        let lead = lead.iter().find_map(|t| rig.project().instrument(t.id));
+        lead.unwrap().id
+    };
+    let sound = |rig: &Rig| Sound::of(rig.project().slot(id).unwrap());
+    let is_undone = |desk: &mut ActionRunner, rig: &mut Rig, answer: &Value, before: &Sound| {
+        let changed = sound(rig);
+        desk.undo(rig, answer["step"].as_u64().unwrap()).unwrap();
+        *before == sound(rig) && changed != *before
+    };
+
+    let to = (r.next(SOURCES.len()), r.next(TARGETS.len()));
+    let knob = Instrument::WaveSynth.parameter(pair(to.0, to.1, Part::Amount));
+    let (source, target) = knob.unwrap().name.split_once(" to ").unwrap();
+    let amount = 1 + r.next(100) as i32;
+    let before = sound(&rig);
+    let action = json!({"do":"modulate","slot":slot,"source":source,"target":target,
+        "amount":amount,"both":r.next(2) == 1});
+    let answer = counts.send(&mut desk, &mut rig, action);
+    let all = wave_synth::modulations(rig.project(), id);
+    let is_it = |it: &&wave_synth::Modulation| (it.source, it.target) == to;
+    assert_eq!(all.iter().find(is_it).unwrap().amount, amount as f64);
+    assert!(is_undone(&mut desk, &mut rig, &answer, &before));
+
+    let count = 1 + r.next(16);
+    let points: Vec<_> = (0..count)
+        .map(|n| json!({"time":n * 6,"level":r.next(101),"curve":r.next(201) as i32 - 100}))
+        .collect();
+    let lfo = r.next(4);
+    let action = json!({"do":"draw_lfo","slot":slot,"lfo":lfo + 1,"points":points});
+    let answer = counts.send(&mut desk, &mut rig, action);
+    let drawn = wave_synth::lfo_points(rig.project(), id, lfo).len();
+    assert_eq!(drawn, count);
+    assert!(is_undone(&mut desk, &mut rig, &answer, &before));
+
+    // All but the last place, so it is another one.
+    let place = 1 + r.next(6);
+    let action = json!({"do":"move_effect_inside","slot":slot,"effect":"Reverb","position":place});
+    let answer = counts.send(&mut desk, &mut rig, action);
+    assert_eq!(answer["done"][0]["effects"][place - 1], "Reverb");
+    assert!(is_undone(&mut desk, &mut rig, &answer, &before));
+
+    let save = json!({"do":"save_preset","slot":slot,"name":"Mine","category":"Pad"});
+    counts.send(&mut desk, &mut rig, save);
+    let star = json!({"do":"edit_preset","preset":"Mine","starred":true});
+    counts.send(&mut desk, &mut rig, star);
+    let mine = rig.instrument_presets().named("Mine").unwrap();
+    assert!(mine.is_starred && mine.category() == "Pad");
 }
 
 #[test]
@@ -1414,6 +1479,7 @@ fn random_requests() {
     for seed in seed_range(n) {
         counts.add(recordings(seed));
         plugin_requests(seed, &mut counts);
+        wave_synth_requests(seed, &mut counts);
     }
     println!("{} requests, {} refused", counts.requests, counts.failed);
     for action in all() {

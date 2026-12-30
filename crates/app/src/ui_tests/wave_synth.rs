@@ -1,6 +1,6 @@
 //! The window of the Wave Synth.
 
-use super::automation::has_wave_synth;
+use super::automation::in_each;
 use super::*;
 use crate::menus::Popup;
 use crate::widgets::parameters::value_of;
@@ -30,9 +30,6 @@ pub(super) fn opened<'a>(cx: &'a mut TestAppContext) -> (Rig<'a>, SlotId) {
 
 #[gpui::test]
 fn the_panel_opens_from_the_strip(cx: &mut TestAppContext) {
-    if !has_wave_synth("wave_synth::the_panel_opens_from_the_strip", &["en"]) {
-        return;
-    }
     let (mut r, slot) = opened(cx);
     let [strip, panel] = ["slot", "effect"].map(|it| &*format!("{it}-{}", slot.raw()).leak());
     let bounds = r.cx.debug_bounds(panel).expect("the panel is open");
@@ -49,9 +46,6 @@ fn the_panel_opens_from_the_strip(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_macro_gets_a_name(cx: &mut TestAppContext) {
-    if !has_wave_synth("wave_synth::a_macro_gets_a_name", &["en"]) {
-        return;
-    }
     let (mut r, slot) = opened(cx);
     let names = |r: &mut Rig| r.project(|p| p.slot(slot).unwrap().macro_names.clone());
     r.click_and_draw("macro-name-1");
@@ -105,7 +99,7 @@ fn a_macro_gets_a_name(cx: &mut TestAppContext) {
 #[gpui::test]
 fn enter_alone_gives_a_macro_no_name(cx: &mut TestAppContext) {
     let test = "wave_synth::enter_alone_gives_a_macro_no_name";
-    if !has_wave_synth(test, &["en", "zh-Hans"]) {
+    if !in_each(test, &["en", "zh-Hans"]) {
         return;
     }
     let (mut r, slot) = opened(cx);
@@ -130,9 +124,6 @@ fn enter_alone_gives_a_macro_no_name(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn one_gesture_is_one_step(cx: &mut TestAppContext) {
-    if !has_wave_synth("wave_synth::one_gesture_is_one_step", &["en"]) {
-        return;
-    }
     let (mut r, slot) = opened(cx);
     let points = |r: &mut Rig| r.project(|p| wave_synth::lfo_points(p, slot, 0));
     r.click_and_draw("wave-LFO-1");
@@ -175,9 +166,6 @@ fn one_gesture_is_one_step(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_shape_is_bent_in_one_step(cx: &mut TestAppContext) {
-    if !has_wave_synth("wave_synth::a_shape_is_bent_in_one_step", &["en"]) {
-        return;
-    }
     let (mut r, slot) = opened(cx);
     let knobs = |r: &mut Rig| r.project(|p| p.slot(slot).unwrap().knobs.clone());
     let heard = |r: &mut Rig, id| {
@@ -229,9 +217,6 @@ fn a_shape_is_bent_in_one_step(cx: &mut TestAppContext) {
 /// hand.
 #[gpui::test]
 fn a_bent_shape_takes_no_drawing_away(cx: &mut TestAppContext) {
-    if !has_wave_synth("wave_synth::a_bent_shape_takes_no_drawing_away", &["en"]) {
-        return;
-    }
     let (mut r, slot) = opened(cx);
     let knobs = |r: &mut Rig| r.project(|p| p.slot(slot).unwrap().knobs.clone());
     let sine = |r: &mut Rig| r.edit(|e| e.turn_knobs(slot, &[(4400, None)]).unwrap());
@@ -274,12 +259,6 @@ fn a_bent_shape_takes_no_drawing_away(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn escape_closes_the_part_and_then_the_window(cx: &mut TestAppContext) {
-    if !has_wave_synth(
-        "wave_synth::escape_closes_the_part_and_then_the_window",
-        &["en"],
-    ) {
-        return;
-    }
     let (mut r, slot) = opened(cx);
     let panel: &str = format!("effect-{}", slot.raw()).leak();
     r.click_and_draw("wave-LFO-1");
@@ -341,9 +320,6 @@ fn pull(r: &mut Rig, from: Point<Pixels>, to: Point<Pixels>) {
 
 #[gpui::test]
 fn a_drag_assigns_and_cmd_z_takes_it_off(cx: &mut TestAppContext) {
-    if !has_wave_synth("wave_synth::a_drag_assigns_and_cmd_z_takes_it_off", &["en"]) {
-        return;
-    }
     let (mut r, slot) = opened(cx);
     let all = |r: &mut Rig| r.project(|p| modulations(p, slot));
     r.click_and_draw("wave-Osc-A");
@@ -371,12 +347,6 @@ fn a_drag_assigns_and_cmd_z_takes_it_off(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn another_person_removes_it_while_i_drag(cx: &mut TestAppContext) {
-    if !has_wave_synth(
-        "wave_synth::another_person_removes_it_while_i_drag",
-        &["en"],
-    ) {
-        return;
-    }
     let (mut r, slot) = opened(cx);
     let pair = (1, target(4102));
     let assign = |r: &mut Rig| {
@@ -432,9 +402,6 @@ fn another_person_removes_it_while_i_drag(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_menu_does_the_same_without_a_drag(cx: &mut TestAppContext) {
-    if !has_wave_synth("wave_synth::the_menu_does_the_same_without_a_drag", &["en"]) {
-        return;
-    }
     let (mut r, slot) = opened(cx);
     let all = |r: &mut Rig| r.project(|p| modulations(p, slot));
     let knob = Popup::Knob(Automated::Knob(slot, 4202));
@@ -489,9 +456,6 @@ fn the_menu_does_the_same_without_a_drag(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_new_row_a_new_source_and_remove(cx: &mut TestAppContext) {
-    if !has_wave_synth("wave_synth::a_new_row_a_new_source_and_remove", &["en"]) {
-        return;
-    }
     let (mut r, slot) = opened(cx);
     let all = |r: &mut Rig| r.project(|p| modulations(p, slot));
     click(&mut r, "wave-Matrix");
@@ -571,9 +535,6 @@ fn a_new_row_a_new_source_and_remove(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_pair_that_exists_is_not_made_twice(cx: &mut TestAppContext) {
-    if !has_wave_synth("wave_synth::a_pair_that_exists_is_not_made_twice", &["en"]) {
-        return;
-    }
     let (mut r, slot) = opened(cx);
     let all = |r: &mut Rig| r.project(|p| modulations(p, slot));
     r.document.update(r.cx, |w, cx| {
@@ -609,12 +570,6 @@ fn a_pair_that_exists_is_not_made_twice(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn an_effect_moves_and_one_step_takes_it_back(cx: &mut TestAppContext) {
-    if !has_wave_synth(
-        "wave_synth::an_effect_moves_and_one_step_takes_it_back",
-        &["en"],
-    ) {
-        return;
-    }
     let (mut r, slot) = opened(cx);
     let order = |r: &mut Rig| r.project(|p| wave_synth::effects_inside(p, slot).join(" "));
     let first = "Drive Chorus Phaser EQ Compressor Delay Reverb";
@@ -636,12 +591,6 @@ fn an_effect_moves_and_one_step_takes_it_back(cx: &mut TestAppContext) {
 /// Ctrl-Tab opens another page under the hand.
 #[gpui::test]
 fn nothing_happens_on_a_page_that_is_closed(cx: &mut TestAppContext) {
-    if !has_wave_synth(
-        "wave_synth::nothing_happens_on_a_page_that_is_closed",
-        &["en"],
-    ) {
-        return;
-    }
     let (mut r, slot) = opened(cx);
     let order = |r: &mut Rig| r.project(|p| wave_synth::effects_inside(p, slot).join(" "));
     let first = order(&mut r);
@@ -684,12 +633,6 @@ fn assign_many(r: &mut Rig, slot: SlotId, which: std::ops::Range<usize>) {
 
 #[gpui::test]
 fn a_rail_goes_to_the_lines_that_have_no_room(cx: &mut TestAppContext) {
-    if !has_wave_synth(
-        "wave_synth::a_rail_goes_to_the_lines_that_have_no_room",
-        &["en"],
-    ) {
-        return;
-    }
     let (mut r, slot) = opened(cx);
     // Eleven and the one for a new pair have room.
     assign_many(&mut r, slot, 0..11);
@@ -713,12 +656,6 @@ fn a_rail_goes_to_the_lines_that_have_no_room(cx: &mut TestAppContext) {
 /// The page is higher than this window, so it scrolls with the mark.
 #[gpui::test]
 fn the_smallest_window_shows_what_the_keys_mark(cx: &mut TestAppContext) {
-    if !has_wave_synth(
-        "wave_synth::the_smallest_window_shows_what_the_keys_mark",
-        &["en"],
-    ) {
-        return;
-    }
     let (mut r, slot) = opened(cx);
     let all = |r: &mut Rig| r.project(|p| modulations(p, slot));
     assign_many(&mut r, slot, 0..40);
@@ -755,7 +692,7 @@ fn the_smallest_window_shows_what_the_keys_mark(cx: &mut TestAppContext) {
 #[gpui::test]
 fn names_of_effects_are_english_in_each_language(cx: &mut TestAppContext) {
     let test = "wave_synth::names_of_effects_are_english_in_each_language";
-    if !has_wave_synth(test, &["en", "zh-Hans"]) {
+    if !in_each(test, &["en", "zh-Hans"]) {
         return;
     }
     let (mut r, _) = opened(cx);
@@ -776,9 +713,6 @@ fn names_of_effects_are_english_in_each_language(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn keys_move_it_as_well(cx: &mut TestAppContext) {
-    if !has_wave_synth("wave_synth::keys_move_it_as_well", &["en"]) {
-        return;
-    }
     let (mut r, slot) = opened(cx);
     let order = |r: &mut Rig| r.project(|p| wave_synth::effects_inside(p, slot).join(" "));
     let press = |r: &mut Rig, keys: &[&'static str]| {
@@ -816,7 +750,7 @@ fn keys_move_it_as_well(cx: &mut TestAppContext) {
 
 #[test]
 fn one_note_at_a_time_is_no_channel() {
-    if !has_wave_synth("wave_synth::one_note_at_a_time_is_no_channel", &["zh-Hans"]) {
+    if !in_each("wave_synth::one_note_at_a_time_is_no_channel", &["zh-Hans"]) {
         return;
     }
     let mode = Instrument::WaveSynth.parameter(4002).unwrap();

@@ -41,7 +41,7 @@ app ──► actions ──► project-session ──► project-model
 | `audio-engine` | Mixes tracks for playback, receives recording input and renders offline. | UI, specific plug-in formats |
 | `sound-kit` | Defines parameters and tracks manual edits. Synth and Sampler share the voice envelopes and filter. The UI kit uses the envelope curve to draw each stage. | GPUI, other Moss crates |
 | `ui-kit` | Shares buttons, menus, text fields, parameter controls and envelope views. Uses the tables and curves from sound-kit. | Moss crates except sound-kit |
-| `instruments` | Plays MIDI notes with the built-in synth, drum machine and sampler. | UI |
+| `instruments` | Plays MIDI notes with the built-in synths, drum machine and sampler. | UI |
 | `effects` | Shapes tone, dynamics, space and loudness with built-in effects. | UI, project |
 | `plugin-host` | Finds, loads and controls external plug-ins. Reloads individual plug-ins after a crash. | GPUI |
 | `voice-chat` | Keeps voices playing through variations in network delay. | Other crates |

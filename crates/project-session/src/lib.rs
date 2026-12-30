@@ -47,7 +47,7 @@ mod wording;
 
 pub use automation::{AutomationMode, Movable, parameter_title};
 pub use error::SessionError;
-pub use moss_instruments::{Instrument, PADS, offer_wave_synth};
+pub use moss_instruments::{Instrument, PADS};
 pub use playback_plan::RegionSound;
 pub use plugin_favorites::{FavoritesFile, PluginFavorites, PluginGroup, catalog_key};
 pub use profile::{Profile, SavedServer};

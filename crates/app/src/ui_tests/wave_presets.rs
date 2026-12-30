@@ -1,6 +1,6 @@
 //! The presets of the Wave Synth: the name on the Stage, and the page behind it.
 
-use super::automation::has_wave_synth;
+use super::automation::in_each;
 use super::wave_synth::{is_in_view, opened, said};
 use super::*;
 use moss_project_model::SlotId;
@@ -64,7 +64,7 @@ fn save_as(r: &mut Rig, name: &str) {
 
 #[gpui::test]
 fn search_star_load_and_go_back(cx: &mut TestAppContext) {
-    if !has_wave_synth(
+    if !in_each(
         "wave_presets::search_star_load_and_go_back",
         &["en", "zh-Hans"],
     ) {
@@ -119,9 +119,6 @@ fn search_star_load_and_go_back(cx: &mut TestAppContext) {
 /// `turn` is what somebody else does: it does not come from the window.
 #[gpui::test]
 fn escape_takes_back_nothing_of_others(cx: &mut TestAppContext) {
-    if !has_wave_synth("wave_presets::escape_takes_back_nothing_of_others", &["en"]) {
-        return;
-    }
     let (mut r, slot) = opened(cx);
     // Anna only looks.
     click(&mut r, "preset-name");
@@ -151,12 +148,6 @@ fn escape_takes_back_nothing_of_others(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn what_is_undone_on_the_page_stays_undone(cx: &mut TestAppContext) {
-    if !has_wave_synth(
-        "wave_presets::what_is_undone_on_the_page_stays_undone",
-        &["en"],
-    ) {
-        return;
-    }
     let (mut r, slot) = opened(cx);
     let first = sound(&mut r, slot);
     r.edit(|e| {
@@ -176,12 +167,6 @@ fn what_is_undone_on_the_page_stays_undone(cx: &mut TestAppContext) {
 /// Who tries a sound also turns its macros.
 #[gpui::test]
 fn escape_goes_back_after_a_macro_was_tried(cx: &mut TestAppContext) {
-    if !has_wave_synth(
-        "wave_presets::escape_goes_back_after_a_macro_was_tried",
-        &["en"],
-    ) {
-        return;
-    }
     let (mut r, slot) = opened(cx);
     turn(&mut r, slot, 4202, 700.);
     let before = sound(&mut r, slot);
@@ -200,9 +185,6 @@ fn escape_goes_back_after_a_macro_was_tried(cx: &mut TestAppContext) {
 /// Without the page there is no search, and nothing that Escape could go back to.
 #[gpui::test]
 fn the_list_is_closed_with_the_window(cx: &mut TestAppContext) {
-    if !has_wave_synth("wave_presets::the_list_is_closed_with_the_window", &["en"]) {
-        return;
-    }
     let (mut r, slot) = opened(cx);
     let strip: &str = format!("slot-{}", slot.raw()).leak();
     click(&mut r, "preset-name");
@@ -219,9 +201,6 @@ fn the_list_is_closed_with_the_window(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_menu_stays_with_its_preset(cx: &mut TestAppContext) {
-    if !has_wave_synth("wave_presets::the_menu_stays_with_its_preset", &["en"]) {
-        return;
-    }
     let (mut r, slot) = opened(cx);
     // As an agent does it, or another window.
     let save = |r: &mut Rig, name: &str| {
@@ -271,12 +250,6 @@ fn the_menu_stays_with_its_preset(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn cmd_f_opens_the_presets_from_each_page(cx: &mut TestAppContext) {
-    if !has_wave_synth(
-        "wave_presets::cmd_f_opens_the_presets_from_each_page",
-        &["en"],
-    ) {
-        return;
-    }
     let (mut r, slot) = opened(cx);
     for page in ["wave-Sound", "wave-Filter", "wave-Effects", "wave-Matrix"] {
         click(&mut r, "wave-Sound");
@@ -298,12 +271,6 @@ fn cmd_f_opens_the_presets_from_each_page(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_smallest_window_shows_the_preset_that_the_arrows_load(cx: &mut TestAppContext) {
-    if !has_wave_synth(
-        "wave_presets::the_smallest_window_shows_the_preset_that_the_arrows_load",
-        &["en"],
-    ) {
-        return;
-    }
     let (mut r, slot) = opened(cx);
     let files = files(&r);
     r.edit(|e| {
@@ -325,9 +292,6 @@ fn the_smallest_window_shows_the_preset_that_the_arrows_load(cx: &mut TestAppCon
 
 #[gpui::test]
 fn save_as_asks_before_replacing(cx: &mut TestAppContext) {
-    if !has_wave_synth("wave_presets::save_as_asks_before_replacing", &["en"]) {
-        return;
-    }
     let (mut r, slot) = opened(cx);
     click(&mut r, "preset-name");
     save_as(&mut r, "Growl");
@@ -383,12 +347,6 @@ fn save_as_asks_before_replacing(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_preset_of_a_newer_moss_is_grey_and_says_why(cx: &mut TestAppContext) {
-    if !has_wave_synth(
-        "wave_presets::a_preset_of_a_newer_moss_is_grey_and_says_why",
-        &["en"],
-    ) {
-        return;
-    }
     let (mut r, slot) = opened(cx);
     let folder = files(&r).files();
     std::fs::create_dir_all(&folder).unwrap();
@@ -411,12 +369,6 @@ fn a_preset_of_a_newer_moss_is_grey_and_says_why(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_arrows_go_through_what_the_list_shows(cx: &mut TestAppContext) {
-    if !has_wave_synth(
-        "wave_presets::the_arrows_go_through_what_the_list_shows",
-        &["en"],
-    ) {
-        return;
-    }
     let (mut r, slot) = opened(cx);
     let name = |r: &mut Rig| sound(r, slot).name;
     let all: Vec<_> = files(&r).all().into_iter().map(|it| it.name).collect();
@@ -446,12 +398,6 @@ fn the_arrows_go_through_what_the_list_shows(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn everything_about_a_preset_works_with_keys(cx: &mut TestAppContext) {
-    if !has_wave_synth(
-        "wave_presets::everything_about_a_preset_works_with_keys",
-        &["en"],
-    ) {
-        return;
-    }
     let (mut r, slot) = opened(cx);
     let name = |r: &mut Rig| sound(r, slot).name;
     click(&mut r, "preset-name");
@@ -510,7 +456,7 @@ fn everything_about_a_preset_works_with_keys(cx: &mut TestAppContext) {
 fn the_old_sound_stays_until_the_tables_of_the_next_are_there(cx: &mut TestAppContext) {
     // Each table is built once in a process, and other tests need some of them.
     let test = "wave_presets::the_old_sound_stays_until_the_tables_of_the_next_are_there";
-    if !has_wave_synth(test, &["en"]) {
+    if !in_each(test, &["en"]) {
         return;
     }
     let (mut r, slot) = opened(cx);

@@ -10,7 +10,7 @@ use std::time::Duration;
 use freezing::*;
 use moss_instruments::wave::{Part, SOURCES, Stage, TARGETS, pair};
 use moss_project_model::{Automated, NewNote, SlotId, TICKS_PER_QUARTER as BEAT, TrackKind};
-use moss_project_session::{BounceRange, Effect, Format, Instrument, SlotStatus, offer_wave_synth};
+use moss_project_session::{BounceRange, Effect, Format, Instrument, SlotStatus};
 use support::{Rig, difference, peak};
 
 const LEVEL: u16 = 4115;
@@ -27,7 +27,6 @@ fn amount(from: &str, to: u16) -> u16 {
 
 /// Four notes in the first bar.
 fn wave_synth(rig: &mut Rig) -> SlotId {
-    offer_wave_synth();
     let track = rig
         .edit(|e| e.add_track(TrackKind::Instrument, "Lead", None))
         .unwrap();
@@ -240,7 +239,6 @@ fn a_modulation_arrives_in_a_note_that_sounds() {
 /// Each of ours while the song plays, in the middle of a chord.
 #[test]
 fn a_new_sound_comes_without_a_gap() {
-    offer_wave_synth();
     let mut rig = Rig::new("Anna");
     let track = rig
         .edit(|e| e.add_track(TrackKind::Instrument, "Lead", None))

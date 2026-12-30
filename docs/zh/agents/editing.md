@@ -112,7 +112,7 @@
 
 | 要改的 | 操作和参数 |
 | --- | --- |
-| 乐器 | `add_track` 给 `kind:"instrument"` 和 `instrument`，已有轨道用 `add_effect`。自带乐器可选 Synth、Drums、Sampler。给 `preset` 先载入，再按 `knobs` 调整。Drums 的 `add_notes.drums` 用鼓名。读出的音符第五项也是鼓名 |
+| 乐器 | `add_track` 给 `kind:"instrument"` 和 `instrument`，已有轨道用 `add_effect`。自带乐器可选 Synth、Wave Synth、Drums、Sampler。给 `preset` 先载入，再按 `knobs` 调整。Drums 的 `add_notes.drums` 用鼓名。读出的音符第五项也是鼓名 |
 | Track Stack | 用 `create_track_stack` 创建堆栈，给 `tracks`、`kind`（`folder` 或 `summing`），还可以给 `name` 和 `colour`（`#RRGGBB`）。`flatten_track_stack` 展平，`convert_folder_stack` 把文件夹堆栈转换为总和堆栈，两个都给主轨道的 `track`。`move_tracks` 的 `stack` 指定放进哪个堆栈，`null` 是最外面一层。复制或删除主轨道时包含所有子轨道。`delete_track` 的 `tracks` 列出所有删除的轨道 |
 
 - `set_strip`、`set_output`、`add_send`、`add_effect`、`delete_track`、`duplicate_track` 选 `track` 或 `tracks` 之一。
@@ -179,7 +179,7 @@
 
 ### Wave Synth
 
-Wave Synth 还没有做完。只有用 `MOSS_WAVE_SYNTH=1` 启动的 Moss 才提供它和下面的操作。“Synth”始终是原来那件乐器。
+Wave Synth 有 40 个波表，能推动自己的旋钮。“Synth”始终是原来那件乐器。没有 Wave Synth 的 Moss 里，这条轨道不发声。
 
 | 操作 | 作用 |
 | --- | --- |

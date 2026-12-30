@@ -112,7 +112,7 @@ In `move_regions`, `"by":"-1 bar"` counts back one bar and keeps the offset from
 
 | What to change | Actions and arguments |
 | --- | --- |
-| Instrument | Give `add_track` both `kind:"instrument"` and `instrument`. On an existing track use `add_effect`. Built-in instruments are Synth, Drums and Sampler. Moss loads `preset` first, then applies `knobs`. For Drums, use drum names in `add_notes.drums`. The fifth entry in each note you read also gives the drum name |
+| Instrument | Give `add_track` both `kind:"instrument"` and `instrument`. On an existing track use `add_effect`. Built-in instruments are Synth, Wave Synth, Drums and Sampler. Moss loads `preset` first, then applies `knobs`. For Drums, use drum names in `add_notes.drums`. The fifth entry in each note you read also gives the drum name |
 | Track stack | Give `create_track_stack` a list of `tracks`, a `kind` (`folder` or `summing`) and, if you like, a `name` and a `colour` (`#RRGGBB`). Use `flatten_track_stack` to unpack a stack or `convert_folder_stack` to turn a Folder Stack into a Summing Stack. Both take the main track as `track`. In `move_tracks`, set `stack` to the destination stack or `null` for the top level. Duplicating or deleting a main track includes all subtracks. The `tracks` field in the `delete_track` reply lists every deleted track |
 
 - Give `set_strip`, `set_output`, `add_send`, `add_effect`, `delete_track` and `duplicate_track` either `track` or `tracks`.
@@ -179,7 +179,7 @@ For `add_group` and `set_group`, give the full membership in `tracks` and only t
 
 ### Wave Synth
 
-The Wave Synth is not finished. Only a Moss that was started with `MOSS_WAVE_SYNTH=1` offers it and these actions. “Synth” is always the older instrument.
+The Wave Synth has 40 wavetables and moves its own knobs. “Synth” is always the older instrument. In a Moss without the Wave Synth, its track is silent.
 
 | Action | What it does |
 | --- | --- |

@@ -6,7 +6,7 @@
 
 ⌃ Control，⌥ Option，⇧ Shift，⌘ Command，⌫ 退格。文字框里可以打字，空格也能输入。中文标点“，。；·／”对应英文的逗号、句号、分号、反引号和斜杠。
 
-在 Linux 上按 Linux 一栏的键：⌘ 换成 Ctrl，⌃ 换成 Ctrl+Alt，⌥ 是 Alt，⇧ 是 Shift。有几个键为了不和别的命令冲突、不占用桌面保留的键，换到了别处：⌃⌘B 是 Ctrl+Alt+Shift+B，⌥⌘A 是 Ctrl+Alt+Shift+A，⌃⌘F 是 Ctrl+Alt+Shift+F，⌃L 是 Ctrl+Alt+Shift+L，⌃⌥⌘I 是 Ctrl+Alt+Shift+I，⌃⌥⌘O 是 Ctrl+Alt+Shift+O，⌃⌘⌫ 是 Ctrl+Shift+Backspace，⌥空格 是 Ctrl+Alt+Space。要按住 ⌘ 的鼠标操作在 Linux 上改按 Super，要按住 ⌥ 的改按 Alt，要按住 ⌃ 的仍按 Ctrl，详见[在 Linux 上使用 Moss](linux.md#command-点按变成-super-点按)。“同左”表示和 Mac 上一样。“结果”一栏里提到的键是 Mac 上的键。Linux 一栏只列 Moss 现有的功能，[还没有做的](#还没有做的)里的键只是 Mac 上的键。“Linux 上还不能用”表示这个功能在[在 Linux 上使用 Moss](linux.md)里列为 Linux 上还不能用。
+在 Linux 上按 Linux 一栏的键：⌘ 换成 Ctrl，⌃ 换成 Ctrl+Alt，⌥ 是 Alt，⇧ 是 Shift。有几个键为了不和别的命令冲突、不占用桌面保留的键，换到了别处：⌃⌘B 是 Ctrl+Alt+Shift+B，⌥⌘A 是 Ctrl+Alt+Shift+A，⌃⌘F 是 Ctrl+Alt+Shift+F，⌃L 是 Ctrl+Alt+Shift+L，⌃⌥⌘I 是 Ctrl+Alt+Shift+I，⌃⌥⌘O 是 Ctrl+Alt+Shift+O，⌃⌘⌫ 是 Ctrl+Shift+Backspace，⌥空格 是 Ctrl+Alt+Space。⌃Tab 仍是 Ctrl+Tab。要按住 ⌘ 的鼠标操作在 Linux 上改按 Super，要按住 ⌥ 的改按 Alt，要按住 ⌃ 的仍按 Ctrl，详见[在 Linux 上使用 Moss](linux.md#command-点按变成-super-点按)。“同左”表示和 Mac 上一样。“结果”一栏里提到的键是 Mac 上的键。Linux 一栏只列 Moss 现有的功能，[还没有做的](#还没有做的)里的键只是 Mac 上的键。“Linux 上还不能用”表示这个功能在[在 Linux 上使用 Moss](linux.md)里列为 Linux 上还不能用。
 
 ## 走带和标尺
 
@@ -331,7 +331,7 @@ Moss 在 Linux 上还不能读音频文件，所以音频片段在那里没有�
 | 混音器 | ⇧G / 启用组 | Shift+G / 启用组 | 暂停或恢复组，只对自己有效。暂停时通道条显示“组已关闭” |
 | 混音器 | 点发送插槽 / 拖旁边的旋钮 | 同左 | 选总线，或新建一条。选从哪里取（声像之后、推子之后、推子之前） / 调发送量。⌥ 点名称是旁通，⌥ 点旋钮回到 0 dB |
 | 混音器 | 点输出插槽 | 同左 | 送到 Stereo Out、一条总线或新的总线 |
-| 通道条 | “乐器”插槽 | 同左 | Moss 下面是 Synth、Drums、Sampler。点面板标题栏的“预置”或当前预置名换音色 |
+| 通道条 | “乐器”插槽 | 同左 | Moss 下面是 Synth、Wave Synth、Drums、Sampler。点面板标题栏的“预置”或当前预置名换音色 |
 | Sampler | 拖文件或音频片段 | Linux 上还不能用 | 放在面板、空乐器轨道头或轨道头下方空白处。拖片段会带上轨道效果 |
 | Sampler | 拖动波形把手、上下拖区域数值 | 同左 | 修剪、循环、交叉渐变，改音高、力度范围和专用组 |
 | 音频片段 | 右键 → 转换成新的 Sampler 轨道 | Linux 上还不能用 | 选“瞬变”或“Flex 标记”，原片段静音，新轨道的 MIDI 片段按原位置触发切片 |
@@ -343,6 +343,25 @@ Moss 在 Linux 上还不能读音频文件，所以音频片段在那里没有�
 | 插件插槽菜单 | 右键点插件 / 自己的分组 | 同左 | 选它属于哪些分组，或新建一个 / 给分组改名、移动或删除 |
 | 自带效果器 | 拖旋钮或 EQ 的点 / 按住 ⇧ 拖 / ⌥ 点 / 双击 | 拖旋钮或 EQ 的点 / 按住 Shift 拖 / Alt 点 / 双击 | 调节 / 细调 / 恢复默认 / 输入数值，双击 EQ 的点是关掉这一段 |
 | 自带效果器 | 右键点旋钮 | 同左 | 显示它的自动化，或者删掉 |
+
+### Wave Synth
+
+点过它的窗口以后，这些键才归它。空格等其他键仍然用于歌曲。见[Wave Synth 的操作](../features/instruments-and-routing.md#wave-synth-的操作)。
+
+| 区域 | 键或手势 | Linux | 结果 |
+| --- | --- | --- | --- |
+| 任何地方 | ⌃Tab / ⌃⇧Tab | Ctrl+Tab / Ctrl+Shift+Tab | 在“音色”“效果”“矩阵”之间换到下一页或上一页 |
+| 任何地方 | Esc | 同左 | 回到“音色”页，已经在这一页时关闭窗口。拖动时放回手里的东西 |
+| 任何地方 | ⌘F | Ctrl+F | 打开预置并搜索 |
+| 旋钮 | 右键点 | 同左 | 分配来源、用“双向”改成往两边动、用另一个来源把它开大或移除。自动化也在这个菜单里。在“矩阵”里还可以用键盘设调制量 |
+| 旋钮 | 把来源放上去 / 拖它的弧线 / ⇧ 拖弧线 | 把来源放上去 / 拖它的弧线 / Shift 拖弧线 | 分配来源 / 改变调制量 / 细调 |
+| LFO | 双击图 / 拖一个点 / ⇧ 拖线 | 双击图 / 拖一个点 / Shift 拖线 | 加点或删点 / 移动点 / 把线弄弯 |
+| 预置 | 点大图上的名称 / 旁边的箭头 | 同左 | 打开列表 / 载入列表里的下一个或上一个 |
+| 预置 | ↑ 和 ↓ / ← 和 → | Up 和 Down / Left 和 Right | 载入上一个或下一个 / 换类别 |
+| 预置 | 回车 / Esc | Enter / Esc | 留下声音并关上列表 / 换回原来的声音，但保留别人在这期间改的 |
+| 预置 | ⌃回车，或右键点 | Ctrl+Alt+Enter，或右键点 | 加星标、保存、改名、显示文件或删除 |
+| 效果 | ← 和 → / ⌥← 和 ⌥→ | Left 和 Right / Alt+Left 和 Alt+Right | 打开旁边的效果 / 移动打开的效果 |
+| 矩阵 | ↑ ↓ ← → / 回车 / ⌫ | 方向键 / Enter / Backspace | 选一格 / 改它 / 移除这一行的调制 |
 
 ## 导入、导出和并轨
 
