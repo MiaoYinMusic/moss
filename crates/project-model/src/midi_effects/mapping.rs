@@ -10,6 +10,7 @@ use super::{
     random, repeat, transpose, velocity,
 };
 use crate::{TICKS_PER_SHOWN_TICK, Ticks};
+use std::cmp::Reverse;
 
 /// So many edges can wait before a repeater leaves echoes out. The rest of the queue is for what
 /// one step of an arpeggiator sends at most, and for the chords that a Chord makes of echoes.
@@ -27,21 +28,34 @@ struct Way {
     owner: usize,
     token: u64,
     strike: bool,
+    /// How long ago this was, as [`Edge::age`].
+    age: Ticks,
 }
 
 impl Way {
     /// `copy` tells the notes of one strike apart. Overlapping echoes of the same key have
-    /// separate releases.
-    fn send(self, player: &mut MidiPlayer, copy: u64, pitch: i32, velocity: i32, at: Ticks) {
-        if (0..128).contains(&pitch) {
-            let velocity = if self.strike {
-                velocity.clamp(1, 127) as u8
-            } else {
-                0
-            };
-            let (stage, token) = (self.stage + 1, self.token * 32 + copy);
-            player.schedule(at, stage, pitch as u8, velocity, token, self.owner);
+    /// separate releases. Of a key that is played again, what has come before comes at once.
+    fn send(self, player: &mut MidiPlayer, copy: u64, pitch: i32, velocity: i32, delay: Ticks) {
+        if !(0..128).contains(&pitch) {
+            return;
         }
+        let velocity = if self.strike {
+            velocity.clamp(1, 127) as u8
+        } else {
+            0
+        };
+        let late = delay - self.age;
+        player.push(Edge {
+            age: Reverse((-late).max(0) as u32),
+            velocity,
+            token: self.token * 32 + copy,
+            ..Edge::new(
+                self.at + late.max(0),
+                self.stage + 1,
+                pitch as u8,
+                self.owner,
+            )
+        });
     }
 }
 
@@ -56,28 +70,29 @@ impl MidiPlayer {
             owner: e.owner,
             token: v.output,
             strike,
+            age: e.age.0.into(),
         };
         let (key, loud) = (i32::from(e.key), i32::from(v.velocity));
         if let Some(keys) = s.effect.keys()
             && !(s.value(keys, v.start)..=s.value(keys + 1, v.start)).contains(&key)
         {
-            way.send(self, 0, key, loud, e.at);
+            way.send(self, 0, key, loud, 0);
             return 0;
         }
         match s.effect {
             MidiEffect::Chord => self.chord(chain, way, e.key, v),
             MidiEffect::Transposer => {
                 if let Some(pitch) = s.transposed(chain, key, v.start) {
-                    way.send(self, 0, pitch, loud, e.at);
+                    way.send(self, 0, pitch, loud, 0);
                 }
             }
             MidiEffect::Velocity => {
-                way.send(self, 0, key, s.touched(key, loud, v.start), e.at);
+                way.send(self, 0, key, s.touched(key, loud, v.start), 0);
             }
             MidiEffect::NoteRepeater => return self.echoes(s, way, e.key, v),
             MidiEffect::Randomizer => {
                 if let Some((pitch, velocity, delay)) = s.shaken(chain, e.key, v) {
-                    way.send(self, 0, pitch, velocity, e.at + delay);
+                    way.send(self, 0, pitch, velocity, delay);
                 }
             }
             MidiEffect::Arpeggiator => {}
@@ -134,11 +149,11 @@ impl MidiPlayer {
         let loud = i32::from(v.velocity);
         if strum == 0 && tilt == 0 {
             for (copy, pitch) in voices.iter().enumerate() {
-                way.send(self, copy as u64, *pitch, loud, way.at);
+                way.send(self, copy as u64, *pitch, loud, 0);
             }
             return;
         }
-        let held = Ticks::from((way.at as u32).wrapping_sub(v.struck));
+        let held = Ticks::from(((way.at - way.age) as u32).wrapping_sub(v.struck));
         let set = set_of(voices);
         let last = set.count_ones() as i32 - 1;
         let is_down = strum != 0 && s.strums_down(chain, v.start);
@@ -158,14 +173,14 @@ impl MidiPlayer {
                 // The strings stop with their key.
                 delay = (delay + held.min(STRING) - held).max(0);
             }
-            way.send(self, copy as u64, pitch, loud, way.at + delay);
+            way.send(self, copy as u64, pitch, loud, delay);
         }
     }
 
     fn echoes(&mut self, s: &Stage, way: Way, key: u8, v: Voice) -> u8 {
         let p = |n| s.value(n, v.start);
         let mut loud = i32::from(v.velocity);
-        way.send(self, 0, i32::from(key), loud, way.at);
+        way.send(self, 0, i32::from(key), loud, 0);
         let repeats = if way.strike {
             p(repeat::REPEATS)
         } else {
@@ -178,7 +193,7 @@ impl MidiPlayer {
         // One draw for a whole chord, also if a hand plays it: the same within a 1/32.
         let luck = s.luck(repeat::SEED, v.start);
         let place = (v.start + repeat::HALF).div_euclid(2 * repeat::HALF);
-        let (mut at, mut gap) = (way.at, STEPS[p(repeat::INTERVAL) as usize]);
+        let (mut delay, mut gap) = (0, STEPS[p(repeat::INTERVAL) as usize]);
         let mut copies = 0;
         for n in 1..=repeats {
             loud = rounded((loud * ratio).into(), 100) as i32 + step;
@@ -194,12 +209,12 @@ impl MidiPlayer {
                 }
                 self.keys.owed += 1;
             }
-            at += gap;
+            delay += gap;
             gap = gap * spacing / 100;
             copies = n as u8;
             let draw = || luck.draw(place, 0, 4354, n as u16);
             if chance == 100 || below(draw(), 100) < chance.into() {
-                way.send(self, n as u64, i32::from(key) + n * shift, loud, at);
+                way.send(self, n as u64, i32::from(key) + n * shift, loud, delay);
             }
         }
         copies

@@ -3989,3 +3989,33 @@ fn a_strummed_chord_ends_after_every_jump() {
         }
     }
 }
+
+#[test]
+fn a_held_chord_goes_on_under_a_knob() {
+    use moss_project_model::MidiEffect::{Chord, NoteRepeater, Randomizer};
+    // The last number does nothing: Lowest Note with As Set, and High Key far above.
+    for (effect, sounding, knobs, turned) in [
+        (Chord, 3, vec![(4256, 36.)], 4260),
+        (Chord, 3, vec![(4256, 480.)], 4260),
+        (Randomizer, 1, vec![(4385, 60.)], 4389),
+        (Randomizer, 1, vec![(3052, 120.)], 4389),
+        (NoteRepeater, 4, vec![(3043, 12.)], 4357),
+    ] {
+        let plan = |turn: u32| {
+            let mut knobs: Vec<_> = knobs.iter().map(|(id, v)| (*id, Some(*v))).collect();
+            knobs.push((turned, Some(f64::from(72 + turn))));
+            fx_plan(effect, &knobs, &[])
+        };
+        let mut rig = fx_rig(plan(0));
+        rig.send(Message::Play);
+        rig.run(1024, 64);
+        rig.play_live(HIT, 60);
+        rig.run(4 * FRAMES_PER_BEAT, 64);
+        assert_eq!(rig.take_log().len(), sounding);
+        for turn in 1..=20 {
+            rig.set_plan(plan(turn));
+            rig.run(640, 64);
+        }
+        assert_eq!(rig.take_log(), [], "{effect:?} with {knobs:?}");
+    }
+}

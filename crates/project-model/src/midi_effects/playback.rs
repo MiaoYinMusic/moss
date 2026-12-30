@@ -19,7 +19,17 @@ const NEVER: Ticks = Ticks::MAX;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MidiInput {
-    Key { key: u8, velocity: u8 }, // zero releases
+    /// Velocity zero releases it.
+    Key {
+        key: u8,
+        velocity: u8,
+    },
+    /// A key that is down already, for a player that takes the place of another one. What it
+    /// has set off there goes on.
+    Again {
+        key: u8,
+        velocity: u8,
+    },
     Sustain(bool),
     AllNotesOff,
     AllSoundOff,
@@ -50,13 +60,32 @@ pub(super) struct Voice {
 pub(super) struct Edge {
     pub at: Ticks,
     pub stage: usize,
+    /// How long ago it would have come, if its key is played again. The oldest first.
+    pub age: Reverse<u32>,
     // Preserve keyboard order, even when a pad strikes and releases at once.
-    sequence: u64,
+    pub sequence: u64,
     pub owner: usize,
-    strike: bool,
-    token: u64,
+    pub strike: bool,
+    pub token: u64,
     pub key: u8,
-    velocity: u8,
+    pub velocity: u8,
+}
+
+impl Edge {
+    /// A release. What sends it gives it its number.
+    pub fn new(at: Ticks, stage: usize, key: u8, owner: usize) -> Self {
+        Self {
+            at,
+            stage,
+            age: Reverse(0),
+            sequence: 0,
+            owner,
+            strike: false,
+            token: 0,
+            key,
+            velocity: 0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -101,12 +130,22 @@ impl Default for Keys {
     }
 }
 
-/// What the arpeggiators of a player that is replaced leave to the next one: `began`, `played`
-/// and `count` of the stages where the keyboard sounds, a bit for each.
+/// The keys that are down on the keyboard, a bit for each, and when they were struck, as in
+/// [`Voice::struck`].
+#[derive(Clone, Copy, Debug)]
+struct Held {
+    down: u128,
+    struck: [u32; 128],
+}
+
+/// What a player that is replaced leaves to the next one: the held keys, and for its
+/// arpeggiators `began`, `played` and `count` of the stages where the keyboard sounds, a bit
+/// for each.
 #[derive(Clone, Copy, Debug)]
 struct Carried {
     keys: Keys,
     stages: u8,
+    held: Held,
 }
 
 #[derive(Debug)]
@@ -144,6 +183,8 @@ pub struct MidiPlayer {
     /// The keyboard is played again at this tick, for a new chain. In these stages, that is no
     /// new chord.
     goes_on: Option<(Ticks, u8)>,
+    /// Where to look for the age of these keys.
+    held: Option<Held>,
     /// Whether voices have gone or come without an edge, so that the windows do not know it.
     is_unseen: bool,
     // Scratch for moving just the keyboard across a discontinuity.
@@ -323,6 +364,7 @@ impl Default for MidiPlayer {
             chase: None,
             carried: None,
             goes_on: None,
+            held: None,
             is_unseen: true,
             saved_voices: vec![[Voice::default(); 2]; 128 * (MAX_MIDI_FX + 1)],
             saved_edges: BinaryHeap::with_capacity(CAPACITY),
@@ -353,12 +395,14 @@ impl MidiPlayer {
         self.chase = None;
         self.carried = None;
         self.goes_on = None;
+        self.held = None;
         self.is_unseen = true;
     }
 
     /// For a player that takes the place of `old` with another chain, on the same clock.
-    /// Before the keys that are held are played to it, it has to know how far their arpeggios
-    /// have got. Otherwise each movement of a knob would strike the last line again.
+    /// Before the keys that are held are played to it, it has to know how old they are and how
+    /// far their arpeggios have got. Otherwise each movement of a knob would begin a strum, the
+    /// echoes and the last line again.
     pub fn carry_on(&mut self, new: &MidiScore, old: &Self, before: &MidiScore) {
         let effects = |score: &MidiScore| {
             let mut all = [None; MAX_MIDI_FX];
@@ -367,17 +411,25 @@ impl MidiPlayer {
             }
             all
         };
-        if effects(new) != effects(before) {
-            return;
-        }
         // Two chains can come before a block is played.
-        self.carried = old.carried.or_else(|| {
-            let stages = (0..new.chain.stages.len()).filter(|&i| old.holds(LIVE, i..i + 2));
-            Some(Carried {
+        let mut carried = old.carried.unwrap_or_else(|| {
+            let stages = (0..before.chain.stages.len()).filter(|&i| old.holds(LIVE, i..i + 2));
+            let struck = |key: usize| old.voices[key][LIVE];
+            Carried {
                 keys: old.keys,
                 stages: stages.fold(0, |all, i| all | 1 << i),
-            })
+                held: Held {
+                    down: (0..128).fold(0, |all, key| {
+                        all | u128::from(struck(key).velocity != 0) << key
+                    }),
+                    struck: std::array::from_fn(|key| struck(key).struck),
+                },
+            }
         });
+        if effects(new) != effects(before) {
+            carried.stages = 0;
+        }
+        self.carried = Some(carried);
     }
 
     /// Whether nothing sounds or is still to come before the next key.
@@ -512,7 +564,8 @@ impl MidiPlayer {
                 }
             }
         }
-        if let Some(Carried { keys, stages }) = carried.filter(|_| previous.is_none()) {
+        if let Some(carried) = carried.filter(|_| previous.is_none()) {
+            let Carried { keys, stages, held } = carried;
             let mut goes_on = 0;
             for i in 0..score.chain.stages.len() {
                 if stages & (1 << i) != 0 && !self.holds(PLAN, i..i + 1) {
@@ -523,6 +576,7 @@ impl MidiPlayer {
                 }
             }
             self.goes_on = Some((from, goes_on));
+            self.held = Some(held);
         }
         self.count_owed();
         self.chase = Some((from, sounding, previous.is_none()));
@@ -652,6 +706,7 @@ impl MidiPlayer {
                 );
                 live = &live[count..];
             }
+            self.held = None;
             let mut gone = held;
             let base = score.chain.stages.len() * 128;
             self.sounding(score, |k, _| {
@@ -863,14 +918,22 @@ impl MidiPlayer {
                     }
                 }
             }
-            MidiInput::Key { key, velocity } if key < 128 => {
+            MidiInput::Key { key, velocity } | MidiInput::Again { key, velocity } if key < 128 => {
                 let bit = 1u128 << key;
+                let held = self.held.filter(|held| {
+                    matches!(event, MidiInput::Again { .. }) && held.down & bit != 0
+                });
+                let struck = held.map_or(at as u32, |held| held.struck[usize::from(key)]);
                 if velocity == 0 {
                     self.keys.pressed[owner] &= !bit;
                 } else {
                     self.keys.pressed[owner] |= bit;
                 }
-                self.schedule(at, 0, key, velocity.min(127), 0, owner);
+                self.push(Edge {
+                    age: Reverse((at as u32).wrapping_sub(struck)),
+                    velocity: velocity.min(127),
+                    ..Edge::new(at, 0, key, owner)
+                });
             }
             _ => {}
         }
@@ -885,6 +948,14 @@ impl MidiPlayer {
         token: u64,
         owner: usize,
     ) {
+        self.push(Edge {
+            velocity,
+            token,
+            ..Edge::new(at, stage, key, owner)
+        });
+    }
+
+    pub(super) fn push(&mut self, edge: Edge) {
         if self.pending.len() == CAPACITY {
             self.overflow = true;
             return;
@@ -892,13 +963,8 @@ impl MidiPlayer {
         self.keys.serial += 1;
         self.pending.push(Reverse(Edge {
             sequence: self.keys.serial,
-            at,
-            stage,
-            key,
-            velocity,
-            token,
-            owner,
-            strike: velocity != 0,
+            strike: edge.velocity != 0,
+            ..edge
         }));
     }
 
@@ -920,10 +986,11 @@ impl MidiPlayer {
         }
         let s = score.chain.stages.get(i);
         let arp = s.is_some_and(|s| s.effect == MidiEffect::Arpeggiator);
+        let start = e.at - Ticks::from(e.age.0);
         let mut voice = Voice {
             output: e.sequence,
-            start: e.at,
-            struck: e.at as u32,
+            start,
+            struck: start as u32,
             velocity: e.velocity,
             token: e.token,
             copies: 0,
@@ -965,7 +1032,7 @@ impl MidiPlayer {
                 voice.output = self.keys.serial;
                 voice.copies = self.map(&score.chain, e, voice, true);
             }
-        } else {
+        } else if e.age.0 == 0 {
             let other = self.voices[pos][1 - e.owner].velocity != 0;
             // Retrigger a sounding pitch once. Release it only when the
             // last owner lets go.
@@ -976,6 +1043,7 @@ impl MidiPlayer {
                 emit(e.at, e.key, e.velocity);
             }
         }
+        // What has come before sounds already, or it begins with the other notes of the chase.
         self.voices[pos][e.owner] = voice;
         true
     }

@@ -1436,6 +1436,91 @@ fn what_is_played_live_ends_after_every_jump() {
     }
 }
 
+/// The keys that are down after these events, in the order in which they were struck.
+fn held_after(live: &[(Ticks, MidiInput)]) -> Vec<(u8, u8)> {
+    let mut held = Vec::new();
+    for &(_, event) in live {
+        if let MidiInput::Key { key, velocity } = event {
+            held.retain(|(other, _)| *other != key);
+            if velocity != 0 {
+                held.push((key, velocity));
+            }
+        }
+    }
+    held
+}
+
+/// What one hears of these keys if somebody turns a knob at these ticks that changes nothing.
+fn turned(
+    score: &MidiScore,
+    live: &[(Ticks, MidiInput)],
+    (from, end): (Ticks, Ticks),
+    turns: &[Ticks],
+) -> Vec<(Ticks, u8, u8)> {
+    let mut player = MidiPlayer::default();
+    player.position(score, from, true, None, 0);
+    let mut sounding = Sounding::default();
+    let mut all = Vec::new();
+    let mut hear = |tick, key, velocity| {
+        sounding.hear(key, velocity);
+        all.push((tick, key, velocity));
+        sounding.0
+    };
+    let mut down = 0;
+    let mut done = 0;
+    for &at in turns {
+        let before = live.partition_point(|event| event.0 < at);
+        let now = &live[done..before];
+        player.run(score, at, true, now, |t, k, v| down = hear(t, k, v));
+        // Another chain needs another player. It gets the keys that are down once more.
+        let mut next = MidiPlayer::default();
+        next.carry_on(score, &player, score);
+        next.position(score, at, true, None, down);
+        let held = held_after(&live[..before]).into_iter();
+        let again = held.map(|(key, velocity)| (at, MidiInput::Again { key, velocity }));
+        let mut again: Vec<_> = again.collect();
+        done = live.partition_point(|event| event.0 <= at);
+        again.extend(&live[before..done]);
+        next.run(score, at + 1, true, &again, |t, k, v| down = hear(t, k, v));
+        player = next;
+    }
+    player.run(score, end, true, &live[done..], |t, k, v| {
+        hear(t, k, v);
+    });
+    all.sort_unstable();
+    all
+}
+
+#[test]
+fn held_keys_go_on_when_a_knob_turns() {
+    let mut rng = crate::demo::SplitMix64(31);
+    let mut between = |from: Ticks, to: Ticks| from + rng.below((to - from) as u64) as Ticks;
+    let mut count = 0;
+    for (i, score) in strange_scores(600).enumerate() {
+        // There, a turn ends the step that sounds, as it always has.
+        if score.has_arp() {
+            continue;
+        }
+        // Before the region begins.
+        let (from, end) = (-8 * BAR, -BAR);
+        let mut live = Vec::new();
+        for third in 0..3 {
+            let (down, key) = (between(from, from + Q), 3 * between(0, 42) as u8 + third);
+            let up = between(from + 3 * BAR, from + 4 * BAR);
+            live.extend([press(down, key, 100), press(up, key, 0)]);
+        }
+        live.sort_by_key(|event| event.0);
+        let mut turns = [0; 4].map(|_| between(from, from + 3 * BAR)).to_vec();
+        turns.sort_unstable();
+        turns.dedup();
+        let heard = turned(&score, &live, (from, end), &turns);
+        let plain = turned(&score, &live, (from, end), &[]);
+        assert_eq!(heard, plain, "chain {i}, turned at {turns:?}");
+        count += plain.len();
+    }
+    assert!(count > 1000, "{count}");
+}
+
 #[test]
 fn a_light_comes_out_as_it_went_in() {
     for tick in [-300, 0, 1, 61440 * 3000, (1 << 39) - 1] {

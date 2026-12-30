@@ -182,7 +182,7 @@ impl Keyboard {
         }
         for &(key, velocity) in &self.held {
             if arp || self.down & (1 << key) != 0 {
-                send(MidiInput::Key { key, velocity });
+                send(MidiInput::Again { key, velocity });
             }
         }
         for &(key, _) in &self.held {
