@@ -71,11 +71,11 @@ fn an_agent_swaps_the_snare_only() {
     for (wrong, why) in [
         (
             json!({"pad":"Snare","kit":"Brush Rum"}),
-            "There is no kit “Brush Rum”. Try “Brush Room”",
+            "There is no kit “Brush Rum”. There are: Studio, Dry Pocket, Deep Room, Brush Room, ",
         ),
         (
-            json!({"pad":"Conga","kit":"Studio"}),
-            "Drums have no pad “Conga”. Try ",
+            json!({"pad":"Hi-Hat","kit":"Studio"}),
+            "Clap, Closed Hat, Pedal Hat, Open Hat, ",
         ),
         (json!({"pad":"Snare"}), "Give kit, or another pad in from."),
         (

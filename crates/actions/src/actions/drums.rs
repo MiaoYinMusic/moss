@@ -8,7 +8,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::effects::{nearest, one, title};
+use super::effects::{one, title};
 use super::{Act, Action, action};
 use crate::{Problem, action_context::ActionContext, short_ids::Thing};
 
@@ -87,12 +87,12 @@ fn kit(name: &str) -> Result<usize, Problem> {
     find("There is no kit", name, &Instrument::Drums.presets())
 }
 
+/// There are so few that the answer names them all: the nearest of “Hi-Hat” is “High Tom”.
 fn find(what: &str, name: &str, all: &[&str]) -> Result<usize, Problem> {
-    let found = all
-        .iter()
-        .position(|it| it.eq_ignore_ascii_case(name.trim()));
+    let mut names = all.iter();
+    let found = names.position(|it| it.eq_ignore_ascii_case(name.trim()));
     found.ok_or_else(|| {
-        let near = nearest(name, all.iter().map(|it| it.to_string()));
-        Problem::new(format!("{what} “{name}”. Try {near}."))
+        let names = all.join(", ");
+        Problem::new(format!("{what} “{name}”. There are: {names}."))
     })
 }
