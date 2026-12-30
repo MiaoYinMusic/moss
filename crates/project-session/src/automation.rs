@@ -14,9 +14,10 @@ use moss_project_model::{
     TrackKind,
 };
 
+use moss_effects::Kind;
 use moss_plugin_host::ParameterInfo;
 
-use crate::effects::{parameters, set, standing_at};
+use crate::effects::{parameter, parameters, set, standing_at};
 use crate::state::Core;
 use crate::{Session, SessionError};
 
@@ -40,6 +41,19 @@ pub enum AutomationMode {
 pub(crate) const TOLERANCE: f64 = 0.002;
 /// The way back to the old curve takes this many seconds, as in Logic.
 pub(crate) const RAMP: f64 = 0.2;
+
+/// The items of a choice can lie closer together than [`TOLERANCE`], see
+/// [`moss_effects::Parameter::grown`], so a ride keeps each of its steps.
+fn tolerance(project: &Project, of: Automated) -> f64 {
+    let Automated::Knob(slot, id) = of else {
+        return TOLERANCE;
+    };
+    let parameter = project.slot(slot).and_then(|slot| parameter(slot, id));
+    match parameter.map(|parameter| parameter.kind) {
+        Some(Kind::Choice(_) | Kind::Switch) => 0.,
+        _ => TOLERANCE,
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Automation {
@@ -115,6 +129,7 @@ impl Pass {
         of: Automated,
         end: End,
         tempo: &TempoMap,
+        tolerance: f64,
     ) -> (std::ops::Range<Ticks>, Self) {
         let last = self.points.last().map_or(0.0, |(_, value)| *value);
         let after = match end {
@@ -131,7 +146,7 @@ impl Pass {
                 tick
             }
         };
-        self.points = of.thinned(&self.points, TOLERANCE);
+        self.points = of.thinned(&self.points, tolerance);
         (self.start..after.clamp(self.start + 1, MAX_TIME), self)
     }
 }
@@ -395,7 +410,8 @@ fn commit(
             let Some(fixed) = standing_at(editor.project(), of) else {
                 continue;
             };
-            let (mut range, pass) = pass.finish(of, end, &tempo);
+            let tolerance = tolerance(editor.project(), of);
+            let (mut range, pass) = pass.finish(of, end, &tempo, tolerance);
             if let Some((_, end)) = cycle
                 && pass.last() < end
             {

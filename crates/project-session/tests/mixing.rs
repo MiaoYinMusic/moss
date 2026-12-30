@@ -258,6 +258,32 @@ fn a_ride_around_the_cycle_is_written_for_each_pass() {
 }
 
 #[test]
+fn a_ride_over_the_types_of_a_reverb_plays_back_each_of_them() {
+    let mut rig = Rig::new("Anna");
+    let track = steady(&mut rig, "Voice");
+    let reverb = rig.insert_effect(track, Effect::Reverb, None).unwrap();
+    let of = Automated::Knob(reverb, 0);
+    let kind = Effect::Reverb.parameter(0).unwrap();
+    rig.set_automation_mode(&[track], AutomationMode::Latch);
+    rig.play();
+    rig.play_for(BAR_TIME / 2);
+    let mut chosen = Vec::new();
+    for space in [0., 3., 0., 4., 3., 5., 1.] {
+        rig.turn_by_hand(reverb, &[(0, space)], true).unwrap();
+        rig.play_for(BAR_TIME / 2);
+        chosen.push((rig.playhead() as Ticks - BEAT, kind.text(space)));
+        rig.play_for(BAR_TIME / 2);
+    }
+    rig.stop();
+    rig.tick();
+    let mut heard = chosen.clone();
+    for (tick, space) in &mut heard {
+        *space = kind.text(kind.from_unit(at(&rig, of, *tick)));
+    }
+    assert_eq!(heard, chosen);
+}
+
+#[test]
 fn when_nothing_plays_a_fader_puts_one_point() {
     let mut rig = Rig::new("Anna");
     let track = steady(&mut rig, "Voice");
