@@ -285,6 +285,8 @@ impl Files {
                             self.elsewhere.clone_from(&files);
                             self.all_elsewhere = files;
                             self.has_looked_elsewhere = true;
+                            // The window of Share waits for this.
+                            core.changed.sharing = true;
                         }
                         // Perhaps it can be read in a moment.
                         Err(_) => self.project_changed(),

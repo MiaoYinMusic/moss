@@ -489,6 +489,31 @@ fn the_share_dialog_shares_a_song_with_alternatives(cx: &mut TestAppContext) {
     drop(server);
 }
 
+/// The song is shared on this computer, and a server has been chosen since. Nobody else is there,
+/// so nothing else draws the dialog again.
+#[gpui::test]
+fn the_share_dialog_says_when_the_files_have_been_checked(cx: &mut TestAppContext) {
+    let mut r = song(&["Slow"], cx);
+    (r.document).update(r.cx, |w, _| w.session_mut().share().unwrap());
+    let server = silent_server(&r.parts.profile);
+    let shell = r.shell.clone();
+    (r.cx).update(|window, cx| shell.update(cx, |it, cx| it.open_share(window, cx)));
+    r.tick();
+    r.click_and_draw("move-to-server");
+    let is_known = |w: &Workspace| w.session().files_missing_to_move() == Some(0);
+    for () in support::attempts() {
+        r.tick();
+        if r.document.read_with(r.cx, |w, _| is_known(w)) {
+            break;
+        }
+        assert!(r.is_shown("files-missing"));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    r.frames();
+    assert!(r.is_shown("confirm-move") && !r.is_shown("files-missing"));
+    drop(server);
+}
+
 /// Their playhead is at another place of another song, on a track that has the same id.
 #[gpui::test]
 fn a_playhead_in_another_alternative_is_not_drawn(cx: &mut TestAppContext) {
