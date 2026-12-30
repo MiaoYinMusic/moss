@@ -28,8 +28,6 @@ pub struct Settled {
     pub(crate) records: Vec<Logged>,
     objects: u64,
     next_number: u64,
-    /// The last time that the clock has given.
-    last: u64,
     kept: Kept,
 }
 
@@ -58,7 +56,6 @@ impl ToSettle {
             records: copy.records.take().unwrap_or_default(),
             objects: self.objects,
             next_number: copy.next_number,
-            last: copy.clock.last,
             kept: Kept {
                 told,
                 awaited: copy.awaited(),
@@ -90,8 +87,8 @@ impl Editor {
 
     /// Writes down what a copy has settled, all of it or nothing. The open song stays as it is.
     ///
-    /// None, and nothing has happened, if it is not about the project as it is now, or if nobody
-    /// can edit now, as in a gesture. Then plan it again. So it is after an error of the disk.
+    /// None if it is not about the project as it is now, or if nobody can edit now, as in a
+    /// gesture. Then nothing has happened, just as after an error, and it has to be planned again.
     pub fn keep_settled(&mut self, settled: Settled) -> Result<Option<Kept>, EditError> {
         // Whatever was written meanwhile can have used the same ids, or decide something else.
         let is_current =
@@ -102,9 +99,8 @@ impl Editor {
         }
         let written = self.saved()?.append_settled(&settled.records);
         written.map_err(EditError::Disk)?;
-        // Tries that came to nothing can have used up some here, too.
+        // An edit here that came to nothing can have used up more of them.
         self.next_number = self.next_number.max(settled.next_number);
-        self.clock.see(settled.last);
         let mut touched = Vec::new();
         for record in settled.records {
             if let Logged::Change(change) = record {

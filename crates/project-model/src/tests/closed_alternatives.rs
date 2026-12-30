@@ -14,7 +14,28 @@ use crate::{ChangeId, ChangeKind, EditError, Kept, Outcome, Settled, UndoScope};
 /// As Moss does it: a copy works on a thread of its own, and nothing happens here meanwhile.
 pub(super) fn settle_beside(e: &mut Editor, id: ChangeId) -> Result<Kept, EditError> {
     let settled = settle_a_copy(e, id)?;
-    Ok(e.keep_settled(settled)?.expect("nothing has happened here"))
+    let has_made = (settled.records.iter()).any(|it| matches!(it, Logged::Change(_)));
+    let kept = e.keep_settled(settled)?.expect("nothing has happened here");
+    if has_made {
+        let mut next = None;
+        e.preview(|e| {
+            next = Some(e.new_id());
+            Ok(())
+        })?;
+        let next = next.unwrap();
+        let there = e.look_into(id)?;
+        let writes = there
+            .history
+            .steps
+            .iter()
+            .flat_map(|step| &step.change.writes);
+        let mut mine = writes.filter(|it| it.object.session == next.session);
+        assert!(
+            mine.all(|it| it.object.number < next.number),
+            "an id would be given twice"
+        );
+    }
+    Ok(kept)
 }
 
 fn settle_a_copy(e: &Editor, id: ChangeId) -> Result<Settled, EditError> {
