@@ -59,7 +59,7 @@ pub fn set_pad(
     };
     let ids = knobs_of_pad(pad).into_iter().zip(knobs_of_pad(other));
     let knobs: Vec<_> = ids
-        .filter_map(|(id, from)| Some((id, value(from)?)))
+        .filter_map(|(id, from)| Some((id, Some(value(from)?))))
         .collect();
     write_as_a_whole(editor, "Change Pad", slot, &knobs)
 }

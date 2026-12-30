@@ -15,7 +15,7 @@ use moss_project_model::{
     StepLane, TrackId,
 };
 use moss_project_session::wave_synth::stored;
-use moss_project_session::{Instrument, ParameterInfo, Session, eq_bands, presets};
+use moss_project_session::{Instrument, ParameterInfo, Session, eq_bands, preset_knobs, presets};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -389,29 +389,23 @@ pub(super) fn apply(
     knobs: Option<&Knobs>,
     new: bool,
 ) -> Result<Vec<&'static Parameter>, Problem> {
-    if let Some(name) = preset {
-        let slot = s.project().slot(id);
-        let device = &slot
-            .ok_or_else(|| Problem::new("Choose a current slot."))?
-            .device;
-        let list: Vec<_> = presets(device).iter().map(|preset| preset.name).collect();
-        let index = list
-            .iter()
-            .position(|n| n.eq_ignore_ascii_case(name.trim()))
-            .ok_or_else(|| {
-                if list.is_empty() {
-                    Problem::new(format!("{} has no presets.", device.name()))
-                } else {
-                    Problem::new(format!("Choose a preset from {}", list.join(", ")))
-                }
-            })?;
-        Session::load_preset_in(s.editor, id, index)?;
-    }
     let slot = s
         .project()
         .slot(id)
         .ok_or_else(|| Problem::new("choose a slot from look"))?;
     let device = &slot.device;
+    let index = preset.map(|name| {
+        let list: Vec<_> = presets(device).iter().map(|preset| preset.name).collect();
+        let index = (list.iter()).position(|it| it.eq_ignore_ascii_case(name.trim()));
+        index.ok_or_else(|| {
+            if list.is_empty() {
+                Problem::new(format!("{} has no presets.", device.name()))
+            } else {
+                Problem::new(format!("Choose a preset from {}", list.join(", ")))
+            }
+        })
+    });
+    let index = index.transpose()?;
     let Some(parameters) = moss_project_session::built_in_parameters(device) else {
         if knobs.is_some() {
             return Err(Problem::new(
@@ -444,13 +438,16 @@ pub(super) fn apply(
         values.push((p.id, value));
     }
     let asked = values.len();
-    let values = eq_bands::with_usual_q(slot, &values);
-    if preset.is_some() {
-        // They belong to it, also where a knob goes back to its old value: of two people who load
-        // a preset at the same time, one has all of it.
-        s.editor.set_knobs(id, &values)?;
-    } else if !values.is_empty() {
-        eq_bands::write_knobs(s.editor, id, &values)?;
+    // The Q that goes with a Type depends on what the preset has there.
+    let mut there = slot.clone();
+    let preset_knobs = index.and_then(|index| preset_knobs(device, index));
+    there.knobs.extend(preset_knobs.into_iter().flatten());
+    let values = eq_bands::with_usual_q(&there, &values);
+    match index {
+        // Of two people who load a preset at the same time, one has all of it with these knobs.
+        Some(index) => Session::load_preset_with(s.editor, id, index, &values)?,
+        None if values.is_empty() => {}
+        None => eq_bands::write_knobs(s.editor, id, &values)?,
     }
     let is_named = |p: &&Parameter| {
         let has_come_along = values[asked..].iter().any(|(id, _)| *id == p.id);

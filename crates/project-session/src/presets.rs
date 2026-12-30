@@ -54,13 +54,13 @@ pub fn preset_knobs(device: &Device, index: usize) -> Option<Vec<(u16, f64)>> {
 /// Writes knobs as a whole: a preset, a kit or the sound of a pad. A value that is there already
 /// is written, too: of two people who load two of them at the same time, all hear one of the two
 /// and nobody a mixture. A knob that is where a new device has it goes from the song, but not the
-/// amount of a modulation: at 0 it is still assigned. What already is as it shall be is no step
-/// for Cmd-Z.
+/// amount of a modulation: at 0 it is still assigned. `None` is where a new device has it. What
+/// already is as it shall be is no step for Cmd-Z.
 pub(crate) fn write_as_a_whole(
     editor: &mut Editor,
     label: &str,
     slot: SlotId,
-    knobs: &[(u16, f64)],
+    knobs: &[(u16, Option<f64>)],
 ) -> Result<(), EditError> {
     let there = editor.project().slot(slot);
     let there = there.ok_or(EditError::NoSuchSlot(slot))?;
@@ -71,10 +71,15 @@ pub(crate) fn write_as_a_whole(
         knob.map(|knob| knob.default)
     };
     let stands = |id| there.knobs.get(&id).copied().or_else(|| usual(id));
-    if knobs.iter().all(|(id, value)| stands(*id) == Some(*value)) {
+    let is_there = |&(id, value): &(u16, Option<f64>)| {
+        let wanted = value.or_else(|| usual(id));
+        stands(id) == wanted
+    };
+    if knobs.iter().all(is_there) {
         return Ok(());
     }
-    let stored = |&(id, value): &(u16, f64)| (id, (usual(id) != Some(value)).then_some(value));
+    let stored =
+        |&(id, value): &(u16, Option<f64>)| (id, value.filter(|value| usual(id) != Some(*value)));
     let stored: Vec<_> = knobs.iter().map(stored).collect();
     editor.group(label, |e| e.set_knobs(slot, &stored))
 }

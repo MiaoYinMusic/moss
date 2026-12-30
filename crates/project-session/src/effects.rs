@@ -188,15 +188,26 @@ impl Session {
         slot: SlotId,
         index: usize,
     ) -> Result<(), EditError> {
+        Self::load_preset_with(editor, slot, index, &[])
+    }
+
+    /// A preset with knobs that somebody wants elsewhere than it has them. `None` is where a new
+    /// device has it. All of it is written at once, or not at all if it stands already: a preset
+    /// that is left out because it stands would let the knobs of somebody else come between.
+    pub fn load_preset_with(
+        editor: &mut Editor,
+        slot: SlotId,
+        index: usize,
+        given: &[(u16, Option<f64>)],
+    ) -> Result<(), EditError> {
         let there = editor.project().slot(slot);
         let Slot { device, track, .. } = there.ok_or(EditError::NoSuchSlot(slot))?;
-        if device.midi_effect().is_some() {
-            return editor.load_midi_preset(slot, index);
-        }
         let effect = device.built_in().and_then(effect_of);
         let label = match (effect, instrument_of(device)) {
-            (Some(_), _) => "Load Preset",
-            (None, Some(_)) => "Load Instrument Preset",
+            (Some(_), _) => Some("Load Preset"),
+            (None, Some(_)) => Some("Load Instrument Preset"),
+            // The model writes those of a MIDI effect.
+            (None, None) if device.midi_effect().is_some() => None,
             (None, None) => {
                 return Err(EditError::WrongKind(
                     "choose an instrument or an effect of Moss",
@@ -213,7 +224,13 @@ impl Session {
                 knob.1 = value;
             }
         }
-        write_as_a_whole(editor, label, slot, &knobs)
+        knobs.retain(|(id, _)| given.iter().all(|knob| knob.0 != *id));
+        let knobs = knobs.into_iter().map(|(id, value)| (id, Some(value)));
+        let knobs: Vec<_> = knobs.chain(given.iter().copied()).collect();
+        match label {
+            Some(label) => write_as_a_whole(editor, label, slot, &knobs),
+            None => editor.write_midi_preset(slot, &knobs),
+        }
     }
 
     /// Initial knob settings for the routing in this snapshot.

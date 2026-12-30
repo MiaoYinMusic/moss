@@ -5,7 +5,9 @@ mod support;
 use std::collections::BTreeSet;
 
 use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request};
-use moss_project_model::{Automated, Clock, Editor, Person, PersonId, TICKS_PER_WHOLE, TrackKind};
+use moss_project_model::{
+    Automated, Clock, Editor, Person, PersonId, SlotId, TICKS_PER_WHOLE, TrackKind,
+};
 use moss_project_session::{Effect, Format, Parameter, Session};
 use serde_json::{Value, json};
 use support::Rig;
@@ -418,6 +420,84 @@ fn a_transposer_summary_keeps_more_scales_when_it_sets_scale() {
     assert_eq!(replayed["items"], original["items"]);
 }
 
+fn name(knob: &Parameter) -> String {
+    format!("{} {}", knob.group, knob.name).trim().to_owned()
+}
+
+/// As an agent calls a slot.
+fn id_of(d: &mut ActionRunner, s: &mut Rig, slot: SlotId) -> String {
+    let there = s.project().slot(slot).unwrap().clone();
+    let track = s.project().track(there.track).unwrap().name.clone();
+    let items = knobs(d, s, json!({"track":track}))["items"].clone();
+    let mut items = items.as_array().unwrap().iter();
+    let item = items.find(|item| item["name"] == there.device.name());
+    item.unwrap()["slot"].as_str().unwrap().to_owned()
+}
+
+/// The preset stands already where the agent of Anna loads it with a knob of its own, and nobody
+/// there has heard yet that Ben has loaded another one. Hers is the later one.
+#[test]
+fn a_preset_that_stands_already_is_whole_for_everybody_with_a_knob() {
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
+    let mut slots = Vec::new();
+    for slot in s.every_device() {
+        let device = s.project().slot(slot).unwrap().device.clone();
+        let last = moss_project_session::presets(&device).len();
+        if last > 1 {
+            s.load_preset(slot, last - 1).unwrap();
+            slots.push((slot, device, last - 1));
+        }
+    }
+    let person = Person {
+        id: PersonId::from_raw(2),
+        name: "Ben".into(),
+        colour: None,
+    };
+    let mut ben = Editor::with_session(person, 2, Clock::fixed(1));
+    let start = s.editor().history_len();
+    ben.receive((1..).zip(s.editor().changes_since(0).cloned()))
+        .unwrap();
+    for &(slot, ..) in &slots {
+        Session::load_preset_in(&mut ben, slot, 0).unwrap();
+    }
+    s.edit(|e| {
+        e.set_clock_correction(1000);
+        Ok(())
+    })
+    .unwrap();
+    let mut requests = Vec::new();
+    for (slot, device, last) in &slots {
+        let preset = moss_project_session::presets(device)[*last].name;
+        let there = moss_project_session::preset_knobs(device, *last).unwrap();
+        // One that the preset moves goes back. The Q comes along with a Type.
+        let parameters = moss_project_session::built_in_parameters(device).unwrap();
+        let moves = |knob: &&Parameter| {
+            let mut there = there.iter().filter(|it| it.0 == knob.id);
+            knob.name != "Type" && there.any(|it| it.1 != knob.default)
+        };
+        let knob = parameters.iter().find(moves).unwrap();
+        let id = id_of(&mut d, &mut s, *slot);
+        let set = json!([
+            {"do":"set_effect","slot":id,"preset":preset,"knobs":{name(knob):null}}
+        ]);
+        act(&mut d, &mut s, set.clone());
+        requests.push(set);
+    }
+    let next = ben.seen() + 1;
+    ben.receive((next..).zip(s.editor().changes_since(start).cloned()))
+        .unwrap();
+    for (slot, device, _) in &slots {
+        let [anna, ben] = [s.project(), ben.project()].map(|p| &p.slot(*slot).unwrap().knobs);
+        assert_eq!(anna, ben, "{}", device.name());
+    }
+    // What already is as it shall be is no step for Cmd-Z.
+    let steps = s.editor().history_len();
+    for set in requests {
+        act(&mut d, &mut s, set.clone());
+        assert_eq!(s.editor().history_len(), steps, "{set}");
+    }
+}
+
 /// 328 knobs of the Drums would fill the answer.
 #[test]
 fn a_preset_of_any_device_is_told_by_what_differs_from_the_default() {
@@ -428,7 +508,6 @@ fn a_preset_of_any_device_is_told_by_what_differs_from_the_default() {
             continue;
         };
         let parameters = moss_project_session::built_in_parameters(&device).unwrap();
-        let name = |knob: &Parameter| format!("{} {}", knob.group, knob.name).trim().to_owned();
         // One that the preset leaves alone is told because of its curve, and one with its name.
         let index = moss_project_session::presets(&device).len() - 1;
         let there = moss_project_session::preset_knobs(&device, index).unwrap();
@@ -445,14 +524,7 @@ fn a_preset_of_any_device_is_told_by_what_differs_from_the_default() {
         s.edit(|e| e.add_points(curve, &[(0, 0.)])).unwrap();
         told.extend([name(named), name(moved)]);
 
-        let track = s.project().slot(slot).unwrap().track;
-        let track = s.project().track(track).unwrap().name.clone();
-        let items = knobs(&mut d, &mut s, json!({"track":track}))["items"].clone();
-        let id = (items.as_array().unwrap().iter())
-            .find(|item| item["name"] == device.name())
-            .unwrap()["slot"]
-            .clone();
-        let id = id.as_str().unwrap();
+        let id = &id_of(&mut d, &mut s, slot);
         let set =
             json!([{"do":"set_effect","slot":id,"preset":preset.name,"knobs":{name(named):null}}]);
         let done = act(&mut d, &mut s, set);
