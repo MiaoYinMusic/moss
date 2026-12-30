@@ -97,10 +97,10 @@ fn every_menu_has_room_for_more_items() {
         let Kind::List { room, .. } = p.kind else {
             panic!("{} can never get another item", title(p));
         };
-        // Via has one place for each of the 32 sources that a song can hold, and one for none.
+        // Via has one place for each of the 47 sources whose pairs have ids, and one for none.
         let is_via = p.name.ends_with(" Via");
         assert!(if is_via {
-            room == 33
+            room == 48
         } else {
             room.is_power_of_two()
         });
@@ -168,10 +168,10 @@ fn pairs_go_there_and_back() {
     assert_eq!(via.parse("Env 1"), Some(1.));
     assert_eq!(via.parse("Random"), Some(17.));
     // What comes later has its place.
-    for (source, target) in [(17, 0), (31, 255), (0, 85)] {
+    for (source, target) in [(17, 0), (46, 255), (0, 85)] {
         assert_eq!(unpair(pair(source, target, Part::Amount)), None);
     }
-    assert!(pair(31, 255, Part::Via) < 64536);
+    assert!(pair(46, 255, Part::Via) < 64536);
 }
 
 #[test]

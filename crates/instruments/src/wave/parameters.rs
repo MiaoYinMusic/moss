@@ -349,7 +349,7 @@ pub fn number(id: u16) -> usize {
     usize::from(PLACES[usize::from(id - KNOBS[0].id)])
 }
 
-/// What can move a knob. There is room for 32.
+/// What can move a knob. There is room for 47, because the ids of knobs end at 64535.
 pub const SOURCES: [&str; 17] = [
     "Env 1",
     "Env 2",
@@ -450,7 +450,7 @@ pub fn pair_parameters() -> &'static [Parameter] {
                     all.push(match part {
                         Part::Amount => signed(id, named("")),
                         Part::BothWays => switch(id, named(" Both Ways"), is_centred),
-                        Part::Via => list(id, named(" Via"), &VIA, 33, 0.),
+                        Part::Via => list(id, named(" Via"), &VIA, 48, 0.),
                     });
                 }
             }

@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use freezing::*;
+use moss_effects::Kind;
 use moss_project_model::{
     Automated, Bend, BuiltIn, ClipTarget, Device, EditError, Editor, NewNote, Person, PersonId,
     SlotId, TICKS_PER_QUARTER, TrackId, TrackKind, UndoScope,
@@ -132,10 +133,28 @@ fn a_new_item_of_each_menu_is_told() {
     }
 }
 
+/// The ids of knobs end before those of a 48th source.
+#[test]
+fn via_has_room_for_every_source_that_a_song_can_hold() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = lead(&mut rig);
+    let mut holds = |source| {
+        let last = pair(source, 255, Part::Via);
+        rig.edit(|e| e.turn_knobs(slot, &[(last, Some(1.0))]))
+            .is_ok()
+    };
+    let sources = (0..48).filter(|source| holds(*source)).count();
+    let via = Instrument::WaveSynth.parameter(pair(0, 0, Part::Via));
+    let Kind::List { room, .. } = via.unwrap().kind else {
+        panic!("a menu");
+    };
+    assert_eq!(usize::from(room), 1 + sources);
+}
+
 #[test]
 fn an_unknown_id_is_told() {
     assert_told("a knob", |e, slot| e.turn_knobs(slot, &[(4999, Some(1.0))]));
-    // Source 30 of 32.
+    // A source of a later Moss.
     assert_told("a modulation", |e, slot| {
         e.turn_knobs(slot, &[(16384 + 30 * 1024, Some(1.0))])
     });
