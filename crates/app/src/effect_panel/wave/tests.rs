@@ -784,7 +784,7 @@ fn a_dot_runs_along_envelopes_and_lfos(cx: &mut TestAppContext) {
 
 /// There is no room for more beside the name, and Random has no picture without a note.
 #[gpui::test]
-fn a_tile_says_three_digits_or_that_it_is_random(cx: &mut TestAppContext) {
+fn a_tile_says_at_most_three_digits_or_that_it_is_random(cx: &mut TestAppContext) {
     let (layer, cx) = setup(cx);
     let first = [1, 3].map(sources::first_id);
     let amp = sources::first_id(0);
@@ -797,7 +797,7 @@ fn a_tile_says_three_digits_or_that_it_is_random(cx: &mut TestAppContext) {
     };
     assert_eq!(says(&[(amp, 899.6)], 0), "900 ms");
     assert_eq!(says(&[(first[0], 102.95)], 1), "A 103 ms");
-    assert_eq!(says(&[(first[0], 1.234)], 1), "A 1.23 ms");
+    assert_eq!(says(&[(first[0], 1.234)], 1), "A 1.2 ms");
     assert_eq!(says(&[(first[1] + 1, 12.345)], 3), "12.3 Hz");
     assert_eq!(says(&[(first[1], 5.)], 3), "Random");
 }
