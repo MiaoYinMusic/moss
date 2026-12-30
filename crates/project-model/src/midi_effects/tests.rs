@@ -822,6 +822,75 @@ fn a_tie_ends_with_its_key() {
 }
 
 #[test]
+fn a_new_chord_releases_the_tie_that_it_replaces() {
+    let tap = [press(S / 2, 65, 100), press(S / 2 + 100, 65, 0)];
+    for (restart, next, strike, live) in [
+        (5, S, S, &[][..]),
+        (5, S, S, &tap[..]),
+        (5, 2 * BAR, 2 * BAR, &[][..]),
+        (0, S, 4 * S, &[][..]),
+    ] {
+        let mut values = drawn("x---");
+        values.extend([(4001, restart), (4002, 0), (4005, 4)]);
+        let region = music(vec![
+            note(0, 1000, 60, 100),
+            note(next, strike + S, 62, 100),
+        ]);
+        let score = chain(vec![stage(Arpeggiator, &values)]).score(&region, [strike + 2 * S]);
+        let mut heard = Vec::new();
+        MidiPlayer::default().run(&score, strike + 1, true, live, |t, k, v| {
+            heard.push((t, k, v));
+        });
+        assert_eq!(heard, [(0, 60, 100), (S, 60, 0), (strike, 62, 100)]);
+    }
+}
+
+#[test]
+fn a_restarted_chord_only_releases_ties_whose_keys_did_not_join_the_catch() {
+    let mut values = drawn("x---");
+    values.extend([(4001, 5), (4005, 4)]);
+    for played_again in [false, true] {
+        let region = music(vec![note(0, 1000, 60, 100)]);
+        let score = chain(vec![stage(Arpeggiator, &values)]).score(&region, [BAR]);
+        let mut live = vec![press(S - 100, 59, 100)];
+        if played_again {
+            live.push(press(S + 50, 60, 100));
+        }
+        let strike = S - 100 + 256;
+        let mut heard = Vec::new();
+        MidiPlayer::default().run(&score, strike + 1, true, &live, |t, k, v| {
+            heard.push((t, k, v));
+        });
+        let mut expected = vec![(0, 60, 100), (strike, 59, 100)];
+        expected.extend((!played_again).then_some((strike, 60, 0)));
+        assert_eq!(heard, expected, "key played again: {played_again}");
+    }
+}
+
+#[test]
+fn a_restarted_chord_leaves_an_ordinary_legato_gate_to_finish() {
+    let mut values = drawn("xx--");
+    values.extend(lane(StepLane::Length, &[200]));
+    values.extend([(3003, 100), (4001, 5), (4002, 0), (4003, 100), (4005, 4)]);
+    let region = music(vec![
+        note(0, S + 100, 60, 100),
+        note(0, S + 100, 64, 100),
+        note(2 * S, 4 * S, 62, 100),
+    ]);
+    let score = chain(vec![stage(Arpeggiator, &values)]).score(&region, [BAR]);
+    let mut heard = Vec::new();
+    MidiPlayer::default().run(&score, 3 * S + 1, true, &[], |t, k, v| {
+        if k != 62 {
+            heard.push((t, k, v));
+        }
+    });
+    assert_eq!(
+        heard,
+        [(0, 60, 100), (S, 64, 100), (2 * S, 64, 0), (3 * S, 60, 0)]
+    );
+}
+
+#[test]
 fn a_tie_ends_with_its_key_after_the_region() {
     let mut values = drawn("x-------");
     values.push((4005, 8));

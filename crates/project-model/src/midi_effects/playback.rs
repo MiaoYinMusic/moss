@@ -1,8 +1,8 @@
 //! Process MIDI effects during playback.
 
 use super::{
-    MAX_MIDI_FX, MidiChain, MidiEffect, MidiLight, MidiLightKind, MidiLights, Stage, arp, chord,
-    mapping::song_key, transpose,
+    MAX_MIDI_FX, MidiChain, MidiEffect, MidiLight, MidiLightKind, MidiLights, Stage, arp,
+    arpeggiator::TIED, chord, mapping::song_key, transpose,
 };
 use crate::{ControlKind, Performance, PlayNote, Ticks};
 use std::{
@@ -1027,7 +1027,7 @@ impl MidiPlayer {
                 // It has been struck, so it is heard. Its strike gets a number of its own, or
                 // this would end also another one with the same key.
                 self.keys.serial += 1;
-                let token = self.keys.serial * 128 + old.token % 128;
+                let token = (self.keys.serial * 128 + old.token % 128) | (old.token & TIED);
                 self.voices[pos][e.owner].token = token;
                 self.schedule(strike + 1, i, e.key, 0, token, e.owner);
                 return false;

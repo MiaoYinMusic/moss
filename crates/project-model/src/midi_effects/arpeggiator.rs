@@ -20,6 +20,9 @@ const ONCE: Ticks = 22;
 /// The most keys at once, in four octaves.
 const PLACES: usize = 4 * 128;
 
+/// In the token of a note that is tied over the next lines.
+pub(super) const TIED: u64 = 1 << 63;
+
 /// What somebody has drawn, for the audio thread.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Pattern {
@@ -280,8 +283,12 @@ impl MidiPlayer {
 
         let kind = s.lane(StepLane::Kind, step, at) as i32;
         if kind == step::TIE {
-            self.end_tied(i, at);
+            self.end_tied(i, at, false);
             return shown;
+        }
+        if by_chord && step == 0 {
+            // The pattern begins anew, so the ties of the chord before lead nowhere.
+            self.end_tied(i, at, true);
         }
         let loudness = s.lane(StepLane::Velocity, step, at);
         if n == 0 || kind == step::REST || loudness == 0 {
@@ -297,6 +304,7 @@ impl MidiPlayer {
         let (low, high) = (keys[0], keys[n - 1]);
         let keys = &mut keys[..n];
         if p(arp::ORDER) == 4 {
+            let voices = &self.voices[i * 128..(i + 1) * 128];
             keys.sort_unstable_by_key(|k| {
                 let v = latest(&voices[*k as usize]);
                 (v.start, v.output)
@@ -369,7 +377,8 @@ impl MidiPlayer {
             let gate = gate(from, to, step);
             // Struck late, it ends on time, but it is not shorter if there is room.
             let end = (from + gate).max((strike + gate).min(to));
-            let end = tied.filter(|_| hit == hits - 1).unwrap_or(end);
+            let tie = tied.filter(|_| hit == hits - 1);
+            let end = tie.unwrap_or(end);
             for place in places.clone() {
                 let key = keys[place % n];
                 let pair = self.voices[i * 128 + usize::from(key)];
@@ -384,6 +393,7 @@ impl MidiPlayer {
                 }
                 self.keys.serial += 1;
                 let token = self.keys.serial * 128 + u64::from(key);
+                let token = if tie.is_some() { token | TIED } else { token };
                 let velocity = velocity.clamp(1, 127) as u8;
                 self.schedule(strike, i + 1, pitch as u8, velocity, token, owner);
                 self.schedule(end, i + 1, pitch as u8, 0, token, owner);
@@ -393,12 +403,15 @@ impl MidiPlayer {
     }
 
     /// On a line that is tied to the one before, the notes end whose key nobody holds any more.
-    fn end_tied(&mut self, i: usize, at: Ticks) {
+    fn end_tied(&mut self, i: usize, at: Ticks, only_tied: bool) {
         for pitch in 0..128 {
             for owner in [PLAN, LIVE] {
                 let note = self.voices[(i + 1) * 128 + pitch][owner];
                 let key = i * 128 + (note.token % 128) as usize;
-                if note.velocity != 0 && latest(&self.voices[key]).velocity == 0 {
+                if note.velocity != 0
+                    && (!only_tied || note.token & TIED != 0)
+                    && latest(&self.voices[key]).velocity == 0
+                {
                     self.schedule(at, i + 1, pitch as u8, 0, note.token, owner);
                 }
             }
