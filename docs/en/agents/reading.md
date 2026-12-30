@@ -33,6 +33,8 @@ You can write numeric values and positions back as you read them. `text` gives a
 | `pitches` | Give an audio `region` with Flex Pitch on. Moss asks you to wait if analysis is incomplete. Results give note names, offsets in cents, positions, lengths, levels and individual adjustments. Moss reports pitches before it applies region transposition. Supply `take` to inspect one take without switching playback. For a comp, omit `take` for playback order. Moss trims each note to the comp boundaries when reporting its position and length. Use each row’s `take` and `number` within that take together to edit the note |
 | `region`, `details`, `takes`, `flex` | Give `region`, such as `"r1"`. Like `region`, `details` also accepts `regions`. Read up to 100 regions per page. Continue with `more` and `skip`. The `defaults` field lists omitted fields and values. Use the number from `read takes` with [`audition_take`](mcp.md#local-transport) to play a take for the person |
 
+In `read zones`, `loop_in_release: null` keeps the rule from Moss 0.2.14 and earlier. The forward loop is shorter by its crossfade. Pass `null` to `set_zone` to keep that rule. Both `true` and `false` give the loop its full length.
+
 Use `read project` for the main track and subtracks of a [track stack](editing.md#edit-several-channel-strips-at-once). Each track has `stack`. Main tracks have `stack_kind` and `subtracks`. Tracks in a Folder Stack also have `effective_volume_db`.
 
 A track with `freeze` is [frozen](editing.md#freeze-tracks) on this Mac (`frozen`), on its way there (`freezing`), or plays live again because it sounds different since (`changed`). `read strip` gives the same field.

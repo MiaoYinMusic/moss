@@ -37,6 +37,8 @@
 
 轨道带 `freeze` 时，说明它在这台 Mac 上[冻结](editing.md#冻结轨道)了（`frozen`）、正在冻结（`freezing`），或者冻结以后变过、又由插件播放（`changed`）。`read strip` 也给出这一项。
 
+`read zones` 中的 `loop_in_release: null` 表示沿用 Moss 0.2.14 及更早版本的规则，正向循环会缩短一个交叉渐变的时长。向 `set_zone` 传入 `null` 可保留这条规则。`true` 和 `false` 都使用完整的循环长度。
+
 ## 项目里的音频文件
 
 `read audio` 的 `items` 每页最多 100 个文件。`more` 大于 0 时，用返回的 `skip` 续读。每行有和 `details`、`zones` 一样的录音编号 `recording`、名字 `name`，还有和历史记录里一样的 `person` 和 `unix_ms`。

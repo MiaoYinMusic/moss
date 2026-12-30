@@ -410,6 +410,43 @@ fn an_agent_says_what_a_loop_does_after_the_key() {
 }
 
 #[test]
+fn reading_and_setting_a_legacy_loop_keeps_its_length() {
+    let mut rig = Rig::without_project("Anna");
+    let song = rig.song();
+    std::fs::create_dir_all(&song).unwrap();
+    let log = include_bytes!("../../project-session/tests/fixtures/0.2.13/sampler.log");
+    std::fs::write(song.join("changes.log"), log).unwrap();
+    rig.open();
+    let mut band = (ActionRunner::new("Band"), rig);
+    read(&mut band, json!({"kind":"project"}));
+    let zone = zones(&mut band)
+        .into_iter()
+        .find(|zone| zone["crossfade_seconds"] == 0.2)
+        .unwrap();
+    assert_eq!(zone.get("loop_in_release"), Some(&Value::Null));
+    let mut set = json!({
+        "do":"set_zone", "zone":zone["id"],
+        "loop_seconds":zone["loop_seconds"], "crossfade_seconds":zone["crossfade_seconds"],
+        "loop_in_release":zone["loop_in_release"],
+    });
+    let steps = band.1.history().len();
+    act(&mut band, json!([set.clone()])).unwrap();
+    assert_eq!(band.1.history().len(), steps);
+    assert!(zones(&mut band).contains(&zone));
+
+    for on in [false, true] {
+        set["loop_in_release"] = json!(on);
+        act(&mut band, json!([set.clone()])).unwrap();
+        let read = zones(&mut band)
+            .into_iter()
+            .find(|row| row["id"] == zone["id"])
+            .unwrap();
+        assert_eq!(read["loop_in_release"], on);
+        assert_eq!(read["loop_seconds"], zone["loop_seconds"]);
+    }
+}
+
+#[test]
 fn a_new_loop_has_room_for_the_most_that_the_answer_names() {
     let mut band = start();
     let set = json!({"do":"set_zone","zone":"z1","loop_seconds":[0.1,2.9],"crossfade_seconds":0.5,"loop_in_release":true});

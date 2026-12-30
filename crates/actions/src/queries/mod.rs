@@ -1765,7 +1765,7 @@ fn zone(s: &Session, names: &mut ShortIds, sound: &moss_project_model::Sound) ->
         "reverse": z.reverse
     });
     if z.sustain.is_some() {
-        row["loop_in_release"] = json!(sound.release == Some(true));
+        row["loop_in_release"] = json!(sound.release);
         row["back_and_forth"] = json!(sound.bounce);
     }
     if let Some(first) = sound.turn_of {
