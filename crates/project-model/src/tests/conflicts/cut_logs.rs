@@ -52,7 +52,7 @@ fn before_making_again(scratch: &Scratch) -> (Band, Way, TrackId) {
     let mut band = Band::new(3);
     on_disk(&mut band, 0, scratch);
     let anna = &mut band.editors[0];
-    let keys = anna.synth_track("Serum");
+    let keys = anna.add_track(TrackKind::Instrument, "Keys", None).unwrap();
     let long = anna.chords(keys, 0, 4 * BAR);
     let pair = [5, 6].map(|bar| anna.chords(keys, bar * BAR, BAR));
     let way = Way {
@@ -305,7 +305,7 @@ fn joined_by_two(cut: Cut) -> Option<(Vec<(Ticks, Ticks)>, String)> {
     let mut band = Band::new(2);
     on_disk(&mut band, 0, &scratch);
     let anna = &mut band.editors[0];
-    let keys = anna.synth_track("Serum");
+    let keys = anna.add_track(TrackKind::Instrument, "Keys", None).unwrap();
     let clips = [0, 1, 2].map(|bar| anna.chords(keys, bar * BAR, BAR));
     let way = Way {
         order: vec![1, 0],

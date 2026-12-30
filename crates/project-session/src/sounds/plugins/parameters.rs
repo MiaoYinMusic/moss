@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
+use std::time::Instant;
 
 use moss_audio_engine::host_time_from_nanos;
 use moss_plugin_host::{ParameterEdit, ParameterInfo};
@@ -40,6 +41,8 @@ pub(in crate::sounds) struct Parameters {
     pub hurry_when_set: bool,
     /// Its settings have moved the knobs since the values were read.
     pub has_new_settings: bool,
+    /// When somebody has last put a hand on a knob or let go of one.
+    pub touched_at: Option<Instant>,
     pub(in crate::sounds) hands: PluginAutomation,
 }
 
@@ -64,7 +67,7 @@ impl AgentTurn {
             return true;
         }
         if !keeper.ready(plugin) {
-            keeper.hurry(plugin, std::time::Instant::now());
+            keeper.hurry(plugin, Instant::now());
             return false;
         }
         self.revision = plugin.changes().wrapping_add(1);
@@ -244,6 +247,14 @@ impl Parameters {
         Ok(false)
     }
 
+    /// Returns whether there were any. The plug-in can still turn those that it has got.
+    pub fn forget_requests(&mut self) -> bool {
+        let is_setting = self.is_setting();
+        self.rest.clear();
+        self.setting.clear();
+        is_setting
+    }
+
     pub fn waiting_for_agent(&self) -> bool {
         self.setting.front().is_some_and(|s| s.agent.is_some())
     }
@@ -313,6 +324,13 @@ impl Sounds {
         let mut touched = None;
         let playing = &self.slots.playing;
         for live in &mut self.slots.live {
+            if !live.is_mine
+                && let Phase::Running(running) = &mut live.phase
+            {
+                // Somebody has taken it over, so nobody here can let go of its knobs.
+                running.parameters.hands.tick(core, live.slot, true);
+                running.parameters.hands.take_returns();
+            }
             if live.device.plugin().is_none() || live.keeper().is_none() {
                 continue;
             }
@@ -337,6 +355,9 @@ impl Sounds {
             }
             for event in plugin.take_edits() {
                 let time = host_time_from_nanos(event.host_nanos);
+                if !matches!(event.edit, ParameterEdit::Moved(..)) {
+                    p.touched_at = Some(Instant::now());
+                }
                 let id = match event.edit {
                     ParameterEdit::Moved(id, _) | ParameterEdit::Touched(id) => {
                         if touched.is_none_or(|(when, _)| when <= time) {
@@ -386,7 +407,7 @@ impl Sounds {
                     .map(|s| (slot, s.id)),
             );
             if p.hurry_when_set && !p.is_setting() {
-                live.hurry(std::time::Instant::now());
+                live.hurry(Instant::now());
             }
         }
         if let Some((_, key)) = touched {
@@ -540,7 +561,7 @@ impl Session {
             return Ok(false);
         };
         if !keeper.ready(&*running.plugin) {
-            keeper.hurry(&*running.plugin, std::time::Instant::now());
+            keeper.hurry(&*running.plugin, Instant::now());
             return Ok(false);
         }
         Ok(true)
@@ -636,6 +657,7 @@ impl Session {
         }
         let time = self.core.engine.host_time();
         let gesture = (by.is_none() && info.can_automate).then_some((time, fixed));
+        p.touched_at = Some(Instant::now());
         let plugin = &*running.plugin;
         let revision = plugin.changes().wrapping_add(1);
         let accepted = p.send(plugin, id, value, gesture)?;

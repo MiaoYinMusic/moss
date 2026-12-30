@@ -2192,6 +2192,9 @@ msgstr "每个段落至少需要一个音位的长度。"
 msgid "Give split positions or at least two parts."
 msgstr "请给出拆分位置，或者至少分成两份。"
 
+msgid "Give these regions the same Gain before joining them."
+msgstr "请先把这些片段的增益调成一样，再接合。"
+
 msgctxt "preset"
 msgid "Glass Pluck"
 msgstr "玻璃弹拨"
@@ -6186,6 +6189,9 @@ msgstr "“{plugin}”的设置无法保存。请确认它正常工作，并且�
 
 msgid "The settings of “{plugin}” on “{track}” cannot be saved: {why}. Moss tries again. Until then, a bounce sounds as before the last changes."
 msgstr "“{track}”上“{plugin}”的设置无法保存：{why}。Moss 会再次尝试。在此之前，并轨的声音和最近更改之前一样。"
+
+msgid "The settings of “{plugin}” on “{track}” cannot be saved: {why}. Moss tries again. Until then, the new side chain or output has no effect, and a bounce sounds as before the last changes."
+msgstr "“{track}”上“{plugin}”的设置无法保存：{why}。Moss 会再次尝试。在此之前，新的侧链或输出暂不生效，并轨的声音和最近更改之前一样。"
 
 msgid "The sharing server disconnected. You can go on working. Moss will try again automatically. {reason}"
 msgstr "与共享服务器的连接断开了。你可以继续工作，Moss 会自动重试。{reason}"

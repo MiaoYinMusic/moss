@@ -7,10 +7,12 @@ mod links;
 mod support;
 
 use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request, all, find};
-use moss_project_model::{ClipId, TICKS_PER_QUARTER, Ticks};
-use moss_project_session::{Format, FreezeState, SharingStatus, SlotStatus, catalog_key};
+use moss_project_model::{Automated, ClipId, TICKS_PER_QUARTER, Ticks, TrackKind};
+use moss_project_session::{
+    BounceRange, Format, FreezeState, SharingStatus, SlotStatus, catalog_key,
+};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use support::{Rig, Saving, until};
 
 const BEAT: Ticks = TICKS_PER_QUARTER;
@@ -3753,6 +3755,133 @@ fn several_parameters_are_one_request_that_is_undone_together() {
         anna.until("the knobs are back", |_| {
             (plugin.knob(), plugin.other()) == (0, 0)
         });
+    }
+}
+
+/// A plug-in on a bus goes on running for everybody.
+#[test]
+fn knobs_that_wait_end_when_somebody_takes_over() {
+    let (mut anna, mut ben) = together();
+    let (keys, _) = anna.add_instrument("Organ");
+    (anna.edit(|e| e.add_midi_clip(keys, 0, 4 * BEAT, "Verse"))).unwrap();
+    let bus = (anna.edit(|e| e.add_track(TrackKind::Bus, "Room", None))).unwrap();
+    let slot = anna.insert_plugin(bus, support::effect(), None).unwrap();
+    anna.until("the effect runs", |s| s.plugin_parameters(slot).is_some());
+    two_knobs(&mut anna, slot);
+    anna.until("how it has started", |s| {
+        s.project().slot(slot).unwrap().state.is_some()
+    });
+    agree(&mut anna, &mut ben);
+    let mut desk = ActionRunner::new("Band");
+    desk.look(&anna, &Pointing::default());
+
+    // The plug-in still turns the first one, and the second one waits.
+    let plugin = anna.plugin();
+    plugin.delay_set.set(true);
+    let values = json!({"Cutoff":0.8,"Resonance":0.2});
+    let set = request(json!([{"do":"set_parameter","slot":"s2","parameters":values}]));
+    let step = perform(&mut desk, &mut anna, &set).unwrap()["pending_step"]
+        .as_u64()
+        .unwrap();
+    ben.take_over_plugins(&[slot]).unwrap();
+    agree(&mut anna, &mut ben);
+    plugin.delay_set.set(false);
+    for _ in 0..100 {
+        anna.tick();
+    }
+    let is_pending = anna.parameter_edit_pending(slot, step);
+
+    let path = anna.folder().join("Song.wav");
+    (anna.bounce(&path, BounceRange::Song, Format::Pcm24)).unwrap();
+    let start = Instant::now();
+    let mut is_late = false;
+    anna.until("it is bounced", |s| {
+        is_late = start.elapsed() > Duration::from_secs(5);
+        is_late || s.jobs().is_empty()
+    });
+
+    let before = plugin.sets.borrow().len();
+    anna.take_over_plugins(&[slot]).unwrap();
+    for _ in 0..100 {
+        anna.tick();
+    }
+    let turned = plugin.sets.borrow()[before..].to_vec();
+    assert_eq!((is_pending, is_late, turned), (false, false, vec![]));
+}
+
+/// The plug-in has turned the knob of Anna's agent, and its settings are still on their way.
+#[test]
+fn a_knob_of_an_agent_does_not_become_an_edit_of_the_person_after_take_over() {
+    let (mut anna, mut ben) = together();
+    let bus = (anna.edit(|e| e.add_track(TrackKind::Bus, "Room", None))).unwrap();
+    let slot = anna.insert_plugin(bus, support::effect(), None).unwrap();
+    anna.until("the effect runs", |s| s.plugin_parameters(slot).is_some());
+    anna.until("how it has started", |s| {
+        s.project().slot(slot).unwrap().state.is_some()
+    });
+    agree(&mut anna, &mut ben);
+    let started = anna.project().slot(slot).unwrap().state;
+    let mut desk = ActionRunner::new("Band");
+    desk.look(&anna, &Pointing::default());
+    let plugin = anna.plugin();
+    plugin.keeps_settings.set(true);
+    let step = set_knob(&mut desk, &mut anna, 0.8);
+    anna.until("the knob is turned", |_| plugin.knob() == 204);
+    ben.take_over_plugins(&[slot]).unwrap();
+    agree(&mut anna, &mut ben);
+    assert!(!anna.parameter_edit_pending(slot, step));
+    plugin.keeps_settings.set(false);
+    anna.until("it sounds as the project says", |_| plugin.knob() == 0);
+    let before = anna.history().len();
+    anna.take_over_plugins(&[slot]).unwrap();
+    // Longer than a change has to rest until it is saved.
+    let start = Instant::now();
+    anna.until("a rest", |_| start.elapsed() > Duration::from_millis(2_500));
+    assert_eq!(anna.history().len(), before + 1, "only Take Over");
+    assert_eq!(anna.project().slot(slot).unwrap().state, started);
+    assert_eq!(plugin.knob(), 0);
+}
+
+/// Anna turns a knob in Moss, and the plug-in has not answered yet.
+#[test]
+fn a_hand_on_a_knob_ends_when_somebody_takes_over() {
+    for way in ["typed", "held", "held and let go"] {
+        let (mut anna, mut ben) = together();
+        let (keys, _) = anna.add_instrument("Organ");
+        (anna.edit(|e| e.add_midi_clip(keys, 0, 4 * BEAT, "Verse"))).unwrap();
+        let bus = (anna.edit(|e| e.add_track(TrackKind::Bus, "Room", None))).unwrap();
+        let slot = anna.insert_plugin(bus, support::effect(), None).unwrap();
+        anna.until("the effect runs", |s| s.plugin_parameters(slot).is_some());
+        agree(&mut anna, &mut ben);
+        let plugin = anna.plugin();
+        let knob = Automated::Parameter(slot, 7);
+        plugin.delay_set.set(true);
+        match way {
+            "typed" => anna.set_plugin_parameter(slot, 7, 0.8).unwrap(),
+            _ => anna.hold(knob, 0.8),
+        }
+        ben.take_over_plugins(&[slot]).unwrap();
+        agree(&mut anna, &mut ben);
+        if way == "held and let go" {
+            anna.release(knob).unwrap();
+        }
+        assert!(!anna.is_held(knob), "{way}");
+        plugin.delay_set.set(false);
+
+        let path = anna.folder().join("Song.wav");
+        (anna.bounce(&path, BounceRange::Song, Format::Pcm24)).unwrap();
+        let start = Instant::now();
+        anna.until("it is bounced", |s| s.jobs().is_empty());
+        assert!(start.elapsed() < Duration::from_secs(10), "{way}");
+
+        // It may have turned the knob after all, but not once more.
+        plugin.sets.take();
+        anna.take_over_plugins(&[slot]).unwrap();
+        for _ in 0..100 {
+            anna.tick();
+        }
+        assert_eq!(plugin.sets.take(), [], "{way}");
+        assert!(!anna.is_held(knob), "{way}");
     }
 }
 

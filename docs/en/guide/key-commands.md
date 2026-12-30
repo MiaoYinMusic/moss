@@ -162,7 +162,7 @@ Try another arrangement or mix without a second project. Every project has **Mai
 
 ### Join regions
 
-Select at least two regions on each track and press ⌘J. Each track gets one region. If another region lies between them, select it too or move it away. Unmute muted regions or leave them out. Flatten MIDI take folders first. If audio needs a new recording, join MIDI separately.
+Select at least two regions on each track and press ⌘J. Each track gets one region. If another region lies between them, select it too or move it away. Unmute muted regions or leave them out. Flatten MIDI take folders first. If a plug-in plays them, give the regions the same Gain first. Unless they are halves of one split, only the owner of that plug-in can join them. If audio needs a new recording, join MIDI separately.
 
 A single region also works if Loop repeats it. All its passes become one region with Loop off, even if the last pass is cut off. If you select only this region, its menu says **Join Loops into One Region**. Other regions with the same notes or recording stay as they are.
 

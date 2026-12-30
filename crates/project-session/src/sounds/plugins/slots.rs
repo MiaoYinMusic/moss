@@ -138,14 +138,19 @@ impl Slots {
                 0
             };
             let rebuild = live.build != build;
-            let reroute = rebuild
-                || matches!(
-                    live.device.plugin_key(),
-                    Some(moss_project_model::PluginKey::Vst3(_))
-                ) && (connected != live.side_chain || outputs != live.outputs)
-                    && !live.keeper().is_some_and(PluginStateSaver::is_unsaved)
-                    && !live.running().is_some_and(|r| r.parameters.is_setting());
+            let is_other = matches!(
+                live.device.plugin_key(),
+                Some(moss_project_model::PluginKey::Vst3(_))
+            ) && (connected != live.side_chain || outputs != live.outputs);
+            if !is_other {
+                live.saving_route = None;
+            }
+            let reroute = rebuild || is_other && live.is_saved_for_route(now);
             if reroute {
+                if let Phase::Running(running) = &mut live.phase {
+                    // The automation that is being written would end with this one.
+                    running.parameters.hands.tick(core, live.slot, true);
+                }
                 if live.running().is_some_and(|r| r.plugin.is_editor_open()) {
                     self.to_open.insert(live.slot);
                 }
@@ -267,7 +272,7 @@ impl Slots {
                 live.track = track.id;
                 live.track_name.clone_from(&track.name);
                 if live.is_mine && !is_mine {
-                    live.close_window();
+                    live.give_away();
                 }
                 live.is_mine = is_mine;
                 live.bypassed = slot.bypassed;
