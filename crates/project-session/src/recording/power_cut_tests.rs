@@ -10,7 +10,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use moss_audio_engine::host_time_from_nanos;
 use moss_midi_input::Message;
 use moss_project_model::{
-    Automated, ChangeKind, OverlappingMidi, Project, TICKS_PER_QUARTER as BEAT, Ticks, TrackKind,
+    Automated, Bpm, ChangeKind, OverlappingMidi, PersonId, Project, TICKS_PER_QUARTER as BEAT,
+    Ticks, TrackKind,
 };
 
 use super::capture_tests::send;
@@ -1448,7 +1449,7 @@ fn a_new_tempo_waits_for_the_disk_without_a_jump() {
     crate::support::until(both, "both play", |rigs| {
         rigs.iter().all(|rig| rig.playhead() > BEAT as f64)
     });
-    let bpm = moss_project_model::Bpm::new(200.0).unwrap();
+    let bpm = Bpm::new(200.0).unwrap();
     player.rig.edit(|e| e.set_bpm(bpm)).unwrap();
     let me = player.rig.editor().me();
     let mut last = 0.0;
@@ -1465,6 +1466,94 @@ fn a_new_tempo_waits_for_the_disk_without_a_jump() {
         };
         steps_together > 100
     });
+}
+
+fn follow_each_other(ben: &mut Rig, carla: &mut Rig) {
+    ben.follow(true);
+    carla.follow(true);
+    crate::support::until([ben, carla], "both are there", |rigs| {
+        rigs.iter().all(|rig| rig.follow_state().is_following)
+    });
+}
+
+/// From here on, nobody goes back, and `leader` keeps the lead.
+fn go_on_together(ben: &mut Rig, carla: &mut Rig, bpm: Bpm, leader: PersonId, case: &str) {
+    let mut last = [ben.playhead(), carla.playhead()];
+    let mut steps_together = 0;
+    crate::support::until([ben, carla], case, |rigs| {
+        let now = [rigs[0].playhead(), rigs[1].playhead()];
+        assert!(
+            now[0] >= last[0] && now[1] >= last[1],
+            "{case}: {last:?}, {now:?}"
+        );
+        last = now;
+        assert_eq!(rigs[1].follow_state().leader, Some(leader), "{case}");
+        let is_near = now[0] > 0. && (now[0] - now[1]).abs() < BEAT as f64 / 4.0;
+        steps_together = match is_near && rigs.iter().all(|rig| rig.project().bpm() == bpm) {
+            true => steps_together + 1,
+            false => 0,
+        };
+        steps_together > 100
+    });
+}
+
+/// Who gets Play for a tempo that they do not have waits for it, and then takes the lead with the
+/// old one.
+#[test]
+fn everybody_gets_a_new_tempo_as_soon_as_somebody_begins_to_play() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Then {
+        Plays,
+        PlaysInBar3,
+        Jumps,
+        CarlaPlays,
+    }
+    for then in [
+        Then::Plays,
+        Then::PlaysInBar3,
+        Then::Jumps,
+        Then::CarlaPlays,
+    ] {
+        // An agent does both at once.
+        for at_once in [false, true] {
+            let mut player = Player::new(What::Notes, How::Straight);
+            let (_server, mut carla) = share(&mut player);
+            let ben = &mut player.rig;
+            follow_each_other(ben, &mut carla);
+            if then == Then::Jumps {
+                ben.play_from(0);
+                crate::support::until([&mut *ben, &mut carla], "both play", |rigs| {
+                    rigs.iter().all(|rig| rig.playhead() > BEAT as f64)
+                });
+            }
+            let bpm = Bpm::new(200.).unwrap();
+            ben.edit(|e| e.set_bpm(bpm)).unwrap();
+            if !at_once {
+                ben.tick();
+            }
+            let leader = match then {
+                Then::CarlaPlays => carla.editor().me(),
+                _ => ben.editor().me(),
+            };
+            match then {
+                Then::Plays => ben.play_from(0),
+                Then::PlaysInBar3 => ben.play_from(2 * BAR),
+                Then::Jumps => ben.seek(20 * BAR),
+                Then::CarlaPlays => carla.play_from(0),
+            }
+            crate::support::until([&mut *ben, &mut carla], "she has heard of it", |rigs| {
+                rigs[1].follow_state().leader == Some(leader)
+            });
+            go_on_together(
+                ben,
+                &mut carla,
+                bpm,
+                leader,
+                &format!("{then:?}, {at_once}"),
+            );
+            assert_eq!(player.disk.asked(), 1, "the disk has not answered");
+        }
+    }
 }
 
 /// A message about an edit must not hide the one about a take.

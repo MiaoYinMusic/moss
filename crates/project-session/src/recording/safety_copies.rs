@@ -1,7 +1,7 @@
 //! The safety copy of a take goes when the disk has confirmed that the take is in the song. So
 //! a power cut never takes both. In a shared song, all other edits wait for that, too, before the
 //! others get them, so that a power cut takes nothing here that they have. But they do not wait
-//! longer than two seconds.
+//! longer than two seconds, nor when somebody begins to play in a new tempo.
 //!
 //! A thread waits for that, and about once a second also for the copies of a recording that runs.
 //! What is written to that disk meanwhile waits, too, for the rest of it, also an edit or Stop:
@@ -57,7 +57,8 @@ struct Landed {
 pub(super) struct SafetyCopies {
     /// The disk has not been asked for these yet, or has refused.
     landed: Vec<Landed>,
-    /// What the disk has not confirmed: the first edit of each tick, and its host time.
+    /// What the disk has not confirmed: the first edit of each tick, and until when the others
+    /// wait for that, in host time.
     waiting: VecDeque<(ChangeId, u64)>,
     /// The last edit that was looked at for this.
     newest: Option<ChangeId>,
@@ -216,13 +217,14 @@ impl SafetyCopies {
         found
     }
 
-    /// Remembers since when the new edits wait.
+    /// Remembers how long the new edits wait.
     fn look_for_edits(&mut self, core: &Core) {
         let edits = core.editor.outgoing();
         let seen = |edit: &moss_project_model::Change| Some(edit.id) == self.newest;
         let new = edits.iter().rposition(seen).map_or(0, |place| place + 1);
         if let Some(new) = edits.get(new) {
-            self.waiting.push_back((new.id, core.engine.host_time()));
+            let until = core.engine.host_time() + host_time_from_nanos(LONGEST_NANOS);
+            self.waiting.push_back((new.id, until));
         }
         self.newest = edits.last().map(|edit| edit.id);
     }
@@ -249,11 +251,13 @@ impl SafetyCopies {
     /// come back from them for those of somebody else, so that it settles nothing between them.
     pub fn held_back(&self, core: &Core) -> Option<ChangeId> {
         let now = core.engine.host_time();
-        let is_new = |since: u64| now < since + host_time_from_nanos(LONGEST_NANOS);
         let mut waiting = self.waiting.iter();
-        waiting
-            .find(|(_, since)| is_new(*since))
-            .map(|(edit, _)| *edit)
+        waiting.find(|(_, until)| now < *until).map(|it| it.0)
+    }
+
+    /// The others need what is there now at once, as if the disk had taken too long.
+    pub fn hold_back_no_longer(&mut self) {
+        self.waiting.iter_mut().for_each(|(_, until)| *until = 0);
     }
 
     #[cfg(test)]

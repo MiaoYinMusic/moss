@@ -1534,6 +1534,12 @@ impl Sharing {
         self.room.seek(core, client, tick)
     }
 
+    /// Whether somebody begins to play in a tempo that the others do not have yet. They cannot
+    /// begin without it. `is_new` is as in [`Self::look_at_time`].
+    pub fn begins_in_new_tempo(&self, is_new: bool) -> bool {
+        (is_new || self.room.waits_for.is_some()) && self.room.begins()
+    }
+
     /// Call it in each tick, when the edits that go to the others now are out of the editor.
     /// `is_new` says that the tempo may be another one. The room hears of it only together with
     /// the edit: if the others counted on with the old one, one of them would take the lead.

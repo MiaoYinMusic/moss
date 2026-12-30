@@ -1790,6 +1790,9 @@ impl Session {
 
         let is_shared = self.sharing.is_shared();
         self.recording.look_at_copies(core, is_shared);
+        if self.sharing.begins_in_new_tempo(dirty.time) {
+            self.recording.hold_back_no_longer();
+        }
         let changes = match self.recording.held_back(core) {
             Some(edit) => core.editor.take_outgoing_before(edit),
             None => core.editor.take_outgoing(),

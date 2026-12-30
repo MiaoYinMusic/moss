@@ -99,6 +99,16 @@ impl SharedPlayback {
         self.is_following
     }
 
+    /// Whether Play or a jump is on its way to the room, or comes from there in a moment.
+    pub fn begins(&self) -> bool {
+        self.asked().is_some() || self.start.is_some_and(|start| !start.is_correction)
+    }
+
+    /// Where I want to play, if the server has not answered to that yet.
+    fn asked(&self) -> Option<Ticks> {
+        self.pending.as_ref().and_then(|pending| pending.play)
+    }
+
     /// The room plays, and this computer does not do that.
     pub fn plays_without_me(&self) -> bool {
         self.command.is_some_and(|it| it.playing) && !self.is_in_step
@@ -192,8 +202,7 @@ impl SharedPlayback {
     pub fn leave(&mut self, core: &mut Core) {
         let start = self.start.filter(|start| !start.is_correction);
         let start = start.map(|start| start.tick);
-        let asked = self.pending.as_ref().and_then(|pending| pending.play);
-        if let Some(tick) = start.or(asked) {
+        if let Some(tick) = start.or(self.asked()) {
             core.play_from(tick);
         }
         if self.is_following {
@@ -202,6 +211,8 @@ impl SharedPlayback {
         *self = Self {
             command: self.command,
             tempo_of_others: self.tempo_of_others.clone(),
+            // The edit goes on waiting.
+            waits_for: self.waits_for,
             ..Self::default()
         };
     }
@@ -300,6 +311,11 @@ impl SharedPlayback {
 
     /// Makes what this computer does the command of the room, without a jump here.
     fn go_on(&mut self, core: &Core, client: &Client) {
+        if let Some(tick) = self.asked() {
+            // It does not play there yet.
+            self.tell(core, Some(client), true, tick);
+            return;
+        }
         let playing = core.transport.playing;
         let here = core.shared_playhead().max(0.0);
         let tick = match self.start {

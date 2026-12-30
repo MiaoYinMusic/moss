@@ -73,7 +73,7 @@ The playheads in the tracks area and Take Over look at the alternative in the sa
 
 **Offline editing works.** Each computer has the full document and the audio it has used. Edits queue while offline and merge automatically on reconnect. A project starts as a local folder. Uploads start only when you share it.
 
-**An edit goes out when the disk here has it.** So a power cut takes nothing that the others already have. On an SSD, the first edit after a pause waits a few milliseconds, and those right after it up to a quarter of a second. If the disk has not answered after two seconds, the edit goes out all the same, and then a power cut can still take it here. See [Until the disk has the take](recording.md#until-the-disk-has-the-take).
+**An edit goes out when the disk here has it.** So a power cut takes nothing that the others already have. On an SSD, the first edit after a pause waits a few milliseconds, and those right after it up to a quarter of a second. If the disk has not answered after two seconds, or if somebody begins to play together in a tempo that still waits, the edit goes out all the same, and then a power cut can still take it here. See [Until the disk has the take](recording.md#until-the-disk-has-the-take).
 
 **Offline edits keep the server’s time.** Edits carry timestamps corrected to the server’s clock, because the later one wins. Each computer keeps the last correction for each server in its settings folder. The project never contains it. Moss applies it from the first edit after opening a project offline and measures again on reconnect.
 
@@ -102,7 +102,7 @@ The server forwards room state outside the document. The last command wins.
 - A local server allows 300 ms of lead time. A remote server allows twice the round-trip time plus 100 ms, with a minimum of 400 ms and a maximum of 2 seconds. Until a ping has come back alone, Moss uses the time that an answer took while connecting. Each computer derives the playback position from server time and its own output latency.
 - Audio device clocks drift apart. If the error stays above 10 ms for more than 200 ms, Moss seeks immediately for errors over 250 ms. Otherwise it schedules the correction for the point where the cycle jumps back, or for the next bar line if there is none. After Stop, it corrects nothing until the room has answered the last command, also if you press Play again meanwhile.
 
-`PlaybackCommand` carries a start beat, server time and BPM. Recipients advance from that beat using **their own tempo map**. `bpm` gives the tempo at that beat. A mismatch means the two sides have yet to receive the same edit. Moss waits for sync and resends the command if necessary. An edit of the tempo can still wait for the disk of whoever makes it, and then the room hears of the new tempo only together with the edit. Cycle playback wraps using the received range and locally elapsed seconds.
+`PlaybackCommand` carries a start beat, server time and BPM. Recipients advance from that beat using **their own tempo map**. `bpm` gives the tempo at that beat. A mismatch means the two sides have yet to receive the same edit. Moss waits for sync and resends the command if necessary. An edit of the tempo can still wait for the disk of whoever makes it, and then the room hears of the new tempo only together with the edit. If somebody presses Play or jumps meanwhile, the edit waits no longer, because the others could not begin without it. Cycle playback wraps using the received range and locally elapsed seconds.
 
 ## Voice calls
 

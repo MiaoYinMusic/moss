@@ -230,6 +230,11 @@ impl Recording {
         self.copies.held_back(core)
     }
 
+    /// See [`SafetyCopies::hold_back_no_longer`].
+    pub fn hold_back_no_longer(&mut self) {
+        self.copies.hold_back_no_longer();
+    }
+
     /// Takes what was played since the last tick, updates the preview, and puts
     /// recordings into the project whose files are complete.
     pub fn tick(&mut self, core: &mut Core, sounds: &mut crate::sounds::Sounds) {
