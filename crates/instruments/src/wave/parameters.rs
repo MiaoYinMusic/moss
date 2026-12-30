@@ -1,6 +1,11 @@
 //! All knobs of the Wave Synth, and an amount for each pair of a source and a target.
 //! Songs hold these numbers: what is here never changes, and more goes to the end. Each menu
 //! is a list with room, because the points of a curve count its places.
+//!
+//! A range has no room. An older Moss would play what lies beyond its end like the end and say
+//! nothing, and each point of a curve, which is a share of the range, would mean another value.
+//! So a wider range is a new knob with an id of its own. A default stays as well, because songs
+//! and presets hold only what differs from it.
 
 use super::{osc::Warp, tables};
 use moss_sound_kit::{
