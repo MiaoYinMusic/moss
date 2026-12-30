@@ -192,7 +192,7 @@ Wave Synth 有 40 个波表，能推动自己的旋钮。“Synth”始终是原
 
 ### 预置
 
-用 `read presets` 给出插槽编号或 Reverb 这样的自带设备名称。在 `add_track`、`add_effect`、`replace_effect` 或 `set_effect` 的 `preset` 里给列表中的 `name`，也可以用用户自己存的预置。预置换掉整个声音，同一个操作里的 `knobs` 和 `macro_names` 在它之后生效。结果只列出你给的旋钮，不列预置设置的全部旋钮。自动化曲线会保留。名称拼错时，如果列表里有预置，Moss 会提示相近的名称。
+用 `read presets` 给出插槽编号或 Reverb 这样的自带设备名称。在 `add_track`、`add_effect`、`replace_effect` 或 `set_effect` 的 `preset` 里给列表中的 `name`，也可以用用户自己存的预置。预置换掉整个声音，同一个操作里的 `knobs` 和 `macro_names` 在它之后生效。结果只列出你给的旋钮，不列预置设置的全部旋钮。自动化曲线会保留。Sampler 的预置只有旋钮，没有采样，插槽里的区域也不变。名称拼错时，如果列表里有预置，Moss 会提示相近的名称。
 
 | 操作 | 作用 |
 | --- | --- |

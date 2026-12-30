@@ -192,7 +192,7 @@ The Wave Synth has 40 wavetables and moves its own knobs. “Synth” is always 
 
 ### Presets
 
-Use `read presets` with a slot ID or a built-in device name such as Reverb. Pass a listed `name`, including a preset saved by the person, as `preset` in `add_track`, `add_effect`, `replace_effect` or `set_effect`. It replaces the whole sound. `knobs` or `macro_names` in the same action come on top of it. The reply lists the knobs that you gave, not all that the preset sets. Automation curves stay. A misspelt name gets nearby suggestions when the list has presets.
+Use `read presets` with a slot ID or a built-in device name such as Reverb. Pass a listed `name`, including a preset saved by the person, as `preset` in `add_track`, `add_effect`, `replace_effect` or `set_effect`. It replaces the whole sound. `knobs` or `macro_names` in the same action come on top of it. The reply lists the knobs that you gave, not all that the preset sets. Automation curves stay. A Sampler preset has the knobs but no samples, so the zones of the slot stay, too. A misspelt name gets nearby suggestions when the list has presets.
 
 | Action | How to use it |
 | --- | --- |
