@@ -187,11 +187,11 @@ fn reverb_replaces_its_cards_finds_good_for_and_restores_the_tried_sound(cx: &mu
 #[gpui::test]
 fn escape_goes_back_after_a_knob_of_a_midi_effect_was_turned(cx: &mut TestAppContext) {
     const ARPEGGIATOR: Family = Family {
-        sizes: &[Layout::EFFECT],
+        sizes: |_| &[Layout::EFFECT],
         stage: |_, _, _| div(),
         cards: |_, _, _| div(),
-        pictures: |_, _| Vec::new(),
         sketch: |_| Vec::new(),
+        ..preview::DRUMS
     };
     let mut rig = Rig::untitled("Anna");
     let track = rig
@@ -447,7 +447,7 @@ fn the_right_browser_changes_shelves_and_leaves_the_knobs_below_it(cx: &mut Test
         cx,
         preview::data(DRUMS, 7, sound),
         &preview::DRUMS,
-        Layout::LOW_DRUMS,
+        Layout::LOW,
         None,
     );
     click(cx, "preset-name");
@@ -499,7 +499,7 @@ fn the_names_of_our_presets_are_in_the_language_of_the_window(cx: &mut TestAppCo
 
     // The button of a window without a browser.
     let initial = data(&rig, slot);
-    let (view, cx) = open(cx, initial, &preview::DRUMS, Layout::LOW_DRUMS, None);
+    let (view, cx) = open(cx, initial, &preview::DRUMS, Layout::LOW, None);
     cx.read(|cx| {
         let panel = view.read(cx).get(slot.raw()).unwrap().panel.read(cx);
         assert_eq!(panel.preset_chosen(), "明亮俱乐部");
@@ -529,9 +529,9 @@ fn the_names_of_our_presets_are_in_the_language_of_the_window(cx: &mut TestAppCo
 fn a_tall_stage_keeps_its_controls_usable_above_the_browser_and_blocks_them_below(
     cx: &mut TestAppContext,
 ) {
-    const LAYOUT: Layout = Layout::new(820., [292., 124., 0.], BrowserAt::Below);
+    const LAYOUT: Layout = Layout::PLAIN;
     const TALL: Family = Family {
-        sizes: &[LAYOUT],
+        sizes: |_| &[LAYOUT],
         stage: |panel, _, cx| {
             let params = panel.parameters.read(cx);
             let handle = |id: &'static str| {
@@ -574,40 +574,21 @@ fn a_tall_stage_keeps_its_controls_usable_above_the_browser_and_blocks_them_belo
 }
 
 #[gpui::test]
-fn the_small_browser_offers_shelves_and_reports_an_unloadable_file(cx: &mut TestAppContext) {
+fn the_browser_reports_an_unloadable_file(cx: &mut TestAppContext) {
     let (rig, slot) = reverb();
     let files = rig.borrow().instrument_presets();
     std::fs::write(files.files(REVERB).join("Broken.mosspreset"), b"damaged").unwrap();
     cx.update(|cx| library::install(&rig.borrow().profile, cx));
     let initial = data(&rig.borrow(), slot);
     let before = initial.sound.clone();
-    let (view, cx) = open(
+    let (_, cx) = open(
         cx,
         initial,
-        &preview::SMALL,
-        Layout::SMALL,
+        &example::REVERB,
+        Layout::EFFECT,
         Some(rig.clone()),
     );
     click(cx, "preset-name");
-    assert!(cx.debug_bounds("reverb-tail").is_none());
-    assert!(cx.debug_bounds("knob-2").is_none());
-    assert!(cx.debug_bounds("shelf-all").is_none());
-    click(cx, "preset-shelf");
-    cx.simulate_keystrokes("escape");
-    paint(cx);
-    assert!(cx.debug_bounds("search-presets").is_some());
-    assert!(cx.debug_bounds("item-0").is_none());
-    click(cx, "preset-shelf");
-    cx.simulate_keystrokes("down enter");
-    paint(cx);
-    cx.read(|cx| {
-        let panel = view.read(cx).get(slot.raw()).unwrap().panel.read(cx);
-        assert_eq!(panel.shelf, presets::Shelf::Favorites);
-    });
-    assert!(cx.debug_bounds("preset-0").is_none());
-    click(cx, "preset-shelf");
-    cx.simulate_keystrokes("up enter");
-    paint(cx);
     click(cx, "preset-0");
     assert!(cx.debug_bounds("preset-problem").is_some());
     assert_eq!(

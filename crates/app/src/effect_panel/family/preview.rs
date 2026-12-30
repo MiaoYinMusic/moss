@@ -2,23 +2,11 @@
 
 use super::*;
 use crate::widgets::parameters::value_of;
+use live::Picture;
 use parts::look::{Ring, knob_row};
 
-pub(in crate::effect_panel) const SMALL: Family = Family {
-    sizes: &[Layout::SMALL],
-    stage: example::tail_handle,
-    pictures: |shown, layout| {
-        let (x, y, width, _) = layout.stage_end();
-        vec![
-            example::tail_picture(shown, layout),
-            example::level_picture(shown, (x + width - 64., y + 8., 64., 14.)),
-        ]
-    },
-    ..example::REVERB
-};
-
 pub(in crate::effect_panel) const NARROW: Family = Family {
-    sizes: &[Layout::new(520., [132., 124., 72.], BrowserAt::Below)],
+    sizes: |_| &[Layout::NARROW],
     stage: gain_stage,
     cards: |panel, layout, cx| {
         let params = panel.parameters.read(cx);
@@ -30,17 +18,53 @@ pub(in crate::effect_panel) const NARROW: Family = Family {
             &[(0, Ring::Large), (1, Ring::Middle), (2, Ring::Middle)],
         ))
     },
-    pictures: gain_pictures,
+    live: || Box::new(Gain::default()),
     sketch: gain_sketch,
+    ..example::REVERB
 };
 
 pub(in crate::effect_panel) const DRUMS: Family = Family {
-    sizes: &[Layout::DRUMS, Layout::LOW_DRUMS],
+    sizes: |_| &[Layout::LARGE, Layout::LOW],
     stage: drums_stage,
     cards: drums_cards,
-    pictures: |_, _| Vec::new(),
+    live: || Box::new(Still),
     sketch: drum_sketch,
+    ..example::REVERB
 };
+
+struct Still;
+
+impl Alive for Still {
+    fn hear(&mut self, _: &News) -> bool {
+        false
+    }
+
+    fn pictures(&self, _: &Shown, _: Layout) -> Vec<Picture> {
+        Vec::new()
+    }
+}
+
+#[derive(Default, PartialEq)]
+struct Gain {
+    input: [f32; 2],
+    output: [f32; 2],
+}
+
+impl Alive for Gain {
+    fn hear(&mut self, news: &News) -> bool {
+        let now = Self {
+            input: news.meters.input,
+            output: news.meters.output,
+        };
+        let changed = *self != now;
+        *self = now;
+        changed
+    }
+
+    fn pictures(&self, shown: &Shown, layout: Layout) -> Vec<Picture> {
+        gain_pictures(shown, layout)
+    }
+}
 
 pub(in crate::effect_panel) fn data(effect: Face, slot: u128, sound: Sound) -> PanelData {
     let track = match effect {

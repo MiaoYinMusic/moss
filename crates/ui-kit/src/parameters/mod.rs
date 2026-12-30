@@ -20,6 +20,7 @@ pub type Places = Rc<RefCell<BTreeMap<u16, gpui::Bounds<Pixels>>>>;
 pub enum Edit {
     Turn { values: Changes, finished: bool },
     Reset(Vec<u16>),
+    LetGo(Vec<u16>),
     Menu { id: u16, at: Pos },
 }
 
@@ -41,6 +42,7 @@ struct Drag {
     last: Pos,
     distance: Pos,
     turns: Changes,
+    first: Values,
     movement: Box<Movement>,
 }
 
@@ -61,6 +63,7 @@ struct Choices {
 pub struct Parameters {
     catalog: &'static [Parameter],
     values: Values,
+    notes: BTreeMap<u16, Note>,
     automated: BTreeSet<u16>,
     edit: Option<Editing>,
     drag: Option<Drag>,
@@ -148,6 +151,7 @@ impl Parameters {
         Self {
             catalog,
             values,
+            notes: BTreeMap::new(),
             automated: BTreeSet::new(),
             edit: None,
             drag: None,
@@ -261,6 +265,9 @@ impl Parameters {
             d.distance += delta;
             let turns = (d.movement)(self, delta, d.distance, &d.turns);
             if turns.iter().any(|&(id, v)| self.value(id) != v) {
+                for &(id, _) in &turns {
+                    d.first.entry(id).or_insert_with(|| self.value(id));
+                }
                 d.turns.clone_from(&turns);
                 self.turn(turns, false, cx);
             }
@@ -521,6 +528,8 @@ mod controls;
 pub use controls::{Handle, area, around, button, centered, circle, ring};
 
 mod envelope;
+mod keys;
+pub use keys::Note;
 
 #[cfg(test)]
 mod tests;

@@ -1,0 +1,119 @@
+//! Which of the floating panel's controls takes a key.
+
+use super::*;
+
+impl Panels {
+    /// Whether the last press was in a panel whose open page takes the plain keys.
+    pub fn takes_keys(&self, cx: &App) -> bool {
+        let front = self.front_in_hand();
+        front.is_some_and(|front| front.panel.read(cx).takes_keys())
+    }
+
+    /// Returns false if the key is for somebody else.
+    pub fn page_key(
+        &self,
+        event: &KeyDownEvent,
+        is_typing: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let front = self.front_in_hand().map(|front| front.panel.clone());
+        let press =
+            |p: &mut Panel, cx: &mut Context<Panel>| p.page_key(event, is_typing, window, cx);
+        front.is_some_and(|panel| panel.update(cx, press))
+    }
+
+    /// Gives up one thing in the panel that has the keys.
+    pub fn escape(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(front) = self.front_in_hand() else {
+            return false;
+        };
+        let (slot, panel) = (front.slot, front.panel.clone());
+        if panel.update(cx, Panel::escape) {
+            return true;
+        }
+        let p = panel.read(cx);
+        if p.is_wave() || p.family.is_some() {
+            self.close(slot, cx);
+            return true;
+        }
+        false
+    }
+}
+
+impl Panel {
+    fn takes_keys(&self) -> bool {
+        self.is_browsing() || self.wave.takes_keys()
+    }
+
+    fn page_key(
+        &mut self,
+        event: &KeyDownEvent,
+        is_typing: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = &event.keystroke;
+        if is_typing {
+            let is_free = matches!(key.key.as_str(), "up" | "down") && !key.modifiers.modified();
+            return is_free && self.browser.has_focus(w, cx) && self.preset_key(event, w, cx);
+        }
+        // The Wave Synth can change tabs even while the browser is open.
+        if self.is_wave() {
+            return self.wave_key(event, w, cx);
+        }
+        if self.is_browsing() {
+            return self.preset_key(event, w, cx);
+        }
+        self.family.is_some() && self.parameters.update(cx, |p, cx| p.key(event, w, cx))
+    }
+
+    fn escape(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.parameters.update(cx, Parameters::escape)
+            || self
+                .amounts
+                .as_ref()
+                .is_some_and(|p| p.update(cx, Parameters::escape))
+        {
+            return true;
+        }
+        let is_wave = self.is_wave();
+        if is_wave
+            && (self
+                .rings
+                .as_ref()
+                .is_some_and(|rings| rings.update(cx, |rings, cx| rings.put_back(cx)))
+                || self.put_effect_back(cx))
+        {
+            return true;
+        }
+        let family = self.family.as_ref().map(|(family, _)| *family);
+        if family.is_some_and(|family| (family.escape)(self, cx)) {
+            return true;
+        }
+        if (is_wave || family.is_some()) && self.leave_presets(cx) {
+            return true;
+        }
+        if self.open.part.is_some() {
+            self.show(
+                family::Open {
+                    part: None,
+                    ..self.open
+                },
+                cx,
+            );
+            return true;
+        }
+        if self.open.page != 0 {
+            self.show(
+                family::Open {
+                    page: 0,
+                    ..self.open
+                },
+                cx,
+            );
+            return true;
+        }
+        is_wave && self.close_part(cx)
+    }
+}

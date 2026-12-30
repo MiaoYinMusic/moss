@@ -870,6 +870,13 @@ impl Session {
         }
     }
 
+    /// Gives up the knobs in this pull. The caller wants nothing of the pull to stay in the song.
+    pub fn drop_hold(&mut self, slot: SlotId, knobs: &[u16]) {
+        for &id in knobs {
+            self.cancel_hold(Automated::Knob(slot, id));
+        }
+    }
+
     /// A click or a typed value. A switch stays as it is until the next click,
     /// also in Touch.
     pub fn set_value(&mut self, of: Automated, value: f64) -> Result<(), SessionError> {

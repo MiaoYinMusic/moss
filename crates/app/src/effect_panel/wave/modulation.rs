@@ -509,7 +509,10 @@ impl Panel {
         });
         if let Some(knob) = gone {
             let slot = data.slot;
-            cx.emit(PanelEvent::LetGo { slot, knob });
+            cx.emit(PanelEvent::LetGo {
+                slot,
+                knobs: vec![knob],
+            });
         }
     }
 }

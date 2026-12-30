@@ -112,6 +112,11 @@ impl Parameters {
                     }),
                 )
             };
+            let first = if key.is_none() {
+                Values::from([(id, value)])
+            } else {
+                held.iter().map(|&id| (id, self.value(id))).collect()
+            };
             self.drag = Some(Drag {
                 id,
                 key,
@@ -119,6 +124,7 @@ impl Parameters {
                 last: e.position,
                 distance: Pos::default(),
                 turns: vec![],
+                first,
                 movement,
             });
             cx.notify();

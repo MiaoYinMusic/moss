@@ -234,6 +234,51 @@ fn a_later_vertical_move_starts_at_the_sustain_now_on_screen(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn escape_restores_a_pull_and_reports_every_knob_it_lets_go(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    let mut events = cx.events::<Edit, _>(&view);
+    let none = Modifiers::none();
+    let start = center(cx, "envelope-2006-decay");
+    let across = start + point(px(20.), px(0.));
+    let down = across + point(px(0.), px(27.));
+    cx.simulate_mouse_down(start, MouseButton::Left, none);
+    cx.simulate_mouse_move(across, MouseButton::Left, none);
+    assert!(matches!(
+        events.try_recv(),
+        Ok(Edit::Turn {
+            finished: false,
+            ..
+        })
+    ));
+
+    // The second axis was free to follow the song until the hand moved it.
+    view.update(cx, |v, cx| {
+        v.update_values(&BTreeMap::from([(2008, 60.)]));
+        cx.notify();
+    });
+    cx.simulate_mouse_move(down, MouseButton::Left, none);
+    let Edit::Turn {
+        values,
+        finished: false,
+    } = events.try_recv().unwrap()
+    else {
+        panic!("the second axis must turn");
+    };
+    assert_eq!(
+        values.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+        [2007, 2008]
+    );
+
+    view.update(cx, |p, cx| {
+        assert!(p.escape(cx));
+        assert_eq!((p.value(2007), p.value(2008)), (380., 60.));
+    });
+    assert_eq!(events.try_recv().unwrap(), Edit::LetGo(vec![2007, 2008]));
+    cx.simulate_mouse_up(down, MouseButton::Left, none);
+    assert!(events.try_recv().is_err());
+}
+
+#[gpui::test]
 fn losing_the_button_or_window_finishes_once(cx: &mut TestAppContext) {
     for deactivate in [false, true] {
         let (view, cx) = setup(cx);

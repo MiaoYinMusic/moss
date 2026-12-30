@@ -136,20 +136,22 @@ application             App-wide profile, keyboard, plug-in list, start window, 
 ### A window for one of our own devices
 
 Follow the [Reverb example](../../../crates/app/src/effect_panel/family/example.rs).
-Give the device one `Family` with its supported sizes in largest-first order.
+Give the device one `Family` with its supported sizes in largest-first order for each page.
+Return the controls in the title with their frames so a press there goes to the control.
 Use `Layout` to place the controls in `stage` and the knob row and cards in `cards`.
 Leave `Layout::preset_row` for the browser and put stage choices in `stage_end`.
 Use the frame's knobs, fields and `Pull` with the panel's `Parameters`.
-In `pictures`, give each picture a stable position in the list, a frame and the numbers it depends on.
-Read heard levels from `Shown::meters` in their own picture so a meter can move without rebuilding the plot.
+In `Alive::pictures`, give each picture a stable position in the list, a frame and the numbers it depends on.
+Put the levels in their own picture so a meter can move without rebuilding the plot.
+The controls show the settings. `Alive::hear` gets the heard values, meters, sound and song position.
 Use the shared signal colors for bypass.
 For presets, provide a `sketch` that reads plain parameter values with defaults filled in, and choose the browser position in each `Layout`.
-The browser can cover the cards and part of the stage, take the right side of the stage, or cover the controls below the preset row.
+The browser can cover the cards and part of the stage, or take the right side of the stage.
 The frame clips stage controls where the browser overlaps them.
 The shared browser handles finding, stepping through, starring, saving and reverting presets.
 Register the device in `Family::of` when its window is ready.
 The hidden example opens with `--mute --show effect-family --capture PATH 0`.
-Use `effect-family-presets`, `effect-family-drums`, or `effect-family-small` in place of `effect-family` to see the three browser positions. Use `effect-family-narrow` to see the browser below the stage in a narrow window.
+Use `effect-family-presets` for the browser below the stage and `effect-family-drums` for the browser on the right. Use `effect-family-narrow` for the narrow window.
 
 ### Selection and linked controls
 

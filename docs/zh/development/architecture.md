@@ -134,20 +134,22 @@ application     整个 app：配置文件夹、键盘、插件列表、启动窗
 ### Moss 自带设备的窗口
 
 从[混响示例](../../../crates/app/src/effect_panel/family/example.rs)开始。
-给设备写一个 `Family`，把支持的尺寸从大到小列出来。
+给设备写一个 `Family`，把各页支持的尺寸从大到小列出来。
+返回标题栏控件及其范围，使按下时由控件接收。
 用 `Layout` 排好 `stage` 中的主显示区控件，以及 `cards` 中的旋钮行和卡片。
 把 `Layout::preset_row` 留给预设浏览器，主显示区的选项放进 `stage_end`。
 让框架里的旋钮、字段和 `Pull` 共用面板的 `Parameters`。
-在 `pictures` 中固定每张图在列表中的顺序，给出它的位置和所依赖的数值。
-用 `Shown::meters` 单独画听到的电平，这样电平变化时可以沿用主图。
+在 `Alive::pictures` 中固定每张图在列表中的顺序，给出它的位置和所依赖的数值。
+单独画电平，这样电平变化时可以沿用主图。
+控件显示设定值。`Alive::hear` 收到听到的数值、电平、声音和歌曲位置。
 使用共用的信号颜色处理旁通。
 为预置列表提供小图 `sketch`，它读取已补齐默认值的参数。为每个 `Layout` 选定浏览器的位置。
-浏览器可以覆盖卡片和主显示区的一部分、占用主显示区的右侧，或覆盖预置行下方的控件。
+浏览器可以覆盖卡片和主显示区的一部分，或占用主显示区的右侧。
 窗口框架会裁去被浏览器遮住的主显示区控件。
 搜索、切换、收藏、保存和复原预置都由共用的浏览器处理。
 窗口做好后，在 `Family::of` 注册设备。
 用 `--mute --show effect-family --capture PATH 0` 可以截取隐藏的示例窗口。
-将 `effect-family` 换成 `effect-family-presets`、`effect-family-drums` 或 `effect-family-small` 可以查看浏览器的三种位置。用 `effect-family-narrow` 可以查看窄窗口中主显示区下方的浏览器。
+用 `effect-family-presets` 查看主显示区下方的浏览器，用 `effect-family-drums` 查看右侧的浏览器。用 `effect-family-narrow` 查看窄窗口。
 
 ### 选择与联动
 

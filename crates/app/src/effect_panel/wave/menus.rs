@@ -27,7 +27,6 @@ pub(in crate::effect_panel) enum Of {
     Preset(Pos),
     /// Of a preset that is saved.
     Category(Pos),
-    Shelves(Pos),
 }
 
 impl Of {
@@ -40,7 +39,6 @@ impl Of {
             Self::Matrix(cell, _) => cell.items(),
             Self::Preset(_) => list(panel.browser.count_commands()),
             Self::Category(_) => list(panel.data.effect.categories().len()),
-            Self::Shelves(_) => list(3 + panel.data.effect.categories().len()),
         }
     }
 }
@@ -168,7 +166,6 @@ impl Panel {
             Of::Matrix(cell, _) => self.choose_cell(cell, item, cx),
             Of::Preset(_) => self.use_command(item, w, cx),
             Of::Category(_) => self.choose_category(item, cx),
-            Of::Shelves(_) => self.choose_shelf(item, cx),
         }
         cx.notify();
     }

@@ -190,6 +190,10 @@ impl Default for Open {
 }
 
 impl Open {
+    pub(super) fn takes_keys(self) -> bool {
+        matches!(self.page, Page::Effects | Page::Matrix | Page::Presets)
+    }
+
     fn at(self, page: Page) -> Self {
         Self {
             page,
@@ -464,9 +468,6 @@ impl Panel {
     /// What Escape does: first it uncovers the picture of an oscillator, then it goes back to the
     /// page Sound. Returns false if that one is open.
     pub(super) fn close_part(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.wave.page == Page::Presets && self.leave_presets(cx) {
-            return true;
-        }
         let next = match self.wave {
             Open {
                 page: Page::Sound, ..
@@ -485,31 +486,16 @@ impl Panel {
         true
     }
 
-    /// Whether the plain keys are for this page.
-    pub(super) fn takes_keys(&self) -> bool {
-        self.is_browsing() || matches!(self.wave.page, Page::Effects | Page::Matrix | Page::Presets)
-    }
-
-    /// What the keys do while the last press was in this window. Returns false if the key is for
-    /// somebody else.
-    pub(super) fn page_key(
+    /// The keys that belong to the pages of the Wave Synth.
+    pub(super) fn wave_key(
         &mut self,
         event: &KeyDownEvent,
-        is_typing: bool,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.is_wave() && !self.is_browsing() {
-            return false;
-        }
         let key = &event.keystroke;
-        if is_typing {
-            // These do nothing in a text.
-            let is_free = matches!(key.key.as_str(), "up" | "down") && !key.modifiers.modified();
-            return is_free && self.browser.has_focus(w, cx) && self.preset_key(event, w, cx);
-        }
         // As the tabs in other windows of the Mac.
-        if key.key == "tab" && key.modifiers.control && self.is_wave() {
+        if key.key == "tab" && key.modifiers.control {
             let pages = [Page::Sound, Page::Effects, Page::Matrix];
             let now = pages.iter().position(|page| *page == self.wave.page);
             let on = if key.modifiers.shift { 2 } else { 1 };
