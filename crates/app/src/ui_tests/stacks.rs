@@ -323,6 +323,7 @@ fn shift_toggles_a_block_and_a_drag_keeps_the_whole_selection(cx: &mut TestAppCo
     let mut r = Rig::new(cx);
     let main = closed_drums(&mut r);
     let blocks = r.cx.read(|cx| r.document.read(cx).overview(main));
+    let blocks = &blocks.blocks;
     let (a, b) = (r.at(10, 1), r.at(blocks[1].start + 10, 1));
     r.click(a);
     r.cx.simulate_click(b, shift());
@@ -397,6 +398,7 @@ fn arrow_keys_and_select_all_include_visible_blocks(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let main = closed_drums(&mut r);
     let blocks = r.cx.read(|cx| r.document.read(cx).overview(main));
+    let blocks = &blocks.blocks;
     for (key, i) in [("right", 0), ("right", 1), ("left", 0)] {
         r.press(key, false);
         assert_eq!(r.selected(), blocks[i].clips);
@@ -789,4 +791,128 @@ fn a_press_that_does_not_move_moves_nothing_when_the_rows_change(cx: &mut TestAp
     r.cx.simulate_mouse_up(from, MouseButton::Left, Modifiers::default());
     r.frames();
     assert_eq!(r.clip(DRUMS), before);
+}
+
+#[gpui::test]
+fn closed_stacks_keep_their_blocks_until_an_edit(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let main = closed_drums(&mut r);
+    let (track, _) = r.clip(DRUMS);
+    r.tick();
+    let overview = |r: &Rig| r.cx.read(|cx| r.document.read(cx).overview(main));
+    let before = overview(&r);
+    r.frames();
+    assert!(Rc::ptr_eq(&before, &overview(&r)));
+
+    let copy = |start| ClipTarget {
+        clip: DRUMS,
+        track,
+        start,
+    };
+    let mine = r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| e.copy_clips(&[copy(30 * BAR)], true))
+            .unwrap()[0]
+    });
+    assert_eq!(overview(&r).blocks.last().unwrap().clips, [mine]);
+    r.document.update(r.cx, |w, cx| w.undo(cx));
+    let undone = overview(&r);
+    assert_eq!(undone.blocks.len(), before.blocks.len());
+    assert!(!undone.blocks.iter().any(|b| b.clips.contains(&mine)));
+
+    let mut bens = None;
+    ben_edits(&mut r, |e| {
+        bens = Some(e.copy_clips(&[copy(40 * BAR)], true).unwrap()[0]);
+    });
+    assert_eq!(overview(&r).blocks.last().unwrap().clips, [bens.unwrap()]);
+
+    r.document.update(r.cx, |w, cx| {
+        let ids = w
+            .with_session(cx, |s| s.edit(|e| e.copy_clips(&[copy(50 * BAR)], true)))
+            .unwrap();
+        assert_eq!(w.overview(main).blocks.last().unwrap().clips, ids);
+    });
+
+    let (first, second) = (r.at(10, 1), r.at(before.blocks[1].start + 10, 1));
+    r.click(first);
+    assert!(overview(&r).blocks[0].is_selected);
+    r.click(second);
+    assert!(!overview(&r).blocks[0].is_selected);
+    assert!(overview(&r).blocks[1].is_selected);
+    r.press("left", false);
+    assert!(overview(&r).blocks[0].is_selected);
+    assert!(!overview(&r).blocks[1].is_selected);
+}
+
+#[gpui::test]
+fn a_frame_looks_only_at_what_it_shows_of_a_closed_stack(cx: &mut TestAppContext) {
+    use crate::timeline::paint::colors;
+    use crate::timeline::regions::OVERVIEW_LOOKS;
+
+    let mut r = Rig::new(cx);
+    let main = closed_drums(&mut r);
+    let (track, _) = r.clip(DRUMS);
+    // One block of a hundred bars, of which one sees four.
+    r.document.update(r.cx, |w, cx| {
+        let targets: Vec<_> = (0..200)
+            .map(|n| ClipTarget {
+                clip: DRUMS,
+                track,
+                start: n * BAR / 2,
+            })
+            .collect();
+        w.edit(cx, |e| e.copy_clips(&targets, true)).unwrap();
+        assert_eq!(w.overview(main).blocks[0].clips.len(), 205);
+    });
+    r.timeline.update(r.cx, |t, cx| {
+        let extent = t.extent(cx);
+        t.viewport.fit_time(8 * BAR..12 * BAR, extent);
+        cx.notify();
+    });
+    r.frames();
+    OVERVIEW_LOOKS.set(0);
+    r.cx.update(|window, cx| window.draw(cx).clear(cx));
+    let looks = OVERVIEW_LOOKS.get();
+    assert!((1..60).contains(&looks), "{looks} looks before the drag");
+
+    let (from, to) = (r.at(9 * BAR, 1), r.at(11 * BAR, 1));
+    r.drag_moves(from, to, Modifiers::default());
+    let (shadow, ink) = r.cx.read(|cx| {
+        let t = r.timeline.read(cx);
+        let project = r.document.read(cx).project();
+        let lane = t.lane_bounds(1);
+        let x = |tick: Ticks| lane.left() + px(t.viewport.x_of(tick as f64));
+        let shadow = t
+            .preview
+            .iter()
+            .find(|moved| {
+                let original = project.clip(moved.id).unwrap();
+                x(original.repeats_until) < lane.left() - px(2.)
+                    && x(moved.repeats_until) > lane.left() + px(2.)
+                    && x(moved.start) < lane.right() - px(2.)
+            })
+            .expect("an offscreen region moves into view");
+        let bounds = gpui::Bounds::from_corners(
+            point(x(shadow.start), lane.top() + px(4.)),
+            point(x(shadow.repeats_until), lane.bottom() - px(4.)),
+        )
+        .intersect(&lane);
+        let stack = project.track(main).unwrap();
+        let ink = colors(stack.created, stack.colour, false).wave.opacity(0.4);
+        (bounds, ink)
+    });
+    OVERVIEW_LOOKS.set(0);
+    r.cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        assert!(window.painted_quads().iter().any(|q| {
+            let bounds = q.bounds.map(|v| px(v.0 / window.scale_factor()));
+            q.background.as_solid() == Some(ink)
+                && (bounds.left() - shadow.left()).abs() < px(1.)
+                && (bounds.right() - shadow.right()).abs() < px(1.)
+                && (bounds.top() - shadow.top()).abs() < px(1.)
+                && (bounds.bottom() - shadow.bottom()).abs() < px(1.)
+        }));
+    });
+    let looks = OVERVIEW_LOOKS.get();
+    assert!((1..60).contains(&looks), "{looks} looks during the drag");
+    r.press("escape", false);
 }

@@ -18,7 +18,8 @@ use gpui::{
     fill, point, px, relative, size,
 };
 use moss_project_model::{
-    Clip, Loop, NewNote, Note, Project, TICKS_PER_SHOWN_TICK, Ticks, TrackKind, gain_of,
+    Clip, ClipId, Loop, NewNote, Note, Placed, Project, TICKS_PER_SHOWN_TICK, Ticks, TrackId,
+    TrackKind, gain_of,
 };
 use moss_project_session::RecordingPreview;
 
@@ -530,6 +531,7 @@ fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
     }
     painter.clipped(lanes, |painter| {
         let mut rows = HashMap::new();
+        let mut shadows = None;
         for (row, track) in tracks.iter().enumerate() {
             let mut lane = timeline.lane_bounds(row);
             lane.size.height += px(timeline.lanes_below(row));
@@ -538,7 +540,8 @@ fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
             }
             rows.insert(track.id, row);
             if w.session().closed(track.id, false) {
-                paint_overview(timeline, w, row, track, painter);
+                let shadows = shadows.get_or_insert_with(|| shadows_in_stacks(timeline, w));
+                paint_overview(timeline, w, row, track, shadows, painter);
             }
             painter.first_label = painter.labels.len();
             for clip in w.between(track.id, from, to) {
@@ -833,11 +836,32 @@ fn paint_clip(
     }
 }
 
+/// What can be seen of closed stacks. A block is at least two pixels wide.
+fn range_of_blocks(t: &Timeline) -> (Ticks, Ticks) {
+    let width = t.areas.lanes.size.width;
+    let to = t.viewport.tick_at(width.into()).ceil();
+    (t.viewport.tick_at(-2.).floor() as Ticks, to as Ticks)
+}
+
+/// The dragged regions that are seen in closed stacks, by the tracks on which they still are.
+fn shadows_in_stacks(t: &Timeline, w: &Workspace) -> HashMap<TrackId, Vec<(Ticks, ClipId)>> {
+    let (from, to) = range_of_blocks(t);
+    let moved = t.preview.iter();
+    let moved = moved.filter(|c| c.start < to && c.repeats_until > from);
+    let mut shadows = HashMap::<_, Vec<_>>::new();
+    for clip in moved.filter_map(|c| w.project().clip(c.id)) {
+        let on_track = shadows.entry(clip.track).or_default();
+        on_track.push((clip.start, clip.id));
+    }
+    shadows
+}
+
 fn paint_overview(
     t: &Timeline,
     w: &Workspace,
     row: usize,
     main: &moss_project_model::Track,
+    shadows: &HashMap<TrackId, Vec<(Ticks, ClipId)>>,
     p: &mut Painter,
 ) {
     let lane = t.lane_bounds(row);
@@ -849,18 +873,30 @@ fn paint_overview(
             point(x(end).max(x(start) + px(2.)), lane.bottom() - px(4.)),
         )
     };
-    let children: Vec<_> = w
-        .project()
-        .descendants(main.id)
-        .filter(|&id| w.project().clips_on(id).next().is_some())
-        .collect();
+    let overview = w.overview(main.id);
+    let children = &overview.children;
+    let project = w.project();
+    let (from, to) = range_of_blocks(t);
+    let mut shown = Vec::new();
+    for id in children {
+        let clips = Placed::between(project.placed_on(*id), from, to);
+        shown.extend(clips.map(|c| (c.start, c.id)));
+        shown.extend(shadows.get(id).into_iter().flatten());
+    }
+    shown.sort_unstable();
+    shown.dedup();
+    let mut shown = shown.into_iter().peekable();
     let step = f32::from(lane.size.height - px(16.)) / children.len().max(1) as f32;
-    for block in w.overview(main.id) {
+    let first = overview.blocks.partition_point(|b| b.end <= from);
+    let blocks = overview.blocks[first..].iter().take_while(|b| b.start < to);
+    for block in blocks {
+        // Those whose shadow is seen, but whose block is not.
+        while shown.next_if(|(start, _)| *start < block.start).is_some() {}
         let rect = bounds(block.start, block.end).intersect(&lane);
         if rect.is_empty() {
             continue;
         }
-        let selected = block.clips.iter().any(|&id| w.is_selected(id));
+        let selected = block.is_selected;
         p.rounded(
             rect,
             4.,
@@ -870,7 +906,10 @@ fn paint_overview(
                 palette.body
             },
         );
-        for id in block.clips {
+        let in_block = std::iter::from_fn(|| shown.next_if(|(start, _)| *start <= block.end));
+        for (_, id) in in_block {
+            #[cfg(test)]
+            super::regions::OVERVIEW_LOOKS.set(super::regions::OVERVIEW_LOOKS.get() + 1);
             let Some(clip) = w.project().clip(id) else {
                 continue;
             };

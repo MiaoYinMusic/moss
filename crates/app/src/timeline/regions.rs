@@ -56,6 +56,8 @@ impl RegionFade {
 thread_local! {
     /// How often somebody has asked for a region that is dragged.
     pub(crate) static PREVIEW_LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many regions of closed stacks have been looked at to paint them.
+    pub(crate) static OVERVIEW_LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The regions as a drag shows them, in the order in which they are painted.
@@ -329,8 +331,8 @@ impl Timeline {
         };
         let track = w.session().visible_parent(track, false);
         if w.session().closed(track, false) {
-            let blocks = w.overview(track);
-            let selected = |b: &Overview| b.clips.iter().any(|&id| w.is_selected(id));
+            let blocks = &w.overview(track).blocks;
+            let selected = |b: &Overview| b.is_selected;
             let block = if next {
                 let index = blocks.iter().rposition(selected).map_or(0, |i| i + 1);
                 blocks.get(index)
@@ -674,11 +676,9 @@ impl Timeline {
             return None;
         }
         let at = self.tick_under(p).floor() as Ticks;
-        let block = w
-            .overview(main)
-            .into_iter()
-            .find(|b| b.start <= at && at < b.end)?;
-        Some((main, block))
+        let blocks = &w.overview(main).blocks;
+        let block = blocks.iter().find(|b| b.start <= at && at < b.end)?;
+        Some((main, block.clone()))
     }
 
     pub fn clip_under<'a>(&self, p: Pt, cx: &'a Context<Self>) -> Option<&'a Clip> {
@@ -1033,9 +1033,10 @@ impl Timeline {
                 if w.session().closed(t.id, false) {
                     ids.extend(
                         w.overview(t.id)
-                            .into_iter()
+                            .blocks
+                            .iter()
                             .filter(|b| b.start < to && b.end > from)
-                            .flat_map(|b| b.clips),
+                            .flat_map(|b| b.clips.iter().copied()),
                     );
                 } else {
                     ids.extend(w.between(t.id, from, to).map(|c| c.id));
@@ -1377,14 +1378,11 @@ impl Timeline {
             let track = c.track;
             if preview.is_empty() {
                 let clicked = if let Some(main) = drag.overview {
-                    let Some(block) = w
-                        .overview(main)
-                        .into_iter()
-                        .find(|b| b.clips.contains(&drag.id))
-                    else {
+                    let blocks = &w.overview(main).blocks;
+                    let Some(block) = blocks.iter().find(|b| b.clips.contains(&drag.id)) else {
                         return;
                     };
-                    block.clips
+                    block.clips.clone()
                 } else {
                     vec![drag.id]
                 };

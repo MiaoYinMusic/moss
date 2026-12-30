@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{App, Context, EventEmitter, Hsla, SharedString, rgb};
@@ -61,10 +62,20 @@ impl EventEmitter<Recorded> for Workspace {}
 /// The length of the cycle range before anybody has changed it.
 const CYCLE_BARS: i64 = 4;
 
+/// A block in a closed stack: regions without a gap between them.
+#[derive(Clone)]
 pub(crate) struct Overview {
     pub start: Ticks,
     pub end: Ticks,
     pub clips: Vec<ClipId>,
+    pub is_selected: bool,
+}
+
+/// What one sees of a closed stack.
+pub(crate) struct Overviews {
+    /// The tracks in the stack that have regions.
+    pub children: Vec<TrackId>,
+    pub blocks: Vec<Overview>,
 }
 
 pub struct Workspace {
@@ -78,6 +89,8 @@ pub struct Workspace {
     pub notices: Notices,
     /// My step that undo has just refused, and the alternative.
     blocked_undo: Option<(ChangeId, ChangeId)>,
+    /// Of closed stacks. Filled when somebody asks, and forgotten with each edit and selection.
+    overviews: RefCell<HashMap<TrackId, Rc<Overviews>>>,
     locked: HashMap<SourceId, PersonId>,
     aliases: HashSet<ClipId>,
     people: HashMap<PersonId, Hsla>,
@@ -163,6 +176,7 @@ impl Workspace {
             before_name_click: None,
             notices: Notices::default(),
             blocked_undo: None,
+            overviews: RefCell::default(),
             locked: HashMap::new(),
             aliases: HashSet::new(),
             people: HashMap::new(),
@@ -345,6 +359,7 @@ impl Workspace {
         let mut selected = HashSet::new();
         regions.retain(|id| project.clip(*id).is_some() && selected.insert(*id));
         self.selected = selected;
+        self.overviews.get_mut().clear();
         let was_armed = self.armed_by_key.filter(|id| track != Some(*id));
         if let Some(id) = was_armed
             && !self.session().transport().recording
@@ -546,6 +561,8 @@ impl Workspace {
         cx: &mut Context<Self>,
         run: impl FnOnce(&mut Session) -> R,
     ) -> R {
+        // The end of a recording adds regions, and the window can be drawn before the next tick.
+        self.overviews.get_mut().clear();
         cx.notify();
         run(self.session_mut())
     }
@@ -561,29 +578,43 @@ impl Workspace {
 
     /// The same connected intervals are painted and hit-tested, even
     /// when the first or last region is off screen.
-    pub(crate) fn overview(&self, main: TrackId) -> Vec<Overview> {
-        let mut clips: Vec<_> = self
-            .project()
+    pub(crate) fn overview(&self, main: TrackId) -> Rc<Overviews> {
+        self.overviews
+            .borrow_mut()
+            .entry(main)
+            .or_insert_with(|| Rc::new(self.find_overview(main)))
+            .clone()
+    }
+
+    fn find_overview(&self, main: TrackId) -> Overviews {
+        let project = self.project();
+        let children: Vec<_> = project
             .descendants(main)
-            .flat_map(|id| self.project().clips_on(id))
+            .filter(|&id| !project.placed_on(id).is_empty())
             .collect();
-        clips.sort_by_key(|c| (c.start, c.id));
+        let mut clips: Vec<_> = children
+            .iter()
+            .flat_map(|&id| project.placed_on(id))
+            .collect();
+        clips.sort_unstable_by_key(|c| (c.start, c.id));
         let mut blocks: Vec<Overview> = Vec::new();
         for clip in clips {
             if let Some(last) = blocks.last_mut()
                 && last.end >= clip.start
             {
-                last.end = last.end.max(clip.repeats_until);
+                last.end = last.end.max(clip.end);
                 last.clips.push(clip.id);
+                last.is_selected |= self.is_selected(clip.id);
             } else {
                 blocks.push(Overview {
                     start: clip.start,
-                    end: clip.repeats_until,
+                    end: clip.end,
                     clips: vec![clip.id],
+                    is_selected: self.is_selected(clip.id),
                 });
             }
         }
-        blocks
+        Overviews { children, blocks }
     }
 
     pub fn stack_target(&self) -> Option<TrackId> {
@@ -1046,6 +1077,7 @@ impl Workspace {
             .regions
             .retain(|id| project.clip(*id).is_some());
         self.selected.retain(|id| project.clip(*id).is_some());
+        self.overviews.get_mut().clear();
         self.sounds.get_mut().clear();
         self.locked.clear();
         self.aliases.clear();
