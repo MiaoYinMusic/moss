@@ -1387,22 +1387,10 @@ impl Editor {
         let (object, value) = (object.into(), value.into());
         if *self.document.value(object, field) != value {
             self.put_from(object, field, value, None);
-            let now = self.draft.as_ref().map(|draft| draft.change.id);
-            self.put_rest_of_modulation(object, field, now);
-        }
-    }
-
-    /// Writes the other values of the same modulation as they are, so that all three are those of
-    /// one edit. For whoever writes only one of them.
-    pub(crate) fn put_rest_of_modulation(
-        &mut self,
-        object: ObjectId,
-        field: Field,
-        origin: Option<ChangeId>,
-    ) {
-        for field in field.rest_of_modulation() {
-            let value = self.document.value(object, field).clone();
-            self.put_from(object, field, value, origin);
+            for field in field.rest_of_modulation() {
+                let value = self.document.value(object, field).clone();
+                self.put_again(object, field, value);
+            }
         }
     }
 
@@ -1421,8 +1409,7 @@ impl Editor {
         }
     }
 
-    /// Writes a value that `origin` wrote first. Who writes only one value of a modulation goes on
-    /// with [`Self::put_rest_of_modulation`]. An undo has all three.
+    /// Writes a value that `origin` wrote first. Of a modulation, the caller writes all three.
     pub(crate) fn put_from(
         &mut self,
         object: ObjectId,
