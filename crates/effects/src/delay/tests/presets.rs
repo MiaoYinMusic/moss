@@ -418,6 +418,15 @@ fn before_and_after(name: &str) -> Music {
     all
 }
 
+/// So much of the beginning, without a click at its end.
+fn only(sound: &Music, frames: usize) -> Music {
+    let mut sound = sound[..frames].to_vec();
+    for (i, frame) in sound.iter_mut().rev().take(480).enumerate() {
+        *frame = frame.map(|x| x * i as f64 / 480.);
+    }
+    sound
+}
+
 #[test]
 #[ignore = "writes files into the folder CLIPS"]
 fn write_clips() {
@@ -452,10 +461,7 @@ fn write_clips() {
     write(5, "one-word-thrown", thrown);
 
     // One short chord, and two hands on Note and Feedback.
-    let mut chord: Music = music::electric_guitar()[..12_000].to_vec();
-    for (i, frame) in chord.iter_mut().rev().take(480).enumerate() {
-        *frame = frame.map(|x| x * i as f64 / 480.);
-    }
+    let mut chord = only(&music::electric_guitar(), 12_000);
     chord.resize((9.9 * RATE) as usize, [0.; 2]);
     let mut song = Song::new(&with(preset("Dub Echo"), &[(WET, 90.)]));
     let mut dub = vec![];
@@ -473,7 +479,7 @@ fn write_clips() {
     write(6, "dub-echo-played-by-hand", dub);
 
     // The same notes through each machine, with the same knobs.
-    let mut phrase: Music = music::electric_guitar()[..48_000].to_vec();
+    let mut phrase = only(&music::electric_guitar(), 48_000);
     phrase.resize((3.3 * RATE) as usize, [0.; 2]);
     let mut machines = vec![];
     for character in [0., 1., 2.] {
@@ -493,7 +499,7 @@ fn write_clips() {
     write(7, "digital-then-tape-then-analog", machines);
 
     // A chord is held from its second second on. Let go, it dies away.
-    let mut chord: Music = music::pad()[..72_000].to_vec();
+    let mut chord = only(&music::pad(), 72_000);
     chord.resize((9.9 * RATE) as usize, [0.; 2]);
     let mut song = Song::new(&preset("Pad Cloud"));
     let mut held = vec![];
