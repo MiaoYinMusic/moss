@@ -359,6 +359,8 @@ struct Edit {
     keys: i8,
     copy: bool,
     vertical: Option<bool>,
+    /// See [`Grid::goes_aside`].
+    was_aside: bool,
     limits: Limits,
 }
 
@@ -1049,6 +1051,7 @@ impl PianoRoll {
                     keys: 0,
                     copy: false,
                     vertical: None,
+                    was_aside: false,
                     limits: self.limits(),
                 })
             } else if (self.draws(m) || event.click_count == 2) && self.editable() {
@@ -1097,7 +1100,7 @@ impl PianoRoll {
         let right = edit.part == Part::Right;
         let at = n.start + self.offset() + if right { n.length } else { 0 };
         let snap = self.snap(at as f64 + self.tick(to.x) - self.tick(from.x), m);
-        let is_aside = delta.x.abs() >= px(SIDEWAYS);
+        let is_aside = (self.grid).goes_aside(delta.x.into(), m, &mut edit.was_aside);
         let ticks = if is_aside { snap - at } else { 0 };
         match edit.part {
             Part::Body => {

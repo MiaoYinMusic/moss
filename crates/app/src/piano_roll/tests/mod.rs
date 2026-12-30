@@ -354,6 +354,52 @@ fn a_note_off_the_grid_keeps_its_time_on_another_key(cx: &mut TestAppContext) {
     assert_eq!((1000 * T + ticks) % (60 * T), 0);
 }
 
+/// No line pulls at it then, so the last pixels count as much as the first.
+#[gpui::test]
+fn without_a_grid_a_note_can_go_a_little_aside(cx: &mut TestAppContext) {
+    const FREE: Modifiers = Modifiers {
+        control: true,
+        shift: true,
+        ..NONE
+    };
+    let mut r = Rig::new(cx);
+    let mut c = content();
+    c.notes = Arc::from([RollNote {
+        hold: Default::default(),
+        id: 9,
+        start: 1000 * T + 3,
+        length: 500 * T,
+        key: 60,
+        velocity: 90,
+    }]);
+    r.set(Some(c));
+    let from = r.at(1200 * T, 60);
+    let per_px = r.roll.read_with(r.cx, |r, _| r.viewport.ticks_per_px());
+    for (first, aside) in [(10., 1.), (10., 2.), (-10., 3.), (10., 0.), (3., 3.)] {
+        r.cx.simulate_mouse_down(from, MouseButton::Left, NONE);
+        for x in [first, aside] {
+            let at = from + point(px(x), px(0.));
+            r.cx.simulate_mouse_move(at, MouseButton::Left, FREE);
+        }
+        let to = from + point(px(aside), px(0.));
+        r.cx.simulate_mouse_up(to, MouseButton::Left, FREE);
+        let edits = r.edits();
+        // Three pixels are a slip as long as it was never further.
+        if aside == 0. || first == aside {
+            assert_eq!(edits, [], "{first} pixels, and back to {aside}");
+            continue;
+        }
+        let [RollEvent::Move { ticks, keys: 0, .. }] = edits[..] else {
+            panic!("{first} pixels, and back to {aside}: {edits:?}");
+        };
+        let wanted = f64::from(aside) * per_px;
+        assert!(
+            (ticks as f64 - wanted).abs() <= T as f64,
+            "{aside}: {ticks}"
+        );
+    }
+}
+
 #[gpui::test]
 fn selection_band_shift_click_and_navigation_follow_time(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);

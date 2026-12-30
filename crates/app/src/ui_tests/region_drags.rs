@@ -13,6 +13,15 @@ const NONE: Modifiers = Modifiers {
     function: false,
 };
 const ALT: Modifiers = Modifiers { alt: true, ..NONE };
+const SHIFT: Modifiers = Modifiers {
+    shift: true,
+    ..NONE
+};
+/// Switches the grid off for one drag.
+const FREE: Modifiers = Modifiers {
+    control: true,
+    ..SHIFT
+};
 const BEAT: Ticks = TICKS_PER_QUARTER;
 
 /// Half a millimeter down, and not aside.
@@ -314,6 +323,56 @@ fn a_region_off_the_grid_keeps_its_time_on_another_track(cx: &mut TestAppContext
     drag_with(&mut r, from, from + point(px(6.), px(0.)), NONE);
     let start = r.clip(DRUMS).1;
     assert_eq!(start % (BAR / 16), 0, "{start}");
+}
+
+/// No line pulls at it then, so the last pixels count as much as the first.
+#[gpui::test]
+fn without_a_grid_a_region_can_go_a_little_aside(cx: &mut TestAppContext) {
+    for (what, modifiers) in [("Snap off", NONE), ("⌃⇧", FREE)] {
+        for part in ["region", "right edge"] {
+            let mut cx = cx.clone();
+            let mut r = Rig::new(&mut cx);
+            if what == "Snap off" {
+                r.press("cmd-g", false);
+                r.frames();
+            }
+            // Off the lines, and off what the display can show.
+            put(&mut r, DRUMS, BAR + 100 * T + 3);
+            // With room on the right.
+            r.edit(|e| {
+                let end = e.project().clip(DRUMS).unwrap().end();
+                e.trim_right(&[(DRUMS, end - BAR)]).unwrap();
+            });
+            r.frames();
+            let scale = r.view().ticks_per_px();
+            for (first, aside) in [(10., 1.), (10., 2.), (-10., 3.), (10., 0.), (3., 3.)] {
+                let (before, count) = (region(&mut r, DRUMS), steps(&mut r));
+                let from = match part {
+                    "region" => r.at(before.start + BAR / 2, 1),
+                    _ => r.at(before.end() - 32 * T, 1) + LOW,
+                };
+                let to = from + point(px(aside), px(0.));
+                r.drag_moves(from, from + point(px(first), px(0.)), modifiers);
+                move_to(&mut r, to, modifiers);
+                let_go(&mut r, to, modifiers);
+                let now = region(&mut r, DRUMS);
+                let name = format!("{what}, {part}, {first} pixels and back to {aside}");
+                // Three pixels are a slip as long as it was never further.
+                if aside == 0. || first == aside {
+                    assert!(now == before, "{name}");
+                    assert_eq!(steps(&mut r), count, "{name}");
+                    continue;
+                }
+                let moved = match part {
+                    "region" => now.start - before.start,
+                    _ => now.end() - before.end(),
+                };
+                let wanted = f64::from(aside) * scale;
+                let is_near = (moved as f64 - wanted).abs() <= T as f64;
+                assert!(is_near, "{name}: {moved} and not {wanted}");
+            }
+        }
+    }
 }
 
 #[gpui::test]

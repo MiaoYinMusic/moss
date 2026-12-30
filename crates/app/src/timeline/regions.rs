@@ -10,7 +10,7 @@ use crate::timeline::paint::clip_title_bottom;
 use crate::timeline::region_automation::Placement;
 use crate::timeline::region_clipboard::Clipboard;
 use crate::timeline::viewport::Viewport;
-use crate::timeline::{Copied, Gesture, OpenEditor, SIDEWAYS, Timeline, Tool, passed_threshold};
+use crate::timeline::{Copied, Gesture, OpenEditor, Timeline, Tool, passed_threshold};
 use crate::widgets;
 use gpui::{
     App, Bounds, Context, CursorStyle, Modifiers, MouseDownEvent, Pixels, Point, Window, point, px,
@@ -135,6 +135,8 @@ pub struct RegionDrag {
     pub copy: bool,
     pub alias: bool,
     stretch: Option<f64>,
+    /// See [`Grid::goes_aside`](crate::timeline::grid::Grid::goes_aside).
+    was_aside: bool,
     /// At the last movement.
     pub(super) modifiers: Modifiers,
     /// The one that the preview was made for.
@@ -918,6 +920,7 @@ impl Timeline {
             copy: false,
             alias: false,
             stretch: None,
+            was_aside: false,
             modifiers: event.modifiers,
             view: self.viewport,
         }));
@@ -1056,11 +1059,11 @@ impl Timeline {
         };
         let under = self.tick_under(drag.now);
         let way = under - drag.pressed_tick;
-        let is_aside = way.abs() >= f64::from(SIDEWAYS) * self.viewport.ticks_per_px();
+        let pixels = (way / self.viewport.ticks_per_px()) as f32;
+        let is_aside = (self.grid).goes_aside(pixels, modifiers, &mut drag.was_aside);
         let snapped = match drag.part {
             Part::Loop => self.loop_end(anchor, under, modifiers, cx),
             Part::Fade { .. } => self.snapped(under, modifiers, cx),
-            // The grid would pull at it, although nobody has moved it in time.
             _ if !is_aside => at,
             _ => self.snapped(at as f64 + way, modifiers, cx),
         };
