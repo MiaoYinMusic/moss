@@ -897,6 +897,11 @@ impl Inspector {
         cx.notify();
     }
 
+    /// Before that, too. The hand can still be on a fader.
+    pub fn let_go(&self, cx: &mut App) {
+        self.mixer.update(cx, |mixer, cx| mixer.let_go(cx));
+    }
+
     fn close_quantize(&mut self, choice: Option<Quantize>, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(menu) = self.menu.take() {
             if let Some(previous) = menu.previous {
