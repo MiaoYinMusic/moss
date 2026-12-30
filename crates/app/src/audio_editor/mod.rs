@@ -212,6 +212,8 @@ struct Held {
     is_new: bool,
     /// When it was heard before.
     tick: f64,
+    /// See [`Grid::goes_aside`].
+    was_aside: bool,
     /// Where it can go between its neighbours.
     room: Option<(i64, i64)>,
     /// All markers of the recording, as they are now.
@@ -587,6 +589,7 @@ impl AudioEditor {
             frame,
             is_new: there.is_none(),
             tick: region.tick_of(map, frame),
+            was_aside: false,
             room: flex_room(frame, before, after),
             map: map.with(region.edges, &points)?,
             points,
@@ -755,13 +758,19 @@ impl AudioEditor {
         else {
             return;
         };
-        let wanted = held.tick + self.tick(to.x) - self.tick(from.x);
-        let scale = self.viewport.ticks_per_px();
-        let tick = self.grid.snap(wanted, &c.bars, scale, modifiers);
-        let heard_at = region.heard_at(tick as f64).round() as i64;
+        let way = (to.x - from.x).into();
+        let heard_at = if (self.grid).goes_aside(way, modifiers, &mut held.was_aside) {
+            let wanted = held.tick + self.tick(to.x) - self.tick(from.x);
+            let scale = self.viewport.ticks_per_px();
+            let tick = self.grid.snap(wanted, &c.bars, scale, modifiers);
+            let heard_at = region.heard_at(tick as f64).round() as i64;
+            heard_at.clamp(low, high)
+        } else {
+            region.flex.heard_at(held.frame as f64).round() as i64
+        };
         let mut points = held.points.clone();
         for point in points.iter_mut().filter(|p| p.frame == held.frame) {
-            point.heard_at = heard_at.clamp(low, high);
+            point.heard_at = heard_at;
         }
         if let Some(map) = region.flex.with(region.edges, &points) {
             (held.points, held.map) = (points, map);

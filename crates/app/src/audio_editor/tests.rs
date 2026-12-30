@@ -401,6 +401,78 @@ fn the_delete_key_works_after_delete_in_the_menu(cx: &mut TestAppContext) {
     assert_eq!(*rig.passed_on.borrow(), ["delete"]);
 }
 
+/// The grid would pull at a marker or a note that lies beside it, and stretch the sound.
+#[gpui::test]
+fn a_slip_on_a_marker_off_the_grid_stretches_nothing(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.hits[3] = 55_000;
+    rig.show(&[DRUMS]);
+    let at = rig.at(55_000, 0.25);
+    let slip = |x, y| at + point(px(x), px(y));
+    // A new one is made where the sound is.
+    rig.drag(at, slip(0.0, 5.0), NONE);
+    assert_eq!(rig.apply(), [(55_000, 55_000)]);
+    for to in [slip(0.0, 5.0), slip(0.0, -5.0), slip(3.0, 2.0)] {
+        rig.drag(at, to, NONE);
+        assert_eq!(rig.take(), [], "to {to:?}");
+    }
+    // There and back.
+    rig.cx.simulate_mouse_down(at, MouseButton::Left, NONE);
+    for to in [slip(30.0, 0.0), slip(1.0, 0.0)] {
+        rig.cx.simulate_mouse_move(to, MouseButton::Left, NONE);
+    }
+    rig.cx
+        .simulate_mouse_up(slip(1.0, 0.0), MouseButton::Left, NONE);
+    assert_eq!(rig.take(), []);
+    // Aside, it goes to the grid, and the ends of the recording stay.
+    rig.drag(at, slip(-6.0, 0.0), NONE);
+    assert_eq!(rig.apply(), [(0, 0), (55_000, 54_000), (240_000, 240_000)]);
+}
+
+#[gpui::test]
+fn a_slip_on_a_note_off_the_grid_stretches_nothing(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let track = rig.project.project().clip(DRUMS).unwrap().track;
+    let target = ClipTarget {
+        clip: DRUMS,
+        track,
+        start: 100 * TICKS_PER_SHOWN_TICK,
+    };
+    rig.project.move_clips(&[target]).unwrap();
+    rig.turn_on_flex_pitch();
+    let note = rig.read(|e| {
+        let r = e.region(DRUMS).unwrap();
+        let first = r.notes().next().unwrap();
+        e.bar(r, first, 0)
+    });
+    let y = note.center().y;
+    let (left, right) = (
+        point(note.left() + px(1.0), y),
+        point(note.right() - px(1.0), y),
+    );
+    for (what, at, slips) in [
+        ("left edge", left, [(0.0, 5.0), (0.0, -3.0), (3.0, 1.0)]),
+        ("right edge", right, [(0.0, 5.0), (0.0, -3.0), (-3.0, 1.0)]),
+        ("note", note.center(), [(2.0, 0.0), (3.0, 1.0), (-3.0, 0.0)]),
+    ] {
+        for (x, y) in slips {
+            rig.drag(at, at + point(px(x), px(y)), NONE);
+            assert_eq!(rig.take(), [], "{what}, {x} aside and {y} down");
+        }
+        // Aside, it moves.
+        rig.drag(at, at + point(px(12.0), px(0.0)), NONE);
+        let events = rig.take();
+        let is_moved = matches!(
+            events[..],
+            [AudioEvent::Pitch {
+                action: PitchAction::Move(..),
+                ..
+            }]
+        );
+        assert!(is_moved, "{what}: {events:?}");
+    }
+}
+
 #[gpui::test]
 fn without_flex_a_press_changes_nothing(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
