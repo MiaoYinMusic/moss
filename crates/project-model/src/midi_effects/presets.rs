@@ -457,12 +457,12 @@ const VELOCITY: &[MidiPreset] = &[
     preset(
         "Bright Highs",
         "A melody on top of its chords",
-        &[(velocity::TRACK, 30)],
+        &[(velocity::TRACK, 60)],
     ),
     preset(
         "Weighty Lows",
         "A strong left hand",
-        &[(velocity::TRACK, -30)],
+        &[(velocity::TRACK, -60)],
     ),
 ];
 

@@ -1993,6 +1993,17 @@ fn the_accents_of_long_threes_run_over_the_bar_line() {
     }
 }
 
+/// The Synth lets only two thirds of the velocity through.
+#[test]
+fn a_velocity_that_follows_the_key_is_heard() {
+    for (name, low, high) in [("Bright Highs", 78, 122), ("Weighty Lows", 122, 78)] {
+        for (key, expected) in [(36, low), (60, 100), (84, high)] {
+            let played = keyed(vec![preset(Velocity, name)], key, 100);
+            assert_eq!(played[0].velocity, expected, "{name} on {key}");
+        }
+    }
+}
+
 /// Each of them says "before a Transposer with Song Key" in its purpose.
 #[test]
 fn chords_before_a_transposer_stay_in_the_key() {
