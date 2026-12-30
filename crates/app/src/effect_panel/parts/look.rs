@@ -83,6 +83,16 @@ pub(in crate::effect_panel) fn stage(frame: Frame, on: bool) -> Div {
         ])
 }
 
+/// Marks a picture drawn before there is any real sound to show.
+#[allow(dead_code)] // The example window will show this label.
+pub(in crate::effect_panel) fn example(frame: Frame) -> Div {
+    placed(frame)
+        .text_right()
+        .text_size(px(11.))
+        .text_color(rgb(DIM))
+        .child(t!("Example"))
+}
+
 pub(in crate::effect_panel) fn lit_card(frame: Frame, name: Text) -> Stateful<Div> {
     card(frame, name.0)
         .aria_label(name.look_up())

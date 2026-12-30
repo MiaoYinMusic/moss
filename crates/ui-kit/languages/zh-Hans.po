@@ -2052,6 +2052,9 @@ msgstr "现在所有人都能编辑这个轨道的音符和乐器设置。"
 msgid "Everyone who has joined the server can open this project."
 msgstr "加入了服务器的人都能打开这个项目。"
 
+msgid "Example"
+msgstr "示例"
+
 msgid "Expected a Moss sharing server. Check the address and port."
 msgstr "这不是 Moss 共享服务器。请检查地址和端口。"
 

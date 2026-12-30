@@ -1,14 +1,22 @@
 //! A point in a picture that turns one knob or two.
 
+use super::Pos;
 use crate::widgets::parameters::{Handle, Movement};
 use gpui::px;
+use std::rc::Rc;
 
-/// Something in a picture that a hand pulls. Each of the two ways can turn a knob, over its whole
-/// range within so many points.
+type Changes = Vec<(u16, f64)>;
+
+/// Something in a picture that a hand pulls to turn knobs.
 pub(super) struct Pull {
     key: String,
     ids: Vec<u16>,
-    ways: [Option<(u16, f32)>; 2],
+    grip: Grip,
+}
+
+enum Grip {
+    By([Option<(u16, f32)>; 2]),
+    To(Pos, Rc<dyn Fn(Pos) -> Changes>),
 }
 
 impl Pull {
@@ -16,7 +24,27 @@ impl Pull {
     pub(super) fn new(key: String, across: Option<(u16, f32)>, up: Option<(u16, f32)>) -> Self {
         let ways = [across, up.map(|(id, travel)| (id, -travel))];
         let ids = ways.iter().flatten().map(|way| way.0).collect();
-        Self { key, ids, ways }
+        Self {
+            key,
+            ids,
+            grip: Grip::By(ways),
+        }
+    }
+
+    /// A grip whose place in the picture says the values. `value` reads the place using the
+    /// scale of the picture at the press, which the pull keeps until the hand lets go.
+    #[allow(dead_code)] // The example window will use this grip.
+    pub(super) fn to(
+        key: String,
+        ids: Vec<u16>,
+        from: Pos,
+        value: impl Fn(Pos) -> Changes + 'static,
+    ) -> Pull {
+        Self {
+            key,
+            ids,
+            grip: Grip::To(from, Rc::new(value)),
+        }
     }
 }
 
@@ -28,7 +56,20 @@ impl Handle for Pull {
         &self.ids
     }
     fn drag(&self) -> Box<Movement> {
-        let ways = self.ways;
+        let ways = match &self.grip {
+            Grip::By(ways) => *ways,
+            Grip::To(from, value) => {
+                let (from, value) = (*from, value.clone());
+                return Box::new(move |params, _, travel, held| {
+                    let mut turns = held.to_vec();
+                    for (id, value) in value(from + travel) {
+                        turns.retain(|turn| turn.0 != id);
+                        turns.push((id, params.parameter(id).clamp(value)));
+                    }
+                    turns
+                });
+            }
+        };
         let mut units = [None; 2];
         Box::new(move |params, delta, _, held| {
             let mut turns = held.to_vec();
@@ -46,5 +87,94 @@ impl Handle for Pull {
             }
             turns
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::effect_panel::tests::center;
+    use crate::widgets::parameters::{Edit, Parameters};
+    use gpui::{
+        Context, Entity, Modifiers, MouseButton, TestAppContext, Window, div, point, prelude::*,
+        size,
+    };
+    use moss_effects::Effect;
+
+    struct Picture {
+        params: Entity<Parameters>,
+        scale: f64,
+    }
+
+    impl Render for Picture {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let from = point(px(20.), px(20.));
+            let scale = self.scale;
+            let grip = Pull::to("curve".into(), vec![0, 1], from, move |at| {
+                let x = f64::from((at.x - from.x) / px(1.));
+                let mut turns = vec![(0, (x / scale).exp())];
+                if x <= 15. {
+                    turns.push((1, 30.));
+                }
+                turns
+            });
+            let params = self.params.read(cx);
+            let handle = params.handle(div().size(px(40.)), grip);
+            params.panel(div().size_full().child(handle), size(px(320.), px(200.)))
+        }
+    }
+
+    #[gpui::test]
+    fn a_curve_grip_follows_total_travel_and_keeps_its_scale_and_omitted_turns(
+        cx: &mut TestAppContext,
+    ) {
+        let (picture, cx) = cx.add_window_view(|_, cx| {
+            let params = cx.new(|cx| Parameters::new(Effect::Gain.parameters(), None, cx));
+            cx.observe(&params, |_, _, cx| cx.notify()).detach();
+            Picture { params, scale: 20. }
+        });
+        let params = cx.read(|cx| picture.read(cx).params.clone());
+        let mut events = cx.events(&params);
+        let left = MouseButton::Left;
+        let none = Modifiers::none();
+        let start = center(cx, "curve");
+        let at = |x| start + point(px(x), px(0.));
+        cx.simulate_mouse_down(start, left, none);
+        cx.simulate_mouse_move(start, left, none);
+        assert!(events.try_recv().is_err());
+
+        cx.simulate_mouse_move(
+            at(100.),
+            left,
+            Modifiers {
+                shift: true,
+                ..none
+            },
+        );
+        let check = |event: Edit, value: f64, done| {
+            let Edit::Turn { values, finished } = event else {
+                panic!("expected a turn")
+            };
+            assert_eq!(finished, done);
+            assert_eq!(values.len(), 2);
+            let gain = values.iter().find(|turn| turn.0 == 0).unwrap().1;
+            assert!((gain - value).abs() < 1e-10, "{gain} should be {value}");
+            assert!(values.contains(&(1, 30.)));
+        };
+        check(events.try_recv().unwrap(), 0.5_f64.exp(), false);
+
+        picture.update(cx, |picture, cx| {
+            picture.scale = 40.;
+            cx.notify();
+        });
+        cx.simulate_mouse_move(at(180.), left, none);
+        check(events.try_recv().unwrap(), 24., false);
+        cx.simulate_mouse_move(at(145.), left, none);
+        check(events.try_recv().unwrap(), 2.75_f64.exp(), false);
+        cx.simulate_mouse_move(at(90.), left, none);
+        check(events.try_recv().unwrap(), 1., false);
+        cx.simulate_mouse_up(at(90.), left, none);
+        check(events.try_recv().unwrap(), 1., true);
+        assert!(events.try_recv().is_err());
     }
 }

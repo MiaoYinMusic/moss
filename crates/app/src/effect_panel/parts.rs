@@ -12,6 +12,7 @@ use moss_effects::{Kind, Unit};
 pub(super) mod look;
 pub(super) mod notes;
 pub(super) mod reduction;
+pub(super) mod tags;
 
 /// Where something is in the window: x, y, width and height.
 pub(super) type Frame = (f32, f32, f32, f32);
