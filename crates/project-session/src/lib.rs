@@ -27,6 +27,8 @@ pub use effects::{
 };
 pub use moss_project_model::MidiEffect;
 mod error;
+mod match_loudness;
+pub use match_loudness::MatchLoudness;
 mod midi_files;
 pub use midi_files::MidiPreview;
 mod playback_plan;

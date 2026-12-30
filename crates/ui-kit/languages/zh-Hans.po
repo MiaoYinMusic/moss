@@ -66,6 +66,9 @@ msgstr "连接超时（错误 {n}）"
 msgid "A control"
 msgstr "一个控制项"
 
+msgid "A curve moves Makeup Gain, Auto Gain or Mix, so no single number can match the loudness."
+msgstr "“补偿增益”、“自动增益”或“混合”有曲线，所以没有一个数值能匹配响度。"
+
 msgid "A file could not be sent to the others. “{name}” — {reason}"
 msgstr "有一个文件无法发送给其他人。“{name}”：{reason}"
 
@@ -977,6 +980,9 @@ msgstr "重新打开这个项目后，请再次选取“共享”。"
 
 msgid "Choose Together. Others join automatically unless they’re playing or recording."
 msgstr "选“一起”，其他人会自动加入，正在播放或录音的人除外。"
+
+msgid "Choose a Compressor."
+msgstr "请选取一个 Compressor。"
 
 msgid "Choose a MIDI file with notes in it."
 msgstr "请选取一个含有音符的 MIDI 文件。"
@@ -3082,6 +3088,9 @@ msgstr "在旁边给别的声音让出空间"
 msgid "Makeup Gain"
 msgstr "补偿增益"
 
+msgid "Makeup Gain ends at 24 dB, and this takes more. Raise Threshold or lower Ratio."
+msgstr "“补偿增益”最多 24 dB，这里需要更多。请提高“阈值”或降低“比率”。"
+
 msgid "Making “{name}” from the template “{template}”…"
 msgstr "正在用模板“{template}”创建“{name}”…"
 
@@ -3113,6 +3122,9 @@ msgstr "主音量，仅影响这台 {computer}"
 
 msgid "Mastering"
 msgstr "母带处理"
+
+msgid "Match Loudness"
+msgstr "匹配响度"
 
 msgctxt "advice"
 msgid "Match them"
@@ -4536,6 +4548,9 @@ msgstr "播放或停止"
 msgid "Play or Stop Selected Audio File"
 msgstr "播放或停止所选音频文件"
 
+msgid "Play the part first."
+msgstr "请先播放这一段。"
+
 msgid "Play together after this recording"
 msgstr "录完后一起播放"
 
@@ -4725,6 +4740,9 @@ msgstr "请退出 Moss，在访达中将它移到“应用程序”文件夹，�
 
 msgid "Quit anyway?"
 msgstr "仍要退出吗？"
+
+msgid "Raise Mix first. At 0 % the Compressor does nothing."
+msgstr "请先提高“混合”。在 0% 时 Compressor 不起作用。"
 
 msgid "Ramp   {percent} %"
 msgstr "渐变   {percent} %"
@@ -6063,6 +6081,9 @@ msgstr "音频单元没有及时启动。请再试一次。"
 
 msgid "The Audio Unit refused the value ({status}). Choose another value."
 msgstr "音频单元拒绝了这个值（{status}）。请选择其他值。"
+
+msgid "The Compressor has heard nothing. Play a part with sound, while it is on and its track is not frozen."
+msgstr "Compressor 没有听到声音。请播放有声音的一段，同时打开它，并且不要冻结它的轨道。"
 
 msgid "The MIDI file leaves out plug-in parameter automation. Bounce to audio to keep its sound."
 msgstr "MIDI 文件不包含插件参数的自动化。要保留它的声音，请并轨为音频。"

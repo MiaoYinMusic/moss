@@ -1760,6 +1760,9 @@ fn knob_notes(device: &moss_project_model::Device, result: &mut Value) {
             result["lookahead"] = json!(
                 "Lookahead makes the track late by that time, and Moss moves the others to fit. It takes no curve."
             );
+            result["loudness"] = json!(
+                "match_loudness finds the Makeup Gain. Auto Gain only guesses it from the knobs."
+            );
         }
         Some(Effect::Gate) => {
             result["mode"] = json!(

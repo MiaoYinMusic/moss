@@ -1,4 +1,5 @@
-//! Compressor, Gate, Limiter and Gain in a song: their presets, and what a window sees of them.
+//! Compressor, Gate, Limiter and Gain in a song: their presets, what a window sees of them, and
+//! Match Loudness.
 
 mod support;
 
@@ -8,13 +9,14 @@ use moss_effects::Slice;
 use moss_project_model::{
     Automated, NewNote, TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind, UndoScope,
 };
-use moss_project_session::{Effect, Instrument};
-use support::{Rig, peak};
+use moss_project_session::{Effect, Instrument, MatchLoudness, SessionError};
+use support::{Rig, TICK, peak};
 
 const BAR: Ticks = 4 * BEAT;
 
 const THRESHOLD: u16 = 0;
 const RATIO: u16 = 1;
+const MAKEUP: u16 = 6;
 const AUTO_GAIN: u16 = 7;
 const MIX: u16 = 8;
 
@@ -127,4 +129,101 @@ fn a_window_sees_what_a_compressor_a_limiter_and_a_gain_do() {
     let quiet = rig.effect_loudness(limiter).unwrap();
     assert_eq!(quiet.integrated, f64::NEG_INFINITY);
     assert!(quiet.true_peak < 0.001 * loudness.true_peak, "{quiet:?}");
+}
+
+/// Lets the song play until the Compressor has heard enough.
+fn matched(rig: &mut Rig, mut matching: MatchLoudness) -> Result<f64, SessionError> {
+    for _ in 0..600 {
+        if let Some(result) = matching.poll(rig) {
+            return result;
+        }
+        rig.play_for(TICK);
+    }
+    panic!("it listens for ever")
+}
+
+#[test]
+fn match_loudness_makes_a_track_as_loud_as_without_its_compressor() {
+    let mut rig = Rig::new("Anna");
+    let track = organ(&mut rig);
+    // Under a steady chord the gain stands still, and then each Mix has the same answer.
+    let hits = (0..64).flat_map(|beat| {
+        [69, 72, 76, 81].map(|key| NewNote {
+            start: beat * BEAT,
+            length: BEAT / 2,
+            key,
+            velocity: 127,
+            hold: Default::default(),
+        })
+    });
+    let hits: Vec<_> = hits.collect();
+    rig.edit(|e| {
+        let clip = e.project().clips_on(track).next();
+        let source = clip.unwrap().source;
+        e.add_notes(source, &hits)
+    })
+    .unwrap();
+    let slot = rig.insert_effect(track, Effect::Compressor, None).unwrap();
+    let refused = |rig: &Rig, slot| {
+        let error = MatchLoudness::start(rig, slot, None).err().unwrap();
+        error.to_string()
+    };
+    assert_eq!(refused(&rig, slot), "Play the part first.");
+    let limiter = rig.insert_effect(track, Effect::Limiter, None).unwrap();
+    assert_eq!(refused(&rig, limiter), "Choose a Compressor.");
+    // It would take away from the hits what Makeup Gain gives them.
+    rig.remove_plugin(limiter).unwrap();
+
+    let level = |rig: &mut Rig| {
+        rig.play_from(BAR);
+        rig.play_for(Duration::from_secs(1));
+        let sound = rig.play_for(Duration::from_secs(4));
+        let power: f64 = sound.iter().map(|x| f64::from(x * x)).sum();
+        10. * (power / sound.len() as f64).log10()
+    };
+    rig.tick();
+    rig.bypass_plugin(slot, true).unwrap();
+    let without = level(&mut rig);
+    rig.bypass_plugin(slot, false).unwrap();
+
+    for mix in [100., 50.] {
+        let knobs = [
+            (THRESHOLD, Some(-30.)),
+            (RATIO, Some(4.)),
+            (AUTO_GAIN, Some(1.)),
+            (MIX, Some(mix)),
+        ];
+        rig.turn_knobs(slot, &knobs).unwrap();
+        rig.play_from(BAR);
+        rig.play_for(Duration::from_secs(1));
+        let matching = MatchLoudness::start(&rig, slot, None).unwrap();
+        let makeup = matched(&mut rig, matching).unwrap();
+        assert!(makeup > 3., "{makeup}");
+        assert_eq!(rig.knob(slot, MAKEUP), Some(makeup));
+        assert_eq!(rig.knob(slot, AUTO_GAIN), Some(0.));
+        let with = level(&mut rig);
+        assert!((with - without).abs() < 0.3, "Mix {mix}: {with} {without}");
+    }
+    assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Match Loudness");
+    assert_eq!(rig.knob(slot, AUTO_GAIN), Some(1.));
+
+    // Where nothing sounds, or where the knob is too short, nothing changes.
+    let most = [(THRESHOLD, Some(-60.)), (RATIO, Some(30.)), (MIX, None)];
+    rig.turn_knobs(slot, &most).unwrap();
+    let before = rig.project().clone();
+    for (bar, why) in [(1, "ends at 24 dB"), (20, "has heard nothing")] {
+        rig.play_from(bar * BAR);
+        rig.play_for(Duration::from_secs(4));
+        let matching = MatchLoudness::start(&rig, slot, None).unwrap();
+        let error = matched(&mut rig, matching).unwrap_err().to_string();
+        assert!(error.contains(why), "{error}");
+    }
+    assert_eq!(rig.project(), &before);
+    // Neither can a single number follow a curve, nor a Compressor that is not in the sound.
+    rig.turn_knobs(slot, &[(MIX, Some(0.))]).unwrap();
+    assert!(refused(&rig, slot).starts_with("Raise Mix first."));
+    rig.undo(UndoScope::Edits).unwrap();
+    let of = Automated::Knob(slot, MAKEUP);
+    rig.edit(|e| e.add_points(of, &[(0, 0.5)])).unwrap();
+    assert!(refused(&rig, slot).starts_with("A curve moves"));
 }

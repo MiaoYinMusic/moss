@@ -1429,6 +1429,7 @@ fn random_requests() {
                 | "export"
                 | "measure"
                 | "save_template"
+                | "match_loudness"
         ) {
             continue;
         }

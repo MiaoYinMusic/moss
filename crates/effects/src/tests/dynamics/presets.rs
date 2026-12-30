@@ -106,6 +106,76 @@ fn a_preset_of_a_compressor_reduces_as_it_says_and_keeps_the_volume() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// It listens to one pass of the music and says the Makeup Gain. Then the next pass is as loud as
+/// the sound without a Compressor.
+#[test]
+fn match_loudness_makes_on_and_off_equally_loud() {
+    let parts = [
+        ("voice", music::voice()),
+        ("drums", music::drums()),
+        ("snare", music::snare()),
+        ("bass", music::bass()),
+        ("song", music::song()),
+    ];
+    for (part, sound) in &parts {
+        for character in CHARACTERS {
+            for mix in [100., 70., 35.] {
+                let knobs = [(0, -30.), (1, 8.), (8, mix), (20, character), (26, 2.)];
+                let (mut p, c) = create(Compressor, RATE, &knobs);
+                // What it has given back so far does not count.
+                c.set(6, 9.);
+                let mut pieces = vec![];
+                let mut seen = 0;
+                for second in sound.chunks(24_000) {
+                    seen = c.pieces(seen, &mut pieces);
+                    let [mut l, mut r] = [0, 1]
+                        .map(|side| second.iter().map(|x| x[side] as f32).collect::<Vec<_>>());
+                    process(&mut *p, &TRANSPORT, &mut l, &mut r);
+                }
+                c.pieces(seen, &mut pieces);
+                assert!((38..=40).contains(&pieces.len()), "{}", pieces.len());
+                let makeup = matching_makeup(&pieces, mix * 0.01).unwrap();
+                let matched = [&knobs[..], &[(6, makeup)]].concat();
+                let played = through(Compressor, &matched, sound, None).sound;
+                let louder = louder_where_it_is_heard(sound, &played);
+                println!(
+                    "{part}, character {character}, Mix {mix}: {makeup:.1} dB, {louder:+.2} LU"
+                );
+                assert!(louder.abs() < 0.3, "{part} {character} {mix}: {louder}");
+            }
+        }
+    }
+    assert_eq!(matching_makeup(&[Piece::default(); 40], 1.), None);
+    let piece = Piece {
+        dry: 0.1,
+        both: 0.05,
+        wet: 0.025,
+    };
+    assert!((matching_makeup(&[piece; 40], 1.).unwrap() - 6.02).abs() < 0.01);
+    assert_eq!(matching_makeup(&[piece; 40], 0.), None);
+    let gone = Piece {
+        both: 0.,
+        wet: 0.,
+        ..piece
+    };
+    assert_eq!(matching_makeup(&[gone; 40], 1.), None);
+}
+
+/// By how much, over the blocks that both gates of the loudness let through before.
+fn louder_where_it_is_heard(before: &Sound, after: &Sound) -> f64 {
+    let blocks = (0..before.len() / 4800 - 3).map(|i| {
+        let block = 4800 * i..4800 * (i + 4);
+        [before, after].map(|sound| 10_f64.powf(loudness(&sound[block.clone()]) / 10.))
+    });
+    let blocks: Vec<_> = blocks.collect();
+    let mean = |gate: f64| {
+        let heard: Vec<_> = blocks.iter().filter(|[before, _]| *before > gate).collect();
+        [0, 1].map(|i| heard.iter().map(|block| block[i]).sum::<f64>() / heard.len() as f64)
+    };
+    let [before, after] = mean(0.1 * mean(1e-7)[0]);
+    10. * (after / before).log10()
+}
+
 /// Nobody reads the purpose first. On the wrong part a preset may not fit, but it must not hurt.
 #[test]
 fn no_preset_clips_or_silences_any_part() {

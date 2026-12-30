@@ -11,13 +11,15 @@ mod parameter;
 mod presets;
 mod reverb;
 
-pub use dynamics::{Loudness, TRUE_PEAK_PHASES, compressor_curve, side_filter_response};
+pub use dynamics::{
+    Loudness, Piece, TRUE_PEAK_PHASES, compressor_curve, matching_makeup, side_filter_response,
+};
 pub use eq::eq_response;
 pub use moss_sound_kit::{Kind, Parameter, Unit, level::KFilter, level::lufs};
 pub use parameter::Effect;
 pub use presets::Preset;
 
-use dynamics::Board;
+use dynamics::{Board, Pieces};
 use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
 use moss_sound_kit::{Manual, sample_rate_or_default};
 use std::sync::{
@@ -91,6 +93,8 @@ struct Shared {
     sliced: AtomicU64,
     /// Only for a Limiter.
     loudness: Option<Arc<Board>>,
+    /// Only for a Compressor.
+    pieces: Option<Arc<Pieces>>,
 }
 
 impl Controls {
@@ -165,6 +169,13 @@ impl Controls {
             board.restart();
         }
     }
+    /// How loud the sound is before and behind the curve of a Compressor, in pieces of 0.1 seconds:
+    /// adds those behind the first `seen` and gives how many there are now. The Compressor listens
+    /// for 6 seconds after each call, so nothing comes from the first one. See [`matching_makeup`].
+    pub fn pieces(&self, seen: u64, into: &mut Vec<Piece>) -> u64 {
+        let pieces = self.0.pieces.as_ref();
+        pieces.map_or(0, |pieces| pieces.since(seen, into))
+    }
     /// Request one second of capture and read the latest available mono frames, oldest first.
     /// The first request after inactivity may return zero. A slow reader can miss a block.
     pub fn recent(&self, into: &mut [f32]) -> usize {
@@ -233,6 +244,7 @@ pub fn create(
     let has_slices = matches!(effect, Effect::Compressor | Effect::Gate | Effect::Limiter);
     let ring = |frames| (0..frames).map(|_| AtomicU32::new(0)).collect();
     let loudness = Arc::new(Board::default());
+    let pieces = Arc::new(Pieces::default());
     let shared = Arc::new(Shared {
         effect,
         knobs,
@@ -247,12 +259,13 @@ pub fn create(
             .collect(),
         sliced: AtomicU64::new(0),
         loudness: (effect == Effect::Limiter).then(|| loudness.clone()),
+        pieces: (effect == Effect::Compressor).then(|| pieces.clone()),
     });
     let processor = match effect {
         Effect::Gain => processor(&shared, rate, gain::Gain::default()),
         Effect::Eq => processor(&shared, rate, eq::Eq::default()),
         Effect::Gate => processor(&shared, rate, dynamics::Gate::new(rate)),
-        Effect::Compressor => processor(&shared, rate, dynamics::Compressor::new(rate)),
+        Effect::Compressor => processor(&shared, rate, dynamics::Compressor::new(rate, pieces)),
         Effect::Reverb => processor(&shared, rate, reverb::Reverb::new(rate)),
         Effect::Delay => processor(&shared, rate, delay::Delay::new(rate)),
         Effect::Limiter => processor(&shared, rate, dynamics::Limiter::new(rate, loudness)),

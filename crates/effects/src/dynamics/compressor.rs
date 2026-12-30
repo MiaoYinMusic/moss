@@ -2,10 +2,12 @@
 //! times are, and the characters differ in how they get there and back.
 
 use super::lookahead::{self, Lookahead};
+use super::matching::{Listener, Pieces};
 use super::side_filter::{Shape, SideFilter};
 use super::{LOOKAHEAD_MS, PERIOD_MS, speed};
 use crate::{Dsp, Effect, Frame, Ramp, Seen, Settings, db, millis};
 use moss_sound_kit::level::{Quadrature, SlidingMax, db_gain, power_db};
+use std::sync::Arc;
 
 /// The places of the numbers in the table, which only grows at its end.
 mod at {
@@ -323,13 +325,14 @@ pub struct Compressor {
     integration: f64,
     looks: bool,
     lookahead: Lookahead,
+    listener: Listener,
     glide: usize,
     most: f64,
     loudest: f64,
 }
 
 impl Compressor {
-    pub fn new(rate: f64) -> Self {
+    pub fn new(rate: f64, pieces: Arc<Pieces>) -> Self {
         let mut defaults = [0.; at::ALL];
         for (v, p) in defaults.iter_mut().zip(Effect::Compressor.parameters()) {
             *v = p.default;
@@ -347,6 +350,7 @@ impl Compressor {
             integration: speed(10., rate),
             looks: false,
             lookahead: Lookahead::new(rate),
+            listener: Listener::new(rate, pieces),
             glide: 1,
             most: 0.,
             loudest: 0.,
@@ -481,6 +485,9 @@ impl Dsp for Compressor {
         self.most = self.most.max(y[0].max(y[1]));
 
         let [x, key] = self.lookahead.push(x, key);
+        if self.listener.is_on() {
+            self.listener.add(x, y.map(|y| db_gain(-y)));
+        }
         if makeup != self.makeup.0 {
             self.makeup = (makeup, db_gain(makeup));
         }
@@ -511,6 +518,7 @@ impl Dsp for Compressor {
         self.followers.iter_mut().for_each(Follower::clear);
         self.is_split = false;
         self.lookahead.clear();
+        self.listener.clear();
         (self.most, self.loudest) = (0., 0.);
     }
 
@@ -524,6 +532,7 @@ impl Dsp for Compressor {
     }
 
     fn seen(&mut self) -> Seen {
+        self.listener.look();
         let level = std::mem::take(&mut self.loudest).sqrt();
         let first = self.followers[0].y;
         let now = if self.is_split {

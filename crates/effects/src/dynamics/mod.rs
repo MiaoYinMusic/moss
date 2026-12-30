@@ -5,6 +5,7 @@ mod gate;
 mod limiter;
 mod lookahead;
 mod loudness;
+mod matching;
 pub(crate) mod presets;
 mod side_filter;
 
@@ -15,6 +16,8 @@ pub(super) use limiter::Limiter;
 pub use limiter::TRUE_PEAK_PHASES;
 pub(super) use loudness::Board;
 pub use loudness::Loudness;
+pub(super) use matching::Pieces;
+pub use matching::{Piece, matching_makeup};
 pub use side_filter::side_filter_response;
 
 use crate::Effect;

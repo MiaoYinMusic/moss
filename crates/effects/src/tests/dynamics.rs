@@ -980,7 +980,7 @@ fn closed_gates_and_quiet_compressors_sleep() {
     let x = drums(SECOND);
     for turned in 0..Compressor.parameters().len() {
         rests(
-            crate::dynamics::Compressor::new(RATE),
+            crate::dynamics::Compressor::new(RATE, Default::default()),
             Compressor,
             turned,
             &x,

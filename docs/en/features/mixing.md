@@ -56,7 +56,7 @@ On a bus fed only by sends, Reverb and Delay start at Dry 0%, Wet 100% because t
 
 **Click Presets in the panel and choose by purpose.** Hold the pointer over one to see what it is good for. A preset sets all knobs in one step of the history. The side chain stays, and a knob with an automation curve goes on following it. The Thresholds suit a part with peaks near −6 dB. If the reduction meter hardly moves, lower the Threshold.
 
-The presets of the Compressor are about as loud as the sound without it, so you hear what they do. **Auto Gain** only guesses from the knobs.
+The presets of the Compressor are about as loud as the sound without it, so you hear what they do. **Match Loudness**, which agents can use, listens to your own track for five seconds and sets Makeup Gain to the same end. **Auto Gain** only guesses from the knobs.
 
 | Character | What it is good for |
 | --- | --- |
