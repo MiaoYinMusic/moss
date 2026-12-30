@@ -60,6 +60,8 @@ In Synth and Sampler, drag the first and last points of the Amp or Filter envelo
 
 Click Presets or the name of the kit in the panel header to load one of 14 kits. A kit sets all knobs of all pads. All kits are equally loud on the same beat, so you compare the sounds and not the levels. Cmd-Z brings the old one back.
 
+In a song with these Drums, use the same version of Moss together. Older versions know only Tune, Decay, Tone, Level and Pan of each pad. A kit loaded there turns these five and leaves all other knobs, so what you hear is neither the old kit nor the new one. Load a kit here to set everything again.
+
 | Kit | Good for | Sound |
 | --- | --- | --- |
 | Studio | Any song | Natural drums in a small room. New Drums sound like this |
