@@ -166,6 +166,25 @@ fn cmd_z_takes_back_a_kit_and_a_pad() {
 }
 
 #[test]
+fn the_same_kit_again_is_no_step() {
+    let mut rig = Rig::new("Anna");
+    let slot = drums(&mut rig, [KICK; 4]);
+    let steps = |rig: &Rig| rig.editor().history().len();
+    let count = steps(&rig);
+    // New Drums are Studio.
+    rig.load_preset(slot, 0).unwrap();
+    assert_eq!(steps(&rig), count);
+    rig.load_preset(slot, 5).unwrap();
+    assert_eq!(steps(&rig), count + 1);
+    rig.load_preset(slot, 5).unwrap();
+    let snare = PadSource::Kit { kit: 5, pad: 1 };
+    rig.edit(|e| set_pad(e, slot, 1, snare)).unwrap();
+    assert_eq!(steps(&rig), count + 1);
+    rig.undo(UndoScope::Edits).unwrap();
+    assert_eq!(stands(&rig, slot), Instrument::Drums.preset(0).unwrap());
+}
+
+#[test]
 fn a_pad_that_is_not_there_is_refused_whole() {
     let mut rig = Rig::new("Anna");
     let slot = drums(&mut rig, [KICK; 4]);

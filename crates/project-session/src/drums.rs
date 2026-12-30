@@ -27,7 +27,7 @@ fn drums(editor: &Editor, slot: SlotId) -> Result<&Slot, EditError> {
 
 /// Writes knobs as a whole. A value that is there already is written, too: of two people who load
 /// two kits at the same time, all hear one of the two and nobody a mixture. A knob that is where
-/// new Drums have it goes from the song.
+/// new Drums have it goes from the song. What already is as it shall be is no step for Cmd-Z.
 fn write(editor: &mut Editor, slot: SlotId, knobs: &[(u16, f64)]) -> Result<(), EditError> {
     let is_usual = |id, value| {
         let knob = Instrument::Drums.parameter(id);
@@ -35,6 +35,10 @@ fn write(editor: &mut Editor, slot: SlotId, knobs: &[(u16, f64)]) -> Result<(), 
     };
     let stored = |&(id, value): &(u16, f64)| (id, (!is_usual(id, value)).then_some(value));
     let knobs: Vec<_> = knobs.iter().map(stored).collect();
+    let there = &drums(editor, slot)?.knobs;
+    if (knobs.iter()).all(|(id, value)| there.get(id) == value.as_ref()) {
+        return Ok(());
+    }
     editor.set_knobs(slot, &knobs)
 }
 
