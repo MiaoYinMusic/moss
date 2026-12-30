@@ -1409,7 +1409,7 @@ impl Editor {
         }
     }
 
-    /// Writes a value that `origin` wrote first. Of a modulation, the caller writes all three.
+    /// Writes a value that `origin` wrote first.
     pub(crate) fn put_from(
         &mut self,
         object: ObjectId,
