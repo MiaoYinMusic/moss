@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
@@ -66,7 +66,12 @@ impl Log {
                     }
                     log.ends.push(log.file.stream_position()?);
                 }
-                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidData
+                    ) =>
+                {
                     if !is_unfinished(&log.file, log.end(), size)? {
                         return Err(invalid(DAMAGED));
                     }
@@ -145,7 +150,8 @@ impl Log {
 }
 
 /// Whether a crash can have left this: the beginning of a record, and behind it the end of the
-/// file. Nobody was told of such a change. Everything else is a whole record that is damaged.
+/// file, or only zeros, if the file got longer before the rest was written. Nobody was told of
+/// such a change. Everything else is a whole record that is damaged.
 fn is_unfinished(mut file: &File, start: u64, size: u64) -> io::Result<bool> {
     // A record says twice how long it is: in front, and behind both IDs.
     let mut head = [0; 4 + 2 * 16 + 5];
@@ -154,13 +160,30 @@ fn is_unfinished(mut file: &File, start: u64, size: u64) -> io::Result<bool> {
     }
     file.seek(SeekFrom::Start(start))?;
     file.read_exact(&mut head)?;
+    if only_zeros(file)? {
+        return Ok(true);
+    }
     let (outer, change) = head.split_first_chunk::<4>().expect("the length");
     let Ok(((_, _, bytes), rest)) = postcard::take_from_bytes::<(Id, Id, u32)>(change) else {
         return Ok(false);
     };
     let length = (change.len() - rest.len()) as u64 + u64::from(bytes);
+    if length != u64::from(u32::from_be_bytes(*outer)) {
+        return Ok(false);
+    }
     let sum = start + 4 + length;
-    Ok(length == u64::from(u32::from_be_bytes(*outer)) && size < sum + 32)
+    file.seek(SeekFrom::Start(sum))?;
+    Ok(size < sum + 32 || only_zeros(file)?)
+}
+
+/// From where the file stands to its end.
+fn only_zeros(file: &File) -> io::Result<bool> {
+    for byte in BufReader::new(file).bytes() {
+        if byte? != 0 {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// All of it was on the disk once, so if the file ends too early, that is damage.

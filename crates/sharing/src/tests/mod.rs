@@ -1170,7 +1170,8 @@ fn no_changed_bit_costs_a_confirmed_change() {
     let changes: Vec<_> = (1u8..)
         .zip([64, 300, 1, 64, 90])
         .map(|(n, length)| Change {
-            bytes: vec![n; length],
+            // Behind a damaged length they can be taken for more of it.
+            bytes: vec![!n; length],
             ..change(n)
         })
         .collect();
@@ -1197,22 +1198,51 @@ fn no_changed_bit_costs_a_confirmed_change() {
     );
 }
 
+/// A crash leaves the beginning of what was written last. Behind it can be zeros, if the file got
+/// longer first.
 #[test]
 fn torn_record_prefix_recovers_the_same_sequence() {
     let temp = Temp::new();
     let path = temp.0.join("record");
-    let second = Change {
-        bytes: vec![2; 300],
-        ..change(2)
-    };
-    let starts = write_log(&path, &[&[change(1)], std::slice::from_ref(&second)]);
+    let batch = [(2, 300), (3, 1)].map(|(n, length)| Change {
+        bytes: vec![n; length],
+        ..change(n)
+    });
+    let starts = write_log(&path, &[&[change(1)], &batch]);
     let bytes = fs::read(&path).unwrap();
-    for end in starts[1]..bytes.len() {
-        fs::write(&path, &bytes[..end]).unwrap();
-        let mut log = change_log::Log::open(&path).unwrap();
-        assert_eq!(log.count(), 1);
-        assert_eq!(log.append(std::slice::from_ref(&second)).unwrap(), [2]);
-        assert_eq!(fs::read(&path).unwrap(), bytes);
+    let (first, second, end) = (starts[1], starts[2], starts[3]);
+    // Both ends of the long record and some of the rest. Each opening waits for the disk.
+    let cuts = (first..first + 45)
+        .chain([first + 64, first + 128, first + 256])
+        .chain(second - 40..second + 12)
+        .chain(second + 32..second + 46)
+        .chain(end - 12..=end);
+    for cut in cuts {
+        let whole = starts.partition_point(|start| *start <= cut) - 1;
+        for size in [cut, end, end + 4096] {
+            let mut torn = bytes[..cut].to_vec();
+            torn.resize(size, 0);
+            fs::write(&path, &torn).unwrap();
+            // A sum of which only a part is there looks like a damaged one if zeros follow.
+            let in_a_sum = starts.get(whole + 1).is_some_and(|end| cut > end - 32);
+            if size > cut && in_a_sum && is_refused_whole(&path) {
+                continue;
+            }
+            fs::write(&path, &torn).unwrap();
+            let mut log = change_log::Log::open(&path)
+                .unwrap_or_else(|e| panic!("{cut} bytes and {} zeros: {e}", size - cut));
+            assert_eq!(log.count(), whole as u64, "{cut} bytes");
+            assert!(fs::read(&path).unwrap() == bytes[..starts[whole]]);
+            assert_eq!(log.append(&batch).unwrap(), [2, 3]);
+            assert!(fs::read(&path).unwrap() == bytes);
+        }
+    }
+    for cut in [first + 128, end] {
+        let mut damaged = bytes[..cut].to_vec();
+        damaged.resize(cut + 4096, 0);
+        damaged.push(1);
+        fs::write(&path, &damaged).unwrap();
+        assert!(is_refused_whole(&path), "{cut} bytes");
     }
 }
 
