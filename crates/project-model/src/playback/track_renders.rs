@@ -1032,13 +1032,16 @@ impl Project {
         let accepted = self.accepted_logarithms(segment);
         let start = passage.start;
         let mut now = HashMap::new();
+        let algorithms = [Algorithms::Numbered, Algorithms::LeftOut]
+            .map(|algorithms| (algorithms, self.hashed_end(passage, segment, algorithms)));
         for id in segment.through.iter().filter(|id| must_fit(**id)) {
             let slot = self.slot(*id)?;
-            let has_number = slot.side_chain.is_some() || self.algorithm(slot).is_some();
-            let algorithms = [Algorithms::Numbered, Algorithms::LeftOut];
+            // Behind the end, a curve can move a slot that has no number, too.
+            let has_two = algorithms[0].1 != algorithms[1].1
+                || slot.side_chain.is_some()
+                || self.algorithm(slot).is_some();
             let mut hashes = Vec::new();
-            for &algorithms in &algorithms[..1 + usize::from(has_number)] {
-                let end = self.hashed_end(passage, segment, algorithms);
+            for &(algorithms, end) in &algorithms[..1 + usize::from(has_two)] {
                 for with in accepted {
                     // A detector may have a print for only one of these recipes.
                     hashes.extend(self.effect_hash(slot, start, end, *with, algorithms));
@@ -1931,6 +1934,51 @@ mod tempo_tests {
             // Another knob of the instrument: nobody has a file of that.
             e.turn_knobs(slot, &[(2000, Some(1.))]).unwrap();
             assert_eq!(found(&e), (false, false), "{name}");
+        }
+    }
+
+    /// 0.2.13 knew nothing of the song behind the end. An EQ or a Gain with the old knobs sounds
+    /// as in that version and has no number, but its curve counts there in the recipe of today.
+    #[test]
+    fn an_old_print_stands_in_behind_a_curve_and_a_hold() {
+        for (first, name, knob) in [(1, "EQ", 301), (0, "Gain", 0)] {
+            let (mut e, track, _) = song(TrackKind::Audio);
+            let recording = NewRecording {
+                file: FileHash([2; 32]),
+                frames: 96_000,
+                beat_zero: 0,
+                bpm: Some(Bpm::default()),
+                follow_tempo: false,
+            };
+            e.add_recording(track, recording, 0, 0, "").unwrap();
+            let mut add = |effect, name: &str| {
+                let name = name.into();
+                let device = Device::BuiltIn(crate::BuiltIn { effect, name });
+                e.add_slot(track, device, Some(0), None).unwrap()
+            };
+            let reverb = add(3, "Reverb");
+            let first = add(first, name);
+            // Freeze is still on behind the region.
+            let end = e.project().passages(track)[0].end;
+            for (of, points) in [
+                ((first, knob), [(0, 0.2), (Q, 0.6)]),
+                ((reverb, 20), [(0, 0.), (Q, 1.)]),
+            ] {
+                e.add_points(Automated::Knob(of.0, of.1), &points).unwrap();
+            }
+            let mut old = job(&e);
+            let same = Logarithms::SAME_EVERYWHERE;
+            (old.recipe, old.effects) = (e.project())
+                .print_hashes(&old.passage, &old.segment, same, Algorithms::LeftOut)
+                .unwrap();
+            publish(&mut e, old);
+            let p = e.project();
+            assert_eq!(p.algorithm(p.slot(first).unwrap()), None);
+            let (passage, segment) = (&p.passages(track)[0], &p.segments(track)[0]);
+            assert!(p.print_end(passage, segment) > end);
+            let is_mine = |slot| slot == first || slot == reverb;
+            let older = p.older_print(passage, segment, is_mine, |_| true);
+            assert!(older.is_some(), "{name}");
         }
     }
 
