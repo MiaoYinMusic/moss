@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use freezing::*;
 use moss_effects::Kind;
+use moss_media_files::{WRITES_M4A, to_44100, write_wav};
 use moss_project_model::{
     Automated, Bend, BuiltIn, ClipTarget, Device, EditError, Editor, NewNote, Person, PersonId,
     SlotId, TICKS_PER_QUARTER, TrackId, TrackKind, UndoScope,
@@ -23,7 +24,8 @@ use moss_project_session::instrument_presets::{
 };
 use moss_project_session::wave_synth::{self, LfoPoint, Modulation, Part, SOURCES, TARGETS, pair};
 use moss_project_session::{
-    AutomationMode, BounceRange, Format, FreezeState, Instrument, RegionSound, Session,
+    AutomationMode, BounceRange, BounceResult, BounceSource, ExportOptions, FileFormat, FileKind,
+    FileRate, Format, FreezeState, Instrument, NameTemplate, Normalize, RegionSound, Session,
     SharingStatus, SlotStatus, built_in_parameters, modulations, offer_wave_synth,
 };
 use support::{Rig, difference, effect, peak, until};
@@ -79,6 +81,12 @@ fn assert_told(what: &str, edit: Edit) {
     let refused = finish(&mut rig, job.unwrap()).unwrap_err();
     assert!(refused.ends_with(UPDATE), "{what}: {refused}");
     assert!(!path.exists(), "{what}");
+    let stems = rig.folder().join("Stems");
+    std::fs::create_dir(&stems).unwrap();
+    let source = BounceSource::Tracks(vec![track]);
+    let refused = export_named(&mut rig, source, &stems, ExportOptions::default()).unwrap_err();
+    assert!(refused.ends_with(UPDATE), "{what}: {refused}");
+    assert_eq!(std::fs::read_dir(&stems).unwrap().count(), 0, "{what}");
 
     rig.undo(UndoScope::Everything).unwrap();
     until_all_play(&mut rig, track);
@@ -337,6 +345,45 @@ fn who_lacks_an_effect_hears_each_bar_as_it_is() {
     }
 }
 
+/// This version cannot play what presses the pad down, so its file would be wrong for everybody.
+/// Whoever asks for one learns why there is none.
+#[test]
+fn what_only_a_newer_moss_plays_steers_no_file() {
+    let mut rig = Rig::new("Anna");
+    let (lead, slot) = lead(&mut rig);
+    let pad = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Pad", None))
+        .unwrap();
+    rig.insert_instrument(pad, Instrument::Synth).unwrap();
+    play_notes(&mut rig, pad, 0, BAR);
+    let gain = rig.insert_plugin(pad, effect(), None).unwrap();
+    wait_for(&mut rig, gain);
+    rig.edit(|e| e.set_side_chain(&[gain], Some(lead))).unwrap();
+    let choose = |rig: &mut Rig, table| {
+        rig.edit(|e| e.turn_knobs(slot, &[(TABLE, table)])).unwrap();
+    };
+    let has_file = |rig: &mut Rig| {
+        rig.until("the file is there, or none is made", |rig| {
+            rig.jobs().is_empty()
+        });
+        let project = rig.project();
+        let print = project.exact_print(&project.passages(pad)[0], &project.segments(pad)[0]);
+        print.is_some()
+    };
+    // The table comes when the file is ordered already.
+    rig.render_track(pad).unwrap();
+    choose(&mut rig, Some(100.0));
+    assert!(!has_file(&mut rig));
+    let why = rig.render_track(pad).unwrap_err().to_string();
+    assert_eq!(
+        why,
+        format!("“Wave Synth” on “Lead” does not run. {UPDATE}")
+    );
+    choose(&mut rig, None);
+    rig.render_track(pad).unwrap();
+    assert!(has_file(&mut rig));
+}
+
 // ---- curves on lists ----------------------------------------------------------------
 
 /// The last table that this version knows, as a place on a curve.
@@ -447,8 +494,8 @@ fn on_a_curve_and_fixed(table: f64, play: fn(&mut Rig, TrackId) -> Vec<f32>) -> 
     [on_curve, play(&mut rig, track)]
 }
 
-// A table that is not there sounds like the one before it. These two use tables that no other
-// test here has, because they stay once they are built.
+// A table that is not there sounds like the one before it. These use tables that no other test
+// here has, because they stay once they are built.
 
 #[test]
 fn no_table_is_built_while_playing() {
@@ -463,6 +510,38 @@ fn no_table_is_built_while_playing() {
 fn a_bounce_builds_its_tables_first() {
     let [on_curve, fixed] = on_a_curve_and_fixed(31.0, |rig, _| bounce(rig));
     assert_same("the table of the curve", &on_curve, &fixed);
+}
+
+/// So close to the border of two tables, only the rounding decides which of them it is.
+#[test]
+fn a_point_between_two_tables_plays_the_same_one_each_time() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = lead(&mut rig);
+    let of = Automated::Knob(slot, TABLE);
+    // The audio thread gets it in single precision, and there it belongs to the next one.
+    let below = |table: f64| (table + 0.5) / 127.0 - 1e-10;
+    rig.edit(|e| e.add_points(of, &[(0, below(36.0))])).unwrap();
+    let path = rig.folder().join("Song.wav");
+    let mut play = || {
+        let job = rig.bounce(&path, BounceRange::Song, Format::Float32);
+        finish(&mut rig, job.unwrap()).unwrap();
+        samples(&path)
+    };
+    let first = play();
+    for table in [36.0, 37.0] {
+        moss_instruments::wave::prepare(TABLE, table);
+    }
+    assert!(peak(&first) > 0.02 && first == play());
+
+    // Only a newer Moss has one behind the last.
+    let last = last_table(&rig, slot) * 127.0;
+    rig.edit(|e| {
+        e.set_knob_end(|_, _| 1.0);
+        e.add_points(of, &[(0, below(last.round()))]).map(drop)
+    })
+    .unwrap();
+    rig.tick();
+    assert_eq!(rig.slot_state(slot).status, told());
 }
 
 // ---- one step to take back -----------------------------------------------------------
@@ -978,6 +1057,159 @@ fn the_end_of_a_bounce_leaves_no_hole() {
     }
 }
 
+// ---- the kinds of files ---------------------------------------------------------------
+
+/// Each track or region alone, in a file with a name of its own.
+fn export_named(
+    rig: &mut Rig,
+    source: BounceSource,
+    folder: &Path,
+    options: ExportOptions,
+) -> Result<BounceResult, String> {
+    let template: NameTemplate = "{number} {name} Night Drive".parse().unwrap();
+    let job = rig.export_named(source, folder, options, &template);
+    finish(rig, job.unwrap())
+}
+
+/// The table goes along a curve, and the reverb inside rings on behind the end.
+#[test]
+fn each_kind_of_file_has_the_sound_of_the_song() {
+    let mut rig = Rig::new("Anna");
+    let (track, slot) = lead(&mut rig);
+    rig.edit(|e| {
+        let tables = [(0, 26.0 / 127.0), (BAR, 29.0 / 127.0)];
+        e.add_points(Automated::Knob(slot, TABLE), &tables)?;
+        let reverb = [(6400, 1.), (6404, 1.), (6408, 50.)];
+        e.turn_knobs(slot, &reverb.map(|(id, value)| (id, Some(value))))
+    })
+    .unwrap();
+    let folder = rig.folder().join("Files");
+    std::fs::create_dir(&folder).unwrap();
+    let path = folder.join("Song.wav");
+    let bounce = |rig: &mut Rig, path: &Path, options: ExportOptions| {
+        let job = rig.bounce_as(path, options).unwrap();
+        let made = finish(rig, job).unwrap();
+        assert!(made.remarks.is_empty(), "{:?}", made.remarks);
+        made.levels[0]
+    };
+    let kind = |kind, rate| ExportOptions {
+        format: FileFormat { kind, rate },
+        ..ExportOptions::default()
+    };
+    let float = kind(FileKind::Wav(Format::Float32), FileRate::Hz48000);
+    bounce(&mut rig, &path, float);
+    let song = samples(&path);
+    assert!(peak(&song) > 0.02 && song.len() > BAR_SAMPLES + 48_000);
+
+    let slower = to_44100(&song, |_| true).unwrap();
+    let expected = folder.join("Expected.wav");
+    for format in [Format::Pcm16, Format::Pcm24, Format::Float32] {
+        for (rate, hz, sound) in [
+            (FileRate::Hz48000, 48_000., &song),
+            (FileRate::Hz44100, 44_100., &slower),
+        ] {
+            write_wav(&expected, sound, hz, 2, format).unwrap();
+            bounce(&mut rig, &path, kind(FileKind::Wav(format), rate));
+            let [made, expected] = [&path, &expected].map(|path| std::fs::read(path).unwrap());
+            assert!(made == expected, "{format:?}, {hz} Hz");
+        }
+    }
+
+    let mut loud = kind(FileKind::Wav(Format::Pcm16), FileRate::Hz44100);
+    loud.render.normalize = Normalize::On;
+    let top = bounce(&mut rig, &path, loud).true_peak_dbtp;
+    assert!((-0.005..=0.).contains(&top), "{top} dBTP");
+
+    let mut alone = float;
+    alone.render.include_tail = true;
+    alone.render.include_volume_pan = true;
+    let source = BounceSource::Tracks(vec![track]);
+    let made = export_named(&mut rig, source, &folder, alone).unwrap();
+    let stem = folder.join("01 Lead Night Drive.wav");
+    assert_eq!(made.files, [stem.as_path()]);
+    let stem = samples(&stem);
+    assert_eq!(stem.len(), song.len());
+    assert!(difference(&stem, &song) < 1e-6);
+
+    if WRITES_M4A {
+        let path = folder.join("Song.m4a");
+        bounce(&mut rig, &path, kind(FileKind::M4a, FileRate::Hz48000));
+        let small = read(&path);
+        assert_eq!(small.len(), song.len());
+        let energy = |sound: &mut dyn Iterator<Item = f32>| sound.map(|x| x * x).sum::<f32>();
+        let lost = energy(&mut small.iter().zip(&song).map(|(a, b)| a - b));
+        let whole = energy(&mut song.iter().copied());
+        assert!(lost < 0.01 * whole, "{lost} of {whole}");
+    }
+}
+
+/// A free LFO and a curve go by the place in the song, so a file from the middle has to begin
+/// where they are. The files of the tracks are together that of the song.
+#[test]
+fn files_from_the_middle_sound_as_the_song_does_there() {
+    let mut rig = Rig::new("Anna");
+    let (lead, lead_slot) = lead(&mut rig);
+    let pad = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Pad", None))
+        .unwrap();
+    let pad_slot = rig.insert_instrument(pad, Instrument::WaveSynth).unwrap();
+    for (track, bar) in [(pad, 0), (lead, 2), (pad, 3), (lead, 5)] {
+        play_notes(&mut rig, track, bar * BAR, BAR);
+    }
+    let wobble = places("LFO 1", "Filter Cutoff");
+    // Mode is Free, and no bar begins with the same phase as another.
+    let knobs = [(4200, 1.), (4202, 900.), (4404, 0.), (4401, 1.3)];
+    let knobs = knobs.map(|(id, value)| (id, Some(value)));
+    for slot in [lead_slot, pad_slot] {
+        rig.edit(|e| {
+            e.turn_knobs(slot, &knobs)?;
+            wave_synth::assign(e, slot, wobble, 60., None, None)?;
+            let tables = [(0, 26. / 127.), (6 * BAR, 29. / 127.)];
+            e.add_points(Automated::Knob(slot, TABLE), &tables)
+        })
+        .unwrap();
+    }
+    for track in [lead, pad] {
+        until_all_play(&mut rig, track);
+    }
+    let folder = rig.folder().join("Files");
+    std::fs::create_dir(&folder).unwrap();
+    let path = folder.join("Song.wav");
+    let mut options = ExportOptions {
+        format: Format::Float32.into(),
+        ..ExportOptions::default()
+    };
+    options.render.include_tail = true;
+    options.render.include_volume_pan = true;
+    let bounce = |rig: &mut Rig, options: ExportOptions| {
+        let job = rig.bounce_as(&path, options).unwrap();
+        finish(rig, job).unwrap();
+        samples(&path)
+    };
+    let song = bounce(&mut rig, options);
+    let bars = |from: usize, to: usize| &song[from * BAR_SAMPLES..to * BAR_SAMPLES];
+    // The same notes sound otherwise in another bar.
+    assert!(difference(bars(2, 3), bars(5, 6)) > 0.01);
+
+    options.range = BounceRange::Ticks(2 * BAR, 4 * BAR);
+    let mix = bounce(&mut rig, options);
+    assert!(difference(&mix[..2 * BAR_SAMPLES], bars(2, 4)) < 1e-6);
+    let source = BounceSource::Tracks(vec![lead, pad]);
+    let made = export_named(&mut rig, source, &folder, options).unwrap();
+    assert!(made.remarks.is_empty(), "{:?}", made.remarks);
+    let [a, b] = [0, 1].map(|n| samples(&made.files[n]));
+    assert_eq!([a.len(), b.len()], [mix.len(); 2]);
+    let both: Vec<_> = a.iter().zip(&b).map(|(a, b)| a + b).collect();
+    assert!(difference(&both, &mix) < 1e-6);
+
+    let last = rig.project().clips_on(lead).find(|c| c.start == 5 * BAR);
+    let source = BounceSource::Regions(vec![last.unwrap().id]);
+    options.range = BounceRange::Song;
+    options.render.include_tail = false;
+    let made = export_named(&mut rig, source, &folder, options).unwrap();
+    assert!(difference(&samples(&made.files[0]), bars(5, 6)) < 1e-6);
+}
+
 // ---- presets --------------------------------------------------------------------------
 
 fn presets(rig: &Rig) -> InstrumentPresets {
@@ -1102,6 +1334,27 @@ fn loading_clears_what_was_there() {
     assert_eq!((&now.knobs, &now.macro_names), (&is.values, &is.macros));
     assert!(rig.project().curve(curve).is_some(), "curves stay");
     until_all_play(&mut rig, track);
+}
+
+/// The amount can be on a curve alone, and the rest of the assignment belongs to the preset.
+#[test]
+fn a_modulation_on_a_curve_keeps_its_via_and_both_ways() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = lead(&mut rig);
+    let to = places("LFO 1", "Osc A Level");
+    let amount = pair(to.0, to.1, Part::Amount);
+    let wheel = SOURCES.iter().position(|it| *it == "Mod Wheel");
+    rig.edit(|e| {
+        wave_synth::assign(e, slot, to, 40.0, Some(false), wheel)?;
+        e.add_points(Automated::Knob(slot, amount), &[(0, 0.7)])?;
+        e.turn_knobs(slot, &[(amount, None)])
+    })
+    .unwrap();
+    let before = wave_synth::modulations(rig.project(), slot);
+    assert_eq!((before[0].both, before[0].via), (false, wheel));
+    save(&mut rig, slot, "Curved", false).unwrap();
+    load(&mut rig, slot, "Curved");
+    assert_eq!(wave_synth::modulations(rig.project(), slot), before);
 }
 
 #[test]

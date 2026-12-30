@@ -60,12 +60,13 @@ linux_host() {
     done
 }
 
+# The feature "offscreen" has the measurements without a window, which nothing else here builds.
 clippy() {
     if [[ $OSTYPE == linux* ]]; then
         # Some examples need Apple's frameworks.
         cargo clippy --workspace --lib --bins -- -D warnings &&
             cargo clippy --workspace --exclude moss-plugin-host --lib --bins --tests \
-                --features moss/drive -- -D warnings &&
+                --features moss/drive,moss/offscreen -- -D warnings &&
             cargo clippy $(linux_host) -- -D warnings
         return
     fi
@@ -74,7 +75,7 @@ clippy() {
         return
     fi
     cargo clippy --workspace --all-targets -- -D warnings &&
-        cargo clippy --workspace --all-targets --features moss/drive -- -D warnings
+        cargo clippy --workspace --all-targets --features moss/drive,moss/offscreen -- -D warnings
 }
 
 # Runs tests on Linux, without those that cannot pass there yet.

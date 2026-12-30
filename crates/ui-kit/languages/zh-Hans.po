@@ -41,6 +41,9 @@ msgstr "1/4 三连音"
 msgid "1/8 Triplet"
 msgstr "1/8 三连音"
 
+msgid "16-bit"
+msgstr "16 位"
+
 msgid "2 Bars"
 msgstr "2 小节"
 
@@ -62,9 +65,6 @@ msgstr "4 小节"
 
 msgid "48 kHz stereo WAV. Existing names get a number."
 msgstr "48 kHz 立体声 WAV。重名的文件会加上编号。"
-
-msgid "48 kHz, stereo. The level stays as it is, and the tail after the end is kept."
-msgstr "48 kHz，立体声。电平保持不变，并保留结束位置之后的尾音。"
 
 msgid "8 Bars"
 msgstr "8 小节"
@@ -150,6 +150,9 @@ msgstr "现在有一个子轨道把声音送到堆栈之外。请检查路由，
 
 msgid "A track has room for 8 effects. Remove one, or use another track."
 msgstr "一个轨道最多放 8 个效果。请移除一个，或使用其他轨道。"
+
+msgid "A true peak above {peak} dBTP is turned down to {peak} dBTP."
+msgstr "真峰值高于 {peak} dBTP 时，会调低到 {peak} dBTP。"
 
 msgid "Access is denied. (os error {n})"
 msgstr "没有权限（错误 {n}）"
@@ -341,6 +344,9 @@ msgstr "正在分析音高…"
 
 msgid "Analyzer"
 msgstr "分析器"
+
+msgid "Another Folder…"
+msgstr "其他文件夹…"
 
 msgid "Another choice has been made in Settings → Sharing."
 msgstr "“设置 > 共享”中的选择已经更改。"
@@ -626,6 +632,12 @@ msgstr[0] "原位并轨 {n} 个轨道"
 msgid "Bounce in Place"
 msgstr "原位并轨"
 
+msgid "Bounce in Place is not available on Linux yet. Export to a file instead."
+msgstr "在 Linux 上还不能使用原位并轨。请改为导出成文件。"
+
+msgid "Bounce in Place is not available on Windows yet. Export to a file instead."
+msgstr "在 Windows 上还不能使用原位并轨。请改为导出成文件。"
+
 msgid "Bounced in place."
 msgstr "已原位并轨。"
 
@@ -733,6 +745,12 @@ msgstr "CPU"
 msgid "Call Input"
 msgstr "通话输入"
 
+msgid "Can't be read yet"
+msgstr "还不能读取"
+
+msgid "Can't be read yet · "
+msgstr "还不能读取 · "
+
 msgid "Cancel"
 msgstr "取消"
 
@@ -774,6 +792,9 @@ msgstr "无法保存设置。请检查 {folder} 的权限。{error}"
 
 msgid "Cannot save the listing. Ask the owner to check the server folder and its permissions."
 msgstr "无法保存“在服务器的共享项目列表中显示”这项设置。请让服务器的所有者检查服务器上的文件夹及其权限。"
+
+msgid "Cannot write the M4A file. Check the free space, or choose WAV."
+msgstr "无法写入 M4A 文件。请检查可用空间，或选取 WAV。"
 
 msgid "Capture as Recording"
 msgstr "采集为录音"
@@ -912,11 +933,11 @@ msgstr "更改 {name}"
 msgid "Changed"
 msgstr "已改动"
 
-msgid "Changed since you allowed it. Answer in the Moss window."
-msgstr "在你允许之后有了改动。请在 Moss 窗口中回答。"
-
 msgid "Changed since you allowed it. Let it ask again in Settings → Agents."
 msgstr "在你允许之后有了改动。请在“设置 > 智能体”中允许它再次询问。"
+
+msgid "Changed since you allowed it. Moss asks you about it in the window of a song."
+msgstr "在你允许之后有了改动。Moss 会在歌曲的窗口中询问你。"
 
 msgid "Change…"
 msgstr "更改…"
@@ -2170,6 +2191,9 @@ msgstr "文件"
 msgid "File BPM"
 msgstr "文件 BPM"
 
+msgid "File Type"
+msgstr "文件类型"
+
 msgid "File name too long (os error {n})"
 msgstr "文件名太长（错误 {n}）"
 
@@ -2376,6 +2400,9 @@ msgstr "每个段落至少需要一个音位的长度。"
 
 msgid "Give split positions or at least two parts."
 msgstr "请给出拆分位置，或者至少分成两份。"
+
+msgid "Give these regions the same Gain before joining them."
+msgstr "请先把这些片段的增益调成一样，再接合。"
 
 msgid "Glass"
 msgstr "玻璃"
@@ -2592,6 +2619,9 @@ msgstr "在“{name}”中"
 
 msgid "Include Audio Tail"
 msgstr "包括音频尾音"
+
+msgid "Include Tempo Information"
+msgstr "包括速度信息"
 
 msgid "Include Volume/Pan Automation"
 msgstr "包括音量/声像自动化"
@@ -3076,6 +3106,9 @@ msgstr "循环片段"
 msgid "Loudness"
 msgstr "响度"
 
+msgid "Loudness {loudness} LUFS, true peak {peak} dBTP."
+msgstr "响度 {loudness} LUFS，真峰值 {peak} dBTP。"
+
 msgid "Low"
 msgstr "最低"
 
@@ -3106,8 +3139,17 @@ msgstr "低音嗵嗵鼓"
 msgid "Low Voice"
 msgstr "低声"
 
+msgid "M4A files can only be written on a Mac."
+msgstr "只有 Mac 能写入 M4A 文件。"
+
+msgid "M4A files can only be written on a Mac. Choose WAV."
+msgstr "只有 Mac 能写入 M4A 文件。请选取 WAV。"
+
 msgid "MIDI"
 msgstr "MIDI"
+
+msgid "MIDI Activity"
+msgstr "MIDI 活动"
 
 msgid "MIDI FX"
 msgstr "MIDI 效果"
@@ -3510,6 +3552,9 @@ msgstr "Moss 无法保存个人收藏"
 msgid "Moss did not get real-time priority for audio in this project, so sound may drop out when the computer is busy."
 msgstr "Moss 没有为这个项目的音频取得实时优先级，所以电脑繁忙时声音可能中断。"
 
+msgid "Moss did not get the last settings of “{plugin}” on “{track}”."
+msgstr "Moss 没有拿到“{track}”上“{plugin}”的最后设置。"
+
 msgid "Moss does not understand what GitHub says about its releases."
 msgstr "Moss 看不懂 GitHub 返回的版本信息。"
 
@@ -3546,8 +3591,14 @@ msgstr "Moss 已经在使用 {path} 这个配置文件夹运行。请使用那�
 msgid "Moss is still copying it or waiting for files of the others. It tells you when the template is saved."
 msgstr "Moss 还在拷贝模板，或者在等其他人的文件。保存好以后会告诉你。"
 
+msgid "Moss is still looking for plug-ins."
+msgstr "Moss 仍在查找插件。"
+
 msgid "Moss is still looking for the hits in this recording. Try again in a moment."
 msgstr "Moss 仍在这个录音中查找瞬变。请稍后再试。"
+
+msgid "Moss is still looking for “{plugin}”. Try again in a moment."
+msgstr "Moss 仍在查找“{plugin}”。请稍后再试。"
 
 msgid "Moss is still starting the share."
 msgstr "共享还没有准备好。"
@@ -4152,6 +4203,9 @@ msgstr "未连接。{reason}"
 msgid "Not enough memory for this audio. Import a shorter file."
 msgstr "内存不足，无法载入这段音频。请导入较短的文件。"
 
+msgid "Not enough memory for this rate. Choose 48 kHz or a shorter range."
+msgstr "内存不够，无法使用这个采样率。请选取 48 kHz 或更短的范围。"
+
 msgid "Not everything has arrived from the others yet. Wait a moment, and try again."
 msgstr "其他人的内容还没有全部传到。请稍等一会儿再试。"
 
@@ -4160,6 +4214,9 @@ msgstr "找不到"
 
 msgid "Not in it, because the sound is missing here: {items}."
 msgstr "以下内容不在其中，因为这里缺少它们的声音：{items}。"
+
+msgid "Not in it: {items}. {reason}"
+msgstr "以下内容不在其中：{items}。{reason}"
 
 msgid "Not in {name}"
 msgstr "不在“{name}”中"
@@ -4419,6 +4476,9 @@ msgstr "在音频编辑器中打开"
 
 msgid "Open in Piano Roll"
 msgstr "在钢琴卷帘中打开"
+
+msgid "Open “{name}” again and check the sound."
+msgstr "请重新打开“{name}”，检查一下声音。"
 
 msgid "Opens the guide on GitHub"
 msgstr "在 GitHub 上打开指南"
@@ -4961,6 +5021,9 @@ msgstr "磁盘是只读的（错误 {n}）"
 msgid "Ready"
 msgstr "就绪"
 
+msgid "Receiving"
+msgstr "正在接收"
+
 msgid "Receiving sample   {percent}%"
 msgstr "正在接收采样   {percent}%"
 
@@ -5273,6 +5336,9 @@ msgstr "调整段落长度"
 msgid "Resize {n} Notes"
 msgstr "调整 {n} 个音符的长度"
 
+msgid "Resolution"
+msgstr "分辨率"
+
 msgid "Resonance"
 msgstr "共振"
 
@@ -5365,6 +5431,9 @@ msgstr "请在“终端”中运行其中一条命令，然后重新打开客户
 
 msgid "Sample"
 msgstr "采样"
+
+msgid "Sample Rate"
+msgstr "采样率"
 
 msgid "Sampler"
 msgstr "采样器"
@@ -5938,6 +6007,9 @@ msgstr "文件夹中留有一部分文件。"
 msgid "Some files weren’t shared"
 msgstr "有些文件没有共享"
 
+msgid "Some names were taken. Click Export to write these."
+msgstr "有些名称已被占用。点按“导出”写入这些文件。"
+
 msgid "Some plug-ins are waiting for a licence window."
 msgstr "有些插件正在等待授权窗口。"
 
@@ -6070,6 +6142,9 @@ msgstr "8 步"
 msgid "Stereo"
 msgstr "立体声"
 
+msgid "Stereo AAC, 256 kbit/s. The tail after the end is kept."
+msgstr "立体声 AAC，256 kbit/s。保留结束位置之后的尾音。"
+
 msgid "Stereo Link"
 msgstr "立体声联动"
 
@@ -6078,6 +6153,9 @@ msgstr "立体声输出"
 
 msgid "Stereo Width"
 msgstr "立体声宽度"
+
+msgid "Stereo, not compressed. The tail after the end is kept."
+msgstr "立体声，未压缩。保留结束位置之后的尾音。"
 
 msgid "Stop"
 msgstr "停止"
@@ -6509,6 +6587,9 @@ msgstr "最新的插件设置文件和相关更改可能来不及传到服务器
 msgid "The length of a division"
 msgstr "一个等份的长度"
 
+msgid "The level stays as it is."
+msgstr "电平保持不变。"
+
 msgid "The list of favorite plug-ins is damaged. Move {path} aside to start a new list."
 msgstr "插件的个人收藏列表已损坏。将 {path} 移到别处，就会开始一个新的列表。"
 
@@ -6523,6 +6604,9 @@ msgstr "媒体文件夹是一个符号链接。请换成真正的 files 文件�
 
 msgid "The media is write protected. (os error {n})"
 msgstr "磁盘是只读的（错误 {n}）"
+
+msgid "The names have changed. Click Export to write these."
+msgstr "名称已更改。点按“导出”写入这些文件。"
 
 msgid "The new Sampler strip starts at 0 dB, centered, with Stereo Out and no sends. It does not copy the original volume, pan, mute, output, sends or effects. The samples include the rendered effects."
 msgstr "新的 Sampler 通道条从 0 dB 开始，声像居中，输出为 Stereo Out，没有发送。它不会拷贝原来的音量、声像、静音、输出、发送或效果。采样中已包含渲染好的效果。"
@@ -6719,6 +6803,9 @@ msgstr "“{plugin}”的设置无法保存。请确认它正常工作，并且�
 msgid "The settings of “{plugin}” on “{track}” cannot be saved: {why}. Moss tries again. Until then, a bounce sounds as before the last changes."
 msgstr "“{track}”上“{plugin}”的设置无法保存：{why}。Moss 会再次尝试。在此之前，并轨的声音和最近更改之前一样。"
 
+msgid "The settings of “{plugin}” on “{track}” cannot be saved: {why}. Moss tries again. Until then, the new side chain or output has no effect, and a bounce sounds as before the last changes."
+msgstr "“{track}”上“{plugin}”的设置无法保存：{why}。Moss 会再次尝试。在此之前，新的侧链或输出暂不生效，并轨的声音和最近更改之前一样。"
+
 msgid "The sharing server disconnected. You can go on working. Moss will try again automatically. {reason}"
 msgstr "与共享服务器的连接断开了。你可以继续工作，Moss 会自动重试。{reason}"
 
@@ -6776,11 +6863,20 @@ msgstr "未能保存模板“{name}”。{why}"
 msgid "The tempo changed. Measure the recording again."
 msgstr "速度已更改。请重新测量录音。"
 
+msgid "The tempo changes in {1} files, so they have no tempo information."
+msgstr "{1} 个文件中的速度有变化，所以没有写入速度信息。"
+
+msgid "The tempo changes in “{name}”, so the file has no tempo information."
+msgstr "“{name}”中的速度有变化，所以这个文件没有写入速度信息。"
+
 msgid "The track has been deleted."
 msgstr "轨道已删除。"
 
 msgid "The track, the tempo or its side chain changed meanwhile. Freeze it again."
 msgstr "轨道、速度或侧链在此期间已更改。请重新冻结。"
+
+msgid "The true peak becomes {peak} dBTP."
+msgstr "真峰值会变成 {peak} dBTP。"
 
 msgid "The waveform contains invalid samples."
 msgstr "波形含有无效的采样值。"
@@ -6802,6 +6898,9 @@ msgstr "“{name}”上没有可以渲染的片段。"
 
 msgid "There are too few inputs. Choose a lower input or select fewer audio tracks."
 msgstr "输入不够。请选取编号更小的输入，或减少选中的音频轨道。"
+
+msgid "There is already a file named “{name}”. Choose another name."
+msgstr "已经有名为“{name}”的文件。请选取其他名称。"
 
 msgid "There is already a plug-in group named “{name}”. Enter another name."
 msgstr "已经有名为“{name}”的插件组。请输入其他名称。"
@@ -7184,6 +7283,9 @@ msgstr "轨道"
 msgid "Track Color…"
 msgstr "轨道颜色…"
 
+msgid "Track Number"
+msgstr "轨道编号"
+
 msgid "Tracks choose their own in the channel strip."
 msgstr "每个轨道可以在通道条中选取自己的输入。"
 
@@ -7242,6 +7344,9 @@ msgstr "修剪 {n} 个片段"
 msgctxt "preset"
 msgid "Triplet Climb"
 msgstr "三连音攀升"
+
+msgid "True peak {peak} dBTP."
+msgstr "真峰值 {peak} dBTP。"
 
 msgid "Try Again"
 msgstr "重试"
@@ -7435,6 +7540,9 @@ msgstr "文件扩展名请使用 1–32 个字母或数字，不含点。"
 msgid "Use a real Plug-ins folder."
 msgstr "“Plug-ins”必须是一个真正的文件夹。"
 
+msgid "Use only Track Number, Name and your own text."
+msgstr "只能使用“轨道编号”、“名称”和你自己的文字。"
+
 msgid "Use your computer keyboard ({key})."
 msgstr "请使用电脑键盘（{key}）。"
 
@@ -7614,6 +7722,9 @@ msgstr "什么是“一起播放”？"
 
 msgid "What the display shows"
 msgstr "显示屏显示的内容"
+
+msgid "What the display shows.\nThe dot lights up when MIDI arrives."
+msgstr "显示屏显示的内容。\n收到 MIDI 时，圆点会亮起。"
 
 msgid "What this track records from"
 msgstr "这个轨道的录音来源"
@@ -9426,6 +9537,10 @@ msgstr[0] "{n} 项更改等待发送"
 
 msgid "{n} channels"
 msgstr "{n} 个通道"
+
+msgid "{n} file"
+msgid_plural "{n} files"
+msgstr[0] "{n} 个文件"
 
 msgid "{n} file left to check or upload"
 msgid_plural "{n} files left to check or upload"

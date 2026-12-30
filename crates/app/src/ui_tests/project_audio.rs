@@ -571,7 +571,7 @@ fn a_file_from_the_finder_on_the_panel_goes_to_the_playhead(cx: &mut TestAppCont
 
 #[gpui::test]
 fn a_file_that_is_not_here_says_so_and_cannot_be_added(cx: &mut TestAppContext) {
-    use crate::project_window::audio_panel::example;
+    use crate::project_window::audio_panel::{self, example};
 
     let parts = support::Rig::without_project("file-states");
     let (editor, unused) = example::song().unwrap();
@@ -585,12 +585,23 @@ fn a_file_that_is_not_here_says_so_and_cannot_be_added(cx: &mut TestAppContext) 
     assert_eq!(r.list_state(), (14, 5, None));
     let regions = r.project(|p| p.clips().count());
     let rows = ["file-0", "file-1", "file-2", "file-3", "file-4"];
-    for (name, says) in [
-        ("Guitar Idea", "Wait for the file to arrive"),
-        ("Vocal Idea", "Wait for the file to arrive"),
-        ("Vinyl", "The file is missing"),
-        ("Chorus Low", "The file is damaged"),
+    for (name, label, says) in [
+        ("Guitar Idea", None, "Wait for the file to arrive"),
+        ("Vocal Idea", None, "Wait for the file to arrive"),
+        ("Vinyl", Some("Missing"), "The file is missing"),
+        ("Chorus Low", Some("Damaged"), "The file is damaged"),
+        (
+            "Ad-lib",
+            Some("Can't be read yet"),
+            "Audio files can't be read on Linux yet.",
+        ),
     ] {
+        let in_the_row = r.document.read_with(r.cx, |w, _| {
+            let files = w.session().editor().audio_files();
+            let file = files.iter().find(|f| f.name.contains(name)).unwrap().file;
+            audio_panel::problem(w, file)
+        });
+        assert_eq!(in_the_row, label, "{name}");
         r.press("cmd-f", false);
         r.frames();
         r.cx.simulate_input(name);
@@ -602,6 +613,7 @@ fn a_file_that_is_not_here_says_so_and_cannot_be_added(cx: &mut TestAppContext) 
             panel.destination().to_owned()
         });
         assert_eq!(hint, says, "{name}");
+        assert_eq!(r.cx.debug_bounds("file-listen-0"), None, "{name}");
         r.press("cmd-enter", false);
         assert_eq!(r.project(|p| p.clips().count()), regions, "{name}");
         r.press("cmd-f", false);

@@ -212,11 +212,17 @@ impl Editor {
         tempo: &crate::TempoMap,
         overlapping: OverlappingAudio,
     ) -> Result<Vec<ClipId>, EditError> {
-        self.place_recording(track, new, name, tempo, overlapping, None)
+        self.place_recording(track, new, name, tempo, overlapping, MAX_TIME, None)
     }
 
-    /// Passes through a punch range that were not stopped are `complete_until` there. What they
-    /// overlap was intended, however short it is.
+    /// `sung_until` is where the passes ended by the clock that ran. If the song has become
+    /// faster since, they reach over what nobody sang over. That stays as it is and on top, as
+    /// if the tempo had changed a moment later.
+    ///
+    /// Of a punch, `complete_until` is how far the passes go that were not stopped, or the left
+    /// edge if there is none. What they overlap was intended, however short it is, and nothing
+    /// behind the recording changes.
+    #[expect(clippy::too_many_arguments, reason = "only the recording knows them")]
     pub fn place_recording(
         &mut self,
         track: TrackId,
@@ -224,6 +230,7 @@ impl Editor {
         name: &str,
         tempo: &crate::TempoMap,
         overlapping: OverlappingAudio,
+        sung_until: Ticks,
         complete_until: Option<Ticks>,
     ) -> Result<Vec<ClipId>, EditError> {
         self.edit(ChangeKind::Edit, "Record", |editor| {
@@ -247,19 +254,21 @@ impl Editor {
                 ));
             }
             let end = end.min(MAX_TIME);
+            let reach = end.min(sung_until);
             if overlapping == OverlappingAudio::NewRegion
                 || complete_until.is_some()
-                    && editor.punch_has_no_host(track, (start, end), complete_until)
+                    && editor.punch_has_no_host(track, (start, reach), complete_until)
             {
                 let others = editor.project.clips_on(track).filter(|clip| !clip.muted);
-                let starts: BTreeSet<_> = others.map(|clip| clip.start).collect();
+                let starts = others.map(|clip| clip.start);
+                let starts: BTreeSet<_> = starts.filter(|start| *start < reach).collect();
                 let mut clips = Vec::new();
                 for clip in editor.add_apart(track, new, name, tempo)? {
                     clips.extend(editor.bring_to_front(clip, &starts)?);
                 }
                 return Ok(clips);
             }
-            let places = editor.places(track, new, (start, end), complete_until)?;
+            let places = editor.places(track, new, (start, end), reach, complete_until)?;
             if places.is_empty() {
                 return editor.add_apart(track, new, name, tempo);
             }
@@ -448,13 +457,14 @@ impl Editor {
     }
 
     /// Which regions get a recording that goes from `start` to `end`: all that it overlaps,
-    /// but for one that has just begun when it stops. Together they cover all of it. A
-    /// region of something else that is in the way of a pass is muted.
+    /// but for one that has just begun when it stops, at `reach`. Together they cover all of it.
+    /// A region of something else that is in the way of a pass is muted.
     fn places(
         &mut self,
         track: TrackId,
         new: &NewTakes,
         (start, end): (Ticks, Ticks),
+        reach: Ticks,
         complete_until: Option<Ticks>,
     ) -> Result<Vec<Place>, EditError> {
         let is_under = |clip: &&Clip| {
@@ -470,7 +480,7 @@ impl Editor {
         let mut places: Vec<Place> = Vec::new();
         let mut hidden = Vec::new();
         for clip in under {
-            if self.has_just_begun(&clip, (start, end), complete_until) {
+            if self.has_just_begun(&clip, (start, reach), complete_until) {
                 continue;
             }
             let separate = !clip.can_hold_takes();

@@ -715,6 +715,86 @@ fn a_renewed_trim_does_not_hide_a_recording() {
     });
 }
 
+/// Anna and Ben make the same cut and assign the same modulation in one step, as an agent does,
+/// and Ben goes on with one of its three values. Anna's step is the later one, so his Moss puts
+/// back what he has done. Whatever they do next, the three values are those of one edit.
+#[test]
+fn a_kept_edit_leaves_no_half_modulation() {
+    const PAIR: u16 = 16384 + 4096;
+    let [bens, annas, new] = [[0.3, 1.0, 0.0], [0.5, 1.0, 0.0], [0.2, 0.0, 3.0]];
+    for turned in 0..3 {
+        let mut kept = bens;
+        kept[turned] = [0.7, 0.0, 2.0][turned];
+        for (next, wanted) in [
+            ("nothing", kept),
+            ("Anna turns", kept),
+            ("Anna turns another", kept),
+            ("Anna undoes", kept),
+            ("Ben undoes", bens),
+        ] {
+            let mut band = Band::new(2);
+            let anna = &mut band.editors[0];
+            let keys = anna.synth_track("Serum");
+            let region = anna.chords(keys, 0, 4 * BAR);
+            let (number, name) = (3, "Wave Synth".into());
+            let device = crate::Device::Instrument { number, name };
+            let slot = anna.add_slot(keys, device, None, None).unwrap();
+            let (order, late) = (vec![0, 1], 0);
+            let way = Way { order, late };
+            way.part(&mut band);
+            let turn = |e: &mut Editor, values: [f64; 3]| {
+                let values: Vec<_> = (PAIR..).zip(values.map(Some)).collect();
+                e.turn_knobs(slot, &values)
+            };
+            let step = |e: &mut Editor, values| {
+                e.group("Agent", |e| {
+                    e.split_clips(&[region], BAR)?;
+                    turn(e, values)
+                })
+                .unwrap();
+            };
+            step(&mut band.editors[1], bens);
+            turn(&mut band.editors[1], kept).unwrap();
+            step(&mut band.editors[0], annas);
+            way.meet(&mut band);
+            let ben = &mut band.editors[1];
+            // What his Moss puts back is later than what Anna does before she gets it.
+            ben.set_clock_correction(120_000);
+            ben.settle_crossings().unwrap();
+            assert_eq!(ben.history.steps.last().unwrap().change.label, "Keep Edit");
+            if next == "Anna turns" {
+                turn(&mut band.editors[0], new).unwrap();
+            }
+            if next == "Anna turns another" {
+                // The price: that is gone, too, as if both had turned the pair at one moment.
+                let part = (turned + 1) % 3;
+                let value = (PAIR + part as u16, Some(new[part]));
+                band.editors[0].turn_knobs(slot, &[value]).unwrap();
+            }
+            way.meet(&mut band);
+            match next {
+                "Anna undoes" => drop(band.editors[0].undo(UndoScope::Edits).unwrap()),
+                "Ben undoes" => drop(band.editors[1].undo(UndoScope::Everything).unwrap()),
+                _ => {}
+            }
+            let told = way.settle(&mut band);
+            if next == "Anna turns another" {
+                assert!(told.iter().all(Vec::is_empty), "{turned}: {told:?}");
+            }
+            let e = &band.editors[0];
+            let entry = |id| {
+                let field = Field::parameter(id).unwrap();
+                e.document.entry(slot.0, field).unwrap()
+            };
+            let there = [PAIR, PAIR + 1, PAIR + 2].map(entry);
+            let edits = there.map(|it| (it.stamp, it.origin));
+            assert_eq!(edits, [edits[0]; 3], "{turned}, {next}");
+            let values = there.map(|it| it.value.clone());
+            assert_eq!(values, wanted.map(crate::Value::Number), "{turned}, {next}");
+        }
+    }
+}
+
 /// Anna has heard the note after Ben's first step. Only the next one hides it.
 fn trim_in_two_passes(band: &mut Band, way: &Way) -> TrackId {
     let (track, region) = joined(band, way);
@@ -2068,7 +2148,11 @@ fn a_crash_between_two_take_backs_loses_nothing() {
 fn only_what_is_taken_back_takes_a_walk_through_the_history() {
     use crate::conflicts::HISTORY_WALKS;
     let mut band = Band::new(2);
-    let (_, first, second) = halves(&mut band.editors[0], 0);
+    let anna = &mut band.editors[0];
+    // Without a plug-in, regions with different gains join.
+    let keys = anna.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+    let first = anna.chords(keys, 0, 4 * BAR);
+    let second = anna.split_clips(&[first], BAR).unwrap()[0];
     let way = Way {
         order: vec![0, 1],
         late: 0,

@@ -13,6 +13,7 @@ pub(super) fn available(w: &Workspace, file: FileHash) -> Result<u64, Text> {
     }
     match w.file_state(file) {
         FileState::Damaged => Err(n!("The file is damaged")),
+        FileState::Unsupported(reason) => Err(Text(reason)),
         FileState::Missing if !w.is_with_others(file) => Err(n!("The file is missing")),
         FileState::Missing | FileState::Downloading(_) => Err(n!("Wait for the file to arrive")),
         _ => session

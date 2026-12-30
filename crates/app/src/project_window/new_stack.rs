@@ -172,7 +172,7 @@ impl Timeline {
     ) {
         cx.stop_propagation();
         let modifiers = event.keystroke.modifiers;
-        if event.is_held || modifiers.platform || modifiers.alt || modifiers.control {
+        if widgets::is_held(event, cx) || modifiers.platform || modifiers.alt || modifiers.control {
             return;
         }
         match event.keystroke.key.as_str() {

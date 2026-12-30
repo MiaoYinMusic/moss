@@ -16,7 +16,7 @@ pub(super) struct Selection {
     pub(super) input: Option<u8>,
     zone: Option<ZoneId>,
     learn: Option<ZoneId>,
-    playing: Option<u8>,
+    pub(super) playing: Option<u8>,
     preset: Option<usize>,
     menu: bool,
     menu_keys: widgets::MenuKeys,
@@ -444,11 +444,7 @@ impl Panel {
                             .text_size(px(11.))
                             .max_w(px(70.))
                             .truncate()
-                            .child(if s.state == FileState::Ready {
-                                s.name.clone()
-                            } else {
-                                t!("Waiting").into()
-                            }),
+                            .child(s.label()),
                     )
                     .debug_selector(move || format!("zone-{i}"))
                     .id(("zone", i))

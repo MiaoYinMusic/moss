@@ -52,7 +52,7 @@ fn before_making_again(scratch: &Scratch) -> (Band, Way, TrackId) {
     let mut band = Band::new(3);
     on_disk(&mut band, 0, scratch);
     let anna = &mut band.editors[0];
-    let keys = anna.synth_track("Serum");
+    let keys = anna.add_track(TrackKind::Instrument, "Keys", None).unwrap();
     let long = anna.chords(keys, 0, 4 * BAR);
     let pair = [5, 6].map(|bar| anna.chords(keys, bar * BAR, BAR));
     let way = Way {
@@ -257,6 +257,75 @@ fn the_others_get_only_what_the_disk_has() {
     assert_eq!(band.editors[1].project().name(), "After");
 }
 
+/// Save As leaves the original behind, and with it all that the disk has refused. This does what
+/// `Session::save_as_confirmed` does.
+#[test]
+fn save_as_sends_only_what_the_original_has() {
+    // Nobody hears that a note is there twice, until somebody moves one of the two.
+    let notes = |editor: &Editor| {
+        let project = editor.project();
+        let clips = project.clips().map(|clip| {
+            let notes = project.notes(clip.source);
+            let notes = notes.iter().map(|n| (n.start, n.length, n.key));
+            let mut notes: Vec<_> = notes.collect();
+            notes.sort_unstable();
+            (clip.start, notes)
+        });
+        let mut clips: Vec<_> = clips.collect();
+        clips.sort_unstable();
+        clips
+    };
+    let mut wrong = Vec::new();
+    let mut whole = None;
+    for (disk, is_full, has_room) in [
+        ("never full", false, true),
+        ("full", true, false),
+        ("with room again", true, true),
+    ] {
+        let scratch = Scratch::new("full-and-saved-as");
+        let (mut band, way, keys) = before_making_again(&scratch);
+        let anna = &mut band.editors[0];
+        if is_full {
+            anna.folder_mut().unwrap().break_log();
+            assert!(matches!(anna.settle_crossings(), Err(EditError::Disk(_))));
+            assert_eq!(anna.take_outgoing(), [], "the tick sends nothing");
+            if has_room {
+                anna.folder_mut().unwrap().mend_log();
+            }
+        } else {
+            anna.settle_crossings().unwrap();
+        }
+        let sent = anna.last_outgoing();
+        let other_disk = Scratch::new("saved-as");
+        anna.save_as(&other_disk.project()).unwrap();
+        let log = read_log(&log_of(&scratch)).unwrap().records;
+        let is_there = |change: &&Change| log.contains(&Logged::Change((*change).clone()));
+        let written = sent.iter().filter(is_there).count();
+        if written != sent.len() || sent.is_empty() == has_room {
+            let n = sent.len();
+            wrong.push(format!(
+                "{disk}: {n} sent, {written} of them in the original"
+            ));
+        }
+        // Later she goes on with the original.
+        band.server.extend(sent);
+        cut_and_open(&mut band, &scratch, 0, &|log, _| Some(log.len())).unwrap();
+        // The first tick is there before the server has answered.
+        band.editors[0].settle_crossings().unwrap();
+        let heard = everything_arrives(&mut band, &way, keys);
+        let [anna, ben] = [0, 1].map(|who| notes(&band.editors[who]));
+        assert_eq!(anna, ben, "{disk}: everybody has the same");
+        let now = (heard, anna);
+        let whole = whole.get_or_insert_with(|| now.clone());
+        if now != *whole {
+            let hers = now.1.iter().flat_map(|(_, notes)| notes);
+            let n = hers.filter(|(_, _, key)| *key == 99).count();
+            wrong.push(format!("{disk}: another song, with her note {n} times"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// A recording that the song has already, or one of nothing, changes nothing. What waits for its
 /// safety copy is then the last change before it, and the disk can have refused that and more in
 /// front of it.
@@ -305,7 +374,7 @@ fn joined_by_two(cut: Cut) -> Option<(Vec<(Ticks, Ticks)>, String)> {
     let mut band = Band::new(2);
     on_disk(&mut band, 0, &scratch);
     let anna = &mut band.editors[0];
-    let keys = anna.synth_track("Serum");
+    let keys = anna.add_track(TrackKind::Instrument, "Keys", None).unwrap();
     let clips = [0, 1, 2].map(|bar| anna.chords(keys, bar * BAR, BAR));
     let way = Way {
         order: vec![1, 0],

@@ -8,6 +8,8 @@ pub(crate) fn trash(_path: &std::path::Path) -> Result<(), String> {
     Err(t!("Moving to the Recycle Bin is not available on Windows yet.").into())
 }
 
+pub fn hear_keys_that_come_up_under_command() {}
+
 pub fn list_windows_in(_title: &str) {}
 
 pub fn colour_title_bar(_window: &Window, _color: Hsla) {}

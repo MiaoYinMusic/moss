@@ -85,6 +85,43 @@ fn held_chord_and_no_lead_in_in_the_numbers() {
     let silent = job(&mut d, &mut s, json!({"do":"measure","from":"5","to":"6"}));
     assert!(silent["peak_dbfs"].is_null(), "{silent}");
 }
+/// The note ends long before the range, so nothing rings on behind it, where `measure` stops
+/// and a file goes on.
+#[test]
+fn an_export_has_the_numbers_of_measure() {
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
+    perform(&mut d,&mut s,json!([
+        {"do":"add_track","kind":"instrument","instrument":"Synth","name":"Pad"},
+        {"do":"add_region","track":"Pad","at":"1","length":"4 bars","notes":[["1","2 bars","C3",100]]}
+    ])).unwrap();
+    for part in [json!({}), json!({"tracks":["Pad"]})] {
+        let mut asks = [json!({"do":"measure"}), json!({"do":"export"})];
+        for ask in &mut asks {
+            (ask["from"], ask["to"]) = (json!("1"), json!("5"));
+            for (key, value) in part.as_object().unwrap() {
+                ask[key] = value.clone();
+            }
+        }
+        let [measured, exported] = asks.map(|ask| job(&mut d, &mut s, ask));
+        let measured = match measured["rows"].as_array() {
+            None => measured,
+            Some(_) => job(
+                &mut d,
+                &mut s,
+                json!({"do":"measure","track":"Pad","from":"1","to":"5"}),
+            ),
+        };
+        assert!(measured["loudness_lufs"].is_number(), "{measured}");
+        let levels = &exported["levels"];
+        assert_eq!(levels.as_array().unwrap().len(), 1, "{exported}");
+        for key in ["loudness_lufs", "true_peak_dbtp"] {
+            assert_eq!(levels[0][key], measured[key], "{key}: {exported}");
+        }
+    }
+    let silent = job(&mut d, &mut s, json!({"do":"export","from":"6","to":"7"}));
+    let nothing = json!([{"loudness_lufs":null,"true_peak_dbtp":null}]);
+    assert_eq!(silent["levels"], nothing);
+}
 #[test]
 fn midi_region_explains_the_track_range() {
     let (mut d, mut s) = chord();

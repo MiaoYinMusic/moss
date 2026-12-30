@@ -111,6 +111,7 @@ UTF-8，每条命令以换行结束。跳过空行和以 `#` 开头的注释。�
 - `key cmd-t`、`keydown a`、`keyup a` 使用 GPUI 键名。先点文本框，`type 一段文字` 通过输入法接口一次插入。只有隐藏运行时才能用 `paste-file 文件` 粘贴文件内容，脚本和回复里都不会出现这些内容。
 - `drag-file 700,200 loop.wav` 把文件拖到某个位置上方停住，和从访达拖过来一样。`drop-file` 在那里松手，`exit-file` 把它拖出窗口。
 - `pinch 目标 0.25` 像在触控板上张开两指一样放大，负数缩小。
+- `midi 60 90` 用一台假想的 MIDI 键盘以力度 90 按下 60 号键，`midi 60 0` 松开。设置 → MIDI 里不会列出这台键盘。
 - `project 文件` 写出完整的项目模型，包括 `state` 取整或省略的部分。
 - `click`、`double`、`right`、`move`、`down`、`up` 后接目标。拖动用 `drag 起点 终点 [修饰键] [毫秒]`，默认 160 毫秒。滚动用 `scroll 目标 dx dy`，单位为逻辑像素。修饰键如 `cmd-shift`、`alt`、`ctrl`。
 - 目标可写窗口左上角起算的 `162,250`、`#play` 或 `"General"`（设置窗口）。后两种取中心，可加偏移，如 `#play+3,-2`。用 `text 文件` 查看已登记的控件、文字和左、上、宽、高。自绘时间线等未登记部分用坐标。Retina 截图像素需除以缩放倍数。在 Linux 上，项目窗口和启动窗口最上面 24 点是菜单。坐标从菜单下面算起，`text` 列出的也一样，所以测试脚本里的位置和 Mac 上相同。截图包含菜单，从截图量出的纵坐标要减 24。编号或文字还没出现时，Moss 每一帧再找一次，3 秒后还没有才算失败。
@@ -264,12 +265,15 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `automation-bend` | 用小圆点和 ⌃⇧ 拖弯一段渐强和一段渐弱。在弯的线上加点、移动点，拷贝一条弯的线，再把一条变直。点和弯度由脚本自己核对。比较矮的和高的轨道 | dots.png、bending.png、bent.png、cut.png、copied.png、low.png、high.png |
 | `automation-regions` | 拖动、粘贴、重复一个下面有音量曲线的片段。回答提问，记住回答，再移到没有这个发送的轨道。带走的点和片段的位置由脚本自己核对 | question.png、moved.png、pasted.png、remember.png、repeated.png、menu.png、left-behind.png、settings.png |
 | `autopunch` | 用假的麦克风在一段音里自动插入，没到范围就停，从范围后面开始，录按住的键，把范围之前弹的也留下来，再重新打开这首歌。punched.wav 里只有第 2 到 6 秒是新的音 | strip.png、inside.png、punched.png、nothing.png、refused.png、notes.png、captured.png、reopened.png |
+| `bounce-kinds` | 并轨成 CD 用的 WAV，在通知里看响度。下一次并轨又从平常的格式开始 | wav-24.png、wav-16.png、done.png、again.png |
+| `bounce-m4a` | 在 Mac 上并轨成 M4A，在通知里看响度 | m4a.png、done.png |
 | `capture-midi` | 不录音弹几个音，再用 ⇧R 留下来，绕着循环时留成几个分段。没有人弹过时，有一条提示说明 | nothing.png、playing.png、menu.png、takes.png |
 | `chain` | 导入合成底鼓和贝斯，比较“没有输出”、侧链压缩、独奏和 Gate 的并轨 | menu.png、compressor.png、solo.png、gate.png |
 | `chords` | 共同写和弦，移动段落后核对位置 | chords.png |
 | `drag-preview` | 拖进来的文件在松手之前只改变预览，按住 ⌃⇧ 时也一样 | anna/preview.png、exited.png、dropped.png |
 | `everything` | 只用自带乐器编曲、校音、选分段、混音和导出，对比宽窄窗口 | arp-1440.png、pitch-1120.png、comp-1120.png、mixer-1440.png、export-1120.png |
 | `export` | 比较分轨文件，并轨中继续编辑，并轨前后声音相同 | dialog.png、bounced.png |
+| `export-names` | 用轨道编号、名称和自己的文字组合文件名，也在较矮的窗口里试。向同一个文件夹导出两次：第二次先显示新的名称，然后才写入 | names.png, template.png, low.png, taken.png |
 | `favorites` | 乙给一个插件加星标，把另一个放进新的分组。甲都看不到，歌曲也不变。乙重新启动后两样都在，设置里也有 | ben/star.png、menu.png、group.png、search.png、settings.png、groups.png、favorites.png |
 | `flexpitch` | 合成单声部旋律，同时改音高和增益，撤销、六个把手、移动、修剪、拆分接合、校音、转 MIDI 和整段移调，逐采样比较 | 两边的 editor.png 看选中音和把手，anna/menu.png 看右键菜单，anna/tracks.png 看拉高的轨道和片段检查器 |
 | `freeze` | 从菜单冻结轨道，拖动被拒绝，在提示里解冻，移动片段，撤销后重新冻结 | frozen.png、menu.png、refused.png、plug-in.png、moved.png、changed.png、again.png |
@@ -281,6 +285,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `languages` | 甲的窗口是中文，乙的是英文。两人轮流编辑、撤销和重做，也在断开时各自编辑。两边的项目完全相同，历史各用各的语言，甲的撤销被拒时用中文说明原因 | 两人的 history.png |
 | `loops` | 拖片段边缘循环，搭档连续粘贴 | handle.png、looped.png、pasted.png |
 | `menus` | 在 Linux 上按 F10 打开窗口里的菜单，走到“文件”和“编辑”，再关上。之后空格仍能播放和停止歌曲 | closed.png、file.png、edit.png |
+| `midi-light` | 歌曲停着时，LCD 里的圆点是暗的，MIDI 键盘按下和松开琴键时各亮一下，然后自己熄灭。鼠标停在上面会说明它的意思 | rest.png、lit.png、after.png、tip.png、narrow.png |
 | `midi-takes` | 绕着循环录音符，展开分段，改选另一个，打开它的音符，再撤销 | menu.png、second-pass.png、open.png、take-menu.png、editor.png |
 | `midifx` | 甲插琶音器并选预置，乙改速度、加音符。从和弦中间播放查 middle.txt，逐采样比较并轨。写回后检查十六个音的时间、长度、键号、力度，比较 shared.wav 和 written.wav，再撤销 | anna/Arpeggiator.png、Chord.png、mixer.png、chain.png、inspector.png、ben/notes.png |
 | `mixing` | 总线、发送、效果、独奏和自动化曲线 | eq.png、reverb.png、solo.png、curve.png |

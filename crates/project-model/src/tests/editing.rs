@@ -457,6 +457,31 @@ fn halves_that_stay_with_different_versions_do_not_join() {
     assert_eq!((whole.pinned, whole.end()), (new, 2 * BAR));
 }
 
+/// The others hear a file of each region, and hear it with the gain of the region.
+#[test]
+fn regions_with_different_gains_do_not_join_if_files_play_them() {
+    let mut e = editor(0);
+    let track = e.synth_track("Serum");
+    let clips = [0, 2 * BAR].map(|start| e.chords(track, start, BAR));
+    e.set_clip_gain(&clips[1..], -6.0).unwrap();
+    let before = e.project().clone();
+    let why = e.join_clips(&clips).map(drop).unwrap_err().to_string();
+    assert!(why.contains("Gain"), "{why}");
+    assert_eq!(*e.project(), before);
+    e.set_clip_gain(&clips[..1], -6.0).unwrap();
+    let joined = e.join_clips(&clips).unwrap();
+    assert_eq!(e.project().clip(joined).unwrap().gain_db, -6.0);
+    let half = e.split_clips(&[joined], BAR).unwrap()[0];
+    e.set_clip_gain(&[half], 0.0).unwrap();
+    assert!(e.join_clips(&[joined, half]).is_err());
+
+    // Moss plays its own instruments without files, so nobody hears a gain there.
+    let own = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+    let clips = [0, 2 * BAR].map(|start| e.chords(own, start, BAR));
+    e.set_clip_gain(&clips[1..], -6.0).unwrap();
+    e.join_clips(&clips).unwrap();
+}
+
 #[test]
 fn a_looped_recording_needs_a_new_one_to_join() {
     let mut e = editor(0);

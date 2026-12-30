@@ -4,7 +4,7 @@ mod player;
 
 use moss_audio_engine::{
     AudioThreadGuard, NoteEvent,
-    NoteKind::{Control, On, PitchBend},
+    NoteKind::{self, Control, On, PitchBend},
     allocation_violations,
 };
 use moss_instruments::Instrument::WaveSynth;
@@ -246,6 +246,56 @@ fn a_curve_that_jumps_with_a_note_reaches_it() {
     }
 }
 
+/// Release counts from where a note ends, and Glide from where a key takes a note over.
+#[test]
+fn a_curve_that_jumps_with_the_end_of_a_note_reaches_it() {
+    const ALL_UP: NoteKind = Control {
+        controller: 123,
+        value: 0.,
+    };
+    let held = [on(0, 60), pedal(10, 1.), off(400, 60)];
+    // Only Env 3 makes it loud, and Env 1 waits for it.
+    let by_env_3 = [
+        (4115, 0.),
+        route("Env 3", 4115, 100.),
+        (4343, 100.),
+        (4304, 5000.),
+    ];
+    /// What the curve moves, the other knobs, how the note begins and how it ends in a frame.
+    type Case<'a> = (
+        u16,
+        &'a [(u16, f64)],
+        &'a [NoteEvent],
+        fn(usize) -> NoteEvent,
+    );
+    let cases: [Case; 5] = [
+        (4304, &[], &held[..1], |frame| off(frame, 60)),
+        (4304, &[], &held, |frame| pedal(frame, 0.)),
+        (4304, &[], &held[..1], |frame| event(frame, 0, ALL_UP)),
+        (4344, &by_env_3, &held[..1], |frame| off(frame, 60)),
+        (4003, &[(4002, LEGATO)], &held[..1], |frame| on(frame, 72)),
+    ];
+    for (i, (id, knobs, begin, end)) in cases.into_iter().enumerate() {
+        // Where the song starts, at the start of a step and in the middle of one.
+        for frame in [0, 960, 970] {
+            let sound = |time, jump: &[NoteEvent]| {
+                let mut player = Player::new(&[knobs, &[(id, time)]].concat());
+                let mut events = [begin, &[end(frame)], jump].concat();
+                if frame == 0 {
+                    player.playing = false;
+                    player.play(960, begin);
+                    player.playing = true;
+                    events.drain(..begin.len());
+                }
+                player.play(9600, &events)
+            };
+            let there = sound(2000., &[turn(frame, id.into(), 0.)]);
+            assert!(there == sound(0., &[]), "case {i} at {frame}");
+            assert!(there != sound(2000., &[]), "case {i}");
+        }
+    }
+}
+
 /// While the song stands still, notes are counted.
 #[test]
 fn a_stopped_song_draws_too() {
@@ -329,6 +379,30 @@ fn a_glide_does_not_hear_where_in_a_step_it_begins() {
         for wait in 1..=32 {
             let there = decibels(&first, &sound(wait));
             assert!(there < -40., "mode {mode}, {wait} frames later: {there:.1}");
+        }
+    }
+}
+
+/// A bounce knows nothing of a key that somebody has tried while the song stood still.
+#[test]
+fn a_key_tried_before_the_start_does_not_bend_the_first_note() {
+    for mode in [POLY, MONO, LEGATO] {
+        let start = |tried: &[NoteEvent]| {
+            let mut player = Player::new(&[(4002, mode), (4003, 200.)]);
+            player.playing = false;
+            player.play(BEAT, tried);
+            player.playing = true;
+            player.left(9600, &[on(0, 72)])
+        };
+        let tried = [on(0, 36), pedal(10, 1.), off(2000, 36), pedal(3000, 0.)];
+        assert!(start(&tried) == start(&[]), "mode {mode}");
+        if mode == POLY {
+            continue;
+        }
+        // One that is still down, or that the pedal holds, leads into it.
+        for held in [&tried[..1], &tried[..3]] {
+            let middle = pitch(&start(held)[4800 - 480..4800 + 480]);
+            assert!((middle - 54.).abs() < 0.5, "mode {mode}: {middle}");
         }
     }
 }

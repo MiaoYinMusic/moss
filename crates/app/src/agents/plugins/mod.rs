@@ -210,7 +210,7 @@ impl Home {
         Some(match blocked {
             Blocked::Changed => (
                 n!("Changed"),
-                n!("Changed since you allowed it. Answer in the Moss window."),
+                n!("Changed since you allowed it. Moss asks you about it in the window of a song."),
             ),
             Blocked::Declined => (
                 n!("Changed"),
@@ -415,6 +415,19 @@ fn check(trust: &Rc<RefCell<Trust>>, path: &Path, name: &str) -> Option<Reply<()
         };
         Err(PluginError::NotAllowed(why))
     }))
+}
+
+/// Takes over what the checks since the start have found. It runs also while no song is open,
+/// so that Settings → Plug-ins says it then. Only the window of a song asks.
+pub(crate) fn finish_checks(cx: &mut App) {
+    if !cx.has_global::<Home>() {
+        return;
+    }
+    cx.global_mut::<Home>().checks.retain_mut(|check| {
+        let mut context = Context::from_waker(Waker::noop());
+        check.as_mut().poll(&mut context).is_pending()
+    });
+    show_blocked(cx);
 }
 
 /// Tells Settings → Plug-ins what does not load, once for each change.
@@ -853,21 +866,14 @@ impl Queue {
             return None;
         }
         self.finish_again(s, cx);
-        let asked = self.changed_build(cx);
-        show_blocked(cx);
-        asked
+        finish_checks(cx);
+        self.changed_build(cx)
     }
-    fn changed_build(&self, cx: &mut App) -> Option<Question> {
+    fn changed_build(&self, cx: &App) -> Option<Question> {
         if self.again.is_some() {
             return None;
         }
-        let home = cx.global_mut::<Home>();
-        home.checks.retain_mut(|check| {
-            check
-                .as_mut()
-                .poll(&mut Context::from_waker(Waker::noop()))
-                .is_pending()
-        });
+        let home = cx.global::<Home>();
         let trust = home.trust.borrow();
         let r = home
             .records

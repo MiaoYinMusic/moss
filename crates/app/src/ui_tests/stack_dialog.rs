@@ -475,6 +475,10 @@ fn a_held_key_makes_one_stack_on_x11(cx: &mut TestAppContext) {
 
 fn hold_the_keys_for_stacks(says_it_repeats: bool, cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
+    #[cfg(target_os = "linux")]
+    if !says_it_repeats {
+        super::held_keys::as_on_x11(&mut r);
+    }
     for (key, (_, _, kind, name)) in ["shift-cmd-h", "shift-cmd-g"].into_iter().zip(KINDS) {
         let hold = |r: &mut Rig| {
             r.press(key, false);
@@ -515,7 +519,7 @@ fn hold_the_keys_for_stacks(says_it_repeats: bool, cx: &mut TestAppContext) {
 }
 
 /// A text field keeps the release of a key to itself. The panel of Musical Typing notices only if
-/// it had the keys before the field.
+/// it had the keys before the field. The dialog opens with ⌘, which can still be down.
 #[gpui::test]
 fn a_note_ends_although_a_field_has_the_keys(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
@@ -524,24 +528,34 @@ fn a_note_ends_although_a_field_has_the_keys(cx: &mut TestAppContext) {
     r.double_click(region);
     r.press("cmd-k", false);
     r.click(region);
-    r.press("a", false);
-    r.tick();
-    let sounds = |r: &mut Rig| {
-        r.cx.read(|cx| r.shell.read(cx).roll.read(cx).key_is_held(60))
+    let release = |r: &mut Rig, key| {
+        r.cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: Keystroke::parse(key).unwrap(),
+        });
+        r.tick();
     };
-    assert!(sounds(&mut r));
+    let sounds = |r: &mut Rig| {
+        let held = |key| {
+            r.cx.read(|cx| r.shell.read(cx).roll.read(cx).key_is_held(key))
+        };
+        [60, 64].map(held)
+    };
+    r.press("a", false);
+    r.press("d", false);
+    r.tick();
+    assert_eq!(sounds(&mut r), [true, true]);
     r.open_stack_dialog();
     r.press("tab", false);
-    r.cx.simulate_event(gpui::KeyUpEvent {
-        keystroke: Keystroke::parse("a").unwrap(),
-    });
-    r.tick();
-    assert!(!sounds(&mut r));
+    release(&mut r, "cmd-a");
+    assert_eq!(sounds(&mut r), [false, true], "the other key is still down");
     let name = r.timeline.read_with(r.cx, |t, cx| match &t.dialog {
         Some(Dialog::Stack(form)) => form.name.read(cx).text().to_owned(),
         _ => panic!("no dialog"),
     });
     assert_eq!(name, "");
+    r.press("escape", false);
+    release(&mut r, "d");
+    assert_eq!(sounds(&mut r), [false, false]);
 }
 
 /// The dialog would take the region from the pointer, and it would stay where it was.

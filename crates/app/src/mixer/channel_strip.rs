@@ -126,6 +126,8 @@ pub enum SlotState {
     Ready,
     Crashed(String),
     Missing(String),
+    /// Moss is still looking for it.
+    Searching,
     NeedsUpdate,
     Late,
     /// Its track plays a file, so it is not heard and cannot be changed.
@@ -473,6 +475,16 @@ impl ChannelStrip {
         });
     }
 
+    /// Ends a drag, because nobody will paint the strip any more, and only a painted one follows
+    /// the pointer. Whoever calls this passes the event on: what comes from a strip that is
+    /// dropped does not arrive.
+    pub(crate) fn let_go(&self, cx: &mut App) -> Option<StripEvent> {
+        self.controls.update(cx, |controls, _| {
+            let drag = controls.drag.take()?;
+            controls.changed(drag.field, drag.value, true)
+        })
+    }
+
     pub(crate) fn close_popups(&self, cx: &mut App) {
         self.controls.update(cx, |controls, cx| {
             controls.menu = None;
@@ -649,12 +661,17 @@ impl Controls {
     }
 
     fn change(&mut self, field: Field, value: f32, finished: bool, cx: &mut Context<Self>) {
+        if let Some(event) = self.changed(field, value, finished) {
+            cx.emit(event);
+            cx.notify();
+        }
+    }
+
+    /// Puts it there, and returns what others have to hear of it.
+    fn changed(&mut self, field: Field, value: f32, finished: bool) -> Option<StripEvent> {
         let track = self.data.track;
-        let Some(current) = self.data.value_mut(field) else {
-            return;
-        };
-        *current = value;
-        let event = match field {
+        *self.data.value_mut(field)? = value;
+        Some(match field {
             Field::Volume => StripEvent::SetVolume {
                 track,
                 db: value,
@@ -670,10 +687,8 @@ impl Controls {
                 db: value,
                 finished,
             },
-            Field::Name => return,
-        };
-        cx.emit(event);
-        cx.notify();
+            Field::Name => return None,
+        })
     }
 
     fn finish(&mut self, cx: &mut Context<Self>) {
@@ -1890,7 +1905,7 @@ impl SlotData {
         };
         match self.state {
             SlotState::NeedsUpdate => t!("Update Moss · {name}", name),
-            SlotState::Loading => format!("… {name}"),
+            SlotState::Loading | SlotState::Searching => format!("… {name}"),
             SlotState::Crashed(_) => format!("! {name}"),
             SlotState::Missing(_) => format!("? {name}"),
             SlotState::Late => t!("Late · {name}", name),
@@ -1904,6 +1919,7 @@ impl SlotData {
             SlotState::Missing(reason) => Some(t!("Missing. {reason}", reason)),
             SlotState::NeedsUpdate => Some(t!("Needs a newer Moss").into()),
             SlotState::Loading => Some(t!("Loading…").into()),
+            SlotState::Searching => Some(t!("Moss is still looking for plug-ins.").into()),
             SlotState::Late => Some(t!("Late audio blocks").into()),
             SlotState::Frozen => Some(t!("Frozen").into()),
             SlotState::Ready => None,
@@ -2731,6 +2747,16 @@ mod tests {
         let slot = &mut data.slots[0];
         slot.state = SlotState::Crashed("It did not start.".into());
         assert_eq!(slot.tip(), format!("{} · It did not start.", slot.name));
+    }
+
+    #[test]
+    fn a_plug_in_that_moss_is_still_looking_for_is_not_missing() {
+        let mut data = strip(1);
+        let slot = &mut data.slots[0];
+        slot.state = SlotState::Searching;
+        let tip = format!("{} · Moss is still looking for plug-ins.", slot.name);
+        assert_eq!(slot.tip(), tip);
+        assert_eq!(slot.label(), format!("… {}", slot.name));
     }
 
     #[gpui::test]

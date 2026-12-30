@@ -51,7 +51,7 @@ pub(in crate::sounds) fn unknown_in(slot: &Slot, project: &Project) -> Option<St
     let knows_curve = |of| match (of, project.heard_curve(of)) {
         (Automated::Knob(_, id), Some(curve)) => parameter(slot, id).is_some_and(|it| {
             let mut points = curve.points().iter();
-            it.items().is_none() || points.all(|point| it.knows(it.from_unit(point.1)))
+            it.items().is_none() || points.all(|point| it.knows(heard(it, point.1)))
         }),
         _ => true,
     };
@@ -63,6 +63,12 @@ pub(in crate::sounds) fn unknown_in(slot: &Slot, project: &Project) -> Option<St
     (has_knobs && !is_known).then(|| update_to_use(&slot.device))
 }
 
+/// What the device hears of a point. The engine sends it in single precision, and that can put it
+/// on the other side of the border between two items.
+fn heard(knob: &Parameter, value: f64) -> f64 {
+    knob.from_unit(f64::from(value as f32))
+}
+
 /// The lowest and the highest table of a curve that chooses tables, by the id of its knob.
 pub(in crate::sounds) type TableCurve = (u16, u16, u16);
 
@@ -72,7 +78,7 @@ pub(in crate::sounds) fn table_curves(slot: &Slot, project: &Project) -> Vec<Tab
     }
     let curves = moss_instruments::wave::TABLES.into_iter().filter_map(|id| {
         let curve = project.heard_curve(Automated::Knob(slot.id, id))?;
-        let table = |value| Some(parameter(slot, id)?.from_unit(value) as u16);
+        let table = |value| Some(heard(parameter(slot, id)?, value) as u16);
         let tables: Option<Vec<_>> = (curve.points().iter()).map(|p| table(p.1)).collect();
         let tables = tables?;
         Some((id, *tables.iter().min()?, *tables.iter().max()?))

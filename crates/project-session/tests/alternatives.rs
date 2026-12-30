@@ -1167,13 +1167,25 @@ fn write_into(path: &PathBuf, bytes: &[u8]) {
 #[cfg(unix)]
 #[test]
 fn nothing_ends_on_a_full_disk() {
+    run_with_small_files(&["on_a_full_disk", "on_a_disk_that_a_ride_would_fill"]);
+}
+
+/// The session is gone after that, and so are its notices.
+#[cfg(unix)]
+#[test]
+fn closing_says_that_a_full_disk_refused_the_level_in_a_hand() {
+    run_with_small_files(&["on_a_disk_without_room_for_a_level"]);
+}
+
+#[cfg(unix)]
+fn run_with_small_files(tests: &[&str]) {
     // To a process, a disk is full as well when no file may get any larger. Shells count in
     // other units, so it finds out the size by itself.
     let small_files = "trap '' XFSZ; ulimit -f 400; exec \"$0\" --ignored --exact \"$@\"";
     let done = std::process::Command::new("/bin/sh")
         .args(["-c", small_files])
         .arg(std::env::current_exe().unwrap())
-        .args(["on_a_full_disk", "on_a_disk_that_a_ride_would_fill"])
+        .args(tests)
         .env("MOSS_FULL_DISK", "")
         // Through a pipe: the log of all tests can be larger than what it may write.
         .output()
@@ -1181,7 +1193,7 @@ fn nothing_ends_on_a_full_disk() {
     let text = String::from_utf8_lossy(&done.stdout);
     let errors = String::from_utf8_lossy(&done.stderr);
     assert!(
-        done.status.success() && text.contains("2 passed"),
+        done.status.success() && text.contains(&format!("{} passed", tests.len())),
         "{}\n{text}\n{errors}",
         done.status
     );
@@ -1215,6 +1227,26 @@ fn on_a_full_disk() {
     rig.tick();
     assert!(rig.project().points(of).len() > 1);
     assert_eq!(rig.editor().alternative(), slow);
+}
+
+#[test]
+#[ignore = "runs in a process that can only write small files"]
+fn on_a_disk_without_room_for_a_level() {
+    if std::env::var_os("MOSS_FULL_DISK").is_none() {
+        return;
+    }
+    let (mut rig, keys, _) = song();
+    fill_disk(&mut rig, 2 * 1024);
+    let mut level = 0.0;
+    while rig.edit(|e| e.set_volume(TrackId::OUTPUT, level)).is_ok() {
+        level -= 0.01;
+    }
+    let of = Automated::Volume(keys);
+    rig.hold(of, -20.0);
+    let why = rig.try_to_close().unwrap_err().to_string();
+    assert!(why.starts_with("The change could not be saved"), "{why}");
+    rig.open();
+    assert_eq!(rig.project().fixed_value(of), Some(0.0));
 }
 
 /// Leaves room for so many bytes in the log.

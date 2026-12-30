@@ -563,3 +563,50 @@ fn an_agent_renames_stars_and_deletes() {
     let what = json!({"kind":"presets","slot":"Synth","search":"bell"});
     assert_eq!(read(&mut d, &mut s, what)["items"], json!(["Chiming Bell"]));
 }
+
+/// The list of stars can be damaged, and the disk full.
+#[test]
+fn a_new_name_and_a_star_come_together_or_not_at_all() {
+    let (mut d, mut s) = start();
+    let slot = act(&mut d, &mut s, add()).unwrap()["slot"].clone();
+    let save = json!({"do":"save_preset","slot":slot,"name":"Qualm","category":"Keys"});
+    act(&mut d, &mut s, save).unwrap();
+    let edit = |preset: &str, name: &str, starred: bool| json!({"do":"edit_preset","preset":preset,"name":name,"starred":starred});
+    let row = |d: &mut ActionRunner, s: &mut Rig| {
+        let [row] = <[Value; 1]>::try_from(presets(d, s, json!({"search":"qualm"}))).unwrap();
+        (row["name"].clone(), row["starred"] == true)
+    };
+    let folder = s.profile.folder().join("Presets");
+    let list = folder.join("favorites.txt");
+    // The list is written into the second file first.
+    let new = folder.join("favorites.new");
+
+    std::fs::write(&list, "star").unwrap();
+    let refused = act(&mut d, &mut s, edit("Qualm", "Qualms", true)).unwrap_err();
+    assert!(
+        refused.text.contains("favorites is damaged"),
+        "{}",
+        refused.text
+    );
+    assert_eq!(row(&mut d, &mut s), ("Qualm".into(), false));
+    std::fs::remove_file(&list).unwrap();
+
+    std::fs::create_dir(&new).unwrap();
+    let refused = act(&mut d, &mut s, edit("Qualm", "Qualms", true)).unwrap_err();
+    assert!(
+        refused.text.contains("save the favorites"),
+        "{}",
+        refused.text
+    );
+    assert_eq!(row(&mut d, &mut s), ("Qualm".into(), false));
+    std::fs::remove_dir(&new).unwrap();
+
+    act(&mut d, &mut s, edit("Qualm", "Qualms", true)).unwrap();
+    assert_eq!(row(&mut d, &mut s), ("Qualms".into(), true));
+    // No file can have this name.
+    act(&mut d, &mut s, edit("Qualms", "a/b", false)).unwrap_err();
+    assert_eq!(row(&mut d, &mut s), ("Qualms".into(), true));
+    act(&mut d, &mut s, edit("Qualms", "Qualm", false)).unwrap();
+    assert_eq!(row(&mut d, &mut s), ("Qualm".into(), false));
+    assert!(!std::fs::read_to_string(&list).unwrap().contains("Qualm"));
+}

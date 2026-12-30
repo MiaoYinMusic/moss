@@ -220,8 +220,9 @@ impl SharedPlayback {
 
     pub fn seek(&mut self, core: &mut Core, client: Option<&Client>, tick: Ticks) -> bool {
         let playing = core.transport.playing;
-        // I have not begun yet, and the others do not have to stop.
-        if !playing && self.plays_without_me() {
+        // I have not begun yet, and the others do not have to stop. But a Play of mine that the
+        // server has not answered yet would still start all, so this has to follow it.
+        if !playing && self.plays_without_me() && self.pending.is_none() {
             return false;
         }
         let is_told = self.tell(core, client, playing, tick);
@@ -925,6 +926,36 @@ mod tests {
             hear(session, Event::Room(answer));
             assert_eq!(session.transport().playing, plays);
             assert!(session.sharing.room.pending.is_none(), "{plays}");
+        }
+    }
+
+    /// Anna plays, and Ben waits for the next command, as after a recording. Until the server has
+    /// answered to his Play, he still stands, so his Stop goes back to the beginning.
+    #[test]
+    fn stop_right_after_play_counts_while_others_play() {
+        for presses_play in [true, false] {
+            let mut rig = connected();
+            let session: &mut crate::Session = &mut rig;
+            let play = an_old_play(session, 100.);
+            hear(session, Event::Room(play));
+            session.sharing.room.wait(&mut session.core);
+            hear_who_is_there(session, Some(HER_BEAT));
+            assert!(session.follow_state().waits);
+            if presses_play {
+                session.play_from(ticks(8.));
+                let answer = my_answer(session, true);
+                session.stop();
+                hear(session, Event::Room(answer));
+                assert!(!session.transport().playing, "he has pressed Stop since");
+                let answer = my_answer(session, false);
+                hear(session, Event::Room(answer));
+            } else {
+                session.stop();
+            }
+            assert!(!session.transport().playing);
+            assert!(session.sharing.room.pending.is_none(), "{presses_play}");
+            // Without a Play of his own, he does not stop her.
+            assert_eq!(session.follow_state().waits, !presses_play);
         }
     }
 

@@ -48,7 +48,9 @@ Automatic rendering lets a collaborator hear a plug-in they do not have. The tra
 
   The whole-source file lacks that release, so Moss also renders the cut range separately, keyed by both edges. Pinned regions skip this render. It is unnecessary if the excluded range contains no notes or relevant controllers and nothing such as a pedal remains held. Contiguous split halves need no extra render at their join. Aliases and loop passes with matching edges share a file. Changes to notes outside the edges do not invalidate it.
 
-  Until the file arrives, Moss plays the whole-source file without a tail after the cut and marks the region **Older sound**. Moss still renders the whole source so extending an edge reveals audio immediately. Version 0.2.3 understands only that file. The separate cut render stays out of the version menu.
+  The whole-source file ends with the last bar that has notes, and lets go of the pedal there. A region can be longer. If the pedal or a wheel is still held at that bar line, a controller or plug-in parameter moves behind it, or MIDI effects play on there, Moss renders the range of the region separately, too. Its recipe has the tempo up to its own right edge. Until that file arrives, the whole-source file counts as outdated, so a bounce waits. Versions up to 0.2.13 do not know this and go on playing the whole-source file. If the owner of the instrument still has one of them, nobody makes the other file, and the region stays **Older sound** for newer versions.
+
+  Until the file of a cut arrives, Moss plays the whole-source file without a tail after the cut and marks the region **Older sound**. Moss still renders the whole source so extending an edge reveals audio immediately. Version 0.2.3 understands only that file. The separate cut render stays out of the version menu.
 
 ### Render order and cost
 
@@ -61,7 +63,7 @@ The owner of the plug-ins renders. While the owner is offline or [in another alt
 3. Render with the same settings in a separate set of plug-in processes so playback continues. `AudioProcessor::lead_in` gives the plug-ins a 0.5-second warm-up in real time. Run them together without notes, advance the transport, jump back to the start and discard the output. After loading, BA-1 needs to process 85 ms of audio and wait a little longer before it sounds. Its timers do not speed up for offline rendering.
 
    Some plug-ins, such as Repro-1, make a thump if the first note comes within 0.25 seconds of the transport starting.
-4. Remove plug-in latency. Behind the end, plug-ins are told that the song plays on from there, so an LFO in time with it does not jump in the tail. After 2 continuous seconds below about −90 dBFS with no pending echo, trim the tail to the last sample above the threshold. Cap the tail at 30 seconds. If sound never decays, as with modeled background noise, fade out over the last 0.5 seconds.
+4. Remove plug-in latency. Behind the end, plug-ins are told that the song plays on from there, so an LFO in time with it does not jump in the tail, and a new tempo or time signature there comes in its frame. After 2 continuous seconds below about −90 dBFS with no pending echo, trim the tail to the last sample above the threshold. Cap the tail at 30 seconds. If sound never decays, as with modeled background noise, fade out over the last 0.5 seconds.
 5. Write a 24-bit stereo WAV at the project sample rate, upload it and add a version to the document. For peaks above 0 dBFS, turn down the whole file first to avoid clipping. Store the factor as version gain and multiply it back in on playback. Of 11 plug-ins that produced sound, 2 exceeded the limit. The highest reached +7 dB [Measured].
 
 When your plug-in can run live, downstream effects, version choice and unsaved settings determine whether you hear a file instead. See [Mixing](../features/mixing.md#how-collaborators-hear-third-party-effects).
@@ -79,7 +81,7 @@ The last row explains why **only a file identifies the sound of a version**. A r
 
 ## What collaborators hear: rendered audio
 
-- Instrument recipes replace a single BPM with the tempo map at this pass’s position, from source beat zero to the source end. Constant tempo must keep the old hash. Otherwise every older project would have to render again. The same rule applies to anything you add to a recipe. If a project does not use the new setting, its recipe must not change by a single byte. The tests `recipe_bytes_stay_compatible`, `constant_tempo_keeps_existing_render_and_print_keys` and `a_bend_changes_what_a_file_is_made_from_and_straight_lines_keep_it` compare fixed hashes.
+- Instrument recipes replace a single BPM with the tempo map at this pass’s position, from source beat zero to the source end, or to the right edge of a region that [sounds on behind it](#how-moss-produces-sound). Constant tempo must keep the old hash. Otherwise every older project would have to render again. The same rule applies to anything you add to a recipe. If a project does not use the new setting, its recipe must not change by a single byte. The tests `recipe_bytes_stay_compatible`, `constant_tempo_keeps_existing_render_and_print_keys` and `a_bend_changes_what_a_file_is_made_from_and_straight_lines_keep_it` compare fixed hashes.
 - Placing one source at two different tempos produces two recipes and two renders. Each loop pass follows the same rule. Identical recipes render once.
 - `Version` records the render tempo map in `Field::TEMPO` on the version object. If recipes differ, Moss combines both maps into a `FlexMap` and stretches the old file to the current tempo while the new render runs.
 - When bouncing a project with tempo changes, even the instrument owner uses the renders if every pass has a matching local render and the plug-in has no unsaved changes. If a loop starts between frames, different rounding orders could otherwise put the two computers one frame apart. Live playback still uses the instrument.
@@ -87,7 +89,7 @@ The last row explains why **only a file identifies the sound of a version**. A r
 
 **A print recipe** includes the input file and range, region gain, fades, speed and Flex, the starting beat within the bar, BPM, time signature, settings of all effects through this segment and control curves during the passage. Two consequences follow.
 
-- Moves by whole bars, copies, loops and splits left in place reuse a print when these inputs match. Behind a Wave Synth each place in the song gets a print of its own, because its LFOs and the phases of its waves go with the song (`Project::goes_with_the_song`).
+- Moves by whole bars, copies, loops and splits left in place reuse a print when these inputs match. Behind a Wave Synth each place in the song gets a print of its own, because its LFOs and the phases of its waves go with the song (`Project::goes_with_the_song`). The recipe then also includes the curves in the 50 ms for which a print rings on behind its end. What a side chain plays only from the end on is neither in the file nor in the recipe.
 - The print includes plug-in parameter automation, so collaborators hear it.
 
 Each instrument render includes connected output pairs in the recipe. A version contains equal-length files with a shared gain and tempo map. It replaces the previous version only after all files arrive. Older single-file versions still play the first pair. Exporting or bouncing the instrument alone in place takes only the first pair.
@@ -238,18 +240,20 @@ Ceiling in Limiter sets a peak limit. The detector uses eightfold oversampling. 
 
 A worker measures the in-memory render in blocks without writing a temporary file.
 
-- `Session::bounce` keeps the full mix, including buses, Stereo Out and current solos. `export_tracks` and `export_regions` take audio from tracks before sends and outputs.
+- `Session::bounce_as` keeps the full mix, including buses, Stereo Out and current solos. `Session::bounce` is the short form without Normalize, as a 48 kHz WAV. `export_named` takes audio from tracks or regions, before sends and outputs, and names the files after a `NameTemplate`. `export_names` says these names before anything is written.
 
 - `bounce_in_place` uses the same render path. It writes to the project file store and creates a recording that remembers the original tempo and follows tempo. It copies output, sends and send level curves to the new track. If the file omits volume and pan, it also copies the fader, pan and their curves.
 
 - Each job captures the project and range at submission, even when queued. Once all files arrive, one `Editor::group_within` creates “Bounce in Place”. If the source track is gone, Moss appends the result. When replacing whole tracks it preserves tracks edited since submission.
 
-- Without a window, use `ExportOptions::default()` and `InPlaceOptions::default()` for defaults. `Session::export_tracks(&ids, folder, options)` and `Session::export_regions(&ids, folder, options)` each write a set of files.
+- Without a window, use `ExportOptions::default()` and `InPlaceOptions::default()` for defaults. `Session::export_named(source, folder, options, &NameTemplate::default())` writes a set of files. `source` is `BounceSource::Tracks(ids)` or `BounceSource::Regions(ids)`.
 
-  For a bounce in place, call `Session::bounce_in_place(source, options)` with `source` set to `BounceSource::Tracks(ids)` or `BounceSource::Regions(ids)`.
+  For a bounce in place, call `Session::bounce_in_place(source, options)` with the same kind of `source`.
 - All three operations and `Session::bounce` return a `JobId` on successful submission. `bounce_jobs()` yields IDs and progress in queue order. `cancel(id)` cancels only that job.
 
   When `tick()` reports `Changed.jobs`, call `take_finished()` once to drain all completed IDs and results, including failures and cancellations. Successful results list new tracks, regions, file paths, recording hashes and notices.
+
+  Every render runs at 48 kHz. For a bounce or an export, the worker then measures loudness, converts to 44.1 kHz if chosen, normalizes and writes the file. The filter of [resample.rs](../../../crates/media-files/src/resample.rs) keeps everything up to 20 kHz and leaves less than -100 dB of what does not fit. True peak belongs to what is written, so Moss reads an M4A file back for it. `BounceResult::levels` has both numbers for each file.
 
   With a project window open, `Workspace::tick` collects the results. Other callers in the same session cannot collect them again.
 

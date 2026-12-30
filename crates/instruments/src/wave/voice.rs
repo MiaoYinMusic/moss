@@ -323,6 +323,15 @@ impl Voice {
         self.sounded = 0;
     }
 
+    /// Knobs have changed in the frame in which it may be let go or get another key. How long it
+    /// falls or glides then counts at once, all else from the next step.
+    pub fn hear(&mut self, sound: &Sound, matrix: &mut Matrix) {
+        let values = matrix.moved(&self.mover.sources(self.amp.level(), sound, matrix));
+        self.amp.hear(Stages::new(values, 4300, sound.rate));
+        self.mover.hear(values, sound);
+        self.glide = glide_frames(values, sound.rate);
+    }
+
     pub fn key_up(&mut self, has_pedal: bool) {
         if self.state == State::Held {
             self.state = State::Sustained;

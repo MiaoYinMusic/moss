@@ -89,6 +89,11 @@ impl Envelope {
         }
     }
 
+    /// Within a step. It counts when the release begins.
+    pub fn hear(&mut self, stages: Stages) {
+        self.stages.release = stages.release;
+    }
+
     pub fn level(&self) -> f64 {
         self.level
     }

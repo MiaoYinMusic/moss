@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use moss_project_model::{PersonId, Project, Slot, SlotId, TrackId};
 
 use crate::session::job_edit;
+use crate::sounds::still_looking_for;
 use crate::state::Core;
 use crate::{AgentEdit, PersonState, Session, SessionError};
 
@@ -45,6 +46,9 @@ impl Session {
                     if slot.id != *id && slot.bypassed {
                         // Nobody hears it. It can stay where it is.
                         continue;
+                    }
+                    if self.core.plugins.is_searching(&slot.device) {
+                        return Err(SessionError::Say(still_looking_for(name)));
                     }
                     return Err(SessionError::Say(match slot.id == *id {
                         true => format!(

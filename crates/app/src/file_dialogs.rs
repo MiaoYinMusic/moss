@@ -4,9 +4,9 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    App, Context, Div, EventEmitter, FocusHandle, Focusable, KeyDownEvent, PathPromptOptions,
-    PromptButton, PromptHandle, PromptLevel, PromptResponse, RenderablePromptHandle, SharedString,
-    Stateful, Task, Window, div, prelude::*,
+    App, AsyncApp, Context, Div, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
+    PathPromptOptions, PromptButton, PromptHandle, PromptLevel, PromptResponse,
+    RenderablePromptHandle, SharedString, Stateful, Task, Window, div, prelude::*,
 };
 use moss_ui_kit::words::Text;
 
@@ -43,11 +43,7 @@ pub fn open(wanted: Wanted, cx: &App) -> Task<Result<Vec<PathBuf>, String>> {
             .into(),
         ),
     });
-    cx.spawn(async move |_| match paths.await {
-        Ok(Ok(paths)) => Ok(paths.unwrap_or_default()),
-        Ok(Err(error)) => Err(panel_failed(error)),
-        Err(_) => Err(t!("The file panel was closed. Try again.").into()),
-    })
+    cx.spawn(async move |cx| Ok(answer(paths, cx).await?.unwrap_or_default()))
 }
 
 /// Where to put something new. `None` if the user has cancelled.
@@ -63,11 +59,28 @@ pub fn save(folder: &Path, name: &str, cx: &App) -> Task<Result<Option<PathBuf>,
         });
     }
     let path = cx.prompt_for_new_path(folder, Some(name));
-    cx.spawn(async move |_| match path.await {
-        Ok(Ok(path)) => Ok(path),
+    cx.spawn(async move |cx| answer(path, cx).await)
+}
+
+/// What somebody has chosen in a panel, or `None` if they have cancelled.
+#[cfg_attr(not(target_os = "linux"), expect(unused_variables))]
+async fn answer<T, E>(
+    panel: impl Future<Output = Result<gpui::Result<Option<T>>, E>>,
+    cx: &mut AsyncApp,
+) -> Result<Option<T>, String> {
+    match panel.await {
+        Ok(Ok(chosen)) => {
+            // Somebody may have done it with a key that is still down.
+            #[cfg(target_os = "linux")]
+            cx.update(|cx| {
+                let key = if chosen.is_some() { "enter" } else { "escape" };
+                crate::app_menu_linux::key_is_down(key, cx);
+            });
+            Ok(chosen)
+        }
         Ok(Err(error)) => Err(panel_failed(error)),
         Err(_) => Err(t!("The file panel was closed. Try again.").into()),
-    })
+    }
 }
 
 /// Returns the index of the button, or `None` if nobody can answer any more. A script answers
@@ -169,8 +182,10 @@ impl Question {
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         let answer = match event.keystroke.key.as_str() {
-            "enter" if !event.is_held => Some(0),
-            "escape" if !event.is_held => self.buttons.iter().position(PromptButton::is_cancel),
+            "enter" if !widgets::is_held(event, cx) => Some(0),
+            "escape" if !widgets::is_held(event, cx) => {
+                self.buttons.iter().position(PromptButton::is_cancel)
+            }
             _ => None,
         };
         if let Some(answer) = answer {

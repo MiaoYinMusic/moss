@@ -1,3 +1,5 @@
+//! Check the frames of the wave tables, and that they are the same on every system.
+
 use super::*;
 
 #[test]

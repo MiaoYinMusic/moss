@@ -11,7 +11,7 @@ use moss_audio_engine::{
 use moss_media_files::{Format, Store, write_wav};
 use moss_project_model::{
     Bars, Bpm, ChangeId, Device, EditError, FileHash, Loop, NewPrint, NewVersion, PersonId,
-    PrintJob, Project, RenderJob, SlotId, SourceKind, Ticks, TrackId, TrackKind,
+    PrintJob, Project, RenderJob, Segment, SlotId, SourceKind, Ticks, TrackId, TrackKind,
 };
 
 use super::background_task::{Signals, Task};
@@ -383,6 +383,10 @@ impl Renders {
                     let segment = &job.segment;
                     // What comes before is in a file already.
                     segment.through[segment.before..].iter().all(matches_build)
+                        // Its side chains play the instruments of Moss.
+                        && (project.detector_tracks(segment).into_iter())
+                            .flat_map(|track| project.detector_effects(track))
+                            .all(|slot| unknown_in(slot, project).is_none())
                 }
             })
             .collect()
@@ -661,19 +665,24 @@ impl Renders {
                  person."
             )));
         }
-        let later = later.iter().map(|it| &it.through[it.before..]);
-        let groups = std::iter::once(&*of_notes).filter(|slots| !slots.is_empty());
-        let mut problems: Vec<_> = (groups.chain(later))
-            .map(|slots| slots.iter().find_map(|slot| self.why_not(core, *slot)))
-            .collect();
+        let why_not = |slots: &[SlotId]| {
+            let why = slots.iter().find_map(|slot| self.why_not(core, *slot));
+            why.map(SessionError::from)
+        };
+        let of_notes = (!of_notes.is_empty()).then(|| why_not(&of_notes));
+        let has_notes = matches!(of_notes, Some(None));
+        let later = later
+            .iter()
+            .map(|it| why_not(&it.through[it.before..]).or_else(|| why_side_chains_lack(core, it)));
+        let mut problems: Vec<_> = of_notes.into_iter().chain(later).collect();
         let asked = Asked {
-            has_notes: !of_notes.is_empty() && problems[0].is_none(),
+            has_notes,
             ..Asked::default()
         };
         if problems.iter().all(Option::is_some)
             && let Some(why) = problems.swap_remove(0)
         {
-            return Err(why.into());
+            return Err(why);
         }
         self.failures.clear();
         self.missing.clear();
@@ -890,6 +899,9 @@ impl Render {
                             let why = "One of its audio files is damaged.";
                             return Err(Problem::Failed(why.to_owned()));
                         }
+                        crate::FileState::Unsupported(why) => {
+                            return Err(Problem::Failed(why.to_owned()));
+                        }
                         crate::FileState::Missing => return Err(Problem::Missing(need.file)),
                         _ => return Ok(None),
                     }
@@ -947,6 +959,20 @@ fn again(project: &Project, track: TrackId, asked: &Asked) -> Vec<RenderJob> {
         })
         .filter(|job| !asked.done.contains(&job.recipe.full))
         .collect()
+}
+
+/// Why these effects cannot be printed here, although they run: something that steers them does not.
+fn why_side_chains_lack(core: &Core, segment: &Segment) -> Option<SessionError> {
+    let project = core.editor.project();
+    let tracks = project.detector_tracks(segment).into_iter();
+    let mut steering = tracks.flat_map(|track| project.detector_effects(track));
+    steering.find_map(|slot| {
+        let why_not_here =
+            || why_not_here(core, slot.id).map(|it| SessionError::from(it).to_string());
+        let why = unknown_in(slot, project).or_else(why_not_here)?;
+        let (plugin, track) = (slot.device.name(), &project.track(slot.track)?.name);
+        Some(format!("“{plugin}” on “{track}” does not run. {why}").into())
+    })
 }
 
 fn runs_here(core: &Core, device: &Device) -> bool {
@@ -1201,5 +1227,60 @@ mod tests {
         rig.edit(|e| e.add_points(knob, &[(BAR - 1, 0.125)]))
             .unwrap();
         assert!(!work.is_current(rig.project()));
+    }
+
+    /// The others get the song from such a file. The region is longer than its notes.
+    #[test]
+    fn a_file_has_all_that_is_played_live_behind_the_notes() {
+        use moss_project_model::MidiEffect::Arpeggiator;
+        const LATCH: (u16, Option<f64>) = (3005, Some(1.0));
+        for has_arpeggio in [false, true] {
+            let mut rig = Rig::new("Anna");
+            let (track, _) = rig.add_instrument("Organ");
+            let clip = rig.edit(|e| {
+                let clip = e.add_midi_clip(track, 0, BAR, "Verse")?;
+                let source = e.project().clip(clip).unwrap().source;
+                let note = moss_project_model::NewNote {
+                    hold: Default::default(),
+                    start: 0,
+                    length: BAR / 2,
+                    key: 60,
+                    velocity: 100,
+                };
+                e.add_notes(source, &[note])?;
+                let kinds = [(0, 64), (2 * BAR, 11)];
+                let controls =
+                    kinds.map(|(tick, n)| NewControl::new(tick, ControlKind::Controller(n), 0.5));
+                e.add_controls(source, &controls)?;
+                if has_arpeggio {
+                    let slot = e.insert_midi_effect(track, Arpeggiator, None)?;
+                    e.turn_knobs(slot, &[LATCH])?;
+                }
+                e.trim_right(&[(clip, 4 * BAR)])?;
+                Ok(clip)
+            });
+            let project = rig.project();
+            let clip = project.clip(clip.unwrap()).unwrap();
+            let job = project.render_jobs_at(clip, 0).next().unwrap();
+            assert_eq!((job.cut, job.length), (Some((0, 4 * BAR)), 4 * BAR));
+            let rendered = plan(project, &job).unwrap();
+            let live = project.performance(track);
+            let notes = |notes: &[moss_audio_engine::PlanNote]| {
+                notes
+                    .iter()
+                    .map(|n| (n.start, n.end, n.key))
+                    .collect::<Vec<_>>()
+            };
+            let file = notes(&rendered.tracks[0].notes);
+            assert_eq!(file, notes(&plan_notes(&live)));
+            assert_eq!(file.last().unwrap().1 > 3 * BAR, has_arpeggio);
+            // An arpeggio has taken the pedal for itself.
+            let controls = rendered.tracks[0].controls.iter().map(|c| c.tick);
+            let expected = match has_arpeggio {
+                true => vec![2 * BAR],
+                false => vec![0, 2 * BAR, 4 * BAR],
+            };
+            assert!(controls.eq(expected));
+        }
     }
 }

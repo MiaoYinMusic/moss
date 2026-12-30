@@ -11,7 +11,7 @@ use moss_project_model::{Device, FileHash, SlotId, TrackId};
 
 use super::built_in_effects::{self, BuiltInEffect, TableCurve};
 use super::processor_connection::{ProcessorConnection, ProcessorSlot};
-use super::state_saver::{PluginStateSaver, read_settings};
+use super::state_saver::{LONGEST, PluginStateSaver, REST, read_settings};
 use super::{LoadedPlugin, Reply, answer};
 use crate::sounds::background_task::Task;
 use crate::sounds::{SlotState, SlotStatus};
@@ -33,6 +33,9 @@ pub(in crate::sounds) struct Live {
     pub told_build: Option<Option<[u8; 16]>>,
     /// Since when it hands over its settings for another build.
     pub saving_build: Option<Instant>,
+    /// Since when it waits to start again for another side chain or output, and when its
+    /// settings were last asked for without waiting for a rest.
+    pub saving_route: Option<(Instant, Option<Instant>)>,
     pub counted: moss_plugin_host::Timing,
     pub hang_is_counted: bool,
     pub side_chain: bool,
@@ -154,6 +157,7 @@ impl Live {
             build: None,
             told_build: None,
             saving_build: None,
+            saving_route: None,
             counted: Default::default(),
             hang_is_counted: false,
             device: device.clone(),
@@ -183,6 +187,7 @@ impl Live {
     pub fn stop(&mut self, next: Phase) -> Option<Leaving> {
         self.counted = Default::default();
         self.saving_build = None;
+        self.saving_route = None;
         self.hang_is_counted = false;
         let seat = std::mem::replace(&mut self.seat, ProcessorConnection::Nowhere);
         let phase = std::mem::replace(&mut self.phase, next);
@@ -349,6 +354,58 @@ impl Live {
         false
     }
 
+    /// Whether it can start again for another side chain or output. The next one gets the
+    /// settings of the project, so whatever somebody has turned has to be there before.
+    pub fn is_saved_for_route(&mut self, now: Instant) -> bool {
+        let Phase::Running(running) = &mut self.phase else {
+            return true;
+        };
+        let is_right = self.is_mine && !running.is_of_other_song && running.has(self.settings);
+        let Some(keeper) = running.keeper.as_mut().filter(|_| is_right) else {
+            return true;
+        };
+        let (plugin, parameters) = (&*running.plugin, &running.parameters);
+        if parameters.is_setting() || !keeper.is_settled() {
+            return false;
+        }
+        let (is_touched, has_failed) = (keeper.is_touched(plugin), keeper.has_failed());
+        let is_first = self.saving_route.is_none();
+        let (since, asked) = self.saving_route.get_or_insert((now, None));
+        if is_first && is_touched {
+            keeper.complain_again();
+        }
+        if is_first && keeper.is_saved(plugin) && plugin.is_editor_open() {
+            keeper.look(plugin);
+            return false;
+        }
+        let end = *since + LONGEST;
+        if parameters.hands.is_holding() && now < end {
+            return false;
+        }
+        if keeper.is_saved(plugin) || has_failed && !is_touched {
+            return true;
+        }
+        // One that rests is saved by itself. From here on it reports changes all the time, or a
+        // hand does not rest. If the last answer had nothing new in it, nobody is turning it.
+        let is_restless = keeper.is_restless() || keeper.is_busy(RESTLESS, now);
+        let is_due = match *asked {
+            None => has_failed || is_restless && now > *since + RESTLESS,
+            Some(_) if has_failed => false,
+            Some(at) => {
+                let is_touched = parameters.touched_at.is_some_and(|it| it >= at);
+                if keeper.is_restless() && !is_touched || at >= end {
+                    return true;
+                }
+                is_restless && now > at + REST
+            }
+        };
+        if is_due {
+            *asked = Some(now);
+            keeper.hurry(plugin, now);
+        }
+        false
+    }
+
     /// Goes on with loading, with the settings from the project, and with those of
     /// the user.
     pub fn tick(
@@ -499,6 +556,15 @@ impl Live {
                 None
             }
             Ok(settings) => Some(Event::Changed(settings, keeper.take_author())),
+            Err(why) if self.saving_route.is_some() && keeper.is_touched(&*running.plugin) => {
+                Some(Event::Notice(format!(
+                    "The settings of “{}” on “{}” cannot be saved: {why}. Moss tries again. \
+                     Until then, the new side chain or output has no effect, and a bounce sounds \
+                     as before the last changes.",
+                    self.device.name(),
+                    self.track_name
+                )))
+            }
             Err(why) => Some(Event::Notice(format!(
                 "The settings of “{}” on “{}” cannot be saved: {why}. Moss tries again. \
                  Until then, a bounce sounds as before the last changes.",
@@ -620,6 +686,18 @@ impl Live {
         running.opening = None;
         let why = reason(result.err()?);
         Some(format!("“{}” has no window: {why}.", self.device.name()))
+    }
+
+    /// Somebody else says from now on how it sounds. Knobs that Moss was still turning, for a
+    /// person or an agent, cannot be saved any more. So it gets the settings of the project
+    /// again: otherwise it would hand over those knobs once it is mine again.
+    pub fn give_away(&mut self) {
+        self.close_window();
+        if let Phase::Running(running) = &mut self.phase {
+            let keeper = running.keeper.as_mut();
+            let author = keeper.and_then(PluginStateSaver::take_author);
+            running.is_moved |= running.parameters.forget_requests() || author.is_some();
+        }
     }
 
     pub fn close_window(&mut self) {

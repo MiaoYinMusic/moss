@@ -2,6 +2,7 @@
 
 pub mod editor_paint;
 pub mod envelope;
+mod held_keys;
 pub mod icons;
 mod menu_keys;
 pub mod parameters;
@@ -21,6 +22,7 @@ use gpui::{
     prelude::*, px, rgb, rgba, size,
 };
 
+pub use crate::held_keys::{Repeats, is_held};
 use crate::icons::{Icon, icon};
 pub use crate::menu_keys::{MenuKey, MenuKeys};
 

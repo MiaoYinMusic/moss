@@ -7,7 +7,7 @@ mod random_freezes;
 mod random_joins;
 mod support;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use moss_media_files::{Sound, Store, write_wav};
@@ -17,8 +17,8 @@ use moss_project_model::{
 };
 use moss_project_session::{
     BounceRange, BounceResult, BounceSource, Destination, Effect, ExportOptions, FileState,
-    FilesPerBounce, Format, InPlaceOptions, JobId, JobKind, Joined, Late, LevelMeter, Normalize,
-    RegionSound, Session, SharingStatus, SlotStatus, SourceAction,
+    FilesPerBounce, Format, InPlaceOptions, JobId, JobKind, Joined, Late, LevelMeter, NameTemplate,
+    Normalize, RegionSound, Session, SharingStatus, SlotStatus, SourceAction,
 };
 use support::{Rig, difference, effect, instrument, peak, until};
 
@@ -575,6 +575,27 @@ fn render_for_others_says_what_there_is_to_do() {
     let error = anna.render_track(track).unwrap_err().to_string();
     assert!(error.contains("not installed"), "{error}");
     assert_eq!(anna.slot_state(slot).status, SlotStatus::NotInstalled);
+}
+
+#[test]
+fn render_for_others_names_what_a_side_chain_lacks() {
+    let mut anna = Rig::new("Anna");
+    let tracks = [(TrackKind::Instrument, "Pad"), (TrackKind::Bus, "Key")];
+    let [pad, key] =
+        tracks.map(|(kind, name)| (anna.edit(|e| e.add_track(kind, name, None))).unwrap());
+    let synth = moss_project_session::Instrument::Synth;
+    anna.insert_instrument(pad, synth).unwrap();
+    play_notes(&mut anna, pad, 0, &[60]);
+    let gain = add_effect(&mut anna, pad, effect(), 0);
+    add_effect(&mut anna, key, bens_effect(), 0);
+    anna.edit(|e| e.set_side_chain(&[gain], Some(key))).unwrap();
+    anna.render_track(pad).unwrap();
+    anna.until("it is printed", |anna| anna.jobs().is_empty());
+    assert_eq!(anna.notices().pop().unwrap(), "“Pad” is rendered.");
+    anna.plugins.uninstall(&bens_effect());
+    let error = anna.render_track(pad).unwrap_err().to_string();
+    let why = "“Ben's Gain” on “Key” does not run. “Ben's Gain” is not installed on this ";
+    assert!(error.starts_with(why), "{error}");
 }
 
 #[test]
@@ -2351,7 +2372,7 @@ fn exported_tracks_add_up_even_if_muted_or_sent_to_a_bus() {
     let folder = rig.folder().to_owned();
     std::fs::write(folder.join("Voi-ce.wav"), b"keep").unwrap();
     let mut options = ExportOptions {
-        format: Format::Float32,
+        format: Format::Float32.into(),
         ..ExportOptions::default()
     };
     options.render.include_volume_pan = true;
@@ -3048,6 +3069,137 @@ fn queued_names_share_case_and_unicode_reservations() {
     assert_eq!(files[3], folder.join("Cafe\u{301} 2.wav"));
 }
 
+/// Tracks with one region each, which needs no reading of audio.
+fn stems(rig: &mut Rig, names: &[&str]) -> Vec<TrackId> {
+    let stem = |name: &&str| {
+        let (track, _) = rig.add_instrument(name);
+        (rig.edit(|e| e.add_midi_clip(track, 0, 4 * BEAT, ""))).unwrap();
+        track
+    };
+    names.iter().map(stem).collect()
+}
+
+fn file_names(rig: &mut Rig) -> Vec<String> {
+    done(rig);
+    let (_, result) = rig.take_finished().pop().unwrap();
+    let files = result.unwrap().files;
+    let name = |file: &PathBuf| file.file_name().unwrap().to_str().unwrap().to_owned();
+    files.iter().map(name).collect()
+}
+
+#[test]
+fn exported_files_have_the_names_that_were_shown() {
+    let mut rig = Rig::new("Anna");
+    // The mix in front of the stems has no file, so it takes no name away.
+    let tracks = stems(&mut rig, &["Voice", "Mix", "Voice"]);
+    let folder = rig.folder().join("Stems");
+    std::fs::create_dir(&folder).unwrap();
+    let old = folder.join("01 Voice Night Drive.wav");
+    std::fs::write(&old, "old").unwrap();
+    let source = BounceSource::Tracks(tracks.clone());
+    let mut options = ExportOptions::default();
+    options.render.include_tail = true;
+    options.render.include_volume_pan = true;
+    let names =
+        |rig: &Rig, source: &BounceSource, folder: Option<&Path>, template: &NameTemplate| {
+            rig.export_names(source, options.range, folder, template, options.format)
+                .unwrap()
+        };
+    let template: NameTemplate = "{number} {name} Night Drive".parse().unwrap();
+    let proposed = names(&rig, &source, None, &template);
+    assert_eq!(
+        proposed,
+        [
+            "01 Voice Night Drive.wav",
+            "02 Mix Night Drive.wav",
+            "03 Voice Night Drive.wav"
+        ]
+    );
+    let shown = names(&rig, &source, Some(folder.as_path()), &template);
+    assert_eq!(shown[0], "01 Voice Night Drive 2.wav");
+    assert_eq!(shown[1..], proposed[1..]);
+    rig.export_named(source.clone(), &folder, options, &template)
+        .unwrap();
+    assert_eq!(file_names(&mut rig), shown);
+    assert_eq!(std::fs::read(&old).unwrap(), b"old");
+    // Without a number two tracks still get two files.
+    let template: NameTemplate = "{name} dry".parse().unwrap();
+    let shown = names(&rig, &source, Some(folder.as_path()), &template);
+    assert_eq!(shown, ["Voice dry.wav", "Mix dry.wav", "Voice dry 2.wav"]);
+    rig.export_named(source, &folder, options, &template)
+        .unwrap();
+    assert_eq!(file_names(&mut rig), shown);
+    // A region has the number of its track, and its name if it has none.
+    let regions: Vec<_> = tracks
+        .iter()
+        .rev()
+        .map(|&track| {
+            let clip = rig.project().clips_on(track).next();
+            clip.unwrap().id
+        })
+        .collect();
+    let template: NameTemplate = "{number} {name}".parse().unwrap();
+    let mut shown = names(&rig, &BounceSource::Regions(regions), None, &template);
+    shown.sort();
+    assert_eq!(shown, ["01 Voice.wav", "02 Mix.wav", "03 Voice.wav"]);
+}
+
+/// The mixer has buses behind the tracks, also those that are among them in the Tracks area.
+#[test]
+fn a_file_has_the_number_that_stands_beside_its_track() {
+    let mut rig = Rig::new("Anna");
+    rig.edit(|e| {
+        let bus = e.add_track(TrackKind::Bus, "Room", None)?;
+        e.show_in_tracks(&[bus], true)
+    })
+    .unwrap();
+    let tracks = stems(&mut rig, &["Voice"]);
+    let rows = rig.project().tracks_in_order();
+    assert_eq!(rows.iter().position(|row| row.id == tracks[0]), Some(1));
+    let (options, template) = (ExportOptions::default(), "{number} {name}".parse());
+    let (source, template) = (BounceSource::Tracks(tracks), template.unwrap());
+    let names = rig.export_names(&source, options.range, None, &template, options.format);
+    assert_eq!(names.unwrap(), ["02 Voice.wav"]);
+}
+
+#[test]
+fn without_a_template_the_names_are_as_before() {
+    let mut rig = Rig::new("Anna");
+    let tracks = stems(&mut rig, &["Voice", "voice", "A/B: loud.", "  "]);
+    let folder = rig.folder().join("Stems");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("Voice.wav"), "old").unwrap();
+    rig.export_tracks(&tracks, &folder, ExportOptions::default())
+        .unwrap();
+    let names = file_names(&mut rig);
+    assert_eq!(names[..2], ["Voice 2.wav", "voice 3.wav"]);
+    assert_eq!(names[2], "A-B- loud.wav");
+}
+
+#[test]
+fn a_template_cannot_leave_the_folder() {
+    let mut rig = Rig::new("Anna");
+    let tracks = stems(&mut rig, &["../Voice"]);
+    let folder = rig.folder().join("Stems");
+    std::fs::create_dir(&folder).unwrap();
+    let long = "夜".repeat(300) + " {number}";
+    for (template, expected) in [
+        ("../{name}", "-..-Voice.wav"),
+        ("a/b", "a-b.wav"),
+        (".{number}", "01.wav"),
+        ("..", "Untitled.wav"),
+        (&long, &format!("{}.wav", "夜".repeat(76))),
+    ] {
+        let source = BounceSource::Tracks(tracks.clone());
+        let template = template.parse().unwrap();
+        rig.export_named(source, &folder, ExportOptions::default(), &template)
+            .unwrap();
+        assert_eq!(file_names(&mut rig), [expected]);
+        assert!(folder.join(expected).is_file());
+    }
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 5);
+}
+
 #[test]
 fn muted_regions_are_omitted_or_refused() {
     let mut rig = Rig::new("Anna");
@@ -3475,7 +3627,7 @@ fn sampler_counts_missing_recordings_in_a_comp() {
     done(&mut rig);
     let why = rig.take_finished_job(job).unwrap().unwrap_err();
     assert!(
-        why.contains("Recording “Verse”") && why.contains("2 files are not here, see read check."),
+        why.contains("Recording “Verse”") && why.contains("2 files are affected, see read check."),
         "{why}"
     );
 }
@@ -4269,7 +4421,7 @@ fn stack_exports_follow_remote_faders_and_capture_a_single_bus() {
     rig.toggle_stack(f, false, false);
     let folder = rig.folder().to_owned();
     let mut options = ExportOptions {
-        format: Format::Float32,
+        format: Format::Float32.into(),
         ..Default::default()
     };
     options.render.include_volume_pan = true;

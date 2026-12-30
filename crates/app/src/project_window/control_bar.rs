@@ -650,6 +650,12 @@ impl ProjectWindow {
             parts.extend(shows_division.then(|| self.render_division(window, cx)));
         }
         parts.extend(room.load.then(|| self.render_load(cx)));
+        // Without a MIDI server, or where Moss does not know it yet, nothing can arrive.
+        let hears_midi = (self.document.read(cx).session().keyboards().problem()).is_none();
+        let hint = match hears_midi {
+            true => t!("What the display shows.\nThe dot lights up when MIDI arrives."),
+            false => t!("What the display shows"),
+        };
         let choose = div()
             .id(Popup::Display.id())
             .debug_selector(|| Popup::Display.id().to_owned())
@@ -660,8 +666,9 @@ impl ProjectWindow {
             .justify_center()
             .cursor_pointer()
             .hover(|style| style.bg(theme::divider()))
-            .tooltip(widgets::tip(t!("What the display shows")))
-            .child(widgets::chevron());
+            .tooltip(widgets::tip(hint))
+            .child(widgets::chevron())
+            .children(hears_midi.then(|| midi_dot(self.status.midi_is_lit)));
         div()
             .debug_selector(|| "lcd".to_owned())
             .flex_none()
@@ -1200,6 +1207,29 @@ fn small_digits(text: impl Into<SharedString>) -> Div {
         .font_weight(FontWeight::MEDIUM)
         .font_features(widgets::even_digits())
         .child(text.into())
+}
+
+/// Above the arrow of the LCD. Faint at rest, so that one knows where to look when nothing
+/// arrives. It follows what is played, so it goes on and off without a motion of its own.
+/// A screen reader hears of each new value, and would talk into the music. So the state is a
+/// description, which it reads when somebody asks.
+fn midi_dot(is_lit: bool) -> Stateful<Div> {
+    let (color, state) = match is_lit {
+        true => (theme::accent(), t!("Receiving")),
+        false => (gpui::white().opacity(0.16), t!("None")),
+    };
+    let dot = div()
+        .id("midi-light")
+        .role(gpui::Role::Image)
+        .aria_label(t!("MIDI Activity"))
+        .aria_description(state)
+        .absolute()
+        .top(px(5.0))
+        .left(px(7.5))
+        .size(px(5.0))
+        .rounded_full()
+        .bg(color);
+    widgets::findable(dot, "midi-light", state)
 }
 
 /// The name under a number in the LCD.

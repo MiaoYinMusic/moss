@@ -438,7 +438,7 @@ impl Timeline {
             return;
         };
         let is_used = (form.clone()).update(cx, |form, cx| form.key(event, true, window, cx));
-        if !is_used && event.keystroke.key == "escape" && !event.is_held {
+        if !is_used && event.keystroke.key == "escape" && !widgets::is_held(event, cx) {
             self.close_new_track(window, cx);
         }
     }

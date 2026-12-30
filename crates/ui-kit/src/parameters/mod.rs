@@ -361,7 +361,7 @@ impl Parameters {
         };
         let id = *id;
         let count = self.items(id).len();
-        match keys.press_in_columns(event, &vec![true; count], columns(count)) {
+        match keys.press_in_columns(event, &vec![true; count], columns(count), cx) {
             Some(MenuKey::Choose(item)) => self.choose(id, item, cx),
             Some(MenuKey::Close) => self.close_menu(cx),
             None => cx.notify(),

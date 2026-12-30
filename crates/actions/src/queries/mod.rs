@@ -31,6 +31,7 @@ mod effect_settings;
 mod history;
 mod plugins;
 pub(crate) mod project_check;
+mod waveform;
 
 pub use history::StepNumber;
 pub(crate) use history::{is_step, person};
@@ -1189,8 +1190,11 @@ impl ActionRunner {
         if q.take.is_some() && q.regions.is_some() {
             return Err(Problem::new("Give one region with take."));
         }
-        if q.kind != "check" && (q.from.is_some() || q.to.is_some()) {
-            return Err(Problem::new("Give from and to only for kind check."));
+        if !matches!(q.kind.as_str(), "check" | "waveform") && (q.from.is_some() || q.to.is_some())
+        {
+            return Err(Problem::new(
+                "Give from and to only for kind check or waveform.",
+            ));
         }
         if q.kind != "audio" && q.unused {
             return Err(Problem::new("Give unused only for kind audio."));
@@ -1415,6 +1419,11 @@ impl ActionRunner {
             "project" => self.overview(s, pointing, skip, told),
             "audio" => audio::files(s, &mut self.names(), skip, q.unused),
             "pointing" => self.overview(s, pointing, 0, told)["pointing"].take(),
+            "midi_activity" => {
+                let inputs = s.keyboards().inputs();
+                let used = inputs.iter().filter(|input| input.online && input.enabled);
+                json!({"messages": s.keyboards().messages(), "inputs": used.count()})
+            }
             "region" => match &q.regions {
                 Some(wanted) => self.read_regions(s, pointing, wanted, skip, q.hidden, told)?,
                 None => {
@@ -1607,9 +1616,16 @@ impl ActionRunner {
                 result
             }
             "takes" => takes(s, region(&self.names())?, skip, told)?,
+            "waveform" => {
+                let name = q.region.as_deref().unwrap_or_default();
+                let clip = read_clip(p, &self.names(), name)?;
+                let tick = |at: &Option<Position>| at.as_ref().map(|at| at.read(p.bars()));
+                let range = (tick(&q.from).transpose()?, tick(&q.to).transpose()?);
+                waveform::read(s, clip, name, range)?
+            }
             _ => {
                 return Err(Problem::new(
-                    "choose check, audio, groups, pitches, zones, presets, project, pointing, region, details, takes, flex, strip, knobs, parameters, plugins, templates, automation, tempo, signatures, keys, chords, markers, sections or history",
+                    "choose check, audio, groups, pitches, waveform, zones, presets, project, pointing, midi_activity, region, details, takes, flex, strip, knobs, parameters, plugins, templates, automation, tempo, signatures, keys, chords, markers, sections or history",
                 ));
             }
         })
@@ -1878,6 +1894,11 @@ fn knobs(s: &Session, id: SlotId, skip: usize) -> Result<Value, Problem> {
             return Err(problem);
         }
         match s.slot_state(id).status {
+            moss_project_session::SlotStatus::Searching => {
+                return Err(Problem::early(
+                    "Moss is still looking for plug-ins. Read the parameters again in a moment.",
+                ));
+            }
             moss_project_session::SlotStatus::NotInstalled => {
                 return Err(Problem::new(concat!(
                     "Install the plug-in on this ",

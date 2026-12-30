@@ -96,6 +96,8 @@ const HOUSEKEEPING_INTERVAL: Duration = Duration::from_millis(10);
 const METERS_EVERY: u64 = 3;
 /// How long the display tells that the sound was interrupted.
 const DROPOUTS_SHOWN: Duration = Duration::from_secs(10);
+/// How long the dot in the display stays lit after a MIDI message.
+const MIDI_SHOWN: Duration = Duration::from_millis(150);
 /// Below the bars and the ruler.
 const BANNER_TOP: f32 = BARS_HEIGHT + 84.0;
 /// The state of the window is kept at most this often.
@@ -139,6 +141,7 @@ pub struct ProjectWindow {
     pub output_problem: Option<SharedString>,
     /// What else the control bar shows about the engine.
     pub status: Status,
+    midi: MidiLight,
     /// What takes time now.
     pub jobs: JobProgress,
     /// A number in the LCD is being dragged.
@@ -182,6 +185,25 @@ pub struct Status {
     /// The audible position.
     pub playhead: f64,
     pub cpu_percent: u32,
+    /// A MIDI keyboard has sent something a moment ago.
+    pub midi_is_lit: bool,
+}
+
+/// Kept apart from [`Status`], or each message of a knob that is turned would draw the window.
+struct MidiLight {
+    /// How many messages had come when the window last looked.
+    seen: u64,
+    until: Option<Instant>,
+}
+
+impl MidiLight {
+    fn is_lit(&mut self, messages: u64, now: Instant) -> bool {
+        if messages != self.seen {
+            self.seen = messages;
+            self.until = Some(now + MIDI_SHOWN);
+        }
+        self.until.is_some_and(|until| now < until)
+    }
 }
 
 impl ProjectWindow {
@@ -379,6 +401,11 @@ impl ProjectWindow {
             has_dropouts: false,
             output_problem: output_problem(w.session()),
             status: Status::default(),
+            // The keyboards have been there before this window. It does not begin with a flash.
+            midi: MidiLight {
+                seen: w.session().keyboards().messages(),
+                until: None,
+            },
             jobs: JobProgress::new(w.session().jobs()),
             number_drag: None,
             together_popup: None,
@@ -463,9 +490,12 @@ impl ProjectWindow {
                 self.awake = is_busy.then(Awake::new);
             }
         }
+        let messages = self.document.read(cx).session().keyboards().messages();
+        let now = cx.background_executor().now();
         let status = Status {
             playhead: self.document.read(cx).playhead(),
             cpu_percent: (self.meters.load * 100.0).round() as u32,
+            midi_is_lit: self.midi.is_lit(messages, now),
         };
         // While playing, every frame is drawn anyway.
         if self.status != status && !playing {
@@ -1425,7 +1455,10 @@ impl ProjectWindow {
         self.layout.inspector = !self.layout.inspector;
         if !self.layout.inspector {
             let inspector = &self.mixing.inspector;
-            inspector.update(cx, |inspector, cx| inspector.close_popups(cx));
+            inspector.update(cx, |inspector, cx| {
+                inspector.close_popups(cx);
+                inspector.let_go(cx);
+            });
         }
         cx.notify();
     }
@@ -1444,7 +1477,10 @@ impl ProjectWindow {
     fn leave_mixer(&mut self, cx: &mut Context<Self>) {
         if self.layout.lower == Some(Lower::Mixer) {
             let mixer = &self.mixing.mixer;
-            mixer.update(cx, |mixer, cx| mixer.close_popups(cx));
+            mixer.update(cx, |mixer, cx| {
+                mixer.close_popups(cx);
+                mixer.let_go(cx);
+            });
         }
     }
 
@@ -1576,6 +1612,10 @@ impl ProjectWindow {
             return;
         }
         if event.keystroke.key == "escape" {
+            // It goes back by one step, and a held one is still the same press.
+            if widgets::is_held(event, cx) {
+                return cx.stop_propagation();
+            }
             let is_free = self.timeline.read(cx).dialog.is_none();
             if is_free && (self.effects.panels).update(cx, |p, cx| p.escape(cx)) {
                 return cx.stop_propagation();
@@ -1610,13 +1650,7 @@ impl ProjectWindow {
         if command.regions_only() && !regions_have_focus {
             return;
         }
-        if !event.is_held {
-            // X11 does not say that a key is held. A key without Ctrl may come from an input
-            // method, which never says that it comes up.
-            #[cfg(target_os = "linux")]
-            if command.once() {
-                crate::app_menu_linux::use_up_key(cx);
-            }
+        if !widgets::is_held(event, cx) {
             window.dispatch_action((command.action)(), cx);
         }
         cx.stop_propagation();
@@ -1665,7 +1699,9 @@ impl ProjectWindow {
             Some(track_dialogs::Dialog::Automation(..))
         ) {
             match event.keystroke.key.as_str() {
-                "enter" if !event.is_held && !event.keystroke.modifiers.modified() => {
+                "enter"
+                    if !widgets::is_held(event, cx) && !event.keystroke.modifiers.modified() =>
+                {
                     self.timeline.update(cx, |t, cx| {
                         t.answer_automation(crate::settings::MoveAutomation::Always, cx);
                     })

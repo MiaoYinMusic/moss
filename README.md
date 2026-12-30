@@ -4,7 +4,7 @@
 <h1 align="center">Moss</h1>
 <p align="center">Moss is a digital audio workstation (DAW) for the Mac, with early support for Linux. Two people can edit the same song at once, even if only one has the plug-ins.</p>
 <p align="center">
-  <img src="https://img.shields.io/badge/macOS%2014%2B-Apple%20silicon-40566b" alt="macOS 14 or later on Apple silicon only">
+  <img src="https://img.shields.io/badge/macOS%2014.4%2B-Apple%20silicon-40566b" alt="macOS 14.4 or later on Apple silicon only">
   <img src="https://img.shields.io/badge/Rust-1.100.1-995331" alt="Rust 1.100.1">
   <img src="https://img.shields.io/badge/Audio%20Units%20%2B%20VST3%20%2B%20CLAP-Instruments%20%26%20effects-584d86" alt="Audio Units, VST3 and CLAP instruments and effects">
   <img src="https://img.shields.io/badge/Sharing-Experimental-356658" alt="Experimental sharing">
@@ -30,7 +30,7 @@ In a shared Moss project, **your Mac renders the synth and both of you can edit 
 
 ## Quick start
 
-Moss is in early development. It requires **macOS 14 or later on Apple silicon**. This guide covers the source tree. Releases may lag behind.
+Moss is in early development. It requires **macOS 14.4 or later on Apple silicon**. This guide covers the source tree. Releases may lag behind.
 
 ### Install
 
@@ -188,7 +188,7 @@ Press `⇧⌘D` to create a Track Stack from selected tracks. A **Summing Stack*
 
 </details>
 
-Press `A` to show automation. Draw changes of volume, pan, send level or a plug-in parameter over the track, or set the track to **Touch** and move the fader while the song plays. You can change every point later. `⌘B` bounces the cycle range or the whole song to WAV.
+Press `A` to show automation. Draw changes of volume, pan, send level or a plug-in parameter over the track, or set the track to **Touch** and move the fader while the song plays. You can change every point later. `⌘B` bounces the cycle range or the whole song to WAV or M4A, and says how loud the file is.
 
 Press `⌘E` to export selected tracks or `⇧⌘E` to export every track with regions. Each WAV starts at the same time and excludes sends, buses and Stereo Out. **File → Export → Regions as Audio Files…** writes selected regions separately. To bounce in place to editable audio, press `⌃B` for regions or `⌃⌘B` for tracks. One undo restores the sources.
 
@@ -252,7 +252,7 @@ Both clients and the server must support calls. For release builds, use 0.2.7 or
 
 | Stage | Scope |
 | --- | --- |
-| Working today | MIDI file import and export, MIDI and microphone recording, input monitoring through effects, Audio Units, VST3, CLAP, arranging, tempo changes, markers, sections, time and key signatures, chords, Flex Time and Flex Pitch, automation, buses, sends, side chains, groups, track stacks, built-in instruments, audio and MIDI effects, MCP agents that edit projects and write plug-ins, shared plug-in renders, WAV bounce, track and region export, bounce in place, sharing on one Mac or across Macs with [your own server](docs/en/guide/sharing-server.md), voice calls through the server |
+| Working today | MIDI file import and export, MIDI and microphone recording, input monitoring through effects, Audio Units, VST3, CLAP, arranging, tempo changes, markers, sections, time and key signatures, chords, Flex Time and Flex Pitch, automation, buses, sends, side chains, groups, track stacks, built-in instruments, audio and MIDI effects, MCP agents that edit projects and write plug-ins, shared plug-in renders, WAV and M4A bounce, track and region export, bounce in place, sharing on one Mac or across Macs with [your own server](docs/en/guide/sharing-server.md), voice calls through the server |
 | Next | More sharing tests across networks |
 | Design only | Plug-ins that travel with the song, see [extension design](docs/en/agents/extensions.md) |
 | Not planned | Live jamming over the internet, Dolby Atmos, a sound library or stem separation |

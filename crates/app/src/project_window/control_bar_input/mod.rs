@@ -269,7 +269,7 @@ impl ProjectWindow {
                     {
                         cx.stop_propagation();
                         window.prevent_default();
-                        if !event.is_held {
+                        if !widgets::is_held(event, cx) {
                             this.confirm_chord(Some(!event.keystroke.modifiers.shift), window, cx);
                         }
                     }

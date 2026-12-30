@@ -5,8 +5,8 @@ use std::collections::HashSet;
 
 use moss_media_files::{Format, write_wav};
 use moss_project_model::{
-    Bpm, ClipTarget, Clock, Device, Editor, FlexPoint, Loop, NewNote, NewRecording, NewVersion,
-    Person, PersonId, TICKS_PER_QUARTER,
+    Bpm, ClipTarget, Clock, Device, Editor, FlexPoint, Loop, NewNote, NewPrint, NewRecording,
+    NewVersion, Person, PersonId, TICKS_PER_QUARTER,
 };
 
 use super::*;
@@ -1342,6 +1342,72 @@ fn a_print_has_the_notes_if_its_owner_hears_them_with_the_effect() {
         let theirs = print(&e);
         assert_eq!(theirs.clips.len(), 1);
         assert!(!theirs.is_instrument && theirs.notes.is_empty());
+    }
+}
+
+/// Regions often follow each other without a gap. A file has only what steers the effect up to the
+/// end of its region, so a later region makes it neither outdated nor wait.
+#[test]
+fn what_steers_only_from_the_end_on_is_not_in_a_print() {
+    for (number, has_plugin) in [(0, false), (0, true), (3, false), (3, true)] {
+        let mut e = editor();
+        let [lead, kick] = [number, 0].map(|number| {
+            let track = e.add_track(TrackKind::Instrument, "", None).unwrap();
+            let name = "Synth".to_owned();
+            let device = Device::Instrument { number, name };
+            e.add_slot(track, device, None, None).unwrap();
+            track
+        });
+        let [_, _, next] = [(lead, 0), (kick, 0), (kick, BAR)].map(|(track, start)| {
+            let clip = e.add_midi_clip(track, start, BAR, "").unwrap();
+            let clip = e.project().clip(clip).unwrap().clone();
+            add_note(&mut e, &clip, 60);
+            clip
+        });
+        let effect = || Device::Plugin(support::effect());
+        let gate = e.add_slot(lead, effect(), None, None).unwrap();
+        e.set_side_chain(&[gate], Some(kick)).unwrap();
+        let what = format!("{number}, {has_plugin}");
+        let job = |e: &Editor| {
+            let jobs = (e.project()).print_jobs(e.me(), |_| true, |_| true, |_, _| false);
+            let [job] = &jobs[..] else {
+                panic!("one print, not {}: {what}", jobs.len())
+            };
+            job.clone()
+        };
+        let material = Fake::default().with_file(file(1), FRAMES_PER_BAR);
+        if has_plugin {
+            // Both regions of the kick have one file, and then the plug-in is Ben's.
+            let slot = e.add_slot(kick, effect(), None, None).unwrap();
+            let print = NewPrint {
+                job: job(&e),
+                file: file(1),
+                gain: 1.0,
+                bpm: Bpm::default(),
+                frames: FRAMES_PER_BAR,
+            };
+            e.publish_print(&print).unwrap();
+            let ben = Person {
+                id: PersonId::from_raw(2),
+                name: "Ben".into(),
+                colour: None,
+            };
+            e.introduce(&ben).unwrap();
+            e.hand_over_slot(slot, ben.id).unwrap();
+        }
+        let print = |e: &Editor| {
+            let job = job(e);
+            let print = PrintPlan::new(e.project(), &material, &job).unwrap();
+            let strips = print.plan.tracks.iter();
+            let played: Vec<_> = strips.map(|t| (t.notes.clone(), t.clips.len())).collect();
+            (job.recipe, played)
+        };
+        let before = print(&e);
+        // Ben makes no file of this before he is back.
+        add_note(&mut e, &next, 64);
+        let after = print(&e);
+        assert_eq!(after.1, before.1, "{what}");
+        assert_eq!(after.0, before.0, "{what}");
     }
 }
 

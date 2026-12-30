@@ -25,6 +25,8 @@ const ZOOM_STEP: f64 = 1.25;
 const MIN_GAP: f32 = 4.0;
 /// The part of a marker that looks like something to hold.
 const HANDLE: f32 = 7.0;
+/// A lower waveform shows both channels together.
+const LOWEST_STEREO: f32 = 96.0;
 
 const ROOTS: [&str; 12] = [
     "C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B",
@@ -550,21 +552,22 @@ impl AudioEditor {
                 }
                 if self.pitch_mode() {
                     window.with_content_mask(Some(ContentMask { bounds: body }), |window| {
-                        self.paint_wave(
-                            region,
-                            &map,
-                            pass,
-                            body,
-                            colors.wave.opacity(0.23 * strength),
-                            window,
-                        );
+                        // Behind the notes, which are what this is about, one is enough.
+                        let (waves, ink) = ([(None, body)], colors.wave.opacity(0.23 * strength));
+                        self.paint_wave(region, &map, pass, &waves, ink, window);
                         self.paint_pitches(region, body, pass, window, cx);
                     });
                 } else {
                     rect(window, body, color.opacity(strength));
                     self.paint_tints(region, &map, pass, body, window);
                     let ink = colors.wave.opacity(strength);
-                    self.paint_wave(region, &map, pass, body, ink, window);
+                    let waves = channels_of(body, region.is_stereo());
+                    self.paint_wave(region, &map, pass, &waves, ink, window);
+                    if let [_, (_, right)] = waves.as_slice() {
+                        let height = px(1.0 / window.scale_factor());
+                        let line = Rect::new(right.origin, size(body.size.width, height));
+                        rect(window, line, theme::border().opacity(strength));
+                    }
                     if period != clip.length {
                         self.paint_title(region, start + pass, end + pass, window, cx);
                     }
@@ -660,42 +663,51 @@ impl AudioEditor {
         }
     }
 
+    /// One waveform for each of these channels, and all begin and end at the same place.
     fn paint_wave(
         &self,
         region: &AudioRegion,
         map: &FlexMap,
         pass: Ticks,
-        body: Rect,
+        waves: &[(Option<Channel>, Rect)],
         ink: Hsla,
         window: &mut Window,
     ) {
+        let Some(&(_, body)) = waves.first() else {
+            return;
+        };
         let pixel = px(1.0 / window.scale_factor());
-        let middle = body.center().y;
         let gain = gain_of(region.clip.gain_db);
-        let span = wave_span(body, body, gain, self.wave_zoom, pixel);
-        let mut marks = Vec::new();
-        // The middle line shows where there is silence.
-        let line = Rect::new(point(body.left(), middle), size(body.size.width, pixel));
-        rect(window, line, ink);
+        let mut waves: Vec<_> = (waves.iter())
+            .map(|&(channel, body)| {
+                // The middle line shows where there is silence.
+                let start = point(body.left(), body.center().y);
+                rect(window, Rect::new(start, size(body.size.width, pixel)), ink);
+                let span = wave_span(body, body, gain, self.wave_zoom, pixel);
+                (channel, body, span, Vec::new())
+            })
+            .collect();
         let frame = |x: Pixels| map.frame_at(region.heard_at(self.tick(x) - pass as f64));
         let mut x = window.pixel_snap(body.left());
         let mut from = frame(x);
         while x < body.right() {
             let to = frame(x + pixel);
-            let (top, bottom, over) = span(region.range(from, to));
-            if over {
-                let left = x.max(body.left());
-                let right = (x + pixel).min(body.right());
-                mark_peak(&mut marks, body, left, right);
-            }
-            if over || bottom - top > pixel {
-                let column = Rect::new(point(x, top), size(pixel, bottom - top));
-                window.paint_quad(fill(column, ink));
+            for (channel, body, span, marks) in &mut waves {
+                let (top, bottom, over) = span(region.range(*channel, from, to));
+                if over {
+                    let left = x.max(body.left());
+                    let right = (x + pixel).min(body.right());
+                    mark_peak(marks, *body, left, right);
+                }
+                if over || bottom - top > pixel {
+                    let column = Rect::new(point(x, top), size(pixel, bottom - top));
+                    window.paint_quad(fill(column, ink));
+                }
             }
             x += pixel;
             from = to;
         }
-        for mark in marks {
+        for mark in waves.into_iter().flat_map(|(.., marks)| marks) {
             rect(window, mark, theme::alarm());
         }
     }
@@ -796,6 +808,17 @@ impl AudioEditor {
         };
         paint_tag(text, gesture.now, bounds, window, cx);
     }
+}
+
+/// Left above right, if there is something to see in halves of this height.
+fn channels_of(body: Rect, is_stereo: bool) -> Vec<(Option<Channel>, Rect)> {
+    if !is_stereo || body.size.height < px(LOWEST_STEREO) {
+        return vec![(None, body)];
+    }
+    let mut half = body;
+    half.size.height /= 2.0;
+    let lower = Rect::new(point(half.left(), half.bottom()), half.size);
+    vec![(Some(Channel::Left), half), (Some(Channel::Right), lower)]
 }
 
 impl AudioEditor {

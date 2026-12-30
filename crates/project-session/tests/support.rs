@@ -22,7 +22,7 @@ use moss_project_model::{
 };
 use moss_project_session::{
     AudioConfig, Changed, Health, KeyPress, Keyboards, LoadedPlugin, Offer, Output, PluginError,
-    PluginHost, Preferences, Profile, Reply, SAMPLE_RATE, Session, Setup,
+    PluginHost, Preferences, Profile, Reply, SAMPLE_RATE, Session, SessionError, Setup,
 };
 
 // ---- folders ----------------------------------------------------------------
@@ -189,7 +189,12 @@ impl Rig {
     }
 
     pub fn close(&mut self) {
-        self.session.take().unwrap().close().unwrap();
+        assert_eq!(self.try_to_close().unwrap(), None);
+    }
+
+    /// Returns what the person reads once the song is closed.
+    pub fn try_to_close(&mut self) -> Result<Option<String>, SessionError> {
+        self.session.take().unwrap().close()
     }
 
     /// Starts Moss again: it knows only what is on disk. The project must be closed.
@@ -421,6 +426,8 @@ pub struct FakePlugins {
     pub stats: RefCell<Option<PathBuf>>,
     removed: RefCell<BTreeSet<moss_project_model::PluginKey>>,
     updated: RefCell<BTreeSet<moss_project_model::PluginKey>>,
+    /// The search goes on, so what is not installed can still be found.
+    pub is_searching: Cell<bool>,
     started: RefCell<Vec<Weak<FakePlugin>>>,
     /// How many have been started, also offline ones.
     pub loads: Cell<usize>,
@@ -498,6 +505,10 @@ impl PluginHost for FakePlugins {
                 .removed
                 .borrow()
                 .contains(&plugin.plugin_key().unwrap())
+    }
+
+    fn is_searching(&self, _plugin: &moss_project_model::Device) -> bool {
+        self.is_searching.get()
     }
 
     fn has_same_version(&self, plugin: &moss_project_model::Device) -> bool {
@@ -642,6 +653,12 @@ impl FakePlugin {
     pub fn turn_knob(&self, value: u8) {
         self.settings.knob.store(value, Relaxed);
         self.settings.changes.fetch_add(1, Relaxed);
+    }
+
+    /// The same, but the plugin does not report it.
+    #[allow(dead_code)]
+    pub fn turn_silently(&self, value: u8) {
+        self.settings.knob.store(value, Relaxed);
     }
 
     #[allow(dead_code)]

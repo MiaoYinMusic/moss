@@ -430,6 +430,7 @@ enum Action<'a> {
     Offer(crate::updates::Version, &'a str),
     Microphone(Option<f32>),
     Motion(&'a str),
+    Midi(u8, u8),
     Size(Position),
     FullScreen,
     Quit,
@@ -597,6 +598,14 @@ fn parse(mut line: &str) -> Result<Action<'_>> {
             let is_known = ["on", "reduced", "off"].contains(&kind);
             ensure!(is_known, "Use motion on, motion reduced or motion off.");
             Action::Motion(kind)
+        }
+        "midi" => {
+            let (key, velocity): (u8, u8) = (word(&mut line)?.parse()?, word(&mut line)?.parse()?);
+            ensure!(
+                key < 128 && velocity < 128,
+                "Use a key and a velocity from 0 to 127."
+            );
+            Action::Midi(key, velocity)
         }
         "wait" => Action::Wait(seconds(word(&mut line)?)?),
         "wait-state" => {
@@ -1020,6 +1029,17 @@ impl Driver {
                 }
                 cx.set_reduce_motion(kind != "on");
             }),
+            Action::Midi(key, velocity) => cx.update(|cx| {
+                let workspace = application::project(cx).context("Open a project first.")?;
+                let session = workspace.read(cx).session();
+                session.keyboards().inject(moss_project_session::MidiEvent {
+                    source: 0,
+                    host_time: session.host_time(),
+                    channel: 0,
+                    message: moss_midi_input::Message::NoteOn { key, velocity },
+                });
+                anyhow::Ok(())
+            })?,
             Action::Mouse(verb, target, mods) => self.mouse(verb, target, mods, cx).await?,
             Action::DragFile(at, path) => {
                 let [position] = self.positions([at], cx).await?;
@@ -1813,6 +1833,8 @@ mod tests {
             "quit x",
             "shot",
             "project",
+            "midi 60",
+            "midi 128 90",
             "bogus",
         ] {
             assert!(parse(line).is_err(), "{line}");

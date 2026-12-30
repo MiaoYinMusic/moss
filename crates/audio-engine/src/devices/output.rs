@@ -36,9 +36,9 @@ pub(crate) struct Shared {
     pub underruns: AtomicU64,
     /// From the hardware timestamp of a frame until it is heard.
     pub latency_after_timestamp: AtomicU64,
-    /// From a callback until its first frame is heard, in nanoseconds. Only Windows tells it
-    /// here, and 0 means that it has not yet.
-    pub heard_after: AtomicU64,
+    /// See [`heard_after`](Self::heard_after), but one more than that. 0 means that nobody has
+    /// told it yet.
+    heard_after: AtomicU64,
     pub plugin_latency: AtomicU32,
     pub live_delay: AtomicU64,
     pub device_changed: AtomicBool,
@@ -50,6 +50,18 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
+    /// From a callback until its first frame is heard, as Linux and Windows tell it there. An
+    /// output can also take no time at all.
+    pub fn heard_after(&self) -> Option<Duration> {
+        let told = self.heard_after.load(Relaxed);
+        told.checked_sub(1).map(Duration::from_nanos)
+    }
+
+    pub fn set_heard_after(&self, after: Duration) {
+        let nanos = after.as_nanos() as u64;
+        self.heard_after.store(nanos.saturating_add(1), Relaxed);
+    }
+
     /// CoreAudio reports overloads from the audio thread itself, so this must be as
     /// careful as [`callback`](Self::callback).
     fn stream_error(&self, kind: ErrorKind) {
@@ -180,18 +192,19 @@ pub(crate) fn open(
         move |output: &mut [f32], info: &OutputCallbackInfo| {
             let _guard = AudioThreadGuard::enter();
             // Despite its name, `callback` is when the first frame reaches the
-            // hardware. cpal's `playback` counts the buffer twice.
-            // On Windows it is the time of the call, and `playback` is right.
+            // hardware on a Mac. cpal's `playback` counts the buffer twice there.
+            // On Linux it is when the cycle begins, on Windows the time of the call, and
+            // `playback` is right on both.
             let timestamp = info.timestamp();
-            let at_hardware = match cfg!(windows) {
-                true => timestamp.playback,
-                false => timestamp.callback,
+            let at_hardware = match cfg!(target_os = "macos") {
+                true => timestamp.callback,
+                false => timestamp.playback,
             };
             let at_hardware = at_hardware.as_nanos() as u64;
             let now = now_nanos();
-            if cfg!(windows) {
-                let after = at_hardware.saturating_sub(now);
-                on_audio.heard_after.store(after, Relaxed);
+            if !cfg!(target_os = "macos") {
+                let after = timestamp.playback.duration_since(timestamp.callback);
+                on_audio.set_heard_after(after);
             }
             // What is left as it is, is silent.
             renderer.borrow(|renderer| match &mut converter {

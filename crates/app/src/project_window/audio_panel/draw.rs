@@ -74,7 +74,10 @@ fn badge(row: &Row, w: &Workspace, size: f32) -> Div {
 fn is_playable(w: &Workspace, file: FileHash) -> bool {
     !matches!(
         w.file_state(file),
-        FileState::Damaged | FileState::Missing | FileState::Downloading(_)
+        FileState::Damaged
+            | FileState::Unsupported(_)
+            | FileState::Missing
+            | FileState::Downloading(_)
     )
 }
 
@@ -123,14 +126,19 @@ fn highlighted(name: &str, query: &str, selected: bool) -> StyledText {
     StyledText::new(name.to_owned()).with_highlights(highlights)
 }
 
+/// What is wrong with a file, if waiting does not help.
+pub(crate) fn problem(w: &Workspace, file: FileHash) -> Option<&'static str> {
+    match w.file_state(file) {
+        FileState::Damaged => Some(t!("Damaged")),
+        FileState::Unsupported(_) => Some(t!("Can't be read yet")),
+        FileState::Missing if !w.is_with_others(file) => Some(t!("Missing")),
+        _ => None,
+    }
+}
+
 fn facts(w: &Workspace, file: FileHash) -> String {
     let Some(overview) = w.session().file_overview(file) else {
-        return match w.file_state(file) {
-            FileState::Damaged => t!("Damaged"),
-            FileState::Missing if !w.is_with_others(file) => t!("Missing"),
-            _ => "",
-        }
-        .into();
+        return problem(w, file).unwrap_or_default().into();
     };
     let f = overview.facts;
     let bits = f
@@ -402,11 +410,7 @@ impl AudioPanel {
     fn status(&self, index: usize, duration: u64, w: &Workspace) -> Div {
         let audio = &self.row(index).audio;
         let file = audio.file;
-        let problem = match w.file_state(file) {
-            FileState::Damaged => Some(t!("Damaged")),
-            FileState::Missing if !w.is_with_others(file) => Some(t!("Missing")),
-            _ => None,
-        };
+        let problem = problem(w, file);
         let uses = audio.uses();
         let status = if let Some(problem) = problem {
             problem.to_owned()

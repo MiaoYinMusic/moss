@@ -88,6 +88,9 @@ crates/ui-kit/src/words/mod.rs "English"
 # Units, what stays as it is in Logic Pro, and the id of a button.
 crates/app/src/project_window/audio_panel/draw.rs "{:.1} MB"
 crates/app/src/project_window/audio_panel/draw.rs "{} · {} kHz{bits} · {channels} · {mb:.1} MB"
+crates/app/src/project_window/bounce_dialog.rs "44.1 kHz"
+crates/app/src/project_window/bounce_dialog.rs "48 kHz"
+crates/app/src/project_window/bounce_dialog.rs "WAV"
 crates/app/src/project_window/export_dialog.rs "LUFS"
 crates/app/src/project_window/inspector.rs "EqP"
 crates/app/src/project_window/inspector.rs "Out"
@@ -297,7 +300,7 @@ crates/project-model/src/template.rs ".moss-unfinished-"
 crates/project-model/src/time/chord.rs
 
 # Only agents get these from the session.
-crates/project-session/src/sounds/availability.rs " {count} files are not here, see read check."
+crates/project-session/src/sounds/availability.rs " {count} files are affected, see read check."
 crates/project-session/src/sounds/export/mod.rs "Choose a track that is still in the song."
 crates/project-session/src/sounds/export/mod.rs "Choose tracks for measurement."
 crates/project-session/src/sounds/import.rs "Give the absolute path of a regular file outside hidden folders."
@@ -345,7 +348,7 @@ crates/project-session/src/sounds/audio_cache.rs "A region"
 crates/project-session/src/sounds/availability.rs "Untitled"
 crates/project-session/src/sounds/export/bounce_in_place.rs "Untitled"
 crates/project-session/src/sounds/export/bounce_plan.rs "Untitled"
-crates/project-session/src/sounds/export/mod.rs "Untitled"
+crates/project-session/src/sounds/export/names.rs "Untitled"
 crates/project-session/src/take_audition.rs "Take"
 
 # What only Moss reads again: threads, files and an address.
@@ -358,7 +361,6 @@ crates/project-session/src/recording/notes/recovery_log.rs "track = {:032x}\nnam
 crates/project-session/src/recording/take_placement.rs "track = {:032x}\nfrom = {}\nbpm = {}\npass = {}\nrate = {}\n"
 crates/project-session/src/sharing/upload_receipts.rs "failed {}"
 crates/project-session/src/sounds/export/bounce.rs "MOSSBOUNCE1\n"
-crates/project-session/src/sounds/export/mod.rs "{base} {number}.wav"
 crates/project-session/src/sounds/freeze.rs "{:032x}-{key}.wav"
 crates/project-session/src/sounds/import.rs "sample {key} {path}\n"
 crates/project-session/src/sounds/import.rs "samples {key} {paths}\n"
@@ -401,7 +403,6 @@ crates/voice-chat/src/
 crates/media-files/src/file_store.rs "Expected a SHA-256 hash of 64 hexadecimal digits."
 crates/media-files/src/file_store.rs "Invalid hash."
 crates/media-files/src/lib.rs "Choose a positive sample rate in Hz."
-crates/media-files/src/peaks.rs "Invalid waveform data. Rebuild it from the audio file."
 crates/media-files/src/peaks.rs "Supply a whole number of audio frames."
 crates/media-files/src/record_and_export.rs "Choose a valid channel count for recording."
 crates/media-files/src/record_and_export.rs "Choose a whole sample rate and fewer channels for WAV."

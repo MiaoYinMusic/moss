@@ -316,6 +316,16 @@ impl InstrumentPresets {
 
     /// Returns the new name. Songs that have the old one keep it.
     pub fn rename(&self, name: &str, new: &str) -> Result<String, SessionError> {
+        self.rename_and_star(name, new, None)
+    }
+
+    /// The same with a star or without one, if `starred` says so. Both are done or neither.
+    pub fn rename_and_star(
+        &self,
+        name: &str,
+        new: &str,
+        starred: Option<bool>,
+    ) -> Result<String, SessionError> {
         let (old, file) = self.own_named(name)?;
         old.sound()?;
         let new = checked(new)?;
@@ -324,11 +334,11 @@ impl InstrumentPresets {
             return Err(is_there(&other.name));
         }
         // First, because nothing has changed yet if this fails.
-        if old.is_starred {
-            self.set_star(&new, true)?;
+        if let Some(on) = starred.or(old.is_starred.then_some(true)) {
+            self.set_star(&new, on)?;
         }
         let renamed = project_file::replace(&file, &self.path(&new));
-        if old.is_starred && new != old.name {
+        if new != old.name {
             let gone = if renamed.is_ok() { &old.name } else { &new };
             self.forget_star(gone);
         }

@@ -11,7 +11,7 @@ use crate::playback_plan::{
 use crate::sounds::availability::unavailable;
 use crate::sounds::freeze::strips_of;
 use crate::sounds::plugins::built_in_effects::{table_curves, unknown_in};
-use crate::sounds::{FileState, SlotStatus, Sounds};
+use crate::sounds::{FileState, SlotStatus, Sounds, still_looking_for};
 use crate::state::{Core, Mix, key_of};
 use crate::{SAMPLE_RATE, SessionError};
 use moss_audio_engine::{MAX_SLOTS, Plan, PlanTrack, TrackKey};
@@ -181,6 +181,8 @@ pub(in crate::sounds) struct Snapshot {
     pending: BTreeSet<SlotId>,
     /// Why these do not run here.
     silent: BTreeMap<SlotId, String>,
+    /// Moss was still looking for these.
+    searching: BTreeSet<SlotId>,
     /// Of somebody else, and whether they are connected.
     theirs: BTreeMap<SlotId, bool>,
     in_hand: BTreeSet<SlotId>,
@@ -203,7 +205,7 @@ impl Snapshot {
             .map(|slot| slot.slot)
             .collect();
         let (mut silent, mut in_hand) = (BTreeMap::new(), BTreeSet::new());
-        let mut theirs = BTreeMap::new();
+        let (mut theirs, mut searching) = (BTreeMap::new(), BTreeSet::new());
         for track in project.strips_in_order() {
             let needs_file = project
                 .first_segment(track.id)
@@ -215,10 +217,15 @@ impl Snapshot {
                 if slot.state.is_none() && slot.device.plugin().is_some() {
                     pending.insert(slot.id);
                 }
+                let status = sounds.slot_state(core, slot.id).status;
+                if status == SlotStatus::Searching {
+                    searching.insert(slot.id);
+                }
                 if matches!(
-                    sounds.slot_state(core, slot.id).status,
+                    status,
                     SlotStatus::Crashed(_)
                         | SlotStatus::NeedsUpdate
+                        | SlotStatus::Searching
                         | SlotStatus::NotInstalled
                         | SlotStatus::SomebodyElses(_)
                 ) {
@@ -262,6 +269,7 @@ impl Snapshot {
             places,
             pending,
             silent,
+            searching,
             theirs,
             in_hand,
             settings: BTreeMap::new(),
@@ -294,6 +302,19 @@ impl Snapshot {
             clip.is_none_or(|clip| clip.repeats_until <= end)
         };
         end >= self.project.end() || (!piece.tracks.is_empty() && piece.clips.iter().all(ends))
+    }
+
+    /// Whether nothing can stand in for this plug-in, neither silence nor the sound without it.
+    fn is_needed(&self, slot: &Slot) -> bool {
+        slot.device.needs_update() || self.searching.contains(&slot.id)
+    }
+
+    fn why_needed(&self, slot: &Slot) -> SessionError {
+        let name = slot.device.name();
+        SessionError::Say(match self.searching.contains(&slot.id) {
+            true => still_looking_for(name),
+            false => format!("“{name}” needs a newer Moss."),
+        })
     }
 
     /// Why this has to wait for plug-ins of somebody else, if so.
@@ -883,6 +904,7 @@ fn remarks<'a>(
     const NO_INSTRUMENT: &str = "No instrument. Add one to hear the notes.";
     let mut no_instrument = Vec::new();
     let (mut missing, mut older, mut effects) = (Vec::new(), Vec::new(), Vec::new());
+    let mut unread = Vec::new();
     for (sounds, planner) in inputs {
         let Range { start, end } = sounds.range();
         if let Some(measured) = measured.as_mut()
@@ -923,7 +945,7 @@ fn remarks<'a>(
                 && let Some(slot) = project
                     .first_segment(clip.sound_from)
                     .into_iter()
-                    .filter(|s| s.device.needs_update())
+                    .filter(|s| snapshot.is_needed(s))
                     .find(|slot| {
                         !passes_in(project, clip, &sounds.range())
                             .into_iter()
@@ -936,10 +958,7 @@ fn remarks<'a>(
                             })
                     })
             {
-                return Err(SessionError::Say(format!(
-                    "“{}” needs a newer Moss.",
-                    slot.device.name()
-                )));
+                return Err(snapshot.why_needed(slot));
             }
             let instrument = project.instrument(clip.sound_from);
             if clip.kind == TrackKind::Instrument
@@ -1012,6 +1031,10 @@ fn remarks<'a>(
                     && project.instrument(clip.sound_from).is_none()
                 {
                     no_instrument.push(track);
+                } else if (files.keys())
+                    .any(|&file| matches!(sounds.file_state(file), FileState::Unsupported(_)))
+                {
+                    unread.push(name);
                 } else {
                     missing.push(name);
                 }
@@ -1039,11 +1062,8 @@ fn remarks<'a>(
             effects.extend(silent);
         }
     }
-    if let Some((_, slot)) = effects.iter().find(|(_, slot)| slot.device.needs_update()) {
-        return Err(SessionError::Say(format!(
-            "“{}” needs a newer Moss.",
-            slot.device.name()
-        )));
+    if let Some((_, slot)) = effects.iter().find(|(_, slot)| snapshot.is_needed(slot)) {
+        return Err(snapshot.why_needed(slot));
     }
     let effects = if let Some(measured) = measured {
         for (track, slot) in effects {
@@ -1066,6 +1086,7 @@ fn remarks<'a>(
         ));
     }
     if let Some(file) = file {
+        missing.append(&mut unread);
         if !missing.is_empty() {
             notes.push(format!("“{file}” is missing audio for {}.", list(missing)));
         }
@@ -1082,6 +1103,11 @@ fn remarks<'a>(
             "Not in it, because the sound is missing here: {}.",
             list(missing)
         ));
+    }
+    if let Some(reason) = moss_media_files::CANNOT_READ
+        && !unread.is_empty()
+    {
+        notes.push(format!("Not in it: {}. {reason}", list(unread)));
     }
     if !older.is_empty() {
         notes.push(format!(

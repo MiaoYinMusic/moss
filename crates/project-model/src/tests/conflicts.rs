@@ -268,7 +268,7 @@ fn the_same_join_by_both_makes_one_region() {
     for is_edited in [false, true] {
         every_way(2, |band, way| {
             let e = &mut band.editors[0];
-            let track = e.synth_track("Serum");
+            let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
             let [a, b] = [0, 4].map(|bar| e.chords(track, bar * BAR, 4 * BAR));
             way.part(band);
             let before = heard(&band.editors[0], track);
@@ -315,7 +315,7 @@ fn the_same_join_by_both_makes_one_region() {
 fn a_part_of_a_region_that_both_joined_keeps_its_notes_when_one_undoes_it() {
     every_way(2, |band, way| {
         let e = &mut band.editors[0];
-        let track = e.synth_track("Serum");
+        let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
         let clips = [0, 4].map(|bar| e.chords(track, bar * BAR, 4 * BAR));
         way.part(band);
         let before = heard(&band.editors[0], track);
@@ -338,7 +338,7 @@ fn a_part_of_a_region_that_both_joined_keeps_its_notes_when_one_undoes_it() {
 fn halves_do_not_come_back_after_somebody_has_joined_the_whole_with_another() {
     let mut band = Band::new(2);
     let e = &mut band.editors[0];
-    let track = e.synth_track("Serum");
+    let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
     let [a, b] = [0, 4].map(|bar| e.chords(track, bar * BAR, 4 * BAR));
     let half = e.split_clips(&[a], BAR).unwrap()[0];
     // This only draws out the edge of the first half.
