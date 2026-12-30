@@ -4,7 +4,7 @@ use super::parts::Frame;
 use super::pull::Pull;
 use super::*;
 use crate::widgets::icons::{Icon, icon};
-use crate::widgets::parameters::{button, value_of};
+use crate::widgets::parameters::button;
 use crate::widgets::words::Text;
 use gpui::{FontWeight, Stateful};
 
@@ -94,8 +94,13 @@ impl Panel {
         let params = self.parameters.read(cx);
         let knob = params.parameter(id);
         let name = name.look_up();
-        let value = params.value(id);
-        let unit = knob.to_unit(value) as f32;
+        let unit = knob.to_unit(params.value(id)) as f32;
+        let quiet = look::is_quiet(params, id);
+        // The Wave Synth keeps its colors.
+        let is_look = self.family.is_some();
+        let is_held = is_look && params.holds(id);
+        let on = !is_look || !self.data.bypassed;
+        let others = look::hand_tag(params, id);
         let slider = area(x - 5., 1., track + 10., 22.).cursor_pointer().child(
             area(5., 9., track, 4.)
                 .rounded_full()
@@ -103,29 +108,36 @@ impl Panel {
                 .child(
                     area(0., 0., track * unit, 4.)
                         .rounded_full()
-                        .bg(theme::accent()),
+                        .bg(look::signal(on, look::GREEN)),
                 ),
         );
         let thumb = area(track * unit - 1., 5., 12., 12.)
             .rounded_full()
-            .bg(theme::text());
+            .bg(theme::text())
+            .when(is_held, |thumb| thumb.bg(look::signal(on, look::HELD)))
+            .when(others.is_some(), |thumb| thumb.bg(look::VIOLET));
+        let slider = slider.when(quiet, |slider| slider.opacity(0.45));
         let slider = slider.child(area(5., 9., track, 6.).children(params.place(id)));
-        let pull = Pull::new(format!("knob-{id}"), Some((id, track)), None);
+        let pull = Pull::new(format!("knob-{id}"), Some((id, track)), None).as_knob();
         let slider = params.handle(slider.child(thumb), pull).aria_label(name);
         let value = params.editor(id).unwrap_or_else(|| {
             div()
                 .text_right()
                 .whitespace_nowrap()
-                .child(value_of(knob, value))
+                .when(is_held, |value| {
+                    value.text_color(look::signal(on, look::HELD_TEXT))
+                })
+                .child(params.says(id))
         });
         div()
             .relative()
             .size_full()
-            .child(
-                area(0., 4., x - 7., 16.)
-                    .text_color(theme::text_dim())
-                    .child(name),
-            )
+            .child(area(0., 4., x - 7., 16.).text_color(theme::text_dim()).map(
+                |label| match others {
+                    Some(who) => label.flex().child(who),
+                    None => label.child(name),
+                },
+            ))
             .child(slider)
             .children(params.mark(id).map(|mark| mark.top(-px(1.))))
             .child(
@@ -146,7 +158,8 @@ impl Panel {
             && !self.title_frames.iter().any(|frame| frame.contains(&at))
     }
 
-    fn title(&self, cx: &Context<Self>) -> Div {
+    /// `more` is what a family has in its title, each with its place.
+    fn title(&self, more: family::Placed, cx: &Context<Self>) -> Div {
         let slot = self.data.slot;
         let on = !self.data.bypassed;
         let family = self.family.is_some();
@@ -198,6 +211,7 @@ impl Panel {
             })
         };
         div()
+            .relative()
             .w_full()
             .h(px(TITLE))
             .flex()
@@ -246,6 +260,18 @@ impl Panel {
                     ),
                 |header| header.child(self.side_chain(cx)),
             )
+            // Before Close, because Tab goes from left to right.
+            .when(!more.is_empty(), |header| {
+                header.child(
+                    area(self.title_width.as_f32() - 47., 9., 1., 16.)
+                        .bg(theme::outline())
+                        .debug_selector(|| "title-rule".into()),
+                )
+            })
+            .children(
+                more.into_iter()
+                    .map(|(at, part)| parts::placed(at).child(part)),
+            )
             .child(widgets::findable(close, "effect-close", t!("Close")))
     }
 }
@@ -290,11 +316,16 @@ impl Render for Panel {
             let stage = parts::within(visible, stage, (layout.width, layout.height));
             let cards = (!browsing || at == family::BrowserAt::Right)
                 .then(|| (family.cards)(self, layout, cx));
+            // The preset lies over the stage, but Tab comes to it first.
+            let last = |part: Div| {
+                let part = div().absolute().inset_0().child(part);
+                part.tab_index(1).tab_stop(false).tab_group()
+            };
             let body = div()
                 .absolute()
                 .inset_0()
-                .child(stage)
-                .children(cards)
+                .child(last(stage))
+                .children(cards.map(last))
                 .child(self.family_preset_row(layout, cx));
             if browsing {
                 self.preset_page(body, places, (layout.width, layout.height), cx)
@@ -349,25 +380,8 @@ impl Render for Panel {
                     }
                 }))
             })
-            .child(self.title(cx))
+            .child(self.title(family_title, cx))
             .child(body)
-            .when(!family_title.is_empty(), |panel| {
-                panel.child(
-                    div()
-                        .absolute()
-                        .left(extent.width - px(47.))
-                        .top(px(9.))
-                        .w(px(1.))
-                        .h(px(16.))
-                        .bg(theme::outline())
-                        .debug_selector(|| "title-rule".into()),
-                )
-            })
-            .children(
-                family_title
-                    .into_iter()
-                    .map(|(at, element)| parts::placed(at).child(element)),
-            )
             .when(layout.is_none(), |panel| {
                 panel.children(self.preset_menu(cx))
             })

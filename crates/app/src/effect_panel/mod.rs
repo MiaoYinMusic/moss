@@ -506,6 +506,14 @@ impl Panels {
         }
     }
 
+    /// What became of a preset that somebody chose, also if the song has refused it. The window does
+    /// not wait for the next tick, because Save would write into the preset before it.
+    pub fn answered(&self, data: PanelData, cx: &mut App) {
+        if let Some(f) = self.get(data.slot).filter(|f| f.effect == data.effect) {
+            f.panel.update(cx, |p, cx| p.sync(data, cx));
+        }
+    }
+
     /// Apply values in plain units, leaving held controls alone.
     pub fn set_values(&mut self, slot: u128, values: &BTreeMap<u16, f64>, cx: &mut App) {
         if let Some(f) = self.get(slot) {
@@ -819,9 +827,8 @@ struct Panel {
     browser: presets::Browser,
     shelf: presets::Shelf,
     catalog: Option<Entity<library::List>>,
-    /// The name of the last preset that somebody chose here, until `data` has it. The task builds
-    /// its tables.
-    loading: Option<(String, Option<gpui::Task<()>>)>,
+    /// The last preset that somebody chose here, until `data` has it.
+    loading: Option<presets::Coming>,
     motion: wave::Motion,
     reveal: reveal::Reveal,
     menu: Option<wave::WaveMenu>,
@@ -1148,7 +1155,7 @@ impl Panel {
         // Whatever has ended the trial also ends the wait for the one chosen after it.
         let is_over = self.data.is_tried && !data.is_tried;
         self.loading
-            .take_if(|(_, tables)| is_over || tables.is_none());
+            .take_if(|coming| is_over || coming.tables.is_none());
         let changed = self.parameters.update(cx, |p, _| data.sync_parameters(p));
         if self.data != data || changed {
             self.sync_zones(&data.zones);

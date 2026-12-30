@@ -13,6 +13,7 @@ pub(super) struct Pull {
     ids: Vec<u16>,
     grip: Grip,
     tip: Option<String>,
+    is_knob: bool,
 }
 
 enum Grip {
@@ -30,6 +31,7 @@ impl Pull {
             ids,
             grip: Grip::By(ways),
             tip: None,
+            is_knob: false,
         }
     }
 
@@ -46,11 +48,18 @@ impl Pull {
             ids,
             grip: Grip::To(from, Rc::new(value)),
             tip: None,
+            is_knob: false,
         }
     }
 
     pub(super) fn says(mut self, tip: String) -> Self {
         self.tip = Some(tip);
+        self
+    }
+
+    /// Its number has no other knob in the window, so Tab stops here.
+    pub(super) fn as_knob(mut self) -> Self {
+        self.is_knob = true;
         self
     }
 }
@@ -64,6 +73,9 @@ impl Handle for Pull {
     }
     fn tip(&self) -> Option<String> {
         self.tip.clone()
+    }
+    fn is_knob(&self) -> bool {
+        self.is_knob
     }
     fn drag(&self) -> Box<Movement> {
         let ways = match &self.grip {

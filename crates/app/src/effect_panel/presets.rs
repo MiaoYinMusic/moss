@@ -280,6 +280,25 @@ impl Field {
     }
 }
 
+/// A preset that somebody has chosen and that the window does not have yet.
+pub(super) struct Coming {
+    name: String,
+    /// While its tables are made. Without them the song has been asked.
+    pub(super) tables: Option<gpui::Task<()>>,
+    /// Somebody has closed the browser with it.
+    pub(super) is_kept: bool,
+}
+
+impl Coming {
+    pub(super) fn new(name: &str, tables: Option<gpui::Task<()>>) -> Self {
+        Self {
+            name: name.into(),
+            tables,
+            is_kept: false,
+        }
+    }
+}
+
 /// Asks for a name, and for the category of a sound that is saved.
 struct Form {
     /// The one that gets another name. `None` saves the sound.
@@ -424,7 +443,13 @@ impl Panel {
 
     /// Whether the tables of a chosen preset are still being made.
     pub(super) fn is_coming(&self) -> bool {
-        matches!(self.loading, Some((_, Some(_))))
+        self.loading.as_ref().is_some_and(|it| it.tables.is_some())
+    }
+
+    /// Whether the song has been asked for a preset and the window does not know the answer. It
+    /// still has the name of the one before.
+    fn is_asked(&self) -> bool {
+        self.loading.is_some() && !self.is_coming()
     }
 
     /// Keeps the sound for somebody who goes on elsewhere. One that is still to come is not lost.
@@ -437,6 +462,9 @@ impl Panel {
     pub(super) fn reset_browser(&mut self, cx: &mut Context<Self>) {
         if self.is_browsing() {
             self.settle_preset(cx);
+            if let Some(coming) = &mut self.loading {
+                coming.is_kept = true;
+            }
         }
         self.browser = Browser::default();
     }
@@ -537,7 +565,7 @@ impl Panel {
                 self.prepare_wave_preset(preset, event, cx);
             } else {
                 cx.emit(event);
-                self.loading = Some((preset.name.clone(), None));
+                self.loading = Some(Coming::new(&preset.name, None));
             }
         }
         self.stop_typing(w, cx);
@@ -565,7 +593,7 @@ impl Panel {
         let all = self.preset_list(cx);
         let shown = self.shown(&all, cx);
         let presets = shown.iter().map(|n| &all[*n].preset);
-        let coming = self.loading.as_ref().map(|(name, _)| name);
+        let coming = self.loading.as_ref().map(|coming| &coming.name);
         let now = coming.unwrap_or(&self.data.sound.name);
         let next = next_to(presets, now, back);
         if let Some(next) = next {
@@ -603,7 +631,7 @@ impl Panel {
             cx.notify();
             return true;
         }
-        let was_loading = self.loading.take().is_some();
+        let was_loading = self.loading.take_if(|coming| !coming.is_kept).is_some();
         if self.data.is_tried || was_loading {
             cx.emit(PanelEvent::TryPreset {
                 slot: self.data.slot,
@@ -612,6 +640,27 @@ impl Panel {
         }
         self.browser.open = false;
         false
+    }
+
+    /// The form takes the place of everything that Tab could reach below it, so Tab stays there.
+    /// Returns false without a form.
+    pub(super) fn tab_in_form(
+        &mut self,
+        back: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(form) = &self.browser.form else {
+            return false;
+        };
+        let name = form.name.field.focus_handle(cx);
+        let search = self.browser.search.as_ref();
+        let search = search.map(|search| search.field.focus_handle(cx));
+        let keys = &["preset-category", "preset-ok", "preset-cancel"];
+        self.parameters.update(cx, |params, cx| {
+            params.tab_in_form(&name, keys, search, back, w, cx);
+        });
+        true
     }
 
     /// Returns false for a key that does nothing here.
@@ -657,6 +706,7 @@ impl Panel {
                     None => self.step(back, w, cx),
                 }
             }
+            "left" | "right" if !is_typing && self.browser.form.is_some() => {}
             "left" | "right" if !is_typing => {
                 let shelves = shelves(self.data.effect, &self.preset_list(cx));
                 let now = shelves.iter().position(|it| *it == self.shelf);
@@ -727,6 +777,9 @@ impl Panel {
 
     /// Writes the sound into the own one that is loaded. Any other needs a name.
     pub(super) fn save(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.is_asked() {
+            return;
+        }
         let all = self.preset_list(cx);
         let loaded = self.loaded(&all).map(|n| &all[n].preset);
         match loaded.filter(|it| it.is_own() && it.sound().is_ok()) {
@@ -758,9 +811,6 @@ impl Panel {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if old.is_none() {
-            self.keep_preset(cx);
-        }
         let all = self.preset_list(cx);
         let loaded = self.loaded(&all).map(|n| &all[n].preset);
         let category = loaded.map(InstrumentPreset::category);
@@ -1056,10 +1106,8 @@ impl Panel {
                     .aria_description(tip)
                     .tooltip(widgets::tip(tip))
             } else {
-                face.hover(|s| s.bg(theme::control_hover())).on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |p, _, w, cx| does(p, w, cx)),
-                )
+                let face = face.hover(|s| s.bg(theme::control_hover()));
+                self.pressed(face, id, cx, move |p, _, w, cx| does(p, w, cx))
             };
             placed(frame).child(face)
         };
@@ -1071,6 +1119,9 @@ impl Panel {
                 t!("Revert"),
                 edited.is_none().then_some(revert_tip),
                 |p, w, cx| {
+                    if p.is_asked() {
+                        return;
+                    }
                     let all = p.preset_list(cx);
                     if let Some(preset) = p.edited_preset(&all) {
                         p.load_preset(preset, true, w, cx);
@@ -1434,33 +1485,27 @@ impl Panel {
                     .child(div().flex_1().min_w_0().truncate().child(name))
                     .child(icon(Icon::TriangleDown, 12., theme::text_dim()));
                 let choose = named(face, "preset-category".into(), t!("Category"));
-                let choose = choose.aria_value(name).on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |p, _, _, cx| {
-                        let now = p.browser.form.as_ref().map(|form| form.category);
-                        let (x, y, _, height) = places.category;
-                        let at = point(px(frame.0 + x), px(frame.1 + y + height));
-                        p.open_menu(Of::Category(at), now, cx);
-                    }),
-                );
+                let choose = choose.aria_value(name);
+                let choose = self.pressed(choose, "preset-category", cx, move |p, _, _, cx| {
+                    let now = p.browser.form.as_ref().map(|form| form.category);
+                    let (x, y, _, height) = places.category;
+                    let at = point(px(frame.0 + x), px(frame.1 + y + height));
+                    p.open_menu(Of::Category(at), now, cx);
+                });
                 placed(places.category).child(choose)
             });
         let ok = named(button(accept, true), "preset-ok".into(), accept);
-        let ok = placed(places.ok).child(ok.on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|p, _, w, cx| p.confirm_form(w, cx)),
-        ));
+        let ok = self.pressed(ok, "preset-ok", cx, |p, _, w, cx| p.confirm_form(w, cx));
+        let ok = placed(places.ok).child(ok);
         let text = t!("Cancel");
         let cancel = named(button(text, false), "preset-cancel".into(), text);
-        let cancel = placed(places.cancel).child(cancel.on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |p, _, w, cx| {
-                p.cancel_presets(cx);
-                if places.background.is_some() {
-                    p.use_search_field(w, cx);
-                }
-            }),
-        ));
+        let cancel = self.pressed(cancel, "preset-cancel", cx, move |p, _, w, cx| {
+            p.cancel_presets(cx);
+            if places.background.is_some() {
+                p.use_search_field(w, cx);
+            }
+        });
+        let cancel = placed(places.cancel).child(cancel);
         let problem = self.browser.problem.clone().map(|text| {
             placed(places.problem)
                 .text_color(theme::alarm())

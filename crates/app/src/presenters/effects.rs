@@ -79,6 +79,13 @@ impl Effects {
             .update(cx, |panels, cx| panels.set_data(data, cx));
     }
 
+    /// The song has the preset that somebody has chosen in this slot, or has refused it.
+    pub fn answered(&self, data: Option<PanelData>, cx: &mut App) {
+        if let Some(data) = data {
+            (self.panels).update(cx, |panels, cx| panels.answered(data, cx));
+        }
+    }
+
     /// Several times a second: what moves by itself.
     pub fn frame(&mut self, session: &Session, cx: &mut App) {
         let playhead = session.playhead();
@@ -301,7 +308,7 @@ impl Effects {
 }
 
 /// `None` if it is none of Moss's own effects, or has been removed, or its track is frozen.
-fn panel(session: &Session, slot: SlotId) -> Option<PanelData> {
+pub fn panel(session: &Session, slot: SlotId) -> Option<PanelData> {
     let found = session.project().slot(slot)?;
     if session.editor().is_frozen(found.track) {
         return None;

@@ -709,6 +709,41 @@ fn return_keeps_a_preset_whose_tables_come_later(cx: &mut TestAppContext) {
     assert_eq!(steps_of(&mut r), steps + 1);
 }
 
+#[gpui::test]
+fn what_return_has_kept_stays_kept_when_the_browser_opens_again(cx: &mut TestAppContext) {
+    let test = "wave_presets::what_return_has_kept_stays_kept_when_the_browser_opens_again";
+    if !in_each(test, &["en"]) {
+        return;
+    }
+    let (mut r, slot) = opened(cx);
+    let steps = steps_of(&mut r);
+    click(&mut r, "preset-name");
+    let panels = (r.cx).read(|cx| r.shell.read(cx).effects.panels.clone());
+    let name = chosen_and(&mut r, |w, cx| {
+        w.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
+        panels.update(cx, |panels, cx| panels.search(w, cx));
+    });
+    assert!(r.is_shown("search-presets"));
+    assert_eq!(sound(&mut r, slot).name, name);
+    press(&mut r, "escape");
+    assert_eq!(sound(&mut r, slot).name, name);
+    assert_eq!(steps_of(&mut r), steps + 1);
+}
+
+#[gpui::test]
+fn save_is_ready_before_the_next_tick(cx: &mut TestAppContext) {
+    let (mut r, _) = opened(cx);
+    click(&mut r, "preset-name");
+    let kite = line(&r, "Paper Kite");
+    // Without a tick, which would bring the news in any case.
+    for id in [kite, "preset-save"] {
+        let at = r.cx.debug_bounds(id).unwrap().center();
+        r.cx.simulate_click(at, gpui::Modifiers::none());
+        r.cx.update(|w, cx| w.draw(cx).clear(cx));
+    }
+    assert!(r.is_shown("preset-ok"));
+}
+
 /// Then Save never writes it over the preset before.
 #[gpui::test]
 fn the_window_knows_a_trial_that_changes_only_the_slot(cx: &mut TestAppContext) {

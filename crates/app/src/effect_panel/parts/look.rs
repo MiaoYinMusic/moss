@@ -28,10 +28,10 @@ const CARD: [u32; 2] = [0x303334, 0x2c2f30]; // The raised cards.
 const FACE: [u32; 2] = [0x474b4e, 0x303436]; // The center of a knob.
 const RIM: [u32; 2] = [0x74797b, 0x2b2e30]; // The bevel around the face.
 const GRIP: u32 = 0xeef3ee; // A handle on a picture.
-const HELD: u32 = 0xc7ff90; // A grip in the hand.
-pub(super) const HELD_TEXT: u32 = 0xc0f89a; // Its name, and the number that it turns.
+pub(in crate::effect_panel) const HELD: u32 = 0xc7ff90; // A grip in the hand.
+pub(in crate::effect_panel) const HELD_TEXT: u32 = 0xc0f89a; // Its name, and the number that it turns.
 const OUTLINE: u32 = 0x0c100f; // Around a grip.
-pub(super) const VIOLET: Hsla = hsla(268. / 360., 0.70, 0.74, 1.);
+pub(in crate::effect_panel) const VIOLET: Hsla = hsla(268. / 360., 0.70, 0.74, 1.);
 const DISC: u32 = 0x17191a; // The shadow under the knob.
 const MARK: u32 = 0x666b6c; // A short tick around a large knob.
 pub(in crate::effect_panel) const SILVER: u32 = 0x9a9ea0; // The unfilled arc and long ticks.
@@ -568,7 +568,7 @@ pub(in crate::effect_panel) fn choice(params: &Parameters, id: u16) -> Div {
     edited(params, id, face)
 }
 
-fn is_quiet(params: &Parameters, id: u16) -> bool {
+pub(in crate::effect_panel) fn is_quiet(params: &Parameters, id: u16) -> bool {
     params.note(id).is_some_and(|note| note.quiet.is_some())
 }
 
@@ -580,7 +580,7 @@ fn automation(params: &Parameters, id: u16, on: bool) -> Option<Div> {
     params.dot(id).map(|d| d.flex_none().bg(signal(on, GOLD)))
 }
 
-fn hand_tag(params: &Parameters, id: u16) -> Option<Div> {
+pub(in crate::effect_panel) fn hand_tag(params: &Parameters, id: u16) -> Option<Div> {
     let name = hand(params, id)?;
     Some(
         div()

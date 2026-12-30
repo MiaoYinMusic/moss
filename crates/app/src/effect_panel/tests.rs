@@ -54,6 +54,20 @@ pub(super) fn click(cx: &mut VisualTestContext, id: &'static str) {
     cx.simulate_click(at, Modifiers::none());
 }
 
+/// The name of what has the keys, as a screen reader says it.
+pub(super) fn name_in_focus(cx: &mut VisualTestContext) -> String {
+    cx.simulate_accessibility_activation();
+    let tree = cx.update(|w, cx| {
+        w.refresh();
+        w.draw(cx).clear(cx);
+        w.debug_a11y_tree_json().unwrap()
+    });
+    let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+    let node = tree["gpui_focus"].as_str().map(|id| &tree["nodes"][id]);
+    let name = node.and_then(|node| node["aria"]["label"].as_str());
+    name.unwrap_or_default().to_owned()
+}
+
 pub(super) fn double(cx: &mut VisualTestContext, id: &'static str) {
     let position = center(cx, id);
     cx.simulate_event(MouseDownEvent {

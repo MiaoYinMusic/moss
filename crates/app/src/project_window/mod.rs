@@ -63,7 +63,7 @@ use crate::mixer::channel_strip::StripEvent;
 use crate::musical_typing::{MusicalTyping, TypingEvent};
 use crate::piano_roll::{PianoRoll, RollEvent};
 use crate::presenters::audio::Audio;
-use crate::presenters::effects::Effects;
+use crate::presenters::effects::{self, Effects};
 use crate::presenters::library::Library;
 use crate::presenters::mixing::Mixing;
 use crate::presenters::notes::Notes;
@@ -841,6 +841,11 @@ impl ProjectWindow {
             _ => self.document.update(cx, |w, cx| {
                 w.change(cx, |session| Effects::event(session, event));
             }),
+        }
+        if let PanelEvent::LoadPreset { slot, .. } | PanelEvent::TryPreset { slot, .. } = *event {
+            let session = self.document.read(cx).session();
+            let data = effects::panel(session, SlotId::from_raw(slot));
+            self.effects.answered(data, cx);
         }
     }
 

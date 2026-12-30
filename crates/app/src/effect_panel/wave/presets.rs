@@ -1,6 +1,6 @@
 //! The Wave Synth's preset frames, sound card and wavetable preparation.
 
-use super::super::presets::{FormPlaces, Places, Shelves, Sizes, category_name};
+use super::super::presets::{Coming, FormPlaces, Places, Shelves, Sizes, category_name};
 use super::*;
 use moss_project_session::wave_synth::{is_prepared, prepare, table_sketch};
 
@@ -69,12 +69,14 @@ impl Panel {
                 tables.await;
                 panel
                     .update(cx, |p, cx| {
-                        if let Some((_, tables)) = &mut p.loading {
-                            *tables = None;
+                        let mut is_kept = false;
+                        if let Some(coming) = &mut p.loading {
+                            coming.tables = None;
+                            is_kept = coming.is_kept;
                         }
                         cx.emit(event);
                         // Somebody has left the browser with it.
-                        if !p.is_browsing() {
+                        if is_kept || !p.is_browsing() {
                             let slot = p.data.slot;
                             cx.emit(PanelEvent::KeepTried { slot });
                         }
@@ -82,7 +84,7 @@ impl Panel {
                     .ok();
             }))
         };
-        self.loading = Some((preset.name.clone(), tables));
+        self.loading = Some(Coming::new(&preset.name, tables));
     }
 
     /// On the Stage. The large one has the name, its star and the arrows, a small one the way back.

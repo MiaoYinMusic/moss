@@ -1,7 +1,7 @@
 //! Exercise the family frame and its Reverb in hidden GPUI windows.
 
 use super::*;
-use crate::effect_panel::tests::{center, double};
+use crate::effect_panel::tests::{center, double, name_in_focus};
 use crate::presenters::support::Rig;
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use moss_project_model::{Automated, SlotId, TrackKind};
@@ -630,8 +630,10 @@ fn return_presses_the_button_that_tab_has_reached(cx: &mut TestAppContext) {
     let panel = cx.read(|cx| view.read(cx).get(7).unwrap().panel.clone());
     let params = cx.read(|cx| panel.read(cx).parameters.clone());
     let mut press = |cx: &mut VisualTestContext| {
-        cx.update(|w, cx| assert!(Parameters::tab(&[&params], false, w, cx)));
-        cx.run_until_parked();
+        while name_in_focus(cx) != "Bypass" {
+            cx.update(|w, cx| assert!(Parameters::tab(&[&params], false, w, cx)));
+            cx.run_until_parked();
+        }
         let enter = key("enter");
         assert!(!page_key(cx, &view, &enter));
         cx.simulate_keystrokes("enter");
@@ -808,4 +810,107 @@ fn a_window_without_room_keeps_its_title_and_scrolls(cx: &mut TestAppContext) {
         let panel = view.read(cx).get(7).unwrap().panel.read(cx);
         assert_eq!(panel.reveal.scroll.max_offset().y, px(180.));
     });
+}
+
+#[gpui::test]
+fn tab_goes_through_the_title_and_the_preset_as_one_reads_them(cx: &mut TestAppContext) {
+    let device = Face::Fx(Effect::Compressor);
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let sound = Sound {
+            device: Some(device),
+            ..Sound::default()
+        };
+        let mut panels = Panels::default();
+        let data = preview::data(device, 7, sound);
+        panels.open_as(data, Some(&example::dynamics::DYNAMICS), cx);
+        panels
+    });
+    cx.simulate_resize(size(px(1120.), px(BELOW_TITLE_ROW + 480.)));
+    let params = cx.read(|cx| {
+        let panel = view.read(cx).get(7).unwrap().panel.read(cx);
+        panel.parameters.clone()
+    });
+    let mut tab = |back| {
+        cx.update(|w, cx| assert!(Parameters::tab(&[&params], back, w, cx)));
+        cx.run_until_parked();
+        let name = name_in_focus(cx);
+        (name, cx.update(|w, cx| params.read(cx).focused(w)))
+    };
+    let names = ["Bypass", "Side Chain", "Close"];
+    for wanted in names {
+        assert_eq!(tab(false).0, wanted);
+    }
+    let preset = tab(false);
+    for wanted in ["Previous Preset", "Next Preset"] {
+        assert_eq!(tab(false).0, wanted);
+    }
+    assert!(tab(false).1.is_some(), "then the first knob");
+    for wanted in ["Next Preset", "Previous Preset"] {
+        assert_eq!(tab(true).0, wanted);
+    }
+    assert_eq!(tab(true), preset);
+    for wanted in names.into_iter().rev() {
+        assert_eq!(tab(true).0, wanted);
+    }
+}
+
+#[gpui::test]
+fn the_keys_turn_a_level_that_is_only_in_the_title(cx: &mut TestAppContext) {
+    static ONLY_IN_THE_TITLE: Family = Family {
+        cards: |_, _, _| div(),
+        notes: |_| {
+            let note = Note {
+                says: Some("as loud as before".into()),
+                ..Note::default()
+            };
+            BTreeMap::from([(2103, note)])
+        },
+        ..preview::DRUMS
+    };
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let device = Face::Instrument(Instrument::Drums);
+        let sound = Sound {
+            device: Some(device),
+            ..Sound::default()
+        };
+        let mut panels = Panels::default();
+        let data = preview::data(device, 7, sound);
+        panels.open_as(data, Some(&ONLY_IN_THE_TITLE), cx);
+        panels
+    });
+    cx.simulate_resize(size(px(1100.), px(900.)));
+    let params = cx.read(|cx| {
+        let panel = view.read(cx).get(7).unwrap().panel.read(cx);
+        panel.parameters.clone()
+    });
+    let mut events = cx.events(&view);
+    cx.update(|w, cx| {
+        assert!(Parameters::tab(&[&params], false, w, cx));
+        assert!(Parameters::tab(&[&params], false, w, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(name_in_focus(cx), "Level");
+    let before = cx.read(|cx| params.read(cx).value(2103));
+    assert!(page_key(cx, &view, &key("down")));
+    let PanelEvent::Turn {
+        knobs, finished, ..
+    } = events.try_recv().unwrap()
+    else {
+        panic!("another event")
+    };
+    assert!(finished && knobs[0].0 == 2103 && knobs[0].1 < before);
+    assert_eq!(knobs.len(), 1);
+
+    // What the window says for the number, also here.
+    cx.simulate_accessibility_activation();
+    let said = cx.update(|w, cx| {
+        w.refresh();
+        w.draw(cx).clear(cx);
+        w.debug_a11y_tree_json().unwrap()
+    });
+    assert!(said.contains("as loud as before"));
+
+    double(cx, "knob-2103");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("field-2103").is_some());
 }

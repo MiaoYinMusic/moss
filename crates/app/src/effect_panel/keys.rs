@@ -68,7 +68,9 @@ impl Panel {
             && !other.modified()
             && (!is_typing || self.browser.has_focus(w, cx))
         {
-            return Parameters::tab(&[&self.parameters], key.modifiers.shift, w, cx);
+            let back = key.modifiers.shift;
+            return self.tab_in_form(back, w, cx)
+                || Parameters::tab(&[&self.parameters], back, w, cx);
         }
         if is_typing {
             let is_free = matches!(key.key.as_str(), "up" | "down") && !key.modifiers.modified();

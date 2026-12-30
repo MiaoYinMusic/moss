@@ -1,7 +1,7 @@
 //! Exercise the shared preset browser with hidden panels and an offline session.
 
 use super::*;
-use crate::effect_panel::tests::{center, double};
+use crate::effect_panel::tests::{center, double, name_in_focus};
 use crate::presenters::{effects::Effects, support::Rig};
 use gpui::{FocusHandle, Modifiers, TestAppContext, VisualTestContext};
 use moss_project_model::{SlotId, TrackKind, UndoScope};
@@ -1109,4 +1109,118 @@ fn a_number_is_typed_at_its_knob_or_at_the_grip_while_the_browser_covers_the_kno
         assert_eq!(cx.read(|cx| panel.read(cx).value(2, cx)), typed);
         assert!(cx.read(|cx| panel.read(cx).is_browsing()) == is_covered);
     }
+}
+
+#[gpui::test]
+fn save_waits_until_the_window_knows_what_has_become_of_a_choice(cx: &mut TestAppContext) {
+    let (rig, slot) = reverb();
+    rig.borrow_mut()
+        .turn_knobs(slot, &[(2, Some(1.1))])
+        .unwrap();
+    cx.update(|cx| library::install(&rig.borrow().profile, cx));
+    let initial = data(&rig.borrow(), slot);
+    // Nobody answers here.
+    let (view, cx) = open(cx, initial.clone(), &example::REVERB, Layout::EFFECT, None);
+    click(cx, "preset-name");
+    cx.simulate_input("floating");
+    paint(cx);
+    let mut events = cx.events(&view);
+    click(cx, "preset-1");
+    let tried = events.try_recv().unwrap();
+    assert!(matches!(tried, PanelEvent::TryPreset { .. }), "{tried:?}");
+    click(cx, "preset-save");
+    click(cx, "preset-revert");
+    assert!(events.try_recv().is_err());
+    assert!(cx.debug_bounds("preset-ok").is_none());
+
+    // The song has refused it, so the sound is the one from before.
+    view.update(cx, |panels, cx| panels.answered(initial.clone(), cx));
+    paint(cx);
+    click(cx, "preset-save");
+    let saved = events.try_recv().unwrap();
+    let PanelEvent::SavePreset { name, replace, .. } = saved else {
+        panic!("{saved:?}")
+    };
+    assert_eq!((name, replace), (initial.sound.name, true));
+}
+
+#[gpui::test]
+fn only_a_name_makes_save_as_keep_what_somebody_tries(cx: &mut TestAppContext) {
+    let (rig, slot) = reverb();
+    cx.update(|cx| library::install(&rig.borrow().profile, cx));
+    let initial = data(&rig.borrow(), slot);
+    let steps = rig.borrow().editor().history_len();
+    let song = Some(rig.clone());
+    let (_, cx) = open(cx, initial.clone(), &example::REVERB, Layout::EFFECT, song);
+    for is_saved in [false, true] {
+        click(cx, "preset-name");
+        cx.simulate_input("floating");
+        paint(cx);
+        click(cx, "preset-1");
+        assert_eq!(rig.borrow().slot_tried(), Some(slot));
+        click(cx, "preset-save-as");
+        if is_saved {
+            cx.simulate_input("Copper");
+            cx.simulate_keystrokes("enter");
+            paint(cx);
+            assert_eq!(rig.borrow().slot_tried(), None);
+        } else {
+            cx.simulate_keystrokes("escape");
+            paint(cx);
+            assert_eq!(
+                rig.borrow().slot_tried(),
+                Some(slot),
+                "it goes on below the form"
+            );
+        }
+        cx.simulate_keystrokes("escape");
+        paint(cx);
+        let rig = rig.borrow();
+        let name = &rig.project().slot(slot).unwrap().preset;
+        let is_there = name == "Copper";
+        assert_eq!(is_there, is_saved, "{name:?}");
+        assert_eq!(rig.editor().history_len() > steps, is_saved);
+    }
+}
+
+#[gpui::test]
+fn tab_stays_in_the_form_and_the_search_gets_the_keys_back(cx: &mut TestAppContext) {
+    let (rig, slot) = reverb();
+    cx.update(|cx| library::install(&rig.borrow().profile, cx));
+    let initial = data(&rig.borrow(), slot);
+    let song = Some(rig.clone());
+    let (_, cx) = open(cx, initial, &example::REVERB, Layout::EFFECT, song);
+    let press = |cx: &mut VisualTestContext, key: &str| {
+        cx.simulate_keystrokes(key);
+        paint(cx);
+        name_in_focus(cx)
+    };
+    click(cx, "preset-name");
+    // The buttons of the browser are stops, too.
+    while press(cx, "tab") != "Save As…" {}
+    for (way, typed) in [("enter", "ha"), ("escape", "lo")] {
+        if way == "escape" {
+            click(cx, "preset-save-as");
+        } else {
+            press(cx, "enter");
+        }
+        assert!(cx.debug_bounds("preset-ok").is_some());
+        let name = name_in_focus(cx);
+        for keys in [["tab", "tab", "tab"], ["shift-tab"; 3]] {
+            let wanted = match keys[0] {
+                "tab" => ["Save", "Cancel", &name],
+                _ => ["Cancel", "Save", &name],
+            };
+            assert_eq!(keys.map(|key| press(cx, key)), wanted);
+        }
+        press(cx, "shift-tab");
+        press(cx, way);
+        assert!(cx.debug_bounds("preset-ok").is_none(), "{way}");
+        // The search has the keys.
+        cx.simulate_input(typed);
+        paint(cx);
+        let is_shown = ["preset-0", "preset-1"].map(|id| cx.debug_bounds(id).is_some());
+        assert_eq!(is_shown, [false, true], "{way}: only Halo Verse");
+    }
+    assert_eq!(rig.borrow().slot_tried(), None);
 }

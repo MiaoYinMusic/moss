@@ -44,8 +44,10 @@ pub(super) fn within(frame: Option<Frame>, content: Div, size: (f32, f32)) -> Di
 
 /// Holds controls that belong together. A screen reader says its name.
 pub(super) fn card(frame: Frame, name: &'static str) -> Stateful<Div> {
+    // A row of knobs and a card can have the same name. A second node with the same id is not said.
+    let (x, y, ..) = frame;
     placed(frame)
-        .id(gpui::SharedString::from(format!("card-{name}")))
+        .id(gpui::SharedString::from(format!("card-{name}-{x}-{y}")))
         .role(gpui::Role::Group)
         .aria_label(name)
 }
