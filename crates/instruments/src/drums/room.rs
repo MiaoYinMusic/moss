@@ -18,6 +18,8 @@ const PASSES: [f64; 3] = [1.7, 2.9, 4.3];
 const PASS: f32 = 0.62;
 /// How long the gate takes to close, in seconds.
 const CLOSES: f64 = 0.03;
+/// And how long to open again if it was still closing, so that it does not click.
+const OPENS: f64 = 0.001;
 
 pub struct Room {
     rate: f64,
@@ -50,6 +52,7 @@ struct Gate {
     /// In frames. 0 is no gate.
     stays: u32,
     open: f32,
+    opens: f32,
     closes: f32,
 }
 
@@ -90,20 +93,26 @@ impl Room {
                 age: 0,
                 stays: 0,
                 open: 1.,
+                opens: (1. / (OPENS * rate)) as f32,
                 closes: (1. / (CLOSES * rate)) as f32,
             },
         }
     }
 
     pub fn silence(&mut self) {
-        self.cut = Filters::default();
-        self.passes.iter_mut().for_each(|pass| pass.fill(0.));
-        self.lines.fill([0.; LINES]);
-        self.last = [0.; LINES];
+        self.empty();
         self.fallen = DEPTH;
         self.gate.open = 1.;
         self.gate.opener = 0.;
         self.gate.stays = 0;
+    }
+
+    /// Nothing of what was sent comes back.
+    fn empty(&mut self) {
+        self.cut = Filters::default();
+        self.passes.iter_mut().for_each(|pass| pass.fill(0.));
+        self.lines.fill([0.; LINES]);
+        self.last = [0.; LINES];
     }
 
     /// `seconds` to -60 dB. At the end of the rate it falls four times as fast, so that what is
@@ -124,8 +133,14 @@ impl Room {
             return;
         }
         self.fallen = 0.;
+        if self.gate.open == 0. {
+            // The lines still hold the last moment before it closed.
+            self.empty();
+            self.gate.open = 1.;
+            self.gate.opener = 0.;
+        }
         let gate = &mut self.gate;
-        if gate.open <= 0. || gate.opener == 0. || sent >= gate.opener * 0.25 {
+        if gate.opener == 0. || sent >= gate.opener * 0.25 {
             gate.opener = sent;
             gate.age = 0;
             gate.stays = (stays * 0.001 * self.rate) as u32;
@@ -201,7 +216,7 @@ impl Gate {
     fn next(&mut self) -> f32 {
         if self.stays == 0 || self.age < self.stays {
             self.age = self.age.saturating_add(1);
-            self.open = 1.;
+            self.open = (self.open + self.opens).min(1.);
         } else {
             self.open = (self.open - self.closes).max(0.);
         }

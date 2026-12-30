@@ -82,6 +82,53 @@ fn room_of(knobs: &[(u16, f64)], events: &Events, seconds: f64) -> Sides {
     wet
 }
 
+fn gated_room() -> Vec<(u16, f64)> {
+    with(&[
+        (2181, 1.1),
+        (ROOM_LEVEL, 0.),
+        (GATE, 30.),
+        (2211, 100.),
+        (2231, 100.),
+    ])
+}
+
+#[test]
+fn reopening_a_closed_gate_keeps_the_earlier_room_silent() {
+    let again = 2896;
+    let events = vec![
+        on(0, 36, 127),
+        crate::song::turn(960, 2211, 0.),
+        on(again, 38, 127),
+    ];
+    let room = room_of(&gated_room(), &events, 0.09);
+    for side in &room {
+        // The gate closes in 60 ms. The new send takes at least 443 frames to get out.
+        assert!(side[again..again + 443].iter().all(|x| *x == 0.));
+        assert!(side[again + 443..].iter().any(|x| x.abs() > 1e-4));
+    }
+}
+
+#[test]
+fn reopening_a_closing_gate_raises_the_room_gradually() {
+    let knobs = gated_room();
+    let mut events = vec![on(0, 36, 127)];
+    let [closing, _] = room_of(&knobs, &events, 0.06);
+    // Test at an audible part of the tail, with the gate between a third and a half open.
+    let again = (2200..2400)
+        .max_by(|&a, &b| closing[a].abs().total_cmp(&closing[b].abs()))
+        .unwrap();
+    events.push(on(again, 38, 127));
+    let [reopened, _] = room_of(&knobs, &events, 0.06);
+    let before = closing[again];
+    let after = reopened[again];
+    assert!(before.abs() > 1e-4);
+    assert!(after.abs() > before.abs(), "{before} to {after}");
+    assert!(
+        (after - before).abs() < 0.08 * before.abs(),
+        "{before} to {after}"
+    );
+}
+
 #[test]
 fn a_gate_cuts_the_room_though_hats_go_on() {
     let snare_only = [
