@@ -496,6 +496,36 @@ fn it_sleeps_when_nothing_rings_and_wakes_like_a_new_one() {
     }
 }
 
+/// The highs lose so much in each round that hardly anything of them comes back.
+#[test]
+fn a_short_dull_tail_leaves_nothing_behind() {
+    for (space, size, decay, damping) in [
+        (ROOM, 100., 0.2, 100.),
+        (BLOOM, 100., 0.3, 100.),
+        (BLOOM, 175., 0.4, 85.),
+        (FOIL, 100., 0.2, 100.),
+        (FOIL, 175., 0.3, 85.),
+    ] {
+        let set = [(SIZE, size), (DECAY, decay), (DAMPING, damping)];
+        let after = |freeze: f64| {
+            let (mut p, controls) = wet(space, &set, RATE);
+            play(&mut *p, [noise(480_000), noise(480_000)]);
+            let left = rest(&mut *p, 5.);
+            controls.set(FREEZE, freeze);
+            rest(&mut *p, 0.5);
+            play(&mut *p, [noise(24_000), noise(24_000)]);
+            (left, rest(&mut *p, 1.))
+        };
+        let (left, tail) = after(0.);
+        let last = left[0].iter().rposition(|x| *x != 0.).unwrap_or_default();
+        check("asleep after s", space, last as f64 / RATE, 0. ..=3.);
+        // What is left would be held, and the next sound would have no tail.
+        let (_, other) = after(1.);
+        let less = decibels(energy(&other[0]) / energy(&tail[0]));
+        check("tail after a hold of nothing", space, less, -0.5..=0.5);
+    }
+}
+
 /// The tail in the panel is that of the space, wherever Dry and Wet stand.
 #[test]
 fn the_picture_shows_the_space_and_not_the_mix() {

@@ -127,6 +127,8 @@ impl Bands {
     fn shelves(&self, seconds: f64) -> (f64, [f64; 3], [f64; 3]) {
         let [low, middle, high] = self.rates;
         let [low, high] = [low, high].map(|it| ((middle - it) * seconds).exp());
+        // Much less, and what is left in the filter itself would not die away for minutes.
+        let high = high.max(1e-4);
         let [k, root] = [self.corners[0], low.sqrt()];
         let unit = 1. + k / root;
         let low = [1. + root * k, root * k - 1., k / root - 1.].map(|x| x / unit);
