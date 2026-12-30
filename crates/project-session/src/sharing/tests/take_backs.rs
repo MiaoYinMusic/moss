@@ -1,9 +1,12 @@
 //! One of two crossed steps waits for its author, and the others see that.
 
-use moss_project_model::{ControlKind, EditError, NewControl, NewNote, PersonId, SongSectionId};
+use moss_project_model::{
+    ChangeId, ControlKind, EditError, NewControl, NewNote, PersonId, SongSectionId,
+};
 
 use super::super::take_backs::PATIENCE;
 use super::*;
+use crate::support::TempFolder;
 
 /// Anna, who shares, and Ben, with three sections. Anna has looked at them.
 fn together() -> (Rig, Rig, Vec<SongSectionId>) {
@@ -240,4 +243,156 @@ fn a_song_that_is_not_shared_any_more_waits_for_nobody() {
     assert!(anna.tick().sharing);
     wait(&mut anna);
     assert!(!is_shown(&anna, him));
+}
+
+/// There can always be somebody who changes something, so she does not wait until it is quiet.
+#[test]
+fn the_line_comes_while_others_work_on() {
+    let (mut anna, mut ben, parts) = together();
+    let him = ben.editor().me();
+    is_busy(&mut ben, true);
+    move_sections([&mut anna, &mut ben], &parts);
+    leaves(&mut ben, &mut anna);
+    for (_, wait) in anna.sharing.take_backs.steps.iter_mut().flatten() {
+        wait.since -= PATIENCE;
+    }
+    anna.sharing.heard_at = Some(Instant::now() + Duration::from_secs(600));
+    anna.tick();
+    assert!(!anna.sharing.is_quiet());
+    assert!(is_shown(&anna, him));
+}
+
+/// While she records, Moss does not look at what comes. It does not know then that his step is
+/// taken back already.
+#[test]
+fn nobody_is_waited_for_because_she_records() {
+    let (mut anna, mut ben, parts) = together();
+    let him = ben.editor().me();
+    is_busy(&mut ben, true);
+    move_sections([&mut anna, &mut ben], &parts);
+    is_busy(&mut anna, true);
+    let both = ben.editor().history_len();
+    is_busy(&mut ben, false);
+    until([&mut anna, &mut ben], "he takes it back", |[anna, ben]| {
+        ben.editor().history_len() > both
+            && ben.sharing().unsent == 0
+            && anna.editor().document() == ben.editor().document()
+    });
+    leaves(&mut ben, &mut anna);
+    assert!(anna.editor().awaited().contains(&him), "she has not looked");
+    assert_eq!(wait(&mut anna), [""; 0]);
+    assert!(!is_shown(&anna, him));
+    is_busy(&mut anna, false);
+    anna.tick();
+    assert!(anna.editor().awaited().is_empty());
+}
+
+/// Nothing more comes then, so she need not wait for it before the first look.
+#[test]
+fn whoever_has_no_connection_sees_it_too() {
+    let (mut anna, mut ben, parts) = together();
+    let him = ben.editor().me();
+    is_busy(&mut ben, true);
+    move_sections([&mut anna, &mut ben], &parts);
+    leaves(&mut ben, &mut anna);
+    for status in [SharingStatus::Offline, SharingStatus::Refused] {
+        anna.open();
+        anna.until("connected", |s| {
+            s.sharing().status == SharingStatus::Connected
+        });
+        anna.sharing.take_backs = Default::default();
+        anna.sharing.state.status = status(String::new());
+        anna.tick();
+        assert_eq!(wait(&mut anna), [""; 0]);
+        assert!(is_shown(&anna, him));
+    }
+}
+
+/// They come one after the other, but the message and the line are about the person.
+#[test]
+fn two_steps_of_the_same_person_are_told_once() {
+    let (mut anna, mut ben, parts) = together();
+    let him = ben.editor().me();
+    let bar = 4 * TICKS_PER_QUARTER;
+    let made = anna.edit(|e| {
+        let bass = e.add_track(TrackKind::Instrument, "Bass", None)?;
+        let clips = [0, bar, 2 * bar].map(|start| e.add_midi_clip(bass, start, bar, "Line"));
+        let clips = clips.into_iter().collect::<Result<Vec<_>, _>>()?;
+        let source = e.project().clip(clips[1]).unwrap().source;
+        let note = NewNote {
+            start: 0,
+            length: TICKS_PER_QUARTER,
+            key: 40,
+            velocity: 90,
+            hold: Default::default(),
+        };
+        e.add_notes(source, &[note])?;
+        Ok::<_, EditError>(clips)
+    });
+    let clips = made.unwrap();
+    until([&mut anna, &mut ben], "the same", |[anna, ben]| {
+        anna.editor().document() == ben.editor().document()
+    });
+    is_busy(&mut ben, true);
+    let hers = |e: &mut Editor| {
+        e.move_song_sections(&[parts[2]], Some(parts[0]))?;
+        e.join_clips(&clips[..2]).map(drop)
+    };
+    cross([&mut anna, &mut ben], hers, |e| {
+        e.move_song_sections(&[parts[0]], None)?;
+        e.join_clips(&clips[1..]).map(drop)
+    });
+    anna.until("she waits for both", |s| {
+        s.editor().awaited_steps().len() == 2
+    });
+    leaves(&mut ben, &mut anna);
+    let before = anna.notices().len();
+    let steps = anna.sharing.take_backs.steps.as_mut().unwrap();
+    steps.values_mut().next().unwrap().since -= PATIENCE;
+    anna.tick();
+    assert_eq!(anna.notices().len(), before + 1);
+    assert_eq!(wait(&mut anna), [""; 0]);
+    assert!(is_shown(&anna, him));
+}
+
+/// Moss would say to Ben that it waits for Ben.
+#[test]
+fn nobody_waits_for_their_own_other_computer() {
+    let (mut anna, mut ben, parts) = together();
+    let folder = TempFolder::new("Ben");
+    let profile = folder.path().join("profile");
+    std::fs::create_dir(&profile).unwrap();
+    let file = "profile.txt";
+    std::fs::copy(ben.profile.folder().join(file), profile.join(file)).unwrap();
+    let mut other = Rig::left_by_another(folder);
+    other.join(&anna.sharing().invite.clone().unwrap());
+    let him = ben.editor().me();
+    assert_eq!(other.editor().me(), him);
+    until([&mut anna, &mut other], "the same", |[anna, other]| {
+        anna.editor().document() == other.editor().document()
+    });
+    is_busy(&mut other, true);
+    move_sections([&mut anna, &mut other], &parts);
+    ben.until("he has both", |s| s.editor().awaited().contains(&him));
+    other.close();
+    assert_eq!(wait(&mut ben), [""; 0]);
+    assert!(!is_shown(&ben, him));
+}
+
+/// Another song is open then. What waits in it is no news.
+#[test]
+fn going_to_another_alternative_begins_anew() {
+    let (mut anna, mut ben, parts) = together();
+    let him = ben.editor().me();
+    is_busy(&mut ben, true);
+    move_sections([&mut anna, &mut ben], &parts);
+    leaves(&mut ben, &mut anna);
+    assert_eq!(wait(&mut anna).len(), 1);
+    // Only the way back to Main is there in a shared song.
+    anna.core.editor.new_alternative("Slow").unwrap();
+    anna.open_alternative(ChangeId::MAIN).unwrap();
+    assert!(anna.tick().sharing);
+    assert!(!is_shown(&anna, him));
+    assert_eq!(wait(&mut anna), [""; 0]);
+    assert!(is_shown(&anna, him));
 }

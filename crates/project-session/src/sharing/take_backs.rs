@@ -98,8 +98,7 @@ impl Sharing {
                 (wait.is_away, wait.since) = (is_away, now);
             }
             let is_long = now.duration_since(wait.since) >= PATIENCE;
-            let can_begin = has_all || self.take_backs.people.contains(&person);
-            if is_long && is_away && can_begin {
+            if is_long && is_away {
                 *waiting.entry(person).or_insert(false) |= std::mem::take(&mut wait.is_news);
             }
         }
