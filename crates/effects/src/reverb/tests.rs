@@ -833,6 +833,36 @@ fn rest(p: &mut dyn AudioProcessor, seconds: f64) -> [Vec<f64>; 2] {
 }
 
 #[test]
+fn freeze_holds_a_sparse_tail_between_echoes() {
+    let power = |freeze: bool| {
+        let set = [
+            (SIZE, 100.),
+            (DECAY, 0.4),
+            (DISTANCE, 100.),
+            (DAMPING, 0.),
+            (MODULATION, 0.),
+            (8, 0.),
+            (SHIMMER, 0.),
+        ];
+        let (mut p, controls) = wet(ROOM, &set, RATE);
+        let mut sound = vec![0.; 1280];
+        sound[0] = 0.25;
+        play(&mut *p, [sound.clone(), sound]);
+        // The cell before 1280 is empty, but some copies have yet to reach the ends of the lines.
+        if freeze {
+            controls.set(FREEZE, 1.);
+        }
+        let [l, r] = rest(&mut *p, 2.);
+        [0..48_000, 48_000..96_000].map(|second| energy(&l[second.clone()]) + energy(&r[second]))
+    };
+    let [first, later] = power(false);
+    assert!(first > 0. && later < first * 1e-6);
+    let [first, later] = power(true);
+    let change = decibels(later / first);
+    assert!((-1. ..=1.).contains(&change), "{change} dB");
+}
+
+#[test]
 fn a_held_tail_keeps_its_level_and_its_highs() {
     for space in ALL {
         let set = [(DECAY, 3.), (DISTANCE, 100.), (SHIMMER, 100.)];

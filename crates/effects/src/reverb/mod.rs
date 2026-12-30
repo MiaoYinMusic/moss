@@ -372,7 +372,12 @@ impl Reverb {
         self.cell.is_some_and(|cell| {
             let clock = (cell + 1) * CELL as u64;
             let age = clock - self.origin;
-            self.tank.loudest(clock as usize, age as usize) > SILENCE
+            self.tank.rings(
+                clock as usize,
+                age as usize,
+                &self.now.lines,
+                &self.next.lines,
+            )
         })
     }
 

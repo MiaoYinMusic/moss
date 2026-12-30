@@ -3,7 +3,7 @@
 
 use super::shimmer::Shimmer;
 use super::spaces::OUTPUT_SIGNS;
-use super::{Block, LINES, Part, Stereo};
+use super::{Block, LINES, Part, SILENCE, Stereo};
 use crate::cells::{CELL, Glide, Ring, STEPS, Slope};
 use moss_sound_kit::sine;
 use std::array::from_fn;
@@ -122,14 +122,28 @@ impl Tank {
         }
     }
 
-    /// The loudest sample that went into the lines in the cell before `clock`.
-    pub fn loudest(&self, clock: usize, age: usize) -> f32 {
-        let peaks = self.rings.iter().map(|ring| {
-            let mut last = [0.; CELL];
-            ring.get(clock, CELL, age, &mut last);
-            crate::peak(&last)
-        });
-        peaks.fold(0., f32::max)
+    /// A line can still have a sound on its way, even if its last cell was silent.
+    pub fn rings(
+        &self,
+        clock: usize,
+        age: usize,
+        now: &[usize; LINES],
+        next: &[usize; LINES],
+    ) -> bool {
+        let mut samples = [0.; CELL];
+        self.rings
+            .iter()
+            .zip(now)
+            .zip(next)
+            .any(|((ring, &a), &b)| {
+                let length = a.max(b).min(age);
+                (0..length).step_by(CELL).any(|offset| {
+                    let time = length - offset;
+                    let part = &mut samples[..time.min(CELL)];
+                    ring.get(clock, time, age, part);
+                    crate::peak(part) > SILENCE
+                })
+            })
     }
 
     fn is_turning(&self) -> bool {
