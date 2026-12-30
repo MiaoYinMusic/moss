@@ -56,6 +56,13 @@ pub enum Edge {
 impl Edge {
     pub const BOTH: [Self; 2] = [Self::Start, Self::End];
 
+    pub fn other(self) -> Self {
+        match self {
+            Self::Start => Self::End,
+            Self::End => Self::Start,
+        }
+    }
+
     pub fn of(self, (start, end): (Ticks, Ticks)) -> Ticks {
         match self {
             Self::Start => start,

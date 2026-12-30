@@ -1,25 +1,28 @@
 //! File > Bounce: what to write into a file, and how.
 
+mod look;
+
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use gpui::{
-    App, Context, DismissEvent, Div, Entity, EventEmitter, Focusable, MouseButton, SharedString,
-    Subscription, Window, div, prelude::*, px,
+    App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, SharedString,
+    Subscription, Window, prelude::*,
 };
 use moss_project_model::{ClipId, SAMPLE_RATE, Ticks};
 use moss_project_session::{
-    BounceRange, ExportOptions, FileFormat, FileKind, FileRate, Format, NamedRange, NamedRanges,
-    Normalize, RenderOptions, WRITES_M4A,
+    BounceRange, ExportOptions, FileFormat, FileKind, Format, NamedRange, NamedRanges, Normalize,
+    RenderOptions,
 };
 use moss_ui_kit::words;
 
+use crate::file_dialogs;
+use crate::project_window::bounce_picture::{self, Lines};
 use crate::project_window::bounce_range::{
     Edge, NAMES, Range, UNKNOWN, length_text, read, size_text, text_of,
 };
 use crate::project_window::workspace::Workspace;
-use crate::widgets::Floating;
 use crate::widgets::text_field::{TextField, TextFieldEvent};
-use crate::{file_dialogs, widgets, widgets::theme};
 
 pub struct BounceDialog {
     document: Entity<Workspace>,
@@ -40,6 +43,10 @@ pub struct BounceDialog {
     resolution: Format,
     normalize: Normalize,
     problem: Option<SharedString>,
+    /// Until the document says something. While it plays it says nothing.
+    lines: Option<Rc<Lines>>,
+    /// Has the keys while none of the fields has them.
+    focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -58,8 +65,8 @@ impl BounceDialog {
         });
         let offered = range.place(&named).unwrap_or_default();
         let [start, end] = Edge::BOTH.map(|edge| text_of(edge.of(offered), w.project().bars()));
-        let start = cx.new(|cx| TextField::with_value(start, cx));
-        let end = cx.new(|cx| TextField::with_value(end, cx));
+        let start = cx.new(|cx| TextField::with_value(start, cx).bare().centered());
+        let end = cx.new(|cx| TextField::with_value(end, cx).bare().centered());
         start.focus_handle(cx).focus(window, cx);
         let mut subscriptions = vec![cx.observe(&document, |this, _, cx| this.follow(cx))];
         for (edge, field) in Edge::BOTH.into_iter().zip([&start, &end]) {
@@ -92,8 +99,30 @@ impl BounceDialog {
             resolution: Format::Pcm24,
             normalize: Normalize::Off,
             problem: None,
+            lines: None,
+            focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
+    }
+
+    // ---- the picture -------------------------------------------------------
+
+    /// All that can be chosen is in it.
+    fn shown_width(&self, cx: &App) -> Ticks {
+        let project = self.document.read(cx).project();
+        let ranges = NAMES.map(|name| self.named.get(name));
+        let ranges = ranges.into_iter().chain([self.place()]).flatten();
+        bounce_picture::width_for(project.bars(), ranges.map(|(_, end)| end))
+    }
+
+    fn lines(&mut self, cx: &App) -> Rc<Lines> {
+        let w = self.document.read(cx);
+        let draw = || {
+            Rc::new(Lines::of(w.project(), |track| {
+                w.track_state(track).silenced
+            }))
+        };
+        self.lines.get_or_insert_with(draw).clone()
     }
 
     // ---- the range ---------------------------------------------------------
@@ -177,6 +206,7 @@ impl BounceDialog {
         }
         let cycle = w.session().transport().cycle;
         let named = NamedRanges::of(w.project(), cycle, &self.selected);
+        self.lines = None;
         let range = self.range.followed(&self.named, &named);
         self.named = named;
         self.set_range(range, cx);
@@ -210,6 +240,16 @@ impl BounceDialog {
             length_text(seconds),
             size_text(self.format.expected_bytes(seconds)),
         ]
+    }
+
+    /// The range that is chosen, if it has a name.
+    fn lit(&self) -> Option<NamedRange> {
+        self.range.lit(&self.named).filter(|_| !self.is_unread)
+    }
+
+    /// Whether this field is a reason that there is no range.
+    fn is_wrong(&self, edge: Edge, cx: &App) -> bool {
+        self.is_unread && (self.typed(edge, cx).is_none() || self.typed(edge.other(), cx).is_some())
     }
 
     /// The one thing that somebody has to know before anything else.
@@ -309,200 +349,14 @@ pub(crate) fn with_extension(path: &Path, extension: &str, aliases: &[&str]) -> 
     name.into()
 }
 
-fn row(label: &'static str, content: impl IntoElement) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap_3()
-        .child(
-            div()
-                .w(px(84.0))
-                .flex_none()
-                .text_color(theme::text_dim())
-                .child(label),
-        )
-        .child(div().flex_1().min_w_0().child(content))
-}
-
-impl BounceDialog {
-    /// Buttons of which one is lit.
-    fn choices<T: Copy + PartialEq + 'static>(
-        &self,
-        choices: impl IntoIterator<Item = (T, &'static str, &'static str)>,
-        chosen: T,
-        choose: fn(&mut Self, T),
-        cx: &Context<Self>,
-    ) -> Div {
-        let buttons = choices.into_iter().map(|(choice, id, label)| {
-            widgets::toggle(id, label, choice == chosen)
-                .px_3()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    choose(this, choice);
-                    if !this.is_unread {
-                        this.problem = None;
-                    }
-                    cx.notify();
-                }))
-        });
-        div().flex().flex_wrap().gap_1().children(buttons)
-    }
-
-    /// The range that is chosen, if it has a name.
-    fn lit(&self) -> Option<NamedRange> {
-        self.range.lit(&self.named).filter(|_| !self.is_unread)
-    }
-
-    fn ranges(&self, cx: &Context<Self>) -> Div {
-        let lit = self.lit();
-        let buttons = NAMES.map(|name| {
-            let (id, label) = match name {
-                NamedRange::Song => ("bounce-song", t!("Whole Song")),
-                NamedRange::Cycle => ("bounce-cycle", t!("Cycle Range")),
-                NamedRange::Regions => ("bounce-selected", t!("Selected Regions")),
-            };
-            if self.named.get(name).is_none() {
-                return widgets::placeholder(id, label).px_3();
-            }
-            widgets::toggle(id, label, lit == Some(name))
-                .px_3()
-                .on_click(cx.listener(move |this, _, _, cx| this.choose(name, cx)))
-        });
-        div().flex().flex_wrap().gap_1().children(buttons)
-    }
-
-    /// What will be in the file, in lines.
-    fn description(&self) -> Div {
-        let peak = format!("{:.0}", self.format.highest_dbtp());
-        div()
-            .child(match self.format.kind {
-                FileKind::Wav(_) => t!("Stereo, not compressed. The tail after the end is kept."),
-                FileKind::M4a => t!("Stereo AAC, 256 kbit/s. The tail after the end is kept."),
-            })
-            .child(match self.normalize {
-                Normalize::Off => t!("The level stays as it is.").to_owned(),
-                Normalize::OverloadProtection => t!(
-                    "A true peak above {peak} dBTP is turned down to {peak} dBTP.",
-                    peak
-                ),
-                Normalize::On => t!("The true peak becomes {peak} dBTP.", peak),
-            })
-            .when(!WRITES_M4A, |it| {
-                it.child(t!("M4A files can only be written on a Mac."))
-            })
-    }
-}
-
-impl Render for BounceDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let is_wav = self.format.kind != FileKind::M4a;
-        let kinds = [(true, "bounce-wav", "WAV"), (false, "bounce-m4a", "M4A")];
-        let kinds = kinds.into_iter().filter(|it| it.0 || WRITES_M4A);
-        let kinds = self.choices(kinds, is_wav, Self::set_wav, cx);
-        let resolutions = [
-            (Format::Pcm16, "bounce-16", t!("16-bit")),
-            (Format::Pcm24, "bounce-24", t!("24-bit")),
-            (Format::Float32, "bounce-32", t!("32-bit float")),
-        ];
-        let resolutions = self.choices(resolutions, self.resolution, Self::set_resolution, cx);
-        let rates = [
-            (FileRate::Hz44100, "bounce-44", "44.1 kHz"),
-            (FileRate::Hz48000, "bounce-48", "48 kHz"),
-        ];
-        let rates = self.choices(
-            rates,
-            self.format.rate,
-            |this, rate| this.format.rate = rate,
-            cx,
-        );
-        let normalize = [
-            (Normalize::Off, "bounce-off", t!("Off")),
-            (
-                Normalize::OverloadProtection,
-                "bounce-overload",
-                t!("Overload Protection Only"),
-            ),
-            (Normalize::On, "bounce-on", t!("On")),
-        ];
-        let set = |this: &mut Self, normalize| this.normalize = normalize;
-        let normalize = self.choices(normalize, self.normalize, set, cx);
-        let [length, size] = self.length_and_size(cx);
-        let dialog = div()
-            .debug_selector(|| "bounce".into())
-            .occlude()
-            .w(px(480.0))
-            .p_4()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .floating()
-            .key_context("TextField")
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .child(
-                div()
-                    .flex()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex_1()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(t!("Bounce")),
-                    )
-                    .child(widgets::text("bounce-length", length))
-                    .child(widgets::text("bounce-size", size).text_color(theme::text_dim())),
-            )
-            .child(row(t!("Range"), self.ranges(cx)))
-            .child(row(t!("Start"), self.start.clone()))
-            .child(row(t!("End"), self.end.clone()))
-            .child(row(t!("File Type"), kinds))
-            .when(is_wav, |it| it.child(row(t!("Resolution"), resolutions)))
-            .child(row(t!("Sample Rate"), rates))
-            .child(row(t!("Normalize"), normalize))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(match self.refusal() {
-                        Some(_) => theme::alarm(),
-                        None => theme::text_dim(),
-                    })
-                    .child(match self.refusal() {
-                        Some(problem) => div().child(problem),
-                        None => self.description(),
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        widgets::button("bounce-cancel", t!("Cancel"))
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
-                    )
-                    .child(match self.ready() {
-                        None => widgets::placeholder("bounce-ok", t!("Bounce…")),
-                        Some(_) => widgets::primary("bounce-ok", t!("Bounce…"))
-                            .on_click(cx.listener(|this, _, _, cx| this.choose_file(cx))),
-                    }),
-            );
-        div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .bg(theme::shade())
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(px(13.0))
-            .text_color(theme::text())
-            .child(dialog)
-    }
-}
-
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
     use crate::project_window::cards;
+    use crate::widgets::theme;
+    use gpui::px;
     use moss_project_model::{Bpm, TICKS_PER_WHOLE as BAR, TrackKind};
+    use moss_project_session::{FileRate, WRITES_M4A};
 
     #[test]
     fn names_with_a_dot_still_become_wav_files() {
@@ -621,11 +475,102 @@ pub(super) mod tests {
         for id in ["bounce-24", "bounce-overload"] {
             click(cx, id);
             let panel = cx.debug_bounds("bounce").unwrap();
+            assert_eq!(panel.size.height, px(look::HEIGHT));
             assert!(
-                panel.top() >= px(0.0) && panel.bottom() <= lowest,
+                panel.top() >= px(4.0) && panel.bottom() <= lowest - px(4.0),
                 "{panel:?}"
             );
         }
+    }
+
+    #[gpui::test]
+    fn the_bounce_window_is_at_most_620_wide(cx: &mut TestAppContext) {
+        let (_parts, _document, dialog, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1000.0), px(640.0)));
+        let panel = cx.debug_bounds("bounce").unwrap();
+        assert!(
+            (px(592.0)..=px(look::MOST_WIDTH)).contains(&panel.size.width),
+            "{panel:?}"
+        );
+        // Nothing gets out of it, nothing covers anything else.
+        for row in [
+            &[
+                "bounce-song",
+                "bounce-cycle",
+                "bounce-selected",
+                "bounce-start",
+                "bounce-end",
+            ][..],
+            &["bounce-16", "bounce-24", "bounce-32"],
+            &["bounce-off", "bounce-overload", "bounce-on"],
+            &["bounce-level", "bounce-cancel", "bounce-ok"],
+        ] {
+            let mut left = panel.left() + px(20.0);
+            for id in row {
+                let place = cx.debug_bounds(id).unwrap_or_else(|| panic!("no {id}"));
+                assert!(place.left() >= left - px(0.5), "{id}: {place:?}, {left}");
+                left = place.right();
+            }
+            assert!(left <= panel.right() - px(19.5), "{row:?}: {left}");
+        }
+        drop(dialog);
+    }
+
+    #[gpui::test]
+    fn file_type_stays_under_the_pointer(cx: &mut TestAppContext) {
+        let (_parts, _document, dialog, cx) = open(cx);
+        let places = |cx: &mut VisualTestContext| {
+            ["bounce-picture", "bounce-wav"].map(|id| cx.debug_bounds(id).unwrap())
+        };
+        let before = places(cx);
+        dialog.update(cx, |this, cx| {
+            this.set_wav(false);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("bounce-16").is_none());
+        assert_eq!(places(cx), before);
+    }
+
+    #[gpui::test]
+    fn a_long_name_leaves_length_and_size_alone(cx: &mut TestAppContext) {
+        let (_parts, document, _dialog, cx) = open(cx);
+        let places = |cx: &mut VisualTestContext| {
+            ["bounce-length", "bounce-size"].map(|id| cx.debug_bounds(id).unwrap())
+        };
+        let before = places(cx);
+        document.update(cx, |w, cx| {
+            w.edit(cx, |e| {
+                e.rename_project(&"A song without any end ".repeat(8))
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(places(cx), before);
+        let name = cx.debug_bounds("bounce-song-name").unwrap();
+        assert!(name.right() < before[0].left(), "{name:?}");
+    }
+
+    #[gpui::test]
+    fn a_solo_from_elsewhere_makes_lines_gray(cx: &mut TestAppContext) {
+        let (_parts, document, dialog, cx) = open_song(cx, |w, _, cx| {
+            w.edit(cx, |e| {
+                let track = e.add_track(TrackKind::Instrument, "Bass", None)?;
+                e.add_midi_clip(track, 0, BAR, "")
+            });
+        });
+        let grays = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            let lines = cx.read(|cx| dialog.read(cx).lines.clone()).unwrap();
+            let color = |lane: &Vec<bounce_picture::Line>| lane[0].color == theme::text_dim();
+            lines.0.iter().map(color).collect::<Vec<_>>()
+        };
+        assert_eq!(grays(cx), [false, false]);
+        document.update(cx, |w, cx| {
+            let track = w.project().clips().find(|clip| clip.start == 0);
+            let track = track.unwrap().track;
+            w.with_session(cx, |s| s.solo_tracks(&[track], true));
+        });
+        assert_eq!(grays(cx), [true, false]);
     }
 
     /// The panel has asked about “Song”, and nobody about “Song.wav”.

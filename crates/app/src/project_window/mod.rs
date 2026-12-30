@@ -8,7 +8,6 @@ pub mod alternative_pictures;
 mod alternatives;
 pub(crate) mod audio_panel;
 pub(super) mod bounce_dialog;
-#[expect(dead_code)]
 mod bounce_picture;
 mod bounce_range;
 pub(super) mod control_bar;
