@@ -1,9 +1,10 @@
 //! Regions by track and time, and how often a large song is gone through.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{BAR, BEAT, Band, Editor, check, editor, two_bars};
 use crate::demo::SplitMix64;
+use crate::playback::Halves;
 use crate::project::{CLIP_VISITS, LOOP_REFRESHES, PASS_VISITS};
 use crate::{
     Clip, ClipTarget, ControlKind, EditError, Field, Loop, NewControl, Placed, Project, Ticks,
@@ -47,6 +48,21 @@ fn check_placement(project: &Project) {
         );
     }
     assert!(project.tracks_with_clips().eq(tracks_with_clips));
+}
+
+/// Whether what the project keeps beside its regions says the same as the regions. The random
+/// songs ask this after each step: whoever changes a region in a new way has to tell its track.
+pub(super) fn check_lists(project: &Project) {
+    check_placement(project);
+    let mut sharing = BTreeMap::<_, Vec<_>>::new();
+    for clip in project.clips().filter(|c| c.kind == TrackKind::Instrument) {
+        let key = (clip.track, clip.sound_from, clip.source);
+        sharing.entry(key).or_default().push(clip);
+    }
+    sharing.retain(|_, clips| clips.len() > 1);
+    let sharing = sharing.into_iter();
+    let joined = sharing.map(|(key, clips)| (key, Halves::of(clips)));
+    assert_eq!(project.joined, joined.collect());
 }
 
 #[test]

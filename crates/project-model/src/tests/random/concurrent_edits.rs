@@ -617,8 +617,10 @@ impl Partners {
             if !self.record(who) {
                 drop(self.act(who));
             }
+            check_lists(self.editors[who].project());
             if self.is_online[who] {
                 self.connect(who, false);
+                check_lists(self.editors[who].project());
             }
         }
     }

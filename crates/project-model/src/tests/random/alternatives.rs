@@ -470,6 +470,7 @@ impl Versions {
             let others = (self.s.below(12) == 0).then(|| documents(&self.s.editors[who]));
             let path = self.paths[who].clone();
             self.act(who);
+            check_lists(self.s.editors[who].project());
             // A copy has a new name in each.
             let others = others.filter(|_| self.paths[who] == path);
             if let Some(mut others) = others {
@@ -484,6 +485,7 @@ impl Versions {
             }
             if self.s.is_online[who] {
                 self.meet(who, false);
+                check_lists(self.s.editors[who].project());
             }
             if step % 40 == 39 && self.is_server && self.s.below(4) == 0 {
                 self.go_to_a_new_server();

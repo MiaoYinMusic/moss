@@ -20,6 +20,7 @@ mod region_automation_random;
 mod template;
 mod undo;
 
+use self::many_regions::check_lists;
 use crate::{
     Change, ClipId, Clock, Device, Editor, FileHash, NewNote, NewRecording, NewVersion, Person,
     PersonId, Plugin, Project, TICKS_PER_QUARTER, TICKS_PER_WHOLE, Ticks, TrackId, TrackKind,
@@ -199,6 +200,7 @@ fn check(editor: &Editor) {
         Project::of(editor.document()),
         "computed in steps and at once"
     );
+    check_lists(project);
     assert_eq!(project.strips_in_order().len(), project.tracks.len() + 1);
     for track in project.strips_in_order() {
         let goes_to = |to| project.track(to).is_some_and(|to| !to.kind.has_clips());
