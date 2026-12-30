@@ -548,7 +548,10 @@ fn a_move_leaves_it_to_the_thread_to_read_the_other_alternatives() {
         until([&mut a, &mut b], "it looks again", |[a, _]| {
             a.sharing.moving.as_ref().unwrap().look_at > next
         });
-        assert!(a.sharing.files.still_wanted().is_empty(), "the window has read them");
+        assert!(
+            a.sharing.files.still_wanted().is_empty(),
+            "the window has read them"
+        );
     }
     a.sharing.files.pace.quiet = Duration::ZERO;
     until([&mut a, &mut b], "the thread has said it", |[a, _]| {

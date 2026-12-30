@@ -784,12 +784,7 @@ impl Sharing {
         if !self.is_shared() || self.creating.is_some() {
             return None;
         }
-        let made = core.editor.outgoing().len();
-        let told = (self.settling).go_on(core, is_recording, self.moving.is_some());
-        if core.editor.outgoing().len() > made {
-            self.files.project_changed();
-        }
-        told
+        (self.settling).go_on(core, is_recording, self.moving.is_some())
     }
 
     /// The same for all of them, before the song goes on in a copy where nobody would do it any
@@ -954,9 +949,9 @@ impl Sharing {
         let mut from = None;
         match invite::last_known(folder) {
             Some(invite) if goes_to_server(core, &invite) => {
-                // Since Stop Sharing, nobody knows the rendered sounds of other alternatives.
+                // Since Stop Sharing, nobody knows the rendered sounds of other alternatives, or
+                // what has crossed there.
                 let is_complete = core.editor.is_settled()
-                    && self.settling.left(core).is_empty()
                     && self.knows_elsewhere(core)
                     && self.missing_to_move(core, Some(&invite)).is_empty();
                 let closed = match is_complete {

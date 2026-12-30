@@ -17,6 +17,8 @@ pub struct Look {
     seen: u64,
     /// Everything that belongs to this one had such a number, or can never have one.
     is_complete: bool,
+    /// For whoever keeps it: [`Kept::awaited`].
+    pub awaited: BTreeSet<PersonId>,
 }
 
 /// All that [`Self::settle`] needs of the open project. See [`Editor::plan_settling`].
@@ -124,6 +126,7 @@ impl Editor {
             count: self.alternatives.count() + self.history.steps.len(),
             seen: self.seen,
             is_complete: (self.stored()).all(|it| is_decided(&it) || !self.belongs(&it, id)),
+            awaited: BTreeSet::new(),
         }
     }
 

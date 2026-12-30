@@ -18,8 +18,6 @@ use crate::state::Core;
 pub(super) struct Settling {
     /// See [`moss_project_model::Editor::to_settle`].
     pub looks: BTreeMap<ChangeId, Look>,
-    /// Whose Moss still has to take something back there, as it was at the last look.
-    awaited: BTreeMap<ChangeId, BTreeSet<PersonId>>,
     /// Never two: both would give the same ids to what they take back. And each needs as much
     /// memory as an open song.
     running: Option<Running>,
@@ -60,7 +58,7 @@ impl Settling {
 
     /// Whose Moss still has to take something back, for each closed one.
     pub fn awaited(&self) -> impl Iterator<Item = (ChangeId, &BTreeSet<PersonId>)> {
-        self.awaited.iter().map(|(id, people)| (*id, people))
+        self.looks.iter().map(|(id, look)| (*id, &look.awaited))
     }
 
     #[cfg(test)]
@@ -162,14 +160,13 @@ impl Settling {
         running: Running,
         result: Result<Result<Settled, EditError>, SessionError>,
     ) -> Option<Told> {
-        let Running { id, look, .. } = running;
+        let Running { id, mut look, .. } = running;
         let settled = match result {
             Ok(Ok(settled)) => settled,
             Ok(Err(error @ EditError::Unreadable(_))) => return self.failed(id, &error.into()),
             // It is damaged or too new, and stays so until something new belongs to it.
             Ok(Err(_)) => {
                 self.looks.insert(id, look);
-                self.awaited.remove(&id);
                 return None;
             }
             // The thread did not start, or it has panicked. That says nothing about the song.
@@ -177,8 +174,8 @@ impl Settling {
         };
         match core.editor.keep_settled(settled) {
             Ok(Some(kept)) => {
+                look.awaited = kept.awaited;
                 self.looks.insert(id, look);
-                self.awaited.insert(id, kept.awaited);
                 Some((id, Ok(kept.told)))
             }
             Ok(None) => {
