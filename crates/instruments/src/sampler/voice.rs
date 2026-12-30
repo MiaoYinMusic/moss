@@ -800,10 +800,13 @@ impl Voice {
         let is_new = old.out.is_none_or(|out| out <= 2);
         let is_as_fast = (self.speed.from - old.speed.from).abs() <= 1e-9 * self.speed.from;
         let is_as_loud = (self.velocity, self.layer) == (old.velocity, old.layer);
-        let meets = is_new
+        let meets = old.has_sounded
+            && is_new
             && is_as_fast
             && self.rises_at_once
-            && ((self.reader).take_over(take, &old.reader, old_take)
+            && (self
+                .reader
+                .take_over(take, &old.reader, old_take, old.out.is_some())
                 || is_as_loud && (self.reader).closes_a_loop(take, &old.reader, old_take));
         if meets {
             self.rise = Rise::Done;

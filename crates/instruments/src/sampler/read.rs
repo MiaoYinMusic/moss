@@ -371,13 +371,20 @@ impl Reader {
         }
     }
 
-    /// Goes on where `other` is, if that is at most two frames from here in the same file.
-    pub fn take_over(&mut self, take: &Take, other: &Self, other_take: &Take) -> bool {
+    fn is_at_end(&self, take: &Take) -> bool {
+        (self.x - take.frames as f64).abs() <= 2.
+    }
+
+    /// Goes on where `other` ends, if that is at most two frames from here in the same file.
+    pub fn take_over(&mut self, take: &Take, other: &Self, other_take: &Take, ends: bool) -> bool {
         let [a, b] = [take, other_take].map(|take| &take.sample.0.zone);
         let is_same = a.file == b.file && a.reverse == b.reverse;
         let leaves = other_take.lap.is_none() || other.way == Way::Out;
         let there = take.place_of(other_take, other.x);
-        let meets = is_same && leaves && (there - self.x).abs() <= 2.;
+        let meets = is_same
+            && leaves
+            && (ends || other.is_at_end(other_take))
+            && (there - self.x).abs() <= 2.;
         if meets {
             self.x = there;
         }
@@ -389,7 +396,7 @@ impl Reader {
     pub fn closes_a_loop(&self, take: &Take, other: &Self, other_take: &Take) -> bool {
         let [a, b] = [take, other_take].map(|take| &take.sample.0.zone);
         let ends = other_take.lap.is_none() || other.way == Way::Out;
-        let is_there = (other.x - other_take.frames as f64).abs() <= 2.;
+        let is_there = other.is_at_end(other_take);
         if a.file != b.file || a.reverse != b.reverse || !ends || !is_there {
             return false;
         }

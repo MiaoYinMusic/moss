@@ -252,3 +252,29 @@ fn a_broken_file_does_not_silence_the_others() {
     let x = player.left(9600, &[on(0, 62)]);
     assert!(peak(&x) > 0.05);
 }
+
+#[test]
+fn three_fixed_pitch_strikes_are_three_times_as_loud_as_one() {
+    let zone = sample(1, 48000, |_| 0.25);
+    let fixed = [(2045, 1.)];
+    let one = play(&fixed, vec![zone.clone()], 512, &[on(0, 60)]);
+    for keys in [[60, 64, 67], [60, 60, 60]] {
+        let notes = keys.map(|key| on(0, key));
+        let three = play(&fixed, vec![zone.clone()], 512, &notes);
+        assert_eq!(three[511], 3. * one[511], "{keys:?}");
+    }
+}
+
+#[test]
+fn two_keys_of_one_file_are_heard_on_both_sides() {
+    let mut left = sample(1, 48000, |_| 0.25);
+    let mut right = left.clone();
+    right.0.id = ZoneId::from_raw(2);
+    left.0.zone.keys = (60, 60);
+    left.0.zone.pan = -1.;
+    right.0.zone.keys = (64, 64);
+    right.0.zone.root = 64;
+    right.0.zone.pan = 1.;
+    let [left, right] = Player::new(&[], vec![left, right]).play(512, &[on(0, 60), on(0, 64)]);
+    assert_eq!([left[511], right[511]], [0.25; 2]);
+}
