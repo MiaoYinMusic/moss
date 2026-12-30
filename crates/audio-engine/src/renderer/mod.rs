@@ -1153,13 +1153,31 @@ impl Renderer {
         };
         let live = (self.live).take(callback.0, self.sample_rate, callback.1, frames);
         let (stretch, frame) = (&self.stretch, self.frame as i64);
-        self.plan
-            .timeline
-            .push(self.frame, frames, playing, |at| match self.state {
+        let per_frame = stretch
+            .tempo
+            .constant()
+            .map(|bpm| bpm.samples_per_tick(stretch.rate).recip());
+        self.plan.timeline.push(
+            self.frame,
+            frames,
+            playing,
+            self.notes_from,
+            |at| match self.state {
                 State::Playing => stretch.tick_at(at).max(self.automation_from),
                 State::CountIn(start) => start as f64,
                 State::Stopped => stretch.tick_at(self.frame),
-            });
+            },
+            |at| {
+                if at == self.frame + frames as u64 {
+                    // This can be the loop edge inside the next frame.
+                    until
+                } else if let Some(per_frame) = per_frame {
+                    stretch.origin + at as f64 * per_frame - FRAME_EPSILON * per_frame
+                } else {
+                    stretch.at(at as f64 - FRAME_EPSILON)
+                }
+            },
+        );
         self.ready.clear();
         self.waiting.clear();
         for (i, track) in self.tracks.iter_mut().enumerate() {
