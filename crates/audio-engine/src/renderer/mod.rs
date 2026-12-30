@@ -29,6 +29,8 @@
 pub(super) mod automation;
 pub(super) mod clips;
 pub(super) mod graph;
+#[cfg_attr(not(test), expect(dead_code, reason = "the next change uses it"))]
+mod helpers;
 pub(super) mod live_input;
 pub(super) mod metronome;
 pub(super) mod midi_performance;

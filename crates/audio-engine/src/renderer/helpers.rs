@@ -1,0 +1,253 @@
+//! Threads that compute the pieces of a wave together with the thread that renders a file.
+//!
+//! The renderer publishes a wave: some work, and how many pieces it has. Then it and the helpers
+//! claim one piece after the other, with one atomic word. Nobody is ever given a piece, so a
+//! helper that wakes up late costs nothing: the others do its share.
+
+use std::cell::UnsafeCell;
+use std::mem::{forget, transmute};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use crate::engine::realtime::AudioThreadGuard;
+
+/// How long a helper looks out for the next wave before it sleeps, and the renderer for the last
+/// pieces before it lets others have the core. Waking a thread takes about as long, and in a
+/// block the buses follow the tracks.
+const LOOK_OUT: Duration = Duration::from_micros(50);
+
+/// Does the piece with this number.
+type Work<'a> = dyn Fn(usize) + Sync + 'a;
+
+struct Shared {
+    /// The number of the wave (32 bits), how many pieces it has, and the next one (16 bits each).
+    turn: AtomicU64,
+    /// How many pieces of this wave are done.
+    done: AtomicU32,
+    /// Of this wave. Whoever has claimed a piece may look at it until the piece is done.
+    work: UnsafeCell<&'static Work<'static>>,
+    has_panicked: AtomicBool,
+    quit: AtomicBool,
+}
+
+// SAFETY: `work` is only read with a claimed piece in the hand, and the renderer changes it only
+// when all pieces are done. `turn` and `done` carry the memory from one to the other.
+unsafe impl Sync for Shared {}
+
+impl Shared {
+    /// The next piece of the wave that goes on, for whoever asks first.
+    fn claim(&self) -> Option<usize> {
+        let mut turn = self.turn.load(Acquire);
+        loop {
+            let (count, next) = ((turn >> 16) as u16, turn as u16);
+            if next >= count {
+                return None;
+            }
+            // It fails if this is no longer the same wave.
+            match self
+                .turn
+                .compare_exchange_weak(turn, turn + 1, AcqRel, Acquire)
+            {
+                Ok(_) => return Some(next.into()),
+                Err(now) => turn = now,
+            }
+        }
+    }
+
+    /// Does the pieces of this wave that nobody has claimed yet.
+    fn take_pieces(&self) {
+        while let Some(piece) = self.claim() {
+            // SAFETY: this piece is not done, so the work is still there and nobody changes it.
+            let work = unsafe { *self.work.get() };
+            // The renderer waits for the piece, also if it fails.
+            if let Err(panic) = catch_unwind(AssertUnwindSafe(|| work(piece))) {
+                self.has_panicked.store(true, Relaxed);
+                // It has printed its message. Dropping it could panic again.
+                forget(panic);
+            }
+            self.done.fetch_add(1, Release);
+        }
+    }
+
+    /// The life of a helper.
+    fn help(&self) {
+        while !self.quit.load(Acquire) {
+            {
+                let _guard = AudioThreadGuard::enter();
+                self.follow_waves();
+            }
+            thread::park();
+        }
+    }
+
+    /// Returns when no wave has come for a while.
+    fn follow_waves(&self) {
+        loop {
+            let wave = self.turn.load(Acquire) >> 32;
+            self.take_pieces();
+            let until = Instant::now() + LOOK_OUT;
+            while self.turn.load(Acquire) >> 32 == wave {
+                if Instant::now() > until {
+                    return;
+                }
+                rest();
+            }
+        }
+    }
+}
+
+/// Between two looks, so that they do not hold up the thread that writes.
+fn rest() {
+    for _ in 0..16 {
+        std::hint::spin_loop();
+    }
+}
+
+/// The helpers of one renderer. They end with it.
+pub struct Helpers {
+    shared: Arc<Shared>,
+    threads: Vec<JoinHandle<()>>,
+}
+
+impl Helpers {
+    /// Starts so many threads.
+    pub fn new(count: usize) -> Self {
+        let shared = Arc::new(Shared {
+            turn: AtomicU64::new(0),
+            done: AtomicU32::new(0),
+            work: UnsafeCell::new(&|_| ()),
+            has_panicked: AtomicBool::new(false),
+            quit: AtomicBool::new(false),
+        });
+        let start = |number| {
+            let shared = shared.clone();
+            let thread = thread::Builder::new().name(format!("moss-helper-{number}"));
+            // Without it the others do the work.
+            thread.spawn(move || shared.help()).ok()
+        };
+        let threads = (1..=count).filter_map(start).collect();
+        Self { shared, threads }
+    }
+
+    /// Calls `work` exactly once with each number below `count`, here and on the helpers. When it
+    /// returns all are done, however long that takes. If one has panicked, it panics then.
+    pub fn share(&mut self, count: usize, work: &Work) {
+        let shared = &*self.shared;
+        let pieces = u16::try_from(count).expect("so many tracks do not exist");
+        // SAFETY: only the lifetime changes. Nobody looks at the work without a piece in the
+        // hand, and this function neither returns nor panics before all pieces are done.
+        let work = unsafe { transmute::<&Work, &'static Work<'static>>(work) };
+        // SAFETY: all pieces of the last wave are done, so nobody looks at it.
+        unsafe { *shared.work.get() = work };
+        shared.done.store(0, Relaxed);
+        let wave = (shared.turn.load(Relaxed) >> 32) + 1;
+        // Whoever claims a piece sees everything that was written before.
+        (shared.turn).store(wave << 32 | u64::from(pieces) << 16, Release);
+        // One of the pieces is for this thread.
+        for helper in self.threads.iter().take(count.saturating_sub(1)) {
+            helper.thread().unpark();
+        }
+        shared.take_pieces();
+        let until = Instant::now() + LOOK_OUT;
+        while shared.done.load(Acquire) < pieces.into() {
+            match Instant::now() < until {
+                true => rest(),
+                false => thread::yield_now(),
+            }
+        }
+        if shared.has_panicked.swap(false, Relaxed) {
+            // Its message is out already.
+            resume_unwind(Box::new(()));
+        }
+    }
+}
+
+impl Drop for Helpers {
+    fn drop(&mut self) {
+        self.shared.quit.store(true, Release);
+        for helper in self.threads.drain(..) {
+            helper.thread().unpark();
+            let _ = helper.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn share_calls_each_piece_once() {
+        const MOST: usize = 40;
+        for threads in [0, 1, 3, 7] {
+            let mut helpers = Helpers::new(threads);
+            let calls: [_; MOST] = std::array::from_fn(|_| AtomicU32::new(0));
+            let is_over = AtomicBool::new(true);
+            let helped = AtomicU32::new(0);
+            let here = thread::current().id();
+            for wave in 0..100_000 / 4 {
+                let count = 1 + wave % MOST;
+                is_over.store(false, Relaxed);
+                helpers.share(count, &|piece| {
+                    // Now and then the others get enough time to come.
+                    if wave % 1_000 == 999 {
+                        thread::sleep(Duration::from_micros(100));
+                    }
+                    assert!(!is_over.load(Relaxed), "nothing comes after the end");
+                    calls[piece].fetch_add(1, Relaxed);
+                    helped.fetch_add((thread::current().id() != here).into(), Relaxed);
+                });
+                is_over.store(true, Relaxed);
+                for (piece, calls) in calls.iter().enumerate() {
+                    let expected = u32::from(piece < count);
+                    let calls = calls.swap(0, Relaxed);
+                    assert_eq!(calls, expected, "{threads} threads, wave {wave}, {piece}");
+                }
+            }
+            assert_eq!(helped.into_inner() > 0, threads > 0);
+        }
+    }
+
+    #[test]
+    fn a_panic_in_a_piece_reaches_the_renderer_after_all_others_are_done() {
+        for threads in [0, 3] {
+            for failing in [0, 5, 11] {
+                let mut helpers = Helpers::new(threads);
+                let done = AtomicU32::new(0);
+                let share = AssertUnwindSafe(|| {
+                    helpers.share(12, &|piece| {
+                        thread::sleep(Duration::from_micros(200));
+                        assert!(piece != failing, "piece {piece} fails, as the test wants");
+                        done.fetch_add(1, Relaxed);
+                    });
+                });
+                assert!(catch_unwind(share).is_err());
+                assert_eq!(done.swap(0, Relaxed), 11);
+                // They work on.
+                helpers.share(12, &|_| {
+                    done.fetch_add(1, Relaxed);
+                });
+                assert_eq!(done.into_inner(), 12);
+            }
+        }
+    }
+
+    /// Threads begin and end while pieces are on their way.
+    #[test]
+    fn helpers_begin_and_end_again_and_again() {
+        for n in 0..2_000 {
+            let mut helpers = Helpers::new(n % 8);
+            let done = AtomicU32::new(0);
+            for _ in 0..n % 5 {
+                helpers.share(10, &|_| {
+                    done.fetch_add(1, Relaxed);
+                });
+            }
+            drop(helpers);
+            assert_eq!(done.into_inner() as usize, n % 5 * 10);
+        }
+    }
+}
