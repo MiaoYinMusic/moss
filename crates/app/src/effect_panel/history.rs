@@ -65,8 +65,6 @@ impl<const N: usize> History<N> {
         }
         let before = (self.resting, self.revision);
         self.resting = false;
-        let end = slot(to);
-        let mut start = end;
         if let Some(last) = self.beat {
             let from = column(last);
             let previous = slot(from);
@@ -76,24 +74,31 @@ impl<const N: usize> History<N> {
                 return before != (self.resting, self.revision);
             }
             if to > from && beat - last < JUMP {
-                start = previous + 1;
-                if end < previous {
-                    // The next pass begins at the left, without a gap on either side.
-                    for index in start..WIDTH {
-                        self.write(index, levels);
-                    }
-                    self.pass += 1;
-                    start = 0;
-                }
-            } else {
-                self.pass += 1;
+                self.go_on(previous, (to - from) as usize, levels);
+                self.beat = Some(beat);
+                return before != (self.resting, self.revision);
             }
+            self.pass += 1;
         }
         self.beat = Some(beat);
-        for index in start..=end {
-            self.write(index, levels);
-        }
+        self.write(slot(to), levels);
         before != (self.resting, self.revision)
+    }
+
+    /// Readings come less often than columns. A straight line joins them, not a stair.
+    fn go_on(&mut self, previous: usize, steps: usize, levels: [f32; N]) {
+        let last = self.beats[previous / COLUMNS].columns[previous % COLUMNS];
+        let last = last.expect("the head has a column").levels;
+        for step in 1..=steps {
+            let index = (previous + step) % WIDTH;
+            if index == 0 {
+                // The next pass begins at the left, without a gap on either side.
+                self.pass += 1;
+            }
+            let way = step as f32 / steps as f32;
+            let between = |n: usize| last[n] * (1. - way) + levels[n] * way;
+            self.write(index, std::array::from_fn(between));
+        }
     }
 
     fn write(&mut self, index: usize, mut levels: [f32; N]) {
@@ -359,24 +364,25 @@ mod tests {
         assert!(runs[0].is_now);
         assert_eq!(runs[0].columns, [(0., [0.2])]);
         assert!(!runs[1].is_now);
-        assert_eq!(runs[1].columns[0], (0.01, [0.4]));
+        assert_eq!(runs[1].columns[0].0, 0.01);
         let (_, last) = read(&history, 7);
         assert!(!last[0].is_now);
         // Nothing of an older pass is left behind the head.
-        assert_eq!(last[0].columns.last(), Some(&(0.99, [0.2])));
+        let (_, [end]) = *last[0].columns.last().unwrap();
+        assert!(0.2 < end && end < 0.7, "{end}");
     }
 
     #[test]
-    fn a_short_advance_fills_the_columns_it_passes() {
+    fn a_line_and_not_a_stair_joins_two_readings() {
         let mut history = History::default();
-        history.add(0.011, [0.1]);
-        history.add(0.041, [0.4]);
+        history.add(0.011, [0.]);
+        history.add(0.051, [0.5]);
         let (_, runs) = read(&history, 0);
         assert_eq!(runs.len(), 1);
-        assert_eq!(
-            runs[0].columns,
-            [(0.01, [0.1]), (0.02, [0.4]), (0.03, [0.4]), (0.04, [0.4])]
-        );
+        let columns = [(0.01, 0.), (0.02, 0.125), (0.03, 0.25), (0.04, 0.375)];
+        let columns = columns.map(|(x, level)| (x, [level]));
+        assert_eq!(runs[0].columns[..4], columns);
+        assert_eq!(runs[0].columns[4..], [(0.05, [0.5])]);
     }
 
     #[test]
