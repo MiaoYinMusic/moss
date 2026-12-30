@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::fs::File;
 use std::io;
+use std::mem;
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::parent_id;
@@ -12,9 +13,9 @@ use std::os::unix::thread::JoinHandleExt;
 use std::panic::{self, AssertUnwindSafe};
 use std::ptr;
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -226,6 +227,13 @@ impl Server {
             self.waiting.borrow_mut().push_back(request);
         }
         while self.go_on() {}
+        // Not while the plugin or its settings load. This starts CoreAudio, which would look
+        // like more loading, and settings would wait for it.
+        if !self.is_settling()
+            && let Some(audio) = &mut *self.audio.borrow_mut()
+        {
+            audio.look_after_workgroup(Workgroup::new);
+        }
         self.busy.set(false);
     }
 
@@ -469,16 +477,17 @@ fn receive_requests(mut socket: UnixStream) -> Receiver<Option<Request>> {
     receiver
 }
 
-/// Such a plugin plays, too, but macOS leaves it on the slow cores for longer.
-fn log_missing_workgroup(error: &io::Error) {
-    eprintln!("moss-host: the plugin computes outside of a workgroup: {error}");
-}
-
 /// Calls the plugin's processor whenever the app sends a block.
 struct AudioThread {
     thread: JoinHandle<Box<dyn HostedProcessor>>,
     shared: &'static SharedMemory,
     stop: Arc<AtomicBool>,
+    /// Where the thread finds its workgroup as soon as that is made.
+    group: Arc<OnceLock<Workgroup>>,
+    /// Nobody has asked macOS for it yet. A render needs none.
+    needs_group: bool,
+    /// The error with which macOS has refused it, until that is in the log.
+    refused: Arc<AtomicI32>,
 }
 
 impl AudioThread {
@@ -495,12 +504,10 @@ impl AudioThread {
         // What the plugin is told again after it has refused a block.
         let mut missed = MissedNotes::default();
         let mut notes = Vec::<NoteEvent>::with_capacity(BLOCK_EVENTS);
-        // A render has no deadline, and leaves the fast cores to what plays.
-        let group = (!offline)
-            .then(Workgroup::new)
-            .and_then(|group| group.inspect_err(log_missing_workgroup).ok());
+        let group = Arc::new(OnceLock::<Workgroup>::new());
+        let refused = Arc::new(AtomicI32::new(0));
         let thread = thread::spawn({
-            let stop = stop.clone();
+            let (stop, group, refused) = (stop.clone(), group.clone(), refused.clone());
             move || {
                 // A short block at a loop boundary says nothing about the callback rate.
                 let frames = || {
@@ -514,12 +521,17 @@ impl AudioThread {
                 if !offline && !make_realtime(period(current)) {
                     eprintln!("moss-host: the audio thread did not become real-time");
                 }
-                let mut member = group
-                    .as_ref()
-                    .and_then(|group| group.join().inspect_err(log_missing_workgroup).ok());
+                let mut member = None;
+                let mut has_asked = false;
                 let mut last_block = None;
                 let mut was_refused = false;
                 while !stop.load(Ordering::Relaxed) {
+                    if !has_asked && let Some(group) = group.get() {
+                        has_asked = true;
+                        let _guard = AudioThreadGuard::enter();
+                        let joined = group.join();
+                        member = joined.inspect_err(|error| refuse(&refused, error)).ok();
+                    }
                     let served = shared.serve(STOP_INTERVAL, |block| {
                         let _guard = AudioThreadGuard::enter();
                         // Until the end of this block. If macOS refuses, it is only slower.
@@ -582,7 +594,37 @@ impl AudioThread {
             thread,
             shared,
             stop,
+            group,
+            // It has no deadline, and leaves the fast cores to what plays.
+            needs_group: !offline,
+            refused,
         }
+    }
+
+    /// Lets another thread `make` the workgroup, and logs it if macOS refuses. Call it often.
+    ///
+    /// The first workgroup of a process starts CoreAudio there. That takes 20 to 200 ms, and a
+    /// second or more if many processes do it at once. The plugin plays outside until then.
+    fn look_after_workgroup(
+        &mut self,
+        make: impl FnOnce() -> io::Result<Workgroup> + Send + 'static,
+    ) {
+        if mem::take(&mut self.needs_group) {
+            let (group, refused) = (self.group.clone(), self.refused.clone());
+            thread::spawn(move || match make() {
+                Ok(made) => _ = group.set(made),
+                Err(error) => refuse(&refused, &error),
+            });
+        }
+        if let Some(error) = self.take_refusal() {
+            // It plays, too, but macOS leaves it on the slow cores for longer.
+            eprintln!("moss-host: the plugin computes outside of a workgroup: {error}");
+        }
+    }
+
+    fn take_refusal(&self) -> Option<io::Error> {
+        let error = self.refused.swap(0, Ordering::Relaxed);
+        (error != 0).then(|| io::Error::from_raw_os_error(error))
     }
 
     /// Returns the processor, so that it is dropped on the main thread. Waits for
@@ -593,6 +635,12 @@ impl AudioThread {
         // Fails if the thread has panicked. Then there is nothing left to drop.
         self.thread.join().ok()
     }
+}
+
+/// Leaves the error for the main thread, because the audio thread must not write a log.
+fn refuse(refused: &AtomicI32, error: &io::Error) {
+    let error = error.raw_os_error().unwrap_or(libc::ENOTSUP);
+    refused.store(error, Ordering::Relaxed);
 }
 
 define_class!(
@@ -668,11 +716,9 @@ fn main_menu(target: &MenuTarget, main_thread: MainThreadMarker) -> Retained<NSM
 
 #[cfg(test)]
 mod tests {
-    use std::sync::OnceLock;
-
     use moss_audio_engine::{AudioProcessor, NoteKind, Transport, host_time_from_nanos};
 
-    use super::super::workgroup::{has_begun, is_in_one, told};
+    use super::super::workgroup::{Membership, has_begun, is_in_one, told};
     use super::*;
 
     struct Period;
@@ -749,34 +795,132 @@ mod tests {
         }
     }
 
+    /// Sends a block, and returns what the plugin has made of it.
+    fn block(shared: &SharedMemory, deadline: Instant) -> [f32; 3] {
+        let (mut left, mut right) = ([0.5; 3], [0.; 3]);
+        let notes = std::iter::empty();
+        assert!(shared.send(&TRANSPORT, notes, deadline, &left, &right, None));
+        assert!(shared.receive_result(soon() + LONG, || false, &mut left, &mut right));
+        left
+    }
+
+    const LONG: Duration = Duration::from_secs(10);
+    const OUTSIDE: [f32; 3] = [0.; 3];
+
+    fn soon() -> Instant {
+        Instant::now() + Duration::from_secs(1)
+    }
+
+    /// Of a block that has a second: macOS hears a nearer deadline, or it takes a slow core.
+    fn inside() -> [f32; 3] {
+        [1., 1., host_time_from_nanos(2_000_000) as f32]
+    }
+
+    fn wait_until(mut condition: impl FnMut() -> bool) {
+        let end = Instant::now() + LONG;
+        while !condition() {
+            assert!(Instant::now() < end, "waited too long");
+        }
+    }
+
     #[test]
     fn a_plugin_that_plays_computes_in_a_workgroup() {
         static MEMORY: OnceLock<SharedMemory> = OnceLock::new();
         let shared = MEMORY.get_or_init(SharedMemory::for_test);
-        for offline in [false, true, false] {
-            let audio = AudioThread::start(shared, Box::new(Inside), CONFIG, offline);
-            let block = |deadline| {
-                let (mut left, mut right) = ([0.5; 3], [0.; 3]);
-                let notes = std::iter::empty();
-                assert!(shared.send(&TRANSPORT, notes, deadline, &left, &right, None));
-                let patience = Instant::now() + Duration::from_secs(10);
-                assert!(shared.receive_result(patience, || false, &mut left, &mut right));
-                left
-            };
-            let soon = || Instant::now() + Duration::from_secs(1);
-            let first = block(soon());
+        for _ in 0..2 {
+            let mut audio = AudioThread::start(shared, Box::new(Inside), CONFIG, false);
+            let (let_go, wait) = mpsc::channel::<()>();
+            audio.look_after_workgroup(move || {
+                let _ = wait.recv_timeout(LONG);
+                Workgroup::new()
+            });
+            // It does not wait for the workgroup.
+            let first = block(shared, soon());
+            drop(let_go);
+            wait_until(|| block(shared, soon()) != OUTSIDE);
+            let next = block(shared, soon());
             shared.buffer_frames.store(32, Ordering::Relaxed);
-            let shorter = block(soon());
-            let late = block(Instant::now() - Duration::from_millis(1));
-            let next = block(soon());
+            let shorter = block(shared, soon());
+            let late = block(shared, Instant::now() - Duration::from_millis(1));
+            let last = block(shared, soon());
+            let refusal = audio.take_refusal();
             drop(audio.stop());
-            if offline {
-                assert_eq!([first, shorter, late, next], [[0.; 3]; 4]);
-                continue;
-            }
-            // A second would be too far away for a fast core, and a late block has nothing left.
-            let soon = [1., 1., host_time_from_nanos(2_000_000) as f32];
-            assert_eq!([first, shorter, late, next], [soon, soon, [1., 1., 0.], soon]);
+            assert_eq!(first, OUTSIDE);
+            assert_eq!([next, shorter, last], [inside(); 3]);
+            assert_eq!(late, [1., 1., 0.]);
+            assert!(refusal.is_none(), "{refusal:?}");
+        }
+    }
+
+    #[test]
+    fn a_render_needs_no_workgroup() {
+        static MEMORY: OnceLock<SharedMemory> = OnceLock::new();
+        let shared = MEMORY.get_or_init(SharedMemory::for_test);
+        let mut audio = AudioThread::start(shared, Box::new(Inside), CONFIG, true);
+        let (ask, is_asked) = mpsc::channel();
+        audio.look_after_workgroup(move || {
+            ask.send(()).unwrap();
+            Workgroup::new()
+        });
+        let result = block(shared, soon());
+        drop(audio.stop());
+        assert_eq!(result, OUTSIDE);
+        assert!(is_asked.recv().is_err());
+    }
+
+    /// Stays in a workgroup of its own from its first block on.
+    struct Elsewhere(Option<Membership<'static>>);
+
+    // SAFETY: it gets the membership on the audio thread, and `stop` drops it there.
+    unsafe impl Send for Elsewhere {}
+
+    impl HostedProcessor for Elsewhere {
+        fn stop(&mut self) {
+            self.0 = None;
+        }
+    }
+
+    impl AudioProcessor for Elsewhere {
+        fn process(
+            &mut self,
+            _: &Transport,
+            _: &[NoteEvent],
+            _: Instant,
+            left: &mut [f32],
+            _: &mut [f32],
+        ) {
+            static OWN: OnceLock<Workgroup> = OnceLock::new();
+            let own = OWN.get_or_init(|| Workgroup::new().unwrap());
+            self.0.get_or_insert_with(|| own.join().unwrap());
+            left[0] = 1.;
+        }
+    }
+
+    #[test]
+    fn a_plugin_that_macos_refuses_plays_and_says_so_once() {
+        static MEMORY: OnceLock<SharedMemory> = OnceLock::new();
+        let shared = MEMORY.get_or_init(SharedMemory::for_test);
+        let processors: [Box<dyn HostedProcessor>; 2] =
+            [Box::new(Inside), Box::new(Elsewhere(None))];
+        // One gets no workgroup, and the other one is in another one already.
+        for (processor, expected) in processors.into_iter().zip([libc::EPERM, libc::EALREADY]) {
+            let mut audio = AudioThread::start(shared, processor, CONFIG, false);
+            let first = block(shared, soon());
+            audio.look_after_workgroup(move || match expected {
+                libc::EPERM => Err(io::Error::from_raw_os_error(libc::EPERM)),
+                _ => Workgroup::new(),
+            });
+            let mut refusal = None;
+            wait_until(|| {
+                assert_eq!(block(shared, soon()), first);
+                refusal = audio.take_refusal();
+                refusal.is_some()
+            });
+            assert_eq!(block(shared, soon()), first);
+            let again = audio.take_refusal();
+            drop(audio.stop());
+            assert_eq!(refusal.unwrap().raw_os_error(), Some(expected));
+            assert!(again.is_none(), "{again:?}");
         }
     }
 

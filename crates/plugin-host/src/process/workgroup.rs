@@ -66,13 +66,13 @@ impl Workgroup {
             )
         };
         if group.is_null() {
-            return Err(io::ErrorKind::Unsupported.into());
+            return Err(io::Error::from_raw_os_error(libc::ENOTSUP));
         }
         Ok(Self(group))
     }
 
     /// Takes the calling thread in, until the result is dropped. If it fails, the thread is
-    /// outside, as before.
+    /// outside, as before. Fit for the audio thread.
     pub fn join(&self) -> io::Result<Membership<'_>> {
         let mut token = Token([0; 10]);
         // SAFETY: the group lives as long as `self`, and the token has the size of macOS's.
