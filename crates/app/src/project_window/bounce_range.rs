@@ -37,10 +37,15 @@ impl Range {
         }
     }
 
-    /// After an edit. A name that is gone leaves the place where it was.
+    /// After an edit. A name that is gone leaves the place where it was. So do regions that got
+    /// shorter: somebody may have split one, and its second half has another ID.
     pub fn followed(self, old: &NamedRanges, new: &NamedRanges) -> Self {
+        let length = |(start, end): (Ticks, Ticks)| end - start;
+        let is_regions = self == Self::Named(NamedRange::Regions);
         match (self.place(old), self.place(new)) {
-            (Some((start, end)), None) => Self::Ticks(start, end),
+            (Some(old), new) if new.is_none_or(|new| is_regions && length(new) < length(old)) => {
+                Self::Ticks(old.0, old.1)
+            }
             _ => self,
         }
     }
