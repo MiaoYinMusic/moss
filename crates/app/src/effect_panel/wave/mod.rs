@@ -24,7 +24,7 @@ mod voices;
 
 use super::instrument::named;
 use super::*;
-use crate::presenters::wave_synth::knob_title;
+use crate::presenters::wave_synth::{group_name, knob_title};
 use crate::widgets::icons::{Icon, icon};
 use crate::widgets::words::{self, Text};
 #[cfg(all(feature = "offscreen", feature = "capture"))]
@@ -417,7 +417,7 @@ fn oscillator_id(osc: usize) -> u16 {
 
 /// The group of a knob in the language of the window, such as “Osc A”.
 fn group_of(id: u16) -> &'static str {
-    words::text("", parameter(id).group)
+    group_name(parameter(id).group)
 }
 
 /// The colour of what moves knobs, wherever it is.

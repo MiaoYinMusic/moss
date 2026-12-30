@@ -70,10 +70,18 @@ pub fn knob_title(id: u16) -> Option<String> {
     };
     Some(match knob.group {
         "" => name,
-        // Names of effects are English in every language.
-        group if is_effect_inside(group) => format!("{group} {name}"),
-        group => format!("{} {name}", words::text("", group)),
+        group => format!("{} {name}", group_name(group)),
     })
+}
+
+/// The name of knobs that belong together, such as “Filter”. Those of effects are English in
+/// every language.
+pub fn group_name(group: &'static str) -> &'static str {
+    if is_effect_inside(group) {
+        group
+    } else {
+        words::text("", group)
+    }
 }
 
 /// What a change is called in the history.

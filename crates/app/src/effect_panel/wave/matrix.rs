@@ -609,7 +609,7 @@ impl Panel {
                     Entry::Title(name) => {
                         let title = div().px(px(8.)).pt(px(7.)).text_size(px(11.));
                         let title = title.text_color(theme::text_dim());
-                        place.child(title.child(words::text("", name)))
+                        place.child(title.child(group_name(name)))
                     }
                     Entry::Item(item) => {
                         let (name, color) = self.item(cell, item);

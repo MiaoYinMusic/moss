@@ -665,6 +665,28 @@ fn nothing_happens_on_a_page_that_is_closed(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn names_of_effects_are_english_in_each_language(cx: &mut TestAppContext) {
+    let test = "wave_synth::names_of_effects_are_english_in_each_language";
+    if !has_wave_synth(test, &["en", "zh-Hans"]) {
+        return;
+    }
+    let (mut r, _) = opened(cx);
+    click(&mut r, "wave-Effects");
+    let said = said(&mut r);
+    for name in [
+        "Drive",
+        "Chorus",
+        "Phaser",
+        "EQ",
+        "Compressor",
+        "Delay",
+        "Reverb",
+    ] {
+        assert!(said.contains(&format!("\"{name}\"")), "{name}");
+    }
+}
+
+#[gpui::test]
 fn keys_move_it_as_well(cx: &mut TestAppContext) {
     if !has_wave_synth("wave_synth::keys_move_it_as_well", &["en"]) {
         return;
