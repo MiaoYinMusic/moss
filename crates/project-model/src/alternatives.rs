@@ -824,7 +824,8 @@ impl Editor {
         let all = &self.alternatives;
         let key = (all.open, all.count(), all.begins.len());
         let is_old = |it: &Option<FilesOfClosed>| it.as_ref().is_none_or(|(of, _)| *of != key);
-        // While this one is open, the others change only by what somebody else has done.
+        // Whatever changes another one while this one is open is a change more, also what Moss
+        // settles there.
         if is_old(&all.files.borrow()) {
             let closed = all.ids().filter(|id| *id != key.0);
             let files = closed.map(|id| {
