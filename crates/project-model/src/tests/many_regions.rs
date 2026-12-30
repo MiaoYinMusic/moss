@@ -2,9 +2,12 @@
 
 use std::collections::BTreeSet;
 
-use super::{BAR, BEAT, Band, check, editor, two_bars};
+use super::{BAR, BEAT, Band, Editor, check, editor, two_bars};
 use crate::project::{CLIP_VISITS, LOOP_REFRESHES};
-use crate::{ClipTarget, EditError, Field, Loop, Placed, Project, TrackKind, UndoScope, Value};
+use crate::{
+    ClipTarget, ControlKind, EditError, Field, Loop, NewControl, Placed, Project, Ticks, TrackKind,
+    UndoScope, Value,
+};
 
 fn check_placement(project: &Project) {
     let mut tracks_with_clips = BTreeSet::new();
@@ -38,6 +41,139 @@ fn check_placement(project: &Project) {
         );
     }
     assert!(project.tracks_with_clips().eq(tracks_with_clips));
+}
+
+#[test]
+fn held_pedals_do_not_look_for_halves_once_per_region() {
+    const REGIONS: usize = 256;
+    let region = |e: &mut Editor, track, start, length| {
+        let clip = e.chords(track, start, length);
+        let pedal = NewControl::new(0, ControlKind::Controller(64), 1.0);
+        let source = e.project().clip(clip).unwrap().source;
+        e.add_controls(source, &[pedal]).unwrap();
+        clip
+    };
+    let check_looks = |e: &Editor, kind| {
+        let project = e.project();
+        assert_eq!(project.clips().len(), REGIONS);
+        for _ in 0..2 {
+            CLIP_VISITS.set(0);
+            let jobs = project.render_jobs(e.me(), |_| true, |_| true);
+            let looks = CLIP_VISITS.get();
+            assert!(!jobs.is_empty(), "{kind}");
+            assert!(looks < 4 * REGIONS, "{kind}: {looks} looks");
+        }
+    };
+    for aliases in [false, true] {
+        let mut e = editor(0);
+        let track = e.synth_track("Synth");
+        let first = region(&mut e, track, 0, BAR);
+        if aliases {
+            let targets: Vec<_> = (1..REGIONS)
+                .map(|n| ClipTarget {
+                    clip: first,
+                    track,
+                    start: n as Ticks * BAR,
+                })
+                .collect();
+            e.copy_clips(&targets, true).unwrap();
+        } else {
+            for n in 1..REGIONS {
+                region(&mut e, track, n as Ticks * BAR, BAR);
+            }
+        }
+        check_looks(
+            &e,
+            if aliases {
+                "aliases"
+            } else {
+                "separate sources"
+            },
+        );
+    }
+
+    let mut e = editor(0);
+    let track = e.synth_track("Synth");
+    let mut right = region(&mut e, track, 0, REGIONS as Ticks * BAR);
+    for n in 1..REGIONS {
+        right = e.split_clips(&[right], n as Ticks * BAR).unwrap()[0];
+    }
+    check_looks(&e, "split halves");
+}
+
+#[test]
+fn halves_are_found_as_by_going_through_all_regions() {
+    let mut band = Band::new(2);
+    let e = &mut band.editors[0];
+    let track = e.synth_track("Keys");
+    let other = e.synth_track("Organ");
+    let left = e.chords(track, 0, 3 * BAR);
+    let version = e.render(left).unwrap();
+    let middle = e.split_clips(&[left], BAR).unwrap()[0];
+    let right = e.split_clips(&[middle], 2 * BAR).unwrap()[0];
+    let alias = |e: &mut Editor, clip, track, start| {
+        e.copy_clips(&[ClipTarget { clip, track, start }], true)
+            .unwrap()[0]
+    };
+    let pinned = alias(e, middle, track, BAR);
+    e.pin_version(pinned, Some(version)).unwrap();
+    let after_loop = alias(e, middle, track, 4 * BAR);
+    e.mute_clips(&[middle], true).unwrap();
+    e.loop_clips(&[left], Loop::Until(4 * BAR)).unwrap();
+    let overlap = alias(e, right, track, 2 * BAR);
+    e.trim_left(&[(overlap, 2 * BAR - BEAT)]).unwrap();
+    let on_other = alias(e, right, other, 2 * BAR);
+
+    band.sync_all();
+    let e = &mut band.editors[1];
+    let borrowed = alias(e, middle, other, BAR);
+    e.mute_clips(&[borrowed], false).unwrap();
+    band.sync_all();
+    let project = band.editors[0].project();
+    let clip = |id| project.clip(id).unwrap();
+    assert_eq!(clip(borrowed).sound_from, track);
+    assert_eq!(clip(on_other).sound_from, other);
+    assert_eq!(project.unbroken(clip(left), 0), (0, BAR));
+    assert_eq!(project.unbroken(clip(middle), BAR), (0, 3 * BAR));
+    assert_eq!(project.unbroken(clip(pinned), BAR), (0, 3 * BAR));
+    assert_eq!(
+        project.unbroken(clip(after_loop), 4 * BAR),
+        (3 * BAR, 5 * BAR)
+    );
+
+    for c in project.clips() {
+        for (pass, end) in c.passes() {
+            let zero = pass - c.source_start;
+            let others = project.clips().filter(|other| {
+                (other.track, other.sound_from, other.source) == (c.track, c.sound_from, c.source)
+                    && other.id != c.id
+                    && !other.muted
+                    && other.pinned.is_none()
+            });
+            let mut others: Vec<_> = others
+                .filter_map(|other| {
+                    let from = zero + other.source_start;
+                    let is_pass = (from - other.start) % other.length == 0;
+                    (from >= other.start && from < other.repeats_until && is_pass)
+                        .then(|| (from, (from + other.length).min(other.repeats_until)))
+                })
+                .collect();
+            others.sort_unstable();
+            let before = others.iter().rev().fold(pass, |from, other| {
+                let touches = other.0 < from && from <= other.1;
+                if touches { other.0 } else { from }
+            });
+            let behind = others.iter().fold(end, |to, other| {
+                let touches = other.0 <= to;
+                if touches { to.max(other.1) } else { to }
+            });
+            assert_eq!(
+                project.unbroken(c, pass),
+                (before, behind),
+                "{c:?} at {pass}"
+            );
+        }
+    }
 }
 
 #[test]

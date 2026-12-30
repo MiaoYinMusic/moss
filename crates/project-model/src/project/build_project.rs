@@ -875,8 +875,29 @@ impl Project {
             }
         }
         self.placed.retain(|track, _| !dirty.tracks.contains(track));
-        for (track, clips) in by_track {
-            self.placed.insert(track, Placed::in_time(clips));
+        self.joined
+            .retain(|(track, _, _), _| !dirty.tracks.contains(track));
+        for (track, mut clips) in by_track {
+            self.placed
+                .insert(track, Placed::in_time(clips.iter().copied()));
+            clips.retain(|c| c.kind == TrackKind::Instrument);
+            let key = |c: &Clip| (c.sound_from, c.source);
+            clips.sort_unstable_by_key(|c| key(c));
+            for group in clips.chunk_by(|a, b| key(a) == key(b)) {
+                // One alone goes on nowhere, and a short loop can have many passes.
+                if group.len() == 1 {
+                    continue;
+                }
+                let (sound_from, source) = key(group[0]);
+                let heard = group
+                    .iter()
+                    .copied()
+                    .filter(|c| !c.muted && c.pinned.is_none());
+                let windows = Self::windows(heard);
+                if !windows.is_empty() {
+                    self.joined.insert((track, sound_from, source), windows);
+                }
+            }
         }
     }
 }

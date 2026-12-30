@@ -17,6 +17,7 @@ pub(super) mod value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use crate::playback::Window;
 use crate::playback::track_renders::Prints;
 use crate::project::flex::FlexMarker;
 use crate::project::mixing::{MainOutput, Points};
@@ -602,6 +603,8 @@ pub struct Project {
     /// The clips by track and time, made again for each track on which one has changed. Tracks
     /// without clips are not in it.
     placed: BTreeMap<TrackId, Vec<Placed>>,
+    /// Passes that play on into each other, by region track, instrument track and source.
+    pub(super) joined: BTreeMap<(TrackId, TrackId, SourceId), Vec<Window>>,
     /// Older MIDI loops still following their source, with the end each shows.
     pub(crate) open_loops: Vec<(ClipId, Ticks)>,
     /// Clips whose track is deleted, or whose track or source has not arrived.
