@@ -4,7 +4,11 @@
 //! curve between two samples, so that hardly anything folds back: J. D. Parker, V. Zavalishin,
 //! E. Le Bivic, "Reducing the Aliasing of Nonlinear Waveshaping Using Continuous-Time
 //! Convolution" (2016). For this curve the mean is (a + b) / (√(1 + a²) + √(1 + b²)), which
-//! never divides by a small number.
+//! never divides by a small number. A mean of two samples loses highs, and a short filter
+//! behind the curve gives them back.
+//!
+//! Digital has no curve until Drive asks for one. With much Feedback it only holds what would
+//! come over full scale, and all below stays as it is.
 
 use super::{
     SILENCE,
@@ -12,8 +16,8 @@ use super::{
     glide::{Glide, Slope},
 };
 use crate::Frame;
-use moss_sound_kit::StereoHalf;
-use std::f64::consts::{FRAC_1_SQRT_2, SQRT_2, TAU};
+use moss_sound_kit::{StereoHalf, octaves};
+use std::f64::consts::{FRAC_1_SQRT_2, LOG2_10, SQRT_2, TAU};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum Character {
@@ -46,13 +50,28 @@ impl Character {
     }
 }
 
+/// From this much Feedback on, echoes can add up to more than full scale, and Digital holds
+/// them. Below it [`super::saturate`] is enough.
+pub(super) const HOLDS_FROM: f64 = 0.7;
+/// What is below the first one passes as it is, and nothing comes over the second. The cuts turn
+/// the phases of what is held there, and that needs room up to full scale.
+const FREE: f64 = 0.35;
+const CEILING: f64 = 0.7;
+/// Both go down by this for each part of Feedback above 1, where more and more is held.
+const LOWER: f64 = 1.;
 /// Of the low pass behind the head of a tape, in Hertz.
 const LOSS: f64 = 10_000.;
 /// Nobody hears this, and the line takes it for silence. Without it, what decays in the filters
 /// for twice the rate would get so small that a processor takes long for it.
 const FLOOR: f32 = 2e-19;
-/// How many frames later the curve comes out, because of the filters for twice the rate.
-const LATE: f64 = 3.85;
+/// So many frames the filters for twice the rate take, more for the highs.
+const TWICE: f64 = 3.1;
+/// And so many the curve: 0.25 for the mean and 0.5 for the filter behind it.
+const BENT: f64 = 0.75;
+/// The filter behind it takes so much of the mean before and of the one after each from 1.25 of
+/// that one. Of the 0.47 dB that a mean loses at 10 kHz, in a song at 48 kHz, 0.04 are left, and
+/// no tone gets louder than it was.
+const NEIGHBORS: f32 = 0.125;
 
 /// The chips squeeze a sound in front of the buckets and stretch it behind them, by its own
 /// level: up in so many seconds, and down in so many. Below this level they do nothing.
@@ -71,16 +90,71 @@ fn darkness(times: [f64; 2]) -> f64 {
     (8192. / (0.006 * times[0].max(times[1]))).clamp(2200., 8000.)
 }
 
+/// Drive in decibels, how much is heard of the curve, how much Digital holds, and what is left
+/// of [`FREE`] and [`CEILING`].
+const KNOBS: usize = 4;
+
+/// Two frames at twice the rate, one after the other: left, right, left, right. Four numbers at
+/// once cost hardly more than one.
+type Twice = [f32; 4];
+
+/// What was there one of these frames before.
+#[inline(always)]
+fn earlier(before: [f32; 2], x: Twice) -> Twice {
+    [before[0], before[1], x[0], x[1]]
+}
+
+#[inline(always)]
+fn last(x: Twice) -> [f32; 2] {
+    [x[2], x[3]]
+}
+
+/// What the knobs make of it in one frame.
+#[derive(Clone, Copy, Default)]
+struct Curve {
+    /// How hard the curve is driven, as a factor, the gain behind it, and 1 / that.
+    drive: f64,
+    makeup: f64,
+    lower: f64,
+    color: f32,
+    holds: f32,
+    free: f32,
+    /// 1 / the way from there to the ceiling.
+    bends: f32,
+}
+
+impl Curve {
+    fn new(character: Character, [drive, color, holds, room]: [f64; KNOBS]) -> Self {
+        let drive = octaves(drive * (LOG2_10 / 20.));
+        let drive = match character {
+            Character::Tape | Character::Analog => drive,
+            // From nothing on, or the first decibel would already color the sound.
+            Character::Digital => (drive - 1.).max(0.001),
+        };
+        let makeup = makeup(character, drive);
+        Self {
+            drive,
+            makeup,
+            lower: 1. / makeup,
+            color: color as f32,
+            holds: holds as f32,
+            free: (FREE * room) as f32,
+            bends: (1. / ((CEILING - FREE) * room)) as f32,
+        }
+    }
+}
+
 pub(super) struct Stage {
     rate: f64,
     /// The machine that sounds, and the one that the knob wants.
     character: Character,
     wanted: Character,
     is_wanted: bool,
-    /// How hard the curve is driven, as a factor.
-    drive: Glide<1>,
-    /// The drive and the gain behind the curve, while they stand still.
-    still: [f64; 2],
+    /// Whether it is wanted with its curve, and not only to hold.
+    is_bent: bool,
+    knobs: Glide<KNOBS>,
+    /// In this cell, while they stand still.
+    still: Curve,
     /// A machine fades in and out: so many frames of the way are over at the end of the cell.
     faded: usize,
     way: usize,
@@ -92,6 +166,13 @@ pub(super) struct Stage {
     /// The last sample of each side in front of the curve, and √(1 + x²) of it.
     last: [f32; 2],
     root: [f32; 2],
+    /// The last two means of the curve.
+    means: [[f32; 2]; 2],
+    /// The last sample that went to [`Stage::hold`], how far it was over what is free, and
+    /// √(1 + x²) of that.
+    held: [f32; 2],
+    over: [f32; 2],
+    over_root: [f32; 2],
     loss: [Filter; 2],
     loses: Factors,
     /// The low pass behind the buckets.
@@ -132,8 +213,9 @@ impl Stage {
             character: Character::Digital,
             wanted: Character::Digital,
             is_wanted: false,
-            drive: Glide::new(way),
-            still: [1.; 2],
+            is_bent: false,
+            knobs: Glide::new(way),
+            still: Curve::default(),
             faded: 0,
             way,
             presence: Slope::default(),
@@ -141,6 +223,10 @@ impl Stage {
             down: StereoHalf::default(),
             last: [0.; 2],
             root: [1.; 2],
+            means: [[0.; 2]; 2],
+            held: [0.; 2],
+            over: [0.; 2],
+            over_root: [1.; 2],
             loss: Default::default(),
             loses: matched(Keeps::Lows, LOSS, FRAC_1_SQRT_2, rate),
             dark: Cuts::new(rate, way, RESONANCES.map(|q| (Keeps::Lows, q))),
@@ -161,9 +247,11 @@ impl Stage {
 
     /// Follows `set`. Drive is in decibels, Feedback a factor.
     pub fn turn(&mut self, drive: f64, feedback: f64, is_new: bool) {
-        let character = self.wanted;
-        // Above 100 % the loop grows until something holds it.
-        self.is_wanted = character != Character::Digital || drive > 0. || feedback > 1.;
+        let is_digital = self.wanted == Character::Digital;
+        let holds = is_digital && feedback > HOLDS_FROM;
+        let colors = !is_digital || drive > 0.;
+        self.is_wanted = colors || holds;
+        self.is_bent = colors;
         if is_new {
             self.faded = if self.is_wanted { self.way } else { 0 };
             self.start();
@@ -172,16 +260,10 @@ impl Stage {
             // It stays as it is until it has faded out.
             return;
         }
-        let factor = crate::db(drive);
-        let factor = match character {
-            Character::Tape | Character::Analog => factor,
-            // From nothing on, or the first decibel would already color the sound.
-            Character::Digital => {
-                let holds = (50. * (feedback - 1.)).min(1.);
-                (factor - 1.).max(0.001).max(holds)
-            }
-        };
-        self.drive.set([factor], is_new || self.faded == 0);
+        let share = |is_on: bool| f64::from(u8::from(is_on));
+        let room = 1. - LOWER * (feedback - 1.).max(0.);
+        let knobs = [drive, share(colors), share(holds), room];
+        self.knobs.set(knobs, is_new || self.faded == 0);
     }
 
     /// Takes the other machine, with nothing in it.
@@ -190,6 +272,8 @@ impl Stage {
         (self.up, self.down) = Default::default();
         self.last = [self.bias(); 2];
         self.root = self.last.map(root);
+        self.means = [[0.; 2]; 2];
+        self.let_go();
         self.loss = Default::default();
         self.dark.set([self.corner; 2], true);
         self.level = [QUIETEST; 2];
@@ -208,9 +292,16 @@ impl Stage {
         if self.faded == 0 && self.is_wanted {
             self.start();
         }
-        self.drive.begin_cell(frames);
-        let [drive] = self.drive.now();
-        self.still = [drive, makeup(self.character, drive)];
+        self.knobs.begin_cell(frames);
+        self.still = Curve::new(self.character, self.knobs.now());
+        // What does not run forgets, or the stage would never come to rest.
+        if !self.knobs.is_moving && self.still.color == 0. {
+            (self.last, self.root) = ([0.; 2], [1.; 2]);
+            self.means = [[0.; 2]; 2];
+        }
+        if !self.knobs.is_moving && self.still.holds == 0. {
+            self.let_go();
+        }
         let before = self.faded;
         self.faded = if self.is_wanted && self.character == self.wanted {
             (before + frames).min(self.way)
@@ -224,6 +315,8 @@ impl Stage {
         if self.bias() == 0. {
             moss_sound_kit::settle(&mut self.last);
         }
+        moss_sound_kit::settle(self.means.as_flattened_mut());
+        moss_sound_kit::settle(&mut self.held);
         self.loss.iter_mut().for_each(Filter::settle);
         self.dark.begin_cell(frames);
     }
@@ -235,10 +328,10 @@ impl Stage {
             Character::Tape => SQRT_2 / (TAU * LOSS) * self.rate,
             Character::Analog => 2.613 / (TAU * self.corner) * self.rate,
         };
-        if self.is_wanted {
-            (LATE + loss).round()
-        } else {
-            0.
+        match (self.is_wanted, self.is_bent) {
+            (false, _) => 0.,
+            (true, false) => TWICE.round(),
+            (true, true) => (TWICE + BENT + loss).round(),
         }
     }
 
@@ -246,9 +339,12 @@ impl Stage {
         self.presence != Slope::default()
     }
 
-    /// Whether what goes around passes [`super::saturate`] in front of the curve.
-    pub fn is_digital(&self) -> bool {
-        self.character == Character::Digital
+    /// How much of what goes around comes in as it is, without [`super::saturate`].
+    pub fn takes_all(&self, frame: f64) -> f64 {
+        match self.character {
+            Character::Digital => self.knobs.slopes[2].at(frame),
+            Character::Tape | Character::Analog => 1.,
+        }
     }
 
     pub fn is_silent(&self) -> bool {
@@ -259,36 +355,71 @@ impl Stage {
                     .last
                     .iter()
                     .all(|x| (x - self.bias()).abs() < SILENCE as f32)
+                && (self.means.as_flattened().iter())
+                    .chain(&self.held)
+                    .all(|x| x.abs() < SILENCE as f32)
                 && self.loss.iter().all(Filter::is_silent)
                 && self.level == [QUIETEST; 2]
+    }
+
+    fn let_go(&mut self) {
+        (self.held, self.over, self.over_root) = ([0.; 2], [0.; 2], [1.; 2]);
     }
 
     /// `new` is what comes in, `back` what goes around.
     #[inline(always)]
     pub fn run(&mut self, frame: f64, new: Frame, back: Frame) -> Frame {
-        let [drive, makeup] = if self.drive.is_moving {
-            let drive = self.drive.slopes[0].at(frame);
-            [drive, makeup(self.character, drive)]
+        let now = if self.knobs.is_moving {
+            let knobs = self.knobs.slopes.map(|slope| slope.at(frame));
+            Curve::new(self.character, knobs)
         } else {
             self.still
         };
-        let mut x = [0, 1].map(|i| drive * new[i] + back[i] / makeup);
-        let mut behind = [makeup; 2];
+        if self.character == Character::Digital {
+            let x = [0, 1].map(|i| now.drive * now.makeup * new[i] + back[i]);
+            return self.digital(now, x);
+        }
+        let mut x = [0, 1].map(|i| now.drive * new[i] + now.lower * back[i]);
+        let mut behind = [now.makeup; 2];
         if self.character == Character::Analog {
-            behind = self.squeeze(&mut x).map(|level| makeup * STEEPEST * level);
+            behind = (self.squeeze(&mut x)).map(|level| now.makeup * STEEPEST * level);
         }
-        let y = self.bend(x.map(|x| x as f32));
-        let y = [0, 1].map(|i| behind[i] * f64::from(y[i]));
-        match self.character {
-            Character::Digital => y,
-            Character::Tape => self.loss[0].run(&self.loses, y),
-            Character::Analog => {
-                let moving = self.dark.is_moving.then(|| self.dark.at(frame));
-                let [a, b] = moving.as_ref().unwrap_or(&self.dark.now);
-                let y = self.loss[0].run(a, y);
-                self.loss[1].run(b, y)
-            }
+        let x = self.twice(x);
+        let y = self.bend(x);
+        let y = self.once(y);
+        let y = [0, 1].map(|i| behind[i] * y[i]);
+        if self.character == Character::Tape {
+            return self.loss[0].run(&self.loses, y);
         }
+        let moving = self.dark.is_moving.then(|| self.dark.at(frame));
+        let [a, b] = moving.as_ref().unwrap_or(&self.dark.now);
+        let y = self.loss[0].run(a, y);
+        self.loss[1].run(b, y)
+    }
+
+    #[inline(always)]
+    fn twice(&mut self, x: Frame) -> Twice {
+        let [[a, b], [c, d]] = self.up.up(x.map(|x| x as f32 + FLOOR));
+        [a, b, c, d]
+    }
+
+    #[inline(always)]
+    fn once(&mut self, [a, b, c, d]: Twice) -> Frame {
+        self.down.down([a, b], [c, d]).map(f64::from)
+    }
+
+    #[inline(always)]
+    fn digital(&mut self, now: Curve, x: Frame) -> Frame {
+        let mut x = self.twice(x);
+        if now.color > 0. {
+            let (makeup, lower) = (now.makeup as f32, now.lower as f32);
+            let bent = self.bend(x.map(|x| lower * x));
+            x = std::array::from_fn(|i| x[i] + now.color * (makeup * bent[i] - x[i]));
+        }
+        if now.holds > 0. {
+            x = self.hold(now, x);
+        }
+        self.once(x)
     }
 
     /// Gives the level by which it has to be stretched again behind the curve. One follower for
@@ -306,26 +437,49 @@ impl Stage {
     }
 
     #[inline(always)]
-    fn bend(&mut self, x: [f32; 2]) -> [f32; 2] {
+    fn bend(&mut self, x: Twice) -> Twice {
         let bias = self.bias();
-        let [early, late] = self
-            .up
-            .up(x.map(|x| x + FLOOR))
-            .map(|x| x.map(|x| x + bias));
-        let roots = [early.map(root), late.map(root)];
-        let mean = |a: [f32; 2], b: [f32; 2], roots: [[f32; 2]; 2]| {
-            [0, 1].map(|i| (a[i] + b[i]) / (roots[0][i] + roots[1][i]))
-        };
-        let first = mean(self.last, early, [self.root, roots[0]]);
-        let second = mean(early, late, roots);
-        (self.last, self.root) = (late, roots[1]);
-        if bias == 0. {
-            return self.down.down(first, second);
+        let x = x.map(|x| x + bias);
+        let roots = x.map(root);
+        let (a, a_roots) = (earlier(self.last, x), earlier(self.root, roots));
+        let mut mean: Twice = std::array::from_fn(|i| (a[i] + x[i]) / (a_roots[i] + roots[i]));
+        if bias != 0. {
+            let still = bias / root(bias);
+            mean = mean.map(|mean| mean - still);
         }
-        let still = bias / root(bias);
-        self.down.down(
-            first.map(|x| x - still + FLOOR),
-            second.map(|x| x - still + FLOOR),
-        )
+        (self.last, self.root) = (last(x), last(roots));
+        let [older, old] = self.means;
+        let middle = earlier(old, mean);
+        let before = earlier(older, middle);
+        self.means = [last(middle), last(mean)];
+        std::array::from_fn(|i| {
+            (1. + 2. * NEIGHBORS) * middle[i] - NEIGHBORS * (before[i] + mean[i])
+        })
+    }
+
+    /// The curve goes straight on to [`FREE`] and then bends to [`CEILING`]. Only the mean of
+    /// what it takes away is taken, so nothing below it changes.
+    #[inline(always)]
+    fn hold(&mut self, now: Curve, x: Twice) -> Twice {
+        let over = x.map(|x| (x.abs() - now.free).max(0.));
+        let before = earlier(std::mem::replace(&mut self.held, last(x)), x);
+        if over == [0.; 4] && self.over == [0.; 2] {
+            return x;
+        }
+        let roots = over.map(|over| root(now.bends * over));
+        let was_over = earlier(self.over, over);
+        let was_root = earlier(self.over_root, roots);
+        (self.over, self.over_root) = (last(over), last(roots));
+        std::array::from_fn(|i| {
+            let (a, b) = (before[i], x[i]);
+            let is_same_side = was_over[i] > 0. && over[i] > 0. && (a > 0.) == (b > 0.);
+            let (rise, way) = if is_same_side {
+                (1_f32.copysign(b), 1.)
+            } else {
+                (over[i] - was_over[i], if a == b { 1. } else { b - a })
+            };
+            let share = 1. / (was_root[i] + roots[i]) - 0.5;
+            b + now.holds * (rise / way) * (was_over[i] + over[i]) * share
+        })
     }
 }

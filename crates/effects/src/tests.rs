@@ -392,26 +392,40 @@ fn ping_pong_and_runaway_feedback() {
             (11, 100.),
         ],
     );
-    let (l, r) = render(&mut *p, &impulse(1500));
-    assert_eq!([l[480], r[480]], [1., 0.]);
-    assert!(r[960] > 0.7 && l[960] == 0.);
-    assert!(l[1440] > 0.6);
+    let quiet: Vec<_> = impulse(1500).iter().map(|x| 0.25 * x).collect();
+    let (l, r) = render(&mut *p, &quiet);
+    // With so much feedback, each round turns the phases of the highest tones a little.
+    let near = |sound: &[f32], at: usize| {
+        let near = sound[at - 4..at + 5].iter();
+        near.fold(0_f32, |most, x| most.max(x.abs()))
+    };
+    for (at, [here, there], least) in [
+        (480, [&l, &r], 0.14),
+        (960, [&r, &l], 0.11),
+        (1440, [&l, &r], 0.1),
+    ] {
+        let (peak, other) = (near(here, at), near(there, at));
+        assert!(peak > least && other < 0.001, "{at}: {peak} {other}");
+    }
     controls.set(3, 110.);
-    let mut peak = 0_f32;
+    let [mut most, mut last] = [0_f32; 2];
     for block in 0..5625 {
         let mut x = [0.; 512];
         let mut y = [0.; 512];
         process(&mut *p, &TRANSPORT, &mut x, &mut y);
         for sample in x.into_iter().chain(y) {
-            assert!(sample.abs() < 1.601);
+            most = most.max(sample.abs());
             if block >= 5500 {
-                peak = peak.max(sample.abs());
+                last = last.max(sample.abs());
             }
         }
     }
+    println!("runaway: at most {most:.2}, and {last:.2} after a minute");
+    // Without cuts, every tone up to the highest runs away here at once. That is the worst case.
+    assert!(most < 1.7);
     assert!(
-        peak > 0.3,
-        "test must keep the feedback oscillating, got {peak}"
+        last > 0.3,
+        "test must keep the feedback oscillating, got {last}"
     );
 }
 

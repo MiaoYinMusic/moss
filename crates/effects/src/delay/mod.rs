@@ -451,7 +451,7 @@ impl Delay {
         let clean = [0, 1].map(|i| saturate(back[i]));
         let mut next = [0, 1].map(|i| new[i] + clean[i]);
         if machine > 0. {
-            let back = if self.stage.is_digital() { clean } else { back };
+            let back = between(clean, back, self.stage.takes_all(frame));
             next = between(next, self.stage.run(frame, new, back), machine);
         }
         if hold > 0. {

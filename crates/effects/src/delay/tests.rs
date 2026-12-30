@@ -89,7 +89,11 @@ fn the_picture_says_when_echoes_come() {
     for (bpm, knobs) in cases {
         let mut song = Song::new(knobs);
         song.transport.bpm = bpm;
-        let sound = song.play(&click(3 * RATE as usize));
+        // So quiet that nothing has to be held.
+        let quiet = |x: &f32| 0.25 * x;
+        let sound: Vec<_> = click(3 * RATE as usize).iter().map(quiet).collect();
+        let loud = |heard: Vec<f32>| heard.iter().map(|x| 4. * x).collect::<Vec<_>>();
+        let sound = song.play(&sound).map(loud);
         let echoes = delay_echoes(&|id| song.controls.get(id), bpm);
         assert!(echoes.len() > 3);
         let mut heard = 0;
@@ -111,8 +115,10 @@ fn the_picture_says_when_echoes_come() {
         let loud = |sound: &Vec<f32>| {
             let mut count = 0;
             let mut quiet = 0;
-            for x in sound {
-                quiet = if x.abs() > 0.001 { 0 } else { quiet + 1 };
+            // A click gets a little wider each time, but no weaker.
+            for near in sound.windows(32) {
+                let power = near.iter().map(|x| x * x).sum::<f32>();
+                quiet = if power > 1e-6 { 0 } else { quiet + 1 };
                 count += usize::from(quiet == 300);
             }
             count
@@ -212,6 +218,24 @@ fn the_highs_last_at_every_tempo() {
         let echo = |n: usize| rms(&heard[n * wait..n * wait + wait / 2]);
         let lost = decibels(echo(8) / echo(1));
         assert!(lost.abs() < 0.1, "{bpm} BPM: {lost:.3} dB");
+    }
+}
+
+/// Also through the curve that Drive needs, and at each rate of a song about the same.
+#[test]
+fn drive_takes_no_highs() {
+    for rate in [44100., 48000., 96000.] {
+        let mut song = Song::at(rate, &[(0, 0.), (2, 250.), (3, 100.), (13, 6.)]);
+        let wait = (0.25 * rate) as usize;
+        let turn = |i: usize| TAU * i as f64 / rate;
+        let mut sound: Vec<_> = (0..wait / 2)
+            .map(|i| (1e-3 * (10_000. * turn(i)).sin() * (2. * turn(i)).sin().powi(2)) as f32)
+            .collect();
+        sound.resize(9 * wait, 0.);
+        let [heard, _] = song.play(&sound);
+        let echo = |n: usize| rms(&heard[n * wait..n * wait + wait / 2]);
+        let lost = decibels(echo(8) / echo(1));
+        assert!(lost.abs() < 0.5, "{rate} Hz: {lost:.2} dB");
     }
 }
 
@@ -870,6 +894,25 @@ fn hardly_anything_folds_back() {
     }
 }
 
+/// A tone in step with the loop adds up in it until something holds it.
+#[test]
+fn a_full_loop_hardly_folds() {
+    const N: usize = 1 << 15;
+    // 1000, 5002 and 7001 Hz, which go through the loop a whole number of times.
+    for (turns, most) in [(683, -70.), (3415, -55.), (4779, -50.)] {
+        for feedback in [80., 95., 100.] {
+            let time = N as f64 / 48.;
+            let mut song = Song::new(&[(0, 0.), (2, time), (3, feedback)]);
+            let sound = tone(turns as f64 * RATE / N as f64, -12., 30 * N);
+            let folded = folded(&song.play(&sound)[0][29 * N..], turns);
+            assert!(
+                folded < most,
+                "{turns} turns at {feedback} %: {folded:.0} dB"
+            );
+        }
+    }
+}
+
 /// Syllables of a voice at so many decibels.
 fn voice(level: f64, frames: usize) -> Vec<f32> {
     let hiss = noise(frames);
@@ -935,12 +978,47 @@ fn a_loop_ends_below_one_hundred_and_stays_below_full_scale_above() {
             let [heard, _] = song.play(&sound);
             let peak = heard.iter().fold(0_f32, |most, x| most.max(x.abs()));
             assert!(peak < 1., "{character:?} {feedback} {drive}: {peak}");
-            let end = &heard[119 * SECOND..];
-            let constant = end.iter().map(|x| f64::from(*x)).sum::<f64>() / end.len() as f64;
+            // A window, because no tone ends with the second.
+            let end = heard[119 * SECOND..].iter().enumerate();
+            let end = end.map(|(i, x)| f64::from(*x) * (PI * i as f64 / RATE).sin().powi(2));
+            let constant = 2. * end.sum::<f64>() / RATE;
             assert!(
                 decibels(constant.abs()) < -80.,
                 "{character:?} {feedback} {drive}: {constant}"
             );
+        }
+    }
+}
+
+/// Whoever turns Feedback up hears more of it at each step, and no echo comes over full scale.
+#[test]
+fn more_feedback_is_louder_until_the_end_of_the_knob() {
+    let voice = voice(-20., 2 * SECOND);
+    for character in [DIGITAL, TAPE, ANALOG] {
+        let levels: Vec<_> = [
+            60., 69., 71., 80., 90., 95., 98., 100., 101., 102., 105., 110.,
+        ]
+        .iter()
+        .map(|feedback| {
+            let knobs = [(0, 0.), (2, 375.), (3, *feedback), character];
+            let mut song = Song::new(&knobs);
+            let mut heard = vec![];
+            for _ in 0..12 {
+                heard = song.play(&voice).concat();
+            }
+            let peak = heard.iter().fold(0_f32, |most, x| most.max(x.abs()));
+            println!(
+                "{character:?} {feedback} %: peak {:.1} dBFS",
+                decibels(peak.into())
+            );
+            assert!(peak < 1., "{character:?} {feedback}: {peak}");
+            (*feedback, decibels(rms(&heard)))
+        })
+        .collect();
+        println!("{levels:.1?}");
+        for pair in levels.windows(2) {
+            let more = pair[1].1 - pair[0].1;
+            assert!((0.1..6.).contains(&more), "{character:?}: {pair:?}");
         }
     }
 }
