@@ -86,7 +86,7 @@ Only Moss’s built-in MIDI effects can go before an instrument, up to eight of 
 | Chord | Play a chord with one key and transpose it as a unit, or store a different chord for each key. Voicing moves the voices close together or apart. Strum spreads them like a guitar |
 | Transposer | Transpose up to ±24 semitones, then fit notes to the key of the song, one of 19 scales or notes of your own. Scale Steps moves along the scale, for a second voice |
 | Velocity | Curve fits a keyboard that is too hard or too soft. Dynamics brings all notes closer to Center or further away. Also scale, fix or limit velocity, or vary it by pitch |
-| Note Repeater | Create echoes with controls for repeat count, interval and successive velocity and pitch changes. Velocity Ratio lets them fade evenly. Spacing speeds them up or slows them down |
+| Note Repeater | Create echoes with controls for repeat count, interval and successive velocity and pitch changes. Velocity Ratio lets them fade evenly. Spacing speeds them up or slows them down. Chance leaves out some, each for the whole chord |
 | Randomizer | Human Timing and Human Velocity vary notes as a player does: errors drift, and a chord stays together. Chance leaves out notes. Pitch, velocity and timing also vary at random, with a seed |
 
 Low Key and High Key limit Chord, Velocity, Note Repeater and Randomizer to a part of the keyboard. Notes outside pass unchanged. So the left hand can play chords and the right hand a melody, or only the hi-hat of a kit changes.

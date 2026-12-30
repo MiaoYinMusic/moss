@@ -1080,6 +1080,31 @@ fn echoes_fall_by_a_share() {
     assert!(some.iter().all(|start| more.contains(start)));
 }
 
+#[test]
+fn an_echo_comes_for_the_whole_chord_or_not_at_all() {
+    let dub = NoteRepeater.presets().iter();
+    let dub = dub.map(|preset| preset.name).position(|n| n == "Dub Luck");
+    let mut count = [0; 4];
+    for bar in 1..=40 {
+        // Three keys as a hand puts them down.
+        let keys = [(60, -154), (64, 20), (67, 154)];
+        let start = |key| {
+            let at = keys.iter().find(|k| k.0 == key).unwrap().1;
+            bar * BAR + at
+        };
+        let chord = keys.map(|(key, at)| note(bar * BAR + at, bar * BAR + 1000, key, 100));
+        let score = chain(vec![loaded(NoteRepeater, dub.unwrap())]);
+        let heard = score.score(&music(chord.to_vec()), [(bar + 3) * BAR]);
+        let heard = heard.notes();
+        for n in 1..=8 {
+            let echo = heard.iter().filter(|e| e.start - start(e.key) == n * 11520);
+            count[echo.count()] += 1;
+        }
+    }
+    assert_eq!((count[1], count[2]), (0, 0), "{count:?}");
+    assert!((140..210).contains(&count[3]), "{count:?}");
+}
+
 /// In 0.2.13 an echo goes on at velocity 1, and the next effect can make it loud again.
 #[test]
 fn a_row_without_a_share_never_ends_early() {
@@ -1632,7 +1657,7 @@ fn the_presets_play_what_was_designed() {
         ("Dropped Ball", 14, 260, 17),
         ("Slowing Wheel", 7, 220, 31),
         ("Falling Fifths", 3, 100, 51),
-        ("Dub Luck", 3, 600, 26),
+        ("Dub Luck", 4, 525, 31),
     ] {
         let index = place(NoteRepeater, name);
         let (notes, end) = tried(NoteRepeater, &NoteRepeater.presets()[index], 100);

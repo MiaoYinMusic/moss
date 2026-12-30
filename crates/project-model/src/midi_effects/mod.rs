@@ -444,6 +444,8 @@ const REPEAT: &[MidiKnob] = &[
 ];
 /// Places in [`REPEAT`].
 mod repeat {
+    use crate::Ticks;
+
     pub const REPEATS: usize = 0;
     pub const INTERVAL: usize = 1;
     pub const VELOCITY: usize = 2;
@@ -453,6 +455,9 @@ mod repeat {
     pub const CHANCE: usize = 6;
     pub const SEED: usize = 7;
     pub const LOW_KEY: usize = 8;
+
+    /// Half of a 1/32.
+    pub const HALF: Ticks = 960;
 }
 
 const RANDOM: &[MidiKnob] = &[

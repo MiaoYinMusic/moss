@@ -176,7 +176,9 @@ impl MidiPlayer {
         let (step, shift) = (p(repeat::VELOCITY), p(repeat::PITCH));
         let (ratio, spacing) = (p(repeat::RATIO), Ticks::from(p(repeat::SPACING)));
         let chance = p(repeat::CHANCE);
+        // One draw for a whole chord, also if a hand plays it: the same within a 1/32.
         let luck = s.luck(repeat::SEED, v.start);
+        let place = (v.start + repeat::HALF).div_euclid(2 * repeat::HALF);
         let (mut at, mut gap) = (way.at, STEPS[p(repeat::INTERVAL) as usize]);
         let mut copies = 0;
         for n in 1..=repeats {
@@ -196,7 +198,7 @@ impl MidiPlayer {
             at += gap;
             gap = gap * spacing / 100;
             copies = n as u8;
-            let draw = || luck.draw(v.start, key, 4354, n as u16);
+            let draw = || luck.draw(place, 0, 4354, n as u16);
             if chance == 100 || below(draw(), 100) < chance.into() {
                 way.send(self, n as u64, i32::from(key) + n * shift, loud, at);
             }
