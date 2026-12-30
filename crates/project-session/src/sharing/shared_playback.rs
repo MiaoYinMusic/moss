@@ -290,11 +290,13 @@ impl SharedPlayback {
         if !has_cycle {
             self.own_cycle = Some((core.transport.cycle, core.transport.cycle_is_on));
         }
-        if let Some(client) = client
-            && self.waits_for.is_none()
-            && !(has_tempo && has_cycle)
-        {
-            self.go_on(core, client);
+        if has_tempo && has_cycle || self.waits_for.is_some() {
+            return;
+        }
+        match client {
+            Some(client) => self.go_on(core, client),
+            // The room hears of it when the line is back.
+            None => self.needs_anchor = self.start.is_none_or(|start| start.plays_on),
         }
     }
 
@@ -1417,6 +1419,53 @@ mod tests {
                 Some(command.server_time_us + elapsed),
             );
             assert!(!room.needs_anchor);
+        }
+    }
+
+    /// Without a line nobody can be told, and the old command says nothing about where the song is
+    /// in the new tempo.
+    #[test]
+    fn a_new_tempo_or_cycle_without_a_line_moves_nobody() {
+        type Act = fn(&mut crate::support::Rig);
+        let acts: [Act; 2] = [
+            |rig| {
+                let point = |e: &mut moss_project_model::Editor| {
+                    e.add_tempo_point(ticks(16.), moss_project_model::Bpm::new(200.))
+                };
+                rig.edit(point).unwrap();
+            },
+            |rig| rig.core.set_cycle(Some((ticks(60.), ticks(68.))), true),
+        ];
+        for act in acts {
+            let mut rig = connected();
+            let now = rig.sharing.client.as_ref().unwrap().server_time_us();
+            // 64 beats, and 8 more with a line.
+            let command = Command {
+                beat: 0.,
+                server_time_us: now - 32 * SECOND,
+                ..playing(None)
+            };
+            let mut room = SharedPlayback {
+                command: Some(command),
+                is_in_step: true,
+                is_following: true,
+                ..SharedPlayback::default()
+            };
+            rig.core.play_from(ticks(64.));
+            act(&mut rig);
+            room.song_changed(&mut rig.core, None);
+            let long_ago = || Some(Instant::now() - Duration::from_secs(2));
+            room.wrong_since = long_ago();
+            room.tick_at(&mut rig.core, now, None);
+            assert_eq!(rig.playhead(), 64. * BEAT);
+            assert_eq!(room.start, None);
+            // The line is back.
+            room.wrong_since = long_ago();
+            let session: &mut crate::Session = &mut rig;
+            let client = session.sharing.client.as_ref();
+            room.tick_at(&mut session.core, now, client);
+            let told = room.pending.as_ref().unwrap().play.unwrap() as f64 / BEAT;
+            assert!((64.0..67.).contains(&told), "{told}");
         }
     }
 
