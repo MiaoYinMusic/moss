@@ -15,7 +15,7 @@ pub struct Look {
     count: usize,
     /// Up to which number of the server they were all there. See [`Editor::seen`].
     seen: u64,
-    /// Everything that belongs to this one had such a number.
+    /// Everything that belongs to this one had such a number, or can never have one.
     is_complete: bool,
 }
 
@@ -115,11 +115,15 @@ impl Editor {
     }
 
     fn look(&self, id: ChangeId) -> Look {
-        let has_number = |it: &Stored| it.number.is_some_and(|number| number <= self.seen);
+        let is_decided = |it: &Stored| match it.number {
+            Some(number) => number <= self.seen,
+            // The server never takes such a one.
+            None => it.change.is_too_large(),
+        };
         Look {
             count: self.alternatives.count() + self.history.steps.len(),
             seen: self.seen,
-            is_complete: (self.stored()).all(|it| has_number(&it) || !self.belongs(&it, id)),
+            is_complete: (self.stored()).all(|it| is_decided(&it) || !self.belongs(&it, id)),
         }
     }
 

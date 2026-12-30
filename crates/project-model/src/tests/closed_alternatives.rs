@@ -597,6 +597,31 @@ fn only_what_is_done_there_asks_for_another_look_at_a_closed_alternative() {
     assert_eq!(band.editors[1].to_settle(&looks[1]), [slow]);
 }
 
+/// The server never takes it, so it never gets a number. Nobody waits for that.
+#[test]
+fn a_step_that_is_too_large_for_the_server_does_not_ask_for_look_after_look() {
+    let scratch = Scratch::new("closed-large");
+    let mut band = band(&scratch, 1);
+    let e = &mut band.editors[0];
+    let name = "x".repeat(4 * 1024 * 1024);
+    e.add_track(TrackKind::Audio, &name, None).unwrap();
+    let slow = e.new_alternative("Slow").unwrap();
+    assert_eq!(e.project().tracks_in_order().len(), 1);
+    e.open_alternative(ChangeId::MAIN).unwrap();
+    let send = |band: &mut Band| {
+        let changes = band.editors[0].take_outgoing().into_iter();
+        let taken = changes.filter(|change| !change.is_too_large());
+        band.server.extend(taken);
+        band.sync(0);
+    };
+    send(&mut band);
+    let mut looks = BTreeMap::new();
+    assert_eq!(look(&mut band.editors[0], &mut looks), [(slow, 0)]);
+    band.editors[0].audio_track();
+    send(&mut band);
+    assert_eq!(band.editors[0].to_settle(&looks), []);
+}
+
 #[test]
 fn without_a_server_nothing_is_ever_to_be_settled() {
     let scratch = Scratch::new("closed-alone");
