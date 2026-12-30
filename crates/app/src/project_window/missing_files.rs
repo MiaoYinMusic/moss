@@ -108,8 +108,11 @@ pub(super) async fn wait(
         let ask = |window: &mut Window, cx: &mut App| question.ask(&missing, window, cx);
         let answer = cx.update(ask).ok()?.await?;
         match (question, answer) {
-            // Only for the rest.
-            (Question::Nobody, 0) => without.extend(nobody),
+            // They go on waiting only for the rest.
+            (Question::Nobody, 0) => {
+                waits &= !coming.is_empty();
+                without.extend(nobody);
+            }
             (Question::OnTheirWay, 0) => {
                 waits = true;
                 patience.begin_again(LOOKS);

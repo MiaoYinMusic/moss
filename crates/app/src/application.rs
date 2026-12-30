@@ -3450,6 +3450,35 @@ mod tests {
         drop(ben);
     }
 
+    /// They have waited for one file only, so after this answer they take the copy for made.
+    #[gpui::test]
+    fn a_copy_that_goes_without_a_file_does_not_wait_for_a_new_one(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        song_that_waits(&rig, cx);
+        let ben = ben(cx);
+        assert_eq!(save_as("Copy", cx).as_deref(), Some(ON_ITS_WAY));
+        cx.simulate_prompt_answer("Wait");
+        assert_eq!(look_for_files(1, cx), None);
+        drop(ben);
+        let document = cx.update(|cx| project(cx).unwrap().clone());
+        crate::presenters::support::until([], "Ben is gone", |_| {
+            document.update(cx, |w, cx| {
+                w.tick(cx);
+                !w.session().missing_files().nobody.is_empty()
+            })
+        });
+        assert_eq!(look_for_files(1, cx).as_deref(), Some(NOBODY));
+        add_take(moss_media_files::Hash([1; 32]), cx);
+        cx.simulate_prompt_answer("Save Without It");
+        cx.run_until_parked();
+        let question = cx.pending_prompt().map(|(question, _)| question);
+        assert_eq!(question.as_deref(), Some(ON_ITS_WAY));
+        cx.simulate_prompt_answer("Save Anyway");
+        assert_eq!(look_for_files(1, cx), None);
+        assert!(rig.folder().join("Copy.moss").exists());
+    }
+
     #[gpui::test]
     fn a_template_waits_on_for_what_has_been_deleted_since(cx: &mut TestAppContext) {
         let rig = Rig::without_project("Ann");
