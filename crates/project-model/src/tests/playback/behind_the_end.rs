@@ -517,14 +517,14 @@ fn a_print_still_stands_in_for_a_shorter_region() {
 /// Her Moss may be an older one, for which a curve behind the end is nothing new.
 #[test]
 fn others_go_on_with_the_file_that_its_owner_does_not_make_again() {
-    for steers in [false, true] {
+    for (steers, before) in [(false, 0.5), (false, 0.7), (true, 0.5), (true, 0.7)] {
         let mut band = Band::new(3);
         let anna = &mut band.editors[0];
         let (hers, slot) = instrument(anna, 0);
         anna.chords(hers, 0, BAR);
         effect(anna, hers);
         let knob = Automated::Knob(slot, LEVEL_KNOBS[0]);
-        draw(anna, knob, &moving_behind(0.5));
+        draw(anna, knob, &moving_behind(before));
         band.sync_all();
         let ben = &mut band.editors[1];
         let his = match steers {
@@ -569,14 +569,14 @@ fn others_go_on_with_the_file_that_its_owner_does_not_make_again() {
             (is_exact, older.map(|parts| parts[0].print))
         };
         // Nothing of his is new, and she makes nothing. What others hear is older all the same.
-        assert!(todo(&band, 1).is_empty(), "{steers}");
+        assert!(todo(&band, 1).is_empty(), "{steers} {before}");
         assert_eq!(heard(&band), (false, Some(old)));
         // Now something of his is.
         equalizer(&mut band.editors[1], his);
         effect(&mut band.editors[1], his);
         band.sync_all();
         let new = print(&mut band, 1, 3);
-        assert!(todo(&band, 1).is_empty(), "{steers}");
+        assert!(todo(&band, 1).is_empty(), "{steers} {before}");
         assert_eq!(heard(&band), (false, Some(new)));
 
         // As soon as she makes hers again, his follows once.

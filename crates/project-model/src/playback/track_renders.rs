@@ -57,6 +57,8 @@ impl Stretch {
 pub(crate) struct PrintKey {
     pub recipe: PrintRecipe,
     pub effects: Vec<EffectHash>,
+    /// The last hash is not the common one.
+    is_marked: bool,
 }
 
 /// What goes into a print.
@@ -65,6 +67,9 @@ struct Origin<'a> {
     input: Option<&'a Print>,
     /// It is as everything is now.
     is_exact: bool,
+    /// `input`, unless the hashes in it are the common ones of now. What is made from it is known
+    /// by the hashes in it. So nobody makes the same again as long as no other file goes in.
+    known: Option<&'a Print>,
     /// For each effect through the segment, how far its file follows the song.
     stretches: Vec<Stretch>,
 }
@@ -414,20 +419,10 @@ impl Project {
         passage: &Passage,
         segment: &Segment,
     ) -> Option<(Option<&Print>, PrintKey)> {
-        let Origin {
-            input,
-            is_exact,
-            stretches,
-        } = self.origin(passage, segment);
-        let older = input.filter(|_| !is_exact);
-        let key = self.print_key(
-            passage,
-            segment,
-            &stretches,
-            older,
-            Logarithms::SAME_EVERYWHERE,
-        );
-        Some((input, key?))
+        let origin = self.origin(passage, segment);
+        let with = Logarithms::SAME_EVERYWHERE;
+        let key = self.print_key(passage, segment, &origin.stretches, origin.known, with);
+        Some((origin.input, key?))
     }
 
     /// Each effect is only in the file of its own segment, and that follows the song up to a moment
@@ -437,34 +432,39 @@ impl Project {
             until: Some(self.print_until(passage, segment, input)),
             ..Stretch::to_the_end(passage.start, passage.end)
         };
-        let mut stretches = Vec::new();
-        let (mut input, mut is_exact) = (None, true);
+        let mut origin = Origin {
+            input: None,
+            is_exact: true,
+            known: None,
+            stretches: Vec::new(),
+        };
         if segment.before > 0 {
             let mut segments = self.segments(passage.track);
             segments.retain(|before| before.through.len() <= segment.before);
             for before in &segments {
-                stretches.resize(before.through.len(), stretch(before, input));
-                input = self.exact(passage, before, &stretches);
-                is_exact = input.is_some();
-                input = input.or_else(|| self.common_print(passage, before, |_| true));
+                let last = stretch(before, origin.input);
+                origin.stretches.resize(before.through.len(), last);
+                let exact = self.exact(passage, before, &origin);
+                origin.is_exact = exact.is_some();
+                let is_common = exact.as_ref().is_some_and(|(_, key)| !key.is_marked);
+                let print = exact.map(|(print, _)| print);
+                origin.input = print.or_else(|| self.common_print(passage, before, |_| true));
+                origin.known = origin.input.filter(|_| !is_common);
             }
         }
-        stretches.resize(segment.through.len(), stretch(segment, input));
-        Origin {
-            input,
-            is_exact,
-            stretches,
-        }
+        let last = stretch(segment, origin.input);
+        origin.stretches.resize(segment.through.len(), last);
+        origin
     }
 
-    /// The key of a print in which each effect hears so much of the song. `older` is the file that
-    /// goes in if that is not as everything is now.
+    /// The key of a print in which each effect hears so much of the song. `known` is the file that
+    /// goes in if its own hashes count.
     fn print_key(
         &self,
         passage: &Passage,
         segment: &Segment,
         stretches: &[Stretch],
-        older: Option<&Print>,
+        known: Option<&Print>,
         logarithms: Logarithms,
     ) -> Option<PrintKey> {
         let mut effects = self.common_effects(passage, segment, logarithms)?;
@@ -473,17 +473,22 @@ impl Project {
         let heard =
             slots.map(|(id, stretch)| self.effect_hash(self.slot(*id)?, *stretch, logarithms));
         let mut heard = heard.collect::<Option<Vec<_>>>()?;
-        if let Some(older) = older {
-            let in_file = heard.iter_mut().zip(&older.effects);
+        if let Some(known) = known {
+            let in_file = heard.iter_mut().zip(&known.effects);
             in_file.for_each(|(it, (_, old))| *it = *old);
         }
-        if !effects.iter().map(|(_, hash)| hash).eq(&heard) {
+        let is_marked = !effects.iter().map(|(_, hash)| hash).eq(&heard);
+        if is_marked {
             let mut hash = Sha256::new();
             hash.update(b"behind the end 1");
             heard.iter().for_each(|it| hash.update(it));
             effects.last_mut()?.1 = hash.finalize().into();
         }
-        Some(PrintKey { recipe, effects })
+        Some(PrintKey {
+            recipe,
+            effects,
+            is_marked,
+        })
     }
 
     fn common_effects(
@@ -998,18 +1003,26 @@ impl Project {
 
     /// The print of a passage behind `segment`, as everything is now.
     pub fn exact_print(&self, passage: &Passage, segment: &Segment) -> Option<&Print> {
-        self.exact(passage, segment, &self.origin(passage, segment).stretches)
+        let (print, _) = self.exact(passage, segment, &self.origin(passage, segment))?;
+        Some(print)
     }
 
-    fn exact(&self, passage: &Passage, segment: &Segment, stretches: &[Stretch]) -> Option<&Print> {
+    fn exact(
+        &self,
+        passage: &Passage,
+        segment: &Segment,
+        origin: &Origin,
+    ) -> Option<(&Print, PrintKey)> {
         let as_now = |stretch: &Stretch| Stretch {
             takes_older: false,
             ..*stretch
         };
-        let stretches: Vec<_> = stretches.iter().map(as_now).collect();
+        let stretches: Vec<_> = origin.stretches.iter().map(as_now).collect();
+        let known = origin.known.filter(|_| origin.is_exact);
         let mut accepted = self.accepted_logarithms(segment).iter();
         accepted.find_map(|&with| {
-            self.print_with(&self.print_key(passage, segment, &stretches, None, with)?)
+            let key = self.print_key(passage, segment, &stretches, known, with)?;
+            Some((self.print_with(&key)?, key))
         })
     }
 
