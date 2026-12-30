@@ -446,7 +446,8 @@ impl Editor {
         struct Was {
             deleted: usize,
             stamp: ChangeId,
-            tick: Option<Ticks>,
+            /// The place, and the step it comes from: two can have put it at the same one.
+            tick: (Option<Ticks>, ChangeId),
             /// The step that has moved it away from where it is now, before it was deleted.
             until: Option<usize>,
             /// The one that has put it there afterwards.
@@ -472,21 +473,29 @@ impl Editor {
                 let was = Was {
                     deleted,
                     stamp: ChangeId::NOBODY,
-                    tick: tick_of(&Value::Unset, object),
+                    tick: (tick_of(&Value::Unset, object), ChangeId::NOBODY),
                     until: None,
                     since: None,
                 };
                 (object, was)
             })
             .collect();
-        let now = |object, field| tick_of(self.document.value(object, field), object);
+        let now = |object, field| {
+            let origin = self.document.entry(object, field).map(|entry| entry.origin);
+            let tick = tick_of(self.document.value(object, field), object);
+            (tick, origin.unwrap_or(ChangeId::NOBODY))
+        };
         let steps = &self.history.steps;
         for (place, step) in steps.iter().enumerate() {
             for w in step.change.writes.iter().filter(|w| is_place(w.field)) {
                 let Some(was) = was.get_mut(&w.object) else {
                     continue;
                 };
-                let (tick, now) = (tick_of(&w.value, w.object), now(w.object, w.field));
+                let origin = w.origin.unwrap_or(step.change.id);
+                let (tick, now) = (
+                    (tick_of(&w.value, w.object), origin),
+                    now(w.object, w.field),
+                );
                 if place > was.deleted {
                     if tick == now {
                         was.since.get_or_insert(place);
@@ -518,8 +527,7 @@ impl Editor {
                 .get(&object)
                 .filter(|was| was.tick != now(object, field));
             Some(match was.map(|was| (was.until, was.since)) {
-                Some((Some(until), _)) => (until.saturating_sub(1), thing, None),
-                Some((None, Some(since))) => {
+                Some((_, Some(since))) => {
                     let sections = seen.entry(since).or_insert_with(|| {
                         let arranged: &Vec<_> = arranged.get_or_insert_with(|| {
                             let steps = steps.iter().enumerate();
@@ -531,6 +539,7 @@ impl Editor {
                     });
                     (since, thing, Some(place(sections, tick)))
                 }
+                Some((Some(until), None)) => (until.saturating_sub(1), thing, None),
                 _ => (deleted, thing, None),
             })
         });

@@ -2187,6 +2187,73 @@ fn twice_through_go_back() {
     assert_eq!(seen, [Some(9 * BAR); 3]);
 }
 
+/// The place where the first undo puts the region is one where it had been before.
+#[test]
+fn a_region_follows_its_section_only_once() {
+    let mut e = editor(0);
+    let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+    e.add_song_section("Verse", 4 * BAR).unwrap();
+    let chorus = e.add_song_section("Chorus", 4 * BAR).unwrap();
+    e.add_song_section("Outro", 12 * BAR).unwrap();
+    let clip = e.add_midi_clip(track, 12 * BAR, BAR, "").unwrap();
+    let place = |e: &Editor| e.project().clip(clip).map(|clip| clip.start);
+    let last = |e: &Editor| e.history().last().unwrap().id;
+    e.delete_clips(&[clip]).unwrap();
+    let without = last(&e);
+    undo(&mut e).unwrap();
+    e.move_clips(&[to(clip, track, 16 * BAR)]).unwrap();
+    e.go_back_to(without).unwrap();
+    let back = last(&e);
+    e.remove_song_sections(&[chorus]).unwrap();
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        assert_eq!(place(&e), None);
+        e.undo_changes(&[back]).unwrap();
+        seen.push(place(&e));
+        redo(&mut e).unwrap();
+    }
+    assert_eq!(seen, [Some(12 * BAR); 3]);
+}
+
+/// Carla does not know that Anna has moved the marker and gone back to before it. In her song
+/// it comes by chance to the tick where the undo of that puts it, but in another section.
+#[test]
+fn the_same_tick_by_chance_is_no_reason() {
+    let mut band = Band::new(3);
+    let e = &mut band.editors[0];
+    let intro = e.add_song_section("Intro", 2 * BAR).unwrap();
+    let verse = e.add_song_section("Verse", 4 * BAR).unwrap();
+    e.add_song_section("Chorus", 4 * BAR).unwrap();
+    let bridge = e.add_song_section("Bridge", 4 * BAR).unwrap();
+    let marker = e.add_marker(7 * BAR, "Here").unwrap();
+    e.delete_markers(&[marker]).unwrap();
+    let without = e.history().last().unwrap().id;
+    undo(e).unwrap();
+    band.sync_all();
+    let place = |e: &Editor| e.project().markers().first().map(|it| it.tick);
+    band.editors[2].remove_song_sections(&[intro]).unwrap();
+    assert_eq!(place(&band.editors[2]), Some(5 * BAR));
+    let e = &mut band.editors[0];
+    // Twice, so that hers is the later place.
+    e.move_markers(&[marker], -3 * BAR).unwrap();
+    e.move_markers(&[marker], -BAR).unwrap();
+    e.go_back_to(without).unwrap();
+    band.sync_all();
+    band.editors[1]
+        .move_song_sections(&[bridge], Some(verse))
+        .unwrap();
+    band.sync_all();
+    let e = &mut band.editors[0];
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        assert_eq!(place(e), None);
+        undo(e).unwrap();
+        seen.push(place(e));
+        redo(e).unwrap();
+    }
+    assert_eq!(seen, [Some(5 * BAR); 3]);
+}
+
 /// Ben moves a marker that Anna has deleted, and does not know her section.
 #[test]
 fn undo_and_redo_in_between_move_nothing() {

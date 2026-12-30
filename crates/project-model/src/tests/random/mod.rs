@@ -1134,10 +1134,11 @@ fn undo_keeps_a_placement_for_each_live_clip() {
     Session::new(552213).run();
 }
 
-/// A marker and a chord that came back after the song was rearranged.
+/// A marker, a chord and automation points that came back after the song was rearranged. A
+/// seed is this song only as long as `Session` draws the same random numbers.
 #[test]
 fn redo_is_the_opposite_of_undo_after_a_rearrangement() {
-    for seed in [2009532, 2010094, 2021272] {
+    for seed in [610212, 2009532, 2010094, 2021272] {
         Session::new(seed).run();
     }
 }
@@ -1145,7 +1146,7 @@ fn redo_is_the_opposite_of_undo_after_a_rearrangement() {
 /// Undo, redo and undo of a Go Back while sections came and went.
 #[test]
 fn undo_after_redo_is_the_first_undo_again() {
-    for seed in [709186, 713209] {
+    for seed in [700737, 709186, 713209] {
         Session::new(seed).run();
     }
 }
