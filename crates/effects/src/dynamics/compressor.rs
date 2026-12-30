@@ -102,6 +102,8 @@ struct Law {
     memory: f64,
     charge: f64,
     discharge: f64,
+    /// Back to a Range that has become smaller.
+    trim: f64,
 }
 
 impl Law {
@@ -134,8 +136,20 @@ impl Law {
             // Longer than this, a device would not sleep for minutes, and a print from the
             // middle of a song would differ from the song.
             discharge: speed(discharge.min(5000.)),
+            trim: speed(5.),
         };
         (law, wait + v[at::HOLD])
+    }
+
+    /// Hold and Release keep what was, but not more than Range allows now. A hard limit would
+    /// begin with a corner, which clicks.
+    #[inline]
+    fn within(&self, reduction: f64, range: f64) -> f64 {
+        if reduction > range {
+            reduction - self.trim * (reduction - range)
+        } else {
+            reduction
+        }
     }
 }
 
@@ -272,6 +286,7 @@ impl Follower {
         if law.is_vca {
             self.reduction = wanted;
         } else {
+            self.reduction = law.within(self.reduction, curve.range);
             let kept = self.kept.push(wanted);
             if wanted > self.reduction {
                 self.reduction += law.attack * (wanted - self.reduction);
@@ -284,6 +299,7 @@ impl Follower {
         }
         let mut y = self.reduction;
         if law.memory > 0. {
+            self.memory = law.within(self.memory, curve.range);
             let step = if y > self.memory {
                 law.charge
             } else {

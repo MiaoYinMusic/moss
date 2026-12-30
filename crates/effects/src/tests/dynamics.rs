@@ -407,6 +407,35 @@ fn a_jump_of_any_number_makes_no_click() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+#[test]
+fn a_lower_range_caps_held_reduction_without_a_click() {
+    let x = tone(2 * SECOND, 1000., 0.);
+    let changed = SECOND + 60 * SECOND / 1000;
+    for character in CHARACTERS {
+        for auto in [0., 1.] {
+            let knobs = [
+                (0, -50.),
+                (1, 10.),
+                (4, 1000.),
+                (5, auto),
+                (20, character),
+                (24, 60.),
+                (25, 500.),
+            ];
+            let (mut p, c) = create(Compressor, RATE, &knobs);
+            let mut y = render(&mut *p, &x[..SECOND]).0;
+            assert!(c.meters().reduction > 30., "{knobs:?}");
+            c.set(24, 6.);
+            y.extend(render(&mut *p, &x[SECOND..changed]).0);
+            let reduction = c.meters().reduction;
+            assert!(reduction < 6.1, "{knobs:?}: {reduction}");
+            y.extend(render(&mut *p, &x[changed..]).0);
+            let found = above(&y, SECOND + 480);
+            assert!(found < -68., "{knobs:?}: {found} dB");
+        }
+    }
+}
+
 /// Under the threshold after a loud second, the laws differ most.
 #[test]
 fn a_switch_while_a_compressor_lets_go_glides() {
