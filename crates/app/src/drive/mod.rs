@@ -464,6 +464,11 @@ fn key(text: &str) -> Result<Keystroke> {
     Ok(key)
 }
 
+/// Scripts name Mac keys. This is what the keyboard of a Mac sends for one.
+#[cfg(target_os = "macos")]
+fn bound_here(mac: &Keystroke) -> Keystroke {
+    crate::commands::sent(mac.clone())
+}
 /// Scripts name Mac keys. This is the key bound in its place here.
 #[cfg(target_os = "linux")]
 fn bound_here(mac: &Keystroke) -> Keystroke {
@@ -1200,11 +1205,17 @@ impl Driver {
     }
 
     async fn press(&self, verb: &str, stroke: Keystroke, cx: &mut AsyncApp) -> Result<()> {
-        #[cfg(target_os = "linux")]
+        let shift = stroke.modifiers.shift;
+        #[cfg(not(windows))]
         let stroke = bound_here(&stroke);
+        // Shift is down, although the sign that it makes comes without it.
+        let held = Modifiers {
+            shift: shift || stroke.modifiers.shift,
+            ..stroke.modifiers
+        };
         self.frame(cx)?;
         self.update(cx, |w, cx| {
-            change_modifiers(w, cx, stroke.modifiers);
+            change_modifiers(w, cx, held);
             if verb == "key" {
                 w.dispatch_keystroke(stroke.clone(), cx);
             } else if verb == "keydown" {
@@ -1507,17 +1518,21 @@ fn type_text(window: &mut Window, cx: &mut App, text: &str) -> Result<()> {
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "linux")]
+    #[cfg(not(windows))]
     #[test]
     fn a_key_of_a_script_keeps_fn_and_what_it_types() {
-        for (mac, linux) in [
-            ("fn-r", "fn-r"),
-            ("cmd-shift-z", "ctrl-shift-z"),
-            ("shift-'", "\""),
-            ("a->ä", "a->ä"),
+        for (named, mac, linux) in [
+            ("fn-r", "fn-r", "fn-r"),
+            ("cmd-shift-z", "cmd-shift-z", "ctrl-shift-z"),
+            ("shift-'", "\"", "\""),
+            ("a->ä", "a->ä", "a->ä"),
         ] {
-            let linux = Keystroke::parse_with_os(linux, OperatingSystem::Linux).unwrap();
-            assert_eq!(bound_here(&key(mac).unwrap()), linux, "{mac}");
+            let sent = if cfg!(target_os = "macos") {
+                mac
+            } else {
+                linux
+            };
+            assert_eq!(bound_here(&key(named).unwrap()), key(sent).unwrap());
         }
     }
 
@@ -1691,6 +1706,27 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(cx.update(|w, _| w.modifiers()), Modifiers::default());
+    }
+
+    /// A real keyboard says so, too. The pointer goes by it.
+    #[gpui::test]
+    fn shift_is_down_although_its_sign_comes_without_it(cx: &mut gpui::TestAppContext) {
+        let cx = start_window(cx);
+        for (line, held) in [
+            ("keydown alt-shift-'", Modifiers::alt() | Modifiers::shift()),
+            ("keyup alt-shift-'", Modifiers::default()),
+        ] {
+            cx.update(|_, cx| {
+                cx.spawn(async move |cx| {
+                    let mut driver = Driver::default();
+                    driver.follow_windows(cx).await.unwrap();
+                    driver.execute(parse(line).unwrap(), cx).await.unwrap();
+                })
+                .detach();
+            });
+            cx.run_until_parked();
+            assert_eq!(cx.update(|w, _| w.modifiers()), held, "{line}");
+        }
     }
 
     #[gpui::test]

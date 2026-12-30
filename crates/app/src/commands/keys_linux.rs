@@ -9,6 +9,8 @@ use std::borrow::Cow;
 
 use gpui::{Keystroke, Modifiers, OperatingSystem};
 
+use super::sent;
+
 /// Mac key, and the key it is on Linux instead of the derived one.
 pub(crate) const EXCEPTIONS: &[(&str, &str)] = &[
     // Ctrl+Alt+B is Regions in Place.
@@ -40,30 +42,12 @@ fn on_keyboard(mac: &str) -> Keystroke {
     key
 }
 
-/// The key to bind for the Mac key `mac`, as GPUI writes it. A sign that needs Shift arrives as
-/// that sign, without Shift, so Shift+' is `"`.
+/// The key to bind for the Mac key `mac`, as GPUI sends it.
 pub(crate) fn bound(mac: &str) -> Cow<'_, str> {
     if mac.is_empty() {
         return Cow::Borrowed(mac);
     }
-    let mut key = on_keyboard(mac);
-    if key.modifiers.shift
-        && let Some(sign) = with_shift(&key.key)
-    {
-        key.modifiers.shift = false;
-        key.key = sign.into();
-    }
-    Cow::Owned(key.unparse(OperatingSystem::Linux))
-}
-
-/// The sign that a US keyboard types with Shift and this key, unless the key has a letter or a name.
-/// On another keyboard, the sign counts and not the place of its key.
-fn with_shift(key: &str) -> Option<char> {
-    const ALONE: &str = r"`1234567890-=[]\;',./";
-    const SHIFTED: &str = r#"~!@#$%^&*()_+{}|:"<>?"#;
-    (ALONE.chars().zip(SHIFTED.chars()))
-        .find(|(alone, _)| key.chars().eq([*alone]))
-        .map(|(_, sign)| sign)
+    Cow::Owned(sent(on_keyboard(mac)).unparse(OperatingSystem::Linux))
 }
 
 /// The modifiers as a Mac would have them, for views that read Command keys themselves.
@@ -164,34 +148,6 @@ mod tests {
         for (mac, _) in EXCEPTIONS {
             assert!(COMMANDS.iter().any(|command| command.key == *mac), "{mac}");
         }
-    }
-
-    /// GPUI passes on a sign that needs Shift as that sign, without Shift.
-    #[gpui::test]
-    fn no_sign_is_bound_with_shift(cx: &mut TestAppContext) {
-        let never_sent = |keystroke: &Keystroke| {
-            let key = &keystroke.key;
-            keystroke.modifiers.shift
-                && key.chars().count() == 1
-                && key.to_lowercase() == key.to_uppercase()
-        };
-        let bindings = bound_keys(cx);
-        let bound = bindings.iter().map(|(keystroke, _)| keystroke.clone());
-        let listed = COMMANDS.iter().filter(|command| !command.key.is_empty());
-        let listed = listed.map(|command| linux_keystroke(&bound_to(command)));
-        let dead: Vec<_> = bound.chain(listed).filter(never_sent).collect();
-        assert!(dead.is_empty(), "{dead:?}");
-        for (mac, sent) in [("shift-'", "\""), ("alt-shift-'", "alt-\"")] {
-            assert_eq!(super::bound(mac), sent);
-        }
-        // The menus show the key as it is on the keyboard.
-        assert_eq!(Command::of::<RenameMarker>().key_hint(), "Shift+'");
-        let regions = Command::of::<CreateMarkerForRegions>();
-        assert_eq!(regions.key_hint(), "Alt+Shift+'");
-    }
-
-    fn bound_to(command: &Command) -> String {
-        super::bound(command.key).into_owned()
     }
 
     #[gpui::test]
@@ -379,6 +335,9 @@ mod tests {
         assert_eq!(Command::of::<ZoomVerticalIn>().key_hint(), "Ctrl+Down");
         assert_eq!(Command::of::<PlayFromSelection>().key_hint(), "Shift+Space");
         assert_eq!(Command::of::<BounceTrack>().key_hint(), "Ctrl+Alt+Shift+B");
+        assert_eq!(Command::of::<RenameMarker>().key_hint(), "Shift+'");
+        let regions = Command::of::<CreateMarkerForRegions>();
+        assert_eq!(regions.key_hint(), "Alt+Shift+'");
         assert_eq!(Command::of::<Share>().key_hint(), "");
         assert_eq!(written("cmd-enter"), "Ctrl+Enter");
         assert_eq!(written("shift-g"), "Shift+G");

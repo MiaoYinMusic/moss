@@ -440,13 +440,39 @@ pub const COMMANDS: &[Command] = &[
 /// The key to bind for the Mac key `mac`.
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn bound(mac: &str) -> std::borrow::Cow<'_, str> {
-    std::borrow::Cow::Borrowed(mac)
+    #[cfg(target_os = "macos")]
+    if !mac.is_empty() {
+        let os = gpui::OperatingSystem::Mac;
+        let key = Keystroke::parse_with_os(mac, os).expect("the keys in the list are valid");
+        let sent = sent(key.clone());
+        if sent != key {
+            return sent.unparse(os).into();
+        }
+    }
+    mac.into()
 }
 #[cfg(target_os = "linux")]
 pub(crate) use keys_linux::bound;
 
-/// What a test presses for the Mac keys `mac`, separated by spaces: the same
-/// keys on a Mac, and the keys bound in their place elsewhere.
+/// What GPUI sends for a key of a US keyboard. A sign that needs Shift arrives as that sign,
+/// without Shift, so Shift+' is `"`. On another keyboard, the sign counts and not the place of
+/// its key.
+#[cfg(not(windows))]
+pub(crate) fn sent(mut key: Keystroke) -> Keystroke {
+    const ALONE: &str = r"`1234567890-=[]\;',./";
+    const SHIFTED: &str = r#"~!@#$%^&*()_+{}|:"<>?"#;
+    let mut signs = ALONE.chars().zip(SHIFTED.chars());
+    if key.modifiers.shift
+        && let Some((_, sign)) = signs.find(|(alone, _)| key.key.chars().eq([*alone]))
+    {
+        key.modifiers.shift = false;
+        key.key = sign.into();
+    }
+    key
+}
+
+/// What a test presses for the Mac keys `mac`, separated by spaces: what GPUI
+/// sends for them on a Mac, and the keys bound in their place elsewhere.
 #[cfg(test)]
 pub(crate) fn pressed(mac: &str) -> String {
     mac.split(' ').map(bound).collect::<Vec<_>>().join(" ")
@@ -533,9 +559,16 @@ impl Command {
     }
 
     /// Whether one press runs it once, however long the key is held. It is no key binding either:
-    /// each repeat would put the new stack into another one.
+    /// each repeat would put the new stack into another one, or a marker upon the new marker.
     pub fn once(&self) -> bool {
-        matches!(self.key, "shift-cmd-h" | "shift-cmd-g")
+        // Windows sends another sign for this one, and GPUI translates only key bindings.
+        if cfg!(windows) && self.key == "alt-shift-'" {
+            return false;
+        }
+        matches!(
+            self.key,
+            "shift-cmd-h" | "shift-cmd-g" | "alt-'" | "ctrl-alt-'" | "alt-shift-'"
+        )
     }
 
     /// The key as menus write it, such as ⇧⌘Z.
@@ -695,6 +728,20 @@ pub fn bind_keys(cx: &mut App) {
         predicate("Daw && !TextField && !PianoRoll && !AudioList && !FirstTrack && !PanelKeys");
     // Only tells the menus which key to show: nothing has this context.
     let in_menus = predicate("MenuHint");
+    // GPUI shows the first binding of a command in the menu bar, so these come before the real ones
+    // that would look wrong there: `"` for ⇧', and Return, which GPUI 0.3 hands on as the word
+    // "enter", of which macOS writes the E. The sign ↩ looks there as Return does, and no key types
+    // it: what has the keys gets Return, not the menu.
+    #[cfg(target_os = "macos")]
+    for command in COMMANDS {
+        let key = command.key.replace("enter", "↩");
+        if key == bound(command.key) {
+            continue;
+        }
+        let context = Some(in_menus.clone());
+        let sign = KeyBinding::load(&key, (command.action)(), context, false, None, cx);
+        cx.bind_keys([sign.expect("the keys in the list are valid")]);
+    }
     let bindings: Vec<_> = COMMANDS
         .iter()
         .filter(|command| !command.key.is_empty())
@@ -1200,6 +1247,88 @@ mod tests {
         }
     }
 
+    /// GPUI hands macOS the name of a key that it does not know, and of a name macOS writes the
+    /// first letter. So Return was E, the key of the editor.
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn the_menu_bar_writes_the_same_keys_as_the_tips(cx: &mut gpui::TestAppContext) {
+        fn actions_of(items: Vec<MenuItem>) -> Vec<Box<dyn Action>> {
+            let actions = items.into_iter().flat_map(|item| match item {
+                MenuItem::Action { action, .. } => vec![action],
+                MenuItem::Submenu(menu) => actions_of(menu.items),
+                _ => Vec::new(),
+            });
+            actions.collect()
+        }
+        let menus = app_menus(&[], &[], Some(&[]), None, Default::default());
+        let in_menus = actions_of(menus.into_iter().flat_map(|menu| menu.items).collect());
+        cx.update(bind_keys);
+        let keymap = cx.update(|cx| cx.key_bindings());
+        let keymap = keymap.borrow();
+        // What GPUI's menu bar takes for the context of a window.
+        let context = [gpui::KeyContext::new_with_defaults(
+            gpui::OperatingSystem::Mac,
+        )];
+        let mut seen = 0;
+        let mut wrong = Vec::new();
+        for command in COMMANDS.iter().filter(|command| !command.key.is_empty()) {
+            let action = (command.action)();
+            if !in_menus.iter().any(|it| it.partial_eq(&*action)) {
+                continue;
+            }
+            let shown = (keymap.bindings_for_action(&*action))
+                .find(|it| it.predicate().is_none_or(|it| it.eval(&context)))
+                .or_else(|| keymap.bindings_for_action(&*action).next())
+                .expect("every key is bound");
+            let [key] = shown.keystrokes() else {
+                panic!("{} has a key that is pressed at once", command.label);
+            };
+            let sign = match key.key() {
+                "space" => "Space".to_owned(),
+                "backspace" => "⌫".to_owned(),
+                "left" => "←".to_owned(),
+                "right" => "→".to_owned(),
+                "up" => "↑".to_owned(),
+                "down" => "↓".to_owned(),
+                other => other.chars().take(1).flat_map(char::to_uppercase).collect(),
+            };
+            let shown = held(*key.modifiers()) + &sign;
+            if shown != command.key_hint() {
+                let (label, hint) = (command.label, command.key_hint());
+                wrong.push(format!("{label}: {shown} and not {hint}"));
+            }
+            seen += 1;
+        }
+        assert!(seen > 100, "{seen}");
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// GPUI sends a sign that needs Shift as that sign, without Shift.
+    #[cfg(not(windows))]
+    #[gpui::test]
+    fn no_sign_is_bound_with_shift(cx: &mut gpui::TestAppContext) {
+        cx.update(bind_keys);
+        let keymap = cx.update(|cx| cx.key_bindings());
+        let keymap = keymap.borrow();
+        let only_shown = KeyBindingContextPredicate::parse("MenuHint").unwrap();
+        let pressed = (keymap.bindings())
+            .filter(|it| it.predicate().is_none_or(|it| *it != only_shown))
+            .flat_map(|it| it.keystrokes().iter().map(|it| it.inner().clone()));
+        let listed = COMMANDS.iter().filter(|command| !command.key.is_empty());
+        let listed = listed.map(|command| pressed_keystroke(command.key));
+        let never_sent = |keystroke: &Keystroke| {
+            let key = &keystroke.key;
+            keystroke.modifiers.shift
+                && key.chars().count() == 1
+                && key.to_lowercase() == key.to_uppercase()
+        };
+        let dead: Vec<_> = pressed.chain(listed).filter(never_sent).collect();
+        assert!(dead.is_empty(), "{dead:?}");
+        for (mac, sent) in [("shift-'", "\""), ("alt-shift-'", "alt-\"")] {
+            assert_eq!(bound(mac), sent);
+        }
+    }
+
     #[test]
     fn no_key_has_two_meanings() {
         let mut keys = HashSet::new();
@@ -1315,5 +1444,8 @@ mod tests {
         assert_eq!(Command::of::<GoToEndOfLastRegion>().key_hint(), "⌥↩");
         assert_eq!(Command::of::<ZoomVerticalIn>().key_hint(), "⌘↓");
         assert_eq!(Command::of::<PlayFromSelection>().key_hint(), "⇧Space");
+        assert_eq!(Command::of::<RenameMarker>().key_hint(), "⇧'");
+        let regions = Command::of::<CreateMarkerForRegions>();
+        assert_eq!(regions.key_hint(), "⌥⇧'");
     }
 }
