@@ -843,6 +843,88 @@ fn closed_stacks_keep_their_blocks_until_an_edit(cx: &mut TestAppContext) {
     assert!(!overview(&r).blocks[1].is_selected);
 }
 
+/// Whatever moves many of them at once, and also in the frame before the next tick.
+#[gpui::test]
+fn a_closed_stack_shows_the_regions_that_the_song_has_now(cx: &mut TestAppContext) {
+    use moss_project_model::ChangeId;
+
+    let mut r = alternatives::demo_song(cx);
+    let main = closed_drums(&mut r);
+    let shown = |w: &Workspace, _: &gpui::App| {
+        let project = w.project();
+        let clips = |track| project.clips_on(track);
+        let there = project.descendants(main).flat_map(clips);
+        let mut there: Vec<_> = there.map(|c| (c.start, c.id, c.repeats_until)).collect();
+        there.sort_unstable();
+        let mut rest = &there[..];
+        for block in &w.overview(main).blocks {
+            let here = rest.split_off(..block.clips.len()).unwrap();
+            assert!(here.iter().map(|c| c.1).eq(block.clips.iter().copied()));
+            assert_eq!(block.start, here[0].0);
+            assert_eq!(Some(block.end), here.iter().map(|c| c.2).max());
+            assert!(rest.first().is_none_or(|next| next.0 > block.end));
+        }
+        assert_eq!(rest, []);
+        there
+    };
+    let mut seen = vec![r.document.read_with(r.cx, shown)];
+    let mut look = |r: &Rig, place: usize| {
+        let now = r.document.read_with(r.cx, shown);
+        match seen.get(place) {
+            Some(same) => assert!(now == *same, "not as after step {place}"),
+            None => {
+                assert!(Some(&now) != seen.last(), "nothing has changed");
+                seen.push(now);
+            }
+        }
+    };
+    let edit = |r: &mut Rig, edit: &dyn Fn(&mut moss_project_model::Editor)| {
+        r.document.update(r.cx, |w, cx| {
+            w.edit(cx, |e| {
+                edit(e);
+                Ok(())
+            })
+            .unwrap();
+        });
+    };
+    let last_step = |r: &Rig| {
+        let last = |w: &Workspace| w.session().editor().history().last().unwrap().id;
+        r.document.read_with(r.cx, |w, _| last(w))
+    };
+
+    let verse = std::cell::Cell::default();
+    edit(&mut r, &|e| {
+        verse.set(Some(e.add_song_section("Verse", 2 * BAR).unwrap()));
+        e.add_song_section("Chorus", 2 * BAR).unwrap();
+    });
+    look(&r, 0);
+    let before = last_step(&r);
+    edit(&mut r, &|e| {
+        e.move_song_sections(&[verse.get().unwrap()], None).unwrap();
+    });
+    look(&r, 1);
+    edit(&mut r, &|e| e.go_back_to(before).unwrap());
+    look(&r, 0);
+    r.document.update(r.cx, |w, cx| w.undo(cx));
+    look(&r, 1);
+    edit(&mut r, &|e| {
+        let first = e.project().clips_on(e.project().clip(DRUMS).unwrap().track);
+        let first = first.min_by_key(|clip| clip.start).unwrap().id;
+        e.delete_clips(&[first]).unwrap();
+    });
+    look(&r, 2);
+    let slow = r
+        .document
+        .read_with(r.cx, |w, _| w.session().editor().alternative());
+    r.open_alternative(ChangeId::MAIN);
+    assert!(
+        r.project(|p| p.track(main).is_none()),
+        "it is only in the other"
+    );
+    r.open_alternative(slow);
+    look(&r, 2);
+}
+
 #[gpui::test]
 fn a_block_lights_up_for_a_region_that_is_not_its_first(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
