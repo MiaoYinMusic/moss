@@ -54,6 +54,12 @@ Splitting one region at different positions leaves both cuts. Two cuts at the sa
 
 If someone else has already built on that work, both operations stand. Moss tells you where to check. Recordings always survive. See the [simultaneous edits table](../development/project-model.md#when-two-people-edit-at-once) for more cases.
 
+### A step is not taken back yet
+
+Only the Moss of the person who made an operation can roll it back, and only while it is connected and not recording. Until then, everybody else has both operations. A region can be in the wrong place, or music can play twice. If that lasts longer than five seconds, Moss tells you once, and an orange line appears below that person in People.
+
+You don’t have to do anything. The line goes when their Moss has taken the step back, or has found that both can stay. If you open the project before that, you see the line again, without another message.
+
 ## Undo and history
 
 ⌘Z undoes your last step and ⇧⌘Z redoes it. If your collaborator trims the first half after you split a region, undoing the split would affect their work. Moss keeps the whole step and explains why. If both people delete the same region, both must undo before it returns.

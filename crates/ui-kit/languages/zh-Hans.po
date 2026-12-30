@@ -122,6 +122,9 @@ msgstr "无法连接到网络（错误 {n}）"
 msgid "A song with alternatives cannot be shared yet, even after you delete them. A later version of Moss will share them."
 msgstr "有备选的歌曲目前还不能共享，删除备选后也不行。以后的 Moss 版本会支持。"
 
+msgid "A step is not taken back yet"
+msgstr "有步骤尚未收回"
+
 msgid "A subtrack feeds “{name}” outside the stack. Bounce the subtracks separately, export the stack, or leave the sources for a muted print."
 msgstr "有一个子轨道把声音送到堆栈之外的“{name}”。请单独并轨各个子轨道、导出堆栈，或保留来源（并轨结果会静音）。"
 
