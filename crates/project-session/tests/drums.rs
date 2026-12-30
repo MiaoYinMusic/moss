@@ -14,7 +14,7 @@ use moss_project_model::{
 };
 use moss_project_session::drums::{PadSource, knobs_of_pad, set_pad};
 use moss_project_session::{
-    BounceRange, Effect, Format, Instrument, PADS, SharingStatus, SlotStatus,
+    BounceRange, Effect, Format, Instrument, PADS, Session, SharingStatus, SlotStatus,
 };
 use support::{Rig, peak, until};
 
@@ -249,6 +249,56 @@ fn of_two_kits_at_once_one_is_there_whole() {
     let now = of_pad(&stands(&a, slot), snare);
     let kits = [5, 9].map(|n| of_pad(&Instrument::Drums.preset(n).unwrap(), snare));
     assert!(kits.contains(&now));
+}
+
+#[test]
+fn a_kit_loaded_in_a_group_wins_every_knob() {
+    let [mut a, mut b] = [Rig::new("Anna"), Rig::without_project("Ben")];
+    a.share().unwrap();
+    a.until("Anna can copy the invitation", |a| {
+        a.sharing().status == SharingStatus::Connected && a.sharing().unsent == 0
+    });
+    b.join(&a.sharing().invite.clone().unwrap());
+    agree(&mut a, &mut b);
+    let slot = drums(&mut a, [KICK; 4]);
+    agree(&mut a, &mut b);
+
+    let kick = sound_knobs().next().unwrap();
+    a.close();
+    b.until("Ben is offline", |b| {
+        matches!(b.sharing().status, SharingStatus::Offline(_))
+    });
+    b.edit(|e| e.turn_knobs(slot, &[(kick, Some(2.))])).unwrap();
+    let ben = b.editor().history().last().unwrap().id;
+    b.close();
+
+    let kit = Instrument::Drums
+        .presets()
+        .iter()
+        .position(|name| *name == "Gated Hall")
+        .unwrap();
+    a.open();
+    assert_eq!(a.project().slot(slot).unwrap().knobs.get(&kick), None);
+    a.edit(|e| {
+        e.set_clock_correction(1000);
+        e.group("Change Sound and Kit", |e| {
+            e.turn_knobs(slot, &[(kick, Some(1.))])?;
+            Session::load_preset_in(e, slot, kit)
+        })
+    })
+    .unwrap();
+    assert!(a.editor().history().last().unwrap().id > ben);
+    a.until("the server has Anna's kit", |a| {
+        a.sharing().status == SharingStatus::Connected && a.sharing().unsent == 0
+    });
+
+    b.open();
+    agree(&mut a, &mut b);
+    let wanted = Instrument::Drums.preset(kit).unwrap();
+    for rig in [&a, &b] {
+        assert_eq!(rig.knob(slot, kick), Some(0.));
+        assert_eq!(stands(rig, slot), wanted);
+    }
 }
 
 /// A wrong sound that nobody tells of is worse than none.
