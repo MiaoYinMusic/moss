@@ -1,7 +1,9 @@
 //! Exercise audio editor input.
 
 use super::*;
-use crate::commands::{DeleteSelection, SliceAtTransients, ZoomIn, ZoomToFit};
+use crate::commands::{
+    DeleteSelection, NextRegion, PreviousRegion, SliceAtTransients, ZoomIn, ZoomToFit,
+};
 use crate::ui_tests::zoom::{HANDS, cursor_style, draw_around, let_go, zoom_tool};
 use gpui::{Entity, MouseUpEvent, Render, TestAppContext, VisualTestContext, div};
 use moss_project_model::{ClipTarget, Editor, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, demo};
@@ -29,12 +31,15 @@ struct Parent(Entity<AudioEditor>, Rc<RefCell<Vec<&'static str>>>);
 impl Render for Parent {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let (deleted, zoomed) = (self.1.clone(), self.1.clone());
+        let (before, after) = (self.1.clone(), self.1.clone());
         div()
             .size_full()
             .key_context("Daw")
             .child(self.0.clone())
             .on_action(move |_: &DeleteSelection, _, _| deleted.borrow_mut().push("delete"))
             .on_action(move |_: &ZoomIn, _, _| zoomed.borrow_mut().push("zoom"))
+            .on_action(move |_: &PreviousRegion, _, _| before.borrow_mut().push("previous"))
+            .on_action(move |_: &NextRegion, _, _| after.borrow_mut().push("next"))
             .on_action(|_: &SliceAtTransients, _, _| {})
     }
 }
@@ -799,6 +804,80 @@ fn octave_commands_move_flex_pitch_notes_by_twelve_hundred_cents(cx: &mut TestAp
         rig.cx.simulate_keystrokes(others);
         assert_eq!(rig.take(), []);
     }
+}
+
+#[gpui::test]
+fn the_arrows_go_from_note_to_note(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.turn_on_flex_pitch();
+    for reversed in [false, true] {
+        rig.project.set_region_reverse(&[DRUMS], reversed).unwrap();
+        rig.show(&[DRUMS]);
+        rig.editor.update(rig.cx, |e, _| {
+            e.fit();
+            e.pitch.selected.clear();
+        });
+        rig.cx.run_until_parked();
+        let [(left, at), (right, _)] = rig.notes(DRUMS)[..] else {
+            panic!("the drums have two notes here");
+        };
+        rig.click(at, 1);
+        assert_eq!(rig.chosen(), [left]);
+        // The last one stays, and the key does not go on to the next region.
+        for (key, note) in [
+            ("right", right),
+            ("right", right),
+            ("left", left),
+            ("left", left),
+        ] {
+            rig.cx.simulate_keystrokes(key);
+            assert_eq!(rig.chosen(), [note], "{key}, reversed {reversed}");
+        }
+        // From the last of several, and there is none after it.
+        let all = &crate::commands::pressed("cmd-a");
+        rig.cx.simulate_keystrokes(all);
+        for key in ["right", "left"] {
+            rig.cx.simulate_keystrokes(key);
+            assert_eq!(rig.chosen().len(), 2, "{key}, reversed {reversed}");
+        }
+        assert!(rig.passed_on.borrow().is_empty());
+        assert_eq!(rig.take(), []);
+    }
+}
+
+#[gpui::test]
+fn the_arrows_wait_while_a_note_is_dragged(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.turn_on_flex_pitch();
+    let (note, at) = rig.notes(DRUMS)[0];
+    let up = at - point(px(0.), px(rig.read(|e| e.pitch_height())));
+    rig.cx.simulate_mouse_down(at, MouseButton::Left, NONE);
+    rig.cx.simulate_mouse_move(up, MouseButton::Left, NONE);
+    rig.cx.simulate_keystrokes("right");
+    assert_eq!(rig.chosen(), [note]);
+    rig.cx.simulate_mouse_up(up, MouseButton::Left, NONE);
+    assert!(rig.passed_on.borrow().is_empty());
+    assert_eq!(rig.take().len(), 1);
+}
+
+#[gpui::test]
+fn without_a_chosen_note_the_arrows_are_about_the_regions(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.turn_on_flex_pitch();
+    let editor = rig.editor.clone();
+    rig.cx
+        .update(|window, cx| editor.focus_handle(cx).focus(window, cx));
+    rig.cx.simulate_keystrokes("right left");
+    assert!(rig.chosen().is_empty());
+    // A click beside the notes.
+    let (_, at) = rig.notes(DRUMS)[0];
+    rig.click(at, 1);
+    let beside = rig.read(|e| e.waves().origin) + point(px(3.), px(3.));
+    rig.click(beside, 1);
+    assert!(rig.chosen().is_empty());
+    rig.cx.simulate_keystrokes("right left");
+    let passed_on = ["next", "previous", "next", "previous"];
+    assert_eq!(*rig.passed_on.borrow(), passed_on);
 }
 
 #[gpui::test]

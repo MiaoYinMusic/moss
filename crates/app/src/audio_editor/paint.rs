@@ -199,6 +199,18 @@ impl Render for AudioEditor {
                     );
                 }))
             })
+            // Without a chosen note, these are about the regions.
+            .when(
+                self.pitch_mode() && !self.pitch.selected.is_empty(),
+                |view| {
+                    view.on_action(Self::on::<commands::PreviousRegion>(cx, |e, cx| {
+                        e.pitch_key("left", Modifiers::default(), cx);
+                    }))
+                    .on_action(Self::on::<commands::NextRegion>(cx, |e, cx| {
+                        e.pitch_key("right", Modifiers::default(), cx);
+                    }))
+                },
+            )
             .when(
                 !self.pitch_mode() && (self.marker.is_some() || self.delete_is_down),
                 |view| {

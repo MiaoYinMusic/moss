@@ -500,15 +500,24 @@ impl AudioEditor {
                 }
             }
             (false, false, "left" | "right") => {
-                let current = self.pitch.selected.first().copied();
-                let next = if key == "right" {
-                    all.iter().find(|n| current.is_none_or(|k| n.from > k))
+                // The notes are in the order of the recording.
+                let is_later = (key == "right") != r.clip.reversed;
+                let chosen = &self.pitch.selected;
+                let from = if is_later {
+                    chosen.last()
                 } else {
-                    all.iter()
-                        .rev()
-                        .find(|n| current.is_none_or(|k| n.from < k))
+                    chosen.first()
                 };
-                if let Some(n) = next {
+                let Some(&from) = from else {
+                    return false;
+                };
+                let next = match is_later {
+                    true => all.iter().find(|n| n.from > from),
+                    false => all.iter().rev().find(|n| n.from < from),
+                };
+                if let Some(n) = next
+                    && self.pitch.drag.is_none()
+                {
                     self.pitch.selected = BTreeSet::from([n.from]);
                 }
             }

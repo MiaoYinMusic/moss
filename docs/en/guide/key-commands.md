@@ -289,6 +289,7 @@ On Linux, Moss cannot read audio files yet. Audio regions are silent there, and 
 | Audio | Track header or Audio Editor → Flex Pitch | Same | See notes and curves for a solo voice or instrument. Drag vertically to transpose, ⌥⇧-drag to fine-tune, drag horizontally to move or drag edges to resize. Tall tracks also allow vertical dragging |
 | Flex Pitch | Six handles | Same | From left to right, the top row has Drift In, Fine Pitch and Drift Out. The bottom row has Gain, Vibrato and Formant. ⌥-click a handle to reset |
 | Flex Pitch | ⌘A, marquee selection, ⌥-arrow | Ctrl+A, marquee selection, Alt-arrow | Select all, select a group, move by semitone or grid step. ⌥⇧↑ and ⌥⇧↓ move an octave |
+| Flex Pitch | ← / → with a note selected | Left / Right with a note selected | Select the previous / next note. With no note selected, these keys select regions |
 | Flex Pitch | Scissors, ⌘J, Delete | Scissors, Ctrl+J, Delete | Split, join or reset selected notes. Right-click to correct pitch, restore original pitch, remove vibrato or convert to MIDI |
 | Flex Pitch | Scale Quantize, Pitch Correction | Same | Choose a root and scale. Pull notes toward the nearest scale tone at 0–100% strength |
 | Audio | Region inspector → Transpose, Fine Tune | Same | Transpose the whole region by ±24 semitones and fine-tune by ±100 cents, even with Flex off |
