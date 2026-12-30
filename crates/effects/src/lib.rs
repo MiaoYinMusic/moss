@@ -100,7 +100,7 @@ struct Shared {
     history: Box<[AtomicU32]>,
     /// The sound that has come in, only for an EQ.
     input: Box<[AtomicU32]>,
-    /// Half of the difference of both sides beside `history`, only for a Gain.
+    /// Half of the difference of both sides beside `history`, only for a Gain and a Delay.
     sides: Box<[AtomicU32]>,
     written: AtomicU64,
     /// Only for a Compressor, a Gate and a Limiter.
@@ -208,7 +208,9 @@ impl Controls {
         let pieces = self.0.pieces.as_ref();
         pieces.map_or(0, |pieces| pieces.since(seen, into))
     }
-    /// Request one second of capture and read the latest available mono frames, oldest first.
+    /// Request one second of capture and read the latest available mono frames, oldest first: of
+    /// a Reverb its space before Wet, of a Delay its echoes behind Wet and Ducking, of the others
+    /// all that comes out.
     /// The first request after inactivity may return zero. A slow reader can miss a block.
     pub fn recent(&self, into: &mut [f32]) -> usize {
         self.read([&self.0.history], into.len(), |i, [mono]| into[i] = mono)
@@ -217,7 +219,7 @@ impl Controls {
     pub fn recent_input(&self, into: &mut [f32]) -> usize {
         self.read([&self.0.input], into.len(), |i, [mono]| into[i] = mono)
     }
-    /// The same for both sides of a Gain. Others give nothing.
+    /// The same for both sides of a Gain and of the echoes of a Delay. Others give nothing.
     pub fn recent_pair(&self, left: &mut [f32], right: &mut [f32]) -> usize {
         let rings: [&[AtomicU32]; 2] = [&self.0.history, &self.0.sides];
         self.read(rings, left.len().min(right.len()), |i, [mono, side]| {
@@ -312,7 +314,10 @@ pub fn create(
         requested: AtomicBool::new(false),
         history: ring(RING),
         input: ring(if effect == Effect::Eq { RING } else { 0 }),
-        sides: ring(if effect == Effect::Gain { RING } else { 0 }),
+        sides: ring(match effect {
+            Effect::Gain | Effect::Delay => RING,
+            _ => 0,
+        }),
         written: AtomicU64::new(0),
         slices: (0..if has_slices { SLICES } else { 0 })
             .map(|_| Default::default())
@@ -380,8 +385,8 @@ trait Dsp: Send {
         unreachable!("this device works frame by frame");
     }
     /// What `Controls::recent` shows of the part that has just run.
-    fn picture(&self, i: usize, l: &[f32], r: &[f32]) -> f32 {
-        l[i] * 0.5 + r[i] * 0.5
+    fn picture(&self, i: usize, l: &[f32], r: &[f32]) -> [f32; 2] {
+        [l[i], r[i]]
     }
     /// Whether another tempo is another sound with these settings.
     fn listens_to_tempo(&self, _v: &[f64]) -> bool {
@@ -545,12 +550,14 @@ impl<D: Dsp> Processor<D> {
         }
     }
 
-    fn capture(&mut self, frames: usize, sound: impl Fn(&D, usize) -> f32) {
+    fn capture(&mut self, frames: usize, sound: impl Fn(&D, usize) -> [f32; 2]) {
         let n = frames.min(self.capture);
         if n == 0 {
             return;
         }
-        self.write(&self.shared.history, n, |i| sound(&self.dsp, i));
+        let half = |i| sound(&self.dsp, i).map(|x| x * 0.5);
+        self.write(&self.shared.history, n, |i| half(i)[0] + half(i)[1]);
+        self.write(&self.shared.sides, n, |i| half(i)[0] - half(i)[1]);
         let start = self.shared.written.load(Relaxed) as usize;
         self.capture -= n;
         self.shared.written.store(
@@ -661,7 +668,7 @@ impl<D: Dsp> Processor<D> {
             }
             if is_watched {
                 self.capture(l.len(), |dsp, i| match is_asleep {
-                    true => 0.,
+                    true => [0.; 2],
                     false => dsp.picture(i, l, r),
                 });
             }
@@ -805,8 +812,7 @@ impl<D: Dsp> AudioProcessor for Processor<D> {
             p.store(v.to_bits(), Relaxed);
         }
         if is_watched {
-            self.write(&self.shared.sides, l.len(), |i| l[i] * 0.5 - r[i] * 0.5);
-            self.capture(l.len(), |_, i| l[i] * 0.5 + r[i] * 0.5);
+            self.capture(l.len(), |dsp, i| dsp.picture(i, l, r));
         }
     }
 }

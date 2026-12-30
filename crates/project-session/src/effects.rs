@@ -438,8 +438,9 @@ impl Session {
     }
 
     /// What comes out of one of Moss's own effects, for a spectrum: the last frames,
-    /// mono, the oldest first. Returns how many there are. The first call may find
-    /// none, because nobody keeps them until somebody asks.
+    /// mono, the oldest first. Of a Delay it is the echoes alone, and of a Reverb the space before
+    /// Wet. Returns how many there are. The first call may find none, because nobody keeps them
+    /// until somebody asks.
     pub fn effect_output(&self, slot: SlotId, into: &mut [f32]) -> usize {
         let controls = self.sounds.controls(slot);
         controls.map_or(0, |controls| controls.recent(into))
@@ -473,7 +474,7 @@ impl Session {
         }
     }
 
-    /// The same for both sides of a Gain.
+    /// The same for both sides of a Gain and of the echoes of a Delay.
     pub fn effect_output_pair(&self, slot: SlotId, left: &mut [f32], right: &mut [f32]) -> usize {
         let controls = self.sounds.controls(slot);
         controls.map_or(0, |controls| controls.recent_pair(left, right))

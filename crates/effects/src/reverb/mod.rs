@@ -590,8 +590,8 @@ impl Dsp for Reverb {
         }
     }
 
-    fn picture(&self, i: usize, _: &[f32], _: &[f32]) -> f32 {
-        self.wet[i]
+    fn picture(&self, i: usize, _: &[f32], _: &[f32]) -> [f32; 2] {
+        [self.wet[i]; 2]
     }
 
     fn has_pending_echo(&self) -> bool {
