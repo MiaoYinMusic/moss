@@ -53,6 +53,9 @@ done
 # Nothing that the programs are linked with may be newer than this macOS. Apple's headers say when
 # it came. If clang does not know a name, add its header. Without one are only what the compiler
 # calls in Objective-C, and two old functions of pthread.
+names=$(nm -mu "$app"/Contents/MacOS/* | sed -nE '/ weak | _objc_| _pthread_f?chdir_np /d
+    s/.* external _([A-Za-z][A-Za-z0-9_]*).*/(void)\&\1;/p')
+[ -n "$names" ] || { echo "nm names nothing that Moss is linked with." >&2; exit 1; }
 {
     printf '#import <%s>\n' Cocoa/Cocoa.h Carbon/Carbon.h AudioToolbox/AudioToolbox.h \
         AVFoundation/AVMediaFormat.h CommonCrypto/CommonRandom.h CoreAudio/AudioHardwareTapping.h \
@@ -61,10 +64,7 @@ done
         UserNotifications/UNNotificationResponse.h objc/runtime.h os/os_sync_wait_on_address.h \
         os/workgroup.h mach/mach_time.h sys/{clonefile,event,ioctl,random,statvfs,sysctl,uio,xattr}.h \
         {copyfile,dirent,dlfcn,ifaddrs,libproc,poll,pthread,pwd,spawn}.h
-    echo 'void uses(void) {'
-    nm -mu "$app"/Contents/MacOS/* | sed -nE '/ weak | _objc_| _pthread_f?chdir_np /d
-        s/.* external _([A-Za-z][A-Za-z0-9_]*) \(from .*/(void)\&\1;/p'
-    echo '}'
+    echo "void uses(void) { $names }"
 } | clang -x objective-c -fsyntax-only "-mmacosx-version-min=$macos" -Wno-everything \
     -Werror=unguarded-availability - || { echo "So Moss may not start on macOS $macos." >&2; exit 1; }
 
