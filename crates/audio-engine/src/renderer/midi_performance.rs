@@ -501,6 +501,7 @@ impl Performance {
         // clock for which it would have to wait.
         let strike = |e: &&NoteEvent| matches!(e.kind, NoteKind::On { .. });
         let place = block.transport.position_beats * TICKS_PER_QUARTER as f64;
+        player.stand(block.is_stopped.then_some(place as Ticks));
         if block.is_stopped
             && self.keyboard.down == 0
             && self.deferred.is_empty()

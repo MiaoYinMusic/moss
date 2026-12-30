@@ -4019,3 +4019,60 @@ fn a_held_chord_goes_on_under_a_knob() {
         assert_eq!(rig.take_log(), [], "{effect:?} with {knobs:?}");
     }
 }
+
+/// Somebody has stopped the song in the first bar and looks for a melody for a while. The clock
+/// of the keyboard goes on, but the song has another key only from bar 5 on.
+#[test]
+fn the_song_key_is_that_of_the_playhead_while_the_song_stands() {
+    use moss_project_model::{
+        Editor, KeySignature, MidiEffect, Performance, Person, PersonId, TrackKind,
+    };
+    let mut editor = Editor::in_memory(Person {
+        id: PersonId::from_raw(1),
+        name: "Anna".into(),
+        colour: None,
+    });
+    let track = editor
+        .add_track(TrackKind::Instrument, "Keys", None)
+        .unwrap();
+    let slot = editor
+        .insert_midi_effect(track, MidiEffect::Transposer, None)
+        .unwrap();
+    editor.turn_knobs(slot, &[(4289, Some(1.))]).unwrap();
+    for (tick, key) in [(0, "C"), (16 * BEAT, "Db")] {
+        editor
+            .set_key(tick, KeySignature::parse(key), false)
+            .unwrap();
+    }
+    let chain = editor.project().midi_chain(track).unwrap();
+    let mut plan = notes_plan(&[]);
+    plan.tracks[0].midi_fx = Some(Arc::new(chain.score(&Performance::default(), None)));
+    let mut rig = fx_rig(plan);
+    let play = |rig: &mut Rig| {
+        for key in [64, 71] {
+            rig.play_live(HIT, key);
+            rig.run(512, 256);
+        }
+        attacks(rig).iter().map(|a| a.1).collect::<Vec<_>>()
+    };
+    for wait in [1, 30] {
+        rig.run(wait * FRAMES_PER_BEAT, 256);
+        assert_eq!(play(&mut rig), [64, 71]);
+        // What was struck in one key ends with its key also after a jump into the other one.
+        rig.send(Message::Seek(20 * BEAT));
+        rig.run(512, 256);
+        for key in [64, 71] {
+            rig.play_live(NoteKind::Off, key);
+        }
+        rig.run(512, 256);
+        let releases: Vec<_> = rig.take_log().iter().map(|e| (e.1, e.2)).collect();
+        assert_eq!(releases, [(64, false), (71, false)]);
+        assert_eq!(play(&mut rig), [63, 70]);
+        for key in [64, 71] {
+            rig.play_live(NoteKind::Off, key);
+        }
+        rig.send(Message::Seek(0));
+        rig.run(512, 256);
+        rig.take_log();
+    }
+}

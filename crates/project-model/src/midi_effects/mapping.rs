@@ -9,7 +9,7 @@ use super::{
     playback::{Edge, MidiPlayer, Voice},
     random, repeat, transpose, velocity,
 };
-use crate::{TICKS_PER_SHOWN_TICK, Ticks};
+use crate::{KeySignature, TICKS_PER_SHOWN_TICK, Ticks};
 use std::cmp::Reverse;
 
 /// So many edges can wait before a repeater leaves echoes out. The rest of the queue is for what
@@ -82,7 +82,7 @@ impl MidiPlayer {
         match s.effect {
             MidiEffect::Chord => self.chord(chain, way, e.key, v),
             MidiEffect::Transposer => {
-                if let Some(pitch) = s.transposed(chain, key, v.start) {
+                if let Some(pitch) = s.transposed(key, v) {
                     way.send(self, 0, pitch, loud, 0);
                 }
             }
@@ -232,6 +232,11 @@ fn rank(set: u128, pitch: i32) -> i32 {
     (set & ((1u128 << pitch) - 1)).count_ones() as i32
 }
 
+/// The tonic of a key, and 12 more if it is minor.
+pub(super) fn song_key(key: KeySignature) -> u8 {
+    key.tonic().pitch_class() + 12 * u8::from(key.is_minor())
+}
+
 impl Stage {
     /// From the highest note to the lowest one.
     fn strums_down(&self, chain: &MidiChain, strike: Ticks) -> bool {
@@ -249,8 +254,8 @@ impl Stage {
     }
 
     /// `None` for a note that is left out.
-    fn transposed(&self, chain: &MidiChain, key: i32, strike: Ticks) -> Option<i32> {
-        let p = |n| self.value(n, strike);
+    fn transposed(&self, key: i32, v: Voice) -> Option<i32> {
+        let p = |n| self.value(n, v.start);
         let key = key + p(transpose::BY);
         if !(0..128).contains(&key) {
             return None;
@@ -261,10 +266,8 @@ impl Stage {
             0 if p(transpose::SCALE) == 0 => return Some(key),
             0 => transpose::SCALES[p(transpose::SCALE) as usize],
             transpose::SONG_KEY => {
-                let song = chain.keys.at(strike);
-                root = song.tonic().pitch_class().into();
-                let scale = if song.is_minor() { 2 } else { 1 };
-                transpose::SCALES[scale]
+                root = (v.song % 12).into();
+                transpose::SCALES[1 + usize::from(v.song / 12)]
             }
             transpose::OWN_NOTES => {
                 root = 0;

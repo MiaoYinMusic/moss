@@ -1,7 +1,8 @@
 //! Process MIDI effects during playback.
 
 use super::{
-    MAX_MIDI_FX, MidiChain, MidiEffect, MidiLight, MidiLightKind, MidiLights, arp, chord, transpose,
+    MAX_MIDI_FX, MidiChain, MidiEffect, MidiLight, MidiLightKind, MidiLights, arp, chord,
+    mapping::song_key, transpose,
 };
 use crate::{ControlKind, Performance, PlayNote, Ticks};
 use std::{
@@ -54,6 +55,8 @@ pub(super) struct Voice {
     pub velocity: u8,
     /// How many echoes a repeater has taken for this strike.
     pub copies: u8,
+    /// The key of the song for this strike in a Transposer, from [`song_key`].
+    pub song: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -185,6 +188,8 @@ pub struct MidiPlayer {
     goes_on: Option<(Ticks, u8)>,
     /// Where to look for the age of these keys.
     held: Option<Held>,
+    /// See [`stand`](Self::stand).
+    stands: Option<Ticks>,
     /// Whether voices have gone or come without an edge, so that the windows do not know it.
     is_unseen: bool,
     // Scratch for moving just the keyboard across a discontinuity.
@@ -365,6 +370,7 @@ impl Default for MidiPlayer {
             carried: None,
             goes_on: None,
             held: None,
+            stands: None,
             is_unseen: true,
             saved_voices: vec![[Voice::default(); 2]; 128 * (MAX_MIDI_FX + 1)],
             saved_edges: BinaryHeap::with_capacity(CAPACITY),
@@ -437,6 +443,12 @@ impl MidiPlayer {
         self.pending.is_empty()
             && self.keys.next.iter().all(Option::is_none)
             && self.voices.iter().flatten().all(|v| v.velocity == 0)
+    }
+
+    /// Where the song stands still, or `None` while it goes on. There, its key is still that of
+    /// this place, although the clock runs on for the keyboard.
+    pub fn stand(&mut self, place: Option<Ticks>) {
+        self.stands = place;
     }
 
     /// The song clock has jumped, so [`carry_on`](Self::carry_on) means nothing any more.
@@ -994,6 +1006,7 @@ impl MidiPlayer {
             velocity: e.velocity,
             token: e.token,
             copies: 0,
+            song: 0,
         };
         if arp {
             let bit = 1u128 << e.key;
@@ -1021,7 +1034,7 @@ impl MidiPlayer {
                     return true;
                 }
             }
-        } else if s.is_some() {
+        } else if let Some(s) = s {
             // Re-evaluate a note's mapping at its original strike, even if
             // automation has since changed the key or delay.
             if old.velocity != 0 {
@@ -1030,6 +1043,9 @@ impl MidiPlayer {
             if e.strike {
                 self.keys.serial += 1;
                 voice.output = self.keys.serial;
+                if s.can_hear_key() {
+                    voice.song = song_key(score.chain.keys.at(self.stands.unwrap_or(start)));
+                }
                 voice.copies = self.map(&score.chain, e, voice, true);
             }
         } else if e.age.0 == 0 {
