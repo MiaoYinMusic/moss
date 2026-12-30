@@ -43,7 +43,7 @@ pub(super) fn read(s: &Session, names: &mut ShortIds, q: &super::Query) -> Resul
     Ok(json!({
         "items": items,
         "more": more,
-        "knobs_are": "Only those that differ from the default, or from preset where one is named. Those in automated follow a curve.",
+        "knobs_are": "Settings to apply over the default or the named preset. Those in automated follow a curve.",
     }))
 }
 
@@ -92,6 +92,16 @@ fn one(s: &Session, names: &mut ShortIds, slot: &Slot) -> Result<Value, Problem>
                 automated.push(title(k));
             } else if shown.iter().any(|other| other.id == k.id) {
                 knobs.insert(title(k), json!(k.text(value(k.id, k.default))));
+            }
+        }
+        // Applying Scale alone switches off More Scales, even after loading a preset.
+        if slot.device.midi_effect() == Some(MidiEffect::Transposer)
+            && knobs.contains_key("Scale")
+            && let Some(more) = parameters.iter().find(|k| k.id == 4289)
+        {
+            let setting = more.text(value(more.id, more.default));
+            if setting != "Off" {
+                knobs.insert(title(more), json!(setting));
             }
         }
         if slot.device.midi_effect() == Some(MidiEffect::Chord) {

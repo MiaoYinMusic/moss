@@ -173,6 +173,33 @@ fn a_preset_says_more_than_its_knobs() {
 }
 
 #[test]
+fn a_transposer_summary_keeps_more_scales_when_it_sets_scale() {
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
+    act(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"add_track","kind":"instrument","instrument":"Synth","name":"Pad"},
+            {"do":"add_effect","track":"Pad","effect":"Transposer","as":"scale"},
+            {"do":"set_effect","slot":"scale","knobs":{"Scale":"Major","More Scales":"Song Key"}},
+            {"do":"add_track","kind":"instrument","instrument":"Synth","name":"Copy"},
+            {"do":"add_effect","track":"Copy","effect":"Transposer"}
+        ]),
+    );
+    let pad = knobs(&mut d, &mut s, json!({"track":"Pad"}))["items"][0].clone();
+    let copy = knobs(&mut d, &mut s, json!({"track":"Copy"}))["items"][0].clone();
+    assert_eq!(pad["preset"], "Song Key");
+    act(
+        &mut d,
+        &mut s,
+        json!([{"do":"set_effect","slot":copy["slot"],"preset":pad["preset"],"knobs":pad["knobs"]}]),
+    );
+    let original = knobs(&mut d, &mut s, json!({"slot":pad["slot"]}));
+    let replayed = knobs(&mut d, &mut s, json!({"slot":copy["slot"]}));
+    assert_eq!(replayed["items"], original["items"]);
+}
+
+#[test]
 fn a_knob_with_a_curve_is_named_without_a_value() {
     let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
     act(
