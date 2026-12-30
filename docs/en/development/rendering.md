@@ -89,7 +89,7 @@ The last row explains why **only a file identifies the sound of a version**. A r
 
 **A print recipe** includes the input file and range, region gain, fades, speed and Flex, the starting beat within the bar, BPM, time signature, settings of all effects through this segment and control curves during the passage. Two consequences follow.
 
-- Moves by whole bars, copies, loops and splits left in place reuse a print when these inputs match. Behind a Wave Synth each place in the song gets a print of its own, because its LFOs and the phases of its waves go with the song (`Project::goes_with_the_song`).
+- Moves by whole bars, copies, loops and splits left in place reuse a print when these inputs match. Where the instrument goes with the song, each place gets a print of its own (`Project::goes_with_the_song`): always behind a Wave Synth, because of its LFOs and the phases of its waves, and behind a Sampler whose LFOs or random values move something, or whose recordings take turns.
 - The print includes plug-in parameter automation, so collaborators hear it.
 
 Each instrument render includes connected output pairs in the recipe. A version contains equal-length files with a shared gain and tempo map. It replaces the previous version only after all files arrive. Older single-file versions still play the first pair. Exporting or bouncing the instrument alone in place takes only the first pair.
@@ -97,6 +97,8 @@ Each instrument render includes connected output pairs in the recipe. A version 
 An effect with a side chain renders separately from the instrument. Its print recipe includes side-chain recordings, instrument versions, preceding prints, downstream effects, mute and relevant curves for the passage. For a bus source it also includes outputs and sends feeding the bus. Printing waits for missing files. When exporting just the receiving track or bouncing it in place, the source drives processing without mixing into the file.
 
 A print enters partway through the channel strip. It skips effects already in the file and passes through the rest. The engine aligns it using the latency of the preceding stages.
+
+**A device of Moss that sounds different from 0.2.13 with the same knobs** also has a number in the recipe, from `playback/algorithms.rs`. Drums, Sampler, Compressor, Limiter, Gate, Reverb and Delay have 2. Gain and EQ have 2 only with settings that 0.2.13 would play in another way. The number goes up with each such change after a release. An old print stands in until the owner of the plug-in has made a new one, and a frozen track plays live until somebody freezes it again.
 
 ## Built-in instruments
 
@@ -115,7 +117,6 @@ A print enters partway through the channel strip. It skips effects already in th
 - **Drive and filter** run at twice the rate, and only when they do something. In a song at 48 kHz they make the sound 4.5 frames later, and what is at 18 kHz 9.5. Moss does not make up for that. The clip of Drive works on the sound below 18 kHz only, and what it changes is added to the sound, which waits for it. So Drive takes no treble away.
 - **Chance.** Round robins, random values and free LFOs come from the place in the song. So everybody hears the same, and each place gets a print of its own (`Project::goes_with_the_song`). Envelopes of pitch and filter go from step to step, too. A copy that lies between two steps of the original still uses the same print, because it differs by less than one step of 0.7 ms.
 - **Zones change while it plays.** The main thread builds a `Map` and hands it over through a ring. A note whose sample is still there goes on.
-- `SAMPLER_SOUND` in `project-model/src/playback/track_renders.rs` goes into each recipe. Raise it with every change of the sound, or old files stand in for the new sound.
 - A window reads the voices, envelopes and LFOs with `Session::sampler_shown`. Nothing is written while nobody asks. `filter_response`, `stage_level` and `layer_gain` draw what the engine computes.
 
 Built-in instruments treat All Notes Off (CC 123) as releasing every key. The pedal still applies, modulation wheel and pitch bend keep their values, and One Shot and Slice play to the end unless Gate is on. All Sound Off (CC 120) silences them immediately.
