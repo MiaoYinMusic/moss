@@ -18,6 +18,8 @@ use crate::widgets::{self, theme};
 /// Of the window, unless a language needs more.
 const WIDTH: f32 = 592.0;
 pub const MOST_WIDTH: f32 = 620.0;
+/// Of a field, if the words are long: room for “401 4 4 240”.
+const NARROW: f32 = 87.0;
 /// While it asks for a resolution. Its place on the screen is that of a window of this height,
 /// so that File Type stays under the pointer when that row goes.
 pub const HEIGHT: f32 = HEADER + RANGE + 175.0 + FOOT;
@@ -64,8 +66,8 @@ impl Room {
                 label,
             },
             false => Self {
-                width: (without + 2.0 * 84.0 + 2.0 * PADDING).clamp(WIDTH, MOST_WIDTH),
-                field: 84.0,
+                width: (without + 2.0 * NARROW + 2.0 * PADDING).clamp(WIDTH, MOST_WIDTH),
+                field: NARROW,
                 has_icons: false,
                 label,
             },
@@ -358,7 +360,7 @@ impl BounceDialog {
                 .aria_value(field.read(cx).text().to_owned())
                 .w(px(room.field))
                 .h(px(28.0))
-                .px(px(4.0))
+                .px(px(2.0))
                 .rounded(px(5.0))
                 .bg(theme::lcd())
                 .border_color(rgb(border))
