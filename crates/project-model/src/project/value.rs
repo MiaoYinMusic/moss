@@ -138,10 +138,10 @@ impl Field {
     pub const ZONE: Self = Self(90);
     /// Whether the loop of a zone runs back and forth.
     pub const LOOP_BOUNCE: Self = Self(87);
-    /// Whether it goes on after the key is up. Not set: as up to 0.2.13, see [`crate::Sound`].
+    /// Whether it goes on after the key is up. Not set: as up to 0.2.14, see [`crate::Sound`].
     pub const LOOP_RELEASE: Self = Self(88);
     /// Instead of [`Self::ZONE`], of a recording that takes turns with a zone. Versions up to
-    /// 0.2.13 do not know it, and play only that zone.
+    /// 0.2.14 do not know it, and play only that zone.
     pub const TURN: Self = Self(89);
     /// Of a note in a recording, see [`PitchNote`](crate::PitchNote).
     pub const SHIFT: Self = Self(91);

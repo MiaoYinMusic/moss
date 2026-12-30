@@ -49,7 +49,7 @@ fn layers_have_the_same_power_at_every_velocity() {
 fn layers_blend_only_around_their_border() {
     let of = |i| move |velocity, width| heard(layers(64, i), 60, velocity, width);
     let (soft, hard) = (of(0), of(1));
-    // Without the knob there is only one, as in 0.2.13.
+    // Without the knob there is only one, as in 0.2.14.
     assert_eq!([soft(64, 0.), hard(64, 0.)], [1., 0.]);
     assert_eq!([soft(65, 0.), hard(65, 0.)], [0., 1.]);
     assert_eq!([soft(44, 40.), hard(44, 40.)], [1., 0.]);

@@ -208,7 +208,7 @@ fn loop_reverse_velocity_one_shot_and_release() {
     z.crossfade = 2;
     z.velocities = (110, 127);
     let data: Arc<[f32]> = (1..=8).flat_map(|i| [i as f32; 2]).collect();
-    // A zone as 0.2.13 makes it: the loop is shorter by its fade.
+    // A zone as 0.2.14 makes it: the loop is shorter by its fade.
     let mut event = on(0, 60);
     let (mut p, _) = create(
         Instrument::Sampler,

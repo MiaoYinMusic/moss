@@ -112,7 +112,7 @@
 
 | 要改的 | 操作和参数 |
 | --- | --- |
-| 乐器 | `add_track` 给 `kind:"instrument"` 和 `instrument`，已有轨道用 `add_effect`。自带乐器可选 Synth、Drums、Sampler。给 `preset` 先载入，再按 `knobs` 调整。Sampler 的 `read presets` 在 `good_for` 里说明各个预置适合做什么，返回时只列和默认值不同的旋钮。Drums 的 `add_notes.drums` 用鼓名。读出的音符第五项也是鼓名 |
+| 乐器 | `add_track` 给 `kind:"instrument"` 和 `instrument`，已有轨道用 `add_effect`。自带乐器可选 Synth、Drums、Sampler。给 `preset` 先载入，再按 `knobs` 调整。Sampler 的 `read presets` 在 `good_for` 里说明各个预置适合做什么。Drums 的 `add_notes.drums` 用鼓名。读出的音符第五项也是鼓名 |
 | Track Stack | 用 `create_track_stack` 创建堆栈，给 `tracks`、`kind`（`folder` 或 `summing`），还可以给 `name` 和 `colour`（`#RRGGBB`）。`flatten_track_stack` 展平，`convert_folder_stack` 把文件夹堆栈转换为总和堆栈，两个都给主轨道的 `track`。`move_tracks` 的 `stack` 指定放进哪个堆栈，`null` 是最外面一层。复制或删除主轨道时包含所有子轨道。`delete_track` 的 `tracks` 列出所有删除的轨道 |
 
 - `set_strip`、`set_output`、`add_send`、`add_effect`、`delete_track`、`duplicate_track` 选 `track` 或 `tracks` 之一。
@@ -171,7 +171,7 @@
 ## 效果器和路由
 
 - `add_effect` 的 `effect` 可给生产企业和格式，如 `"Acme Echo (AU)"`。同名会列出选项。`set_effect` 给 `slot` 或 `slots`。
-- `add_effect` 和 `set_effect` 的结果 `knobs` 只列出给定的旋钮，给了 `preset` 则列出全部。按插槽编号和旋钮名给出设定值 `fixed` 和显示文字 `text`。有自动化或正在拧动时，另给实际值 `heard`。同一旋钮只写一次。
+- `add_effect` 和 `set_effect` 的结果 `knobs` 只列出给定的旋钮，给了 `preset` 则列出全部。旋钮超过 40 个的乐器或效果器（例如 Sampler），`preset` 只列出和默认值不同的旋钮。按插槽编号和旋钮名给出设定值 `fixed` 和显示文字 `text`。有自动化或正在拧动时，另给实际值 `heard`。同一旋钮只写一次。
 - 移动效果器时，目标要有空位。同轨换序或移除效果器，保留的曲线跟着各自的实例。带参数曲线的插件跨轨移动时，涉及乐器轨就拒绝。`replace_effect` 换到 Compressor、Gate 或第三方效果时保留侧链，换到没有侧链的自带效果时用 `lost_side_chains` 列出原连接。
 - `set_effect` 的 `side_chain` 给轨道或总线编号，给 `null` 断开。`set_strip` 可给 `output:"No Output"`。多输出乐器的第 1 对留在原通道，`add_output_bus`、`remove_output_bus` 选 `pair` 或 `all:true`。要删的总线有子轨道时，先展平，整次请求都不删。
 - MIDI 效果用同一组效果操作，位置从 1 单独计数。例：`{"do":"add_effect","track":"Bass","effect":"Arpeggiator","knobs":{"Rate":"1/16","Swing":"60%"}}`。`set_midi_chord` 给 Chord 的 `slot`、输入音名 `key` 和至多六个音名 `notes`。

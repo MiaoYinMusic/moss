@@ -46,7 +46,7 @@ pub struct ZoneView {
     pub tempo: (f64, bool),
     pub id: moss_project_model::ZoneId,
     pub zone: moss_project_model::Zone,
-    /// As up to 0.2.13: the fade of its loop lies inside the loop, and always has room.
+    /// As up to 0.2.14: the fade of its loop lies inside the loop, and always has room.
     pub has_old_loop: bool,
     pub name: String,
     pub samples: Option<Arc<[f32]>>,

@@ -151,7 +151,7 @@ As in Logic, ⌃⌥⌘P or ⌥⌘-click in the ruler toggles [Autopunch](../guid
 | Splitting a region in the Tracks area leaves notes alone and asks no questions. Notes crossing the cut continue on the right | Asks whether to keep, shorten or split | Both regions show the same source and share notes |
 | Effects and tempo-synced LFOs restart at each source start | Effects run continuously across the track | A source file can move without a new render when rendering conditions stay the same |
 | After a cut through MIDI, people playing the file hear the cut first and the tail a few seconds later | Tails play immediately | The cut passage needs a separate render |
-| One Sampler handles single files, slices and multiple zones. Zones sync separately. Round robins play in random order without a repeat | Two sampling instruments. Round robins play in order | People can edit different zones. Only a zone waiting for its file stays silent |
+| One Sampler handles single files, slices and multiple zones. Zones sync separately. Round robins play in random order, three or more without a repeat | Two sampling instruments. Round robins play in order | People can edit different zones. Only a zone waiting for its file stays silent |
 | Quantization applies strength, swing and range in one operation | A region parameter you can change or disable anytime | Undo it or quantize again with a different division |
 | Below the Piano Roll are velocity and MIDI controllers only | Can also show track automation | Draw track automation in the Tracks area |
 | Sustain pedal bars move press and release together. One click holds the pedal for one grid step | The guide does not cover pedals separately | Separate events can leave sustain stuck on. Half-pedal values survive |

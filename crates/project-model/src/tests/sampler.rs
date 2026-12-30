@@ -146,7 +146,7 @@ fn recordings_that_take_turns_play_on_the_keys_of_the_first() {
     let turns = |e: &Editor| -> Vec<_> { e.project().turns_of(first).map(|it| it.id).collect() };
     assert_eq!(turns(e), [second, third]);
     assert_eq!(e.zone_name(third), Some("Snare 3"));
-    // Versions up to 0.2.13 see only this, and that is what the panel lists.
+    // Versions up to 0.2.14 see only this, and that is what the panel lists.
     let zones: Vec<_> = e.project().zones(slot).map(|(id, _)| id).collect();
     assert_eq!(zones, [first]);
     let moved = Zone {

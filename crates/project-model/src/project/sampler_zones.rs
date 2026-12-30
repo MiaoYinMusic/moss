@@ -82,7 +82,7 @@ pub struct Sound {
     /// Whether its loop runs back and forth.
     pub bounce: bool,
     /// Whether its loop goes on after the key is up. `None` is for a zone that was made with
-    /// 0.2.13 or before. It plays to its end then, and its loop is shorter by its fade.
+    /// 0.2.14 or before. It plays to its end then, and its loop is shorter by its fade.
     pub release: Option<bool>,
     /// It takes turns with this zone when a key is played again. Then its root, keys, velocities
     /// and choke group are those of that zone. What brings its own pitch there is `cents`.

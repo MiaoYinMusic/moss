@@ -87,7 +87,7 @@ impl Take {
         if sound.bounce {
             fade = 0;
         } else if sound.release.is_none() {
-            // As up to 0.2.13: the jump goes behind the fade, so the loop is shorter by it.
+            // As up to 0.2.14: the jump goes behind the fade, so the loop is shorter by it.
             a += fade;
         } else {
             let (before, after) = (self.before + a, self.frames + self.behind - b);

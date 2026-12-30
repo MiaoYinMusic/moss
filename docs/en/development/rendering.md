@@ -108,10 +108,10 @@ A print enters partway through the channel strip. It skips effects already in th
 `instruments/src/sampler` is an engine of its own. Synth and Drums share `Player`.
 
 - **Reading.** `read.rs` reads a file at any speed with 48 to 256 points and one table for each quarter of an octave (`banks.rs`), so that higher keys do not fold. At the speed of the file it gives the exact frames. Near a loop, an end or the start, `at` says which frame stands there. The table takes about 2 MB, once for all Samplers.
-- **Steps.** Knobs, LFOs, bend and wheel move every 32 frames of the song and glide between (`moves.rs`). Block sizes change no bit. Every edge is a cosine of 5 ms.
+- **Steps.** Knobs, LFOs, bend and wheel move every 32 frames of the song and glide between (`moves.rs`). Block sizes change no bit. What ends does so in a cosine of 5 ms, and a note that begins inside of a file comes in within 0.5 ms.
 - **Slices.** A slice that begins where another one ends goes on in the file, also around the end of a loop. So a region that was cut into slices sounds as before. Behind the last one the sound fades for 5 ms.
 - **Drive and filter** run at twice the rate, and only when they do something. They make the sound 3 frames later, 8 at 18 kHz. Moss does not make up for that.
-- **Chance.** Round robins, random values and free LFOs come from the place in the song. So everybody hears the same, and each place gets a print of its own (`Project::goes_with_the_song`).
+- **Chance.** Round robins, random values and free LFOs come from the place in the song. So everybody hears the same, and each place gets a print of its own (`Project::goes_with_the_song`). Envelopes of pitch and filter go from step to step, too. A copy that lies between two steps of the original still uses the same print, because it differs by less than one step of 0.7 ms.
 - **Zones change while it plays.** The main thread builds a `Map` and hands it over through a ring. A note whose sample is still there goes on.
 - `SAMPLER_SOUND` in `project-model/src/playback/track_renders.rs` goes into each recipe. Raise it with every change of the sound, or old files stand in for the new sound.
 - A window reads the voices, envelopes and LFOs with `Session::sampler_shown`. Nothing is written while nobody asks. `filter_response`, `stage_level` and `layer_gain` draw what the engine computes.

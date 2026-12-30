@@ -401,6 +401,9 @@ impl Project {
     /// Whether an instrument plays that sounds different in each place of the song. In a Wave
     /// Synth the LFOs and the phases of the waves are where the song says, and in a Sampler
     /// its LFOs and what is left to chance, if they move something.
+    ///
+    /// The envelopes of a Sampler for pitch and filter do not count, although they go on every
+    /// 32 frames of the song: a copy between two of these steps differs by less than one.
     pub fn goes_with_the_song(&self, passage: &Passage) -> bool {
         const MOVED_BY_THE_SONG: RangeInclusive<u16> = 7000..=7024;
         let is_live = matches!(passage.sound, PassageSound::Live { .. });
