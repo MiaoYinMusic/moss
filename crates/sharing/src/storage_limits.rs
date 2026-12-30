@@ -372,8 +372,10 @@ fn count_entry(entry: &fs::DirEntry, now: SystemTime, failed: &mut Option<io::Er
         }
         Ok(())
     };
-    if let Err(error) = count() {
-        *failed = Some(error);
+    match count() {
+        // Somebody took it away since its folder was listed, so it takes no space any more.
+        Err(error) if error.kind() != io::ErrorKind::NotFound => *failed = Some(error),
+        _ => (),
     }
     totals
 }
@@ -393,6 +395,24 @@ mod tests {
         let long = folder.join("a".repeat(200)).join("b".repeat(200));
         fs::create_dir_all(&long).unwrap();
         assert!(available(&long).is_some_and(|bytes| bytes > 0));
+    }
+
+    #[test]
+    fn what_goes_away_during_the_count_is_not_called_unreadable() {
+        let temp = crate::tests::Temp::new();
+        let (file, folder) = (temp.0.join("file"), temp.0.join("folder"));
+        fs::write(&file, []).unwrap();
+        fs::create_dir(&folder).unwrap();
+        let entries: Vec<_> = fs::read_dir(&temp.0).unwrap().collect();
+        assert_eq!(entries.len(), 2);
+        fs::remove_file(file).unwrap();
+        fs::remove_dir(folder).unwrap();
+        for entry in entries {
+            let mut failed = None;
+            let totals = count_entry(&entry.unwrap(), SystemTime::now(), &mut failed);
+            assert!(failed.is_none(), "{failed:?}");
+            assert_eq!((totals.bytes, totals.files), (0, 0));
+        }
     }
 
     #[cfg(unix)]
