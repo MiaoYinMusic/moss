@@ -1,8 +1,8 @@
-//! A Compressor example with two bars of level and reduction history.
+//! A Compressor example with a side chain and two bars of level and reduction history.
 
 use super::super::*;
 use crate::effect_panel::history::{History, Piece};
-use drawing::{Shape, below, straight};
+use drawing::{Shape, below, spot, straight};
 use live::Picture;
 use parts::Frame;
 use parts::look::{GREEN, Ring::*, SILVER, Slot, Way, double, grip_at, knob_row, lit_card};
@@ -13,11 +13,12 @@ const THRESHOLD: u16 = 0;
 const AUTO_RELEASE: u16 = 5;
 /// The name of its scale: how many decibels below 0 the pictures show.
 const LEVEL: &str = "level";
-const REDUCTION_DB: f32 = 24.;
+/// Half a grip and three points, so that it stands beside the history and not on it.
+const BESIDE: f32 = 11.;
 
 pub(in crate::effect_panel) const DYNAMICS: Family = Family {
     sizes: |_| &[Layout::EFFECT],
-    title: |_, _, _| Vec::new(),
+    title: |panel, layout, cx| vec![panel.title_side_chain(layout, cx)],
     stage,
     cards,
     notes: |_| BTreeMap::new(),
@@ -36,7 +37,7 @@ pub(in crate::effect_panel) const DYNAMICS: Family = Family {
 
 fn plot(layout: Layout) -> Frame {
     let (x, y, w, h) = layout.stage();
-    (x + 56., y + 52., w - 202., h - 68.)
+    (x + 56., y + 52., w - 212., h - 68.)
 }
 
 fn level_y(db: f32, seen: f32) -> f32 {
@@ -48,7 +49,7 @@ fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let (x, y, w, h) = plot(layout);
     let seen = panel.scale(LEVEL, cx);
     let at = point(
-        px(18.),
+        px(w + BESIDE),
         px(level_y(params.value(THRESHOLD) as f32, seen) * h),
     );
     let ids = vec![THRESHOLD];
@@ -57,7 +58,7 @@ fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let name = look::name(params, at, &[THRESHOLD]);
     div()
         .child(
-            area(x, y, w, h)
+            area(x, y, w + 2. * BESIDE, h)
                 .child(names(vec![name], Vec::new()).size_full())
                 .child(grip_at(params, at, Way::Up, pull)),
         )
@@ -75,7 +76,7 @@ fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
             (dy <= h).then_some(label)
         }))
         .child(
-            area(x + w + 16., y, 96., 18.)
+            area(x + w + 26., y, 96., 18.)
                 .text_right()
                 .child(parts::heading(t!("Reduction"))),
         )
@@ -178,16 +179,39 @@ impl Alive for Dynamics {
                 None => Vec::new(),
             }),
         });
+        pictures.push(threshold(shown, layout));
         pictures
     }
 
     fn words(&self, shown: &Shown, layout: Layout) -> Vec<Div> {
         let (x, y, w, _) = plot(layout);
         vec![parts::reduction::number(
-            (x + w + 16., y + 18., 96., 30.),
+            (x + w + 26., y + 18., 96., 30.),
             Some(self.reduction),
             shown.is_on,
         )]
+    }
+}
+
+/// A line where it is set and, under a curve, a dot where it is heard.
+fn threshold(shown: &Shown, layout: Layout) -> Picture {
+    let seen = shown.scale(LEVEL);
+    let [set, heard] = [shown.values, shown.heard].map(|values| values[&THRESHOLD]);
+    let white = look::signal(shown.is_on, look::INK);
+    Picture {
+        at: plot(layout),
+        of: vec![set, heard, f64::from(seen)],
+        draw: Box::new(move |b| {
+            let y = |db| b.top() + b.size.height * level_y(db as f32, seen);
+            let ends = [b.left(), b.right()].map(|x| point(x, y(set)));
+            let mut shapes: Vec<_> = straight(&ends, 1., white.opacity(0.8))
+                .into_iter()
+                .collect();
+            if heard != set {
+                shapes.extend(spot(point(b.right(), y(heard)), 3., white));
+            }
+            shapes
+        }),
     }
 }
 
@@ -213,7 +237,7 @@ fn trace(piece: &Piece<3>, b: Rect, seen: f32, on: bool) -> Vec<Shape> {
             shapes.extend(below(&line, b.bottom(), color.opacity(0.32)));
             shapes.extend(straight(&line, 1.3, color));
         }
-        let line = run.line(2, b, |db| (db / REDUCTION_DB).clamp(0., 1.));
+        let line = run.line(2, b, |db| level_y(-db, seen));
         shapes.extend(parts::reduction::strip(&line, b.top(), on, active));
     }
     shapes
@@ -238,8 +262,8 @@ mod tests {
                 w.refresh();
                 w.draw(cx).clear(cx);
                 let kept = &live.read(cx).kept;
-                assert_eq!(kept.times_made(9), 0);
-                std::array::from_fn::<_, 9, _>(|n| kept.times_made(n))
+                assert_eq!(kept.times_made(10), 0);
+                std::array::from_fn::<_, 10, _>(|n| kept.times_made(n))
             })
         };
         let empty = made(cx);
@@ -275,7 +299,7 @@ mod tests {
         send(cx, 2.2, false);
         let stopped = made(cx);
         let mut next = playing.map(|n| n + 1);
-        next[8] = playing[8];
+        next[8..].copy_from_slice(&playing[8..]);
         assert_eq!(stopped, next);
         send(cx, 4.3, false);
         assert_eq!(made(cx), stopped);

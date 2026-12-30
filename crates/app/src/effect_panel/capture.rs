@@ -82,7 +82,7 @@ const FAMILIES: &[(&str, FamilyCapture)] = &[
             prepare: Some(velocity),
             ..FamilyCapture::new(
                 Face::Midi(MidiEffect::Velocity),
-                Layout::EFFECT,
+                Layout::NARROW,
                 &examples::notes::NOTES,
             )
         },
@@ -119,6 +119,13 @@ const FAMILIES: &[(&str, FamilyCapture)] = &[
         "effect-family-quiet",
         FamilyCapture {
             prepare: Some(quiet),
+            ..REVERB
+        },
+    ),
+    (
+        "effect-family-bus",
+        FamilyCapture {
+            prepare: Some(bus),
             ..REVERB
         },
     ),
@@ -354,6 +361,15 @@ fn automation(panels: &mut Panels, mut data: PanelData, cx: &mut Context<Panels>
 
 fn quiet(panels: &mut Panels, mut data: PanelData, cx: &mut Context<Panels>) {
     data.values.insert(11, 0.);
+    panels.set_data(vec![data], cx);
+    readings(panels, cx);
+}
+
+/// On a strip that only gets sends, where the song asks for no Dry.
+fn bus(panels: &mut Panels, mut data: PanelData, cx: &mut Context<Panels>) {
+    let fitted = [(10, 0.), (11, 100.)];
+    data.values.extend(fitted);
+    data.fitted = fitted.map(|(id, value)| (id, Some(value))).to_vec();
     panels.set_data(vec![data], cx);
     readings(panels, cx);
 }

@@ -100,14 +100,19 @@ pub(in crate::effect_panel) fn example(frame: Frame) -> Div {
 }
 
 pub(in crate::effect_panel) fn lit_card(frame: Frame, name: Text) -> Stateful<Div> {
-    card(frame, name.0)
-        .aria_label(name.look_up())
-        .rounded(px(7.))
-        .bg(gradient(CARD))
-        .shadow(vec![
-            shade(1., 0., UPPER_LIGHT).inset(),
-            shade(1., 1., CARD_SHADOW),
-        ])
+    lit(open_card(frame, name))
+}
+
+/// A card without a face. `Alive::grounds` names its frame, and its pictures lie between the two.
+pub(in crate::effect_panel) fn open_card(frame: Frame, name: Text) -> Stateful<Div> {
+    card(frame, name.0).aria_label(name.look_up())
+}
+
+pub(in crate::effect_panel) fn lit<E: Styled>(card: E) -> E {
+    card.rounded(px(7.)).bg(gradient(CARD)).shadow(vec![
+        shade(1., 0., UPPER_LIGHT).inset(),
+        shade(1., 1., CARD_SHADOW),
+    ])
 }
 
 #[cfg(test)]

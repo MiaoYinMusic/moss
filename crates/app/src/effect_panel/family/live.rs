@@ -81,6 +81,12 @@ pub(in crate::effect_panel) trait Alive {
     }
     /// Returns the same number of pictures in the same order.
     fn pictures(&self, shown: &Shown, layout: Layout) -> Vec<Picture>;
+    /// The cards that have pictures. Their faces lie below the pictures, and the controls of such
+    /// a card are in a `look::open_card`.
+    fn grounds(&self, _: Layout) -> Vec<Frame> {
+        Vec::new()
+    }
+
     /// Numbers that move above the pictures.
     fn words(&self, _: &Shown, _: Layout) -> Vec<Div> {
         Vec::new()
@@ -201,20 +207,22 @@ impl Render for Live {
         let layout = self.family.layout(shown.open, room(w));
         let is_on = shown.is_on;
         let covered = self.browsing.then(|| bounds(layout.preset_places().whole));
+        let is_seen = move |frame| {
+            covered.is_none_or(|browser| {
+                let frame = bounds(frame);
+                frame.left() < browser.left()
+                    || frame.top() < browser.top()
+                    || frame.right() > browser.right()
+                    || frame.bottom() > browser.bottom()
+            })
+        };
+        let grounds = self.alive.grounds(layout).into_iter();
         let pictures = self
             .alive
             .pictures(&shown, layout)
             .into_iter()
             .enumerate()
-            .filter(move |(_, picture)| {
-                covered.is_none_or(|browser| {
-                    let picture = bounds(picture.at);
-                    picture.left() < browser.left()
-                        || picture.top() < browser.top()
-                        || picture.right() > browser.right()
-                        || picture.bottom() > browser.bottom()
-                })
-            });
+            .filter(move |(_, picture)| is_seen(picture.at));
         // A word has no frame of its own to check against the browser.
         let words = if self.browsing {
             Vec::new()
@@ -226,6 +234,11 @@ impl Render for Live {
             .relative()
             .size_full()
             .child(look::stage(layout.stage(), is_on))
+            .children(
+                grounds
+                    .filter(move |&frame| is_seen(frame))
+                    .map(|frame| look::lit(parts::placed(frame))),
+            )
             .children(pictures.map(move |(id, Picture { at, mut of, draw })| {
                 // A bypass changes the palette of every picture at once.
                 of.push(f64::from(u8::from(is_on)));

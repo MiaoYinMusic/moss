@@ -1,16 +1,22 @@
-//! A Velocity example with silent keys and grips for its two limits.
+//! A small Velocity example with silent keys. Velocity has no range of keys today, so its two
+//! limits stand for one and are said as notes.
 
 use super::super::*;
+use crate::piano_roll::key_name;
+use drawing::sketch;
 use live::Picture;
 use parts::Frame;
-use parts::look::{GREEN, Ring::Middle, datum, knob_row, lit_card};
+use parts::look::{GREEN, Ring::*, datum, detail_card, knob_row, open_card, signal};
 use parts::notes::{Keys, Marks, Touch, range_grips};
 use std::rc::Rc;
 
+const SCALE: u16 = 3030;
+const FIXED: u16 = 3031;
 const LIMITS: [u16; 2] = [3032, 3033];
+const KEY_TRACK: u16 = 3034;
 const STRIP: Keys = Keys {
-    from: 1,
-    count: 127,
+    from: 0,
+    count: 128,
 };
 const KEYBOARD: Keys = Keys {
     from: 36,
@@ -19,11 +25,11 @@ const KEYBOARD: Keys = Keys {
 const LIT: [u8; 2] = [55, 69];
 
 pub(in crate::effect_panel) const NOTES: Family = Family {
-    sizes: |_| &[Layout::EFFECT],
+    sizes: |_| &[Layout::NARROW],
     title: |_, _, _| Vec::new(),
     stage,
     cards,
-    notes: |_| BTreeMap::new(),
+    notes,
     escape: |_, _| false,
     live: || Box::new(Notes),
     sketch: |_| Vec::new(),
@@ -33,17 +39,50 @@ pub(in crate::effect_panel) fn set_limits(data: &mut PanelData) {
     data.values.extend(LIMITS.into_iter().zip([40., 89.]));
 }
 
+fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
+    let range = LIMITS.map(|id| {
+        let note = Note {
+            says: Some(key_name(shown.values[&id].round() as u8)),
+            typed: Some(Rc::new(key_of)),
+            ..Note::default()
+        };
+        (id, note)
+    });
+    let mut notes = BTreeMap::from(range);
+    if shown.values[&FIXED] > 0. {
+        let note = Note {
+            // Not in the language files, because no released Moss has this window.
+            quiet: Some("Fixed replaces it"),
+            ..Note::default()
+        };
+        notes.insert(SCALE, note);
+    }
+    notes
+}
+
+/// Reads what `key_name` says, with # too.
+fn key_of(text: &str) -> Option<f64> {
+    let text = text.trim().replace('#', "♯");
+    (0..128)
+        .find(|&key| key_name(key).eq_ignore_ascii_case(&text))
+        .map(f64::from)
+}
+
+fn card_frames(layout: Layout) -> [Frame; 2] {
+    Layout::split(layout.cards(), Some([318., 210.]))
+}
+
 fn strip(layout: Layout) -> Frame {
-    let (x, y, w, _) = layout.stage();
-    (x + 24., y + 57., w - 48., 24.)
+    let [(x, y, w, _), _] = card_frames(layout);
+    (x + 44., y + 8., w - 52., 24.)
 }
 
 fn keyboard(layout: Layout) -> Frame {
-    let (x, y, w, _) = layout.stage();
-    (x + (w - 522.) * 0.5, y + 108., 522., 76.)
+    let (x, y, w, h) = layout.stage();
+    (x + 16., y + 64., w - 32., h - 104.)
 }
 
-fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
+fn stage(_: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let (x, y, w, _) = layout.stage_end();
     let view = cx.weak_entity();
     let touch = Touch {
@@ -58,34 +97,48 @@ fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         }),
     };
     div()
-        .child(range_grips(
-            panel.parameters.read(cx),
-            strip(layout),
-            STRIP,
-            LIMITS,
-        ))
         .child(parts::placed(keyboard(layout)).child(touch))
         .child(look::example((x + w - 80., y + 6., 80., 20.)))
 }
 
 fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let params = panel.parameters.read(cx);
+    let on = !panel.data.bypassed;
+    let [range, track] = card_frames(layout);
+    let slope = (params.value(KEY_TRACK) / 127.) as f32;
+    let line = sketch(&[-slope, slope], signal(on, GREEN));
+    let fields = LIMITS.map(|id| div().flex_1().min_w_0().child(datum(params, id)));
     div()
         .child(knob_row(
             layout.knobs(),
             n!("Velocity"),
             params,
-            !panel.data.bypassed,
-            [(3030, Middle), (3031, Middle), (3034, Middle)],
+            on,
+            [(SCALE, Large), (FIXED, Middle)],
         ))
         .child(
-            lit_card(layout.cards(), n!("Range"))
-                .p(px(8.))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .children(LIMITS.map(|id| div().flex_1().child(datum(params, id)))),
+            open_card(range, n!("Keys"))
+                .child(
+                    area(8., 8., 36., 24.)
+                        .flex()
+                        .items_center()
+                        .child(parts::heading(t!("Keys"))),
+                )
+                .child(
+                    area(8., 38., range.2 - 16., 24.)
+                        .flex()
+                        .gap(px(4.))
+                        .children(fields),
+                ),
         )
+        .child(range_grips(params, strip(layout), STRIP, LIMITS))
+        .child(detail_card(
+            track,
+            n!("Key Track"),
+            line,
+            params,
+            &[KEY_TRACK],
+        ))
 }
 
 fn limits(shown: &Shown) -> (u8, u8) {
@@ -98,6 +151,11 @@ struct Notes;
 impl Alive for Notes {
     fn hear(&mut self, _: &News) -> bool {
         false
+    }
+
+    fn grounds(&self, layout: Layout) -> Vec<Frame> {
+        let [range, _] = card_frames(layout);
+        vec![range]
     }
 
     fn pictures(&self, shown: &Shown, layout: Layout) -> Vec<Picture> {
@@ -150,7 +208,7 @@ mod tests {
     fn each_velocity_range_grip_turns_its_own_limit(cx: &mut TestAppContext) {
         let (panels, cx) = open_example(cx, Face::Midi(MidiEffect::Velocity), &NOTES);
         let mut events = cx.events(&panels);
-        let strip = live::bounds(strip(Layout::EFFECT));
+        let strip = live::bounds(strip(Layout::NARROW));
         let x = |key| STRIP.place(strip, key).unwrap().center().x;
         for (id, selector, from, to) in [
             (LIMITS[0], "range-grip-3032", 40, 50),
@@ -170,5 +228,18 @@ mod tests {
             }
             assert!(finished);
         }
+    }
+
+    #[test]
+    fn a_note_is_read_as_it_is_said() {
+        for key in [0, 60, 61, 127] {
+            assert_eq!(key_of(&key_name(key)), Some(f64::from(key)));
+        }
+        assert_eq!(key_of(" f#3 "), Some(66.));
+        assert_eq!(
+            key_of("66"),
+            None,
+            "the field reads the plain number itself"
+        );
     }
 }
