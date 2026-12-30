@@ -72,7 +72,7 @@ macro 1 Air
 macro 2 Shimmer
 macro 3 Motion
 macro 4 Space
-4000 -8.2
+4000 -7.4
 4101 23
 4102 45
 4108 2
@@ -85,7 +85,7 @@ macro 4 Space
 4135 1
 4138 6
 4139 13
-4141 100
+4141 95
 4145 34
 4170 1
 4172 12

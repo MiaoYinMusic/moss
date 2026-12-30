@@ -121,6 +121,53 @@ fn read(path: &Path) -> Vec<f32> {
     sound.samples.to_vec()
 }
 
+#[test]
+fn a_range_that_starts_in_a_hold_or_soon_after_it_has_the_held_sound() {
+    use moss_project_model::Automated;
+    use moss_project_session::{Effect, Instrument};
+
+    let mut rig = Rig::new("Anna");
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+        .unwrap();
+    rig.insert_instrument(track, Instrument::Synth).unwrap();
+    let reverb = rig.insert_effect(track, Effect::Reverb, None).unwrap();
+    rig.turn_knobs(reverb, &[(2, Some(1.)), (10, Some(0.)), (11, Some(100.))])
+        .unwrap();
+    add_region(&mut rig, track, 0, 69);
+    // Keep the song going past the range without giving the Reverb another note.
+    rig.edit(|e| e.add_midi_clip(track, 22 * BAR, BAR, ""))
+        .unwrap();
+    let freeze = Automated::Knob(reverb, 20);
+    let start = 20 * BAR;
+    // The bounce listens to 15 bars before the range. The hold begins before them or in them.
+    for (decay, on, off) in [
+        (1., BEAT, start + BAR),
+        (1., BEAT, start - BEAT / 2),
+        (20., 6 * BAR, start - BEAT / 2),
+    ] {
+        rig.turn_knobs(reverb, &[(2, Some(decay))]).unwrap();
+        let hold = [(0, 0.), (on - 1, 0.), (on, 1.), (off - 1, 1.), (off, 0.)];
+        rig.edit(|e| {
+            e.delete_automation(&[freeze])?;
+            e.add_points(freeze, &hold)
+        })
+        .unwrap();
+        let whole = bounce(&mut rig, "Song.wav", Format::Float32);
+        let path = rig.folder().join("Range.wav");
+        let range = BounceRange::Ticks(start, start + 2 * BEAT);
+        rig.bounce(&path, range, Format::Float32).unwrap();
+        rig.until("the bounce is done", |s| !has_job(s));
+        let part = read(&path);
+        let second = 2 * SAMPLE_RATE as usize;
+        let expected = &whole[40 * second..41 * second];
+        let loud = peak(expected);
+        assert!(loud > 0.001, "{loud}");
+        let most = difference(expected, &part[..second]);
+        assert!(most < 0.01 * loud, "{on} to {off}: {most} of {loud}");
+    }
+}
+
 /// A sine of `seconds` in a file.
 fn write_tone(rig: &Rig, name: &str, seconds: f64) -> PathBuf {
     let path = rig.folder().join(name);
@@ -972,6 +1019,56 @@ fn a_bounce_does_not_take_the_file_of_a_moss_whose_effects_heard_no_notes() {
     rig.until("the bounce is done", |session| !has_job(session));
     let file = read(&path);
     assert_eq!(difference(&live[..file.len()], &file), 0.0);
+}
+
+/// Whoever draws hears it at once, and the song has it when the hand lets go.
+#[test]
+fn a_step_is_heard_before_it_is_written() {
+    use moss_project_model::{DrawnSteps, MidiEffect, StepLane};
+    let host = Rc::new(StrangeHost::default());
+    let mut rig = strange_rig(&host);
+    let (track, _, _) = song(&mut rig);
+    let slot = rig.insert_midi_effect(track, MidiEffect::Arpeggiator, None);
+    let slot = slot.unwrap();
+    // The last one says which key it hears.
+    host.fakes.note_ports.set([true, false]);
+    for (name, id) in [("x0", 20), ("Reed", 21)] {
+        let slot = rig.insert_plugin(track, arithmetic(id, name), None);
+        let slot = slot.unwrap();
+        rig.until("it is ready", |session| is_ready(session, slot));
+    }
+    // Steps of 1/4: one for the note of the song, which lasts for half a second.
+    rig.turn_knobs(slot, &[(3001, Some(1.))]).unwrap();
+    fade(&mut rig);
+    let heard = |rig: &mut Rig| peak(&listen(rig)) * 128.;
+    assert_eq!(heard(&mut rig), 69.);
+    let octave = DrawnSteps {
+        slot,
+        lane: StepLane::Pitch,
+        values: [(0, 12)].into(),
+    };
+    let before = rig.history().len();
+    for finished in [false, true] {
+        rig.draw_midi_steps(octave.clone(), finished).unwrap();
+        fade(&mut rig);
+        assert_eq!(heard(&mut rig), 81.);
+        assert_eq!(rig.midi_fields(slot)[&StepLane::Pitch.id(0)], 12.);
+        let knobs = &rig.project().slot(slot).unwrap().knobs;
+        assert_eq!(knobs.contains_key(&StepLane::Pitch.id(0)), finished);
+        assert_eq!(rig.history().len(), before + usize::from(finished));
+    }
+    let rest = DrawnSteps {
+        lane: StepLane::Kind,
+        values: [(0, 1)].into(),
+        ..octave
+    };
+    rig.draw_midi_steps(rest, false).unwrap();
+    fade(&mut rig);
+    assert_eq!(heard(&mut rig), 0.);
+    rig.cancel_midi_steps();
+    fade(&mut rig);
+    assert_eq!(heard(&mut rig), 81.);
+    assert_eq!(rig.history().len(), before + 1);
 }
 
 #[test]

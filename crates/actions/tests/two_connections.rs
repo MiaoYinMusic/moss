@@ -1655,3 +1655,49 @@ fn one_undone_action_reaches_the_others_and_keeps_their_work() {
     agree(&mut anna, &mut ben);
     assert_eq!(first_notes(&ben), [64, 62]);
 }
+
+/// One of them draws as many steps as there are already. The length has to come from the same
+/// person as the steps.
+#[test]
+fn of_two_patterns_drawn_at_once_one_is_there_whole() {
+    let (mut anna, _, _) = notes(&["C3"]);
+    let mut ben = Rig::without_project("Ben");
+    anna.share().unwrap();
+    anna.until("the invitation", |anna| {
+        anna.sharing().status == SharingStatus::Connected && anna.sharing().unsent == 0
+    });
+    ben.join(&anna.sharing().invite.clone().unwrap());
+    let (mut a, mut b) = (ActionRunner::new("Band"), ActionRunner::new("Choir"));
+    let added = json!([
+        {"do":"add_track","kind":"instrument","instrument":"Synth","name":"Pad"},
+        {"do":"add_effect","track":"Pad","effect":"Arpeggiator"},
+    ]);
+    send(&mut a, &mut anna, added).unwrap();
+    let whole = |steps: &str| json!({"steps":steps,"velocity":vec![90; steps.len()]});
+    let draw = |d: &mut ActionRunner, r: &mut Rig, steps: &str| {
+        let mut drawn = whole(steps);
+        drawn["do"] = json!("set_midi_pattern");
+        drawn["slot"] =
+            read(d, r, json!({"kind":"knobs","track":"Pad"}))["items"][0]["slot"].take();
+        one(d, r, drawn);
+    };
+    draw(&mut a, &mut anna, "xxxxxxxx");
+    let (short, long) = ("x.x.x.x.", "xCxCxCxCxCxCxCxC");
+    for is_first in [true, false, true, false] {
+        agree(&mut anna, &mut ben);
+        if is_first {
+            draw(&mut a, &mut anna, short);
+            draw(&mut b, &mut ben, long);
+        } else {
+            draw(&mut b, &mut ben, long);
+            draw(&mut a, &mut anna, short);
+        }
+        agree(&mut anna, &mut ben);
+        for (d, r) in [(&mut a, &mut anna), (&mut b, &mut ben)] {
+            let heard = read(d, r, json!({"kind":"knobs","track":"Pad"}))["items"][0].take();
+            let heard = &heard["pattern"];
+            assert!([whole(short), whole(long)].contains(heard), "{heard}");
+        }
+        draw(&mut a, &mut anna, "xxxxxxxx");
+    }
+}

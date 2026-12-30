@@ -8,7 +8,8 @@ use crate::{
 
 fn effect(name: &str) -> Device {
     Device::BuiltIn(BuiltIn {
-        effect: 1,
+        // Gain has no side chain.
+        effect: u16::from(name != "Gain"),
         name: name.to_owned(),
     })
 }

@@ -33,7 +33,7 @@ pub(in crate::sounds) struct Part {
     /// `None` is how it starts.
     pub settings: Option<FileHash>,
     /// Frozen along with the knobs when a bounce is queued.
-    pub zones: Vec<moss_project_model::Zone>,
+    pub sounds: Vec<moss_project_model::Sound>,
     pub knobs: Vec<(u16, f64)>,
     pub tables: Vec<TableCurve>,
 }
@@ -161,7 +161,7 @@ impl Member {
                 let loaded = built_in_effects::load(
                     device,
                     &self.part.knobs,
-                    files.samples_for(self.part.zones.iter().copied()),
+                    files.samples_for(self.part.sounds.iter().copied()),
                 );
                 let ((plugin, processor), _) = loaded.map_err(Problem::Failed)?;
                 (self.plugin, self.processor) = (Some(plugin), Some(processor));

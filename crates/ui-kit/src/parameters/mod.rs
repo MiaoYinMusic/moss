@@ -85,6 +85,10 @@ pub fn name_of(p: &Parameter) -> &'static str {
         Kind::Range { .. } if p.name == "Mix" => crate::t!("Mix" as amount),
         // An automation mode, or that the Arpeggiator holds its notes.
         Kind::Switch if p.name == "Latch" => crate::t!("Latch" as arpeggiator),
+        // A button for a plug-in, or where a pattern begins anew.
+        Kind::Choice(_) if p.name == "Restart" => crate::t!("Restart" as arpeggiator),
+        // To follow the playhead, or how late a chord still counts.
+        Kind::Range { .. } if p.name == "Catch" => crate::t!("Catch" as arpeggiator),
         _ => words::text("", p.name),
     }
 }
@@ -94,7 +98,7 @@ pub fn value_of(p: &Parameter, value: f64) -> String {
     match p.kind {
         Kind::Range { .. } => p.text(value),
         Kind::Choice(items) | Kind::List { items, .. } => {
-            let item = items.get(p.clamp(value) as usize);
+            let item = items.get(p.item(value));
             item.map_or_else(|| p.text(value), |item| item_of(p, item).into())
         }
         Kind::Switch if p.clamp(value) == 0. => crate::t!("Off").into(),
@@ -102,22 +106,31 @@ pub fn value_of(p: &Parameter, value: f64) -> String {
     }
 }
 
+/// The same for an item of a menu. Each word that means something else elsewhere is here.
 fn item_of(p: &Parameter, item: &'static str) -> &'static str {
-    if p.name == "Warp" && item == "Bend" {
-        // What it does to a wave, and not to a pitch.
-        crate::t!("Bend" as warp)
-    } else if p.name == "Play Mode" && item == "Mono" {
+    let is_channel = p.name == "Channels";
+    let is_voicing = p.name == "Voicing";
+    match () {
+        // What a warp does to a wave, and not to a pitch.
+        () if p.name == "Warp" && item == "Bend" => crate::t!("Bend" as warp),
+        // Not the arrows on the keyboard.
+        () if is_channel && item == "Left" => crate::t!("Left" as channel),
+        () if is_channel && item == "Right" => crate::t!("Right" as channel),
         // One note at a time, and not one channel.
-        crate::t!("Mono" as notes)
-    } else {
-        words::text("", item)
+        () if p.name == "Play Mode" && item == "Mono" => crate::t!("Mono" as notes),
+        // How the notes of a chord lie, and not what one does with a window.
+        () if is_voicing && item == "Close" => crate::t!("Close" as voicing),
+        () if is_voicing && item == "Open" => crate::t!("Open" as voicing),
+        // The notes one after the other, or a line that does not bend.
+        () if p.name == "Variation" && item == "Straight" => crate::t!("Straight" as arpeggiator),
+        () => words::text("", item),
     }
 }
 
 /// What somebody types for a value, in English or as `value_of` says it.
 fn typed(p: &Parameter, text: &str) -> Option<f64> {
     let shown = || (p.items()?.iter()).position(|item| item_of(p, item) == text);
-    p.parse(text).or_else(|| Some(shown()? as f64))
+    p.parse(text).or_else(|| Some(p.value_of(shown()?)))
 }
 
 /// A long list of choices stands in columns.
@@ -306,7 +319,7 @@ impl Parameters {
             cx.emit(OwnList(id));
             return;
         }
-        let keys = MenuKeys::at(self.value(id) as usize);
+        let keys = MenuKeys::at(self.parameter(id).item(self.value(id)));
         self.choices = Some(Choices { id, keys });
     }
 
@@ -340,7 +353,7 @@ impl Parameters {
     /// Panics for an unknown parameter ID.
     pub fn choose(&mut self, id: u16, item: usize, cx: &mut Context<Self>) {
         self.choices = None;
-        self.turn(vec![(id, item as f64)], true, cx);
+        self.turn(vec![(id, self.parameter(id).value_of(item))], true, cx);
     }
 
     /// Whether the list of a choice is open. It does not take the focus, so the owner
@@ -453,7 +466,8 @@ impl Parameters {
         }
         let value = self.value(id);
         let next = if let Some(items) = p.items() {
-            (value + f64::from(dy / px(1.)).signum()).clamp(0., (items.len() - 1) as f64)
+            let next = p.item(value) as f64 + f64::from(dy / px(1.)).signum();
+            p.value_of(next.clamp(0., (items.len() - 1) as f64) as usize)
         } else {
             let travel = px(if e.modifiers.shift { 6000. } else { 600. });
             p.from_unit(p.to_unit(value) + f64::from(dy / travel))
@@ -520,6 +534,8 @@ mod controls;
 pub use controls::{Handle, area, around, button, centered, circle, ring};
 
 mod envelope;
+pub use envelope::EnvelopeKnobs;
+pub use moss_sound_kit::envelope_level;
 
 #[cfg(test)]
 mod tests;

@@ -61,6 +61,12 @@ pub trait AudioProcessor: Send {
         self.reset();
     }
 
+    /// Before begin or process: by how many frames the sound of the next block is later than the
+    /// position in the transport, because of the latency of what is in front of it. Whatever
+    /// happens at fixed places of the song needs this, so that a file in place of the effects
+    /// before it changes nothing.
+    fn sound_is_late(&mut self, _frames: usize) {}
+
     /// Stereo detector input for the next block only, before begin or process.
     /// No call means the auxiliary input is disconnected.
     fn side_chain(&mut self, _left: &[f32], _right: &[f32]) {}

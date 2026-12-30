@@ -4,11 +4,12 @@
 use crate::sharing::Sharing;
 use crate::sounds::{JobId, Sounds, background_task::Task, export::true_peak::TruePeak};
 use crate::{
-    Job, JobKind, Session, SessionError,
+    Job, JobKind, SAMPLE_RATE, Session, SessionError,
     playback_plan::{Need, audio_clip, need_of},
     state::Core,
 };
 use moss_audio_engine::{FRAME_EPSILON, PlanClip};
+use moss_effects::{KFilter, lufs};
 use moss_project_model::{
     AudioSpan, Clip, ClipId, EditError, MAX_CLIP_GAIN_DB, TempoMap, Ticks, TrackKind,
 };
@@ -404,27 +405,28 @@ fn apply(
     Ok(())
 }
 
-// BS.1770-4, tables 1 and 2 at the project rate (48 kHz).
-#[derive(Default, Clone, Copy)]
-struct Biquad(f64, f64);
-impl Biquad {
-    fn run(&mut self, x: f64, b: [f64; 3], a: [f64; 2]) -> f64 {
-        let y = b[0] * x + self.0;
-        self.0 = b[1] * x - a[0] * y + self.1;
-        self.1 = b[2] * x - a[1] * y;
-        y
-    }
-}
-
-#[derive(Default)]
 pub struct Meter {
-    filters: [[Biquad; 2]; 2],
+    filters: [KFilter; 2],
     true_peak: TruePeak,
     peak: f64,
     energy: f64,
     frames: usize,
     quarters: [f64; 4],
     blocks: Vec<f64>,
+}
+
+impl Default for Meter {
+    fn default() -> Self {
+        Self {
+            filters: [KFilter::new(SAMPLE_RATE); 2],
+            true_peak: TruePeak::default(),
+            peak: 0.,
+            energy: 0.,
+            frames: 0,
+            quarters: [0.; 4],
+            blocks: Vec::new(),
+        }
+    }
 }
 
 const STEP: usize = 4800;
@@ -434,15 +436,10 @@ impl Meter {
         if self.frames.is_multiple_of(STEP) {
             self.quarters[slot] = 0.;
         }
-        for (x, [shelf, high]) in [l, r].into_iter().zip(&mut self.filters) {
+        for (x, filter) in [l, r].into_iter().zip(&mut self.filters) {
             self.peak = self.peak.max(x.abs());
             self.energy += x * x;
-            let x = shelf.run(
-                x,
-                [1.53512485958697, -2.69169618940638, 1.19839281085285],
-                [-1.69065929318241, 0.73248077421585],
-            );
-            let y = high.run(x, [1., -2., 1.], [-1.99004745483398, 0.99007225036621]);
+            let y = filter.push(x);
             self.quarters[slot] += y * y;
         }
         self.true_peak.add([l, r]);
@@ -491,10 +488,6 @@ impl Meter {
             rms: (self.energy / (2 * self.frames.max(1)) as f64).sqrt(),
         }
     }
-}
-
-fn lufs(energy: f64) -> f64 {
-    -0.691 + 10. * energy.log10()
 }
 
 #[cfg(test)]

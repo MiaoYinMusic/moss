@@ -55,7 +55,12 @@ impl Monitor {
         let db = |[l, r]: [f32; 2]| (20. * l.max(r).max(0.).log10()).clamp(-90., 24.);
         let mut next = self.reading;
         if self.effect != Face::Fx(Effect::Gain) {
-            next.input = db(m.input);
+            // The curve of a Compressor sees what its detector has found.
+            next.input = db(if self.effect == Face::Fx(Effect::Compressor) {
+                [m.level; 2]
+            } else {
+                m.input
+            });
             next.reduction = m.reduction.max(0.);
         }
         if self.effect != Face::Fx(Effect::Compressor) {
@@ -67,7 +72,7 @@ impl Monitor {
         }
     }
     pub fn follow(&mut self, values: &BTreeMap<u16, f64>, cx: &mut Context<Self>) {
-        if [0, 1, 2, 6, 7, 8, 20]
+        if [0, 1, 2, 6, 7, 8, 20, 24]
             .iter()
             .any(|k| self.values[k] != values[k])
         {

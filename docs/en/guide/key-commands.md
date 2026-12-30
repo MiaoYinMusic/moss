@@ -155,7 +155,7 @@ Try another arrangement or mix without a second project. Every project has **Mai
 | Regions | Semicolon | Same | Move the start of the selection to the playhead |
 | Regions and notes | ⌫ or Delete / ⌥← / ⌥→ | Backspace or Delete / Alt+Left / Alt+Right | Delete selection / nudge left / nudge right |
 | MIDI | ⌥↑ / ⌥↓, ⌥⇧↑ / ⌥⇧↓ | Alt+Up / Alt+Down, Alt+Shift+Up / Alt+Shift+Down | Transpose up / down one semitone or one octave, also from Functions. A region, or the notes selected in the Piano Roll, moves only if every note stays between C−2 and G8. A message names the regions that stay. Regions that show the same notes, such as aliases, move or stay together. The halves of a split region do not hold each other back |
-| Software instrument channel strip | Click MIDI FX | Same | Insert an effect. Click its name to open the panel. Drag to reorder. Arpeggiator and Chord each have eight presets |
+| Software instrument channel strip | Click MIDI FX | Same | Insert an effect. Click its name to open the panel. Drag to reorder. Each effect has [presets](../features/instruments-and-routing.md#patterns-and-presets) |
 | MIDI region inspector | Apply MIDI Effects to Region | Same | Write the result to selected regions, remove sustain events used by the arpeggiator, keep other controllers and bypass MIDI effects on the same track. ⌘Z restores everything in one step |
 | More in the region inspector, Piano Roll toolbar | Q-Swing, Q-Strength, Q-Range | Same | Set swing, strength and distance from the grid, then use Quantize |
 | MIDI and audio | Q | Same | Quantize selected regions, including mixed MIDI and audio selections, in one undoable step. The Tracks area uses the LCD division. Editors use their own grids, except Smart in the Audio Editor also uses the LCD division. Moss enables Flex on audio tracks as needed. If audio has yet to download to this Mac, only MIDI gets quantized |
@@ -331,17 +331,18 @@ On Linux, Moss cannot read audio files yet. Audio regions are silent there, and 
 | Mixer | ⇧G / Groups Active | Shift+G / Groups Active | Suspend or resume groups for yourself. Suspended strips show Groups Off |
 | Mixer | Click a send slot / drag the adjacent knob | Same | Select or create a bus. Choose Post Pan, Post Fader or Pre Fader / set the level. ⌥-click the name to bypass or the knob to return to 0 dB |
 | Mixer | Click the output slot | Same | Route to Stereo Out, a bus or a new bus |
-| Channel strip | Instrument slot | Same | Find Synth, Drums and Sampler under Moss. Click Presets or the current preset name in the panel header to change sounds |
+| Channel strip | Instrument slot | Same | Find Synth, Drums and Sampler under Moss. |
 | Sampler | Drag a file or audio region | Not on Linux yet | Drop on the panel, an empty instrument track header or empty space below the headers. Regions include track effects |
 | Sampler | Drag waveform handles or drag zone values vertically | Same | Trim, loop, crossfade, change pitch, velocity range or choke group |
 | Audio region | Right-click → Convert to New Sampler Track | Not on Linux yet | Choose Hits or Flex Markers. Moss mutes the original and creates a MIDI region on a new track to trigger slices at their original positions |
 | Mixer | + / − beside a multi-output instrument slot | Same | Connect the next available output pair to a new bus / remove the last output bus |
-| Mixer | Side Chain | Same | Choose a track, bus or None in the Compressor or Gate header or in the slot menu of a VST3 or CLAP effect with a side chain input |
+| Mixer | Side Chain | Same | Choose a track, bus or None in the Compressor, Gate or EQ header or in the slot menu of a VST3 or CLAP effect with a side chain input |
 | Mixer | Output slot → No Output | Same | Turn off direct output while keeping sends and side chains |
 | Mixer | Audio FX slot | Same | Built-in EQ, Compressor, Gate, Reverb, Delay, Limiter and Gain come first, followed by Audio Units, VST3 and CLAP. Buses and Stereo Out accept these too |
 | Plug-in slot menu | Click the star / ⌘D | Click the star / Ctrl+D | Add the plug-in, or the highlighted one, to your [favorites](../features/instruments-and-routing.md#favorites-and-plug-in-groups) at the top of the menu, or remove it |
 | Plug-in slot menu | Right-click a plug-in / a group of your own | Same | Choose its groups or make a new one / rename, move or delete the group |
 | Built-in effects | Drag a knob or EQ point / ⇧-drag / ⌥-click / double-click | Drag a knob or EQ point / Shift-drag / Alt-click / double-click | Adjust / fine-tune / reset to default / type a value. Double-clicking an EQ point turns off that band |
+| Panel header of a built-in instrument or effect | Click Presets or the current preset name, then point at a line | Same | Load settings for a purpose, or see what a preset is good for |
 | Built-in effects | Right-click a knob | Same | Show or delete its automation |
 
 ## Import, export and bounce

@@ -107,7 +107,7 @@ impl Shown {
     }
 }
 
-struct Numbers<const N: usize>([AtomicU32; N]);
+pub(crate) struct Numbers<const N: usize>([AtomicU32; N]);
 
 impl<const N: usize> Default for Numbers<N> {
     fn default() -> Self {
@@ -116,10 +116,10 @@ impl<const N: usize> Default for Numbers<N> {
 }
 
 impl<const N: usize> Numbers<N> {
-    fn read(&self) -> [f32; N] {
+    pub(crate) fn read(&self) -> [f32; N] {
         self.0.each_ref().map(|x| f32::from_bits(x.load(Relaxed)))
     }
-    fn write(&self, numbers: &[f32; N]) {
+    pub(crate) fn write(&self, numbers: &[f32; N]) {
         for (cell, x) in self.0.iter().zip(numbers) {
             cell.store(x.to_bits(), Relaxed);
         }

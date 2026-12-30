@@ -17,9 +17,13 @@ use std::time::{Duration, Instant};
 
 use freezing::*;
 use moss_plugin_host::Timing;
-use moss_project_model::{Bpm, ChangeId, ClipTarget, TrackId, TrackKind, UndoScope, Zone};
+use moss_project_model::{
+    Automated, Bpm, ChangeId, ClipTarget, KeySignature, MidiEffect, SlotId, TimeSignature, TrackId,
+    TrackKind, UndoScope, Zone,
+};
 use moss_project_session::{
-    BounceResult, FileState, FreezeState, Instrument, JobId, JobKind, Session, SlotStatus,
+    BounceResult, BounceSource, FileState, FreezeState, InPlaceOptions, Instrument, JobId, JobKind,
+    Session, SlotStatus,
 };
 use support::{LIMIT, Rig, Saving, TICK, TempFolder, difference, effect, peak};
 
@@ -129,6 +133,128 @@ fn while_it_renders(
     act(rig);
     rig.plugins.holds_renders.store(false, Relaxed);
     finish(rig, job)
+}
+
+/// The Transposer of this track, which follows the key of the song.
+fn follow_the_key(rig: &mut Rig, track: TrackId) -> SlotId {
+    let slot = rig.insert_midi_effect(track, MidiEffect::Transposer, None);
+    let slot = slot.unwrap();
+    // More Scales: Song Key.
+    rig.turn_knobs(slot, &[(4289, Some(1.))]).unwrap();
+    slot
+}
+
+fn e_major(rig: &mut Rig) {
+    let key = KeySignature::new(4, false);
+    rig.edit(|e| e.set_key(0, key, false)).unwrap();
+}
+
+#[test]
+fn a_new_key_of_the_song_changes_only_frozen_tracks_that_follow_it() {
+    let mut rig = Rig::new("Anna");
+    let (follows, _) = bass(&mut rig);
+    let (stays, organ) = rig.add_instrument("Keys");
+    play_notes(&mut rig, stays, 0, BAR);
+    wait_for(&mut rig, organ);
+    let scale = rig.insert_midi_effect(stays, MidiEffect::Transposer, None);
+    // Its own one, Major.
+    rig.turn_knobs(scale.unwrap(), &[(3021, Some(1.))]).unwrap();
+    follow_the_key(&mut rig, follows);
+    for track in [follows, stays] {
+        freeze(&mut rig, track).unwrap();
+    }
+    e_major(&mut rig);
+    rig.tick();
+    assert_eq!(rig.freeze_state(follows), FreezeState::Changed);
+    assert_eq!(rig.freeze_state(stays), FreezeState::Frozen);
+    rig.undo(UndoScope::Edits).unwrap();
+    rig.until("the file plays again", |session| {
+        session.freeze_state(follows) == FreezeState::Frozen
+    });
+}
+
+#[test]
+fn a_track_whose_key_changes_while_it_renders_is_not_frozen() {
+    for follows in [true, false] {
+        let mut rig = Rig::new("Anna");
+        let (track, _) = bass(&mut rig);
+        if follows {
+            follow_the_key(&mut rig, track);
+        }
+        let result = while_it_renders(&mut rig, track, e_major);
+        assert_eq!(result.is_err(), follows, "{result:?}");
+    }
+}
+
+/// A region that was bounced in one key stays when the song has another one by then.
+#[test]
+fn a_bounce_keeps_its_region_if_the_key_changes_meanwhile() {
+    let major = [(3021, Some(1.))];
+    let song_key = [(4289, Some(1.))];
+    // Without a Transposer, with one that has a scale of its own, and with the key of the song.
+    for (knobs, follows) in [(None, false), (Some(major), false), (Some(song_key), true)] {
+        let mut rig = Rig::new("Anna");
+        let (track, _) = bass(&mut rig);
+        if let Some(knobs) = knobs {
+            let slot = rig.insert_midi_effect(track, MidiEffect::Transposer, None);
+            rig.turn_knobs(slot.unwrap(), &knobs).unwrap();
+        }
+        let clip = rig.project().clips_on(track).next().unwrap().id;
+        rig.plugins.holds_renders.store(true, Relaxed);
+        let source = BounceSource::Regions(vec![clip]);
+        let options = InPlaceOptions::default();
+        let job = rig.bounce_in_place(source, options).unwrap();
+        rig.until("it renders", |rig| {
+            let mut jobs = rig.bounce_jobs();
+            jobs.any(|(id, state)| id == job && state.fraction.is_some())
+        });
+        e_major(&mut rig);
+        rig.plugins.holds_renders.store(false, Relaxed);
+        finish(&mut rig, job).unwrap();
+        assert_eq!(rig.project().clip(clip).unwrap().muted, !follows);
+    }
+}
+
+#[test]
+fn a_bounce_keeps_its_region_if_a_meter_change_changes_the_strum() {
+    for (direction, curve, follows) in [
+        (None, None, false),
+        (Some(0.), None, false),
+        (Some(2.), Some(0.), false),
+        (Some(2.), None, true),
+        (Some(0.), Some(2. / 3.), true),
+    ] {
+        let mut rig = Rig::new("Anna");
+        let (track, _) = bass(&mut rig);
+        if let Some(direction) = direction {
+            let slot = rig
+                .insert_midi_effect(track, MidiEffect::Chord, None)
+                .unwrap();
+            rig.turn_knobs(slot, &[(4256, Some(96.)), (4257, Some(direction))])
+                .unwrap();
+            if let Some(value) = curve {
+                rig.edit(|e| e.add_points(Automated::Knob(slot, 4257), &[(0, value)]))
+                    .unwrap();
+            }
+        }
+        let clip = rig.project().clips_on(track).next().unwrap().id;
+        let before = rig.project().performance(track).notes;
+        rig.plugins.holds_renders.store(true, Relaxed);
+        let source = BounceSource::Regions(vec![clip]);
+        let job = rig
+            .bounce_in_place(source, InPlaceOptions::default())
+            .unwrap();
+        rig.until("it renders", |rig| {
+            let mut jobs = rig.bounce_jobs();
+            jobs.any(|(id, state)| id == job && state.fraction.is_some())
+        });
+        rig.edit(|e| e.set_signature(0, TimeSignature::new(3, 8)))
+            .unwrap();
+        rig.plugins.holds_renders.store(false, Relaxed);
+        assert_eq!(rig.project().performance(track).notes != before, follows);
+        finish(&mut rig, job).unwrap();
+        assert_eq!(rig.project().clip(clip).unwrap().muted, !follows);
+    }
 }
 
 #[test]

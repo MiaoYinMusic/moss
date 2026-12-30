@@ -50,7 +50,85 @@ See Instruments and routing for [side chains](instruments-and-routing.md#side-ch
 
 Moss includes EQ (8 bands), Compressor, Gate, Reverb, Delay, Limiter and Gain. Their panels open in the project window. A live spectrum appears behind the EQ curve.
 
-Ceiling in Limiter sets the peak limit. On a bus fed only by sends, Reverb and Delay start at Dry 0%, Wet 100% because the original sound already comes through the tracks. Elsewhere they start at Dry 100%, Wet 25%.
+Choose **Presets** in the panel header of an EQ to set all of its knobs for a purpose, such as a lead voice, a kick or a hum of the mains. Hold the pointer over a preset to see what it is good for. The side chain stays. On the sound it is meant for, a preset is about as loud as no EQ. In presets with a Range, the Threshold suits a track with peaks of about −6 dBFS. On a quieter track, turn it down.
+
+On a bus fed only by sends, Reverb and Delay start at Dry 0%, Wet 100% because the original sound already comes through the tracks. Elsewhere they start at Dry 100%, Wet 25%.
+
+**Update together if a third-party effect follows an instrument or effect of Moss.** Drums, Sampler and the built-in effects sound different from those of Moss 0.2.13 and older, EQ and Gain only if they do something that it cannot do. The files that Moss renders for others then do not fit both versions. Whoever still has the older one hears the track without the third-party effect. The other way round, Moss plays the file of the older version and shows Older sound, until the owner has updated and rendered again.
+
+### Compressor, Limiter, Gate and Gain
+
+**Click Presets in the panel and choose by purpose.** Hold the pointer over one to see what it is good for. A preset sets all knobs in one step of the history. The side chain stays, and a knob with an automation curve goes on following it. The Thresholds suit a part with peaks near −6 dB. If the reduction meter hardly moves, lower the Threshold.
+
+The presets of the Compressor are about as loud as the sound without it, so you hear what they do. **Match Loudness**, which agents can use, listens to your own track for five seconds and sets Makeup Gain to the same end. **Auto Gain** only guesses from the knobs.
+
+| Character | What it is good for |
+| --- | --- |
+| Digital | Does what the knobs say. The gain stands still between the crests of a bass note, so low notes stay clean |
+| Opto | Soft, and slower to let go after a long loud part. For voices and bass |
+| VCA | The louder the hit, the faster it grips. For drums and buses. Between the hits it is the same as Digital, so on even sounds you hear no difference |
+
+- **Range** limits how far a Compressor turns down. **Hold** keeps the reduction for a while before Release begins.
+- **Lookahead** lets the Compressor or Gate see a hit before it comes. Moss makes up for the delay. No curve can move this knob, because every track would jump with it.
+- **Delta** plays only what the Compressor or Limiter takes away. That of the Limiter is never louder than its output, so it stays below the Ceiling, too. **Listen** plays what steers it.
+- **Limiter**: raise Input Gain until the song is loud enough. No peak passes the Ceiling, also not between the samples, and it stays 0.1 to 0.2 dB below. With Auto Release a short peak is forgotten at once and a loud part is not. A lookahead of 6 ms is cleaner on deep bass.
+- **Gate**: a gate that has opened stays open for at least 25 ms, so a dying note does not chatter. With Mode on **Duck** it turns the track down while the side chain sounds, by the Range.
+- **Gain** also sets Mid and Side apart, plays one side on both, and removes an offset with DC Filter. **Bass Mono** makes everything below its frequency the same on both sides. It is gentle: an octave below, 7 dB of the sides are gone.
+
+A very fast Release still follows the waves of a deep bass and roughens it. Digital and VCA without Auto Release are clean from 50 ms on. Opto needs about 75 ms for 42 Hz, and the lowest string of a five-string bass is not quite clean even at 150 ms.
+
+Moss 0.2.13 and older opens such a song and keeps all of these settings, but plays its own older sound. It plays VCA as Opto, and leaves out Range of the Compressor, Hold of the Compressor, Lookahead, Delta and the new knobs of Gain. **A Gate on Duck plays there as a gate**: the track is quieter by the Range until the side chain sounds.
+
+### The bands of an EQ
+
+Each of the eight bands can be a Bell, a Low or High Shelf, a Low or High Cut, a Notch or a Tilt. A new EQ begins with a low cut and a high cut that are off, two shelves and four bells. Click a band to see the rest of its settings on the right.
+
+- **Channels** limits a band to Left, Right, Mid or Side, for example to cut the low notes only at the sides.
+- **Range** lets a bell or a shelf follow the sound. The louder its own frequencies are, the further the band moves, up to the whole Range. A Range below 0 dB turns a sharp or booming note down only while it is there. Threshold sets how loud that is. Attack and Release set how fast the band moves.
+- **Side Chain** in the header lets another track move the bands that have a Range. The bass can make room for the kick at 60 Hz only.
+- **Auto Gain** makes up for the loudness that the bands add or take, so that you hear their tone and not their level. It follows the knobs, not the sound, and counts on the spectrum of a full mix. On a single voice or a bass, a few dB can remain.
+- **Amount** scales the Gain of bells, shelves and tilts and the Range of bells and shelves. At 0% only cuts and notches remain. At 200% Gain and Range double up to the band's limits.
+
+Moss 0.2.13 and older opens such a song and keeps all of these settings, but does not play Auto Gain, Amount, Channels or Range. A band of another type sounds there like the band it was at first: a bell on Band 1 becomes a low cut.
+
+### Reverb
+
+**Click Presets in the panel and choose by purpose.** There are 17 for voices, drums, bass, guitars, piano, strings, pads and a whole mix. On a track each is about as loud as the sound without Reverb. A preset sets all knobs in one step of the history. A knob with an automation curve goes on following it. On a bus fed only by sends each preset sets Dry to 0% and Wet to 100%, and there some are louder than others.
+
+| Type | What you hear |
+| --- | --- |
+| Room, Chamber, Hall | Single reflections first, then the tail. A sound on the left begins on the left |
+| Plate, Foil | Dense at once, without single reflections. The highs of Foil die away sooner, so it is warmer |
+| Bloom | Swells slowly into a cloud, for pads and long notes |
+
+- **Distance** moves the sound away from you without changing how loud it is. At 0% you hear only the first sound, at 100% only the tail.
+- **Decay** is the time of the middle frequencies. **Low Decay** says how long the lows below Low Decay Frequency last compared with that. **Damping** shortens the highs above Damping Frequency.
+- With **Pre-Delay Sync** the reverb waits for the note in Pre-Delay Note and follows the tempo. A note longer than one second is halved until it fits.
+- **Ducking** turns the tail down while something plays, by up to this many decibels, and Ducking Release says how soon it comes back. It needs no side chain and no threshold.
+- **Freeze** holds what rings at that moment, and you can play over it. If nothing rings, there is nothing to hold. Stop ends the hold. Switch Freeze off and on again for a new one. If a hold goes on behind the last region, so do a bounce and a frozen track, until automation switches Freeze off. After 30 seconds the hold fades out there.
+- **Shimmer** lets a part of the tail climb by an octave each time it comes round.
+- While automation moves **Size**, one space blends into the next. The tail gets shorter, and a held note can get softer.
+
+### Delay
+
+**Click Presets in the panel and choose by purpose.** There are 13 for voices, guitars, drums, bass, synths and pads. Hold the pointer over one to see what it is good for. On a track, with the sound it is meant for, each is about as loud as the sound without Delay. A preset sets all knobs in one step of the history. A knob with an automation curve goes on following it. On a bus fed only by sends each preset sets Dry to 0% and Wet to 100%.
+
+| Character | What becomes of an echo |
+| --- | --- |
+| Digital | It stays as it is |
+| Tape | It sways in pitch, saturates, and gets a little darker each time it comes round. Modulation says how worn the machine is |
+| Analog | It is darker the longer the time is, and a little squeezed, as in an old pedal |
+
+- With **Dual** the right side has its own time, in Right Note or Right Time. **Ping-Pong** sends each echo to the other side.
+- **Low Cut** and **High Cut** shape every echo, also the first. At 20 Hz and 20 kHz they are off.
+- **Time Change** says what you hear while the time or the tempo changes in Digital. Crossfade goes over to a new time in the same pitch. Glide bends the pitch, as on a tape. The other machines always glide. If a line of automation moves Time, the pitch bends with Crossfade, too.
+- **Drive** saturates the echoes. It does not change how fast they fade away: Feedback does that, and the cuts take their part each time. With Feedback above 100% the echoes build up and can go on for minutes. Moss holds them at about full scale.
+- **Diffusion** washes the echoes, until they become a room.
+- **Ducking** turns the echoes down while something plays, by up to this many decibels, and Ducking Release says how soon they come back. It needs no side chain and no threshold.
+- **Input** says how much of the sound goes into the echo. To throw a single word, draw Input at 0% and raise it to 100% on that word. Its echoes ring on.
+- **Freeze** repeats the last sounds in the echo without an end, and you can play over them. If nothing has just sounded, there is nothing to hold. Stop ends the hold. Switch Freeze off and on again for a new one. If a hold goes on behind the last region, so do a bounce and a frozen track, until automation switches Freeze off. After 30 seconds the hold fades out there.
+
+Moss 0.2.13 and older opens such a song and keeps all of these settings, but does not play Character, Drive, Modulation Rate, Diffusion, Dual, Width, Input, Freeze and Ducking.
 
 ## Who can do what in a shared project
 
@@ -140,7 +218,7 @@ Moving or copying by whole bars, looping a region or splitting it in place can r
 
 **While a new render is pending**, after an edit or while the owner is offline, Moss tries these in order.
 
-1. The matching passage from an older file of the same recording with the same effects. Moss adjusts for current gain and shows Older sound before the region name.
+1. The matching passage from an older file of the same recording with the same effects. Moss adjusts for current gain and shows Older sound before the region name. Behind an instrument of Moss, it takes only a file with the notes and knobs of now, as one from Moss 0.2.13 can be.
 2. Audio without the missing effects. Later effects still run. Moss shows Without effects before the region name. Hover over the region to identify the missing plug-in. The region keeps playing.
 
 Moss **runs your plug-ins live** when this computer can run every plug-in on the strip. If another person’s effects follow yours, Moss plays their file only when it matches exactly, your plug-in windows are closed and you have no unsaved plug-in changes. This lets you hear their effects too. Otherwise yours run live and you miss their part.

@@ -80,6 +80,7 @@ pub struct Engine {
 
 struct KnownTrack {
     meter: Arc<PeakMeter>,
+    midi_lights: Arc<moss_project_model::MidiLights>,
     is_in_plan: bool,
     /// Those of the last plan.
     clips: Arc<[PlanClip]>,
@@ -571,11 +572,13 @@ impl Engine {
         if !self.tracks.contains_key(&key) {
             let meter = Arc::new(PeakMeter::default());
             let track = Track::new(key, self.output.sample_rate, meter.clone());
+            let midi_lights = track.midi_lights.clone();
             self.send(Message::AddTrack(track));
             self.tracks.insert(
                 key,
                 KnownTrack {
                     meter,
+                    midi_lights,
                     is_in_plan: false,
                     clips: [].into(),
                     midi_fx: None,
@@ -861,6 +864,11 @@ impl Engine {
     /// fader.
     pub fn take_track_levels(&self, track: TrackKey) -> [f32; 2] {
         (self.tracks.get(&track)).map_or([0.0; 2], |track| track.meter.take())
+    }
+
+    /// What the MIDI effects of a track do just now.
+    pub fn midi_lights(&self, track: TrackKey) -> Option<&moss_project_model::MidiLights> {
+        Some(&*self.tracks.get(&track)?.midi_lights)
     }
 
     /// By how many samples everything is heard later because of the plugins.

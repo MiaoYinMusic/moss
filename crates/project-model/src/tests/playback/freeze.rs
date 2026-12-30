@@ -724,7 +724,9 @@ fn a_track_without_a_side_chain_keeps_its_key_in_every_moss() {
     let keys = s.tracks().map(|track| s.key(track).unwrap());
     let own = keys.map(|key| crate::FileHash(key.own).to_string());
     let kept = [
-        "413ffaa705d2c823f0973257c41f2a355bb731bdac661728a546b3abf3b06cc1",
+        // 413ffaa7 up to 0.2.13. A curve goes through 0 dB of its EQ, and there a band begins
+        // without a thump now.
+        "df3a5118d9abe4cc9b745e063d51a1537fcf93c03dd61a1be24c7d27985b7e93",
         "8662087cf32b726f54dc5ea8a7b96a31e520270d905efdcfadcae7adf1721907",
         "a6889be57f3f932332dac9232218f2c466d4d63dc7624f0ce40a0801961529a2",
         "b4d43a01e0308115d1a04de9371fd962cc5fa5353c639c59b37ce1739596307e",
@@ -738,9 +740,10 @@ fn a_track_without_a_side_chain_keeps_its_key_in_every_moss() {
     }
 }
 
-/// 0.2.13 and those before it do not know the Wave Synth, and freeze the silence.
+/// 0.2.13 and those before it freeze the old Drums and the old Sampler, and the silence of a Wave
+/// Synth that they do not know.
 #[test]
-fn silence_frozen_by_an_old_moss_is_not_used() {
+fn what_an_old_moss_froze_is_used_only_if_it_sounds_the_same() {
     let own = [(0, 2000), (1, 2101), (2, 2040), (3, 4101)].map(|(number, knob)| {
         let mut e = editor(0);
         let track = e.add_track(TrackKind::Instrument, "", None).unwrap();
@@ -757,8 +760,8 @@ fn silence_frozen_by_an_old_moss_is_not_used() {
         "9fe642e1636dfe6b1873e5924d1d172bf7c6aef721c70e2612d6796855c179fd",
         "8834903eafc212742ce61989719fff529afa544886698789a4e46973534159cc",
     ];
-    assert_eq!(own[..3], old[..3]);
-    assert_ne!(own[3], old[3]);
+    let is_used = [0, 1, 2, 3].map(|number| own[number] == old[number]);
+    assert_eq!(is_used, [true, false, false, false]);
 }
 
 #[test]

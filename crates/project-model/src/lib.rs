@@ -29,7 +29,8 @@ mod midi_effects;
 mod project_folder;
 mod template;
 pub use midi_effects::{
-    MAX_MIDI_FX, MidiChain, MidiEffect, MidiInput, MidiKnob, MidiPlayer, MidiScore, chord_start,
+    CHORD_KEYS, DrawnSteps, MAX_MIDI_FX, MIDI_STEPS, MidiChain, MidiEffect, MidiInput, MidiKnob,
+    MidiLight, MidiLightKind, MidiLights, MidiPlayer, MidiPreset, MidiScore, StepLane, chord_start,
 };
 mod playback;
 mod project;
@@ -38,8 +39,8 @@ pub use project::stacks::StackKind;
 mod change_table;
 mod time;
 pub use project::sampler_zones::{
-    MIN_SLICE, SliceEdit, SliceMapping, Zone, clean_slice_frames, free_slice_keys, slice_mapping,
-    slice_set,
+    MIN_SLICE, MOST_TURNS, SliceEdit, SliceMapping, Sound, Zone, clean_slice_frames,
+    free_slice_keys, slice_mapping, slice_set,
 };
 
 pub use alternatives::{AllSongs, Alternative};

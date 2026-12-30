@@ -5,11 +5,11 @@ use std::collections::BTreeSet;
 
 use moss_project_model::{Automated, MidiEffect, Slot, SlotId};
 use moss_project_session::instrument_presets::PresetsOfSlots;
-use moss_project_session::{Instrument, Session, SlotStatus, wave_synth::is_off_point};
+use moss_project_session::{Session, SlotStatus, preset_knobs, presets, wave_synth::is_off_point};
 use serde_json::{Map, Value, json};
 
 use crate::Problem;
-use crate::actions::effects::{param_name, presets, somebody_elses, title};
+use crate::actions::effects::{param_name, pattern, somebody_elses, title};
 use crate::actions::wave_synth::describe;
 use crate::short_ids::{ShortIds, Thing};
 
@@ -46,7 +46,7 @@ pub(super) fn read(s: &Session, names: &mut ShortIds, q: &super::Query) -> Resul
     Ok(json!({
         "items": items,
         "more": more,
-        "knobs_are": "Only those that differ from the default, or from preset where one is named. Those in automated follow a curve.",
+        "knobs_are": "Settings to apply over the default or the named preset. Those in automated follow a curve.",
     }))
 }
 
@@ -78,15 +78,25 @@ fn one(
                 .collect::<Vec<_>>()
         };
         // The song does not say which preset was loaded. The one with the fewest
-        // turned knobs describes the sound in the fewest words.
-        let mut shown = turned(&[]);
-        for (i, name) in presets(&slot.device).into_iter().enumerate() {
-            let from = preset(slot, i);
-            let others = turned(&from);
-            if others.len() < shown.len() {
-                item["preset"] = json!(name);
-                shown = others;
+        // turned knobs describes the sound in the fewest words. A drawn lane counts as one.
+        // For a single knob, its value says more than a name.
+        let words = |shown: &[_], drawn: &Option<Value>| {
+            let lanes = drawn.as_ref().and_then(Value::as_object);
+            shown.len() + lanes.map_or(0, Map::len)
+        };
+        let (mut shown, mut drawn) = (turned(&[]), pattern(slot, &[]));
+        let most = words(&shown, &drawn).saturating_sub(1);
+        for (i, preset) in presets(&slot.device).iter().enumerate() {
+            // The knobs that it does not name go back to their default.
+            let from = preset_knobs(&slot.device, i).unwrap_or_default();
+            let (others, lanes) = (turned(&from), pattern(slot, &from));
+            if words(&others, &lanes) < words(&shown, &drawn).min(most) {
+                item["preset"] = json!(preset.name);
+                (shown, drawn) = (others, lanes);
             }
+        }
+        if let Some(drawn) = drawn {
+            item["pattern"] = drawn;
         }
         // It does say it for a Wave Synth.
         if let Some(preset) = known.of(slot) {
@@ -103,12 +113,22 @@ fn one(
                 knobs.insert(title(k), json!(k.text(value(k.id, k.default))));
             }
         }
+        // Applying Scale alone switches off More Scales, even after loading a preset.
+        if slot.device.midi_effect() == Some(MidiEffect::Transposer)
+            && knobs.contains_key("Scale")
+            && let Some(more) = parameters.iter().find(|k| k.id == 4289)
+        {
+            let setting = more.text(value(more.id, more.default));
+            if setting != "Off" {
+                knobs.insert(title(more), json!(setting));
+            }
+        }
         describe(s, known, slot, &mut item);
         if let SlotStatus::Crashed(why) = s.slot_state(slot.id).status {
             item["unknown"] = json!(why);
         }
         if slot.device.midi_effect() == Some(MidiEffect::Chord) {
-            item["chords"] = super::knobs(s, slot.id, 0)?["chords"].take();
+            item["chords"] = super::knobs(s, slot.id, None, 0)?["chords"].take();
         }
     } else {
         let is_here = match s.slot_state(slot.id).status {
@@ -186,20 +206,4 @@ fn one(
         item["automated"] = json!(automated);
     }
     Ok(item)
-}
-
-/// What a preset sets. The other knobs go back to their default.
-fn preset(slot: &Slot, index: usize) -> Vec<(u16, f64)> {
-    if let Some(fx) = slot.device.midi_effect() {
-        let knobs = fx.preset(index).unwrap_or_default();
-        return (knobs.into_iter())
-            .filter_map(|(id, v)| Some((id, v?)))
-            .collect();
-    }
-    match slot.device {
-        moss_project_model::Device::Instrument { number, .. } => Instrument::from_number(number)
-            .and_then(|i| i.preset(index))
-            .unwrap_or_default(),
-        _ => Vec::new(),
-    }
 }

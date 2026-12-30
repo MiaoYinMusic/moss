@@ -11,7 +11,7 @@ pub(crate) use wave::measure as measure_wave_synth;
 pub use wave::{WaveView, install_presets, refresh_presets};
 mod midi;
 use instrument::Selection;
-use moss_project_model::MidiEffect;
+use moss_project_model::{BuiltIn, Device, MidiEffect};
 use moss_project_session::Instrument;
 use moss_project_session::instrument_presets::{InstrumentPreset, Sound};
 
@@ -28,6 +28,19 @@ impl Face {
             Self::Midi(e) => e.name(),
             Self::Instrument(i) => i.name(),
         }
+    }
+    fn presets(self) -> Vec<moss_project_session::Preset> {
+        moss_project_session::presets(&match self {
+            Self::Fx(effect) => Device::BuiltIn(BuiltIn {
+                effect: effect.number(),
+                name: effect.name().into(),
+            }),
+            Self::Midi(effect) => Device::MidiFx(effect),
+            Self::Instrument(instrument) => Device::Instrument {
+                number: instrument.number(),
+                name: instrument.name().into(),
+            },
+        })
     }
     fn parameters(self) -> &'static [Parameter] {
         match self {
@@ -50,6 +63,8 @@ pub struct ZoneView {
     pub tempo: (f64, bool),
     pub id: moss_project_model::ZoneId,
     pub zone: moss_project_model::Zone,
+    /// As up to 0.2.14: the fade of its loop lies inside the loop, and always has room.
+    pub has_old_loop: bool,
     pub name: String,
     pub samples: Option<Arc<[f32]>>,
     pub peaks: Option<Arc<moss_project_session::Peaks>>,
@@ -502,11 +517,15 @@ impl Panels {
         }
     }
 
-    pub fn sampler_tempo(&mut self, slot: u128, bpm: f64, cx: &mut App) {
-        if let Some(f) = self.get(slot)
-            && f.effect == Face::Instrument(Instrument::Sampler)
-        {
+    /// Where the song is now. A panel that does not show the tempo leaves it alone.
+    pub fn set_tempo(&mut self, slot: u128, bpm: f64, cx: &mut App) {
+        if let Some(f) = self.get(slot) {
             f.panel.update(cx, |p, cx| {
+                let has_notes = matches!(f.effect, Face::Fx(Effect::Delay | Effect::Reverb));
+                if p.tempo != bpm && has_notes {
+                    p.tempo = bpm;
+                    cx.notify();
+                }
                 for view in &mut p.data.zones {
                     if !view.tempo.1 && view.tempo.0 != bpm {
                         view.tempo.0 = bpm;
@@ -573,13 +592,13 @@ fn dimensions(effect: Face) -> Size<Pixels> {
         Face::Instrument(Instrument::WaveSynth) => wave::SIZE,
         Face::Instrument(Instrument::Drums) => (610., 438.),
         Face::Instrument(Instrument::Sampler) => (900., 664.),
-        Face::Fx(Effect::Eq) => (740., 474.),
+        Face::Fx(Effect::Eq) => (900., 474.),
         Face::Fx(Effect::Compressor) => (740., 440.),
         Face::Fx(Effect::Gate) => (520., 444.),
-        Face::Fx(Effect::Reverb) => (668., 372.),
-        Face::Fx(Effect::Delay) => (668., 354.),
-        Face::Fx(Effect::Limiter) => (416., 312.),
-        Face::Fx(Effect::Gain) => (366., 254.),
+        Face::Fx(Effect::Reverb) => (900., 476.),
+        Face::Fx(Effect::Delay) => (900., 473.),
+        Face::Fx(Effect::Limiter) => (416., 336.),
+        Face::Fx(Effect::Gain) => (366., 399.),
     };
     size(px(w), px(h))
 }
@@ -706,6 +725,10 @@ struct Panel {
     monitor: Option<Entity<Monitor>>,
     spectrum: Option<Entity<Spectrum>>,
     curves: eq::Curves,
+    /// Beats in a minute where the song is, for times that are notes.
+    tempo: f64,
+    /// The band of an EQ whose other knobs are shown, from 0 on.
+    band: usize,
 
     selection: Selection,
     wave: wave::Open,
@@ -824,6 +847,8 @@ impl Panel {
             monitor,
             spectrum,
             curves,
+            tempo: 120.,
+            band: 2,
             parameters,
             selection: Selection::default(),
             wave,
@@ -915,7 +940,7 @@ impl Panel {
     fn changed(&mut self, cx: &mut Context<Self>) {
         if self.data.effect == Face::Instrument(Instrument::Sampler) {
             self.cancel_hidden_cut(cx);
-            if self.value(2040, cx) != 0.
+            if !self.has_release(cx)
                 && let Some(edit) = self
                     .parameters
                     .update(cx, |p, cx| p.finish_hidden(&[2009, 2013], cx))

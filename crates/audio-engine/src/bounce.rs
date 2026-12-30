@@ -12,6 +12,7 @@ use crate::engine::playback_plan::{Compiled, Plan, TrackKey};
 use crate::engine::playhead::Playhead;
 use crate::engine::realtime::AudioThreadGuard;
 use crate::processor::{AudioProcessor, MAX_BLOCK};
+use crate::renderer::clips::FRAME_EPSILON;
 use crate::renderer::live_input::{LiveQueue, LiveReader};
 use crate::renderer::track::Track;
 use crate::renderer::{Message, Renderer, Timing};
@@ -99,6 +100,8 @@ pub fn render_offline_with(
                 / moss_project_model::SAMPLE_RATE
         }
     };
+    // The frame that contains the end belongs to what begins there.
+    let played = (length + FRAME_EPSILON).floor() as usize;
     let length = length.round() as usize;
 
     let lead_in = processors.iter().map(|(.., processor)| processor.lead_in());
@@ -140,8 +143,8 @@ pub fn render_offline_with(
     // The first block tells the latency. The sound is that much later.
     let mut is_cancelled = false;
     let mut rendered = 0;
-    while rendered < length && !is_cancelled {
-        let frames = (length - rendered).min(MAX_BLOCK);
+    while rendered < played && !is_cancelled {
+        let frames = (played - rendered).min(MAX_BLOCK);
         job.render(frames);
         rendered += frames;
         is_cancelled = !progress(rendered as f32 / length as f32);
@@ -579,6 +582,33 @@ mod tests {
                 assert_eq!(rendered.tail_start, length);
                 assert_eq!(rendered.processors.len(), 1);
                 assert!(!rendered.is_cancelled);
+            }
+        }
+    }
+
+    /// At 140 BPM, a bar ends between two frames. What begins there is the next bar.
+    #[test]
+    fn a_note_on_the_end_of_a_range_is_not_in_the_file() {
+        let bar = 4 * BEAT;
+        for (bpm, bars) in [(120., 1), (140., 1), (140., 4), (97., 1), (97., 2)] {
+            let mut plan = song();
+            plan.tempo = moss_project_model::Bpm::new(bpm).unwrap().into();
+            plan.tracks.remove(0);
+            let end = bars * bar;
+            plan.tracks[0].notes = PlanNote::sorted([PlanNote {
+                start: end,
+                end: end + BEAT,
+                key: 60,
+                velocity: 1.0,
+            }]);
+            for tail in [Tail::Stopped, Tail::Playing { may_return: false }] {
+                let synth: Box<dyn AudioProcessor> = Box::new(TestSynth::new(RATE));
+                let rendered =
+                    render_offline_with(&plan, vec![(2, 0, synth)], 0..end, tail, RATE, go_on);
+                let length = (bars as f64 * 4. * 60. / bpm * RATE).round() as usize;
+                assert_eq!(rendered.tail_start, length, "{bpm} BPM, {bars} bars");
+                let is_silent = rendered.samples.iter().all(|sample| *sample == 0.);
+                assert_eq!(is_silent, tail == Tail::Stopped, "{bpm} BPM, {bars} bars");
             }
         }
     }

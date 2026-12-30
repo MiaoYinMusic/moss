@@ -166,7 +166,7 @@ fn a_file_with_something_that_no_knob_can_have_is_refused() {
     // The first place without an item in the other menus.
     let later_items = [
         "4002 3", "4161 4", "4171 3", "4201 11", "4400 7", "4403 24", "4404 3", "6002 3",
-        "6303 21", "6402 3",
+        "6303 21", "6402 6",
     ];
     for line in newer.into_iter().chain(later_items) {
         assert_eq!(with(line), Err(Unreadable::Newer), "{line}");

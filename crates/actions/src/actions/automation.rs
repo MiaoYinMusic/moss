@@ -74,6 +74,12 @@ impl Target {
             Target::Knob { slot, knob } => {
                 let slot = s.slot(&slot)?;
                 let p = effects::knob(&slot.device, &knob)?;
+                if p.fixed {
+                    return Err(Problem::new(format!(
+                        "No curve can move {}, because it changes the latency. Set it with knobs.",
+                        p.name
+                    )));
+                }
                 let fixed = p.to_unit(slot.knobs.get(&p.id).copied().unwrap_or(p.default));
                 return Ok(Lane {
                     of: Automated::Knob(slot.id, p.id),
@@ -137,7 +143,7 @@ impl Target {
 impl Lane {
     fn plain(&self, s: &ActionContext, value: f64) -> Value {
         if let Some((_, knob)) = &self.knob
-            && knob.has_numeric_choices()
+            && knob.needs_text()
         {
             let plain = knob.from_unit(value);
             return if knob.to_unit(plain) == value {
@@ -485,7 +491,8 @@ impl Act for Thin {
     fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let of = self.target.lane(s)?.of;
         check(self.tolerance, 0., 100., "tolerance in percent")?;
-        let removed = s.editor.thin_automation(&[of], self.tolerance / 100.)?;
+        let removed =
+            moss_project_session::thin_automation(s.editor, &[of], self.tolerance / 100.)?;
         Ok(json!({"removed":removed}))
     }
 }

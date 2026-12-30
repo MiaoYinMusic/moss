@@ -429,6 +429,45 @@ fn finish(d: &mut ActionRunner, s: &mut Rig, n: u64) -> Value {
 }
 
 #[test]
+fn matching_loudness_twice_reports_only_the_step_that_changed_knobs() {
+    let mut rig = Rig::new("Anna");
+    let mut desk = ActionRunner::new("Band");
+    let setup = request(json!([
+        {"do":"add_track","kind":"instrument","name":"Lead","instrument":"Synth"},
+        {"do":"add_region","track":"Lead","at":"1","length":"4 bars",
+         "notes":[["1","16 beats","C3",100]]},
+        {"do":"add_effect","track":"Lead","effect":"Compressor",
+         "knobs":{"Threshold":0,"Auto Gain":true}}
+    ]));
+    let added = perform(&mut desk, &mut rig, &setup).unwrap();
+    let slot = &added["done"][2]["slot"];
+    assert!(slot.is_string(), "{added}");
+    let matching = request(json!([{"do":"match_loudness","slot":slot}]));
+    let mut run = |rig: &mut Rig| {
+        rig.play_from(0);
+        rig.play_for(10 * support::TICK);
+        let answer = perform(&mut desk, rig, &matching).unwrap();
+        let n = answer["job"].as_u64().unwrap();
+        for _ in 0..600 {
+            rig.play_for(support::TICK);
+            let job = desk.job(rig, n).unwrap();
+            if job["finished"] == true {
+                assert!(job["error"].is_null(), "{job}");
+                return job["result"].clone();
+            }
+        }
+        panic!("job {n} stalled");
+    };
+    let first = run(&mut rig);
+    assert!(first["step"].is_u64(), "{first}");
+    let before = rig.history().len();
+    let second = run(&mut rig);
+    assert_eq!(second["makeup_db"], first["makeup_db"]);
+    assert_eq!(rig.history().len(), before);
+    assert!(second["step"].is_null(), "{second}");
+}
+
+#[test]
 fn an_agent_can_give_a_new_stack_its_color() {
     let (mut d, mut rig) = prepare();
     let before = rig.project().clone();
@@ -598,7 +637,11 @@ fn examples() -> (ActionRunner, Rig) {
             {"do":"add_group","name":"Kit","tracks":["t1","t2"]},
             {"do":"set_strip","track":"Melody","flex":"pitch"},
             {"do":"set_pitch","region":"r5","numbers":[1],"gain_db":-1},
-            {"do":"create_track_stack","kind":"folder","tracks":["Sampler"],"name":"Layers"}
+            {"do":"create_track_stack","kind":"folder","tracks":["Sampler"],"name":"Layers"},
+            {"do":"add_effect","track":"Bass","effect":"Arpeggiator"},
+            {"do":"add_effect","track":"Melody","effect":"EQ","knobs":{"Band 3 Range":-6}},
+            {"do":"add_effect","track":"Melody","effect":"Compressor","knobs":{"Threshold":-30}},
+            {"do":"add_track","name":"Beat","kind":"instrument","instrument":"Drums"}
         ])),
     )
     .unwrap();
@@ -624,6 +667,14 @@ fn run_every_example_twice_and_restore_the_song() {
             let audio = read(&mut d, &mut rig, json!({"kind":"audio"}));
             example["recording"] = audio["items"][0]["recording"].clone();
         }
+        if matches!(action.name, "map_by_pitch" | "find_loop") {
+            // The clicks have neither a pitch nor a steady part.
+            let add = json!([{"do":"add_zone","slot":"s5","region":"r5"}]);
+            let made = perform(&mut d, &mut rig, &request(add)).unwrap();
+            if action.name == "find_loop" {
+                example["zone"] = made["done"][0]["zone"].clone();
+            }
+        }
         if action.name == "import_midi" {
             let path = rig.folder().join("Keys.mid");
             let clip = rig
@@ -640,6 +691,11 @@ fn run_every_example_twice_and_restore_the_song() {
         for _ in 0..2 {
             if action.name == "capture_midi" {
                 play_organ(&mut rig);
+            }
+            let is_playing = matches!(action.name, "set_threshold_from_sound" | "match_loudness");
+            if is_playing {
+                rig.play_from(0);
+                rig.play_for(10 * support::TICK);
             }
             if matches!(action.name, "freeze_track" | "unfreeze_track") {
                 // The example before has turned it on.
@@ -687,6 +743,14 @@ fn run_every_example_twice_and_restore_the_song() {
                 .unwrap_or_else(|e| panic!("{}: {e}", action.name));
             assert_eq!(result["done"][0]["do"], action.name);
             if let Some(n) = result["job"].as_u64() {
+                if is_playing {
+                    for _ in 0..50 {
+                        rig.play_for(support::TICK);
+                        d.job(&mut rig, n).unwrap();
+                    }
+                    // It keeps what it has heard until then.
+                    rig.stop();
+                }
                 let job = finish(&mut d, &mut rig, n);
                 assert!(job["error"].is_null(), "{job}");
                 let output = &job["result"];
@@ -707,9 +771,23 @@ fn run_every_example_twice_and_restore_the_song() {
                         let clicks = track(&rig, "Clicks");
                         rig.unfreeze_track(clicks).unwrap();
                     }
-                    "bounce_in_place" | "normalize_regions" | "import_audio" | "import_midi"
-                    | "slice_region" | "join_regions" | "flatten_takes" => {
-                        if action.name != "normalize_regions" {
+                    "bounce_in_place"
+                    | "normalize_regions"
+                    | "import_audio"
+                    | "import_midi"
+                    | "slice_region"
+                    | "join_regions"
+                    | "flatten_takes"
+                    | "map_by_pitch"
+                    | "find_loop"
+                    | "set_threshold_from_sound"
+                    | "match_loudness" => {
+                        let of_regions = !is_playing
+                            && !matches!(
+                                action.name,
+                                "normalize_regions" | "map_by_pitch" | "find_loop"
+                            );
+                        if of_regions {
                             assert_eq!(output["regions"].as_array().unwrap().len(), 1);
                         }
                         let step = output["step"].as_u64().unwrap();
@@ -768,14 +846,16 @@ fn incorrect_inputs_for_each_action_leave_the_document_alone() {
         let mut example: Value = serde_json::from_str(action.example).unwrap();
         let (field, bad) = match action.name {
             "set_midi_chord" => ("notes", json!(vec!["C3"; 7])),
+            "set_midi_pattern" => ("steps", json!("x.y")),
             "apply_midi_effects" => ("regions", json!("r3")),
             "add_output_bus" | "remove_output_bus" => ("track", json!("Bass")),
             "add_group" => ("tracks", json!(["Bass", "Missing"])),
             "remove_group" | "set_group" => ("group", json!("g999")),
-            "add_zone" => ("region", json!("r1")),
+            "add_zone" | "add_round_robin" => ("region", json!("r1")),
             "add_audio" => ("recording", json!("unknown")),
             "set_zone" => ("keys", json!(["C4", "C2"])),
-            "remove_zone" => ("zone", json!("z999")),
+            "remove_zone" | "find_loop" => ("zone", json!("z999")),
+            "map_by_pitch" => ("slot", json!("s999")),
             "map_zones" => ("first", json!(128)),
             "slice_zone" => ("count", json!(1)),
             "slice_region" => ("region", json!("r1")),
@@ -844,10 +924,14 @@ fn incorrect_inputs_for_each_action_leave_the_document_alone() {
             }
             "add_effect" | "replace_effect" => ("effect", json!("Unknown")),
             "set_effect" => ("knobs", json!({"Ratio":"900:1"})),
+            "add_eq_band" => ("knobs", json!({"Type":"Comb"})),
+            "set_threshold_from_sound" => ("band", json!(9)),
+            "set_pad" => ("pad", json!("Gong")),
             "move_effect" => ("position", json!(0)),
             "remove_effect" => ("slot", json!("s999")),
             "set_parameter" => ("value", json!(5)),
             "take_over" => ("slots", json!(["s3"])),
+            "match_loudness" => ("slot", json!("s1000")),
             "capture_midi" => ("track", json!("Organ")),
             "write_automation" => ("line", json!([0, "25 dB"])),
             "delete_automation" => ("from", json!("1")),
@@ -882,10 +966,20 @@ fn everyday_phrases_find_an_action_in_the_first_three() {
         ("insert an arpeggiator", "add_effect"),
         ("take over a plug-in of somebody else", "take_over"),
         ("assign chord to a key", "set_midi_chord"),
+        (
+            "accents and ties in the arpeggiator pattern",
+            "set_midi_pattern",
+        ),
         ("bake the arpeggio", "apply_midi_effects"),
         ("spread samples over keys", "map_zones"),
         ("chop a recording onto sampler keys", "slice_region"),
         ("cut a sample into slices", "slice_zone"),
+        (
+            "the repeated snare sounds like a machine gun",
+            "add_round_robin",
+        ),
+        ("find a seamless loop in the sample", "find_loop"),
+        ("detect the root note of the samples", "map_by_pitch"),
         ("tune a vocal to a minor scale", "correct_pitch"),
         ("vibrato and formant", "set_pitch"),
         ("stretch vocal note", "move_pitch_notes"),
@@ -917,6 +1011,16 @@ fn everyday_phrases_find_an_action_in_the_first_three() {
         ("send some guitar to the reverb", "add_send"),
         ("insert an echo", "add_effect"),
         ("lower the compressor threshold", "set_effect"),
+        ("filter out the hum", "add_eq_band"),
+        ("cut a resonance at 3 kHz", "add_eq_band"),
+        (
+            "learn the threshold of a dynamic band",
+            "set_threshold_from_sound",
+        ),
+        (
+            "make the compressor as loud as without it",
+            "match_loudness",
+        ),
         ("simplify the automation", "thin_automation"),
         ("write a snare pattern", "add_notes"),
         ("take it up an octave", "transpose"),
@@ -3428,7 +3532,8 @@ fn every_builtin_knob_and_choice_is_addressable_by_its_display_name() {
                     let answer = perform(&mut desk, &mut rig, &request(json!([edit]))).unwrap();
                     let set = &answer["done"][0]["knobs"][slot.as_str().unwrap()][key];
                     assert_eq!(set["text"], *label, "{name} {key}");
-                    assert_eq!(set["fixed"], i as f64, "{name} {key}");
+                    let fixed = &set["fixed"];
+                    assert!(*fixed == i as f64 || fixed == label, "{name} {key}");
                 }
             }
             let v = knob["choices"]
@@ -3451,11 +3556,10 @@ fn every_builtin_knob_and_choice_is_addressable_by_its_display_name() {
         .unwrap();
         let updated = read(&mut desk, &mut rig, query);
         for knob in updated["items"].as_array().unwrap() {
-            assert_eq!(
-                knob["fixed"].as_f64(),
-                knob["range"][1].as_f64(),
-                "{name} {knob}"
-            );
+            let last = knob["choices"].as_array().and_then(|v| v.last());
+            let is_last = Some(&knob["text"]) == last;
+            let is_most = knob["fixed"].as_f64() == knob["range"][1].as_f64();
+            assert!(is_last || is_most, "{name} {knob}");
         }
     }
 }

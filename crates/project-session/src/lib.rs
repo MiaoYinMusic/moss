@@ -19,7 +19,9 @@
 //! `session/mod.rs` calls them in order and gives each what it needs from another.
 
 mod automation;
+pub mod drums;
 mod effects;
+pub mod eq_bands;
 pub mod instrument_presets;
 mod voice_chat;
 pub mod wave_synth;
@@ -29,11 +31,14 @@ pub use effects::{
 };
 pub use moss_project_model::MidiEffect;
 mod error;
+mod match_loudness;
+pub use match_loudness::MatchLoudness;
 mod midi_files;
 pub use midi_files::MidiPreview;
 mod playback_plan;
 mod plugin_favorites;
 mod plugin_ownership;
+mod presets;
 mod profile;
 mod recording;
 mod session;
@@ -45,11 +50,13 @@ mod templates;
 mod transport;
 mod wording;
 
-pub use automation::{AutomationMode, Movable, parameter_title};
+pub use automation::{AutomationMode, Movable, parameter_title, thin_automation};
 pub use error::SessionError;
+pub use moss_instruments::sampler;
 pub use moss_instruments::{Instrument, PADS, offer_wave_synth};
 pub use playback_plan::RegionSound;
 pub use plugin_favorites::{FavoritesFile, PluginFavorites, PluginGroup, catalog_key};
+pub use presets::{Preset, preset_knobs, presets};
 pub use profile::{Profile, SavedServer};
 pub use recording::{InterruptedRecording, Keyboards, LiveEvent, PreviousPass, RecordingPreview};
 pub use session::{AgentEdit, Session, StackView, TrackSetup, TracksToAdd};
@@ -63,8 +70,9 @@ pub use sounds::{
     FilesPerBounce, FreezeState, GainMethod, GainProcess, GainTarget, InPlaceOptions, JobId,
     Joined, Late, LevelResult, Listening, LoadedPlugin, Meter as LevelMeter, NO_BOUNCE_IN_PLACE,
     NameTemplate, NamedRange, NamedRanges, Normalize, Pitches, PluginHost, RegionLevels,
-    RenderOptions, Reply, SampleTarget, SliceAt, SliceBy, SlotState, SlotStatus, SourceAction,
-    SystemPlugins, UnavailableAudio, has_regions, range_of_regions, recorded_tempos, slice_tempo,
+    RenderOptions, Reply, SampleSearch, SampleTarget, SliceAt, SliceBy, SlotState, SlotStatus,
+    SourceAction, SystemPlugins, UnavailableAudio, has_regions, range_of_regions, recorded_tempos,
+    slice_tempo,
 };
 pub use state::{
     Changed, FinishedRecording, InputMonitoring, Job, JobKind, KEYBOARD_TRANSPOSE, Notice, Offer,
@@ -80,7 +88,8 @@ pub use moss_audio_engine::{
     DeviceInfo, Meters, OfflineInput, OutputInfo, input_devices, output_devices,
 };
 pub use moss_effects::{
-    Effect, Kind, Meters as EffectMeters, Parameter, Unit, compressor_curve, eq_response,
+    Effect, EqBand, EqChannels, EqCurve, EqType, Kind, Loudness, Meters as EffectMeters, Parameter,
+    Slice as EffectSlice, Unit, compressor_curve, side_filter_response,
 };
 pub use moss_media_files::{Channel, FileFacts, Format, Peaks, WRITES_M4A};
 pub use moss_midi_input::{InputId, InputInfo, Message as MidiMessage, MidiEvent};

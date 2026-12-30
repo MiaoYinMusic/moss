@@ -165,6 +165,12 @@ impl AudioProcessor for Lent {
         processor.is_some_and(|processor| processor.has_pending_echo())
     }
 
+    fn sound_is_late(&mut self, frames: usize) {
+        if let Some(processor) = &mut self.processor {
+            processor.sound_is_late(frames);
+        }
+    }
+
     fn side_chain(&mut self, left: &[f32], right: &[f32]) {
         if let Some(processor) = &mut self.processor {
             processor.side_chain(left, right);
@@ -276,6 +282,10 @@ mod tests {
         fn has_pending_echo(&self) -> bool {
             self.0
         }
+
+        fn sound_is_late(&mut self, frames: usize) {
+            self.0 = frames > 0;
+        }
     }
 
     #[test]
@@ -286,6 +296,15 @@ mod tests {
         assert!(lent.has_pending_echo());
         lent.silence();
         assert!(!lent.has_pending_echo());
+    }
+
+    #[test]
+    fn an_effect_hears_how_late_its_sound_is() {
+        let (owner, _back) = mpsc::channel();
+        let processor: Option<Box<dyn AudioProcessor>> = Some(Box::new(Echo(false)));
+        let mut lent = Lent { processor, owner };
+        lent.sound_is_late(64);
+        assert!(lent.has_pending_echo());
     }
 
     #[test]
