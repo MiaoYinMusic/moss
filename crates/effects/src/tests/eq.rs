@@ -1011,6 +1011,29 @@ fn auto_gain_follows_a_change_without_a_step() {
 }
 
 #[test]
+fn auto_gain_waits_until_a_new_shelf_can_be_heard() {
+    let mut device = Playing::new(RATE, &[(1, 1.), (700, 0.)]);
+    let sine = tone(1000., RATE, -20.);
+    device.play(4800, &sine);
+    device.set(&[(700, 1.), (701, 100.), (702, 24.)]);
+    let sound = device.play(5280, &sine);
+    for (i, frame) in sound[..400].iter().enumerate() {
+        let dry = sine(4800 + i);
+        for (played, dry) in frame.iter().zip(dry) {
+            assert!((played - dry).abs() < 1e-6, "frame {i}: {played}");
+        }
+    }
+    let curve = EqCurve::new(|id| device.controls.get(id), RATE);
+    let wanted = curve.band(6, 1000.) + curve.auto_gain();
+    let settled: Vec<_> = sound[4800..].iter().map(|frame| frame[0] as f32).collect();
+    let heard = response(&settled, 1000., RATE) - decibels(settled.len() as f64 / 2.) + 20.;
+    assert!(
+        (heard - wanted).abs() < 0.01,
+        "{heard} dB, wanted {wanted} dB"
+    );
+}
+
+#[test]
 fn amount_multiplies_what_the_bands_do() {
     let curve = |amount: f64, knobs: &[(u16, f64)]| {
         let mut knobs = knobs.to_vec();

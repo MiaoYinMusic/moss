@@ -134,7 +134,12 @@ impl Eq {
             self.solo.follow(band, self.room.step);
         }
         self.waited += gone;
-        if self.has_auto_gain && self.unmeasured != 0 && self.waited >= GAIN_STEP {
+        // While new filters still run unheard, their gain would be a dip.
+        if self.has_auto_gain
+            && self.unmeasured != 0
+            && self.waited >= GAIN_STEP
+            && !self.bands.iter().any(|band| band.is_warming_up(&self.room))
+        {
             self.measure();
             self.set_volume(self.room.glide);
         }

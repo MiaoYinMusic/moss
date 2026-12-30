@@ -169,6 +169,10 @@ impl Band {
     pub fn newest(&self) -> &Knobs {
         &self.newest
     }
+    /// Whether its new filters run, but nobody hears them yet.
+    pub fn is_warming_up(&self, room: &Room) -> bool {
+        self.fade > room.glide
+    }
     pub fn follow(&mut self, room: &Room, knobs: Knobs) {
         self.newest = knobs;
         self.update(room);
