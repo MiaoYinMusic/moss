@@ -18,7 +18,7 @@ mod tests;
 
 use crate::{Dsp, Frame, Settings, ducker::Ducker};
 use cuts::{Cuts, Filter, Keeps};
-use diffusion::Diffusion;
+use diffusion::{Diffusion, Places};
 pub use echoes::{Echo, delay_echoes, delay_times};
 use glide::{CELL, Cell, Glide, Slope};
 use heads::Heads;
@@ -230,12 +230,14 @@ impl Delay {
             .sway
             .slopes
             .map_or([0.; 2], |sway| sway.map(|s| s.from));
-        let standing = self
-            .heads
-            .standing()
-            .map(|at| [at[0] + sway[0], at[1] + sway[1]]);
+        let places = Places {
+            times: knobs.times,
+            at: self.heads.place(),
+            sway,
+            stand: self.heads.stand(),
+        };
         self.diffusion
-            .begin_cell(frames, knobs.diffusion, knobs.times, standing, &self.line);
+            .begin_cell(frames, knobs.diffusion, &places, &self.line);
         let peak = std::mem::take(&mut self.peak);
         let lasts = cell.to - cell.from;
         let [from, to] = self

@@ -84,10 +84,10 @@ impl Heads {
             .fold(0., |a, b| a.max(*b))
     }
 
-    /// Where both read in this cell, if they do not move in it.
-    pub fn standing(&self) -> Option<[f64; 2]> {
-        let stand = self.fade.is_none() && self.slopes.iter().all(|slope| slope.step == 0.);
-        stand.then(|| self.slopes.map(|slope| slope.from))
+    /// Where both begin to read in this cell, if they are not on the way to another place.
+    pub fn place(&self) -> Option<[f64; 2]> {
+        let place = self.slopes.map(|slope| slope.from);
+        self.fade.is_none().then_some(place)
     }
 
     pub fn stand(&self) -> bool {

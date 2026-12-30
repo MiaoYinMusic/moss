@@ -1109,6 +1109,16 @@ fn diffusion_and_time_move_together() {
         ("Diffusion off", &[(15, 100.)], &[(15, 0.)]),
         ("Diffusion in Tape", &[TAPE, (8, 30.)], &[(15, 100.)]),
         ("Time in a wash", &[(15, 80.)], &[(2, 90.)]),
+        (
+            "Longer in a wash",
+            &[(15, 80.), (2, 90.), (10, 0.), (11, 100.)],
+            &[(2, 300.)],
+        ),
+        (
+            "Offset in a wash",
+            &[(15, 80.), (5, 50.), (10, 0.), (11, 100.)],
+            &[(5, -50.)],
+        ),
     ] {
         assert_no_click(name, before, after, &[]);
     }
@@ -1124,6 +1134,86 @@ fn diffusion_and_time_move_together() {
     let [wanted, _] = song.play(&sound[SECOND..]);
     let apart = difference(&wanted[SECOND..], &turned[SECOND..]);
     assert!(apart < -90., "{apart:.0} dB");
+}
+
+/// It would turn into bare clicks under a hand on Time, or while the tempo gets faster.
+#[test]
+fn a_wash_goes_on_while_the_time_moves() {
+    let gap = SECOND / 4;
+    for (name, knobs) in [
+        ("crossfade", &[][..]),
+        ("glide", &[(9, 0.)]),
+        ("Tape", &[TAPE]),
+        ("Analog", &[ANALOG]),
+    ] {
+        for (from, to) in [(130., 100.), (100., 130.), (230., 60.)] {
+            let start = [(0, 0.), (2, from), (3, 0.), (15, 100.)];
+            let mut song = Song::new(&[&start, knobs].concat());
+            song.block = 64;
+            let mut sound = vec![0.; 24 * gap];
+            sound.iter_mut().step_by(gap).for_each(|x| *x = 1.);
+            let mut heard = vec![];
+            for (i, piece) in sound.chunks(64).enumerate() {
+                // From the second second to the fifth.
+                let share = (i as f64 * 64. / RATE - 1.) / 4.;
+                (song.controls).set(2, from + (to - from) * share.clamp(0., 1.));
+                heard.extend(&song.play(piece)[0]);
+            }
+            // The time in which the middle 80 % of the power of each echo come.
+            let long: Vec<_> = heard[SECOND..5 * SECOND]
+                .chunks(gap)
+                .map(|echo| {
+                    let all = rms(echo).powi(2) * echo.len() as f64;
+                    let mut sum = 0.;
+                    let mut inside = 0;
+                    for x in echo {
+                        sum += f64::from(x * x) / all;
+                        inside += usize::from((0.1..0.9).contains(&sum));
+                    }
+                    inside as f64 / 48.
+                })
+                .collect();
+            let bare = long.iter().filter(|ms| **ms < 25.).count();
+            println!("{name}, {from} to {to} ms: {long:.0?}");
+            assert!(bare <= 1, "{name}, {from} to {to} ms: {long:.0?}");
+        }
+    }
+}
+
+#[test]
+fn a_new_wash_joins_a_fast_head_without_a_click() {
+    let mut worst = f64::MIN;
+    for knobs in [(9, 0.), TAPE] {
+        for (from, to) in [(500., 100.), (900., 150.), (100., 500.)] {
+            let start = [(0, 0.), (2, from), (3, 0.), (10, 0.), (11, 100.), (15, 60.)];
+            let mut song = Song::new(&[&start[..], &[knobs]].concat());
+            song.block = 64;
+            let mut heard = vec![];
+            for (i, piece) in tone(440., -12., 4 * SECOND).chunks(64).enumerate() {
+                let share = (i as f64 * 64. / RATE - 1.5) / 0.25;
+                (song.controls).set(2, from + (to - from) * share.clamp(0., 1.));
+                heard.extend(&song.play(piece)[0]);
+            }
+            let click = decibels(4. * click_beside(&heard[SECOND..], 3000., true));
+            println!("{knobs:?}, {from} to {to} ms: {click:.1} dB");
+            worst = worst.max(click);
+        }
+    }
+    assert!(worst < -60., "{worst:.1} dB");
+}
+
+#[test]
+fn a_wash_that_was_turned_off_leaves_nothing() {
+    let mut song = Song::new(&[(0, 0.), (2, 300.), (3, 0.), (15, 100.)]);
+    song.play(&noise(SECOND));
+    song.controls.set(15, 0.);
+    song.play(&noise(SECOND));
+    // It sleeps then.
+    song.play(&vec![0.; 21 * SECOND]);
+    song.controls.set(15, 100.);
+    let [heard, _] = song.play(&click(SECOND));
+    assert!(heard[..SECOND / 10].iter().all(|x| *x == 0.));
+    assert!(rms(&heard) > 0.);
 }
 
 #[test]

@@ -2,7 +2,11 @@
 //! keep every tone as loud as it is. M. R. Schroeder, "Natural Sounding Artificial
 //! Reverberation" (1962).
 
-use super::{SILENCE, glide::Slope, line::Line};
+use super::{
+    SILENCE,
+    glide::{CELL, Slope},
+    line::Line,
+};
 use crate::Frame;
 use std::array::from_fn;
 
@@ -34,6 +38,55 @@ const RISE: f64 = 0.100;
 const FRONT: f64 = 1.4;
 /// So many frames in a frame does that place move at most, while Diffusion turns.
 const DRIFT: f64 = 0.03;
+/// While Time moves, a room stays as it is until it has less than this share of what fits. A
+/// new one has to fit at this share of the time, too, or the next would follow at once.
+const KEPT: f64 = 0.33;
+const AHEAD: f64 = 0.6;
+/// It takes all the space again after so many seconds without a movement.
+const PATIENCE: f64 = 0.1;
+/// So many frames of the line go into the rings in one cell. All of them at once would take
+/// longer than all other work of a small callback together.
+const PIECE: usize = 512;
+
+/// What the heads do in a cell.
+pub(super) struct Places {
+    /// Where the knobs want them, in milliseconds.
+    pub times: [f64; 2],
+    /// Where they begin to read, in frames, or `None` on the way from one place to another. How
+    /// they sway comes on top.
+    pub at: Option<[f64; 2]>,
+    pub sway: [f64; 2],
+    pub stand: bool,
+}
+
+/// Where the heads have been at the beginning of each cell. Before the first of them, they
+/// stood there.
+struct Path {
+    places: Box<[[f64; 2]]>,
+    count: usize,
+    /// So many of the last ones belong together.
+    known: usize,
+}
+
+impl Path {
+    fn put(&mut self, place: [f64; 2]) {
+        self.count = (self.count + 1) % self.places.len();
+        self.places[self.count] = place;
+        self.known = (self.known + 1).min(self.places.len());
+    }
+
+    /// So many frames before the last one of the cell before.
+    #[inline(always)]
+    fn at(&self, frames: usize, side: usize) -> f64 {
+        let place = |cells: usize| {
+            let cells = cells.min(self.known - 1);
+            self.places[(self.count + self.places.len() - cells) % self.places.len()][side]
+        };
+        let (cells, frames) = (frames / CELL, frames % CELL);
+        let [after, before] = [place(cells), place(cells + 1)];
+        after + (before - after) * frames as f64 / CELL as f64
+    }
+}
 
 pub(super) struct Diffusion {
     rate: f64,
@@ -52,6 +105,12 @@ pub(super) struct Diffusion {
     factor: f64,
     later: f64,
     is_on: bool,
+    /// So many pieces of the line have to go into the rings before it can sound. `None` if
+    /// nothing is on the way.
+    missing: Option<usize>,
+    path: Path,
+    /// Frames since the heads have moved.
+    stood: usize,
 
     /// In this cell: how much is heard of it, the factor of the filters, and how many frames
     /// earlier than an echo without them the head of each side has to read.
@@ -75,6 +134,7 @@ impl Diffusion {
     pub fn new(rate: f64, way: usize) -> Self {
         let longest = LENGTHS[STAGES - 1][1] * 0.001 * rate;
         let ring = vec![[0.; 2]; (longest.ceil() as usize + 1).next_power_of_two()];
+        let cells = (0.120 * rate) as usize / CELL + 2;
         Self {
             rate,
             rings: from_fn(|_| ring.clone().into_boxed_slice()),
@@ -87,6 +147,13 @@ impl Diffusion {
             factor: 0.,
             later: 0.,
             is_on: false,
+            missing: None,
+            path: Path {
+                places: vec![[0.; 2]; cells].into(),
+                count: 0,
+                known: 0,
+            },
+            stood: 0,
             presence: Slope::default(),
             factors: Slope::default(),
             earlier: [Slope::default(); 2],
@@ -126,6 +193,10 @@ impl Diffusion {
 
     /// Nothing sounds yet. `amount` goes from 0 to 1, `times` are in milliseconds.
     pub fn arrive(&mut self, amount: f64, times: [f64; 2]) {
+        // It may have been turned off in the middle of a sound.
+        self.forget();
+        self.missing = None;
+        self.path.known = 0;
         let size = if amount > 0. { size(times) } else { 0. };
         self.is_on = size > 0.;
         if self.is_on {
@@ -136,30 +207,62 @@ impl Diffusion {
         }
     }
 
-    /// `standing` are the places that both heads read in this cell, or `None` while they move.
-    pub fn begin_cell(
-        &mut self,
-        frames: usize,
-        amount: f64,
-        times: [f64; 2],
-        standing: Option<[f64; 2]>,
-        line: &Line,
-    ) {
-        let wanted = if amount > 0. { size(times) } else { 0. };
+    /// The size that it shall have now.
+    fn wanted(&self, places: &Places) -> f64 {
+        // The heads read a little earlier than the knobs say, so that a machine is on the beat.
+        const NEAR: f64 = 1.03;
+        let fits = size(places.times);
+        let Some(at) = places.at else {
+            return fits.min(self.size);
+        };
+        if self.stood as f64 >= PATIENCE * self.rate {
+            return fits;
+        }
+        let there = |share: f64| size(at.map(|frames| share * frames * 1000. / self.rate));
+        let most = fits.min(there(NEAR));
+        if self.size > 0. && (KEPT * most..=most).contains(&self.size) {
+            return self.size;
+        }
+        match there(AHEAD) {
+            ahead if ahead > 0. && !places.stand => fits.min(ahead),
+            _ => most,
+        }
+    }
+
+    pub fn begin_cell(&mut self, frames: usize, amount: f64, places: &Places, line: &Line) {
+        self.stood = if places.stand {
+            self.stood.saturating_add(frames)
+        } else {
+            0
+        };
+        if places.at.is_none() || frames < CELL {
+            self.path.known = 0;
+            self.missing = None;
+        }
+        if let Some(at) = places.at {
+            (self.path).put([0, 1].map(|side| at[side] + places.sway[side]));
+        }
+        let wanted = if amount > 0. { self.wanted(places) } else { 0. };
         if self.faded == 0 && wanted != self.size {
             self.is_on = false;
+            self.missing = None;
         }
         let goal = MOST * amount;
         if !self.is_on {
-            let Some(at) = standing.filter(|_| wanted > 0.) else {
+            if places.at.is_none() || wanted == 0. {
+                self.missing = None;
                 return;
-            };
-            self.take(wanted);
+            }
+            if self.missing.is_none() {
+                self.take(wanted);
+                self.later = self.front(goal);
+            }
+            if !self.fill(line) {
+                return;
+            }
             self.is_on = true;
             self.factor = 0.;
             self.faded = 0;
-            self.later = self.front(goal);
-            self.fill(at, line);
         }
         let stays = wanted == self.size;
         let slope = |from: &mut f64, to: f64| Slope::new(std::mem::replace(from, to), to, frames);
@@ -185,20 +288,34 @@ impl Diffusion {
         });
     }
 
-    /// As if it had been on all the time, with filters that change nothing.
-    fn fill(&mut self, at: [f64; 2], line: &Line) {
+    /// As if it had been on all the time, with filters that change nothing. One piece in each
+    /// cell, from the oldest sound to the newest, which has to meet what comes next. Says whether
+    /// that was the last one.
+    fn fill(&mut self, line: &Line) -> bool {
         self.quiet = 0;
         let mask = self.rings[0].len() - 1;
+        let all = self.together(0).max(self.together(1)) as usize;
+        let left = self.missing.unwrap_or(all.div_ceil(PIECE));
+        // So many cells later the last piece is there.
+        let ahead = left - 1;
+        let piece = ahead * PIECE..left * PIECE;
         for side in 0..2 {
-            let mut from = at[side] - self.together(side) + self.later;
+            let earlier = self.together(side) - self.later;
+            let mut passed = 0;
             for (ring, lengths) in self.rings.iter_mut().zip(&self.lengths) {
-                for age in 1..=lengths[side] {
-                    let sound = line.between((from + age as f64).max(2.), side);
-                    ring[self.count.wrapping_sub(age) & mask][side] = sound as f32;
+                let ends =
+                    [piece.start, piece.end].map(|at| at.clamp(passed, passed + lengths[side]));
+                for age in ends[0]..ends[1] {
+                    let before = age - ahead * CELL;
+                    let place = self.path.at(before, side) + (before + 1) as f64 - earlier;
+                    let sound = line.between(place.max(2.), side);
+                    ring[self.count.wrapping_sub(age - passed + 1) & mask][side] = sound as f32;
                 }
-                from += lengths[side] as f64;
+                passed += lengths[side];
             }
         }
+        self.missing = (ahead > 0).then_some(ahead);
+        ahead == 0
     }
 
     #[inline(always)]
