@@ -2127,7 +2127,7 @@ impl Editor {
     }
 
     /// Also if an agent did it.
-    fn is_by_me(&self, step: &Step) -> bool {
+    pub(crate) fn is_by_me(&self, step: &Step) -> bool {
         step.change.author.person == self.me && !step.has_arrived
     }
 

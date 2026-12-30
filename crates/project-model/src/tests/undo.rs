@@ -1,5 +1,6 @@
 //! Test undo and redo across changes.
 
+use super::project_folder::Scratch;
 use super::*;
 use crate::demo::SplitMix64;
 use crate::{
@@ -2349,6 +2350,25 @@ fn go_back_can_be_undone_from_the_history_again_and_again() {
             redo(&mut e).unwrap();
         }
     }
+}
+
+/// In a song that nobody shares, no server has numbered the steps. All the same, whoever has made
+/// one knew what they had done before, also if the song was closed in between.
+#[test]
+fn go_back_can_be_undone_after_opening_the_song_again() {
+    let scratch = Scratch::new("undo-opened-again");
+    let path = scratch.project();
+    let open = || Editor::open(&path, person(0)).unwrap().0;
+    let mut e = Editor::create(&path, person(0)).unwrap();
+    let start = e.history().last().unwrap().id;
+    let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+    e.add_midi_clip(track, 0, BAR, "Riff").unwrap();
+    e.delete_tracks(&[track]).unwrap();
+    drop(e);
+    let mut e = open();
+    e.go_back_to(start).unwrap();
+    drop(e);
+    assert_eq!(undo(&mut open()).unwrap(), "Go Back");
 }
 
 /// Ben has deleted the track after Anna had deleted the region, or at the same time.

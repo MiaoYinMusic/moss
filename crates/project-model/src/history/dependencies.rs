@@ -450,7 +450,7 @@ impl Editor {
         let steps = &self.history.steps;
         let change = &steps[place].change;
         // The steps are here in the order in which they came.
-        let is_from_here = change.writing_session() == self.session();
+        let is_from_here = self.is_by_me(&steps[place]);
         at < place && is_from_here || change.is_made_after(place, at, &steps[at])
     }
 
