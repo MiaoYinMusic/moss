@@ -40,13 +40,44 @@ pub fn with_usual_q(slot: &Slot, knobs: &[(u16, Option<f64>)]) -> Vec<(u16, Opti
             .or_else(first)
             .and_then(|value| q_of_type(slot, id, value));
         if let Some((q, value)) = q
-            && number(slot, q) != value
             && all.iter().all(|(id, _)| *id != q)
         {
             all.push((q, Some(value)));
         }
     }
     all
+}
+
+/// Turns knobs of a slot. A new type of a band and its Q are written together, also the number that
+/// is there already: if two people choose a type at the same time, one of the two bands stays, and
+/// not a cut with the Q of a notch.
+pub fn write_knobs(
+    editor: &mut Editor,
+    slot: SlotId,
+    knobs: &[(u16, Option<f64>)],
+) -> Result<(), EditError> {
+    let there = editor.project().slot(slot);
+    let Some(there) = there.filter(|there| is_eq(there)) else {
+        return editor.turn_knobs(slot, knobs);
+    };
+    let is_new = |id| {
+        let mut given = knobs.iter().filter(|knob| knob.0 == id);
+        given.any(|knob| there.knobs.get(&id).copied() != knob.1)
+    };
+    let is_paired = |id| {
+        let band = EqBand::number_of(id).map(EqBand::of);
+        band.is_some_and(|band| (id == band.kind || id == band.q) && is_new(band.kind))
+    };
+    let (pairs, others): (Vec<_>, Vec<_>) =
+        knobs.iter().copied().partition(|knob| is_paired(knob.0));
+    if pairs.is_empty() {
+        return editor.turn_knobs(slot, knobs);
+    }
+    let label = format!("Change {}", there.device.name());
+    editor.group_for_plugins(&label, |editor| {
+        editor.set_knobs(slot, &pairs)?;
+        editor.turn_knobs(slot, &others)
+    })
 }
 
 /// A band, from 1 to 8, that nobody hears: it is off or does nothing, and no curve moves it.

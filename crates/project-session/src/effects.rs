@@ -296,7 +296,11 @@ impl Session {
             ))
         });
         let limited = limited.collect::<Result<Vec<_>, SessionError>>()?;
-        Ok(self.core.editor.turn_knobs(slot, &limited)?)
+        Ok(eq_bands::write_knobs(
+            &mut self.core.editor,
+            slot,
+            &limited,
+        )?)
     }
 
     /// The same for what one gesture moves, until `finished`: as
@@ -311,11 +315,9 @@ impl Session {
         let mut limited = Vec::with_capacity(knobs.len());
         let there = self.project().slot(slot);
         let with_type = knobs.iter().filter_map(|&(id, value)| {
-            let there = there?;
-            let (q, value) = eq_bands::q_of_type(there, id, value)?;
             // Also when somebody has gone through other types and comes back to the first one.
-            let is_other = Self::knob_in(self.project(), slot, q, None) != Some(value);
-            (is_other || self.is_held(Automated::Knob(slot, q))).then_some((q, value))
+            let with = eq_bands::q_of_type(there?, id, value)?;
+            knobs.iter().all(|knob| knob.0 != with.0).then_some(with)
         });
         let knobs: Vec<_> = knobs.iter().copied().chain(with_type).collect();
         for (id, value) in knobs {

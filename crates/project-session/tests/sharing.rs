@@ -443,6 +443,49 @@ fn two_people_who_take_a_band_hear_one_of_the_two() {
     assert_eq!(left(&mut a).unwrap(), 4);
 }
 
+/// The same with two types of a band that is there. One of them with the Q of the other could be
+/// a cut with a peak of 20 dB.
+#[test]
+fn two_people_who_choose_a_type_hear_one_of_the_two() {
+    for by_hand in [false, true] {
+        for [of_a, of_b] in [
+            [EqType::HighCut, EqType::Notch],
+            [EqType::Notch, EqType::HighCut],
+        ] {
+            let (mut a, mut b) = together();
+            let track = add_track(&mut a, "Voice");
+            let eq = a.insert_effect(track, Effect::Eq, None).unwrap();
+            agree(&mut a, &mut b);
+
+            a.close();
+            b.until("Ben notices", is_offline);
+            // This shelf already has the Q of a cut.
+            let band = EqBand::of(7);
+            let choose = |rig: &mut Rig, kind: EqType| {
+                let value = f64::from(kind as u8);
+                if by_hand {
+                    rig.turn_by_hand(eq, &[(band.kind, value)], true).unwrap();
+                } else {
+                    rig.turn_knobs(eq, &[(band.kind, Some(value))]).unwrap();
+                }
+            };
+            choose(&mut b, of_b);
+            b.tick();
+            a.open();
+            choose(&mut a, of_a);
+            let numbers = |rig: &Rig| [band.kind, band.q].map(|id| rig.knob(eq, id).unwrap());
+            let both = [numbers(&a), numbers(&b)];
+            agree(&mut a, &mut b);
+            assert_eq!(numbers(&a), numbers(&b));
+            let now = numbers(&a);
+            assert!(
+                both.contains(&now),
+                "by hand {by_hand}: {now:?} of {both:?}"
+            );
+        }
+    }
+}
+
 /// The same with two presets. Each writes also the numbers that it finds as it wants them.
 #[test]
 fn two_people_who_load_a_preset_hear_one_of_the_two() {

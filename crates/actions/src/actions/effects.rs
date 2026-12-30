@@ -12,7 +12,7 @@ use crate::{
 use moss_effects::{Effect, Kind, Parameter, Unit};
 use moss_project_model::{Automated, BuiltIn, Device, MidiEffect, SlotId, TrackId};
 use moss_project_session::wave_synth::stored;
-use moss_project_session::{Instrument, ParameterInfo, Session};
+use moss_project_session::{Instrument, ParameterInfo, Session, eq_bands};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -421,9 +421,9 @@ pub(super) fn apply(
         values.push((p.id, value));
     }
     let asked = values.len();
-    let values = moss_project_session::eq_bands::with_usual_q(slot, &values);
+    let values = eq_bands::with_usual_q(slot, &values);
     if !values.is_empty() {
-        s.editor.turn_knobs(id, &values)?;
+        eq_bands::write_knobs(s.editor, id, &values)?;
     }
     let is_named = |p: &&Parameter| {
         let has_come_along = values[asked..].iter().any(|(id, _)| *id == p.id);
