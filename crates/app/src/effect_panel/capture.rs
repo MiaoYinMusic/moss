@@ -34,23 +34,18 @@ fn preview(show: &str, args: &crate::args::Args) -> Result<(), String> {
         )),
         "effect-family-drums" => Some((
             Face::Instrument(Instrument::Drums),
-            Layout::LOW_DRUMS,
+            Layout::LOW,
             &family::preview::DRUMS,
-        )),
-        "effect-family-small" => Some((
-            Face::Fx(Effect::Reverb),
-            Layout::SMALL,
-            &family::preview::SMALL,
         )),
         "effect-family-narrow" => Some((
             Face::Fx(Effect::Gain),
-            family::preview::NARROW.sizes[0],
+            Layout::NARROW,
             &family::preview::NARROW,
         )),
         _ => None,
     };
     if effect.is_none() && family.is_none() {
-        return Err("Choose effect-family, effect-family-presets, effect-family-drums, effect-family-small, effect-family-narrow or an effect name such as effect-reverb.".into());
+        return Err("Choose effect-family, effect-family-presets, effect-family-drums, effect-family-narrow or an effect name such as effect-reverb.".into());
     }
     let browse = family.is_some() && show != "effect-family";
     let temp = family.map(|_| TempProfile::new()).transpose()?;
@@ -276,14 +271,21 @@ pub(super) fn example(effect: Effect, cx: &mut Context<Panels>) -> Panels {
 }
 
 fn readings(panels: &mut Panels, cx: &mut App) {
-    panels.set_meters(
-        |_| Meters {
-            input: [0.93, 0.75],
-            output: [0.63, 0.58],
-            reduction: 6.8,
-        },
-        cx,
-    );
+    let meters = Meters {
+        input: [0.93, 0.75],
+        output: [0.63, 0.58],
+        reduction: 6.8,
+    };
+    panels.set_meters(|_| meters, cx);
+    let news = News {
+        heard: &BTreeMap::new(),
+        meters,
+        sound: &[],
+        song: Song::default(),
+    };
+    for slot in panels.listening(cx) {
+        panels.hear(slot, &news, cx);
+    }
 }
 
 fn example_sound() -> Vec<f32> {

@@ -2,6 +2,7 @@
 
 use super::*;
 use drawing::{sketch, straight};
+use live::Picture;
 use parts::look::{GREEN, Ring::*, choice, detail_card, grip, knob_row, signal};
 use pull::Pull;
 
@@ -9,10 +10,13 @@ const DECAY: u16 = 2;
 const SIZE: u16 = 1;
 
 pub(in crate::effect_panel) const REVERB: Family = Family {
-    sizes: &[Layout::EFFECT],
+    sizes: |_| &[Layout::EFFECT],
+    title: |_, _, _| Vec::new(),
     stage,
     cards,
-    pictures,
+    notes: |_| BTreeMap::new(),
+    escape: |_, _| false,
+    live: || Box::new(Reverb::default()),
     sketch: |v| {
         (0..32)
             .map(|i| {
@@ -28,11 +32,11 @@ fn plot(layout: Layout) -> Frame {
     (x + 54., y + 46., w - 78., h - 62.)
 }
 
-fn end(values: &BTreeMap<u16, f64>, w: f32, h: f32) -> (f32, f32) {
-    let unit = |id| Effect::Reverb.parameters()[id as usize].to_unit(values[&id]) as f32;
+fn end(decay: f64, size: f64, w: f32, h: f32) -> (f32, f32) {
+    let unit = |id: u16, value| Effect::Reverb.parameters()[id as usize].to_unit(value) as f32;
     (
-        w * (0.12 + 0.86 * unit(DECAY)),
-        h * (0.94 - 0.4 * unit(SIZE)),
+        w * (0.12 + 0.86 * unit(DECAY, decay)),
+        h * (0.94 - 0.4 * unit(SIZE, size)),
     )
 }
 
@@ -45,10 +49,10 @@ fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         .child(tail_handle(panel, layout, cx))
 }
 
-pub(super) fn tail_handle(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
+fn tail_handle(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let params = panel.parameters.read(cx);
     let (x, y, w, h) = plot(layout);
-    let (end_x, end_y) = end(params.values(), w, h);
+    let (end_x, end_y) = end(params.value(DECAY), params.value(SIZE), w, h);
     let pull = Pull::new(
         "reverb-tail".into(),
         Some((DECAY, 0.86 * w)),
@@ -79,21 +83,40 @@ fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         .child(detail_card(texture, n!("Texture"), taps, params, &[8, 7]))
 }
 
-fn pictures(shown: &Shown, layout: Layout) -> Vec<Picture> {
-    let (right, top, wide, _) = layout.stage_end();
-    vec![
-        tail_picture(shown, layout),
-        level_picture(shown, (right + wide - 150., top + 8., 64., 14.)),
-    ]
+#[derive(Default, PartialEq)]
+struct Reverb {
+    level: [f32; 2],
+    tail: [Option<f64>; 2],
 }
 
-pub(super) fn tail_picture(shown: &Shown, layout: Layout) -> Picture {
+impl Alive for Reverb {
+    fn hear(&mut self, news: &News) -> bool {
+        let now = Self {
+            level: news.meters.output,
+            tail: [DECAY, SIZE].map(|id| news.heard.get(&id).copied()),
+        };
+        let changed = *self != now;
+        *self = now;
+        changed
+    }
+
+    fn pictures(&self, shown: &Shown, layout: Layout) -> Vec<Picture> {
+        let (right, top, wide, _) = layout.stage_end();
+        vec![
+            tail_picture(shown, layout),
+            level_picture(shown, (right + wide - 150., top + 8., 64., 14.), self.level),
+        ]
+    }
+}
+
+fn tail_picture(shown: &Shown, layout: Layout) -> Picture {
     let (_, _, w, h) = plot(layout);
-    let (x, y) = end(shown.values, w, h);
+    let (decay, size) = (shown.heard[&DECAY], shown.heard[&SIZE]);
+    let (x, y) = end(decay, size, w, h);
     let color = signal(shown.is_on, GREEN);
     Picture {
         at: plot(layout),
-        of: vec![shown.values[&DECAY], shown.values[&SIZE]],
+        of: vec![decay, size],
         draw: Box::new(move |b| {
             (0..18)
                 .filter_map(|n| {
@@ -115,9 +138,8 @@ pub(super) fn tail_picture(shown: &Shown, layout: Layout) -> Picture {
     }
 }
 
-pub(super) fn level_picture(shown: &Shown, at: Frame) -> Picture {
+fn level_picture(shown: &Shown, at: Frame, [l, r]: [f32; 2]) -> Picture {
     let color = signal(shown.is_on, GREEN);
-    let [l, r] = shown.meters.output;
     let bars = (l.max(r).clamp(0., 1.).sqrt() * 16.).round() as usize;
     Picture {
         at,

@@ -46,7 +46,6 @@ pub(super) enum Shelves {
     },
     Column(Frame),
     Row(Frame, Frame),
-    Menu(Frame),
 }
 
 #[derive(Clone, Copy)]
@@ -652,12 +651,6 @@ impl Panel {
         true
     }
 
-    pub(super) fn choose_shelf(&mut self, item: usize, cx: &mut Context<Self>) {
-        if let Some(shelf) = Shelf::all(self.data.effect).nth(item) {
-            self.open_shelf(shelf, cx);
-        }
-    }
-
     fn open_shelf(&mut self, shelf: Shelf, cx: &mut Context<Self>) {
         self.shelf = shelf;
         self.browser.problem = None;
@@ -926,11 +919,6 @@ impl Panel {
                     .categories()
                     .iter()
                     .map(|&name| category_name(name).into());
-                (names.collect(), at, 140.)
-            }
-            Of::Shelves(at) => {
-                let device = self.data.effect;
-                let names = Shelf::all(device).map(|shelf| shelf.name(device).into());
                 (names.collect(), at, 140.)
             }
             _ => return None,
@@ -1233,29 +1221,11 @@ impl Panel {
                     placed(close).child(close_button).into_any_element(),
                 ]
             }
-            Shelves::Menu(frame) => {
-                let name = self.shelf.name(device);
-                let face = button("", false)
-                    .gap(px(4.))
-                    .child(div().min_w_0().truncate().child(name))
-                    .child(icon(Icon::TriangleDown, 10., theme::text_dim()));
-                let at = point(
-                    px(places.whole.0 + frame.0),
-                    px(places.whole.1 + frame.1 + frame.3),
-                );
-                let button = named(face, "preset-shelf".into(), name).on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |p, _, _, cx| {
-                        let marked = Shelf::all(p.data.effect).position(|shelf| shelf == p.shelf);
-                        p.open_menu(Of::Shelves(at), marked, cx);
-                    }),
-                );
-                vec![placed(frame).child(button).into_any_element()]
-            }
         }
     }
 
     pub(super) fn family_preset_row(&self, layout: Layout, cx: &Context<Self>) -> Div {
+        let params = self.parameters.read(cx);
         let all = self.preset_list(cx);
         let (name, edited) = self.sound_name(&all);
         let on = !self.data.bypassed;
@@ -1321,14 +1291,15 @@ impl Panel {
                 button("", false)
                     .bg(gpui::rgba(0xffffff0c))
                     .child(icon(sign, 17., theme::text()));
-            named(face, id.into(), label)
+            let face = named(face, id.into(), label)
                 .size(px(28.))
                 .flex_none()
                 .hover(|s| s.bg(theme::control_hover()))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |p, _, w, cx| p.step(back, w, cx)),
-                )
+                );
+            params.stop(face, id, cx)
         };
         let arrows = div()
             .ml(px(5.))
@@ -1347,11 +1318,11 @@ impl Panel {
                 Icon::ChevronRight,
                 false,
             ));
-        placed(layout.preset_row())
+        placed(layout.preset_row(None))
             .flex()
             .items_center()
             .gap(px(4.))
-            .child(face)
+            .child(params.stop(face, "preset-name", cx))
             .child(star)
             .child(arrows)
     }

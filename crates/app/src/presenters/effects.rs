@@ -3,14 +3,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use gpui::{App, AppContext, Entity};
-use moss_project_model::{Automated, SAMPLE_RATE, SlotId};
+use moss_project_model::{Automated, SAMPLE_RATE, SlotId, TICKS_PER_QUARTER};
 use moss_project_session::instrument_presets::{InstrumentPreset, Sound};
 use moss_project_session::wave_synth::{
     LFO_POINTS, assign, draw_lfo, is_drawn, modulations, move_inside, reassign, unassign,
 };
-use moss_project_session::{Changed, Session, SessionError};
+use moss_project_session::{Changed, Effect, Instrument, Session, SessionError};
 
-use crate::effect_panel::{Face, PanelData, PanelEvent, Panels, WaveView, ZoneView};
+use crate::effect_panel::{
+    Face, News, PanelData, PanelEvent, Panels, Song, WaveView, ZoneView, shows_settings,
+};
 
 /// How much of the sound a spectrum is made of.
 const FRAMES: usize = 4096;
@@ -63,23 +65,53 @@ impl Effects {
 
     /// Several times a second: what moves by itself.
     pub fn frame(&mut self, session: &Session, cx: &mut App) {
+        let playhead = session.playhead();
+        let song = Song {
+            beat: playhead / TICKS_PER_QUARTER as f64,
+            bpm: session.project().tempo().bpm_at(playhead).get(),
+            rate: SAMPLE_RATE,
+            is_playing: session.transport().playing,
+        };
         for slot in self.slots(cx) {
-            let values = values(session, slot);
-            let frames = session.effect_output(slot, &mut self.sound);
-            let sound = &self.sound[..frames];
+            let Some(face) = session
+                .project()
+                .slot(slot)
+                .and_then(|s| Face::of(&s.device))
+            else {
+                continue;
+            };
+            let values = panel_values(session, slot, face);
             self.panels.update(cx, |panels, cx| {
                 panels.set_values(slot.raw(), &values, cx);
-                if session.instrument(slot) == Some(moss_project_session::Instrument::Sampler) {
-                    panels.sampler_tempo(
-                        slot.raw(),
-                        session.project().tempo().bpm_at(session.playhead()).get(),
-                        cx,
-                    );
+                if face == Face::Instrument(Instrument::Sampler) {
+                    panels.sampler_tempo(slot.raw(), song.bpm, cx);
                 }
-                if frames == FRAMES {
-                    panels.set_sound(slot.raw(), sound, SAMPLE_RATE, cx);
+                if face == Face::Fx(Effect::Eq)
+                    && !shows_settings(face)
+                    && session.effect_output(slot, &mut self.sound) == FRAMES
+                {
+                    panels.set_sound(slot.raw(), &self.sound, SAMPLE_RATE, cx);
                 }
             });
+        }
+        let listening = self.panels.update(cx, |panels, cx| panels.listening(cx));
+        for raw in listening {
+            let slot = SlotId::from_raw(raw);
+            let heard = values(session, slot, Session::knob);
+            let meters = session.effect_meters(slot).unwrap_or_default();
+            let sound = if session.effect_output(slot, &mut self.sound) == FRAMES {
+                self.sound.as_slice()
+            } else {
+                &[]
+            };
+            let news = News {
+                heard: &heard,
+                meters,
+                sound,
+                song,
+            };
+            self.panels
+                .update(cx, |panels, cx| panels.hear(raw, &news, cx));
         }
         self.panels.update(cx, |panels, cx| {
             panels.set_meters(
@@ -218,8 +250,8 @@ impl Effects {
                     let slot = SlotId::from_raw(*slot);
                     Ok(session.edit(|e| e.name_preset(slot, name)).map(drop)?)
                 }
-                PanelEvent::LetGo { slot, knob } => {
-                    session.cancel_hold(Automated::Knob(SlotId::from_raw(*slot), *knob));
+                PanelEvent::LetGo { slot, knobs } => {
+                    session.drop_hold(SlotId::from_raw(*slot), knobs);
                     Ok(())
                 }
                 PanelEvent::Bypass { slot, bypassed } => {
@@ -238,10 +270,7 @@ fn panel(session: &Session, slot: SlotId) -> Option<PanelData> {
         return None;
     }
     let effect = Face::of(&found.device)?;
-    let is_sampler = matches!(
-        effect,
-        Face::Instrument(moss_project_session::Instrument::Sampler)
-    );
+    let is_sampler = effect == Face::Instrument(Instrument::Sampler);
     let tempos = if is_sampler {
         moss_project_session::recorded_tempos(session.project())
     } else {
@@ -286,7 +315,7 @@ fn panel(session: &Session, slot: SlotId) -> Option<PanelData> {
             .and_then(|id| project.track(id))
             .map(|t| t.name.clone()),
         bypassed: found.bypassed,
-        values: values(session, slot),
+        values: panel_values(session, slot, effect),
         automated,
         sound: Sound::of(found),
         fitted: InstrumentPreset::fitted(project, found),
@@ -296,7 +325,6 @@ fn panel(session: &Session, slot: SlotId) -> Option<PanelData> {
     })
 }
 
-/// Where the knobs are heard now.
 fn parameters(session: &Session, slot: SlotId) -> &'static [moss_project_session::Parameter] {
     session
         .project()
@@ -304,11 +332,25 @@ fn parameters(session: &Session, slot: SlotId) -> &'static [moss_project_session
         .and_then(|slot| Face::of(&slot.device))
         .map_or(&[], Face::parameters)
 }
-fn values(session: &Session, slot: SlotId) -> BTreeMap<u16, f64> {
-    let parameters = parameters(session, slot);
-    let values = parameters.iter();
-    let values = values.filter_map(|it| Some((it.id, session.knob(slot, it.id)?)));
-    let mut values: BTreeMap<_, _> = values.collect();
+
+fn panel_values(session: &Session, slot: SlotId, face: Face) -> BTreeMap<u16, f64> {
+    let read = if shows_settings(face) {
+        Session::setting
+    } else {
+        Session::knob
+    };
+    values(session, slot, read)
+}
+
+fn values(
+    session: &Session,
+    slot: SlotId,
+    read: fn(&Session, SlotId, u16) -> Option<f64>,
+) -> BTreeMap<u16, f64> {
+    let mut values: BTreeMap<_, _> = parameters(session, slot)
+        .iter()
+        .filter_map(|it| Some((it.id, read(session, slot, it.id)?)))
+        .collect();
     if let Some(s) = session.project().slot(slot)
         && s.device.midi_effect() == Some(moss_project_model::MidiEffect::Chord)
     {

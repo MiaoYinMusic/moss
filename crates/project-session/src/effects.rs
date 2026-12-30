@@ -234,6 +234,12 @@ impl Session {
         )
     }
 
+    /// Where a knob is set, including a hand on it.
+    pub fn setting(&self, slot: SlotId, id: u16) -> Option<f64> {
+        let held = self.core.mix.held.get(&Automated::Knob(slot, id)).copied();
+        Self::knob_in(self.project(), slot, id, held)
+    }
+
     /// Controls in a hand take precedence over the curve during an edit.
     pub fn held_knobs(&self) -> impl Iterator<Item = (Automated, f64)> + '_ {
         self.core
@@ -416,5 +422,40 @@ impl Session {
         regions: &[moss_project_model::ClipId],
     ) -> Result<(), SessionError> {
         Ok(self.core.editor.apply_midi_effects(regions)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::support::Rig;
+
+    #[test]
+    fn a_curve_moves_the_heard_knob_and_a_hand_moves_both_readings() {
+        let mut rig = Rig::untitled("Anna");
+        let track = rig
+            .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+            .unwrap();
+        let slot = rig.insert_effect(track, Effect::Reverb, None).unwrap();
+        let id = 2;
+        let knob = Automated::Knob(slot, id);
+        let parameter = Effect::Reverb.parameter(id).unwrap();
+        rig.turn_knobs(slot, &[(id, Some(1.5))]).unwrap();
+        rig.edit(|e| e.add_points(knob, &[(0, 0.75)])).unwrap();
+
+        let heard = parameter.from_unit(0.75);
+        assert_ne!(heard, 1.5);
+        assert_eq!(rig.knob(slot, id), Some(heard));
+        assert_eq!(rig.setting(slot, id), Some(1.5));
+
+        rig.hold(knob, 0.5);
+        let held = Some(parameter.from_unit(0.5));
+        assert_eq!(rig.knob(slot, id), held);
+        assert_eq!(rig.setting(slot, id), held);
+
+        rig.drop_hold(slot, &[id]);
+        assert_eq!(rig.knob(slot, id), Some(heard));
+        assert_eq!(rig.setting(slot, id), Some(1.5));
+        rig.close();
     }
 }

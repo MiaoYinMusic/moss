@@ -4,7 +4,7 @@
 #![cfg_attr(feature = "capture", allow(dead_code))]
 
 use super::drawing::Shape;
-use super::family::Picture;
+use super::family::live::Picture;
 use super::parts::Frame;
 use super::{Pos, Rect};
 use gpui::point;

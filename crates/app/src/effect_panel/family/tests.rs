@@ -2,15 +2,22 @@
 
 use super::*;
 use crate::effect_panel::tests::{center, double};
+use crate::presenters::support::Rig;
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use moss_project_model::{Automated, TrackKind};
+use std::{cell::Cell, rc::Rc};
 
 fn setup<'a>(
     cx: &'a mut TestAppContext,
     slots: &[u128],
+) -> (Entity<Panels>, &'a mut VisualTestContext) {
+    setup_as(cx, slots, &example::REVERB)
+}
+
+fn setup_as<'a>(
+    cx: &'a mut TestAppContext,
+    slots: &[u128],
+    family: &'static Family,
 ) -> (Entity<Panels>, &'a mut VisualTestContext) {
     let (view, cx) = cx.add_window_view(|_, cx| {
         let mut panels = Panels::default();
@@ -21,7 +28,7 @@ fn setup<'a>(
                 ..Sound::default()
             };
             let data = preview::data(device, slot, sound);
-            panels.open_as(data, Some(&example::REVERB), cx);
+            panels.open_as(data, Some(family), cx);
         }
         panels
     });
@@ -40,14 +47,10 @@ pub(super) fn drag(cx: &mut VisualTestContext, id: &'static str, offset: Pos) {
 
 #[test]
 fn a_window_takes_the_largest_size_that_has_room() {
-    const { assert!(Layout::LARGE.height == 672. && Layout::DRUMS.height == 672.) };
-    const { assert!(Layout::LOW_DRUMS.height == 480. && Layout::EFFECT.height == 480.) };
-    const { assert!(Layout::SMALL.height == 312.) };
-    let drums = Family {
-        sizes: &[Layout::DRUMS, Layout::LOW_DRUMS],
-        ..example::REVERB
-    };
-    let height = |room| drums.layout(px(room)).height;
+    assert_eq!(Layout::LARGE.extent(), size(px(900.), px(672.)));
+    assert_eq!(Layout::LOW.extent(), size(px(900.), px(480.)));
+    let open = Open::default();
+    let height = |room| preview::DRUMS.layout(open, px(room)).height;
     assert_eq!(
         [900., 672., 671., 480., 300.].map(height),
         [672., 672., 480., 480., 480.]
@@ -62,25 +65,18 @@ fn the_browser_has_room_for_its_controls_in_each_position() {
     assert_eq!(below.search.3, 26.);
     assert!(matches!(below.shelves, Shelves::Column(_)));
 
-    let right = Layout::LOW_DRUMS.preset_places();
+    let right = Layout::LOW.preset_places();
     assert_eq!(right.whole, (454., 44., 434., 248.));
     assert_eq!(right.columns, 2);
     assert_eq!(right.row, 39.);
     assert_eq!(right.row_gap, 4.);
     assert!(matches!(right.shelves, Shelves::Row(..)));
     assert!(right.buttons.unwrap()[0].1 > right.list.1 + right.list.3);
-
-    let over = Layout::SMALL.preset_places();
-    assert!(matches!(over.shelves, Shelves::Menu(_)));
-    assert_eq!((over.columns, over.row), (2, 26.));
-    let (_, y, _, height) = Layout::SMALL.preset_row();
-    assert_eq!(over.whole.1, y + height + 8.);
 }
 
 #[test]
 fn removing_the_third_row_also_removes_its_gap() {
-    for width in [560., 820.] {
-        let layout = Layout::new(width, [292., 124., 0.], BrowserAt::Below);
+    for (layout, width) in [(Layout::NARROW_PLAIN, 560.), (Layout::PLAIN, 820.)] {
         assert_eq!(layout.height, 480.);
         assert_eq!(layout.stage(), (12., 44., width - 24., 292.));
         assert_eq!(layout.knobs(), (12., 344., width - 24., 124.));
@@ -90,15 +86,14 @@ fn removing_the_third_row_also_removes_its_gap() {
 
 #[test]
 fn a_browser_below_is_at_least_204_points_high_and_reaches_the_bottom_inset() {
-    for (width, rows, height) in [
-        (560., [292., 124., 0.], 480.),
-        (820., [292., 124., 0.], 480.),
-        (560., [212., 124., 72.], 480.),
-        (520., [132., 124., 72.], 400.),
+    for layout in [
+        Layout::NARROW_PLAIN,
+        Layout::PLAIN,
+        Layout::NARROW,
+        Layout::EFFECT,
     ] {
-        let layout = Layout::new(width, rows, BrowserAt::Below);
         let (_, top, _, browser_height) = layout.preset_places().whole;
-        assert_eq!(layout.height, height);
+        assert_eq!(layout.height, 480.);
         assert!(browser_height >= 204.);
         assert_eq!(top + browser_height, layout.height - 12.);
         assert!(top <= layout.knobs().1);
@@ -107,11 +102,8 @@ fn a_browser_below_is_at_least_204_points_high_and_reaches_the_bottom_inset() {
 
 #[test]
 fn the_list_uses_two_columns_and_two_lines_only_when_each_has_room() {
-    let narrow = preview::NARROW.sizes[0].preset_places();
+    let narrow = (preview::NARROW.sizes)(Open::default())[0].preset_places();
     assert_eq!((narrow.columns, narrow.row), (2, 26.));
-
-    let medium = Layout::new(560., [212., 124., 72.], BrowserAt::Below).preset_places();
-    assert_eq!((medium.columns, medium.row), (2, 26.));
 
     let wide = Layout::EFFECT.preset_places();
     assert_eq!((wide.columns, wide.row), (2, 39.));
@@ -212,53 +204,43 @@ fn a_level_change_reuses_the_decay_picture_and_a_knob_change_rebuilds_it(cx: &mu
         cx.observe(&live, move |_, _| count.set(count.get() + 1))
             .detach();
     });
-    view.update(cx, |p, cx| p.set_meters(|_| Meters::default(), cx));
+    view.update(cx, |p, cx| p.hear(7, &news(0.), cx));
     cx.run_until_parked();
     assert_eq!(redraws.get(), 0);
-    view.update(cx, |p, cx| {
-        p.set_meters(
-            |_| Meters {
-                output: [0.5; 2],
-                ..Meters::default()
-            },
-            cx,
-        )
-    });
+    view.update(cx, |p, cx| p.hear(7, &news(0.5), cx));
     assert_eq!(counts(cx), (before.0, before.1 + 1));
     view.update(cx, |p, cx| p.set_values(7, &BTreeMap::from([(2, 3.)]), cx));
     assert_eq!(counts(cx), (before.0 + 1, before.1 + 1));
-    view.update(cx, |p, cx| {
-        p.set_meters(
-            |_| Meters {
-                output: [0.5; 2],
-                ..Meters::default()
-            },
-            cx,
-        )
-    });
+    view.update(cx, |p, cx| p.hear(7, &news(0.5), cx));
     assert_eq!(counts(cx), (before.0 + 1, before.1 + 1));
     cx.run_until_parked();
     assert_eq!(redraws.get(), 2);
+}
+
+fn news(level: f32) -> News<'static> {
+    static HEARD: BTreeMap<u16, f64> = BTreeMap::new();
+    News {
+        heard: &HEARD,
+        meters: Meters {
+            output: [level; 2],
+            ..Meters::default()
+        },
+        sound: &[],
+        song: Song::default(),
+    }
 }
 
 #[gpui::test]
 fn the_front_example_gets_every_meter_reading_and_two_behind_take_turns(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx, &[7, 8, 9]);
     for (behind, level) in [(8, 0.3), (7, 0.5), (8, 0.7), (7, 0.9)] {
-        let read = RefCell::new(Vec::new());
         view.update(cx, |p, cx| {
-            p.set_meters(
-                |slot| {
-                    read.borrow_mut().push(slot);
-                    Meters {
-                        output: [level; 2],
-                        ..Meters::default()
-                    }
-                },
-                cx,
-            );
+            let read = p.listening(cx);
+            assert_eq!(read, [9, behind]);
+            for slot in read {
+                p.hear(slot, &news(level), cx);
+            }
         });
-        assert_eq!(read.into_inner(), [9, behind]);
         cx.read(|cx| {
             let heard = |slot| {
                 view.read(cx)
@@ -271,6 +253,7 @@ fn the_front_example_gets_every_meter_reading_and_two_behind_take_turns(cx: &mut
                     .map(|(_, live)| live)
                     .unwrap()
                     .read(cx)
+                    .shown()
                     .meters
                     .output[0]
             };
@@ -296,7 +279,98 @@ fn the_title_drags_the_window_and_the_power_button_only_switches_it(cx: &mut Tes
         let panel = view.read(cx).get(7).unwrap().panel.read(cx);
         assert!(panel.data.bypassed);
         let (_, live) = panel.family.as_ref().unwrap();
-        assert!(!live.read(cx).is_on);
+        assert!(!live.read(cx).shown().is_on);
+    });
+}
+
+#[gpui::test]
+fn a_title_control_keeps_the_panel_still_but_a_press_beside_it_moves_it(cx: &mut TestAppContext) {
+    const WITH_CONTROL: Family = Family {
+        title: |_, _, _| {
+            vec![(
+                (560., 5., 86., 24.),
+                div().size_full().debug_selector(|| "title-control".into()),
+            )]
+        },
+        ..example::REVERB
+    };
+    let (_, cx) = setup_as(cx, &[7], &WITH_CONTROL);
+    cx.simulate_resize(size(px(1120.), px(BELOW_TITLE_ROW + 672.)));
+    let start = cx.debug_bounds("effect-7").unwrap();
+    let offset = point(px(-30.), px(25.));
+    drag(cx, "title-control", offset);
+    assert_eq!(cx.debug_bounds("effect-7"), Some(start));
+    drag(cx, "title-7", offset);
+    assert_eq!(
+        cx.debug_bounds("effect-7").unwrap().origin,
+        start.origin + offset
+    );
+}
+
+#[gpui::test]
+fn the_decay_knob_stays_at_its_setting_while_the_picture_hears_the_curve(cx: &mut TestAppContext) {
+    let mut rig = Rig::untitled("Anna");
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Audio, "Vocals", None))
+        .unwrap();
+    let slot = rig.insert_effect(track, Effect::Reverb, None).unwrap();
+    let raw = slot.raw();
+    let knob = Automated::Knob(slot, 2);
+    rig.turn_knobs(slot, &[(2, Some(1.5))]).unwrap();
+    rig.edit(|e| e.add_points(knob, &[(0, 0.75)])).unwrap();
+    let setting = rig.setting(slot, 2).unwrap();
+    let heard = rig.knob(slot, 2).unwrap();
+    assert_ne!(setting, heard);
+
+    let (view, cx) = setup(cx, &[raw]);
+    view.update(cx, |p, cx| {
+        p.set_values(raw, &BTreeMap::from([(2, setting)]), cx);
+        let readings = BTreeMap::from([(2, heard)]);
+        p.hear(
+            raw,
+            &News {
+                heard: &readings,
+                ..news(0.)
+            },
+            cx,
+        );
+    });
+    cx.read(|cx| {
+        let panel = view.read(cx).get(raw).unwrap().panel.read(cx);
+        let (_, live) = panel.family.as_ref().unwrap();
+        let shown = live.read(cx).shown();
+        assert_eq!(panel.value(2, cx), 1.5);
+        assert_eq!(shown.values[&2], 1.5);
+        assert_eq!(shown.heard[&2], heard);
+    });
+    rig.close();
+}
+
+#[gpui::test]
+fn a_family_reopens_where_it_was_and_escape_steps_back_one_place(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx, &[7]);
+    view.update(cx, |panels, cx| {
+        let panel = panels.get(7).unwrap().panel.clone();
+        let data = panel.read(cx).data.clone();
+        let open = Open {
+            page: 1,
+            part: Some(2),
+            chosen: Some(3),
+        };
+        panel.update(cx, |p, cx| p.show(open, cx));
+        panels.close(7, cx);
+        panels.open_as(data, Some(&example::REVERB), cx);
+
+        let panel = panels.get(7).unwrap().panel.clone();
+        assert_eq!(panel.read(cx).open, open);
+        assert!(panels.escape(cx));
+        assert_eq!(panel.read(cx).open.part, None);
+        assert_eq!(panel.read(cx).open.page, 1);
+        assert!(panels.escape(cx));
+        assert_eq!(panel.read(cx).open.page, 0);
+        assert_eq!(panel.read(cx).open.chosen, Some(3));
+        assert!(panels.escape(cx));
+        assert!(!panels.is_open(7));
     });
 }
 
@@ -305,7 +379,11 @@ fn the_title_drags_the_window_and_the_power_button_only_switches_it(cx: &mut Tes
 fn a_file_is_over_a_window_only_where_one_sees_it(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|_, _| Panels::default());
     cx.simulate_resize(size(px(1120.), px(BELOW_TITLE_ROW + 480.)));
-    for family in [&example::REVERB, &preview::SMALL] {
+    const NARROW: Family = Family {
+        sizes: |_| &[Layout::NARROW],
+        ..example::REVERB
+    };
+    for family in [&example::REVERB, &NARROW] {
         view.update(cx, |panels, cx| {
             let device = Face::Fx(Effect::Reverb);
             panels.close(7, cx);

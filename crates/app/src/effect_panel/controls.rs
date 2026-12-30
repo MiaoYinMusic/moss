@@ -4,6 +4,42 @@ use super::*;
 use crate::widgets::icons::{Icon, icon};
 use gpui::FontWeight;
 impl Panel {
+    pub(super) fn side_chain(&self, cx: &Context<Self>) -> Div {
+        let slot = self.data.slot;
+        let name = self.data.side_chain.as_deref().unwrap_or(t!("None"));
+        let menu = div()
+            .id("side-chain")
+            .truncate()
+            .max_w(px(210.))
+            .rounded(px(4.))
+            .px(px(7.))
+            .py(px(3.))
+            .cursor_pointer()
+            .bg(theme::card())
+            .hover(|s| s.bg(theme::control_hover()))
+            .child(format!("{}   {name}  ▾", t!("Side Chain")))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |_, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(PanelEvent::SideChain {
+                        slot,
+                        at: event.position,
+                    });
+                }),
+            );
+        div().child(widgets::findable(menu, "side-chain", t!("Side Chain")))
+    }
+
+    pub(super) fn holds_title(&self, at: Pos) -> bool {
+        if self.family.is_none() {
+            return holds_panel(self.data.effect, at.x);
+        }
+        at.x > px(42.)
+            && at.x < self.title_width - px(38.)
+            && !self.title_frames.iter().any(|frame| frame.contains(&at))
+    }
+
     fn title(&self, cx: &Context<Self>) -> Div {
         let slot = self.data.slot;
         let on = !self.data.bypassed;
@@ -50,6 +86,15 @@ impl Panel {
             MouseButton::Left,
             cx.listener(move |_, _, _, cx| cx.emit(PanelEvent::Close { slot })),
         );
+        let (power, close) = if family {
+            let params = self.parameters.read(cx);
+            (
+                params.stop(power, "effect-power", cx),
+                params.stop(close, "effect-close", cx),
+            )
+        } else {
+            (power, close)
+        };
         div()
             .w_full()
             .h(px(TITLE))
@@ -92,35 +137,12 @@ impl Panel {
             .when(!family, |header| header.children(self.preset_button(cx)))
             .children(self.wave_header(cx).into_iter().flatten())
             .when(
-                matches!(
-                    self.data.effect,
-                    Face::Fx(Effect::Compressor | Effect::Gate)
-                ),
-                |header| {
-                    let name = self.data.side_chain.as_deref().unwrap_or(t!("None"));
-                    let menu = div()
-                        .id("side-chain")
-                        .truncate()
-                        .max_w(px(210.))
-                        .rounded(px(4.))
-                        .px(px(7.))
-                        .py(px(3.))
-                        .cursor_pointer()
-                        .bg(theme::card())
-                        .hover(|s| s.bg(theme::control_hover()))
-                        .child(format!("{}   {name}  ▾", t!("Side Chain")))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |_, event: &gpui::MouseDownEvent, _, cx| {
-                                cx.stop_propagation();
-                                cx.emit(PanelEvent::SideChain {
-                                    slot,
-                                    at: event.position,
-                                });
-                            }),
-                        );
-                    header.child(widgets::findable(menu, "side-chain", t!("Side Chain")))
-                },
+                !family
+                    && matches!(
+                        self.data.effect,
+                        Face::Fx(Effect::Compressor | Effect::Gate)
+                    ),
+                |header| header.child(self.side_chain(cx)),
             )
             .child(widgets::findable(close, "effect-close", t!("Close")))
     }
@@ -132,31 +154,40 @@ impl Render for Panel {
             rings.read(cx).forget();
             self.move_on(w, cx);
         }
+        if let Some(dots) = &self.dots {
+            dots.read(cx).forget();
+        }
         let layout = self.layout(w);
+        let extent = self.extent(layout);
+        let family_title = self
+            .family
+            .as_ref()
+            .zip(layout)
+            .map_or_else(Vec::new, |((family, _), layout)| {
+                (family.title)(self, layout, cx)
+            });
+        self.title_width = extent.width;
+        self.title_frames.clear();
+        self.title_frames
+            .extend(family_title.iter().map(|(at, _)| family::live::bounds(*at)));
         let body = if let Some(((family, _), layout)) = self.family.as_ref().zip(layout) {
             self.browser.look(w, cx);
             let browsing = self.is_browsing();
             let at = layout.browser;
             let places = layout.preset_places();
-            let stage = (!browsing || at != family::BrowserAt::Over).then(|| {
-                let stage = (family.stage)(self, layout, cx);
-                let visible = match (browsing, at) {
-                    (true, family::BrowserAt::Below) => {
-                        Some((0., 0., layout.width, places.whole.1))
-                    }
-                    (true, family::BrowserAt::Right) => {
-                        Some((0., 0., places.whole.0, layout.height))
-                    }
-                    _ => None,
-                };
-                parts::within(visible, stage, (layout.width, layout.height))
-            });
+            let stage = (family.stage)(self, layout, cx);
+            let visible = match (browsing, at) {
+                (true, family::BrowserAt::Below) => Some((0., 0., layout.width, places.whole.1)),
+                (true, family::BrowserAt::Right) => Some((0., 0., places.whole.0, layout.height)),
+                _ => None,
+            };
+            let stage = parts::within(visible, stage, (layout.width, layout.height));
             let cards = (!browsing || at == family::BrowserAt::Right)
                 .then(|| (family.cards)(self, layout, cx));
             let body = div()
                 .absolute()
                 .inset_0()
-                .children(stage)
+                .child(stage)
                 .children(cards)
                 .child(self.family_preset_row(layout, cx));
             if browsing {
@@ -169,7 +200,6 @@ impl Render for Panel {
         } else {
             self.groups(cx)
         };
-        let extent = self.extent(layout);
         let height = extent.height;
         let preview = self.preview.as_ref();
         let mut body = self
@@ -215,6 +245,11 @@ impl Render for Panel {
             })
             .child(self.title(cx))
             .child(body)
+            .children(
+                family_title
+                    .into_iter()
+                    .map(|(at, element)| parts::placed(at).child(element)),
+            )
             .when(layout.is_none(), |panel| {
                 panel.children(self.preset_menu(cx))
             })

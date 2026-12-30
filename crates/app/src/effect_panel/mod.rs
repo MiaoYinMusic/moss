@@ -56,6 +56,7 @@ mod eq;
 mod family;
 #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 mod history;
+mod keys;
 mod layout;
 mod library;
 mod paint;
@@ -85,11 +86,13 @@ use moss_effects::{Effect, Meters, Parameter};
 
 use crate::project_window::layout::BELOW_TITLE_ROW;
 use crate::{widgets, widgets::theme};
+use family::live::{Dots, Live};
+pub use family::live::{News, Song};
 use family::{Family, Layout};
 use paint::Monitor;
 use parts::look;
 use spectrum::Spectrum;
-use widgets::parameters::{Edit, OwnList, Parameters, area, centered};
+use widgets::parameters::{Edit, Note, OwnList, Parameters, area, centered};
 use widgets::{Menus, inside};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -101,7 +104,8 @@ pub struct PanelData {
     pub track: String,
     pub side_chain: Option<String>,
     pub bypassed: bool,
-    /// Plain values, keyed by parameter number. Missing values use the factory setting.
+    /// Where the knobs are set for a family window, or heard for older windows.
+    /// Missing values use the factory setting.
     pub values: BTreeMap<u16, f64>,
     /// Parameters with project automation curves.
     pub automated: BTreeSet<u16>,
@@ -189,10 +193,10 @@ pub enum PanelEvent {
         slot: u128,
         name: String,
     },
-    /// What a hand was turning is gone.
+    /// Gives up the knobs that were in a hand.
     LetGo {
         slot: u128,
-        knob: u16,
+        knobs: Vec<u16>,
     },
     Bypass {
         slot: u128,
@@ -229,13 +233,13 @@ pub struct Panels {
     stack: Vec<Floating>,
     /// Counts the pictures of [`Self::set_waves`].
     turn: usize,
-    /// The same for [`Self::set_meters`].
-    meter_turn: usize,
+    /// The same for [`Self::listening`].
+    family_turn: usize,
     moving: Option<(u128, Pos)>,
     /// The one that was opened or touched last, until a press outside.
     in_hand: Option<u128>,
     /// The page and preset shelf a panel had when it closed.
-    left: BTreeMap<u128, (Face, wave::Open, presets::Shelf)>,
+    left: BTreeMap<u128, (Face, wave::Open, family::Open, presets::Shelf)>,
 }
 
 struct Floating {
@@ -288,13 +292,13 @@ impl Panels {
             }
             self.close(slot, cx);
         }
-        let (open, shelf) = self
+        let (wave, open, shelf) = self
             .left
             .remove(&slot)
-            .filter(|(of, _, _)| *of == effect)
-            .map(|(_, open, shelf)| (open, shelf))
+            .filter(|(of, _, _, _)| *of == effect)
+            .map(|(_, wave, open, shelf)| (wave, open, shelf))
             .unwrap_or_default();
-        let panel = cx.new(|cx| Panel::new(data, open, shelf, family, cx));
+        let panel = cx.new(|cx| Panel::new(data, wave, open, shelf, family, cx));
         cx.subscribe(&panel, |this, _, event, cx| {
             if let PanelEvent::Close { slot } = event {
                 this.close(*slot, cx);
@@ -336,8 +340,10 @@ impl Panels {
                 self.moving = None;
             }
             let panel = view.panel.read(cx);
-            self.left
-                .insert(slot, (view.effect, panel.wave.left(), panel.shelf));
+            self.left.insert(
+                slot,
+                (view.effect, panel.wave.left(), panel.open, panel.shelf),
+            );
             if let Some(event) = view.panel.update(cx, |p, cx| {
                 let edit = p.parameters.update(cx, |p, _| p.finish());
                 edit.map(|edit| p.event(edit, cx))
@@ -394,12 +400,6 @@ impl Panels {
         self.in_hand.and_then(|slot| self.get(slot))
     }
 
-    /// Whether the last press was in a panel whose open page takes the plain keys.
-    pub fn takes_keys(&self, cx: &App) -> bool {
-        let front = self.front_in_hand();
-        front.is_some_and(|front| front.panel.read(cx).takes_keys())
-    }
-
     /// Whether the panel that has the keys has a preset browser.
     pub fn has_preset_browser(&self, cx: &App) -> bool {
         self.front_in_hand().is_some_and(|front| {
@@ -413,46 +413,6 @@ impl Panels {
         if let Some(front) = self.front_in_hand().filter(|_| self.has_preset_browser(cx)) {
             front.panel.update(cx, |p, cx| p.search(window, cx));
         }
-    }
-
-    /// Returns false if the key is for somebody else.
-    pub fn page_key(
-        &self,
-        event: &KeyDownEvent,
-        is_typing: bool,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> bool {
-        let front = self.front_in_hand().map(|front| front.panel.clone());
-        let press =
-            |p: &mut Panel, cx: &mut Context<Panel>| p.page_key(event, is_typing, window, cx);
-        front.is_some_and(|panel| panel.update(cx, press))
-    }
-
-    /// Puts back what a hand has taken from a Wave Synth, or closes its open part, or its window.
-    /// In the window of another device of the family it closes the browser, or the window.
-    /// Returns false if the last press was somewhere else.
-    pub fn escape(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(front) = self.front_in_hand() else {
-            return false;
-        };
-        let (slot, panel) = (front.slot, front.panel.clone());
-        let Some(rings) = panel.read(cx).rings.clone() else {
-            let is_family = panel.read(cx).family.is_some();
-            if is_family && !panel.update(cx, |p, cx| p.leave_presets(cx)) {
-                self.close(slot, cx);
-            }
-            return is_family;
-        };
-        let was_held = rings.update(cx, |rings, cx| rings.put_back(cx))
-            || panel.update(cx, |p, cx| p.put_effect_back(cx));
-        if was_held {
-            return true;
-        }
-        if !panel.update(cx, |p, cx| p.close_part(cx)) {
-            self.close(slot, cx);
-        }
-        true
     }
 
     /// The same samples can be in the other song.
@@ -509,7 +469,7 @@ impl Panels {
         }
     }
 
-    /// Apply heard values in plain units, leaving held controls alone.
+    /// Apply values in plain units, leaving held controls alone.
     pub fn set_values(&mut self, slot: u128, values: &BTreeMap<u16, f64>, cx: &mut App) {
         if let Some(f) = self.get(slot) {
             f.panel.update(cx, |p, cx| {
@@ -535,19 +495,50 @@ impl Panels {
         }
     }
 
-    /// What the open effects take in and give out now. The windows of a [`Family`] take turns.
+    /// The front family and one behind it get news this frame.
+    pub fn listening(&mut self, cx: &App) -> Vec<u128> {
+        let families = self
+            .stack
+            .iter()
+            .filter(|f| f.panel.read(cx).family.is_some())
+            .map(|f| f.slot)
+            .collect();
+        turn(families, &mut self.family_turn)
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
+    pub fn hear(&self, slot: u128, news: &News, cx: &mut App) {
+        let Some(panel) = self.get(slot).map(|f| &f.panel) else {
+            return;
+        };
+        let Some((family, live)) = &panel.read(cx).family else {
+            return;
+        };
+        let (family, live) = (*family, live.clone());
+        let tempo_changed = live.update(cx, |live, cx| {
+            let bpm = live.shown().song.bpm;
+            live.hear(news, cx);
+            bpm != news.song.bpm
+        });
+        if tempo_changed {
+            let parameters = panel.read(cx).parameters.clone();
+            let notes = (family.notes)(&live.read(cx).shown());
+            parameters.update(cx, |p, cx| {
+                if p.set_notes(notes) {
+                    cx.notify();
+                }
+            });
+        }
+    }
+
+    /// What the older monitors take in and give out now.
     pub fn set_meters(&mut self, read: impl Fn(u128) -> Meters, cx: &mut App) {
-        let mut families = Vec::new();
         for f in &self.stack {
-            let panel = f.panel.read(cx);
-            if let Some((_, live)) = &panel.family {
-                families.push((f.slot, live.clone()));
-            } else if let Some(monitor) = panel.monitor.clone() {
+            if let Some(monitor) = f.panel.read(cx).monitor.clone() {
                 monitor.update(cx, |m, cx| m.update(read(f.slot), cx));
             }
-        }
-        for (slot, live) in turn(families, &mut self.meter_turn).into_iter().flatten() {
-            live.update(cx, |live, cx| live.hear(read(slot), cx));
         }
     }
 
@@ -593,6 +584,11 @@ fn turn<T>(mut windows: Vec<T>, count: &mut usize) -> [Option<T>; 2] {
     *count = count.wrapping_add(1);
     let index = *count % windows.len().max(1);
     [front, windows.into_iter().nth(index)]
+}
+
+/// Family controls show the setting while their pictures can follow the sound.
+pub fn shows_settings(face: Face) -> bool {
+    Family::of(face).is_some()
 }
 
 fn dimensions(effect: Face) -> Size<Pixels> {
@@ -649,11 +645,6 @@ impl Render for Panels {
             let at = inside(f.origin.unwrap_or(initial), extent, viewport);
             f.origin = Some(at);
             f.extent = extent;
-            let effect = f.effect;
-            let holds = move |x| match layout {
-                Some(layout) => layout.holds_title(x, effect),
-                None => holds_panel(effect, x),
-            };
             let frame = if layout.is_some() {
                 look::frame(div())
             } else {
@@ -679,7 +670,12 @@ impl Render for Panels {
                         cx.notify();
                     }
                     let local = e.position - at;
-                    if e.button == MouseButton::Left && local.y < px(TITLE) && holds(local.x) {
+                    if e.button == MouseButton::Left
+                        && local.y < px(TITLE)
+                        && this
+                            .get(slot)
+                            .is_some_and(|f| f.panel.read(cx).holds_title(local))
+                    {
                         this.moving = Some((slot, local));
                         cx.notify();
                     }
@@ -745,7 +741,12 @@ struct Panel {
     parameters: Entity<Parameters>,
     monitor: Option<Entity<Monitor>>,
     /// With the pictures below its controls.
-    family: Option<(&'static Family, Entity<family::Live>)>,
+    family: Option<(&'static Family, Entity<Live>)>,
+    open: family::Open,
+    dots: Option<Entity<Dots>>,
+    /// Title controls and width as drawn by this cached view.
+    title_frames: Vec<Rect>,
+    title_width: Pixels,
     spectrum: Option<Entity<Spectrum>>,
     curves: eq::Curves,
 
@@ -792,6 +793,7 @@ impl PanelEvent {
                 finished,
             },
             Edit::Reset(knobs) => Self::Reset { slot, knobs },
+            Edit::LetGo(knobs) => Self::LetGo { slot, knobs },
             Edit::Menu { id, at } => Self::OpenMenu { slot, knob: id, at },
         }
     }
@@ -801,6 +803,7 @@ impl Panel {
     fn new(
         mut data: PanelData,
         wave: wave::Open,
+        open: family::Open,
         shelf: presets::Shelf,
         family: Option<&'static Family>,
         cx: &mut Context<Self>,
@@ -844,9 +847,14 @@ impl Panel {
             };
         let catalog = sketch.and_then(|sketch| library::watch(data.effect, sketch, cx));
         let family = family.map(|family| {
-            let live = cx
-                .new(|cx| family::Live::new(family, parameters.read(cx).values(), !data.bypassed));
+            let live =
+                cx.new(|cx| Live::new(family, parameters.read(cx).values(), !data.bypassed, open));
             (family, live)
+        });
+        let dots = family.as_ref().map(|(_, live)| {
+            let places = parameters.update(cx, |p, _| p.say_places());
+            let live = live.clone();
+            cx.new(|_| Dots { live, places })
         });
         let motion = wave::Motion::default();
         let live = (data.effect == Face::Instrument(Instrument::WaveSynth)).then(|| {
@@ -886,6 +894,10 @@ impl Panel {
             rate,
             monitor,
             family,
+            open,
+            dots,
+            title_frames: Vec::new(),
+            title_width: px(0.),
             spectrum,
             curves,
             parameters,
@@ -905,6 +917,7 @@ impl Panel {
             menu: None,
             refused: None,
         };
+        panel.follow_family(cx);
         panel.follow_rings(cx);
         panel
     }
@@ -934,19 +947,36 @@ impl Panel {
 
     fn layout(&self, w: &Window) -> Option<Layout> {
         let (family, _) = self.family.as_ref()?;
-        Some(family.layout(room(w)))
+        Some(family.layout(self.open, room(w)))
     }
 
     fn extent(&self, layout: Option<Layout>) -> Size<Pixels> {
         layout.map_or_else(|| dimensions(self.data.effect), Layout::extent)
     }
 
+    fn show(&mut self, open: family::Open, cx: &mut Context<Self>) {
+        self.finish_preset_gesture(cx);
+        self.open = open;
+        self.follow_family(cx);
+        cx.notify();
+    }
+
     fn follow_family(&self, cx: &mut App) {
-        if let Some((_, live)) = &self.family {
+        if let Some((family, live)) = &self.family {
             self.parameters.update(cx, |p, cx| {
-                live.update(cx, |live, cx| {
-                    live.follow(p.values(), !self.data.bypassed, self.is_browsing(), cx)
+                let notes = live.update(cx, |live, cx| {
+                    live.follow(
+                        p.values(),
+                        !self.data.bypassed,
+                        self.is_browsing(),
+                        self.open,
+                        cx,
+                    );
+                    (family.notes)(&live.shown())
                 });
+                if p.set_notes(notes) {
+                    cx.notify();
+                }
             });
         }
     }
@@ -978,9 +1008,12 @@ impl Panel {
 
     /// What lies above the controls.
     fn above(&self) -> Option<Div> {
-        let rings = self.rings.clone()?;
         let full = StyleRefinement::default().size_full();
-        Some(div().absolute().inset_0().child(rings.cached(full)))
+        let layer = div().absolute().inset_0();
+        if let Some(dots) = &self.dots {
+            return Some(layer.child(dots.clone().cached(full)));
+        }
+        Some(layer.child(self.rings.clone()?.cached(full)))
     }
 
     fn value(&self, id: u16, cx: &App) -> f64 {
