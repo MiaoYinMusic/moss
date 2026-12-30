@@ -24,7 +24,7 @@ On Linux, use the keys in the Linux column: ⌘ becomes Ctrl, ⌃ becomes Ctrl+A
 | Transport | ⌃⌥⌘O | Ctrl+Alt+Shift+O | Set Punch Out Locator by Playhead. Set the right end and turn on Autopunch |
 | Ruler | Click or drag on the bar numbers, or ⇧-click empty track space | Click or drag on the bar numbers, or Shift-click empty track space | Move the playhead |
 | Ruler | Drag a range at the top | Same | Turn on cycle. Drag an end to resize or the middle to move. Click to toggle. ⇧-click to adjust the nearer end. Turning cycle off keeps the range. With cycle on, playback starts at the left locator |
-| LCD | Drag a number vertically / double-click it | Same | Increase or decrease / type a value. Show bars, beats, divisions and ticks, elapsed time or both. The tempo display shows and edits the tempo at the playhead. Click Key to edit the current key signature. Narrow windows hide Key |
+| LCD | Drag a number vertically / double-click it | Same | Increase or decrease / type a value. Show bars, beats, divisions and ticks, elapsed time or both. The tempo display shows and edits the tempo at the playhead. Click Key to edit the current key signature. Narrow windows hide Key. On a Mac, the dot above the arrow at the right end lights up for a moment when a MIDI keyboard sends something, also while the song stands still |
 
 ## Global tracks
 
@@ -386,7 +386,7 @@ Drag an audio or MIDI file over Tracks to see where each region will land and ho
 | Takes | Delete other comps, export takes. For MIDI, comps, packing regions into a folder and unpacking to new tracks |
 | Audio Editor and Drag | File and tempo tabs, separate waveforms for stereo channels, automatic page scrolling during playback, Shuffle L and Shuffle R |
 | Plug-ins and track stacks | Audio Units side chain inputs, Patch and Smart Controls |
-| MIDI | Activity display in the control bar (see MIDI settings for now), importing program changes, polyphonic key pressure and system exclusive messages |
+| MIDI | The last incoming message in the LCD (see MIDI settings for now), importing program changes, polyphonic key pressure and system exclusive messages |
 | Export | Filename templates, option to write tempo information to WAV files |
 
 The team **does not plan to add** Dolby Atmos, a sound library, virtual session players, stem separation, a built-in AI assistant and Logic Remote.

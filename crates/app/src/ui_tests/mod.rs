@@ -14,6 +14,7 @@ mod gain;
 mod global_tracks;
 mod loops;
 mod menus;
+mod midi_light;
 mod new_track;
 mod project_audio;
 mod question;
