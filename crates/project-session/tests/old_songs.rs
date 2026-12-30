@@ -1,11 +1,12 @@
-//! Check songs from 0.2.3, and recordings and bounces that a crash has interrupted.
+//! Check songs from 0.2.3 and 0.2.13, and recordings and bounces that a crash has interrupted.
 
 mod support;
 
 use std::fs;
 
 use moss_project_model::{
-    Change, ChangeKind, ClipId, Clock, Editor, Loop, TICKS_PER_WHOLE, TrackKind,
+    Automated, Change, ChangeKind, ClipId, Clock, Editor, FileHash, Loop, SlotId, TICKS_PER_WHOLE,
+    TrackKind, Zone,
 };
 use support::Rig;
 
@@ -151,4 +152,146 @@ fn undoing_a_move_from_0_2_3_reunites_the_section_and_its_chords() {
     assert_eq!(rig.project().clip(clip).unwrap().start, bar);
     assert_eq!(rig.project().chords()[0].start, bar);
     assert_eq!(rig.project().keys().chosen_at(bar), key);
+}
+
+/// Loops with and without a fade, a choke group, layers and slices.
+fn sampler_zones() -> Vec<(&'static str, Zone)> {
+    let zone = |n: u8, frames, keys, change: fn(&mut Zone)| {
+        let mut zone = Zone::new(FileHash([n; 32]), frames);
+        zone.keys = keys;
+        zone.root = keys.0;
+        change(&mut zone);
+        zone
+    };
+    vec![
+        (
+            "Strings.wav",
+            zone(1, 96000, (48, 59), |z| {
+                z.sustain = Some((24000, 72000));
+                z.crossfade = 9600;
+                z.cents = 12.5;
+            }),
+        ),
+        (
+            "Strings.wav",
+            zone(1, 96000, (60, 71), |z| {
+                z.sustain = Some((24000, 72000));
+                z.reverse = true;
+                z.pan = -0.4;
+            }),
+        ),
+        ("Closed Hat.wav", zone(2, 9600, (42, 42), |z| z.choke = 1)),
+        (
+            "Open Hat.wav",
+            zone(3, 48000, (46, 46), |z| {
+                z.choke = 1;
+                z.gain_db = -4.5;
+            }),
+        ),
+        (
+            "Soft.wav",
+            zone(4, 30000, (72, 72), |z| z.velocities = (1, 80)),
+        ),
+        (
+            "Loud.wav",
+            zone(5, 30000, (72, 72), |z| z.velocities = (81, 127)),
+        ),
+        ("Break.wav", zone(6, 24000, (36, 36), |_| {})),
+        ("Break.wav", zone(6, 48000, (37, 37), |z| z.start = 24000)),
+    ]
+}
+
+/// Opens a song that lies in the fixtures.
+fn open_song(name: &str) -> (Rig, SlotId) {
+    let mut rig = Rig::without_project("Anna");
+    let log = rig.song().join("changes.log");
+    fs::create_dir_all(rig.song()).unwrap();
+    fs::copy(format!("tests/fixtures/0.2.13/{name}.log"), &log).unwrap();
+    let original = fs::read(&log).unwrap();
+    rig.open();
+    rig.tick();
+    // It has repaired nothing and only written who opens it here.
+    let own = rig.editor().unsent();
+    let repairs = own.filter(|it| it.kind == ChangeKind::Automatic && it.label != "Introduce");
+    assert_eq!(repairs.count(), 0);
+    assert!(fs::read(&log).unwrap().starts_with(&original));
+    let track = rig.project().tracks_in_order()[0].id;
+    let slot = rig.project().instrument(track).unwrap().id;
+    (rig, slot)
+}
+
+/// The code of 0.2.13 has written this song: the zones above, the preset Slice with some knobs
+/// that a hand has turned, a curve and four notes.
+#[test]
+fn an_old_sampler_song_opens_unchanged() {
+    let (rig, slot) = open_song("sampler");
+    let zones: Vec<_> = (rig.project().zones(slot))
+        .map(|(id, zone)| (rig.editor().zone_name(id).unwrap(), *zone))
+        .collect();
+    assert_eq!(zones, sampler_zones());
+    // They loop as they did there.
+    let sounds: Vec<_> = rig.project().sounds(slot).collect();
+    assert_eq!(sounds.len(), 8);
+    for sound in sounds {
+        assert!(sound.release.is_none() && !sound.bounce && sound.turn_of.is_none());
+    }
+    let device = rig.project().slot(slot).unwrap();
+    for (id, value) in [
+        (2000, 0.),
+        (2001, 4200.),
+        (2009, 650.),
+        (2014, -3.),
+        (2015, 12.),
+        (2040, 2.),
+    ] {
+        assert_eq!(device.knobs[&id], value, "{id}");
+    }
+    assert_eq!(device.knobs.len(), 17);
+    let curve = rig.project().points(Automated::Knob(slot, 2001));
+    assert_eq!(curve.len(), 2);
+    let clip = rig.project().clips().next().unwrap();
+    assert_eq!(rig.project().notes(clip.source).len(), 4);
+}
+
+/// This Moss has written the song: a snare with three recordings that take turns, and a loop that
+/// runs back and forth. Then the code of 0.2.13 has made the snare quieter and has duplicated the
+/// track. It knows only the first recordings.
+#[test]
+fn what_0_2_13_does_not_know_is_there_after_it_has_changed_the_song() {
+    let (rig, slot) = open_song("newer_sampler_edited");
+    let project = rig.project();
+    let facts = |slot| -> Vec<_> {
+        let sounds = project.sounds(slot);
+        sounds
+            .map(|it| {
+                (
+                    it.zone.file.0[0],
+                    it.turn_of.is_some(),
+                    it.bounce,
+                    it.release,
+                )
+            })
+            .collect()
+    };
+    let mut before = facts(slot);
+    before.sort_unstable();
+    let on = Some(true);
+    assert_eq!(
+        before,
+        [
+            (1, false, false, on),
+            (2, false, true, on),
+            (3, true, false, on),
+            (4, true, false, on)
+        ]
+    );
+    let (_, snare) = project.zones(slot).next().unwrap();
+    assert_eq!((snare.file.0[0], snare.gain_db), (1, -2.));
+    assert_eq!(project.slot(slot).unwrap().knobs.len(), 79);
+    // Its copy has what 0.2.13 has seen.
+    let copy = project.tracks_in_order()[1].id;
+    let copy = project.instrument(copy).unwrap().id;
+    let mut copied = facts(copy);
+    copied.sort_unstable();
+    assert_eq!(copied, [(1, false, false, None), (2, false, false, None)]);
 }

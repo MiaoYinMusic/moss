@@ -2,21 +2,21 @@
 //! twice the rate of the song, in steps of 32 frames that go on through the blocks.
 
 mod effects;
-mod envelope;
-mod filter;
-mod half;
-mod lfo;
+pub(crate) mod envelope;
+pub(crate) mod filter;
+pub(crate) mod half;
+pub(crate) mod lfo;
 mod matrix;
 mod mover;
 mod noise;
 mod osc;
-mod parameters;
+pub(crate) mod parameters;
 mod picture;
 mod shown;
-mod step;
+pub(crate) mod step;
 mod tables;
 mod transform;
-mod voice;
+pub(crate) mod voice;
 
 pub use filter::filter_response;
 pub use lfo::{Points, lfo_value};
@@ -83,6 +83,7 @@ pub(crate) fn create(rate: f64, values: &[(u16, f64)]) -> (Box<dyn AudioProcesso
     let controls = Controls {
         knobs: all.map(|knob| Manual::new(knob, values)).collect(),
         wave: Some(shared.clone()),
+        sampler: None,
     };
     let knobs = Values(std::array::from_fn(|i| controls.knobs[i].get()));
     let shapes = tables::build(0).expect("the first table is always there");

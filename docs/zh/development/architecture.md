@@ -39,7 +39,7 @@ app ──► actions ──► project-session ──► project-model
 | `media-files` | 把录音存进项目，显示波形，并在 Moss 与其他软件之间交换音频和 MIDI 文件。 | 其他 crate |
 | `time-stretch` | 让录音跟上项目速度，并能单独调整一个音的音高。 | 其他 crate |
 | `audio-engine` | 把轨道混成听得到的声音，接收录音输入，也能离线渲染。 | UI、具体插件格式 |
-| `sound-kit` | 定义参数，记录手动修改。合成器和采样器共用声部的包络和滤音器。控件库用这里的包络曲线绘制各个阶段。 | GPUI、其他 Moss 包 |
+| `sound-kit` | 定义参数，记录手动修改。包含合成器声部的包络和滤音器。控件库用这里的包络曲线绘制各个阶段。 | GPUI、其他 Moss 包 |
 | `ui-kit` | 共用按钮、菜单、文本框、参数控件和包络图。用 sound-kit 的参数表和曲线。 | 除 sound-kit 外的 Moss 包 |
 | `instruments` | 用内置合成器、鼓机和采样器演奏 MIDI 音符。 | UI |
 | `effects` | 用内置效果器调整音色、动态、空间感和响度。 | UI、项目 |
@@ -184,7 +184,7 @@ cargo run --release -p moss --features offscreen -- --bench-offscreen --clips 10
 
 `ActionRunner::perform` 返回 `NotYet` 时，等 Session 推进后重发原请求。返回 `Done` 时，`done` 是各项结果，有实际编辑才给撤销编号 `step`。
 
-并轨、导入、采样文件导入、切片到 Sampler、正常化、导出和测量各自单独发。`flatten_takes` 带 `merge:true` 时和 `join_regions` 需要新录音时也单独发。接合有自己的队列。`Session::join_progress` 给出进度，`take_finished_job` 返回的结果类型与并轨相同。
+并轨、导入、采样文件导入、切片到 Sampler、在采样里查找、正常化、导出和测量各自单独发。`flatten_takes` 带 `merge:true` 时和 `join_regions` 需要新录音时也单独发。接合有自己的队列。`Session::join_progress` 给出进度，`take_finished_job` 返回的结果类型与并轨相同。
 
 拿到 `job` 后，在 `Session::tick` 之后、窗口调用 `take_finished` 之前用 `ActionRunner::job` 查询。没有连接在查的由 `SharedRunnerState::collect` 继续收取。用 `ActionRunner::cancel` 取消。
 

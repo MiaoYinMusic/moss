@@ -1,6 +1,6 @@
 //! The presets of all devices that come with Moss: one list, and one way to write one.
 
-use moss_instruments::wave::unpair;
+use moss_instruments::{sampler, wave::unpair};
 use moss_project_model::{Device, EditError, Editor, SlotId};
 
 use crate::Instrument;
@@ -16,10 +16,6 @@ pub struct Preset {
 
 /// Those of a device, in the order of [`Session::load_preset`](crate::Session::load_preset).
 pub fn presets(device: &Device) -> Vec<Preset> {
-    let plain = |name| Preset {
-        name,
-        good_for: None,
-    };
     if let Some(effect) = device.midi_effect() {
         let presets = effect.presets().iter().map(|preset| Preset {
             name: preset.name,
@@ -28,7 +24,15 @@ pub fn presets(device: &Device) -> Vec<Preset> {
         return presets.collect();
     }
     if let Some(instrument) = instrument_of(device) {
-        return instrument.presets().into_iter().map(plain).collect();
+        let presets = instrument.presets().into_iter().enumerate();
+        let presets = presets.map(|(index, name)| Preset {
+            name,
+            good_for: match instrument {
+                Instrument::Sampler => sampler::preset_purpose(index),
+                _ => None,
+            },
+        });
+        return presets.collect();
     }
     let effect = device.built_in().and_then(effect_of);
     let presets = effect.into_iter().flat_map(|effect| effect.presets());

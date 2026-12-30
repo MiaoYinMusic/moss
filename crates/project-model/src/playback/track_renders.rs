@@ -10,6 +10,7 @@
 //! computer of each owner prints what it makes of the print before.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ops::RangeInclusive;
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -181,6 +182,10 @@ pub(super) struct Piece {
     seams: [bool; 2],
     flex: Option<[u8; 32]>,
 }
+
+/// Goes up with each change of how the Sampler sounds, so that no file that was rendered before
+/// stands in for it.
+const SAMPLER_SOUND: u16 = 8;
 
 impl Project {
     /// The effects of a track behind its instrument that need somebody who has
@@ -402,11 +407,28 @@ impl Project {
     }
 
     /// Whether an instrument plays that sounds different in each place of the song. In a Wave
-    /// Synth the LFOs and the phases of the waves are where the song says.
+    /// Synth the LFOs and the phases of the waves are where the song says, and in a Sampler
+    /// its LFOs and what is left to chance, if they move something.
+    ///
+    /// The envelopes of a Sampler for pitch and filter do not count, although they go on every
+    /// 32 frames of the song: a copy between two of these steps differs by less than one.
     pub fn goes_with_the_song(&self, passage: &Passage) -> bool {
-        let slot = self.instrument(passage.track);
-        matches!(passage.sound, PassageSound::Live { .. })
-            && slot.is_some_and(|slot| matches!(slot.device, Device::Instrument { number: 3, .. }))
+        const MOVED_BY_THE_SONG: RangeInclusive<u16> = 7000..=7024;
+        let is_live = matches!(passage.sound, PassageSound::Live { .. });
+        let slot = self.instrument(passage.track).filter(|_| is_live);
+        slot.is_some_and(|slot| match slot.device {
+            Device::Instrument { number: 2, .. } => {
+                let mut knobs = slot.knobs.range(MOVED_BY_THE_SONG);
+                knobs.any(|(_, amount)| *amount != 0.)
+                    || self.sounds(slot.id).any(|sound| sound.turn_of.is_some())
+                    || self.automated_knobs(slot.id).any(|of| {
+                        matches!(of, Automated::Knob(_, id) if MOVED_BY_THE_SONG.contains(&id))
+                            && self.heard_curve(of).is_some()
+                    })
+            }
+            Device::Instrument { number, .. } => number == 3,
+            _ => false,
+        })
     }
 
     /// The same window and carried controllers feed the hash and the print.
@@ -836,9 +858,26 @@ impl Project {
             Device::Instrument { number, .. } => {
                 hash.update(b"moss instrument");
                 hash.update(number.to_le_bytes());
+                if *number == 2 {
+                    hash.update(b"sampler");
+                    hash.update(SAMPLER_SOUND.to_le_bytes());
+                }
                 hash.update(hash_of(&slot.knobs).0);
-                for (_, zone) in self.zones(slot.id) {
-                    hash.update(postcard::to_stdvec(zone).ok()?);
+                for sound in self.sounds(slot.id) {
+                    if let Some(of) = sound.turn_of {
+                        hash.update(b"turn");
+                        // Where that zone is among all, because a copy has other ids.
+                        let place = self.sounds(slot.id).position(|it| it.id == of)?;
+                        hash.update((place as u64).to_le_bytes());
+                    }
+                    hash.update(postcard::to_stdvec(&sound.zone).ok()?);
+                    if sound.bounce {
+                        hash.update(b"bounce");
+                    }
+                    if let Some(on) = sound.release {
+                        hash.update(b"release");
+                        hash.update([u8::from(on)]);
+                    }
                 }
             }
             Device::BuiltIn(effect) => {

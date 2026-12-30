@@ -7,7 +7,7 @@ mod pitch;
 mod pitch_correction;
 mod time_mapping;
 mod transients;
-pub use pitch::{HOP, Pitch, Sung, pitch};
+pub use pitch::{HOP, Pitch, Sung, pitch, steady_pitch};
 pub use pitch_correction::{Tune, tune};
 pub use time_mapping::{warp, warp_at};
 pub use transients::{Transient, method_for, transients};

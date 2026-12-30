@@ -16,10 +16,12 @@
 //! * `file_overviews.rs`: waveforms and facts for the files in view.
 //! * `shared_renders.rs` makes files for collaborators. `export/mod.rs` queues mixes, stems
 //!   and in-place audio for `export/bounce.rs`. Both use copies from `export/offline_plugins.rs`.
-//! * `import.rs`: audio files, from anywhere into the project.
+//! * `import.rs`: audio files, from anywhere into the project. `dropped_sample.rs` listens to those
+//!   for a Sampler, and `sample_search.rs` finds loops and keys later.
 
 mod availability;
 mod controls;
+mod dropped_sample;
 pub use availability::UnavailableAudio;
 pub(crate) use background_task::Task;
 pub(crate) use export::bounce::remove_old_measurements;
@@ -31,6 +33,7 @@ mod frozen_tracks;
 mod import;
 mod plugins;
 mod preview;
+mod sample_search;
 mod sampler;
 mod shared_renders;
 pub use sampler::{SampleTarget, SliceAt, SliceBy, recorded_tempos, slice_tempo};
@@ -74,6 +77,7 @@ use import::Imports;
 pub use plugins::slots::BuildWait;
 use plugins::slots::Slots;
 pub(crate) use plugins::slots::still_looking_for;
+pub use sample_search::SampleSearch;
 use shared_renders::Renders;
 
 /// What a [`Sounds::tick`] has to know from elsewhere.
@@ -121,8 +125,8 @@ pub(crate) struct Sounds {
     joins: export::join::Joins,
     finished: Vec<(JobId, Result<BounceResult, String>)>,
     imports: Imports,
-    /// Each [`FileImport`] has a copy.
-    imports_of_agents: Rc<()>,
+    /// Each [`FileImport`] and [`SampleSearch`] has a copy.
+    pending_file_jobs: Rc<()>,
     /// What the window was told.
     shown: Vec<Job>,
 }
@@ -409,6 +413,10 @@ impl Sounds {
         self.slots.instrument_shown(slot)
     }
 
+    pub fn sampler_shown(&self, slot: SlotId) -> Option<moss_instruments::sampler::View> {
+        self.slots.sampler_shown(slot)
+    }
+
     /// Opens the window of a plugin or brings it to the front.
     pub fn open_window(&mut self, core: &mut Core, slot: SlotId) -> Result<(), SessionError> {
         self.slots.open_window(core, slot)
@@ -536,9 +544,9 @@ impl Sounds {
             )));
         }
         // They land when the agent asks for them, so nothing else here knows of them.
-        if Rc::strong_count(&self.imports_of_agents) > 1 {
+        if Rc::strong_count(&self.pending_file_jobs) > 1 {
             return Err(SessionError::say(
-                "An agent is importing a file. Try again when that is done.",
+                "An agent is importing a file or listening to samples. Try again when that is done.",
             ));
         }
         Ok(())

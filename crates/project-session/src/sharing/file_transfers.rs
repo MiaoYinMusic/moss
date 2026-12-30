@@ -731,7 +731,7 @@ pub(super) fn files_of(project: &Project) -> Vec<FileHash> {
     let mut files: Vec<_> = settings.collect();
     for track in project.strips_in_order() {
         if let Some(slot) = project.instrument(track.id) {
-            files.extend(project.zones(slot.id).map(|(_, z)| z.file));
+            files.extend(project.sounds(slot.id).map(|sound| sound.zone.file));
         }
     }
     let mut clips: Vec<_> = project.clips().collect();

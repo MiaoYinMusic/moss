@@ -162,6 +162,7 @@ fn panel(session: &Session, slot: SlotId) -> Option<PanelData> {
             tempo: (tempos.get(&zone.file)).map_or((here, false), |&bpm| (bpm, true)),
             id,
             zone,
+            has_old_loop: (session.project().sound(id)).is_some_and(|it| it.release.is_none()),
             name: session
                 .editor()
                 .zone_name(id)

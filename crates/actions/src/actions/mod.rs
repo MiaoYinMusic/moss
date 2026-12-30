@@ -216,7 +216,14 @@ fn related(action: &str) -> &'static str {
         "add_output_bus" => "multi output pairs instrument separate channels plus",
         "remove_output_bus" => "disconnect pairs minus",
         "add_zone" => "sample sampler import load recording file",
-        "set_zone" => "sample sampler loop tune reverse root trim velocity",
+        "add_round_robin" => {
+            "sample sampler alternate alternating variation repeat machine gun recordings turns"
+        }
+        "find_loop" => "sample sampler sustain hold endless crossfade seamless",
+        "map_by_pitch" => "sample sampler root detect tune multisample spread keyboard",
+        "set_zone" => {
+            "sample sampler loop tune reverse root trim velocity release bounce ping pong"
+        }
         "slice_zone" => "sample slices split transients beats keys",
         "map_zones" => "keyboard keys pads spread samples",
         "remove_zone" => "unload sample sampler",

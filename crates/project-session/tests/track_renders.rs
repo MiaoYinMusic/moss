@@ -225,6 +225,15 @@ fn assert_same_sound(a: &[f32], b: &[f32]) {
     assert!(rest < 1e-3, "one of them goes on: {rest}");
 }
 
+/// The same up to the end of the region. There the Sampler fades for 5 ms, so that no cut clicks.
+#[track_caller]
+fn assert_same_slices(region: &[f32], slices: &[f32]) {
+    let (heard, fade) = slices.split_at(region.len().min(slices.len()));
+    assert_same_sound(region, heard);
+    let rest = peak(&fade[fade.len().min(2 * 250)..]);
+    assert!(rest < 1e-3, "the slices go on: {rest}");
+}
+
 /// Waits until everything has been printed, and returns what both hear.
 #[track_caller]
 fn hear_the_same(a: &mut Rig, b: &mut Rig) -> Vec<f32> {
@@ -3662,7 +3671,7 @@ fn sampler_conversion_keeps_the_audio_and_undo_restores_the_source() {
         .map(|(_, z)| (z.keys, z.start, z.end))
         .collect();
     assert_eq!(zones, [((36, 36), 0, 24000), ((37, 37), 24000, 96000)]);
-    assert_same_sound(&before, &bounce(&mut rig));
+    assert_same_slices(&before, &bounce(&mut rig));
     let (first, &current_zone) = rig.zones(slot).next().unwrap();
     let mut trim = current_zone;
     trim.end = 20000;
@@ -3687,7 +3696,8 @@ fn sampler_conversion_keeps_the_audio_and_undo_restores_the_source() {
     zone.crossfade = 2;
     assert!(rig.change_zone(id, zone).is_err());
     rig.load_preset(slot, 1).unwrap();
-    assert!(rig.load_preset(slot, 9).is_err());
+    let presets = Instrument::Sampler.presets().len();
+    assert!(rig.load_preset(slot, presets).is_err());
 }
 
 #[test]
@@ -4321,7 +4331,7 @@ fn check_slices(start: Ticks, end: Ticks, frame: i64) {
     let result = rig.take_finished().pop().unwrap().1.unwrap();
     let new = rig.project().clip(result.regions[0]).unwrap();
     assert_eq!((new.start, new.repeats_until), (start, end));
-    assert_same_sound(&before, &bounce(&mut rig));
+    assert_same_slices(&before, &bounce(&mut rig));
 }
 
 #[test]
@@ -4383,6 +4393,58 @@ fn missing_sampler_layer_is_reported_and_kept() {
         "{remarks}"
     );
     assert!(!rig.project().clip(clip).unwrap().muted);
+}
+
+#[test]
+fn missing_sampler_layer_fading_in_is_reported() {
+    let mut rig = Rig::new("Anna");
+    let (_, audio) = sing(&mut rig, 1);
+    let source = rig.project().clip(audio).unwrap().source;
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Layers", None))
+        .unwrap();
+    let slot = rig
+        .insert_instrument(track, moss_project_session::Instrument::Sampler)
+        .unwrap();
+    let low = rig.add_zone_from_recording(slot, source).unwrap();
+    let missing = FileHash([81; 32]);
+    rig.edit(|e| {
+        let mut zone = *e.project().zone(low).unwrap().1;
+        zone.velocities = (1, 63);
+        e.change_zone(low, zone)
+    })
+    .unwrap();
+    let mut high = moss_project_model::Zone::new(missing, 48000);
+    high.velocities = (64, 127);
+    rig.add_zone(slot, high).unwrap();
+    let clip = rig
+        .edit(|e| {
+            let clip = e.add_midi_clip(track, 0, BAR, "Line")?;
+            let source = e.project().clip(clip).unwrap().source;
+            e.add_notes(
+                source,
+                &[NewNote {
+                    hold: Default::default(),
+                    start: 0,
+                    length: BEAT / 2,
+                    key: 60,
+                    velocity: 60,
+                }],
+            )?;
+            Ok(clip)
+        })
+        .unwrap();
+    for (width, reported) in [(16., true), (0., false)] {
+        rig.edit(|e| e.turn_knobs(slot, &[(2048, Some(width))]))
+            .unwrap();
+        let clip = rig.project().clip(clip).unwrap();
+        let unavailable = rig.unavailable_audio(clip, 0..BAR);
+        assert_eq!(
+            unavailable.iter().any(|audio| audio.file == missing),
+            reported,
+            "{width}"
+        );
+    }
 }
 
 #[test]
@@ -4862,10 +4924,14 @@ fn sampler_panel_preserves_manual_ranges_and_undo_restores_the_whole_keyboard() 
     assert_eq!(rig.project().zone(third).unwrap().1.root, 78);
     assert_eq!(*rig.project().zone(first).unwrap().1, custom);
     rig.remove_zone(third).unwrap();
+    // On the whole keyboard it makes room, also with another root: a dropped file gets that of
+    // its pitch.
     custom.root = 70;
     custom.keys = (0, 127);
     rig.change_zone(first, custom).unwrap();
-    assert!(rig.add_zone_from_recording(slot, source).is_err());
+    rig.add_zone_from_recording(slot, source).unwrap();
+    assert_eq!(rig.project().zone(first).unwrap().1.keys, (48, 48));
+    rig.undo(UndoScope::Edits).unwrap();
     assert_eq!(rig.zones(slot).count(), 1);
     assert_eq!(*rig.project().zone(first).unwrap().1, custom);
 }

@@ -59,6 +59,8 @@ pub struct ZoneView {
     pub tempo: (f64, bool),
     pub id: moss_project_model::ZoneId,
     pub zone: moss_project_model::Zone,
+    /// As up to 0.2.14: the fade of its loop lies inside the loop, and always has room.
+    pub has_old_loop: bool,
     pub name: String,
     pub samples: Option<Arc<[f32]>>,
     pub peaks: Option<Arc<moss_project_session::Peaks>>,
@@ -650,7 +652,7 @@ impl Panel {
     fn changed(&mut self, cx: &mut Context<Self>) {
         if self.data.effect == Face::Instrument(Instrument::Sampler) {
             self.cancel_hidden_cut(cx);
-            if self.value(2040, cx) != 0.
+            if !self.has_release(cx)
                 && let Some(edit) = self
                     .parameters
                     .update(cx, |p, cx| p.finish_hidden(&[2009, 2013], cx))

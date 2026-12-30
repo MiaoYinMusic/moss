@@ -106,6 +106,8 @@ fn item_of(p: &Parameter, item: &'static str) -> &'static str {
         // Not the arrows on the keyboard.
         () if is_channel && item == "Left" => crate::t!("Left" as channel),
         () if is_channel && item == "Right" => crate::t!("Right" as channel),
+        // One note at a time, and not one channel.
+        () if p.name == "Play Mode" && item == "Mono" => crate::t!("Mono" as voices),
         // How the notes of a chord lie, and not what one does with a window.
         () if is_voicing && item == "Close" => crate::t!("Close" as voicing),
         () if is_voicing && item == "Open" => crate::t!("Open" as voicing),
@@ -477,6 +479,8 @@ mod controls;
 pub use controls::{Handle, area, button, centered, circle};
 
 mod envelope;
+pub use envelope::EnvelopeKnobs;
+pub use moss_sound_kit::envelope_level;
 
 #[cfg(test)]
 mod tests;

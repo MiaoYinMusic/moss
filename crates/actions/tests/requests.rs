@@ -625,6 +625,14 @@ fn run_every_example_twice_and_restore_the_song() {
             let audio = read(&mut d, &mut rig, json!({"kind":"audio"}));
             example["recording"] = audio["items"][0]["recording"].clone();
         }
+        if matches!(action.name, "map_by_pitch" | "find_loop") {
+            // The clicks have neither a pitch nor a steady part.
+            let add = json!([{"do":"add_zone","slot":"s5","region":"r5"}]);
+            let made = perform(&mut d, &mut rig, &request(add)).unwrap();
+            if action.name == "find_loop" {
+                example["zone"] = made["done"][0]["zone"].clone();
+            }
+        }
         if action.name == "import_midi" {
             let path = rig.folder().join("Keys.mid");
             let clip = rig
@@ -709,8 +717,13 @@ fn run_every_example_twice_and_restore_the_song() {
                         rig.unfreeze_track(clicks).unwrap();
                     }
                     "bounce_in_place" | "normalize_regions" | "import_audio" | "import_midi"
-                    | "slice_region" | "join_regions" | "flatten_takes" => {
-                        if action.name != "normalize_regions" {
+                    | "slice_region" | "join_regions" | "flatten_takes" | "map_by_pitch"
+                    | "find_loop" => {
+                        let of_regions = !matches!(
+                            action.name,
+                            "normalize_regions" | "map_by_pitch" | "find_loop"
+                        );
+                        if of_regions {
                             assert_eq!(output["regions"].as_array().unwrap().len(), 1);
                         }
                         let step = output["step"].as_u64().unwrap();
@@ -774,10 +787,11 @@ fn incorrect_inputs_for_each_action_leave_the_document_alone() {
             "add_output_bus" | "remove_output_bus" => ("track", json!("Bass")),
             "add_group" => ("tracks", json!(["Bass", "Missing"])),
             "remove_group" | "set_group" => ("group", json!("g999")),
-            "add_zone" => ("region", json!("r1")),
+            "add_zone" | "add_round_robin" => ("region", json!("r1")),
             "add_audio" => ("recording", json!("unknown")),
             "set_zone" => ("keys", json!(["C4", "C2"])),
-            "remove_zone" => ("zone", json!("z999")),
+            "remove_zone" | "find_loop" => ("zone", json!("z999")),
+            "map_by_pitch" => ("slot", json!("s999")),
             "map_zones" => ("first", json!(128)),
             "slice_zone" => ("count", json!(1)),
             "slice_region" => ("region", json!("r1")),
@@ -892,6 +906,12 @@ fn everyday_phrases_find_an_action_in_the_first_three() {
         ("spread samples over keys", "map_zones"),
         ("chop a recording onto sampler keys", "slice_region"),
         ("cut a sample into slices", "slice_zone"),
+        (
+            "the repeated snare sounds like a machine gun",
+            "add_round_robin",
+        ),
+        ("find a seamless loop in the sample", "find_loop"),
+        ("detect the root note of the samples", "map_by_pitch"),
         ("tune a vocal to a minor scale", "correct_pitch"),
         ("vibrato and formant", "set_pitch"),
         ("stretch vocal note", "move_pitch_notes"),

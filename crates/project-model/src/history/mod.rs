@@ -2190,8 +2190,8 @@ impl Editor {
                     let slots = self.project.slots.values();
                     for slot in slots.filter(|slot| slot.track == track) {
                         check_all(slot.id.0)?;
-                        let mut zones = self.project.zones(slot.id);
-                        zones.try_for_each(|(zone, _)| check_all(zone.0))?;
+                        let mut sounds = self.project.sounds(slot.id);
+                        sounds.try_for_each(|sound| check_all(sound.id.0))?;
                     }
                     let groups = self.project.groups.memberships.iter();
                     let mut groups = groups.filter(|(_, member)| *member == track);
@@ -2217,9 +2217,13 @@ impl Editor {
                         check_all(ObjectId::membership(*group, *track))
                     })?;
                 }
+                Some(Birth::Zone(_)) => {
+                    let mut turns = self.project.turns_of(crate::ZoneId(object));
+                    turns.try_for_each(|sound| check_all(sound.id.0))?;
+                }
                 Some(Birth::Slot(_)) => {
-                    for (zone, _) in self.project.zones(SlotId(object)) {
-                        check_all(zone.0)?;
+                    for sound in self.project.sounds(SlotId(object)) {
+                        check_all(sound.id.0)?;
                     }
                     for of in self.project.automated_knobs(SlotId(object)) {
                         let points = self.project.points(of);

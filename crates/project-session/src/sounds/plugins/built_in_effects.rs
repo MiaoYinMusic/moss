@@ -15,7 +15,6 @@ use super::{LoadedPlugin, Reply};
 use crate::effects::{effect_of, instrument_of, parameter, parameters};
 use crate::sounds::background_task::Task;
 use crate::state::Core;
-use crate::wave_synth::is_wave_synth;
 use crate::{Instrument, SAMPLE_RATE};
 
 /// The engine may play by an old plan for this long.
@@ -33,11 +32,23 @@ impl Controls {
             Self::Instrument(c) => c.set(id, v),
         }
     }
+
+    fn tick(&self) {
+        if let Self::Instrument(c) = self {
+            c.tick();
+        }
+    }
+
+    pub fn set_samples(&self, samples: Vec<moss_instruments::Sample>) {
+        if let Self::Instrument(c) = self {
+            c.set_samples(samples);
+        }
+    }
 }
 
 /// What to say if this version cannot play one of Moss's own devices as the song wants it: it
-/// does not know the device, or for a Wave Synth one of its knobs or an item of a list. What it
-/// knows alone would be a wrong sound, so then the slot is silent.
+/// does not know the device, or for a Wave Synth or a Sampler one of its knobs or an item of a
+/// list. What it knows alone would be a wrong sound, so then the slot is silent.
 pub(in crate::sounds) fn unknown_in(slot: &Slot, project: &Project) -> Option<String> {
     let has_knobs = slot.device.has_knobs() && slot.device.midi_effect().is_none();
     let knows = |id, value| parameter(slot, id).is_some_and(|it| it.knows(value));
@@ -48,10 +59,17 @@ pub(in crate::sounds) fn unknown_in(slot: &Slot, project: &Project) -> Option<St
         }),
         _ => true,
     };
-    // Songs can have other knobs of the older devices, and nobody has ever minded them.
-    let knows_all = !is_wave_synth(&slot.device)
-        || slot.knobs.iter().all(|(id, value)| knows(*id, *value))
-            && project.automated_knobs(slot.id).all(knows_curve);
+    // Songs can have other knobs of the older devices, and nobody has ever minded them. Those
+    // of a Sampler are up to 2040.
+    let counts = |id| match instrument_of(&slot.device) {
+        Some(Instrument::WaveSynth) => true,
+        Some(Instrument::Sampler) => id > 2040,
+        _ => false,
+    };
+    let mut knobs = slot.knobs.iter().filter(|(id, _)| counts(**id));
+    let mut curves = (project.automated_knobs(slot.id))
+        .filter(|of| matches!(of, Automated::Knob(_, id) if counts(*id)));
+    let knows_all = knobs.all(|(id, value)| knows(*id, *value)) && curves.all(knows_curve);
     let is_known = parameters(&slot.device).is_some() && knows_all;
     (has_knobs && !is_known).then(|| update_to_use(&slot.device))
 }
@@ -165,6 +183,7 @@ impl BuiltInEffect {
     }
 
     pub fn tick(&mut self, now: Instant) {
+        self.controls.tick();
         for id in self.taken.keys() {
             if let Some(Some(value)) = self.set.get(id) {
                 self.controls.set(*id, *value);

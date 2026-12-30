@@ -130,6 +130,68 @@
 2014|Level||range -60 -27 6 Decibels|0
 2015|Voices||range 1 32.5 64 Factor|64
 2040|Mode||choice ["Classic", "One Shot", "Slice"]|0
+2041|Play Mode||list 8 ["Poly", "Mono", "Legato"]|0
+2042|Glide||range 0 200 6600 Milliseconds|0
+2043|Bend Range||range 0 12 24 Semitones|2
+2044|Tune||range -24 0 24 Semitones|0
+2045|Fixed Pitch||switch|0
+2046|Gate||switch|0
+2047|Start||range 0 50 100 Percent|0
+2048|Layer Fade||range 0 20 40 Factor|0
+2049|Wheel Vibrato||range 0 50 100 Cents|50
+2050|Slope||list 8 ["12 dB", "24 dB"]|0
+2051|Drive||range 0 12 24 Decibels|0
+2052|Sample Rate||range 6000 20000 48000 Hertz|48000
+2053|Bits||range 4 10 16 Factor|16
+2054|Amp Hold||range 0 200 6600 Milliseconds|0
+2055|Mod Env Attack||range 0 200 6600 Milliseconds|0
+2056|Mod Env Decay||range 0 200 6600 Milliseconds|380
+2057|Mod Env Sustain||range 0 50 100 Percent|0
+2058|Mod Env Release||range 0 200 6600 Milliseconds|240
+2060|Shape|LFO 1|list 16 ["Sine", "Triangle", "Saw Up", "Saw Down", "Square", "Random"]|0
+2061|Rate|LFO 1|range 0 2 34 Hertz|2
+2062|Sync|LFO 1|switch|0
+2063|Note|LFO 1|list 64 ["1/64 T", "1/64", "1/64 D", "1/32 T", "1/32", "1/32 D", "1/16 T", "1/16", "1/16 D", "1/8 T", "1/8", "1/8 D", "1/4 T", "1/4", "1/4 D", "1/2 T", "1/2", "1/2 D", "1/1 T", "1/1", "1/1 D", "2 Bars", "4 Bars", "8 Bars"]|13
+2064|Mode|LFO 1|list 8 ["Free", "Retrigger", "Once"]|1
+2065|Fade In|LFO 1|range 0 200 6600 Milliseconds|0
+2070|Shape|LFO 2|list 16 ["Sine", "Triangle", "Saw Up", "Saw Down", "Square", "Random"]|0
+2071|Rate|LFO 2|range 0 2 34 Hertz|2
+2072|Sync|LFO 2|switch|0
+2073|Note|LFO 2|list 64 ["1/64 T", "1/64", "1/64 D", "1/32 T", "1/32", "1/32 D", "1/16 T", "1/16", "1/16 D", "1/8 T", "1/8", "1/8 D", "1/4 T", "1/4", "1/4 D", "1/2 T", "1/2", "1/2 D", "1/1 T", "1/1", "1/1 D", "2 Bars", "4 Bars", "8 Bars"]|13
+2074|Mode|LFO 2|list 8 ["Free", "Retrigger", "Once"]|1
+2075|Fade In|LFO 2|range 0 200 6600 Milliseconds|0
+7000|to Pitch|LFO 1|range -12 0 12 Semitones|0
+7001|to Cutoff|LFO 1|range -72 0 72 Semitones|0
+7002|to Level|LFO 1|range -24 0 24 Decibels|0
+7003|to Pan|LFO 1|range -100 0 100 Percent|0
+7004|to Start|LFO 1|range -100 0 100 Percent|0
+7010|to Pitch|LFO 2|range -12 0 12 Semitones|0
+7011|to Cutoff|LFO 2|range -72 0 72 Semitones|0
+7012|to Level|LFO 2|range -24 0 24 Decibels|0
+7013|to Pan|LFO 2|range -100 0 100 Percent|0
+7014|to Start|LFO 2|range -100 0 100 Percent|0
+7020|to Pitch|Random|range -12 0 12 Semitones|0
+7021|to Cutoff|Random|range -72 0 72 Semitones|0
+7022|to Level|Random|range -24 0 24 Decibels|0
+7023|to Pan|Random|range -100 0 100 Percent|0
+7024|to Start|Random|range -100 0 100 Percent|0
+7030|to Pitch|Mod Env|range -48 0 48 Semitones|0
+7031|to Cutoff|Mod Env|range -72 0 72 Semitones|0
+7032|to Level|Mod Env|range -24 0 24 Decibels|0
+7033|to Pan|Mod Env|range -100 0 100 Percent|0
+7040|to Pitch|Velocity|range -12 0 12 Semitones|0
+7041|to Cutoff|Velocity|range -72 0 72 Semitones|0
+7042|to Level|Velocity|range -24 0 24 Decibels|0
+7044|to Start|Velocity|range -100 0 100 Percent|0
+7052|to Level|Key|range -24 0 24 Decibels|0
+7053|to Pan|Key|range -100 0 100 Percent|0
+7060|to Pitch|Mod Wheel|range -12 0 12 Semitones|0
+7061|to Cutoff|Mod Wheel|range -72 0 72 Semitones|0
+7062|to Level|Mod Wheel|range -24 0 24 Decibels|0
+7064|to Start|Mod Wheel|range -100 0 100 Percent|0
+7070|to Pitch|Pressure|range -12 0 12 Semitones|0
+7071|to Cutoff|Pressure|range -72 0 72 Semitones|0
+7072|to Level|Pressure|range -24 0 24 Decibels|0
 [Gain]
 0|Gain||range -96 -12 24 Decibels|0
 1|Balance||range -100 0 100 Percent|0

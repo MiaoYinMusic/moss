@@ -822,7 +822,7 @@ impl Render {
                 settings: slot.state,
                 knobs: knobs_of(slot),
                 tables: table_curves(slot, project),
-                zones: project.zones(slot.id).map(|(_, z)| *z).collect(),
+                sounds: project.sounds(slot.id).collect(),
             })
         };
         // There is no room for more, also while it plays.

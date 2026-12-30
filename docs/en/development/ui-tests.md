@@ -166,7 +166,7 @@ scripts/ui-tests/run-two-windows.sh target/instruments/pair scripts/ui-tests/ins
 
 In the state dump, `everybody` owns the `slot`. After `zone` come the file hash, root note, frame range and reverse switch. `here sample Ready` means the file has arrived locally.
 
-- `#instrument-slot` opens the panel. `#instrument-presets` shows presets. `#preset-0` is the first.
+- `#instrument-slot` opens the panel. `#instrument-presets` shows presets. `#preset-0` is the first. `#preset-list` scrolls if they do not fit, as those of the Sampler.
 - `#pad-38` selects and auditions the snare. Drag `#knob-2001` to change cutoff.
 - `#zone-0` selects the first zone. `#sample-0` through `#sample-4` control start, end, loop start, loop end and crossfade length in order. Click `#sampler-Loop` first for the last three. Drag `#zone-field-0` through `#zone-field-8` vertically to adjust the fields below the zone in left-to-right order.
 

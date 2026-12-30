@@ -372,6 +372,11 @@ impl Session {
         self.sounds.instrument_shown(slot)
     }
 
+    /// Where the notes of a Sampler are in their samples, and what moves them.
+    pub fn sampler_shown(&self, slot: SlotId) -> Option<moss_instruments::sampler::View> {
+        self.sounds.sampler_shown(slot)
+    }
+
     /// What comes out of one of Moss's own effects, for a spectrum: the last frames,
     /// mono, the oldest first. Returns how many there are. The first call may find
     /// none, because nobody keeps them until somebody asks.

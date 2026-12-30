@@ -39,10 +39,12 @@ impl Ramp {
 }
 
 /// Ends what nobody hears any more, before the numbers get so small that a processor takes long
-/// for them. Between two steps, so it is at the same place in each block size.
+/// for them. Also what a broken file has made so large that it would never come back. Between two
+/// steps, so it is at the same place in each block size.
 pub fn settle<'a>(numbers: impl IntoIterator<Item = &'a mut f32>) {
     for x in numbers {
-        if x.abs() < 1e-20 {
+        // This is also false for a number that is none.
+        if !(1e-20..1e12).contains(&x.abs()) {
             *x = 0.;
         }
     }
@@ -51,6 +53,13 @@ pub fn settle<'a>(numbers: impl IntoIterator<Item = &'a mut f32>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_what_can_be_heard_stays() {
+        let mut numbers = [0.5, -1e-19, 1e-21, -4e11, 2e12, f32::NEG_INFINITY, f32::NAN];
+        settle(&mut numbers);
+        assert_eq!(numbers, [0.5, -1e-19, 0., -4e11, 0., 0., 0.]);
+    }
 
     #[test]
     fn a_line_arrives_and_then_stands_still() {

@@ -68,6 +68,44 @@ pub fn pitch(samples: &[f32], mut progress: impl FnMut(f32) -> bool) -> Option<P
     })
 }
 
+/// The one pitch of a sample that a sampler can play on all keys, in cents as in [`Sung`]. It
+/// can be as low as 27.5 Hz. None for drums, chords, melodies and a deep vibrato.
+pub fn steady_pitch(samples: &[f32], mut progress: impl FnMut(f32) -> bool) -> Option<f64> {
+    /// From here on the search below finds it with more care.
+    const LOW: f64 = 4500.0;
+    if !samples.len().is_multiple_of(2) || !progress(0.0) {
+        return None;
+    }
+    let smooth = low_pass(&mono(samples), &mut |p| progress(0.1 * p))?;
+    // The search begins at 55 Hz. At twice the speed, a lower tone is an octave higher.
+    let fast: Vec<f32> = smooth.iter().step_by(2).copied().collect();
+    let low = steady(&curve(&fast, &mut |p| progress(0.1 + 0.3 * p))?, &fast);
+    let low = low.map(|cents| cents - 1200.0).filter(|cents| *cents < LOW);
+    if low.is_some() {
+        return low;
+    }
+    let curve = curve(&smooth, &mut |p| progress(0.4 + 0.6 * p))?;
+    steady(&curve, &smooth)
+}
+
+/// The middle of a curve that stays where it is while one can hear the sound.
+fn steady(curve: &[f32], sound: &[f32]) -> Option<f64> {
+    let (parts, _) = sound.as_chunks::<HOP>();
+    let loud = || parts.iter().map(|part| dot(part, part));
+    // 50 dB under the loudest part.
+    let least = 1e-5 * loud().fold(0f32, f32::max);
+    let heard = || (curve.iter().zip(loud())).filter(|(_, loud)| *loud > least);
+    let mut found: Vec<f32> = heard().map(|(cents, _)| *cents).collect();
+    let count = found.len();
+    found.retain(|cents| !cents.is_nan());
+    if found.len() < SHORTEST || found.len() * 10 < count * 6 {
+        return None;
+    }
+    found.sort_unstable_by(f32::total_cmp);
+    let [low, middle, high] = [1, 2, 3].map(|part| found[(found.len() - 1) * part / 4]);
+    (high - low <= 50.0).then_some(middle.into())
+}
+
 /// Both channels, or the louder one if they cancel each other.
 pub(crate) fn mono(samples: &[f32]) -> Vec<f32> {
     let frames = || samples.as_chunks::<2>().0.iter().map(|f| f.map(finite));

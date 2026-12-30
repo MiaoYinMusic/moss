@@ -505,7 +505,7 @@ fn restored(before: &Project, after: &Project, request: &Request) {
         assert_eq!(before.slots(t.id), after.slots(t.id));
         assert_eq!(before.midi_slots(t.id), after.midi_slots(t.id));
         for slot in before.slots(t.id) {
-            assert!(before.zones(slot.id).eq(after.zones(slot.id)));
+            assert!(before.sounds(slot.id).eq(after.sounds(slot.id)));
         }
         assert_eq!(before.sends(t.id), after.sends(t.id));
         assert_eq!(before.automated(t.id), after.automated(t.id));
@@ -640,6 +640,14 @@ fn check_values(bars: &Bars, before: &Value, after: &Value, a: &Value, result: &
                 Pitch::Name(string(&zone["root"]).into()).read().unwrap(),
                 a["root"].as_u64().unwrap() as u8
             );
+        }
+        "add_round_robin" => {
+            let mut zones = tracks(after)
+                .iter()
+                .flat_map(slots)
+                .flat_map(|s| list(&s["zones"]));
+            let turn = zones.find(|z| z["id"] == result["zone"]).unwrap();
+            assert_eq!(turn["round_robin_of"], a["zone"]);
         }
         "set_pitch" => {
             let c = regions(after).find(|c| c["id"] == a["region"]).unwrap();
@@ -1431,6 +1439,8 @@ fn random_requests() {
         if matches!(
             action.name,
             "slice_region"
+                | "find_loop"
+                | "map_by_pitch"
                 | "normalize_regions"
                 | "import_audio"
                 | "import_midi"
@@ -1860,6 +1870,7 @@ fn recordings(seed: u64) -> Counts {
     let mut edits = vec![
         json!({"do":"set_zone","zone":zone,"root":40+r.next(36),"gain_db":-4,"pan":-25}),
         json!({"do":"map_zones","slot":sampler,"first":30+r.next(20)}),
+        json!({"do":"add_round_robin","zone":zone,"region":region}),
         json!({"do":"choose_take","region":take,"take":1+r.next(2)}),
         json!({"do":"set_region","regions":region,"gain_db":-3,"fade_in_ms":r.next(60),"fade_out_ms":r.next(70),
             "transpose":r.next(49) as i32-24,"fine_tune":r.next(201) as i32-100}),
