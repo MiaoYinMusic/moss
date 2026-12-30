@@ -103,18 +103,18 @@ impl SampleSearch {
         self.task.progress()
     }
 
-    /// Changes the zones when it is done. Do not ask again afterwards.
-    pub fn poll(&self, session: &mut Session) -> Option<Result<(), SessionError>> {
+    /// Says whether it changed any zones when it is done. Do not ask again afterwards.
+    pub fn poll(&self, session: &mut Session) -> Option<Result<bool, SessionError>> {
         let found = self.task.poll()?;
         Some(found.and_then(|found| self.put(session, found)))
     }
 
-    fn put(&self, session: &mut Session, found: Found) -> Result<(), SessionError> {
+    fn put(&self, session: &mut Session, found: Found) -> Result<bool, SessionError> {
         let project = session.project();
         let is_as_heard = |now: Zone, heard: Zone| {
             (now.file, now.start, now.end) == (heard.file, heard.start, heard.end)
         };
-        let (label, zones, looped) = match found {
+        let (label, mut zones, looped) = match found {
             Found::Loop(heard, found) => {
                 let now = project.sound(heard.id).ok_or_else(gone)?;
                 if !is_as_heard(now.zone, heard.zone)
@@ -128,9 +128,9 @@ impl SampleSearch {
                 let zone = Zone {
                     sustain: Some((found.start, found.end)),
                     crossfade: found.fade,
-                    ..now.zone
+                    ..*project.zone(heard.id).ok_or_else(gone)?.1
                 };
-                ("Find Loop", vec![(heard.id, zone)], Some(heard.id))
+                ("Find Loop", vec![(heard.id, zone)], Some(now))
             }
             Found::Pitches(all) => {
                 let heard = all
@@ -180,12 +180,12 @@ impl SampleSearch {
                     {
                         return Err(changed());
                     }
-                    let zone = Zone {
-                        root: mapped.root,
-                        keys: mapped.keys,
-                        cents: mapped.cents,
-                        ..now.zone
-                    };
+                    let (_, stored) = project.zone(heard.id).ok_or_else(changed)?;
+                    let mut zone = *stored;
+                    if heard.turn_of.is_none() {
+                        (zone.root, zone.keys) = (mapped.root, mapped.keys);
+                    }
+                    zone.cents = mapped.cents;
                     Ok((heard.id, zone))
                 };
                 let zones = zones
@@ -195,24 +195,28 @@ impl SampleSearch {
                 ("Map by Pitch", zones, None)
             }
         };
+        zones.retain(|(id, zone)| project.zone(*id).is_some_and(|(_, before)| before != zone));
+        let looped = looped.filter(|sound| sound.bounce || sound.release.is_none());
+        if zones.is_empty() && looped.is_none() {
+            return Ok(false);
+        }
         let editor = &mut session.core.editor;
         crate::session::job_edit(editor, self.by.as_ref(), label, |e| {
             for (id, zone) in zones {
                 e.change_zone(id, zone)?;
             }
-            if let Some(id) = looped {
-                let sound = e.project().sound(id).expect("the zone was checked");
+            if let Some(sound) = looped {
                 if sound.bounce {
-                    e.set_loop_bounce(id, false)?;
+                    e.set_loop_bounce(sound.id, false)?;
                 }
                 // Its fade was heard around a loop of its whole length.
                 if sound.release.is_none() {
-                    e.set_loop_release(id, true)?;
+                    e.set_loop_release(sound.id, true)?;
                 }
             }
             Ok(())
         })?;
-        Ok(())
+        Ok(true)
     }
 }
 

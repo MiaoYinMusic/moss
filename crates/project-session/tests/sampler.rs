@@ -75,7 +75,7 @@ fn finish_search(rig: &mut Rig, search: SampleSearch) -> Result<(), String> {
         result = search.poll(rig);
         result.is_some()
     });
-    result.unwrap().map_err(|error| error.to_string())
+    result.unwrap().map(drop).map_err(|error| error.to_string())
 }
 
 // ---- dropped files -----------------------------------------------------------------

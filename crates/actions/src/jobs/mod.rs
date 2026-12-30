@@ -173,7 +173,12 @@ impl Search {
     }
 
     /// What it has set.
-    fn answer(self, s: &Session, names: &mut crate::short_ids::ShortIds, step: u64) -> Value {
+    fn answer(
+        self,
+        s: &Session,
+        names: &mut crate::short_ids::ShortIds,
+        step: Option<u64>,
+    ) -> Value {
         let project = s.project();
         match self {
             Self::Loop(id) => {
@@ -1216,7 +1221,7 @@ impl Jobs {
                         .insert(number, Pending::Search(search, what, step));
                     return Ok(running(Some(progress)));
                 };
-                let answer = result.map(|()| what.answer(s, names, step));
+                let answer = result.map(|changed| what.answer(s, names, changed.then_some(step)));
                 Ok(done(answer.map_err(|e| e.to_string())))
             }
             Pending::Sample(task, slot, turn_of, step) => {

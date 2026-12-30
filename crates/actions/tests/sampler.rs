@@ -253,6 +253,22 @@ fn an_agent_lets_moss_find_a_loop() {
 }
 
 #[test]
+fn finding_the_same_loop_again_has_no_undo_step() {
+    let mut band = listened(&[57.]);
+    let action = json!({"do":"find_loop","zone":"z1"});
+    let first = job(&mut band, action.clone());
+    assert!(first["result"]["step"].is_u64(), "{first}");
+    let steps = band.1.history().len();
+    let second = job(&mut band, action);
+    assert_eq!(second["result"].get("step"), Some(&Value::Null), "{second}");
+    assert_eq!(
+        second["result"]["loop_seconds"],
+        first["result"]["loop_seconds"]
+    );
+    assert_eq!(band.1.history().len(), steps);
+}
+
+#[test]
 fn an_agent_spreads_samples_by_their_pitch() {
     let mut band = listened(&[48., 55., 62.]);
     let found = find("detect the root of each sample and spread them over the keyboard");
