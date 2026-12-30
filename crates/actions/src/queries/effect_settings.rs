@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use moss_project_model::{Automated, MidiEffect, Slot, SlotId};
-use moss_project_session::instrument_presets::PresetsOfSlots;
+use moss_project_session::instrument_presets::{InstrumentPreset, PresetsOfSlots};
 use moss_project_session::{
     FactoryDevice, Instrument, Session, SlotStatus, wave_synth::is_off_point,
 };
@@ -87,8 +87,9 @@ fn one(
             if device == FactoryDevice::Instrument(Instrument::WaveSynth) {
                 shown = turned(&sound.values);
             } else {
+                let fitted = InstrumentPreset::fitted(project, slot);
                 let values = preset
-                    .knobs_to_load(project, slot, sound)
+                    .knobs_to_load(&slot.knobs, &fitted, sound)
                     .into_iter()
                     .filter_map(|(id, value)| Some((id, value?)))
                     .collect();

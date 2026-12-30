@@ -7,11 +7,10 @@ mod effects;
 mod envelope;
 mod filter;
 mod lfo;
-mod library;
 mod light;
 mod macros;
 mod matrix;
-mod menus;
+pub(super) mod menus;
 mod modulation;
 mod oscillator;
 mod presets;
@@ -27,6 +26,7 @@ use super::instrument::named;
 use super::parts::{
     self, Frame, between, card, field, heading, large_ring, lit_softly, placed, row,
 };
+use super::presets::Browser;
 use super::pull::Pull;
 use super::*;
 use crate::presenters::wave_synth::{group_name, knob_title};
@@ -38,22 +38,17 @@ pub(super) use effects::Moved;
 #[cfg(test)]
 pub(super) use envelope::envelope_for_test;
 use gpui::{FontWeight, Stateful};
-pub(super) use library::watch as watch_presets;
-pub use library::{install as install_presets, refresh as refresh_presets};
 use light::Light;
 pub(super) use matrix::Matrix;
 pub(super) use menus::{TABLES, WaveMenu};
 pub(super) use modulation::{amounts, amounts_of};
 use moss_effects::Kind;
-use moss_project_session::instrument_presets::Sound;
 use moss_project_session::wave_synth::{Modulation, SOURCES, TARGETS, View};
-pub(super) use presets::Browser;
+pub(super) use presets::{PLACES, preset_category, preset_sketch};
 pub(super) use rings::Rings;
 pub(super) use stage::Live;
 use widgets::Opening;
 use widgets::parameters::{button, name_of, value_of};
-
-const DEVICE: Face = Face::Instrument(Instrument::WaveSynth);
 
 /// How wide and high the window is.
 pub(super) const SIZE: (f32, f32) = (1064., 672.);
@@ -67,7 +62,6 @@ const LEVEL: f32 = 820.;
 /// Of the project, beside the values of the knobs.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WaveView {
-    pub sound: Sound,
     pub modulations: Vec<Modulation>,
 }
 
@@ -179,8 +173,6 @@ pub(super) struct Open {
     cover: Option<usize>,
     /// The effect that is open on the page Effects.
     effect: usize,
-    /// What the list of the presets has. The arrows go through it.
-    shelf: presets::Shelf,
     /// What was pressed for the page: it opens from there.
     door: Frame,
 }
@@ -192,7 +184,6 @@ impl Default for Open {
             filter: 1,
             cover: None,
             effect: 0,
-            shelf: presets::Shelf::default(),
             door: STAGE,
         }
     }
@@ -277,7 +268,7 @@ impl Open {
                 let tiles = (0..7).map(effects::tile);
                 return tiles.chain([SMALL_MACROS, effects::CARD]).collect();
             }
-            Page::Presets => return vec![SMALL_MACROS, presets::CARD],
+            Page::Presets => return vec![SMALL_MACROS, PLACES.whole],
             Page::Matrix => return Vec::new(),
         };
         let around = self.is_part().then_some([SMALL_MACROS, LAST]);
@@ -431,9 +422,8 @@ impl Panel {
         self.data.effect == Face::Instrument(Instrument::WaveSynth)
     }
 
-    /// Opens a page. What somebody was turning on the last one is done, and what the hand holds
-    /// has nothing below it any more.
-    fn go(&mut self, open: Open, cx: &mut Context<Self>) {
+    /// Finish the edit before loading a sound or hiding the knobs.
+    pub(super) fn finish_preset_gesture(&mut self, cx: &mut Context<Self>) {
         let ids = |all: &[Parameter]| all.iter().map(|p| p.id).collect::<Vec<_>>();
         let knobs = ids(self.data.effect.parameters());
         let edit = (self.parameters).update(cx, |p, cx| p.finish_hidden(&knobs, cx));
@@ -444,6 +434,10 @@ impl Panel {
             let edit = pairs.update(cx, |p, cx| p.finish_hidden(&ids(amounts()), cx));
             edit.into_iter().for_each(|edit| self.turned(&edit, cx));
         }
+    }
+
+    fn go(&mut self, open: Open, cx: &mut Context<Self>) {
+        self.finish_preset_gesture(cx);
         let door = match self.wave.page {
             Page::Sound => open.door(),
             _ => self.wave.door,
@@ -470,7 +464,7 @@ impl Panel {
     /// What Escape does: first it uncovers the picture of an oscillator, then it goes back to the
     /// page Sound. Returns false if that one is open.
     pub(super) fn close_part(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.wave.page == Page::Presets && self.cancel_presets(cx) {
+        if self.wave.page == Page::Presets && self.leave_presets(cx) {
             return true;
         }
         let next = match self.wave {
@@ -493,7 +487,7 @@ impl Panel {
 
     /// Whether the plain keys are for this page.
     pub(super) fn takes_keys(&self) -> bool {
-        matches!(self.wave.page, Page::Effects | Page::Matrix | Page::Presets)
+        self.is_browsing() || matches!(self.wave.page, Page::Effects | Page::Matrix | Page::Presets)
     }
 
     /// What the keys do while the last press was in this window. Returns false if the key is for
@@ -505,6 +499,9 @@ impl Panel {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if !self.is_wave() && !self.is_browsing() {
+            return false;
+        }
         let key = &event.keystroke;
         if is_typing {
             // These do nothing in a text.
@@ -518,6 +515,9 @@ impl Panel {
             let on = if key.modifiers.shift { 2 } else { 1 };
             self.go(self.wave.at(pages[(now.unwrap_or(0) + on) % 3]), cx);
             return true;
+        }
+        if self.is_browsing() {
+            return self.preset_key(event, w, cx);
         }
         match self.wave.page {
             Page::Effects => self.effect_key(event, cx),
@@ -661,7 +661,7 @@ impl Panel {
             Page::Sound => return self.sound(body, cx),
             Page::Matrix => return self.matrix(body, cx),
             Page::Effects => self.effects(div(), cx),
-            Page::Presets => self.preset_page(div(), cx),
+            Page::Presets => self.preset_page(div(), PLACES, SIZE, cx),
             page => {
                 let body = self.part(div(), cx);
                 let params = self.parameters.read(cx);

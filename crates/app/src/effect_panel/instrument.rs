@@ -17,7 +17,6 @@ pub(super) struct Selection {
     zone: Option<ZoneId>,
     learn: Option<ZoneId>,
     playing: Option<u8>,
-    preset: Option<usize>,
     menu: bool,
     menu_keys: widgets::MenuKeys,
     trim: Option<Trim>,
@@ -102,7 +101,6 @@ impl Panel {
     fn choose_preset(&mut self, index: usize, cx: &mut Context<Self>) {
         self.selection.menu = false;
         self.selection.menu_keys.reset();
-        self.selection.preset = Some(index);
         cx.emit(PanelEvent::Preset(self.data.slot, index));
         cx.notify();
     }
@@ -113,8 +111,11 @@ impl Panel {
             return None;
         }
 
-        let chosen = self.selection.preset.and_then(|i| names.get(i));
-        let name = chosen.map_or(t!("Presets"), |name| preset_name(name));
+        let name = if self.data.sound.name.is_empty() {
+            t!("Presets").to_owned()
+        } else {
+            self.data.sound.name.clone()
+        };
         Some(
             widgets::findable(
                 button(format!("{name}   ▾"), self.selection.menu).relative(),

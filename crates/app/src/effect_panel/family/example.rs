@@ -10,7 +10,8 @@ const SIZE: u16 = 1;
 
 pub(in crate::effect_panel) const REVERB: Family = Family {
     sizes: &[Layout::EFFECT],
-    body,
+    stage,
+    cards,
     pictures,
     sketch: |v| {
         (0..32)
@@ -35,9 +36,8 @@ fn end(values: &BTreeMap<u16, f64>, w: f32, h: f32) -> (f32, f32) {
     )
 }
 
-fn body(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
+fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let params = panel.parameters.read(cx);
-    let on = !panel.data.bypassed;
     let (right, top, wide, _) = layout.stage_end();
     let (x, y, w, h) = plot(layout);
     let (end_x, end_y) = end(params.values(), w, h);
@@ -46,6 +46,15 @@ fn body(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         Some((DECAY, 0.86 * w)),
         Some((SIZE, 0.4 * h)),
     );
+    div()
+        .child(area(right + wide - 80., top + 3., 80., 24.).child(choice(params, 0)))
+        .child(area(right + wide - 244., top + 7., 90., 16.).child(t!("Level")))
+        .child(area(x + end_x - 12., y + end_y - 12., 24., 24.).child(params.handle(grip(), pull)))
+}
+
+fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
+    let params = panel.parameters.read(cx);
+    let on = !panel.data.bypassed;
     let dials = [
         (DECAY, Large),
         (3, Middle),
@@ -60,11 +69,6 @@ fn body(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let taps = sketch(&[0., 1., -0.8, 0.7, -0.5, 0.4, -0.3, 0.2, 0.], color);
 
     div()
-        .absolute()
-        .inset_0()
-        .child(area(right + wide - 80., top + 3., 80., 24.).child(choice(params, 0)))
-        .child(area(right + wide - 244., top + 7., 90., 16.).child(t!("Level")))
-        .child(area(x + end_x - 12., y + end_y - 12., 24., 24.).child(params.handle(grip(), pull)))
         .child(knob_row(layout.knobs(), n!("Reverb"), params, on, &dials))
         .child(detail_card(tone, n!("Tone"), tail, params, &[4, 5, 6]))
         .child(detail_card(texture, n!("Texture"), taps, params, &[8, 7]))

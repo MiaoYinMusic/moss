@@ -4,7 +4,7 @@ use std::path::Path;
 
 use moss_project_model::{Project, Slot, SlotId};
 use moss_project_session::instrument_presets::{
-    InstrumentPreset, PresetsOfSlots, device_at, load as load_into,
+    InstrumentPreset, PresetsOfSlots, Sound, device_at, load as load_into,
 };
 use moss_project_session::{AgentEdit, FactoryDevice, Session};
 use schemars::JsonSchema;
@@ -237,7 +237,8 @@ pub(crate) fn describe<'a>(
     item["preset"] = json!(slot.preset);
     let preset = presets.of(slot);
     if let Some(preset) = preset {
-        if preset.differs_from(project, slot) {
+        let fitted = InstrumentPreset::fitted(project, slot);
+        if preset.differs_from(&Sound::of(slot), &fitted) {
             item["edited"] = json!(true);
         }
     } else {

@@ -5,10 +5,11 @@ mod controls;
 
 mod instrument;
 mod preview;
+pub use library::{install as install_presets, refresh as refresh_presets};
 pub use preview::SamplePreview;
+pub use wave::WaveView;
 #[cfg(all(feature = "offscreen", feature = "capture"))]
 pub(crate) use wave::measure as measure_wave_synth;
-pub use wave::{WaveView, install_presets, refresh_presets};
 mod midi;
 use instrument::Selection;
 use moss_project_model::MidiEffect;
@@ -54,8 +55,10 @@ mod eq;
 #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 mod family;
 mod layout;
+mod library;
 mod paint;
 mod parts;
+mod presets;
 mod pull;
 mod reveal;
 mod spectrum;
@@ -101,6 +104,8 @@ pub struct PanelData {
     /// Parameters with project automation curves.
     pub automated: BTreeSet<u16>,
     pub wave: WaveView,
+    pub sound: Sound,
+    pub fitted: Vec<(u16, Option<f64>)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -161,10 +166,11 @@ pub enum PanelEvent {
         slot: u128,
         preset: Box<InstrumentPreset>,
     },
-    /// Gives a Wave Synth a sound that it had.
+    /// Gives a slot back its sound if it still has the one tried here.
     PutSound {
         slot: u128,
         sound: Box<Sound>,
+        tried: Box<Sound>,
     },
     SavePreset {
         slot: u128,
@@ -222,8 +228,8 @@ pub struct Panels {
     moving: Option<(u128, Pos)>,
     /// The one that was opened or touched last, until a press outside.
     in_hand: Option<u128>,
-    /// What was open in the windows of Wave Synths that are closed.
-    left: BTreeMap<u128, wave::Open>,
+    /// The page and preset shelf a panel had when it closed.
+    left: BTreeMap<u128, (Face, wave::Open, presets::Shelf)>,
 }
 
 struct Floating {
@@ -274,8 +280,13 @@ impl Panels {
             }
             self.close(slot, cx);
         }
-        let open = self.left.remove(&slot).unwrap_or_default();
-        let panel = cx.new(|cx| Panel::new(data, open, family, cx));
+        let (open, shelf) = self
+            .left
+            .remove(&slot)
+            .filter(|(of, _, _)| *of == effect)
+            .map(|(_, open, shelf)| (open, shelf))
+            .unwrap_or_default();
+        let panel = cx.new(|cx| Panel::new(data, open, shelf, family, cx));
         cx.subscribe(&panel, |this, _, event, cx| {
             if let PanelEvent::Close { slot } = event {
                 this.close(*slot, cx);
@@ -315,7 +326,9 @@ impl Panels {
             if self.moving.is_some_and(|m| m.0 == slot) {
                 self.moving = None;
             }
-            self.left.insert(slot, view.panel.read(cx).wave.left());
+            let panel = view.panel.read(cx);
+            self.left
+                .insert(slot, (view.effect, panel.wave.left(), panel.shelf));
             if let Some(event) = view.panel.update(cx, |p, cx| {
                 let edit = p.parameters.update(cx, |p, _| p.finish());
                 edit.map(|edit| p.event(edit, cx))
@@ -372,21 +385,23 @@ impl Panels {
         self.in_hand.and_then(|slot| self.get(slot))
     }
 
-    /// Whether the plain keys are for the open page of a Wave Synth. The last press was there.
+    /// Whether the last press was in a panel whose open page takes the plain keys.
     pub fn takes_keys(&self, cx: &App) -> bool {
         let front = self.front_in_hand();
         front.is_some_and(|front| front.panel.read(cx).takes_keys())
     }
 
-    /// Whether the last press was in the window of a Wave Synth.
-    pub fn has_wave_in_hand(&self) -> bool {
-        let front = self.front_in_hand();
-        front.is_some_and(|front| front.effect == Face::Instrument(Instrument::WaveSynth))
+    /// Whether the panel that has the keys has a preset browser.
+    pub fn has_preset_browser(&self, cx: &App) -> bool {
+        self.front_in_hand().is_some_and(|front| {
+            let panel = front.panel.read(cx);
+            panel.is_wave() || panel.family.is_some()
+        })
     }
 
     /// Puts the cursor into the search of the presets there, and opens them first.
     pub fn search(&self, window: &mut Window, cx: &mut App) {
-        if let Some(front) = self.front_in_hand().filter(|_| self.has_wave_in_hand()) {
+        if let Some(front) = self.front_in_hand().filter(|_| self.has_preset_browser(cx)) {
             front.panel.update(cx, |p, cx| p.search(window, cx));
         }
     }
@@ -413,7 +428,7 @@ impl Panels {
         };
         let (slot, panel) = (front.slot, front.panel.clone());
         let Some(rings) = panel.read(cx).rings.clone() else {
-            return false;
+            return panel.update(cx, |p, cx| p.leave_presets(cx));
         };
         let was_held = rings.update(cx, |rings, cx| rings.put_back(cx))
             || panel.update(cx, |p, cx| p.put_effect_back(cx));
@@ -727,7 +742,9 @@ struct Panel {
     amounts: Option<Entity<Parameters>>,
     matrix: wave::Matrix,
     moved: Option<wave::Moved>,
-    browser: wave::Browser,
+    browser: presets::Browser,
+    shelf: presets::Shelf,
+    catalog: Option<Entity<library::List>>,
     /// The name of the last preset that somebody chose here, until `data` has it. The task builds
     /// its tables.
     loading: Option<(String, Option<gpui::Task<()>>)>,
@@ -769,6 +786,7 @@ impl Panel {
     fn new(
         mut data: PanelData,
         wave: wave::Open,
+        shelf: presets::Shelf,
         family: Option<&'static Family>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -791,7 +809,7 @@ impl Panel {
         })
         .detach();
         cx.observe(&parameters, |_, _, cx| cx.notify()).detach();
-        cx.subscribe_self(|p, event: &PanelEvent, _| p.browser.note(event))
+        cx.subscribe_self(|p, event: &PanelEvent, _| p.browser.note(event, &p.data))
             .detach();
         let monitor = match data.effect {
             Face::Fx(Effect::Gate | Effect::Compressor | Effect::Gain | Effect::Limiter)
@@ -803,6 +821,13 @@ impl Panel {
         };
         let spectrum = (family.is_none() && data.effect == Face::Fx(Effect::Eq))
             .then(|| cx.new(|_| Spectrum::default()));
+        let sketch: Option<library::Sketch> =
+            if data.effect == Face::Instrument(Instrument::WaveSynth) {
+                Some(wave::preset_sketch)
+            } else {
+                family.map(|family| family.sketch)
+            };
+        let catalog = sketch.and_then(|sketch| library::watch(data.effect, sketch, cx));
         let family = family.map(|family| {
             let live = cx
                 .new(|cx| family::Live::new(family, parameters.read(cx).values(), !data.bypassed));
@@ -814,7 +839,6 @@ impl Panel {
             cx.new(|cx| wave::Live::new(parameters.read(cx).values(), wave, &data.wave, opening))
         });
         let rings = live.clone().map(|live| {
-            wave::watch_presets(cx);
             let places = parameters.update(cx, |p, _| {
                 p.set_own_lists(wave::TABLES);
                 p.say_places()
@@ -857,7 +881,9 @@ impl Panel {
             amounts,
             matrix: wave::Matrix::default(),
             moved: None,
-            browser: wave::Browser::default(),
+            browser: presets::Browser::default(),
+            shelf,
+            catalog,
             loading: None,
             motion,
             reveal: reveal::Reveal::default(),
@@ -904,7 +930,7 @@ impl Panel {
         if let Some((_, live)) = &self.family {
             self.parameters.update(cx, |p, cx| {
                 live.update(cx, |live, cx| {
-                    live.follow(p.values(), !self.data.bypassed, cx)
+                    live.follow(p.values(), !self.data.bypassed, self.is_browsing(), cx)
                 });
             });
         }
@@ -950,8 +976,8 @@ impl Panel {
         self.sync_amounts(&mut data, cx);
         self.loading.take_if(|(_, tables)| tables.is_none());
         let changed = self.parameters.update(cx, |p, _| data.sync_parameters(p));
-        if self.data.wave.sound != data.wave.sound {
-            self.browser.follow(&data.wave.sound);
+        if self.data.sound != data.sound {
+            self.browser.follow(&data.sound);
         }
         if self.data != data || changed {
             self.sync_zones(&data.zones);

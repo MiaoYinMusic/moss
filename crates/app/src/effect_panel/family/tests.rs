@@ -15,7 +15,13 @@ fn setup<'a>(
     let (view, cx) = cx.add_window_view(|_, cx| {
         let mut panels = Panels::default();
         for &slot in slots {
-            open_example(&mut panels, slot, cx);
+            let device = Face::Fx(Effect::Reverb);
+            let sound = Sound {
+                device: Some(device),
+                ..Sound::default()
+            };
+            let data = preview::data(device, slot, sound);
+            panels.open_as(data, Some(&example::REVERB), cx);
         }
         panels
     });
@@ -23,7 +29,7 @@ fn setup<'a>(
     (view, cx)
 }
 
-fn drag(cx: &mut VisualTestContext, id: &'static str, offset: Pos) {
+pub(super) fn drag(cx: &mut VisualTestContext, id: &'static str, offset: Pos) {
     let at = center(cx, id);
     let to = at + offset;
     let none = Modifiers::none();
@@ -46,6 +52,25 @@ fn a_window_takes_the_largest_size_that_has_room() {
         [900., 672., 671., 480., 300.].map(height),
         [672., 672., 480., 480., 480.]
     );
+}
+
+#[test]
+fn the_browser_has_room_for_its_controls_in_each_position() {
+    let below = Layout::EFFECT.preset_places();
+    assert_eq!(below.whole, (12., 264., 796., 204.));
+    assert_eq!(below.columns, 2);
+    assert_eq!(below.search.3, 26.);
+    assert_eq!(below.shelves.unwrap().2, 116.);
+
+    let right = Layout::LOW_DRUMS.preset_places();
+    assert_eq!(right.whole, (454., 44., 434., 248.));
+    assert_eq!(right.columns, 1);
+    assert!(right.buttons.unwrap()[0].1 > right.list.1 + right.list.3);
+
+    let over = Layout::SMALL.preset_places();
+    assert!(over.shelves.is_none());
+    let (_, y, _, height) = Layout::SMALL.preset_row();
+    assert_eq!(over.whole.1, y + height + 8.);
 }
 
 #[test]

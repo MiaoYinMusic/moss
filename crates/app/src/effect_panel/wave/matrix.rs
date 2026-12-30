@@ -30,7 +30,7 @@ const WIDTH: f32 = 150.;
 const DEEP: usize = 22;
 
 /// A source and a target.
-type Pair = (usize, usize);
+pub(in crate::effect_panel) type Pair = (usize, usize);
 
 /// What a line has, from left to right.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd)]
@@ -92,7 +92,7 @@ impl Matrix {
 
 /// Something that a menu chooses. Without a pair, it is for the new one.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Cell {
+pub(in crate::effect_panel) enum Cell {
     Source(Option<Pair>),
     Target(Option<Pair>),
     Via(Pair),

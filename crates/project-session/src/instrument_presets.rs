@@ -157,38 +157,38 @@ impl InstrumentPreset {
         words.split_whitespace().all(|word| text.contains(word))
     }
 
-    /// Whether reloading the preset would change its name or any of its settings.
-    pub fn differs_from(&self, project: &Project, slot: &Slot) -> bool {
-        if self.device == WAVE {
-            return self.differs_from_wave(&Sound::of(slot));
-        }
-        self.sound().is_ok_and(|sound| {
-            FactoryDevice::of(&slot.device) == Some(self.device)
-                && (slot.preset != self.name
-                    || differs(slot, &self.knobs_to_load(project, slot, sound)))
-        })
+    pub fn default_of(device: FactoryDevice) -> Self {
+        Self::factory(device, Preset::default())
     }
 
-    /// The Wave Synth compares the sound as it would be written to a preset file.
-    pub fn differs_from_wave(&self, now: &Sound) -> bool {
-        !self.sound.as_ref().is_ok_and(|sound| {
-            self.name == now.name
-                && sound.macros == now.macros
-                && values_of(&now.knobs).is_some_and(|values| values == sound.values)
-        })
+    /// The values a preset fits to the routing of its destination.
+    pub fn fitted(project: &Project, slot: &Slot) -> Vec<(u16, Option<f64>)> {
+        match FactoryDevice::of(&slot.device) {
+            Some(FactoryDevice::Fx(effect)) => fitting(project, slot.track, effect),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether reloading would change the sound. The caller resolves the name first.
+    pub fn differs_from(&self, now: &Sound, fitted: &[(u16, Option<f64>)]) -> bool {
+        now.device == Some(self.device)
+            && self.sound.as_ref().is_ok_and(|sound| {
+                if self.device == WAVE {
+                    sound.macros != now.macros
+                        || values_of(&now.knobs).is_none_or(|values| values != sound.values)
+                } else {
+                    differs(&now.knobs, &self.knobs_to_load(&now.knobs, fitted, sound))
+                }
+            })
     }
 
     /// The preset's base values in this slot. Kept knobs have no value here.
     pub fn knobs_to_load(
         &self,
-        project: &Project,
-        slot: &Slot,
+        stored: &BTreeMap<u16, f64>,
+        fitted: &[(u16, Option<f64>)],
         sound: &Preset,
     ) -> Vec<(u16, Option<f64>)> {
-        let fitted = match self.device {
-            FactoryDevice::Fx(effect) => fitting(project, slot.track, effect),
-            _ => Vec::new(),
-        };
         self.device
             .parameters()
             .iter()
@@ -198,11 +198,10 @@ impl InstrumentPreset {
                 let wanted = fitted
                     .iter()
                     .find(|(of, _)| *of == id)
-                    .and_then(|(_, value)| *value)
-                    .or_else(|| sound.values.get(&id).copied())
+                    .map_or_else(|| sound.values.get(&id).copied(), |(_, value)| *value)
                     .unwrap_or(knob.default);
                 // Keep the stored representation when the knob already sounds right.
-                let now = slot.knobs.get(&id).copied();
+                let now = stored.get(&id).copied();
                 let value = if now.unwrap_or(knob.default) == wanted {
                     now
                 } else {
@@ -222,7 +221,11 @@ pub fn next_to<'a>(
 ) -> Option<&'a InstrumentPreset> {
     let all: Vec<_> = shown.into_iter().filter(|it| it.sound.is_ok()).collect();
     let last = all.len().checked_sub(1)?;
-    let at = match (all.iter().position(|it| it.name == name), back) {
+    let at = all.iter().position(|it| it.name == name).or_else(|| {
+        let name = name.to_lowercase();
+        all.iter().position(|it| it.name.to_lowercase() == name)
+    });
+    let at = match (at, back) {
         (Some(at), false) if at < last => at + 1,
         (_, false) => 0,
         (Some(at), true) if at > 0 => at - 1,
@@ -238,10 +241,10 @@ pub fn device_at(project: &Project, slot: SlotId) -> Result<FactoryDevice, EditE
     ))
 }
 
-fn differs(slot: &Slot, knobs: &[(u16, Option<f64>)]) -> bool {
+fn differs(stored: &BTreeMap<u16, f64>, knobs: &[(u16, Option<f64>)]) -> bool {
     knobs
         .iter()
-        .any(|(id, value)| slot.knobs.get(id).copied() != *value)
+        .any(|(id, value)| stored.get(id).copied() != *value)
 }
 
 /// Loads the sound and the name together. Wave Synth uses its original restore path.
@@ -260,8 +263,9 @@ pub fn load(
         return put(editor, slot, &preset.to_sound()?);
     }
     let sound = preset.sound()?;
-    let knobs = preset.knobs_to_load(project, old, sound);
-    if old.preset != preset.name || differs(old, &knobs) {
+    let fitted = InstrumentPreset::fitted(project, old);
+    let knobs = preset.knobs_to_load(&old.knobs, &fitted, sound);
+    if old.preset != preset.name || differs(&old.knobs, &knobs) {
         editor.group("Load Preset", |editor| {
             editor.set_knobs(slot, &knobs)?;
             editor.set_preset_name(slot, &preset.name)

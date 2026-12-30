@@ -72,7 +72,7 @@ pub(in crate::effect_panel) struct Rings {
     /// Of the sources, as they are called now.
     pub(super) names: Vec<String>,
     /// Where the window was when it was drawn last.
-    pub(super) origin: Cell<Pos>,
+    pub(in crate::effect_panel) origin: Cell<Pos>,
     /// The arcs of the last picture.
     kept: (Vec<Arc>, Vec<Shape>),
 }

@@ -1,0 +1,1370 @@
+//! Browse, try and manage the presets of a factory device.
+
+use super::drawing::sketch;
+use super::instrument::named;
+use super::library::{self, List, Listed};
+use super::parts::{Frame, card, heading, placed};
+use super::wave::menus::Of;
+use super::*;
+use crate::commands::as_mac;
+use crate::file_dialogs::ask;
+use crate::widgets::icons::{Icon, icon};
+use crate::widgets::parameters::button;
+use crate::widgets::text_field::{TextField, TextFieldEvent};
+use crate::widgets::words;
+use gpui::{
+    Focusable, FontWeight, ScrollStrategy, Stateful, Subscription, UniformListScrollHandle,
+    uniform_list,
+};
+use moss_project_session::SessionError;
+use moss_project_session::instrument_presets::{InstrumentPresets, checked, next_to};
+
+/// Frames inside the browser card, except for the card itself.
+#[derive(Clone, Copy)]
+pub(super) struct Places {
+    pub whole: Frame,
+    pub shelves: Option<Frame>,
+    pub search: Frame,
+    pub list: Frame,
+    pub columns: usize,
+    pub column_gap: f32,
+    pub row: f32,
+    pub background: Option<u32>,
+    pub buttons: Option<[Frame; 2]>,
+}
+
+impl Places {
+    fn column_width(self) -> f32 {
+        (self.list.2 - self.column_gap * (self.columns - 1) as f32) / self.columns as f32
+    }
+
+    fn depth(self, count: usize) -> usize {
+        count.div_ceil(self.columns)
+    }
+}
+
+/// What the list has.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Shelf {
+    #[default]
+    All,
+    Favorites,
+    /// Those that somebody has saved here.
+    Own,
+    /// A place in the categories of this device.
+    Category(usize),
+}
+
+impl Shelf {
+    fn all(device: Face) -> impl DoubleEndedIterator<Item = Self> {
+        let categories = (0..device.categories().len()).map(Self::Category);
+        [Self::All, Self::Favorites, Self::Own]
+            .into_iter()
+            .chain(categories)
+    }
+
+    fn has(self, preset: &InstrumentPreset) -> bool {
+        match self {
+            Self::All => true,
+            Self::Favorites => preset.is_starred,
+            Self::Own => preset.is_own(),
+            Self::Category(n) => preset.device.categories()[n] == preset.category(),
+        }
+    }
+
+    fn name(self, device: Face) -> &'static str {
+        match self {
+            Self::All => t!("All"),
+            Self::Favorites => t!("Favorites"),
+            Self::Own => t!("My Presets"),
+            Self::Category(n) if device == Face::Instrument(Instrument::WaveSynth) => {
+                wave::preset_category(n)
+            }
+            Self::Category(n) => category_name(device.categories()[n]),
+        }
+    }
+
+    fn id(self, device: Face) -> String {
+        match self {
+            Self::All => "shelf-all".into(),
+            Self::Favorites => "shelf-favorites".into(),
+            Self::Own => "shelf-own".into(),
+            Self::Category(n) => format!("shelf-{}", device.categories()[n]),
+        }
+    }
+}
+
+/// Such as “Bass”, which is an instrument here and no tone control.
+pub(super) fn category_name(english: &'static str) -> &'static str {
+    words::text("category", english)
+}
+
+/// What the page has beside the presets, while it is open.
+#[derive(Default)]
+pub(super) struct Browser {
+    search: Option<Field>,
+    /// Whether what somebody types now goes there.
+    is_searching: bool,
+    /// The last sound of the slot that does not come from this page. Escape brings it back.
+    before: Option<Sound>,
+    /// The one that somebody tries here, with the macros as this window has turned them.
+    tried: Option<Sound>,
+    form: Option<Form>,
+    /// The preset whose menu was opened last, and the lines of that menu. They stay, whatever
+    /// happens to the list below it.
+    asked: (String, Vec<Command>),
+    /// Why something did not happen.
+    problem: Option<String>,
+    scroll: UniformListScrollHandle,
+    rail: widgets::Rail,
+}
+
+impl Browser {
+    /// Where somebody types.
+    fn field(&self, w: &Window, cx: &App) -> Option<&Field> {
+        let form = self.form.as_ref().map(|form| &form.name);
+        let mut fields = [form, self.search.as_ref()].into_iter().flatten();
+        fields.find(|field| field.field.focus_handle(cx).is_focused(w))
+    }
+
+    /// What this window does to the sound.
+    pub(super) fn note(&mut self, event: &PanelEvent, data: &PanelData) {
+        if self.before.is_none() {
+            return;
+        }
+        let device = data.effect;
+        let wave = device == Face::Instrument(Instrument::WaveSynth);
+        if let PanelEvent::LoadPreset { preset, .. } = event {
+            if wave {
+                self.tried = preset.to_sound().ok();
+            } else if let Ok(sound) = preset.sound() {
+                let mut now = self.tried.take().unwrap_or_else(|| data.sound.clone());
+                for (id, value) in preset.knobs_to_load(&now.knobs, &data.fitted, sound) {
+                    match value {
+                        Some(value) => now.knobs.insert(id, value),
+                        None => now.knobs.remove(&id),
+                    };
+                }
+                now.name.clone_from(&preset.name);
+                self.tried = Some(now);
+            }
+        }
+        let Some(tried) = &mut self.tried else { return };
+        match event {
+            PanelEvent::Turn {
+                knobs,
+                finished: true,
+                ..
+            } => {
+                for &(id, value) in knobs {
+                    let Some(knob) = device.parameter(id) else {
+                        continue;
+                    };
+                    let value = knob.clamp(value);
+                    if wave && value == knob.default {
+                        tried.knobs.remove(&id);
+                    } else {
+                        tried.knobs.insert(id, value);
+                    }
+                }
+            }
+            PanelEvent::Reset { knobs, .. } => {
+                if wave {
+                    tried.knobs.retain(|id, _| !knobs.contains(id));
+                } else {
+                    for &id in knobs {
+                        if let Some(knob) = device.parameter(id) {
+                            tried.knobs.insert(id, knob.default);
+                        }
+                    }
+                }
+            }
+            PanelEvent::NameMacro { n, name, .. } => tried.macros[*n] = name.trim().into(),
+            PanelEvent::NamePreset { name, .. } => tried.name.clone_from(name),
+            _ => {}
+        }
+    }
+
+    /// The slot has another sound. If it is not the one that is tried here, somebody else has
+    /// changed it, or an undo, and Escape must not take that back.
+    pub(super) fn follow(&mut self, sound: &Sound) {
+        if self.before.is_some() && self.tried.as_ref() != Some(sound) {
+            self.before = Some(sound.clone());
+            self.tried = None;
+        }
+    }
+
+    /// How many lines the menu of a preset has.
+    pub(super) fn count_commands(&self) -> usize {
+        self.asked.1.len()
+    }
+
+    /// Before each picture.
+    pub(super) fn look(&mut self, w: &Window, cx: &App) {
+        let search = self.search.as_ref();
+        self.is_searching = search.is_some_and(|it| it.field.focus_handle(cx).is_focused(w));
+    }
+
+    /// Whether it gets the arrows, too, although somebody types.
+    pub(super) fn has_focus(&self, w: &Window, cx: &App) -> bool {
+        let field = self.field(w, cx);
+        field.is_some_and(|field| !field.field.read(cx).is_composing())
+    }
+}
+
+struct Field {
+    field: Entity<TextField>,
+    _events: Subscription,
+}
+
+impl Field {
+    fn text(&self, cx: &App) -> String {
+        self.field.read(cx).text().to_owned()
+    }
+}
+
+/// Asks for a name, and for the category of a sound that is saved.
+struct Form {
+    /// The one that gets another name. `None` saves the sound.
+    old: Option<String>,
+    name: Field,
+    category: usize,
+}
+
+/// A line in the menu of a preset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Command {
+    Star(bool),
+    Save,
+    SaveAs,
+    Rename,
+    Show,
+    Trash,
+}
+
+/// How a word of a search is compared.
+fn is_found(preset: &InstrumentPreset, words: &str) -> bool {
+    preset.is_found(words, category_name(preset.category()))
+}
+
+impl Panel {
+    pub(super) fn preset_list(&self, cx: &App) -> List {
+        self.catalog
+            .as_ref()
+            .map_or_else(List::default, |list| list.read(cx).clone())
+    }
+
+    pub(super) fn is_browsing(&self) -> bool {
+        self.browser.before.is_some()
+    }
+
+    fn places(&self, w: &Window) -> Places {
+        self.layout(w).map_or(wave::PLACES, Layout::preset_places)
+    }
+
+    /// The one that the slot got last, if this computer has it.
+    pub(super) fn loaded(&self, all: &[Listed]) -> Option<usize> {
+        let name = &self.data.sound.name;
+        if name.is_empty() {
+            return None;
+        }
+        all.iter()
+            .position(|it| it.preset.name == *name)
+            .or_else(|| {
+                let name = name.to_lowercase();
+                all.iter()
+                    .position(|it| it.preset.name.to_lowercase() == name)
+            })
+    }
+
+    /// The places of those that the list shows, in its order.
+    fn shown(&self, all: &[Listed], cx: &App) -> Vec<usize> {
+        let words = self.browser.search.as_ref().map(|field| field.text(cx));
+        let words = words.unwrap_or_default();
+        let is_shown = |it: &Listed| self.shelf.has(&it.preset) && is_found(&it.preset, &words);
+        (0..all.len()).filter(|n| is_shown(&all[*n])).collect()
+    }
+
+    /// Opens the page. A search can begin at once.
+    pub(super) fn browse(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        library::read(self.data.effect, cx);
+        if self.is_wave() {
+            self.open_wave_presets(cx);
+        } else {
+            self.finish_preset_gesture(cx);
+            self.parameters.update(cx, |p, cx| p.close_menu(cx));
+        }
+        self.browser.before = Some(self.data.sound.clone());
+        self.follow_family(cx);
+        self.use_search_field(w, cx);
+        self.scroll_to_loaded(w, cx);
+    }
+
+    /// From any page.
+    pub(super) fn search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_wave()
+            && let Some(form) = &self.browser.form
+        {
+            form.name.field.focus_handle(cx).focus(w, cx);
+            return;
+        }
+        if self.is_browsing() {
+            self.use_search_field(w, cx);
+        } else {
+            self.browse(w, cx);
+        }
+    }
+
+    fn accept_presets(&mut self, cx: &mut Context<Self>) {
+        if self.is_wave() {
+            self.close_wave_presets(cx);
+        } else {
+            self.browser = Browser::default();
+            self.menu = None;
+            self.reveal.want(None);
+            self.follow_family(cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn leave_presets(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.is_browsing() {
+            return false;
+        }
+        if !self.cancel_presets(cx) {
+            self.accept_presets(cx);
+        }
+        true
+    }
+
+    fn use_search_field(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.browser.search.is_none() {
+            let field = cx.new(|cx| TextField::new(t!("Search Presets"), cx).bare());
+            let events = cx.subscribe_in(&field, w, |p, _, event, w, cx| match event {
+                TextFieldEvent::Changed => {
+                    p.browser.problem = None;
+                    p.browser.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                    cx.notify();
+                }
+                TextFieldEvent::Confirmed => p.use_search(w, cx),
+                TextFieldEvent::Cancelled => {
+                    p.leave_presets(cx);
+                }
+            });
+            self.browser.search = Some(Field {
+                field,
+                _events: events,
+            });
+        }
+        if let Some(search) = &self.browser.search {
+            search.field.focus_handle(cx).focus(w, cx);
+        }
+        cx.notify();
+    }
+
+    /// Return in the search loads the first one that it has found. If the sound is one of them,
+    /// it stays, and the page closes.
+    fn use_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let all = self.preset_list(cx);
+        let shown = self.shown(&all, cx);
+        let loaded = self.loaded(&all);
+        if loaded.is_some_and(|loaded| shown.contains(&loaded)) {
+            return self.accept_presets(cx);
+        }
+        if let Some(first) = shown.first() {
+            self.load_preset(&all[*first].preset, w, cx);
+            self.browser.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        }
+    }
+
+    /// The keys go back to the song, so Space can play it.
+    fn load_preset(&mut self, preset: &InstrumentPreset, w: &mut Window, cx: &mut Context<Self>) {
+        self.loading = None;
+        self.browser.problem = None;
+        if let Err(why) = preset.sound() {
+            self.complain(why, cx);
+        } else {
+            let event = PanelEvent::LoadPreset {
+                slot: self.data.slot,
+                preset: Box::new(preset.clone()),
+            };
+            self.finish_preset_gesture(cx);
+            if self.is_wave() {
+                self.prepare_wave_preset(preset, event, cx);
+            } else {
+                cx.emit(event);
+                self.loading = Some((preset.name.clone(), None));
+            }
+        }
+        if self.browser.field(w, cx).is_some() {
+            w.blur(cx);
+        }
+        cx.notify();
+    }
+
+    /// Loads the next one of those that are shown, or the one before.
+    pub(super) fn step(&mut self, back: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let all = self.preset_list(cx);
+        let shown = self.shown(&all, cx);
+        let presets = shown.iter().map(|n| &all[*n].preset);
+        let coming = self.loading.as_ref().map(|(name, _)| name);
+        let now = coming.unwrap_or(&self.data.sound.name);
+        let next = next_to(presets, now, back);
+        if let Some(next) = next {
+            self.load_preset(next, w, cx);
+            self.reveal.want(Some(format!("preset-{}", next.name)));
+            let is_next = |n: &usize| all[*n].preset.name == next.name;
+            if let Some(place) = shown.iter().position(is_next) {
+                self.scroll_to(place, shown.len(), w);
+            }
+        }
+    }
+
+    /// They go down the first column and then down the second.
+    fn scroll_to(&self, place: usize, count: usize, w: &Window) {
+        let row = place % self.places(w).depth(count).max(1);
+        let scroll = &self.browser.scroll;
+        scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+    }
+
+    fn scroll_to_loaded(&self, w: &Window, cx: &App) {
+        let all = self.preset_list(cx);
+        let shown = self.shown(&all, cx);
+        let loaded = self.loaded(&all);
+        let place = shown.iter().position(|n| Some(*n) == loaded);
+        if let Some(place) = place {
+            self.scroll_to(place, shown.len(), w);
+        }
+    }
+
+    /// What Escape does on the page: it closes the form, or brings back the sound that was there
+    /// before somebody tried others. Returns false if there is no form.
+    fn cancel_presets(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.browser.form.take().is_some() {
+            self.browser.problem = None;
+            cx.notify();
+            return true;
+        }
+        self.loading = None;
+        if let (Some(before), Some(tried)) = (self.browser.before.take(), self.browser.tried.take())
+            && before != tried
+        {
+            cx.emit(PanelEvent::PutSound {
+                slot: self.data.slot,
+                sound: Box::new(before),
+                tried: Box::new(tried),
+            });
+        }
+        false
+    }
+
+    /// Returns false for a key that does nothing here.
+    pub(super) fn preset_key(
+        &mut self,
+        event: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = &event.keystroke;
+        let is_typing = self.browser.field(w, cx).is_some();
+        // On Linux, Alt belongs to a Control key.
+        let held = as_mac(key.modifiers);
+        if key.key == "enter" && held.control && !held.platform && !held.shift {
+            // As in lists of the Mac, the menu of what is chosen.
+            let all = self.preset_list(cx);
+            if let Some(n) = self.loaded(&all) {
+                let place = self.shown(&all, cx).iter().position(|it| *it == n);
+                let at = self.below(place.unwrap_or(0), &all, w, cx);
+                self.open_preset_menu(&all[n].preset, at, cx);
+                self.show_mark();
+            }
+            return true;
+        }
+        if key.modifiers.modified() {
+            return false;
+        }
+        match key.key.as_str() {
+            "up" | "down" => {
+                let back = key.key == "up";
+                match &mut self.browser.form {
+                    Some(form) => {
+                        let count = self.data.effect.categories().len();
+                        if count > 0 {
+                            let step = if back { count - 1 } else { 1 };
+                            form.category = (form.category + step) % count;
+                            cx.notify();
+                        }
+                    }
+                    None => self.step(back, w, cx),
+                }
+            }
+            "left" | "right" if !is_typing => {
+                let shelves: Vec<_> = Shelf::all(self.data.effect).collect();
+                let now = shelves.iter().position(|it| *it == self.shelf);
+                let step = if key.key == "left" {
+                    shelves.len() - 1
+                } else {
+                    1
+                };
+                self.open_shelf(shelves[(now.unwrap_or(0) + step) % shelves.len()], cx);
+            }
+            "enter" if !is_typing && !event.is_held => self.accept_presets(cx),
+            _ => return false,
+        }
+        true
+    }
+
+    pub(super) fn choose_shelf(&mut self, item: usize, cx: &mut Context<Self>) {
+        if let Some(shelf) = Shelf::all(self.data.effect).nth(item) {
+            self.open_shelf(shelf, cx);
+        }
+    }
+
+    fn open_shelf(&mut self, shelf: Shelf, cx: &mut Context<Self>) {
+        self.shelf = shelf;
+        self.browser.problem = None;
+        self.browser.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    // ---- save and change ---------------------------------------------------
+
+    /// Changes the files, and says what went wrong.
+    fn change_files(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&InstrumentPresets) -> Result<(), SessionError>,
+    ) -> bool {
+        let Some(files) = library::files(cx) else {
+            return false;
+        };
+        let result = change(&files);
+        self.browser.problem = result.err().map(|why| words::say(&why.to_string()));
+        library::read(self.data.effect, cx);
+        cx.notify();
+        self.browser.problem.is_none()
+    }
+
+    fn star(&mut self, name: &str, on: bool, cx: &mut Context<Self>) {
+        let device = self.data.effect;
+        self.change_files(cx, |files| files.star(device, name, on));
+    }
+
+    /// Writes the sound into the own one that is loaded. Any other needs a name.
+    pub(super) fn save(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let all = self.preset_list(cx);
+        let loaded = self.loaded(&all).map(|n| &all[n].preset);
+        match loaded.filter(|it| it.is_own() && it.sound().is_ok()) {
+            Some(own) => self.save_as(own.name.clone(), own.category(), true, cx),
+            None => self.open_form(None, w, cx),
+        }
+    }
+
+    fn save_as(
+        &mut self,
+        name: String,
+        category: &'static str,
+        replace: bool,
+        cx: &mut Context<Self>,
+    ) {
+        cx.emit(PanelEvent::SavePreset {
+            slot: self.data.slot,
+            name,
+            category,
+            replace,
+        });
+        // What is saved is not lost any more, so Escape does not bring back an older sound.
+        self.browser.tried = None;
+        self.browser.form = None;
+        self.browser.problem = None;
+        cx.notify();
+    }
+
+    /// Asks for the name of the sound, or for another one of the preset `old`.
+    pub(super) fn open_form(
+        &mut self,
+        old: Option<String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let all = self.preset_list(cx);
+        let loaded = self.loaded(&all).map(|n| &all[n].preset);
+        let category = loaded.map(InstrumentPreset::category);
+        let categories = self.data.effect.categories();
+        let category = categories.iter().position(|it| Some(*it) == category);
+        let name = old.clone().unwrap_or_else(|| self.data.sound.name.clone());
+        let field = cx.new(|cx| TextField::with_value(name, cx));
+        field.focus_handle(cx).focus(w, cx);
+        let events = cx.subscribe_in(&field, w, |p, _, event, w, cx| match event {
+            TextFieldEvent::Changed => {
+                p.browser.problem = None;
+                cx.notify();
+            }
+            TextFieldEvent::Confirmed => p.confirm_form(w, cx),
+            TextFieldEvent::Cancelled => {
+                p.cancel_presets(cx);
+                if !p.is_wave() {
+                    p.use_search_field(w, cx);
+                }
+            }
+        });
+        let name = Field {
+            field,
+            _events: events,
+        };
+        self.browser.problem = None;
+        self.browser.form = Some(Form {
+            old,
+            name,
+            category: category.unwrap_or(categories.len().saturating_sub(1)),
+        });
+        cx.notify();
+    }
+
+    fn confirm_form(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let (Some(form), Some(files)) = (&self.browser.form, library::files(cx)) else {
+            return;
+        };
+        let category = self
+            .data
+            .effect
+            .categories()
+            .get(form.category)
+            .copied()
+            .unwrap_or("");
+        let old = form.old.clone();
+        let name = match checked(&form.name.text(cx)) {
+            Ok(name) => name,
+            Err(why) => return self.complain(why, cx),
+        };
+        if let Some(old) = old {
+            let device = self.data.effect;
+            let all = self.preset_list(cx);
+            let was_loaded = self.loaded(&all).is_some_and(|n| all[n].preset.name == old);
+            let is_done =
+                self.change_files(cx, |files| files.rename(device, &old, &name).map(drop));
+            if is_done {
+                self.browser.form = None;
+                if was_loaded {
+                    let slot = self.data.slot;
+                    cx.emit(PanelEvent::NamePreset { slot, name });
+                }
+            }
+            return;
+        }
+        let Ok(there) = files.named(self.data.effect, &name) else {
+            return self.save_as(name, category, false, cx);
+        };
+        if let Err(why) = there.sound() {
+            return self.complain(why, cx);
+        }
+        let question = t!("Replace the preset “{name}”?", name = there.name);
+        let detail = t!("Songs that use it keep their sound.");
+        let buttons = &[n!("Replace"), n!("Cancel")];
+        let answer = ask(&question, Some(detail), buttons, w, cx);
+        cx.spawn(async move |this, cx| {
+            if answer.await == Some(0) {
+                this.update(cx, |p, cx| p.save_as(name, category, true, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn complain(&mut self, why: SessionError, cx: &mut Context<Self>) {
+        self.browser.problem = Some(words::say(&why.to_string()));
+        cx.notify();
+    }
+
+    fn trash_preset(&mut self, name: String, w: &mut Window, cx: &mut Context<Self>) {
+        let question = t!("Move the preset “{name}” to the Trash?", name);
+        let detail = t!("Songs that use it keep their sound.");
+        let buttons = &[n!("Move to Trash"), n!("Cancel")];
+        let answer = ask(&question, Some(detail), buttons, w, cx);
+        cx.spawn(async move |this, cx| {
+            if answer.await == Some(0) {
+                let trash = |p: &mut Self, cx: &mut Context<Self>| {
+                    let device = p.data.effect;
+                    p.change_files(cx, |files| files.delete(device, &name, crate::macos::trash));
+                };
+                this.update(cx, trash).ok();
+            }
+        })
+        .detach();
+    }
+
+    // ---- the menus ---------------------------------------------------------
+
+    /// What can be done with a preset.
+    fn commands(&self, preset: &InstrumentPreset, cx: &App) -> Vec<Command> {
+        let all = self.preset_list(cx);
+        let is_loaded = self
+            .loaded(&all)
+            .is_some_and(|n| all[n].preset.name == preset.name);
+        let is_edited = is_loaded && preset.differs_from(&self.data.sound, &self.data.fitted);
+        let is_own = preset.is_own();
+        let mut all = vec![Command::Star(!preset.is_starred)];
+        all.extend((is_own && is_edited).then_some(Command::Save));
+        all.extend(is_loaded.then_some(Command::SaveAs));
+        all.extend((is_own && preset.sound().is_ok()).then_some(Command::Rename));
+        if is_own {
+            all.extend([Command::Show, Command::Trash]);
+        }
+        all
+    }
+
+    /// Does nothing if that is not possible any more, or somebody else has done it.
+    pub(super) fn use_command(&mut self, item: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let (name, commands) = std::mem::take(&mut self.browser.asked);
+        let all = self.preset_list(cx);
+        let mut presets = all.iter().map(|it| &it.preset);
+        let Some(preset) = presets.find(|it| it.name == name) else {
+            return;
+        };
+        let command = commands.get(item).copied();
+        match command.filter(|it| self.commands(preset, cx).contains(it)) {
+            Some(Command::Star(on)) => self.star(&name, on, cx),
+            Some(Command::Save) => self.save(w, cx),
+            Some(Command::SaveAs) => self.open_form(None, w, cx),
+            Some(Command::Rename) => self.open_form(Some(name), w, cx),
+            Some(Command::Show) => {
+                if let Some(file) = preset.file() {
+                    cx.reveal_path(file);
+                }
+            }
+            Some(Command::Trash) => self.trash_preset(name, w, cx),
+            None => {}
+        }
+    }
+
+    pub(super) fn choose_category(&mut self, category: usize, cx: &mut Context<Self>) {
+        if let Some(form) = &mut self.browser.form {
+            form.category = category;
+            cx.notify();
+        }
+    }
+
+    fn open_preset_menu(&mut self, preset: &InstrumentPreset, at: Pos, cx: &mut Context<Self>) {
+        self.browser.asked = (preset.name.clone(), self.commands(preset, cx));
+        self.open_menu(Of::Preset(at), Some(0), cx);
+    }
+
+    /// Below a row, in panel coordinates.
+    fn below(&self, place: usize, all: &[Listed], w: &Window, cx: &App) -> Pos {
+        let places = self.places(w);
+        let deep = places.depth(self.shown(all, cx).len()).max(1);
+        let scrolled = self.browser.scroll.0.borrow().base_handle.offset().y;
+        let (column, row) = (place / deep, place % deep);
+        let step = places.column_width() + places.column_gap;
+        let x = places.whole.0 + places.list.0 + step * column as f32 + 34.;
+        let y = places.whole.1 + places.list.1 + places.row * (row + 1) as f32;
+        point(px(x), px(y) + scrolled)
+    }
+
+    fn preset_menus(&self, extent: (f32, f32), cx: &Context<Self>) -> Option<gpui::Deferred> {
+        const ITEM: f32 = 26.;
+        let menu = self.menu.as_ref()?;
+        let (names, at, wide): (Vec<String>, _, _) = match menu.of {
+            Of::Preset(at) => {
+                let commands = self.browser.asked.1.iter();
+                let names = commands.map(|command| match command {
+                    Command::Star(true) => t!("Add to Favorites"),
+                    Command::Star(false) => t!("Remove from Favorites"),
+                    Command::Save => t!("Save"),
+                    Command::SaveAs => t!("Save As…"),
+                    Command::Rename => t!("Rename…"),
+                    Command::Show => crate::start_window::SHOW.look_up(),
+                    Command::Trash => t!("Move to Trash"),
+                });
+                (names.map(Into::into).collect(), at, 190.)
+            }
+            Of::Category(at) => {
+                let names = self
+                    .data
+                    .effect
+                    .categories()
+                    .iter()
+                    .map(|&name| category_name(name).into());
+                (names.collect(), at, 140.)
+            }
+            Of::Shelves(at) => {
+                let device = self.data.effect;
+                let names = Shelf::all(device).map(|shelf| shelf.name(device).into());
+                (names.collect(), at, 140.)
+            }
+            _ => return None,
+        };
+        let high = ITEM * names.len() as f32 + 11.;
+        let x = f32::from(at.x).min(extent.0 - wide - 12.);
+        let y = f32::from(at.y).min(extent.1 - high - 8.);
+        let lines = names.into_iter().enumerate().map(|(n, name)| {
+            let line = self.menu_line(format!("item-{n}"), name.clone(), n, cx);
+            let line = menu.keys.line(n, line.child(name));
+            area(5., 5. + ITEM * n as f32, wide - 12., ITEM - 1.).child(line)
+        });
+        let frame = (x, y, wide, high);
+        Some(gpui::deferred(self.menu_box(frame, cx).children(lines)))
+    }
+
+    // ---- drawing -----------------------------------------------------------
+
+    /// The name of the sound and whether somebody has changed it since.
+    pub(super) fn sound_name(&self, all: &[Listed]) -> (String, bool) {
+        let sound = &self.data.sound;
+        if sound.name.is_empty() {
+            if self.is_wave() {
+                return (t!("Presets").into(), false);
+            }
+            let default = InstrumentPreset::default_of(self.data.effect);
+            return (
+                t!("Default").into(),
+                default.differs_from(sound, &self.data.fitted),
+            );
+        }
+        let loaded = self.loaded(all).map(|n| &all[n].preset);
+        let is_edited = loaded.is_some_and(|it| it.differs_from(sound, &self.data.fitted));
+        (sound.name.clone(), is_edited)
+    }
+
+    /// The same for a screen reader.
+    pub(super) fn sound_said(&self, all: &[Listed]) -> String {
+        match self.sound_name(all) {
+            (name, true) => format!("{name} {}", t!("(Edited)")),
+            (name, false) => name,
+        }
+    }
+
+    pub(super) fn star_of(
+        &self,
+        preset: &InstrumentPreset,
+        size: f32,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let (name, on) = (preset.name.clone(), preset.is_starred);
+        let panel = cx.weak_entity();
+        let toggle = move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+            let star = |p: &mut Self, cx: &mut Context<Self>| p.star(&name, !on, cx);
+            panel.update(cx, star).ok();
+        };
+        let ink = (!self.is_wave() && on).then(|| look::signal(!self.data.bypassed, look::GOLD));
+        crate::favorites::star(&preset.name, on, true, size, "preset".into(), ink, toggle)
+    }
+
+    /// The shared browser, with its device's frames.
+    pub(super) fn preset_page(
+        &self,
+        body: Div,
+        places: Places,
+        extent: (f32, f32),
+        cx: &Context<Self>,
+    ) -> Div {
+        let all = self.preset_list(cx);
+        let shown = self.shown(&all, cx);
+        let device = self.data.effect;
+        let wave = self.is_wave();
+        let problem = self
+            .browser
+            .problem
+            .clone()
+            .filter(|_| self.browser.form.is_none());
+        let shelves: Vec<_> = if let Some((left, top, wide, high)) = places.shelves {
+            let lines = Shelf::all(device).enumerate();
+            if wave {
+                lines
+                    .map(|(n, shelf)| {
+                        let y = if n < 3 {
+                            35. * n as f32
+                        } else {
+                            117. + 35.5 * (n - 3) as f32
+                        };
+                        area(left, top + y, wide, 32.)
+                            .child(self.shelf(shelf, cx))
+                            .into_any_element()
+                    })
+                    .collect()
+            } else {
+                let height = 24. * Shelf::all(device).count() as f32;
+                let lines = lines.map(|(n, shelf)| {
+                    area(0., 24. * n as f32, wide, 24.).child(self.shelf(shelf, cx))
+                });
+                let shelves = placed((left, top, wide, high))
+                    .id("preset-shelves")
+                    .overflow_y_scroll()
+                    .child(div().relative().h(px(height)).children(lines));
+                vec![shelves.into_any_element()]
+            }
+        } else {
+            Vec::new()
+        };
+        let shelf_menu = places.shelves.is_none().then(|| {
+            let name = self.shelf.name(device);
+            let face = button("", false)
+                .gap(px(4.))
+                .child(div().min_w_0().truncate().child(name))
+                .child(icon(Icon::TriangleDown, 10., theme::text_dim()));
+            let at = point(px(places.whole.0 + 8.), px(places.whole.1 + 34.));
+            let button = named(face, "preset-shelf".into(), name).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |p, _, _, cx| {
+                    let marked = Shelf::all(p.data.effect).position(|shelf| shelf == p.shelf);
+                    p.open_menu(Of::Shelves(at), marked, cx);
+                }),
+            );
+            area(8., 8., places.search.0 - 16., 26.).child(button)
+        });
+        let search = self.browser.search.as_ref().map(|search| {
+            let color = if self.browser.is_searching {
+                theme::accent()
+            } else {
+                theme::outline()
+            };
+            let field = div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(search.field.clone());
+            placed(places.search)
+                .px(px(if wave { 9. } else { 6. }))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(color)
+                .bg(theme::lcd())
+                .debug_selector(|| "search-presets".into())
+                .child(icon(Icon::Search, 16., theme::text_dim()))
+                .child(field)
+        });
+        let (x, y, wide, high) = places.list;
+        let list_height = if wave || problem.is_none() {
+            high
+        } else {
+            high - 20.
+        };
+        let nothing = shown.is_empty().then(|| {
+            let has_words = self
+                .browser
+                .search
+                .as_ref()
+                .is_some_and(|search| !search.text(cx).trim().is_empty());
+            let text = match self.shelf {
+                _ if has_words => t!("No matching presets"),
+                Shelf::Favorites => t!("Click the star of a preset to add it here."),
+                Shelf::Own => t!("What you save with Save As… is here."),
+                _ => t!("No matching presets"),
+            };
+            area(x, y + 40., wide, 20.)
+                .text_center()
+                .text_color(theme::text_dim())
+                .child(text)
+        });
+        let rows = cx.processor(move |p, range: std::ops::Range<usize>, _, cx| {
+            let all = p.preset_list(cx);
+            let shown = p.shown(&all, cx);
+            let depth = places.depth(shown.len());
+            let width = places.column_width();
+            let loaded = p.loaded(&all);
+            range
+                .map(|row| {
+                    let cells = (0..places.columns).filter_map(|column| {
+                        let n = *shown.get(row + depth * column).filter(|_| row < depth)?;
+                        let mark = p.reveal.mark(&format!("preset-{}", all[n].preset.name));
+                        let x = (width + places.column_gap) * column as f32;
+                        let cell = area(x, 0., width, places.row);
+                        Some(
+                            cell.child(p.preset_line(n, &all[n], loaded == Some(n), cx))
+                                .children(mark),
+                        )
+                    });
+                    div().relative().w_full().h(px(places.row)).children(cells)
+                })
+                .collect::<Vec<_>>()
+        });
+        let count = places.depth(shown.len());
+        let list = uniform_list("presets", count, rows).track_scroll(&self.browser.scroll);
+        let list = area(x, y, wide, list_height).child(list.size_full());
+        let rail = self
+            .browser
+            .rail
+            .draw(&self.browser.scroll.0.borrow().base_handle);
+        let rail = area(x + wide, y, if wave { 10. } else { 8. }, list_height).child(rail);
+        let problem = problem.map(|text| {
+            area(x, y + list_height + 1., wide, 18.)
+                .truncate()
+                .debug_selector(|| "preset-problem".into())
+                .text_color(theme::alarm())
+                .child(text)
+        });
+        let buttons = places.buttons.map(|[save, save_as]| {
+            let loaded = self.loaded(&all).map(|n| &all[n].preset);
+            let can_save = loaded.is_some_and(|it| {
+                it.is_own() && it.differs_from(&self.data.sound, &self.data.fitted)
+            });
+            let save_face = named(button(t!("Save"), false), "preset-save".into(), t!("Save"));
+            let save_face = if can_save {
+                save_face.on_mouse_down(MouseButton::Left, cx.listener(|p, _, w, cx| p.save(w, cx)))
+            } else {
+                save_face.opacity(0.55)
+            };
+            let save_as_face = named(
+                button(t!("Save As…"), false),
+                "preset-save-as".into(),
+                t!("Save As…"),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|p, _, w, cx| p.open_form(None, w, cx)),
+            );
+            [
+                placed(save).child(save_face),
+                placed(save_as).child(save_as_face),
+            ]
+        });
+        let page = card(places.whole, t!("Presets"))
+            .when(wave, |page| {
+                page.child(area(16., 122., 181., 1.).bg(theme::divider()))
+                    .child(area(213., 0., 1., places.whole.3).bg(theme::divider()))
+            })
+            .when_some(places.background, |page, background| {
+                page.bg(gpui::rgb(background)).rounded(px(7.)).occlude()
+            })
+            .children(shelves)
+            .children(shelf_menu)
+            .children(search)
+            .child(list)
+            .child(rail)
+            .children(nothing)
+            .children(problem)
+            .children(buttons.into_iter().flatten());
+        let form = if wave {
+            None
+        } else {
+            self.preset_form(places.whole, cx)
+        };
+        let body = if let Some(form) = form {
+            body.child(form)
+        } else {
+            body.child(page)
+        };
+        body.children(self.preset_menus(extent, cx))
+    }
+
+    pub(super) fn family_preset_row(&self, layout: Layout, cx: &Context<Self>) -> Div {
+        let all = self.preset_list(cx);
+        let (name, edited) = self.sound_name(&all);
+        let on = !self.data.bypassed;
+        let browsing = self.is_browsing();
+        let sign = if browsing {
+            Icon::ChevronUp
+        } else {
+            Icon::Chevron
+        };
+        let label = div()
+            .min_w_0()
+            .truncate()
+            .text_size(px(23.))
+            .line_height(px(30.))
+            .font_weight(FontWeight::SEMIBOLD);
+        let face = div()
+            .flex()
+            .items_center()
+            .min_w_0()
+            .h_full()
+            .gap(px(5.))
+            .px(px(4.))
+            .rounded(px(5.))
+            .cursor_pointer()
+            .hover(parts::lit_softly)
+            .child(label.child(name.clone()))
+            .child(div().flex_none().child(icon(sign, 17., theme::text())))
+            .when(edited, |face| {
+                face.child(
+                    div()
+                        .absolute()
+                        .left(px(-6.))
+                        .size(px(6.))
+                        .rounded_full()
+                        .bg(look::signal(on, look::GREEN))
+                        .debug_selector(|| "preset-edited".into()),
+                )
+            });
+        let face = named(face, "preset-name".into(), self.sound_said(&all))
+            .w_auto()
+            .tooltip(widgets::tip(name))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|p, _, w, cx| {
+                    if p.is_browsing() {
+                        w.blur(cx);
+                        p.accept_presets(cx);
+                    } else {
+                        p.browse(w, cx);
+                    }
+                }),
+            );
+        let loaded = self.loaded(&all).map(|n| &all[n].preset);
+        let star = centered()
+            .flex_none()
+            .size(px(28.))
+            .children(loaded.map(|it| self.star_of(it, 20., cx)))
+            .when(loaded.is_none(), |star| {
+                star.child(icon(Icon::Star, 20., theme::text_dim()))
+            });
+        let arrow = |id: &'static str, label: &'static str, sign, back| {
+            let face =
+                button("", false)
+                    .bg(gpui::rgba(0xffffff0c))
+                    .child(icon(sign, 17., theme::text()));
+            named(face, id.into(), label)
+                .size(px(28.))
+                .flex_none()
+                .hover(|s| s.bg(theme::control_hover()))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |p, _, w, cx| p.step(back, w, cx)),
+                )
+        };
+        let arrows = div()
+            .ml(px(5.))
+            .flex()
+            .gap(px(2.))
+            .flex_none()
+            .child(arrow(
+                "preset-previous",
+                t!("Previous Preset"),
+                Icon::Back,
+                true,
+            ))
+            .child(arrow(
+                "preset-next",
+                t!("Next Preset"),
+                Icon::ChevronRight,
+                false,
+            ));
+        placed(layout.preset_row())
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .child(face)
+            .child(star)
+            .child(arrows)
+    }
+
+    pub(super) fn preset_form(&self, frame: Frame, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        let form = self.browser.form.as_ref()?;
+        let wave = self.is_wave();
+        let (x, y, width, _) = frame;
+        let left = if wave { 16. } else { 8. };
+        let named_width = if wave { 300. } else { (width - 120.).min(300.) };
+        let button_width = if wave { 90. } else { 96. };
+        let right = if wave {
+            596.
+        } else {
+            width - button_width - 8.
+        };
+        let category_left = if wave { 330. } else { left };
+        let category_top = if wave { 38. } else { 70. };
+        let title_width = if wave { 560. } else { right - left - 8. };
+        let (title, accept) = match &form.old {
+            Some(name) => (t!("Rename {name}", name), t!("Rename")),
+            None => (t!("Save Preset").into(), t!("Save")),
+        };
+        let categories = self.data.effect.categories();
+        let category = categories
+            .get(form.category)
+            .filter(|_| form.old.is_none())
+            .map(|&name| {
+                let name = category_name(name);
+                let face = button("", false).px(px(10.)).gap(px(8.));
+                let face = face
+                    .child(div().flex_1().min_w_0().truncate().child(name))
+                    .child(icon(Icon::TriangleDown, 12., theme::text_dim()));
+                let choose = named(face, "preset-category".into(), t!("Category"));
+                let choose = choose.aria_value(name).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |p, _, _, cx| {
+                        let now = p.browser.form.as_ref().map(|form| form.category);
+                        let at = point(px(x + category_left), px(y + category_top + 24.));
+                        p.open_menu(Of::Category(at), now, cx);
+                    }),
+                );
+                area(category_left, category_top, 140., 24.).child(choose)
+            });
+        let press = |id: &'static str, text, y, lit| {
+            let face = named(button(text, lit), id.into(), text);
+            (area(right, y, button_width, 24.), face)
+        };
+        let (at, ok) = press("preset-ok", accept, 29., true);
+        let ok = at.child(ok.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|p, _, w, cx| p.confirm_form(w, cx)),
+        ));
+        let (at, cancel) = press("preset-cancel", t!("Cancel"), 59., false);
+        let cancel = at.child(cancel.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|p, _, w, cx| {
+                p.cancel_presets(cx);
+                if !p.is_wave() {
+                    p.use_search_field(w, cx);
+                }
+            }),
+        ));
+        let problem = self.browser.problem.clone().map(|text| {
+            let top = if wave || categories.is_empty() {
+                70.
+            } else {
+                102.
+            };
+            let line = area(left, top, title_width, 34.).text_color(theme::alarm());
+            line.debug_selector(|| "preset-problem".into()).child(text)
+        });
+        Some(
+            card(frame, t!("Save Preset"))
+                .when(!wave, |card| {
+                    card.bg(gpui::rgb(0x292c2d)).rounded(px(7.)).occlude()
+                })
+                .child(area(left, 11., title_width, 18.).child(heading(title).truncate()))
+                .child(area(left, 38., named_width, 24.).child(form.name.field.clone()))
+                .children(category)
+                .children(problem)
+                .child(ok)
+                .child(cancel),
+        )
+    }
+
+    fn shelf(&self, shelf: Shelf, cx: &Context<Self>) -> Stateful<Div> {
+        let is_open = self.shelf == shelf;
+        let color = if is_open {
+            theme::accent()
+        } else {
+            theme::text()
+        };
+        let sign = match shelf {
+            Shelf::All => Some(Icon::Globals),
+            Shelf::Favorites => Some(Icon::Star),
+            Shelf::Own => Some(Icon::Folder),
+            Shelf::Category(_) => None,
+        };
+        let name = shelf.name(self.data.effect);
+        let wave = self.is_wave();
+        let face = div()
+            .flex()
+            .items_center()
+            .gap(px(if wave { 9. } else { 5. }))
+            .px(px(if wave { 12. } else { 6. }))
+            .rounded(px(5.))
+            .cursor_pointer()
+            .text_size(px(if wave { 13. } else { 11. }))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(color)
+            .children(sign.map(|sign| icon(sign, 15., color)))
+            .child(div().truncate().child(name));
+        named(face, shelf.id(self.data.effect), name)
+            .role(gpui::Role::Tab)
+            .aria_selected(is_open)
+            .map(|line| match is_open {
+                true => line.bg(theme::accent_soft()),
+                false => line.hover(|s| s.bg(theme::control_hover().opacity(0.5))),
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |p, _, _, cx| p.open_shelf(shelf, cx)),
+            )
+    }
+
+    fn preset_line(
+        &self,
+        n: usize,
+        listed: &Listed,
+        is_loaded: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let preset = &listed.preset;
+        let name = preset.name.clone();
+        let problem = preset.sound().err().map(|why| words::say(&why.to_string()));
+        let (color, dim) = match (is_loaded, &problem) {
+            (true, _) => (theme::accent(), theme::accent()),
+            (_, None) => (theme::text(), theme::text_dim()),
+            (_, Some(_)) => (
+                theme::text_dim().opacity(0.6),
+                theme::text_dim().opacity(0.6),
+            ),
+        };
+        let sign = |sign| icon(sign, 14., dim);
+        let wave = self.is_wave();
+        let title = div()
+            .min_w_0()
+            .truncate()
+            .text_size(px(if wave { 13. } else { 12. }));
+        let face = div()
+            .flex()
+            .items_center()
+            .gap(px(if wave { 8. } else { 4. }))
+            .px(px(if wave { 5. } else { 4. }))
+            .rounded(px(5.))
+            .cursor_pointer()
+            .text_color(color)
+            .child(self.star_of(preset, if wave { 14. } else { 16. }, cx))
+            .child(title.child(name.clone()))
+            .children(preset.is_own().then(|| sign(Icon::Folder)))
+            .children(is_loaded.then(|| sign(Icon::Check)))
+            .child(div().flex_1())
+            .child(
+                sketch(&listed.sketch, dim)
+                    .flex_none()
+                    .w(px(if wave { 40. } else { 82. }))
+                    .h(px(if wave { 14. } else { 21. })),
+            )
+            .when(wave, |face| {
+                face.child(
+                    div()
+                        .flex_none()
+                        .w(px(56.))
+                        .text_right()
+                        .text_color(dim)
+                        .child(category_name(preset.category())),
+                )
+            });
+        let wanted = std::rc::Rc::new(preset.clone());
+        let asked = wanted.clone();
+        named(face, format!("preset-{n}"), name)
+            .group("preset")
+            .role(gpui::Role::ListItem)
+            .aria_selected(is_loaded)
+            .map(|line| match is_loaded {
+                true => line.bg(theme::accent_soft()),
+                false => line.hover(|s| s.bg(theme::control_hover().opacity(0.5))),
+            })
+            .when_some(problem, |line, why| {
+                line.aria_description(why.clone())
+                    .tooltip(widgets::tip(why))
+            })
+            .when(
+                !preset.good_for().is_empty() && preset.sound().is_ok(),
+                |line| line.tooltip(widgets::tip(preset.good_for().to_owned())),
+            )
+            .on_click(cx.listener(move |p, event: &gpui::ClickEvent, w, cx| {
+                // With this key it is the click of the right button.
+                if !event.modifiers().control {
+                    p.load_preset(&wanted, w, cx);
+                }
+            }))
+            .on_any_mouse_down(cx.listener(move |p, event: &MouseDownEvent, w, cx| {
+                if widgets::wants_menu(event) {
+                    let at = if let Some(rings) = &p.rings {
+                        event.position - rings.read(cx).origin.get()
+                    } else {
+                        let all = p.preset_list(cx);
+                        let place = p
+                            .shown(&all, cx)
+                            .iter()
+                            .position(|&it| it == n)
+                            .unwrap_or(0);
+                        p.below(place, &all, w, cx)
+                    };
+                    p.open_preset_menu(&asked, at, cx);
+                }
+            }))
+    }
+}

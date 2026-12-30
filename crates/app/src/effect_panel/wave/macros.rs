@@ -118,7 +118,7 @@ impl Panel {
     }
 
     fn macro_name(&self, n: usize) -> String {
-        let given = &self.data.wave.sound.macros[n];
+        let given = &self.data.sound.macros[n];
         match given.is_empty() {
             true => name_of(parameter(4010 + n as u16)).into(),
             false => given.clone(),

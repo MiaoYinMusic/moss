@@ -25,7 +25,6 @@ pub(super) fn assigned(values: &[(u16, f64)], modulations: &[Modulation]) -> Pan
         values: values.iter().copied().collect(),
         wave: WaveView {
             modulations: modulations.to_vec(),
-            ..WaveView::default()
         },
         ..data()
     }

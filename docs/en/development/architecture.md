@@ -137,14 +137,19 @@ application             App-wide profile, keyboard, plug-in list, start window, 
 
 Follow the [Reverb example](../../../crates/app/src/effect_panel/family/example.rs).
 Give the device one `Family` with its supported sizes in largest-first order.
-Use `body` and `Layout` to place the stage controls, knob row and cards.
+Use `Layout` to place the controls in `stage` and the knob row and cards in `cards`.
 Leave `Layout::preset_row` for the browser and put stage choices in `stage_end`.
 Use the frame's knobs, fields and `Pull` with the panel's `Parameters`.
 In `pictures`, give each picture a stable position in the list, a frame and the numbers it depends on.
 Read heard levels from `Shown::meters` in their own picture so a meter can move without rebuilding the plot.
-Use the shared signal colors for bypass and provide a small `sketch` for the preset list.
+Use the shared signal colors for bypass.
+For presets, provide a `sketch` that reads plain parameter values with defaults filled in, and choose the browser position in each `Layout`.
+The browser can replace the cards, take the right side of the stage, or cover the controls below the preset row.
+If it takes the right side, use `Panel::is_browsing()` to omit or rearrange the stage controls there.
+The shared browser handles finding, stepping through, starring and saving presets.
 Register the device in `Family::of` when its window is ready.
 The hidden example opens with `--mute --show effect-family --capture PATH 0`.
+Use `effect-family-presets`, `effect-family-drums`, or `effect-family-small` in place of `effect-family` to see the three browser positions.
 
 ### Selection and linked controls
 

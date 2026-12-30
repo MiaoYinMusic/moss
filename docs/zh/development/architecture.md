@@ -135,14 +135,19 @@ application     整个 app：配置文件夹、键盘、插件列表、启动窗
 
 从[混响示例](../../../crates/app/src/effect_panel/family/example.rs)开始。
 给设备写一个 `Family`，把支持的尺寸从大到小列出来。
-在 `body` 中用 `Layout` 排好主显示区的控件、旋钮行和卡片。
+用 `Layout` 排好 `stage` 中的主显示区控件，以及 `cards` 中的旋钮行和卡片。
 把 `Layout::preset_row` 留给预设浏览器，主显示区的选项放进 `stage_end`。
 让框架里的旋钮、字段和 `Pull` 共用面板的 `Parameters`。
 在 `pictures` 中固定每张图在列表中的顺序，给出它的位置和所依赖的数值。
 用 `Shown::meters` 单独画听到的电平，这样电平变化时可以沿用主图。
-使用共用的信号颜色处理旁通，为预设列表提供小图 `sketch`。
+使用共用的信号颜色处理旁通。
+为预置列表提供小图 `sketch`，它读取已补齐默认值的参数。为每个 `Layout` 选定浏览器的位置。
+浏览器可以替换卡片、占用主显示区的右侧，或覆盖预置行下方的控件。
+如果浏览器在右侧，用 `Panel::is_browsing()` 隐藏或重新排列右侧的主显示区控件。
+搜索、切换、收藏和保存预置都由共用的浏览器处理。
 窗口做好后，在 `Family::of` 注册设备。
 用 `--mute --show effect-family --capture PATH 0` 可以截取隐藏的示例窗口。
+将 `effect-family` 换成 `effect-family-presets`、`effect-family-drums` 或 `effect-family-small` 可以查看浏览器的三种位置。
 
 ### 选择与联动
 

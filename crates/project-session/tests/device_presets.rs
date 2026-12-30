@@ -8,7 +8,7 @@ use std::path::Path;
 use moss_project_model::{
     Automated, BuiltIn, Clock, Device, Editor, Person, PersonId, SlotId, TrackKind, UndoScope,
 };
-use moss_project_session::instrument_presets::{PresetsOfSlots, Sound, load};
+use moss_project_session::instrument_presets::{InstrumentPreset, PresetsOfSlots, Sound, load};
 use moss_project_session::{Effect, FactoryDevice, MidiEffect, Session};
 use support::Rig;
 
@@ -123,7 +123,7 @@ fn a_chord_preset_leaves_per_key_pitches_and_they_do_not_count_as_edits() {
             .knobs
             .contains_key(&(moss_project_model::chord_start(60) + 2))
     );
-    assert!(!preset.differs_from(rig.project(), loaded));
+    assert!(!preset.differs_from(&Sound::of(loaded), &[]));
 
     rig.put_instrument_sound(slot, &before).unwrap();
     assert_eq!(sound(rig.editor(), slot), before);
@@ -146,7 +146,11 @@ fn the_reverb_preset_uses_the_strip_routing_and_ignores_automation() {
             Ok(bus)
         })
         .unwrap();
-    let edited = |rig: &Rig| preset.differs_from(rig.project(), rig.project().slot(slot).unwrap());
+    let edited = |rig: &Rig| {
+        let slot = rig.project().slot(slot).unwrap();
+        let fitted = InstrumentPreset::fitted(rig.project(), slot);
+        preset.differs_from(&Sound::of(slot), &fitted)
+    };
     assert!(edited(&rig));
     rig.load_instrument_preset(slot, &preset).unwrap();
     assert_eq!(sound(rig.editor(), slot).knobs[&10], 0.);
@@ -390,4 +394,20 @@ fn a_frozen_slot_refuses_load_and_save_before_anything_is_written() {
     assert!(refused.to_string().contains("frozen"));
     assert!(presets.named(REVERB, "Hall").is_err());
     assert_eq!(rig.editor().document(), &before);
+}
+
+#[test]
+fn a_default_sound_is_edited_only_when_loading_default_would_change_a_knob() {
+    let preset = InstrumentPreset::default_of(REVERB);
+    let mut sound = Sound {
+        device: Some(REVERB),
+        name: "Evening".into(),
+        ..Sound::default()
+    };
+    assert!(!preset.differs_from(&sound, &[]));
+    let fitted = [(10, Some(0.)), (11, Some(100.))];
+    assert!(preset.differs_from(&sound, &fitted));
+    sound.knobs.extend([(10, 0.), (11, 100.)]);
+    assert!(!preset.differs_from(&sound, &fitted));
+    assert!(preset.differs_from(&sound, &[]));
 }

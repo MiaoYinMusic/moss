@@ -833,6 +833,9 @@ impl ProjectWindow {
                 w.change(cx, |session| Effects::event(session, event));
             }),
         }
+        if matches!(event, PanelEvent::SavePreset { .. }) {
+            crate::effect_panel::refresh_presets(cx);
+        }
     }
 
     pub fn region_event(&mut self, event: &RegionEvent, cx: &mut Context<Self>) {
@@ -1688,7 +1691,7 @@ impl ProjectWindow {
         }
     }
 
-    /// The keys of an open page of a Wave Synth.
+    /// The keys of an open preset browser or Wave Synth page.
     fn panel_key(&self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let mut around = window.context_stack().into_iter();
         let is_typing = around.any(|it| it.contains("TextField"));
@@ -2067,8 +2070,10 @@ impl Render for ProjectWindow {
             .key_context(match keeps_keys {
                 true => "Daw TextField",
                 false if is_empty_song => "Daw FirstTrack",
-                false if self.effects.panels.read(cx).takes_keys(cx) => "Daw WaveSynth PanelKeys",
-                false if self.effects.panels.read(cx).has_wave_in_hand() => "Daw WaveSynth",
+                false if self.effects.panels.read(cx).takes_keys(cx) => {
+                    "Daw PresetBrowser PanelKeys"
+                }
+                false if self.effects.panels.read(cx).has_preset_browser(cx) => "Daw PresetBrowser",
                 false => "Daw",
             })
             .track_focus(&self.focus)

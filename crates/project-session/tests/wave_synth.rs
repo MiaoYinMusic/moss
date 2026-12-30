@@ -1117,8 +1117,11 @@ fn the_name_stays_when_a_knob_is_turned() {
     growl(&mut rig, slot);
     save(&mut rig, slot, "Growl", false).unwrap();
     let preset = presets(&rig).named(WAVE, "growl").unwrap();
-    let is_edited =
-        |rig: &Rig| preset.differs_from(rig.project(), rig.project().slot(slot).unwrap());
+    let is_edited = |rig: &Rig| {
+        let mut now = sound_of(rig, slot);
+        now.name = "gRoWl".into();
+        preset.differs_from(&now, &[])
+    };
     load(&mut rig, slot, "Growl");
     assert!(!is_edited(&rig));
     rig.turn_knobs(slot, &[(4205, Some(20.0))]).unwrap();

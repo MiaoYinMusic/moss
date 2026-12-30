@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use gpui::{App, AppContext, Entity};
 use moss_project_model::{Automated, SAMPLE_RATE, SlotId};
-use moss_project_session::instrument_presets::Sound;
+use moss_project_session::instrument_presets::{InstrumentPreset, Sound};
 use moss_project_session::wave_synth::{
     LFO_POINTS, assign, draw_lfo, is_drawn, modulations, move_inside, reassign, unassign,
 };
@@ -190,8 +190,16 @@ impl Effects {
                 PanelEvent::LoadPreset { slot, preset } => {
                     session.load_instrument_preset(SlotId::from_raw(*slot), preset)
                 }
-                PanelEvent::PutSound { slot, sound } => {
-                    session.put_instrument_sound(SlotId::from_raw(*slot), sound)
+                PanelEvent::PutSound { slot, sound, tried } => {
+                    let slot = SlotId::from_raw(*slot);
+                    if session
+                        .project()
+                        .slot(slot)
+                        .is_some_and(|slot| Sound::of(slot) == **tried)
+                    {
+                        session.put_instrument_sound(slot, sound)?;
+                    }
+                    Ok(())
                 }
                 PanelEvent::SavePreset {
                     slot,
@@ -278,8 +286,9 @@ fn panel(session: &Session, slot: SlotId) -> Option<PanelData> {
         bypassed: found.bypassed,
         values: values(session, slot),
         automated,
+        sound: Sound::of(found),
+        fitted: InstrumentPreset::fitted(project, found),
         wave: WaveView {
-            sound: Sound::of(found),
             modulations: modulations(project, slot),
         },
     })

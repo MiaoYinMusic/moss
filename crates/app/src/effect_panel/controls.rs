@@ -138,7 +138,33 @@ impl Render for Panel {
         }
         let layout = self.layout(w);
         let body = if let Some(((family, _), layout)) = self.family.as_ref().zip(layout) {
-            (family.body)(self, layout, cx)
+            self.browser.look(w, cx);
+            let browsing = self.is_browsing();
+            let at = layout.browser;
+            let places = layout.preset_places();
+            let stage = (!browsing || at != family::BrowserAt::Over).then(|| {
+                let stage = (family.stage)(self, layout, cx);
+                if browsing && at == family::BrowserAt::Right {
+                    area(0., 0., places.whole.0, layout.height)
+                        .overflow_hidden()
+                        .child(stage)
+                } else {
+                    stage
+                }
+            });
+            let cards = (!browsing || at == family::BrowserAt::Right)
+                .then(|| (family.cards)(self, layout, cx));
+            let body = div()
+                .absolute()
+                .inset_0()
+                .children(stage)
+                .children(cards)
+                .child(self.family_preset_row(layout, cx));
+            if browsing {
+                self.preset_page(body, places, (layout.width, layout.height), cx)
+            } else {
+                body
+            }
         } else if self.data.effect == Face::Fx(Effect::Eq) {
             self.eq(cx)
         } else {
