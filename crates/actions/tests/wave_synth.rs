@@ -378,6 +378,51 @@ fn an_agent_sets_tables_and_modulations_by_their_names() {
     );
 }
 
+/// Somebody with a newer Moss has chosen the next item of each menu.
+#[test]
+fn an_agent_reads_and_keeps_the_items_of_a_newer_moss() {
+    let (mut d, mut s) = start();
+    let slot = act(&mut d, &mut s, add()).unwrap()["slot"].clone();
+    let modulate = |more: Value| {
+        let mut action =
+            json!({"do":"modulate","slot":slot,"source":"LFO 1","target":"Filter Cutoff"});
+        let fields = action.as_object_mut().unwrap();
+        fields.extend(more.as_object().unwrap().clone());
+        action
+    };
+    act(&mut d, &mut s, modulate(json!({"amount":40}))).unwrap();
+    let track = s.project().tracks_in_order()[0].id;
+    let own = s.project().instrument(track).unwrap();
+    let (id, device) = (own.id, own.device.clone());
+    let all = moss_project_session::built_in_parameters(&device)
+        .unwrap()
+        .iter();
+    let all = all.chain(moss_project_session::modulations(&device));
+    let next = |knob: &moss_effects::Parameter| Some((knob.id, Some(knob.items()?.len() as f64)));
+    let knobs: Vec<_> = all.filter_map(next).collect();
+    s.edit(|e| e.turn_knobs(id, &knobs)).unwrap();
+    s.tick();
+
+    let item = read(&mut d, &mut s, json!({"kind":"knobs","slots":[slot]}))["items"][0].take();
+    assert_eq!(item["unknown"], "Update Moss to use “Wave Synth”.");
+    let said = "LFO 1 to Filter Cutoff: 40 %, both ways, via a source of a newer Moss";
+    assert_eq!(item["modulations"], json!([said]));
+    let one = read(&mut d, &mut s, json!({"kind":"knobs","slot":slot}));
+    assert!(!one["items"].as_array().unwrap().is_empty(), "{one}");
+
+    let answer = act(&mut d, &mut s, modulate(json!({"amount":-5,"both":false}))).unwrap();
+    let said = "LFO 1 to Filter Cutoff: −5 %, via a source of a newer Moss";
+    assert_eq!(answer["modulation"], said);
+    let via = knobs.iter().find(|(id, _)| {
+        Instrument::WaveSynth.parameter(*id).unwrap().name == "LFO 1 to Filter Cutoff Via"
+    });
+    let (via, unknown) = via.unwrap();
+    let stands = |s: &Rig| s.project().slot(id).unwrap().knobs.get(via).copied();
+    assert_eq!(stands(&s), *unknown);
+    act(&mut d, &mut s, modulate(json!({"via":null}))).unwrap();
+    assert_eq!(stands(&s), Some(0.0));
+}
+
 /// Rows of `read presets`.
 fn presets(d: &mut ActionRunner, s: &mut Rig, filter: Value) -> Vec<Value> {
     let mut what = json!({"kind":"presets","slot":"Wave Synth"});

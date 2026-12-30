@@ -35,9 +35,11 @@ pub fn knob_name(slot: &Slot, id: u16) -> Option<String> {
 /// How far a source moves a knob when somebody brings them together, in percent.
 pub const FIRST_AMOUNT: f64 = 25.0;
 
-/// Such as “LFO 1”, or the name that somebody gave a macro.
+/// Such as “LFO 1”, or the name that somebody gave a macro. Only a newer Moss can name the others.
 pub fn source_name(slot: &Slot, source: usize) -> String {
-    let own = SOURCES[source];
+    let Some(&own) = SOURCES.get(source) else {
+        return t!("Unknown").into();
+    };
     match called(slot, own) {
         given if given == own => words::text("", own).into(),
         given => given.into(),

@@ -126,9 +126,13 @@ impl Panel {
     }
 
     pub(super) fn source_name(&self, source: usize) -> String {
-        let is_it = |n: &usize| SOURCES[source] == parameter(4010 + *n as u16).name;
+        let Some(&own) = SOURCES.get(source) else {
+            // Only a newer Moss can name it.
+            return t!("Unknown").into();
+        };
+        let is_it = |n: &usize| own == parameter(4010 + *n as u16).name;
         let of_macro = (0..4).find(is_it).map(|n| self.macro_name(n));
-        of_macro.unwrap_or_else(|| words::text("", SOURCES[source]).into())
+        of_macro.unwrap_or_else(|| words::text("", own).into())
     }
 
     /// What lies above the controls follows them.
@@ -148,7 +152,8 @@ impl Panel {
 
     /// What a macro moves, such as “Filter Cutoff and 2 more”.
     fn moves(&self, n: usize) -> String {
-        let is_this = |source: usize| SOURCES[source] == parameter(4010 + n as u16).name;
+        let own = parameter(4010 + n as u16).name;
+        let is_this = |source: usize| SOURCES.get(source) == Some(&own);
         let moves = self.data.wave.modulations.iter();
         let moves = moves.filter(|m| is_this(m.source) || m.via.is_some_and(is_this));
         let mut moves: Vec<_> = moves.collect();

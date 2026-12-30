@@ -26,7 +26,8 @@ pub struct Modulation {
     pub amount: f64,
     /// Around the knob instead of away from it.
     pub both: bool,
-    /// Another source, which turns the amount up.
+    /// Another source, which turns the amount up. One behind the end of [`SOURCES`] is one that
+    /// only a newer Moss has. Then the synth is silent, and here it has no name.
     pub via: Option<usize>,
 }
 
@@ -119,8 +120,27 @@ pub fn modulations(project: &Project, slot: SlotId) -> Vec<Modulation> {
 }
 
 /// Assigns a source to a target, or gives the pair other values. `both` is `None` for what is
-/// usual: around the knob for sources that swing or have a middle.
+/// usual: around the knob for sources that swing or have a middle. A `via` that only a newer Moss
+/// has can stay on its pair, but nobody can choose it here.
 pub fn assign(
+    editor: &mut Editor,
+    slot: SlotId,
+    to: (usize, usize),
+    amount: f64,
+    both: Option<bool>,
+    via: Option<usize>,
+) -> Result<(), EditError> {
+    if via.is_some_and(|via| via >= SOURCES.len()) {
+        let all = modulations(editor.project(), slot);
+        let mut same = all.iter().filter(|m| (m.source, m.target) == to);
+        if same.all(|m| m.via != via) {
+            return Err(NO_PAIR);
+        }
+    }
+    put(editor, slot, to, amount, both, via)
+}
+
+fn put(
     editor: &mut Editor,
     slot: SlotId,
     (source, target): (usize, usize),
@@ -129,9 +149,6 @@ pub fn assign(
     via: Option<usize>,
 ) -> Result<(), EditError> {
     let name = pair_name(synth(editor.project(), slot)?, source, target)?;
-    if via.is_some_and(|via| via >= SOURCES.len()) {
-        return Err(NO_PAIR);
-    }
     let value = |part, value: Option<f64>| {
         let id = pair(source, target, part);
         let knob = parameter(id).expect("there is this pair");
@@ -182,7 +199,7 @@ pub fn reassign(
     let both = (old.0 == new.0).then_some(moved.both);
     editor.group(&format!("Assign {name}"), |editor| {
         unassign(editor, slot, old)?;
-        assign(editor, slot, new, moved.amount, both, moved.via)
+        put(editor, slot, new, moved.amount, both, moved.via)
     })
 }
 
