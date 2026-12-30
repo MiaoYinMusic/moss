@@ -898,11 +898,17 @@ msgstr "更改版本"
 msgid "Change Volume"
 msgstr "更改音量"
 
+msgid "Change a preset of your own to use Save."
+msgstr "调整自己的预置后即可保存。"
+
 msgid "Change the first key signature instead of deleting it."
 msgstr "第一个调号不能删除，请直接更改它。"
 
 msgid "Change the key at the playhead"
 msgstr "更改播放头处的调"
+
+msgid "Change the sound of a loaded preset to use Revert."
+msgstr "载入预置并调整音色后即可复原。"
 
 msgctxt "label"
 msgid "Change {controller}"
@@ -1861,6 +1867,10 @@ msgstr "鼓"
 msgid "Drums"
 msgstr "鼓组"
 
+msgctxt "category"
+msgid "Drums"
+msgstr "鼓组"
+
 msgctxt "search"
 msgid "Drums"
 msgstr "鼓机"
@@ -2465,6 +2475,10 @@ msgstr "咆哮"
 msgid "Guitar"
 msgstr "吉他"
 
+msgctxt "category"
+msgid "Guitar"
+msgstr "吉他"
+
 msgid "Hall"
 msgstr "礼堂"
 
@@ -2903,6 +2917,9 @@ msgstr "底鼓"
 
 msgid "Kind"
 msgstr "类型"
+
+msgid "Kit Level"
+msgstr "套鼓电平"
 
 msgid "Knee"
 msgstr "拐点"
@@ -3346,6 +3363,10 @@ msgstr "混音"
 msgctxt "amount"
 msgid "Mix"
 msgstr "混合"
+
+msgctxt "category"
+msgid "Mix"
+msgstr "混音"
 
 msgid "Mix B"
 msgstr "B 混合"
@@ -4810,6 +4831,9 @@ msgstr "准备 MIDI 分段"
 msgid "Presets"
 msgstr "预置"
 
+msgid "Presets set the knobs. Your samples stay."
+msgstr "预置只调整旋钮，采样保持不变。"
+
 msgid "Press {key} to play for both of you."
 msgstr "按 {key} 让你们两人一起播放。"
 
@@ -5402,6 +5426,9 @@ msgstr "仍要保存为新项目吗？"
 
 msgid "Save As…"
 msgstr "保存为…"
+
+msgid "Save As… keeps a copy."
+msgstr "“保存为…”会保留一份副本。"
 
 msgid "Save Preset"
 msgstr "保存预置"
@@ -7505,6 +7532,10 @@ msgstr "显示"
 msgid "Vocal"
 msgstr "人声"
 
+msgid "Vocals"
+msgstr "人声"
+
+msgctxt "category"
 msgid "Vocals"
 msgstr "人声"
 

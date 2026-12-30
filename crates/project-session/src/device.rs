@@ -11,6 +11,9 @@ use moss_project_model::{Device, MidiEffect};
 use crate::Instrument;
 use crate::effects::{effect_of, instrument_of, midi_parameters};
 
+/// What a factory preset can be good for, in browser order.
+pub const GROUPS: [&str; 6] = ["Vocals", "Drums", "Bass", "Guitar", "Keys", "Mix"];
+
 /// Six for each of the 128 keys that a Chord hears.
 pub(crate) const PITCHES: Range<u16> = 3100..3868;
 /// What a file can say about each of them. No window shows it as a knob.
@@ -134,7 +137,8 @@ impl FactoryDevice {
     }
 
     fn instrument_presets(self, instrument: Instrument) -> Vec<Preset> {
-        self.indexed_presets(instrument.presets(), |index| {
+        let names = instrument.presets();
+        self.indexed_presets(names.into_iter().map(|name| (name, None)), |index| {
             instrument
                 .preset(index)
                 .expect("each named preset has settings")
@@ -144,7 +148,8 @@ impl FactoryDevice {
     }
 
     fn midi_presets(self, effect: MidiEffect) -> Vec<Preset> {
-        self.indexed_presets(effect.presets(), |index| {
+        let names = effect.presets();
+        self.indexed_presets(names.into_iter().map(|name| (name, None)), |index| {
             effect
                 .preset(index)
                 .expect("each named preset has settings")
@@ -154,16 +159,17 @@ impl FactoryDevice {
         })
     }
 
-    fn indexed_presets(
+    fn indexed_presets<'a>(
         self,
-        names: Vec<&str>,
+        table: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
         knobs: impl Fn(usize) -> BTreeMap<u16, f64>,
     ) -> Vec<Preset> {
-        names
+        table
             .into_iter()
             .enumerate()
-            .map(|(index, name)| Preset {
+            .map(|(index, (name, category))| Preset {
                 name: name.to_owned(),
+                category: category.unwrap_or_default().to_owned(),
                 values: self
                     .values_of(&knobs(index))
                     .expect("a factory preset uses known knobs"),
@@ -212,5 +218,28 @@ impl FactoryDevice {
                 values_of: &|knobs| self.values_of(knobs),
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::instrument_presets::InstrumentPreset;
+
+    #[test]
+    fn a_factory_preset_uses_its_group_when_the_table_names_one() {
+        let device = FactoryDevice::Fx(Effect::Eq);
+        let table = [
+            ("Clear", Some("Vocals")),
+            ("Soft", None),
+            ("Wide", Some("Other")),
+        ];
+        let presets = device.indexed_presets(table, |_| BTreeMap::new());
+        let groups = presets.into_iter().map(|preset| {
+            let preset = InstrumentPreset::factory(device, preset);
+            preset.category()
+        });
+        assert_eq!(groups.collect::<Vec<_>>(), ["Vocals", "", ""]);
+        assert!(device.categories().is_empty());
     }
 }

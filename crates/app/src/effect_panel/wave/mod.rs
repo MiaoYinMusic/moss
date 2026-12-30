@@ -26,7 +26,6 @@ use super::instrument::named;
 use super::parts::{
     self, Frame, between, card, field, heading, large_ring, lit_softly, placed, row,
 };
-use super::presets::Browser;
 use super::pull::Pull;
 use super::*;
 use crate::presenters::wave_synth::{group_name, knob_title};
@@ -451,7 +450,7 @@ impl Panel {
             self.motion.opening.forget();
         }
         self.wave = Open { door, ..open };
-        self.browser = Browser::default();
+        self.reset_browser(cx);
         self.menu = None;
         self.refused = None;
         self.reveal.want(None);
@@ -603,42 +602,7 @@ impl Panel {
     }
 
     fn level(&self, cx: &Context<Self>) -> Div {
-        let params = self.parameters.read(cx);
-        let id = 4000;
-        let unit = parameter(id).to_unit(params.value(id)) as f32;
-        let slider = area(42., 6., 104., 22.).cursor_pointer().child(
-            area(5., 9., 94., 4.).rounded_full().bg(theme::lcd()).child(
-                area(0., 0., 94. * unit, 4.)
-                    .rounded_full()
-                    .bg(theme::accent()),
-            ),
-        );
-        let thumb = area(94. * unit - 1., 5., 12., 12.);
-        let slider = slider.child(area(5., 9., 94., 6.).children(params.place(id)));
-        let pull = Pull::new(format!("knob-{id}"), Some((id, 94.)), None);
-        let slider = params.handle(slider.child(thumb.rounded_full().bg(theme::text())), pull);
-        let value = match params.editor(id) {
-            Some(editor) => editor,
-            None => div()
-                .text_right()
-                .whitespace_nowrap()
-                .child(said(params, id)),
-        };
-        area(LEVEL, 0., 208., TITLE)
-            .child(
-                area(0., 9., 40., 16.)
-                    .text_color(theme::text_dim())
-                    .child(name_of(parameter(id))),
-            )
-            .child(slider)
-            .children(params.mark(id))
-            .child(
-                area(148., 4., 52., 26.)
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .child(value),
-            )
+        area(LEVEL, 5., 208., 24.).child(self.title_level(4000, n!("Level"), 208., (47., 94.), cx))
     }
 
     pub(super) fn wave_page(&self, cx: &Context<Self>) -> Div {

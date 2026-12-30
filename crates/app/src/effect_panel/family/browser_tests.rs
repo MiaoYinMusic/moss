@@ -5,6 +5,7 @@ use crate::effect_panel::tests::center;
 use crate::presenters::{effects::Effects, support::Rig};
 use gpui::{FocusHandle, Modifiers, TestAppContext, VisualTestContext};
 use moss_project_model::{SlotId, TrackKind, UndoScope};
+use moss_project_session::instrument_presets::InstrumentPresets;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -65,10 +66,11 @@ fn reverb() -> (Rc<RefCell<Rig>>, SlotId) {
 }
 
 fn data(rig: &Rig, slot: SlotId) -> PanelData {
-    let slot = rig.project().slot(slot).unwrap();
-    let device = Face::of(&slot.device).unwrap();
-    let mut data = preview::data(device, slot.id.raw(), Sound::of(slot));
-    data.fitted = InstrumentPreset::fitted(rig.project(), slot);
+    let heard = rig.slot_heard(slot).unwrap();
+    let device = Face::of(&heard.device).unwrap();
+    let mut data = preview::data(device, slot.raw(), Sound::of(heard));
+    data.is_tried = rig.slot_tried() == Some(slot);
+    data.fitted = InstrumentPreset::fitted(rig.project(), heard);
     data
 }
 
@@ -90,7 +92,12 @@ fn open<'a>(
                 cx.subscribe_self(move |panels, event: &PanelEvent, cx| {
                     let Some(rig) = rig.upgrade() else { return };
                     let mut rig = rig.borrow_mut();
-                    Effects::event(&mut rig, event).unwrap();
+                    let result = Effects::event(&mut rig, event);
+                    if let PanelEvent::SavePreset { slot, .. } = event {
+                        panels.saved(*slot, result.map_err(|error| error.to_string()), cx);
+                    } else {
+                        result.unwrap();
+                    }
                     panels.set_data(vec![self::data(&rig, SlotId::from_raw(slot))], cx);
                     library::refresh(cx);
                 })
@@ -130,11 +137,12 @@ fn say(cx: &mut VisualTestContext) -> String {
 }
 
 #[gpui::test]
-fn reverb_replaces_its_cards_finds_good_for_and_restores_the_tried_sound(cx: &mut TestAppContext) {
+fn escape_restores_the_family_sound_without_a_history_step(cx: &mut TestAppContext) {
     let (rig, slot) = reverb();
     cx.update(|cx| library::install(&rig.borrow().profile, cx));
     let data = data(&rig.borrow(), slot);
     let before = data.sound.clone();
+    let steps = rig.borrow().editor().history_len();
     let (_, cx) = open(
         cx,
         data,
@@ -151,20 +159,23 @@ fn reverb_replaces_its_cards_finds_good_for_and_restores_the_tried_sound(cx: &mu
     assert!(cx.debug_bounds("preset-0").is_none());
     click(cx, "preset-1");
     assert!(say(cx).contains("Halo Verse"));
-    let tried = Sound::of(rig.borrow().project().slot(slot).unwrap());
+    let tried = Sound::of(rig.borrow().slot_heard(slot).unwrap());
     assert_eq!(tried.name, "Halo Verse");
     assert_eq!(tried.knobs[&2], 3.5);
+    assert_eq!(rig.borrow().editor().history_len(), steps);
 
     cx.simulate_keystrokes("escape");
     paint(cx);
     assert!(cx.debug_bounds("search-presets").is_none());
     assert!(cx.debug_bounds("knob-2").is_some());
     assert!(say(cx).contains("Close Booth"));
+    assert_eq!(Sound::of(rig.borrow().slot_heard(slot).unwrap()), before);
     assert_eq!(
         Sound::of(rig.borrow().project().slot(slot).unwrap()),
         before
     );
 
+    assert_eq!(rig.borrow().editor().history_len(), steps);
     super::tests::drag(cx, "knob-2", point(px(0.), px(-20.)));
     paint(cx);
     assert!(cx.debug_bounds("preset-edited").is_some());
@@ -178,16 +189,17 @@ fn reverb_replaces_its_cards_finds_good_for_and_restores_the_tried_sound(cx: &mu
     cx.simulate_keystrokes("escape");
     paint(cx);
     let after = Sound::of(rig.borrow().project().slot(slot).unwrap());
-    assert_eq!(after.name, "Halo Verse");
+    assert_eq!(after.name, "Close Booth");
     assert_eq!(after.knobs[&2], 1.7);
     rig.borrow_mut().close();
 }
 
 /// A song keeps whole numbers for MIDI effects, and a hand is seldom on one.
 #[gpui::test]
-fn escape_goes_back_after_a_knob_of_a_midi_effect_was_turned(cx: &mut TestAppContext) {
+fn turning_a_midi_knob_keeps_the_trial_before_the_turn_is_finished(cx: &mut TestAppContext) {
     const ARPEGGIATOR: Family = Family {
         sizes: |_| &[Layout::EFFECT],
+        title: |_, _, _| vec![],
         stage: |_, _, _| div(),
         cards: |_, _, _| div(),
         sketch: |_| Vec::new(),
@@ -207,19 +219,30 @@ fn escape_goes_back_after_a_knob_of_a_midi_effect_was_turned(cx: &mut TestAppCon
     let sound = || Sound::of(rig.borrow().project().slot(slot).unwrap());
     click(cx, "preset-name");
     click(cx, "preset-1");
-    let loaded = sound();
-    let turn = PanelEvent::Turn {
+    let loaded = Sound::of(rig.borrow().slot_heard(slot).unwrap());
+    let steps = rig.borrow().editor().history_len();
+    assert_eq!(sound(), before);
+    let turn = |finished| PanelEvent::Turn {
         slot: slot.raw(),
         knobs: vec![(3003, 62.4)],
-        finished: true,
+        finished,
     };
     let panel = cx.read(|cx| view.read(cx).get(slot.raw()).unwrap().panel.clone());
-    panel.update(cx, |_, cx| cx.emit(turn));
+    panel.update(cx, |_, cx| cx.emit(turn(false)));
     paint(cx);
+    assert_eq!(sound(), loaded);
+    assert_eq!(rig.borrow().editor().history_len(), steps + 1);
+    panel.update(cx, |_, cx| cx.emit(turn(true)));
+    paint(cx);
+    assert_eq!(rig.borrow().editor().history_len(), steps + 2);
     assert_eq!(sound().knobs[&3003], 62.);
     assert_ne!(sound(), loaded);
     cx.simulate_keystrokes("escape");
     paint(cx);
+    assert_eq!(sound().knobs[&3003], 62.);
+    rig.borrow_mut().undo(UndoScope::Everything).unwrap();
+    assert_eq!(sound(), loaded);
+    rig.borrow_mut().undo(UndoScope::Everything).unwrap();
     assert_eq!(sound(), before);
     rig.borrow_mut().close();
 }
@@ -248,7 +271,7 @@ fn return_skips_an_unreadable_file_and_escape_closes_the_browser_and_then_the_wi
     cx.simulate_input("halo");
     cx.simulate_keystrokes("enter");
     paint(cx);
-    let name = || rig.borrow().project().slot(slot).unwrap().preset.clone();
+    let name = || rig.borrow().slot_heard(slot).unwrap().preset.clone();
     assert_eq!(name(), "Halo Verse");
     cx.simulate_keystrokes("escape");
     paint(cx);
@@ -282,13 +305,13 @@ fn return_does_not_stop_at_an_unreadable_preset_of_the_slot(cx: &mut TestAppCont
     cx.simulate_input("halo");
     cx.simulate_keystrokes("enter");
     paint(cx);
-    let name = rig.borrow().project().slot(slot).unwrap().preset.clone();
+    let name = rig.borrow().slot_heard(slot).unwrap().preset.clone();
     assert_eq!(name, "Halo Verse");
     rig.borrow_mut().close();
 }
 
 #[gpui::test]
-fn revert_appears_after_a_knob_turn_and_restores_the_preset_in_one_undo_step(
+fn revert_is_always_present_and_restores_a_changed_preset_in_one_undo_step(
     cx: &mut TestAppContext,
 ) {
     let (rig, slot) = reverb();
@@ -311,7 +334,9 @@ fn revert_appears_after_a_knob_turn_and_restores_the_preset_in_one_undo_step(
         Some(rig.clone()),
     );
     click(cx, "preset-name");
-    assert!(cx.debug_bounds("preset-revert").is_none());
+    let button = cx.debug_bounds("preset-revert").unwrap();
+    click(cx, "preset-revert");
+    assert_eq!(data(&rig.borrow(), slot).sound, clean);
     click(cx, "preset-name");
     super::tests::drag(cx, "knob-2", point(px(0.), px(-20.)));
     super::tests::drag(cx, "knob-3", point(px(0.), px(20.)));
@@ -320,10 +345,11 @@ fn revert_appears_after_a_knob_turn_and_restores_the_preset_in_one_undo_step(
     assert_ne!(edited.knobs.get(&2), clean.knobs.get(&2));
     assert_ne!(edited.knobs.get(&3), clean.knobs.get(&3));
     click(cx, "preset-name");
+    assert_eq!(cx.debug_bounds("preset-revert"), Some(button));
     click(cx, "preset-revert");
     let reverted = data(&rig.borrow(), slot);
     assert!(!preset.differs_from(&reverted.sound, &reverted.fitted));
-    assert!(cx.debug_bounds("preset-revert").is_none());
+    assert_eq!(cx.debug_bounds("preset-revert"), Some(button));
     cx.simulate_keystrokes("escape");
     paint(cx);
     assert!(cx.debug_bounds("search-presets").is_none());
@@ -333,6 +359,44 @@ fn revert_appears_after_a_knob_turn_and_restores_the_preset_in_one_undo_step(
         "Load Preset"
     );
     assert_eq!(data(&rig.borrow(), slot).sound, edited);
+    rig.borrow_mut().close();
+}
+
+#[gpui::test]
+fn save_is_always_present_and_only_writes_a_changed_preset_of_your_own(cx: &mut TestAppContext) {
+    let (rig, slot) = reverb();
+    let files = rig.borrow().instrument_presets();
+    let preset = files.named(REVERB, "Close Booth").unwrap();
+    rig.borrow_mut()
+        .load_instrument_preset(slot, &preset)
+        .unwrap();
+    cx.update(|cx| library::install(&rig.borrow().profile, cx));
+    let initial = data(&rig.borrow(), slot);
+    let (view, cx) = open(
+        cx,
+        initial,
+        &example::REVERB,
+        Layout::EFFECT,
+        Some(rig.clone()),
+    );
+    click(cx, "preset-name");
+    let button = cx.debug_bounds("preset-save").unwrap();
+    let mut events = cx.events(&view);
+    click(cx, "preset-save");
+    assert!(events.try_recv().is_err());
+    assert!(cx.debug_bounds("preset-ok").is_none());
+
+    click(cx, "preset-name");
+    super::tests::drag(cx, "knob-2", point(px(0.), px(-20.)));
+    paint(cx);
+    let changed = data(&rig.borrow(), slot);
+    assert!(preset.differs_from(&changed.sound, &changed.fitted));
+    click(cx, "preset-name");
+    assert_eq!(cx.debug_bounds("preset-save"), Some(button));
+    click(cx, "preset-save");
+    let saved = files.named(REVERB, "Close Booth").unwrap();
+    assert!(!saved.differs_from(&changed.sound, &changed.fitted));
+    assert!(cx.debug_bounds("preset-ok").is_none());
     rig.borrow_mut().close();
 }
 
@@ -350,12 +414,15 @@ fn saving_and_starring_in_one_window_refreshes_the_other_and_steps_wrap(cx: &mut
         Layout::EFFECT,
         Some(rig.clone()),
     );
+    let steps = rig.borrow().editor().history_len();
     click(cx, "preset-previous");
+    assert_eq!(rig.borrow().editor().history_len(), steps + 1);
     assert_eq!(
         rig.borrow().project().slot(slot).unwrap().preset,
         "Halo Verse"
     );
     click(cx, "preset-next");
+    assert_eq!(rig.borrow().editor().history_len(), steps + 2);
     assert_eq!(
         rig.borrow().project().slot(slot).unwrap().preset,
         "Close Booth"
@@ -453,14 +520,15 @@ fn the_right_browser_changes_shelves_and_leaves_the_knobs_below_it(cx: &mut Test
     click(cx, "preset-name");
     let search = cx.debug_bounds("search-presets").unwrap();
     let panel = cx.debug_bounds("effect-7").unwrap();
-    assert!(search.left() > panel.left() + px(442.));
+    assert_eq!(search.origin, panel.origin + point(px(586.), px(52.)));
     let all = cx.debug_bounds("shelf-all").unwrap();
     let favorites = cx.debug_bounds("shelf-favorites").unwrap();
     let first = cx.debug_bounds("preset-0").unwrap();
-    assert_eq!(all.top(), favorites.top());
-    assert!(favorites.left() > all.right());
-    assert!(all.bottom() < first.top());
-    assert!(first.bottom() < search.top());
+    assert_eq!(all.left(), favorites.left());
+    assert_eq!(all.bottom(), favorites.top());
+    assert_eq!(first.left(), search.left());
+    assert!(first.top() > search.bottom());
+    assert!(cx.debug_bounds("preset-revert").unwrap().top() > first.bottom());
     assert!(cx.debug_bounds("knob-2101").is_some());
     click(cx, "shelf-favorites");
     assert!(cx.debug_bounds("preset-0").is_none());
@@ -470,8 +538,257 @@ fn the_right_browser_changes_shelves_and_leaves_the_knobs_below_it(cx: &mut Test
     });
     click(cx, "shelf-all");
     assert!(cx.debug_bounds("preset-0").is_some());
-    click(cx, "preset-close");
+    click(cx, "preset-name");
     assert!(cx.debug_bounds("search-presets").is_none());
+}
+
+#[test]
+fn family_shelves_only_list_groups_in_use_and_follow_the_group_order() {
+    use presets::Shelf::{All, Category, Favorites, Own};
+
+    let rig = Rig::without_project("Mei");
+    let files = InstrumentPresets::of(rig.profile.folder());
+    let wave = Face::Instrument(Instrument::WaveSynth);
+    let all = files.all(wave);
+    // The Wave catalog already has presets in both of these groups.
+    let listed = ["Keys", "Bass", "Lead"].map(|category| library::Listed {
+        preset: all
+            .iter()
+            .find(|it| it.category() == category)
+            .unwrap()
+            .clone(),
+        sketch: vec![],
+    });
+    assert_eq!(
+        presets::shelves(DRUMS, &listed),
+        [All, Favorites, Own, Category("Bass"), Category("Keys")],
+    );
+    let ungrouped: Vec<_> = files
+        .all(DRUMS)
+        .into_iter()
+        .map(|preset| library::Listed {
+            preset,
+            sketch: vec![],
+        })
+        .collect();
+    assert_eq!(presets::shelves(DRUMS, &ungrouped), [All, Favorites, Own]);
+    assert_eq!(
+        presets::shelves(wave, &[]).len(),
+        3 + wave.categories().len()
+    );
+}
+
+#[gpui::test]
+fn the_browser_returns_to_all_when_its_open_group_disappears(cx: &mut TestAppContext) {
+    let rig = Rig::without_project("Mei");
+    cx.update(|cx| library::install(&rig.profile, cx));
+    let sound = Sound {
+        device: Some(DRUMS),
+        ..Sound::default()
+    };
+    let (view, cx) = open(
+        cx,
+        preview::data(DRUMS, 7, sound),
+        &preview::DRUMS,
+        Layout::LOW,
+        None,
+    );
+    click(cx, "preset-name");
+    let panel = cx.read(|cx| view.read(cx).get(7).unwrap().panel.clone());
+    let (list, original) = cx.read(|cx| {
+        let list = panel.read(cx).catalog.clone().unwrap();
+        let original = list.read(cx).clone();
+        (list, original)
+    });
+    let files = InstrumentPresets::of(rig.profile.folder());
+    let bass = files
+        .all(Face::Instrument(Instrument::WaveSynth))
+        .into_iter()
+        .find(|it| it.category() == "Bass")
+        .unwrap();
+    list.update(cx, |list, cx| {
+        *list = Arc::new(vec![library::Listed {
+            preset: bass,
+            sketch: vec![],
+        }]);
+        cx.notify();
+    });
+    paint(cx);
+    click(cx, "shelf-Bass");
+    assert_eq!(
+        cx.read(|cx| panel.read(cx).shelf),
+        presets::Shelf::Category("Bass"),
+    );
+    list.update(cx, |list, cx| {
+        *list = original;
+        cx.notify();
+    });
+    paint(cx);
+    assert_eq!(cx.read(|cx| panel.read(cx).shelf), presets::Shelf::All);
+    assert!(cx.debug_bounds("shelf-Bass").is_none());
+    assert!(cx.debug_bounds("preset-0").is_some());
+}
+
+#[gpui::test]
+fn the_save_as_form_fits_the_smallest_card_in_each_position(cx: &mut TestAppContext) {
+    let gain = Face::Fx(Effect::Gain);
+    for (face, family, layout) in [
+        (gain, &preview::NARROW, Layout::NARROW),
+        (DRUMS, &preview::DRUMS, Layout::LOW),
+    ] {
+        let sound = Sound {
+            device: Some(face),
+            ..Sound::default()
+        };
+        let (_, cx) = open(cx, preview::data(face, 7, sound), family, layout, None);
+        click(cx, "preset-name");
+        click(cx, "preset-save-as");
+        let panel = cx.debug_bounds("effect-7").unwrap();
+        let (x, y, width, height) = layout.preset_places().whole;
+        for id in ["text-field", "preset-ok", "preset-cancel"] {
+            let bounds = cx.debug_bounds(id).unwrap();
+            assert!(bounds.left() >= panel.left() + px(x));
+            assert!(bounds.right() <= panel.left() + px(x + width));
+            assert!(bounds.top() >= panel.top() + px(y));
+            assert!(bounds.bottom() <= panel.top() + px(y + height));
+        }
+    }
+}
+
+#[gpui::test]
+fn the_sampler_note_sits_below_its_shelves_with_an_eight_point_bottom_inset(
+    cx: &mut TestAppContext,
+) {
+    const FAMILY: Family = Family {
+        sizes: |_| &[Layout::LOW],
+        title: |_, _, _| vec![],
+        stage: |_, _, _| div(),
+        cards: |_, _, _| div(),
+        sketch: |_| vec![],
+        ..preview::DRUMS
+    };
+    let face = Face::Instrument(Instrument::Sampler);
+    let sound = Sound {
+        device: Some(face),
+        ..Sound::default()
+    };
+    let (_, cx) = open(
+        cx,
+        preview::data(face, 7, sound),
+        &FAMILY,
+        Layout::LOW,
+        None,
+    );
+    click(cx, "preset-name");
+    let shelves = cx.debug_bounds("shelf-own").unwrap();
+    let note = cx.debug_bounds("sampler-preset-note").unwrap();
+    let panel = cx.debug_bounds("effect-7").unwrap();
+    assert!(note.top() > shelves.bottom());
+    assert_eq!((note.left(), note.size.width), (shelves.left(), px(116.)));
+    assert_eq!(note.bottom(), panel.top() + px(44. + 248. - 8.));
+}
+
+#[gpui::test]
+fn search_draws_its_ring_after_a_key_and_keeps_the_same_bounds(cx: &mut TestAppContext) {
+    let sound = Sound {
+        device: Some(REVERB),
+        ..Sound::default()
+    };
+    let (_, cx) = open(
+        cx,
+        preview::data(REVERB, 7, sound),
+        &example::REVERB,
+        Layout::EFFECT,
+        None,
+    );
+    click(cx, "preset-name");
+    let search = cx.debug_bounds("search-presets").unwrap();
+    assert!(cx.debug_bounds("preset-search-ring").is_none());
+    cx.simulate_keystrokes("a");
+    paint(cx);
+    assert_eq!(cx.debug_bounds("preset-search-ring"), Some(search));
+    click(cx, "search-presets");
+    assert!(cx.debug_bounds("preset-search-ring").is_none());
+    assert_eq!(cx.debug_bounds("search-presets"), Some(search));
+}
+
+#[test]
+fn search_finds_a_preset_by_its_category_in_chinese() {
+    const TEST: &str = concat!(
+        "effect_panel::family::browser_tests::",
+        "search_finds_a_preset_by_its_category_in_chinese",
+    );
+    if !crate::ui_tests::automation::in_each_language(TEST, &["zh-Hans"]) {
+        return;
+    }
+    let rig = Rig::without_project("Mei");
+    let files = InstrumentPresets::of(rig.profile.folder());
+    let all = files.all(Face::Instrument(Instrument::WaveSynth));
+    let bass = all.iter().find(|it| it.category() == "Bass").unwrap();
+    assert!(presets::is_found(bass, "贝斯"));
+    assert!(presets::is_found(bass, "bass"));
+    assert!(!presets::is_found(bass, "钟铃"));
+}
+
+#[gpui::test]
+fn the_changed_dot_is_at_x_18_and_centered_on_the_name_at_every_size(cx: &mut TestAppContext) {
+    static FAMILIES: [(Layout, Family); 6] = [
+        (
+            Layout::EFFECT,
+            Family {
+                sizes: |_| &[Layout::EFFECT],
+                ..example::REVERB
+            },
+        ),
+        (
+            Layout::PLAIN,
+            Family {
+                sizes: |_| &[Layout::PLAIN],
+                ..example::REVERB
+            },
+        ),
+        (
+            Layout::NARROW,
+            Family {
+                sizes: |_| &[Layout::NARROW],
+                ..example::REVERB
+            },
+        ),
+        (
+            Layout::NARROW_PLAIN,
+            Family {
+                sizes: |_| &[Layout::NARROW_PLAIN],
+                ..example::REVERB
+            },
+        ),
+        (
+            Layout::LARGE,
+            Family {
+                sizes: |_| &[Layout::LARGE],
+                ..example::REVERB
+            },
+        ),
+        (
+            Layout::LOW,
+            Family {
+                sizes: |_| &[Layout::LOW],
+                ..example::REVERB
+            },
+        ),
+    ];
+    for (layout, family) in &FAMILIES {
+        let sound = Sound {
+            device: Some(REVERB),
+            knobs: BTreeMap::from([(2, 3.5)]),
+            ..Sound::default()
+        };
+        let (_, cx) = open(cx, preview::data(REVERB, 7, sound), family, *layout, None);
+        let panel = cx.debug_bounds("effect-7").unwrap();
+        let dot = cx.debug_bounds("preset-edited").unwrap();
+        let name = cx.debug_bounds("preset-name").unwrap();
+        assert_eq!(dot.left(), panel.left() + px(18.));
+        assert_eq!(dot.center().y, name.center().y);
+    }
 }
 
 /// The song keeps the English name of ours, and a name that a person gave is never translated.
@@ -516,7 +833,6 @@ fn the_names_of_our_presets_are_in_the_language_of_the_window(cx: &mut TestAppCo
             .filter(|n| cx.debug_bounds(format!("preset-{n}").leak()).is_some())
             .collect()
     };
-    assert_eq!(shown(cx).len(), count);
     cx.simulate_input("俱乐部");
     paint(cx);
     let all = presets.all(DRUMS);
@@ -595,5 +911,126 @@ fn the_browser_reports_an_unloadable_file(cx: &mut TestAppContext) {
         Sound::of(rig.borrow().project().slot(slot).unwrap()),
         before
     );
+    rig.borrow_mut().close();
+}
+
+#[gpui::test]
+fn three_family_trials_and_return_make_one_step(cx: &mut TestAppContext) {
+    let (rig, slot) = reverb();
+    let before = Sound::of(rig.borrow().project().slot(slot).unwrap());
+    let steps = rig.borrow().editor().history_len();
+    cx.update(|cx| library::install(&rig.borrow().profile, cx));
+    let initial = data(&rig.borrow(), slot);
+    let (_, cx) = open(
+        cx,
+        initial,
+        &example::REVERB,
+        Layout::EFFECT,
+        Some(rig.clone()),
+    );
+    click(cx, "preset-name");
+    click(cx, "preset-1");
+    cx.simulate_keystrokes("down");
+    paint(cx);
+    click(cx, "preset-next");
+    assert_eq!(rig.borrow().editor().history_len(), steps);
+    let heard = Sound::of(rig.borrow().slot_heard(slot).unwrap());
+    assert_ne!(heard, before);
+    cx.simulate_keystrokes("enter");
+    paint(cx);
+    assert_eq!(rig.borrow().editor().history_len(), steps + 1);
+    assert_eq!(Sound::of(rig.borrow().project().slot(slot).unwrap()), heard);
+    rig.borrow_mut().undo(UndoScope::Edits).unwrap();
+    assert_eq!(
+        Sound::of(rig.borrow().project().slot(slot).unwrap()),
+        before
+    );
+
+    click(cx, "preset-name");
+    click(cx, "preset-1");
+    let steps = rig.borrow().editor().history_len();
+    click(cx, "preset-name");
+    assert_eq!(rig.borrow().editor().history_len(), steps + 1);
+    assert_eq!(Sound::of(rig.borrow().project().slot(slot).unwrap()), heard);
+    rig.borrow_mut().close();
+}
+
+#[gpui::test]
+fn a_menu_and_the_bars_leave_a_trial_and_any_other_outside_click_keeps_it(cx: &mut TestAppContext) {
+    let (rig, slot) = reverb();
+    cx.update(|cx| library::install(&rig.borrow().profile, cx));
+    let initial = data(&rig.borrow(), slot);
+    let (_, cx) = open(
+        cx,
+        initial,
+        &example::REVERB,
+        Layout::EFFECT,
+        Some(rig.clone()),
+    );
+    let steps = rig.borrow().editor().history_len();
+    click(cx, "preset-name");
+    click(cx, "preset-1");
+    let row = center(cx, "preset-1");
+    let none = Modifiers::none();
+    cx.simulate_mouse_down(row, MouseButton::Right, none);
+    cx.simulate_mouse_up(row, MouseButton::Right, none);
+    paint(cx);
+    click(cx, "item-0");
+    assert_eq!(rig.borrow().editor().history_len(), steps);
+    assert_eq!(rig.borrow().slot_heard(slot).unwrap().preset, "Halo Verse");
+
+    // The bars above start and stop the song.
+    cx.simulate_click(point(px(2.), px(2.)), none);
+    paint(cx);
+    assert_eq!(rig.borrow().editor().history_len(), steps);
+    cx.simulate_click(point(px(2.), px(BARS_HEIGHT + 2.)), none);
+    paint(cx);
+    assert_eq!(rig.borrow().editor().history_len(), steps + 1);
+    assert_eq!(
+        rig.borrow().project().slot(slot).unwrap().preset,
+        "Halo Verse"
+    );
+    rig.borrow_mut().close();
+}
+
+#[gpui::test]
+fn save_as_shows_the_write_error_in_the_narrow_form_and_retries_the_same_name(
+    cx: &mut TestAppContext,
+) {
+    const NARROW: Family = Family {
+        sizes: |_| &[Layout::NARROW],
+        ..example::REVERB
+    };
+    let (rig, slot) = reverb();
+    let folder = rig.borrow().instrument_presets().files(REVERB);
+    let obstruction = folder.join("Copper.new");
+    std::fs::create_dir(&obstruction).unwrap();
+    cx.update(|cx| library::install(&rig.borrow().profile, cx));
+    let initial = data(&rig.borrow(), slot);
+    let (_, cx) = open(cx, initial, &NARROW, Layout::NARROW, Some(rig.clone()));
+    click(cx, "preset-name");
+    click(cx, "preset-save-as");
+    cx.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
+    cx.simulate_input("Copper");
+    cx.simulate_keystrokes("enter");
+    paint(cx);
+    let problem = cx.debug_bounds("preset-problem").unwrap();
+    let panel = cx
+        .debug_bounds(format!("effect-{}", slot.raw()).leak())
+        .unwrap();
+    assert!(problem.left() >= panel.left() && problem.right() <= panel.right());
+    assert!(problem.top() >= panel.top() && problem.bottom() <= panel.bottom());
+    let reason = std::fs::File::create(&obstruction).unwrap_err();
+    let problem = moss_ui_kit::words::say(&format!("The preset could not be saved: {reason}"));
+    assert!(say(cx).contains(problem.as_str()));
+    assert!(cx.debug_bounds("preset-ok").is_some());
+    assert!(!folder.join("Copper.mosspreset").exists());
+
+    std::fs::remove_dir(obstruction).unwrap();
+    cx.simulate_keystrokes("enter");
+    paint(cx);
+    assert!(cx.debug_bounds("preset-ok").is_none());
+    assert!(cx.debug_bounds("preset-problem").is_none());
+    assert!(folder.join("Copper.mosspreset").is_file());
     rig.borrow_mut().close();
 }

@@ -105,6 +105,8 @@ Each loaded plug-in has its own process. The host cannot control what the plug-i
 - The audio thread times cycle jumps, Autopunch transitions and metronome clicks to the sample. `Engine::offline` runs the same code without an audio device. Tests use it to check the position of every click.
 - The audio clock drives the onscreen playhead. The callback publishes a position and timestamp. The UI interpolates from the timestamp and subtracts output latency.
 
+A tried preset also uses `Editor::preview`. `Session::slot_heard` gives local playback and the panel the resulting settings. Hands and automation still take precedence in playback. Saving the song, sharing and agent actions use the song’s slot. The window keeps the trial before a person opens a bounce or audio export dialog or freezes a track. Keeping loads the preset as one ordinary edit.
+
 ## Windows
 
 ```text
@@ -137,18 +139,21 @@ application             App-wide profile, keyboard, plug-in list, start window, 
 
 Follow the [Reverb example](../../../crates/app/src/effect_panel/family/example.rs).
 Give the device one `Family` with its supported sizes in largest-first order for each page.
-Return the controls in the title with their frames so a press there goes to the control.
+Use `EFFECT` or `PLAIN` at 820 × 480, and `NARROW` or `NARROW_PLAIN` at 560 × 480. The plain sizes have two rows.
+Use `LARGE` (900 × 672) and `LOW` (900 × 480) for a stage with a browser on its right.
+Return the title controls with their frames so a press there goes to the control. Use `title_side_chain` for a side chain or `title_level` for a level. The frame adds a divider before Close when there are title controls.
 Use `Layout` to place the controls in `stage` and the knob row and cards in `cards`.
-Leave `Layout::preset_row` for the browser and put stage choices in `stage_end`.
+Leave `Layout::preset_row` for the browser and put stage choices in `stage_end`. Both use the preset width of the layout. Set it with `with_preset_width` when the device needs a different width.
 Use the frame's knobs, fields and `Pull` with the panel's `Parameters`.
 In `Alive::pictures`, give each picture a stable position in the list, a frame and the numbers it depends on.
 Put the levels in their own picture so a meter can move without rebuilding the plot.
 The controls show the settings. `Alive::hear` gets the heard values, meters, sound and song position.
 Use the shared signal colors for bypass.
 For presets, provide a `sketch` that reads plain parameter values with defaults filled in, and choose the browser position in each `Layout`.
-The browser can cover the cards and part of the stage, or take the right side of the stage.
-The frame clips stage controls where the browser overlaps them.
-The shared browser handles finding, stepping through, starring, saving and reverting presets.
+The browser below starts 216 points above the bottom. It leaves the stage above it usable and clips what it covers. On the right it takes the height of the stage.
+The shelves scroll vertically. The list has two columns at 820 points and one at the other family sizes. Each row shows the preset name, its purpose when available, and a 40 × 21 point sketch.
+The factory category shelves appear when presets use them. Save As… offers categories for the Wave Synth.
+Choosing a preset in the shared browser starts a local trial. Escape and Undo can give it up without a history step. An edit to the sound keeps it first. The arrows beside the name load one preset per step when the browser is closed. Revert needs a changed preset that Moss can read, and Save also requires a preset of your own. The window gives the result of saving to the browser. If saving fails, the browser shows why and keeps the form and its name available for another try.
 Register the device in `Family::of` when its window is ready.
 The hidden example opens with `--mute --show effect-family --capture PATH 0`.
 Use `effect-family-presets` for the browser below the stage and `effect-family-drums` for the browser on the right. Use `effect-family-narrow` for the narrow window.

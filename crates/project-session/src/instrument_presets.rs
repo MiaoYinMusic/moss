@@ -19,7 +19,7 @@ pub use moss_instruments::wave::preset::{CATEGORIES, values_of};
 use moss_project_model::project_file::{self, id_at};
 use moss_project_model::{EditError, Editor, Project, Slot, SlotId, file_name};
 
-use crate::device::PITCHES;
+use crate::device::{GROUPS, PITCHES};
 use crate::effects::fitting;
 use crate::plugin_favorites::{FavoritesFile, write_safely};
 use crate::templates::sorting_key;
@@ -94,13 +94,19 @@ impl InstrumentPreset {
 
     pub fn category(&self) -> &'static str {
         let categories = self.device.categories();
-        if categories.is_empty() {
-            return "";
-        }
         let written = self
             .sound
             .as_ref()
             .map_or("", |sound| sound.category.as_str());
+        if categories.is_empty() {
+            if self.is_own() {
+                return "";
+            }
+            return GROUPS
+                .into_iter()
+                .find(|group| *group == written)
+                .unwrap_or("");
+        }
         categories
             .iter()
             .copied()
@@ -133,7 +139,7 @@ impl InstrumentPreset {
         })
     }
 
-    /// The sound the Wave Synth browser is trying. Other devices also need the live slot.
+    /// The complete sound of a Wave Synth preset. Other devices also need the live slot.
     pub fn to_sound(&self) -> Result<Sound, SessionError> {
         let sound = self.sound()?;
         Ok(Sound {
@@ -291,8 +297,8 @@ pub fn load(
     Ok(())
 }
 
-/// Restores the stored values, including which knobs were unset before trying a preset.
-pub fn put(editor: &mut Editor, slot: SlotId, sound: &Sound) -> Result<(), SessionError> {
+/// Replaces the Wave Synth's stored settings, clearing values that the preset does not carry.
+fn put(editor: &mut Editor, slot: SlotId, sound: &Sound) -> Result<(), SessionError> {
     let project = editor.project();
     let old = project.slot(slot).ok_or(EditError::NoSuchSlot(slot))?;
     let device = FactoryDevice::of(&old.device);
@@ -707,14 +713,5 @@ impl Session {
         preset: &InstrumentPreset,
     ) -> Result<(), SessionError> {
         load(&mut self.core.editor, slot, preset)
-    }
-
-    /// See [`put`].
-    pub fn put_instrument_sound(
-        &mut self,
-        slot: SlotId,
-        sound: &Sound,
-    ) -> Result<(), SessionError> {
-        put(&mut self.core.editor, slot, sound)
     }
 }

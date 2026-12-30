@@ -511,6 +511,7 @@ pub(super) fn example(effect: Effect, cx: &mut Context<Panels>) -> Panels {
             values,
             automated,
             sound: Sound::default(),
+            is_tried: false,
             fitted: Vec::new(),
             wave: WaveView::default(),
         },

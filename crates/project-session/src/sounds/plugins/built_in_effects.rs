@@ -133,7 +133,7 @@ pub(in crate::sounds) struct BuiltInEffect {
 }
 
 impl BuiltInEffect {
-    /// Puts the knobs to where the project or a hand wants them.
+    /// Puts the knobs where the heard slot or a hand wants them.
     pub fn follow(&mut self, core: &Core, slot: &Slot, now: Instant) {
         let project = core.editor.project();
         let has_curve: BTreeSet<_> = (project.automated(slot.track).into_iter())

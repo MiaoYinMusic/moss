@@ -12,7 +12,7 @@ use moss_project_session::instrument_presets::{
     InstrumentPreset, PresetsOfSlots, Sound, checked, load,
 };
 use moss_project_session::{Effect, FactoryDevice, MidiEffect, Session};
-use support::Rig;
+use support::{Rig, insert_preset_device as insert};
 
 const DELAY: FactoryDevice = FactoryDevice::Fx(Effect::Delay);
 const EQ: FactoryDevice = FactoryDevice::Fx(Effect::Eq);
@@ -28,30 +28,24 @@ fn editor(name: &str, session: u64) -> Editor {
     Editor::with_session(person, session << 40, Clock::fixed(1000))
 }
 
-fn insert(rig: &mut Rig, device: FactoryDevice) -> SlotId {
-    let track = rig
-        .edit(|e| {
-            let kind = if matches!(device, FactoryDevice::Midi(_)) {
-                TrackKind::Instrument
-            } else {
-                TrackKind::Audio
-            };
-            e.add_track(kind, device.name(), None)
-        })
-        .unwrap();
-    match device {
-        FactoryDevice::Fx(effect) => rig.insert_effect(track, effect, None).unwrap(),
-        FactoryDevice::Midi(effect) => rig.insert_midi_effect(track, effect, None).unwrap(),
-        FactoryDevice::Instrument(_) => unreachable!(),
-    }
-}
-
 fn sound(editor: &Editor, slot: SlotId) -> Sound {
     Sound::of(editor.project().slot(slot).unwrap())
 }
 
 fn remove(path: &Path) -> Result<(), String> {
     fs::remove_file(path).map_err(|error| error.to_string())
+}
+
+#[test]
+fn a_factory_group_is_refused_when_saving_a_preset_of_your_own() {
+    let mut rig = Rig::new("Anna");
+    let slot = insert(&mut rig, EQ);
+    let before = sound(rig.editor(), slot);
+    let failed = rig.save_instrument_preset(slot, "Clear", "Vocals", None, false);
+    assert!(failed.is_err());
+    assert_eq!(sound(rig.editor(), slot), before);
+    let presets = rig.instrument_presets();
+    assert!(presets.named(EQ, "Clear").is_err());
 }
 
 #[test]
@@ -117,10 +111,14 @@ fn a_per_key_chord_preset_plays_the_same_pitches_in_another_slot() {
     let edited = |rig: &Rig| preset.differs_from(&sound(rig.editor(), slot), &[]);
     assert!(edited(&rig));
     let before = sound(rig.editor(), slot);
-    rig.load_instrument_preset(slot, &preset).unwrap();
+    rig.try_preset(slot, Some(&preset)).unwrap();
+    let heard = Sound::of(rig.slot_heard(slot).unwrap());
+    assert!(!preset.differs_from(&heard, &[]));
+    assert_eq!(sound(rig.editor(), slot), before);
+    rig.keep_tried().unwrap();
     assert_eq!(pitches(&rig, slot), wanted);
     assert!(!edited(&rig));
-    rig.put_instrument_sound(slot, &before).unwrap();
+    rig.undo(UndoScope::Edits).unwrap();
     assert_eq!(sound(rig.editor(), slot), before);
 }
 

@@ -21,7 +21,7 @@
 mod automation;
 mod device;
 mod effects;
-pub use device::FactoryDevice;
+pub use device::{FactoryDevice, GROUPS};
 pub mod instrument_presets;
 mod voice_chat;
 pub mod wave_synth;
@@ -45,6 +45,7 @@ mod state;
 mod take_audition;
 mod templates;
 mod transport;
+mod tried_presets;
 mod wording;
 
 pub use automation::{AutomationMode, Movable, parameter_title};

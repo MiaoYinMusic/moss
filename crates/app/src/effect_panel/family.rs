@@ -77,6 +77,7 @@ pub(super) struct Layout {
     pub(super) height: f32,
     pub(super) rows: [f32; 3],
     pub(super) browser: BrowserAt,
+    preset_width: f32,
 }
 
 impl Layout {
@@ -86,8 +87,10 @@ impl Layout {
     pub(super) const NARROW: Self = Self::new(560., [212., 124., 72.], BrowserAt::Below);
     #[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
     pub(super) const NARROW_PLAIN: Self = Self::new(560., [292., 124., 0.], BrowserAt::Below);
-    pub(super) const LARGE: Self = Self::new(900., [388., 124., 88.], BrowserAt::Right);
-    pub(super) const LOW: Self = Self::new(900., [248., 100., 60.], BrowserAt::Right);
+    pub(super) const LARGE: Self =
+        Self::new(900., [388., 124., 88.], BrowserAt::Right).with_preset_width(306.);
+    pub(super) const LOW: Self =
+        Self::new(900., [248., 100., 60.], BrowserAt::Right).with_preset_width(306.);
 
     pub(super) const fn new(width: f32, rows: [f32; 3], browser: BrowserAt) -> Self {
         let mut height = TITLE + 10. + SIDE;
@@ -108,7 +111,13 @@ impl Layout {
             height,
             rows,
             browser,
+            preset_width: 278.,
         }
+    }
+
+    pub(super) const fn with_preset_width(mut self, width: f32) -> Self {
+        self.preset_width = width;
+        self
     }
 
     pub(super) fn extent(self) -> Size<Pixels> {
@@ -152,7 +161,7 @@ impl Layout {
     }
 
     /// The preset name, star and steps go at the left of this row.
-    pub(super) fn preset_row(self, width: Option<f32>) -> Frame {
+    pub(super) fn preset_row(self) -> Frame {
         let (x, y, w, _) = self.stage();
         let inset = match self.browser {
             BrowserAt::Below => 7.,
@@ -161,14 +170,14 @@ impl Layout {
         (
             x + SIDE,
             y + inset,
-            (w - 2. * SIDE).min(width.unwrap_or(278.)),
+            (w - 2. * SIDE).min(self.preset_width),
             30.,
         )
     }
 
     /// The right end of the stage row, beside the preset controls.
     pub(super) fn stage_end(self) -> Frame {
-        let (x, y, w, h) = self.preset_row(None);
+        let (x, y, w, h) = self.preset_row();
         let (left, _, width, _) = self.stage();
         let start = x + w + GAP;
         (start, y, left + width - SIDE - start, h)
@@ -177,56 +186,37 @@ impl Layout {
     pub(super) fn preset_places(self) -> Places {
         let (x, y, w, h) = self.stage();
         let whole = match self.browser {
-            BrowserAt::Below => {
-                let top = self.knobs().1.min(self.height - SIDE - 204.);
-                (x, top, w, self.height - SIDE - top)
-            }
+            BrowserAt::Below => (x, self.height - 216., w, 204.),
             BrowserAt::Right => (x + 442., y, w - 442., h),
         };
         let (_, _, width, height) = whole;
-        let (shelves, left, search_left, search_top, list_bottom, gap, background) =
-            match self.browser {
-                BrowserAt::Below => (
-                    Shelves::Column((8., 8., 104., height - 16.)),
-                    120.,
-                    120.,
-                    8.,
-                    height - 8.,
-                    10.,
-                    0x292c2d,
-                ),
-                BrowserAt::Right => (
-                    Shelves::Row((8., 8., width - 48., 26.), (width - 34., 8., 26., 26.)),
-                    8.,
-                    8.,
-                    height - 34.,
-                    height - 39.,
-                    4.,
-                    0x282b2c,
-                ),
-            };
-        let right = self.browser == BrowserAt::Right;
+        let left = 132.;
         let list_width = width - left - 8.;
-        let columns = if list_width >= 360. { 2 } else { 1 };
-        let two_lines = (list_width - gap * (columns - 1) as f32) / columns as f32 >= 200.;
-        let save = (width - 140., search_top + 1., 48., 24.);
-        let save_as = (width - 84., save.1, 76., 24.);
+        let (button_x, button_y, search_width, bottom, background) = match self.browser {
+            BrowserAt::Below => (width - 208., 9., width - 216. - left, 8., 0x292c2d),
+            BrowserAt::Right => (left, height - 32., list_width, 40., 0x282b2c),
+        };
+        let mut x = button_x;
+        let buttons = [60., 48., 76.].map(|width| {
+            let frame = (x, button_y, width, 24.);
+            x += width + 8.;
+            frame
+        });
         Places {
             whole,
-            shelves,
-            search: (search_left, search_top, save.0 - 8. - search_left, 26.),
-            list: (left, 39., list_width, list_bottom - 39.),
-            columns,
-            column_gap: gap,
-            row: if two_lines { 39. } else { 26. },
-            row_gap: if right { 4. } else { 0. },
-            background: Some(background),
-            buttons: Some([save, save_as]),
-            sizes: if two_lines {
-                Sizes::TWO_LINES
+            shelves: Shelves::Column((8., 8., 116., height - 16.)),
+            search: (left, 8., search_width, 26.),
+            list: (left, 39., list_width, height - bottom - 39.),
+            columns: if self.browser == BrowserAt::Below && self.width == 820. {
+                2
             } else {
-                Sizes::ONE_LINE
+                1
             },
+            column_gap: 10.,
+            row: 28.,
+            background: Some(background),
+            buttons: Some(buttons),
+            sizes: Sizes::FAMILY,
         }
     }
 }
