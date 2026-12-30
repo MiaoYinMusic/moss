@@ -6,7 +6,7 @@ use moss_project_model::{
 };
 
 use crate::wave_synth::stored;
-use crate::{Session, SessionError};
+use crate::{FactoryDevice, Session, SessionError};
 
 /// `None` if a newer Moss has put it there.
 pub(crate) fn effect_of(device: &BuiltIn) -> Option<Effect> {
@@ -24,11 +24,19 @@ pub(crate) fn device_of(effect: Effect) -> Device {
 /// The knobs of a new effect that should not stand where they usually do. On a bus
 /// that only gets sends, a reverb or a delay gives nothing but its own sound: the
 /// tracks are heard already.
-fn fitting(project: &Project, track: TrackId, effect: Effect) -> Vec<(u16, Option<f64>)> {
+pub(crate) fn fitting(
+    project: &Project,
+    track: TrackId,
+    effect: Effect,
+) -> Vec<(u16, Option<f64>)> {
     let is_bus = (project.track(track)).is_some_and(|track| track.kind == TrackKind::Bus);
-    let strips = project.strips_in_order().into_iter();
-    let has_tracks = strips.map(|strip| strip.output).any(|to| to == Some(track));
-    if !is_bus || has_tracks {
+    let has_tracks = || {
+        project
+            .strips_in_order()
+            .iter()
+            .any(|strip| strip.output == Some(track))
+    };
+    if !is_bus || has_tracks() {
         return Vec::new();
     }
     let knobs = effect.parameters().iter();
@@ -59,13 +67,7 @@ pub(crate) fn is_one_shot(slot: &Slot) -> bool {
 /// The named controls of an effect or instrument built into this version of Moss. The amounts
 /// of modulations are not among them.
 pub fn parameters(device: &Device) -> Option<&'static [moss_effects::Parameter]> {
-    if let Some(effect) = device.midi_effect() {
-        return Some(midi_parameters(effect));
-    }
-    if let Some(kind) = instrument_of(device) {
-        return Some(kind.parameters());
-    }
-    Some(effect_of(device.built_in()?)?.parameters())
+    Some(FactoryDevice::of(device)?.parameters())
 }
 
 /// The amounts of modulations that a device can have. A song stores only a few of them.
@@ -78,10 +80,7 @@ pub fn modulations(device: &Device) -> &'static [moss_effects::Parameter] {
 
 /// A built-in control, shared by fixed settings and automation.
 pub fn parameter(slot: &Slot, id: u16) -> Option<&'static moss_effects::Parameter> {
-    match instrument_of(&slot.device) {
-        Some(kind) => kind.parameter(id),
-        None => parameters(&slot.device)?.iter().find(|p| p.id == id),
-    }
+    FactoryDevice::of(&slot.device)?.parameter(id)
 }
 
 /// Where the knobs stand that have been turned, in their own units.
@@ -156,7 +155,7 @@ impl Session {
     }
 
     pub fn load_preset(&mut self, slot: SlotId, index: usize) -> Result<(), SessionError> {
-        Ok(Self::load_preset_in(&mut self.core.editor, slot, index)?)
+        Self::load_preset_in(&mut self.core.editor, slot, index)
     }
 
     /// Also used inside a larger edit, before the new slot reaches the engine.
@@ -164,23 +163,15 @@ impl Session {
         editor: &mut Editor,
         slot: SlotId,
         index: usize,
-    ) -> Result<(), EditError> {
-        let device = &editor
-            .project()
-            .slot(slot)
-            .ok_or(EditError::NoSuchSlot(slot))?
-            .device;
-        if device.midi_effect().is_some() {
-            return editor.load_midi_preset(slot, index);
-        }
-        let patch =
-            instrument_of(device)
-                .and_then(|i| i.preset(index))
-                .ok_or(EditError::WrongKind(
-                    "choose a preset of a built-in instrument",
-                ))?;
-        let knobs: Vec<_> = patch.into_iter().map(|(id, v)| (id, Some(v))).collect();
-        editor.group("Load Instrument Preset", |e| e.turn_knobs(slot, &knobs))
+    ) -> Result<(), SessionError> {
+        let device = crate::instrument_presets::device_at(editor.project(), slot)?;
+        let preset = device
+            .presets()
+            .into_iter()
+            .nth(index)
+            .ok_or(EditError::OutOfRange("choose a preset in the list"))?;
+        let preset = crate::instrument_presets::InstrumentPreset::factory(device, preset);
+        crate::instrument_presets::load(editor, slot, &preset)
     }
 
     /// Initial knob settings for the routing in this snapshot.

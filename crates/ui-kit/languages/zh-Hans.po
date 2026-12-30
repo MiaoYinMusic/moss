@@ -1034,6 +1034,9 @@ msgstr "请选取要上传的文件。"
 msgid "Choose a group"
 msgstr "选取组"
 
+msgid "Choose a preset of this device."
+msgstr "请选择这个设备的预置。"
+
 msgid "Choose a project folder ending in .moss."
 msgstr "请选取以 .moss 结尾的项目文件夹。"
 
@@ -1060,6 +1063,9 @@ msgstr "请选择一个还在项目中的采样。"
 
 msgid "Choose a server in Settings → Sharing first."
 msgstr "请先在“设置 > 共享”中选取服务器。"
+
+msgid "Choose a sound of this device."
+msgstr "请选择这个设备的声音。"
 
 msgid "Choose a writable folder"
 msgstr "无法写入这个文件夹，请检查磁盘或换一个文件夹"
@@ -3012,12 +3018,6 @@ msgstr "自己单独听"
 
 msgid "Listen on your own. The others keep playing together."
 msgstr "自己单独听。其他人继续一起播放。"
-
-msgid "Load Instrument Preset"
-msgstr "载入乐器预置"
-
-msgid "Load MIDI FX Preset"
-msgstr "载入 MIDI 效果预置"
 
 msgid "Load Preset"
 msgstr "载入预置"
@@ -5313,9 +5313,6 @@ msgctxt "search"
 msgid "Reverb"
 msgstr "混响"
 
-msgid "Reverb Level"
-msgstr "混响电平"
-
 msgid "Reverse"
 msgstr "倒转"
 
@@ -6596,6 +6593,9 @@ msgstr "无法给预置重新命名"
 msgid "The preset could not be saved"
 msgstr "无法存储预置"
 
+msgid "The preset was saved. Moss couldn’t write its name to the song. {error}"
+msgstr "预置已保存。Moss 无法将名称写入项目。{error}"
+
 msgid "The process cannot access the file because it is being used by another process. (os error {n})"
 msgstr "另一个程序正在使用这个文件（错误 {n}）"
 
@@ -6862,6 +6862,9 @@ msgstr "没有可以读取的内容。"
 
 msgid "There is room for {n} takes now. Disarm some tracks or wait for the previous recording to finish."
 msgstr "现在只能录制 {n} 个分段。请停用一些轨道的录音启用，或等上一次录音完成。"
+
+msgid "These presets have no categories."
+msgstr "这些预置没有类别。"
 
 msgid "These regions are being joined already."
 msgstr "这些片段已经在接合。"
@@ -7993,9 +7996,6 @@ msgstr "请选择装有 Chord 的插槽"
 msgid "choose a MIDI controller from 0 to 127"
 msgstr "请选择 0 到 127 之间的 MIDI 控制器"
 
-msgid "choose a MIDI effect"
-msgstr "请选取一个 MIDI 效果"
-
 msgid "choose a MIDI knob to automate"
 msgstr "请选择要自动化的 MIDI 旋钮"
 
@@ -8065,9 +8065,6 @@ msgstr "请选择大于零的网格和 1–99% 的摇摆"
 msgid "choose a preset in the list"
 msgstr "请选取列表中的预置"
 
-msgid "choose a preset of a built-in instrument"
-msgstr "请选取一个内建乐器的预置"
-
 msgid "choose a root from C to B and a scale with at least one note"
 msgstr "请选择 C 到 B 之间的根音，以及至少有一个音的音阶"
 
@@ -8136,6 +8133,9 @@ msgstr "请选择一个空的乐器轨道，或装有 Sampler 的轨道"
 
 msgid "choose an increasing range within the source time limits"
 msgstr "请在片段内容范围之内从左到右选择"
+
+msgid "choose an instrument or an effect of Moss"
+msgstr "请选择 Moss 自带的乐器或效果"
 
 msgid "choose an instrument with another output"
 msgstr "请选择有其他输出的乐器"
@@ -9679,6 +9679,9 @@ msgstr "这里已经有“{name}”。请换一个名称。"
 
 msgid "“{name}” at bar {bar}"
 msgstr "第 {bar} 小节的“{name}”"
+
+msgid "“{name}” belongs to another device. Move it to that device’s preset folder."
+msgstr "“{name}”属于另一个设备。请将它移到对应设备的预置文件夹。"
 
 msgid "“{name}” clipped. Try Overload Protection Only."
 msgstr "“{name}”削波了。请试试“仅过载保护”。"

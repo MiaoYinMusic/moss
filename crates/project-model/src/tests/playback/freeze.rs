@@ -442,7 +442,7 @@ const ARPEGGIO: &[Row] = &[
     }),
     ("a knob of the arpeggiator", Own, |s| {
         let slot = s.e.project().midi_slots(s.arp)[0].id;
-        s.e.load_midi_preset(slot, 1)
+        s.e.turn_knobs(slot, &MidiEffect::Arpeggiator.preset(1).unwrap())
     }),
     ("the time signature", Both, |s| {
         s.e.set_signature(BAR, TimeSignature::new(7, 8))

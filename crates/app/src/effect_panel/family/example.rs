@@ -63,7 +63,7 @@ fn body(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         .absolute()
         .inset_0()
         .child(area(right + wide - 80., top + 3., 80., 24.).child(choice(params, 0)))
-        .child(area(right + wide - 244., top + 7., 90., 16.).child(t!("Reverb Level")))
+        .child(area(right + wide - 244., top + 7., 90., 16.).child(t!("Level")))
         .child(area(x + end_x - 12., y + end_y - 12., 24., 24.).child(params.handle(grip(), pull)))
         .child(knob_row(layout.knobs(), n!("Reverb"), params, on, &dials))
         .child(detail_card(tone, n!("Tone"), tail, params, &[4, 5, 6]))

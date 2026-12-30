@@ -133,7 +133,7 @@ fn a_preset_says_more_than_its_knobs() {
     );
     let presets = json!({"kind":"presets","slot":slot});
     let presets = d.read(&mut s, &Pointing::default(), presets).unwrap();
-    let name = presets["items"][2].clone();
+    let name = presets["items"][2]["name"].clone();
     act(
         &mut d,
         &mut s,

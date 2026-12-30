@@ -48,18 +48,6 @@ impl Editor {
         self.add_slot(track, Device::MidiFx(effect), index, None)
     }
 
-    pub fn load_midi_preset(&mut self, slot: SlotId, index: usize) -> Result<(), EditError> {
-        let effect = self
-            .find_slot(slot)?
-            .device
-            .midi_effect()
-            .ok_or(EditError::WrongKind("choose a MIDI effect"))?;
-        let knobs = effect
-            .preset(index)
-            .ok_or(EditError::OutOfRange("choose a preset in the list"))?;
-        self.group("Load MIDI FX Preset", |e| e.turn_knobs(slot, &knobs))
-    }
-
     /// Absolute pitches for one input key in Chord's Per Key mode.
     pub fn set_midi_chord(&mut self, slot: SlotId, key: u8, notes: &[u8]) -> Result<(), EditError> {
         if self.find_slot(slot)?.device.midi_effect() != Some(MidiEffect::Chord) {

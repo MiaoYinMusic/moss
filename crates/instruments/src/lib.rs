@@ -2,6 +2,7 @@
 //! sample memory and atomic knob mailboxes.
 mod drums;
 mod parameters;
+pub mod preset_text;
 mod sample;
 mod synth;
 mod travel;

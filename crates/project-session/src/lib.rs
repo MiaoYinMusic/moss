@@ -19,7 +19,9 @@
 //! `session/mod.rs` calls them in order and gives each what it needs from another.
 
 mod automation;
+mod device;
 mod effects;
+pub use device::FactoryDevice;
 pub mod instrument_presets;
 mod voice_chat;
 pub mod wave_synth;

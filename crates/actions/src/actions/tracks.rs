@@ -81,7 +81,7 @@ struct AddTrack {
     instrument: Option<String>,
     /// Optional alias for the instrument slot in later actions.
     slot_as: Option<String>,
-    /// Built-in preset name. See read presets.
+    /// Name from read presets, including ones the person saved.
     preset: Option<String>,
     /// Initial knob values in the units shown by read knobs.
     knobs: Option<super::effects::Knobs>,

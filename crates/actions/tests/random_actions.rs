@@ -12,7 +12,7 @@ mod musical_input;
 
 use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request, all};
 use moss_project_model::{Bars, Clock, Editor, Person, PersonId, Project, Ticks, TrackKind};
-use moss_project_session::{Instrument, Session};
+use moss_project_session::{FactoryDevice, Instrument, Session};
 use musical_input::{Length, Pitch, Position};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -436,7 +436,11 @@ fn inspect_strip(
             let knobs = pages(d, s, json!({"kind":"knobs","slot":id}));
             assert_eq!(knobs, pages(d, s, json!({"kind":"parameters","slot":id})));
             let presets = pages(d, s, json!({"kind":"presets","slot":id}));
-            assert_eq!(knobs["presets"], presets["items"]);
+            let names: Vec<_> = list(&presets["items"])
+                .iter()
+                .map(|row| &row["name"])
+                .collect();
+            assert_eq!(knobs["presets"], json!(names));
             if slot["name"] == "Sampler" {
                 slot["zones"] = pages(d, s, json!({"kind":"zones","slot":id}))["items"].take();
             }
@@ -1464,7 +1468,10 @@ fn wave_synth_requests(seed: u64, counts: &mut Counts) {
     counts.send(&mut desk, &mut rig, save);
     let star = json!({"do":"edit_preset","preset":"Mine","starred":true});
     counts.send(&mut desk, &mut rig, star);
-    let mine = rig.instrument_presets().named("Mine").unwrap();
+    let mine = rig
+        .instrument_presets()
+        .named(FactoryDevice::Instrument(Instrument::WaveSynth), "Mine")
+        .unwrap();
     assert!(mine.is_starred && mine.category() == "Pad");
 }
 

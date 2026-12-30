@@ -5,11 +5,10 @@ use std::collections::BTreeMap;
 
 use moss_effects::Parameter;
 use moss_project_model::{Automated, Project, Slot, SlotId};
-use moss_project_session::instrument_presets::{PresetsOfSlots, Sound};
+use moss_project_session::Instrument;
 use moss_project_session::wave_synth::{
     self, LFO_POINTS, LFOS, LfoPoint, Modulation, Part, SOURCES, TARGETS, pair,
 };
-use moss_project_session::{Instrument, Session};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -175,23 +174,11 @@ fn sentence(project: &Project, slot: SlotId, it: &Modulation) -> String {
 }
 
 /// What `read knobs` says of a Wave Synth beside its knobs.
-pub(crate) fn describe(s: &Session, presets: &PresetsOfSlots, slot: &Slot, item: &mut Value) {
-    if !slot.preset.is_empty() {
-        item["preset"] = json!(slot.preset);
-        match presets.of(slot) {
-            Some(preset) if preset.differs_from(&Sound::of(slot)) => item["edited"] = json!(true),
-            Some(_) => {}
-            None => {
-                item["preset_note"] = json!(
-                    "This preset is not here or cannot be read, so compare with the defaults and not with it."
-                );
-            }
-        }
-    }
-    let modulations = wave_synth::modulations(s.project(), slot.id);
+pub(crate) fn describe(project: &Project, slot: &Slot, item: &mut Value) {
+    let modulations = wave_synth::modulations(project, slot.id);
     if !modulations.is_empty() {
         item["modulations"] = (modulations.iter())
-            .map(|it| sentence(s.project(), slot.id, it))
+            .map(|it| sentence(project, slot.id, it))
             .collect();
     }
     let names = slot.macro_names.iter().enumerate();

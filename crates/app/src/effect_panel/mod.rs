@@ -15,34 +15,7 @@ use moss_project_model::MidiEffect;
 use moss_project_session::Instrument;
 use moss_project_session::instrument_presets::{InstrumentPreset, Sound};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Face {
-    Fx(Effect),
-    Midi(MidiEffect),
-    Instrument(Instrument),
-}
-impl Face {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Fx(e) => e.name(),
-            Self::Midi(e) => e.name(),
-            Self::Instrument(i) => i.name(),
-        }
-    }
-    fn parameters(self) -> &'static [Parameter] {
-        match self {
-            Self::Fx(e) => e.parameters(),
-            Self::Midi(e) => moss_project_session::midi_parameters(e),
-            Self::Instrument(i) => i.parameters(),
-        }
-    }
-    fn parameter(self, id: u16) -> Option<&'static Parameter> {
-        match self {
-            Self::Instrument(i) => i.parameter(id),
-            _ => self.parameters().iter().find(|p| p.id == id),
-        }
-    }
-}
+pub(crate) use moss_project_session::FactoryDevice as Face;
 
 #[derive(Clone, Debug)]
 pub struct ZoneView {

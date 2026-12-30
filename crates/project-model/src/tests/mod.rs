@@ -281,11 +281,6 @@ fn midi_fx_slot_limit_order_chords_and_loop_guard() {
     );
     assert!(e.move_slot(chord, audio, 0).is_err());
     assert!(e.turn_knobs(arp, &[(3010, Some(1.))]).is_err());
-    for i in 0..8 {
-        e.load_midi_preset(arp, i).unwrap();
-        e.load_midi_preset(chord, i).unwrap();
-    }
-    assert!(e.load_midi_preset(arp, 8).is_err());
     for _ in 0..6 {
         e.insert_midi_effect(t, Velocity, None).unwrap();
     }

@@ -1,0 +1,393 @@
+//! Preset files, loading and concurrent edits without a window or a sound card.
+
+mod support;
+
+use std::fs;
+use std::path::Path;
+
+use moss_project_model::{
+    Automated, BuiltIn, Clock, Device, Editor, Person, PersonId, SlotId, TrackKind, UndoScope,
+};
+use moss_project_session::instrument_presets::{PresetsOfSlots, Sound, load};
+use moss_project_session::{Effect, FactoryDevice, MidiEffect, Session};
+use support::Rig;
+
+const DELAY: FactoryDevice = FactoryDevice::Fx(Effect::Delay);
+const EQ: FactoryDevice = FactoryDevice::Fx(Effect::Eq);
+const REVERB: FactoryDevice = FactoryDevice::Fx(Effect::Reverb);
+const CHORD: FactoryDevice = FactoryDevice::Midi(MidiEffect::Chord);
+
+fn editor(name: &str, session: u64) -> Editor {
+    let person = Person {
+        id: PersonId::from_raw(session.into()),
+        name: name.into(),
+        colour: None,
+    };
+    Editor::with_session(person, session << 40, Clock::fixed(1000))
+}
+
+fn insert(rig: &mut Rig, device: FactoryDevice) -> SlotId {
+    let track = rig
+        .edit(|e| {
+            let kind = if matches!(device, FactoryDevice::Midi(_)) {
+                TrackKind::Instrument
+            } else {
+                TrackKind::Audio
+            };
+            e.add_track(kind, device.name(), None)
+        })
+        .unwrap();
+    match device {
+        FactoryDevice::Fx(effect) => rig.insert_effect(track, effect, None).unwrap(),
+        FactoryDevice::Midi(effect) => rig.insert_midi_effect(track, effect, None).unwrap(),
+        FactoryDevice::Instrument(_) => unreachable!(),
+    }
+}
+
+fn sound(editor: &Editor, slot: SlotId) -> Sound {
+    Sound::of(editor.project().slot(slot).unwrap())
+}
+
+fn remove(path: &Path) -> Result<(), String> {
+    fs::remove_file(path).map_err(|error| error.to_string())
+}
+
+#[test]
+fn a_preset_loads_in_another_song_and_one_undo_restores_the_slot() {
+    let mut rig = Rig::new("Anna");
+    let devices = [(DELAY, 3, 60.), (EQ, 0, 3.), (CHORD, 3012, 3.)];
+    for (device, knob, value) in devices {
+        let slot = insert(&mut rig, device);
+        rig.turn_knobs(slot, &[(knob, Some(value))]).unwrap();
+        rig.save_instrument_preset(slot, "Evening", "", None, false)
+            .unwrap();
+    }
+
+    let other = rig.folder().join("Other.moss");
+    Session::create(&other, rig.setup())
+        .unwrap()
+        .close()
+        .unwrap();
+    rig.open_song(&other);
+    let presets = rig.instrument_presets();
+    let read = PresetsOfSlots::new(presets.clone());
+    for (device, knob, value) in devices {
+        let slot = insert(&mut rig, device);
+        let before = sound(rig.editor(), slot);
+        let preset = presets.named(device, "Evening").unwrap();
+        rig.load_instrument_preset(slot, &preset).unwrap();
+        let loaded = rig.project().slot(slot).unwrap();
+        assert_eq!(loaded.knobs[&knob], value);
+        assert_eq!(loaded.preset, "Evening");
+        assert_eq!(read.of(loaded), Some(&preset));
+        assert_eq!(
+            rig.editor().undo_label(UndoScope::Edits),
+            Some("Load Preset")
+        );
+        rig.undo(UndoScope::Edits).unwrap();
+        assert_eq!(sound(rig.editor(), slot), before);
+    }
+}
+
+#[test]
+fn a_chord_preset_leaves_per_key_pitches_and_they_do_not_count_as_edits() {
+    let mut rig = Rig::new("Anna");
+    let slot = insert(&mut rig, CHORD);
+    rig.set_midi_chord(slot, 60, &[60, 64, 67]).unwrap();
+    rig.save_instrument_preset(slot, "Open", "", None, false)
+        .unwrap();
+    let preset = rig.instrument_presets().named(CHORD, "Open").unwrap();
+    assert_eq!(
+        preset
+            .sound()
+            .unwrap()
+            .values
+            .keys()
+            .copied()
+            .collect::<Vec<_>>(),
+        [3010]
+    );
+
+    rig.set_midi_chord(slot, 60, &[60, 67]).unwrap();
+    let before = sound(rig.editor(), slot);
+    rig.turn_knobs(slot, &[(3011, Some(-12.))]).unwrap();
+    rig.load_instrument_preset(slot, &preset).unwrap();
+    let loaded = rig.project().slot(slot).unwrap();
+    assert_eq!(loaded.knobs[&moss_project_model::chord_start(60)], 60.);
+    assert_eq!(
+        loaded.knobs[&(moss_project_model::chord_start(60) + 1)],
+        67.
+    );
+    assert!(
+        !loaded
+            .knobs
+            .contains_key(&(moss_project_model::chord_start(60) + 2))
+    );
+    assert!(!preset.differs_from(rig.project(), loaded));
+
+    rig.put_instrument_sound(slot, &before).unwrap();
+    assert_eq!(sound(rig.editor(), slot), before);
+}
+
+#[test]
+fn the_reverb_preset_uses_the_strip_routing_and_ignores_automation() {
+    let mut rig = Rig::new("Anna");
+    let slot = insert(&mut rig, REVERB);
+    let track = rig.project().slot(slot).unwrap().track;
+    rig.turn_knobs(slot, &[(11, Some(40.))]).unwrap();
+    rig.save_instrument_preset(slot, "Space", "", None, false)
+        .unwrap();
+    let preset = rig.instrument_presets().named(REVERB, "Space").unwrap();
+    let bus = rig
+        .edit(|e| {
+            let bus = e.add_track(TrackKind::Bus, "Return", None)?;
+            e.add_send(track, bus)?;
+            e.move_slot(slot, bus, 0)?;
+            Ok(bus)
+        })
+        .unwrap();
+    let edited = |rig: &Rig| preset.differs_from(rig.project(), rig.project().slot(slot).unwrap());
+    assert!(edited(&rig));
+    rig.load_instrument_preset(slot, &preset).unwrap();
+    assert_eq!(sound(rig.editor(), slot).knobs[&10], 0.);
+    assert_eq!(sound(rig.editor(), slot).knobs[&11], 100.);
+    assert!(!edited(&rig));
+
+    let dry = Automated::Knob(slot, 10);
+    rig.edit(|e| e.add_points(dry, &[(0, 1.)])).unwrap();
+    assert!(!edited(&rig));
+    rig.edit(|e| e.set_output(&[track], bus)).unwrap();
+    assert!(edited(&rig));
+    rig.undo(UndoScope::Edits).unwrap();
+    assert!(!edited(&rig));
+
+    rig.edit(|e| e.move_slot(slot, track, 0)).unwrap();
+    assert!(edited(&rig));
+    rig.load_instrument_preset(slot, &preset).unwrap();
+    assert_eq!(sound(rig.editor(), slot).knobs[&10], 100.);
+    assert_eq!(sound(rig.editor(), slot).knobs[&11], 40.);
+    assert!(!edited(&rig));
+    assert!(rig.project().curve(dry).is_some());
+}
+
+#[test]
+fn a_second_load_writes_nothing() {
+    let mut rig = Rig::new("Anna");
+    let slot = insert(&mut rig, DELAY);
+    rig.turn_knobs(slot, &[(3, Some(60.))]).unwrap();
+    rig.save_instrument_preset(slot, "Evening", "", None, false)
+        .unwrap();
+    rig.turn_knobs(slot, &[(3, Some(40.))]).unwrap();
+    let preset = rig.instrument_presets().named(DELAY, "Evening").unwrap();
+    rig.load_instrument_preset(slot, &preset).unwrap();
+    let document = rig.editor().document().clone();
+    let steps = rig.editor().history().len();
+    rig.load_instrument_preset(slot, &preset).unwrap();
+    assert_eq!(rig.editor().document(), &document);
+    assert_eq!(rig.editor().history().len(), steps);
+}
+
+#[test]
+fn both_people_get_the_whole_preset_that_wins_a_concurrent_load() {
+    let rig = Rig::new("Mei");
+    let presets = rig.instrument_presets();
+    let mut anna = editor("Anna", 8);
+    let mut ben = editor("Ben", 7);
+    let track = anna.add_track(TrackKind::Audio, "Lead", None).unwrap();
+    let effect = Effect::Reverb;
+    let device = Device::BuiltIn(BuiltIn {
+        effect: effect.number(),
+        name: effect.name().into(),
+    });
+    let slot = anna.add_slot(track, device, None, None).unwrap();
+    anna.turn_knobs(slot, &[(2, Some(4.)), (10, Some(55.)), (11, Some(90.))])
+        .unwrap();
+    presets
+        .save(&mut anna, slot, "Long", "", None, false)
+        .unwrap();
+    anna.turn_knobs(slot, &[(2, Some(3.)), (10, Some(80.)), (11, None)])
+        .unwrap();
+    presets
+        .save(&mut anna, slot, "Room", "", None, false)
+        .unwrap();
+    // Room already has the same name and Dry as the slot. Wet is unset.
+    anna.turn_knobs(slot, &[(2, Some(6.))]).unwrap();
+    let base: Vec<_> = (1..)
+        .zip(anna.take_outgoing().into_iter().chain(ben.take_outgoing()))
+        .collect();
+    anna.receive(base.clone()).unwrap();
+    ben.receive(base.clone()).unwrap();
+
+    let room = presets.named(REVERB, "Room").unwrap();
+    let long = presets.named(REVERB, "Long").unwrap();
+    load(&mut anna, slot, &room).unwrap();
+    load(&mut ben, slot, &long).unwrap();
+    let wanted = sound(&anna, slot);
+    assert_eq!(wanted.name, "Room");
+    assert_eq!(wanted.knobs.get(&10), Some(&80.));
+    assert_eq!(wanted.knobs.get(&11), None);
+    assert_ne!(wanted, sound(&ben, slot));
+    let annas = anna.take_outgoing();
+    let bens = ben.take_outgoing();
+    assert_eq!((annas.len(), bens.len()), (1, 1));
+    assert!(annas[0].id > bens[0].id);
+    let loads: Vec<_> = (base.len() as u64 + 1..)
+        .zip(bens.into_iter().chain(annas))
+        .collect();
+    anna.receive(loads.clone()).unwrap();
+    ben.receive(loads).unwrap();
+    assert_eq!(sound(&anna, slot), wanted);
+    assert_eq!(sound(&ben, slot), wanted);
+}
+
+#[test]
+fn the_other_devices_file_is_refused_and_extra_text_survives_a_save() {
+    let mut rig = Rig::new("Anna");
+    let delay = insert(&mut rig, DELAY);
+    let reverb = insert(&mut rig, REVERB);
+    rig.save_instrument_preset(delay, "Air", "", Some("Short echoes"), false)
+        .unwrap();
+    let presets = rig.instrument_presets();
+    let preset = presets.named(DELAY, "Air").unwrap();
+    let file = preset.file().unwrap();
+    let text = fs::read_to_string(file)
+        .unwrap()
+        .replace("\nend\n", "\ncolour 5\n  pale\nend\n");
+    fs::write(file, text).unwrap();
+    rig.save_instrument_preset(delay, "Air", "", None, true)
+        .unwrap();
+    let read = presets.named(DELAY, "Air").unwrap();
+    assert_eq!(read.good_for(), "Short echoes");
+    assert_eq!(read.sound().unwrap().unknown, ["colour 5", "  pale"]);
+    assert!(
+        fs::read_to_string(file)
+            .unwrap()
+            .contains("\ncategory \ngood_for Short echoes\n")
+    );
+
+    let folder = presets.files(REVERB);
+    fs::create_dir_all(&folder).unwrap();
+    let wrong = folder.join("Air.mosspreset");
+    fs::copy(file, &wrong).unwrap();
+    let before = sound(rig.editor(), reverb);
+    let other = presets.named(REVERB, "Air").unwrap();
+    let error = rig
+        .load_instrument_preset(reverb, &other)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("belongs to another device"), "{error}");
+    assert!(rig.load_instrument_preset(reverb, &read).is_err());
+    assert_eq!(sound(rig.editor(), reverb), before);
+    assert!(
+        rig.save_instrument_preset(reverb, "Air", "", None, true)
+            .is_err()
+    );
+    assert_eq!(fs::read(&wrong).unwrap(), fs::read(file).unwrap());
+
+    let newer = fs::read_to_string(file)
+        .unwrap()
+        .replace("device Delay", "device Future Delay");
+    fs::write(&wrong, newer).unwrap();
+    let other = presets.named(REVERB, "Air").unwrap();
+    assert!(
+        other
+            .sound()
+            .unwrap_err()
+            .to_string()
+            .contains("newer version")
+    );
+}
+
+#[test]
+fn a_star_rename_and_delete_stay_with_their_device() {
+    let mut rig = Rig::new("Anna");
+    for device in [DELAY, REVERB] {
+        let slot = insert(&mut rig, device);
+        rig.save_instrument_preset(slot, "Air", "", None, false)
+            .unwrap();
+    }
+    let presets = rig.instrument_presets();
+    presets.star(DELAY, "Air", true).unwrap();
+    assert!(!presets.named(REVERB, "Air").unwrap().is_starred);
+    presets.rename(DELAY, "Air", "Room").unwrap();
+    assert!(presets.named(DELAY, "Air").is_err());
+    assert!(presets.named(DELAY, "Room").unwrap().is_starred);
+    presets.delete(DELAY, "Room", remove).unwrap();
+    assert!(presets.named(DELAY, "Room").is_err());
+    assert_eq!(presets.named(REVERB, "Air").unwrap().name, "Air");
+}
+
+#[test]
+fn a_duplicate_track_and_a_template_keep_the_preset_name_without_the_file() {
+    let mut rig = Rig::new("Anna");
+    let slot = insert(&mut rig, EQ);
+    let track = rig.project().slot(slot).unwrap().track;
+    rig.turn_knobs(slot, &[(0, Some(3.))]).unwrap();
+    rig.save_instrument_preset(slot, "Air", "", None, false)
+        .unwrap();
+    let wanted = sound(rig.editor(), slot);
+    rig.instrument_presets().delete(EQ, "Air", remove).unwrap();
+    let copy = rig.duplicate_tracks(&[track]).unwrap()[0];
+    assert_eq!(sound(rig.editor(), rig.project().slots(copy)[0].id), wanted);
+
+    let template = rig.template("Two EQs").unwrap();
+    let template = rig.copy_for(&template).unwrap().write(false).unwrap();
+    let path = rig.folder().join("From template.moss");
+    let song = template.begin(&path, rig.profile.me().clone()).unwrap();
+    let tracks = song.project().tracks_in_order();
+    assert_eq!(tracks.len(), 2);
+    for track in tracks {
+        let slot = song.project().slots(track.id)[0].id;
+        assert_eq!(sound(&song, slot), wanted);
+    }
+}
+
+#[test]
+fn the_midi_factory_presets_load_in_index_order() {
+    let mut rig = Rig::new("Anna");
+    for effect in [MidiEffect::Arpeggiator, MidiEffect::Chord] {
+        let device = FactoryDevice::Midi(effect);
+        let slot = insert(&mut rig, device);
+        let names = effect.presets();
+        for (index, name) in names.iter().copied().enumerate() {
+            rig.load_preset(slot, index).unwrap();
+            let loaded = sound(rig.editor(), slot);
+            assert_eq!(loaded.name, name);
+            for (id, value) in effect.preset(index).unwrap() {
+                let default = device.parameter(id).unwrap().default;
+                assert_eq!(
+                    loaded.knobs.get(&id).copied().unwrap_or(default),
+                    value.unwrap()
+                );
+            }
+        }
+        assert!(rig.load_preset(slot, names.len()).is_err());
+    }
+}
+
+#[test]
+fn a_frozen_slot_refuses_load_and_save_before_anything_is_written() {
+    let mut rig = Rig::new("Anna");
+    let slot = insert(&mut rig, REVERB);
+    let track = rig.project().slot(slot).unwrap().track;
+    rig.save_instrument_preset(slot, "Room", "", None, false)
+        .unwrap();
+    let presets = rig.instrument_presets();
+    let preset = presets.named(REVERB, "Room").unwrap();
+    rig.turn_knobs(slot, &[(2, Some(4.))]).unwrap();
+    rig.edit(|e| {
+        e.set_frozen([track].into());
+        Ok(())
+    })
+    .unwrap();
+
+    let before = rig.editor().document().clone();
+    let refused = rig.load_instrument_preset(slot, &preset).unwrap_err();
+    assert!(refused.to_string().contains("frozen"));
+    let refused = rig
+        .save_instrument_preset(slot, "Hall", "", None, false)
+        .unwrap_err();
+    assert!(refused.to_string().contains("frozen"));
+    assert!(presets.named(REVERB, "Hall").is_err());
+    assert_eq!(rig.editor().document(), &before);
+}

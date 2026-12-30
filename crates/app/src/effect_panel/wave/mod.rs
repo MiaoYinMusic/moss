@@ -53,6 +53,8 @@ pub(super) use stage::Live;
 use widgets::Opening;
 use widgets::parameters::{button, name_of, value_of};
 
+const DEVICE: Face = Face::Instrument(Instrument::WaveSynth);
+
 /// How wide and high the window is.
 pub(super) const SIZE: (f32, f32) = (1064., 672.);
 /// Where the tabs in the title are.

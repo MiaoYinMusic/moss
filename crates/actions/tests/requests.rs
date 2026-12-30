@@ -3281,7 +3281,7 @@ fn midi_inserts_use_the_same_names_for_curves_chords_and_notes() {
         presets["items"]
             .as_array()
             .unwrap()
-            .contains(&json!("Shuffle"))
+            .contains(&json!({"name":"Shuffle"}))
     );
     let knobs = read(&mut d, &mut rig, json!({"kind":"knobs","slot":arp}));
     let knob = |name: &str| {

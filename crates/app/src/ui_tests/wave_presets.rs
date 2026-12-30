@@ -5,7 +5,9 @@ use super::wave_synth::{is_in_view, opened, said};
 use super::*;
 use moss_project_model::SlotId;
 use moss_project_session::instrument_presets::{InstrumentPreset, InstrumentPresets, Sound};
-use moss_project_session::wave_synth;
+use moss_project_session::{FactoryDevice, Instrument, wave_synth};
+
+const WAVE: FactoryDevice = FactoryDevice::Instrument(Instrument::WaveSynth);
 
 fn files(r: &Rig) -> InstrumentPresets {
     InstrumentPresets::of(r.parts.profile.folder())
@@ -22,7 +24,7 @@ fn steps_of(r: &mut Rig) -> usize {
 
 /// The line of a preset in the list.
 fn line(r: &Rig, name: &str) -> &'static str {
-    let all = files(r).all();
+    let all = files(r).all(WAVE);
     let place = all.iter().position(|it| it.name == name);
     format!("preset-{}", place.unwrap()).leak()
 }
@@ -85,7 +87,7 @@ fn search_star_load_and_go_back(cx: &mut TestAppContext) {
 
     // A star changes no song.
     click(&mut r, "star-Paper Kite");
-    assert!(files(&r).named("Paper Kite").unwrap().is_starred);
+    assert!(files(&r).named(WAVE, "Paper Kite").unwrap().is_starred);
     assert_eq!(sound(&mut r, slot), before);
 
     // A click loads it at once, the page stays, and the space bar plays the song.
@@ -206,14 +208,14 @@ fn the_menu_stays_with_its_preset(cx: &mut TestAppContext) {
     let save = |r: &mut Rig, name: &str| {
         let files = files(r);
         r.edit(|e| {
-            files.save(e, slot, name, "Other", false).unwrap();
+            files.save(e, slot, name, "Other", None, false).unwrap();
         });
         r.tick();
         r.tick();
         r.frames();
     };
     let own = |r: &Rig| -> Vec<_> {
-        let all = files(r).all().into_iter().filter(|it| it.is_own());
+        let all = files(r).all(WAVE).into_iter().filter(|it| it.is_own());
         all.map(|it| (it.name, it.is_starred)).collect()
     };
     let open = |r: &mut Rig, name: &str| {
@@ -234,14 +236,14 @@ fn the_menu_stays_with_its_preset(cx: &mut TestAppContext) {
 
     // A line stands for what it said, also if somebody has done it meanwhile.
     open(&mut r, "Middle");
-    files(&r).star("Middle", false).unwrap();
+    files(&r).star(WAVE, "Middle", false).unwrap();
     r.tick();
     r.frames();
     click(&mut r, "item-0");
     assert_eq!(own(&r), [pair("Early", false), pair("Middle", false)]);
     open(&mut r, "Middle");
     let delete = |file: &std::path::Path| std::fs::remove_file(file).map_err(|e| e.to_string());
-    files(&r).delete("Middle", delete).unwrap();
+    files(&r).delete(WAVE, "Middle", delete).unwrap();
     r.tick();
     r.frames();
     click(&mut r, "item-0");
@@ -276,7 +278,7 @@ fn the_smallest_window_shows_the_preset_that_the_arrows_load(cx: &mut TestAppCon
     r.edit(|e| {
         for n in 10..50 {
             let name = format!("Mine {n}");
-            files.save(e, slot, &name, "Other", false).unwrap();
+            files.save(e, slot, &name, "Other", None, false).unwrap();
         }
     });
     r.cx.simulate_resize(MIN_WINDOW);
@@ -296,7 +298,7 @@ fn save_as_asks_before_replacing(cx: &mut TestAppContext) {
     click(&mut r, "preset-name");
     save_as(&mut r, "Growl");
     assert_eq!(sound(&mut r, slot).name, "Growl");
-    let written = |r: &Rig| files(r).named("Growl").unwrap();
+    let written = |r: &Rig| files(r).named(WAVE, "Growl").unwrap();
     let first = written(&r);
     assert_eq!(first.category(), "Other");
     assert!(!said(&mut r).contains("(Edited)"));
@@ -326,7 +328,10 @@ fn save_as_asks_before_replacing(cx: &mut TestAppContext) {
     turn(&mut r, slot, 4202, 900.);
     click(&mut r, "preset-save");
     assert_eq!(written(&r).sound().unwrap().values[&4202], 900.);
-    assert_eq!(files(&r).all().iter().filter(|it| it.is_own()).count(), 1);
+    assert_eq!(
+        files(&r).all(WAVE).iter().filter(|it| it.is_own()).count(),
+        1
+    );
 
     // But not that somebody changes one of Moss.
     let kite = line(&r, "Paper Kite");
@@ -337,7 +342,7 @@ fn save_as_asks_before_replacing(cx: &mut TestAppContext) {
     r.press("enter", false);
     r.tick();
     r.cx.simulate_prompt_answer("Cancel");
-    assert!(!files(&r).named("Paper Kite").unwrap().is_own());
+    assert!(!files(&r).named(WAVE, "Paper Kite").unwrap().is_own());
     // What no file can be called is said beside the field.
     r.press("cmd-a", false);
     r.enter_text("a/b");
@@ -348,7 +353,7 @@ fn save_as_asks_before_replacing(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_preset_of_a_newer_moss_is_grey_and_says_why(cx: &mut TestAppContext) {
     let (mut r, slot) = opened(cx);
-    let folder = files(&r).files();
+    let folder = files(&r).files(WAVE);
     std::fs::create_dir_all(&folder).unwrap();
     let text = "moss preset 2\ndevice Wave Synth\nend\n";
     std::fs::write(folder.join("Future.mosspreset"), text).unwrap();
@@ -371,7 +376,7 @@ fn a_preset_of_a_newer_moss_is_grey_and_says_why(cx: &mut TestAppContext) {
 fn the_arrows_go_through_what_the_list_shows(cx: &mut TestAppContext) {
     let (mut r, slot) = opened(cx);
     let name = |r: &mut Rig| sound(r, slot).name;
-    let all: Vec<_> = files(&r).all().into_iter().map(|it| it.name).collect();
+    let all: Vec<_> = files(&r).all(WAVE).into_iter().map(|it| it.name).collect();
     click(&mut r, "preset-next");
     click(&mut r, "preset-next");
     assert_eq!(name(&mut r), all[1]);
@@ -380,8 +385,8 @@ fn the_arrows_go_through_what_the_list_shows(cx: &mut TestAppContext) {
     assert_eq!(name(&mut r), all[all.len() - 1]);
 
     // An agent gives stars, and the window goes on with these.
-    files(&r).star(&all[2], true).unwrap();
-    files(&r).star(&all[5], true).unwrap();
+    files(&r).star(WAVE, &all[2], true).unwrap();
+    files(&r).star(WAVE, &all[5], true).unwrap();
     r.tick();
     click(&mut r, "preset-name");
     click(&mut r, "shelf-favorites");
@@ -405,7 +410,7 @@ fn everything_about_a_preset_works_with_keys(cx: &mut TestAppContext) {
     r.frames();
     press(&mut r, "enter");
     assert_eq!(name(&mut r), "Rubber Floor");
-    let all: Vec<_> = files(&r).all().into_iter().map(|it| it.name).collect();
+    let all: Vec<_> = files(&r).all(WAVE).into_iter().map(|it| it.name).collect();
     // The search has only this one.
     press(&mut r, "down");
     assert_eq!(name(&mut r), "Rubber Floor");
@@ -413,7 +418,7 @@ fn everything_about_a_preset_works_with_keys(cx: &mut TestAppContext) {
     for key in ["ctrl-enter", "enter"] {
         press(&mut r, key);
     }
-    assert!(files(&r).named("Rubber Floor").unwrap().is_starred);
+    assert!(files(&r).named(WAVE, "Rubber Floor").unwrap().is_starred);
     for key in ["ctrl-enter", "down", "enter", "cmd-a"] {
         press(&mut r, key);
     }
@@ -422,7 +427,7 @@ fn everything_about_a_preset_works_with_keys(cx: &mut TestAppContext) {
     for key in ["down", "down", "up", "enter"] {
         press(&mut r, key);
     }
-    let mine = files(&r).named("Mine").unwrap();
+    let mine = files(&r).named(WAVE, "Mine").unwrap();
     assert_eq!((mine.is_own(), mine.category()), (true, "Lead"));
     assert_eq!(name(&mut r), "Mine");
     // To the own ones, over the favorites.
@@ -443,12 +448,12 @@ fn everything_about_a_preset_works_with_keys(cx: &mut TestAppContext) {
     r.cx.simulate_input("Yours");
     press(&mut r, "enter");
     assert_eq!(name(&mut r), "Yours");
-    assert!(files(&r).named("Mine").is_err());
+    assert!(files(&r).named(WAVE, "Mine").is_err());
     // Return keeps the sound and closes the page.
     press(&mut r, "enter");
     assert!(r.is_shown("preset-name"));
     assert_eq!(name(&mut r), "Yours");
-    assert!(all.iter().all(|it| files(&r).named(it).is_ok()));
+    assert!(all.iter().all(|it| files(&r).named(WAVE, it).is_ok()));
 }
 
 /// The first time, a table takes longer than a picture of the window.
@@ -464,7 +469,7 @@ fn the_old_sound_stays_until_the_tables_of_the_next_are_there(cx: &mut TestAppCo
         let mut knobs = preset.sound().unwrap().values.iter();
         knobs.all(|(id, value)| wave_synth::is_prepared(*id, *value))
     };
-    let next = files(&r).all().into_iter().find(|it| !is_there(it));
+    let next = files(&r).all(WAVE).into_iter().find(|it| !is_there(it));
     let next = next.unwrap();
     click(&mut r, "preset-name");
     r.cx.simulate_input(&next.name);
@@ -480,7 +485,7 @@ fn the_old_sound_stays_until_the_tables_of_the_next_are_there(cx: &mut TestAppCo
     r.press("cmd-f", false);
     r.press("cmd-a", false);
     r.press("backspace", false);
-    let all = files(&r).all();
+    let all = files(&r).all(WAVE);
     let place = all.iter().position(|it| it.name == next.name).unwrap();
     let down = gpui::Keystroke::parse("down").unwrap();
     for _ in 0..3 {

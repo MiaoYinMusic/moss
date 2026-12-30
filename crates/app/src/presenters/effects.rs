@@ -201,7 +201,7 @@ impl Effects {
                 } => {
                     let slot = SlotId::from_raw(*slot);
                     session
-                        .save_instrument_preset(slot, name, category, *replace)
+                        .save_instrument_preset(slot, name, category, None, *replace)
                         .map(drop)
                 }
                 PanelEvent::NamePreset { slot, name } => {
@@ -227,11 +227,7 @@ fn panel(session: &Session, slot: SlotId) -> Option<PanelData> {
     if session.editor().is_frozen(found.track) {
         return None;
     }
-    let effect = session
-        .effect(slot)
-        .map(Face::Fx)
-        .or_else(|| session.midi_effect(slot).map(Face::Midi))
-        .or_else(|| session.instrument(slot).map(Face::Instrument))?;
+    let effect = Face::of(&found.device)?;
     let is_sampler = matches!(
         effect,
         Face::Instrument(moss_project_session::Instrument::Sampler)
@@ -292,15 +288,10 @@ fn panel(session: &Session, slot: SlotId) -> Option<PanelData> {
 /// Where the knobs are heard now.
 fn parameters(session: &Session, slot: SlotId) -> &'static [moss_project_session::Parameter] {
     session
-        .effect(slot)
-        .map(|e| e.parameters())
-        .or_else(|| {
-            session
-                .midi_effect(slot)
-                .map(moss_project_session::midi_parameters)
-        })
-        .or_else(|| session.instrument(slot).map(|i| i.parameters()))
-        .unwrap_or_default()
+        .project()
+        .slot(slot)
+        .and_then(|slot| Face::of(&slot.device))
+        .map_or(&[], Face::parameters)
 }
 fn values(session: &Session, slot: SlotId) -> BTreeMap<u16, f64> {
     let parameters = parameters(session, slot);

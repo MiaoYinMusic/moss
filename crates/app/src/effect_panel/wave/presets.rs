@@ -463,7 +463,7 @@ impl Panel {
     }
 
     fn star(&mut self, name: &str, on: bool, cx: &mut Context<Self>) {
-        self.change_files(cx, |files| files.star(name, on));
+        self.change_files(cx, |files| files.star(DEVICE, name, on));
     }
 
     /// Writes the sound into the own one that is loaded. Any other needs a name.
@@ -539,7 +539,8 @@ impl Panel {
             Err(why) => return self.complain(why, cx),
         };
         if let Some(old) = old {
-            let is_done = self.change_files(cx, |files| files.rename(&old, &name).map(drop));
+            let is_done =
+                self.change_files(cx, |files| files.rename(DEVICE, &old, &name).map(drop));
             if is_done {
                 self.browser.form = None;
                 if self.data.wave.sound.name == old {
@@ -549,7 +550,7 @@ impl Panel {
             }
             return;
         }
-        let Ok(there) = files.named(&name) else {
+        let Ok(there) = files.named(DEVICE, &name) else {
             return self.save_as(name, category, false, cx);
         };
         if let Err(why) = there.sound() {
@@ -581,7 +582,7 @@ impl Panel {
         cx.spawn(async move |this, cx| {
             if answer.await == Some(0) {
                 let trash = |p: &mut Self, cx: &mut Context<Self>| {
-                    p.change_files(cx, |files| files.delete(&name, crate::macos::trash));
+                    p.change_files(cx, |files| files.delete(DEVICE, &name, crate::macos::trash));
                 };
                 this.update(cx, trash).ok();
             }
@@ -594,7 +595,7 @@ impl Panel {
     /// What can be done with a preset.
     fn commands(&self, preset: &InstrumentPreset) -> Vec<Command> {
         let is_loaded = preset.name == self.data.wave.sound.name;
-        let is_edited = is_loaded && preset.differs_from(&self.data.wave.sound);
+        let is_edited = is_loaded && preset.differs_from_wave(&self.data.wave.sound);
         let is_own = preset.is_own();
         let mut all = vec![Command::Star(!preset.is_starred)];
         all.extend((is_own && is_edited).then_some(Command::Save));
@@ -697,7 +698,7 @@ impl Panel {
             return (t!("Presets").into(), false);
         }
         let loaded = self.loaded(all).map(|n| &all[n].preset);
-        let is_edited = loaded.is_some_and(|it| it.sound().is_ok() && it.differs_from(sound));
+        let is_edited = loaded.is_some_and(|it| it.sound().is_ok() && it.differs_from_wave(sound));
         (sound.name.clone(), is_edited)
     }
 

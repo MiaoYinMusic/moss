@@ -67,7 +67,7 @@ pub(super) fn read(cx: &mut App) {
     let (presets, list) = (library.presets.clone(), library.list.clone());
     let changes = changes();
     let all = cx.background_spawn(async move {
-        let all = presets.all().into_iter();
+        let all = presets.all(DEVICE).into_iter();
         all.map(Listed::of).collect::<Vec<_>>()
     });
     let reading = cx.spawn(async move |cx| {

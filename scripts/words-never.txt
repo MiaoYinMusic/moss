@@ -323,6 +323,10 @@ crates/instruments/src/wave/parameters.rs " Via"
 crates/instruments/src/wave/parameters.rs "{from} to {} {}"
 
 # Lines of a preset file, and its categories. The window marks those that it shows.
+crates/instruments/src/preset_text.rs "good_for {good_for}\n"
+crates/instruments/src/preset_text.rs "macro {number} {name}\n"
+crates/instruments/src/preset_text.rs "moss preset "
+crates/instruments/src/preset_text.rs "{FIRST}1\ndevice {device}\nname {name}\ncategory {category}\n"
 crates/instruments/src/wave/preset.rs "Bell"
 crates/instruments/src/wave/preset.rs "Brass"
 crates/instruments/src/wave/preset.rs "FX"
@@ -330,10 +334,6 @@ crates/instruments/src/wave/preset.rs "Lead"
 crates/instruments/src/wave/preset.rs "Pad"
 crates/instruments/src/wave/preset.rs "Pluck"
 crates/instruments/src/wave/preset.rs "Strings"
-crates/instruments/src/wave/preset.rs "device Wave Synth"
-crates/instruments/src/wave/preset.rs "macro {number} {name}\n"
-crates/instruments/src/wave/preset.rs "moss preset "
-crates/instruments/src/wave/preset.rs "{FIRST}1\n{DEVICE}\nname {name}\ncategory {category}\n"
 crates/project-session/src/instrument_presets.rs ".mosspreset"
 
 # Names in the song and of people, also where one is missing.

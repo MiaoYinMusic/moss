@@ -10,9 +10,9 @@ use crate::{
     short_ids::Thing,
 };
 use moss_effects::{Effect, Kind, Parameter, Unit};
-use moss_project_model::{Automated, BuiltIn, Device, MidiEffect, SlotId, TrackId};
+use moss_project_model::{Automated, BuiltIn, Device, SlotId, TrackId};
 use moss_project_session::wave_synth::{is_wave_synth, stored};
-use moss_project_session::{Instrument, ParameterInfo, Session};
+use moss_project_session::{FactoryDevice, ParameterInfo, Session};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -111,11 +111,8 @@ impl Catalog {
         match found.as_slice() {
             [device] => Ok((*device).clone()),
             [] => {
-                let built_in = Effect::ALL
-                    .iter()
-                    .map(|e| e.name())
-                    .chain(Instrument::ALL.iter().map(|i| i.name()))
-                    .chain(MidiEffect::ALL.into_iter().map(|fx| fx.name()))
+                let built_in = FactoryDevice::all()
+                    .map(FactoryDevice::name)
                     .collect::<Vec<_>>()
                     .join(", ");
                 Err(Problem::new(format!(
@@ -141,28 +138,17 @@ impl Catalog {
 }
 
 pub(crate) fn built_in(name: &str) -> Option<Device> {
-    if let Some(e) = Effect::ALL
-        .iter()
-        .find(|e| e.name().eq_ignore_ascii_case(name))
-    {
-        return Some(Device::BuiltIn(BuiltIn {
-            effect: e.number(),
-            name: e.name().into(),
-        }));
-    }
-    if let Some(i) = (Instrument::ALL.iter()).find(|i| i.name().eq_ignore_ascii_case(name)) {
-        return Some(Device::Instrument {
-            number: i.number(),
-            name: i.name().into(),
-        });
-    }
-    if let Some(fx) = MidiEffect::ALL
-        .into_iter()
-        .find(|fx| fx.name().eq_ignore_ascii_case(name))
-    {
-        return Some(Device::MidiFx(fx));
-    }
-    None
+    Some(match FactoryDevice::named(name)? {
+        FactoryDevice::Fx(effect) => Device::BuiltIn(BuiltIn {
+            effect: effect.number(),
+            name: effect.name().into(),
+        }),
+        FactoryDevice::Instrument(instrument) => Device::Instrument {
+            number: instrument.number(),
+            name: instrument.name().into(),
+        },
+        FactoryDevice::Midi(effect) => Device::MidiFx(effect),
+    })
 }
 
 pub(crate) fn title(p: &Parameter) -> String {
@@ -341,25 +327,8 @@ pub(super) fn apply(
         .ok_or_else(|| Problem::new("Choose a current slot."))?
         .device;
     let is_wave_synth = is_wave_synth(device);
-    let list = presets(device);
-    match preset {
-        None => {}
-        Some(name) if is_wave_synth => super::presets::load(s, id, name)?,
-        Some(name) => {
-            let index = list
-                .iter()
-                .position(|n| n.eq_ignore_ascii_case(name.trim()))
-                .ok_or_else(|| {
-                    if list.is_empty() {
-                        Problem::new(
-                            "Choose a built-in instrument, Arpeggiator or Chord for presets.",
-                        )
-                    } else {
-                        Problem::new(format!("Choose a preset from {}", list.join(", ")))
-                    }
-                })?;
-            Session::load_preset_in(s.editor, id, index)?;
-        }
+    if let Some(name) = preset {
+        super::presets::load(s, id, name)?;
     }
     let slot = s
         .project()
@@ -376,6 +345,7 @@ pub(super) fn apply(
     };
     let modulations = moss_project_session::modulations(device);
     let mut values = if new
+        && preset.is_none()
         && let Some(e) = device
             .built_in()
             .and_then(|b| Effect::from_number(b.effect))
@@ -485,7 +455,7 @@ struct Add {
     /// Count from 1 separately for MIDI and audio effects. Omit to append.
     #[schemars(range(min = 1))]
     position: Option<usize>,
-    /// Name from read presets. Load before turning knobs.
+    /// Name from read presets, including ones the person saved. Load before turning knobs.
     preset: Option<String>,
     /// Names from read knobs to numbers or strings with units, e.g. {"Length":"60%","Rate":"1/8"}.
     knobs: Option<Knobs>,
@@ -535,7 +505,7 @@ struct Set {
     /// Track or bus feeding the detector of a Compressor, Gate or plug-in. Null disconnects it.
     #[serde(default, deserialize_with = "super::nullable")]
     side_chain: Option<Option<TrackRef>>,
-    /// Name from read presets. Load before turning knobs.
+    /// Name from read presets, including ones the person saved. Load before turning knobs.
     preset: Option<String>,
     /// Names from read knobs to numbers or strings with units, e.g. {"Length":"60%","Rate":"1/8"}.
     knobs: Option<Knobs>,
@@ -651,7 +621,7 @@ impl Act for Move {
 struct Replace {
     slot: String,
     effect: String,
-    /// Name from read presets. Load before turning knobs.
+    /// Name from read presets, including ones the person saved. Load before turning knobs.
     preset: Option<String>,
     /// Names from read knobs to numbers or strings with units, e.g. {"Length":"60%","Rate":"1/8"}.
     knobs: Option<Knobs>,
@@ -831,16 +801,6 @@ impl Act for TakeOver {
         let names: Vec<_> = slots.iter().map(|id| s.name_of(Thing::Slot(*id))).collect();
         *s.work = Some(crate::jobs::Work::TakeOver(slots));
         Ok(json!({"slots":names}))
-    }
-}
-
-pub(crate) fn presets(device: &Device) -> Vec<&'static str> {
-    match device {
-        Device::Instrument { number, .. } => Instrument::from_number(*number)
-            .map(Instrument::presets)
-            .unwrap_or_default(),
-        Device::MidiFx(fx) => fx.presets(),
-        _ => vec![],
     }
 }
 

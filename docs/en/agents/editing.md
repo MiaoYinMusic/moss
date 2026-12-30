@@ -186,14 +186,20 @@ The Wave Synth has 40 wavetables and moves its own knobs. “Synth” is always 
 | `modulate` | Lets a `source` such as LFO 1 move a `target` such as Filter Cutoff by an `amount` from −100 to 100 percent of the knob’s travel. With `both`, which the window calls Both Ways, it moves to both sides of the knob. `via` names a second source that turns the amount up. On an assigned pair, what you leave out stays. `remove:true` takes it off |
 | `draw_lfo` | Gives `lfo` 1 to 4 a ready `shape`, or a cycle of 1 to 16 `points` with `time`, `level` and `curve`. The points replace the old ones |
 | `move_effect_inside` | Puts one of the seven effects inside the instrument at a `position` from 1 to 7. The reply lists the new order |
-| `save_preset` | Saves the sound of `slot` under a `name` in a `category`, for all songs of the person. If the name exists, the action fails unless you set `replace:true` |
-| `edit_preset` | Gives a `preset` a new `name` or a star (`starred`), or moves its file to the Trash with `delete:true` |
 
 - All other knobs are in `set_effect`, such as `{"Osc A Table":"Glass","Filter On":"On"}`. Its `macro_names` names the four macros, as in `{"Macro 1":"Wobble"}`. Knobs and modulations keep the names Macro 1 to Macro 4 for you.
-- `preset` in `add_track`, `add_effect`, `replace_effect` and `set_effect` takes a name from `{"kind":"presets","slot":"Wave Synth"}`. It replaces the whole sound, with its modulations and the names of the macros. Only curves stay. `knobs` and `macro_names` in the same action come on top of it. The reply lists the knobs that you gave, not all that the preset sets.
-- Presets are files of the person and no part of the song. Send `save_preset` and `edit_preset` alone. Undo does not take them back, so ask before you replace or delete one. Presets that come with Moss can only get a star. To change one, save it under another name.
 - Curves on an amount use the name of the modulation as `knob`: `{"slot":"s1","knob":"LFO 1 to Filter Cutoff"}`.
-- A name that does not exist brings up the three closest ones.
+
+### Presets
+
+Use `read presets` with a slot ID or a built-in device name such as Reverb. Pass a listed `name`, including a preset saved by the person, as `preset` in `add_track`, `add_effect`, `replace_effect` or `set_effect`. It replaces the whole sound. `knobs` or `macro_names` in the same action come on top of it. The reply lists the knobs that you gave, not all that the preset sets. Automation curves stay. A misspelt name gets nearby suggestions when the list has presets.
+
+| Action | How to use it |
+| --- | --- |
+| `save_preset` | Saves the sound of `slot` under `name` for this device. If the name exists, the action fails unless you set `replace:true`. Give `category` if the device has categories. Optional `good_for` says what the preset is good for in a few words |
+| `edit_preset` | Give the `preset` and its `device` name, which defaults to Wave Synth. Give a new `name`, change `starred`, or move the file to the Trash with `delete:true` |
+
+Send `save_preset` and `edit_preset` alone. Preset files are local to the profile and Undo leaves them in place. Ask before replacing a file with `replace:true` or moving one to the Trash. Factory presets can be starred or saved under a new name.
 
 ### Other people’s plug-ins
 

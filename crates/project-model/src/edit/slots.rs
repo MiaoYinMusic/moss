@@ -576,6 +576,25 @@ impl Editor {
         slot: SlotId,
         knobs: &[(u16, Option<f64>)],
     ) -> Result<(), EditError> {
+        self.change_knobs(slot, knobs, false)
+    }
+
+    /// The same, and it writes values that are there already, too. Of two people who set the
+    /// same knobs at the same time, one has it their way, and nobody gets a mixture.
+    pub fn set_knobs(
+        &mut self,
+        slot: SlotId,
+        knobs: &[(u16, Option<f64>)],
+    ) -> Result<(), EditError> {
+        self.change_knobs(slot, knobs, true)
+    }
+
+    fn change_knobs(
+        &mut self,
+        slot: SlotId,
+        knobs: &[(u16, Option<f64>)],
+        is_whole: bool,
+    ) -> Result<(), EditError> {
         let old = self.find_slot(slot)?;
         if let Some(fx) = old.device.midi_effect() {
             self.check_slot(&old)?;
@@ -611,6 +630,8 @@ impl Editor {
                 }
                 if value != old.knobs.get(knob).copied() {
                     editor.put(slot, field, value);
+                } else if is_whole {
+                    editor.put_again(slot.into(), field, value.into());
                 }
             }
             Ok(())
@@ -634,16 +655,42 @@ impl Editor {
         })
     }
 
-    /// Remembers which sound a Wave Synth has. Cmd-Z leaves that alone, except as a part of a
-    /// larger edit such as loading the sound.
+    /// Remembers which preset a device has. Cmd-Z leaves the name alone unless it is part
+    /// of a larger edit, such as loading the preset.
     pub fn name_preset(&mut self, slot: SlotId, name: &str) -> Result<(), EditError> {
+        self.change_preset_name(slot, name, false)
+    }
+
+    /// Writes the name even when it matches, so it goes with the knobs of a concurrent load.
+    pub fn set_preset_name(&mut self, slot: SlotId, name: &str) -> Result<(), EditError> {
+        self.change_preset_name(slot, name, true)
+    }
+
+    /// Check before saving a preset file, since a failed song edit cannot undo that write.
+    pub fn check_preset_slot(&self, slot: SlotId) -> Result<(), EditError> {
+        let old = self.find_slot(slot)?;
+        if !old.device.has_knobs() {
+            return Err(EditError::WrongKind(
+                "choose an instrument or an effect of Moss",
+            ));
+        }
+        self.check_slot(&old)?;
+        self.check_not_frozen([old.track])
+    }
+
+    fn change_preset_name(
+        &mut self,
+        slot: SlotId,
+        name: &str,
+        is_whole: bool,
+    ) -> Result<(), EditError> {
+        self.check_preset_slot(slot)?;
+        let old = self.find_slot(slot)?;
         self.edit(ChangeKind::Plugin, "Name Preset", |editor| {
-            let old = editor.find_slot(slot)?;
-            if !is_wave_synth(&old) {
-                return Err(EditError::WrongKind("choose a Wave Synth"));
-            }
             let name = super::clean_name(name);
-            if name != old.preset {
+            if is_whole {
+                editor.put_again(slot.into(), Field::PRESET, name.as_str().into());
+            } else if name != old.preset {
                 editor.put(slot, Field::PRESET, name.as_str());
             }
             Ok(())

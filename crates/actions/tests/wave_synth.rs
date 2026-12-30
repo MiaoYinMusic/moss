@@ -65,6 +65,36 @@ fn agents_are_told_of_it() {
     {
         assert!(texts.contains(word), "{word}");
     }
+    let actions = moss_actions::all();
+    let schema = |name| {
+        actions
+            .iter()
+            .find(|action| action.name == name)
+            .unwrap()
+            .schema()
+    };
+    let save = schema("save_preset");
+    assert_eq!(
+        save["properties"]["good_for"]["description"],
+        "What it is good for, in a few words."
+    );
+    assert!(
+        !save["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("category"))
+    );
+    let edit = schema("edit_preset");
+    assert_eq!(
+        edit["properties"]["device"]["description"],
+        "Built-in device name. Wave Synth if left out."
+    );
+    assert!(
+        !edit["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("device"))
+    );
     let built_in = read(&mut d, &mut s, json!({"kind":"plugins"}))["built_in"].take();
     let four = json!(["Synth", "Wave Synth", "Drums", "Sampler"]);
     assert_eq!(built_in["instruments"], four);
@@ -509,12 +539,12 @@ fn an_agent_renames_stars_and_deletes() {
     let wrong = |d: &mut ActionRunner, s: &mut Rig, what: Value| {
         d.read(s, &Pointing::default(), what).unwrap_err().text
     };
-    let refused = wrong(
+    let unknown = read(
         &mut d,
         &mut s,
         json!({"kind":"presets","slot":"Wave Synth","category":"Sad"}),
     );
-    assert!(refused.contains("Bass, Lead, Pad"), "{refused}");
+    assert_eq!(unknown["items"], json!([]));
     let refused = wrong(
         &mut d,
         &mut s,
@@ -525,5 +555,55 @@ fn an_agent_renames_stars_and_deletes() {
     assert!(refused.contains("only for kind presets"), "{refused}");
     // The older instruments have few, and these can be searched, too.
     let what = json!({"kind":"presets","slot":"Synth","search":"bell"});
-    assert_eq!(read(&mut d, &mut s, what)["items"], json!(["Chiming Bell"]));
+    assert_eq!(
+        read(&mut d, &mut s, what)["items"],
+        json!([{"name":"Chiming Bell"}])
+    );
+}
+
+#[test]
+fn an_agent_saves_finds_loads_and_deletes_a_reverb_preset() {
+    let (mut d, mut s) = start();
+    act(
+        &mut d,
+        &mut s,
+        json!({"do":"add_track","kind":"audio","name":"Voice"}),
+    )
+    .unwrap();
+    let add = json!({"do":"add_effect","track":"Voice","effect":"Reverb","knobs":{"Decay":"4 s"}});
+    act(&mut d, &mut s, add).unwrap();
+    let strip = read(&mut d, &mut s, json!({"kind":"strip","track":"Voice"}));
+    let slot = &strip["plug_ins"][0]["id"];
+    let name = "Quiet Space";
+    let save = json!({"do":"save_preset","slot":slot,"name":name,"good_for":"Close voices"});
+    assert_eq!(act(&mut d, &mut s, save).unwrap()["preset"], name);
+    let search = json!({"kind":"presets","slot":"Reverb","search":"voices"});
+    let rows = read(&mut d, &mut s, search.clone());
+    assert_eq!(
+        rows["items"],
+        json!([{"name":name,"good_for":"Close voices","own":true}])
+    );
+    assert_eq!(
+        read(&mut d, &mut s, json!({"kind":"presets","slot":slot}))["items"],
+        rows["items"]
+    );
+
+    let change = json!({"do":"set_effect","slot":slot,"knobs":{"Decay":"8 s"}});
+    act(&mut d, &mut s, change).unwrap();
+    let query = json!({"kind":"knobs","slots":[slot]});
+    let edited = read(&mut d, &mut s, query.clone());
+    assert_eq!(edited["items"][0]["edited"], true);
+    assert!(edited["items"][0]["knobs"]["Decay"].is_string());
+
+    let load = json!({"do":"set_effect","slot":slot,"preset":name});
+    act(&mut d, &mut s, load).unwrap();
+    let loaded = read(&mut d, &mut s, query);
+    assert_eq!(loaded["items"][0]["preset"], name);
+    assert_eq!(loaded["items"][0]["knobs"], json!({}));
+    assert!(loaded["items"][0].get("edited").is_none());
+
+    d.set_trash(|path| std::fs::remove_file(path).map_err(|error| error.to_string()));
+    let delete = json!({"do":"edit_preset","device":"Reverb","preset":name,"delete":true});
+    assert_eq!(act(&mut d, &mut s, delete).unwrap()["deleted"], name);
+    assert_eq!(read(&mut d, &mut s, search)["items"], json!([]));
 }

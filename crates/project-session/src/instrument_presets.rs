@@ -1,4 +1,4 @@
-//! The sounds of the Wave Synth by name: those that come with Moss, and those that people save.
+//! The presets of Moss’s own devices by name: those that come with Moss, and those that people save.
 //! These are files in the profile, which they can send each other.
 //!
 //! ```text
@@ -14,15 +14,17 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use moss_instruments::preset_text::{Preset, Unreadable};
 pub use moss_instruments::wave::preset::{CATEGORIES, values_of};
-use moss_instruments::wave::preset::{Preset, Unreadable, factory};
 use moss_project_model::project_file::{self, id_at};
-use moss_project_model::{Editor, Slot, SlotId, file_name};
+use moss_project_model::{EditError, Editor, Project, Slot, SlotId, file_name};
 
+use crate::effects::fitting;
 use crate::plugin_favorites::{FavoritesFile, write_safely};
 use crate::templates::sorting_key;
-use crate::{AgentEdit, Instrument, Session, SessionError, wave_synth};
+use crate::{AgentEdit, FactoryDevice, Instrument, Session, SessionError};
 
+const WAVE: FactoryDevice = FactoryDevice::Instrument(Instrument::WaveSynth);
 const FOLDER: &str = "Presets";
 const ENDING: &str = ".mosspreset";
 const STARS: &str = "favorites.txt";
@@ -40,6 +42,7 @@ pub fn changes() -> u64 {
 /// All that a preset sets in a slot.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sound {
+    pub device: Option<FactoryDevice>,
     /// Of the preset that it had last.
     pub name: String,
     pub macros: [String; 4],
@@ -49,6 +52,7 @@ pub struct Sound {
 impl Sound {
     pub fn of(slot: &Slot) -> Self {
         Self {
+            device: FactoryDevice::of(&slot.device),
             name: slot.preset.clone(),
             macros: slot.macro_names.clone(),
             knobs: slot.knobs.clone(),
@@ -59,6 +63,7 @@ impl Sound {
 /// One in the list. No two have the same name.
 #[derive(Clone, Debug, PartialEq)]
 pub struct InstrumentPreset {
+    pub device: FactoryDevice,
     pub name: String,
     pub is_starred: bool,
     /// Those that come with Moss have none.
@@ -67,6 +72,16 @@ pub struct InstrumentPreset {
 }
 
 impl InstrumentPreset {
+    pub(crate) fn factory(device: FactoryDevice, sound: Preset) -> Self {
+        Self {
+            device,
+            name: sound.name.clone(),
+            is_starred: false,
+            file: None,
+            sound: Ok(sound),
+        }
+    }
+
     /// Whether it is a file on this computer. The others come with Moss.
     pub fn is_own(&self) -> bool {
         self.file.is_some()
@@ -76,11 +91,26 @@ impl InstrumentPreset {
         self.file.as_deref()
     }
 
-    /// One of [`CATEGORIES`].
     pub fn category(&self) -> &'static str {
-        let written = self.sound.as_ref().map_or("", |sound| &sound.category);
-        let known = CATEGORIES.iter().find(|it| **it == written);
-        known.unwrap_or(&"Other")
+        let categories = self.device.categories();
+        if categories.is_empty() {
+            return "";
+        }
+        let written = self
+            .sound
+            .as_ref()
+            .map_or("", |sound| sound.category.as_str());
+        categories
+            .iter()
+            .copied()
+            .find(|it| *it == written)
+            .unwrap_or("Other")
+    }
+
+    pub fn good_for(&self) -> &str {
+        self.sound
+            .as_ref()
+            .map_or("", |sound| sound.good_for.as_str())
     }
 
     /// The error says why it cannot be loaded.
@@ -91,6 +121,9 @@ impl InstrumentPreset {
                 Unreadable::Newer => format!(
                     "“{name}” comes from a newer version of Moss. Update Moss and try again."
                 ),
+                Unreadable::Other => format!(
+                    "“{name}” belongs to another device. Move it to that device’s preset folder."
+                ),
                 Unreadable::Damaged => format!("“{name}” is damaged. Move it to the Trash."),
                 Unreadable::Closed => {
                     format!("Moss couldn’t read “{name}”. Check the permissions of its file.")
@@ -99,31 +132,85 @@ impl InstrumentPreset {
         })
     }
 
-    /// What a slot has once this is loaded.
+    /// The sound the Wave Synth browser is trying. Other devices also need the live slot.
     pub fn to_sound(&self) -> Result<Sound, SessionError> {
         let sound = self.sound()?;
         Ok(Sound {
+            device: Some(self.device),
             name: self.name.clone(),
             macros: sound.macros.clone(),
             knobs: sound.values.clone(),
         })
     }
 
-    /// Whether each of these words is in the name or the category. `category` is what the window
-    /// calls it in its language.
+    /// Whether each word is in the name, category or description. The window can also give
+    /// its translation of the category.
     pub fn is_found(&self, words: &str, category: &str) -> bool {
-        let text = format!("{} {} {category}", self.name, self.category()).to_lowercase();
+        let text = format!(
+            "{} {} {} {category}",
+            self.name,
+            self.category(),
+            self.good_for()
+        )
+        .to_lowercase();
         let words = words.to_lowercase();
         words.split_whitespace().all(|word| text.contains(word))
     }
 
-    /// Whether somebody has changed the sound since a slot got this one.
-    pub fn differs_from(&self, now: &Sound) -> bool {
-        let is_same = |sound: &Preset| {
-            sound.macros == now.macros
+    /// Whether reloading the preset would change its name or any of its settings.
+    pub fn differs_from(&self, project: &Project, slot: &Slot) -> bool {
+        if self.device == WAVE {
+            return self.differs_from_wave(&Sound::of(slot));
+        }
+        self.sound().is_ok_and(|sound| {
+            FactoryDevice::of(&slot.device) == Some(self.device)
+                && (slot.preset != self.name
+                    || differs(slot, &self.knobs_to_load(project, slot, sound)))
+        })
+    }
+
+    /// The Wave Synth compares the sound as it would be written to a preset file.
+    pub fn differs_from_wave(&self, now: &Sound) -> bool {
+        !self.sound.as_ref().is_ok_and(|sound| {
+            self.name == now.name
+                && sound.macros == now.macros
                 && values_of(&now.knobs).is_some_and(|values| values == sound.values)
+        })
+    }
+
+    /// The preset's base values in this slot. Kept knobs have no value here.
+    pub fn knobs_to_load(
+        &self,
+        project: &Project,
+        slot: &Slot,
+        sound: &Preset,
+    ) -> Vec<(u16, Option<f64>)> {
+        let fitted = match self.device {
+            FactoryDevice::Fx(effect) => fitting(project, slot.track, effect),
+            _ => Vec::new(),
         };
-        !self.sound.as_ref().is_ok_and(is_same)
+        self.device
+            .parameters()
+            .iter()
+            .filter(|knob| !self.device.keeps(knob.id))
+            .map(|knob| {
+                let id = knob.id;
+                let wanted = fitted
+                    .iter()
+                    .find(|(of, _)| *of == id)
+                    .and_then(|(_, value)| *value)
+                    .or_else(|| sound.values.get(&id).copied())
+                    .unwrap_or(knob.default);
+                // Keep the stored representation when the knob already sounds right.
+                let now = slot.knobs.get(&id).copied();
+                let value = if now.unwrap_or(knob.default) == wanted {
+                    now
+                } else {
+                    Some(wanted)
+                };
+                (id, value)
+            })
+            .collect()
     }
 }
 
@@ -144,26 +231,66 @@ pub fn next_to<'a>(
     Some(all[at])
 }
 
-/// Puts a sound into a Wave Synth, in one step. All that was there goes, also what only a newer
-/// Moss knows. Only the curves stay.
+pub fn device_at(project: &Project, slot: SlotId) -> Result<FactoryDevice, EditError> {
+    let slot = project.slot(slot).ok_or(EditError::NoSuchSlot(slot))?;
+    FactoryDevice::of(&slot.device).ok_or(EditError::WrongKind(
+        "choose an instrument or an effect of Moss",
+    ))
+}
+
+fn differs(slot: &Slot, knobs: &[(u16, Option<f64>)]) -> bool {
+    knobs
+        .iter()
+        .any(|(id, value)| slot.knobs.get(id).copied() != *value)
+}
+
+/// Loads the sound and the name together. Wave Synth uses its original restore path.
 pub fn load(
     editor: &mut Editor,
     slot: SlotId,
     preset: &InstrumentPreset,
 ) -> Result<(), SessionError> {
-    put(editor, slot, &preset.to_sound()?)
+    let project = editor.project();
+    let old = project.slot(slot).ok_or(EditError::NoSuchSlot(slot))?;
+    if FactoryDevice::of(&old.device) != Some(preset.device) {
+        return Err(SessionError::say("Choose a preset of this device."));
+    }
+    editor.check_preset_slot(slot)?;
+    if preset.device == WAVE {
+        return put(editor, slot, &preset.to_sound()?);
+    }
+    let sound = preset.sound()?;
+    let knobs = preset.knobs_to_load(project, old, sound);
+    if old.preset != preset.name || differs(old, &knobs) {
+        editor.group("Load Preset", |editor| {
+            editor.set_knobs(slot, &knobs)?;
+            editor.set_preset_name(slot, &preset.name)
+        })?;
+    }
+    Ok(())
 }
 
-/// The same with a sound that a slot had.
+/// Restores the stored values, including which knobs were unset before trying a preset.
 pub fn put(editor: &mut Editor, slot: SlotId, sound: &Sound) -> Result<(), SessionError> {
-    let old = wave_synth::synth(editor.project(), slot)?;
+    let project = editor.project();
+    let old = project.slot(slot).ok_or(EditError::NoSuchSlot(slot))?;
+    let device = FactoryDevice::of(&old.device);
+    if device.is_none() || device != sound.device {
+        return Err(SessionError::say("Choose a sound of this device."));
+    }
+    editor.check_preset_slot(slot)?;
     let mut knobs: BTreeMap<_, _> = old.knobs.keys().map(|id| (*id, None)).collect();
     knobs.extend(sound.knobs.iter().map(|(id, value)| (*id, Some(*value))));
-    let knobs: Vec<_> = knobs.into_iter().collect();
+    let knobs: Vec<_> = knobs
+        .into_iter()
+        .filter(|(id, value)| old.knobs.get(id).copied() != *value)
+        .collect();
     editor.group("Load Preset", |editor| {
         editor.turn_knobs(slot, &knobs)?;
-        for (number, name) in sound.macros.iter().enumerate() {
-            editor.name_macro(slot, number, name)?;
+        if device == Some(WAVE) {
+            for (number, name) in sound.macros.iter().enumerate() {
+                editor.name_macro(slot, number, name)?;
+            }
         }
         editor.name_preset(slot, &sound.name)
     })?;
@@ -184,12 +311,12 @@ impl InstrumentPresets {
     }
 
     /// Where people find their files, once they have saved one.
-    pub fn files(&self) -> PathBuf {
-        self.folder.join(Instrument::WaveSynth.name())
+    pub fn files(&self, device: FactoryDevice) -> PathBuf {
+        self.folder.join(device.name())
     }
 
-    fn path(&self, name: &str) -> PathBuf {
-        self.files().join(format!("{name}{ENDING}"))
+    fn path(&self, device: FactoryDevice, name: &str) -> PathBuf {
+        self.files(device).join(format!("{name}{ENDING}"))
     }
 
     fn stars(&self) -> FavoritesFile {
@@ -198,31 +325,39 @@ impl InstrumentPresets {
 
     /// In the order in which they are shown. One that somebody has saved hides one of ours with
     /// the same name.
-    pub fn all(&self) -> Vec<InstrumentPreset> {
-        let mut all = self.own();
-        let names: BTreeSet<_> = all.iter().map(|it| it.name.to_lowercase()).collect();
-        let ours = factory().iter();
-        let ours = ours.filter(|it| !names.contains(&it.name.to_lowercase()));
-        all.extend(ours.map(|sound| InstrumentPreset {
-            name: sound.name.clone(),
-            is_starred: false,
-            file: None,
-            sound: Ok(sound.clone()),
-        }));
+    pub fn all(&self, device: FactoryDevice) -> Vec<InstrumentPreset> {
+        let mut own = self.own(device);
+        let names: BTreeSet<_> = own.iter().map(|it| it.name.to_lowercase()).collect();
+        let sort = |it: &InstrumentPreset| {
+            let category = device
+                .categories()
+                .iter()
+                .position(|name| *name == it.category());
+            (category, sorting_key(&it.name), it.name.clone())
+        };
+        let mut all: Vec<_> = device
+            .presets()
+            .into_iter()
+            .filter(|it| !names.contains(&it.name.to_lowercase()))
+            .map(|sound| InstrumentPreset::factory(device, sound))
+            .collect();
+        if device != WAVE {
+            own.sort_by_cached_key(sort);
+        }
+        all.extend(own);
         let stars = self.stars().current();
         for preset in &mut all {
-            preset.is_starred = stars.is_starred(&star_of(&preset.name));
+            preset.is_starred = stars.is_starred(&star_of(device, &preset.name));
         }
-        all.sort_by_cached_key(|it| {
-            let category = CATEGORIES.iter().position(|name| *name == it.category());
-            (category, sorting_key(&it.name), it.name.clone())
-        });
+        if device == WAVE {
+            all.sort_by_cached_key(sort);
+        }
         all
     }
 
     /// Without their stars.
-    fn own(&self) -> Vec<InstrumentPreset> {
-        let files = fs::read_dir(self.files()).into_iter().flatten();
+    fn own(&self, device: FactoryDevice) -> Vec<InstrumentPreset> {
+        let files = fs::read_dir(self.files(device)).into_iter().flatten();
         let read = |file: std::io::Result<fs::DirEntry>| {
             let path = file.ok()?.path();
             let name = path.file_name()?.to_str()?;
@@ -234,9 +369,11 @@ impl InstrumentPresets {
                 && !name.starts_with('.')
                 && !name.contains(char::is_control);
             is_shown.then(|| InstrumentPreset {
+                device,
                 name: name.to_owned(),
                 is_starred: false,
-                sound: fs::read(&path).map_or(Err(Unreadable::Closed), |it| Preset::read(&it)),
+                sound: fs::read(&path)
+                    .map_or(Err(Unreadable::Closed), |it| device.read_preset(&it)),
                 file: Some(path.clone()),
             })
         };
@@ -244,22 +381,26 @@ impl InstrumentPresets {
     }
 
     /// In whatever upper and lower case.
-    pub fn named(&self, name: &str) -> Result<InstrumentPreset, SessionError> {
-        self.find(name)
+    pub fn named(
+        &self,
+        device: FactoryDevice,
+        name: &str,
+    ) -> Result<InstrumentPreset, SessionError> {
+        self.find(device, name)
             .ok_or_else(|| SessionError::say(format!("There is no preset named “{name}”.")))
     }
 
-    fn find(&self, name: &str) -> Option<InstrumentPreset> {
-        let mut all = self.all();
-        let at = self.place(&all, name)?;
+    fn find(&self, device: FactoryDevice, name: &str) -> Option<InstrumentPreset> {
+        let mut all = self.all(device);
+        let at = self.place(device, &all, name)?;
         Some(all.swap_remove(at))
     }
 
     /// Where it is among [`Self::all`].
-    fn place(&self, all: &[InstrumentPreset], name: &str) -> Option<usize> {
+    fn place(&self, device: FactoryDevice, all: &[InstrumentPreset], name: &str) -> Option<usize> {
         // First the file with this name. The disk decides which one that is: many take other
         // upper and lower case for the same, and accents that are written in another way.
-        let id = id_at(&self.path(name)).ok();
+        let id = id_at(&self.path(device, name)).ok();
         let is_there = |it: &InstrumentPreset| {
             let file = it.file.as_ref().filter(|_| id.is_some());
             file.is_some_and(|file| id_at(file).ok() == id)
@@ -278,59 +419,85 @@ impl InstrumentPresets {
         slot: SlotId,
         name: &str,
         category: &str,
+        good_for: Option<&str>,
         replace: bool,
     ) -> Result<String, SessionError> {
         let mut name = checked(name)?;
-        if !CATEGORIES.contains(&category) {
+        let device = device_at(editor.project(), slot)?;
+        let categories = device.categories();
+        if categories.is_empty() && !category.is_empty() {
+            return Err(SessionError::say("These presets have no categories."));
+        }
+        if !categories.is_empty() && !categories.contains(&category) {
             return Err(SessionError::say("Choose a category for the preset."));
         }
-        let from = wave_synth::synth(editor.project(), slot)?;
-        let mut path = self.path(&name);
+        let from = editor
+            .project()
+            .slot(slot)
+            .ok_or(EditError::NoSuchSlot(slot))?;
+        editor.check_preset_slot(slot)?;
+        let mut path = self.path(device, &name);
+        let mut description = String::new();
         let mut unknown = Vec::new();
-        if let Some(old) = self.find(&name) {
+        if let Some(old) = self.find(device, &name) {
             // First, because nothing may take the place of what cannot be read.
-            unknown.clone_from(&old.sound()?.unknown);
+            let old_sound = old.sound()?;
+            unknown.clone_from(&old_sound.unknown);
+            description.clone_from(&old_sound.good_for);
             if !replace {
                 return Err(is_there(&old.name));
             }
             name = old.name;
-            path = old.file.unwrap_or_else(|| self.path(&name));
+            path = old.file.unwrap_or_else(|| self.path(device, &name));
         }
         let sound = Preset {
             name: name.clone(),
             category: category.to_owned(),
+            good_for: good_for.map_or(description, str::to_owned),
             macros: from.macro_names.clone(),
-            values: values_of(&from.knobs).ok_or_else(|| {
-                let name = Instrument::WaveSynth.name();
+            values: device.values_of(&from.knobs).ok_or_else(|| {
+                let name = device.name();
                 SessionError::say(format!("Update Moss to use “{name}”."))
             })?,
             unknown,
         };
-        fs::create_dir_all(self.files())
-            .and_then(|()| write_safely(&path, &sound.write()))
+        fs::create_dir_all(self.files(device))
+            .and_then(|()| write_safely(&path, &sound.write_for(device.name())))
             .map_err(|error| SessionError::Io("The preset could not be saved", error))?;
         changed();
-        editor.name_preset(slot, &name)?;
+        editor.name_preset(slot, &name).map_err(|error| {
+            SessionError::say(format!(
+                "The preset was saved. Moss couldn’t write its name to the song. {error}"
+            ))
+        })?;
         Ok(name)
     }
 
     /// Returns the new name. Songs that have the old one keep it.
-    pub fn rename(&self, name: &str, new: &str) -> Result<String, SessionError> {
-        let (old, file) = self.own_named(name)?;
+    pub fn rename(
+        &self,
+        device: FactoryDevice,
+        name: &str,
+        new: &str,
+    ) -> Result<String, SessionError> {
+        let (old, file) = self.own_named(device, name)?;
         old.sound()?;
         let new = checked(new)?;
         // It can also get other upper and lower case.
-        if let Some(other) = self.find(&new).filter(|other| other.file != old.file) {
+        if let Some(other) = self
+            .find(device, &new)
+            .filter(|other| other.file != old.file)
+        {
             return Err(is_there(&other.name));
         }
         // First, because nothing has changed yet if this fails.
         if old.is_starred {
-            self.set_star(&new, true)?;
+            self.set_star(device, &new, true)?;
         }
-        let renamed = project_file::replace(&file, &self.path(&new));
+        let renamed = project_file::replace(&file, &self.path(device, &new));
         if old.is_starred && new != old.name {
             let gone = if renamed.is_ok() { &old.name } else { &new };
-            self.forget_star(gone);
+            self.forget_star(device, gone);
         }
         renamed.map_err(|error| SessionError::Io("The preset could not be renamed", error))?;
         changed();
@@ -340,23 +507,28 @@ impl InstrumentPresets {
     /// `trash` gets the file. It stays if that fails.
     pub fn delete(
         &self,
+        device: FactoryDevice,
         name: &str,
         trash: impl FnOnce(&Path) -> Result<(), String>,
     ) -> Result<(), SessionError> {
-        let (old, file) = self.own_named(name)?;
+        let (old, file) = self.own_named(device, name)?;
         trash(&file).map_err(|error| {
             SessionError::say(format!("“{}” is still where it was. {error}", old.name))
         })?;
         changed();
         if old.is_starred {
-            self.forget_star(&old.name);
+            self.forget_star(device, &old.name);
         }
         Ok(())
     }
 
     /// With its file.
-    fn own_named(&self, name: &str) -> Result<(InstrumentPreset, PathBuf), SessionError> {
-        let preset = self.named(name)?;
+    fn own_named(
+        &self,
+        device: FactoryDevice,
+        name: &str,
+    ) -> Result<(InstrumentPreset, PathBuf), SessionError> {
+        let preset = self.named(device, name)?;
         let file = preset.file.clone().ok_or_else(|| {
             let name = &preset.name;
             SessionError::say(format!(
@@ -366,15 +538,15 @@ impl InstrumentPresets {
         Ok((preset, file))
     }
 
-    pub fn star(&self, name: &str, on: bool) -> Result<(), SessionError> {
-        self.set_star(&self.named(name)?.name, on)
+    pub fn star(&self, device: FactoryDevice, name: &str, on: bool) -> Result<(), SessionError> {
+        self.set_star(device, &self.named(device, name)?.name, on)
     }
 
-    fn set_star(&self, name: &str, on: bool) -> Result<(), SessionError> {
+    fn set_star(&self, device: FactoryDevice, name: &str, on: bool) -> Result<(), SessionError> {
         fs::create_dir_all(&self.folder)
             .map_err(|error| SessionError::Io("Moss couldn’t save the favorites", error))?;
         self.stars().change(|stars| {
-            stars.set_starred(&star_of(name), on);
+            stars.set_starred(&star_of(device, name), on);
             Ok(())
         })?;
         changed();
@@ -382,8 +554,8 @@ impl InstrumentPresets {
     }
 
     /// Of a name that no preset has any more. If this fails, only a line is left that nobody sees.
-    fn forget_star(&self, name: &str) {
-        self.set_star(name, false).ok();
+    fn forget_star(&self, device: FactoryDevice, name: &str) {
+        self.set_star(device, name, false).ok();
     }
 }
 
@@ -391,15 +563,17 @@ fn changed() {
     CHANGES.fetch_add(1, Ordering::Relaxed);
 }
 
-/// Looks up the presets of many slots. It reads the disk once, and only if one of them has a preset.
+/// Reads each device’s folder once, when the first slot with a name needs it.
 pub struct PresetsOfSlots {
     presets: InstrumentPresets,
-    all: OnceCell<Vec<InstrumentPreset>>,
+    all: Vec<(FactoryDevice, OnceCell<Vec<InstrumentPreset>>)>,
 }
 
 impl PresetsOfSlots {
     pub fn new(presets: InstrumentPresets) -> Self {
-        let all = OnceCell::new();
+        let all = FactoryDevice::all()
+            .map(|device| (device, OnceCell::new()))
+            .collect();
         Self { presets, all }
     }
 
@@ -408,15 +582,16 @@ impl PresetsOfSlots {
         if slot.preset.is_empty() {
             return None;
         }
-        let all = self.all.get_or_init(|| self.presets.all());
-        let preset = &all[self.presets.place(all, &slot.preset)?];
+        let device = FactoryDevice::of(&slot.device)?;
+        let (_, cached) = self.all.iter().find(|(of, _)| *of == device)?;
+        let all = cached.get_or_init(|| self.presets.all(device));
+        let preset = &all[self.presets.place(device, all, &slot.preset)?];
         preset.sound.is_ok().then_some(preset)
     }
 }
 
-/// Another instrument may get presets, too.
-fn star_of(name: &str) -> String {
-    format!("{}/{name}", Instrument::WaveSynth.name())
+fn star_of(device: FactoryDevice, name: &str) -> String {
+    format!("{}/{name}", device.name())
 }
 
 fn is_there(name: &str) -> SessionError {
@@ -457,10 +632,18 @@ impl Session {
         slot: SlotId,
         name: &str,
         category: &str,
+        good_for: Option<&str>,
         replace: bool,
     ) -> Result<String, SessionError> {
         let presets = self.instrument_presets();
-        presets.save(&mut self.core.editor, slot, name, category, replace)
+        presets.save(
+            &mut self.core.editor,
+            slot,
+            name,
+            category,
+            good_for,
+            replace,
+        )
     }
 
     /// The same for an agent. The history names it.
@@ -469,11 +652,12 @@ impl Session {
         slot: SlotId,
         name: &str,
         category: &str,
+        good_for: Option<&str>,
         replace: bool,
         by: AgentEdit,
     ) -> Result<String, SessionError> {
         self.core.editor.set_agent(Some(by.agent));
-        let saved = self.save_instrument_preset(slot, name, category, replace);
+        let saved = self.save_instrument_preset(slot, name, category, good_for, replace);
         self.core.editor.set_agent(None);
         saved
     }
