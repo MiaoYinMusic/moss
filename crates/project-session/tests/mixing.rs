@@ -728,6 +728,32 @@ fn a_preset_of_an_effect_sets_every_knob_in_one_step() {
     assert!(rig.load_preset(gain, 0).is_err(), "it has none");
 }
 
+#[test]
+fn a_delay_preset_keeps_the_direct_sound_of_an_extra_instrument_output() {
+    let mut rig = Rig::new("Anna");
+    rig.plugins
+        .outputs
+        .replace(vec!["Main".into(), "Room".into()]);
+    let (kit, instrument) = rig.add_instrument("Kit");
+    rig.until("output names", |s| {
+        s.project()
+            .slot(instrument)
+            .is_some_and(|s| s.output_names.len() == 2)
+    });
+    let room = rig.edit(|e| e.add_output_bus(kit)).unwrap();
+    let (_, echo) = rig.edit(|e| e.add_send_to_new_bus(kit, "Echo")).unwrap();
+    let preset = Effect::Delay
+        .presets()
+        .iter()
+        .position(|preset| preset.name == "Vocal Slap")
+        .unwrap();
+    for (bus, expected) in [(echo, [0., 100.]), (room, [100., 22.])] {
+        let delay = rig.insert_effect(bus, Effect::Delay, None).unwrap();
+        rig.load_preset(delay, preset).unwrap();
+        assert_eq!([10, 11].map(|id| rig.knob(delay, id).unwrap()), expected);
+    }
+}
+
 /// What the window of a Delay draws: the echoes of its knobs at this tempo, how loud the input is
 /// just now, how far Ducking has turned the echoes down, and whether Freeze holds something.
 #[test]

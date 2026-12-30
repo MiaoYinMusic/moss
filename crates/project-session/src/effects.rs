@@ -25,10 +25,12 @@ pub(crate) fn device_of(effect: Effect) -> Device {
 /// that only gets sends, a reverb or a delay gives nothing but its own sound: the
 /// tracks are heard already.
 fn fitting(project: &Project, track: TrackId, effect: Effect) -> Vec<(u16, Option<f64>)> {
-    let is_bus = (project.track(track)).is_some_and(|track| track.kind == TrackKind::Bus);
+    let is_bus_without_input = project
+        .track(track)
+        .is_some_and(|strip| strip.kind == TrackKind::Bus && strip.input.is_none());
     let strips = project.strips_in_order().into_iter();
     let has_tracks = strips.map(|strip| strip.output).any(|to| to == Some(track));
-    if !is_bus || has_tracks {
+    if !is_bus_without_input || has_tracks {
         return Vec::new();
     }
     let knobs = effect.parameters().iter();
