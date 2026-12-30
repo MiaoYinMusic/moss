@@ -144,11 +144,11 @@ Use `LARGE` (900 × 672) and `LOW` (900 × 480) for a stage with a browser on it
 Return the title controls with their frames so a press there goes to the control. Use `title_side_chain` for a side chain or `title_level` for a level. The frame adds a divider before Close when there are title controls.
 Use `Layout` to place the controls in `stage` and the knob row and cards in `cards`.
 Leave `Layout::preset_row` for the browser and put stage choices in `stage_end`. Both use the preset width of the layout. Set it with `with_preset_width` when the device needs a different width.
-Build the knob row with `knob_row` and the cards from the fields in `parts/look.rs`, all with the panel's `Parameters`. For a grip use `grip_at` with a `Pull`. `names` puts its name and value where there is room.
+Build the knob row with `knob_row` and the cards from the fields in `parts/look.rs`, all with the panel's `Parameters`. An arc begins at zero if the range goes through zero. For an amount such as the level of a drum, `Slot::level` fills it from the left. For a grip use `grip_at` with a `Pull`. `names` puts its name and value where there is room.
 `Parameters` has the keys for all of them. Tab goes to the next knob or field, the arrows, Page Up and Page Down turn it, Return does what a click does, ⌥⌫ brings back the usual value, and Space always plays the song. The ring around the control appears only after a key. Use `stop_button` for a button of your own. While Musical Typing is open, Tab is its pedal.
 Say in `notes` why a control has no effect now, and which words stand for its value. `Shown::fitted` is what the place of the device asks of a preset, such as no Dry on a bus that only gets sends.
 In `Alive::pictures`, give each picture a stable position in the list, a frame and the numbers it depends on.
-Put the levels in their own picture so a meter can move without rebuilding the plot.
+Put the levels in their own picture so a meter can move without rebuilding the plot. Return numbers that run with the sound from `Alive::words` with their frames. The open browser hides only what it covers.
 The pictures lie below the controls. For a picture in a card, name the card in `Alive::grounds` and put its controls in an `open_card`.
 The controls show the settings. `Alive::hear` gets the heard values, meters, sound and song position. A ring has a white dot where a curve is heard and not the setting.
 Name the scales of the pictures in `Alive::scales`. They keep still while a hand is on a grip and glide afterwards.
