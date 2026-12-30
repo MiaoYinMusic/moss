@@ -339,7 +339,15 @@ fn save_as_works_also_if_the_other_alternatives_cannot_be_read() {
     let copy = b.folder().join("Copy.moss");
     b.save_as(&copy).unwrap();
     assert_eq!(names(&b), ["Voice", "Keys"]);
-    assert_eq!(spans(&b, slow).len(), 2);
+    // Nobody does it there any more, so he has to know.
+    assert_eq!(spans(&b, slow), [(0, 2 * BAR), (BAR, 3 * BAR)]);
+    b.tick();
+    let notices = b.notices();
+    let told: Vec<_> = { notices.iter() }
+        .filter(|it| it.starts_with(IN_SLOW))
+        .collect();
+    assert_eq!(told.len(), 1, "{notices:?}");
+    assert!(told[0].contains("Check in the copy"), "{told:?}");
 }
 
 type Remote = (moss_sharing::Server, moss_sharing::test_relay::Relay);

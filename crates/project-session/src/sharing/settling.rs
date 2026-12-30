@@ -102,7 +102,8 @@ impl Settling {
         told
     }
 
-    /// Settles all that is left, and waits for that. What the disk refuses stays as it is.
+    /// Settles all that is left, and waits for that. What the disk refuses stays as it is, and says
+    /// so each time.
     pub fn finish(&mut self, core: &mut Core) -> Vec<Told> {
         // This one has not begun with what is here now.
         self.running = None;
@@ -111,6 +112,7 @@ impl Settling {
             return told;
         }
         for id in self.left(core) {
+            self.failures.clear();
             if self.start(core, id)
                 && let Some(running) = self.running.take()
             {

@@ -3160,6 +3160,9 @@ msgstr "Moss 无法创建模板文件夹"
 msgid "Moss could not make the folder for templates. {error}"
 msgstr "Moss 无法创建模板文件夹。{error}"
 
+msgid "Moss could not put together what several people have edited there: {why}. In the copy, nobody does that any more. Check in the copy that the music is where it belongs."
+msgstr "Moss 无法把几个人在那里做的编辑合在一起：{why}。在副本里不会再有人做这件事。请在副本里检查音乐是否在正确的位置。"
+
 msgid "Moss could not put together what several people have edited there: {why}. It tries that again by itself."
 msgstr "Moss 无法把几个人在那里做的编辑合在一起：{why}。Moss 会自动重试。"
 

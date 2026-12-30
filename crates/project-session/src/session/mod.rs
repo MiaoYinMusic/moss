@@ -550,14 +550,29 @@ impl Session {
         self.recording.finish_copies(&mut self.core);
         // The others get it with the original. In the copy, everything counts as done.
         self.settle_crossings();
-        for (id, crossings) in self.sharing.settle_all_elsewhere(&mut self.core) {
-            self.tell(Some(id), crossings.unwrap_or_default());
+        let mut not_settled = Vec::new();
+        for (id, told) in self.sharing.settle_all_elsewhere(&mut self.core) {
+            match told {
+                Ok(crossings) => self.tell(Some(id), crossings),
+                Err(why) => not_settled.push((id, why)),
+            }
         }
         // If this fails, a take that the disk has refused must still wait here.
         let rest = self.core.editor.outgoing().to_vec();
         let before = self.core.place().map(Path::to_owned);
         self.core.editor.save_as(path)?;
         self.sharing.send_last(&mut self.core, rest);
+        for (id, why) in not_settled {
+            let why = why.trim_end_matches('.');
+            self.core.notice(self.in_place(
+                Some(id),
+                format!(
+                    "Moss could not put together what several people have edited there: {why}. In \
+                     the copy, nobody does that any more. Check in the copy that the music is \
+                     where it belongs."
+                ),
+            ));
+        }
         let store = open_store(&self.core.editor, None)?;
         if let Some(from) = before
             && let Err(error) = freeze::copy_all(&from, path, &self.core.editor)
