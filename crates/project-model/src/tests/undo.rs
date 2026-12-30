@@ -2333,6 +2333,34 @@ fn a_region_without_a_track_does_not_come_back_unnoticed() {
     }
 }
 
+/// Ben has moved the region to a track that Anna has deleted, without knowing that. She sees it
+/// elsewhere or not at all, because of what she has done since. Undoing that would show his move,
+/// and the region would be gone without a word.
+#[test]
+fn a_region_does_not_vanish_on_a_track_that_was_deleted_before() {
+    for deletes in [false, true] {
+        let mut band = Band::new(2);
+        let e = &mut band.editors[0];
+        let [bass, keys] =
+            ["Bass", "Keys"].map(|name| e.add_track(TrackKind::Instrument, name, None).unwrap());
+        let clip = e.add_midi_clip(bass, 0, BAR, "Riff").unwrap();
+        band.sync_all();
+        band.editors[1].move_clips(&[to(clip, keys, 0)]).unwrap();
+        let e = &mut band.editors[0];
+        e.delete_tracks(&[keys]).unwrap();
+        match deletes {
+            true => e.delete_clips(&[clip]).unwrap(),
+            false => e.move_clips(&[to(clip, bass, BAR)]).unwrap(),
+        }
+        band.sync_all();
+        let e = &mut band.editors[0];
+        let before = e.document().clone();
+        let error = undo(e).unwrap_err().to_string();
+        assert!(error.contains("deleted the track of"), "{error}");
+        assert_eq!(*e.document(), before);
+    }
+}
+
 /// Two steps in one undo: the older one had been there when the marker was deleted, so this
 /// undo has moved the border since then.
 #[test]
