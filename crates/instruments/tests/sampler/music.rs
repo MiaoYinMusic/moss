@@ -279,6 +279,98 @@ pub fn strings() -> Vec<Sample> {
     vec![sample]
 }
 
+/// Bright strings that somebody plucks, close to full scale.
+fn plucks() -> Vec<Sample> {
+    let mut all = vec![];
+    for (i, root) in [48, 60, 72].into_iter().enumerate() {
+        let hz = hertz(root.into());
+        let mut sample = file(40 + i as u8, 3., root, |t| {
+            let part = |n: f64| sin(hz * n * t + 0.21 * n * n) / n * (-t * (1.4 + 0.5 * n)).exp();
+            [0.62 * (1..=20).map(|n| part(f64::from(n))).sum::<f64>() * (t * 2000.).min(1.); 2]
+        });
+        sample.0.zone.keys = [(0, 54), (55, 66), (67, 127)][i];
+        all.push(sample);
+    }
+    all
+}
+
+/// A short, hard low drum.
+fn hard_drum() -> Vec<Sample> {
+    let hz = hertz(33.);
+    vec![file(43, 1.6, 33, |t| {
+        let turns = hz * t + 1.1 * (1. - (-t * 45.).exp());
+        [0.9 * (3. * sin(turns)).tanh() * (-t * 2.2).exp() * ((1.6 - t) * 20.).min(1.); 2]
+    })]
+}
+
+/// A saw that stays as it is, as a synthesizer plays it.
+fn saw_bass() -> Vec<Sample> {
+    let hz = hertz(33.);
+    let mut sample = file(44, 2., 33, |t| {
+        [0.7 * saw(hz * t, hz / RATE) * (t * 500.).min(1.); 2]
+    });
+    sample.0.zone.sustain = Some((24000, 72000));
+    vec![sample]
+}
+
+/// Four recordings of a drum with a pitch, without wires.
+fn toms() -> Vec<Sample> {
+    let of = |i: u8| {
+        let place = [0., 0.8, -0.6, 0.3][usize::from(i)];
+        let mut chance = Chance(200 + u32::from(i));
+        let mut skin = Band::default();
+        let mut sample = file(45 + i, 0.9, 60, |t| {
+            let body = sin((118. + place) * t + 0.9 * (1. - (-t * 40.).exp())) * (-t * 7.).exp();
+            let [_, stick, _] = skin.next(chance.next(), 1900. + 300. * place, 0.9);
+            [0.8 * body + 0.5 * stick * (-t * 90.).exp(); 2]
+        });
+        sample.0.turn_of = (i > 0).then(|| ZoneId::from_raw(45));
+        sample
+    };
+    (0..4).map(of).collect()
+}
+
+/// An organ, the same on both sides and close to full scale.
+fn organ() -> Vec<Sample> {
+    let hz = hertz(60.);
+    let mut sample = file(50, 5., 60, |t| {
+        let pipes = [
+            (1., 0.4),
+            (2., 0.24),
+            (3., 0.12),
+            (4., 0.1),
+            (6., 0.05),
+            (8., 0.03),
+        ];
+        let sum: f64 = pipes
+            .iter()
+            .map(|(n, level)| level * sin(hz * n * t + 0.13 * n))
+            .sum();
+        [sum * (t * 60.).min(1.); 2]
+    });
+    sample.0.zone.sustain = Some((48000, 192000));
+    sample.0.zone.crossfade = 12000;
+    vec![sample]
+}
+
+/// The same music with samples that are not like the others, so that a preset does not only fit
+/// one of them.
+pub fn other_piece(preset: &str) -> Piece {
+    let samples = match preset {
+        "Velocity Piano" | "Classic" | "Glass Pluck" | "Worn Keys" => plucks(),
+        "Sub Slide" => hard_drum(),
+        "Legato Bass" => saw_bass(),
+        "Vocal Chop" | "Telephone" => voice(0.8),
+        "Slice" | "Tight Break" | "Crate Break" => drum_loop(94., 0.7),
+        "One Shot" | "Living Hits" => toms(),
+        _ => organ(),
+    };
+    Piece {
+        samples,
+        ..piece(preset)
+    }
+}
+
 /// Cuts a file into equal parts from key 36 on.
 fn slices((sound, data): Sample, count: u64) -> Vec<Sample> {
     let part = |i: u64| {

@@ -1,6 +1,6 @@
 //! The presets that come with the Sampler, each with what it is made for.
 
-use super::music::{Sides, piece, programme, top};
+use super::music::{Sides, other_piece, piece, programme, top};
 use super::*;
 use moss_instruments::{Instrument::Sampler, sampler::preset_purpose};
 
@@ -39,23 +39,118 @@ fn each_preset_sets_all_knobs_and_is_another_one() {
     assert_eq!(Sampler.preset(17), None);
 }
 
-/// Nobody shall choose one because it is louder. Level says what is missing.
+/// Nobody shall choose one because it is louder. Level says what is missing, between what two
+/// kinds of samples would need.
 #[test]
 fn presets_are_as_loud_as_the_plain_sound() {
     let mut wrong = vec![];
     for (name, knobs) in presets() {
-        let piece = piece(name);
-        let before = piece.play(&plain(&knobs));
-        let sound = piece.play(&knobs);
-        let change = programme(&sound) - programme(&before);
-        // As if the recordings were loud: the highest of the plain sound at -6 dBFS.
-        let peak = top(&sound) - top(&before) - 6.;
-        println!("{name}: {change:+.2} LU, peak {peak:.1} dBFS");
-        if change.abs() > 0.5 || peak > -1. {
-            wrong.push(name);
+        for piece in [piece(name), other_piece(name)] {
+            let before = piece.play(&plain(&knobs));
+            let sound = piece.play(&knobs);
+            let change = programme(&sound) - programme(&before);
+            let more = top(&sound) - top(&before);
+            println!("{name}: {change:+.2} LU, peak {more:+.1} dB");
+            // A small speaker leaves less of a low voice.
+            let most = if name == "Telephone" { 4. } else { 1. };
+            if change.abs() > most || more > 3. {
+                wrong.push((name, change, more));
+            }
         }
     }
     assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// How loud each tenth of a second is, in dB.
+fn tenths(x: &[f32]) -> Vec<f64> {
+    let level = |x: &[f32]| rms(&x.iter().map(|x| f64::from(*x)).collect::<Vec<_>>());
+    x.as_chunks::<4800>()
+        .0
+        .iter()
+        .map(|x| db(level(x)))
+        .collect()
+}
+
+/// One long chord with a preset, and its keys go up here. Its sample is the same on both sides.
+fn held(name: &str, frames: usize, up: usize) -> Sides {
+    let knobs = presets().find(|it| it.0 == name).unwrap().1;
+    let keys = [48, 55, 60, 64];
+    let mut events: Vec<_> = keys.map(|key| on(0, key)).into();
+    events.extend(keys.map(|key| off(up, key)));
+    Player::new(&knobs, other_piece(name).samples).play(frames, &events)
+}
+
+#[test]
+fn a_gated_pad_has_no_stroke_after_its_keys() {
+    // An eighth has 12000 frames, so these are places in its loud and in its quiet half.
+    for up in [96000, 98000, 101000, 103000, 107000] {
+        let [x, _] = held("Gated Pad", 144_000, up);
+        let before = peak(
+            &x[72000..up]
+                .iter()
+                .map(|x| f64::from(*x))
+                .collect::<Vec<_>>(),
+        );
+        let after: Vec<_> = x[up + 2400..].iter().map(|x| f64::from(*x)).collect();
+        let after = db(peak(&after) / before);
+        assert!(after < -40., "{up}: {after:.1} dB");
+    }
+}
+
+#[test]
+fn a_slow_pad_is_wide_and_stays_in_the_middle() {
+    let [left, right] = held("Slow Pad", 480_000, 470_000);
+    let [l, r] = [&left, &right].map(|x| tenths(&x[96000..468_000]));
+    let leans: Vec<_> = l.iter().zip(&r).map(|(l, r)| l - r).collect();
+    let mean = leans.iter().sum::<f64>() / leans.len() as f64;
+    let most = leans.iter().fold(0f64, |most, x| most.max(x.abs()));
+    let side = |sign: f32| {
+        let x = left
+            .iter()
+            .zip(&right)
+            .map(|(l, r)| f64::from(l + sign * r));
+        db(rms(&x.collect::<Vec<_>>()))
+    };
+    let width = side(-1.) - side(1.);
+    println!("lean {mean:.1} dB, at most {most:.1}, side against middle {width:.1} dB");
+    assert!(
+        width > -12. && mean.abs() < 2. && most < 5.,
+        "{width:.1}, {mean:.1}, {most:.1}"
+    );
+}
+
+#[test]
+fn a_slice_sounds_the_same_on_each_key() {
+    for name in ["Slice", "Vocal Chop", "Tight Break", "Crate Break"] {
+        let knobs = presets().find(|it| it.0 == name).unwrap().1;
+        assert!(knobs.contains(&(2004, 0.)), "{name}");
+    }
+}
+
+/// From a soft hit to a hard one a piano has some 30 dB.
+#[test]
+fn a_velocity_piano_counts_velocity_once() {
+    let knobs = presets().find(|it| it.0 == "Velocity Piano").unwrap().1;
+    let level = |velocity: u8| {
+        let hit = On {
+            velocity: f32::from(velocity) / 127.,
+        };
+        let steady = sample(1, 48000, |i| 0.5 * wave(200., i));
+        db(rms(&play(
+            &knobs,
+            vec![steady],
+            24000,
+            &[event(0, 60, hit)],
+        )[4800..]))
+    };
+    let loud = level(127);
+    let [middle, soft, softest] = [64, 32, 1].map(|velocity| level(velocity) - loud);
+    println!("{middle:.1}, {soft:.1}, {softest:.1} dB");
+    assert!((-8.0..-3.).contains(&middle), "{middle:.1}");
+    assert!(
+        (-16.0..-8.).contains(&soft) && softest > -32.,
+        "{soft:.1}, {softest:.1}"
+    );
 }
 
 /// One after the other, with what still sounds under the next one.

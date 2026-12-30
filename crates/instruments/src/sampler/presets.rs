@@ -1,8 +1,9 @@
 //! The sounds that come with the Sampler. They only turn knobs, so any sample goes with them, and
 //! songs keep what they have when a preset changes later.
 //!
-//! Each is as loud as the plain sound of its Mode with the same sample and the same notes, see
-//! `tests/sampler/presets.rs`. Level makes up for the rest.
+//! Each is about as loud as the plain sound of its Mode with the same sample and the same notes.
+//! How much Drive, a filter or an envelope changes that depends on the sample, so Level lies in
+//! the middle of two kinds of them, see `tests/sampler/presets.rs`.
 
 use super::KNOBS;
 
@@ -30,6 +31,9 @@ const LOW_PASS: f64 = 0.;
 const BAND_PASS: f64 = 1.;
 const HIGH_PASS: f64 = 2.;
 
+/// A slice is on any key, so that says nothing about its pitch.
+const NO_KEY_TRACK: (u16, f64) = (2004, 0.);
+
 /// Of an LFO.
 const SQUARE: f64 = 4.;
 const FREE: f64 = 0.;
@@ -49,14 +53,13 @@ const PRESETS: [Preset; 17] = [
     Preset {
         name: "Slice",
         purpose: "Loops cut into pieces",
-        knobs: &[(MODE, SLICE)],
+        knobs: &[(MODE, SLICE), NO_KEY_TRACK],
     },
     Preset {
         name: "Velocity Piano",
         purpose: "Keys with soft and hard recordings",
         knobs: &[
-            (2005, 100.),
-            (7042, 12.),
+            (2005, 90.),
             (7041, 24.),
             (2048, 16.),
             (FILTER, LOW_PASS),
@@ -64,7 +67,7 @@ const PRESETS: [Preset; 17] = [
             (2002, 0.),
             (2003, 0.),
             (2009, 350.),
-            (2014, 2.5),
+            (2014, 0.8),
         ],
     },
     Preset {
@@ -77,7 +80,7 @@ const PRESETS: [Preset; 17] = [
             (2042, 90.),
             (2051, 6.),
             (2009, 120.),
-            (2014, 3.),
+            (2014, 2.1),
         ],
     },
     Preset {
@@ -91,7 +94,7 @@ const PRESETS: [Preset; 17] = [
             (2001, 600.),
             (2003, 30.),
             (2051, 4.),
-            (2014, 2.5),
+            (2014, 2.3),
         ],
     },
     Preset {
@@ -101,9 +104,10 @@ const PRESETS: [Preset; 17] = [
             (MODE, SLICE),
             (2046, 1.),
             (PLAY_MODE, MONO),
+            NO_KEY_TRACK,
             (2009, 60.),
             (7023, 15.),
-            (2014, 3.),
+            (2014, 4.2),
         ],
     },
     Preset {
@@ -113,6 +117,7 @@ const PRESETS: [Preset; 17] = [
             (MODE, SLICE),
             (2046, 1.),
             (PLAY_MODE, MONO),
+            NO_KEY_TRACK,
             (2009, 25.),
             (2005, 80.),
         ],
@@ -123,10 +128,11 @@ const PRESETS: [Preset; 17] = [
         knobs: &[
             (MODE, SLICE),
             (PLAY_MODE, MONO),
+            NO_KEY_TRACK,
             (2052, 26000.),
             (2053, 12.),
             (2051, 5.),
-            (2014, 1.),
+            (2014, 0.1),
         ],
     },
     Preset {
@@ -141,7 +147,7 @@ const PRESETS: [Preset; 17] = [
             (2001, 15000.),
             (2002, 0.),
             (2003, 0.),
-            (2014, 1.),
+            (2014, 1.2),
         ],
     },
     Preset {
@@ -173,14 +179,17 @@ const PRESETS: [Preset; 17] = [
             (7001, 10.),
             (2071, 0.11),
             (2074, FREE),
-            (7013, 35.),
-            (2014, 1.5),
+            (7013, 12.),
+            (7023, 85.),
+            (2014, 1.9),
         ],
     },
     Preset {
         name: "Gated Pad",
         purpose: "Making a rhythm of eighths out of long chords",
         knobs: &[
+            // Else a release is there also when the gate is shut.
+            (2009, 30.),
             (2060, SQUARE),
             (2062, 1.),
             (2063, EIGHTH),
@@ -193,7 +202,7 @@ const PRESETS: [Preset; 17] = [
         name: "Glass Pluck",
         purpose: "Short, bright melodies",
         knobs: &[
-            (2007, 600.),
+            (2007, 900.),
             (2008, 0.),
             (2005, 50.),
             (FILTER, HIGH_PASS),
@@ -202,7 +211,7 @@ const PRESETS: [Preset; 17] = [
             (2003, 0.),
             (2056, 12.),
             (7030, 12.),
-            (2014, 5.5),
+            (2014, 3.7),
         ],
     },
     Preset {
@@ -218,7 +227,7 @@ const PRESETS: [Preset; 17] = [
             (2050, 1.),
             (2001, 400.),
             (2003, 0.),
-            (2014, 3.),
+            (2014, 2.4),
         ],
     },
     Preset {
@@ -230,8 +239,8 @@ const PRESETS: [Preset; 17] = [
             (2064, FREE),
             (7004, 40.),
             (2006, 30.),
-            (2009, 900.),
-            (2014, -0.5),
+            (2009, 600.),
+            (2014, -0.7),
         ],
     },
     Preset {
