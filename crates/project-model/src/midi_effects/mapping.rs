@@ -12,7 +12,7 @@ use super::{
 use crate::{TICKS_PER_SHOWN_TICK, Ticks};
 
 /// So many edges can wait before a repeater leaves echoes out. The rest of the queue is for what
-/// one step of an arpeggiator sends at most.
+/// one step of an arpeggiator sends at most, and for the chords that a Chord makes of echoes.
 const ROOM: usize = 1792;
 /// A string of a strummed chord sounds for a 1/32 at least, also if its key is gone by then.
 const STRING: Ticks = 1920;

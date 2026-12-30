@@ -12,7 +12,9 @@ use std::{
 
 // A chain of repeaters can request billions of echoes. On overflow release
 // everything, including any note whose matching release would have been lost.
-const CAPACITY: usize = 2048;
+// A repeater stops at less than half of it, because a Chord behind it makes up
+// to seven notes of each echo later.
+const CAPACITY: usize = 4096;
 const NEVER: Ticks = Ticks::MAX;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

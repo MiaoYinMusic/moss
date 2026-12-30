@@ -1082,8 +1082,6 @@ fn echoes_fall_by_a_share() {
 
 #[test]
 fn an_echo_comes_for_the_whole_chord_or_not_at_all() {
-    let dub = NoteRepeater.presets().iter();
-    let dub = dub.map(|preset| preset.name).position(|n| n == "Dub Luck");
     let mut count = [0; 4];
     for bar in 1..=40 {
         // Three keys as a hand puts them down.
@@ -1093,7 +1091,7 @@ fn an_echo_comes_for_the_whole_chord_or_not_at_all() {
             bar * BAR + at
         };
         let chord = keys.map(|(key, at)| note(bar * BAR + at, bar * BAR + 1000, key, 100));
-        let score = chain(vec![loaded(NoteRepeater, dub.unwrap())]);
+        let score = chain(vec![preset(NoteRepeater, "Dub Luck")]);
         let heard = score.score(&music(chord.to_vec()), [(bar + 3) * BAR]);
         let heard = heard.notes();
         for n in 1..=8 {
@@ -1151,13 +1149,43 @@ fn too_many_echoes_never_silence_a_track() {
     }
 }
 
+/// The echoes come first, and each of them becomes a chord later.
+#[test]
+fn a_chord_behind_many_echoes_does_not_silence_a_track() {
+    let ten = [36, 43, 48, 52, 55, 60, 64, 67, 72, 76];
+    let keys = (0..32).flat_map(|i| ten.map(|key| note(i * Q / 2, i * Q / 2 + 7580, key, 100)));
+    let keys = music(keys.collect());
+    let built = |interval, strum| {
+        let echoes = [(3040, 16), (3041, interval), (3042, 0)];
+        let six = [(3014, 12), (3015, 16), (3016, 19), (4256, strum)];
+        vec![stage(NoteRepeater, &echoes), stage(Chord, &six)]
+    };
+    for stages in [
+        built(7, 0),
+        built(7, 480),
+        built(10, 0),
+        built(10, 960),
+        vec![
+            preset(NoteRepeater, "Dropped Ball"),
+            preset(Chord, "Slow Harp"),
+        ],
+    ] {
+        let score = chain(stages).score(&keys, [4 * BAR]);
+        let mut player = MidiPlayer::default();
+        let mut most = 0;
+        for step in 0..4 * BAR / 240 {
+            player.run(&score, step * 240 + 1, true, &[], |_, _, _| {});
+            most = most.max(player.waiting());
+            // Too much at once lets go of everything.
+            assert_ne!(player.waiting(), 0, "silent at {step} after {most} edges");
+        }
+        println!("at most {most} edges wait");
+    }
+}
+
 /// A knob that somebody turns makes it anew each time.
 #[test]
 fn a_prepared_song_is_small_also_with_many_echoes() {
-    let preset = |effect: MidiEffect, name| {
-        let mut names = effect.presets().iter().map(|preset| preset.name);
-        loaded(effect, names.position(|n| n == name).unwrap())
-    };
     let chords = (0..128)
         .flat_map(|i| [48, 55, 60, 64].map(|key| note(i * Q / 2, i * Q / 2 + 7000, key, 100)));
     let stages = vec![
@@ -1513,6 +1541,11 @@ fn after_a_stop_or_a_jump_the_lights_say_what_sounds() {
 fn loaded(effect: MidiEffect, index: usize) -> Stage {
     let fields = effect.preset(index).unwrap().into_iter().collect();
     Stage::new(effect, fields, Vec::new(), 0)
+}
+
+fn preset(effect: MidiEffect, name: &str) -> Stage {
+    let mut names = effect.presets().iter().map(|preset| preset.name);
+    loaded(effect, names.position(|n| n == name).unwrap())
 }
 
 /// What a person would try a preset with: two bars of chords, or single strokes on a key that the
