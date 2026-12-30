@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::change_table::Record;
+use crate::playback::Halves;
 use crate::project::flex::FlexMarker;
 use crate::project::mixing::{Group, MainOutput, send};
 use crate::project::takes::{folder_of, source_of_take};
@@ -882,16 +883,13 @@ impl Project {
                 .insert(track, Placed::in_time(clips.iter().copied()));
             clips.retain(|c| c.kind == TrackKind::Instrument);
             let key = |c: &Clip| (c.sound_from, c.source);
-            clips.sort_unstable_by_key(|c| key(c));
+            clips.sort_by_key(|c| key(c));
             for group in clips.chunk_by(|a, b| key(a) == key(b)) {
-                // One alone goes on nowhere, and a short loop can have many passes.
-                if group.len() == 1 {
-                    continue;
-                }
-                let (sound_from, source) = key(group[0]);
-                let windows = Self::joined_windows(group.iter().copied());
-                if !windows.is_empty() {
-                    self.joined.insert((track, sound_from, source), windows);
+                // One alone goes on nowhere.
+                if group.len() > 1 {
+                    let (sound_from, source) = key(group[0]);
+                    let halves = Halves::of(group.iter().copied());
+                    self.joined.insert((track, sound_from, source), halves);
                 }
             }
         }

@@ -3,7 +3,8 @@
 use std::collections::BTreeSet;
 
 use super::{BAR, BEAT, Band, Editor, check, editor, two_bars};
-use crate::project::{CLIP_VISITS, LOOP_REFRESHES};
+use crate::demo::SplitMix64;
+use crate::project::{CLIP_VISITS, LOOP_REFRESHES, PASS_VISITS};
 use crate::{
     Clip, ClipTarget, ControlKind, EditError, Field, Loop, NewControl, Placed, Project, Ticks,
     TrackKind, UndoScope, Value,
@@ -53,7 +54,7 @@ fn held_pedals_do_not_look_for_halves_once_per_region() {
         e.add_controls(source, &[pedal]).unwrap();
         clip
     };
-    let check_looks = |e: &Editor, kind| {
+    let check_looks = |e: &Editor, kind, most: usize| {
         let project = e.project();
         assert_eq!(project.clips().len(), REGIONS);
         for _ in 0..2 {
@@ -61,7 +62,7 @@ fn held_pedals_do_not_look_for_halves_once_per_region() {
             let jobs = project.render_jobs(e.me(), |_| true, |_| true);
             let looks = CLIP_VISITS.get();
             assert!(!jobs.is_empty(), "{kind}");
-            assert!(looks < 4 * REGIONS, "{kind}: {looks} looks");
+            assert!(looks < most, "{kind}: {looks} looks");
         }
     };
     for aliases in [false, true] {
@@ -89,6 +90,7 @@ fn held_pedals_do_not_look_for_halves_once_per_region() {
             } else {
                 "separate sources"
             },
+            4 * REGIONS,
         );
     }
 
@@ -98,7 +100,101 @@ fn held_pedals_do_not_look_for_halves_once_per_region() {
     for n in 1..REGIONS {
         right = e.split_clips(&[right], n as Ticks * BAR).unwrap()[0];
     }
-    check_looks(&e, "split halves");
+    check_looks(&e, "split halves", 4 * REGIONS);
+
+    // Each region plays four times, up to the next one.
+    let mut e = editor(0);
+    let track = e.synth_track("Synth");
+    let first = region(&mut e, track, 0, BAR);
+    e.loop_clips(&[first], Loop::Until(4 * BAR)).unwrap();
+    let targets: Vec<_> = (1..REGIONS)
+        .map(|n| ClipTarget {
+            clip: first,
+            track,
+            start: n as Ticks * 4 * BAR,
+        })
+        .collect();
+    e.copy_clips(&targets, true).unwrap();
+    assert!(e.project().clips().all(|c| c.passes().count() == 4));
+    check_looks(&e, "loops", 16 * REGIONS);
+}
+
+#[test]
+fn an_edit_does_not_go_through_the_passes_of_loops() {
+    let mut e = editor(0);
+    let track = e.synth_track("Synth");
+    let first = e.chords(track, 0, BEAT);
+    let targets: Vec<_> = (1..8)
+        .map(|n| ClipTarget {
+            clip: first,
+            track,
+            start: n * 1000 * BEAT,
+        })
+        .collect();
+    let mut loops = e.copy_clips(&targets, true).unwrap();
+    loops.push(first);
+    let until = |id| {
+        let start = e.project().clip(id).unwrap().start;
+        (id, Loop::Until(start + 1000 * BEAT))
+    };
+    let looped: Vec<_> = loops.into_iter().map(until).collect();
+    e.loop_each("Loop Region", &looped).unwrap();
+    let small = e.add_midi_clip(track, 8000 * BEAT, BEAT, "").unwrap();
+
+    PASS_VISITS.set(0);
+    e.move_clips(&[ClipTarget {
+        clip: small,
+        track,
+        start: 8001 * BEAT,
+    }])
+    .unwrap();
+    let passes = PASS_VISITS.get();
+    assert!(passes < 100, "{passes} passes");
+}
+
+/// Goes through all regions for each pass, also with each other source of the song.
+fn check_halves(project: &Project) {
+    let sources: BTreeSet<_> = project.clips().map(|c| c.source).collect();
+    let asked = project.clips().flat_map(|c| {
+        let with = |&source| Clip {
+            source,
+            ..c.clone()
+        };
+        sources.iter().map(with)
+    });
+    for c in asked {
+        for (pass, end) in c.passes() {
+            let zero = pass - c.source_start;
+            let others = project.clips().filter(|other| {
+                (other.track, other.sound_from, other.source) == (c.track, c.sound_from, c.source)
+                    && other.id != c.id
+                    && !other.muted
+                    && other.pinned.is_none()
+            });
+            let mut others: Vec<_> = others
+                .filter_map(|other| {
+                    let from = zero + other.source_start;
+                    let is_pass = (from - other.start) % other.length == 0;
+                    (from >= other.start && from < other.repeats_until && is_pass)
+                        .then(|| (from, (from + other.length).min(other.repeats_until)))
+                })
+                .collect();
+            others.sort_unstable();
+            let before = others.iter().rev().fold(pass, |from, other| {
+                let touches = other.0 < from && from <= other.1;
+                if touches { other.0 } else { from }
+            });
+            let behind = others.iter().fold(end, |to, other| {
+                let touches = other.0 <= to;
+                if touches { to.max(other.1) } else { to }
+            });
+            assert_eq!(
+                project.unbroken(&c, pass),
+                (before, behind),
+                "{c:?} at {pass}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -150,46 +246,39 @@ fn halves_are_found_as_by_going_through_all_regions() {
     };
     assert_eq!(project.unbroken(&with_it, 0), (0, 3 * BAR));
 
-    let sources: BTreeSet<_> = project.clips().map(|c| c.source).collect();
-    let asked = project.clips().flat_map(|c| {
-        let with = |&source| Clip {
-            source,
-            ..c.clone()
-        };
-        sources.iter().map(with)
-    });
-    for c in asked {
-        for (pass, end) in c.passes() {
-            let zero = pass - c.source_start;
-            let others = project.clips().filter(|other| {
-                (other.track, other.sound_from, other.source) == (c.track, c.sound_from, c.source)
-                    && other.id != c.id
-                    && !other.muted
-                    && other.pinned.is_none()
-            });
-            let mut others: Vec<_> = others
-                .filter_map(|other| {
-                    let from = zero + other.source_start;
-                    let is_pass = (from - other.start) % other.length == 0;
-                    (from >= other.start && from < other.repeats_until && is_pass)
-                        .then(|| (from, (from + other.length).min(other.repeats_until)))
-                })
-                .collect();
-            others.sort_unstable();
-            let before = others.iter().rev().fold(pass, |from, other| {
-                let touches = other.0 < from && from <= other.1;
-                if touches { other.0 } else { from }
-            });
-            let behind = others.iter().fold(end, |to, other| {
-                let touches = other.0 <= to;
-                if touches { to.max(other.1) } else { to }
-            });
-            assert_eq!(
-                project.unbroken(&c, pass),
-                (before, behind),
-                "{c:?} at {pass}"
-            );
+    check_halves(project);
+}
+
+#[test]
+fn halves_are_found_between_loops_that_are_cut_and_moved() {
+    for seed in 0..60 {
+        let mut rng = SplitMix64(seed);
+        let mut e = editor(0);
+        let track = e.synth_track("Keys");
+        let first = e.chords(track, 0, 4 * BEAT);
+        for _ in 0..24 {
+            let clips: Vec<_> = e.project().clips().map(|c| (c.id, c.start)).collect();
+            let (clip, at) = clips[rng.below(clips.len() as u64) as usize];
+            let mut beats = |most| (1 + rng.below(most) as Ticks) * BEAT;
+            // Some of these are refused, such as a cut at the edge.
+            let _ = match beats(6) / BEAT {
+                1 => {
+                    let start = beats(24);
+                    e.copy_clips(&[ClipTarget { clip, track, start }], true)
+                        .map(drop)
+                }
+                2 => e.split_clips(&[clip], at + beats(4)).map(drop),
+                3 => {
+                    let start = (at + beats(8) - 4 * BEAT).max(0);
+                    e.move_clips(&[ClipTarget { clip, track, start }]).map(drop)
+                }
+                4 => e.mute_clips(&[clip], beats(3) == BEAT),
+                _ => e.loop_clips(&[clip], Loop::Until(at + beats(16))),
+            };
         }
+        e.mute_clips(&[first], false).unwrap();
+        check_halves(e.project());
+        check(&e);
     }
 }
 

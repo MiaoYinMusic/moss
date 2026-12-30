@@ -10,9 +10,11 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::sync::Arc;
 
+#[cfg(test)]
+use crate::project::CLIP_VISITS;
 use crate::{
-    Bend, Clip, ClipId, ControlKind, Curve, FileHash, FlexMap, FlexMode, Hold, Motion, Project,
-    SAMPLE_RATE, Section, SourceId, TakeId, Ticks, TrackId, TrackKind,
+    Bend, Clip, ClipId, ControlKind, Curve, FileHash, FlexMap, FlexMode, Hold, Motion, Placed,
+    Project, SAMPLE_RATE, Section, SourceId, TakeId, Ticks, TrackId, TrackKind,
 };
 
 /// A note in time of the project.
@@ -57,6 +59,54 @@ impl Performance {
         let mut ends = Project::window_ends(&windows);
         ends.retain(|end| !self.joined.contains(end));
         ends
+    }
+}
+
+/// The regions of one source on a track, which can play on into each other. A muted region and
+/// one with a pinned version do not.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Halves {
+    /// Of the regions that play once, joined where one goes on in the next.
+    once: Vec<Window>,
+    /// Their passes are looked up when somebody asks, because a short loop can have very many.
+    loops: Vec<Placed>,
+}
+
+impl Halves {
+    pub(super) fn of<'a>(clips: impl IntoIterator<Item = &'a Clip>) -> Self {
+        let heard = (clips.into_iter()).filter(|c| !c.muted && c.pinned.is_none());
+        let (loops, once): (Vec<_>, Vec<_>) = heard.partition(|c| c.repeats_until > c.end());
+        Self {
+            once: Project::windows(once),
+            loops: Placed::in_time(loops),
+        }
+    }
+
+    /// This part of the timeline, with everything that plays on into it and out of it. Beat
+    /// zero of the source lies at `zero`.
+    fn around(&self, project: &Project, zero: Ticks, part: (Ticks, Ticks)) -> (Ticks, Ticks) {
+        let (mut from, mut to) = part;
+        loop {
+            let before = (from, to);
+            // A silent pass can touch two separate windows. Both go on into it.
+            let first = (self.once).partition_point(|w| (w.zero, w.to) < (zero, from));
+            let behind = (self.once).partition_point(|w| (w.zero, w.from) <= (zero, to));
+            let touching = &self.once[first..behind];
+            from = touching.first().map_or(from, |w| w.from.min(from));
+            to = touching.last().map_or(to, |w| w.to.max(to));
+            for placed in Placed::between(&self.loops, from - 1, to + 1) {
+                #[cfg(test)]
+                CLIP_VISITS.set(CLIP_VISITS.get() + 1);
+                // Only one pass of a loop can show the same place of the source.
+                let pass = project.clip(placed.id).and_then(|c| c.pass_at(zero));
+                if let Some(pass) = pass.filter(|pass| pass.0 <= to && pass.1 >= from) {
+                    (from, to) = (from.min(pass.0), to.max(pass.1));
+                }
+            }
+            if (from, to) == before {
+                return before;
+            }
+        }
     }
 }
 
@@ -134,16 +184,31 @@ impl Clip {
     /// one may be cut off.
     pub fn passes(&self) -> impl Iterator<Item = (Ticks, Ticks)> + use<> {
         let (length, until) = (self.length, self.repeats_until);
-        std::iter::successors(Some(self.start), move |start| Some(start + length))
+        let passes = std::iter::successors(Some(self.start), move |start| Some(start + length))
             .take_while(move |start| *start < until)
             .take(MOST_PASSES)
-            .map(move |start| (start, (start + length).min(until)))
+            .map(move |start| (start, (start + length).min(until)));
+        #[cfg(test)]
+        let passes = passes.inspect(|_| {
+            use crate::project::PASS_VISITS;
+            PASS_VISITS.set(PASS_VISITS.get() + 1);
+        });
+        passes
+    }
+
+    /// The pass that shows its source with beat zero at this tick.
+    fn pass_at(&self, zero: Ticks) -> Option<(Ticks, Ticks)> {
+        let from = zero + self.source_start;
+        let is_pass = from >= self.start
+            && from < self.repeats_until
+            && (from - self.start) % self.length == 0;
+        is_pass.then(|| (from, (from + self.length).min(self.repeats_until)))
     }
 }
 
 /// A part of a source, on the timeline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct Window {
+struct Window {
     source: SourceId,
     /// Where beat zero of the source lies.
     zero: Ticks,
@@ -586,35 +651,23 @@ impl Project {
         windows
     }
 
-    /// Where regions of one source play on into each other. A muted region and one with a
-    /// pinned version do not.
-    pub(super) fn joined_windows<'a>(clips: impl IntoIterator<Item = &'a Clip>) -> Vec<Window> {
-        let clips = clips.into_iter();
-        Self::windows(clips.filter(|c| !c.muted && c.pinned.is_none()))
-    }
-
     /// Where the notes around a pass begin and end: they go on from one half of a split
     /// region to the other, as in [`Self::windows`]. The region lies where the song has it.
     pub(crate) fn unbroken(&self, clip: &Clip, pass: Ticks) -> (Ticks, Ticks) {
-        let zero = pass - clip.source_start;
-        let end = (pass + clip.length).min(clip.repeats_until);
+        let own = (pass, (pass + clip.length).min(clip.repeats_until));
         let of = |c: &Clip| (c.track, c.sound_from, c.source);
         let with_another_take;
-        let windows = if self.clip(clip.id).is_some_and(|c| of(c) == of(clip)) {
-            self.joined.get(&of(clip)).map_or(&[][..], Vec::as_slice)
+        let halves = if self.clip(clip.id).is_some_and(|c| of(c) == of(clip)) {
+            self.joined.get(&of(clip))
         } else {
             // A template asks what it would play, and `joined` leaves out a region alone.
             let others = self.clips_on(clip.track).filter(|c| of(c) == of(clip));
-            with_another_take = Self::joined_windows(others);
-            &with_another_take
+            with_another_take = Halves::of(others);
+            Some(&with_another_take)
         };
-        // A silent pass can touch two separate windows. Both go on into it.
-        let first = windows.partition_point(|w| (w.zero, w.to) < (zero, pass));
-        let behind = windows.partition_point(|w| (w.zero, w.from) <= (zero, end));
-        let touching = &windows[first..behind];
-        let from = touching.first().map_or(pass, |w| w.from.min(pass));
-        let to = touching.last().map_or(end, |w| w.to.max(end));
-        (from, to)
+        halves.map_or(own, |halves| {
+            halves.around(self, pass - clip.source_start, own)
+        })
     }
 
     /// A lane in source time, including the parts outside the visible region.
