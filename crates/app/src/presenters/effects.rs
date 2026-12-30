@@ -187,7 +187,7 @@ impl Effects {
                         .edit(|e| move_inside(e, slot, effect, *place))
                         .map(drop)?)
                 }
-                PanelEvent::LoadPreset { slot, preset } => {
+                PanelEvent::LoadPreset { slot, preset, .. } => {
                     session.load_instrument_preset(SlotId::from_raw(*slot), preset)
                 }
                 PanelEvent::PutSound { slot, sound, tried } => {

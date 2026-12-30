@@ -1,20 +1,28 @@
 //! The Wave Synth's preset frames, sound card and wavetable preparation.
 
-use super::super::presets::{Places, category_name};
+use super::super::presets::{FormPlaces, Places, Shelves, Sizes, category_name};
 use super::*;
 use crate::widgets::words::Text;
 use moss_project_session::wave_synth::{is_prepared, prepare, table_sketch};
 
 pub(in crate::effect_panel) const PLACES: Places = Places {
     whole: (12., 164., 1040., 496.),
-    shelves: Some((12., 12., 189., 472.)),
+    shelves: Shelves::Wave {
+        first: (12., 12., 189., 32.),
+        first_step: 35.,
+        categories: (12., 129., 189., 32.),
+        category_step: 35.5,
+        dividers: [(16., 122., 181., 1.), (213., 0., 1., 496.)],
+    },
     search: (230., 12., 794., 30.),
     list: (230., 54., 794., 420.),
     columns: 2,
     column_gap: 16.,
     row: 30.,
+    row_gap: 0.,
     background: None,
     buttons: None,
+    sizes: Sizes::WAVE,
 };
 pub(super) const NAME: Frame = (26., 56., 480., 32.);
 const MACRO: f32 = 90.;
@@ -162,7 +170,7 @@ impl Panel {
 
     /// The name of the sound, its macros, and the buttons that save it, or the form for that.
     pub(super) fn sound_card(&self, body: Div, cx: &Context<Self>) -> Div {
-        if let Some(form) = self.preset_form(SMALL_MACROS, cx) {
+        if let Some(form) = self.preset_form(SMALL_MACROS, FormPlaces::WAVE, cx) {
             return body.child(form);
         }
         let all = self.preset_list(cx);

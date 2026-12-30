@@ -1,11 +1,37 @@
 //! Small example panels for hidden captures and tests of the preset browser.
 
 use super::*;
+use crate::widgets::parameters::value_of;
 use parts::look::{Ring, knob_row};
 
 pub(in crate::effect_panel) const SMALL: Family = Family {
     sizes: &[Layout::SMALL],
+    stage: example::tail_handle,
+    pictures: |shown, layout| {
+        let (x, y, width, _) = layout.stage_end();
+        vec![
+            example::tail_picture(shown, layout),
+            example::level_picture(shown, (x + width - 64., y + 8., 64., 14.)),
+        ]
+    },
     ..example::REVERB
+};
+
+pub(in crate::effect_panel) const NARROW: Family = Family {
+    sizes: &[Layout::new(520., [132., 124., 72.], BrowserAt::Below)],
+    stage: gain_stage,
+    cards: |panel, layout, cx| {
+        let params = panel.parameters.read(cx);
+        div().child(knob_row(
+            layout.knobs(),
+            n!("Gain"),
+            params,
+            !panel.data.bypassed,
+            &[(0, Ring::Large), (1, Ring::Middle), (2, Ring::Middle)],
+        ))
+    },
+    pictures: gain_pictures,
+    sketch: gain_sketch,
 };
 
 pub(in crate::effect_panel) const DRUMS: Family = Family {
@@ -19,6 +45,7 @@ pub(in crate::effect_panel) const DRUMS: Family = Family {
 pub(in crate::effect_panel) fn data(effect: Face, slot: u128, sound: Sound) -> PanelData {
     let track = match effect {
         Face::Instrument(Instrument::Drums) => t!("Beat"),
+        Face::Fx(Effect::Gain) => t!("Guitar"),
         _ => t!("Vocals"),
     };
     PanelData {
@@ -34,6 +61,71 @@ pub(in crate::effect_panel) fn data(effect: Face, slot: u128, sound: Sound) -> P
         sound,
         fitted: Vec::new(),
     }
+}
+
+fn gain_stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
+    let params = panel.parameters.read(cx);
+    let (x, y, _, _) = layout.stage();
+    let gain = value_of(params.parameter(0), params.value(0));
+    div()
+        .child(area(x + 22., y + 49., 64., 20.).child(parts::heading(t!("Input"))))
+        .child(area(x + 105., y + 49., 64., 20.).child(parts::heading(t!("Change"))))
+        .child(area(x + 187., y + 49., 64., 20.).child(parts::heading(t!("Output"))))
+        .child(
+            area(x + 105., y + 74., 76., 28.)
+                .text_size(px(19.))
+                .text_color(look::signal(!panel.data.bypassed, look::GREEN))
+                .child(gain),
+        )
+}
+
+fn gain_pictures(shown: &Shown, layout: Layout) -> Vec<Picture> {
+    let (x, y, width, _) = layout.stage();
+    let meter = |x, levels: [f32; 2], color| Picture {
+        at: (x, y + 71., 64., 36.),
+        of: levels.map(f64::from).to_vec(),
+        draw: Box::new(move |b| {
+            levels
+                .into_iter()
+                .enumerate()
+                .filter_map(|(n, level)| {
+                    let start = b.origin + point(px(0.), px(7. + 15. * n as f32));
+                    let end = start + point(b.size.width * level.clamp(0., 1.).sqrt(), px(0.));
+                    drawing::straight(&[start, end], 4., color)
+                })
+                .collect()
+        }),
+    };
+    let width_value = shown.values[&2];
+    let sketch = gain_sketch(shown.values);
+    let green = look::signal(shown.is_on, look::GREEN);
+    vec![
+        meter(x + 22., shown.meters.input, theme::text_dim()),
+        meter(x + 187., shown.meters.output, green),
+        Picture {
+            at: (x + width * 0.6, y + 26., width * 0.32, 82.),
+            of: vec![width_value],
+            draw: Box::new(move |b| {
+                let points = sketch
+                    .iter()
+                    .enumerate()
+                    .map(|(n, &value)| {
+                        b.origin
+                            + point(
+                                b.size.width * n as f32 / 2.,
+                                b.size.height * (0.5 - 0.45 * value),
+                            )
+                    })
+                    .collect::<Vec<_>>();
+                drawing::straight(&points, 1.8, green).into_iter().collect()
+            }),
+        },
+    ]
+}
+
+fn gain_sketch(values: &BTreeMap<u16, f64>) -> Vec<f32> {
+    let width = (values[&2] / 200.) as f32;
+    vec![width, -width, width]
 }
 
 fn drums_stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {

@@ -144,12 +144,12 @@ In `pictures`, give each picture a stable position in the list, a frame and the 
 Read heard levels from `Shown::meters` in their own picture so a meter can move without rebuilding the plot.
 Use the shared signal colors for bypass.
 For presets, provide a `sketch` that reads plain parameter values with defaults filled in, and choose the browser position in each `Layout`.
-The browser can replace the cards, take the right side of the stage, or cover the controls below the preset row.
-If it takes the right side, use `Panel::is_browsing()` to omit or rearrange the stage controls there.
-The shared browser handles finding, stepping through, starring and saving presets.
+The browser can cover the cards and part of the stage, take the right side of the stage, or cover the controls below the preset row.
+The frame clips stage controls where the browser overlaps them.
+The shared browser handles finding, stepping through, starring, saving and reverting presets.
 Register the device in `Family::of` when its window is ready.
 The hidden example opens with `--mute --show effect-family --capture PATH 0`.
-Use `effect-family-presets`, `effect-family-drums`, or `effect-family-small` in place of `effect-family` to see the three browser positions.
+Use `effect-family-presets`, `effect-family-drums`, or `effect-family-small` in place of `effect-family` to see the three browser positions. Use `effect-family-narrow` to see the browser below the stage in a narrow window.
 
 ### Selection and linked controls
 

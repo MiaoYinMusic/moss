@@ -42,10 +42,15 @@ fn preview(show: &str, args: &crate::args::Args) -> Result<(), String> {
             Layout::SMALL,
             &family::preview::SMALL,
         )),
+        "effect-family-narrow" => Some((
+            Face::Fx(Effect::Gain),
+            family::preview::NARROW.sizes[0],
+            &family::preview::NARROW,
+        )),
         _ => None,
     };
     if effect.is_none() && family.is_none() {
-        return Err("Choose effect-family, effect-family-presets, effect-family-drums, effect-family-small or an effect name such as effect-reverb.".into());
+        return Err("Choose effect-family, effect-family-presets, effect-family-drums, effect-family-small, effect-family-narrow or an effect name such as effect-reverb.".into());
     }
     let browse = family.is_some() && show != "effect-family";
     let temp = family.map(|_| TempProfile::new()).transpose()?;
@@ -129,7 +134,9 @@ fn picture_sound(device: Face, browse: bool, profile: &Profile) -> Result<Sound,
             .expect("Drums has factory presets");
         return first.to_sound().map_err(|error| error.to_string());
     }
-    let effect = Effect::Reverb;
+    let Face::Fx(effect) = device else {
+        unreachable!("only the effect previews need preset files");
+    };
     let mut person = profile.me().clone();
     person.name = "Anna".into();
     let mut editor = Editor::in_memory(person);
@@ -143,22 +150,73 @@ fn picture_sound(device: Face, browse: bool, profile: &Profile) -> Result<Sound,
     let slot = editor
         .add_slot(track, device_in_song, None, None)
         .map_err(|error| error.to_string())?;
-    for (name, decay, good_for) in [
-        ("Slow Lantern", 2.4, "Soft vocal tails"),
-        ("Winter Hall", 4.2, "Long tails"),
-        ("Close Booth", 0.4, "Spoken words"),
-        ("Halo Verse", 3.2, "Sustained keys"),
-        ("Tile Stairs", 1.2, "Short reflections"),
-        ("Far Balcony", 5.1, "Wide spaces"),
-    ] {
+    let (knob, name, presets) = if effect == Effect::Gain {
+        (
+            0,
+            "Clear Center",
+            [
+                ("Airy Sides", 1.5, None),
+                (
+                    "Bass Notes That Stay in the Middle When the Guitars Spread Across the Room",
+                    -1.,
+                    Some("Bass beside wide guitars"),
+                ),
+                (
+                    "Clear Center",
+                    -2.,
+                    Some(
+                        "Bring a spoken voice forward when the mix has quiet parts on either side",
+                    ),
+                ),
+                ("Dry Take", -3., None),
+                (
+                    "Extra Room",
+                    -5.,
+                    Some("Leave space for the rest of the mix"),
+                ),
+                ("Gentle Lift", 1., Some("A quiet part")),
+                ("Low Lantern", -2.5, Some("Keep the chorus in balance")),
+                ("Soft Edges", -4., Some("Take the edge off a loud layer")),
+                ("Under the Keys", -6., Some("An answer just under the keys")),
+                ("Verse Level", -1.5, Some("Give the verse a little room")),
+            ],
+        )
+    } else {
+        (
+            2,
+            "Slow Lantern",
+            [
+                ("Amber Corner", 1.4, None),
+                (
+                    "Blue Windows at the Far End of the Hall After Everyone Has Gone Home",
+                    3.,
+                    Some("A wide tail under a quiet verse"),
+                ),
+                (
+                    "Close Booth",
+                    0.4,
+                    Some(
+                        "Spoken lines that need a close center with a little space behind every phrase",
+                    ),
+                ),
+                ("Far Balcony", 5.1, None),
+                ("Halo Verse", 3.2, Some("Sustained keys")),
+                ("Quiet Cedar", 0.8, Some("Acoustic chords")),
+                ("Slow Lantern", 2.4, Some("Soft vocal tails")),
+                ("Tile Stairs", 1.2, Some("Short reflections")),
+                ("Warm Floor", 1.7, Some("A little space around the kit")),
+                ("Winter Hall", 4.2, Some("Long tails")),
+            ],
+        )
+    };
+    for (name, value, good_for) in presets {
         editor
-            .turn_knobs(slot, &[(2, Some(decay))])
+            .turn_knobs(slot, &[(knob, Some(value))])
             .map_err(|error| error.to_string())?;
         files
-            .save(&mut editor, slot, name, "", Some(good_for), false)
+            .save(&mut editor, slot, name, "", good_for, false)
             .map_err(|error| error.to_string())?;
     }
-    let name = "Slow Lantern";
     files
         .star(device, name, true)
         .map_err(|error| error.to_string())?;
@@ -166,6 +224,11 @@ fn picture_sound(device: Face, browse: bool, profile: &Profile) -> Result<Sound,
         .named(device, name)
         .map_err(|error| error.to_string())?;
     load(&mut editor, slot, &preset).map_err(|error| error.to_string())?;
+    if effect == Effect::Gain {
+        editor
+            .turn_knobs(slot, &[(0, Some(-1.1))])
+            .map_err(|error| error.to_string())?;
+    }
     sound = Sound::of(editor.project().slot(slot).expect("the example's slot"));
     Ok(sound)
 }

@@ -60,17 +60,61 @@ fn the_browser_has_room_for_its_controls_in_each_position() {
     assert_eq!(below.whole, (12., 264., 796., 204.));
     assert_eq!(below.columns, 2);
     assert_eq!(below.search.3, 26.);
-    assert_eq!(below.shelves.unwrap().2, 116.);
+    assert!(matches!(below.shelves, Shelves::Column(_)));
 
     let right = Layout::LOW_DRUMS.preset_places();
     assert_eq!(right.whole, (454., 44., 434., 248.));
-    assert_eq!(right.columns, 1);
+    assert_eq!(right.columns, 2);
+    assert_eq!(right.row, 39.);
+    assert_eq!(right.row_gap, 4.);
+    assert!(matches!(right.shelves, Shelves::Row(..)));
     assert!(right.buttons.unwrap()[0].1 > right.list.1 + right.list.3);
 
     let over = Layout::SMALL.preset_places();
-    assert!(over.shelves.is_none());
+    assert!(matches!(over.shelves, Shelves::Menu(_)));
+    assert_eq!((over.columns, over.row), (2, 26.));
     let (_, y, _, height) = Layout::SMALL.preset_row();
     assert_eq!(over.whole.1, y + height + 8.);
+}
+
+#[test]
+fn removing_the_third_row_also_removes_its_gap() {
+    for width in [560., 820.] {
+        let layout = Layout::new(width, [292., 124., 0.], BrowserAt::Below);
+        assert_eq!(layout.height, 480.);
+        assert_eq!(layout.stage(), (12., 44., width - 24., 292.));
+        assert_eq!(layout.knobs(), (12., 344., width - 24., 124.));
+        assert_eq!(layout.cards(), (12., 468., width - 24., 0.));
+    }
+}
+
+#[test]
+fn a_browser_below_is_at_least_204_points_high_and_reaches_the_bottom_inset() {
+    for (width, rows, height) in [
+        (560., [292., 124., 0.], 480.),
+        (820., [292., 124., 0.], 480.),
+        (560., [212., 124., 72.], 480.),
+        (520., [132., 124., 72.], 400.),
+    ] {
+        let layout = Layout::new(width, rows, BrowserAt::Below);
+        let (_, top, _, browser_height) = layout.preset_places().whole;
+        assert_eq!(layout.height, height);
+        assert!(browser_height >= 204.);
+        assert_eq!(top + browser_height, layout.height - 12.);
+        assert!(top <= layout.knobs().1);
+    }
+}
+
+#[test]
+fn the_list_uses_two_columns_and_two_lines_only_when_each_has_room() {
+    let narrow = preview::NARROW.sizes[0].preset_places();
+    assert_eq!((narrow.columns, narrow.row), (2, 26.));
+
+    let medium = Layout::new(560., [212., 124., 72.], BrowserAt::Below).preset_places();
+    assert_eq!((medium.columns, medium.row), (2, 26.));
+
+    let wide = Layout::EFFECT.preset_places();
+    assert_eq!((wide.columns, wide.row), (2, 39.));
 }
 
 #[test]

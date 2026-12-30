@@ -144,13 +144,16 @@ impl Render for Panel {
             let places = layout.preset_places();
             let stage = (!browsing || at != family::BrowserAt::Over).then(|| {
                 let stage = (family.stage)(self, layout, cx);
-                if browsing && at == family::BrowserAt::Right {
-                    area(0., 0., places.whole.0, layout.height)
-                        .overflow_hidden()
-                        .child(stage)
-                } else {
-                    stage
-                }
+                let visible = match (browsing, at) {
+                    (true, family::BrowserAt::Below) => {
+                        Some((0., 0., layout.width, places.whole.1))
+                    }
+                    (true, family::BrowserAt::Right) => {
+                        Some((0., 0., places.whole.0, layout.height))
+                    }
+                    _ => None,
+                };
+                parts::within(visible, stage, (layout.width, layout.height))
             });
             let cards = (!browsing || at == family::BrowserAt::Right)
                 .then(|| (family.cards)(self, layout, cx));

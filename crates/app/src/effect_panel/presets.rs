@@ -13,8 +13,8 @@ use crate::widgets::parameters::button;
 use crate::widgets::text_field::{TextField, TextFieldEvent};
 use crate::widgets::words;
 use gpui::{
-    Focusable, FontWeight, ScrollStrategy, Stateful, Subscription, UniformListScrollHandle,
-    uniform_list,
+    AnyElement, Focusable, FontWeight, ScrollStrategy, Stateful, Subscription,
+    UniformListScrollHandle, uniform_list,
 };
 use moss_project_session::SessionError;
 use moss_project_session::instrument_presets::{InstrumentPresets, checked, next_to};
@@ -23,14 +23,85 @@ use moss_project_session::instrument_presets::{InstrumentPresets, checked, next_
 #[derive(Clone, Copy)]
 pub(super) struct Places {
     pub whole: Frame,
-    pub shelves: Option<Frame>,
+    pub shelves: Shelves,
     pub search: Frame,
     pub list: Frame,
     pub columns: usize,
     pub column_gap: f32,
     pub row: f32,
+    pub row_gap: f32,
     pub background: Option<u32>,
     pub buttons: Option<[Frame; 2]>,
+    pub sizes: Sizes,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Shelves {
+    Wave {
+        first: Frame,
+        first_step: f32,
+        categories: Frame,
+        category_step: f32,
+        dividers: [Frame; 2],
+    },
+    Column(Frame),
+    Row(Frame, Frame),
+    Menu(Frame),
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Sizes {
+    search_pad: f32,
+    rail: f32,
+    problem: f32,
+    shelf_gap: f32,
+    shelf_pad: f32,
+    shelf_text: f32,
+    cell_gap: f32,
+    cell_pad: f32,
+    cell_text: f32,
+    star: f32,
+    sketch: (f32, f32),
+    good_for_line: bool,
+    category: Option<f32>,
+}
+
+impl Sizes {
+    pub(super) const WAVE: Self = Self {
+        search_pad: 9.,
+        rail: 10.,
+        problem: 0.,
+        shelf_gap: 9.,
+        shelf_pad: 12.,
+        shelf_text: 13.,
+        cell_gap: 8.,
+        cell_pad: 5.,
+        cell_text: 13.,
+        star: 14.,
+        sketch: (40., 14.),
+        good_for_line: false,
+        category: Some(56.),
+    };
+    pub(super) const ONE_LINE: Self = Self {
+        search_pad: 6.,
+        rail: 8.,
+        problem: 20.,
+        shelf_gap: 5.,
+        shelf_pad: 6.,
+        shelf_text: 11.,
+        cell_gap: 4.,
+        cell_pad: 4.,
+        cell_text: 12.,
+        star: 16.,
+        sketch: (40., 21.),
+        good_for_line: false,
+        category: None,
+    };
+    pub(super) const TWO_LINES: Self = Self {
+        sketch: (60., 22.),
+        good_for_line: true,
+        ..Self::ONE_LINE
+    };
 }
 
 impl Places {
@@ -40,6 +111,44 @@ impl Places {
 
     fn depth(self, count: usize) -> usize {
         count.div_ceil(self.columns)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct FormPlaces {
+    title: Frame,
+    name: Frame,
+    category: Frame,
+    problem: Frame,
+    ok: Frame,
+    cancel: Frame,
+    background: Option<u32>,
+}
+
+impl FormPlaces {
+    pub(super) const WAVE: Self = Self {
+        title: (16., 11., 560., 18.),
+        name: (16., 38., 300., 24.),
+        category: (330., 38., 140., 24.),
+        problem: (16., 70., 560., 34.),
+        ok: (596., 29., 90., 24.),
+        cancel: (596., 59., 90., 24.),
+        background: None,
+    };
+
+    fn family(width: f32, background: u32, categories: bool) -> Self {
+        let right = width - 104.;
+        let title_width = right - 16.;
+        let problem_top = if categories { 102. } else { 70. };
+        Self {
+            title: (8., 11., title_width, 18.),
+            name: (8., 38., (width - 120.).min(300.), 24.),
+            category: (8., 70., 140., 24.),
+            problem: (8., problem_top, title_width, 34.),
+            ok: (right, 29., 96., 24.),
+            cancel: (right, 59., 96., 24.),
+            background: Some(background),
+        }
     }
 }
 
@@ -134,7 +243,11 @@ impl Browser {
         }
         let device = data.effect;
         let wave = device == Face::Instrument(Instrument::WaveSynth);
-        if let PanelEvent::LoadPreset { preset, .. } = event {
+        if let PanelEvent::LoadPreset { preset, revert, .. } = event {
+            if *revert {
+                self.tried = None;
+                return;
+            }
             if wave {
                 self.tried = preset.to_sound().ok();
             } else if let Ok(sound) = preset.sound() {
@@ -372,13 +485,19 @@ impl Panel {
             return self.accept_presets(cx);
         }
         if let Some(first) = shown.first() {
-            self.load_preset(&all[*first].preset, w, cx);
+            self.load_preset(&all[*first].preset, false, w, cx);
             self.browser.scroll.scroll_to_item(0, ScrollStrategy::Top);
         }
     }
 
     /// The keys go back to the song, so Space can play it.
-    fn load_preset(&mut self, preset: &InstrumentPreset, w: &mut Window, cx: &mut Context<Self>) {
+    fn load_preset(
+        &mut self,
+        preset: &InstrumentPreset,
+        revert: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.loading = None;
         self.browser.problem = None;
         if let Err(why) = preset.sound() {
@@ -387,6 +506,7 @@ impl Panel {
             let event = PanelEvent::LoadPreset {
                 slot: self.data.slot,
                 preset: Box::new(preset.clone()),
+                revert,
             };
             self.finish_preset_gesture(cx);
             if self.is_wave() {
@@ -411,7 +531,7 @@ impl Panel {
         let now = coming.unwrap_or(&self.data.sound.name);
         let next = next_to(presets, now, back);
         if let Some(next) = next {
-            self.load_preset(next, w, cx);
+            self.load_preset(next, false, w, cx);
             self.reveal.want(Some(format!("preset-{}", next.name)));
             let is_next = |n: &usize| all[*n].preset.name == next.name;
             if let Some(place) = shown.iter().position(is_next) {
@@ -757,7 +877,10 @@ impl Panel {
         let (column, row) = (place / deep, place % deep);
         let step = places.column_width() + places.column_gap;
         let x = places.whole.0 + places.list.0 + step * column as f32 + 34.;
-        let y = places.whole.1 + places.list.1 + places.row * (row + 1) as f32;
+        let y = places.whole.1
+            + places.list.1
+            + (places.row + places.row_gap) * row as f32
+            + places.row;
         point(px(x), px(y) + scrolled)
     }
 
@@ -846,7 +969,8 @@ impl Panel {
             let star = |p: &mut Self, cx: &mut Context<Self>| p.star(&name, !on, cx);
             panel.update(cx, star).ok();
         };
-        let ink = (!self.is_wave() && on).then(|| look::signal(!self.data.bypassed, look::GOLD));
+        let ink =
+            (self.family.is_some() && on).then(|| look::signal(!self.data.bypassed, look::GOLD));
         crate::favorites::star(&preset.name, on, true, size, "preset".into(), ink, toggle)
     }
 
@@ -858,59 +982,68 @@ impl Panel {
         extent: (f32, f32),
         cx: &Context<Self>,
     ) -> Div {
+        if let Some(background) = places.background {
+            let categories = !self.data.effect.categories().is_empty();
+            let form = FormPlaces::family(places.whole.2, background, categories);
+            if let Some(form) = self.preset_form(places.whole, form, cx) {
+                return body.child(form).children(self.preset_menus(extent, cx));
+            }
+        }
         let all = self.preset_list(cx);
         let shown = self.shown(&all, cx);
-        let device = self.data.effect;
-        let wave = self.is_wave();
         let problem = self
             .browser
             .problem
             .clone()
             .filter(|_| self.browser.form.is_none());
-        let shelves: Vec<_> = if let Some((left, top, wide, high)) = places.shelves {
-            let lines = Shelf::all(device).enumerate();
-            if wave {
-                lines
-                    .map(|(n, shelf)| {
-                        let y = if n < 3 {
-                            35. * n as f32
-                        } else {
-                            117. + 35.5 * (n - 3) as f32
-                        };
-                        area(left, top + y, wide, 32.)
-                            .child(self.shelf(shelf, cx))
-                            .into_any_element()
-                    })
-                    .collect()
+        let mut search_at = places.search;
+        let buttons = places.buttons.map(|[mut save, save_as]| {
+            let edited = self.edited_preset(&all);
+            let revert = edited.map(|_| {
+                let width = 52.;
+                search_at.2 -= width + 8.;
+                let x = if matches!(places.shelves, Shelves::Row(..)) {
+                    save.0 - width - 8.
+                } else {
+                    save.0 -= width + 8.;
+                    save.0 + save.2 + 8.
+                };
+                let face = named(
+                    button(t!("Revert"), false),
+                    "preset-revert".into(),
+                    t!("Revert"),
+                );
+                area(x, save.1, width, save.3).child(face.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|p, _, w, cx| {
+                        let all = p.preset_list(cx);
+                        if let Some(preset) = p.edited_preset(&all) {
+                            p.load_preset(preset, true, w, cx);
+                        }
+                    }),
+                ))
+            });
+            let can_save = edited.is_some_and(InstrumentPreset::is_own);
+            let save_face = named(button(t!("Save"), false), "preset-save".into(), t!("Save"));
+            let save_face = if can_save {
+                save_face.on_mouse_down(MouseButton::Left, cx.listener(|p, _, w, cx| p.save(w, cx)))
             } else {
-                let height = 24. * Shelf::all(device).count() as f32;
-                let lines = lines.map(|(n, shelf)| {
-                    area(0., 24. * n as f32, wide, 24.).child(self.shelf(shelf, cx))
-                });
-                let shelves = placed((left, top, wide, high))
-                    .id("preset-shelves")
-                    .overflow_y_scroll()
-                    .child(div().relative().h(px(height)).children(lines));
-                vec![shelves.into_any_element()]
-            }
-        } else {
-            Vec::new()
-        };
-        let shelf_menu = places.shelves.is_none().then(|| {
-            let name = self.shelf.name(device);
-            let face = button("", false)
-                .gap(px(4.))
-                .child(div().min_w_0().truncate().child(name))
-                .child(icon(Icon::TriangleDown, 10., theme::text_dim()));
-            let at = point(px(places.whole.0 + 8.), px(places.whole.1 + 34.));
-            let button = named(face, "preset-shelf".into(), name).on_mouse_down(
+                save_face.opacity(0.55)
+            };
+            let save_as_face = named(
+                button(t!("Save As…"), false),
+                "preset-save-as".into(),
+                t!("Save As…"),
+            )
+            .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |p, _, _, cx| {
-                    let marked = Shelf::all(p.data.effect).position(|shelf| shelf == p.shelf);
-                    p.open_menu(Of::Shelves(at), marked, cx);
-                }),
+                cx.listener(|p, _, w, cx| p.open_form(None, w, cx)),
             );
-            area(8., 8., places.search.0 - 16., 26.).child(button)
+            [
+                Some(placed(save).child(save_face)),
+                revert,
+                Some(placed(save_as).child(save_as_face)),
+            ]
         });
         let search = self.browser.search.as_ref().map(|search| {
             let color = if self.browser.is_searching {
@@ -923,8 +1056,8 @@ impl Panel {
                 .min_w_0()
                 .h_full()
                 .child(search.field.clone());
-            placed(places.search)
-                .px(px(if wave { 9. } else { 6. }))
+            placed(search_at)
+                .px(px(places.sizes.search_pad))
                 .flex()
                 .items_center()
                 .gap(px(8.))
@@ -937,11 +1070,7 @@ impl Panel {
                 .child(field)
         });
         let (x, y, wide, high) = places.list;
-        let list_height = if wave || problem.is_none() {
-            high
-        } else {
-            high - 20.
-        };
+        let list_height = high - problem.as_ref().map_or(0., |_| places.sizes.problem);
         let nothing = shown.is_empty().then(|| {
             let has_words = self
                 .browser
@@ -973,11 +1102,15 @@ impl Panel {
                         let x = (width + places.column_gap) * column as f32;
                         let cell = area(x, 0., width, places.row);
                         Some(
-                            cell.child(p.preset_line(n, &all[n], loaded == Some(n), cx))
+                            cell.child(p.preset_line(n, &all[n], loaded == Some(n), places, cx))
                                 .children(mark),
                         )
                     });
-                    div().relative().w_full().h(px(places.row)).children(cells)
+                    div()
+                        .relative()
+                        .w_full()
+                        .h(px(places.row + places.row_gap))
+                        .children(cells)
                 })
                 .collect::<Vec<_>>()
         });
@@ -988,7 +1121,7 @@ impl Panel {
             .browser
             .rail
             .draw(&self.browser.scroll.0.borrow().base_handle);
-        let rail = area(x + wide, y, if wave { 10. } else { 8. }, list_height).child(rail);
+        let rail = area(x + wide, y, places.sizes.rail, list_height).child(rail);
         let problem = problem.map(|text| {
             area(x, y + list_height + 1., wide, 18.)
                 .truncate()
@@ -996,58 +1129,109 @@ impl Panel {
                 .text_color(theme::alarm())
                 .child(text)
         });
-        let buttons = places.buttons.map(|[save, save_as]| {
-            let loaded = self.loaded(&all).map(|n| &all[n].preset);
-            let can_save = loaded.is_some_and(|it| {
-                it.is_own() && it.differs_from(&self.data.sound, &self.data.fitted)
-            });
-            let save_face = named(button(t!("Save"), false), "preset-save".into(), t!("Save"));
-            let save_face = if can_save {
-                save_face.on_mouse_down(MouseButton::Left, cx.listener(|p, _, w, cx| p.save(w, cx)))
-            } else {
-                save_face.opacity(0.55)
-            };
-            let save_as_face = named(
-                button(t!("Save As…"), false),
-                "preset-save-as".into(),
-                t!("Save As…"),
-            )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|p, _, w, cx| p.open_form(None, w, cx)),
-            );
-            [
-                placed(save).child(save_face),
-                placed(save_as).child(save_as_face),
-            ]
-        });
         let page = card(places.whole, t!("Presets"))
-            .when(wave, |page| {
-                page.child(area(16., 122., 181., 1.).bg(theme::divider()))
-                    .child(area(213., 0., 1., places.whole.3).bg(theme::divider()))
-            })
             .when_some(places.background, |page, background| {
                 page.bg(gpui::rgb(background)).rounded(px(7.)).occlude()
             })
-            .children(shelves)
-            .children(shelf_menu)
+            .children(self.preset_shelves(places, cx))
             .children(search)
             .child(list)
             .child(rail)
             .children(nothing)
             .children(problem)
-            .children(buttons.into_iter().flatten());
-        let form = if wave {
-            None
-        } else {
-            self.preset_form(places.whole, cx)
-        };
-        let body = if let Some(form) = form {
-            body.child(form)
-        } else {
-            body.child(page)
-        };
-        body.children(self.preset_menus(extent, cx))
+            .children(buttons.into_iter().flatten().flatten());
+        body.child(page).children(self.preset_menus(extent, cx))
+    }
+
+    fn edited_preset<'a>(&self, all: &'a [Listed]) -> Option<&'a InstrumentPreset> {
+        self.loaded(all)
+            .map(|n| &all[n].preset)
+            .filter(|it| it.differs_from(&self.data.sound, &self.data.fitted))
+    }
+
+    fn preset_shelves(&self, places: Places, cx: &Context<Self>) -> Vec<AnyElement> {
+        let device = self.data.effect;
+        let lines = Shelf::all(device);
+        let sizes = places.sizes;
+        match places.shelves {
+            Shelves::Wave {
+                first,
+                first_step,
+                categories,
+                category_step,
+                dividers,
+            } => {
+                let dividers = dividers.map(|frame| placed(frame).bg(theme::divider()));
+                let lines = lines.enumerate().map(|(n, shelf)| {
+                    let mut frame = if n < 3 { first } else { categories };
+                    frame.1 += if n < 3 {
+                        first_step * n as f32
+                    } else {
+                        category_step * (n - 3) as f32
+                    };
+                    placed(frame).child(self.shelf(shelf, sizes, false, cx))
+                });
+                dividers
+                    .into_iter()
+                    .chain(lines)
+                    .map(|line| line.into_any_element())
+                    .collect()
+            }
+            Shelves::Column((left, top, wide, high)) => {
+                let height = 24. * Shelf::all(device).count() as f32;
+                let lines = lines.enumerate().map(|(n, shelf)| {
+                    area(0., 24. * n as f32, wide, 24.).child(self.shelf(shelf, sizes, false, cx))
+                });
+                let shelves = placed((left, top, wide, high))
+                    .id("preset-shelves")
+                    .overflow_y_scroll()
+                    .child(div().relative().h(px(height)).children(lines));
+                vec![shelves.into_any_element()]
+            }
+            Shelves::Row(row, close) => {
+                let shelves = placed(row)
+                    .id("preset-shelves")
+                    .flex()
+                    .gap(px(3.))
+                    .overflow_x_scroll()
+                    .children(lines.map(|shelf| self.shelf(shelf, sizes, true, cx)));
+                let face = centered()
+                    .cursor_pointer()
+                    .rounded(px(5.))
+                    .hover(parts::lit_softly)
+                    .child(icon(Icon::Close, 17., theme::text()));
+                let close_button = named(face, "preset-close".into(), t!("Close")).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|p, _, w, cx| {
+                        w.blur(cx);
+                        p.accept_presets(cx);
+                    }),
+                );
+                vec![
+                    shelves.into_any_element(),
+                    placed(close).child(close_button).into_any_element(),
+                ]
+            }
+            Shelves::Menu(frame) => {
+                let name = self.shelf.name(device);
+                let face = button("", false)
+                    .gap(px(4.))
+                    .child(div().min_w_0().truncate().child(name))
+                    .child(icon(Icon::TriangleDown, 10., theme::text_dim()));
+                let at = point(
+                    px(places.whole.0 + frame.0),
+                    px(places.whole.1 + frame.1 + frame.3),
+                );
+                let button = named(face, "preset-shelf".into(), name).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |p, _, _, cx| {
+                        let marked = Shelf::all(p.data.effect).position(|shelf| shelf == p.shelf);
+                        p.open_menu(Of::Shelves(at), marked, cx);
+                    }),
+                );
+                vec![placed(frame).child(button).into_any_element()]
+            }
+        }
     }
 
     pub(super) fn family_preset_row(&self, layout: Layout, cx: &Context<Self>) -> Div {
@@ -1133,7 +1317,7 @@ impl Panel {
             .child(arrow(
                 "preset-previous",
                 t!("Previous Preset"),
-                Icon::Back,
+                Icon::ChevronLeft,
                 true,
             ))
             .child(arrow(
@@ -1151,21 +1335,13 @@ impl Panel {
             .child(arrows)
     }
 
-    pub(super) fn preset_form(&self, frame: Frame, cx: &Context<Self>) -> Option<Stateful<Div>> {
+    pub(super) fn preset_form(
+        &self,
+        frame: Frame,
+        places: FormPlaces,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
         let form = self.browser.form.as_ref()?;
-        let wave = self.is_wave();
-        let (x, y, width, _) = frame;
-        let left = if wave { 16. } else { 8. };
-        let named_width = if wave { 300. } else { (width - 120.).min(300.) };
-        let button_width = if wave { 90. } else { 96. };
-        let right = if wave {
-            596.
-        } else {
-            width - button_width - 8.
-        };
-        let category_left = if wave { 330. } else { left };
-        let category_top = if wave { 38. } else { 70. };
-        let title_width = if wave { 560. } else { right - left - 8. };
         let (title, accept) = match &form.old {
             Some(name) => (t!("Rename {name}", name), t!("Rename")),
             None => (t!("Save Preset").into(), t!("Save")),
@@ -1185,47 +1361,42 @@ impl Panel {
                     MouseButton::Left,
                     cx.listener(move |p, _, _, cx| {
                         let now = p.browser.form.as_ref().map(|form| form.category);
-                        let at = point(px(x + category_left), px(y + category_top + 24.));
+                        let (x, y, _, height) = places.category;
+                        let at = point(px(frame.0 + x), px(frame.1 + y + height));
                         p.open_menu(Of::Category(at), now, cx);
                     }),
                 );
-                area(category_left, category_top, 140., 24.).child(choose)
+                placed(places.category).child(choose)
             });
-        let press = |id: &'static str, text, y, lit| {
-            let face = named(button(text, lit), id.into(), text);
-            (area(right, y, button_width, 24.), face)
-        };
-        let (at, ok) = press("preset-ok", accept, 29., true);
-        let ok = at.child(ok.on_mouse_down(
+        let ok = named(button(accept, true), "preset-ok".into(), accept);
+        let ok = placed(places.ok).child(ok.on_mouse_down(
             MouseButton::Left,
             cx.listener(|p, _, w, cx| p.confirm_form(w, cx)),
         ));
-        let (at, cancel) = press("preset-cancel", t!("Cancel"), 59., false);
-        let cancel = at.child(cancel.on_mouse_down(
+        let text = t!("Cancel");
+        let cancel = named(button(text, false), "preset-cancel".into(), text);
+        let cancel = placed(places.cancel).child(cancel.on_mouse_down(
             MouseButton::Left,
-            cx.listener(|p, _, w, cx| {
+            cx.listener(move |p, _, w, cx| {
                 p.cancel_presets(cx);
-                if !p.is_wave() {
+                if places.background.is_some() {
                     p.use_search_field(w, cx);
                 }
             }),
         ));
         let problem = self.browser.problem.clone().map(|text| {
-            let top = if wave || categories.is_empty() {
-                70.
-            } else {
-                102.
-            };
-            let line = area(left, top, title_width, 34.).text_color(theme::alarm());
-            line.debug_selector(|| "preset-problem".into()).child(text)
+            placed(places.problem)
+                .text_color(theme::alarm())
+                .debug_selector(|| "preset-problem".into())
+                .child(text)
         });
         Some(
             card(frame, t!("Save Preset"))
-                .when(!wave, |card| {
-                    card.bg(gpui::rgb(0x292c2d)).rounded(px(7.)).occlude()
+                .when_some(places.background, |card, background| {
+                    card.bg(gpui::rgb(background)).rounded(px(7.)).occlude()
                 })
-                .child(area(left, 11., title_width, 18.).child(heading(title).truncate()))
-                .child(area(left, 38., named_width, 24.).child(form.name.field.clone()))
+                .child(placed(places.title).child(heading(title).truncate()))
+                .child(placed(places.name).child(form.name.field.clone()))
                 .children(category)
                 .children(problem)
                 .child(ok)
@@ -1233,7 +1404,13 @@ impl Panel {
         )
     }
 
-    fn shelf(&self, shelf: Shelf, cx: &Context<Self>) -> Stateful<Div> {
+    fn shelf(
+        &self,
+        shelf: Shelf,
+        sizes: Sizes,
+        horizontal: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let is_open = self.shelf == shelf;
         let color = if is_open {
             theme::accent()
@@ -1247,20 +1424,30 @@ impl Panel {
             Shelf::Category(_) => None,
         };
         let name = shelf.name(self.data.effect);
-        let wave = self.is_wave();
         let face = div()
             .flex()
             .items_center()
-            .gap(px(if wave { 9. } else { 5. }))
-            .px(px(if wave { 12. } else { 6. }))
+            .gap(px(sizes.shelf_gap))
+            .px(px(sizes.shelf_pad))
             .rounded(px(5.))
             .cursor_pointer()
-            .text_size(px(if wave { 13. } else { 11. }))
+            .text_size(px(sizes.shelf_text))
             .font_weight(FontWeight::MEDIUM)
             .text_color(color)
-            .children(sign.map(|sign| icon(sign, 15., color)))
+            .children(
+                sign.filter(|_| !horizontal)
+                    .map(|sign| icon(sign, 15., color)),
+            )
             .child(div().truncate().child(name));
         named(face, shelf.id(self.data.effect), name)
+            .when(horizontal, |face| {
+                face.w_auto()
+                    .min_w(px(82.))
+                    .flex_none()
+                    .px(px(12.))
+                    .justify_center()
+                    .bg(theme::control())
+            })
             .role(gpui::Role::Tab)
             .aria_selected(is_open)
             .map(|line| match is_open {
@@ -1278,6 +1465,7 @@ impl Panel {
         n: usize,
         listed: &Listed,
         is_loaded: bool,
+        places: Places,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let preset = &listed.preset;
@@ -1292,35 +1480,71 @@ impl Panel {
             ),
         };
         let sign = |sign| icon(sign, 14., dim);
-        let wave = self.is_wave();
+        let sizes = places.sizes;
+        let good_for = preset.good_for();
         let title = div()
             .min_w_0()
             .truncate()
-            .text_size(px(if wave { 13. } else { 12. }));
+            .text_size(px(sizes.cell_text))
+            .when(sizes.good_for_line, |title| {
+                title.font_weight(FontWeight::SEMIBOLD)
+            });
+        let folder = preset.is_own().then(|| sign(Icon::Folder));
+        let check = is_loaded.then(|| sign(Icon::Check));
+        let horizontal = matches!(places.shelves, Shelves::Row(..));
         let face = div()
             .flex()
             .items_center()
-            .gap(px(if wave { 8. } else { 4. }))
-            .px(px(if wave { 5. } else { 4. }))
+            .gap(px(sizes.cell_gap))
+            .px(px(sizes.cell_pad))
             .rounded(px(5.))
             .cursor_pointer()
             .text_color(color)
-            .child(self.star_of(preset, if wave { 14. } else { 16. }, cx))
-            .child(title.child(name.clone()))
-            .children(preset.is_own().then(|| sign(Icon::Folder)))
-            .children(is_loaded.then(|| sign(Icon::Check)))
-            .child(div().flex_1())
+            .when(horizontal, |face| face.bg(theme::control()))
+            .child(self.star_of(preset, sizes.star, cx));
+        let title = title.child(name.clone());
+        let face = if sizes.good_for_line {
+            let title = div()
+                .flex()
+                .items_center()
+                .gap(px(sizes.cell_gap))
+                .child(title)
+                .children(folder)
+                .children(check);
+            let text = div()
+                .min_w_0()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .child(title)
+                .when(!good_for.is_empty(), |text| {
+                    text.child(
+                        div()
+                            .truncate()
+                            .text_size(px(11.))
+                            .text_color(theme::text_dim())
+                            .child(good_for.to_owned()),
+                    )
+                });
+            face.child(text)
+        } else {
+            face.child(title)
+                .children(folder)
+                .children(check)
+                .child(div().flex_1())
+        };
+        let face = face
             .child(
                 sketch(&listed.sketch, dim)
                     .flex_none()
-                    .w(px(if wave { 40. } else { 82. }))
-                    .h(px(if wave { 14. } else { 21. })),
+                    .w(px(sizes.sketch.0))
+                    .h(px(sizes.sketch.1)),
             )
-            .when(wave, |face| {
+            .when_some(sizes.category, |face, width| {
                 face.child(
                     div()
                         .flex_none()
-                        .w(px(56.))
+                        .w(px(width))
                         .text_right()
                         .text_color(dim)
                         .child(category_name(preset.category())),
@@ -1340,14 +1564,16 @@ impl Panel {
                 line.aria_description(why.clone())
                     .tooltip(widgets::tip(why))
             })
-            .when(
-                !preset.good_for().is_empty() && preset.sound().is_ok(),
-                |line| line.tooltip(widgets::tip(preset.good_for().to_owned())),
-            )
+            .when(!good_for.is_empty() && !sizes.good_for_line, |line| {
+                line.tooltip(widgets::tip(good_for.to_owned()))
+            })
+            .when(!good_for.is_empty() && sizes.good_for_line, |line| {
+                line.aria_description(good_for.to_owned())
+            })
             .on_click(cx.listener(move |p, event: &gpui::ClickEvent, w, cx| {
                 // With this key it is the click of the right button.
                 if !event.modifiers().control {
-                    p.load_preset(&wanted, w, cx);
+                    p.load_preset(&wanted, false, w, cx);
                 }
             }))
             .on_any_mouse_down(cx.listener(move |p, event: &MouseDownEvent, w, cx| {

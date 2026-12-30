@@ -4,7 +4,7 @@ use super::*;
 use crate::effect_panel::tests::center;
 use crate::presenters::{effects::Effects, support::Rig};
 use gpui::{FocusHandle, Modifiers, TestAppContext, VisualTestContext};
-use moss_project_model::{SlotId, TrackKind};
+use moss_project_model::{SlotId, TrackKind, UndoScope};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -183,6 +183,55 @@ fn reverb_replaces_its_cards_finds_good_for_and_restores_the_tried_sound(cx: &mu
 }
 
 #[gpui::test]
+fn revert_appears_after_a_knob_turn_and_restores_the_preset_in_one_undo_step(
+    cx: &mut TestAppContext,
+) {
+    let (rig, slot) = reverb();
+    let preset = rig
+        .borrow()
+        .instrument_presets()
+        .named(REVERB, "Close Booth")
+        .unwrap();
+    rig.borrow_mut()
+        .load_instrument_preset(slot, &preset)
+        .unwrap();
+    cx.update(|cx| library::install(&rig.borrow().profile, cx));
+    let initial = data(&rig.borrow(), slot);
+    let clean = initial.sound.clone();
+    let (_, cx) = open(
+        cx,
+        initial,
+        &example::REVERB,
+        Layout::EFFECT,
+        Some(rig.clone()),
+    );
+    click(cx, "preset-name");
+    assert!(cx.debug_bounds("preset-revert").is_none());
+    click(cx, "preset-name");
+    super::tests::drag(cx, "knob-2", point(px(0.), px(-20.)));
+    super::tests::drag(cx, "knob-3", point(px(0.), px(20.)));
+    paint(cx);
+    let edited = data(&rig.borrow(), slot).sound;
+    assert_ne!(edited.knobs.get(&2), clean.knobs.get(&2));
+    assert_ne!(edited.knobs.get(&3), clean.knobs.get(&3));
+    click(cx, "preset-name");
+    click(cx, "preset-revert");
+    let reverted = data(&rig.borrow(), slot);
+    assert!(!preset.differs_from(&reverted.sound, &reverted.fitted));
+    assert!(cx.debug_bounds("preset-revert").is_none());
+    cx.simulate_keystrokes("escape");
+    paint(cx);
+    assert!(cx.debug_bounds("search-presets").is_none());
+    assert_eq!(data(&rig.borrow(), slot).sound, reverted.sound);
+    assert_eq!(
+        rig.borrow_mut().undo(UndoScope::Everything).unwrap(),
+        "Load Preset"
+    );
+    assert_eq!(data(&rig.borrow(), slot).sound, edited);
+    rig.borrow_mut().close();
+}
+
+#[gpui::test]
 fn saving_and_starring_in_one_window_refreshes_the_other_and_steps_wrap(cx: &mut TestAppContext) {
     let (rig, slot) = reverb();
     cx.update(|cx| library::install(&rig.borrow().profile, cx));
@@ -248,14 +297,14 @@ fn saving_and_starring_in_one_window_refreshes_the_other_and_steps_wrap(cx: &mut
 }
 
 #[gpui::test]
-fn drums_keeps_its_controls_below_the_stage_while_browsing(cx: &mut TestAppContext) {
+fn the_right_browser_changes_shelves_and_leaves_the_knobs_below_it(cx: &mut TestAppContext) {
     let rig = Rig::without_project("Mei");
     cx.update(|cx| library::install(&rig.profile, cx));
     let sound = Sound {
         device: Some(DRUMS),
         ..Sound::default()
     };
-    let (_, cx) = open(
+    let (view, cx) = open(
         cx,
         preview::data(DRUMS, 7, sound),
         &preview::DRUMS,
@@ -266,8 +315,72 @@ fn drums_keeps_its_controls_below_the_stage_while_browsing(cx: &mut TestAppConte
     let search = cx.debug_bounds("search-presets").unwrap();
     let panel = cx.debug_bounds("effect-7").unwrap();
     assert!(search.left() > panel.left() + px(442.));
-    assert!(cx.debug_bounds("preset-0").is_some());
+    let all = cx.debug_bounds("shelf-all").unwrap();
+    let favorites = cx.debug_bounds("shelf-favorites").unwrap();
+    let first = cx.debug_bounds("preset-0").unwrap();
+    assert_eq!(all.top(), favorites.top());
+    assert!(favorites.left() > all.right());
+    assert!(all.bottom() < first.top());
+    assert!(first.bottom() < search.top());
     assert!(cx.debug_bounds("knob-2101").is_some());
+    click(cx, "shelf-favorites");
+    assert!(cx.debug_bounds("preset-0").is_none());
+    cx.read(|cx| {
+        let panel = view.read(cx).get(7).unwrap().panel.read(cx);
+        assert_eq!(panel.shelf, presets::Shelf::Favorites);
+    });
+    click(cx, "shelf-all");
+    assert!(cx.debug_bounds("preset-0").is_some());
+    click(cx, "preset-close");
+    assert!(cx.debug_bounds("search-presets").is_none());
+}
+
+#[gpui::test]
+fn a_tall_stage_keeps_its_controls_usable_above_the_browser_and_blocks_them_below(
+    cx: &mut TestAppContext,
+) {
+    const LAYOUT: Layout = Layout::new(820., [292., 124., 0.], BrowserAt::Below);
+    const TALL: Family = Family {
+        sizes: &[LAYOUT],
+        stage: |panel, _, cx| {
+            let params = panel.parameters.read(cx);
+            let handle = |id: &'static str| {
+                let pull = pull::Pull::new(id.into(), Some((2, 100.)), None);
+                params.handle(look::grip(), pull)
+            };
+            div()
+                .child(area(220., 210., 24., 24.).child(handle("above-browser")))
+                .child(area(220., 278., 24., 24.).child(handle("under-browser")))
+        },
+        ..example::REVERB
+    };
+    let sound = Sound {
+        device: Some(REVERB),
+        ..Sound::default()
+    };
+    let (view, cx) = open(cx, preview::data(REVERB, 7, sound), &TALL, LAYOUT, None);
+    let covered = center(cx, "under-browser");
+    let mut events = cx.events(&view);
+    click(cx, "preset-name");
+    super::tests::drag(cx, "above-browser", point(px(20.), px(0.)));
+    assert!(matches!(
+        events.try_recv(),
+        Ok(PanelEvent::Turn {
+            finished: false,
+            ..
+        })
+    ));
+    assert!(matches!(
+        events.try_recv(),
+        Ok(PanelEvent::Turn { finished: true, .. })
+    ));
+
+    let none = Modifiers::none();
+    let end = covered + point(px(20.), px(0.));
+    cx.simulate_mouse_down(covered, MouseButton::Left, none);
+    cx.simulate_mouse_move(end, MouseButton::Left, none);
+    cx.simulate_mouse_up(end, MouseButton::Left, none);
+    assert!(events.try_recv().is_err());
 }
 
 #[gpui::test]

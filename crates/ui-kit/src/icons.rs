@@ -94,6 +94,7 @@ icons! {
     Chevron = r##"<path stroke-width="2.2" d="M7.5 10l4.5 4.5 4.5-4.5"/>"##;
     ChevronUp = r##"<path stroke-width="2.2" d="M7.5 14.5l4.5-4.5 4.5 4.5"/>"##;
     ChevronRight = r##"<path stroke-width="2.2" d="M10 7.5l4.5 4.5-4.5 4.5"/>"##;
+    ChevronLeft = r##"<path stroke-width="2.2" d="M14 7.5l-4.5 4.5 4.5 4.5"/>"##;
     UpDown = r##"<path d="M7 9l5-5 5 5M7 15l5 5 5-5"/>"##;
     Return = r##"<path d="M20 5v10H4l5-5M4 15l5 5"/>"##;
     OneWay = r##"<path d="M4 12h16M16.8 8.8L20 12l-3.2 3.2"/>"##;

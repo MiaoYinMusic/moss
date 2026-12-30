@@ -2,7 +2,7 @@
 
 use super::drawing::{Kept, Shape};
 use super::parts::Frame;
-use super::presets::Places;
+use super::presets::{Places, Shelves, Sizes};
 use super::*;
 
 #[cfg(test)]
@@ -53,7 +53,7 @@ pub(super) enum BrowserAt {
 }
 
 /// How large a window is, and how high its rows are: the stage, the knobs and the small cards.
-/// Between them, the title and the edges, 46 + 2 * 8 + 12 points stay.
+/// Only rows with a height take up space and leave a gap before the next row.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Layout {
     pub(super) width: f32,
@@ -72,8 +72,20 @@ impl Layout {
     pub(super) const EFFECT: Self = Self::new(820., [212., 124., 72.], BrowserAt::Below);
     pub(super) const SMALL: Self = Self::new(420., [116., 72., 52.], BrowserAt::Over);
 
-    const fn new(width: f32, rows: [f32; 3], browser: BrowserAt) -> Self {
-        let height = TITLE + 10. + rows[0] + GAP + rows[1] + GAP + rows[2] + SIDE;
+    pub(super) const fn new(width: f32, rows: [f32; 3], browser: BrowserAt) -> Self {
+        let mut height = TITLE + 10. + SIDE;
+        let mut has_row = false;
+        let mut n = 0;
+        while n < rows.len() {
+            if rows[n] > 0. {
+                if has_row {
+                    height += GAP;
+                }
+                height += rows[n];
+                has_row = true;
+            }
+            n += 1;
+        }
         Self {
             width,
             height,
@@ -96,7 +108,14 @@ impl Layout {
     }
 
     fn row(self, n: usize) -> Frame {
-        let above: f32 = self.rows[..n].iter().map(|height| height + GAP).sum();
+        let mut above: f32 = self.rows[..n]
+            .iter()
+            .filter(|&&height| height > 0.)
+            .map(|height| height + GAP)
+            .sum();
+        if self.rows[n] == 0. && above > 0. {
+            above -= GAP;
+        }
         let top = TITLE + 10. + above;
         (SIDE, top, self.width - 2. * SIDE, self.rows[n])
     }
@@ -147,7 +166,7 @@ impl Layout {
         let (x, y, w, h) = self.stage();
         let whole = match self.browser {
             BrowserAt::Below => {
-                let (_, top, _, _) = self.knobs();
+                let top = self.knobs().1.min(self.height - SIDE - 204.);
                 (x, top, w, self.height - SIDE - top)
             }
             BrowserAt::Right => (x + 442., y, w - 442., h),
@@ -158,28 +177,63 @@ impl Layout {
             }
         };
         let (_, _, width, height) = whole;
-        let below = self.browser == BrowserAt::Below;
+        let (shelves, left, search_left, search_top, list_bottom, gap, background) =
+            match self.browser {
+                BrowserAt::Below => (
+                    Shelves::Column((8., 8., 104., height - 16.)),
+                    120.,
+                    120.,
+                    8.,
+                    height - 8.,
+                    10.,
+                    0x292c2d,
+                ),
+                BrowserAt::Right => (
+                    Shelves::Row((8., 8., width - 48., 26.), (width - 34., 8., 26., 26.)),
+                    8.,
+                    8.,
+                    height - 34.,
+                    height - 39.,
+                    4.,
+                    0x282b2c,
+                ),
+                BrowserAt::Over => (
+                    Shelves::Menu((8., 8., 74., 26.)),
+                    14.,
+                    90.,
+                    8.,
+                    height - 8.,
+                    10.,
+                    0x292c2d,
+                ),
+            };
         let right = self.browser == BrowserAt::Right;
-        let shelves = (self.browser != BrowserAt::Over).then_some((8., 8., 116., height - 16.));
-        let left = if shelves.is_some() { 132. } else { 8. };
-        let search_left = if shelves.is_some() { left } else { 90. };
-        let save_left = if below { width - 140. } else { left };
-        let save_top = if below { 9. } else { height - 32. };
-        let search_right = if below { save_left - 8. } else { width - 8. };
-        let list_bottom = if below { height - 8. } else { save_top - 8. };
+        let list_inset = if self.browser == BrowserAt::Over {
+            14.
+        } else {
+            8.
+        };
+        let list_width = width - left - list_inset;
+        let columns = if list_width >= 360. { 2 } else { 1 };
+        let two_lines = (list_width - gap * (columns - 1) as f32) / columns as f32 >= 200.;
+        let save = (width - 140., search_top + 1., 48., 24.);
+        let save_as = (width - 84., save.1, 76., 24.);
         Places {
             whole,
             shelves,
-            search: (search_left, 8., search_right - search_left, 26.),
-            list: (left, 39., width - left - 8., list_bottom - 39.),
-            columns: if below { 2 } else { 1 },
-            column_gap: 10.,
-            row: if right { 28. } else { 26. },
-            background: Some(if right { 0x282b2c } else { 0x292c2d }),
-            buttons: Some([
-                (save_left, save_top, 48., 24.),
-                (save_left + 56., save_top, 76., 24.),
-            ]),
+            search: (search_left, search_top, save.0 - 8. - search_left, 26.),
+            list: (left, 39., list_width, list_bottom - 39.),
+            columns,
+            column_gap: gap,
+            row: if two_lines { 39. } else { 26. },
+            row_gap: if right { 4. } else { 0. },
+            background: Some(background),
+            buttons: Some([save, save_as]),
+            sizes: if two_lines {
+                Sizes::TWO_LINES
+            } else {
+                Sizes::ONE_LINE
+            },
         }
     }
 }
@@ -256,7 +310,13 @@ impl Render for Live {
             .into_iter()
             .enumerate()
             .filter(move |(_, picture)| {
-                covered.is_none_or(|browser| !browser.intersects(&bounds(picture.at)))
+                covered.is_none_or(|browser| {
+                    let picture = bounds(picture.at);
+                    picture.left() < browser.left()
+                        || picture.top() < browser.top()
+                        || picture.right() > browser.right()
+                        || picture.bottom() > browser.bottom()
+                })
             });
         let live = cx.entity();
         div()

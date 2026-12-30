@@ -5319,6 +5319,9 @@ msgstr "倒转"
 msgid "Reverse Region"
 msgstr "倒转片段"
 
+msgid "Revert"
+msgstr "复原"
+
 msgid "Rewind"
 msgstr "倒回"
 

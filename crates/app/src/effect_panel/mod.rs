@@ -165,6 +165,8 @@ pub enum PanelEvent {
     LoadPreset {
         slot: u128,
         preset: Box<InstrumentPreset>,
+        /// Revert confirms the sound at once so Escape will not undo it.
+        revert: bool,
     },
     /// Gives a slot back its sound if it still has the one tried here.
     PutSound {
