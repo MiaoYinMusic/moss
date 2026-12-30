@@ -4241,26 +4241,36 @@ fn a_file_that_cannot_be_read_disconnects_nobody() {
 
 /// Only what the disk says stops one file. An answer would hide a fault of Moss.
 #[test]
-fn a_part_that_nobody_has_offered_ends_the_connection() {
+fn an_upload_that_makes_no_sense_ends_the_connection() {
     let temp = Temp::new();
     let server = temp.server();
-    let socket = raw(server.address());
-    let part = Request::Put {
-        hash: [7; 32],
-        total: 1,
-        offset: 0,
-        bytes: vec![1],
-    };
-    wire::write(&socket, &part).unwrap();
-    let end = loop {
-        match wire::read(&socket, wire::FRAME_LIMIT, Instant::now() + LIMIT) {
-            Ok(Reply::People(_) | Reply::Alive) => {}
-            Ok(answer) => panic!("{answer:?}"),
-            Err(end) => break end.kind(),
-        }
-    };
-    use io::ErrorKind::{ConnectionReset, UnexpectedEof};
-    assert!(matches!(end, ConnectionReset | UnexpectedEof), "{end:?}");
+    let hash = [7; 32];
+    let too_long = files::MAX_FILE + 1;
+    for request in [
+        Request::Offer {
+            hash,
+            total: too_long,
+        },
+        // Nobody has offered it.
+        Request::Put {
+            hash,
+            total: 1,
+            offset: 0,
+            bytes: vec![1],
+        },
+    ] {
+        let socket = raw(server.address());
+        wire::write(&socket, &request).unwrap();
+        let end = loop {
+            match wire::read(&socket, wire::FRAME_LIMIT, Instant::now() + LIMIT) {
+                Ok(Reply::People(_) | Reply::Alive) => {}
+                Ok(answer) => panic!("{answer:?}"),
+                Err(end) => break end.kind(),
+            }
+        };
+        use io::ErrorKind::{ConnectionReset, UnexpectedEof};
+        assert!(matches!(end, ConnectionReset | UnexpectedEof), "{end:?}");
+    }
 }
 
 /// Several parts of it are on their way when the first one fails. If one of them got no answer,
