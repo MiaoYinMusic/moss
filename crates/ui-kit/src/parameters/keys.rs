@@ -219,7 +219,7 @@ impl Parameters {
 
     /// Whether a parameter or a custom stop has the keys.
     pub fn has_focus(&self, w: &Window) -> bool {
-        self.stops.knob(w).is_some()
+        self.focused(w).is_some()
             || self
                 .stops
                 .named
@@ -296,7 +296,7 @@ impl Parameters {
 
     /// Apply a key only when a parameter has focus.
     pub fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(id) = self.stops.knob(w) else {
+        let Some(id) = self.focused(w) else {
             return false;
         };
         let Some(press) = Press::of(event) else {
