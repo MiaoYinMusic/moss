@@ -313,13 +313,18 @@ fn a_recording_counts_only_the_takes_it_will_join(cx: &mut TestAppContext) {
     });
 }
 
-/// It counts deleted takes, too. Over the repetitions of a loop, notes begin a new region.
+/// It counts deleted takes, too. Over the repetitions of a loop, notes begin a new region. One
+/// without notes becomes the first take.
 #[gpui::test]
 fn the_red_region_of_notes_has_the_name_of_the_finished_take(cx: &mut TestAppContext) {
     use crate::timeline::paint::recording_names;
     use moss_project_session::LiveEvent;
 
-    for (is_loop, expected) in [(false, "Take 4"), (true, "Recording")] {
+    for (is_loop, is_empty, expected) in [
+        (false, false, "Take 4"),
+        (true, false, "Recording"),
+        (false, true, "Take 2"),
+    ] {
         let Folder {
             rig: mut r,
             clip,
@@ -336,6 +341,13 @@ fn the_red_region_of_notes_has_the_name_of_the_finished_take(cx: &mut TestAppCon
             if is_loop {
                 let until = moss_project_model::Loop::Until(start + 8 * BAR);
                 w.edit(cx, |e| e.loop_clips(&[clip], until)).unwrap();
+            }
+            if is_empty {
+                w.edit(cx, |e| {
+                    e.delete_clips(&[clip])?;
+                    e.add_midi_clip(track, start, 4 * BAR, "")
+                })
+                .unwrap();
             }
             w.select_track(track, cx);
             let at = if is_loop { start + 4 * BAR } else { start };

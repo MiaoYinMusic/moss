@@ -968,9 +968,7 @@ fn takes_of_audio(w: &Workspace, preview: &RecordingPreview) -> [Option<usize>; 
 fn take_of_notes(w: &Workspace, preview: &RecordingPreview) -> Option<usize> {
     let under = w.between(preview.track, preview.start, preview.end);
     // Over the repetitions of a loop, notes begin a new region.
-    let under = under.filter(|clip| {
-        !clip.muted && preview.start < clip.end() && !w.project().notes(clip.source).is_empty()
-    });
+    let under = under.filter(|clip| !clip.muted && preview.start < clip.end());
     let before = under.map(|clip| w.project().takes_ever(clip)).max();
     let number = before.unwrap_or(0) + preview.pass as usize + 1;
     (preview.makes_takes && number > 1).then_some(number)
