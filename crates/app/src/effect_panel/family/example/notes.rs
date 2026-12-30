@@ -69,7 +69,7 @@ fn key_of(text: &str) -> Option<f64> {
 }
 
 fn card_frames(layout: Layout) -> [Frame; 2] {
-    Layout::split(layout.cards(), Some([318., 210.]))
+    Layout::split(layout.cards(), Some([300., 228.]))
 }
 
 fn strip(layout: Layout) -> Frame {
