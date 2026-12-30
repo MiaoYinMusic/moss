@@ -1256,7 +1256,7 @@ fn write_record(path: &std::path::Path, change: &Change) {
 }
 
 #[test]
-fn what_a_stopped_server_left_is_synced_before_anybody_is_told() {
+fn every_change_is_synced_before_anybody_is_told() {
     let temp = Temp::new();
     let path = temp.0.join("record");
     write_record(&path, &change(1));
@@ -1264,6 +1264,8 @@ fn what_a_stopped_server_left_is_synced_before_anybody_is_told() {
     // Sent again by somebody who has no answer yet.
     assert_eq!(log.append(&[change(1)]).unwrap(), [1]);
     assert_eq!(log.syncs, 1, "syncs before the answer");
+    assert_eq!(log.append(&[change(2)]).unwrap(), [2]);
+    assert_eq!(log.syncs, 2, "syncs before a new change is confirmed");
 }
 
 #[test]
