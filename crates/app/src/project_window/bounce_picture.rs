@@ -254,7 +254,7 @@ mod tests {
     use moss_project_model::{Loop, StackKind, TICKS_PER_WHOLE as BAR, TimeSignature, TrackKind};
 
     fn gray() -> Hsla {
-        theme::text_dim()
+        theme::text_dim().opacity(0.45)
     }
 
     #[test]
@@ -273,6 +273,11 @@ mod tests {
             let clip = e.project().clips().find(|clip| clip.track == tracks[2]);
             let clip = clip.unwrap().id;
             e.loop_clips(&[clip], Loop::Until(5 * BAR))?;
+            // One with a color of its own lies on a muted one, which came later.
+            let above = e.add_midi_clip(tracks[39], 7 * BAR, 2 * BAR, "")?;
+            e.set_clip_colour(&[above], Some(0xff8800))?;
+            let below = e.add_midi_clip(tracks[39], 6 * BAR, 2 * BAR, "")?;
+            e.mute_clips(&[below], true)?;
             Ok(tracks)
         });
         let tracks = tracks.unwrap();
@@ -288,6 +293,13 @@ mod tests {
         assert_eq!(of(2).len(), 1, "a loop is one line");
         assert_eq!(of(2)[0].to, 5 * BAR);
         assert_eq!(of(3)[0].color, gray(), "somebody else is soloed");
+        let last = of(39);
+        let starts: Vec<_> = last.iter().map(|line| line.from).collect();
+        assert_eq!(starts, [BAR, 6 * BAR, 7 * BAR], "what is on top comes last");
+        assert_eq!(last[1].color, gray(), "only this region is muted");
+        let orange = colors(0, Some(0xff8800), false).wave;
+        assert_eq!(last[2].color, orange);
+        assert_ne!(last[0].color, orange);
 
         for (count, pixel) in [(1, 0.5), (8, 0.5), (9, 0.5), (40, 0.5), (150, 1.0)] {
             let lanes: Vec<_> = lanes(count, pixel).collect();
@@ -296,6 +308,14 @@ mod tests {
         }
         let eight: Vec<_> = lanes(8, 0.5).collect();
         assert_eq!((eight[0], eight[7]), ((6.0, 6.0), (76.0, 6.0)));
+        // Those of a new song stand in the middle, and are not much higher.
+        for count in 1..=16 {
+            let lanes: Vec<_> = lanes(count, 0.5).collect();
+            let (last, height) = lanes[count - 1];
+            let (above, below) = (lanes[0].0, LANES - last - height);
+            assert!((above - below).abs() <= 1.0, "{count}: {above} {below}");
+            assert!(height <= 10.0, "{count}: {height}");
+        }
     }
 
     #[test]
@@ -316,7 +336,7 @@ mod tests {
 
     #[test]
     fn regions_that_touch_stay_apart_until_they_are_too_narrow() {
-        let [one, other] = [theme::accent(), gray()];
+        let [one, other] = [theme::accent(), theme::text_dim()];
         let row = |count: Ticks, color: fn(Ticks) -> Hsla| -> Vec<Line> {
             let line = |i| Line {
                 from: i * BAR,

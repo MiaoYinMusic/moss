@@ -194,9 +194,13 @@ mod tests {
         // A song of half a bar has no other bar line.
         let half = (0, BAR / 2);
         assert_eq!(Edge::Start.moved(half, BAR, &bars), half);
-        assert_eq!(Edge::End.moved(half, 0, &bars), (0, BAR));
+        assert_eq!(Edge::End.moved(half, 0, &bars), half);
+        // Without a bar line on that side an edge stays, and never goes to the other side.
         let inside = (BAR / 4, BAR / 2);
-        assert_eq!(Edge::Start.moved(inside, BAR, &bars), (0, BAR / 2));
+        assert_eq!(Edge::Start.moved(inside, BAR, &bars), inside);
+        assert_eq!(Edge::Start.moved(inside, 0, &bars), (0, BAR / 2));
+        assert_eq!(Edge::End.moved(inside, 0, &bars), inside);
+        assert_eq!(Edge::End.moved(inside, BAR, &bars), (BAR / 4, BAR));
     }
 
     #[test]

@@ -356,7 +356,7 @@ pub(super) mod tests {
     use crate::project_window::cards;
     use crate::widgets::theme;
     use gpui::px;
-    use moss_project_model::{Bpm, TICKS_PER_WHOLE as BAR, TrackKind};
+    use moss_project_model::{Bpm, Loop, TICKS_PER_WHOLE as BAR, TrackKind};
     use moss_project_session::{FileKind, FileRate, WRITES_M4A};
 
     #[test]
@@ -388,7 +388,7 @@ pub(super) mod tests {
     }
 
     use crate::presenters::support;
-    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use gpui::{EntityInputHandler, Modifiers, TestAppContext, VisualTestContext};
 
     fn open(
         cx: &mut TestAppContext,
@@ -533,6 +533,45 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn a_choice_moves_no_other_button(cx: &mut TestAppContext) {
+        const CHOICES: [&str; 11] = [
+            "bounce-song",
+            "bounce-cycle",
+            "bounce-selected",
+            "bounce-16",
+            "bounce-24",
+            "bounce-32",
+            "bounce-44",
+            "bounce-48",
+            "bounce-off",
+            "bounce-overload",
+            "bounce-on",
+        ];
+        let (_parts, _document, dialog, cx) = open_song(cx, select_first);
+        let places = |cx: &mut VisualTestContext| {
+            let others = [
+                "bounce-start",
+                "bounce-length",
+                "bounce-cancel",
+                "bounce-ok",
+            ];
+            let all = CHOICES.into_iter().chain(others);
+            all.map(|id| (id, cx.debug_bounds(id).unwrap().left()))
+                .collect::<Vec<_>>()
+        };
+        let before = places(cx);
+        for id in CHOICES {
+            click(cx, id);
+            assert_eq!(places(cx), before, "{id}");
+        }
+        // Only a length below a second, “< 0:01”, needs more room.
+        for text in ["9", "90", "4 2", "x"] {
+            enter(&dialog, Edge::End, text, cx);
+            assert_eq!(places(cx), before, "{text}");
+        }
+    }
+
+    #[gpui::test]
     fn a_long_name_leaves_length_and_size_alone(cx: &mut TestAppContext) {
         let (_parts, document, _dialog, cx) = open(cx);
         let places = |cx: &mut VisualTestContext| {
@@ -561,7 +600,8 @@ pub(super) mod tests {
         let grays = |cx: &mut VisualTestContext| {
             cx.run_until_parked();
             let lines = cx.read(|cx| dialog.read(cx).lines.clone()).unwrap();
-            let color = |lane: &Vec<bounce_picture::Line>| lane[0].color == theme::text_dim();
+            let gray = theme::text_dim().opacity(0.45);
+            let color = |lane: &Vec<bounce_picture::Line>| lane[0].color == gray;
             lines.0.iter().map(color).collect::<Vec<_>>()
         };
         assert_eq!(grays(cx), [false, false]);
@@ -586,6 +626,8 @@ pub(super) mod tests {
             assert_eq!(jobs(&document, cx), 0, "{typed}");
             let problem = cx.read(|cx| dialog.read(cx).problem.clone()).unwrap();
             assert!(problem.contains("“Song.wav”"), "{problem}");
+            click(cx, "bounce-24");
+            assert_eq!(cx.read(|cx| dialog.read(cx).problem.clone()), None);
         }
         assert_eq!(std::fs::read(&old).unwrap(), b"old");
         // Here the panel has asked.
@@ -777,6 +819,83 @@ pub(super) mod tests {
         assert_eq!(place(&dialog, cx), Some([4., 6.]));
         assert_eq!(texts(&dialog, cx), ["5 1 1 1", "7"]);
         assert_eq!(lit(&dialog, cx), None);
+    }
+
+    /// A friend adds one bar behind bar `start`, counted from 0.
+    fn add_bar(document: &Entity<Workspace>, start: Ticks, cx: &mut VisualTestContext) {
+        document.update(cx, |w, cx| {
+            let track = w.project().tracks_in_order()[0].id;
+            w.edit(cx, |e| e.add_midi_clip(track, start * BAR, BAR, ""));
+        });
+        cx.run_until_parked();
+    }
+
+    /// Whoever types 9 gets no more than that, also if the whole song ends there now.
+    #[gpui::test]
+    fn a_typed_position_stays_also_if_it_says_what_was_chosen(cx: &mut TestAppContext) {
+        let (_parts, document, dialog, cx) = open_song(cx, |_, _, _| ());
+        // Going through the fields is no typing.
+        for edge in [Edge::End, Edge::Start, Edge::End] {
+            enter_stop(&dialog, Stop::Field(edge), cx);
+        }
+        assert_eq!(
+            cx.read(|cx| dialog.read(cx).range),
+            Range::Named(NamedRange::Song)
+        );
+        enter(&dialog, Edge::End, "9", cx);
+        assert_eq!(lit(&dialog, cx), Some(NamedRange::Song));
+        add_bar(&document, 11, cx);
+        assert_eq!(texts(&dialog, cx), ["1 1 1 1", "9"]);
+        assert_eq!(place(&dialog, cx), Some([0., 8.]));
+        assert_eq!(lit(&dialog, cx), None);
+    }
+
+    #[gpui::test]
+    fn a_wrong_text_takes_the_name_from_the_range(cx: &mut TestAppContext) {
+        let (_parts, document, dialog, cx) = open_song(cx, |_, _, _| ());
+        enter(&dialog, Edge::End, "x", cx);
+        add_bar(&document, 11, cx);
+        assert_eq!(place(&dialog, cx), Some([0., 8.]));
+        assert_eq!(texts(&dialog, cx), ["1 1 1 1", "x"]);
+    }
+
+    #[gpui::test]
+    fn typing_goes_on_after_another_program_was_in_front(cx: &mut TestAppContext) {
+        let (_parts, _document, dialog, cx) = open_song(cx, |_, _, _| ());
+        enter(&dialog, Edge::End, "7", cx);
+        cx.deactivate_window();
+        cx.run_until_parked();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.simulate_input(" 3");
+        assert_eq!(texts(&dialog, cx), ["1 1 1 1", "7 3"]);
+        assert_eq!(place(&dialog, cx), Some([0., 6.5]));
+        // Here somebody has left it.
+        enter_stop(&dialog, Stop::Rate, cx);
+        assert_eq!(texts(&dialog, cx), ["1 1 1 1", "7 3 1 1"]);
+    }
+
+    /// The second half of a region that is split has another ID.
+    #[gpui::test]
+    fn a_range_of_regions_gets_longer_and_never_shorter(cx: &mut TestAppContext) {
+        for is_split in [false, true] {
+            let (_parts, document, dialog, cx) = open_song(cx, select_first);
+            click(cx, "bounce-selected");
+            document.update(cx, |w, cx| {
+                let regions = w.selection().regions.clone();
+                w.edit(cx, |e| match is_split {
+                    true => e.split_clips(&regions, 3 * BAR).map(drop),
+                    false => e.loop_clips(&regions, Loop::Until(6 * BAR)).map(drop),
+                });
+            });
+            cx.run_until_parked();
+            let (range, name) = match is_split {
+                true => ([2., 4.], None),
+                false => ([2., 6.], Some(NamedRange::Regions)),
+            };
+            assert_eq!(place(&dialog, cx), Some(range));
+            assert_eq!(lit(&dialog, cx), name);
+        }
     }
 
     /// Between two shown ticks, so that no text says it.
@@ -1047,6 +1166,225 @@ pub(super) mod tests {
         assert_eq!(texts(&dialog, cx), ["1 1 1 1", "3 3 1 1"]);
     }
 
+    /// The region that is selected is shorter than a bar and touches no bar line.
+    fn open_short(
+        cx: &mut TestAppContext,
+    ) -> (
+        support::Rig,
+        Entity<Workspace>,
+        Entity<BounceDialog>,
+        &mut VisualTestContext,
+    ) {
+        let (parts, document, dialog, cx) = open_song(cx, |w, _, cx| {
+            let track = w.project().tracks_in_order()[0].id;
+            let clip = w.edit(cx, |e| e.add_midi_clip(track, BAR * 21 / 4, BAR / 2, ""));
+            w.select(None, vec![clip.unwrap()], cx);
+        });
+        click(cx, "bounce-selected");
+        later(cx, 1000);
+        assert_eq!(place(&dialog, cx), Some([5.25, 5.75]));
+        (parts, document, dialog, cx)
+    }
+
+    /// Left is earlier and right is later, also if there is no bar line on that side.
+    #[gpui::test]
+    fn an_edge_never_goes_against_the_hand(cx: &mut TestAppContext) {
+        let (_parts, _document, dialog, cx) = open_short(cx);
+        for (edge, key) in [(Edge::Start, "right"), (Edge::End, "left")] {
+            enter_stop(&dialog, Stop::Grip(edge), cx);
+            cx.simulate_keystrokes(key);
+            assert_eq!(place(&dialog, cx), Some([5.25, 5.75]), "{key}");
+        }
+        // Nothing has changed, and so it goes on following the regions.
+        let range = cx.read(|cx| dialog.read(cx).range);
+        assert_eq!(range, Range::Named(NamedRange::Regions));
+
+        for (id, bars, expected) in [
+            ("bounce-out", -0.1, [5.25, 5.75]),
+            ("bounce-in", 0.1, [5.25, 5.75]),
+            ("bounce-out", 0.1, [5.25, 6.0]),
+            ("bounce-in", -0.1, [5.0, 6.0]),
+        ] {
+            let grip = cx.debug_bounds(id).unwrap().center();
+            press(cx, grip);
+            let to = grip + spot(cx, bars) - spot(cx, 0.0);
+            move_to(cx, to);
+            assert_eq!(place(&dialog, cx), Some(expected), "{id} {bars}");
+            release(cx, to);
+        }
+    }
+
+    #[gpui::test]
+    fn the_range_as_a_whole_never_goes_against_the_hand(cx: &mut TestAppContext) {
+        let (_parts, _document, dialog, cx) = open_short(cx);
+        let from = spot(cx, 5.5);
+        press(cx, from);
+        for (bars, expected) in [
+            // The nearest bar line lies on the other side.
+            (0.1, [5.25, 5.75]),
+            (0.4, [6.0, 6.5]),
+            (0.0, [5.25, 5.75]),
+            (-0.1, [5.0, 5.5]),
+        ] {
+            let to = spot(cx, 5.5 + bars);
+            move_to(cx, to);
+            assert_eq!(place(&dialog, cx), Some(expected), "{bars}");
+        }
+        release(cx, from);
+    }
+
+    /// The song ends between two bar lines, and a hand shakes a little at each click.
+    #[gpui::test]
+    fn a_click_that_shakes_moves_no_edge(cx: &mut TestAppContext) {
+        const END: Ticks = 9 * BAR + BAR * 5 / 8;
+        let (_parts, _document, dialog, cx) = open_song(cx, |w, _, cx| {
+            let track = w.project().tracks_in_order()[0].id;
+            w.edit(cx, |e| e.add_midi_clip(track, 9 * BAR, END - 9 * BAR, ""));
+        });
+        let grip = cx.debug_bounds("bounce-out").unwrap().center();
+        press(cx, grip);
+        move_to(cx, spot_of(grip, 1.0));
+        release(cx, spot_of(grip, 1.0));
+        let range = cx.read(|cx| dialog.read(cx).range);
+        assert_eq!(range, Range::Named(NamedRange::Song));
+        assert_eq!(place(&dialog, cx), Some([0., END as f64 / BAR as f64]));
+    }
+
+    /// How much of the song the picture shows, in bars.
+    fn shown_bars(dialog: &Entity<BounceDialog>, cx: &mut VisualTestContext) -> f64 {
+        cx.read(|cx| dialog.read(cx).shown_width(cx)) as f64 / BAR as f64
+    }
+
+    #[gpui::test]
+    fn the_picture_stays_as_wide_as_it_was_while_an_edge_is_held(cx: &mut TestAppContext) {
+        let (_parts, _document, dialog, cx) = open_song(cx, |_, _, _| ());
+        enter(&dialog, Edge::End, "33", cx);
+        later(cx, 1000);
+        assert_eq!(shown_bars(&dialog, cx), 32.0);
+        let grip = cx.debug_bounds("bounce-out").unwrap().center();
+        press(cx, grip);
+        // Half of the way to the start of the song.
+        let to = grip + spot(cx, 4.0) - spot(cx, 8.0);
+        move_to(cx, to);
+        assert_eq!(place(&dialog, cx), Some([0., 16.]));
+        assert_eq!(shown_bars(&dialog, cx), 32.0);
+        release(cx, to);
+        assert_eq!(shown_bars(&dialog, cx), 16.0);
+    }
+
+    #[gpui::test]
+    fn a_friend_moves_nothing_under_a_held_edge(cx: &mut TestAppContext) {
+        for is_moved in [false, true] {
+            let (_parts, document, dialog, cx) = open_song(cx, |_, _, _| ());
+            let grip = cx.debug_bounds("bounce-out").unwrap().center();
+            press(cx, grip);
+            let to = grip + spot(cx, if is_moved { 6.0 } else { 8.0 }) - spot(cx, 8.0);
+            move_to(cx, to);
+            let before = (edges(cx), texts(&dialog, cx));
+            add_bar(&document, 12, cx);
+            later(cx, 100);
+            assert_eq!((edges(cx), texts(&dialog, cx)), before);
+            let lines = cx.read(|cx| dialog.read(cx).lines.clone()).unwrap();
+            let last = lines.0.iter().flatten().map(|line| line.to).max();
+            assert_eq!(last, Some(8 * BAR), "nothing is drawn beside the picture");
+            assert_eq!(shown_bars(&dialog, cx), 8.0);
+            release(cx, to);
+            assert_eq!(shown_bars(&dialog, cx), 13.0);
+            let expected = if is_moved { "7 1 1 1" } else { "14 1 1 1" };
+            assert_eq!(texts(&dialog, cx), ["1 1 1 1", expected]);
+        }
+    }
+
+    #[gpui::test]
+    fn a_drag_draws_only_what_has_changed(cx: &mut TestAppContext) {
+        let (_parts, _document, dialog, cx) = open_song(cx, |_, _, _| ());
+        let count = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counted = count.clone();
+        cx.update(|_, cx| {
+            cx.observe(&dialog, move |_, _| counted.set(counted.get() + 1))
+                .detach();
+        });
+        let grip = cx.debug_bounds("bounce-out").unwrap().center();
+        press(cx, grip);
+        let near = grip + spot(cx, 6.0) - spot(cx, 8.0);
+        move_to(cx, near);
+        assert_eq!(place(&dialog, cx), Some([0., 6.]));
+        count.set(0);
+        // So little that the pointer does not leave the handle, which is less bright then.
+        for step in 0..30 {
+            move_to(cx, spot_of(near, step as f32 / 10.0));
+        }
+        assert_eq!(count.get(), 0);
+        release(cx, near);
+        assert!(count.get() > 0, "nobody holds it any more");
+    }
+
+    #[gpui::test]
+    fn the_pointer_keeps_its_shape_during_a_drag(cx: &mut TestAppContext) {
+        let shape = |cx: &mut VisualTestContext| {
+            let shape = crate::ui_tests::zoom::cursor_style(cx);
+            shape.as_str().unwrap_or("none").to_owned()
+        };
+        let (_parts, _document, _dialog, cx) = open_song(cx, |_, _, _| ());
+        let hover = |cx: &mut VisualTestContext, at| {
+            cx.simulate_mouse_move(at, None, Modifiers::default());
+            cx.run_until_parked();
+        };
+        // The whole song cannot move.
+        let middle = spot(cx, 5.0);
+        hover(cx, middle);
+        assert_eq!(shape(cx), "Arrow");
+        click(cx, "bounce-cycle");
+        later(cx, 1000);
+        hover(cx, middle);
+        assert_eq!(shape(cx), "OpenHand");
+        let grip = cx.debug_bounds("bounce-out").unwrap().center();
+        hover(cx, grip);
+        assert_eq!(shape(cx), "ResizeLeftRight");
+        let below = cx.debug_bounds("bounce-16").unwrap().center();
+        for (from, held) in [(grip, "ResizeLeftRight"), (middle, "ClosedHand")] {
+            press(cx, from);
+            for to in [spot_of(from, -10.0), spot_of(from, -40.0), below] {
+                move_to(cx, to);
+                assert_eq!(shape(cx), held, "{to:?}");
+            }
+            release(cx, below);
+            assert_eq!(shape(cx), "PointingHand");
+            click(cx, "bounce-cycle");
+            later(cx, 1000);
+        }
+    }
+
+    #[gpui::test]
+    fn hints_say_what_can_be_dragged_and_typed(cx: &mut TestAppContext) {
+        let (_parts, _document, _dialog, cx) = open_song(cx, |_, _, _| ());
+        let wait = |cx: &mut VisualTestContext| {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(1));
+            cx.run_until_parked();
+        };
+        click(cx, "bounce-cycle");
+        later(cx, 1000);
+        for (id, hint) in [
+            ("bounce-in", "Drag to move the start"),
+            ("bounce-out", "Drag to move the end"),
+            ("bounce-range", "Drag to move the range"),
+            ("bounce-start", "Bar, beat, division and tick"),
+            ("bounce-end", "Bar, beat, division and tick"),
+        ] {
+            let at = cx.debug_bounds(id).unwrap().center();
+            cx.simulate_mouse_move(at, None, Modifiers::default());
+            wait(cx);
+            assert!(cx.debug_bounds(hint).is_some(), "{id}");
+        }
+        // It would lie over the picture while somebody drags.
+        let grip = cx.debug_bounds("bounce-out").unwrap().center();
+        press(cx, grip);
+        move_to(cx, spot_of(grip, 1.0));
+        wait(cx);
+        assert!(cx.debug_bounds("Drag to move the end").is_none());
+    }
+
     #[gpui::test]
     fn tab_goes_round_in_the_window(cx: &mut TestAppContext) {
         let (_parts, _document, dialog, cx) = open_song(cx, |_, _, _| ());
@@ -1140,6 +1478,97 @@ pub(super) mod tests {
         assert_eq!(closes.get(), 2);
     }
 
+    /// ⌘Return is not for this window, and an input method needs these keys to end or choose.
+    #[gpui::test]
+    fn only_plain_keys_outside_of_an_input_method_are_for_the_window(cx: &mut TestAppContext) {
+        let (_parts, _document, dialog, cx) = open_song(cx, |_, _, _| ());
+        let closes = closes(&dialog, cx);
+        for key in ["cmd-enter", "alt-enter", "ctrl-enter", "cmd-escape"] {
+            cx.simulate_keystrokes(key);
+            assert!(!cx.did_prompt_for_new_path(), "{key}");
+        }
+        enter_stop(&dialog, Stop::Field(Edge::End), cx);
+        dialog.update_in(cx, |this, window, cx| {
+            this.field(Edge::End).clone().update(cx, |field, cx| {
+                field.replace_and_mark_text_in_range(None, "jiu", None, window, cx)
+            });
+        });
+        cx.simulate_keystrokes("enter escape tab");
+        assert!(!cx.did_prompt_for_new_path());
+        assert_eq!(closes.get(), 0);
+        assert_eq!(focused(&dialog, cx), Some(Stop::Field(Edge::End)));
+    }
+
+    /// The tree that VoiceOver reads.
+    fn spoken(cx: &mut VisualTestContext) -> serde_json::Value {
+        let tree = cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window.debug_a11y_tree_json().unwrap()
+        });
+        serde_json::from_str(&tree).unwrap()
+    }
+
+    #[gpui::test]
+    fn voiceover_hears_where_the_keys_are(cx: &mut TestAppContext) {
+        let (_parts, _document, dialog, cx) = open_song(cx, |_, _, _| ());
+        cx.simulate_accessibility_activation();
+        for (stop, focus, choice) in [
+            (Stop::Grip(Edge::Start), "Slider Start", ""),
+            (Stop::Grip(Edge::End), "Slider End", ""),
+            (
+                Stop::Ranges,
+                "RadioGroup Range",
+                "RadioButton Whole Song True",
+            ),
+            (Stop::Field(Edge::Start), "TextInput Start", ""),
+            (Stop::Field(Edge::End), "TextInput End", ""),
+            (Stop::Kind, "RadioGroup File Type", "RadioButton WAV True"),
+            (
+                Stop::Resolution,
+                "RadioGroup Resolution",
+                "RadioButton 24-bit True",
+            ),
+            (
+                Stop::Rate,
+                "RadioGroup Sample Rate",
+                "RadioButton 48 kHz True",
+            ),
+            (
+                Stop::Normalize,
+                "RadioGroup Normalize",
+                "RadioButton Off True",
+            ),
+            (Stop::Cancel, "Button Cancel", ""),
+            (Stop::Bounce, "Button Bounce…", ""),
+        ] {
+            enter_stop(&dialog, stop, cx);
+            let tree = spoken(cx);
+            let said = |which: &str| {
+                let node = &tree["nodes"][tree[which].as_str().unwrap_or_default()]["aria"];
+                let words = ["role", "label", "toggled"].map(|key| node[key].as_str());
+                words.into_iter().flatten().collect::<Vec<_>>().join(" ")
+            };
+            assert_eq!(said("gpui_focus"), focus);
+            assert_eq!(said("active_descendant_focus"), choice, "{stop:?}");
+        }
+        // Every button says what it is.
+        let tree = spoken(cx);
+        for node in tree["nodes"].as_object().unwrap().values() {
+            let aria = &node["aria"];
+            let is_button = aria["role"]
+                .as_str()
+                .is_some_and(|it| it.ends_with("Button"));
+            assert!(!is_button || aria["label"].is_string(), "{node}");
+        }
+        enter(&dialog, Edge::End, "x", cx);
+        let tree = spoken(cx);
+        let mut nodes = tree["nodes"].as_object().unwrap().values();
+        let alert = nodes.find(|node| node["aria"]["role"] == "Alert").unwrap();
+        let said = alert["aria"]["label"].as_str().unwrap();
+        assert!(said.starts_with("Enter a bar"), "{said}");
+    }
+
     #[gpui::test]
     fn voiceover_moves_an_edge(cx: &mut TestAppContext) {
         let (_parts, _document, dialog, cx) = open_song(cx, |_, _, _| ());
@@ -1223,6 +1652,63 @@ pub(super) mod tests {
         release(cx, line);
         later(cx, 16);
         assert!(is_near(edges(cx), [2.0, 6.0]));
+    }
+
+    /// They come from behind the song, and the picture ends with the song at once.
+    #[gpui::test]
+    fn the_frame_never_leaves_the_picture(cx: &mut TestAppContext) {
+        let (_parts, _document, dialog, cx) = open_song(cx, |_, _, _| ());
+        for is_typed in [false, true] {
+            enter(&dialog, Edge::End, if is_typed { "250" } else { "40" }, cx);
+            if !is_typed {
+                enter(&dialog, Edge::Start, "30", cx);
+            }
+            later(cx, 1000);
+            match is_typed {
+                true => enter(&dialog, Edge::End, "5", cx),
+                false => click(cx, "bounce-song"),
+            }
+            let mut ways = vec![edges(cx)];
+            for _ in 0..30 {
+                later(cx, 16);
+                ways.push(edges(cx));
+            }
+            for [start, end] in &ways {
+                assert!((-0.01..8.01).contains(start), "{ways:?}");
+                assert!((-0.01..8.01).contains(end), "{ways:?}");
+            }
+            let last = if is_typed { 4.0 } else { 8.0 };
+            assert!((ways[30][1] - last).abs() < 0.02, "{ways:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn the_middle_is_taken_where_it_is_drawn(cx: &mut TestAppContext) {
+        let (_parts, _document, dialog, cx) = open_song(cx, |_, _, _| ());
+        click(cx, "bounce-cycle");
+        later(cx, 90);
+        let from = edges(cx)[0];
+        assert!(from > 2.1 && from < 3.9, "{from}");
+        let at = spot(cx, 5.0);
+        press(cx, at);
+        let to = at + spot(cx, 2.0) - spot(cx, from);
+        move_to(cx, to);
+        assert_eq!(place(&dialog, cx), Some([2., 4.]));
+    }
+
+    /// It has no place of its own there, and so it cannot stay.
+    #[gpui::test]
+    fn an_edge_that_is_taken_on_its_way_goes_to_a_bar_line(cx: &mut TestAppContext) {
+        let (_parts, _document, dialog, cx) = open_song(cx, |_, _, _| ());
+        click(cx, "bounce-cycle");
+        later(cx, 90);
+        let from = edges(cx)[0];
+        assert!((2.6..3.0).contains(&from), "{from}");
+        let grip = cx.debug_bounds("bounce-in").unwrap().center();
+        press(cx, grip);
+        let to = spot_of(grip, -5.0);
+        move_to(cx, to);
+        assert_eq!(place(&dialog, cx), Some([3., 6.]));
     }
 
     #[gpui::test]
