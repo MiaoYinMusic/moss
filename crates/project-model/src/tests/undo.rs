@@ -2352,6 +2352,32 @@ fn go_back_can_be_undone_from_the_history_again_and_again() {
     }
 }
 
+/// The chorus is gone with its marker, came back with Go Back, and is gone again after that is
+/// undone. So the undo of Go Back says that the chorus is gone, but only because of the step that
+/// is undone last.
+#[test]
+fn a_section_comes_back_with_its_music_after_go_back_was_undone() {
+    let last = |e: &Editor| e.history().last().unwrap().id;
+    let mut e = editor(0);
+    let verse = e.add_song_section("Verse", 4 * BAR).unwrap();
+    let chorus = e.add_song_section("Chorus", 4 * BAR).unwrap();
+    e.add_song_section("Outro", 4 * BAR).unwrap();
+    e.add_marker(5 * BAR, "Here").unwrap();
+    let with_it = last(&e);
+    e.remove_song_sections(&[chorus]).unwrap();
+    let removal = last(&e);
+    assert!(e.project().markers().is_empty());
+    e.go_back_to(with_it).unwrap();
+    let back = last(&e);
+    e.copy_song_sections(&[verse], Some(verse)).unwrap();
+    e.undo_changes(&[back]).unwrap();
+    assert!(e.project().markers().is_empty());
+    // The music stays where it is.
+    e.resize_song_section(verse, 3 * BAR).unwrap();
+    assert_eq!(e.undo_changes(&[removal]).unwrap(), [""; 0]);
+    assert_eq!(e.project().markers()[0].tick, 9 * BAR);
+}
+
 /// In a song that nobody shares, no server has numbered the steps. All the same, whoever has made
 /// one knew what they had done before, also if the song was closed in between.
 #[test]
