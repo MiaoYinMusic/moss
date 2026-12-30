@@ -381,14 +381,10 @@ impl InstrumentPresets {
         let files = fs::read_dir(self.files(device)).into_iter().flatten();
         let read = |file: std::io::Result<fs::DirEntry>| {
             let path = file.ok()?.path();
-            let name = path.file_name()?.to_str()?;
-            let (name, ending) = name.split_at_checked(name.len().checked_sub(ENDING.len())?)?;
             // As a song keeps it.
-            let name = name.trim();
-            let is_shown = ending.eq_ignore_ascii_case(ENDING)
-                && !name.is_empty()
-                && !name.starts_with('.')
-                && !name.contains(char::is_control);
+            let name = without_ending(path.file_name()?.to_str()?)?.trim();
+            let is_shown =
+                !name.is_empty() && !name.starts_with('.') && !name.contains(char::is_control);
             is_shown.then(|| InstrumentPreset {
                 device,
                 name: name.to_owned(),
@@ -443,8 +439,16 @@ impl InstrumentPresets {
         good_for: Option<&str>,
         replace: bool,
     ) -> Result<String, SessionError> {
-        let mut name = checked(name)?;
         let device = device_at(editor.project(), slot)?;
+        let (mut name, old) = match self.find(device, name.trim()) {
+            // It has its name already, also if no new one could be called like that.
+            Some(old) => (old.name.clone(), Some(old)),
+            None => {
+                let name = checked(name)?;
+                let old = self.find(device, &name);
+                (name, old)
+            }
+        };
         let categories = device.categories();
         if categories.is_empty() && !category.is_empty() {
             return Err(SessionError::say("These presets have no categories."));
@@ -460,7 +464,7 @@ impl InstrumentPresets {
         let mut path = self.path(device, &name);
         let mut description = String::new();
         let mut unknown = Vec::new();
-        if let Some(old) = self.find(device, &name) {
+        if let Some(old) = old {
             // First, because nothing may take the place of what cannot be read.
             let old_sound = old.sound()?;
             unknown.clone_from(&old_sound.unknown);
@@ -621,10 +625,18 @@ fn is_there(name: &str) -> SessionError {
     ))
 }
 
+fn without_ending(name: &str) -> Option<&str> {
+    let (name, ending) = name.split_at_checked(name.len().checked_sub(ENDING.len())?)?;
+    ending.eq_ignore_ascii_case(ENDING).then_some(name)
+}
+
 /// A name that a file can have, as for templates.
 pub fn checked(name: &str) -> Result<String, SessionError> {
+    let mut name = name.trim();
     // All of them, so that asking again for the name that this returns finds the same file.
-    let name = name.trim().trim_end_matches(ENDING).trim();
+    while let Some(rest) = without_ending(name) {
+        name = rest.trim_end();
+    }
     if name.is_empty() {
         return Err(SessionError::say("Enter a name for the preset."));
     }

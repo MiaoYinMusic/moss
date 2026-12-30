@@ -380,7 +380,13 @@ fn a_star_rename_and_delete_stay_with_their_device() {
             .unwrap();
     }
     let presets = rig.instrument_presets();
-    assert_eq!(checked(" Air.mosspreset.mosspreset ").unwrap(), "Air");
+    for name in [
+        " Air.mosspreset.mosspreset ",
+        "Air.mosspreset .mosspreset",
+        "Air.MossPreset",
+    ] {
+        assert_eq!(checked(name).unwrap(), "Air", "{name}");
+    }
     presets.star(DELAY, "Air", true).unwrap();
     assert!(!presets.named(REVERB, "Air").unwrap().is_starred);
     presets.rename(DELAY, "Air", "Room").unwrap();
@@ -389,6 +395,29 @@ fn a_star_rename_and_delete_stay_with_their_device() {
     presets.delete(DELAY, "Room", remove).unwrap();
     assert!(presets.named(DELAY, "Room").is_err());
     assert_eq!(presets.named(REVERB, "Air").unwrap().name, "Air");
+}
+
+/// Somebody has copied a file, and the copy has the ending twice.
+#[test]
+fn save_writes_into_the_preset_that_the_slot_has() {
+    let mut rig = Rig::new("Anna");
+    let slot = insert(&mut rig, DELAY);
+    rig.save_instrument_preset(slot, "Air", "", None, false)
+        .unwrap();
+    let presets = rig.instrument_presets();
+    let first = presets.named(DELAY, "Air").unwrap();
+    let copy = presets.files(DELAY).join("Air.mosspreset.mosspreset");
+    fs::copy(first.file().unwrap(), &copy).unwrap();
+    let other = presets.named(DELAY, "Air.mosspreset").unwrap();
+    assert_eq!(other.file(), Some(copy.as_path()));
+
+    rig.load_instrument_preset(slot, &other).unwrap();
+    rig.turn_knobs(slot, &[(3, Some(60.))]).unwrap();
+    let saved = rig.save_instrument_preset(slot, &other.name, "", None, true);
+    assert_eq!(saved.unwrap(), other.name);
+    assert_eq!(presets.named(DELAY, "Air").unwrap(), first);
+    let other = presets.named(DELAY, &other.name).unwrap();
+    assert_eq!(other.sound().unwrap().values[&3], 60.);
 }
 
 #[test]
