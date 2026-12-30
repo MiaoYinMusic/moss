@@ -1269,8 +1269,8 @@ fn an_effect_with_a_new_algorithm_gets_another_recipe_and_the_others_keep_theirs
 
 /// Freeze of Anna's Reverb goes on and off at these times, counted from the end of her region.
 /// Its Wet goes down behind the end. The recipe of Ben's plug-in behind that.
-fn recipe_of_a_hold(on: Ticks, off: Ticks, wet: f64) -> PrintRecipe {
-    let (mut band, track, reverb) = behind(REVERB, false);
+fn recipe_of_a_hold(on: Ticks, off: Ticks, wet: f64, heard: bool) -> PrintRecipe {
+    let (mut band, track, reverb) = behind(REVERB, heard);
     let anna = &mut band.editors[0];
     let end = anna.project().passages(track)[0].end;
     let [on, off] = [end + on, end + off];
@@ -1287,14 +1287,22 @@ fn recipe_of_a_hold(on: Ticks, off: Ticks, wet: f64) -> PrintRecipe {
 fn a_print_knows_the_song_behind_its_end_only_while_something_is_held_there() {
     // It has ended before the end of the region, or begins when nothing can ring any more.
     for (on, off) in [(-BAR, -BEAT), (20 * BAR, 21 * BAR)] {
-        let [a, b] = [0.5, 0.25].map(|wet| recipe_of_a_hold(on, off, wet));
+        let [a, b] = [0.5, 0.25].map(|wet| recipe_of_a_hold(on, off, wet, false));
         assert_eq!(a, b);
     }
     for on in [-BEAT, 0, BEAT] {
-        let short = recipe_of_a_hold(on, BAR, 0.5);
-        assert_ne!(short, recipe_of_a_hold(on, 2 * BAR, 0.5));
-        assert_ne!(short, recipe_of_a_hold(on, BAR, 0.25));
+        let short = recipe_of_a_hold(on, BAR, 0.5, false);
+        assert_ne!(short, recipe_of_a_hold(on, 2 * BAR, 0.5, false));
+        assert_ne!(short, recipe_of_a_hold(on, BAR, 0.25, false));
     }
+}
+
+#[test]
+fn a_print_knows_when_its_side_chain_holds_a_sound_behind_the_end() {
+    let recipe = |on, off, wet| recipe_of_a_hold(on, off, wet, true);
+    let short = recipe(-BEAT, BAR, 0.5);
+    assert_ne!(short, recipe(-BEAT, 2 * BAR, 0.5));
+    assert_eq!(recipe(-BAR, -BEAT, 0.5), recipe(-BAR, -BEAT, 0.25));
 }
 
 /// Anna does not have Ben's plug-in. Its last print has gone through the old Reverb, but

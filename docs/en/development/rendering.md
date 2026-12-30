@@ -98,7 +98,7 @@ A print enters partway through the channel strip. It skips effects already in th
 
 **An effect of Moss that sounds different from 0.2.13 with the same knobs** also has a number in the recipe, from `playback/algorithms.rs`. Reverb has 2. The number goes up with each such change after a release. An old print stands in until the owner of the plug-in has made a new one. Its recipe can use older prints that feed its side chains. A frozen track plays live until somebody freezes it again.
 
-**Behind the end of its passage** a print only dies away, and no curve moves any more. It is different where a curve lets Freeze of Reverb hold a sound there: the print then plays on like the song, and its recipe includes everything up to 30 seconds behind the end (`playback/holds.rs`). A bounce with nothing behind its range does the same.
+**Behind the end of its passage** a print only dies away, and no curve moves any more. If a curve lets Freeze of Reverb hold a sound there, including on a strip feeding a side chain, the print plays on like the song. Its recipe includes everything up to 30 seconds behind the end (`playback/holds.rs`). A bounce with nothing behind its range also plays on during a hold. Both can keep sound that returns after silence and trim the silence after the last sound.
 
 ## Built-in instruments
 
