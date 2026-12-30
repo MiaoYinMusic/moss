@@ -110,9 +110,8 @@ impl PresetWork {
                     return Ok(());
                 }
                 if let Some(new) = edit.name {
-                    name = presets.rename(&name, &new)?;
-                }
-                if let Some(on) = edit.starred {
+                    name = presets.rename_and_star(&name, &new, edit.starred)?;
+                } else if let Some(on) = edit.starred {
                     presets.star(&name, on)?;
                 }
                 report["preset"] = json!(name);
