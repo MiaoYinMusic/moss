@@ -4,7 +4,7 @@
 <h1 align="center">Moss</h1>
 <p align="center">Moss 是一款数字音频工作站（DAW），支持 Mac，对 Linux 的支持还在早期。即使只有一个人装了插件，两个人也能同时做同一首歌。</p>
 <p align="center">
-  <img src="https://img.shields.io/badge/macOS%2014%2B-Apple%20silicon-40566b" alt="仅支持搭载 Apple 芯片、运行 macOS 14 或更高版本的 Mac">
+  <img src="https://img.shields.io/badge/macOS%2014.4%2B-Apple%20silicon-40566b" alt="仅支持搭载 Apple 芯片、运行 macOS 14.4 或更高版本的 Mac">
   <img src="https://img.shields.io/badge/Rust-1.100.1-995331" alt="Rust 1.100.1">
   <img src="https://img.shields.io/badge/Audio%20Units%20%2B%20VST3%20%2B%20CLAP-Instruments%20%26%20effects-584d86" alt="支持音频单元（Audio Units）、VST3 和 CLAP 乐器和效果器">
   <img src="https://img.shields.io/badge/Sharing-Experimental-356658" alt="共享项目还在试验阶段">
@@ -30,7 +30,7 @@
 
 ## 快速开始
 
-Moss 还在开发早期。需要一台**搭载 Apple 芯片、运行 macOS 14 或更高版本的 Mac**。这里介绍仓库里的代码，发布版可能还没有全部功能。
+Moss 还在开发早期。需要一台**搭载 Apple 芯片、运行 macOS 14.4 或更高版本的 Mac**。这里介绍仓库里的代码，发布版可能还没有全部功能。
 
 ### 安装
 

@@ -33,6 +33,8 @@ mod server;
 #[cfg(target_os = "macos")]
 mod settling;
 mod shared_memory;
+#[cfg(target_os = "macos")]
+mod workgroup;
 
 use std::io;
 use std::process::{Child, Command, Stdio};

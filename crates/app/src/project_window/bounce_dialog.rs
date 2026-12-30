@@ -142,9 +142,15 @@ impl BounceDialog {
         .detach();
     }
 
+    #[cfg(test)]
+    pub fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
+    }
+
     fn bounce(&mut self, typed: &Path, options: ExportOptions, cx: &mut Context<Self>) {
         let path = with_ending_of(options.format, typed);
         // The panel has asked before replacing a file, but only about the name that was typed.
+        // A link to a disk that is not there now would be replaced, too.
         if path != typed && path.symlink_metadata().is_ok() {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             self.problem = Some(

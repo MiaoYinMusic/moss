@@ -10,6 +10,9 @@
 au
 song
 
+# MIDI keyboards.
+midi-light
+
 # The compiler for plug-ins on the Mac.
 plugins
 

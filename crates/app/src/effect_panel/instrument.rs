@@ -16,7 +16,7 @@ pub(super) struct Selection {
     pub(super) input: Option<u8>,
     zone: Option<ZoneId>,
     learn: Option<ZoneId>,
-    playing: Option<u8>,
+    pub(super) playing: Option<u8>,
     preset: Option<usize>,
     menu: bool,
     menu_keys: widgets::MenuKeys,

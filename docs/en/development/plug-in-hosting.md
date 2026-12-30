@@ -23,6 +23,13 @@ If the executable changes while the app runs, for example after a rebuild, Moss 
 - **The deadline** falls at 75% of the callback duration. If no result arrives by then, the block plays silence. Later blocks skip the wait while the plug-in stays busy. Moss tracks key presses and releases during the gap and catches up when the plug-in is free. Notes cannot stick. Long notes start late.
 
   Only short notes that start and end inside the gap disappear. Instruments and effects share one deadline. If the instrument uses all the time, the effect gets no block and produces no sound. Only the instrument counts as late. The effect runs normally on the next block. Before passing instrument output to effects, Moss replaces NaNs, infinities and samples with an absolute value over one million with zero. Otherwise an effect with feedback could stay corrupted indefinitely.
+- **Fast cores.** macOS leaves an urgent thread on the efficiency cores until it has very much to do, unless it knows that the thread has to be done soon. So a plug-in process that plays makes an audio workgroup of its own. Its audio thread joins it once, and tells macOS for each block when it begins, until when it has time and when it is done. It names 2 ms at most, which is the deadline with 128 frames. With the real one of 512 or 1024 frames, macOS saw much time and used the efficiency cores until blocks were late. See `process/workgroup.rs`. The workgroup belongs to no output, so nothing has to follow when the output changes. A plug-in for a bounce or another render has none, because it has no deadline. If macOS refuses, the plug-in plays without it, on the slower cores, and the log says so once.
+
+  The first workgroup of a process starts CoreAudio there. That takes 20 to 200 ms, and about a second if several plug-ins load at once. So another thread makes it, and only after the plug-in has loaded, because its work would look like more loading and settings would wait. Until then the plug-in plays without it.
+
+  The price is energy: the same work needs several times as much on a fast core. Plug-ins get blocks while the song stands still, too.
+
+  macOS tells an Audio Unit about the workgroup, so that threads of its own can join. VST3 and CLAP have no way to pass it on. A thread is in one workgroup at a time. A plug-in that takes our audio thread into another one before ours is there keeps it, and the log says so. Later, macOS refuses that.
 - **Hangs.** The main thread of the plug-in process updates a heartbeat every 10 ms. If the heartbeat or audio stalls for 3 seconds, the slot tooltip says “It does not respond. Wait, or start it again with its last settings.” Choose Restart to restart the instance. The warning clears automatically if the plug-in recovers.
 - **Crashes.** The app detects a closed socket. It also checks the process itself while reading replies, every 100 ms when no data arrives. A forked process might still hold a copy of the socket, so the app reads for at most another 100 ms after detecting that the original process exited.
 
@@ -138,3 +145,5 @@ For Audio Units, Moss caches only disabled and recently used IDs. It stores VST3
 ## What remains unverified
 
 - Check loading and editor behavior with a real AUv3 extension. System components and test components registered in process do not cover this case.
+- Measure with macOS 14.4 and 26, with an AUv3 unit and on battery power what the workgroup of a plug-in does. It was tried with macOS 15.6 on an M4 and with macOS 27 on an M1 Max.
+- See whether a visible window of Moss, in front of other apps and behind them, gets the fast cores that `scripts/bench-tracks.sh` gets. That tool only tells macOS that it is an app.

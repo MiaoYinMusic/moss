@@ -4,7 +4,7 @@
 <h1 align="center">Moss</h1>
 <p align="center">Moss is a digital audio workstation (DAW) for the Mac, with early support for Linux. Two people can edit the same song at once, even if only one has the plug-ins.</p>
 <p align="center">
-  <img src="https://img.shields.io/badge/macOS%2014%2B-Apple%20silicon-40566b" alt="macOS 14 or later on Apple silicon only">
+  <img src="https://img.shields.io/badge/macOS%2014.4%2B-Apple%20silicon-40566b" alt="macOS 14.4 or later on Apple silicon only">
   <img src="https://img.shields.io/badge/Rust-1.100.1-995331" alt="Rust 1.100.1">
   <img src="https://img.shields.io/badge/Audio%20Units%20%2B%20VST3%20%2B%20CLAP-Instruments%20%26%20effects-584d86" alt="Audio Units, VST3 and CLAP instruments and effects">
   <img src="https://img.shields.io/badge/Sharing-Experimental-356658" alt="Experimental sharing">
@@ -30,7 +30,7 @@ In a shared Moss project, **your Mac renders the synth and both of you can edit 
 
 ## Quick start
 
-Moss is in early development. It requires **macOS 14 or later on Apple silicon**. This guide covers the source tree. Releases may lag behind.
+Moss is in early development. It requires **macOS 14.4 or later on Apple silicon**. This guide covers the source tree. Releases may lag behind.
 
 ### Install
 

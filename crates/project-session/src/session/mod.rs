@@ -486,7 +486,7 @@ impl Session {
         // This song stays behind, and nobody asks the disk for it any more.
         self.recording.finish_copies(&mut self.core);
         // If this fails, a take that the disk has refused must still wait here.
-        let rest = self.core.editor.outgoing().to_vec();
+        let rest = self.core.editor.last_outgoing();
         let before = self.core.place().map(Path::to_owned);
         self.core.editor.save_as(path)?;
         self.sharing.send_last(&mut self.core, rest);
@@ -551,9 +551,8 @@ impl Session {
         self.call.close(&mut self.core, &mut self.recording);
         self.sounds.end_note_rides(&mut self.core);
         self.recording.close(&mut self.core);
-        if let Err(error) = self.automation.close(&mut self.core) {
-            self.core.notice(error.to_string());
-        }
+        // Not as a notice: the session is gone before anybody can read one.
+        let refused = self.automation.close(&mut self.core).err();
         let mut lost = self.recording.lost();
         let (files, unsaved) = self.close_sounds();
         lost.extend(files);
@@ -563,13 +562,14 @@ impl Session {
             remove_temporary(&temporary);
         }
         self.flush_song()?;
-        let mut told = Vec::new();
+        let mut told = Vec::from_iter(refused.map(|error| error.to_string()));
         if !lost.is_empty() {
             told.push(format!(
                 "This could not be saved, because the disk refuses it: {}.",
                 lost.join(", ")
             ));
         }
+        let is_whole = told.is_empty();
         // Of a song that is on no disk, nothing is left to open again.
         if self.path().is_some() && !unsaved.is_empty() {
             told.extend(unsaved.iter().map(|(plugin, track)| {
@@ -579,7 +579,7 @@ impl Session {
             let name = self.project().name();
             told.push(format!("Open “{name}” again and check the sound."));
         }
-        if !lost.is_empty() {
+        if !is_whole {
             return Err(SessionError::Say(told.join(" ")));
         }
         Ok((!told.is_empty()).then(|| told.join(" ")))
