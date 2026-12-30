@@ -8,18 +8,27 @@
 #[path = "../src/vst3/test_plugin/parameters.rs"]
 mod parameters;
 
+use std::cell::Cell;
 use std::ffi::{CStr, c_char, c_void};
 use std::fs::OpenOptions;
 use std::io::Write;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, AtomicPtr, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use std::{env, process, ptr, thread};
 
-use objc2::MainThreadOnly;
-use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType, NSTextView, NSView, NSWindow};
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, Sel};
+use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send};
+use objc2_app_kit::{
+    NSEvent, NSEventModifierFlags, NSEventType, NSTextInputClient, NSTextView, NSView, NSWindow,
+};
 use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
-use objc2_foundation::{NSPoint, NSString};
+use objc2_foundation::{
+    NSArray, NSAttributedString, NSNotFound, NSObjectProtocol, NSPoint, NSRange, NSRangePointer,
+    NSRect, NSSize, NSString,
+};
 use vst3::Steinberg::Vst::BusDirections_::kInput;
 use vst3::Steinberg::Vst::BusInfo_::BusFlags_::kDefaultActive;
 use vst3::Steinberg::Vst::BusTypes_::kMain;
@@ -57,7 +66,7 @@ const WORK_IN_SET_STATE: u8 = b'w';
 const LOADING: Duration = Duration::from_millis(400);
 
 /// The classes in this bundle, in the order of their ids.
-const CLASSES: [&CStr; 7] = [
+const CLASSES: [&CStr; 8] = [
     c"Obedient",
     c"Hangs While Loading",
     c"Dies While Loading",
@@ -65,11 +74,14 @@ const CLASSES: [&CStr; 7] = [
     LOADS_LATER,
     OCTAVE,
     HEARS_NOTES,
+    DRAWS_TEXT,
 ];
 const LOADS_LATER: &CStr = c"Loads Later";
 const OCTAVE: &CStr = c"Octave";
 /// An effect with an input for notes.
 const HEARS_NOTES: &CStr = c"Hears Notes";
+/// Its editor has a text box that macOS does not know as one, as with JUCE.
+const DRAWS_TEXT: &CStr = c"Draws Text";
 /// The parameter of the pedal, see `getMidiControllerAssignment`.
 const PEDAL: u32 = 1064;
 
@@ -689,9 +701,21 @@ impl IEditControllerTrait for Plugin {
                 });
             }
         }
-        let view = ComWrapper::new(View).to_com_ptr::<IPlugView>();
+        let view = ComWrapper::new(View(self.class)).to_com_ptr::<IPlugView>();
         view.map_or(ptr::null_mut(), ComPtr::into_raw)
     }
+}
+
+fn key_down(
+    window: &NSWindow,
+    code: u16,
+    text: &str,
+    modifiers: NSEventModifierFlags,
+) -> Option<Retained<NSEvent>> {
+    let text = NSString::from_str(text);
+    NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+        NSEventType::KeyDown, NSPoint::ZERO, modifiers, 0.0, window.windowNumber(), None, &text, &text, false, code
+    )
 }
 
 /// Send synthetic keys directly to the hidden editor, never to the application.
@@ -702,16 +726,16 @@ fn try_keys(window: &NSWindow, parent: &NSView) -> bool {
         } else {
             NSEventModifierFlags::empty()
         };
-        let text = NSString::from_str(text);
-        if let Some(event) = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
-            NSEventType::KeyDown, NSPoint::ZERO, modifiers, 0.0, window.windowNumber(), None, &text, &text, false, code
-        ) {
+        if let Some(event) = key_down(window, code, text, modifiers) {
             match code {
-                1 => { window.performKeyEquivalent(&event); }
+                1 => {
+                    window.performKeyEquivalent(&event);
+                }
                 49 => {
                     window.sendEvent(&event);
                     // The same key while editing text must stay in the editor.
-                    let field = NSTextView::initWithFrame(NSTextView::alloc(parent.mtm()), parent.bounds());
+                    let field =
+                        NSTextView::initWithFrame(NSTextView::alloc(parent.mtm()), parent.bounds());
                     parent.addSubview(&field);
                     if !window.makeFirstResponder(Some(&field)) {
                         return false;
@@ -727,8 +751,204 @@ fn try_keys(window: &NSWindow, parent: &NSView) -> bool {
     true
 }
 
-/// An empty editor.
-struct View;
+define_class!(
+    /// Draws its own text and has the caret in it, or shows none and swallows the keys. It
+    /// answers as JUCE does since 7.0.5.
+    // SAFETY: NSView is subclassable. Everything stays on the main thread.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = Rc<TextBox>]
+    #[name = "MisbehavingTextBox"]
+    struct TextView;
+
+    // SAFETY: there is nothing to check.
+    unsafe impl NSObjectProtocol for TextView {}
+
+    impl TextView {
+        #[unsafe(method(acceptsFirstResponder))]
+        fn accepts_first_responder(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, event: &NSEvent) {
+            if self.ivars().passes_on.get() {
+                // SAFETY: NSView has this method.
+                return unsafe { msg_send![super(self), keyDown: event] };
+            }
+            self.ivars().key_down();
+        }
+    }
+
+    // SAFETY: the signatures are those of the protocol.
+    unsafe impl NSTextInputClient for TextView {
+        #[unsafe(method(insertText:replacementRange:))]
+        fn insert_text(&self, _text: &AnyObject, _range: NSRange) {}
+
+        #[unsafe(method(doCommandBySelector:))]
+        fn do_command(&self, _command: Sel) {}
+
+        #[unsafe(method(setMarkedText:selectedRange:replacementRange:))]
+        fn set_marked_text(&self, _text: &AnyObject, _selected: NSRange, _range: NSRange) {}
+
+        #[unsafe(method(unmarkText))]
+        fn unmark_text(&self) {}
+
+        #[unsafe(method(selectedRange))]
+        fn selected_range(&self) -> NSRange {
+            match self.ivars().has_caret.get() {
+                true => NSRange::new(self.ivars().typed.get() as usize, 0),
+                false => NSRange::new(NSNotFound as usize, 0),
+            }
+        }
+
+        #[unsafe(method(markedRange))]
+        fn marked_range(&self) -> NSRange {
+            NSRange::new(NSNotFound as usize, 0)
+        }
+
+        #[unsafe(method(hasMarkedText))]
+        fn has_marked_text(&self) -> bool {
+            false
+        }
+
+        #[unsafe(method_id(attributedSubstringForProposedRange:actualRange:))]
+        fn substring(
+            &self,
+            _range: NSRange,
+            _actual: NSRangePointer,
+        ) -> Option<Retained<NSAttributedString>> {
+            None
+        }
+
+        #[unsafe(method_id(validAttributesForMarkedText))]
+        fn valid_attributes(&self) -> Retained<NSArray<NSString>> {
+            NSArray::new()
+        }
+
+        #[unsafe(method(firstRectForCharacterRange:actualRange:))]
+        fn first_rect(&self, _range: NSRange, _actual: NSRangePointer) -> NSRect {
+            NSRect::ZERO
+        }
+
+        #[unsafe(method(characterIndexForPoint:))]
+        fn character_index(&self, _point: NSPoint) -> usize {
+            0
+        }
+    }
+);
+
+define_class!(
+    /// The same as JUCE has answered up to 7.0.2: only selected text has a range there, and
+    /// it knows just the older NSTextInput. While somebody types, the box has a place.
+    // SAFETY: NSView is subclassable. Everything stays on the main thread.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = Rc<TextBox>]
+    #[name = "MisbehavingOlderTextBox"]
+    struct OlderTextView;
+
+    impl OlderTextView {
+        #[unsafe(method(acceptsFirstResponder))]
+        fn accepts_first_responder(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, _event: &NSEvent) {
+            self.ivars().key_down();
+        }
+
+        #[unsafe(method(selectedRange))]
+        fn selected_range(&self) -> NSRange {
+            NSRange::new(NSNotFound as usize, 0)
+        }
+
+        #[unsafe(method(firstRectForCharacterRange:))]
+        fn first_rect(&self, _range: NSRange) -> NSRect {
+            match self.ivars().has_caret.get() {
+                true => NSRect::new(NSPoint::new(20.0, 20.0), NSSize::new(100.0, 20.0)),
+                false => NSRect::ZERO,
+            }
+        }
+    }
+);
+
+#[derive(Default)]
+struct TextBox {
+    has_caret: Cell<bool>,
+    typed: Cell<u32>,
+    /// It has no use for keys, although it has a caret.
+    passes_on: Cell<bool>,
+}
+
+impl TextBox {
+    fn key_down(&self) {
+        let typed = u32::from(self.has_caret.get());
+        self.typed.set(self.typed.get() + typed);
+    }
+}
+
+fn try_text_boxes(window: &NSWindow, parent: &NSView) -> bool {
+    let (mtm, frame) = (parent.mtm(), parent.bounds());
+    let [new, older] = [(); 2].map(|()| Rc::new(TextBox::default()));
+    let view = TextView::alloc(mtm).set_ivars(new.clone());
+    // SAFETY: this is the initializer of NSView.
+    let view: Retained<TextView> = unsafe { msg_send![super(view), initWithFrame: frame] };
+    let old_view = OlderTextView::alloc(mtm).set_ivars(older.clone());
+    // SAFETY: as above.
+    let old_view: Retained<OlderTextView> =
+        unsafe { msg_send![super(old_view), initWithFrame: frame] };
+    type_text(window, parent, &view, &new)
+        && type_text(window, parent, &old_view, &older)
+        && pass_on(window, parent, &view, &new)
+}
+
+/// Presses Space and ⇧Space in a view that names a caret and does not use them.
+fn pass_on(window: &NSWindow, parent: &NSView, view: &NSView, text: &TextBox) -> bool {
+    parent.addSubview(view);
+    text.has_caret.set(true);
+    text.passes_on.set(true);
+    if !window.makeFirstResponder(Some(view)) {
+        return false;
+    }
+    for modifiers in [NSEventModifierFlags::empty(), NSEventModifierFlags::Shift] {
+        if let Some(space) = key_down(window, 49, " ", modifiers) {
+            window.sendEvent(&space);
+        }
+    }
+    window.makeFirstResponder(None);
+    view.removeFromSuperview();
+    true
+}
+
+/// Types Space into a text box, then R into the window, and then presses Space in the
+/// same view without a caret. So the order says which Space Moss has heard.
+fn type_text(window: &NSWindow, parent: &NSView, view: &NSView, text: &TextBox) -> bool {
+    parent.addSubview(view);
+    let plain = NSEventModifierFlags::empty();
+    let (Some(space), Some(letter)) = (
+        key_down(window, 49, " ", plain),
+        key_down(window, 15, "r", plain),
+    ) else {
+        return false;
+    };
+    text.has_caret.set(true);
+    if !window.makeFirstResponder(Some(view)) {
+        return false;
+    }
+    window.sendEvent(&space);
+    let is_typed = text.typed.get() == 1;
+    window.keyDown(&letter);
+    text.has_caret.set(false);
+    window.sendEvent(&space);
+    window.makeFirstResponder(None);
+    view.removeFromSuperview();
+    is_typed
+}
+
+/// An editor with nothing in it but what tries out the keys.
+struct View(&'static CStr);
 
 impl Class for View {
     type Interfaces = (IPlugView,);
@@ -743,7 +963,11 @@ impl IPlugViewTrait for View {
         // SAFETY: for this platform type, the host passes an `NSView`.
         let parent: &NSView = unsafe { &*parent.cast() };
         if let Some(window) = parent.window()
-            && (window.isVisible() || !try_keys(&window, parent))
+            && (window.isVisible()
+                || !match self.0 == DRAWS_TEXT {
+                    true => try_text_boxes(&window, parent),
+                    false => try_keys(&window, parent),
+                })
         {
             return kResultFalse;
         }
@@ -761,7 +985,7 @@ impl IPlugViewTrait for View {
 
     unsafe fn onKeyDown(&self, key: char16, _code: int16, _modifiers: int16) -> tresult {
         // Consume C and Space. Only Space should still reach Moss.
-        if key == u16::from(b'c') || key == u16::from(b' ') {
+        if self.0 != DRAWS_TEXT && (key == u16::from(b'c') || key == u16::from(b' ')) {
             kResultTrue
         } else {
             kResultFalse

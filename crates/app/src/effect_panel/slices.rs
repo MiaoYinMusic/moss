@@ -254,8 +254,12 @@ impl Panel {
         if field == Some(Key) {
             cx.emit(PanelEvent::Slice(id, SliceEdit::Key(settings.key)));
         } else if field != Some(First) && settings.way == Way::Hits && view.analysis.is_none() {
-            state.waiting = Some(id);
-            state.notice = t!("Waiting for hits…").into();
+            if let FileState::Unsupported(_) = view.state {
+                state.notice = t!("Can't be read yet").into();
+            } else {
+                state.waiting = Some(id);
+                state.notice = t!("Waiting for hits…").into();
+            }
         } else if field.is_some() || settings.way != Way::Manual {
             match settings.cuts(&set, view, field == Some(First)) {
                 Ok((frames, limited)) => {
@@ -781,5 +785,30 @@ impl Panel {
                     )
                 }),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::effect_panel::tests::{change_zones, click, sliced_panel};
+
+    #[gpui::test]
+    fn sampler_panel_does_not_wait_for_a_sample_that_cannot_be_read(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = sliced_panel(cx);
+        change_zones(&view, cx, |zones| {
+            for zone in zones {
+                zone.samples = None;
+                zone.state = FileState::Unsupported("Audio files can't be read on Linux yet.");
+            }
+        });
+        click(cx, "slice-Transients");
+        cx.read(|cx| {
+            let panel = view.read(cx).get(7).unwrap().panel.read(cx);
+            let slices = &panel.selection.wave.slices;
+            assert_eq!(slices.notice, "Can't be read yet");
+            assert_eq!(slices.waiting, None);
+            assert_eq!(panel.data.zones[0].label(), "Test.wav");
+        });
     }
 }

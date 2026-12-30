@@ -90,7 +90,7 @@ impl Panel {
             false => ((0..DRAWINGS.len()).map(Some).collect(), 1),
         };
         let enabled: Vec<_> = cells.iter().map(Option::is_some).collect();
-        match menu.keys.press_in_columns(event, &enabled, columns) {
+        match menu.keys.press_in_columns(event, &enabled, columns, cx) {
             Some(MenuKey::Choose(cell)) => {
                 if let Some(item) = cells[cell] {
                     self.choose_item(item, cx);

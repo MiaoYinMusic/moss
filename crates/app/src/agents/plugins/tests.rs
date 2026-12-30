@@ -672,13 +672,52 @@ fn a_bundle_that_cannot_be_read_is_named_in_settings(cx: &mut gpui::TestAppConte
     cx.read(|cx| {
         let (state, detail) = tab.read(cx).shown()[0];
         assert_eq!(state, "Changed");
-        assert!(detail.contains("Moss window"));
+        assert!(detail.contains("asks you about it in the window of a song"));
     });
     cx.update(|cx| {
         queue.answer(&asked.unwrap(), false, cx);
         queue.changed(&mut rig, cx);
     });
     cx.read(|cx| assert!(tab.read(cx).shown()[0].1.contains("Settings → Agents")));
+}
+
+/// The checks at the start end while only the start window is there.
+#[gpui::test]
+fn settings_tells_a_change_while_no_song_is_open(cx: &mut gpui::TestAppContext) {
+    let (_dir, home, path) = folders();
+    let root = home.root.clone();
+    let r = installed(&root, &path, &[]);
+    fs::write(r.bundle(&root).join("binary"), b"other").unwrap();
+    let tab = cx.update(|cx| {
+        let cache = root.parent().unwrap().join("cache");
+        let lib = PluginLibrary::open_with_scanner(cache, vec![], |_| panic!("no scan")).unwrap();
+        crate::settings::plugins_tab::share(lib, cx);
+        cx.set_global(Home::open(root.clone()).unwrap());
+        refresh(cx);
+        cx.new(crate::settings::plugins_tab::PluginsTab::new)
+    });
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while cx.read(|cx| cx.global::<Home>().shown.is_empty()) {
+        assert!(Instant::now() < deadline, "Settings does not hear of it");
+        thread::sleep(Duration::from_millis(1));
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+    }
+    cx.read(|cx| {
+        let shown = cx.global::<Home>().shown.get(&r.origin);
+        assert_eq!(shown, Some(&Blocked::Changed));
+        let rows = tab.read(cx).shown();
+        // Moss lists no plug-ins of the profile outside of macOS yet.
+        assert_eq!(rows.is_empty(), cfg!(not(target_os = "macos")));
+        for (state, detail) in rows {
+            assert_eq!(state, "Changed");
+            assert!(detail.contains("in the window of a song"), "{detail}");
+        }
+    });
+    // The question still comes, once a song is open.
+    let mut rig = Rig::new("Anna");
+    let asked = cx.update(|cx| Queue::default().changed(&mut rig, cx));
+    assert!(asked.is_some_and(|question| question.changed));
 }
 
 #[gpui::test]

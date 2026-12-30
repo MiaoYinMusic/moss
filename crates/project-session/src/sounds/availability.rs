@@ -37,6 +37,7 @@ impl FileState {
             FileState::Downloading(_) => "downloading",
             FileState::OnDisk | FileState::Loading(_) => "loading",
             FileState::Damaged => "damaged",
+            FileState::Unsupported(_) => "unsupported",
             FileState::Missing => "missing",
             FileState::Ready => "ready",
         }
@@ -88,7 +89,7 @@ impl UnavailableAudio {
     pub fn message_with_total(&self, count: usize) -> String {
         let mut text = self.message();
         if count > 1 {
-            text.push_str(&format!(" {count} files are not here, see read check."));
+            text.push_str(&format!(" {count} files are affected, see read check."));
         }
         text
     }
@@ -110,6 +111,7 @@ impl UnavailableAudio {
                 format!("{what} is loading ({percent}%). Wait and try again.")
             }
             FileState::Damaged => format!("{what} is damaged. Restore it from a good copy."),
+            FileState::Unsupported(reason) => format!("“{}” is silent. {reason}", self.name),
             FileState::Missing => format!(
                 "{what} is missing here, and nobody online can send it now. Ask somebody who has the file to come online together with this {computer}, or put the file back.",
                 computer = crate::computer!()
@@ -171,6 +173,9 @@ impl Sounds {
                     return Err(SessionError::say(format!(
                         "The file for “{name}” is damaged. Restore it from a good copy."
                     )));
+                }
+                FileState::Unsupported(reason) => {
+                    return Err(SessionError::say(format!("“{name}” is silent. {reason}")));
                 }
             }
         }

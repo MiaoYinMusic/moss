@@ -19,6 +19,7 @@
 | kind | 还要给什么 |
 | --- | --- |
 | `pointing` | 无需参数。返回当前选择、播放头位置、循环范围 `cycle` 和自动插入范围 `punch_range`。范围用两个位置表示，如 `["3","5"]`，没设时是 `null`。关掉后范围还在，开关分别看 `cycle_is_on` 和 `punch_is_on`。按住琴键时，`held_keys` 按从低到高的顺序列出响的音。[键盘移调](../features/instruments-and-routing.md#换一个调弹) 不是 0 时，`keyboard_transpose` 给出半音数。 |
+| `midi_activity` | 无需参数。`messages` 是 Moss 启动后，这台电脑的 MIDI 键盘一共发来多少条消息，读两次就知道有没有东西进来。`inputs` 是已连接并启用的输入有几个。不给音符，也不给设备名。只数通道上的消息，例如音符、控制器和弯音，时钟、active sensing、SysEx 和音乐键入都不算 |
 | `project`、`tempo`、`signatures`、`history`、`plugins` | 无。`plugins` 的 `items` 只读已安装插件的缓存，`format` 是 AU、VST3 或 CLAP。另列 `built_in` 下的乐器 `instruments`、音频效果 `effects` 和 MIDI 效果 `midi_effects`。`starred` 和 `group` 见[个人收藏和插件分组](#个人收藏和插件分组) |
 | `keys`、`chords` | 无。调号按位置列出，如 `["1","Am"]`。没人定过调时是空的，从某处起又没有调时写 `not set`。和弦有短编号、位置、和弦符号、长度和组成音，指定的低音排在最前面 |
 | `templates` | 不用参数。`items` 是各个[模板](editing.md#模板)的名字。模板属于用户，不属于项目 |
@@ -31,6 +32,7 @@
 | `audio` | [项目里的音频文件](#项目里的音频文件)，每个文件一行，新的在前。只看没用到的文件，给 `{"kind":"audio","unused":true}` |
 | `zones` | Sampler 的 `slot`。列出源录音的编号 `recording`、文件名（无原文件名时用片段名或 `recording`）、根音、键域、力度范围、起止与循环时间、交叉渐变、增益、声像、音分、专用组和倒转 |
 | `pitches` | 开了 Flex Pitch 的录音片段 `region`。分析没完会提示稍等。列出音名、偏差音分、位置、长度、电平和逐音调整，片段移调前的值。给 `take` 只看那个分段，不切换播放。合成省略 `take` 按听到的顺序列，位置和长度截在合成的切口。每行的 `take` 和该分段里的 `number` 可一起用来改音 |
+| `waveform` | 音频片段 `region`，想看细一点就再给 `from` 和 `to`。最多 100 行 `rows`，每行一样长，给出位置和这一段里最低、最高的采样值（-1 到 1，未计增益和淡变）。`stereo` 为 true 时，每行先左声道后右声道，次序见 `columns`；否则两个声道完全相同。循环只列第一遍 |
 | `region`、`details`、`takes`、`flex` | `region`，如 `"r1"`。`details` 也能用和 `region` 一样的 `regions`，每页最多 100 个片段，按 `more` 和 `skip` 续读，省略的字段同样列在 `defaults`。把 `read takes` 里的序号交给 [`audition_take`](mcp.md#本机走带)，让用户试听这个分段 |
 
 [堆栈](editing.md#同时改几条通道条)的主轨道和子轨道可用 `read project` 查看。每条轨道有 `stack`，主轨道有 `stack_kind` 和 `subtracks`，文件夹堆栈里的轨道另给 `effective_volume_db`。
@@ -44,7 +46,7 @@
 - `uses` 是用到这个文件的片段 `regions` 和 Sampler 采样区域 `zones` 的总数。这两项和轨道 `tracks` 都列短编号。一个分段文件夹里，同一文件只算一次。没选来听的分段也算。
 - `uses` 是 0，而其他[备选](mcp.md#用户打开另一个备选时)用到这个文件时，`used_in` 列出它们，删掉的也算。有人用更高版本的 Moss 改过的备选也会列出，因为这个版本看不出它们用到什么。这样的文件不算 `unused`。
 - `seconds` 是整个文件的秒数。只知道采样区域的起止位置时为 `null`。Moss 读过文件概况后，还列出格式 `format`、采样率 `sample_rate`（Hz）、位深 `bits`（已知时）、声道数 `channels` 和字节数 `bytes`。
-- 没用到的文件在本机磁盘上，`state` 也是 `ready`。其他状态有 `loading`、`downloading`（这两种都给进度 `percent`）、`damaged`、`missing` 和 `with others`。最后一种表示别人可能有这个文件。读清单不会下载。用 [`add_audio`](editing.md#写入片段) 把它加到歌里就会取回来。
+- 没用到的文件在本机磁盘上，`state` 也是 `ready`。其他状态有 `loading`、`downloading`（这两种都给进度 `percent`）、`damaged`、`unsupported`、`missing` 和 `with others`。最后一种表示别人可能有这个文件。`unsupported` 表示这个 Moss 在 Linux 或 Windows 上运行，在那里还不能读取音频文件。文件本身可能完好，不要替换它。读清单不会下载。用 [`add_audio`](editing.md#写入片段) 把它加到歌里就会取回来。
 
 ## 个人收藏和插件分组
 
@@ -134,7 +136,7 @@ Wave Synth 另有 `modulations`，每个调制一行，如 `"LFO 1 to Filter Cut
 - `cut_by_sections`：段落边界切过的片段。弱起的片段也会列出，不一定是错。
 - `unavailable_audio`：范围内还没到或读不出的声音。同一轨上的同一份文件只列一行，给出轨道、录音编号、名字、种类、状态、已到的百分数（不详时为 `null`）和用到它的片段编号。
 
-  种类有 `recording`、`sample`（只算实际触发的采样区域）和 `plug-in sound`（别人的插件渲染好的声音，有旧版本顶着时不列）。`downloading` 表示还在传，`loading` 表示正从本机读取，`missing` 表示眼下没人能传，`damaged` 表示文件损坏。
+  种类有 `recording`、`sample`（只算实际触发的采样区域）和 `plug-in sound`（别人的插件渲染好的声音，有旧版本顶着时不列）。`downloading` 表示还在传，`loading` 表示正从本机读取，`missing` 表示眼下没人能传，`damaged` 表示文件损坏，`unsupported` 表示 Moss 在这个系统上还不能读取音频文件。
 - `not_heard`：有片段却听不到的轨道和原因：静音、全程静音自动化、推子到底、`No Output` 又没有打开的发送、后面的总线静音、没有乐器、乐器旁通、Sampler 没有采样、录音还在下载或缺失、插件缺失或出错。只影响一部分片段时另列片段。独奏写在 `remarks` 里，只影响本机。
 - `effects_not_heard`：本机听不到的效果器和原因。`read strip` 在这个插件的 `not_heard` 里写同一句。如果打开的文件太多导致插件无法启动，请移除不用的插件，正在导出混音时也可以等它结束，再在插槽中选择“重启”。旁通插件不会关闭它的进程。
 - `unmapped_notes`：自带 Drums 没有对应鼓垫或 Sampler 没有匹配音高和力度的采样区域。按轨列出第一次的位置、次数和音名，算上循环和 MIDI 效果。已列在 `not_heard` 里的片段不算。

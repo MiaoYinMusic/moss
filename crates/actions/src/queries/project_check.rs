@@ -655,7 +655,10 @@ fn no_sound(s: &Session, c: &Clip) -> Option<String> {
     };
     match s.slot_state(slot.id).status {
         SlotStatus::Crashed(why) => Some(format!("{name} failed. {why}")),
-        SlotStatus::NeedsUpdate | SlotStatus::NotInstalled | SlotStatus::SomebodyElses(_)
+        SlotStatus::NeedsUpdate
+        | SlotStatus::Searching
+        | SlotStatus::NotInstalled
+        | SlotStatus::SomebodyElses(_)
             if !has_file() =>
         {
             s.why_not_heard(slot.id)

@@ -167,6 +167,12 @@ impl PluginAutomation {
             .is_some_and(|r| r.latched_until.is_none())
     }
 
+    /// Whether somebody has touched a knob and not let go of it yet.
+    pub fn is_holding(&self) -> bool {
+        let mut rides = self.rides.values();
+        rides.any(|ride| ride.deadline.is_none() && ride.latched_until.is_none())
+    }
+
     pub fn writing(&self, id: u32) -> Option<&[(Ticks, f64)]> {
         Some(&self.rides.get(&id)?.passes.last()?.points)
     }

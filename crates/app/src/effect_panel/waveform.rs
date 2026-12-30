@@ -213,6 +213,14 @@ fn column(view: &ZoneView, from: f64, to: f64) -> (f32, f32) {
 }
 
 impl ZoneView {
+    /// On its button. What cannot be read here does not come later either.
+    pub(super) fn label(&self) -> String {
+        match self.state {
+            FileState::Ready | FileState::Unsupported(_) => self.name.clone(),
+            _ => t!("Waiting").into(),
+        }
+    }
+
     fn frames(&self) -> u64 {
         self.samples
             .as_ref()
@@ -634,6 +642,7 @@ impl Panel {
                 FileState::OnDisk => t!("Loading sample   {percent}%", percent = 0),
                 FileState::Loading(v) => t!("Loading sample   {percent}%", percent = percent(v)),
                 FileState::Damaged => t!("Unreadable sample · Load another file").into(),
+                FileState::Unsupported(reason) => widgets::words::text("", reason).into(),
                 _ => t!("Waiting for sample · This zone is silent").into(),
             };
             display = display.child(area(100., 70., 678., 22.).text_center().child(status));

@@ -1609,13 +1609,7 @@ impl ProjectWindow {
         if command.regions_only() && !regions_have_focus {
             return;
         }
-        if !event.is_held {
-            // X11 does not say that a key is held. A key without Ctrl may come from an input
-            // method, which never says that it comes up.
-            #[cfg(target_os = "linux")]
-            if command.once() {
-                crate::app_menu_linux::use_up_key(cx);
-            }
+        if !widgets::is_held(event, cx) {
             window.dispatch_action((command.action)(), cx);
         }
         cx.stop_propagation();
@@ -1664,7 +1658,9 @@ impl ProjectWindow {
             Some(track_dialogs::Dialog::Automation(..))
         ) {
             match event.keystroke.key.as_str() {
-                "enter" if !event.is_held && !event.keystroke.modifiers.modified() => {
+                "enter"
+                    if !widgets::is_held(event, cx) && !event.keystroke.modifiers.modified() =>
+                {
                     self.timeline.update(cx, |t, cx| {
                         t.answer_automation(crate::settings::MoveAutomation::Always, cx);
                     })

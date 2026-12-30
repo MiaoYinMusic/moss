@@ -35,7 +35,7 @@ fn center(cx: &mut VisualTestContext, id: &'static str) -> Pos {
         .center()
 }
 
-fn click(cx: &mut VisualTestContext, id: &'static str) {
+pub(super) fn click(cx: &mut VisualTestContext, id: &'static str) {
     let at = center(cx, id);
     cx.simulate_click(at, Modifiers::none());
 }
@@ -710,7 +710,7 @@ fn sampler_panel_pinch_anchors_the_pointer_and_dragging_past_the_edge_pans(
     assert_eq!(center(cx, "sample-bar"), bar.center());
 }
 
-fn sliced_panel(cx: &mut TestAppContext) -> (Entity<Panels>, &mut VisualTestContext) {
+pub(super) fn sliced_panel(cx: &mut TestAppContext) -> (Entity<Panels>, &mut VisualTestContext) {
     let (view, cx) = sampler_panel(cx, 12000);
     view.update(cx, |v, cx| {
         let mut data = v.get(7).unwrap().panel.read(cx).data.clone();
@@ -1027,7 +1027,7 @@ fn sampler_panel_zoom_makes_crowded_play_buttons_reachable(cx: &mut TestAppConte
     assert!(cx.debug_bounds("slice-play-1").is_some());
 }
 
-fn change_zones(
+pub(super) fn change_zones(
     view: &Entity<Panels>,
     cx: &mut VisualTestContext,
     change: impl FnOnce(&mut Vec<ZoneView>),

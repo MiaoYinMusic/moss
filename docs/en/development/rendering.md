@@ -238,18 +238,20 @@ Ceiling in Limiter sets a peak limit. The detector uses eightfold oversampling. 
 
 A worker measures the in-memory render in blocks without writing a temporary file.
 
-- `Session::bounce` keeps the full mix, including buses, Stereo Out and current solos. `export_tracks` and `export_regions` take audio from tracks before sends and outputs.
+- `Session::bounce_as` keeps the full mix, including buses, Stereo Out and current solos. `Session::bounce` is the short form without Normalize, as a 48 kHz WAV. `export_named` takes audio from tracks or regions, before sends and outputs, and names the files after a `NameTemplate`. `export_names` says these names before anything is written.
 
 - `bounce_in_place` uses the same render path. It writes to the project file store and creates a recording that remembers the original tempo and follows tempo. It copies output, sends and send level curves to the new track. If the file omits volume and pan, it also copies the fader, pan and their curves.
 
 - Each job captures the project and range at submission, even when queued. Once all files arrive, one `Editor::group_within` creates “Bounce in Place”. If the source track is gone, Moss appends the result. When replacing whole tracks it preserves tracks edited since submission.
 
-- Without a window, use `ExportOptions::default()` and `InPlaceOptions::default()` for defaults. `Session::export_tracks(&ids, folder, options)` and `Session::export_regions(&ids, folder, options)` each write a set of files.
+- Without a window, use `ExportOptions::default()` and `InPlaceOptions::default()` for defaults. `Session::export_named(source, folder, options, &NameTemplate::default())` writes a set of files. `source` is `BounceSource::Tracks(ids)` or `BounceSource::Regions(ids)`.
 
-  For a bounce in place, call `Session::bounce_in_place(source, options)` with `source` set to `BounceSource::Tracks(ids)` or `BounceSource::Regions(ids)`.
+  For a bounce in place, call `Session::bounce_in_place(source, options)` with the same kind of `source`.
 - All three operations and `Session::bounce` return a `JobId` on successful submission. `bounce_jobs()` yields IDs and progress in queue order. `cancel(id)` cancels only that job.
 
   When `tick()` reports `Changed.jobs`, call `take_finished()` once to drain all completed IDs and results, including failures and cancellations. Successful results list new tracks, regions, file paths, recording hashes and notices.
+
+  Every render runs at 48 kHz. For a bounce or an export, the worker then measures loudness, converts to 44.1 kHz if chosen, normalizes and writes the file. The filter of [resample.rs](../../../crates/media-files/src/resample.rs) keeps everything up to 20 kHz and leaves less than -100 dB of what does not fit. True peak belongs to what is written, so Moss reads an M4A file back for it. `BounceResult::levels` has both numbers for each file.
 
   With a project window open, `Workspace::tick` collects the results. Other callers in the same session cannot collect them again.
 

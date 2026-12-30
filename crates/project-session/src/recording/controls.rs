@@ -261,7 +261,7 @@ impl Session {
                 }
             }
             Some(TrackKind::Audio) if on => {
-                self.recording.lost = None;
+                self.recording.remind_of_lost(&mut self.core);
                 self.arm_alone(track);
             }
             Some(TrackKind::Audio) => {
@@ -350,6 +350,11 @@ impl Session {
     pub fn held_keys(&self) -> impl Iterator<Item = u8> + use<> {
         let held = self.recording.held();
         (0..128).filter(move |key| held & (1 << key) != 0)
+    }
+
+    /// The MIDI keyboards of this computer. They stay when the project closes.
+    pub fn keyboards(&self) -> &crate::Keyboards {
+        &self.core.keyboards
     }
 
     /// Moves what MIDI keyboards play by semitones, for keys that go down from now on.

@@ -126,6 +126,8 @@ pub enum SlotState {
     Ready,
     Crashed(String),
     Missing(String),
+    /// Moss is still looking for it.
+    Searching,
     NeedsUpdate,
     Late,
     /// Its track plays a file, so it is not heard and cannot be changed.
@@ -1890,7 +1892,7 @@ impl SlotData {
         };
         match self.state {
             SlotState::NeedsUpdate => t!("Update Moss · {name}", name),
-            SlotState::Loading => format!("… {name}"),
+            SlotState::Loading | SlotState::Searching => format!("… {name}"),
             SlotState::Crashed(_) => format!("! {name}"),
             SlotState::Missing(_) => format!("? {name}"),
             SlotState::Late => t!("Late · {name}", name),
@@ -1904,6 +1906,7 @@ impl SlotData {
             SlotState::Missing(reason) => Some(t!("Missing. {reason}", reason)),
             SlotState::NeedsUpdate => Some(t!("Needs a newer Moss").into()),
             SlotState::Loading => Some(t!("Loading…").into()),
+            SlotState::Searching => Some(t!("Moss is still looking for plug-ins.").into()),
             SlotState::Late => Some(t!("Late audio blocks").into()),
             SlotState::Frozen => Some(t!("Frozen").into()),
             SlotState::Ready => None,
@@ -2731,6 +2734,16 @@ mod tests {
         let slot = &mut data.slots[0];
         slot.state = SlotState::Crashed("It did not start.".into());
         assert_eq!(slot.tip(), format!("{} · It did not start.", slot.name));
+    }
+
+    #[test]
+    fn a_plug_in_that_moss_is_still_looking_for_is_not_missing() {
+        let mut data = strip(1);
+        let slot = &mut data.slots[0];
+        slot.state = SlotState::Searching;
+        let tip = format!("{} · Moss is still looking for plug-ins.", slot.name);
+        assert_eq!(slot.tip(), tip);
+        assert_eq!(slot.label(), format!("… {}", slot.name));
     }
 
     #[gpui::test]

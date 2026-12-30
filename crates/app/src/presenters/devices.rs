@@ -170,6 +170,20 @@ impl Devices for SessionDevices {
             .map_err(|e| e.to_string())
     }
 
+    fn choose_again(&self, output: bool, cx: &mut App) -> Result<(), String> {
+        let Some(project) = self.project(cx) else {
+            return Ok(());
+        };
+        project
+            .update(cx, |w, cx| {
+                w.with_session(cx, |session| match output {
+                    true => session.choose_output_again(),
+                    false => session.choose_input_again(),
+                })
+            })
+            .map_err(|e| e.to_string())
+    }
+
     fn read_live(&self, settings: &mut Settings, cx: &App) {
         if let Some(project) = self.project(cx) {
             settings.set_live(project.read(cx).session().preferences());

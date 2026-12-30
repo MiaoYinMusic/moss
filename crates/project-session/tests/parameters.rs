@@ -10,6 +10,7 @@ use moss_project_model::{
 use moss_project_session::{
     AutomationMode, LiveEvent,
     ParameterEdit::{Moved, Released, Touched},
+    Session,
 };
 use std::time::Duration;
 use support::Rig;
@@ -151,6 +152,31 @@ fn latch_and_write_follow_the_last_position_to_the_end_of_the_region() {
         assert_eq!(at(&rig, source, BEAT - 1), 0.5);
         assert!(rig.project().controls(second).is_empty());
     }
+}
+
+/// A VST3 has to start again for it.
+#[test]
+fn a_new_output_keeps_the_automation_that_is_being_written() {
+    let mut rig = Rig::new("Anna");
+    let names = vec!["Main".into(), "Room".into()];
+    rig.plugins.outputs.replace(names);
+    let (track, slot) = rig.add_instrument("Organ");
+    let source = region(&mut rig, track, 0, 1000 * BEAT);
+    rig.set_automation_mode(&[track], AutomationMode::Latch);
+    let state = |s: &Session| s.project().slot(slot).unwrap().state;
+    rig.until("how it has started", |s| state(s).is_some());
+    let started = state(&rig);
+    rig.play();
+    rig.play_for(Duration::from_millis(160));
+    rig.plugin().gesture(80_000_000, Moved(7, 0.5));
+    rig.plugin().gesture(130_000_000, Released(7));
+    // The hand is away, but the ride goes on to the end of the region.
+    rig.until("the knob is saved", |s| state(s) != started);
+    assert!(rig.project().controls(source).is_empty());
+    rig.edit(|e| e.add_output_bus(track)).unwrap();
+    let loads = rig.plugins.clone();
+    rig.until("another one is there", |_| loads.loads.get() == 2);
+    assert_eq!(at(&rig, source, BEAT), 0.5);
 }
 
 #[test]

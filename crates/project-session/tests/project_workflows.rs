@@ -1269,6 +1269,13 @@ fn only_what_is_installed_and_not_in_use_can_be_taken_over() {
         )),
         "{error}"
     );
+    ben.plugins.is_searching.set(true);
+    let error = ben.take_over_plugins(&[gain]).unwrap_err().to_string();
+    assert_eq!(
+        error,
+        "Moss is still looking for “Fake Gain”. Try again in a moment."
+    );
+    ben.plugins.is_searching.set(false);
     assert_eq!(owners(&ben), hers);
 
     // Without it, he can have the instrument. But not while she plays it.

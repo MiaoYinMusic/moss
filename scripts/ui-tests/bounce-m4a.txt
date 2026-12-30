@@ -1,0 +1,26 @@
+# scripts/ui-tests/run-one-window.sh target/bounce-m4a scripts/ui-tests/bounce-m4a.txt --demo --clips 8
+# An M4A file, which only a Mac can write, and what Moss says about its levels.
+window main
+size 1440,928
+wait-idle
+click #instrument-slot
+type Synth
+key enter
+wait-for #effect-close
+click #effect-close
+key cmd-b
+wait-for #bounce-ok
+click #bounce-44
+click #bounce-on
+click #bounce-m4a
+wait-idle
+# AAC has no resolution to choose.
+wait-gone #bounce-16
+shot m4a.png
+choose Song.m4a
+click #bounce-ok
+wait-state "Bounced to “Song.m4a”. Loudness" 60
+move 20,888
+wait-idle
+shot done.png
+quit

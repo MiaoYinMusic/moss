@@ -429,6 +429,44 @@ fn knobs_of_a_plug_in_that_is_not_installed_name_this_computer() {
     assert_eq!(gain["name"], "Fake Gain", "{found}");
     let expected = concat!("It is not installed on this ", computer!(), ".");
     assert_eq!(gain["unknown"], expected);
+
+    s.plugins.is_searching.set(true);
+    let found = read(&mut d, &mut s, json!({"kind":"knobs","track":"Voice"}));
+    let expected = "Moss is still looking for plug-ins. Read it again in a moment.";
+    assert_eq!(found["items"][0]["unknown"], expected);
+    let query = json!({"kind":"parameters","slot":"s1"});
+    let why = d.read(&mut s, &Pointing::default(), query).unwrap_err();
+    assert!(why.is_early, "{}", why.text);
+    assert!(why.text.contains("still looking for plug-ins"));
+}
+
+#[test]
+fn midi_activity_counts_without_naming_notes() {
+    use moss_project_session::{MidiEvent, MidiMessage};
+
+    let (mut d, mut s) = start();
+    let query = json!({"kind":"midi_activity"});
+    let before = read(&mut d, &mut s, query.clone());
+    assert_eq!(
+        (&before["messages"], &before["inputs"]),
+        (&json!(0), &json!(0))
+    );
+    let (key, velocity) = (60, 100);
+    for message in [
+        MidiMessage::NoteOn { key, velocity },
+        MidiMessage::NoteOff { key, velocity },
+    ] {
+        s.keyboards.inject(MidiEvent {
+            source: 1,
+            host_time: 1,
+            channel: 0,
+            message,
+        });
+    }
+    let after = read(&mut d, &mut s, query);
+    // Without the app in the build, the fields have another order.
+    let expected = json!({"messages":2,"inputs":0,"names_are_data":after["names_are_data"]});
+    assert_eq!(after, expected, "no notes, no names");
 }
 
 #[test]

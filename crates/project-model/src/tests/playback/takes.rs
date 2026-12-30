@@ -46,7 +46,7 @@ impl Editor {
     fn punch(&mut self, track: TrackId, new: &NewTakes) -> Vec<ClipId> {
         let (tempo, mode) = (new.bpm.into(), OverlappingAudio::TakeFolder);
         let end = new.takes.iter().map(|take| take.end).max();
-        self.place_recording(track, new, "Voice", &tempo, mode, end)
+        self.place_recording(track, new, "Voice", &tempo, mode, crate::MAX_TIME, end)
             .unwrap()
     }
 

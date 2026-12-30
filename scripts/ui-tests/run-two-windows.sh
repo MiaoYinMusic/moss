@@ -281,7 +281,10 @@ class Player:
         """Wait for the report of this bounce or export. Moss adds to it what is left out, so it
         must end there, or with the remark that the story expects, a regular expression."""
         file = re.escape(Path(name).name)
-        done = rf"(?:Bounced to “{file}”|Exported “{file}”|Exported \d+ audio files)\."
+        # Silence has no levels.
+        levels = r"(?: Loudness \S+ LUFS, true peak \S+ dBTP\.)?"
+        done = (rf"(?:Bounced to “{file}”\.{levels}|Exported “{file}”\.|"
+                r"Exported \d+ audio files\.)")
         for state in self.states():
             # The newest one is the first.
             text = re.search(f'^notice "({done}.*)"$', state, re.M)

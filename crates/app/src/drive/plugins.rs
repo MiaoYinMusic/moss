@@ -36,6 +36,10 @@ impl PluginHost for WithoutWindows {
         self.0.is_installed(plugin)
     }
 
+    fn is_searching(&self, plugin: &moss_project_model::Device) -> bool {
+        self.0.is_searching(plugin)
+    }
+
     fn has_same_version(&self, plugin: &moss_project_model::Device) -> bool {
         self.0.has_same_version(plugin)
     }
