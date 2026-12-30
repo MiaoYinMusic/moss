@@ -260,6 +260,33 @@ fn return_skips_an_unreadable_file_and_escape_closes_the_browser_and_then_the_wi
     rig.borrow_mut().close();
 }
 
+/// The song names the preset whose file is damaged, so nothing says that it is the right one.
+#[gpui::test]
+fn return_does_not_stop_at_an_unreadable_preset_of_the_slot(cx: &mut TestAppContext) {
+    let (rig, slot) = reverb();
+    let folder = rig.borrow().instrument_presets().files(REVERB);
+    std::fs::write(folder.join("Halo Broken.mosspreset"), b"damaged").unwrap();
+    rig.borrow_mut()
+        .edit(|e| e.name_preset(slot, "Halo Broken"))
+        .unwrap();
+    cx.update(|cx| library::install(&rig.borrow().profile, cx));
+    let initial = data(&rig.borrow(), slot);
+    let (_, cx) = open(
+        cx,
+        initial,
+        &example::REVERB,
+        Layout::EFFECT,
+        Some(rig.clone()),
+    );
+    click(cx, "preset-name");
+    cx.simulate_input("halo");
+    cx.simulate_keystrokes("enter");
+    paint(cx);
+    let name = rig.borrow().project().slot(slot).unwrap().preset.clone();
+    assert_eq!(name, "Halo Verse");
+    rig.borrow_mut().close();
+}
+
 #[gpui::test]
 fn revert_appears_after_a_knob_turn_and_restores_the_preset_in_one_undo_step(
     cx: &mut TestAppContext,

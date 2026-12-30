@@ -480,13 +480,13 @@ impl Panel {
     fn use_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let all = self.preset_list(cx);
         let shown = self.shown(&all, cx);
-        let loaded = self.loaded(&all);
+        let is_ready = |n: usize| all[n].preset.sound().is_ok();
+        let loaded = self.loaded(&all).filter(|n| is_ready(*n));
         if loaded.is_some_and(|loaded| shown.contains(&loaded)) {
             return self.accept_presets(cx);
         }
         // One that cannot be read says why, if there is no other.
-        let is_ready = |n: &&usize| all[**n].preset.sound().is_ok();
-        if let Some(first) = shown.iter().find(is_ready).or(shown.first()) {
+        if let Some(first) = shown.iter().find(|n| is_ready(**n)).or(shown.first()) {
             self.load_preset(&all[*first].preset, false, w, cx);
             self.browser.scroll.scroll_to_item(0, ScrollStrategy::Top);
         }
