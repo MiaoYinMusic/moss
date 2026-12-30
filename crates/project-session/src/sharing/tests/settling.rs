@@ -37,6 +37,13 @@ fn looks_after<const N: usize>(rigs: [&mut Rig; N], quiet: Duration) {
     }
 }
 
+/// So the thread takes as long as the test wants.
+fn wait_for(gate: mpsc::Receiver<()>) -> Box<dyn FnOnce() + Send> {
+    Box::new(move || {
+        let _ = gate.recv_timeout(LIMIT);
+    })
+}
+
 fn join_in(rig: &mut Rig, alternative: ChangeId, clips: &[ClipId]) {
     let editor = &mut rig.core.editor;
     let open = editor.alternative();
@@ -187,7 +194,7 @@ fn a_tick_never_waits_for_the_thread_that_reads_a_closed_alternative() {
     let (mut a, mut b, slow, clips) = with_three_regions();
     cross(&mut a, &mut b, slow, clips);
     let (open, gate) = mpsc::channel();
-    b.sharing.settling.gate = Some(gate);
+    b.sharing.settling.before_reading = Some(wait_for(gate));
     looks_after([&mut b], SOON);
     b.until("the thread has begun", |b| b.sharing.settling.is_running());
     let start = Instant::now();
@@ -205,13 +212,29 @@ fn a_tick_never_waits_for_the_thread_that_reads_a_closed_alternative() {
     assert_eq!(told_of_slow(&b), 1);
 }
 
+/// That says nothing about the alternative, so nobody may believe that it is settled.
+#[test]
+fn a_thread_that_comes_to_a_bad_end_has_not_looked() {
+    let (mut a, mut b, slow, clips) = with_three_regions();
+    cross(&mut a, &mut b, slow, clips);
+    b.sharing.settling.before_reading = Some(Box::new(|| panic!("a test")));
+    looks_after([&mut b], SOON);
+    b.until("the thread has begun", |b| b.sharing.settling.is_running());
+    looks_after([&mut b], 2 * LIMIT);
+    b.until("it has ended", |b| !b.sharing.settling.is_running());
+    assert!(b.sharing.settling.looks.is_empty());
+    let copy = b.folder().join("Copy.moss");
+    b.save_as(&copy).unwrap();
+    assert!(is_settled(&b, slow), "{:?}", spans(&b, slow));
+}
+
 /// It has begun while the thread was reading. What comes of it must not land in the middle.
 #[test]
 fn nothing_is_settled_elsewhere_during_a_recording() {
     let (mut a, mut b, slow, clips) = with_three_regions();
     cross(&mut a, &mut b, slow, clips);
     let (open, gate) = mpsc::channel();
-    b.sharing.settling.gate = Some(gate);
+    b.sharing.settling.before_reading = Some(wait_for(gate));
     looks_after([&mut b], SOON);
     b.until("the thread has begun", |b| b.sharing.settling.is_running());
     b.core.transport.recording = true;
@@ -353,7 +376,7 @@ fn a_move_never_leaves_while_a_closed_alternative_is_still_being_read() {
     };
     cross(&mut b, &mut a, slow, clips);
     let (open, gate) = mpsc::channel();
-    a.sharing.settling.gate = Some(gate);
+    a.sharing.settling.before_reading = Some(wait_for(gate));
     a.move_to_server(true, 0).unwrap();
     give_time(&mut a);
     until_only_that_is_missing([&mut a, &mut b], |a| a.sharing.settling.is_running());

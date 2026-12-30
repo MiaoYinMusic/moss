@@ -1106,8 +1106,8 @@ impl Sharing {
         }
         // On the new server, nobody would do it any more.
         if !self.settling.left(core).is_empty() {
-            let error = self.settling.disk_error();
-            return Some(error.unwrap_or(NOT_UP_TO_DATE).into());
+            let failure = self.settling.failure();
+            return Some(failure.unwrap_or(NOT_UP_TO_DATE).into());
         }
         // Who is not there now would do that only in the copy that they have. The others do it
         // soon, or when they have recorded. If not, there is nothing to take back.
