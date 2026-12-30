@@ -6,7 +6,7 @@ use live::Picture;
 use parts::look::{Ring, knob_row};
 
 pub(in crate::effect_panel) const NARROW: Family = Family {
-    sizes: |_| &[Layout::NARROW],
+    sizes: |_| const { &[Layout::NARROW.with_preset_width(228.)] },
     stage: gain_stage,
     cards: |panel, layout, cx| {
         let params = panel.parameters.read(cx);
@@ -25,6 +25,13 @@ pub(in crate::effect_panel) const NARROW: Family = Family {
 
 pub(in crate::effect_panel) const DRUMS: Family = Family {
     sizes: |_| &[Layout::LARGE, Layout::LOW],
+    title: |panel, _, cx| {
+        let width = 218.;
+        vec![(
+            (623., 5., width, 24.),
+            panel.title_level(2103, n!("Kit Level"), width, (width - 157., 100.), cx),
+        )]
+    },
     stage: drums_stage,
     cards: drums_cards,
     live: || Box::new(Still),

@@ -21,7 +21,7 @@
 mod automation;
 mod device;
 mod effects;
-pub use device::FactoryDevice;
+pub use device::{FactoryDevice, GROUPS};
 pub mod instrument_presets;
 mod voice_chat;
 pub mod wave_synth;

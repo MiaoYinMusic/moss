@@ -13,11 +13,11 @@ use crate::widgets::parameters::button;
 use crate::widgets::text_field::{TextField, TextFieldEvent};
 use crate::widgets::words;
 use gpui::{
-    AnyElement, Focusable, FontWeight, ScrollStrategy, Stateful, Subscription,
+    AnyElement, Focusable, FontWeight, ScrollHandle, ScrollStrategy, Stateful, Subscription,
     UniformListScrollHandle, uniform_list,
 };
-use moss_project_session::SessionError;
 use moss_project_session::instrument_presets::{InstrumentPresets, checked, next_to};
+use moss_project_session::{GROUPS, SessionError};
 
 /// Frames inside the browser card, except for the card itself.
 #[derive(Clone, Copy)]
@@ -29,9 +29,8 @@ pub(super) struct Places {
     pub columns: usize,
     pub column_gap: f32,
     pub row: f32,
-    pub row_gap: f32,
     pub background: Option<u32>,
-    pub buttons: Option<[Frame; 2]>,
+    pub buttons: Option<[Frame; 3]>,
     pub sizes: Sizes,
 }
 
@@ -45,7 +44,6 @@ pub(super) enum Shelves {
         dividers: [Frame; 2],
     },
     Column(Frame),
-    Row(Frame, Frame),
 }
 
 #[derive(Clone, Copy)]
@@ -61,7 +59,6 @@ pub(super) struct Sizes {
     cell_text: f32,
     star: f32,
     sketch: (f32, f32),
-    good_for_line: bool,
     category: Option<f32>,
 }
 
@@ -78,10 +75,9 @@ impl Sizes {
         cell_text: 13.,
         star: 14.,
         sketch: (40., 14.),
-        good_for_line: false,
         category: Some(56.),
     };
-    pub(super) const ONE_LINE: Self = Self {
+    pub(super) const FAMILY: Self = Self {
         search_pad: 6.,
         rail: 8.,
         problem: 20.,
@@ -93,13 +89,7 @@ impl Sizes {
         cell_text: 12.,
         star: 16.,
         sketch: (40., 21.),
-        good_for_line: false,
         category: None,
-    };
-    pub(super) const TWO_LINES: Self = Self {
-        sketch: (60., 22.),
-        good_for_line: true,
-        ..Self::ONE_LINE
     };
 }
 
@@ -160,23 +150,35 @@ pub(super) enum Shelf {
     /// Those that somebody has saved here.
     Own,
     /// A place in the categories of this device.
-    Category(usize),
+    Category(&'static str),
+}
+
+pub(super) fn shelves(device: Face, all: &[Listed]) -> Vec<Shelf> {
+    let categories = device.categories();
+    let groups: &[_] = if categories.is_empty() {
+        &GROUPS
+    } else {
+        categories
+    };
+    let wave = device == Face::Instrument(Instrument::WaveSynth);
+    let mut shelves = vec![Shelf::All, Shelf::Favorites, Shelf::Own];
+    shelves.extend(
+        groups
+            .iter()
+            .copied()
+            .filter(|group| wave || all.iter().any(|it| it.preset.category() == *group))
+            .map(Shelf::Category),
+    );
+    shelves
 }
 
 impl Shelf {
-    fn all(device: Face) -> impl DoubleEndedIterator<Item = Self> {
-        let categories = (0..device.categories().len()).map(Self::Category);
-        [Self::All, Self::Favorites, Self::Own]
-            .into_iter()
-            .chain(categories)
-    }
-
     fn has(self, preset: &InstrumentPreset) -> bool {
         match self {
             Self::All => true,
             Self::Favorites => preset.is_starred,
             Self::Own => preset.is_own(),
-            Self::Category(n) => preset.device.categories()[n] == preset.category(),
+            Self::Category(name) => name == preset.category(),
         }
     }
 
@@ -185,26 +187,33 @@ impl Shelf {
             Self::All => t!("All"),
             Self::Favorites => t!("Favorites"),
             Self::Own => t!("My Presets"),
-            Self::Category(n) if device == Face::Instrument(Instrument::WaveSynth) => {
-                wave::preset_category(n)
+            Self::Category(name) if device == Face::Instrument(Instrument::WaveSynth) => {
+                let wave = device.categories().iter().position(|it| *it == name);
+                wave.map_or_else(|| category_name(name), wave::preset_category)
             }
-            Self::Category(n) => category_name(device.categories()[n]),
+            Self::Category(name) => category_name(name),
         }
     }
 
-    fn id(self, device: Face) -> String {
+    fn id(self) -> String {
         match self {
             Self::All => "shelf-all".into(),
             Self::Favorites => "shelf-favorites".into(),
             Self::Own => "shelf-own".into(),
-            Self::Category(n) => format!("shelf-{}", device.categories()[n]),
+            Self::Category(name) => format!("shelf-{name}"),
         }
     }
 }
 
 /// Such as “Bass”, which is an instrument here and no tone control.
 pub(super) fn category_name(english: &'static str) -> &'static str {
-    words::text("category", english)
+    match english {
+        "Vocals" => t!("Vocals" as category),
+        "Drums" => t!("Drums" as category),
+        "Guitar" => t!("Guitar" as category),
+        "Mix" => t!("Mix" as category),
+        _ => words::text("category", english),
+    }
 }
 
 /// What the page has beside the presets, while it is open.
@@ -213,6 +222,7 @@ pub(super) struct Browser {
     search: Option<Field>,
     /// Whether what somebody types now goes there.
     is_searching: bool,
+    search_by_key: bool,
     /// The last sound of the slot that does not come from this page. Escape brings it back.
     before: Option<Sound>,
     /// The one that somebody tries here, with the macros as this window has turned them.
@@ -225,6 +235,8 @@ pub(super) struct Browser {
     problem: Option<String>,
     scroll: UniformListScrollHandle,
     rail: widgets::Rail,
+    shelf_scroll: ScrollHandle,
+    shelf_rail: widgets::Rail,
 }
 
 impl Browser {
@@ -315,6 +327,7 @@ impl Browser {
     pub(super) fn look(&mut self, w: &Window, cx: &App) {
         let search = self.search.as_ref();
         self.is_searching = search.is_some_and(|it| it.field.focus_handle(cx).is_focused(w));
+        self.search_by_key = self.is_searching && w.last_input_was_keyboard();
     }
 
     /// Whether it gets the arrows, too, although somebody types.
@@ -368,7 +381,7 @@ fn name_and_use(preset: &InstrumentPreset) -> (&str, &str) {
 }
 
 /// How a word of a search is compared.
-fn is_found(preset: &InstrumentPreset, words: &str) -> bool {
+pub(super) fn is_found(preset: &InstrumentPreset, words: &str) -> bool {
     let (name, good_for) = name_and_use(preset);
     let category = category_name(preset.category());
     preset.is_found(words, &format!("{category} {name} {good_for}"))
@@ -418,6 +431,9 @@ impl Panel {
         if self.is_wave() {
             self.open_wave_presets(cx);
         } else {
+            if matches!(self.shelf, Shelf::Category(_)) {
+                self.catalog_changed(&self.preset_list(cx), cx);
+            }
             self.finish_preset_gesture(cx);
             self.parameters.update(cx, |p, cx| p.close_menu(cx));
         }
@@ -602,6 +618,9 @@ impl Panel {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.browser.is_searching && !self.browser.search_by_key && w.last_input_was_keyboard() {
+            cx.notify();
+        }
         let key = &event.keystroke;
         let is_typing = self.browser.field(w, cx).is_some();
         // On Linux, Alt belongs to a Control key.
@@ -636,14 +655,18 @@ impl Panel {
                 }
             }
             "left" | "right" if !is_typing => {
-                let shelves: Vec<_> = Shelf::all(self.data.effect).collect();
+                let shelves = shelves(self.data.effect, &self.preset_list(cx));
                 let now = shelves.iter().position(|it| *it == self.shelf);
                 let step = if key.key == "left" {
                     shelves.len() - 1
                 } else {
                     1
                 };
-                self.open_shelf(shelves[(now.unwrap_or(0) + step) % shelves.len()], cx);
+                let next = (now.unwrap_or(0) + step) % shelves.len();
+                self.open_shelf(shelves[next], cx);
+                if !self.is_wave() {
+                    self.browser.shelf_scroll.scroll_to_item(next);
+                }
             }
             "enter" if !is_typing && !event.is_held => self.accept_presets(cx),
             _ => return false,
@@ -656,6 +679,18 @@ impl Panel {
         self.browser.problem = None;
         self.browser.scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
+    }
+
+    pub(super) fn catalog_changed(&mut self, all: &[Listed], cx: &mut Context<Self>) {
+        if matches!(self.shelf, Shelf::Category(_))
+            && !self.is_wave()
+            && !all.iter().any(|it| self.shelf.has(&it.preset))
+        {
+            self.open_shelf(Shelf::All, cx);
+            self.browser.shelf_scroll.scroll_to_item(0);
+        } else {
+            cx.notify();
+        }
     }
 
     // ---- save and change ---------------------------------------------------
@@ -888,10 +923,7 @@ impl Panel {
         let (column, row) = (place / deep, place % deep);
         let step = places.column_width() + places.column_gap;
         let x = places.whole.0 + places.list.0 + step * column as f32 + 34.;
-        let y = places.whole.1
-            + places.list.1
-            + (places.row + places.row_gap) * row as f32
-            + places.row;
+        let y = places.whole.1 + places.list.1 + places.row * (row + 1) as f32;
         point(px(x), px(y) + scrolled)
     }
 
@@ -983,6 +1015,74 @@ impl Panel {
         crate::favorites::star(said, on, true, size, "preset".into(), ink, toggle)
     }
 
+    fn preset_buttons(&self, frames: [Frame; 3], all: &[Listed], cx: &Context<Self>) -> [Div; 3] {
+        let loaded = self.loaded(all).map(|n| &all[n].preset);
+        let edited = self.edited_preset(all);
+        let revert_tip = t!("Change the sound of a loaded preset to use Revert.");
+        let save_tip = if loaded.is_some_and(|preset| !preset.is_own()) {
+            t!("Save As… keeps a copy.")
+        } else {
+            t!("Change a preset of your own to use Save.")
+        };
+        let press = |frame: Frame,
+                     id: &'static str,
+                     label: &'static str,
+                     disabled: Option<&'static str>,
+                     does: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+            let face = named(
+                button(label, false).font_weight(FontWeight::SEMIBOLD),
+                id.into(),
+                label,
+            );
+            let face = if let Some(tip) = disabled {
+                face.opacity(0.45)
+                    .cursor_default()
+                    .aria_description(tip)
+                    .tooltip(widgets::tip(tip))
+            } else {
+                face.hover(|s| s.bg(theme::control_hover())).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |p, _, w, cx| does(p, w, cx)),
+                )
+            };
+            placed(frame).child(face)
+        };
+        let [revert, save, save_as] = frames;
+        [
+            press(
+                revert,
+                "preset-revert",
+                t!("Revert"),
+                edited.is_none().then_some(revert_tip),
+                |p, w, cx| {
+                    let all = p.preset_list(cx);
+                    if let Some(preset) = p.edited_preset(&all) {
+                        p.load_preset(preset, true, w, cx);
+                    }
+                },
+            ),
+            press(
+                save,
+                "preset-save",
+                t!("Save"),
+                (!edited.is_some_and(InstrumentPreset::is_own)).then_some(save_tip),
+                |p, w, cx| {
+                    let all = p.preset_list(cx);
+                    if p.edited_preset(&all).is_some_and(InstrumentPreset::is_own) {
+                        p.save(w, cx);
+                    }
+                },
+            ),
+            press(
+                save_as,
+                "preset-save-as",
+                t!("Save As…"),
+                None,
+                |p, w, cx| p.open_form(None, w, cx),
+            ),
+        ]
+    }
+
     /// The shared browser, with its device's frames.
     pub(super) fn preset_page(
         &self,
@@ -1005,58 +1105,12 @@ impl Panel {
             .problem
             .clone()
             .filter(|_| self.browser.form.is_none());
-        let mut search_at = places.search;
-        let buttons = places.buttons.map(|[mut save, save_as]| {
-            let edited = self.edited_preset(&all);
-            let revert = edited.map(|_| {
-                let width = 52.;
-                search_at.2 -= width + 8.;
-                let x = if matches!(places.shelves, Shelves::Row(..)) {
-                    save.0 - width - 8.
-                } else {
-                    save.0 -= width + 8.;
-                    save.0 + save.2 + 8.
-                };
-                let face = named(
-                    button(t!("Revert"), false),
-                    "preset-revert".into(),
-                    t!("Revert"),
-                );
-                area(x, save.1, width, save.3).child(face.on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|p, _, w, cx| {
-                        let all = p.preset_list(cx);
-                        if let Some(preset) = p.edited_preset(&all) {
-                            p.load_preset(preset, true, w, cx);
-                        }
-                    }),
-                ))
-            });
-            let can_save = edited.is_some_and(InstrumentPreset::is_own);
-            let save_face = named(button(t!("Save"), false), "preset-save".into(), t!("Save"));
-            let save_face = if can_save {
-                save_face.on_mouse_down(MouseButton::Left, cx.listener(|p, _, w, cx| p.save(w, cx)))
-            } else {
-                save_face.opacity(0.55)
-            };
-            let save_as_face = named(
-                button(t!("Save As…"), false),
-                "preset-save-as".into(),
-                t!("Save As…"),
-            )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|p, _, w, cx| p.open_form(None, w, cx)),
-            );
-            [
-                Some(placed(save).child(save_face)),
-                revert,
-                Some(placed(save_as).child(save_as_face)),
-            ]
-        });
+        let buttons = places
+            .buttons
+            .map(|frames| self.preset_buttons(frames, &all, cx));
         let search = self.browser.search.as_ref().map(|search| {
             let color = if self.browser.is_searching {
-                theme::accent()
+                theme::text_dim()
             } else {
                 theme::outline()
             };
@@ -1065,7 +1119,8 @@ impl Panel {
                 .min_w_0()
                 .h_full()
                 .child(search.field.clone());
-            placed(search_at)
+            let field = div()
+                .size_full()
                 .px(px(places.sizes.search_pad))
                 .flex()
                 .items_center()
@@ -1074,9 +1129,24 @@ impl Panel {
                 .border_1()
                 .border_color(color)
                 .bg(theme::lcd())
-                .debug_selector(|| "search-presets".into())
                 .child(icon(Icon::Search, 16., theme::text_dim()))
+                .child(field);
+            placed(places.search)
+                .id("preset-search-frame")
+                .debug_selector(|| "search-presets".into())
+                .capture_key_down(cx.listener(|_, _, _, cx| cx.notify()))
+                .capture_any_mouse_down(cx.listener(|_, _, _, cx| cx.notify()))
                 .child(field)
+                .when(self.browser.search_by_key, |search| {
+                    // An overlay leaves the text and icon in the same place.
+                    search.child(
+                        placed((0., 0., places.search.2, places.search.3))
+                            .rounded(px(6.))
+                            .border_2()
+                            .border_color(theme::text())
+                            .debug_selector(|| "preset-search-ring".into()),
+                    )
+                })
         });
         let (x, y, wide, high) = places.list;
         let list_height = high - problem.as_ref().map_or(0., |_| places.sizes.problem);
@@ -1115,11 +1185,7 @@ impl Panel {
                                 .children(mark),
                         )
                     });
-                    div()
-                        .relative()
-                        .w_full()
-                        .h(px(places.row + places.row_gap))
-                        .children(cells)
+                    div().relative().w_full().h(px(places.row)).children(cells)
                 })
                 .collect::<Vec<_>>()
         });
@@ -1130,7 +1196,8 @@ impl Panel {
             .browser
             .rail
             .draw(&self.browser.scroll.0.borrow().base_handle);
-        let rail = area(x + wide, y, places.sizes.rail, list_height).child(rail);
+        let rail = area(x + wide, y, places.sizes.rail, list_height)
+            .child(rail.when(places.background.is_some(), |rail| rail.w(px(4.))));
         let problem = problem.map(|text| {
             area(x, y + list_height + 1., wide, 18.)
                 .truncate()
@@ -1142,13 +1209,13 @@ impl Panel {
             .when_some(places.background, |page, background| {
                 page.bg(gpui::rgb(background)).rounded(px(7.)).occlude()
             })
-            .children(self.preset_shelves(places, cx))
+            .children(self.preset_shelves(places, &all, cx))
             .children(search)
             .child(list)
             .child(rail)
             .children(nothing)
             .children(problem)
-            .children(buttons.into_iter().flatten().flatten());
+            .children(buttons.into_iter().flatten());
         body.child(page).children(self.preset_menus(extent, cx))
     }
 
@@ -1158,9 +1225,13 @@ impl Panel {
             .filter(|it| it.differs_from(&self.data.sound, &self.data.fitted))
     }
 
-    fn preset_shelves(&self, places: Places, cx: &Context<Self>) -> Vec<AnyElement> {
-        let device = self.data.effect;
-        let lines = Shelf::all(device);
+    fn preset_shelves(
+        &self,
+        places: Places,
+        all: &[Listed],
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        let lines = shelves(self.data.effect, all);
         let sizes = places.sizes;
         match places.shelves {
             Shelves::Wave {
@@ -1171,14 +1242,14 @@ impl Panel {
                 dividers,
             } => {
                 let dividers = dividers.map(|frame| placed(frame).bg(theme::divider()));
-                let lines = lines.enumerate().map(|(n, shelf)| {
+                let lines = lines.into_iter().enumerate().map(|(n, shelf)| {
                     let mut frame = if n < 3 { first } else { categories };
                     frame.1 += if n < 3 {
                         first_step * n as f32
                     } else {
                         category_step * (n - 3) as f32
                     };
-                    placed(frame).child(self.shelf(shelf, sizes, false, cx))
+                    placed(frame).child(self.shelf(shelf, sizes, cx))
                 });
                 dividers
                     .into_iter()
@@ -1187,39 +1258,44 @@ impl Panel {
                     .collect()
             }
             Shelves::Column((left, top, wide, high)) => {
-                let height = 24. * Shelf::all(device).count() as f32;
-                let lines = lines.enumerate().map(|(n, shelf)| {
-                    area(0., 24. * n as f32, wide, 24.).child(self.shelf(shelf, sizes, false, cx))
+                let note = (self.data.effect == Face::Instrument(Instrument::Sampler)).then(|| {
+                    area(left, top + high - 56., wide, 56.)
+                        .flex()
+                        .items_end()
+                        .text_size(px(11.))
+                        .line_height(px(14.))
+                        .text_color(theme::text_dim())
+                        .overflow_hidden()
+                        .debug_selector(|| "sampler-preset-note".into())
+                        .child(t!("Presets set the knobs. Your samples stay."))
                 });
-                let shelves = placed((left, top, wide, high))
-                    .id("preset-shelves")
-                    .overflow_y_scroll()
-                    .child(div().relative().h(px(height)).children(lines));
-                vec![shelves.into_any_element()]
-            }
-            Shelves::Row(row, close) => {
-                let shelves = placed(row)
+                let high = if note.is_some() { high - 60. } else { high };
+                let height = 24. * lines.len() as f32;
+                let scrolls = height > high;
+                let row_width = if scrolls { wide - 4. } else { wide };
+                let lines = lines.into_iter().map(|shelf| {
+                    div()
+                        .flex_none()
+                        .w(px(row_width))
+                        .h(px(24.))
+                        .child(self.shelf(shelf, sizes, cx))
+                });
+                let scroll = &self.browser.shelf_scroll;
+                let column = area(left, top, wide, high);
+                let shelves = area(0., 0., wide, high)
                     .id("preset-shelves")
                     .flex()
-                    .gap(px(3.))
-                    .overflow_x_scroll()
-                    .children(lines.map(|shelf| self.shelf(shelf, sizes, true, cx)));
-                let face = centered()
-                    .cursor_pointer()
-                    .rounded(px(5.))
-                    .hover(parts::lit_softly)
-                    .child(icon(Icon::Close, 17., theme::text()));
-                let close_button = named(face, "preset-close".into(), t!("Close")).on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|p, _, w, cx| {
-                        w.blur(cx);
-                        p.accept_presets(cx);
-                    }),
-                );
-                vec![
-                    shelves.into_any_element(),
-                    placed(close).child(close_button).into_any_element(),
-                ]
+                    .flex_col()
+                    .overflow_y_scroll()
+                    .track_scroll(scroll)
+                    .children(lines);
+                let column = column.child(shelves).when(scrolls, |column| {
+                    column.child(self.browser.shelf_rail.draw(scroll).w(px(4.)))
+                });
+                std::iter::once(column)
+                    .chain(note)
+                    .map(|element| element.into_any_element())
+                    .collect()
             }
         }
     }
@@ -1252,18 +1328,7 @@ impl Panel {
             .cursor_pointer()
             .hover(parts::lit_softly)
             .child(label.child(name.clone()))
-            .child(div().flex_none().child(icon(sign, 17., theme::text())))
-            .when(edited, |face| {
-                face.child(
-                    div()
-                        .absolute()
-                        .left(px(-6.))
-                        .size(px(6.))
-                        .rounded_full()
-                        .bg(look::signal(on, look::GREEN))
-                        .debug_selector(|| "preset-edited".into()),
-                )
-            });
+            .child(div().flex_none().child(icon(sign, 17., theme::text())));
         let face = named(face, "preset-name".into(), self.sound_said(&all))
             .w_auto()
             .tooltip(widgets::tip(name))
@@ -1318,13 +1383,21 @@ impl Panel {
                 Icon::ChevronRight,
                 false,
             ));
-        placed(layout.preset_row(None))
+        placed(layout.preset_row())
             .flex()
             .items_center()
             .gap(px(4.))
             .child(params.stop(face, "preset-name", cx))
             .child(star)
             .child(arrows)
+            .when(edited, |row| {
+                row.child(
+                    area(-6., 12., 6., 6.)
+                        .rounded_full()
+                        .bg(look::signal(on, look::GREEN))
+                        .debug_selector(|| "preset-edited".into()),
+                )
+            })
     }
 
     pub(super) fn preset_form(
@@ -1396,13 +1469,7 @@ impl Panel {
         )
     }
 
-    fn shelf(
-        &self,
-        shelf: Shelf,
-        sizes: Sizes,
-        horizontal: bool,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
+    fn shelf(&self, shelf: Shelf, sizes: Sizes, cx: &Context<Self>) -> Stateful<Div> {
         let is_open = self.shelf == shelf;
         let color = if is_open {
             theme::accent()
@@ -1426,20 +1493,9 @@ impl Panel {
             .text_size(px(sizes.shelf_text))
             .font_weight(FontWeight::MEDIUM)
             .text_color(color)
-            .children(
-                sign.filter(|_| !horizontal)
-                    .map(|sign| icon(sign, 15., color)),
-            )
+            .children(sign.map(|sign| icon(sign, 15., color)))
             .child(div().truncate().child(name));
-        named(face, shelf.id(self.data.effect), name)
-            .when(horizontal, |face| {
-                face.w_auto()
-                    .min_w(px(82.))
-                    .flex_none()
-                    .px(px(12.))
-                    .justify_center()
-                    .bg(theme::control())
-            })
+        named(face, shelf.id(), name)
             .role(gpui::Role::Tab)
             .aria_selected(is_open)
             .map(|line| match is_open {
@@ -1464,7 +1520,9 @@ impl Panel {
         let (name, good_for) = name_and_use(preset);
         let name = name.to_owned();
         let problem = preset.sound().err().map(|why| words::say(&why.to_string()));
+        let family = places.background.is_some();
         let (color, dim) = match (is_loaded, &problem) {
+            (true, _) if family => (gpui::rgb(0xb4e98d).into(), theme::text_dim()),
             (true, _) => (theme::accent(), theme::accent()),
             (_, None) => (theme::text(), theme::text_dim()),
             (_, Some(_)) => (
@@ -1472,62 +1530,64 @@ impl Panel {
                 theme::text_dim().opacity(0.6),
             ),
         };
-        let sign = |sign| icon(sign, 14., dim);
         let sizes = places.sizes;
         let title = div()
-            .min_w_0()
-            .truncate()
             .text_size(px(sizes.cell_text))
-            .when(sizes.good_for_line, |title| {
-                title.font_weight(FontWeight::SEMIBOLD)
-            });
-        let folder = preset.is_own().then(|| sign(Icon::Folder));
-        let check = is_loaded.then(|| sign(Icon::Check));
-        let horizontal = matches!(places.shelves, Shelves::Row(..));
+            .when(family, |title| title.font_weight(FontWeight::SEMIBOLD))
+            .when(!family || preset.is_own(), |title| {
+                title.min_w_0().truncate()
+            })
+            .when(family && !preset.is_own(), |title| {
+                title.flex_none().whitespace_nowrap()
+            })
+            .child(name.clone());
+        let folder = preset.is_own() && (!family || good_for.is_empty());
+        let folder = folder.then(|| icon(Icon::Folder, if family { 11. } else { 14. }, dim));
+        let check = is_loaded.then(|| icon(Icon::Check, 14., color));
         let face = div()
             .flex()
             .items_center()
-            .gap(px(sizes.cell_gap))
-            .px(px(sizes.cell_pad))
             .rounded(px(5.))
             .cursor_pointer()
-            .text_color(color)
-            .when(horizontal, |face| face.bg(theme::control()))
-            .child(self.star_of(preset, sizes.star, cx));
-        let title = title.child(name.clone());
-        let face = if sizes.good_for_line {
-            let title = div()
-                .flex()
-                .items_center()
-                .gap(px(sizes.cell_gap))
-                .child(title)
-                .children(folder)
-                .children(check);
+            .text_color(color);
+        let star = self.star_of(preset, sizes.star, cx);
+        let face = if family {
             let text = div()
                 .min_w_0()
                 .flex_1()
                 .flex()
-                .flex_col()
+                .items_center()
+                .gap(px(8.))
                 .child(title)
+                .children(folder)
                 .when(!good_for.is_empty(), |text| {
                     text.child(
                         div()
+                            .min_w_0()
+                            .flex_1()
                             .truncate()
                             .text_size(px(11.))
-                            .text_color(theme::text_dim())
+                            .text_color(dim)
                             .child(good_for.to_owned()),
                     )
                 });
-            face.child(text)
+            face.pr(px(sizes.cell_pad))
+                .gap(px(sizes.cell_gap))
+                .child(star.size(px(24.)))
+                .child(text)
+                .children(check)
         } else {
-            face.child(title)
+            face.px(px(sizes.cell_pad))
+                .gap(px(sizes.cell_gap))
+                .child(star)
+                .child(title)
                 .children(folder)
                 .children(check)
                 .child(div().flex_1())
         };
         let face = face
             .child(
-                sketch(&listed.sketch, dim)
+                sketch(&listed.sketch, if is_loaded { color } else { dim })
                     .flex_none()
                     .w(px(sizes.sketch.0))
                     .h(px(sizes.sketch.1)),
@@ -1542,6 +1602,16 @@ impl Panel {
                         .child(category_name(preset.category())),
                 )
             });
+        let tip = match &problem {
+            Some(why) => Some(why.clone()),
+            None if good_for.is_empty() => family.then(|| name.clone()),
+            None if family => Some(format!("{name}\n{good_for}")),
+            None => Some(good_for.to_owned()),
+        };
+        let said = problem.or_else(|| {
+            let is_shown = family && !good_for.is_empty();
+            is_shown.then(|| good_for.to_owned())
+        });
         let wanted = std::rc::Rc::new(preset.clone());
         let asked = wanted.clone();
         named(face, format!("preset-{n}"), name)
@@ -1552,16 +1622,8 @@ impl Panel {
                 true => line.bg(theme::accent_soft()),
                 false => line.hover(|s| s.bg(theme::control_hover().opacity(0.5))),
             })
-            .when_some(problem, |line, why| {
-                line.aria_description(why.clone())
-                    .tooltip(widgets::tip(why))
-            })
-            .when(!good_for.is_empty() && !sizes.good_for_line, |line| {
-                line.tooltip(widgets::tip(good_for.to_owned()))
-            })
-            .when(!good_for.is_empty() && sizes.good_for_line, |line| {
-                line.aria_description(good_for.to_owned())
-            })
+            .when_some(tip, |line, tip| line.tooltip(widgets::tip(tip)))
+            .when_some(said, |line, said| line.aria_description(said))
             .on_click(cx.listener(move |p, event: &gpui::ClickEvent, w, cx| {
                 // With this key it is the click of the right button.
                 if !event.modifiers().control {

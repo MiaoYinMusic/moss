@@ -1,11 +1,15 @@
-//! Handle parameter drags and typed values.
+//! Draw the panel frame and its title controls.
 
+use super::parts::Frame;
+use super::pull::Pull;
 use super::*;
 use crate::widgets::icons::{Icon, icon};
-use gpui::FontWeight;
+use crate::widgets::parameters::{button, value_of};
+use crate::widgets::words::Text;
+use gpui::{FontWeight, Stateful};
+
 impl Panel {
     pub(super) fn side_chain(&self, cx: &Context<Self>) -> Div {
-        let slot = self.data.slot;
         let name = self.data.side_chain.as_deref().unwrap_or(t!("None"));
         let menu = div()
             .id("side-chain")
@@ -17,18 +21,109 @@ impl Panel {
             .cursor_pointer()
             .bg(theme::card())
             .hover(|s| s.bg(theme::control_hover()))
-            .child(format!("{}   {name}  ▾", t!("Side Chain")))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |_, event: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    cx.emit(PanelEvent::SideChain {
-                        slot,
-                        at: event.position,
-                    });
-                }),
-            );
+            .child(format!("{}   {name}  ▾", t!("Side Chain")));
+        let menu = self.side_chain_menu(menu, cx);
         div().child(widgets::findable(menu, "side-chain", t!("Side Chain")))
+    }
+
+    #[cfg_attr(not(test), expect(dead_code))]
+    pub(super) fn title_side_chain(&self, layout: Layout, cx: &Context<Self>) -> (Frame, Div) {
+        let label = t!("Side Chain");
+        let source = self.data.side_chain.as_deref().unwrap_or(t!("None"));
+        let face = button("", false)
+            .min_w_0()
+            .px(px(10.))
+            .gap(px(6.))
+            .child(div().min_w_0().truncate().child(source.to_owned()))
+            .child(
+                div()
+                    .flex_none()
+                    .child(icon(Icon::TriangleDown, 10., theme::text())),
+            );
+        let menu = instrument::named(face, "side-chain".into(), label)
+            .w_auto()
+            .aria_value(source.to_owned())
+            .tooltip(widgets::tip(source.to_owned()))
+            .hover(|s| s.bg(theme::control_hover()));
+        let menu = self.side_chain_menu(menu, cx);
+        let menu = self.parameters.read(cx).stop(menu, "side-chain", cx);
+        let row = div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(px(8.))
+            .child(div().flex_none().text_color(theme::text_dim()).child(label))
+            .child(menu);
+        ((layout.width - 259., 5., 200., 24.), row)
+    }
+
+    fn side_chain_menu(&self, menu: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
+        let slot = self.data.slot;
+        menu.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |_, event: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                cx.emit(PanelEvent::SideChain {
+                    slot,
+                    at: event.position,
+                });
+            }),
+        )
+    }
+
+    pub(super) fn title_level(
+        &self,
+        id: u16,
+        name: Text,
+        width: f32,
+        (x, track): (f32, f32),
+        cx: &Context<Self>,
+    ) -> Div {
+        let params = self.parameters.read(cx);
+        let knob = params.parameter(id);
+        let name = name.look_up();
+        let value = params.value(id);
+        let unit = knob.to_unit(value) as f32;
+        let slider = area(x - 5., 1., track + 10., 22.).cursor_pointer().child(
+            area(5., 9., track, 4.)
+                .rounded_full()
+                .bg(theme::lcd())
+                .child(
+                    area(0., 0., track * unit, 4.)
+                        .rounded_full()
+                        .bg(theme::accent()),
+                ),
+        );
+        let thumb = area(track * unit - 1., 5., 12., 12.)
+            .rounded_full()
+            .bg(theme::text());
+        let slider = slider.child(area(5., 9., track, 6.).children(params.place(id)));
+        let pull = Pull::new(format!("knob-{id}"), Some((id, track)), None);
+        let slider = params.handle(slider.child(thumb), pull).aria_label(name);
+        let value = params.editor(id).unwrap_or_else(|| {
+            div()
+                .text_right()
+                .whitespace_nowrap()
+                .child(value_of(knob, value))
+        });
+        div()
+            .relative()
+            .size_full()
+            .child(
+                area(0., 4., x - 7., 16.)
+                    .text_color(theme::text_dim())
+                    .child(name),
+            )
+            .child(slider)
+            .children(params.mark(id).map(|mark| mark.top(-px(1.))))
+            .child(
+                area(width - 60., -1., 52., 26.)
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .child(value),
+            )
     }
 
     pub(super) fn holds_title(&self, at: Pos) -> bool {
@@ -95,6 +190,14 @@ impl Panel {
         } else {
             (power, close)
         };
+        let name_inset = if self.is_wave() {
+            px(wave::BEHIND_NAMES)
+        } else {
+            let right = self.title_width - px(44.);
+            self.title_frames.iter().fold(px(0.), |inset, frame| {
+                inset.max(right - frame.left() + px(8.))
+            })
+        };
         div()
             .w_full()
             .h(px(TITLE))
@@ -117,7 +220,7 @@ impl Panel {
                     .items_center()
                     .gap(px(12.))
                     .cursor(CursorStyle::OpenHand)
-                    .when(self.is_wave(), |d| d.pr(px(wave::BEHIND_NAMES)))
+                    .pr(name_inset)
                     .debug_selector(move || format!("title-{slot}"))
                     .child(
                         div()
@@ -245,6 +348,18 @@ impl Render for Panel {
             })
             .child(self.title(cx))
             .child(body)
+            .when(!family_title.is_empty(), |panel| {
+                panel.child(
+                    div()
+                        .absolute()
+                        .left(extent.width - px(47.))
+                        .top(px(9.))
+                        .w(px(1.))
+                        .h(px(16.))
+                        .bg(theme::outline())
+                        .debug_selector(|| "title-rule".into()),
+                )
+            })
             .children(
                 family_title
                     .into_iter()

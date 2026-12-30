@@ -19,7 +19,7 @@ pub use moss_instruments::wave::preset::{CATEGORIES, values_of};
 use moss_project_model::project_file::{self, id_at};
 use moss_project_model::{EditError, Editor, Project, Slot, SlotId, file_name};
 
-use crate::device::PITCHES;
+use crate::device::{GROUPS, PITCHES};
 use crate::effects::fitting;
 use crate::plugin_favorites::{FavoritesFile, write_safely};
 use crate::templates::sorting_key;
@@ -94,13 +94,19 @@ impl InstrumentPreset {
 
     pub fn category(&self) -> &'static str {
         let categories = self.device.categories();
-        if categories.is_empty() {
-            return "";
-        }
         let written = self
             .sound
             .as_ref()
             .map_or("", |sound| sound.category.as_str());
+        if categories.is_empty() {
+            if self.is_own() {
+                return "";
+            }
+            return GROUPS
+                .into_iter()
+                .find(|group| *group == written)
+                .unwrap_or("");
+        }
         categories
             .iter()
             .copied()

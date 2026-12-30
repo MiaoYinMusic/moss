@@ -19,7 +19,6 @@ pub(in crate::effect_panel) const PLACES: Places = Places {
     columns: 2,
     column_gap: 16.,
     row: 30.,
-    row_gap: 0.,
     background: None,
     buttons: None,
     sizes: Sizes::WAVE,

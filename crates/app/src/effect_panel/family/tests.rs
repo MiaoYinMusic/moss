@@ -58,20 +58,51 @@ fn a_window_takes_the_largest_size_that_has_room() {
 }
 
 #[test]
-fn the_browser_has_room_for_its_controls_in_each_position() {
-    let below = Layout::EFFECT.preset_places();
-    assert_eq!(below.whole, (12., 264., 796., 204.));
-    assert_eq!(below.columns, 2);
-    assert_eq!(below.search.3, 26.);
-    assert!(matches!(below.shelves, Shelves::Column(_)));
-
-    let right = Layout::LOW.preset_places();
-    assert_eq!(right.whole, (454., 44., 434., 248.));
-    assert_eq!(right.columns, 2);
-    assert_eq!(right.row, 39.);
-    assert_eq!(right.row_gap, 4.);
-    assert!(matches!(right.shelves, Shelves::Row(..)));
-    assert!(right.buttons.unwrap()[0].1 > right.list.1 + right.list.3);
+fn every_size_gives_the_browser_its_card_shelves_search_list_and_buttons() {
+    for (layout, width, search, revert) in [
+        (Layout::EFFECT, 796., 448., 588.),
+        (Layout::PLAIN, 796., 448., 588.),
+        (Layout::NARROW, 536., 188., 328.),
+        (Layout::NARROW_PLAIN, 536., 188., 328.),
+    ] {
+        let places = layout.preset_places();
+        assert_eq!(places.whole, (12., 264., width, 204.));
+        let Shelves::Column(shelves) = places.shelves else {
+            panic!("the shelves belong in a column");
+        };
+        assert_eq!(shelves, (8., 8., 116., 188.));
+        assert_eq!(places.search, (132., 8., search, 26.));
+        assert_eq!(places.list, (132., 39., width - 140., 157.));
+        assert_eq!(places.background, Some(0x292c2d));
+        assert_eq!(
+            places.buttons.unwrap(),
+            [
+                (revert, 9., 60., 24.),
+                (revert + 68., 9., 48., 24.),
+                (revert + 124., 9., 76., 24.),
+            ],
+        );
+    }
+    for (layout, height) in [(Layout::LARGE, 388.), (Layout::LOW, 248.)] {
+        let places = layout.preset_places();
+        assert_eq!(places.whole, (454., 44., 434., height));
+        let Shelves::Column(shelves) = places.shelves else {
+            panic!("the shelves belong in a column");
+        };
+        assert_eq!(shelves, (8., 8., 116., height - 16.));
+        assert_eq!(places.search, (132., 8., 294., 26.));
+        assert_eq!(places.list, (132., 39., 294., height - 79.));
+        assert_eq!(places.background, Some(0x282b2c));
+        let y = height - 32.;
+        assert_eq!(
+            places.buttons.unwrap(),
+            [
+                (132., y, 60., 24.),
+                (200., y, 48., 24.),
+                (256., y, 76., 24.)
+            ],
+        );
+    }
 }
 
 #[test]
@@ -85,28 +116,40 @@ fn removing_the_third_row_also_removes_its_gap() {
 }
 
 #[test]
-fn a_browser_below_is_at_least_204_points_high_and_reaches_the_bottom_inset() {
-    for layout in [
-        Layout::NARROW_PLAIN,
-        Layout::PLAIN,
-        Layout::NARROW,
-        Layout::EFFECT,
+fn the_preset_and_stage_controls_share_the_width_set_by_the_layout() {
+    for (layout, width) in [
+        (Layout::EFFECT, 278.),
+        (Layout::PLAIN, 278.),
+        (Layout::NARROW, 278.),
+        (Layout::NARROW_PLAIN, 278.),
+        (Layout::LARGE, 306.),
+        (Layout::LOW, 306.),
+        ((preview::NARROW.sizes)(Open::default())[0], 228.),
     ] {
-        let (_, top, _, browser_height) = layout.preset_places().whole;
-        assert_eq!(layout.height, 480.);
-        assert!(browser_height >= 204.);
-        assert_eq!(top + browser_height, layout.height - 12.);
-        assert!(top <= layout.knobs().1);
+        let (x, y, w, h) = layout.preset_row();
+        assert_eq!((x, w, h), (24., width, 30.));
+        let start = x + width + 8.;
+        assert_eq!(
+            layout.stage_end(),
+            (start, y, layout.width - 24. - start, h)
+        );
     }
 }
 
 #[test]
-fn the_list_uses_two_columns_and_two_lines_only_when_each_has_room() {
-    let narrow = (preview::NARROW.sizes)(Open::default())[0].preset_places();
-    assert_eq!((narrow.columns, narrow.row), (2, 26.));
-
-    let wide = Layout::EFFECT.preset_places();
-    assert_eq!((wide.columns, wide.row), (2, 39.));
+fn only_the_820_point_browser_uses_two_columns_and_all_rows_are_28_points() {
+    for (layout, columns) in [
+        (Layout::EFFECT, 2),
+        (Layout::PLAIN, 2),
+        (Layout::NARROW, 1),
+        (Layout::NARROW_PLAIN, 1),
+        (Layout::LARGE, 1),
+        (Layout::LOW, 1),
+    ] {
+        let places = layout.preset_places();
+        assert_eq!((places.columns, places.row), (columns, 28.));
+        assert_eq!(places.column_gap, 10.);
+    }
 }
 
 #[test]
@@ -269,6 +312,7 @@ fn the_title_drags_the_window_and_the_power_button_only_switches_it(cx: &mut Tes
     let (view, cx) = setup(cx, &[7]);
     cx.simulate_resize(size(px(1120.), px(BELOW_TITLE_ROW + 672.)));
     let start = cx.debug_bounds("effect-7").unwrap();
+    assert!(cx.debug_bounds("title-rule").is_none());
     let offset = point(px(-30.), px(25.));
     drag(cx, "title-7", offset);
     let moved = cx.debug_bounds("effect-7").unwrap();
@@ -284,7 +328,7 @@ fn the_title_drags_the_window_and_the_power_button_only_switches_it(cx: &mut Tes
 }
 
 #[gpui::test]
-fn a_title_control_keeps_the_panel_still_but_a_press_beside_it_moves_it(cx: &mut TestAppContext) {
+fn a_title_control_has_a_rule_and_keeps_the_panel_still_when_pressed(cx: &mut TestAppContext) {
     const WITH_CONTROL: Family = Family {
         title: |_, _, _| {
             vec![(
@@ -297,6 +341,12 @@ fn a_title_control_keeps_the_panel_still_but_a_press_beside_it_moves_it(cx: &mut
     let (_, cx) = setup_as(cx, &[7], &WITH_CONTROL);
     cx.simulate_resize(size(px(1120.), px(BELOW_TITLE_ROW + 672.)));
     let start = cx.debug_bounds("effect-7").unwrap();
+    let rule = cx.debug_bounds("title-rule").unwrap();
+    assert_eq!(
+        rule.origin,
+        point(start.right() - px(47.), start.top() + px(9.)),
+    );
+    assert_eq!(rule.size, size(px(1.), px(16.)));
     let offset = point(px(-30.), px(25.));
     drag(cx, "title-control", offset);
     assert_eq!(cx.debug_bounds("effect-7"), Some(start));
@@ -305,6 +355,94 @@ fn a_title_control_keeps_the_panel_still_but_a_press_beside_it_moves_it(cx: &mut
         cx.debug_bounds("effect-7").unwrap().origin,
         start.origin + offset
     );
+}
+
+#[gpui::test]
+fn a_long_name_of_a_track_ends_before_the_first_control_in_the_title(cx: &mut TestAppContext) {
+    const WITH_CONTROLS: Family = Family {
+        title: |_, _, _| vec![((623., 5., 80., 24.), div()), ((500., 5., 80., 24.), div())],
+        ..preview::NARROW
+    };
+    let (view, cx) = setup_as(cx, &[7], &WITH_CONTROLS);
+    let sound = Sound {
+        device: Some(Face::Fx(Effect::Reverb)),
+        ..Sound::default()
+    };
+    let mut data = preview::data(Face::Fx(Effect::Reverb), 7, sound);
+    data.track = "Ben’s double, second verse, take three, wider than in the chorus".into();
+    view.update(cx, |panels, cx| panels.set_data(vec![data], cx));
+    cx.run_until_parked();
+    let panel = cx.debug_bounds("effect-7").unwrap();
+    let track = cx.debug_bounds("title-track").unwrap();
+    assert_eq!(track.right(), panel.left() + px(492.));
+}
+
+#[gpui::test]
+fn the_family_side_chain_opens_its_menu_without_moving_the_panel(cx: &mut TestAppContext) {
+    use crate::menus::Popup;
+    use crate::presenters::{devices::SessionDevices, library::Library};
+    use crate::project_window::{ProjectWindow, workspace::Workspace};
+    use moss_project_model::demo;
+    use moss_project_session::Session;
+
+    const FAMILY: Family = Family {
+        sizes: |_| &[Layout::EFFECT],
+        title: |panel, layout, cx| vec![panel.title_side_chain(layout, cx)],
+        stage: |_, _, _| div(),
+        cards: |_, _, _| div(),
+        sketch: |_| vec![],
+        ..preview::DRUMS
+    };
+    let rig = Rig::without_project("Anna");
+    let mut session = Session::with_editor(demo::editor(40, 7), rig.setup()).unwrap();
+    let track = session
+        .edit(|editor| editor.add_track(TrackKind::Audio, "Vocals", None))
+        .unwrap();
+    let slot = session.insert_effect(track, Effect::Eq, None).unwrap();
+    let document = cx.new(|_| Workspace::demo(session));
+    let library = cx.update(|cx| {
+        crate::commands::bind_keys(cx);
+        crate::commands::listen(cx);
+        let devices = Rc::new(SessionDevices::new(
+            rig.profile.clone(),
+            rig.keyboards.clone(),
+        ));
+        devices.attach(&document);
+        crate::settings_window::install(rig.folder().into(), devices, cx);
+        crate::favorites::install(rig.profile.clone(), cx);
+        Library::new(Rc::default(), cx)
+    });
+    let (shell, cx) = cx
+        .add_window_view(|w, cx| ProjectWindow::new(document.clone(), &library, None, None, w, cx));
+    let face = Face::Fx(Effect::Eq);
+    let sound = Sound {
+        device: Some(face),
+        ..Sound::default()
+    };
+    let mut data = preview::data(face, slot.raw(), sound);
+    data.side_chain = Some("Ben’s vocal bus with a name that does not fit in the title".into());
+    let panels = cx.read(|cx| shell.read(cx).effects.panels.clone());
+    panels.update(cx, |panels, cx| panels.open_as(data, Some(&FAMILY), cx));
+    cx.simulate_resize(crate::application::WINDOW);
+    let id: &'static str = format!("effect-{}", slot.raw()).leak();
+    let start = cx.debug_bounds(id).unwrap();
+    let button = cx.debug_bounds("side-chain").unwrap();
+    assert_eq!(button.right(), start.right() - px(59.));
+    assert_eq!(button.top(), start.top() + px(5.));
+    assert_eq!(button.size.height, px(24.));
+    assert!(button.left() > start.right() - px(259.));
+    drag(cx, "side-chain", point(px(-18.), px(3.)));
+    for _ in 0..2 {
+        cx.update(|w, cx| w.simulate_next_frame(cx));
+        cx.run_until_parked();
+    }
+    assert_eq!(cx.debug_bounds(id), Some(start));
+    assert!(cx.debug_bounds("menu-side-chain-list").is_some());
+    assert_eq!(
+        cx.read(|cx| shell.read(cx).open_popup),
+        Some(Popup::SideChain(slot)),
+    );
+    document.update(cx, |document, _| document.close()).unwrap();
 }
 
 #[gpui::test]

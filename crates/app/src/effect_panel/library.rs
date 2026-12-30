@@ -58,7 +58,11 @@ pub(super) fn watch(device: Face, sketch: Sketch, cx: &mut Context<Panel>) -> Op
         list
     };
     read(device, cx);
-    cx.observe(&list, |_, _, cx| cx.notify()).detach();
+    cx.observe(&list, |panel, list, cx| {
+        let all = list.read(cx).clone();
+        panel.catalog_changed(&all, cx);
+    })
+    .detach();
     Some(list)
 }
 

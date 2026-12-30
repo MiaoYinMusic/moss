@@ -37,6 +37,18 @@ fn remove(path: &Path) -> Result<(), String> {
 }
 
 #[test]
+fn a_factory_group_is_refused_when_saving_a_preset_of_your_own() {
+    let mut rig = Rig::new("Anna");
+    let slot = insert(&mut rig, EQ);
+    let before = sound(rig.editor(), slot);
+    let failed = rig.save_instrument_preset(slot, "Clear", "Vocals", None, false);
+    assert!(failed.is_err());
+    assert_eq!(sound(rig.editor(), slot), before);
+    let presets = rig.instrument_presets();
+    assert!(presets.named(EQ, "Clear").is_err());
+}
+
+#[test]
 fn a_preset_loads_in_another_song_and_one_undo_restores_the_slot() {
     let mut rig = Rig::new("Anna");
     let devices = [(DELAY, 3, 60.), (EQ, 0, 3.), (CHORD, 3012, 3.)];
