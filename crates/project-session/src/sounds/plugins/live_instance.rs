@@ -367,6 +367,10 @@ impl Live {
         if is_first && is_touched {
             keeper.complain_again();
         }
+        if is_first && keeper.is_saved(plugin) && plugin.is_editor_open() {
+            keeper.look(plugin);
+            return false;
+        }
         let end = *since + LONGEST;
         if parameters.hands.is_holding() && now < end {
             return false;

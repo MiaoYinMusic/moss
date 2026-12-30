@@ -640,6 +640,12 @@ impl FakePlugin {
         self.settings.changes.fetch_add(1, Relaxed);
     }
 
+    /// The same, but the plugin does not report it.
+    #[allow(dead_code)]
+    pub fn turn_silently(&self, value: u8) {
+        self.settings.knob.store(value, Relaxed);
+    }
+
     #[allow(dead_code)]
     pub fn finish_loading(&self) {
         self.delay_load.set(false);

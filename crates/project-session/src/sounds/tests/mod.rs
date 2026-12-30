@@ -1237,6 +1237,38 @@ fn an_untouched_plugin_that_cannot_be_saved_gets_its_side_chain() {
     assert_eq!(knob_of_the_next_one(&host, &mut stage, slot), 9);
 }
 
+/// Many do not tell that somebody has loaded a sample, for example.
+#[test]
+fn a_new_side_chain_keeps_what_the_plugin_has_not_reported() {
+    let (host, mut stage) = moody();
+    let (slot, key) = effect_with_a_key(&mut stage);
+    host.fakes.running()[0].turn_silently(9);
+    (stage.rig.edit(|e| e.set_side_chain(&[slot], Some(key)))).unwrap();
+    assert_eq!(knob_of_the_next_one(&host, &mut stage, slot), 9);
+}
+
+/// Its settings are different at each save. If those became an edit, Redo would be gone.
+#[test]
+fn a_side_chain_can_be_undone_and_redone_while_the_window_is_open() {
+    let (host, mut stage) = moody();
+    host.mood.is_forgetful.set(true);
+    let (slot, key) = effect_with_a_key(&mut stage);
+    let started = state(&stage.rig, slot);
+    (stage.rig.edit(|e| e.set_side_chain(&[slot], Some(key)))).unwrap();
+    knob_of_the_next_one(&host, &mut stage, slot);
+    stage.until("its window is open again", |session| {
+        session.slot_state(slot).window_is_open
+    });
+    let scope = moss_project_model::UndoScope::Everything;
+    stage.rig.undo(scope).unwrap();
+    stage.until("the third one is there", |session| {
+        host.fakes.loads.get() == 3 && is_ready(session, slot)
+    });
+    stage.rig.redo(scope).unwrap();
+    let slot = stage.rig.project().slot(slot).unwrap();
+    assert_eq!((slot.side_chain, slot.state), (Some(key), started));
+}
+
 mod flex;
 mod tempo;
 
