@@ -157,7 +157,8 @@ fn an_edit_does_not_go_through_the_passes_of_loops() {
     assert!(passes < 100, "{passes} passes");
 }
 
-/// Goes through all regions for each pass, also with each other source of the song.
+/// Goes through all regions for each pass, also of regions that are not in the song like this:
+/// with each other source, and with the first half of what it shows.
 fn check_halves(project: &Project) {
     let sources: BTreeSet<_> = project.clips().map(|c| c.source).collect();
     let asked = project.clips().flat_map(|c| {
@@ -165,7 +166,13 @@ fn check_halves(project: &Project) {
             source,
             ..c.clone()
         };
-        sources.iter().map(with)
+        let length = (c.length + 1) / 2;
+        let shorter = Clip {
+            length,
+            repeats_until: c.repeats_until - (c.length - length),
+            ..c.clone()
+        };
+        sources.iter().map(with).chain([shorter])
     });
     for c in asked {
         for (pass, end) in c.passes() {
@@ -285,6 +292,51 @@ fn halves_are_found_between_loops_that_are_cut_and_moved() {
         check_halves(e.project());
         check(&e);
     }
+}
+
+#[test]
+fn a_chain_of_loops_is_gone_through_once() {
+    const PIECES: Ticks = 64;
+    let mut e = editor(0);
+    let track = e.synth_track("Keys");
+    let whole = e.chords(track, 0, PIECES * BEAT);
+    let mut pieces = vec![whole];
+    for n in 1..PIECES {
+        let right = e.split_clips(&[*pieces.last().unwrap()], n * BEAT).unwrap()[0];
+        pieces.push(right);
+    }
+    let end = (PIECES + 1) * BEAT;
+    e.loop_clips(&pieces, Loop::Until(end)).unwrap();
+    let project = e.project();
+    let last = project.clip(pieces[pieces.len() - 1]).unwrap();
+    CLIP_VISITS.set(0);
+    assert_eq!(project.unbroken(last, last.start), (0, PIECES * BEAT));
+    assert_eq!(CLIP_VISITS.get(), pieces.len());
+}
+
+#[test]
+fn the_last_of_very_many_passes_goes_on_behind_the_loop() {
+    // Playback stops after 100,000 passes, but the files of the regions do not depend on that.
+    let end = 200_003 * BEAT;
+    let mut e = editor(0);
+    let track = e.synth_track("Keys");
+    let first = e.chords(track, 0, 2 * BEAT);
+    let start = end - BEAT;
+    let behind = e
+        .copy_clips(
+            &[ClipTarget {
+                clip: first,
+                track,
+                start,
+            }],
+            true,
+        )
+        .unwrap()[0];
+    e.trim_left(&[(behind, end)]).unwrap();
+    e.loop_clips(&[first], Loop::Until(end)).unwrap();
+    let project = e.project();
+    let behind = project.clip(behind).unwrap();
+    assert_eq!(project.unbroken(behind, end), (end - BEAT, end + BEAT));
 }
 
 #[test]
