@@ -129,6 +129,25 @@ fn the_room_is_dense_after_40_milliseconds() {
     }
 }
 
+/// As in a real one, where air and walls take what is high.
+#[test]
+fn what_is_high_leaves_the_room_first() {
+    let knobs = with(&[
+        (2200, number("Box Kick") as f64),
+        (2202, -60.),
+        (2211, 100.),
+        (ROOM_LEVEL, 0.),
+        (2181, 1.),
+    ]);
+    let [room, _] = room_of(&knobs, &vec![on(0, 36, 127)], 0.6);
+    let [early, late] = [(1920, 6016), (13440, 17536)].map(|(from, to)| &room[from..to]);
+    let falls = |part: &dyn Fn(&[f32]) -> f64| part(early) - part(late);
+    let low = falls(&|x| below(x, 1000., RATE));
+    let high = falls(&|x| db(rms(x)) + above(x, 8000., RATE));
+    assert!((10. ..20.).contains(&low), "{low}");
+    assert!(high > 2. * low, "{high} {low}");
+}
+
 #[test]
 fn ten_seconds_after_the_last_hit_there_is_nothing() {
     for knobs in [

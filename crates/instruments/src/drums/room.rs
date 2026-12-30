@@ -106,11 +106,12 @@ impl Room {
         self.gate.stays = 0;
     }
 
-    /// `seconds` to -60 dB. What is high needs half of that.
+    /// `seconds` to -60 dB. At the end of the rate it falls four times as fast, so that what is
+    /// over 8 kHz has less than half of the time.
     pub fn aim(&mut self, seconds: f64) {
         for n in 0..LINES {
             let around = self.lengths[n] as f64 / (seconds * self.rate);
-            let [low, high] = [1., 2.].map(|by| octaves(-9.965_784_284_662_087 * around * by));
+            let [low, high] = [1., 4.].map(|by| octaves(-9.965_784_284_662_087 * around * by));
             self.dark[n] = ((low - high) / (low + high)) as f32;
             self.back[n] = (2. * low * high / (low + high)) as f32;
         }
