@@ -1299,6 +1299,18 @@ impl Sharing {
         }
     }
 
+    /// The server has them, or gets them from whoever has sent that they exist. So they come even
+    /// if the song does not need them any more.
+    pub fn fetch_for_copy(&mut self, files: &Arc<BTreeSet<FileHash>>) {
+        self.files.fetch_for_copy(files);
+    }
+
+    /// Whether they can still come. Not after Stop Sharing, and not on another server: the others
+    /// stay behind with what they have not sent.
+    pub fn fetches_for_copy(&self, files: &Arc<BTreeSet<FileHash>>) -> bool {
+        self.files.fetches_for_copy(files)
+    }
+
     /// With what the effects of others make of it.
     fn files_of_the_open_one(&self, core: &Core) -> Vec<FileHash> {
         let mut files = file_transfers::files_of(core.editor.project());

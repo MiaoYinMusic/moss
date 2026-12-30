@@ -1052,6 +1052,116 @@ fn sharing_ends_and_begins_again() {
     assert_eq!(track_names(&a), ["Alone", "Alone, too"]);
 }
 
+/// Somebody who has never seen the song comes with an invitation that was copied before. It holds
+/// a key, so nothing here may print it.
+fn come(name: &str, old: &str) -> Result<Rig, String> {
+    let mut rig = Rig::without_project(name);
+    come_with(&mut rig, old).map(|()| rig)
+}
+
+fn come_with(rig: &mut Rig, old: &str) -> Result<(), String> {
+    let joined = Session::join(old, &rig.song(), rig.setup()).map(drop);
+    joined.map_err(|error| error.to_string())?;
+    rig.open();
+    Ok(())
+}
+
+/// Anna shares a song with one track. Returns its invitation.
+fn share_a_lead(a: &mut Rig) -> String {
+    add_track(a, "Lead");
+    a.begin_share().unwrap();
+    a.until("everything is on the server", |a| {
+        is_connected(a) && a.sharing().unsent == 0
+    });
+    invite(a)
+}
+
+/// She stops, or closes the song and moves it to the Trash, which moves its folder.
+fn stop_or_trash(a: &mut Rig, is_trashed: bool) {
+    if is_trashed {
+        a.close();
+        fs::rename(a.song(), a.folder().join("In the Trash.moss")).unwrap();
+    } else {
+        a.stop_sharing().unwrap();
+    }
+}
+
+#[test]
+fn an_old_invitation_opens_nothing_when_nothing_is_shared_any_more() {
+    for is_trashed in [false, true] {
+        let mut a = Rig::new("Anna");
+        let old = share_a_lead(&mut a);
+        stop_or_trash(&mut a, is_trashed);
+        drop(take_port(&old));
+        // Not with which words: a server of another test can have the port now.
+        assert!(come("Ben", &old).is_err(), "in the Trash: {is_trashed}");
+    }
+}
+
+/// The server inside Moss goes on for the other song, and knows this one, too. Only programs on the
+/// same computer reach it.
+#[test]
+fn an_old_invitation_still_opens_a_stopped_song_while_another_is_shared() {
+    for is_trashed in [false, true] {
+        let mut a = Rig::new("Anna");
+        let old = share_a_lead(&mut a);
+        let mut other = Session::create(&a.folder().join("Other.moss"), a.setup()).unwrap();
+        other.share().unwrap();
+        stop_or_trash(&mut a, is_trashed);
+        let mut c = come("Cleo", &old).unwrap();
+        c.until("she sees the song", |c| {
+            is_connected(c) && c.project().tracks_in_order().len() == 1
+        });
+        assert_eq!(track_names(&c), ["Lead"]);
+        if !is_trashed {
+            add_track(&mut c, "Hers");
+            c.until("the server has it", |c| c.sharing().unsent == 0);
+            assert_eq!(track_names(&a), ["Lead"], "Anna is not connected");
+            a.share().unwrap();
+            assert!(invite(&a) == old, "another invitation");
+            agree(&mut a, &mut c);
+            assert_eq!(track_names(&a), ["Hers", "Lead"]);
+        }
+    }
+}
+
+/// The others go on there without her.
+#[test]
+fn a_server_lets_in_an_old_invitation_after_the_owner_has_left() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    for (is_trashed, is_listed) in [(false, false), (false, true), (true, false), (true, true)] {
+        let folder = TempFolder::new("relay");
+        let server = moss_sharing::Server::start_with_key(folder.path(), 0, Some([0x12; 32]));
+        let server = server.unwrap();
+        let relay = moss_sharing::test_relay::Relay::start(server.address(), false);
+        let link = moss_sharing::ServerLink {
+            address: relay.address().to_string().parse().unwrap(),
+            key: [0x12; 32],
+        };
+        let listed = || moss_sharing::list_sessions(&link, &relay.options()).unwrap();
+        let mut a = Rig::new("Anna");
+        a.profile.set_tls_options(relay.options());
+        choose(&a, &relay);
+        a.tick();
+        a.set_listed(is_listed).unwrap();
+        let old = share_a_lead(&mut a);
+        a.until("it is listed as she wants", |a| {
+            a.sharing().listed == Some(is_listed) && listed().len() == usize::from(is_listed)
+        });
+        stop_or_trash(&mut a, is_trashed);
+        let mut c = Rig::without_project("Cleo");
+        c.profile.set_tls_options(relay.options());
+        come_with(&mut c, &old).unwrap();
+        c.until("she sees the song", |c| {
+            is_connected(c) && c.project().tracks_in_order().len() == 1
+        });
+        assert_eq!(track_names(&c), ["Lead"]);
+        assert_eq!(listed().len(), usize::from(is_listed));
+    }
+}
+
 #[test]
 fn a_copy_is_not_shared() {
     let (mut a, mut b) = together();

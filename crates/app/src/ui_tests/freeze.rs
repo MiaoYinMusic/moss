@@ -473,3 +473,13 @@ fn the_plug_ins_of_a_frozen_track_do_not_open(cx: &mut TestAppContext) {
     shell.update(song.rig.cx, |s, cx| s.open_plugin(slot, cx));
     assert_eq!(open(&song), [slot]);
 }
+
+#[gpui::test]
+fn a_notice_with_a_button_lies_between_the_panels(cx: &mut TestAppContext) {
+    let mut song = Song::frozen(cx);
+    for text in LONG_NOTICES {
+        let offer = Offer::Unfreeze(song.tracks.to_vec());
+        let notice = moss_project_session::Notice::offering(text, offer);
+        notice_lies_over_the_tracks(&mut song.rig, &notice);
+    }
+}

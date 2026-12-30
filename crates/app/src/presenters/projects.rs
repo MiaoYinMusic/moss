@@ -69,7 +69,7 @@ impl Entry {
         })
     }
 
-    fn recent(self) -> Recent {
+    fn recent(self, store: &ProjectStore) -> Recent {
         let missing = !self.path.join("changes.log").is_file();
         let name = name_of(&self.path);
         let when = UNIX_EPOCH
@@ -86,6 +86,7 @@ impl Entry {
             } else {
                 Session::shared_project(&self.path)
             },
+            can_trash: !missing && store.can_trash(&self.path),
             path: self.path,
             name,
             when,
@@ -196,6 +197,14 @@ impl ProjectStore {
         })
     }
 
+    fn can_trash(&self, path: &Path) -> bool {
+        self.trash.is_some() || crate::macos::can_trash(path)
+    }
+
+    pub fn can_trash_templates(&self) -> bool {
+        self.can_trash(&Template::folder(&self.profile))
+    }
+
     /// Whatever goes wrong, the folder stays where it is. Call it on the main thread.
     fn move_to_trash(&self, path: &Path) -> Result<(), String> {
         let moved = match &self.trash {
@@ -216,7 +225,8 @@ impl ProjectStore {
 
     pub fn start_data(&self, folder: Option<PathBuf>) -> Result<StartData, String> {
         let list = self.list()?;
-        let recents = list.entries.into_iter().map(Entry::recent).collect();
+        let recents = list.entries.into_iter().map(|it| it.recent(self));
+        let recents = recents.collect();
         let mut data = match folder {
             Some(folder) => StartData::in_folder(recents, folder),
             None => StartData::in_folder(recents, self.projects.clone()),
@@ -226,6 +236,7 @@ impl ProjectStore {
         data.reopen_last = list.reopen_last;
         data.copies = self.copies(&data.recents);
         data.templates = Template::all(&self.profile);
+        data.can_trash_templates = self.can_trash_templates();
         Ok(data)
     }
 
@@ -660,6 +671,35 @@ mod tests {
     fn click(cx: &mut VisualTestContext, name: &'static str) {
         let p = cx.debug_bounds(name).unwrap().center();
         cx.simulate_click(p, Default::default());
+    }
+
+    /// On Linux, shared memory is a disk of its own, where nobody has a home folder.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_start_window_knows_what_the_trash_does_not_reach() {
+        use crate::presenters::support::TempFolder;
+
+        let name = format!("moss-another-disk-{}", std::process::id());
+        let elsewhere = TempFolder::take_over(Path::new("/dev/shm").join(name));
+        let [path, profile] = ["Song.moss", "Profile"].map(|it| elsewhere.path().join(it));
+        fs::create_dir_all(&path).unwrap();
+        fs::create_dir_all(&profile).unwrap();
+        fs::write(path.join("changes.log"), "").unwrap();
+        let store = ProjectStore {
+            profile,
+            projects: elsewhere.path().to_owned(),
+            // The real one. This only asks, and moves nothing.
+            trash: None,
+        };
+        let entry = Entry {
+            path,
+            opened: 0,
+            shared_with: vec![],
+        };
+        store.remember(entry).unwrap();
+        let data = store.start_data(None).unwrap();
+        assert!(!data.recents[0].missing);
+        assert!(!data.recents[0].can_trash && !data.can_trash_templates);
     }
 
     #[gpui::test]

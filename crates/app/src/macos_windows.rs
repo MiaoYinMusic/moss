@@ -10,6 +10,11 @@ pub(crate) fn trash(_path: &std::path::Path) -> Result<(), String> {
 
 pub fn hear_keys_that_come_up_under_command() {}
 
+/// Whether [`trash`] can move it there.
+pub(crate) fn can_trash(_path: &std::path::Path) -> bool {
+    false
+}
+
 pub fn list_windows_in(_title: &str) {}
 
 pub fn colour_title_bar(_window: &Window, _color: Hsla) {}

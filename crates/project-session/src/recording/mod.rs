@@ -90,8 +90,8 @@ const NO_INPUT: &str = "Nothing comes from the input. Check whether the \
 const STOP_FIRST: &str = "Stop recording first, and then choose another input.";
 const DISCONNECTED: &str = "The input was disconnected. Reconnect it or choose another input in \
                             the settings.";
-/// On Windows, Moss cannot read yet what it would record.
-const HAS_INPUTS: bool = !cfg!(windows);
+/// Elsewhere, Moss cannot read yet what it would record.
+const HAS_INPUTS: bool = cfg!(target_os = "macos");
 const NO_CALL_INPUT: &str = "The input for calls is not on this device. Choose another one in \
                              Settings → Audio.";
 
@@ -1858,9 +1858,10 @@ fn find_input(core: &Core, id: &str) -> Option<AudioInput> {
 
 fn open_input(core: &Core) -> Result<AudioInput, SessionError> {
     if !HAS_INPUTS {
-        return Err(SessionError::say(
-            "Recording audio is not available on Windows yet.",
-        ));
+        return Err(SessionError::say(match cfg!(windows) {
+            true => "Recording audio is not available on Windows yet.",
+            false => "Recording audio is not available on Linux yet.",
+        }));
     }
     let mut input = (core.engine).open_input(core.preferences.input.as_deref())?;
     correct(&mut input, &core.preferences);
@@ -1895,6 +1896,8 @@ fn preview_of_notes(core: &mut Core, take: &NoteTake, is_over: bool) -> Recordin
         makes_takes: take.makes_takes(),
         new_region: false,
         previous: None,
+        passes: Vec::new(),
+        complete_until: None,
     }
 }
 
@@ -1936,26 +1939,36 @@ fn preview_of_audio(take: &AudioTake, heard: Option<Heard>) -> RecordingPreview 
         makes_takes: true,
         new_region: facts.overlapping == OverlappingAudio::NewRegion,
         previous: None,
+        passes: Vec::new(),
+        complete_until: None,
     };
     let frames =
         |a, b| (facts.tempo.frames_between(a, b) * facts.rate / SAMPLE_RATE).round() as u64;
-    stretches.retain(|stretch| stretch.pass + 1 == pass);
-    preview.previous = stretches.pop().map(|stretch| {
-        // Also what is not in the file yet.
-        let end = facts.cycle.map_or(stretch.end, |(_, end)| end);
-        PreviousPass {
-            start: stretch.start,
-            end,
-            first_frame: stretch.frame.max(0.0).round() as u64,
-            frames: frames(stretch.start, end),
-        }
-    });
+    stretches.retain(|stretch| stretch.pass <= pass);
     // The file is a moment behind what is heard, also when the cycle jumps.
+    let last = stretches.last_mut().map(|last| {
+        last.end = match last.pass < pass {
+            true => facts.cycle.map_or(last.end, |(_, end)| end),
+            false => end.max(last.start),
+        };
+        *last
+    });
+    let previous = stretches.iter().rfind(|stretch| stretch.pass + 1 == pass);
+    preview.previous = previous.map(|stretch| PreviousPass {
+        start: stretch.start,
+        end: stretch.end,
+        first_frame: stretch.frame.max(0.0).round() as u64,
+        frames: frames(stretch.start, stretch.end),
+    });
+    preview.complete_until = facts.complete_until(stretches.iter().map(|it| (it, it.end)));
+    preview.passes = stretches.iter().map(|it| (it.start, it.end)).collect();
     if let Some(last) = last.filter(|last| last.pass == pass) {
         preview.start = last.start;
-        preview.end = end.max(last.start);
+        preview.end = last.end;
         preview.first_frame = last.frame.max(0.0).round() as u64;
-        preview.frames = frames(preview.start, preview.end);
+        preview.frames = frames(last.start, last.end);
+    } else {
+        preview.passes.push((start, end));
     }
     preview
 }

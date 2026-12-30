@@ -796,10 +796,11 @@ pub fn refresh_recent(cx: &mut App) {
     let store = cx.global::<Application>().store.clone();
     let lists = cx.background_spawn(async move {
         let templates = Template::all(&store.profile);
-        (store.start_data(None), templates)
+        let can_trash = store.can_trash_templates();
+        (store.start_data(None), templates, can_trash)
     });
     cx.spawn(async move |cx| {
-        let (data, templates) = lists.await;
+        let (data, templates, can_trash) = lists.await;
         cx.update(|cx| {
             let program = cx.global_mut::<Application>();
             // The start window says what is wrong with the list. The other menus still change.
@@ -811,7 +812,9 @@ pub fn refresh_recent(cx: &mut App) {
             let start = program.start.as_ref().map(|start| start.1.clone());
             refresh_menus(cx);
             if let Some(start) = start {
-                start.update(cx, |start, cx| start.set_templates(templates, cx));
+                start.update(cx, |start, cx| {
+                    start.set_templates(templates, can_trash, cx)
+                });
             }
         });
     })
@@ -1699,6 +1702,27 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(checked(cx), ["New Region"]);
         assert!(listed(cx));
+    }
+
+    /// The window comes without the list then, and gets the templates a moment later.
+    #[gpui::test]
+    fn templates_can_go_to_the_trash_when_the_list_is_damaged(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        let rock = template(&rig, "Rock").path;
+        std::fs::create_dir_all(&rock).unwrap();
+        std::fs::write(rock.join("changes.log"), b"").unwrap();
+        std::fs::write(rig.profile.folder().join("recent-v1"), b"broken").unwrap();
+        begin(&rig, &[], cx);
+        let error = start_error(cx);
+        assert!(error.contains("damaged"), "{error}");
+        cx.update(refresh_recent);
+        cx.run_until_parked();
+        let templates = |start: &StartWindow, _: &App| {
+            let data = start.data();
+            (data.templates.len(), data.can_trash_templates)
+        };
+        let window = start_window(cx).unwrap();
+        assert_eq!(window.read_with(cx, templates).unwrap(), (1, true));
     }
 
     #[gpui::test]
@@ -3198,17 +3222,6 @@ mod tests {
             assert!(unsaved_templates(cx).is_empty());
             assert!(!template(&rig, name).exists());
         };
-        save_as_template("Deleted", &["Wait"], cx);
-        document.update(cx, |w, cx| {
-            let clip = w.project().clips().next().unwrap().id;
-            w.edit(cx, |e| e.delete_clips(&[clip])).unwrap();
-        });
-        is_given_up("Deleted", cx);
-        document.update(cx, |w, _| {
-            w.session_mut()
-                .undo(moss_project_model::UndoScope::Edits)
-                .unwrap();
-        });
         save_as_template("Moved", &["Wait"], cx);
         let elsewhere = rig.folder().join("Elsewhere.moss");
         document.update(cx, |w, _| {
@@ -3223,6 +3236,26 @@ mod tests {
         // Now nobody is asked.
         save_as_template("Alone", &[], cx);
         assert_eq!(newest_notice(cx), "Saved the template “Alone”.");
+    }
+
+    #[gpui::test]
+    fn a_template_waits_on_for_what_has_been_deleted_since(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        let files = song_that_waits(&rig, cx);
+        save_as_template("Rock", &["Wait"], cx);
+        let document = cx.update(|cx| project(cx).unwrap().clone());
+        document.update(cx, |w, cx| {
+            let clip = w.project().clips().next().unwrap().id;
+            w.edit(cx, |e| e.delete_clips(&[clip])).unwrap();
+        });
+        wait_for_files(cx);
+        assert_eq!(unsaved_templates(cx), ["Rock"]);
+        arrive(&files);
+        wait_for_files(cx);
+        assert_eq!(newest_notice(cx), "Saved the template “Rock”.");
+        let files = template(&rig, "Rock").path.join("files");
+        assert_eq!(files.read_dir().unwrap().count(), 1);
     }
 
     #[gpui::test]

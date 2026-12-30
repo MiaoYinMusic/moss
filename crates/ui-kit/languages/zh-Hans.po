@@ -2552,6 +2552,9 @@ msgstr "它已作为未完成的录音保留。下次打开项目时，你可以
 msgid "It is not installed on this {computer}, so you hear the bus without it."
 msgstr "这台 {computer} 上没有安装它，所以你听到的总线不含它的效果。"
 
+msgid "It is on another disk than the Trash, so you have to delete it yourself."
+msgstr "它和废纸篓不在同一个磁盘上，需要你自己删除。"
+
 msgid "It is too loud: {db} dB over 0 dB."
 msgstr "声音太大，比 0 dB 高出 {db} dB。"
 
@@ -3162,6 +3165,9 @@ msgstr "在这个项目中，Moss 对每个客户端名称只询问一次。智�
 msgid "Moss cannot be updated, because you may not change {folder}. Move Moss to a folder that belongs to you."
 msgstr "无法更新 Moss，因为你没有更改 {folder} 的权限。请将 Moss 移到属于你的文件夹。"
 
+msgid "Moss cannot find your home folder."
+msgstr "Moss 找不到你的主文件夹。"
+
 msgid "Moss cannot freeze “{name}”."
 msgstr "Moss 无法冻结“{name}”。"
 
@@ -3552,9 +3558,6 @@ msgstr "为 MIDI 键盘和“音乐键入”弹奏的音符移调。你听到和
 
 msgid "Moving to the Recycle Bin is not available on Windows yet."
 msgstr "在 Windows 上还不能移到回收站。"
-
-msgid "Moving to the Trash is not available on Linux yet."
-msgstr "在 Linux 上还不能移到废纸篓。"
 
 msgid "Moving to the server…"
 msgstr "正在移到服务器…"
@@ -4669,6 +4672,9 @@ msgstr "录音"
 
 msgid "Recording Delay"
 msgstr "录音延迟"
+
+msgid "Recording audio is not available on Linux yet."
+msgstr "在 Linux 上还不能录制音频。"
 
 msgid "Recording audio is not available on Windows yet."
 msgstr "在 Windows 上还不能录制音频。"

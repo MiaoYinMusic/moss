@@ -908,18 +908,27 @@ fn a_new_recording_delay_leaves_no_hole_in_the_running_take() {
 }
 
 /// Moss could not play there what it has recorded.
-#[cfg(windows)]
+#[cfg(not(target_os = "macos"))]
 #[test]
-fn audio_is_not_recorded_on_windows_yet() {
+fn audio_is_recorded_only_on_the_mac_yet() {
     let mut rig = Rig::new("Anna");
     let voice = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+    let why = match cfg!(windows) {
+        true => "Recording audio is not available on Windows yet.",
+        false => "Recording audio is not available on Linux yet.",
+    };
+    // This asks for no device in a test. If it is not refused, end here: the rest would open one.
+    let refused = rig.test_input(true).map_err(|error| error.to_string());
+    assert_eq!(refused, Err(why.to_owned()));
+    // As in the app, where arming says at once why it will not work.
+    rig.core.is_offline = false;
     rig.arm_track(voice.unwrap(), true);
-    let why = "Recording audio is not available on Windows yet.";
+    rig.play_for(BAR_TIME / 4);
+    assert_eq!(rig.notices(), [why]);
     let refused = rig.record().map_err(|error| error.to_string());
     assert_eq!(refused, Err(why.to_owned()));
     assert!(!rig.transport().recording && !rig.transport().playing);
-    let refused = rig.test_input(true).map_err(|error| error.to_string());
-    assert_eq!(refused, Err(why.to_owned()));
+    assert!(!rig.song().join("unfinished").exists());
 }
 
 #[test]
@@ -1345,4 +1354,62 @@ fn a_new_sample_rate_restarts_only_the_call_input() {
     rig.set_preferences(preferences).unwrap();
     rig.tick();
     assert_eq!(rig.recording.talks_on(), Some(second));
+}
+
+/// The file is a moment behind what is heard: at the beginning, and when the cycle jumps.
+#[test]
+fn a_pass_counts_before_its_first_sound_is_in_the_file() {
+    let (mut rig, _, mut microphone) = singer();
+    rig.set_cycle(Some((0, BAR)), true);
+    rig.core.preferences.count_in_bars = 0;
+    rig.record().unwrap();
+    rig.tick();
+    assert_eq!(rig.recording()[0].passes, [(0, 0)]);
+    sing(&mut rig, &mut microphone, BAR_TIME * 3 / 4);
+    rig.until("something is in the file", |rig| {
+        rig.recording()[0].frames > 0
+    });
+    let take = &rig.recording.running.audio[0];
+    let next = Heard {
+        tick: BEAT as f64,
+        pass: take.facts.first_pass + 1,
+        playing: true,
+        ..Heard::default()
+    };
+    let preview = preview_of_audio(take, Some(next));
+    assert_eq!(preview.passes, [(0, BAR), (0, BEAT)]);
+}
+
+/// The finished recording makes none of it, see `a_dropout_in_a_pass_makes_no_takes`.
+#[test]
+fn a_dropout_in_a_pass_is_not_shown_as_a_take() {
+    let (mut rig, track, mut microphone) = singer();
+    rig.core.preferences.count_in_bars = 0;
+    rig.record().unwrap();
+    sing(&mut rig, &mut microphone, BAR_TIME);
+    rig.until("half of it is in the file", |rig| {
+        let peaks = rig.recording()[0].peaks.as_ref();
+        peaks.is_some_and(|peaks| peaks.frames() > BAR_FRAMES / 2)
+    });
+    let heard = rig.core.engine.heard_at(rig.host_time());
+    let take = &mut rig.recording.running.audio[0];
+    let first = *take.facts.segments.last().unwrap();
+    // From here on, everything is heard 30 ms later.
+    let frame = first.frame + BAR_FRAMES as u64 / 4;
+    take.facts.segments.push(moss_audio_engine::Segment {
+        frame,
+        tick: first.tick_at(frame) - 1_440.0 * first.ticks_per_frame,
+        ..first
+    });
+    let preview = preview_of_audio(take, heard);
+    let [before, after] = preview.passes[..] else {
+        panic!("{:?}", preview.passes);
+    };
+    assert!(
+        before.0 < before.1 && before.1 == after.0,
+        "{before:?}, {after:?}"
+    );
+    let mode = OverlappingAudio::TakeFolder;
+    let numbers = (rig.core.editor).take_numbers(track, &preview.passes, mode, None);
+    assert_eq!(numbers, [None, None]);
 }
