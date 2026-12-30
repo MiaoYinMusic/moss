@@ -54,6 +54,8 @@ unsafe extern "C" {
     #[link_name = "objc_msgSend"]
     fn send_bool(receiver: Object, selector: Object, argument: bool);
     #[link_name = "objc_msgSend"]
+    fn send_for_bool(receiver: Object, selector: Object) -> bool;
+    #[link_name = "objc_msgSend"]
     fn send_rgba(receiver: Object, selector: Object, r: f64, g: f64, b: f64, a: f64) -> Object;
     #[link_name = "objc_msgSend"]
     fn send_bytes(receiver: Object, selector: Object, bytes: *const u8, length: usize) -> Object;
@@ -183,6 +185,20 @@ pub fn colour_title_bar(window: &Window, color: Hsla) {
         set_object(native, selector(c"setAppearance:"), dark);
         set_object(native, selector(c"setBackgroundColor:"), color);
         send_bool(native, selector(c"setTitlebarAppearsTransparent:"), true);
+    }
+}
+
+/// System Settings > Accessibility > Motion > Reduce motion.
+pub fn reduces_motion() -> bool {
+    // SAFETY: neither method takes anything. The first returns an object that lives on, the
+    // second a BOOL.
+    unsafe {
+        let workspace = send(
+            objc_getClass(c"NSWorkspace".as_ptr()),
+            sel_registerName(c"sharedWorkspace".as_ptr()),
+        );
+        let selector = sel_registerName(c"accessibilityDisplayShouldReduceMotion".as_ptr());
+        send_for_bool(workspace, selector)
     }
 }
 
@@ -421,6 +437,12 @@ mod tests {
         let name = format!("moss-not-there-{}", std::process::id());
         let why = trash(&std::env::temp_dir().join(&name)).unwrap_err();
         assert!(why.contains(&name), "{why}");
+    }
+
+    /// Either answer is right, but without the method this would crash.
+    #[test]
+    fn the_system_says_whether_it_wants_less_motion() {
+        assert_eq!(reduces_motion(), reduces_motion());
     }
 
     #[test]

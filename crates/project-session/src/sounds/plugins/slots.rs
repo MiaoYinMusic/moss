@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use moss_audio_engine::{Engine, MAX_SLOTS};
-use moss_plugin_host::{AudioConfig, Health};
+use moss_plugin_host::{AudioConfig, Health, Timing};
 use moss_project_model::{Automated, EditError, FileHash, Project, SlotId, TrackId};
 
 use super::built_in_effects::SlotIndices;
@@ -480,6 +480,11 @@ impl Slots {
     fn is_frozen(&self, core: &Core, slot: SlotId) -> bool {
         let slot = core.editor.project().slot(slot);
         slot.is_some_and(|slot| self.frozen.contains(&slot.track))
+    }
+
+    pub fn timings(&self) -> impl Iterator<Item = Timing> {
+        let running = self.live.iter().filter_map(|live| live.running());
+        running.map(|running| running.plugin.timing())
     }
 
     pub fn controls(&self, slot: SlotId) -> Option<&moss_effects::Controls> {

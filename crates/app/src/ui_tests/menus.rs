@@ -7,10 +7,10 @@ use moss_project_session::{Effect, Instrument};
 
 use super::*;
 use crate::commands::{
-    Command, CreateTrackStack, EditAlternatives, ExportAllTracks, Forward, GoToPosition,
-    ImportMidi, NewAlternative, NewTracks, RenameRegions, Save, SaveAs, SaveAsTemplate,
-    SetOverlappingAudio, SetOverlappingMidi, Share, ToggleCallMicrophone, ToggleCatch, ToggleCycle,
-    ToggleMixer, ZoomVerticalOut,
+    Command, CreateTrackStack, DeleteTrack, EditAlternatives, ExportAllTracks, Forward,
+    GoToPosition, ImportMidi, NewAlternative, NewTracks, RenameRegions, RenameTrack, Save, SaveAs,
+    SaveAsTemplate, SetOverlappingAudio, SetOverlappingMidi, Share, ToggleCallMicrophone,
+    ToggleCatch, ToggleCycle, ToggleMixer, ZoomVerticalOut,
 };
 use crate::mixer::examples;
 use crate::project_window::inspector::RegionEvent;
@@ -335,7 +335,7 @@ fn a_command_from_the_menu_bar_closes_an_open_menu(cx: &mut TestAppContext) {
 #[gpui::test]
 fn no_command_reaches_the_song_behind_a_dialog(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
-    let commands: [Box<dyn gpui::Action>; 9] = [
+    let commands: [Box<dyn gpui::Action>; 13] = [
         Box::new(Forward),
         Box::new(ToggleCycle),
         Box::new(ImportMidi),
@@ -345,6 +345,10 @@ fn no_command_reaches_the_song_behind_a_dialog(cx: &mut TestAppContext) {
         Box::new(SaveAs),
         Box::new(SaveAsTemplate),
         Box::new(ToggleMixer),
+        Box::new(NewTracks),
+        Box::new(CreateTrackStack),
+        Box::new(DeleteTrack),
+        Box::new(RenameTrack),
     ];
     let available = |r: &mut Rig| -> Vec<&'static str> {
         r.cx.update(|window, cx| {

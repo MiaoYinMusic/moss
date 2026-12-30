@@ -426,12 +426,35 @@ A name is one line of at most 128 bytes. Moss shows as much of a longer one, and
 | 16 | The ID of the alternative, as in record 5, so zeros for Main |
 | 32 for each edit | Its ID, then that of the one because of which it goes, both written as in record 5 |
 
-The last record counts, also an empty one, and those of a parent count as with record 6. It says two things: these edits are expected to go, and no other step before it in the log is. Only steps that their author’s Moss would take back can go, such as cuts, joins and changes to sections. So Moss writes the record, before record 3 or 6, when the list has changed, and also when it has looked at such a step of somebody else and the list is the same. If the disk refuses it, Moss does not write record 3 or 6 behind it either, so that the next start looks at the same steps again. That costs 25 bytes each time, and 32 more for each edit that is expected to go. Opening an alternative in which nothing has come since then writes none.
+The last record counts, also an empty one, and those of a parent count as with record 6. It says two things: these edits are expected to go, and no other step before it in the log is. Only steps that their author’s Moss would take back can go, such as cuts, joins and changes to sections. So Moss writes the record when the list has changed, and also when it has looked at such a step of somebody else and the list is the same. If the same look writes record 3 or 6 as well, that stands behind it, and both are one write. A log ends at its first damaged record, so after a crash record 3 or 6 is never there without the list that belongs to it. If only the list is there, the next start looks at the same steps again. [Record 8](#how-they-are-stored) stands in front of them only if the look has also made a change. The list costs 25 bytes each time, and 32 more for each edit that is expected to go. Opening an alternative in which nothing has come since then writes none.
 
 If both edits of a pair are of one person, it is in the list as well. Moss does not wait for these after the next start, see [above](#taking-back-and-reapplying-edits).
 
 - Versions up to 0.2.13 skip record 7, as every kind of record that they do not know, and write only record 3 or 6. So if one of these is about steps behind the last record 7 that can go, an older version has looked at them. Moss looks at each of them again, as if it had come alone, and then writes record 7. An edit of the old list that has stayed meanwhile is looked at as well.
 - Moss skips a record 7 of any other length, and goes by the one before. So a later version that has more to say must use another length or another kind of record, and never the same length with another meaning.
+
+**What belongs together** is record 8. Some records are only true together: a change of somebody else and its number, or a take-back, the edit that Moss makes again after it, and the note that it has looked at both. If Moss stopped between two of them, the next start would take one for the whole, and the edit would be missing for good, or a change would never arrive. So Moss writes such records at once, with this one in front. For *n* records behind it, these are all bytes:
+
+| Bytes | Contents |
+| --- | --- |
+| 4 | The length of what follows the sum, 1 + 4 *n*, little-endian |
+| 4 | The sum: the first bytes of the SHA-256 of what follows |
+| 1 | `08` |
+| 4 for each record | The sum of that record, in their order |
+
+`read_log` compares the sums with those of the records behind it:
+
+- If all of them are there, they count.
+- If the file ends before that, or the next record is torn, the log ends in front of record 8. What is left of the group is cut off when the project is opened. Then everything arrives and is settled as if it had only come now. If the file ends exactly behind a record, nothing was damaged and nobody is told. Otherwise the rest is kept beside the log and the person is told, as with any torn record.
+- If a whole record with another sum follows, an older version has written there after a crash. It does not know record 8 and has taken the start of the group as it is. Then record 8 counts for nothing, because cutting would delete the work of that version.
+
+New changes of others are in groups of at most 64, each with its number. So if one place in the log is damaged later, at most 63 changes in front of it are lost with it, also in a song that has arrived at once. A change that comes alone costs 17 bytes more that way, and each further one in its group 8. All that arrive in the same moment are one write. If the disk refuses it, none of them counts, and they come again. Moss also writes one for each look at crossed edits that has made a change, and none if a look has only noted something. Edits of the person themselves have none, because each is one record. What Moss writes in front of some of them, such as record 2 or the notes of a large edit that goes out [in several steps](recording.md#takes-of-notes), changes nothing in the song without them. Record 3 or 6 can follow one of them in a write of its own, see the second fault below. If the disk refuses the group of a look, the song shows its result already. So Moss tells the person, keeps the group in memory and writes it in front of the next record, both at once. Until then, the others get nothing from here. If nothing is written any more before Moss quits, the next start decides again.
+
+Two faults remain. After a power cut, the server can have what Moss made in a look while the log here does not. If changes that Moss had looked at are missing, too, the next look can decide something else under the same ID, and then two people keep different songs. A crash of Moss alone or a full disk does not do this, because Moss sends only what it has written.
+
+The other one was there before record 8. If somebody edits or records before Moss has looked at everything that has come, Moss writes the edit and then record 3 or 6 again, which says how far it has looked. If it stops between these two writes, the next start takes the edit as a sign that all before it has been looked at. Then nobody is told of some of it. After a recording, Moss can also leave out what it would have done for it, such as bringing back the region that somebody else has deleted meanwhile. In random songs, 63 of 11,170 crashes at this place ended with another song, all of them after a recording, but always with the same one for everybody.
+
+Versions up to 0.2.13 skip record 8 and read the others as before. A later version must never give it another meaning, and it must not hold back anything that is not written in the same moment.
 
 ### Opening, copying and sharing
 

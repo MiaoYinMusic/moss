@@ -1,9 +1,11 @@
 //! The Create Track Stack dialog. What a stack does is tested in `stacks`.
 
 use super::*;
+use crate::commands::ConvertFolderStack;
 use crate::project_window::track_dialogs::Dialog;
 use crate::timeline::Tool;
 use crate::ui_tests::new_track::click_at_once;
+use crate::ui_tests::question::release;
 use crate::ui_tests::stacks::{ben_edits, command, shift, stack};
 use crate::widgets::theme;
 use gpui::EntityInputHandler;
@@ -66,6 +68,31 @@ impl Rig<'_> {
 
     fn focused(&mut self) -> Option<gpui::FocusHandle> {
         self.cx.update(|window, cx| window.focused(cx))
+    }
+
+    /// Does it while the region in this row is dragged one bar to the right. Moss says why it waits,
+    /// and the region lands.
+    fn waits_for_a_drag(&mut self, row: usize, act: impl FnOnce(&mut Self)) {
+        let none = Modifiers::default();
+        let (track, start) = self.clip(DRUMS);
+        let from = self.at(start + BAR / 8, row);
+        let to = self.at(start + BAR + BAR / 8, row);
+        self.drag_moves(from, from + (to - from) * 0.5, none);
+        act(self);
+        self.frames();
+        let told = self.told();
+        self.cx.simulate_mouse_move(to, MouseButton::Left, none);
+        self.cx.simulate_mouse_up(to, MouseButton::Left, none);
+        assert_eq!(self.clip(DRUMS), (track, start + BAR));
+        let wanted = "Let go of what you are dragging first.";
+        assert_eq!(told.as_deref(), Some(wanted));
+    }
+
+    fn press_during_a_drag(&mut self, key: &'static str, row: usize) {
+        self.waits_for_a_drag(row, |r| {
+            r.press(key, false);
+            release(r, key);
+        });
     }
 }
 
@@ -430,4 +457,158 @@ fn the_two_commands_ask_nothing(cx: &mut TestAppContext) {
         );
         r.press("cmd-z", false);
     }
+}
+
+/// GPUI runs a key binding again as long as its key is held. The next stack would take in the one
+/// before.
+#[gpui::test]
+fn a_held_key_makes_one_stack(cx: &mut TestAppContext) {
+    hold_the_keys_for_stacks(true, cx);
+}
+
+/// It sends each repeat as a new press. Only the release tells them from the next one.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn a_held_key_makes_one_stack_on_x11(cx: &mut TestAppContext) {
+    hold_the_keys_for_stacks(false, cx);
+}
+
+fn hold_the_keys_for_stacks(says_it_repeats: bool, cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    for (key, (_, _, kind, name)) in ["shift-cmd-h", "shift-cmd-g"].into_iter().zip(KINDS) {
+        let hold = |r: &mut Rig| {
+            r.press(key, false);
+            for _ in 0..3 {
+                r.press(key, says_it_repeats);
+            }
+            release(r, key);
+        };
+        let steps = r.steps().len();
+        r.pick(1, Modifiers::default());
+        r.pick(2, shift());
+        let first = r.makes_one(hold);
+        let inside = vec![DRUMS_TRACK, BASS];
+        assert_eq!(r.about_stack(first), (kind, name.into(), inside));
+        assert_eq!(r.steps().len(), steps + 1);
+
+        // The next press counts. The guitar is behind the main track and its two subtracks.
+        r.pick(4, Modifiers::default());
+        let second = r.makes_one(hold);
+        assert_eq!(r.about_stack(second).2, [GUITAR]);
+        assert_eq!(r.steps().len(), steps + 2);
+
+        // Not from a text field, a dialog or an open menu.
+        for open in [
+            (|r| r.edit_tempo()) as fn(&mut Rig),
+            |r| r.press("alt-cmd-n", false),
+            |r| r.click_widget("menu-snap"),
+        ] {
+            open(&mut r);
+            r.frames();
+            r.makes_none(hold);
+            r.press("escape", false);
+            r.frames();
+        }
+        r.press("cmd-z", false);
+        r.press("cmd-z", false);
+    }
+}
+
+/// A text field keeps the release of a key to itself. The panel of Musical Typing notices only if
+/// it had the keys before the field.
+#[gpui::test]
+fn a_note_ends_although_a_field_has_the_keys(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let region = r.at(BAR / 4, 0);
+    r.cx.update(|window, _| window.activate_window());
+    r.double_click(region);
+    r.press("cmd-k", false);
+    r.click(region);
+    r.press("a", false);
+    r.tick();
+    let sounds = |r: &mut Rig| {
+        r.cx.read(|cx| r.shell.read(cx).roll.read(cx).key_is_held(60))
+    };
+    assert!(sounds(&mut r));
+    r.open_stack_dialog();
+    r.press("tab", false);
+    r.cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: Keystroke::parse("a").unwrap(),
+    });
+    r.tick();
+    assert!(!sounds(&mut r));
+    let name = r.timeline.read_with(r.cx, |t, cx| match &t.dialog {
+        Some(Dialog::Stack(form)) => form.name.read(cx).text().to_owned(),
+        _ => panic!("no dialog"),
+    });
+    assert_eq!(name, "");
+}
+
+/// The dialog would take the region from the pointer, and it would stay where it was.
+#[gpui::test]
+fn a_dialog_waits_for_the_end_of_a_drag(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.press("alt-'", false);
+    for key in [
+        "shift-cmd-d",
+        "alt-cmd-n",
+        "cmd-backspace",
+        "shift-enter",
+        "alt-shift-r",
+        "shift-'",
+    ] {
+        r.press_during_a_drag(key, 1);
+        assert!(r.timeline(|t| t.dialog.is_none()), "{key}");
+        r.press(key, false);
+        r.frames();
+        assert!(r.timeline(|t| t.dialog.is_some()), "{key}");
+        r.press("escape", false);
+        r.frames();
+    }
+}
+
+/// It would come between the others, and all regions but the one under the pointer would stay behind.
+#[gpui::test]
+fn a_new_track_waits_for_the_end_of_a_drag(cx: &mut TestAppContext) {
+    for key in ["alt-cmd-a", "alt-cmd-s", "cmd-d"] {
+        let mut r = Rig::new(cx);
+        r.makes_none(|r| r.press_during_a_drag(key, 1));
+        r.makes_one(|r| r.press(key, false));
+    }
+}
+
+/// The rows would move under the region, and it would come down on another track, or on the new
+/// stack, which cannot hold it.
+#[gpui::test]
+fn a_stack_waits_for_the_end_of_a_drag(cx: &mut TestAppContext) {
+    for key in ["shift-cmd-h", "shift-cmd-g"] {
+        let mut r = Rig::new(cx);
+        r.makes_none(|r| r.press_during_a_drag(key, 1));
+        let stack = r.makes_one(|r| r.press(key, false));
+        release(&mut r, key);
+
+        // The new bus is another track. A summing stack has nothing to convert.
+        if key == "shift-cmd-h" {
+            r.makes_none(|r| r.waits_for_a_drag(2, |r| r.cx.dispatch_action(ConvertFolderStack)));
+        }
+        let flatten = "shift-cmd-u";
+        r.press_during_a_drag(flatten, 2);
+        assert!(r.project(|p| p.stack_kind(stack).is_some()));
+        r.press(flatten, false);
+        assert!(r.project(|p| p.stack_kind(stack).is_none()));
+    }
+}
+
+/// macOS says then that nothing is held, until the pointer moves again.
+#[gpui::test]
+fn a_drag_goes_on_outside_of_the_window(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let none = Modifiers::default();
+    let (track, start) = r.clip(DRUMS);
+    let [from, to] = [0, BAR].map(|way| r.at(start + BAR / 8 + way, 1));
+    r.drag_moves(from, to, none);
+    r.leaves_the_window();
+    r.makes_none(|r| r.press("shift-cmd-h", false));
+    r.cx.simulate_mouse_up(to, MouseButton::Left, none);
+    assert_eq!(r.clip(DRUMS), (track, start + BAR));
 }

@@ -112,6 +112,7 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_System_Performance",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 winapi-util = "0.1.11"           # which file a handle is, and how many names it has
 

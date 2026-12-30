@@ -36,6 +36,30 @@ impl Drop for Scratch {
     }
 }
 
+/// Where each record of `changes.log` behind this place ends.
+pub(super) fn ends_of_records(log: &[u8], mut at: usize) -> Vec<usize> {
+    let mut ends = Vec::new();
+    while let Some((length, _)) = log[at..].split_first_chunk::<4>() {
+        at += 8 + u32::from_le_bytes(*length) as usize;
+        ends.push(at);
+    }
+    ends
+}
+
+/// As an older version would have saved it that does not know these kinds of records.
+pub(super) fn without_records(log: &[u8], kinds: &[u8]) -> Vec<u8> {
+    let mut start = 8;
+    let mut old = log[..start].to_vec();
+    for end in ends_of_records(log, start) {
+        let record = &log[start..end];
+        if !kinds.contains(&record[8]) {
+            old.extend(record);
+        }
+        start = end;
+    }
+    old
+}
+
 fn open(path: &Path) -> Editor {
     let (editor, repaired) = Editor::open(path, person(1)).unwrap();
     assert_eq!(repaired, None);
@@ -187,6 +211,194 @@ fn a_damaged_end_is_cut_off_and_kept() {
         e.rename_project("D").unwrap();
         drop(e);
         assert_eq!(open(&path).project().name(), "D");
+    }
+}
+
+/// Anna's log ends with a track that Ben has added. Returns the log, where that part begins, and
+/// where its records end: that two belong together, the change and its number.
+fn with_track_of_ben(path: &Path) -> (Vec<u8>, usize, Vec<usize>) {
+    let mut e = Editor::create(path, person(0)).unwrap();
+    let ids: Vec<_> = e.unsent().map(|change| change.id).collect();
+    for (number, id) in (1..).zip(&ids) {
+        e.acknowledged(*id, number).unwrap();
+    }
+    let start = e.folder().unwrap().log_length() as usize;
+    let mut ben = editor(1);
+    ben.audio_track();
+    let track = ben.take_outgoing().pop().unwrap();
+    e.receive([(ids.len() as u64 + 1, track)]).unwrap();
+    let log = fs::read(path.join("changes.log")).unwrap();
+    let ends = ends_of_records(&log, start);
+    assert_eq!(ends.len(), 3);
+    assert_eq!([start, ends[0], ends[1]].map(|at| log[at + 8]), [8, 0, 1]);
+    (log, start, ends)
+}
+
+/// If only a part of a group is there, it comes again. Moss says nothing, unless a record is
+/// torn as well: then there could have been more.
+#[test]
+fn a_group_counts_whole_or_not_at_all() {
+    let scratch = Scratch::new("group");
+    let path = scratch.project();
+    let log = path.join("changes.log");
+    let (whole, start, ends) = with_track_of_ben(&path);
+    for cut in start..=whole.len() {
+        fs::write(&log, &whole[..cut]).unwrap();
+        let is_whole = cut == whole.len();
+        let is_torn = cut != start && !ends.contains(&cut);
+        let glance = ProjectFolder::glance(&path).unwrap();
+        assert_eq!(glance.is_damaged, is_torn, "{cut}");
+        assert_eq!(glance.project.tracks.len(), usize::from(is_whole), "{cut}");
+        match ProjectFolder::is_confirmed(&path) {
+            Ok(is_confirmed) => assert_eq!((is_confirmed, is_torn), (Some(true), false), "{cut}"),
+            Err(_) => assert!(is_torn, "{cut}"),
+        }
+        let (mut e, repaired) = Editor::open(&path, person(0)).unwrap();
+        assert_eq!(*e.project(), glance.project, "{cut}");
+        assert_eq!(e.unsent().count(), 0, "{cut}");
+        assert_eq!(repaired.is_some(), is_torn, "{cut}");
+        if let Some(text) = repaired {
+            let kept = PathBuf::from(text.split("into ").last().unwrap());
+            assert_eq!(fs::read(&kept).unwrap(), &whole[start..cut]);
+            fs::remove_file(kept).unwrap();
+        }
+        let left = if is_whole { cut } else { start };
+        assert_eq!(fs::read(&log).unwrap(), &whole[..left], "{cut}");
+        e.rename_project("After").unwrap();
+        let project = e.project().clone();
+        drop(e);
+        assert_eq!(*open(&path).project(), project, "{cut}");
+    }
+}
+
+/// One change in a group costs 17 bytes, and each further one 8. The disk takes all or none.
+#[test]
+fn what_arrives_together_is_one_group() {
+    let scratch = Scratch::new("group-of-many");
+    let path = scratch.project();
+    let mut e = Editor::create(&path, person(0)).unwrap();
+    let mine = e.take_outgoing();
+    let mut ben = editor(1);
+    ben.audio_track();
+    let of_ben = ben.take_outgoing();
+    // The server tells Anna about her own ones, too, and after a break it can repeat itself.
+    let all: Vec<_> = [&mine[..], &of_ben, &of_ben[..1]].concat();
+    let numbers = (1..=(mine.len() + of_ben.len()) as u64).chain([mine.len() as u64 + 1]);
+    let all: Vec<_> = numbers.zip(all).collect();
+
+    let start = e.folder().unwrap().log_length() as usize;
+    let (project, seen) = (e.project().clone(), e.seen());
+    e.folder_mut().unwrap().break_log();
+    let refused = e.receive(all.clone());
+    assert!(matches!(refused, Err(EditError::Disk(_))), "{refused:?}");
+    assert_eq!((e.project(), e.seen()), (&project, seen));
+    e.folder_mut().unwrap().mend_log();
+    assert_eq!(e.folder().unwrap().log_length() as usize, start);
+
+    e.receive(all.clone()).unwrap();
+    assert_eq!(e.project().tracks.len(), 1);
+    assert_eq!(e.seen(), all.len() as u64 - 1);
+    let log = fs::read(path.join("changes.log")).unwrap();
+    let ends = ends_of_records(&log, start);
+    let starts = [start].into_iter().chain(ends.iter().copied());
+    let kinds: Vec<_> = starts.zip(&ends).map(|(start, _)| log[start + 8]).collect();
+    let of_mine = mine.iter().map(|_| 1);
+    let of_ben = of_ben.iter().flat_map(|_| [0, 1]);
+    let wanted: Vec<_> = [8]
+        .into_iter()
+        .chain(of_mine)
+        .chain(of_ben)
+        .chain([1])
+        .collect();
+    assert_eq!(kinds, wanted);
+    assert_eq!(ends[0] - start, 9 + 4 * (kinds.len() - 1));
+    let project = e.project().clone();
+    drop(e);
+    assert_eq!(*open(&path).project(), project);
+}
+
+/// A whole song can arrive at once. If the log is damaged later, what came before that place still
+/// opens, but for a few changes.
+#[test]
+fn damage_does_not_cost_all_that_arrived_with_it() {
+    let scratch = Scratch::new("damaged-arrival");
+    let path = scratch.project();
+    let mut ben = editor(1);
+    for _ in 0..500 {
+        ben.audio_track();
+    }
+    let mut e = Editor::create(&path, person(0)).unwrap();
+    let of_all = [e.take_outgoing(), ben.take_outgoing()].concat();
+    e.receive((1..).zip(of_all)).unwrap();
+    let project = e.project().clone();
+    drop(e);
+    assert_eq!(*open(&path).project(), project);
+    let log = path.join("changes.log");
+    let whole = fs::read(&log).unwrap();
+    for percent in [25, 50, 75, 99] {
+        let mut damaged = whole.clone();
+        damaged[whole.len() * percent / 100] ^= 1;
+        fs::write(&log, damaged).unwrap();
+        let count = Editor::open(&path, person(0))
+            .unwrap()
+            .0
+            .project()
+            .tracks
+            .len();
+        let before = 5 * percent;
+        assert!(count > before - 70, "{percent} %: {count} of {before}");
+    }
+}
+
+/// Moss has crashed within a group, and then an older version has opened the project, which knows
+/// nothing of groups. It has read what was there and worked on.
+#[test]
+fn records_behind_an_unfinished_group_still_count() {
+    let scratch = Scratch::new("group-and-older");
+    let path = scratch.project();
+    let log = path.join("changes.log");
+    let (whole, start, ends) = with_track_of_ben(&path);
+    for (records, tracks) in [(1, 0), (2, 1)] {
+        let left = &whole[..ends[records - 1]];
+        let read_there = without_records(left, &[8]);
+        fs::write(&log, &read_there).unwrap();
+        let mut older = open(&path);
+        older.rename_project("Older").unwrap();
+        drop(older);
+        let written_there = fs::read(&log).unwrap().split_off(read_there.len());
+        let all = [left, &written_there].concat();
+        fs::write(&log, &all).unwrap();
+        assert!(!ProjectFolder::glance(&path).unwrap().is_damaged);
+        let e = open(&path);
+        assert_eq!(e.project().name(), "Older");
+        assert_eq!(e.project().tracks.len(), tracks);
+        assert_eq!(fs::read(&log).unwrap(), all, "from {start} on");
+    }
+}
+
+#[test]
+fn what_a_group_says_does_not_hide_damage() {
+    let scratch = Scratch::new("damaged-group");
+    let path = scratch.project();
+    let log = path.join("changes.log");
+    let (group, start, _) = with_track_of_ben(&path);
+    let mut e = open(&path);
+    e.rename_project("Behind").unwrap();
+    drop(e);
+    let whole = fs::read(&log).unwrap();
+    for place in start..group.len() {
+        let mut damaged = whole.clone();
+        damaged[place] ^= 1;
+        fs::write(&log, &damaged).unwrap();
+        assert!(ProjectFolder::glance(&path).unwrap().is_damaged, "{place}");
+        let (e, repaired) = Editor::open(&path, person(0)).unwrap();
+        assert!(e.project().tracks.is_empty(), "{place}");
+        assert_ne!(e.project().name(), "Behind", "{place}");
+        let text = repaired.unwrap();
+        let kept = PathBuf::from(text.split("into ").last().unwrap());
+        assert_eq!(fs::read(&kept).unwrap(), &damaged[start..], "{place}");
+        fs::remove_file(kept).unwrap();
+        assert_eq!(fs::read(&log).unwrap(), &whole[..start], "{place}");
     }
 }
 

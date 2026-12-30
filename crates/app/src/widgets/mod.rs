@@ -2,6 +2,7 @@
 
 pub(super) mod editor_paint;
 mod menus;
+mod motion;
 pub(super) mod text_field;
 
 use crate::project_window::layout::BELOW_TITLE_ROW;
@@ -11,6 +12,9 @@ use gpui::{
 };
 pub use menus::{MenuLine, Menus};
 pub use moss_ui_kit::*;
+#[cfg(any(test, feature = "drive"))]
+pub use motion::Still;
+pub use motion::{glide, glide_if};
 
 /// Keep the top left in reach even if the panel no longer fits, and leave the title bar alone.
 pub fn inside(at: Point<Pixels>, panel: Size<Pixels>, window: Size<Pixels>) -> Point<Pixels> {

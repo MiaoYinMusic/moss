@@ -6,7 +6,7 @@ use std::fs::{self, File, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use moss_project_model::{Person, PersonId, project_file};
+use moss_project_model::{FolderLock, Person, PersonId, project_file};
 
 use crate::{FavoritesFile, SessionError};
 use moss_sharing::{Address, ClockCorrection, ServerLink, TlsOptions};
@@ -112,16 +112,7 @@ pub struct Profile {
     server_save_failed: Cell<bool>,
     tls: RefCell<moss_sharing::TlsOptions>,
     plugin_favorites: FavoritesFile,
-    /// Released by the system even if Moss crashes.
-    lock: File,
-}
-
-impl Drop for Profile {
-    fn drop(&mut self) {
-        // To close the file is not enough: a program that is just being started has copies of
-        // all open files, and with them the lock, until it runs.
-        let _ = self.lock.unlock();
-    }
+    _lock: FolderLock,
 }
 
 #[derive(Clone, PartialEq)]
@@ -144,8 +135,8 @@ impl Profile {
     pub fn open(folder: &Path) -> Result<(Self, Option<String>), SessionError> {
         let error = |error| SessionError::Io(UNUSABLE, error);
         fs::create_dir_all(folder).map_err(error)?;
-        let lock = File::create(folder.join(LOCK)).map_err(error)?;
-        match lock.try_lock() {
+        let lock = FolderLock(File::create(folder.join(LOCK)).map_err(error)?);
+        match lock.0.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => {
                 return Err(SessionError::Say(format!(
@@ -183,7 +174,7 @@ impl Profile {
             server_save_failed: Cell::new(false),
             data: RefCell::new(parsed.unwrap_or_else(Data::new)),
             plugin_favorites: FavoritesFile::open(folder),
-            lock,
+            _lock: lock,
         };
         if is_new {
             profile.save(&profile.data.borrow())?;
@@ -628,7 +619,7 @@ mod tests {
     fn a_closed_profile_can_be_opened_while_a_program_starts() {
         let folder = TempFolder::new("profile");
         let (profile, _) = Profile::open(folder.path()).unwrap();
-        let _copy = profile.lock.try_clone().unwrap();
+        let _copy = profile._lock.0.try_clone().unwrap();
         drop(profile);
         let again = Profile::open(folder.path());
         assert_eq!(again.err().map(|error| error.to_string()), None);

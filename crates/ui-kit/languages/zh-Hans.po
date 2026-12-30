@@ -5494,6 +5494,9 @@ msgstr "某人"
 msgid "Somebody else has edited the song at the same moment as you, and Moss could not put both together: {error}. Check that the music is where it belongs."
 msgstr "有人和你同时编辑了歌曲，Moss 无法把两者合在一起：{error}。请检查音乐是否在正确的位置。"
 
+msgid "Somebody else has edited the song at the same moment as you. Moss has put both together, but could not save that yet: {error}. Check that the disk is connected and has free space. The others get it after your next edit."
+msgstr "有人和你同时编辑了歌曲。Moss 已经把两者合在一起，但还没能存储：{error}。请检查磁盘是否已连接、是否有可用空间。你下次编辑之后，其他人就会收到。"
+
 msgid "Somebody who is recording has made an edit that does not fit together with another one. Wait until they stop, and try again."
 msgstr "有人在录音时做的编辑和另一项编辑有冲突。请等对方录完再试。"
 

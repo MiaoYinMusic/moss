@@ -80,6 +80,10 @@ const CATCHING_UP: Duration = Duration::from_secs(10);
 /// How often it looks whether that is here. It reads folders for that.
 const LOOKING: Duration = Duration::from_millis(100);
 
+/// After the server here has let the others in again, they are back within this time, and with them
+/// what they have done meanwhile. The longest pause between two tries of a client is 5 seconds.
+const COMING_BACK: Duration = Duration::from_secs(6);
+
 const NOT_UP_TO_DATE: &str = "Not everything has arrived from the others yet. Wait a moment, and \
     try again.";
 
@@ -134,6 +138,8 @@ pub(crate) struct Sharing {
     moving: Option<Move>,
     /// The server, if it runs here.
     host: Option<Arc<LocalServer>>,
+    /// See [`COMING_BACK`].
+    back_at: Option<Instant>,
     /// It connects again by itself after an interruption.
     client: Option<Client>,
     /// Another one for each client, see [`Sharing::calls_through`].
@@ -333,6 +339,8 @@ impl Sharing {
                 self.invite = Some(invite.clone());
             }
             self.host = Some(host);
+            // Also if the server has not stopped: a move that has failed had closed the project.
+            self.back_at = Some(Instant::now() + COMING_BACK);
         }
         self.state.is_host = self.host.is_some();
         self.state.invite = Some(invite.to_string());
@@ -425,7 +433,6 @@ impl Sharing {
     /// arrived into `core.store`. Both can be in there when this returns. In the
     /// room, the transport follows.
     pub fn receive(&mut self, core: &mut Core) {
-        self.move_on(core);
         self.new_listing(core);
         self.follow_route(core);
         if self.retry_at.is_some_and(|at| Instant::now() >= at) {
@@ -446,10 +453,14 @@ impl Sharing {
             _ => Vec::new(),
         };
         self.hear(core, events);
+        self.move_on(core);
         self.set_clock(core);
         self.files.collect(core);
         if !core.transport.recording {
             self.come_back(core);
+        }
+        if let (Some(client), Some(others)) = (&self.client, self.others_play(core)) {
+            self.room.decide(core, client, others);
         }
         let is_connected = self.is_connected();
         self.room.tick(core, self.client.as_ref(), is_connected);
@@ -698,7 +709,10 @@ impl Sharing {
             }
             Event::Room(command) => {
                 if let Some(client) = &self.client {
-                    self.room.handle(core, client, command);
+                    match self.others_play(core) {
+                        Some(_) => self.room.handle(core, client, command),
+                        None => self.room.handle_repeated(core, client, command),
+                    }
                 }
             }
             file => self.files.handle(core, file),
@@ -787,7 +801,8 @@ impl Sharing {
         }
         let client = connected(&self.client, &self.state);
         self.files.tick(core, client, Some(missing));
-        if let Some(client) = client {
+        // Also without a line, because the next greeting repeats what was told last.
+        if let Some(client) = &self.client {
             self.people.tell(core, client, self.room.is_following());
         }
         if let Some(errors) = self.files.take_errors() {
@@ -952,7 +967,8 @@ impl Sharing {
     /// everybody with the server's link can see it. `without` is how many files may be
     /// missing.
     ///
-    /// It goes as soon as everything that the others have sent is here. Until the server has
+    /// It goes as soon as everything that the others have sent is here, and after a start of the
+    /// server here, not before they have had the time to come back. Until the new server has
     /// taken it, nothing changes: if that fails, the project is shared on this Mac as before,
     /// and [`SharingState::not_moved`] says why.
     pub fn move_to_server(
@@ -997,7 +1013,8 @@ impl Sharing {
         Ok(())
     }
 
-    /// Between two ticks, when the edits that cross those of others are settled.
+    /// Knows who is there now, also after this window has stood still. With edits that have come
+    /// in this tick, it looks again when they are settled, unless it is late.
     fn move_on(&mut self, core: &mut Core) {
         let (Some(invite), Some(it)) = (&self.invite, &mut self.moving) else {
             return;
@@ -1049,7 +1066,11 @@ impl Sharing {
         }
         // What is too large for any server never gets a number.
         let can_go = |change: &Change| change.to_bytes().len() <= MAX_CHANGE;
-        if !self.waiting.is_empty() || !core.editor.is_settled() || core.editor.unsent().any(can_go)
+        // What others have done while the server was away, nobody knows here before they are back.
+        if self.back_at.is_some_and(|at| Instant::now() < at)
+            || !self.waiting.is_empty()
+            || !core.editor.is_settled()
+            || core.editor.unsent().any(can_go)
         {
             return Some(NOT_UP_TO_DATE.into());
         }
@@ -1426,13 +1447,25 @@ impl Sharing {
 
     fn enter_room(&mut self, core: &mut Core, on: bool) {
         let client = connected(&self.client, &self.state);
-        let somebody_plays = self.people.somebody_follows(core.editor.alternative());
-        self.room.follow(core, client, somebody_plays, on);
+        self.room.follow(core, client, self.others_play(core), on);
+    }
+
+    /// Whether somebody else plays in the room. `None` until the server has said who is there and
+    /// what time it is: by a wrong clock, an old command can look new.
+    ///
+    /// Whoever stands still here only goes where somebody is. Whoever plays must not take anybody
+    /// away, wherever they are.
+    fn others_play(&self, core: &Core) -> Option<bool> {
+        let client = self.client.as_ref().filter(|client| client.knows_time())?;
+        let is_there = |tick| core.transport.playing || self.room.leads_to(core, client, tick);
+        let mut others = self.people.followers(core.editor.alternative());
+        self.people.is_known().then(|| others.any(is_there))
     }
 
     pub fn follow_state(&self, core: &Core) -> FollowState {
         let is_following = self.room.is_following();
-        let somebody_plays = self.people.somebody_follows(core.editor.alternative());
+        let somebody_plays = self.others_play(core).is_some()
+            && self.people.somebody_follows(core.editor.alternative());
         // The last command stays when everybody who played is gone.
         let others_play = somebody_plays && self.room.plays_without_me();
         FollowState {
@@ -1487,15 +1520,17 @@ impl Sharing {
             return;
         }
         let client = connected(&self.client, &self.state);
-        let somebody_plays = self.people.somebody_follows(core.editor.alternative());
-        let room_plays = client.is_some_and(|client| self.room.plays(client, somebody_plays));
+        let others_play = self.others_play(core);
+        let room_plays = (client.zip(others_play))
+            .is_some_and(|(client, others_play)| self.room.plays(client, others_play));
         let starts_nobody = room_plays || self.people.nobody_else_is_there();
-        if core.transport.playing && !starts_nobody {
+        if core.transport.playing && (others_play.is_none() || !starts_nobody) {
             return;
         }
         self.room.after_recording = AfterRecording::StaysOut;
         match core.transport.playing {
-            true => self.enter_room(core, true),
+            // With the answer from above: asked again, the clock could say something else.
+            true => self.room.follow(core, client, Some(room_plays), true),
             // Who has just pressed stop does not want to hear something else now.
             false => self.room.wait(core),
         }

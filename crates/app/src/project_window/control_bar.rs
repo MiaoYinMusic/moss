@@ -263,7 +263,8 @@ impl ProjectWindow {
                 true => together_popup::BELOW_BUBBLE,
                 false => 130.0,
             }));
-        let halves = (self.people.together()).map(|it| self.render_halves(it, room.people, cx));
+        let halves = self.people.together();
+        let halves = halves.map(|it| self.render_halves(it, room.people, window, cx));
         let help = match room.people {
             Shows::Halves => {
                 self.together_popup.take_if(|it| it.is_help());
@@ -332,21 +333,23 @@ impl ProjectWindow {
     }
 
     /// Whether I play alone or together with the others.
-    fn render_halves(&self, together: &Together, shows: Shows, cx: &Context<Self>) -> Div {
+    fn render_halves(
+        &self,
+        together: &Together,
+        shows: Shows,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let light = together.light(Some(shows), window, cx);
         let halves = [false, true].map(|on| {
             let tip = together::tip(cx.entity(), on, |window| window.people.together());
             let choose = cx.listener(move |this, _, _, cx| this.play_together(on, cx));
-            (together.half(on, shows, choose))
+            (together.half(on, Some(shows), &light, choose))
                 // The bubble hangs where the tooltip would be.
                 .when(!self.shows_bubble(), |half| half.tooltip(tip))
                 .children(on.then(|| self.render_bubble(cx)).flatten())
         });
-        div()
-            .flex_none()
-            .flex()
-            .rounded_full()
-            .bg(theme::panel())
-            .children(halves)
+        together.with_light(halves, Some(shows), &light, window)
     }
 
     /// What can be seen of the project, left of it and below it.

@@ -147,7 +147,7 @@ impl ProjectWindow {
             self.open_popup = None;
             self.popup_keys.reset();
         }
-        widgets::moves_window(row)
+        self.moves_window(row)
     }
 
     /// The shade of a dialog covers the row. The window can be moved all the same, as with a
@@ -161,7 +161,13 @@ impl ProjectWindow {
             .left_0()
             .right_0()
             .h(px(TITLE_ROW_HEIGHT));
-        self.has_dialog(cx).then(|| widgets::moves_window(handle))
+        self.has_dialog(cx).then(|| self.moves_window(handle))
+    }
+
+    /// macOS can keep the release of this press for itself, and nothing in the song hangs on it.
+    fn moves_window(&self, bar: Stateful<Div>) -> Stateful<Div> {
+        let down = self.buttons_down.clone();
+        widgets::moves_window(bar).on_mouse_down(MouseButton::Left, move |_, _, _| down.set(0))
     }
 
     fn render_tabs(

@@ -47,8 +47,8 @@ fn a_question_takes_the_keys_and_covers_the_song(cx: &mut TestAppContext) {
     assert!(r.is_playing(), "the song has its keys again");
 }
 
-fn release(r: &mut Rig, key: &'static str) {
-    let keystroke = Keystroke::parse(key).unwrap();
+pub(super) fn release(r: &mut Rig, key: &'static str) {
+    let keystroke = crate::commands::pressed_keystroke(key);
     r.cx.simulate_event(gpui::KeyUpEvent { keystroke });
     r.frames();
 }
@@ -193,6 +193,19 @@ mod with_the_strip {
         });
         release(&mut r, "a");
         assert!(held(&r).is_empty());
+    }
+
+    /// Musical Typing takes the release of its keys. The menus have to hear of it all the same, or the
+    /// question that the mouse opens next takes the key for one that is still down.
+    #[gpui::test]
+    fn a_note_comes_again_right_after_a_question(cx: &mut TestAppContext) {
+        let mut r = rig(cx);
+        hold_a_note(&mut r);
+        release(&mut r, "a");
+        ask(&mut r);
+        r.click_and_draw("answer-2");
+        r.press("a", false);
+        assert_eq!(held(&r), [60]);
     }
 
     /// X11 sends the repeats of a key as new presses.

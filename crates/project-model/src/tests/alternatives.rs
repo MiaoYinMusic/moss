@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::Path;
 
-use super::project_folder::Scratch;
+use super::project_folder::{Scratch, without_records};
 use super::*;
 use crate::alternatives::with_largest;
 use crate::change::MixEdit;
@@ -558,8 +558,9 @@ fn what_has_lost_its_number_does_not_come_from_here() {
     band.sync_all_in_main();
     let anna = band.editors.remove(0);
     let log = anna.folder().unwrap().path().join("changes.log");
-    let mut bytes = fs::read(&log).unwrap();
-    let ends = (8..bytes.len()).map(|cut| read_log(&bytes[..cut]).unwrap().1);
+    // Since 0.2.15, the two are written together.
+    let mut bytes = without_records(&fs::read(&log).unwrap(), &[8]);
+    let ends = (8..bytes.len()).map(|cut| read_log(&bytes[..cut]).unwrap().length);
     let end = ends.max().unwrap();
     bytes.truncate(end);
     fs::write(&log, bytes).unwrap();
@@ -1789,14 +1790,14 @@ fn an_alternative_is_there_when_its_parent_has_come() {
 }
 
 /// The records in the log from this byte on that only this computer needs, without the numbers
-/// of changes and who writes.
+/// of changes, who writes, and what belongs together.
 fn notes_since(e: &Editor, start: usize) -> Vec<Vec<u8>> {
     let bytes = fs::read(e.folder().unwrap().path().join("changes.log")).unwrap();
     let (mut rest, mut notes) = (&bytes[start..], Vec::new());
     while let Some((length, behind)) = rest.split_first_chunk::<4>() {
         // Behind the length comes a sum of four bytes.
         let (record, behind) = behind[4..].split_at(u32::from_le_bytes(*length) as usize);
-        if record[0] > 2 {
+        if (3..8).contains(&record[0]) {
             notes.push(record.to_vec());
         }
         rest = behind;
@@ -2093,7 +2094,7 @@ fn a_log_that_is_cut_off_anywhere_is_an_earlier_state() {
     };
     let mut ends = vec![8];
     for cut in 8..=bytes.len() {
-        let (_, end) = read_log(&bytes[..cut]).unwrap();
+        let end = read_log(&bytes[..cut]).unwrap().length;
         assert!(end <= cut);
         if end != *ends.last().unwrap() {
             assert_eq!(end, cut, "a record is there as soon as it is complete");

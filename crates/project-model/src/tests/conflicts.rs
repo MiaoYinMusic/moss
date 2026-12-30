@@ -1,9 +1,10 @@
 //! Two or three people do the same, or what cannot be put together, before they have seen
 //! each other's work. See docs/en/development/project-model.md, “When two people edit at once”.
 
+mod cut_logs;
 mod nothing_is_lost;
 
-use super::project_folder::Scratch;
+use super::project_folder::{Scratch, ends_of_records, without_records};
 use super::*;
 use crate::demo::SplitMix64;
 use crate::{
@@ -92,7 +93,7 @@ impl Way {
     }
 }
 
-fn regions(editor: &Editor) -> Vec<(Ticks, Ticks)> {
+pub(super) fn regions(editor: &Editor) -> Vec<(Ticks, Ticks)> {
     let mut regions: Vec<_> = editor
         .project()
         .clips()
@@ -103,7 +104,7 @@ fn regions(editor: &Editor) -> Vec<(Ticks, Ticks)> {
 }
 
 /// The notes and the parts of files that are played, whatever region they are in.
-fn heard(editor: &Editor, track: TrackId) -> String {
+pub(super) fn heard(editor: &Editor, track: TrackId) -> String {
     let project = editor.project();
     let spans = project.audio_spans(track);
     let spans: Vec<_> = (spans.iter())

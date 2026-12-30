@@ -970,8 +970,14 @@ impl Editor {
     /// Changes that were made here since the last call, to be sent. They are as others get
     /// them: what was made outside Main is packed, and says nothing of what it is. For that,
     /// ask the history.
+    ///
+    /// None as long as the disk has not got all of them. If the others had more than the log
+    /// here, the next start could decide something else than they have got.
     pub fn take_outgoing(&mut self) -> Vec<Change> {
-        std::mem::take(&mut self.outgoing)
+        match self.is_written() {
+            true => std::mem::take(&mut self.outgoing),
+            false => Vec::new(),
+        }
     }
 
     /// The same, but they stay.
@@ -983,7 +989,13 @@ impl Editor {
     /// them in the same order. If it is gone already, all the rest came after it.
     pub fn take_outgoing_before(&mut self, change: ChangeId) -> Vec<Change> {
         let place = self.outgoing.iter().position(|it| it.id == change);
+        // A take of nothing holds back what was there before it, also what the disk has refused.
+        let place = place.filter(|_| self.is_written());
         self.outgoing.drain(..place.unwrap_or(0)).collect()
+    }
+
+    fn is_written(&self) -> bool {
+        self.folder.as_ref().is_none_or(ProjectFolder::is_written)
     }
 
     /// Changes without a number from the server, in the order in which they were
@@ -1028,29 +1040,26 @@ impl Editor {
     /// Adds changes of others, with the numbers that the server gave them. Those
     /// that are known already, such as one's own, only get their number.
     ///
-    /// After an error, what came before it in the list has been added. Connect
-    /// again with [`Self::seen`] to get the rest once more.
+    /// After an error, none of them has been added. Connect again with [`Self::seen`] to get
+    /// them once more.
     pub fn receive(
         &mut self,
         changes: impl IntoIterator<Item = (u64, Change)>,
     ) -> Result<(), EditError> {
         assert!(self.draft.is_none(), "received a change within an edit");
+        let changes: Vec<_> = changes.into_iter().collect();
+        let mut new = HashSet::new();
+        let is_new = |(_, change): &(u64, Change)| !self.has(change.id) && new.insert(change.id);
+        let are_new: Vec<_> = changes.iter().map(is_new).collect();
+        if let Some(folder) = &mut self.folder {
+            let all = changes.iter().zip(&are_new);
+            let all = all.map(|((number, change), is_new)| (*number, change, *is_new));
+            folder.append_received(all).map_err(EditError::Disk)?;
+        }
         let mut touched = Vec::new();
         let mut rebuild = false;
-        let mut result = Ok(());
-        for (number, change) in changes {
+        for ((number, change), is_new) in changes.into_iter().zip(are_new) {
             let id = change.id;
-            let is_new = !self.has(id);
-            if let Some(folder) = &mut self.folder {
-                let written = match is_new {
-                    true => folder.append(&change, false),
-                    false => Ok(()),
-                };
-                if let Err(error) = written.and_then(|()| folder.append_number(id, number)) {
-                    result = Err(EditError::Disk(error));
-                    break;
-                }
-            }
             if is_new {
                 rebuild |= self.add(change, &mut touched);
                 self.arrived(id);
@@ -1058,7 +1067,7 @@ impl Editor {
             self.number(id, number);
         }
         self.show(touched, rebuild);
-        result
+        Ok(())
     }
 
     /// Adds changes of mine that are older than the newest one.

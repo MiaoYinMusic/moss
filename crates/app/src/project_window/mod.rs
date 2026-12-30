@@ -1565,8 +1565,8 @@ impl ProjectWindow {
         }
     }
 
-    /// Key commands that are plain characters. Not key bindings, because those
-    /// also fire when a held key repeats and while typing in a text field.
+    /// Key commands that are plain characters or must not repeat. Not key bindings, because
+    /// those also fire when a held key repeats and while typing in a text field.
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.keystroke.key == "escape" && self.cancel_file_drag(window, cx) {
             return cx.stop_propagation();
@@ -1606,6 +1606,12 @@ impl ProjectWindow {
             return;
         }
         if !event.is_held {
+            // X11 does not say that a key is held. A key without Ctrl may come from an input
+            // method, which never says that it comes up.
+            #[cfg(target_os = "linux")]
+            if command.once() {
+                crate::app_menu_linux::use_up_key(cx);
+            }
             window.dispatch_action((command.action)(), cx);
         }
         cx.stop_propagation();
@@ -2058,10 +2064,7 @@ impl Render for ProjectWindow {
                 this.audio.update(cx, |_, cx| cx.notify());
             }))
             .capture_key_down(cx.listener(Self::capture_key))
-            .on_key_down(cx.listener(Self::key_down))
-            .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
-                this.typing_key(event, cx);
-            }));
+            .on_key_down(cx.listener(Self::key_down));
         #[cfg(target_os = "linux")]
         let root = {
             let shell = cx.weak_entity();
@@ -2070,6 +2073,11 @@ impl Render for ProjectWindow {
             };
             crate::app_menu_linux::with_strip(root, opened, window, cx)
         };
+        // After the menus on Linux, which have to hear of every key that comes up. Before a text
+        // field, which keeps the release of a key that went down elsewhere.
+        let root = root.capture_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
+            this.typing_key(event, cx);
+        }));
         let root = self
             .with_actions(root, window, cx)
             .relative()
