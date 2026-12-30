@@ -1306,7 +1306,6 @@ impl Panel {
     }
 
     pub(super) fn family_preset_row(&self, layout: Layout, cx: &Context<Self>) -> Div {
-        let params = self.parameters.read(cx);
         let all = self.preset_list(cx);
         let (name, edited) = self.sound_name(&all);
         let on = !self.data.bypassed;
@@ -1336,18 +1335,15 @@ impl Panel {
             .child(div().flex_none().child(icon(sign, 17., theme::text())));
         let face = named(face, "preset-name".into(), self.sound_said(&all))
             .w_auto()
-            .tooltip(widgets::tip(name))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|p, _, w, cx| {
-                    if p.is_browsing() {
-                        w.blur(cx);
-                        p.accept_presets(cx);
-                    } else {
-                        p.browse(w, cx);
-                    }
-                }),
-            );
+            .tooltip(widgets::tip(name));
+        let face = self.pressed(face, "preset-name", cx, |p, _, w, cx| {
+            if p.is_browsing() {
+                w.blur(cx);
+                p.accept_presets(cx);
+            } else {
+                p.browse(w, cx);
+            }
+        });
         let loaded = self.loaded(&all).map(|n| &all[n].preset);
         let star = centered()
             .flex_none()
@@ -1364,12 +1360,8 @@ impl Panel {
             let face = named(face, id.into(), label)
                 .size(px(28.))
                 .flex_none()
-                .hover(|s| s.bg(theme::control_hover()))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |p, _, w, cx| p.step(back, w, cx)),
-                );
-            params.stop(face, id, cx)
+                .hover(|s| s.bg(theme::control_hover()));
+            self.pressed(face, id, cx, move |p, _, w, cx| p.step(back, w, cx))
         };
         let arrows = div()
             .ml(px(5.))
@@ -1392,7 +1384,7 @@ impl Panel {
             .flex()
             .items_center()
             .gap(px(4.))
-            .child(params.stop(face, "preset-name", cx))
+            .child(face)
             .child(star)
             .child(arrows)
             .when(edited, |row| {

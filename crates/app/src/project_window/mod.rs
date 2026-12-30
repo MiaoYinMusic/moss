@@ -1708,7 +1708,14 @@ impl ProjectWindow {
     fn panel_key(&self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let mut around = window.context_stack().into_iter();
         let is_typing = around.any(|it| it.contains("TextField"));
-        (self.effects.panels).update(cx, |p, cx| p.page_key(event, is_typing, window, cx))
+        let key = &event.keystroke;
+        // Tab is the pedal of Musical Typing.
+        let is_pedal = key.key == "tab"
+            && !key.modifiers.modified()
+            && !is_typing
+            && (self.typing.as_ref()).is_some_and(|typing| typing.read(cx).is_visible());
+        !is_pedal
+            && (self.effects.panels).update(cx, |p, cx| p.page_key(event, is_typing, window, cx))
     }
 
     /// A command that comes while a menu is open is from the menu bar. As everywhere

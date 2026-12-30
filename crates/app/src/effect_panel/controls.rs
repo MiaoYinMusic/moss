@@ -26,7 +26,7 @@ impl Panel {
         div().child(widgets::findable(menu, "side-chain", t!("Side Chain")))
     }
 
-    #[cfg_attr(not(test), expect(dead_code))]
+    #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
     pub(super) fn title_side_chain(&self, layout: Layout, cx: &Context<Self>) -> (Frame, Div) {
         let label = t!("Side Chain");
         let source = self.data.side_chain.as_deref().unwrap_or(t!("None"));
@@ -46,7 +46,6 @@ impl Panel {
             .tooltip(widgets::tip(source.to_owned()))
             .hover(|s| s.bg(theme::control_hover()));
         let menu = self.side_chain_menu(menu, cx);
-        let menu = self.parameters.read(cx).stop(menu, "side-chain", cx);
         let row = div()
             .size_full()
             .flex()
@@ -60,16 +59,28 @@ impl Panel {
 
     fn side_chain_menu(&self, menu: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
         let slot = self.data.slot;
-        menu.on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |_, event: &MouseDownEvent, _, cx| {
-                cx.stop_propagation();
-                cx.emit(PanelEvent::SideChain {
-                    slot,
-                    at: event.position,
-                });
-            }),
-        )
+        self.pressed(menu, "side-chain", cx, move |_, at, _, cx| {
+            cx.stop_propagation();
+            cx.emit(PanelEvent::SideChain { slot, at });
+        })
+    }
+
+    /// A button in the title or beside the name of the preset. In a family window Tab reaches it
+    /// and Return presses it.
+    pub(super) fn pressed(
+        &self,
+        button: Stateful<Div>,
+        key: &str,
+        cx: &Context<Self>,
+        press: impl Fn(&mut Self, Pos, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        let press = cx.listener(move |p, at: &Pos, w, cx| press(p, *at, w, cx));
+        if self.family.is_none() {
+            let left = MouseButton::Left;
+            return button.on_mouse_down(left, move |e, w, cx| press(&e.position, w, cx));
+        }
+        let params = self.parameters.read(cx);
+        params.stop_button(button, key, cx, move |at, w, cx| press(&at, w, cx))
     }
 
     pub(super) fn title_level(
@@ -167,29 +178,17 @@ impl Panel {
                 true => gpui::Toggled::False,
                 false => gpui::Toggled::True,
             })
-            .when_some(behind, |d, behind| d.bg(behind))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |p, _, _, cx| {
-                    p.data.bypassed = on;
-                    p.follow_family(cx);
-                    cx.emit(PanelEvent::Bypass { slot, bypassed: on });
-                    cx.notify();
-                }),
-            );
-        let close = button("effect-close", t!("Close"), Icon::Close, theme::text()).on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |_, _, _, cx| cx.emit(PanelEvent::Close { slot })),
-        );
-        let (power, close) = if family {
-            let params = self.parameters.read(cx);
-            (
-                params.stop(power, "effect-power", cx),
-                params.stop(close, "effect-close", cx),
-            )
-        } else {
-            (power, close)
-        };
+            .when_some(behind, |d, behind| d.bg(behind));
+        let power = self.pressed(power, "effect-power", cx, move |p, _, _, cx| {
+            p.data.bypassed = on;
+            p.follow_family(cx);
+            cx.emit(PanelEvent::Bypass { slot, bypassed: on });
+            cx.notify();
+        });
+        let close = button("effect-close", t!("Close"), Icon::Close, theme::text());
+        let close = self.pressed(close, "effect-close", cx, move |_, _, _, cx| {
+            cx.emit(PanelEvent::Close { slot });
+        });
         let name_inset = if self.is_wave() {
             px(wave::BEHIND_NAMES)
         } else {

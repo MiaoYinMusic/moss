@@ -847,6 +847,10 @@ impl Panel {
                 (data.effect == Face::Fx(Effect::Eq)).then_some(eq::choice_position),
                 cx,
             );
+            if matches!(data.effect, Face::Midi(_)) {
+                // The song keeps no fractions of them.
+                p.set_whole();
+            }
             data.sync_parameters(&mut p);
             p
         });
@@ -1003,7 +1007,7 @@ impl Panel {
                 let notes = live.update(cx, |live, cx| {
                     live.follow(
                         p.values(),
-                        !self.data.bypassed,
+                        &self.data,
                         self.is_browsing(),
                         self.open,
                         p.pulls(),

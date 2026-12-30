@@ -1,6 +1,7 @@
 //! Which of the floating panel's controls takes a key.
 
 use super::*;
+use crate::widgets::parameters::Press;
 
 impl Panels {
     /// Whether the last press was in a panel whose open page takes the plain keys.
@@ -72,9 +73,18 @@ impl Panel {
         if self.is_wave() {
             return self.wave_key(event, w, cx);
         }
-        // A control with the focus comes before the list.
-        (self.family.is_some() && self.parameters.update(cx, |p, cx| p.key(event, w, cx)))
-            || (self.is_browsing() && self.preset_key(event, w, cx))
+        // A control with the focus comes before the list, and Return presses the button that Tab
+        // has reached.
+        if self.family.is_some() {
+            if self.parameters.update(cx, |p, cx| p.key(event, w, cx)) {
+                return true;
+            }
+            let is_press = matches!(Press::of(event), Some(Press::Click));
+            if is_press && self.parameters.read(cx).has_focus(w) {
+                return false;
+            }
+        }
+        self.is_browsing() && self.preset_key(event, w, cx)
     }
 
     fn escape(&mut self, cx: &mut Context<Self>) -> bool {

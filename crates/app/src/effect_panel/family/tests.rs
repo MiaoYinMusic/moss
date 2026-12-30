@@ -4,7 +4,7 @@ use super::*;
 use crate::effect_panel::tests::{center, double};
 use crate::presenters::support::Rig;
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
-use moss_project_model::{Automated, TrackKind};
+use moss_project_model::{Automated, SlotId, TrackKind};
 use std::{cell::Cell, rc::Rc};
 
 fn setup<'a>(
@@ -43,6 +43,18 @@ pub(super) fn drag(cx: &mut VisualTestContext, id: &'static str, offset: Pos) {
     cx.simulate_mouse_down(at, MouseButton::Left, none);
     cx.simulate_mouse_move(to, MouseButton::Left, none);
     cx.simulate_mouse_up(to, MouseButton::Left, none);
+}
+
+fn key(name: &'static str) -> KeyDownEvent {
+    KeyDownEvent {
+        keystroke: gpui::Keystroke::parse(name).unwrap(),
+        is_held: false,
+        prefer_character_input: false,
+    }
+}
+
+fn page_key(cx: &mut VisualTestContext, view: &Entity<Panels>, event: &KeyDownEvent) -> bool {
+    cx.update(|w, cx| view.update(cx, |panels, cx| panels.page_key(event, false, w, cx)))
 }
 
 #[test]
@@ -377,13 +389,78 @@ fn a_long_name_of_a_track_ends_before_the_first_control_in_the_title(cx: &mut Te
     assert_eq!(track.right(), panel.left() + px(492.));
 }
 
+/// The whole window of a song with the family window of one slot in front.
+struct Whole {
+    rig: Rig,
+    document: Entity<crate::project_window::workspace::Workspace>,
+    shell: Entity<crate::project_window::ProjectWindow>,
+    slot: SlotId,
+}
+
+impl Whole {
+    fn open<'a>(
+        cx: &'a mut TestAppContext,
+        effect: Effect,
+        family: &'static Family,
+        side_chain: Option<&str>,
+    ) -> (Self, &'a mut VisualTestContext) {
+        use crate::presenters::{devices::SessionDevices, library::Library};
+        use crate::project_window::{ProjectWindow, workspace::Workspace};
+        use moss_project_model::demo;
+        use moss_project_session::Session;
+
+        let rig = Rig::without_project("Anna");
+        let mut session = Session::with_editor(demo::editor(40, 7), rig.setup()).unwrap();
+        let track = session
+            .edit(|editor| editor.add_track(TrackKind::Audio, "Vocals", None))
+            .unwrap();
+        let slot = session.insert_effect(track, effect, None).unwrap();
+        let document = cx.new(|_| Workspace::demo(session));
+        let library = cx.update(|cx| {
+            crate::commands::bind_keys(cx);
+            crate::commands::listen(cx);
+            let devices = Rc::new(SessionDevices::new(
+                rig.profile.clone(),
+                rig.keyboards.clone(),
+            ));
+            devices.attach(&document);
+            crate::settings_window::install(rig.folder().into(), devices, cx);
+            crate::favorites::install(rig.profile.clone(), cx);
+            Library::new(Rc::default(), cx)
+        });
+        let (shell, cx) = cx.add_window_view(|w, cx| {
+            ProjectWindow::new(document.clone(), &library, None, None, w, cx)
+        });
+        let device = Face::Fx(effect);
+        let sound = Sound {
+            device: Some(device),
+            ..Sound::default()
+        };
+        let mut data = preview::data(device, slot.raw(), sound);
+        data.side_chain = side_chain.map(Into::into);
+        let panels = cx.read(|cx| shell.read(cx).effects.panels.clone());
+        panels.update(cx, |panels, cx| panels.open_as(data, Some(family), cx));
+        cx.simulate_resize(crate::application::WINDOW);
+        let whole = Self {
+            rig,
+            document,
+            shell,
+            slot,
+        };
+        (whole, cx)
+    }
+
+    fn close(self, cx: &mut VisualTestContext) {
+        self.document
+            .update(cx, |document, _| document.close())
+            .unwrap();
+        drop(self.rig);
+    }
+}
+
 #[gpui::test]
 fn the_family_side_chain_opens_its_menu_without_moving_the_panel(cx: &mut TestAppContext) {
     use crate::menus::Popup;
-    use crate::presenters::{devices::SessionDevices, library::Library};
-    use crate::project_window::{ProjectWindow, workspace::Workspace};
-    use moss_project_model::demo;
-    use moss_project_session::Session;
 
     const FAMILY: Family = Family {
         sizes: |_| &[Layout::EFFECT],
@@ -393,38 +470,9 @@ fn the_family_side_chain_opens_its_menu_without_moving_the_panel(cx: &mut TestAp
         sketch: |_| vec![],
         ..preview::DRUMS
     };
-    let rig = Rig::without_project("Anna");
-    let mut session = Session::with_editor(demo::editor(40, 7), rig.setup()).unwrap();
-    let track = session
-        .edit(|editor| editor.add_track(TrackKind::Audio, "Vocals", None))
-        .unwrap();
-    let slot = session.insert_effect(track, Effect::Eq, None).unwrap();
-    let document = cx.new(|_| Workspace::demo(session));
-    let library = cx.update(|cx| {
-        crate::commands::bind_keys(cx);
-        crate::commands::listen(cx);
-        let devices = Rc::new(SessionDevices::new(
-            rig.profile.clone(),
-            rig.keyboards.clone(),
-        ));
-        devices.attach(&document);
-        crate::settings_window::install(rig.folder().into(), devices, cx);
-        crate::favorites::install(rig.profile.clone(), cx);
-        Library::new(Rc::default(), cx)
-    });
-    let (shell, cx) = cx
-        .add_window_view(|w, cx| ProjectWindow::new(document.clone(), &library, None, None, w, cx));
-    let face = Face::Fx(Effect::Eq);
-    let sound = Sound {
-        device: Some(face),
-        ..Sound::default()
-    };
-    let mut data = preview::data(face, slot.raw(), sound);
-    data.side_chain = Some("Ben’s vocal bus with a name that does not fit in the title".into());
-    let panels = cx.read(|cx| shell.read(cx).effects.panels.clone());
-    panels.update(cx, |panels, cx| panels.open_as(data, Some(&FAMILY), cx));
-    cx.simulate_resize(crate::application::WINDOW);
-    let id: &'static str = format!("effect-{}", slot.raw()).leak();
+    let source = "Ben’s vocal bus with a name that does not fit in the title";
+    let (whole, cx) = Whole::open(cx, Effect::Eq, &FAMILY, Some(source));
+    let id: &'static str = format!("effect-{}", whole.slot.raw()).leak();
     let start = cx.debug_bounds(id).unwrap();
     let button = cx.debug_bounds("side-chain").unwrap();
     assert_eq!(button.right(), start.right() - px(59.));
@@ -439,10 +487,34 @@ fn the_family_side_chain_opens_its_menu_without_moving_the_panel(cx: &mut TestAp
     assert_eq!(cx.debug_bounds(id), Some(start));
     assert!(cx.debug_bounds("menu-side-chain-list").is_some());
     assert_eq!(
-        cx.read(|cx| shell.read(cx).open_popup),
-        Some(Popup::SideChain(slot)),
+        cx.read(|cx| whole.shell.read(cx).open_popup),
+        Some(Popup::SideChain(whole.slot)),
     );
-    document.update(cx, |document, _| document.close()).unwrap();
+    whole.close(cx);
+}
+
+#[gpui::test]
+fn tab_is_the_pedal_while_musical_typing_is_open(cx: &mut TestAppContext) {
+    let (whole, cx) = Whole::open(cx, Effect::Reverb, &example::REVERB, None);
+    let params = cx.read(|cx| {
+        let panels = whole.shell.read(cx).effects.panels.read(cx);
+        let panel = panels.get(whole.slot.raw()).unwrap().panel.read(cx);
+        panel.parameters.clone()
+    });
+    let mut has_keys = |is_typing: bool| {
+        cx.update(|w, cx| {
+            let toggle = |shell: &mut _, cx: &mut Context<_>| {
+                crate::project_window::ProjectWindow::toggle_typing(shell, w, cx);
+            };
+            whole.shell.update(cx, toggle);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab");
+        assert_eq!(cx.update(|w, cx| params.read(cx).has_focus(w)), !is_typing);
+    };
+    has_keys(true);
+    has_keys(false);
+    whole.close(cx);
 }
 
 #[gpui::test]
@@ -510,6 +582,77 @@ fn a_family_reopens_where_it_was_and_escape_steps_back_one_place(cx: &mut TestAp
         assert!(panels.escape(cx));
         assert!(!panels.is_open(7));
     });
+}
+
+#[gpui::test]
+fn return_presses_the_button_that_tab_has_reached(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx, &[7]);
+    let mut events = cx.events(&view);
+    let panel = cx.read(|cx| view.read(cx).get(7).unwrap().panel.clone());
+    let params = cx.read(|cx| panel.read(cx).parameters.clone());
+    let mut press = |cx: &mut VisualTestContext| {
+        cx.update(|w, cx| assert!(Parameters::tab(&[&params], false, w, cx)));
+        cx.run_until_parked();
+        let enter = key("enter");
+        assert!(!page_key(cx, &view, &enter));
+        cx.simulate_keystrokes("enter");
+        events.try_recv().unwrap()
+    };
+    let bypass = |bypassed| PanelEvent::Bypass { slot: 7, bypassed };
+    assert_eq!(press(cx), bypass(true));
+    // In the list the same key chooses, but not while a button has the keys.
+    cx.update(|w, cx| panel.update(cx, |p, cx| p.search(w, cx)));
+    cx.run_until_parked();
+    assert_eq!(press(cx), bypass(false));
+    cx.read(|cx| assert!(panel.read(cx).is_browsing()));
+}
+
+#[gpui::test]
+fn dry_says_why_it_is_quiet_on_a_bus_that_only_gets_sends(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx, &[7]);
+    let panel = cx.read(|cx| view.read(cx).get(7).unwrap().panel.clone());
+    let mut quiet = |fitted: Vec<(u16, Option<f64>)>| {
+        let mut data = cx.read(|cx| panel.read(cx).data.clone());
+        data.values.insert(10, 0.);
+        data.fitted = fitted;
+        view.update(cx, |panels, cx| panels.set_data(vec![data], cx));
+        cx.read(|cx| {
+            let params = panel.read(cx).parameters.read(cx);
+            params.note(10).and_then(|note| note.quiet)
+        })
+    };
+    assert_eq!(quiet(Vec::new()), None);
+    let on_a_bus = vec![(10, Some(0.)), (11, Some(100.))];
+    assert_eq!(quiet(on_a_bus), Some("Dry comes from the track"));
+    assert_eq!(quiet(Vec::new()), None);
+}
+
+#[gpui::test]
+fn midi_effects_turn_in_whole_numbers(cx: &mut TestAppContext) {
+    let device = Face::Midi(MidiEffect::Velocity);
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut panels = Panels::default();
+        let mut data = preview::data(device, 7, Sound::default());
+        example::notes::set_limits(&mut data);
+        panels.open_as(data, Some(&example::notes::NOTES), cx);
+        panels
+    });
+    cx.simulate_resize(size(px(1120.), px(BELOW_TITLE_ROW + 480.)));
+    let params = cx.read(|cx| {
+        view.read(cx)
+            .get(7)
+            .unwrap()
+            .panel
+            .read(cx)
+            .parameters
+            .clone()
+    });
+    while cx.update(|w, cx| params.read(cx).focused(w)) != Some(3032) {
+        cx.update(|w, cx| assert!(Parameters::tab(&[&params], false, w, cx)));
+        cx.run_until_parked();
+    }
+    assert!(page_key(cx, &view, &key("up")));
+    cx.read(|cx| assert_eq!(params.read(cx).value(3032), 41.));
 }
 
 /// The older windows of these devices have another size.

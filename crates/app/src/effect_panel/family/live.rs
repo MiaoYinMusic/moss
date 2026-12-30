@@ -1,7 +1,7 @@
 //! Pictures and readings that can move without redrawing the controls.
 
 use super::super::drawing::{Kept, Shape, dot, orbit};
-use super::super::{Panel, Rect, look, parts, room};
+use super::super::{Panel, PanelData, Rect, look, parts, room};
 use super::{Family, Layout, Open};
 use crate::widgets::Scales;
 use gpui::{
@@ -43,6 +43,9 @@ pub(in crate::effect_panel) struct Shown<'a> {
     pub heard: &'a BTreeMap<u16, f64>,
     pub meters: Meters,
     pub is_on: bool,
+    /// What the place of this device asks of a preset. On a bus that only gets sends a Reverb has
+    /// no Dry.
+    pub fitted: &'a [(u16, Option<f64>)],
     pub song: Song,
     pub open: Open,
     scales: &'a Scales,
@@ -91,6 +94,7 @@ pub(in crate::effect_panel) struct Live {
     heard: BTreeMap<u16, f64>,
     meters: Meters,
     is_on: bool,
+    fitted: Vec<(u16, Option<f64>)>,
     song: Song,
     open: Open,
     browsing: bool,
@@ -113,6 +117,7 @@ impl Live {
             heard: values.clone(),
             meters: Meters::default(),
             is_on,
+            fitted: Vec::new(),
             song: Song::default(),
             open,
             browsing: false,
@@ -125,14 +130,16 @@ impl Live {
     pub(in crate::effect_panel) fn follow(
         &mut self,
         values: &BTreeMap<u16, f64>,
-        is_on: bool,
+        data: &PanelData,
         browsing: bool,
         open: Open,
         is_pulled: bool,
         cx: &mut Context<Self>,
     ) {
+        let is_on = !data.bypassed;
         if self.values != *values
             || self.is_on != is_on
+            || self.fitted != data.fitted
             || self.browsing != browsing
             || self.open != open
             || self.is_pulled != is_pulled
@@ -145,6 +152,7 @@ impl Live {
                 }
             }
             self.is_on = is_on;
+            self.fitted.clone_from(&data.fitted);
             self.browsing = browsing;
             self.open = open;
             self.is_pulled = is_pulled;
@@ -178,6 +186,7 @@ impl Live {
             heard: &self.heard,
             meters: self.meters,
             is_on: self.is_on,
+            fitted: &self.fitted,
             song: self.song,
             open: self.open,
             scales: &self.scales,
@@ -381,12 +390,13 @@ mod tests {
 
     #[gpui::test]
     fn a_setting_moves_what_is_heard_only_where_no_curve_does(cx: &mut TestAppContext) {
-        use crate::effect_panel::family::example::REVERB;
+        use crate::effect_panel::family::{example::REVERB, preview};
+        let data = preview::data(Face::Fx(Effect::Reverb), 7, Sound::default());
         let set = |size, decay| BTreeMap::from([(1, size), (2, decay)]);
         let live = cx.new(|_| Live::new(&REVERB, &set(100., 2.4), true, Open::default()));
         live.update(cx, |live, cx| {
             live.hear(&news(&BTreeMap::from([(2, 3.5)])), cx);
-            live.follow(&set(80., 5.), true, false, Open::default(), false, cx);
+            live.follow(&set(80., 5.), &data, false, Open::default(), false, cx);
             assert_eq!(*live.shown().heard, set(80., 3.5));
         });
     }
