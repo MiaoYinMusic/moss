@@ -347,6 +347,7 @@ impl BounceDialog {
         cx.notify();
         let Some(now) = now else {
             self.drag = None;
+            self.follow(cx);
             return;
         };
         let Some(drag) = &mut self.drag else {

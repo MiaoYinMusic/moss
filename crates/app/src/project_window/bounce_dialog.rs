@@ -215,10 +215,11 @@ impl BounceDialog {
         cx.notify();
     }
 
-    /// Somebody may have changed the song, the cycle, its bars or its tempo.
+    /// Somebody may have changed the song, the cycle, its bars or its tempo. While somebody holds
+    /// the range nothing may move under the pointer, so it follows when the button is up.
     fn follow(&mut self, cx: &mut Context<Self>) {
         let w = self.document.read(cx);
-        if w.is_closed() {
+        if w.is_closed() || self.drag.is_some() {
             return;
         }
         let cycle = w.session().transport().cycle;
