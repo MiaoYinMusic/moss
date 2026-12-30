@@ -160,11 +160,7 @@ fn fits(b: Rect, within: Rect) -> bool {
 /// Where the names of the grips have room. Each grip takes 16 × 16 around its place.
 /// Names fit inside `within` and clear the grips, earlier names and anything in `taken`.
 /// A name that has no room is only shown in the tip.
-pub(in crate::effect_panel) fn tags(
-    grips: &[(Pos, Size<Pixels>)],
-    taken: &[Rect],
-    within: Rect,
-) -> Vec<Option<Rect>> {
+fn tags(grips: &[(Pos, Size<Pixels>)], taken: &[Rect], within: Rect) -> Vec<Option<Rect>> {
     // Even a grip later in the list needs its whole target free.
     let mut occupied = taken.to_vec();
     occupied.extend(grips.iter().map(|&(at, _)| target(at)));

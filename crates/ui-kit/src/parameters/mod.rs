@@ -671,36 +671,19 @@ impl Parameters {
 
     fn tracker(&self) -> Option<gpui::Canvas<()>> {
         self.drag.as_ref()?;
-        let moved = self.listener(|p, event: &MouseMoveEvent, _, cx| {
-            if event.pressed_button == Some(MouseButton::Left) {
-                p.moved(event, cx);
-            } else {
-                p.release(None, cx);
-            }
+        let moved = self.listener(|p, event: &Option<MouseMoveEvent>, _, cx| match event {
+            Some(event) => p.moved(event, cx),
+            None => p.release(None, cx),
         });
-        let released = self.listener(|p, event: &MouseUpEvent, _, cx| {
-            if event.button == MouseButton::Left {
-                p.release(Some(event), cx);
-            }
-        });
-        Some(
-            canvas(
-                |_, _, _| (),
-                move |_, (), w, _| {
-                    w.on_mouse_event(move |e: &MouseMoveEvent, phase, w, cx| {
-                        if phase.capture() {
-                            moved(e, w, cx);
-                        }
-                    });
-                    w.on_mouse_event(move |e: &MouseUpEvent, phase, w, cx| {
-                        if phase.capture() {
-                            released(e, w, cx);
-                        }
-                    });
-                },
-            )
-            .absolute(),
-        )
+        // Where it ends can be further than the last movement.
+        let released = self.listener(|p, event: &MouseUpEvent, _, cx| p.release(Some(event), cx));
+        let follow = move |_, (), w: &mut Window, _: &mut App| {
+            let moved = move |event: Option<&MouseMoveEvent>, w: &mut Window, cx: &mut App| {
+                moved(&event.cloned(), w, cx);
+            };
+            widgets::follow_hand(w, moved, released);
+        };
+        Some(canvas(|_, _, _| (), follow).absolute())
     }
 
     /// The field for this number, while somebody types there. Whoever draws the number asks in each

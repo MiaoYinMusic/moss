@@ -852,7 +852,7 @@ fn a_tall_stage_keeps_its_controls_usable_above_the_browser_and_blocks_them_belo
             let params = panel.parameters.read(cx);
             let handle = |id: &'static str| {
                 let pull = pull::Pull::new(id.into(), Some((2, 100.)), None);
-                params.handle(look::grip(), pull)
+                params.handle(div().size_full(), pull)
             };
             div()
                 .child(area(220., 210., 24., 24.).child(handle("above-browser")))

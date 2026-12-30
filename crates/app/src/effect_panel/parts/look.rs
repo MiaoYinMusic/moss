@@ -115,11 +115,6 @@ pub(in crate::effect_panel) fn lit<E: Styled>(card: E) -> E {
     ])
 }
 
-#[cfg(test)]
-pub(in crate::effect_panel) fn grip() -> Div {
-    grip_face(Way::Across, grip_color(false, false, false), false)
-}
-
 #[derive(Clone, Copy)]
 pub(in crate::effect_panel) enum Way {
     Across,
@@ -247,6 +242,7 @@ impl Ring {
         b: super::Rect,
         zero: Option<f32>,
         [from, unit]: [f32; 2],
+        marks: &[(f32, bool)],
         on: bool,
         w: &mut Window,
     ) {
@@ -258,23 +254,13 @@ impl Ring {
         let mark = |w: &mut Window, u, inner, outer, width, color| {
             path(w, [at(u, inner), at(u, outer)], width, color);
         };
-        if large {
-            for n in 0..=30 {
-                let long = n % 5 == 0;
-                let (end, width, color) = if long {
-                    (9., 1.4, SILVER)
-                } else {
-                    (7., 1., MARK)
-                };
-                mark(
-                    w,
-                    n as f32 / 30.,
-                    radius + 5.,
-                    radius + end,
-                    width,
-                    rgb(color).into(),
-                );
-            }
+        for &(at, is_long) in marks {
+            let (end, width, color) = match is_long {
+                true => (9., 1.4, SILVER),
+                false => (7., 1., MARK),
+            };
+            let (inner, outer) = (radius + 5., radius + end);
+            mark(w, at, inner, outer, width, rgb(color).into());
         }
         circle(
             w,
@@ -311,6 +297,18 @@ impl Ring {
             rgb(INK).into(),
         );
     }
+}
+
+/// The marks around a large ring, and which of them are long: one for each entry of a list, else 31.
+fn marks(p: &Parameter) -> Vec<(f32, bool)> {
+    let (count, long) = match p.items() {
+        Some(items) => (items.len(), 1),
+        None => (31, 5),
+    };
+    let last = count.saturating_sub(1).max(1) as f32;
+    (0..count)
+        .map(|n| (n as f32 / last, n % long == 0))
+        .collect()
 }
 
 /// Where the arc of a knob begins, if not at its left end: a number that goes both ways from zero
@@ -354,6 +352,7 @@ fn knob(params: &Parameters, slot: &Slot, on: bool) -> Div {
         .child(div().min_w_0().truncate().child(name_of(p)))
         .children(automation(params, id, on))
         .children(hand_tag(params, id));
+    let marks = large.then(|| marks(p)).unwrap_or_default();
     let square = div()
         .relative()
         .flex_none()
@@ -363,7 +362,7 @@ fn knob(params: &Parameters, slot: &Slot, on: bool) -> Div {
             canvas(
                 |_, _, _| (),
                 move |b, (), w, _| {
-                    ring.paint(b, zero, [from, unit], on, w);
+                    ring.paint(b, zero, [from, unit], &marks, on, w);
                     if others {
                         orbit(w, b, ring.diameter() * 0.5 + 3., 1.5, VIOLET);
                     }
@@ -673,7 +672,7 @@ fn edited(params: &Parameters, id: u16, face: Div) -> Div {
     }
 }
 
-/// A field that gives each of its numbers a turn and a stop of its own.
+/// A field that gives each of its numbers a turn and a stop of its own. One of them can be a list.
 pub(in crate::effect_panel) fn double(
     params: &Parameters,
     name: Text,
@@ -693,16 +692,25 @@ pub(in crate::effect_panel) fn double(
                 .child(name.look_up()),
         )
         .children(ids.iter().enumerate().map(|(index, &id)| {
+            let is_list = params.parameter(id).items().is_some();
             let face = centered()
                 .relative()
                 .h_full()
                 .px(px(4.))
                 .gap(px(4.))
                 .rounded(px(5.))
-                .cursor(CursorStyle::ResizeUpDown)
+                .cursor(match is_list {
+                    true => CursorStyle::PointingHand,
+                    false => CursorStyle::ResizeUpDown,
+                })
+                .children(params.place(id))
                 .children(automation(params, id, true))
                 .children(hand_tag(params, id))
-                .child(value(params, id, true));
+                .child(value(params, id, true))
+                .children(is_list.then(|| {
+                    let color = field_color(INK, is_quiet(params, id));
+                    icon(Icon::TriangleDown, 11., color)
+                }));
             let part = div().relative().h_full();
             let part = if let Some(editor) = params.editor(id) {
                 // Leave room for the same readout while the other numbers keep their places.
@@ -757,6 +765,54 @@ mod tests {
                 size(px(320.), px(200.)),
             )
         }
+    }
+
+    /// The filter of the side chain in the Compressor: Off, Low Cut or High Cut, and its place.
+    const FILTER: [u16; 2] = [21, 22];
+
+    struct Lists(Entity<Parameters>);
+
+    impl Render for Lists {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let p = self.0.read(cx);
+            let field = placed((20., 18., 280., 24.)).child(double(p, n!("Filter"), &FILTER, 7.));
+            p.panel(div().size_full().child(field), size(px(320.), px(200.)))
+        }
+    }
+
+    #[gpui::test]
+    fn a_half_of_a_field_can_be_a_list_that_opens_there(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let p = cx.new(|cx| {
+                let mut p = Parameters::new(Effect::Compressor.parameters(), None, cx);
+                p.say_places();
+                p
+            });
+            cx.observe(&p, |_, _, cx| cx.notify()).detach();
+            Lists(p)
+        });
+        cx.simulate_resize(size(px(320.), px(200.)));
+        let at = center(cx, "knob-21");
+        cx.simulate_click(at, Modifiers::none());
+        cx.run_until_parked();
+        let half = cx.debug_bounds("knob-21").unwrap();
+        let list = cx.debug_bounds("options").unwrap();
+        assert_eq!(list.top(), half.bottom() + px(4.));
+        assert!(list.left() <= half.left() && list.right() >= half.right() - px(8.));
+        let at = center(cx, "option-2");
+        cx.simulate_click(at, Modifiers::none());
+        cx.read(|cx| assert_eq!(view.read(cx).0.read(cx).value(21), 2.));
+    }
+
+    #[test]
+    fn a_large_ring_has_a_mark_for_each_entry_of_a_list_and_else_31() {
+        let all = Effect::Compressor.parameters();
+        let of = |id| marks(all.iter().find(|p| p.id == id).unwrap());
+        assert_eq!(of(FILTER[0]), [(0., true), (0.5, true), (1., true)]);
+        let all = of(FILTER[1]);
+        assert_eq!(all.len(), 31);
+        assert_eq!(all.iter().filter(|(_, is_long)| *is_long).count(), 7);
+        assert_eq!((all[0], all[30]), ((0., true), (1., true)));
     }
 
     #[test]
