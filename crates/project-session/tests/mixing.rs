@@ -13,6 +13,7 @@ use moss_project_model::{
 };
 use moss_project_session::{
     AutomationMode, BounceRange, Effect, ExportOptions, FileState, Format, SharingStatus,
+    preset_knobs, presets,
 };
 use support::{Rig, TICK, difference, peak, until};
 
@@ -558,6 +559,33 @@ fn a_reverb_on_a_bus_for_sends_gives_only_its_own_sound() {
     let undone = rig.undo(UndoScope::Everything).unwrap();
     assert_eq!(undone, "Replace with Reverb");
     assert_eq!(rig.project().slots(room)[0].id, first);
+}
+
+/// Cmd-Z after a preset brings back every number, and a preset that is there already is no step.
+#[test]
+fn a_preset_of_any_device_is_one_step() {
+    let mut rig = Rig::new("Anna");
+    for slot in rig.every_device() {
+        let device = rig.project().slot(slot).unwrap().device.clone();
+        let count = presets(&device).len();
+        let name = device.name();
+        assert!(rig.load_preset(slot, count).is_err(), "{name}");
+        if count < 2 {
+            continue;
+        }
+        let knobs = |rig: &Rig| rig.project().slot(slot).unwrap().knobs.clone();
+        rig.load_preset(slot, count - 1).unwrap();
+        let before = knobs(&rig);
+        rig.load_preset(slot, 0).unwrap();
+        for (id, value) in preset_knobs(&device, 0).unwrap() {
+            assert_eq!(rig.knob(slot, id), Some(value), "{name}, {id}");
+        }
+        rig.load_preset(slot, 0).unwrap();
+        assert_ne!(knobs(&rig), before, "{name}");
+        let undone = rig.undo(UndoScope::Edits).unwrap();
+        assert!(undone.starts_with("Load ") && undone.ends_with("Preset"));
+        assert_eq!(knobs(&rig), before, "{name}");
+    }
 }
 
 #[test]

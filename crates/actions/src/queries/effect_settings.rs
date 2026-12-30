@@ -4,11 +4,11 @@
 use std::collections::BTreeSet;
 
 use moss_project_model::{Automated, MidiEffect, Slot, SlotId};
-use moss_project_session::{Instrument, Session, SlotStatus, wave_synth::is_off_point};
+use moss_project_session::{Session, SlotStatus, preset_knobs, presets, wave_synth::is_off_point};
 use serde_json::{Map, Value, json};
 
 use crate::Problem;
-use crate::actions::effects::{param_name, presets, somebody_elses, title};
+use crate::actions::effects::{param_name, somebody_elses, title};
 use crate::actions::wave_synth::describe;
 use crate::short_ids::{ShortIds, Thing};
 
@@ -73,11 +73,12 @@ fn one(s: &Session, names: &mut ShortIds, slot: &Slot) -> Result<Value, Problem>
         // The song does not say which preset was loaded. The one with the fewest
         // turned knobs describes the sound in the fewest words.
         let mut shown = turned(&[]);
-        for (i, name) in presets(&slot.device).into_iter().enumerate() {
-            let from = preset(slot, i);
+        for (i, preset) in presets(&slot.device).iter().enumerate() {
+            // The knobs that it does not name go back to their default.
+            let from = preset_knobs(&slot.device, i).unwrap_or_default();
             let others = turned(&from);
             if others.len() < shown.len() {
-                item["preset"] = json!(name);
+                item["preset"] = json!(preset.name);
                 shown = others;
             }
         }
@@ -174,20 +175,4 @@ fn one(s: &Session, names: &mut ShortIds, slot: &Slot) -> Result<Value, Problem>
         item["automated"] = json!(automated);
     }
     Ok(item)
-}
-
-/// What a preset sets. The other knobs go back to their default.
-fn preset(slot: &Slot, index: usize) -> Vec<(u16, f64)> {
-    if let Some(fx) = slot.device.midi_effect() {
-        let knobs = fx.preset(index).unwrap_or_default();
-        return (knobs.into_iter())
-            .filter_map(|(id, v)| Some((id, v?)))
-            .collect();
-    }
-    match slot.device {
-        moss_project_model::Device::Instrument { number, .. } => Instrument::from_number(number)
-            .and_then(|i| i.preset(index))
-            .unwrap_or_default(),
-        _ => Vec::new(),
-    }
 }

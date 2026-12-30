@@ -24,7 +24,8 @@ use moss_project_model::{
 };
 use moss_project_session::{
     AutomationMode, FileState, Format, JobKind, MidiEffect, MidiEvent, PersonState, Preferences,
-    RegionSound, Session, SharingStatus, SlotStatus, TrackSetup, TracksToAdd, midi_parameters,
+    RegionSound, Session, SharingStatus, SlotStatus, TrackSetup, TracksToAdd, built_in_parameters,
+    midi_parameters, preset_knobs, presets,
 };
 use moss_sharing::Invite;
 use moss_sharing::test_relay::{Held, Relay};
@@ -397,6 +398,65 @@ fn chords_and_keys_follow_the_song_across_two_sessions() {
     assert_eq!(b.project().chords(), song.chords());
     assert_eq!(b.project().song_sections(), song.song_sections());
     agree(&mut a, &mut b);
+}
+
+/// Two presets at the same moment, for every device that has some. A mixture of both is a sound
+/// that nobody has chosen, so each writes also the numbers that it leaves at their default or
+/// finds as it wants them.
+#[test]
+fn two_people_who_load_a_preset_hear_one_of_the_two() {
+    let (mut a, mut b) = together();
+    let mut slots = a.every_device();
+    let device = |rig: &Rig, slot| rig.project().slot(slot).unwrap().device.clone();
+    // Those of the MIDI effects are written knob by knob until they get their new presets.
+    slots.retain(|slot| device(&a, *slot).midi_effect().is_none());
+    slots.retain(|slot| presets(&device(&a, *slot)).len() > 1);
+    let numbers = |rig: &Rig, slot| {
+        let knobs = built_in_parameters(&device(rig, slot)).unwrap().iter();
+        let numbers = knobs.map(|knob| (knob.id, rig.knob(slot, knob.id).unwrap()));
+        numbers.collect::<Vec<_>>()
+    };
+    // One of the two has only usual numbers, where a device has such a preset.
+    let plain = |rig: &Rig, slot| {
+        let device = device(rig, slot);
+        let usual = built_in_parameters(&device).unwrap().iter();
+        let usual: Vec<_> = usual.map(|knob| (knob.id, knob.default)).collect();
+        let is_plain = |index: &usize| {
+            let knobs = preset_knobs(&device, *index).unwrap();
+            knobs.iter().all(|knob| usual.contains(knob))
+        };
+        (0..presets(&device).len()).find(is_plain).unwrap_or(0)
+    };
+    for ben_has_it_plain in [true, false] {
+        for &slot in &slots {
+            let last = presets(&device(&a, slot)).len() - 1;
+            a.load_preset(slot, last).unwrap();
+        }
+        agree(&mut a, &mut b);
+        a.close();
+        b.until("Ben notices", is_offline);
+        let mut both = Vec::new();
+        let mut load = |rig: &mut Rig, has_it_plain: bool| {
+            for &slot in &slots {
+                let plain = plain(rig, slot);
+                let other = usize::from(plain == 0);
+                let index = if has_it_plain { plain } else { other };
+                rig.load_preset(slot, index).unwrap();
+                both.push((slot, numbers(rig, slot)));
+            }
+            rig.tick();
+        };
+        load(&mut b, ben_has_it_plain);
+        a.open();
+        load(&mut a, !ben_has_it_plain);
+        agree(&mut a, &mut b);
+        for &slot in &slots {
+            let name = device(&a, slot).name().to_owned();
+            let now = numbers(&a, slot);
+            assert_eq!(now, numbers(&b, slot), "{name}");
+            assert!(both.contains(&(slot, now)), "{name}: a mixture");
+        }
+    }
 }
 
 #[test]

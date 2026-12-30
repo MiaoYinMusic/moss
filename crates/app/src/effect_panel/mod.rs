@@ -8,7 +8,7 @@ mod preview;
 pub use preview::SamplePreview;
 mod midi;
 use instrument::Selection;
-use moss_project_model::MidiEffect;
+use moss_project_model::{BuiltIn, Device, MidiEffect};
 use moss_project_session::Instrument;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +24,19 @@ impl Face {
             Self::Midi(e) => e.name(),
             Self::Instrument(i) => i.name(),
         }
+    }
+    fn presets(self) -> Vec<moss_project_session::Preset> {
+        moss_project_session::presets(&match self {
+            Self::Fx(effect) => Device::BuiltIn(BuiltIn {
+                effect: effect.number(),
+                name: effect.name().into(),
+            }),
+            Self::Midi(effect) => Device::MidiFx(effect),
+            Self::Instrument(instrument) => Device::Instrument {
+                number: instrument.number(),
+                name: instrument.name().into(),
+            },
+        })
     }
     fn parameters(self) -> &'static [Parameter] {
         match self {

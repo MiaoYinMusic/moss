@@ -12,7 +12,7 @@ use crate::{
 use moss_effects::{Effect, Kind, Parameter, Unit};
 use moss_project_model::{Automated, BuiltIn, Device, MidiEffect, SlotId, TrackId};
 use moss_project_session::wave_synth::stored;
-use moss_project_session::{Instrument, ParameterInfo, Session};
+use moss_project_session::{Instrument, ParameterInfo, Session, presets};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -337,18 +337,17 @@ pub(super) fn apply(
     new: bool,
 ) -> Result<Vec<&'static Parameter>, Problem> {
     if let Some(name) = preset {
-        let list = presets(
-            &s.project()
-                .slot(id)
-                .ok_or_else(|| Problem::new("Choose a current slot."))?
-                .device,
-        );
+        let slot = s.project().slot(id);
+        let device = &slot
+            .ok_or_else(|| Problem::new("Choose a current slot."))?
+            .device;
+        let list: Vec<_> = presets(device).iter().map(|preset| preset.name).collect();
         let index = list
             .iter()
             .position(|n| n.eq_ignore_ascii_case(name.trim()))
             .ok_or_else(|| {
                 if list.is_empty() {
-                    Problem::new("Choose a built-in instrument, Arpeggiator or Chord for presets.")
+                    Problem::new(format!("{} has no presets.", device.name()))
                 } else {
                     Problem::new(format!("Choose a preset from {}", list.join(", ")))
                 }
@@ -822,16 +821,6 @@ impl Act for TakeOver {
         let names: Vec<_> = slots.iter().map(|id| s.name_of(Thing::Slot(*id))).collect();
         *s.work = Some(crate::jobs::Work::TakeOver(slots));
         Ok(json!({"slots":names}))
-    }
-}
-
-pub(crate) fn presets(device: &Device) -> Vec<&'static str> {
-    match device {
-        Device::Instrument { number, .. } => Instrument::from_number(*number)
-            .map(Instrument::presets)
-            .unwrap_or_default(),
-        Device::MidiFx(fx) => fx.presets(),
-        _ => vec![],
     }
 }
 

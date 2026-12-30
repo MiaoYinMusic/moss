@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::actions::{
-    effects::{built_in, info, param_name, presets, somebody_elses, title},
+    effects::{built_in, info, param_name, somebody_elses, title},
     groups, pitch as tuning,
     sampler::recording_id,
 };
@@ -12,8 +12,8 @@ use moss_project_model::{
     Automated, Bars, Choice, Chord, Clip, ControlKind, KeySignature, Loop, NoteName, Project,
     SlotId, Tap, Ticks, Track, TrackId, TrackKind,
 };
-use moss_project_session::{FreezeState, Session, wave_synth::is_off_point};
-use serde_json::{Value, json};
+use moss_project_session::{FreezeState, Session, presets, wave_synth::is_off_point};
+use serde_json::{Map, Value, json};
 
 use crate::action_context::{Pointing, Regions};
 use crate::action_runner::open_alternative;
@@ -1518,7 +1518,7 @@ impl ActionRunner {
                     && let Some(device) = q.slot.as_deref().and_then(|v| built_in(v.trim()))
                 {
                     return Ok(if q.kind == "presets" {
-                        page(skip, presets(&device).into_iter().map(Value::from))
+                        preset_list(&device, skip)
                     } else {
                         defaults(&device, skip)
                     });
@@ -1535,7 +1535,7 @@ impl ActionRunner {
                     .slot(id)
                     .ok_or_else(|| Problem::new("Read strip and choose a current slot."))?;
                 match q.kind.as_str() {
-                    "presets" => page(skip, presets(&slot.device).into_iter().map(Value::from)),
+                    "presets" => preset_list(&slot.device, skip),
                     "zones" => {
                         if s.instrument(id) != Some(moss_project_session::Instrument::Sampler) {
                             return Err(Problem::new("Choose a Sampler slot."));
@@ -1780,6 +1780,19 @@ fn knob_notes(device: &moss_project_model::Device, result: &mut Value) {
     }
 }
 
+fn preset_list(device: &moss_project_model::Device, skip: usize) -> Value {
+    let presets = presets(device);
+    let names = presets.iter().map(|preset| json!(preset.name));
+    let mut result = page(skip, names);
+    let shown = presets.iter().skip(skip).take(MOST);
+    let good_for = shown.filter_map(|it| Some((it.name.to_owned(), json!(it.good_for?))));
+    let good_for: Map<_, _> = good_for.collect();
+    if !good_for.is_empty() {
+        result["good_for"] = Value::Object(good_for);
+    }
+    result
+}
+
 fn defaults(device: &moss_project_model::Device, skip: usize) -> Value {
     let parameters = moss_project_session::built_in_parameters(device).unwrap_or_default();
     let none = Default::default();
@@ -1822,7 +1835,8 @@ fn knobs(s: &Session, id: SlotId, skip: usize) -> Result<Value, Problem> {
                 item
             }),
         );
-        result["presets"] = json!(presets(&slot.device));
+        let names = presets(&slot.device).into_iter().map(|preset| preset.name);
+        result["presets"] = names.collect();
         knob_notes(&slot.device, &mut result);
         crate::actions::wave_synth::describe(s, slot, &mut result);
         if let moss_project_session::SlotStatus::Crashed(why) = s.slot_state(id).status {

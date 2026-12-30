@@ -5,6 +5,7 @@ use moss_project_model::{
     Automated, BuiltIn, Device, EditError, Editor, Project, Slot, SlotId, TrackId, TrackKind,
 };
 
+use crate::presets::{preset_knobs, write_as_a_whole};
 use crate::wave_synth::stored;
 use crate::{Session, SessionError};
 
@@ -25,10 +26,12 @@ pub(crate) fn device_of(effect: Effect) -> Device {
 /// that only gets sends, a reverb or a delay gives nothing but its own sound: the
 /// tracks are heard already.
 fn fitting(project: &Project, track: TrackId, effect: Effect) -> Vec<(u16, Option<f64>)> {
-    let is_bus = (project.track(track)).is_some_and(|track| track.kind == TrackKind::Bus);
+    let is_bus_without_input = project
+        .track(track)
+        .is_some_and(|strip| strip.kind == TrackKind::Bus && strip.input.is_none());
     let strips = project.strips_in_order().into_iter();
     let has_tracks = strips.map(|strip| strip.output).any(|to| to == Some(track));
-    if !is_bus || has_tracks {
+    if !is_bus_without_input || has_tracks {
         return Vec::new();
     }
     let knobs = effect.parameters().iter();
@@ -165,22 +168,32 @@ impl Session {
         slot: SlotId,
         index: usize,
     ) -> Result<(), EditError> {
-        let device = &editor
-            .project()
-            .slot(slot)
-            .ok_or(EditError::NoSuchSlot(slot))?
-            .device;
+        let there = editor.project().slot(slot);
+        let Slot { device, track, .. } = there.ok_or(EditError::NoSuchSlot(slot))?;
         if device.midi_effect().is_some() {
             return editor.load_midi_preset(slot, index);
         }
-        let patch =
-            instrument_of(device)
-                .and_then(|i| i.preset(index))
-                .ok_or(EditError::WrongKind(
-                    "choose a preset of a built-in instrument",
-                ))?;
-        let knobs: Vec<_> = patch.into_iter().map(|(id, v)| (id, Some(v))).collect();
-        editor.group("Load Instrument Preset", |e| e.turn_knobs(slot, &knobs))
+        let effect = device.built_in().and_then(effect_of);
+        let label = match (effect, instrument_of(device)) {
+            (Some(_), _) => "Load Preset",
+            (None, Some(_)) => "Load Instrument Preset",
+            (None, None) => {
+                return Err(EditError::WrongKind(
+                    "choose an instrument or an effect of Moss",
+                ));
+            }
+        };
+        let none = EditError::OutOfRange("choose a preset in the list");
+        let mut knobs = preset_knobs(device, index).ok_or(none)?;
+        // A bus that only gets sends still gives nothing but the sound of the effect.
+        let fitting = effect.map(|effect| fitting(editor.project(), *track, effect));
+        for (id, value) in fitting.into_iter().flatten() {
+            let knob = knobs.iter_mut().find(|knob| knob.0 == id);
+            if let (Some(knob), Some(value)) = (knob, value) {
+                knob.1 = value;
+            }
+        }
+        write_as_a_whole(editor, label, slot, &knobs)
     }
 
     /// Initial knob settings for the routing in this snapshot.

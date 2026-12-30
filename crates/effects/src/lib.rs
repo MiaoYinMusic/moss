@@ -6,12 +6,14 @@ mod delay;
 mod dynamics;
 mod eq;
 mod parameter;
+mod presets;
 mod reverb;
 
 pub use dynamics::{TRUE_PEAK_PHASES, compressor_curve};
 pub use eq::eq_response;
 pub use moss_sound_kit::{Kind, Parameter, Unit};
 pub use parameter::Effect;
+pub use presets::Preset;
 
 use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
 use moss_sound_kit::{Manual, sample_rate_or_default};
