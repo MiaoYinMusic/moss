@@ -27,7 +27,7 @@ use moss_project_model::project_file::{FileId, id_at, rename_folder};
 use crate::session::check_media_folder;
 use crate::sounds::Task;
 use crate::state::media_hash;
-use crate::{Session, SessionError};
+use crate::{Session, SessionError, SharingStatus};
 
 const FOLDER: &str = "Templates";
 const ENDING: &str = ".moss";
@@ -370,8 +370,12 @@ impl Session {
     }
 
     /// Whether the files that `copy` waits for can still come, also those that the project does
-    /// not need any more. They do not if sharing has ended here, or goes on through another server.
+    /// not need any more. They do not if sharing has ended here, or goes on through another server,
+    /// or if the server refuses this copy.
     pub fn can_complete(&self, copy: &TemplateCopy) -> bool {
+        if matches!(self.sharing().status, SharingStatus::Refused(_)) {
+            return false;
+        }
         // After Save As, they would come to another folder.
         self.sharing.fetches_for_copy(&copy.awaited) && copy.files == self.files()
     }
