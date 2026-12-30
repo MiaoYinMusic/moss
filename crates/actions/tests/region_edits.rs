@@ -742,6 +742,44 @@ fn repeated_paste_counts_one_pass_and_loop_ends_stop_at_the_next_region() {
 }
 
 #[test]
+fn a_loop_finds_the_next_region_without_going_through_the_song() {
+    use moss_project_model::CLIP_VISITS;
+
+    let (mut d, mut r) = keys();
+    let looks = |d: &mut ActionRunner, r: &mut Rig, action| {
+        CLIP_VISITS.set(0);
+        perform(d, r, json!([action])).unwrap();
+        CLIP_VISITS.get()
+    };
+    let copies = json!({"do":"copy_regions","regions":"r1","to":"4","times":199,"every":"3 bars","alias":true});
+    perform(&mut d, &mut r, json!([copies])).unwrap();
+    assert_eq!(r.project().clips().len(), 200);
+    let renamed = looks(
+        &mut d,
+        &mut r,
+        json!({"do":"set_region","regions":"all","name":"Verse"}),
+    );
+    let looped = looks(
+        &mut d,
+        &mut r,
+        json!({"do":"set_region","regions":"all","loop_until":"2000"}),
+    );
+    assert!(
+        looped < renamed + 4 * 200,
+        "{looped} looks for the loops, {renamed} for the names"
+    );
+    let project = r.project();
+    assert!(project.clips().all(|c| {
+        let next = project
+            .clips()
+            .map(|o| o.start)
+            .filter(|start| *start > c.start)
+            .min();
+        c.repeats_until == next.unwrap_or(1999 * 4 * BEAT)
+    }));
+}
+
+#[test]
 fn manual_flex_reports_and_updates_the_other_locked_microphone() {
     let (mut d, mut r) = audio();
     let done=perform(&mut d,&mut r,json!([
@@ -1291,4 +1329,29 @@ fn an_agent_reads_a_late_release_at_zero_and_can_give_it_an_attack() {
         perform(&mut d, &mut r, json!([action])).unwrap();
     }
     assert_eq!(r.project().performance(track).notes.len(), 2);
+}
+
+#[test]
+fn too_many_copies_are_refused_before_the_first() {
+    let (mut d, mut r) = keys();
+    perform(
+        &mut d,
+        &mut r,
+        json!([{"do":"copy_regions","regions":"r1","to":"2","times":131,"every":"1/16","alias":true}]),
+    )
+    .unwrap();
+    let before = r.project().clone();
+    assert_eq!(before.clips().len(), 132);
+    r.edit(|e| Ok(e.take_outgoing())).unwrap();
+    let copies = |times| json!([{"do":"copy_regions","regions":"all","to":"20","times":times,"every":"12 bars","alias":true}]);
+    let error = perform(&mut d, &mut r, copies(500)).unwrap_err();
+    assert_eq!(
+        error.text,
+        "action 1: copy_regions: Choose fewer regions or copies."
+    );
+    assert_eq!(r.project(), &before);
+    assert!(r.editor().outgoing().is_empty());
+
+    perform(&mut d, &mut r, copies(100)).unwrap();
+    assert_eq!(r.project().clips().len(), 13_332);
 }

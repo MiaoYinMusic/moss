@@ -20,6 +20,7 @@ mod midi_light;
 mod new_track;
 mod project_audio;
 mod question;
+mod region_drags;
 mod ruler_zoom;
 mod stack_dialog;
 mod stacks;

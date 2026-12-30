@@ -1,7 +1,9 @@
 //! Exercise audio editor input.
 
 use super::*;
-use crate::commands::{DeleteSelection, SliceAtTransients, ZoomIn, ZoomToFit};
+use crate::commands::{
+    DeleteSelection, NextRegion, PreviousRegion, SliceAtTransients, ZoomIn, ZoomToFit,
+};
 use crate::ui_tests::zoom::{HANDS, cursor_style, draw_around, let_go, zoom_tool};
 use gpui::{Entity, MouseUpEvent, Render, TestAppContext, VisualTestContext, div};
 use moss_project_model::{ClipTarget, Editor, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, demo};
@@ -29,12 +31,15 @@ struct Parent(Entity<AudioEditor>, Rc<RefCell<Vec<&'static str>>>);
 impl Render for Parent {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let (deleted, zoomed) = (self.1.clone(), self.1.clone());
+        let (before, after) = (self.1.clone(), self.1.clone());
         div()
             .size_full()
             .key_context("Daw")
             .child(self.0.clone())
             .on_action(move |_: &DeleteSelection, _, _| deleted.borrow_mut().push("delete"))
             .on_action(move |_: &ZoomIn, _, _| zoomed.borrow_mut().push("zoom"))
+            .on_action(move |_: &PreviousRegion, _, _| before.borrow_mut().push("previous"))
+            .on_action(move |_: &NextRegion, _, _| after.borrow_mut().push("next"))
             .on_action(|_: &SliceAtTransients, _, _| {})
     }
 }
@@ -166,6 +171,42 @@ impl<'a> Rig<'a> {
         self.cx.simulate_event(up);
     }
 
+    fn backspace(&mut self, is_held: bool) {
+        self.cx.simulate_event(KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("backspace").unwrap(),
+            is_held,
+            prefer_character_input: false,
+        });
+    }
+
+    fn let_backspace_go(&mut self) {
+        self.cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("backspace").unwrap(),
+        });
+    }
+
+    /// The middles of the notes of a region, from left to right.
+    fn notes(&self, clip: ClipId) -> Vec<(u64, Pt)> {
+        self.read(|e| {
+            let r = e.region(clip).unwrap();
+            let notes = r.notes().map(|n| (n.from, e.bar(r, n, 0).center()));
+            let mut notes: Vec<_> = notes.collect();
+            notes.sort_by(|(_, a), (_, b)| f32::from(a.x).total_cmp(&b.x.into()));
+            notes
+        })
+    }
+
+    fn chosen(&self) -> Vec<u64> {
+        self.read(|e| e.pitch.selected.iter().copied().collect())
+    }
+
+    fn turn_on_flex_pitch(&mut self) {
+        let track = self.project.project().clip(DRUMS).unwrap().track;
+        let mode = Some(FlexMode::Pitch);
+        self.project.set_track_flex(track, mode).unwrap();
+        self.show(&[DRUMS]);
+    }
+
     fn double_click(&mut self, at: Pt) {
         self.click(at, 1);
         self.click(at, 2);
@@ -291,10 +332,219 @@ fn a_marker_goes_away_by_a_double_click_or_the_delete_key(cx: &mut TestAppContex
     rig.cx.simulate_keystrokes("backspace");
     assert_eq!(rig.apply(), []);
     assert!(rig.passed_on.borrow().is_empty());
+    rig.let_backspace_go();
     // Without a marker, the key is about the region again.
     rig.cx
         .simulate_keystrokes(&crate::commands::pressed("backspace cmd-right"));
     assert_eq!(*rig.passed_on.borrow(), ["delete"]);
+}
+
+/// One press, however long, is about one thing.
+#[gpui::test]
+fn a_held_delete_key_takes_only_the_marker(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    for frame in [24_000, 60_000] {
+        let at = rig.at(frame, 0.25);
+        rig.click(at, 1);
+        rig.apply();
+    }
+    let at = rig.at(24_000, 0.75);
+    rig.click(at, 1);
+    rig.backspace(false);
+    assert_eq!(rig.apply(), [(60_000, 60_000)]);
+    // X11 does not say that a key repeats.
+    for is_held in [true, true, true, false, false, false] {
+        rig.backspace(is_held);
+    }
+    assert_eq!(rig.take(), []);
+    assert!(rig.passed_on.borrow().is_empty());
+    // The next press is about the region.
+    rig.let_backspace_go();
+    rig.backspace(false);
+    assert_eq!(rig.take(), []);
+    assert_eq!(*rig.passed_on.borrow(), ["delete"]);
+}
+
+/// The hand on the mouse does not wait for the one on the keys.
+#[gpui::test]
+fn a_click_does_not_free_a_held_delete_key(cx: &mut TestAppContext) {
+    for place in ["the ruler", "another marker", "an empty place"] {
+        let mut cx = cx.clone();
+        let mut rig = Rig::new(&mut cx);
+        for frame in [24_000, 60_000] {
+            let at = rig.at(frame, 0.25);
+            rig.click(at, 1);
+            rig.apply();
+        }
+        let at = rig.at(24_000, 0.25);
+        rig.click(at, 1);
+        rig.backspace(false);
+        assert_eq!(rig.apply(), [(60_000, 60_000)]);
+        rig.backspace(true);
+        let marker = rig.at(60_000, 0.25);
+        let beside = match place {
+            "the ruler" => point(at.x, rig.read(|e| e.areas.ruler.center().y)),
+            "another marker" => marker,
+            _ => rig.read(|e| e.areas.lane.bottom_right()) - point(px(5.0), px(5.0)),
+        };
+        rig.click(beside, 1);
+        rig.take();
+        rig.backspace(true);
+        rig.backspace(false);
+        assert_eq!(rig.take(), [], "{place}");
+        assert!(rig.passed_on.borrow().is_empty(), "{place}");
+        // The next press is about what was clicked.
+        rig.let_backspace_go();
+        rig.backspace(false);
+        let is_marker = place == "another marker";
+        assert_eq!(rig.take().len(), usize::from(is_marker), "{place}");
+        assert_eq!(rig.passed_on.borrow().is_empty(), is_marker, "{place}");
+    }
+}
+
+/// Another window has seen it, or nobody: a Mac does not tell while ⌘ is down.
+#[gpui::test]
+fn a_delete_key_that_comes_up_unseen_holds_nothing_back(cx: &mut TestAppContext) {
+    for why in ["the focus goes", "the window goes", "another key"] {
+        let mut cx = cx.clone();
+        let mut rig = Rig::new(&mut cx);
+        rig.cx.update(|window, _| window.activate_window());
+        rig.cx.run_until_parked();
+        let at = rig.at(24_000, 0.25);
+        rig.click(at, 1);
+        rig.apply();
+        rig.click(at, 1);
+        rig.backspace(false);
+        assert_eq!(rig.apply(), []);
+        let focus = rig.read(|e| e.focus.clone());
+        match why {
+            "the focus goes" => rig.cx.update(|window, cx| window.blur(cx)),
+            "the window goes" => rig.cx.deactivate_window(),
+            _ => rig.cx.simulate_keystrokes("x"),
+        }
+        rig.cx.run_until_parked();
+        rig.cx.update(|window, cx| {
+            window.activate_window();
+            focus.focus(window, cx);
+        });
+        rig.cx.run_until_parked();
+        rig.backspace(false);
+        assert_eq!(*rig.passed_on.borrow(), ["delete"], "{why}");
+    }
+}
+
+#[gpui::test]
+fn the_delete_key_waits_while_a_marker_is_held(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let at = rig.at(24_000, 0.25);
+    rig.click(at, 1);
+    rig.apply();
+    rig.cx.simulate_mouse_down(at, MouseButton::Left, NONE);
+    rig.backspace(false);
+    rig.backspace(true);
+    assert_eq!(rig.take(), []);
+    assert!(rig.passed_on.borrow().is_empty());
+    rig.let_backspace_go();
+    // The drag goes on.
+    let to = at + point(px(20.0), px(0.0));
+    rig.cx.simulate_mouse_move(to, MouseButton::Left, FINE);
+    rig.cx.simulate_mouse_up(to, MouseButton::Left, FINE);
+    let points = rig.apply();
+    let heard = points.iter().find(|(frame, _)| *frame == 24_000).unwrap().1;
+    assert!(heard > 24_000, "{points:?}");
+}
+
+/// Delete in the Edit menu has no key that comes up.
+#[gpui::test]
+fn the_delete_key_works_after_delete_in_the_menu(cx: &mut TestAppContext) {
+    for with in ["the mouse", "enter"] {
+        let mut cx = cx.clone();
+        let mut rig = Rig::new(&mut cx);
+        let at = rig.at(24_000, 0.25);
+        rig.click(at, 1);
+        rig.apply();
+        rig.click(at, 1);
+        if with == "enter" {
+            rig.cx.simulate_keystrokes("down enter");
+        }
+        rig.cx.dispatch_action(DeleteSelection);
+        assert_eq!(rig.apply(), []);
+        assert!(rig.passed_on.borrow().is_empty());
+        rig.backspace(false);
+        assert_eq!(*rig.passed_on.borrow(), ["delete"], "{with}");
+    }
+}
+
+/// The grid would pull at a marker or a note that lies beside it, and stretch the sound.
+#[gpui::test]
+fn a_slip_on_a_marker_off_the_grid_stretches_nothing(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.hits[3] = 55_000;
+    rig.show(&[DRUMS]);
+    let at = rig.at(55_000, 0.25);
+    let slip = |x, y| at + point(px(x), px(y));
+    // A new one is made where the sound is.
+    rig.drag(at, slip(0.0, 5.0), NONE);
+    assert_eq!(rig.apply(), [(55_000, 55_000)]);
+    for to in [slip(0.0, 5.0), slip(0.0, -5.0), slip(3.0, 2.0)] {
+        rig.drag(at, to, NONE);
+        assert_eq!(rig.take(), [], "to {to:?}");
+    }
+    // There and back.
+    rig.cx.simulate_mouse_down(at, MouseButton::Left, NONE);
+    for to in [slip(30.0, 0.0), slip(1.0, 0.0)] {
+        rig.cx.simulate_mouse_move(to, MouseButton::Left, NONE);
+    }
+    rig.cx
+        .simulate_mouse_up(slip(1.0, 0.0), MouseButton::Left, NONE);
+    assert_eq!(rig.take(), []);
+    // Aside, it goes to the grid, and the ends of the recording stay.
+    rig.drag(at, slip(-6.0, 0.0), NONE);
+    assert_eq!(rig.apply(), [(0, 0), (55_000, 54_000), (240_000, 240_000)]);
+}
+
+#[gpui::test]
+fn a_slip_on_a_note_off_the_grid_stretches_nothing(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let track = rig.project.project().clip(DRUMS).unwrap().track;
+    let target = ClipTarget {
+        clip: DRUMS,
+        track,
+        start: 100 * TICKS_PER_SHOWN_TICK,
+    };
+    rig.project.move_clips(&[target]).unwrap();
+    rig.turn_on_flex_pitch();
+    let note = rig.read(|e| {
+        let r = e.region(DRUMS).unwrap();
+        let first = r.notes().next().unwrap();
+        e.bar(r, first, 0)
+    });
+    let y = note.center().y;
+    let (left, right) = (
+        point(note.left() + px(1.0), y),
+        point(note.right() - px(1.0), y),
+    );
+    for (what, at, slips) in [
+        ("left edge", left, [(0.0, 5.0), (0.0, -3.0), (3.0, 1.0)]),
+        ("right edge", right, [(0.0, 5.0), (0.0, -3.0), (-3.0, 1.0)]),
+        ("note", note.center(), [(2.0, 0.0), (3.0, 1.0), (-3.0, 0.0)]),
+    ] {
+        for (x, y) in slips {
+            rig.drag(at, at + point(px(x), px(y)), NONE);
+            assert_eq!(rig.take(), [], "{what}, {x} aside and {y} down");
+        }
+        // Aside, it moves.
+        rig.drag(at, at + point(px(12.0), px(0.0)), NONE);
+        let events = rig.take();
+        let is_moved = matches!(
+            events[..],
+            [AudioEvent::Pitch {
+                action: PitchAction::Move(..),
+                ..
+            }]
+        );
+        assert!(is_moved, "{what}: {events:?}");
+    }
 }
 
 #[gpui::test]
@@ -793,6 +1043,54 @@ fn pitch_drags_send_one_operation_on_release(cx: &mut TestAppContext) {
         }] if notes.len() == 2 && notes[1].shift == -45));
 }
 
+/// Of the regions that are selected, one is worked on, whichever comes first.
+#[gpui::test]
+fn flex_pitch_stays_with_the_region_of_the_chosen_note(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.turn_on_flex_pitch();
+    let drums = rig.project.project().clip(DRUMS).unwrap().clone();
+    let target = ClipTarget {
+        clip: DRUMS,
+        track: drums.track,
+        start: drums.end(),
+    };
+    let copy = rig.project.copy_clips(&[target], false).unwrap()[0];
+    let both = [DRUMS, copy];
+    rig.show(&both);
+    rig.editor.update(rig.cx, |e, _| e.fit());
+    rig.cx.run_until_parked();
+    let (note, at) = rig.notes(copy)[0];
+    rig.click(at, 1);
+    rig.take();
+    // As after each edit, also one of somebody else.
+    for _ in 0..3 {
+        let view = rig.read(|e| (e.pitch.centre, e.pitch.span));
+        rig.cx.simulate_keystrokes("alt-up");
+        let events = rig.take();
+        let [AudioEvent::Pitch { clip, notes, .. }] = &events[..] else {
+            panic!("{events:?}");
+        };
+        assert_eq!((*clip, notes.len(), notes[0].from), (copy, 1, note));
+        rig.show(&both);
+        assert_eq!(rig.read(|e| e.pitch.clip), Some(copy));
+        assert_eq!(rig.chosen(), [note]);
+        assert_eq!(rig.read(|e| (e.pitch.centre, e.pitch.span)), view);
+    }
+    let perfect = PitchAction::Perfect;
+    rig.editor
+        .update(rig.cx, |e, cx| e.pitch_command(perfect, cx));
+    let events = rig.take();
+    assert!(
+        matches!(&events[..], [AudioEvent::Pitch { clip, notes, .. }]
+            if *clip == copy && notes.len() == 1),
+        "{events:?}"
+    );
+    // Whoever selects another region goes on with that one.
+    rig.show(&[DRUMS]);
+    assert_eq!(rig.read(|e| e.pitch.clip), Some(DRUMS));
+    assert!(rig.chosen().is_empty());
+}
+
 #[gpui::test]
 fn octave_commands_move_flex_pitch_notes_by_twelve_hundred_cents(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
@@ -832,6 +1130,80 @@ fn octave_commands_move_flex_pitch_notes_by_twelve_hundred_cents(cx: &mut TestAp
         rig.cx.simulate_keystrokes(others);
         assert_eq!(rig.take(), []);
     }
+}
+
+#[gpui::test]
+fn the_arrows_go_from_note_to_note(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.turn_on_flex_pitch();
+    for reversed in [false, true] {
+        rig.project.set_region_reverse(&[DRUMS], reversed).unwrap();
+        rig.show(&[DRUMS]);
+        rig.editor.update(rig.cx, |e, _| {
+            e.fit();
+            e.pitch.selected.clear();
+        });
+        rig.cx.run_until_parked();
+        let [(left, at), (right, _)] = rig.notes(DRUMS)[..] else {
+            panic!("the drums have two notes here");
+        };
+        rig.click(at, 1);
+        assert_eq!(rig.chosen(), [left]);
+        // The last one stays, and the key does not go on to the next region.
+        for (key, note) in [
+            ("right", right),
+            ("right", right),
+            ("left", left),
+            ("left", left),
+        ] {
+            rig.cx.simulate_keystrokes(key);
+            assert_eq!(rig.chosen(), [note], "{key}, reversed {reversed}");
+        }
+        // From the last of several, and there is none after it.
+        let all = &crate::commands::pressed("cmd-a");
+        rig.cx.simulate_keystrokes(all);
+        for key in ["right", "left"] {
+            rig.cx.simulate_keystrokes(key);
+            assert_eq!(rig.chosen().len(), 2, "{key}, reversed {reversed}");
+        }
+        assert!(rig.passed_on.borrow().is_empty());
+        assert_eq!(rig.take(), []);
+    }
+}
+
+#[gpui::test]
+fn the_arrows_wait_while_a_note_is_dragged(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.turn_on_flex_pitch();
+    let (note, at) = rig.notes(DRUMS)[0];
+    let up = at - point(px(0.), px(rig.read(|e| e.pitch_height())));
+    rig.cx.simulate_mouse_down(at, MouseButton::Left, NONE);
+    rig.cx.simulate_mouse_move(up, MouseButton::Left, NONE);
+    rig.cx.simulate_keystrokes("right");
+    assert_eq!(rig.chosen(), [note]);
+    rig.cx.simulate_mouse_up(up, MouseButton::Left, NONE);
+    assert!(rig.passed_on.borrow().is_empty());
+    assert_eq!(rig.take().len(), 1);
+}
+
+#[gpui::test]
+fn without_a_chosen_note_the_arrows_are_about_the_regions(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.turn_on_flex_pitch();
+    let editor = rig.editor.clone();
+    rig.cx
+        .update(|window, cx| editor.focus_handle(cx).focus(window, cx));
+    rig.cx.simulate_keystrokes("right left");
+    assert!(rig.chosen().is_empty());
+    // A click beside the notes.
+    let (_, at) = rig.notes(DRUMS)[0];
+    rig.click(at, 1);
+    let beside = rig.read(|e| e.waves().origin) + point(px(3.), px(3.));
+    rig.click(beside, 1);
+    assert!(rig.chosen().is_empty());
+    rig.cx.simulate_keystrokes("right left");
+    let passed_on = ["next", "previous", "next", "previous"];
+    assert_eq!(*rig.passed_on.borrow(), passed_on);
 }
 
 #[gpui::test]

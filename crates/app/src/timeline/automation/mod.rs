@@ -21,7 +21,7 @@ use crate::menus::Popup;
 use crate::presenters::wave_synth;
 use crate::timeline::global_tracks::Selected;
 use crate::timeline::paint::{clip_inset, clip_title_bottom};
-use crate::timeline::{Gesture, Timeline, Tool, passed_threshold};
+use crate::timeline::{Gesture, SIDEWAYS, Timeline, Tool, passed_threshold};
 
 type Pt = Point<Pixels>;
 
@@ -33,8 +33,6 @@ const MIN_TRACK_HEIGHT: f32 = 44.0;
 const MARGIN: f32 = 5.0;
 /// So close to a point or a line, the pointer means it.
 const REACH: f32 = 6.0;
-/// A drag up or down does not move points in time before it goes this far.
-const SIDEWAYS: f32 = 4.0;
 /// A shorter line has no dot, so that there is room beside it for a new point.
 const ROOM_FOR_DOT: f32 = 40.0;
 /// A line that goes less than this up or down is level: there is nothing to bend.

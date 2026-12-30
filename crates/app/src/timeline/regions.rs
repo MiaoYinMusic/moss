@@ -1,6 +1,7 @@
 //! Region selection and gestures. Only the preview moves until mouse-up.
 
-use std::ops::Range;
+use std::collections::HashMap;
+use std::ops::{Deref, Range};
 use std::sync::Arc;
 
 use crate::macos::LOOP_POINTER;
@@ -9,13 +10,16 @@ use crate::timeline::global_tracks::Selected;
 use crate::timeline::paint::clip_title_bottom;
 use crate::timeline::region_automation::Placement;
 use crate::timeline::region_clipboard::Clipboard;
+use crate::timeline::viewport::Viewport;
 use crate::timeline::{Copied, Gesture, OpenEditor, Timeline, Tool, passed_threshold};
 use crate::widgets;
-use gpui::{App, Bounds, Context, CursorStyle, Modifiers, MouseDownEvent, Pixels, Point, Window};
+use gpui::{
+    App, Bounds, Context, CursorStyle, Modifiers, MouseDownEvent, Pixels, Point, Window, point, px,
+};
 use moss_media_files::Peaks;
 use moss_project_model::{
-    Clip, ClipId, ClipTarget, DragMode, EditError, Editor, FileHash, Loop, MAX_TIME, Project,
-    TICKS_PER_SHOWN_TICK, Ticks, TrackId, TrackKind, gain_of,
+    Clip, ClipId, ClipTarget, DragMode, EditError, Editor, FileHash, Loop, MAX_TIME, Placed,
+    Project, TICKS_PER_SHOWN_TICK, Ticks, TrackId, TrackKind, gain_of,
 };
 use moss_project_session::Joined;
 use moss_ui_kit::words::Text;
@@ -48,21 +52,82 @@ impl RegionFade {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many dragged regions have been looked at. Whoever takes the list goes through it.
+    pub(crate) static PREVIEW_LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many regions have been painted, without those in closed stacks.
+    pub(crate) static PAINTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many regions of closed stacks have been looked at to paint them.
+    pub(crate) static OVERVIEW_LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The regions as a drag shows them, in the order in which they are painted.
+#[derive(Default)]
+pub struct Preview {
+    clips: Vec<Clip>,
+    by_id: HashMap<ClipId, usize>,
+    by_track: HashMap<TrackId, Vec<Placed>>,
+}
+
+impl Preview {
+    fn new(clips: Vec<Clip>) -> Self {
+        let by_id = clips.iter().enumerate().map(|(i, c)| (c.id, i)).collect();
+        let mut on: HashMap<_, Vec<_>> = HashMap::new();
+        for clip in &clips {
+            on.entry(clip.track).or_default().push(clip);
+        }
+        let by_track = on.into_iter();
+        let by_track = by_track
+            .map(|(track, clips)| (track, Placed::in_time(clips)))
+            .collect();
+        Self {
+            clips,
+            by_id,
+            by_track,
+        }
+    }
+
+    pub fn get(&self, id: ClipId) -> Option<&Clip> {
+        #[cfg(test)]
+        PREVIEW_LOOKS.set(PREVIEW_LOOKS.get() + 1);
+        self.by_id.get(&id).map(|&i| &self.clips[i])
+    }
+
+    /// Those on this track at this tick.
+    fn at(&self, track: TrackId, tick: Ticks) -> impl Iterator<Item = &Clip> {
+        let lane = self.by_track.get(&track).map_or(&[][..], Vec::as_slice);
+        Placed::between(lane, tick, tick + 1).filter_map(|placed| self.get(placed.id))
+    }
+
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
+impl Deref for Preview {
+    type Target = [Clip];
+
+    fn deref(&self) -> &[Clip] {
+        #[cfg(test)]
+        PREVIEW_LOOKS.set(PREVIEW_LOOKS.get() + self.clips.len());
+        &self.clips
+    }
+}
+
 impl Workspace {
     pub(crate) fn region_fade(
         &self,
         c: &Clip,
         start: Ticks,
         incoming: bool,
-        preview: &[Clip],
+        preview: &Preview,
     ) -> Option<RegionFade> {
         let edge = if incoming { start } else { start + c.length };
         let neighbour = |tick| {
             self.between(c.track, tick, tick + 1)
-                .filter(|other| !preview.iter().any(|shown| shown.id == other.id))
-                .chain(preview.iter().filter(|other| {
-                    other.track == c.track && other.start <= tick && tick < other.repeats_until
-                }))
+                .filter(|other| preview.get(other.id).is_none())
+                .chain(preview.at(c.track, tick))
                 .filter(|other| !other.muted)
                 .max_by_key(|other| other.height())
         };
@@ -93,14 +158,14 @@ impl Workspace {
 #[derive(Clone, Copy, Debug)]
 pub struct Band {
     pressed: Pt,
+    /// The same as a time and as a way from the top of the first track. The view can scroll and
+    /// zoom while the button is down.
+    corner: (f64, f32),
     now: Pt,
+    has_moved: bool,
     extend: bool,
-}
-
-impl Band {
-    pub fn bounds(self) -> Bounds<Pixels> {
-        widgets::area_between(self.pressed, self.now)
-    }
+    /// The one in which it has caught something last.
+    view: Viewport,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -126,6 +191,8 @@ enum Part {
 pub struct RegionDrag {
     pub id: ClipId,
     pressed: Pt,
+    /// The view can scroll and zoom while the button is down.
+    pressed_tick: f64,
     pub now: Pt,
     part: Part,
     toggle: bool,
@@ -133,8 +200,12 @@ pub struct RegionDrag {
     pub copy: bool,
     pub alias: bool,
     stretch: Option<f64>,
+    /// See [`Grid::goes_aside`](crate::timeline::grid::Grid::goes_aside).
+    was_aside: bool,
     /// At the last movement.
     pub(super) modifiers: Modifiers,
+    /// The one that the preview was made for.
+    pub(super) view: Viewport,
 }
 
 /// Those that are still there.
@@ -264,8 +335,8 @@ impl Timeline {
         };
         let track = w.session().visible_parent(track, false);
         if w.session().closed(track, false) {
-            let blocks = w.overview(track);
-            let selected = |b: &Overview| b.clips.iter().any(|&id| w.is_selected(id));
+            let blocks = &w.overview(track).blocks;
+            let selected = |b: &Overview| b.is_selected;
             let block = if next {
                 let index = blocks.iter().rposition(selected).map_or(0, |i| i + 1);
                 blocks.get(index)
@@ -606,11 +677,9 @@ impl Timeline {
             return None;
         }
         let at = self.tick_under(p).floor() as Ticks;
-        let block = w
-            .overview(main)
-            .into_iter()
-            .find(|b| b.start <= at && at < b.end)?;
-        Some((main, block))
+        let blocks = &w.overview(main).blocks;
+        let block = blocks.iter().find(|b| b.start <= at && at < b.end)?;
+        Some((main, block.clone()))
     }
 
     pub fn clip_under<'a>(&self, p: Pt, cx: &'a Context<Self>) -> Option<&'a Clip> {
@@ -856,10 +925,14 @@ impl Timeline {
             if !m.shift {
                 self.select(track, vec![], cx);
             }
+            let y = f32::from(self.lane_position(p).y);
             self.gesture = Some(Gesture::Band(Band {
                 pressed: p,
+                corner: (self.tick_under(p), y - self.viewport.y_of_track(0)),
                 now: p,
+                has_moved: false,
                 extend: m.shift,
+                view: self.viewport,
             }));
         }
     }
@@ -901,6 +974,7 @@ impl Timeline {
         self.gesture = Some(Gesture::Region(RegionDrag {
             id: clicked[0],
             pressed: event.position,
+            pressed_tick: self.tick_under(event.position),
             now: event.position,
             part,
             toggle,
@@ -908,7 +982,9 @@ impl Timeline {
             copy: false,
             alias: false,
             stretch: None,
+            was_aside: false,
             modifiers: event.modifiers,
+            view: self.viewport,
         }));
     }
 
@@ -922,32 +998,53 @@ impl Timeline {
         });
     }
 
+    /// Where it is on the screen now, also outside of the lanes.
+    fn corner_of(&self, band: Band) -> Pt {
+        let (tick, y) = band.corner;
+        let y = px(y + self.viewport.y_of_track(0));
+        self.areas.lanes.origin + point(px(self.viewport.x_of(tick)), y)
+    }
+
+    /// Nothing for a click.
+    pub fn band_bounds(&self, band: Band) -> Option<Bounds<Pixels>> {
+        (band.has_moved).then(|| widgets::area_between(self.corner_of(band), band.now))
+    }
+
     pub fn move_band(&mut self, mut band: Band, now: Pt, cx: &mut Context<Self>) -> Band {
-        if !passed_threshold(band.pressed, now) && band.now == band.pressed {
+        band.has_moved |= passed_threshold(band.pressed, now);
+        if !band.has_moved {
             return band;
         }
         band.now = now;
-        let area = band.bounds().intersect(&self.areas.lanes);
+        band.view = self.viewport;
+        // Only the pointer stays in the lanes. The corner can have left them, and what it has
+        // caught with it.
+        let lanes = self.areas.lanes;
+        let now = now.clamp(&lanes.origin, &lanes.bottom_right());
+        let corner = self.corner_of(band);
+        let (tick, under) = (band.corner.0, self.tick_under(now));
+        let from = tick.min(under).floor() as Ticks;
+        let to = tick.max(under).ceil() as Ticks;
+        let (top, bottom) = (corner.y.min(now.y), corner.y.max(now.y));
         let mut ids = vec![];
         let w = self.document.read(cx);
-        let from = self.tick_under(area.origin).floor() as Ticks;
-        let to = self.tick_under(area.bottom_right()).ceil() as Ticks;
         for (row, t) in w.session().visible_tracks(false).iter().enumerate() {
             let lane = self.lane_bounds(row);
-            if lane.top() < area.bottom() && lane.bottom() > area.top() {
+            if lane.top() < bottom && lane.bottom() > top {
                 if w.session().closed(t.id, false) {
                     ids.extend(
                         w.overview(t.id)
-                            .into_iter()
+                            .blocks
+                            .iter()
                             .filter(|b| b.start < to && b.end > from)
-                            .flat_map(|b| b.clips),
+                            .flat_map(|b| b.clips.iter().copied()),
                     );
                 } else {
                     ids.extend(w.between(t.id, from, to).map(|c| c.id));
                 }
             }
         }
-        let track = self.track_under(band.pressed, cx).or_else(|| {
+        let track = self.track_under(corner, cx).or_else(|| {
             ids.first()
                 .and_then(|id| w.project().clip(*id))
                 .map(|c| w.session().visible_parent(c.track, false))
@@ -961,7 +1058,11 @@ impl Timeline {
     }
 
     pub fn release_band(&mut self, band: Band, cx: &mut Context<Self>) {
-        if band.extend && band.pressed == band.now {
+        // It can have scrolled under a still pointer.
+        if band.view != self.viewport {
+            self.move_band(band, band.now, cx);
+        }
+        if band.extend && !band.has_moved {
             self.seek(
                 self.snapped_tick_under(band.pressed, Modifiers::default(), cx),
                 cx,
@@ -1005,6 +1106,7 @@ impl Timeline {
         if self.preview.is_empty() && !passed_threshold(drag.pressed, position) {
             return drag;
         }
+        drag.view = self.viewport;
         let w = self.document.read(cx);
         let project = w.project();
         let Some(anchor) = project.clip(drag.target()) else {
@@ -1022,15 +1124,15 @@ impl Timeline {
             Part::Loop => anchor.repeats_until,
             _ => anchor.end(),
         };
-        let tick = if matches!(drag.part, Part::Loop | Part::Fade { .. }) {
-            self.tick_under(drag.now)
-        } else {
-            at as f64 + self.tick_under(drag.now) - self.tick_under(drag.pressed)
-        };
-        let snapped = if drag.part == Part::Loop {
-            self.loop_end(anchor, tick, modifiers, cx)
-        } else {
-            self.snapped(tick, modifiers, cx)
+        let under = self.tick_under(drag.now);
+        let way = under - drag.pressed_tick;
+        let pixels = (way / self.viewport.ticks_per_px()) as f32;
+        let is_aside = (self.grid).goes_aside(pixels, modifiers, &mut drag.was_aside);
+        let snapped = match drag.part {
+            Part::Loop => self.loop_end(anchor, under, modifiers, cx),
+            Part::Fade { .. } => self.snapped(under, modifiers, cx),
+            _ if !is_aside => at,
+            _ => self.snapped(at as f64 + way, modifiers, cx),
         };
         let mut delta = snapped - at;
         drag.stretch = None;
@@ -1073,7 +1175,7 @@ impl Timeline {
                 }
             }
         }
-        self.preview.clear();
+        let mut preview = Vec::with_capacity(self.held.len());
         let extra = (!self.held.contains(&anchor.id)).then_some(anchor);
         for c in clips(&self.held, project).chain(extra) {
             let takes_part = match drag.part {
@@ -1088,6 +1190,7 @@ impl Timeline {
             let mut shown = c.clone();
             match drag.part {
                 Part::Pitch(_) => return drag,
+                Part::Loop | Part::Fade { .. } if !is_aside => (),
                 Part::Move => {
                     if let Some(i) = index(c.track).and_then(|i| i.checked_add_signed(rows)) {
                         shown.track = tracks[i].id;
@@ -1124,8 +1227,7 @@ impl Timeline {
                 }
                 Part::Loop => {
                     // It stops at the next region, and does not play over it.
-                    let next = project.clips_on(c.track).map(|o| o.start);
-                    let next = next.filter(|start| *start > c.start).min();
+                    let next = project.next_start(c);
                     let until = next.map_or(snapped, |next| snapped.min(next));
                     shown.repeats_until = until.max(c.end());
                     shown.looped = if until > c.end() {
@@ -1169,9 +1271,18 @@ impl Timeline {
                     }
                 }
             }
-            self.preview.push(shown);
+            preview.push(shown);
         }
+        self.preview = Preview::new(preview);
         drag
+    }
+
+    /// Works the drag of a region out again, when something else than the mouse has moved.
+    pub(super) fn follow_pointer(&mut self, cx: &Context<Self>) {
+        if let Some(Gesture::Region(drag)) = self.gesture {
+            let drag = self.move_region(drag, drag.now, drag.modifiers, cx);
+            self.gesture = Some(Gesture::Region(drag));
+        }
     }
 
     pub fn sample_target(&self, p: Pt, cx: &App) -> Option<moss_project_session::SampleTarget> {
@@ -1230,7 +1341,15 @@ impl Timeline {
                 .update(cx, |w, cx| w.complain(NO_REGIONS.look_up(), cx));
         }
         if drag.part == Part::Move && !preview.is_empty() {
-            let Some(anchor) = preview.iter().find(|c| c.id == drag.target()) else {
+            let has_moved = |c: &Clip| {
+                let old = w.project().clip(c.id);
+                old.is_some_and(|old| (old.track, old.start) != (c.track, c.start))
+            };
+            // To drop a region cuts what lies there. A copy is new, also in the same place.
+            if !drag.copy && !preview.iter().any(has_moved) {
+                return;
+            }
+            let Some(anchor) = preview.get(drag.target()) else {
                 return;
             };
             let targets = preview
@@ -1259,14 +1378,11 @@ impl Timeline {
             let track = c.track;
             if preview.is_empty() {
                 let clicked = if let Some(main) = drag.overview {
-                    let Some(block) = w
-                        .overview(main)
-                        .into_iter()
-                        .find(|b| b.clips.contains(&drag.id))
-                    else {
+                    let blocks = &w.overview(main).blocks;
+                    let Some(block) = blocks.iter().find(|b| b.clips.contains(&drag.id)) else {
                         return;
                     };
-                    block.clips
+                    block.clips.clone()
                 } else {
                     vec![drag.id]
                 };
@@ -1286,7 +1402,7 @@ impl Timeline {
                 w.select(Some(w.session().visible_parent(track, false)), ids, cx);
                 return;
             }
-            let Some(anchor) = preview.iter().find(|c| c.id == drag.target()) else {
+            let Some(anchor) = preview.get(drag.target()) else {
                 return;
             };
             match drag.part {
@@ -1320,12 +1436,7 @@ impl Timeline {
                     });
                     let changed: Vec<_> = changed.map(|c| (c.id, c.looped)).collect();
                     if !changed.is_empty() {
-                        w.edit(cx, |e| {
-                            e.group(label.0, |e| {
-                                (changed.iter())
-                                    .try_for_each(|(id, looped)| e.loop_clips(&[*id], *looped))
-                            })
-                        });
+                        w.edit(cx, |e| e.loop_each(label.0, &changed));
                     }
                 }
                 Part::Curve { incoming, .. } => {
@@ -1342,7 +1453,13 @@ impl Timeline {
                     } else {
                         anchor.fade_out_ms
                     };
-                    w.edit(cx, |e| e.set_fade_length(&[anchor.id], incoming, length));
+                    let before = w.project().clip(anchor.id).map(|c| match incoming {
+                        true => c.fade_in_ms,
+                        false => c.fade_out_ms,
+                    });
+                    if before != Some(length) {
+                        w.edit(cx, |e| e.set_fade_length(&[anchor.id], incoming, length));
+                    }
                 }
             }
         });
@@ -1350,6 +1467,11 @@ impl Timeline {
 }
 
 fn trim(c: &mut Clip, project: &Project, delta: Ticks, left: bool) {
+    // Its picture could jump: a copied pass of a loop keeps the length that it had in another
+    // tempo, and the way to the source and back gives the one of here.
+    if delta == 0 {
+        return;
+    }
     let Some((first, last)) = project.limits(c) else {
         return;
     };
@@ -1440,6 +1562,33 @@ pub fn sample_columns(
         (scale(low), scale(high))
     });
     Some(columns.collect())
+}
+
+#[test]
+fn a_dragged_region_is_looked_up_and_not_searched() {
+    let project = moss_project_model::demo::project(200, 7);
+    let clips: Vec<_> = project.clips().cloned().collect();
+    let mut preview = Preview::new(clips.clone());
+    for clip in &clips {
+        assert_eq!(preview.get(clip.id).unwrap().id, clip.id);
+        let is_there = |c: &&Clip| {
+            c.track == clip.track && c.start <= clip.start && clip.start < c.repeats_until
+        };
+        let mut expected: Vec<_> = clips.iter().filter(is_there).map(|c| c.id).collect();
+        let mut found: Vec<_> = preview.at(clip.track, clip.start).map(|c| c.id).collect();
+        expected.sort_unstable();
+        found.sort_unstable();
+        assert_eq!(found, expected);
+    }
+    // Without what they look it up in, they find nothing.
+    preview.by_track.clear();
+    assert!(
+        clips
+            .iter()
+            .all(|c| preview.at(c.track, c.start).next().is_none())
+    );
+    preview.by_id.clear();
+    assert!(clips.iter().all(|c| preview.get(c.id).is_none()));
 }
 
 #[test]
