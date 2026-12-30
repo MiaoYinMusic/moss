@@ -22,7 +22,7 @@ pub use eq::{EqChannels, EqCurve, EqType};
 pub use moss_sound_kit::{Kind, Parameter, Unit, level::KFilter, level::lufs};
 pub use parameter::{Effect, EqBand};
 pub use presets::{CATEGORIES, Preset};
-pub use reverb::{Echoes, reverb_cuts, reverb_decay, reverb_echoes};
+pub use reverb::{Echoes, reverb_cuts, reverb_decay, reverb_echoes, reverb_wash};
 
 use dynamics::{Board, Pieces};
 use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};

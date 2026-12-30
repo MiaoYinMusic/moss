@@ -1,6 +1,7 @@
 //! What a window draws of a Reverb, worked out from the same numbers as its sound.
 
-use super::spaces::{SPACES, Space, TAPS};
+use super::diffusion::{crosses, mixes};
+use super::spaces::{OUTPUT_SIGNS, SPACES, Space, TAPS};
 use super::{Bands, LINES, Tail, half_energy, knob, near_and_far, pre_delay, warped};
 use crate::Effect;
 use moss_sound_kit::sample_rate_or_default;
@@ -11,6 +12,8 @@ use std::f64::consts::{LN_10, TAU};
 #[derive(Clone, Debug, PartialEq)]
 pub struct Echoes {
     pub pre_ms: f64,
+    /// When the first sound arrives on average, also in a space without single reflections.
+    pub arrives_ms: f64,
     /// Milliseconds and gain of each single reflection, for the left and for the right ear.
     /// All gains are 0 in a space that has none.
     pub first: [[(f64, f64); 2 * TAPS]; 2],
@@ -123,9 +126,50 @@ pub fn reverb_echoes(values: &dyn Fn(u16) -> f64, bpm: f64) -> Echoes {
     let decibels = |power: f64| 10. * power.max(1e-30).log10();
     Echoes {
         pre_ms,
+        arrives_ms: pre_ms + space.arrives * size,
         first,
         tail_from_ms: pre_ms + (stages + space.lines[0]) * size,
         early_db: decibels(near * near * space.first_energy()),
         late_db: decibels(far * far * half_energy(v[knob::DECAY])),
     }
+}
+
+/// The dense part of the first sound, after a sound in the middle: how much of it comes in each
+/// of the first 20 pieces of 10 ms behind the Pre-Delay, in the mean of both ears. A single
+/// reflection with such a gain in [`Echoes::first`] would bring the same energy. All are 0 in a
+/// space that has only single reflections. It is an estimate: the energies of all ways are added
+/// up, although two that arrive together can cancel each other, and the tone of the space and the
+/// chirp of a Plate are not in it.
+pub fn reverb_wash(values: &dyn Fn(u16) -> f64) -> [f64; 20] {
+    let (v, space, size) = all(values);
+    let mut energy = [0.; 20];
+    if space.wash == 0. {
+        return [0.; 20];
+    }
+    let mixes = mixes(v[knob::DIFFUSION] * 0.01);
+    let crosses: [[f64; LINES]; LINES] = from_fn(|i| from_fn(|j| crosses(mixes, i, j)));
+    let power = crosses.map(|line| line.map(|x| x * x));
+    let [a, b, c] = &space.stages;
+    // All that a line of the last stage gives to an ear comes at the same time.
+    let heard: [f64; LINES] = from_fn(|k| {
+        let ear = |ear: usize| {
+            let lines = (ear..LINES).step_by(2);
+            let sum: f64 = lines
+                .map(|m| f64::from(OUTPUT_SIGNS[m]) * crosses[k][m])
+                .sum();
+            sum * sum
+        };
+        0.5 * (ear(0) + ear(1))
+    });
+    for (a, power_a) in a.iter().zip(&power) {
+        for ((b, power_b), first) in b.iter().zip(&power).zip(power_a) {
+            for ((c, second), heard) in c.iter().zip(power_b).zip(&heard) {
+                if let Some(energy) = energy.get_mut(((a + b + c) * size / 10.) as usize) {
+                    // Each line gets an eighth of the energy of its side.
+                    *energy += first * second * heard / 8.;
+                }
+            }
+        }
+    }
+    energy.map(|energy: f64| f64::from(space.wash) * energy.sqrt())
 }

@@ -16,7 +16,7 @@ pub(super) struct Space {
     /// Delays of the three stages of the diffusion.
     pub stages: [[f64; LINES]; 3],
     /// Share of the diffusion in the first sound. The reflections have the rest of the energy.
-    wash: f32,
+    pub wash: f32,
     /// When the first sound arrives on average.
     pub arrives: f64,
     /// Decay below the low corner, times Decay.
