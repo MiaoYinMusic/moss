@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::effect_panel::tests::{center, name_in_focus};
+use crate::widgets::parameters::Press;
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use live::Picture;
 
@@ -285,4 +286,113 @@ fn a_list_that_is_no_parameter_is_chosen_with_the_hand_and_with_the_keys(cx: &mu
     assert_eq!(lane(cx), 1);
     assert_eq!(name_in_focus(cx), "Page", "and the arrows go on from here");
     assert!(events.try_recv().is_err(), "nothing of it is in the song");
+}
+
+/// Two bands of an EQ whose numbers have no knob here: a grip for each, and one stop for both.
+static BANDS: Family = Family {
+    title: |_, _, _| Vec::new(),
+    stage: |panel, _, cx| {
+        let params = panel.parameters.read(cx);
+        let grips = [3_u16, 4].map(|band| {
+            let base = band * 100;
+            let key = format!("band-{band}");
+            let pull = pull::Pull::new(key, Some((base + 1, 700.)), Some((base + 2, 200.)));
+            // On the grip itself, because it covers what is behind it, and in the capture, because
+            // `show` ends what a hand holds and the pull begins after that.
+            let choose = cx.listener(move |panel, _: &MouseDownEvent, _, cx| {
+                let chosen = Some(band.into());
+                panel.show(
+                    Open {
+                        chosen,
+                        ..panel.open
+                    },
+                    cx,
+                );
+            });
+            let grip = params.handle(div().size_full(), pull).occlude();
+            area(f32::from(band) * 120., 100., 24., 24.).child(grip.capture_any_mouse_down(choose))
+        });
+        let stage = div().size_full().id("bands").role(gpui::Role::Group);
+        let keys = cx.listener(|panel, event: &KeyDownEvent, w, cx| {
+            let Some(press) = Press::of(event) else {
+                return;
+            };
+            cx.stop_propagation();
+            let band = panel.open.chosen.unwrap_or(3) as u16;
+            let id = match press {
+                Press::Step { across: 0, .. } => band * 100 + 2,
+                _ => band * 100 + 1,
+            };
+            panel
+                .parameters
+                .update(cx, |params, cx| params.apply(id, press, w, cx));
+        });
+        div().size_full().child(
+            params
+                .stop(stage.aria_label("Bands"), "bands", cx)
+                .on_key_down(keys)
+                .children(grips),
+        )
+    },
+    cards: |_, _, _| div(),
+    notes: |_| BTreeMap::new(),
+    live: || Box::new(Voices::default()),
+    ..example::REVERB
+};
+
+#[gpui::test]
+fn a_press_on_a_grip_chooses_it_and_the_arrows_of_one_stop_turn_what_is_chosen(
+    cx: &mut TestAppContext,
+) {
+    let (panels, cx) = cx.add_window_view(|_, cx| {
+        let device = Face::Fx(Effect::Eq);
+        let sound = Sound {
+            device: Some(device),
+            ..Sound::default()
+        };
+        let mut panels = Panels::default();
+        panels.open_as(preview::data(device, 7, sound), Some(&BANDS), cx);
+        panels
+    });
+    cx.simulate_resize(size(px(900.), px(700.)));
+    paint(cx);
+    let mut events = cx.events(&panels);
+    let mut turned = || {
+        let all = std::iter::from_fn(|| events.try_recv().ok());
+        let turns = all.filter_map(|event| match event {
+            PanelEvent::Turn {
+                knobs, finished, ..
+            } => Some((
+                knobs.iter().map(|knob| knob.0).collect::<Vec<_>>(),
+                finished,
+            )),
+            _ => None,
+        });
+        turns.collect::<Vec<_>>()
+    };
+    let (left, none) = (MouseButton::Left, Modifiers::none());
+    let at = center(cx, "band-4");
+    cx.simulate_mouse_down(at, left, none);
+    paint(cx);
+    let to = at + point(px(30.), px(-20.));
+    cx.simulate_mouse_move(to, left, none);
+    cx.simulate_mouse_up(to, left, none);
+    paint(cx);
+    let moved = turned();
+    assert_eq!(moved.last(), Some(&(vec![401, 402], true)), "{moved:?}");
+    cx.read(|cx| {
+        let open = panels.read(cx).get(7).unwrap().panel.read(cx).open;
+        assert_eq!(open.chosen, Some(4));
+    });
+
+    let params = panel(cx, &panels);
+    let params = cx.read(|cx| params.read(cx).parameters.clone());
+    while name_in_focus(cx) != "Bands" {
+        cx.update(|w, cx| assert!(Parameters::tab(&[&params], false, w, cx)));
+        paint(cx);
+    }
+    for (key, id) in [("up", 402), ("right", 401)] {
+        cx.simulate_keystrokes(key);
+        assert_eq!(turned(), [(vec![id], true)], "{key}");
+    }
 }

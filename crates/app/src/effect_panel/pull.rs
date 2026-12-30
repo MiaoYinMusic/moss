@@ -25,6 +25,10 @@ impl Pull {
     /// To the right and up, the value grows.
     pub(super) fn new(key: String, across: Option<(u16, f32)>, up: Option<(u16, f32)>) -> Self {
         let ways = [across, up.map(|(id, travel)| (id, -travel))];
+        debug_assert!(
+            across.is_none_or(|across| up.is_none_or(|up| across.0 != up.0)),
+            "the second way would take the place of the first: use `Pull::to`"
+        );
         let ids = ways.iter().flatten().map(|way| way.0).collect();
         Self {
             key,
