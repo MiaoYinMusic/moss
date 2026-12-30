@@ -41,23 +41,23 @@ const EIGHTH: f64 = 10.;
 
 const PRESETS: [Preset; 17] = [
     Preset {
-        name: "Classic",
-        good_for: "Any sample, played like an instrument",
+        name: "Plain Notes",
+        good_for: "Any sample on the keys",
         knobs: &[(MODE, CLASSIC)],
     },
     Preset {
-        name: "One Shot",
-        good_for: "Drum hits and effects that play to their end",
+        name: "Whole Hits",
+        good_for: "Hits that play to the end",
         knobs: &[(MODE, ONE_SHOT)],
     },
     Preset {
-        name: "Slice",
-        good_for: "Loops cut into pieces",
+        name: "Loop Pieces",
+        good_for: "Slices on the keys",
         knobs: &[(MODE, SLICE), NO_KEY_TRACK],
     },
     Preset {
         name: "Velocity Piano",
-        good_for: "Keys with soft and hard recordings",
+        good_for: "Soft and hard keys",
         knobs: &[
             (2005, 90.),
             (7041, 24.),
@@ -72,7 +72,7 @@ const PRESETS: [Preset; 17] = [
     },
     Preset {
         name: "Sub Slide",
-        good_for: "808 basses that slide from note to note",
+        good_for: "808s that slide",
         knobs: &[
             (MODE, ONE_SHOT),
             (2046, 1.),
@@ -85,7 +85,7 @@ const PRESETS: [Preset; 17] = [
     },
     Preset {
         name: "Legato Bass",
-        good_for: "Bass lines with one note at a time",
+        good_for: "One bass note at a time",
         knobs: &[
             (PLAY_MODE, LEGATO),
             (2042, 40.),
@@ -99,7 +99,7 @@ const PRESETS: [Preset; 17] = [
     },
     Preset {
         name: "Vocal Chop",
-        good_for: "Singing cut into pieces, held as long as the key",
+        good_for: "Singing cut into pieces",
         knobs: &[
             (MODE, SLICE),
             (2046, 1.),
@@ -112,7 +112,7 @@ const PRESETS: [Preset; 17] = [
     },
     Preset {
         name: "Tight Break",
-        good_for: "Drum loops with short, clean hits",
+        good_for: "Short, clean drum loops",
         knobs: &[
             (MODE, SLICE),
             (2046, 1.),
@@ -124,7 +124,7 @@ const PRESETS: [Preset; 17] = [
     },
     Preset {
         name: "Crate Break",
-        good_for: "Drum loops like from an old sampler",
+        good_for: "Loops from an old sampler",
         knobs: &[
             (MODE, SLICE),
             (PLAY_MODE, MONO),
@@ -137,7 +137,7 @@ const PRESETS: [Preset; 17] = [
     },
     Preset {
         name: "Living Hits",
-        good_for: "One drum hit that repeats without sounding like a machine",
+        good_for: "Repeated hits that vary",
         knobs: &[
             (MODE, ONE_SHOT),
             (7020, 0.3),
@@ -166,7 +166,7 @@ const PRESETS: [Preset; 17] = [
     },
     Preset {
         name: "Slow Pad",
-        good_for: "Turning any held sound into a wide pad",
+        good_for: "A wide pad from any sound",
         knobs: &[
             (2006, 700.),
             (2009, 2200.),
@@ -186,7 +186,7 @@ const PRESETS: [Preset; 17] = [
     },
     Preset {
         name: "Gated Pad",
-        good_for: "Making a rhythm of eighths out of long chords",
+        good_for: "Eighths out of long chords",
         knobs: &[
             // Else a release is there also when the gate is shut.
             (2009, 30.),
@@ -216,7 +216,7 @@ const PRESETS: [Preset; 17] = [
     },
     Preset {
         name: "Riser",
-        good_for: "Building up to the next part",
+        good_for: "Leading to the next part",
         knobs: &[
             (2006, 3500.),
             (2055, 4000.),
@@ -232,7 +232,7 @@ const PRESETS: [Preset; 17] = [
     },
     Preset {
         name: "Moving Start",
-        good_for: "Textures that begin elsewhere with each note",
+        good_for: "A new place with each note",
         knobs: &[
             (2047, 40.),
             (2061, 0.05),
@@ -245,7 +245,7 @@ const PRESETS: [Preset; 17] = [
     },
     Preset {
         name: "Telephone",
-        good_for: "Voices from a small speaker",
+        good_for: "Voices on a small speaker",
         knobs: &[
             (2052, 8000.),
             (2053, 9.),

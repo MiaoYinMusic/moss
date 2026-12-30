@@ -514,7 +514,7 @@ pub fn midi_parameters(fx: crate::MidiEffect) -> &'static [moss_effects::Paramet
                         let unit = match k.id {
                             3003 | 3004 | 3030 | 4003 | 4004 | 4258 | 4320 | 4321 => Unit::Percent,
                             4352..=4354 | 4384 => Unit::Percent,
-                            4002 | 4256 | 4385 => Unit::Ticks,
+                            3052 | 4002 | 4256 | 4385 => Unit::Ticks,
                             4260..=4262 | 4323 | 4324 | 4356 | 4357 => Unit::Key,
                             4388 | 4389 => Unit::Key,
                             3011..=3016 | 3020 | 3043 | 3050 => Unit::Semitones,

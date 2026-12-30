@@ -69,7 +69,7 @@
 - 用 `join_regions` 时每轨至少选两个片段，或者一个正在循环重复的片段，它的每一遍会接成一个关掉循环的片段。每轨接成一个片段，所有轨道一起撤销。中间还有别的片段发声时，选上它或移开。已静音的片段先取消静音，或不选它。
 - MIDI 片段和同一份录音里未经改动、前后相接的几段可以立即接合。结果只有一个片段时可以用 `as`。按范围选择时可能跳过整条轨道，比如只有一个循环片段的，原因见 `left_out`。
 - 由插件演奏的 MIDI 片段，增益要一样才能接合，而且只有插件的所有者能接合。拆开的两半只要增益一样，谁都能接回去。
-- 从拆开的另一半一直按过来的 MIDI 音符或踏板，会在拆分处重新开始，两半一起接合就不会。Note Repeater 和开了“保持”的 Arpeggiator 不再在循环的每一遍结尾停下。
+- 从拆开的另一半一直按过来的 MIDI 音符或踏板，会在拆分处重新开始，两半一起接合就不会。Note Repeater 和开了“闩锁”的 Arpeggiator 不再在循环的每一遍结尾停下。
 - 只要有一轨需要新录音，就单独发 `join_regions`，省略 `as`。MIDI 另发。一次任务里的轨道要么一起改，要么都不改。从[后台任务](actions.md#后台任务)的 `result.regions` 读取片段号。
 - 新录音听起来和原来一样。片段增益、渐强、渐弱、交叉渐变、空白、Flex 和音高编辑、移调、倒转、伸展和循环的每一遍都录进文件。Moss 录下的是轨道处理前的声音。播放时轨道的插件、推子、发送和自动化继续生效。只要原来有一个片段开了跟随速度，新片段就会打开它。旧文件都保留。要再单独改各段和渐变，先撤销。
 - `duplicate_part` 保留拆开的两半之间的联系。截取录音时，普通渐变只保留范围内原有的部分。复制交叉渐变时尽量框住整个渐变。
@@ -181,8 +181,8 @@
 - `set_effect` 的 `side_chain` 给轨道或总线编号，给 `null` 断开。`set_strip` 可给 `output:"No Output"`。多输出乐器的第 1 对留在原通道，`add_output_bus`、`remove_output_bus` 选 `pair` 或 `all:true`。要删的总线有子轨道时，先展平，整次请求都不删。
 - `add_eq_band` 给 EQ 加一个滤波器，不用先查哪个频段空着，例如 `{"slot":"s1","knobs":{"Type":"Notch","Frequency":"50 Hz","Q":30}}`。旋钮名和 `read knobs` 里的一样，只是不写频段。没写的用平常的值。结果的 `band` 是频段编号，以后用 `set_effect` 和 `Band 3 Gain` 这样的名字修改。Moss 先用没人设过的频段，没有了才用不起作用或关着的。没有空的频段时，先关掉一个。只切一个声道的截频要用频段 3 到 6。
 - EQ 的钟形或搁架有 `Range` 时跟着声音动。`set_threshold_from_sound` 替它找 `Threshold`，例如 `{"slot":"s1","band":3}`。先设好 Range，再从这个频段有事可做的地方开始播放。Moss 听歌曲的三秒钟，`job` 返回 `threshold_db`：最响的那一刻正好把频段推动整个 Range（按 Amount 缩放），比 Attack 还短的瞬间推动得少一些。频段没有听到声音时，什么也不改。EQ 或频段关着、频段不是钟形或搁架、Threshold 上有曲线，或者 Amount 为 0% 时，Moss 立刻拒绝。如果在听的过程中变成这样，或者你打开了另一个备选，任务会报错，什么也不改。
-- MIDI 效果用同一组效果操作，位置从 1 单独计数。例：`{"do":"add_effect","track":"Bass","effect":"Arpeggiator","knobs":{"Rate":"1/16","Swing":"60%"}}`。`set_midi_chord` 给 Chord 的 `slot`、输入音名 `key` 和至多六个音名 `notes`。
-- `set_midi_pattern` 画 Arpeggiator 的音型，例如 `{"do":"set_midi_pattern","slot":"s2","steps":"x.xxC-LH","velocity":[100,60,80,60]}`。`steps` 里一个字母是一步：`x` 下一个音，`.` 休止，`-` 延音，`C` 全部按键，`L` 最低的键，`H` 最高的键。`velocity`、`length`、`pitch`、`hits` 和 `chance` 各给一串整数。给出的每一行都整行替换。`steps` 同时决定音型的长度。`velocity` 和 `pitch` 可以有别的长度，各自循环。带上从 1 数起的 `from` 时，只改给出的那几步。回答里的 `pattern` 是整个音型。
+- MIDI 效果用同一组效果操作，位置从 1 单独计数。例：`{"do":"add_effect","track":"Bass","effect":"Arpeggiator","knobs":{"Rate":"1/8 D","Swing":"60%"}}`。`set_midi_chord` 给 Chord 的 `slot`、输入音名 `key` 和至多六个音名 `notes`。
+- `set_midi_pattern` 画 Arpeggiator 的音型，例如 `{"do":"set_midi_pattern","slot":"s2","steps":"x.xxC-LH","velocity":[100,60,80,60]}`。`steps` 里一个字母是一步：`x` 下一个音，`.` 休止，`-` 延音，`C` 全部按键，`L` 最低的键，`H` 最高的键。`velocity`、`length`（步进长度）、`pitch`、`hits` 和 `chance`（步进几率）各给一串整数。给出的每一行都整行替换。`steps` 同时决定音型的长度。`velocity` 和 `pitch` 可以有别的长度，各自循环。带上从 1 数起的 `from` 时，只改给出的那几步。回答里的 `pattern` 是整个音型。
 - `apply_midi_effects` 写入指定的 `regions`，并旁通该轨上的 MIDI 效果。静音和发声的片段分开处理。重叠片段的音符各归原片段，跨拆分处的长音仍是一个音，录音时跨过两个片段边界按着的键也是。只指定其中一个片段时，琶音、回声和随机的音会被拒绝，请两个都指定。只有踏板跨过边界时也一样，否则回声到边界为止。琶音器一起处理和弦。
 
 ### Drums

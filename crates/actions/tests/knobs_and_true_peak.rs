@@ -121,6 +121,35 @@ fn only_turned_knobs_of_a_whole_track() {
 }
 
 #[test]
+fn names_of_older_versions_are_understood_and_the_answer_has_the_new_ones() {
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
+    let answer = act(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"add_track","kind":"instrument","instrument":"Synth","name":"Pad"},
+            {"do":"add_effect","track":"Pad","effect":"Arpeggiator","knobs":{"Rate":"1/4."}},
+            {"do":"add_effect","track":"Pad","effect":"Note Repeater","knobs":{"Velocity":-9,"Interval":"1/8T"}},
+            {"do":"add_effect","track":"Pad","effect":"Randomizer","knobs":{"Velocity":24,"Delay Ticks":120}},
+            {"do":"add_effect","track":"Pad","effect":"Gate","knobs":{"Filter":"Low Cut"}},
+            {"do":"add_track","kind":"instrument","instrument":"Sampler","name":"Loop","preset":"Slice"}
+        ]),
+    );
+    let turned = [
+        json!({"Rate":{"fixed":0.0,"text":"1/4 D"}}),
+        json!({"Velocity Step":{"fixed":-9.0,"text":"−9"},"Interval":{"fixed":5.0,"text":"1/8 T"}}),
+        json!({"Random Velocity":{"fixed":24.0,"text":"24"},"Delay":{"fixed":120.0,"text":"120 ticks"}}),
+        json!({"Filter 2":{"fixed":1.0,"text":"Low Cut"}}),
+    ];
+    for (index, turned) in turned.iter().enumerate() {
+        let slots = answer["done"][index + 1]["knobs"].as_object().unwrap();
+        assert!(slots.values().eq([turned]), "{slots:?}");
+    }
+    let sampler = &knobs(&mut d, &mut s, json!({"track":"Loop"}))["items"][0];
+    assert_eq!(sampler["preset"], "Loop Pieces");
+}
+
+#[test]
 fn a_preset_says_more_than_its_knobs() {
     let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
     act(

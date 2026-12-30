@@ -118,6 +118,8 @@ fn item_of(p: &Parameter, item: &'static str) -> &'static str {
         () if is_channel && item == "Right" => crate::t!("Right" as channel),
         // One note at a time, and not one channel.
         () if p.name == "Play Mode" && item == "Mono" => crate::t!("Mono" as notes),
+        // The Gate's mode has a different label from the Sampler's Gate switch.
+        () if p.name == "Mode" && item == "Gate" => crate::t!("Gate" as gate),
         // How the notes of a chord lie, and not what one does with a window.
         () if is_voicing && item == "Close" => crate::t!("Close" as voicing),
         () if is_voicing && item == "Open" => crate::t!("Open" as voicing),
