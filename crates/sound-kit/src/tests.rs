@@ -44,12 +44,17 @@ fn text_accepts_units_spacing_and_choice_labels() {
 #[test]
 fn a_grown_choice_keeps_old_positions() {
     const OLD: Parameter = choice(0, "Type", &["Room", "Hall", "Plate"], 1.);
-    const NEW: Parameter =
-        choice(0, "Type", &["Room", "Hall", "Plate", "Bloom", "Foil"], 1.).grown(3);
+    const NEW: Parameter = choice(
+        0,
+        "Type",
+        &["Room", "Hall", "Plate", "Chamber", "Bloom", "Foil"],
+        1.,
+    )
+    .grown(3);
     for item in 0..3 {
         assert_eq!(NEW.to_unit(item.into()), OLD.to_unit(item.into()));
     }
-    for item in 0..5 {
+    for item in 0..6 {
         let position = NEW.to_unit(item.into());
         assert_eq!(NEW.from_unit(position), f64::from(item));
         // The engine sends it as an `f32`.
@@ -57,15 +62,23 @@ fn a_grown_choice_keeps_old_positions() {
         // What an older version hears in place of a new item.
         if item >= 3 {
             assert_eq!(OLD.from_unit(position), 0.);
+            assert_eq!(position, f64::from(item - 2) / 1024.);
+            let bits = (position as f32).to_bits();
+            for near in [f32::from_bits(bits - 1), f32::from_bits(bits + 1)] {
+                assert_eq!(NEW.from_unit(f64::from(near)), 0.);
+            }
         }
     }
-    // A line between two of the first items meets no new one, but for the moment it hits it.
+    // This is the value sent in a cell on a curve from Room to Hall.
+    assert_eq!(NEW.from_unit(0.000_976_540), 0.);
+    assert_eq!(NEW.from_unit(f64::from(0.000_976_540_f32)), 0.);
+    // Between the exact positions of the new items, a line has the old choices.
     for i in 0..=4096 {
         let position = (f64::from(i) + 0.5) / 4097.;
         assert_eq!(NEW.from_unit(position), OLD.from_unit(position));
     }
-    assert_eq!(NEW.parse("foil"), Some(4.));
-    assert_eq!(NEW.clamp(9.), 4.);
+    assert_eq!(NEW.parse("foil"), Some(5.));
+    assert_eq!(NEW.clamp(9.), 5.);
 }
 
 #[test]

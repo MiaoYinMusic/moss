@@ -132,8 +132,8 @@ fn choice_label(text: &str) -> String {
 impl Parameter {
     /// A choice that began with `first` items and has got more at its end. A curve holds the
     /// position from 0 to 1, so the first items keep theirs. The later ones sit right beside 0
-    /// and count only where a curve hits them, so a line from one of the old positions to
-    /// another plays as it did. A Moss without these items takes such a position for the first.
+    /// and count only at their exact positions. Other positions still choose among the first
+    /// items. A Moss without the later items takes their positions for the first item.
     pub const fn grown(mut self, first: usize) -> Self {
         let Kind::Choice(items) = self.kind else {
             panic!("only a choice can grow");
@@ -215,7 +215,7 @@ impl Parameter {
             }
             Kind::Choice(items) => {
                 let later = (t * LATER_ITEMS).round();
-                let is_hit = (t - later / LATER_ITEMS).abs() < 1e-6;
+                let is_hit = t == later / LATER_ITEMS;
                 if is_hit && later >= 1. && later <= (items.len() - self.first_items) as f64 {
                     self.first_items as f64 - 1. + later
                 } else {
