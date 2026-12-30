@@ -143,7 +143,7 @@ impl Parameters {
         };
         let p = self.parameter(id);
         let label = match (&target, p.items()) {
-            (Target::Tab(_, i), Some(items)) => words::text("", items[*i]),
+            (Target::Tab(_, i), Some(items)) => super::item_of(p, items[*i]),
             _ => name_of(p),
         };
         let pressed = target.clone();
@@ -306,7 +306,7 @@ impl Parameters {
             .rounded(px(8.))
             .on_mouse_down_out(self.listener(|p, _, _, cx| p.close_menu(cx)));
         for (i, &name) in items.iter().enumerate() {
-            let name = words::text("", name);
+            let name = super::item_of(self.parameter(id), name);
             let selected = self.value(id) == i as f64;
             let item = area(
                 6. + (i % cols) as f32 * 106.,
@@ -373,13 +373,14 @@ impl Parameters {
 
     /// Panics if the ID is unknown or does not name a choice.
     pub fn tabs(&self, frame: Div, id: u16) -> Div {
-        let items = self.parameter(id).items().expect("tabs need a choice");
+        let p = self.parameter(id);
+        let items = p.items().expect("tabs need a choice");
         frame
             .flex()
             .gap(px(3.))
             .children(items.iter().enumerate().map(|(i, &label)| {
                 let on = self.value(id) == i as f64;
-                let tab = button(words::text("", label), on)
+                let tab = button(super::item_of(p, label), on)
                     .relative()
                     .flex_1()
                     .h_full()
