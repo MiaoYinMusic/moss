@@ -3,7 +3,7 @@
 
 use super::stacks::ben_edits;
 use super::*;
-use moss_project_model::{Clip, DragMode, Loop};
+use moss_project_model::{Automated, Clip, DragMode, Loop};
 
 const NONE: Modifiers = Modifiers {
     alt: false,
@@ -207,10 +207,52 @@ fn a_marquee_keeps_what_it_caught_when_the_view_scrolls(cx: &mut TestAppContext)
         });
         let mut now = r.selected();
         assert!(caught.iter().all(|id| now.contains(id)), "{what}: {now:?}");
+        let track = r.document.read_with(r.cx, |w, _| w.selection().track);
+        assert_eq!(track, Some(tracks[1]), "{what}: the track of its corner");
         now.sort_unstable();
         wanted.sort_unstable();
         assert_eq!(now, wanted, "{what}");
     }
+}
+
+/// Only what one sees is caught by going there, not what lies behind the edge.
+#[gpui::test]
+fn a_marquee_ends_at_the_edge_of_the_lanes(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    leave_no_region_on_row(&mut r, 1);
+    let lanes = r.timeline(|t| t.areas.lanes);
+    let behind = r.tick_at(lanes.top_right()) as Ticks + BAR;
+    let home = r.clip(MIDI).0;
+    let mut far = vec![];
+    r.edit(|e| {
+        let more = |_| e.add_track(TrackKind::Instrument, "More", None).unwrap();
+        let below = (0..12).map(more).last().unwrap();
+        for (track, start) in [(below, 0), (home, behind)] {
+            far.push(e.add_midi_clip(track, start, BAR, "").unwrap());
+        }
+    });
+    r.frames();
+    let from = r.at(64 * T, 1);
+    for to in [
+        lanes.bottom_right() + point(px(-200.), px(2_000.)),
+        lanes.top_right() + point(px(2_000.), px(20.)),
+    ] {
+        r.drag_moves(from, to, NONE);
+        let caught = r.selected();
+        assert!(!caught.is_empty(), "{to:?}");
+        assert!(!far.iter().any(|id| caught.contains(id)), "{to:?}");
+        let_go(&mut r, to, NONE);
+        assert_eq!(r.selected(), caught, "{to:?}");
+    }
+}
+
+fn leave_no_region_on_row(r: &mut Rig, row: usize) {
+    r.edit(|e| {
+        let track = e.project().tracks_in_order()[row].id;
+        let clips: Vec<_> = e.project().clips_on(track).map(|c| c.id).collect();
+        e.delete_clips(&clips).unwrap();
+    });
+    r.frames();
 }
 
 /// The view can still glide on while one clicks.
@@ -319,6 +361,8 @@ fn a_slip_on_a_loop_or_a_fade_changes_nothing(cx: &mut TestAppContext) {
         "loop until the next region",
         "fade in",
         "fade out",
+        "no fade in",
+        "no fade out",
     ] {
         let mut cx = cx.clone();
         let mut r = Rig::new(&mut cx);
@@ -337,15 +381,16 @@ fn a_slip_on_a_loop_or_a_fade_changes_nothing(cx: &mut TestAppContext) {
                     e.delete_clips(&near).unwrap();
                     e.loop_clips(&[DRUMS], Loop::UntilNext)
                 }
-                _ => e.set_fade_length(&[DRUMS], what == "fade in", 500.),
+                "fade in" | "fade out" => e.set_fade_length(&[DRUMS], what == "fade in", 500.),
+                _ => Ok(()),
             }
             .unwrap();
         });
         r.frames();
         let (before, count) = (region(&mut r, DRUMS), steps(&mut r));
         let from = match what {
-            "fade in" => r.at(before.start + 32 * T, 1) + FADE,
-            "fade out" => r.at(before.end() - 32 * T, 1) + FADE,
+            "fade in" | "no fade in" => r.at(before.start + 32 * T, 1) + FADE,
+            "fade out" | "no fade out" => r.at(before.end() - 32 * T, 1) + FADE,
             _ => r.at(before.repeats_until - 32 * T, 1) + LOOP,
         };
         r.drag_moves(from, from + SLIP, NONE);
@@ -354,8 +399,8 @@ fn a_slip_on_a_loop_or_a_fade_changes_nothing(cx: &mut TestAppContext) {
             _ => "nothing",
         });
         let wanted = match what {
-            "fade in" => "Fade In",
-            "fade out" => "Fade Out",
+            "fade in" | "no fade in" => "Fade In",
+            "fade out" | "no fade out" => "Fade Out",
             _ => "Loop",
         };
         assert_eq!(label, wanted, "{what}: another part was pressed");
@@ -505,17 +550,40 @@ fn a_move_and_a_copy_still_cut_what_they_cover(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_slip_on_the_edge_of_a_reversed_region_makes_no_step(cx: &mut TestAppContext) {
-    let mut r = Rig::new(cx);
-    r.edit(|e| e.set_region_reverse(&[DRUMS], true).unwrap());
-    r.frames();
-    let (before, count) = (region(&mut r, DRUMS), steps(&mut r));
-    for edge in ["right", "left"] {
-        let from = match edge {
-            "right" => r.at(before.end() - 32 * T, 1),
-            _ => r.at(before.start + 32 * T, 1),
-        } + LOW;
-        drag_with(&mut r, from, from + SLIP, NONE);
-        assert!(region(&mut r, DRUMS) == before, "{edge}");
-        assert_eq!(steps(&mut r), count, "{edge}");
+    for what in ["as it was recorded", "a pass from another tempo"] {
+        let mut cx = cx.clone();
+        let mut r = Rig::new(&mut cx);
+        r.edit(|e| e.set_region_reverse(&[DRUMS], true).unwrap());
+        let mut id = DRUMS;
+        if what == "a pass from another tempo" {
+            leave_only_the_drums(&mut r);
+            // Its second pass lies where the song is faster, and keeps the length of the first.
+            r.edit(|e| {
+                e.trim_right(&[(DRUMS, BAR)]).unwrap();
+                e.set_follow_tempo(&[DRUMS], false).unwrap();
+                e.loop_clips(&[DRUMS], Loop::Until(2 * BAR)).unwrap();
+                e.add_points(Automated::Tempo, &[(BAR, 170.)]).unwrap();
+                let track = e.project().clip(DRUMS).unwrap().track;
+                let copies = e.duplicate_part(&[track], BAR, 2 * BAR, 4 * BAR);
+                id = copies.unwrap()[0];
+            });
+            let copy = region(&mut r, id);
+            assert_ne!(copy.edge_at(copy.source_start), copy.end());
+        }
+        r.frames();
+        let (before, count) = (region(&mut r, id), steps(&mut r));
+        for edge in ["right", "left"] {
+            let from = match edge {
+                "right" => r.at(before.end() - 32 * T, 1),
+                _ => r.at(before.start + 32 * T, 1),
+            } + LOW;
+            r.drag_moves(from, from + SLIP, NONE);
+            // It is drawn as it was, too.
+            let shown = r.timeline(|t| (t.preview[0].start, t.preview[0].end()));
+            assert_eq!(shown, (before.start, before.end()), "{what}, {edge}");
+            let_go(&mut r, from + SLIP, NONE);
+            assert!(region(&mut r, id) == before, "{what}, {edge}");
+            assert_eq!(steps(&mut r), count, "{what}, {edge}");
+        }
     }
 }

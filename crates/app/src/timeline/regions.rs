@@ -1405,7 +1405,8 @@ impl Timeline {
 }
 
 fn trim(c: &mut Clip, project: &Project, delta: Ticks, left: bool) {
-    // The way to the source and back can end one tick beside it.
+    // Its picture could jump: a copied pass of a loop keeps the length that it had in another
+    // tempo, and the way to the source and back gives the one of here.
     if delta == 0 {
         return;
     }
