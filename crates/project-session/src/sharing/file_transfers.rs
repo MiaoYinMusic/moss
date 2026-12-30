@@ -1,10 +1,10 @@
 //! Files on their way: to the server whatever this computer has, and from there
 //! what the project needs and the file somebody asked for.
 //!
-//! The client of `moss-sharing` has one file on its way at a time, and a long upload
-//! makes way for a download now and then. It only gets one of each kind from here, so
-//! what is needed soon never waits behind a long list. Another thread looks into the
-//! folder and puts there what has arrived, because both can take a while.
+//! The client of `moss-sharing` has one file on its way at a time, and a long one makes
+//! way now and then for one that goes the other way. It only gets one of each kind from
+//! here, so what is needed soon never waits behind a long list. Another thread looks into
+//! the folder and puts there what has arrived, because both can take a while.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs::{self, File};

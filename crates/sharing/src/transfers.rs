@@ -2,8 +2,8 @@
 //! Available or a new connection. A reconnect repeats the upload offer.
 //!
 //! One file is on its way at a time, because replies come in the order of the
-//! requests. A long upload makes way for a download after its [`TURN`], once all
-//! replies are in. The server keeps its place, so it goes on with the next chunk.
+//! requests. If another waits to go the other way, the one in front makes way after its
+//! [`TURN`], once all replies are in. Both keep their place, so it goes on with the next chunk.
 
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
@@ -20,7 +20,7 @@ use crate::{CHUNK_SIZE, Event, Hash, files, hex};
 
 const WINDOW: u64 = 8;
 
-/// An upload goes on for so long at least while a download waits.
+/// A file goes on for so long while another waits to go the other way.
 const TURN: Duration = Duration::from_secs(2);
 
 #[cfg(test)]
@@ -46,11 +46,9 @@ pub struct Transfers {
     offered: Option<u64>,
     resumed: bool,
     retried: bool,
-    /// When the upload in front has to make way for a download.
+    /// When the file in front has to make way for one that goes the other way.
     turn_ends: Option<Instant>,
     download: Option<Download>,
-    /// When the download in front was first asked for.
-    began: Option<Instant>,
 }
 
 // Entering the room cannot recall bytes already in the relay. Send the first
@@ -304,9 +302,6 @@ impl Transfers {
         self.relay = None;
         self.draining = false;
         self.upload_offset = None;
-        // The time without a connection was nobody's turn.
-        self.turn_ends = None;
-        self.began = self.began.map(|_| Instant::now());
         self.queue.extend(self.missing.drain(..));
         if let Some(download) = &mut self.download {
             download.retry_missing = true;
@@ -376,22 +371,25 @@ impl Transfers {
         confirmed + self.outstanding() * self.chunk_size() as u64
     }
 
-    /// The download that an upload in front has to make way for now.
-    fn next_turn(&self) -> Option<usize> {
-        if self.draining || !self.queue.front()?.upload || Instant::now() < self.turn_ends? {
+    /// The file that the one in front has to make way for now.
+    fn next_turn(&mut self) -> Option<usize> {
+        let upload = self.queue.front()?.upload;
+        let now = Instant::now();
+        if now < *self.turn_ends.get_or_insert(now + TURN) {
             return None;
         }
-        self.queue.iter().position(|job| !job.upload)
+        self.queue.iter().position(|job| job.upload != upload)
     }
 
     pub fn request(&mut self) -> Option<Result<Request, Event>> {
-        // Before `window`, which can choose another stride for the upload.
+        // Before `window`, which can choose another stride for the file in front.
         if let Some(index) = self.next_turn() {
             if self.outstanding() > 0 {
                 return None;
             }
-            let download = self.queue.remove(index)?;
-            self.queue.push_front(download);
+            let next = self.queue.remove(index)?;
+            self.queue.push_front(next);
+            self.turn_ends = None;
             self.measure_again();
         }
         let window = self.window();
@@ -414,15 +412,8 @@ impl Transfers {
         let job = self.queue.front()?;
         match job.request(self) {
             Ok(request) => {
-                match &request {
-                    Request::Offer { total, .. } => {
-                        self.offered = Some(*total);
-                        self.turn_ends = self.turn_ends.max(Some(Instant::now() + TURN));
-                    }
-                    Request::Get { .. } | Request::GetShort { .. } => {
-                        self.began.get_or_insert_with(Instant::now);
-                    }
-                    _ => {}
+                if let Request::Offer { total, .. } = &request {
+                    self.offered = Some(*total);
                 }
                 if let Some(relay) = &mut self.relay {
                     let bytes = match &request {
@@ -449,22 +440,18 @@ impl Transfers {
         }
     }
 
-    /// The file in front has ended. Behind a download, an upload can wait to go on.
+    /// The file in front has ended. Behind it, one that goes the other way can wait to go on.
     fn reset(&mut self, upload: bool) {
         self.measure_again();
         self.draining = self.in_flight > 0;
+        self.turn_ends = None;
         if upload {
             self.upload_offset = None;
             self.offered = None;
             self.resumed = false;
             self.retried = false;
-            self.turn_ends = None;
         } else {
             self.download = None;
-            // As long as the download took. So a list of large ones takes at most half of the
-            // time from an upload, and small ones wait only for a moment.
-            let took = self.began.take().map_or(TURN, |at| at.elapsed());
-            self.turn_ends = Some(Instant::now() + took.max(TURN));
         }
     }
 
@@ -1157,14 +1144,12 @@ mod tests {
             bytes: vec![7; 100],
         })
         .unwrap();
-        t.began = Some(Instant::now() - 5 * TURN);
         let event = crate::tests::disk_event(&mut t);
         assert!(matches!(event, Event::FileReady { .. }), "{event:?}");
-        // The upload goes on where it was, for as long as that took.
+        // The upload goes on where it was.
         for n in 9..17 {
             put(&mut t, n);
         }
-        assert!(t.turn_ends.unwrap() > Instant::now() + 3 * TURN);
         for n in 10..18 {
             t.receive(Reply::Resume(take, n * CHUNK)).unwrap();
         }
