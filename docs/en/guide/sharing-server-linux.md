@@ -134,7 +134,7 @@ If a check fails, Moss explains why and retries. Before closing the project, wai
 
 If the server rejects a file or Moss skips a hard link or symbolic link, **Share** shows the filename and reason. Once the other files and edits go through, you can still copy the invitation. Your collaborator may miss those recordings. Follow the message to free space or replace links with regular files, then reopen the project.
 
-When the project reaches its connection limit, Moss retries automatically at increasing intervals up to 5 seconds. It does the same when a call fills up. Project sync continues during call retries. If a project already has an invitation and goes offline or the server refuses the connection, you can click **Try Again** in **Share**. Moss stops automatic retries for an invalid invitation or creation key.
+When the project or the whole server reaches its connection limit, Moss says that the project has too many open connections and retries automatically at increasing intervals up to 5 seconds. It does the same when a call fills up. Project sync continues during call retries. If a project already has an invitation and goes offline or the server refuses the connection, you can click **Try Again** in **Share**. Moss stops automatic retries for an invalid invitation or creation key.
 
 Moss gives separate warnings for space and change limits. In either case, it keeps downloading existing changes and recordings. New edits stay local until the problem clears. Moss then sends them in order.
 
@@ -147,6 +147,13 @@ Moss gives separate warnings for space and change limits. In either case, it kee
   Increase `--project-changes`, for example to `--project-changes 2000000`. Freeing disk space cannot raise this limit.
 
 After changing limits, rerun the installer to restart the service. Update the server and Moss on both Macs together.
+
+If the server finds damage in a project, it refuses everyone who needs the damaged part, and Moss stops until you click **Try Again**.
+
+- `The server is missing part of this project’s history. …` The history on the server is damaged or incomplete. Follow [these steps](#if-the-server-loses-data).
+- `The key of this project on the sharing server is damaged. Ask the server's owner to restore it from a backup.` Copy only the file `key` from a backup into the project’s folder in `~/moss-relay/data`, then click **Try Again**. A project’s key never changes, so an old copy is safe. Never restore the whole folder.
+
+The service log says why the server refuses someone or loses a connection because of its disk, for example `1a2b3c4d refused: Permission denied (os error 13) (0 similar refusals omitted)`. The first eight characters are the beginning of the project’s folder name. The line contains no names, addresses or invitations. Each reason appears at most once a minute, but every damaged project gets its own line. `All connections of this server are in use.` means the whole server has reached its limit, not one project.
 
 The first time you open a project folder from someone else, Moss asks before connecting if the folder contains a remote invitation. Choose **Stay Offline** to work offline and confirm later in **Share**. Moss saves your choice locally by project ID and server address.
 
@@ -189,7 +196,9 @@ With `--direct`, one systemd service runs two `moss-server` processes. One store
 - Funnel uses a Let’s Encrypt certificate for TLS. `tailscaled` terminates TLS on this machine and sends plaintext TCP over loopback to `moss-server`. Never forward 18795 to the internet.
 - The server stores projects and audio on disk in plaintext. Protect the host, disk and backups. Back up `~/moss-relay/data` and the keys regularly.
 
-**Moss does not support restoring `~/moss-relay/data` from an old backup.** Rolling back can split a project’s history. Moss might even show sync as complete without detecting recordings the server lost.
+### If the server loses data
+
+**Moss does not support restoring `~/moss-relay/data` from an old backup.** Rolling back can split a project’s history. Moss might even show sync as complete without detecting recordings the server lost. The only exception is the file `key` of a project.
 
 If the server loses data, stop using the old invitations. Each Mac keeps its local project data. Compare everyone’s edits and recordings first. On a Mac with a complete copy, choose **File → Save As…**. Share the copy as a new project and send a new invitation.
 
