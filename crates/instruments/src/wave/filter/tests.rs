@@ -1,3 +1,5 @@
+//! Check that Drive adds no wrong tones, and that nothing tiny is left behind a sound.
+
 use super::*;
 use crate::wave::{
     half::Half,

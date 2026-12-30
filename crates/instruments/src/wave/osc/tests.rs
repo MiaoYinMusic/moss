@@ -1,3 +1,5 @@
+//! Check that the warps add no wrong tones, constant parts or thumps.
+
 use super::*;
 use crate::wave::{half::Half, tables::build, transform::transform};
 
