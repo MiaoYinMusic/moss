@@ -25,17 +25,39 @@ const ACTIONS: usize = 4;
 /// step as a whole in the one song and each action in the other, as in seed 20883.
 const ANOTHER_PLACE: &str = "another place";
 /// One action has moved the edge of a region and a later one has put it back, so the step does
-/// not know that the edge was its own when somebody has moved it since, as in seed 60687.
+/// not know that the edge was its own when somebody has moved it since, as in seed 60687. It
+/// has nothing to bring back either when only the later one is undone, as in seed 523098, or
+/// says that somebody has replaced it, as in seed 537277, and it is not in the way of an
+/// earlier step, as in seed 556336.
 const PUT_BACK: &str = "put back";
 /// One step can be undone but for a part that somebody works with. Four steps are refused
 /// together, as in seed 71872.
 const IN_PARTS: &str = "in parts";
 /// All that the action had made was away before, so to bring back what was undone partly
-/// writes nothing for it, and it goes on to count as undone, as in seed 22686.
+/// writes nothing for it, and it goes on to count as undone, as in seed 22686. Or one action
+/// has deleted what another one had made, and undoing a part has deleted it once more. Then
+/// it does not come back when the first deletion is undone, as in seed 501274.
 const AWAY_ANYWAY: &str = "away anyway";
 /// The refusal says that the song still uses the step, but not what is in the way, and to undo
 /// all of its actions is refused in the same words, as in seed 72996.
 const NO_NAME: &str = "no name";
+/// Undoing a part has brought a region back from a track that somebody has deleted. To redo that
+/// is refused, because the region would be gone again, as in seed 58531.
+const WOULD_LOSE: &str = "would lose";
+
+/// The examples that the reasons name.
+const KNOWN: [(u64, &str); 10] = [
+    (20_883, ANOTHER_PLACE),
+    (60_687, PUT_BACK),
+    (523_098, PUT_BACK),
+    (537_277, PUT_BACK),
+    (556_336, PUT_BACK),
+    (71_872, IN_PARTS),
+    (22_686, AWAY_ANYWAY),
+    (501_274, AWAY_ANYWAY),
+    (72_996, NO_NAME),
+    (58_531, WOULD_LOSE),
+];
 
 /// The same request in the two histories.
 struct Request {
@@ -174,10 +196,22 @@ fn excuse(e: &Editor, f: &Editor, requests: &[Request]) -> Option<&'static str> 
             writes.count() > 1 && !step.writes.iter().any(is_it)
         })
     };
-    let is_edge = |key: &(ObjectId, Field)| matches!(key.1, Field::LEFT | Field::RIGHT);
-    let is_put_back =
-        !differs.is_empty() && differs.iter().all(|key| is_edge(key) && puts_back(key));
-    is_put_back.then_some(PUT_BACK)
+    if !differs.is_empty() && differs.iter().all(|key| puts_back(key)) {
+        return Some(PUT_BACK);
+    }
+    let is_made_and_deleted = |id: ObjectId| {
+        steps.iter().any(|(step, _)| {
+            let writes = |field| {
+                step.writes
+                    .iter()
+                    .any(|w| (w.object, w.field) == (id, field))
+            };
+            writes(Field::BIRTH) && writes(Field::DELETED)
+        })
+    };
+    let is_only_there = |key: &(ObjectId, Field)| !one.contains_key(key);
+    let stays_away = |key: &&(ObjectId, Field)| is_only_there(key) && is_made_and_deleted(key.0);
+    (!differs.is_empty() && differs.iter().all(stays_away)).then_some(AWAY_ANYWAY)
 }
 
 /// Whoever is told what has to go as well can do that, or hears what is in the way. False if
@@ -219,12 +253,13 @@ fn round(seed: u64, how_many: usize, count: &mut BTreeMap<&str, usize>) {
         if song(&a.editors[0]) != song(&b.editors[0]) {
             return;
         }
+        // The next step does not have what it has changed and put back. So that is not in the
+        // way of an earlier one, as separate steps would be. It can be all that they have done.
+        let is_nothing = made.is_empty() && steps.iter().any(|id| *id != ChangeId::NOBODY);
+        if is_nothing || task > 1 && made.iter().any(|id| puts_back(&a.editors[who], *id)) {
+            return;
+        }
         if let [whole] = made[..] {
-            // The next step does not have what it has changed and put back. So that is not in
-            // the way of an earlier one, as separate steps would be.
-            if task > 1 && puts_back(&a.editors[who], whole) {
-                return;
-            }
             requests.push(Request {
                 who,
                 task,
@@ -237,6 +272,7 @@ fn round(seed: u64, how_many: usize, count: &mut BTreeMap<&str, usize>) {
     if requests.is_empty() {
         return;
     }
+    let has_put_back = (requests.iter()).any(|it| puts_back(&a.editors[0], it.whole));
     let mut task = 100;
     let mut rng = SplitMix64(seed ^ 0x5eed);
     for _ in 0..7 {
@@ -318,13 +354,20 @@ fn round(seed: u64, how_many: usize, count: &mut BTreeMap<&str, usize>) {
                 7 if is_in_parts && who == 0 => {
                     // This goes by the values, so there are no steps to compare it with.
                     let can_go = e.can_undo_partly(&[whole], agent(task), of);
+                    let regions = e.project().clips().count();
                     let part = e.undo_agent_partly(&[whole], agent(task), of, ok);
                     assert_eq!(part.is_ok(), can_go, "{part:?}");
                     if part.is_ok() {
                         check(e);
                         let receipt = e.history().last().unwrap().id;
-                        e.undo_agent_changes(&[receipt], agent(task + 1), task)
-                            .unwrap();
+                        let redone = e.undo_agent_changes(&[receipt], agent(task + 1), task);
+                        if let Err(why) = redone {
+                            let is_more = e.project().clips().count() > regions;
+                            let is_told = why.to_string().contains("has deleted the track of");
+                            assert!(is_more && is_told, "{why}");
+                            *count.entry(WOULD_LOSE).or_insert(0) += 1;
+                            return;
+                        }
                         task += 1;
                         assert_eq!(song(e), before, "what was undone partly has not come back");
                         *count.entry("partly").or_insert(0) += 1;
@@ -369,6 +412,10 @@ fn round(seed: u64, how_many: usize, count: &mut BTreeMap<&str, usize>) {
             *count.entry(IN_PARTS).or_insert(0) += 1;
             return;
         }
+        if has_put_back && (what, one.is_ok(), other.is_ok()) == ("key", true, false) {
+            *count.entry(PUT_BACK).or_insert(0) += 1;
+            return;
+        }
         assert_eq!(one.is_ok(), other.is_ok(), "{at}");
         let mut is_told_the_same = true;
         let outcome = count.entry(if one.is_ok() { what } else { "refused" });
@@ -378,6 +425,10 @@ fn round(seed: u64, how_many: usize, count: &mut BTreeMap<&str, usize>) {
                 let is_place = |why: &str| why.starts_with("Restored at its old position");
                 left.iter().filter(|(_, why)| !is_place(why)).count()
             };
+            if has_put_back && others(left) > others(as_step) {
+                *count.entry(PUT_BACK).or_insert(0) += 1;
+                return;
+            }
             assert_eq!(others(left), others(as_step), "{at}");
             is_told_the_same = left.len() == as_step.len();
             if matches!(what, "actions" | "receipt" | "rest") {
@@ -421,23 +472,29 @@ fn round(seed: u64, how_many: usize, count: &mut BTreeMap<&str, usize>) {
     }
 }
 
-/// Of the 120,000 seeds from 20,000 on, 20 differ, each for one of the reasons above.
+/// Of the 120,000 seeds from 20,000 on, 21 differ, each for one of the reasons above. Of 240,000
+/// from 1,000,000 and 2,000,000 on, 1112371 and 2033427 do so in a way that has no name yet.
 #[test]
 fn an_action_goes_as_if_it_had_been_a_step() {
     let seeds = std::env::var("MOSS_SEEDS")
         .ok()
         .and_then(|n| n.parse().ok());
     let seeds: u64 = seeds.unwrap_or(5) * 200;
-    let (mut count, mut failed) = (BTreeMap::new(), Vec::new());
-    let pairs = seed_range(seeds).map(|seed| (seed, 2));
-    // With one request a redo after `partly` once brought back what had gone before. The
-    // others are the examples of what may differ.
-    let known = [20_883, 60_687, 71_872, 22_686, 72_996].map(|seed| (seed, 2));
-    for (seed, how_many) in pairs.chain([(55_612, 1)]).chain(known) {
-        let one = std::panic::AssertUnwindSafe(|| round(seed, how_many, &mut count));
+    let mut failed = Vec::new();
+    let mut run = |seed, how_many, count: &mut _| {
+        let one = std::panic::AssertUnwindSafe(|| round(seed, how_many, count));
         if std::panic::catch_unwind(one).is_err() {
             failed.push(seed);
         }
+    };
+    let mut count = BTreeMap::new();
+    seed_range(seeds).for_each(|seed| run(seed, 2, &mut count));
+    // With one request a redo after `partly` once brought back what had gone before.
+    run(55_612, 1, &mut count);
+    for (seed, reason) in KNOWN {
+        let mut one = BTreeMap::new();
+        run(seed, 2, &mut one);
+        assert!(one.contains_key(reason), "{seed} is no {reason}: {one:?}");
     }
     println!("{count:?}");
     assert!(failed.is_empty(), "seeds {failed:?}");
@@ -452,8 +509,8 @@ fn an_action_goes_as_if_it_had_been_a_step() {
         assert!(count[what] > least, "{what}: {count:?}");
     }
     // A fault must not hide behind a reason that is meant for rare songs.
-    for what in [ANOTHER_PLACE, PUT_BACK, IN_PARTS, AWAY_ANYWAY, NO_NAME] {
+    for (_, what) in KNOWN {
         let count = count.get(what).copied().unwrap_or(0);
-        assert!(count <= 2 + seeds as usize / 1000, "{what}: {count}");
+        assert!(count <= 1 + seeds as usize / 1000, "{what}: {count}");
     }
 }
