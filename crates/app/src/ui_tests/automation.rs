@@ -421,7 +421,7 @@ fn a_deletion_while_the_question_is_open_explains_why_it_closed(cx: &mut TestApp
 fn a_key_for_the_menus_does_not_answer_the_question(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     r.cx.update(|_, cx| {
-        let menus = crate::commands::app_menus(&[], &[], Some(&[]), None, Default::default());
+        let menus = crate::commands::app_menus(&[], &[], &[], None, Default::default());
         cx.set_menus(menus);
     });
     r.ride();

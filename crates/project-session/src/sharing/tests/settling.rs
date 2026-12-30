@@ -710,7 +710,7 @@ fn a_move_is_not_refused_because_of_an_old_moss_that_records() {
         let Some(_remote) = choose_a_server(&a) else {
             return;
         };
-        b.core.only_main = is_old;
+        b.core.is_older = is_old;
         let (keys, _) = b.add_instrument("Organ");
         agree([&mut a, &mut b]);
         cross(&mut a, &mut b, slow, clips);

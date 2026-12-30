@@ -1,9 +1,9 @@
 //! File > Project Alternatives: going to another one, and a new one.
 
 use gpui::{
-    App, Canvas, Context, DismissEvent, Div, Entity, EventEmitter, Focusable, Global,
-    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, SharedString, Subscription,
-    Window, canvas, div, prelude::*,
+    App, Canvas, Context, DismissEvent, Div, Entity, EventEmitter, Focusable, MouseDownEvent,
+    MouseExitEvent, MouseMoveEvent, MouseUpEvent, SharedString, Subscription, Window, canvas, div,
+    prelude::*,
 };
 use moss_project_model::{Alternative, ChangeId};
 use moss_ui_kit::words;
@@ -16,18 +16,6 @@ use crate::widgets::text_field::{TextField, TextFieldEvent};
 use crate::widgets::{dialog, over_window};
 use crate::{widgets, widgets::theme};
 
-/// Another choice than [`are_shown`] makes by itself.
-pub(crate) struct Shown(pub bool);
-
-impl Global for Shown {}
-
-/// Whether people and agents meet alternatives. Moss 0.2.14 hides them, because it cannot share
-/// them yet: whoever makes one would learn that too late. Tests and the stories have them.
-pub(crate) fn are_shown(cx: &App) -> bool {
-    let shown = cx.try_global::<Shown>();
-    shown.map_or(cfg!(any(test, feature = "drive")), |it| it.0)
-}
-
 impl ProjectWindow {
     pub(crate) fn has_dialog(&self, cx: &Context<Self>) -> bool {
         self.bounce_dialog.is_some()
@@ -37,9 +25,6 @@ impl ProjectWindow {
     }
 
     pub(crate) fn alternative_actions(&self, root: Div, cx: &Context<Self>) -> Div {
-        if !are_shown(cx) {
-            return root;
-        }
         root.on_action(cx.listener(|this, action: &OpenAlternative, window, cx| {
             this.open_alternative(action.id, window, cx);
         }))

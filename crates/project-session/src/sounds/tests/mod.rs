@@ -1363,22 +1363,6 @@ fn imports_go_on_after_the_project_was_closed() {
     assert_eq!(imports.close(&rig.core), ["the file “One.wav”"]);
 }
 
-/// A window that does not show alternatives opens Main at once. The file goes there, too.
-#[test]
-fn an_import_goes_on_in_main_if_alternatives_are_hidden() {
-    let mut rig = Rig::new("Anna");
-    rig.new_alternative("Slow").unwrap();
-    let path = rig.folder().join("One.wav");
-    write_wav(&path, &[0.5; 4_800], SAMPLE_RATE, 2, Format::Float32).unwrap();
-    rig.import_audio(&path, None, BAR).unwrap();
-    let imports = std::mem::take(&mut rig.sounds.imports);
-    assert!(imports.close(&rig.core).is_empty(), "nothing is lost");
-    rig.only_main = true;
-    rig.open();
-    rig.until("it is there", |s| s.project().clips().len() == 1);
-    assert_eq!(rig.editor().alternative(), ChangeId::MAIN);
-}
-
 #[test]
 fn a_project_import_list_is_ignored_with_one_notice() {
     let mut rig = Rig::new("Anna");
@@ -1629,16 +1613,8 @@ fn it_says_in_which_alternative_the_owner_of_a_plugin_is() {
     assert_eq!(whose(unknown), "Ben, who is in another alternative now.");
     assert_eq!(whose(ChangeId::MAIN), "Ben, who is in Main now.");
 
-    // A window that shows only Main has no “Slow” to look for.
-    stage.rig.core.only_main = true;
     stage.elsewhere = [(ben, slow)].into();
     stage.tick(&[]);
-    let why = stage.rig.why_not_heard(slot).unwrap();
-    assert!(
-        why.ends_with("Ben, who is working on something else now."),
-        "{why}"
-    );
-
     // Nothing is on its way, so a bounce does not wait for it.
     let path = stage.rig.folder().join("Song.wav");
     let job = (stage.rig)

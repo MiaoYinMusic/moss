@@ -332,11 +332,6 @@ impl Session {
         editor.set_combined_undo_limit(moss_sharing::MAX_CHANGE);
         // Before the first edit. All later ones are dated after it.
         crate::sharing::recall_clock(&mut editor, &setup.profile);
-        // Before anything goes on, such as an import or an interrupted recording. In another one,
-        // nobody would see it, and a shared song could not connect.
-        if setup.only_main {
-            editor.open_alternative(ChangeId::MAIN)?;
-        }
         // The folder remembers its person. The name and the colour may be new.
         let me = setup.profile.me().clone();
         if editor.me() == me.id && editor.project().person(me.id) != Some(&me) {
@@ -378,7 +373,8 @@ impl Session {
                 plugins: setup.plugins,
                 keyboards: setup.keyboards,
                 preferences: setup.preferences,
-                only_main: setup.only_main,
+                #[cfg(test)]
+                is_older: false,
                 note_rides: Default::default(),
                 thawing: Default::default(),
                 transport: Transport::default(),

@@ -982,32 +982,6 @@ fn a_song_that_was_left_in_another_alternative_opens_and_connects_there() {
     assert_eq!(names(&c), ["Voice"]);
 }
 
-/// A released Moss has no way to open Main by hand.
-#[test]
-fn a_song_that_opens_in_main_connects_by_itself() {
-    let (mut a, mut b, _) = together();
-    let (mut c, _) = left_in_slower(&mut a, &mut b);
-    c.only_main = true;
-    c.open();
-    agree([&mut a, &mut b, &mut c]);
-    assert_eq!(c.editor().alternative(), ChangeId::MAIN);
-    assert_eq!(shown(&c), ["Main"]);
-    b.core.editor.new_alternative("One More").unwrap();
-    b.core.editor.open_alternative(ChangeId::MAIN).unwrap();
-    agree([&mut a, &mut b, &mut c]);
-    assert_eq!(c.editor().alternative(), ChangeId::MAIN);
-    assert_eq!(shown(&c), ["Main"]);
-    assert!(songs(&c) == songs(&b));
-
-    // It does not share what is not shared.
-    c.core.editor.open_alternative(songs(&b)[1].0.id).unwrap();
-    c.stop_sharing().unwrap();
-    c.open();
-    assert_eq!(c.editor().alternative(), ChangeId::MAIN);
-    assert_eq!(c.sharing().status, SharingStatus::NotShared);
-    assert_eq!(c.sharing().invite, None);
-}
-
 /// Somebody whose Moss stopped in the middle of a recording in “Slower”.
 fn interrupted_in_slower(a: &mut Rig, b: &mut Rig, voice: TrackId) -> (Rig, ChangeId) {
     let (mut c, slow) = left_in_slower(a, b);
@@ -1043,20 +1017,6 @@ fn interrupted_in_slower(a: &mut Rig, b: &mut Rig, voice: TrackId) -> (Rig, Chan
         fs::write(path, bytes).unwrap();
     }
     (c, slow)
-}
-
-/// A released Moss shows only Main, so it asks there, and everybody gets the recording.
-#[test]
-fn a_recording_from_a_hidden_alternative_does_not_end_the_sharing() {
-    let (mut a, mut b, voice) = together();
-    let (mut c, _) = interrupted_in_slower(&mut a, &mut b, voice);
-    c.only_main = true;
-    c.join(&invite(&a));
-    let path = c.interrupted_recordings()[0].path.clone();
-    c.recover_recording(&path).unwrap();
-    c.until("recovered", |s| s.project().clips().len() == 1);
-    agree([&mut a, &mut b, &mut c]);
-    assert_eq!(a.project().clips().len(), 1);
 }
 
 /// Everybody gets it, but not in Main.
@@ -1301,9 +1261,9 @@ fn a_recording_in_another_alternative_does_not_block_take_over() {
 
 /// Nobody may wait in another alternative for a Moss that cannot go there.
 #[test]
-fn a_hidden_alternative_tells_nothing() {
+fn an_older_moss_is_known_by_what_it_does_not_tell() {
     #[derive(Serialize)]
-    struct StatusOf0_2_13 {
+    struct StatusOf0_2_14 {
         selected: Option<TrackId>,
         recording: Option<TrackId>,
         is_playing: bool,
@@ -1314,11 +1274,10 @@ fn a_hidden_alternative_tells_nothing() {
         formats: u8,
     }
     let (mut a, mut b, voice) = together();
-    a.only_main = true;
-    a.open();
+    a.core.is_older = true;
     a.select_track(Some(voice));
     a.seek(960);
-    let expected = StatusOf0_2_13 {
+    let expected = StatusOf0_2_14 {
         selected: Some(voice),
         recording: None,
         is_playing: false,
@@ -1349,7 +1308,7 @@ fn a_hidden_alternative_tells_nothing() {
     until([&mut a, &mut b], "Ben sees her", |[_, b]| {
         person(b, "Anna").selected_track == Some(voice)
     });
-    assert!(person(&b, "Anna").knows_only_main && person(&a, "Anna").knows_only_main);
+    assert!(person(&b, "Anna").knows_only_main);
     assert!(!person(&a, "Ben").knows_only_main);
     nobody_is_told_to_update(&[&a, &b]);
 }

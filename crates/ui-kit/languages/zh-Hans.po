@@ -9362,9 +9362,6 @@ msgstr "这里听不到“{name}”。它的声音来自 {who}，而对方现在
 msgid "“{name}” is not heard here. Its sound comes from {who}, who is not connected."
 msgstr "这里听不到“{name}”。它的声音来自 {who}，而对方没有连接。"
 
-msgid "“{name}” is not heard here. Its sound comes from {who}, who is working on something else now."
-msgstr "这里听不到“{name}”。它的声音来自 {who}，而对方现在在做别的。"
-
 msgid "“{name}” is not heard yet. Its sound is on its way, try again in a few seconds."
 msgstr "现在还听不到“{name}”。它的声音正在传来，请过几秒再试。"
 

@@ -442,7 +442,7 @@ fn whoever_records_hears_why_no_other_one_can_be_opened(cx: &mut TestAppContext)
 }
 
 /// Moss has stopped in the middle of a recording in “Slow”.
-pub(crate) fn interrupted_in_slow() -> support::Rig {
+fn interrupted_in_slow() -> support::Rig {
     let mut parts = support::Rig::new("window");
     let (keys, _) = parts.add_instrument("Keys");
     parts.new_alternative("Slow").unwrap();

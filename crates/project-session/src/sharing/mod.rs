@@ -774,6 +774,10 @@ impl Sharing {
         if !self.is_shared() {
             return None;
         }
+        #[cfg(test)]
+        if core.is_older {
+            return None;
+        }
         (self.settling).go_on(core, is_recording, self.moving.is_some())
     }
 

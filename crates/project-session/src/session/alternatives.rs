@@ -25,11 +25,7 @@ impl Session {
     /// Those to which somebody can go here, the deleted ones among them. In a shared song, everybody
     /// has the same ones.
     pub fn alternatives(&self) -> Vec<Alternative> {
-        let mut all = self.core.editor.alternatives();
-        if self.core.only_main {
-            all.retain(|it| it.id == ChangeId::MAIN);
-        }
-        all
+        self.core.editor.alternatives()
     }
 
     /// Makes an alternative that begins with the song as it is now, and opens it.

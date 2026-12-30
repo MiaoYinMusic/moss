@@ -74,7 +74,7 @@ impl Status {
     /// And whether that Moss knows only Main. `None` for a greeting that is empty, which says
     /// nothing about the version, and for what nobody sends.
     fn read(bytes: &[u8]) -> Option<(Self, bool)> {
-        // 0.2.7 to 0.2.13 end before `elsewhere`, 0.2.2 to 0.2.6 before `formats`, and 0.2.1
+        // 0.2.7 to 0.2.14 end before `elsewhere`, 0.2.2 to 0.2.6 before `formats`, and 0.2.1
         // before `also_recording`. Supply exactly what is missing: a byte for each.
         (0..=3).find_map(|missing| {
             let padded = [bytes, &[0; 3][..missing]].concat();
@@ -195,7 +195,6 @@ impl People {
     }
 
     /// Whether their Moss does nothing in another alternative, not even take back what has crossed.
-    /// One that only hides them says the same and does.
     pub fn knows_only_main(&self, person: PersonId) -> bool {
         let other = self.others.get(&person);
         other.is_some_and(|other| other.knows_only_main)
@@ -253,13 +252,12 @@ impl People {
             return;
         }
         // These few bytes always have an encoding, and are far below the limit.
-        let Ok(mut bytes) = postcard::to_stdvec(&status) else {
+        let Ok(bytes) = postcard::to_stdvec(&status) else {
             return;
         };
-        if core.only_main {
-            // The others see that by the missing `elsewhere`, which is one byte in Main.
-            bytes.pop();
-        }
+        // It ends before `elsewhere`, which is one byte in Main.
+        #[cfg(test)]
+        let bytes = bytes[..bytes.len() - usize::from(core.is_older)].to_vec();
         if client.set_status(bytes).is_ok() {
             self.told = Some((Instant::now(), status));
         }
@@ -304,7 +302,7 @@ impl People {
                 let (status, is_online, knows_only_main) = match self.others.get(&id) {
                     _ if is_me => {
                         let status = self.my_status(core, is_following);
-                        (Some(status), is_connected, core.only_main)
+                        (Some(status), is_connected, false)
                     }
                     Some(other) => (Some(other.status), true, other.knows_only_main),
                     None => (None, false, false),
@@ -363,14 +361,14 @@ mod tests {
         1, 0, 9, // also recording
         // 0.2.2 to 0.2.6 end here.
         4, // the newest changes that it reads
-        // 0.2.10 to 0.2.13 end here, and 0.2.7 to 0.2.9 with a 3.
+        // 0.2.10 to 0.2.14 end here, and 0.2.7 to 0.2.9 with a 3.
         0, // not elsewhere
     ];
     const UP_TO_0_2_1: usize = 19;
     const UP_TO_0_2_6: usize = 22;
     const UP_TO_0_2_13: usize = 23;
 
-    /// The same person in another alternative, all of it behind what 0.2.13 reads.
+    /// The same person in another alternative, all of it behind what 0.2.14 reads.
     const SENT_ELSEWHERE: &[u8] = &[
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, // nothing in Main
         1, 0xac, 2, 5, // elsewhere, in the one that began at 300 in session 5
@@ -590,7 +588,7 @@ mod tests {
         assert_eq!(sent_elsewhere().rest_after(&sent()), Some(OFTEN));
     }
 
-    /// The struct and how it is read are those of 0.2.7 to 0.2.13.
+    /// The struct and how it is read are those of 0.2.7 to 0.2.14.
     #[test]
     fn an_older_moss_reads_the_new_status() {
         #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]

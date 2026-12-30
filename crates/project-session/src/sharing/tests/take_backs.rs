@@ -264,7 +264,7 @@ fn whoever_has_another_alternative_open_is_not_waited_for() {
 fn an_older_moss_takes_nothing_back_in_another_alternative() {
     let (mut anna, mut ben, parts) = together();
     let him = ben.editor().me();
-    ben.core.only_main = true;
+    ben.core.is_older = true;
     // He only tells what is new.
     ben.seek(TICKS_PER_QUARTER);
     is_busy(&mut ben, true);
