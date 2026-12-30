@@ -219,7 +219,8 @@ impl Render for AudioEditor {
                 !self.pitch_mode() && (self.marker.is_some() || self.delete_is_down),
                 |view| {
                     view.on_action(cx.listener(|editor, _: &DeleteSelection, window, cx| {
-                        editor.delete_marker(window.last_input_was_keyboard(), cx);
+                        let by_key = window.last_input_was_keyboard() && editor.last_key_deletes;
+                        editor.delete_marker(by_key, cx);
                     }))
                 },
             )

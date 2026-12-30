@@ -457,16 +457,22 @@ fn the_delete_key_waits_while_a_marker_is_held(cx: &mut TestAppContext) {
 /// Delete in the Edit menu has no key that comes up.
 #[gpui::test]
 fn the_delete_key_works_after_delete_in_the_menu(cx: &mut TestAppContext) {
-    let mut rig = Rig::new(cx);
-    let at = rig.at(24_000, 0.25);
-    rig.click(at, 1);
-    rig.apply();
-    rig.click(at, 1);
-    rig.cx.dispatch_action(DeleteSelection);
-    assert_eq!(rig.apply(), []);
-    assert!(rig.passed_on.borrow().is_empty());
-    rig.backspace(false);
-    assert_eq!(*rig.passed_on.borrow(), ["delete"]);
+    for with in ["the mouse", "enter"] {
+        let mut cx = cx.clone();
+        let mut rig = Rig::new(&mut cx);
+        let at = rig.at(24_000, 0.25);
+        rig.click(at, 1);
+        rig.apply();
+        rig.click(at, 1);
+        if with == "enter" {
+            rig.cx.simulate_keystrokes("down enter");
+        }
+        rig.cx.dispatch_action(DeleteSelection);
+        assert_eq!(rig.apply(), []);
+        assert!(rig.passed_on.borrow().is_empty());
+        rig.backspace(false);
+        assert_eq!(*rig.passed_on.borrow(), ["delete"], "{with}");
+    }
 }
 
 /// The grid would pull at a marker or a note that lies beside it, and stretch the sound.

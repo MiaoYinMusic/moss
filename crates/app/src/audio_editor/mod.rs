@@ -269,6 +269,8 @@ pub struct AudioEditor {
     marker: Option<(ClipId, i64)>,
     /// The key that has deleted a marker is still down, and has nothing to do with anything else.
     delete_is_down: bool,
+    /// Whether the last key that went down was that one, and not Enter in a menu.
+    last_key_deletes: bool,
     _keys: Subscription,
     /// The marker at the pointer when a double click began.
     first_click: Option<(ClipId, i64)>,
@@ -296,10 +298,13 @@ impl AudioEditor {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let this = cx.weak_entity();
         let keys = cx.intercept_keystrokes(move |event, _, cx| {
-            // Only the last key repeats.
-            if !deletes(&event.keystroke) {
-                let _ = this.update(cx, |editor, cx| editor.end_delete(cx));
-            }
+            let _ = this.update(cx, |editor, cx| {
+                editor.last_key_deletes = deletes(&event.keystroke);
+                // Only the last key repeats.
+                if !editor.last_key_deletes {
+                    editor.end_delete(cx);
+                }
+            });
         });
         Self {
             pitch: Default::default(),
@@ -308,6 +313,7 @@ impl AudioEditor {
             selected: Vec::new(),
             marker: None,
             delete_is_down: false,
+            last_key_deletes: false,
             _keys: keys,
             first_click: None,
             viewport: Viewport::default(),
