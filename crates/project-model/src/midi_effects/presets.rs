@@ -605,19 +605,19 @@ const REPEATER: &[MidiPreset] = &[
 const RANDOMIZER: &[MidiPreset] = &[
     preset(
         "Steady Drummer",
-        "Kits that sound programmed",
+        "Kits that sound programmed. They play a little later",
         &[
             (random::VELOCITY, 0),
-            (random::TIMING, 4),
+            (random::TIMING, 8),
             (random::TOUCH, 5),
         ],
     ),
     preset(
         "Loose Drummer",
-        "Slow beats and lo-fi",
+        "Slow beats and lo-fi. They play later",
         &[
             (random::VELOCITY, 0),
-            (random::TIMING, 9),
+            (random::TIMING, 20),
             (random::TOUCH, 9),
         ],
     ),
@@ -633,19 +633,19 @@ const RANDOMIZER: &[MidiPreset] = &[
     ),
     preset(
         "Piano Hands",
-        "Quantized piano. Chords stay together",
+        "Quantized piano. It plays a little later, but chords stay together",
         &[
             (random::VELOCITY, 0),
-            (random::TIMING, 5),
+            (random::TIMING, 12),
             (random::TOUCH, 6),
         ],
     ),
     preset(
         "String Section",
-        "Strings and pads",
+        "Strings and pads. They play later",
         &[
             (random::VELOCITY, 0),
-            (random::TIMING, 12),
+            (random::TIMING, 24),
             (random::TOUCH, 5),
         ],
     ),

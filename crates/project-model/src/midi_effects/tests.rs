@@ -1951,6 +1951,34 @@ fn a_preset_with_chance_keeps_the_first_beat() {
     assert_eq!(count, 4);
 }
 
+/// Somebody hears about 6 ms, and an experienced player is off by some 12.
+#[test]
+fn the_human_presets_can_be_heard() {
+    // By how much a 1/16 is off its place, and how much later it comes, at 120 BPM.
+    for (name, deviation, late) in [
+        ("Steady Drummer", 4, 9),
+        ("Piano Hands", 6, 13),
+        ("Loose Drummer", 11, 22),
+        ("String Section", 13, 26),
+    ] {
+        let steps = 0..2048;
+        let notes = steps.map(|i| note(i * S, i * S + S / 2, 60, 100));
+        let score = chain(vec![preset(Randomizer, name)]).score(&music(notes.collect()), []);
+        let ms = |ticks: f64| ticks * 500. / Q as f64;
+        let late_by: Vec<_> = (score.notes().iter())
+            .map(|n| ms(n.start.rem_euclid(S) as f64))
+            .collect();
+        let mean = late_by.iter().sum::<f64>() / late_by.len() as f64;
+        let square = late_by.iter().map(|ms| (ms - mean).powi(2)).sum::<f64>();
+        let own = (square / late_by.len() as f64).sqrt();
+        assert_eq!(
+            (own.round(), mean.round()),
+            (deviation.into(), late.into()),
+            "{name}"
+        );
+    }
+}
+
 /// Each of them says "before a Transposer with Song Key" in its purpose.
 #[test]
 fn chords_before_a_transposer_stay_in_the_key() {

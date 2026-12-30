@@ -2977,8 +2977,8 @@ msgstr "底鼓"
 msgid "Kind"
 msgstr "类型"
 
-msgid "Kits that sound programmed"
-msgstr "听起来像编程的鼓组"
+msgid "Kits that sound programmed. They play a little later"
+msgstr "听起来像编程的鼓组。会稍晚一点"
 
 msgid "Knee"
 msgstr "拐点"
@@ -5046,8 +5046,8 @@ msgstr "时间量化"
 msgid "Quantize {n} Notes"
 msgstr "量化 {n} 个音符"
 
-msgid "Quantized piano. Chords stay together"
-msgstr "量化过的钢琴，和弦仍然整齐"
+msgid "Quantized piano. It plays a little later, but chords stay together"
+msgstr "量化过的钢琴。会稍晚一点，但和弦仍然整齐"
 
 msgctxt "preset"
 msgid "Quarter Echo"
@@ -6038,8 +6038,8 @@ msgctxt "preset"
 msgid "Slow Harp"
 msgstr "慢竖琴"
 
-msgid "Slow beats and lo-fi"
-msgstr "慢节拍和 Lo-Fi"
+msgid "Slow beats and lo-fi. They play later"
+msgstr "慢节拍和 Lo-Fi。会晚一些"
 
 msgctxt "preset"
 msgid "Slowing Wheel"
@@ -6342,8 +6342,8 @@ msgctxt "preset"
 msgid "String Section"
 msgstr "弦乐组"
 
-msgid "Strings and pads"
-msgstr "弦乐和背景音"
+msgid "Strings and pads. They play later"
+msgstr "弦乐和背景音。会晚一些"
 
 msgid "Strum"
 msgstr "扫弦"
