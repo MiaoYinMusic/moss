@@ -845,6 +845,30 @@ impl Project {
         project
     }
 
+    /// A copy for playback with the settings of a tried preset.
+    pub fn with_slot(&self, slot: &Slot) -> Project {
+        let mut project = self.clone();
+        if let Some(current) = project.slots.get_mut(&slot.id)
+            && current.device == slot.device
+        {
+            let replace = |current: &mut Slot| {
+                current.knobs.clone_from(&slot.knobs);
+                current.macro_names.clone_from(&slot.macro_names);
+                current.preset.clone_from(&slot.preset);
+            };
+            replace(current);
+            let track = current.track;
+            for strips in [&mut project.strips, &mut project.midi_strips] {
+                if let Some(slots) = strips.get_mut(&track)
+                    && let Some(current) = slots.iter_mut().find(|item| item.id == slot.id)
+                {
+                    replace(current);
+                }
+            }
+        }
+        project
+    }
+
     /// All clips, in id order.
     pub fn clips(&self) -> impl ExactSizeIterator<Item = &Clip> {
         let clips = self.clips.values();

@@ -1824,7 +1824,7 @@ fn knobs(s: &Session, id: SlotId, skip: usize) -> Result<Value, Problem> {
         let mut result = page(
             skip,
             parameters.iter().filter(is_shown).map(|k| {
-                let v = s.knob(id, k.id).unwrap_or(k.default);
+                let v = s.knob_of_song(id, k.id).unwrap_or(k.default);
                 let mut item = info(k);
                 item["name"] = json!(title(k));
                 item["value"] = json!(v);

@@ -12,7 +12,7 @@ use moss_project_session::instrument_presets::{
     InstrumentPreset, PresetsOfSlots, Sound, checked, load,
 };
 use moss_project_session::{Effect, FactoryDevice, MidiEffect, Session};
-use support::Rig;
+use support::{Rig, insert_preset_device as insert};
 
 const DELAY: FactoryDevice = FactoryDevice::Fx(Effect::Delay);
 const EQ: FactoryDevice = FactoryDevice::Fx(Effect::Eq);
@@ -26,24 +26,6 @@ fn editor(name: &str, session: u64) -> Editor {
         colour: None,
     };
     Editor::with_session(person, session << 40, Clock::fixed(1000))
-}
-
-fn insert(rig: &mut Rig, device: FactoryDevice) -> SlotId {
-    let track = rig
-        .edit(|e| {
-            let kind = if matches!(device, FactoryDevice::Midi(_)) {
-                TrackKind::Instrument
-            } else {
-                TrackKind::Audio
-            };
-            e.add_track(kind, device.name(), None)
-        })
-        .unwrap();
-    match device {
-        FactoryDevice::Fx(effect) => rig.insert_effect(track, effect, None).unwrap(),
-        FactoryDevice::Midi(effect) => rig.insert_midi_effect(track, effect, None).unwrap(),
-        FactoryDevice::Instrument(_) => unreachable!(),
-    }
 }
 
 fn sound(editor: &Editor, slot: SlotId) -> Sound {

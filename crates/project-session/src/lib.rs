@@ -45,6 +45,7 @@ mod state;
 mod take_audition;
 mod templates;
 mod transport;
+mod tried_presets;
 mod wording;
 
 pub use automation::{AutomationMode, Movable, parameter_title};

@@ -226,18 +226,23 @@ impl Session {
 
     /// Where a knob of one of Moss's own effects is heard now, in its own unit.
     pub fn knob(&self, slot: SlotId, id: u16) -> Option<f64> {
-        Self::knob_in(
-            self.project(),
-            slot,
+        Self::knob_of(
+            self.slot_heard(slot)?,
             id,
             self.moved_to(Automated::Knob(slot, id)),
         )
     }
 
+    /// The same without the preset that somebody tries here. Agents must not take it for the song.
+    pub fn knob_of_song(&self, slot: SlotId, id: u16) -> Option<f64> {
+        let position = self.moved_to(Automated::Knob(slot, id));
+        Self::knob_in(self.project(), slot, id, position)
+    }
+
     /// Where a knob is set, including a hand on it.
     pub fn setting(&self, slot: SlotId, id: u16) -> Option<f64> {
         let held = self.core.mix.held.get(&Automated::Knob(slot, id)).copied();
-        Self::knob_in(self.project(), slot, id, held)
+        Self::knob_of(self.slot_heard(slot)?, id, held)
     }
 
     /// Controls in a hand take precedence over the curve during an edit.
@@ -252,7 +257,10 @@ impl Session {
     /// Resolve a normalized hand or curve position against the current edit.
     /// Without a position the fixed value need not make a rounding trip.
     pub fn knob_in(project: &Project, slot: SlotId, id: u16, position: Option<f64>) -> Option<f64> {
-        let slot = project.slot(slot)?;
+        Self::knob_of(project.slot(slot)?, id, position)
+    }
+
+    fn knob_of(slot: &Slot, id: u16, position: Option<f64>) -> Option<f64> {
         let parameter = parameter(slot, id)?;
         if let Some(position) = position {
             let value = parameter.from_unit(position);

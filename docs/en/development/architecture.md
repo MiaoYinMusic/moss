@@ -105,6 +105,8 @@ Each loaded plug-in has its own process. The host cannot control what the plug-i
 - The audio thread times cycle jumps, Autopunch transitions and metronome clicks to the sample. `Engine::offline` runs the same code without an audio device. Tests use it to check the position of every click.
 - The audio clock drives the onscreen playhead. The callback publishes a position and timestamp. The UI interpolates from the timestamp and subtracts output latency.
 
+A tried preset also uses `Editor::preview`. `Session` keeps the resulting slot for local playback, where hands and automation still take precedence. Saving the song, sharing, bouncing and freezing use the song’s slot. Keeping the preset loads it as an ordinary edit.
+
 ## Windows
 
 ```text
