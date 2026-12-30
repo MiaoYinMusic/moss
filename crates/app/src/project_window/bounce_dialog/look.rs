@@ -162,6 +162,7 @@ fn button(
     let button = div()
         .id(id)
         .debug_selector(|| id.into())
+        .aria_label(label)
         .relative()
         .h(px(29.0))
         .flex()
@@ -342,7 +343,7 @@ impl BounceDialog {
 
     fn range_row(&self, room: &Room, window: &Window, cx: &Context<Self>) -> Div {
         // In a language with long words the names give way, and never a field.
-        let ranges = self.group(Stop::Ranges, room.has_icons, window, cx);
+        let ranges = self.group(Stop::Ranges, t!("Range"), room.has_icons, window, cx);
         let ranges = ranges.flex_initial().min_w_0();
         let fields = Edge::BOTH.map(|edge| {
             let (id, label) = match edge {
@@ -358,6 +359,8 @@ impl BounceDialog {
             };
             let well = cards::well(id, field, window, cx)
                 .role(Role::TextInput)
+                // VoiceOver looks for the keys here, and the field itself has no role.
+                .track_focus(self.handle(Stop::Field(edge)))
                 .aria_label(label)
                 .aria_value(field.read(cx).text().to_owned())
                 .w(px(room.field))
@@ -406,10 +409,19 @@ impl BounceDialog {
             )
     }
 
-    /// Buttons of which one is lit. Those of a setting are of the same width.
-    fn group(&self, group: Stop, has_icons: bool, window: &Window, cx: &Context<Self>) -> Div {
+    /// Buttons of which one is lit. Those of a setting are of the same width. VoiceOver says
+    /// `name`, and the button that the arrow keys start from.
+    fn group(
+        &self,
+        group: Stop,
+        name: &'static str,
+        has_icons: bool,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let is_range = group == Stop::Ranges;
-        let ringed = self.ring(group, window).and_then(|()| self.at_hand(group));
+        let at_hand = self.at_hand(group);
+        let ringed = self.ring(group, window).and(at_hand);
         let buttons = self.choices(group).into_iter().map(|choice| {
             let (id, label) = name_of(choice);
             let (is_lit, is_there) = (self.is_lit(choice), self.is_there(choice));
@@ -445,6 +457,9 @@ impl BounceDialog {
                     true => Toggled::True,
                     false => Toggled::False,
                 })
+                .when(at_hand == Some(choice), |button| {
+                    button.aria_active_descendant()
+                })
                 .children((ringed == Some(choice)).then(ring));
             let button = match is_range {
                 true => (button.min_w_0().h(px(28.0)))
@@ -458,6 +473,9 @@ impl BounceDialog {
             }
         });
         div()
+            .id(name)
+            .role(Role::RadioGroup)
+            .aria_label(name)
             .track_focus(self.handle(group))
             .flex_1()
             .flex()
@@ -476,6 +494,7 @@ impl BounceDialog {
         let rows = groups.into_iter().zip(SETTINGS);
         let rows = rows.filter(|&(group, _)| self.is_shown(group));
         let rows = rows.map(|(group, name)| {
+            let name = name.look_up();
             let label = div()
                 .flex_none()
                 .w(px(room.label))
@@ -483,7 +502,7 @@ impl BounceDialog {
                 .justify_end()
                 .whitespace_nowrap()
                 .text_color(rgb(LABEL))
-                .child(name.look_up());
+                .child(name);
             let why = (group == Stop::Kind && !WRITES_M4A).then(|| {
                 div()
                     .flex_none()
@@ -496,7 +515,7 @@ impl BounceDialog {
                 .items_center()
                 .gap(px(18.0))
                 .child(label)
-                .child(self.group(group, false, window, cx))
+                .child(self.group(group, name, false, window, cx))
                 .children(why)
         });
         section([16.0, 16.0]).gap(px(9.0)).children(rows)
@@ -512,6 +531,8 @@ impl BounceDialog {
         if let Some(problem) = self.refusal() {
             return text("bounce-problem", problem.clone())
                 .id("bounce-problem")
+                .role(Role::Alert)
+                .aria_label(problem.clone())
                 .text_color(rgb(0xffaca3))
                 .line_clamp(3)
                 .tooltip(widgets::tip(problem))
