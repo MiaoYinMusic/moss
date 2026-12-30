@@ -77,9 +77,8 @@ pub(super) struct Files {
     is_looking_elsewhere: bool,
     /// It has answered once. With Main alone, nobody asks.
     has_looked_elsewhere: bool,
-    /// What the window has read itself because it could not wait for the thread, and what was open
-    /// and how many changes and alternatives there were.
-    read_here: RefCell<Option<((ChangeId, usize, usize), Vec<FileHash>)>>,
+    /// What the window has read itself because it could not wait for the thread.
+    read_here: RefCell<ReadHere>,
     /// The alternative that was open in the last tick.
     open: ChangeId,
     /// When to ask the thread what the other alternatives need.
@@ -100,6 +99,13 @@ pub(super) struct Files {
     receiving: Option<Transfer>,
     failed: HashMap<FileHash, Instant>,
     arrived: Vec<FileHash>,
+}
+
+#[derive(Default)]
+struct ReadHere {
+    /// What was open then, and how many closed changes and alternatives there were.
+    as_of: Option<(ChangeId, usize, usize)>,
+    files: Vec<FileHash>,
 }
 
 struct Transfer {
@@ -169,14 +175,15 @@ impl Files {
         if self.knows_elsewhere(open) {
             return self.all_elsewhere.clone();
         }
-        let now = (open, editor.closed_changes(), editor.alternatives().len());
+        let now = Some((open, editor.closed_changes(), editor.alternatives().len()));
         let mut read = self.read_here.borrow_mut();
-        if read.as_ref().is_none_or(|(of, _)| *of != now) {
+        if read.as_of != now {
             let songs = editor.closed_songs().filter_map(|(_, song)| song);
             let is_here = |file| core.store.contains(&media_hash(file));
-            *read = Some((now, files_elsewhere(songs, editor.me(), is_here)));
+            read.files = files_elsewhere(songs, editor.me(), is_here);
+            read.as_of = now;
         }
-        read.iter().flat_map(|(_, files)| files).copied().collect()
+        read.files.clone()
     }
 
     /// What the open one cannot play yet, because it was not here in the last tick.

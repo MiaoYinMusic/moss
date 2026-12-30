@@ -87,6 +87,8 @@ pub(super) fn together() -> (Rig, Rig, TrackId) {
     let mut b = Rig::without_project("Ben");
     b.join(&invite(&a));
     agree([&mut a, &mut b]);
+    // Moss needs two quiet seconds to know that.
+    b.sharing.is_arriving = false;
     (a, b, voice)
 }
 
@@ -1181,15 +1183,10 @@ fn a_copy_of_a_song_with_the_alternatives_of_others_can_be_shared() {
     assert_eq!(names(&d), ["Slow Voice", "Mine"]);
 }
 
-/// It is only about that one.
-#[test]
-fn an_alternative_that_is_too_new_does_not_end_the_sharing_of_main() {
-    let (mut a, mut b, voice) = together();
-    let slow = b.core.editor.new_alternative("Slow").unwrap();
-    b.core.editor.rename_track(voice, "Slow Voice").unwrap();
-    let newer = b.core.editor.take_outgoing();
-    b.core.editor.open_alternative(ChangeId::MAIN).unwrap();
-    let client = b.sharing.client.as_ref().unwrap();
+/// What has been edited since the last tick, but as a Moss that does not exist yet would do it.
+pub(super) fn send_as_newer(rig: &mut Rig) {
+    let newer = rig.core.editor.take_outgoing();
+    let client = rig.sharing.client.as_ref().unwrap();
     for change in newer {
         let mut bytes = change.to_bytes();
         // The real change is packed into it, and begins with the same format and date.
@@ -1201,6 +1198,16 @@ fn an_alternative_that_is_too_new_does_not_end_the_sharing_of_main() {
         let id = change.id.to_bytes();
         (client.send(moss_sharing::Change { id, author, bytes })).unwrap();
     }
+}
+
+/// It is only about that one.
+#[test]
+fn an_alternative_that_is_too_new_does_not_end_the_sharing_of_main() {
+    let (mut a, mut b, voice) = together();
+    let slow = b.core.editor.new_alternative("Slow").unwrap();
+    b.core.editor.rename_track(voice, "Slow Voice").unwrap();
+    send_as_newer(&mut b);
+    b.core.editor.open_alternative(ChangeId::MAIN).unwrap();
     a.until("Anna has it", |a| {
         let all = a.editor().alternatives();
         all.iter().any(|it| it.id == slow && it.needs_update)

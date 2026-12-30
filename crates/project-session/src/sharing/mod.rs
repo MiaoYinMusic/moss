@@ -142,6 +142,8 @@ pub(crate) struct Sharing {
     retry_at: Option<Instant>,
     /// When it connected, or the last change of others came in.
     heard_at: Option<Instant>,
+    /// This copy is new, and the song may still be on its way.
+    is_arriving: bool,
     /// After a long time without a connection, changes come in hundreds of parts. The editor
     /// compares each part with everything that was done here meanwhile, which takes nearly as
     /// long as for all of them. So they wait here, as if the connection were slower, until
@@ -240,6 +242,7 @@ impl Sharing {
         }
         let invite = core.editor.folder().map(|folder| &folder.local().invite);
         let Some(Some(text)) = invite else { return };
+        self.is_arriving = core.editor.seen() == 0;
         match invite::read(text) {
             Ok(invite) => match core.profile.connection(&invite) {
                 Some(true) => {
@@ -735,9 +738,15 @@ impl Sharing {
         let mine = Belongings::of_me(core);
         let alternatives = core.editor.alternatives();
         let closed = core.editor.closed_changes();
+        let could_go_on = core.editor.check_alternative().is_ok();
         let received = core.editor.receive(readable);
         core.changed.project.other |= core.editor.alternatives() != alternatives;
         core.changed.alternatives |= core.editor.closed_changes() > closed;
+        if let Err(why) = core.editor.check_alternative()
+            && could_go_on
+        {
+            core.notice(why);
+        }
         mine.tell_what_is_gone(core);
         let new_tempo = core.editor.project().tempo();
         // The room plays Main. Another alternative has a tempo of its own.
@@ -811,6 +820,7 @@ impl Sharing {
         if !self.is_shared() {
             return;
         }
+        self.is_arriving &= !self.is_quiet();
         if !changes.is_empty() {
             self.files.look_again();
             // Until Welcome, only scan locally. catch_up sends the entire backlog.
@@ -879,11 +889,7 @@ impl Sharing {
             if sent.is_err() && size > MAX_CHANGE {
                 // Nobody has to wait for what will never go.
                 self.unsent.remove(&change.id);
-                core.notice(format!(
-                    "“{}” is too large to be shared, so the others do not get it. Undo it, and \
-                     do it again in several smaller steps.",
-                    change.step_label()
-                ));
+                core.notice(too_large(core, &change));
             }
         }
     }
@@ -1441,6 +1447,14 @@ impl Sharing {
         }
     }
 
+    /// An alternative that begins with a part of the song has only that for ever.
+    pub fn check_arrived(&self) -> Result<(), SessionError> {
+        match self.is_arriving && self.is_shared() {
+            true => Err(SessionError::say(NOT_UP_TO_DATE)),
+            false => Ok(()),
+        }
+    }
+
     /// Those who are in the alternative that is open here, without me.
     pub fn here(&self, core: &Core) -> BTreeSet<PersonId> {
         self.people.here(core.editor.alternative())
@@ -1679,6 +1693,30 @@ fn close_here(core: &Core, invite: &Invite) -> Result<Option<Closed>, SessionErr
     })?;
     // Something can have come in between.
     Ok((closed.changes() == seen).then_some(closed))
+}
+
+/// Undo in one alternative takes a step back only there.
+fn too_large(core: &Core, change: &Change) -> String {
+    let label = change.step_label();
+    let mut have_it = core.editor.alternatives_with(change);
+    have_it.retain(|it| !it.is_gone);
+    if have_it.iter().all(|it| it.id == core.editor.alternative()) {
+        return format!(
+            "“{label}” is too large to be shared, so the others do not get it. Undo it, and do it \
+             again in several smaller steps."
+        );
+    }
+    // Main last, so that the language files need no other list than that of names.
+    have_it.sort_by_key(|it| it.id == ChangeId::MAIN);
+    let names = have_it.into_iter().map(|it| match it.id {
+        ChangeId::MAIN => "Main".to_owned(),
+        _ => format!("“{}”", it.name),
+    });
+    let items = names.collect::<Vec<_>>().join(", ");
+    format!(
+        "“{label}” is too large to be shared, so the others do not get it. Undo it in each \
+         alternative that has it ({items}), and do it again in several smaller steps."
+    )
 }
 
 fn not_here(core: &Core, files: Vec<FileHash>) -> BTreeSet<FileHash> {

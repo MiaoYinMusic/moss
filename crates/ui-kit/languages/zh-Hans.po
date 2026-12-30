@@ -2949,6 +2949,10 @@ msgctxt "alternatives"
 msgid "Main"
 msgstr "主版本"
 
+msgctxt "items"
+msgid "Main"
+msgstr "主版本"
+
 msgid "Main cannot be renamed or deleted"
 msgstr "主版本不能重新命名或删除"
 
@@ -9233,6 +9237,9 @@ msgstr "“{file}”渲染时没有经过{items}。"
 
 msgid "“{label}” is not possible: {why}"
 msgstr "无法执行“{label}”：{why}"
+
+msgid "“{label}” is too large to be shared, so the others do not get it. Undo it in each alternative that has it ({items}), and do it again in several smaller steps."
+msgstr "“{label}”太大，无法共享，所以其他人收不到。请在每个有它的备选（{items}）里撤销它，再分成几个小步骤重做。"
 
 msgid "“{label}” is too large to be shared, so the others do not get it. Undo it, and do it again in several smaller steps."
 msgstr "“{label}”太大，无法共享，所以其他人收不到。请撤销它，再分成几个小步骤重做。"

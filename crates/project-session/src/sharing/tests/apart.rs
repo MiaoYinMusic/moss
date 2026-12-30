@@ -3,7 +3,7 @@
 
 use moss_project_model::{ChangeId, TrackId};
 
-use super::alternatives::{agree, invite, names, note, songs, together};
+use super::alternatives::{agree, invite, names, note, send_as_newer, songs, together};
 use super::settling::{SOON, looks_after, note_against_join, with_three_regions};
 use super::*;
 
@@ -457,4 +457,107 @@ fn a_crossing_in_a_closed_alternative_reaches_whoever_is_in_it() {
     });
     agree([&mut a, &mut b]);
     assert!(songs(&b) == songs(&a));
+}
+
+/// She has pasted too much before the song was shared, and both alternatives have it. The others get
+/// neither, so it has to go in both.
+#[test]
+fn a_step_that_is_too_large_is_named_with_the_alternatives_that_have_it() {
+    let mut a = Rig::new("Anna");
+    let name = "x".repeat(moss_sharing::MAX_CHANGE + 1);
+    add_track(&mut a, "Voice");
+    add_track(&mut a, &name);
+    let label = a.history().last().unwrap().label.clone();
+    let slow = make(&mut a, "Slow");
+    let gone = make(&mut a, "Gone");
+    a.open_alternative(ChangeId::MAIN).unwrap();
+    a.delete_alternative(gone).unwrap();
+    a.share().unwrap();
+    let mut b = Rig::without_project("Ben");
+    b.join(&invite(&a));
+    // The large one stays unsent for ever.
+    let all_else_is_there = |[a, b]: &mut [&mut Rig; 2]| {
+        a.sharing().unsent == 0 && b.editor().seen() == a.editor().seen()
+    };
+    until([&mut a, &mut b], "she hears of it", all_else_is_there);
+    let expected = format!(
+        "“{label}” is too large to be shared, so the others do not get it. Undo it in each \
+         alternative that has it (“Slow”, Main), and do it again in several smaller steps."
+    );
+    assert_eq!(a.notices(), [expected]);
+    assert!(songs(&a) != songs(&b));
+
+    for id in [ChangeId::MAIN, slow] {
+        a.open_alternative(id).unwrap();
+        while names(&a).contains(&name) {
+            a.undo(UndoScope::Edits).unwrap();
+        }
+    }
+    a.tick();
+    until([&mut a, &mut b], "it is gone", all_else_is_there);
+    assert_eq!(tracks_in(&b, slow), ["Voice"]);
+    // Nobody can undo anything in a deleted one.
+    let shown = |rig: &Rig| {
+        let mut all = songs(rig);
+        all.retain(|(it, _)| !it.is_gone);
+        all
+    };
+    assert_eq!(shown(&a).len(), 2);
+    assert!(shown(&a) == shown(&b));
+}
+
+/// A part of the song would be missing in it for ever.
+#[test]
+fn nobody_makes_an_alternative_before_the_whole_song_is_here() {
+    let mut a = Rig::new("Anna");
+    add_track(&mut a, "Voice");
+    a.share().unwrap();
+    let mut b = Rig::without_project("Ben");
+    b.join(&invite(&a));
+    let why = b.new_alternative("Slow").unwrap_err().to_string();
+    assert!(why.starts_with("Not everything has arrived"), "{why}");
+    until([&mut a, &mut b], "a part is here", |[_, b]| {
+        !names(b).is_empty()
+    });
+    let why = b.new_alternative("Slow").unwrap_err().to_string();
+    assert!(why.starts_with("Not everything has arrived"), "{why}");
+    until([&mut a, &mut b], "everything is here", |[_, b]| {
+        b.new_alternative("Slow").is_ok()
+    });
+
+    // Later, what others do does not matter.
+    add_track(&mut a, "Lead");
+    until([&mut a, &mut b], "it has just come", |[a, b]| {
+        b.editor().seen() == a.editor().seen()
+    });
+    b.new_alternative("Short").unwrap();
+    b.stop_sharing().unwrap();
+    b.new_alternative("Mine").unwrap();
+}
+
+/// Anna is in “Slow”, and Ben edits it with a Moss that does not exist yet.
+#[test]
+fn an_alternative_that_becomes_too_new_says_so_at_once_and_records_nothing() {
+    let (mut a, mut b, voice) = together();
+    let slow = make(&mut a, "Slow");
+    a.open_alternative(slow).unwrap();
+    agree([&mut a, &mut b]);
+    b.core.editor.open_alternative(slow).unwrap();
+    b.core.editor.rename_track(voice, "Slow Voice").unwrap();
+    send_as_newer(&mut b);
+    a.until("Anna has it", |a| {
+        let all = a.alternatives().into_iter();
+        all.filter(|it| it.needs_update).count() == 1
+    });
+    for _ in 0..3 {
+        a.tick();
+    }
+    let why =
+        "This alternative was edited with a newer version of Moss; update Moss to work on it.";
+    assert_eq!(a.notices(), [why]);
+    let refused = a.record().unwrap_err().to_string();
+    assert!(refused.contains("newer version of Moss"), "{refused}");
+    assert!(!a.transport().recording);
+    a.open_alternative(ChangeId::MAIN).unwrap();
+    add_track(&mut a, "Lead");
 }

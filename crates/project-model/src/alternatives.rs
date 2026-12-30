@@ -794,6 +794,19 @@ impl Editor {
         })
     }
 
+    /// The alternatives that have this change: the one in which it was made, and those that began
+    /// with it.
+    pub fn alternatives_with(&self, change: &Change) -> Vec<Alternative> {
+        let mut all = self.alternatives();
+        all.retain(|it| self.alternatives.belongs(change, change.made_in(), it.id));
+        all
+    }
+
+    /// Whether somebody can go on in the open one. A newer Moss can have edited it meanwhile.
+    pub fn check_alternative(&self) -> Result<(), EditError> {
+        self.alternatives.check()
+    }
+
     /// Another number says that a closed one has changed, also by what Moss settles there.
     pub fn closed_changes(&self) -> usize {
         self.alternatives.count()

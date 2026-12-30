@@ -1291,7 +1291,6 @@ fn a_wrong_invitation_says_what_is_wrong() {
     agree(&mut a, &mut b);
 }
 
-/// Until Moss can share alternatives.
 /// Only Anna can write this knob. Ben would wait in vain until it works.
 #[test]
 fn a_ride_that_belongs_to_somebody_else_does_not_hold_a_switch_up() {
@@ -1302,7 +1301,9 @@ fn a_ride_that_belongs_to_somebody_else_does_not_hold_a_switch_up() {
     let knob = Automated::Knob(slot, midi_parameters(effect)[0].id);
     a.edit(|e| e.add_points(knob, &[(0, 0.0)])).unwrap();
     agree(&mut a, &mut b);
-    b.new_alternative("Slow").unwrap();
+    until([&mut a, &mut b], "Ben knows that he has all", |[_, b]| {
+        b.new_alternative("Slow").is_ok()
+    });
     // This mode also writes what nobody touches.
     b.set_automation_mode(&[track], AutomationMode::Write);
     b.play_from(0);
@@ -2625,6 +2626,60 @@ fn what_somebody_changes_without_a_line_takes_nobody_away() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Ben changes the tempo without a line, looks into “Slow” and comes back. Leaving Main takes him out
+/// of the room, but the others still have to get his tempo, and Together goes on in it.
+#[test]
+fn a_tempo_without_a_line_holds_after_a_visit_in_another_alternative() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    let mut wrong = Vec::new();
+    for comes_back_in_slow in [false, true] {
+        let mut far = FarAway::new(Duration::ZERO);
+        let slow = far.a.new_alternative("Slow").unwrap();
+        far.a.open_alternative(ChangeId::MAIN).unwrap();
+        let mut b = far.person("Ben");
+        b.join(&invite(&far.a));
+        agree(&mut far.a, &mut b);
+        b.follow(true);
+        until([&mut far.a, &mut b], "both are in", |[a, _]| is_in(a));
+        far.a.play_from(0);
+        play_together(&mut far.a, &mut b, 0, 40 * BAR);
+        far.line.cut(true);
+        until([&mut far.a, &mut b], "Ben notices", |[_, b]| is_offline(b));
+        let next = (b.playhead() / BAR as f64) as i64 + 1;
+        b.edit(|e| e.add_tempo_point(next * BAR, Bpm::new(200.)))
+            .unwrap();
+        b.tick();
+
+        b.open_alternative(slow).unwrap();
+        assert!(!is_in(&b) && b.transport().playing);
+        if comes_back_in_slow {
+            far.line.cut(false);
+            until([&mut far.a, &mut b], "Anna has his tempo", |[a, b]| {
+                is_connected(b) && b.sharing().unsent == 0 && a.editor().seen() == b.editor().seen()
+            });
+        }
+        b.open_alternative(ChangeId::MAIN).unwrap();
+        far.line.cut(false);
+        agree(&mut far.a, &mut b);
+        assert!(!is_in(&b) && b.transport().playing);
+        assert!(far.a.project().tempo() == b.project().tempo());
+
+        b.follow(true);
+        let mut together_since = None;
+        let moved = jumps_until([&mut far.a, &mut b], "they play together", |rigs| {
+            let is_near = is_in(rigs[1]) && distance(rigs) < 50.;
+            let since = is_near.then(|| *together_since.get_or_insert_with(Instant::now));
+            together_since = since;
+            since.is_some_and(|it| it.elapsed() > Duration::from_millis(2500))
+        });
+        let hers = moved.into_iter().filter(|(nth, ..)| *nth == 0);
+        wrong.extend(hers.map(|it| format!("in “Slow”: {comes_back_in_slow}: {it:?}")));
+    }
+    assert!(wrong.is_empty(), "Anna jumps: {wrong:#?}");
 }
 
 /// Anna has pressed Play again without a line, and nobody can know where. She says that she plays
