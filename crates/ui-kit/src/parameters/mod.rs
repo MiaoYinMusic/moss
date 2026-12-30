@@ -4,7 +4,7 @@ use gpui::{
     App, Bounds, Context, Div, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton,
     MouseMoveEvent, Pixels, Point, Window, canvas, div, prelude::*, px,
 };
-use moss_sound_kit::{Kind, Parameter};
+use moss_sound_kit::{Kind, Parameter, Unit};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -30,6 +30,7 @@ struct Editing {
     id: u16,
     editor: widgets::Editor,
     previous: Option<FocusHandle>,
+    initial: Option<String>,
 }
 
 /// Receives the last step, total travel and the previous preview.
@@ -92,6 +93,10 @@ pub fn name_of(p: &Parameter) -> &'static str {
 /// The same for a value.
 pub fn value_of(p: &Parameter, value: f64) -> String {
     match p.kind {
+        Kind::Range {
+            unit: Unit::Milliseconds,
+            ..
+        } => ms(p.clamp(value)),
         Kind::Range { .. } => p.text(value),
         Kind::Choice(items) | Kind::List { items, .. } => {
             let item = items.get(p.clamp(value) as usize);
@@ -116,6 +121,15 @@ fn item_of(p: &Parameter, item: &'static str) -> &'static str {
 
 /// What somebody types for a value, in English or as `value_of` says it.
 fn typed(p: &Parameter, text: &str) -> Option<f64> {
+    if matches!(
+        p.kind,
+        Kind::Range {
+            unit: Unit::Milliseconds,
+            ..
+        }
+    ) {
+        return read_ms(text).map(|value| p.clamp(value));
+    }
     let shown = || (p.items()?.iter()).position(|item| item_of(p, item) == text);
     p.parse(text).or_else(|| Some(shown()? as f64))
 }
@@ -391,7 +405,12 @@ impl Parameters {
             return None;
         }
         let e = self.edit.take()?;
-        let value = typed(self.parameter(id), e.editor.field.read(cx).text().trim());
+        let text = e.editor.field.read(cx).text().trim();
+        let value = if e.initial.as_deref() == Some(text) {
+            None
+        } else {
+            typed(self.parameter(id), text)
+        };
         cx.notify();
         let value = value?;
         self.put(id, value);
@@ -412,11 +431,23 @@ impl Parameters {
     ) {
         self.watch(w, cx);
         let previous = w.focused(cx);
-        let editor = widgets::Editor::open(text, w, cx, accept, |p| p.edit = None);
+        // The text of a knob can be rounded, so accepting it unchanged must keep its value.
+        let initial = self.values.contains_key(&id).then(|| text.clone());
+        let editor = widgets::Editor::open(
+            text,
+            w,
+            cx,
+            move |p, input, cx| {
+                p.edit.as_ref().and_then(|e| e.initial.as_deref()) == Some(input)
+                    || accept(p, input, cx)
+            },
+            |p| p.edit = None,
+        );
         self.edit = Some(Editing {
             id,
             editor,
             previous,
+            initial,
         });
     }
 
@@ -521,6 +552,9 @@ mod controls;
 pub use controls::{Handle, area, around, button, centered, circle, ring};
 
 mod envelope;
+
+mod text;
+pub use text::{ms, read_ms};
 
 #[cfg(test)]
 mod tests;

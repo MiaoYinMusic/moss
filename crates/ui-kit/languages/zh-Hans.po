@@ -9324,6 +9324,9 @@ msgstr "{last}已冻结。请先解冻。"
 msgid "{length} ms"
 msgstr "{length} ms"
 
+msgid "{length} s"
+msgstr "{length} s"
+
 msgid "{month} {day}"
 msgstr "{month}{day}日"
 
