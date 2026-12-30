@@ -39,6 +39,13 @@ fn text_accepts_units_spacing_and_choice_labels() {
     assert_eq!(HZ.text(1200.), "1.2 kHz");
     assert_eq!(HZ.parse_unclamped("21 kHz"), Some(21000.));
     assert_eq!(HZ.parse("21 kHz"), Some(20000.));
+    // The text of a slow wave gives the same wave again.
+    let slow = range(1, "Rate", Hertz, 0.05, 1., 20., 0.37);
+    for (rate, text) in [(0.05, "0.05 Hz"), (0.37, "0.37 Hz"), (1., "1 Hz")] {
+        assert_eq!(slow.text(rate), text);
+        assert_eq!(slow.parse(text), Some(rate));
+    }
+    assert_eq!(HZ.text(62.54), "62.5 Hz");
     let fine = range(1, "Fine", Cents, -100., 0., 100., 0.);
     assert_eq!(fine.text(-3.5), "−3.5 ct");
     assert_eq!(fine.parse("−3.5 ct"), Some(-3.5));

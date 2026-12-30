@@ -249,6 +249,8 @@ impl Parameter {
             Kind::Range { unit, .. } => {
                 let (number, suffix, precision) = match unit {
                     Hertz if v >= 1000. => (v / 1000., " kHz", 3),
+                    // 0.05 Hz and 0.1 Hz are two waves, one twice as fast as the other.
+                    Hertz if v < 10. => (v, " Hz", 2),
                     Hertz => (v, " Hz", 1),
                     Decibels => (v, " dB", 1),
                     Milliseconds => (v, " ms", 2),
