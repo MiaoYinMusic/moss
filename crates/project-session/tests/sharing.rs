@@ -3370,7 +3370,8 @@ fn a_project_moves_from_this_mac_to_a_server() {
     assert_eq!(invite(&a), local);
     a.move_to_server(true, 0).unwrap();
     a.until("the server has everything", |a| {
-        is_connected(a) && a.sharing().unsent == 0 && a.sharing().uploads == Some(0)
+        let sharing = a.sharing();
+        !sharing.moving && is_connected(a) && sharing.unsent == 0 && sharing.uploads == Some(0)
     });
     let link = invite(&a);
     assert!(link.starts_with(&format!("moss+tls://{}/", relay.address())));
@@ -3426,7 +3427,9 @@ fn ben_joins_again_after_the_project_has_moved() {
     b.close();
     choose(&a, &relay);
     a.move_to_server(false, 0).unwrap();
-    a.until("moved", |a| is_connected(a) && a.sharing().unsent == 0);
+    a.until("moved", |a| {
+        !a.sharing().moving && is_connected(a) && a.sharing().unsent == 0
+    });
     assert_eq!(a.sharing().listed, Some(false), "by invitation only");
     // His folder belongs to the old place. The window suggests another name.
     let new = b.folder().join("Song 2.moss");
