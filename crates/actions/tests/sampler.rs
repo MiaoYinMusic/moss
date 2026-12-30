@@ -252,7 +252,7 @@ fn an_import_does_not_add_a_sample_to_a_deleted_track() {
         let done = finish_job(&mut band, number);
         assert_eq!(
             done["error"],
-            "The Sampler track was deleted. Choose another Sampler and import the sample again.",
+            "Choose another Sampler and import the sample again. Somebody has deleted the track of this one.",
             "{action}: {done}"
         );
         assert_eq!(band.1.history().len(), steps);

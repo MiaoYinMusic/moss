@@ -374,12 +374,10 @@ impl FileImport {
                 ));
             }
             let project = session.project();
-            let target = project.slot(slot).ok_or_else(|| {
-                SessionError::say("Choose another Sampler and import the sample again.")
-            })?;
-            if project.track(target.track).is_none() {
+            let track = project.slot(slot).map(|slot| slot.track);
+            if track.is_none_or(|track| project.track(track).is_none()) {
                 return Err(SessionError::say(
-                    "The Sampler track was deleted. Choose another Sampler and import the sample again.",
+                    "Choose another Sampler and import the sample again. Somebody has deleted the track of this one.",
                 ));
             }
             let Content::Audio(mut files) = content else {
