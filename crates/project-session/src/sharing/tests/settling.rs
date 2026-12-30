@@ -516,3 +516,65 @@ fn a_move_is_not_refused_because_of_an_old_moss_that_records() {
         }
     }
 }
+
+/// `cargo test --release -p moss-project-session -- --ignored --nocapture how_long_a_tick`
+#[test]
+#[ignore = "a measurement"]
+fn how_long_a_tick_takes_while_30_closed_alternatives_are_settled() {
+    let count = std::env::var("CHANGES").ok().and_then(|it| it.parse().ok());
+    let (count, alternatives): (usize, usize) = (count.unwrap_or(100_000), 30);
+    let (mut a, mut b, _, _) = with_three_regions();
+    let track = a.project().tracks_in_order()[0].id;
+    for i in 0..count {
+        let editor = &mut a.core.editor;
+        if i % count.div_ceil(alternatives) == 0 {
+            editor.open_alternative(ChangeId::MAIN).unwrap();
+            editor.new_alternative(&format!("Version {i}")).unwrap();
+        }
+        editor.rename_track(track, &format!("Take {i}")).unwrap();
+        if i % 1_000 == 0 {
+            a.tick();
+        }
+    }
+    a.core.editor.open_alternative(ChangeId::MAIN).unwrap();
+    b.close();
+    for () in crate::support::attempts() {
+        a.tick();
+        if a.sharing().unsent == 0 && a.sharing.knows_elsewhere(&a.core) {
+            break;
+        }
+    }
+    assert_eq!(a.sharing().unsent, 0, "the server needs longer");
+    let measure = |a: &mut Rig, what: &str, is_over: fn(&Rig) -> bool| {
+        let (mut ticks, start) = (Vec::new(), Instant::now());
+        while !is_over(a) || ticks.len() < 500 {
+            let tick = Instant::now();
+            a.tick();
+            ticks.push(tick.elapsed());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let total = start.elapsed();
+        ticks.sort_unstable();
+        let median = ticks[ticks.len() / 2];
+        let longest = &ticks[ticks.len() - 4..];
+        println!("{what:25} {median:>9.1?} median, longest {longest:>9.1?}, {total:.1?} in all");
+    };
+    measure(&mut a, "before", |_| true);
+    assert!(a.sharing.settling.looks.is_empty());
+    let ask = Instant::now();
+    assert_eq!(a.sharing.settling.left(&a.core).len(), alternatives + 1);
+    println!("to ask {:.1?}", ask.elapsed());
+    looks_after([&mut a], SOON);
+    measure(&mut a, "while they are settled", is_done);
+    assert_eq!(a.sharing.settling.looks.len(), alternatives + 1);
+    let looks = a.sharing.settling.looks.clone();
+    a.core.editor.rename_track(track, "In Main").unwrap();
+    measure(&mut a, "after an edit in Main", is_done);
+    assert_eq!(a.sharing.settling.looks, looks);
+    // As before Save As, where the window waits.
+    let session: &mut crate::Session = &mut a;
+    session.sharing.settling.looks.clear();
+    let start = Instant::now();
+    session.sharing.settle_all_elsewhere(&mut session.core);
+    println!("all at once {:.1?}", start.elapsed());
+}
