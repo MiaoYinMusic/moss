@@ -3809,6 +3809,39 @@ fn knobs_that_wait_end_when_somebody_takes_over() {
     assert_eq!((is_pending, is_late, turned), (false, false, vec![]));
 }
 
+/// The plug-in has turned the knob of Anna's agent, and its settings are still on their way.
+#[test]
+fn a_knob_of_an_agent_does_not_become_an_edit_of_the_person_after_take_over() {
+    let (mut anna, mut ben) = together();
+    let bus = (anna.edit(|e| e.add_track(TrackKind::Bus, "Room", None))).unwrap();
+    let slot = anna.insert_plugin(bus, support::effect(), None).unwrap();
+    anna.until("the effect runs", |s| s.plugin_parameters(slot).is_some());
+    anna.until("how it has started", |s| {
+        s.project().slot(slot).unwrap().state.is_some()
+    });
+    agree(&mut anna, &mut ben);
+    let started = anna.project().slot(slot).unwrap().state;
+    let mut desk = ActionRunner::new("Band");
+    desk.look(&anna, &Pointing::default());
+    let plugin = anna.plugin();
+    plugin.keeps_settings.set(true);
+    let step = set_knob(&mut desk, &mut anna, 0.8);
+    anna.until("the knob is turned", |_| plugin.knob() == 204);
+    ben.take_over_plugins(&[slot]).unwrap();
+    agree(&mut anna, &mut ben);
+    assert!(!anna.parameter_edit_pending(slot, step));
+    plugin.keeps_settings.set(false);
+    anna.until("it sounds as the project says", |_| plugin.knob() == 0);
+    let before = anna.history().len();
+    anna.take_over_plugins(&[slot]).unwrap();
+    // Longer than a change has to rest until it is saved.
+    let start = Instant::now();
+    anna.until("a rest", |_| start.elapsed() > Duration::from_millis(2_500));
+    assert_eq!(anna.history().len(), before + 1, "only Take Over");
+    assert_eq!(anna.project().slot(slot).unwrap().state, started);
+    assert_eq!(plugin.knob(), 0);
+}
+
 /// Anna turns a knob in Moss, and the plug-in has not answered yet.
 #[test]
 fn a_hand_on_a_knob_ends_when_somebody_takes_over() {

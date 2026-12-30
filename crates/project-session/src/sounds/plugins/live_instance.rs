@@ -670,10 +670,9 @@ impl Live {
     pub fn give_away(&mut self) {
         self.close_window();
         if let Phase::Running(running) = &mut self.phase {
-            running.is_moved |= running.parameters.forget_requests();
-            if let Some(keeper) = &mut running.keeper {
-                keeper.take_author();
-            }
+            let keeper = running.keeper.as_mut();
+            let author = keeper.and_then(PluginStateSaver::take_author);
+            running.is_moved |= running.parameters.forget_requests() || author.is_some();
         }
     }
 
