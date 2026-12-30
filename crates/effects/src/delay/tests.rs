@@ -133,6 +133,44 @@ fn the_picture_says_when_echoes_come() {
 }
 
 #[test]
+fn the_picture_says_how_wide_echoes_are() {
+    for width in [0., 50., 100.] {
+        for ping_pong in [0., 1.] {
+            let knobs = [
+                (0, 0.),
+                (2, 100.),
+                (3, 50.),
+                (4, ping_pong),
+                (16, 1.),
+                (18, 200.),
+                (20, width),
+            ];
+            let mut song = Song::new(&knobs);
+            let echoes = delay_echoes(&|id| song.controls.get(id), 120.);
+            let sound: Vec<_> = click(SECOND).iter().map(|x| x * 0.25).collect();
+            let heard = song.play(&sound);
+            for ms in [100., if ping_pong == 0. { 200. } else { 300. }] {
+                let at = (ms * 48.) as usize;
+                for (side, sound) in heard.iter().enumerate() {
+                    let level = decibels(4. * f64::from(sound[at].abs()));
+                    let mut drawn = echoes
+                        .iter()
+                        .filter(|echo| echo.ms == ms && echo.side == side);
+                    if level > -60. {
+                        let echo = drawn.next().expect("an echo on this side");
+                        assert!(
+                            (level - echo.gain_db).abs() < 0.1,
+                            "{knobs:?} {echo:?} {level}"
+                        );
+                    }
+                    assert!(drawn.next().is_none(), "{knobs:?} {ms} ms, side {side}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn what_is_too_quiet_or_too_much_is_not_in_the_picture() {
     let echoes = |knobs: &[(u16, f64)]| {
         let (_, controls) = create(Effect::Delay, RATE, knobs);

@@ -39,34 +39,73 @@ pub fn delay_times(value: &dyn Fn(u16) -> f64, bpm: f64) -> [f64; 2] {
     [left * (1. - offset.max(0.)), right * (1. + offset.min(0.))]
 }
 
-/// All echoes down to −60 dB in the order in which they come, but at most 32 of each side.
+/// The echoes heard on each side, down to −60 dB and in time order, at most 64 in all.
 pub fn delay_echoes(value: &dyn Fn(u16) -> f64, bpm: f64) -> Vec<Echo> {
     let times = delay_times(value, bpm);
     let is_ping_pong = value(4) != 0.;
     let character = Character::of(value(12));
-    let mut echoes = Vec::new();
+    let width = value(20) * 0.01;
+    let first_level = value(21) * value(11) * 0.0001;
+    if first_level <= 0.001 {
+        return Vec::new();
+    }
+    let rounds = if is_ping_pong || width != 1. { 64 } else { 32 };
+    let feedback = value(3) * 0.01;
+    let mut taps = Vec::new();
     for first in 0..if is_ping_pong { 1 } else { 2 } {
-        let (mut ms, mut level) = (0., value(21) * value(11) * 0.0001);
-        for number in 0..if is_ping_pong { 64 } else { 32 } {
+        let (mut ms, mut level) = (0_f64, first_level);
+        for number in 0..rounds {
             let side = if is_ping_pong { number % 2 } else { first };
             ms += times[side];
-            if level <= 0.001 {
+            // A quiet tap can still add to the other side when both arrive together.
+            if level <= 0.001 && (width == 1. || is_ping_pong) {
                 break;
             }
-            let rounds = number + 1;
-            let [low_hz, high_hz] = corners(value(6), value(7), character, times, rounds);
-            echoes.push(Echo {
-                ms,
-                side,
-                gain_db: 20. * level.log10(),
-                low_hz,
-                high_hz,
-                blur_ms: blur(value(15) * 0.01, times) * (rounds as f64).sqrt(),
-            });
-            level *= value(3) * 0.01;
+            taps.push((ms, side, level, number + 1));
+            level *= feedback;
         }
     }
-    echoes.sort_by(|a, b| a.ms.total_cmp(&b.ms));
+    taps.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let echo = |ms, side, level: f64, rounds| {
+        let [low_hz, high_hz] = corners(value(6), value(7), character, times, rounds);
+        Echo {
+            ms,
+            side,
+            gain_db: 20. * level.log10(),
+            low_hz,
+            high_hz,
+            blur_ms: blur(value(15) * 0.01, times) * (rounds as f64).sqrt(),
+        }
+    };
+    if width == 1. {
+        return taps
+            .into_iter()
+            .map(|(ms, side, level, rounds)| echo(ms, side, level, rounds))
+            .collect();
+    }
+
+    let across = 0.5 * (1. - width);
+    let mut echoes = Vec::new();
+    // Repeated additions can put the same time a little apart.
+    for together in taps.chunk_by(|a, b| (a.0 - b.0).abs() < 1e-9) {
+        for side in 0..2 {
+            let (mut level, mut strongest, mut rounds) = (0., 0., 0);
+            for &(_, from, gain, number) in together {
+                let gain = gain * if from == side { 1. - across } else { across };
+                level += gain;
+                // The louder tap gives a merged echo its tone and blur.
+                if gain > strongest {
+                    (strongest, rounds) = (gain, number);
+                }
+            }
+            if level > 0.001 {
+                echoes.push(echo(together[0].0, side, level, rounds));
+                if echoes.len() == 64 {
+                    return echoes;
+                }
+            }
+        }
+    }
     echoes
 }
 
