@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
@@ -14,12 +14,20 @@ use crate::storage_limits::StorageLimits;
 use crate::{Change, Id, MAX_CHANGE, wire};
 use wire::invalid;
 
+/// For any damage. All versions of Moss know the first words, and show their own advice instead.
+/// It must not be [`wire::MISSING_CHANGES`], which also says that a server knows no calls.
+const DAMAGED: &str = "The server is missing part of the project history. Stop using the old \
+    invitation. Compare everyone's edits and check for recordings that haven't arrived before \
+    sharing a verified copy as a new project.";
+
 pub struct Log {
     space: StorageLimits,
     file: File,
     numbers: HashMap<Id, u64>,
     // End of record n, including the empty prefix at index 0.
     ends: Vec<u64>,
+    /// What the owner of the server should read about the opening.
+    pub notice: Option<String>,
     /// How often it has waited for the disk.
     #[cfg(test)]
     pub syncs: usize,
@@ -45,6 +53,7 @@ impl Log {
             file,
             numbers: HashMap::new(),
             ends: vec![0],
+            notice: None,
             #[cfg(test)]
             syncs: 0,
         };
@@ -56,21 +65,65 @@ impl Log {
                         .insert(change.id, log.ends.len() as u64)
                         .is_some()
                     {
-                        return Err(invalid(
-                            "Duplicate change in the project log. Restore the server backup.",
-                        ));
+                        return Err(invalid(DAMAGED));
                     }
                     log.ends.push(log.file.stream_position()?);
                 }
-                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
-                    log.file.set_len(log.end())?;
-                    log.file.sync_all()?;
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidData
+                    ) =>
+                {
+                    if !is_unfinished(&log.file, log.end(), size)? {
+                        return Err(invalid(DAMAGED));
+                    }
+                    log.put_aside(path)?;
                     break;
                 }
                 Err(e) => return Err(e),
             }
         }
+        // Everybody is told of what is in here, also if a server was stopped before its sync.
+        log.sync()?;
         Ok(log)
+    }
+
+    /// Takes the unfinished end out of the log. If the disk has damaged the end of a confirmed
+    /// change, it looks the same. So it stays beside the log, as in the folder of a project.
+    fn put_aside(&mut self, log: &Path) -> io::Result<()> {
+        let end = self.end();
+        self.file.seek(SeekFrom::Start(end))?;
+        let mut names = (1..).map(|n| log.with_extension(format!("damaged-{n}")));
+        let path = names
+            .find(|name| name.symlink_metadata().is_err())
+            .expect("a folder has fewer files than there are numbers");
+        let mut copy = File::create_new(&path)?;
+        let mut keep = || {
+            let bytes = io::copy(&mut self.file, &mut copy)?;
+            copy.sync_all()?;
+            let folder = log.parent().ok_or(io::ErrorKind::InvalidInput)?;
+            self.space.sync_folder(folder)?;
+            Ok(bytes)
+        };
+        let bytes = keep().inspect_err(|_: &io::Error| {
+            // Every new try would leave another one.
+            let _ = std::fs::remove_file(&path);
+        })?;
+        self.file.set_len(end)?;
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        self.notice = Some(format!(
+            "put {bytes} bytes of an unfinished change into {name}"
+        ));
+        Ok(())
+    }
+
+    fn sync(&mut self) -> io::Result<()> {
+        #[cfg(test)]
+        {
+            self.syncs += 1;
+        }
+        self.file.sync_all()
     }
 
     fn end(&self) -> u64 {
@@ -90,11 +143,7 @@ impl Log {
     pub fn append(&mut self, changes: &[Change]) -> io::Result<Vec<u64>> {
         let size = self.file.metadata()?.len();
         if size < self.end() {
-            return Err(invalid(
-                "The server is missing part of the project history. Stop using the old invitation. \
-                 Compare everyone's edits and check for recordings that haven't arrived before sharing \
-                 a verified copy as a new project.",
-            ));
+            return Err(invalid(DAMAGED));
         }
         let (mut records, mut ends) = (Vec::new(), Vec::new());
         let mut new = HashMap::new();
@@ -130,30 +179,72 @@ impl Log {
         self.file.seek(SeekFrom::Start(self.end()))?;
         self.space
             .grow(records.len() as u64, None, || self.file.write_all(&records))?;
-        self.file.sync_all()?;
-        #[cfg(test)]
-        {
-            self.syncs += 1;
-        }
+        self.sync()?;
         self.numbers.extend(new);
         self.ends.extend(ends);
         Ok(numbers)
     }
 }
 
-pub fn read(file: &mut File) -> io::Result<Change> {
+/// Whether a crash can have left this: the beginning of a record, and behind it the end of the
+/// file, or only zeros, if the file got longer before the rest was written. Nobody was told of
+/// such a change. Everything else counts as damage. A crash can leave that, too: zeros behind a
+/// part of the sum, or in front of something written. But a confirmed change can look the same.
+fn is_unfinished(mut file: &File, start: u64, size: u64) -> io::Result<bool> {
+    // A record says twice how long it is: in front, and behind both IDs.
+    let mut head = [0; 4 + 2 * 16 + 5];
+    if size - start < head.len() as u64 {
+        return Ok(true);
+    }
+    file.seek(SeekFrom::Start(start))?;
+    file.read_exact(&mut head)?;
+    if only_zeros(file)? {
+        return Ok(true);
+    }
+    let (outer, change) = head.split_first_chunk::<4>().expect("the length");
+    let Ok(((_, _, bytes), rest)) = postcard::take_from_bytes::<(Id, Id, u32)>(change) else {
+        return Ok(false);
+    };
+    let length = (change.len() - rest.len()) as u64 + u64::from(bytes);
+    if length != u64::from(u32::from_be_bytes(*outer)) {
+        return Ok(false);
+    }
+    let sum = start + 4 + length;
+    file.seek(SeekFrom::Start(sum))?;
+    Ok(size < sum + 32 || only_zeros(file)?)
+}
+
+/// From where the file stands to its end.
+fn only_zeros(file: &File) -> io::Result<bool> {
+    for byte in BufReader::new(file).bytes() {
+        if byte? != 0 {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// All of it was on the disk once, so if the file ends too early, that is damage.
+pub fn read_published(file: &mut File) -> io::Result<Change> {
+    read(file).map_err(|e| match e.kind() {
+        io::ErrorKind::UnexpectedEof => invalid(DAMAGED),
+        _ => e,
+    })
+}
+
+fn read(file: &mut File) -> io::Result<Change> {
     let mut length = [0; 4];
     file.read_exact(&mut length)?;
     let length = u32::from_be_bytes(length) as usize;
     if length > MAX_CHANGE + 64 {
-        return Err(invalid("Invalid record size. Restore the server backup."));
+        return Err(invalid(DAMAGED));
     }
     let mut bytes = vec![0; length];
     file.read_exact(&mut bytes)?;
     let mut checksum = [0; 32];
     file.read_exact(&mut checksum)?;
     if checksum != <[u8; 32]>::from(Sha256::digest(&bytes)) {
-        return Err(invalid("Damaged project log. Restore the server backup."));
+        return Err(invalid(DAMAGED));
     }
-    wire::decode(&bytes)
+    wire::decode(&bytes).map_err(|_| invalid(DAMAGED))
 }
