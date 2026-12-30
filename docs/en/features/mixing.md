@@ -71,7 +71,7 @@ The presets of the Compressor are about as loud as the sound without it, so you 
 - **Gate**: a gate that has opened stays open for at least 25 ms, so a dying note does not chatter. With Mode on **Duck** it turns the track down while the side chain sounds, by the Range.
 - **Gain** also sets Mid and Side apart, plays one side on both, and removes an offset with DC Filter. **Bass Mono** makes everything below its frequency the same on both sides. It is gentle: an octave below, 7 dB of the sides are gone.
 
-A very fast Release still follows the waves of a deep bass and roughens it. From 50 ms on it does not.
+A very fast Release still follows the waves of a deep bass and roughens it. Digital and VCA without Auto Release are clean from 50 ms on. Opto needs about 75 ms for 42 Hz, and the lowest string of a five-string bass is not quite clean even at 150 ms.
 
 Moss 0.2.13 and older opens such a song and keeps all of these settings, but plays its own older sound. It plays VCA as Opto, and leaves out Range of the Compressor, Hold of the Compressor, Lookahead, Delta and the new knobs of Gain. **A Gate on Duck plays there as a gate**: the track is quieter by the Range until the side chain sounds.
 
