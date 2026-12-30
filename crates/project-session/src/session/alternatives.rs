@@ -177,7 +177,7 @@ impl Session {
     fn fetch_settings(&mut self) -> Result<(), SessionError> {
         self.core.editor.check_disk()?;
         self.finish_settings(false);
-        let Some((plugin, track)) = self.sounds.unsaved_plugin() else {
+        let Some((plugin, track)) = self.sounds.unsaved_plugins().next() else {
             return Ok(());
         };
         Err(SessionError::Say(format!(

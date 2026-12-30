@@ -1737,6 +1737,17 @@ msgstr "这台 Mac 上没有安装“{name}”。"
                  冻结轨道。",
             ),
             (
+                "“Kit” was not frozen. Moss is still looking for “Organ”. Try again in a moment.",
+                "“Kit”未冻结。Moss 仍在查找“Organ”。请稍后再试。",
+            ),
+            (
+                "This could not be saved, because the disk refuses it: the file “Kit.wav”. Moss did \
+                 not get the last settings of “Organ” on “Keys”. Moss did not get the last \
+                 settings of “Bass” on “Low”. Open “Song” again and check the sound.",
+                "磁盘拒绝写入，以下内容无法保存：文件“Kit.wav”。Moss 没有拿到“Keys”上“Organ”的最后设置。\
+                 Moss 没有拿到“Low”上“Bass”的最后设置。请重新打开“Song”，检查一下声音。",
+            ),
+            (
                 "“Kit” gave no usable sound for 40 ms when “Keys” was rendered, so others can \
                  hear a gap there. Choose Track > Render Track for Others to try again.",
                 "渲染“Keys”时，“Kit”有 40 毫秒没有给出可用的声音，所以其他人可能会听到一处空白。要\

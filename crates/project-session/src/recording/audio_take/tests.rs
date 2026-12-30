@@ -225,6 +225,46 @@ fn an_early_stop_after_a_full_pass_leaves_the_rest_of_a_loop() {
     }
 }
 
+/// The same if no pass is complete: nothing behind the place where it was stopped changes.
+#[test]
+fn an_early_stop_of_a_punch_leaves_the_rest_of_a_loop() {
+    use moss_project_model::Loop;
+
+    // It has just begun, or the recording goes on over it. In quarters of a bar.
+    for (stop, end) in [(7, 4), (10, 10)] {
+        for kind in ["until", "until next", "reversed", "stretched"] {
+            let (mut editor, track) = editor();
+            let bars = if kind.starts_with("until") { 1 } else { 7 };
+            let old = add_old(&mut editor, track, BAR, bars);
+            match kind {
+                "until" => editor.loop_clips(&[old], Loop::Until(8 * BAR)).unwrap(),
+                "until next" => {
+                    editor.loop_clips(&[old], Loop::UntilNext).unwrap();
+                    add_old(&mut editor, track, 8 * BAR, 1);
+                }
+                "reversed" => editor.set_region_reverse(&[old], true).unwrap(),
+                _ => editor.stretch_from_edge(&[old], 1.1, false).unwrap(),
+            }
+            let before = clip(&editor, old);
+            let mut take = written(track, 0, BAR_FRAMES * stop / 4);
+            take.facts.punch = Some(Punch {
+                left: 0,
+                right: 6 * BAR,
+            });
+            let new = land(&mut editor, &take).unwrap();
+            assert_eq!(clip(&editor, old), before, "{kind}, stopped at {stop}");
+            assert!(!new.is_empty() && !new.contains(&old));
+            for quarter in 0..32 {
+                let at = quarter * BAR / 4;
+                let heard = heard(&editor, track).into_iter();
+                let mut here = heard.filter(|(from, to, _)| (*from..*to).contains(&at));
+                let is_new = here.next().map(|(.., is_new)| is_new);
+                assert_eq!(is_new, Some(quarter < end), "{kind}, {stop}: at {quarter}");
+            }
+        }
+    }
+}
+
 #[test]
 fn stopping_behind_the_end_of_an_older_cycle_is_still_stopping_late() {
     let (mut editor, track) = editor();
@@ -602,6 +642,116 @@ fn a_faster_tempo_does_not_carry_a_punch_past_its_end() {
         let heard = heard(&editor, track);
         assert_eq!(heard[..2], [(0, BAR, false), (BAR, end, true)], "{bpm}");
         assert_eq!((heard.len(), heard[2].0, heard[2].2), (3, end, false));
+    }
+}
+
+/// Eight bars were sung at 120, and somebody else changes the tempo shortly before they land or
+/// shortly after it. An older region of three bars begins at `begins`. Returns what is heard, the
+/// older region, how many takes it has, and where the recording ends.
+fn sung_before_a_tempo_change(
+    is_landed: bool,
+    begins: Ticks,
+    repeats_until: Option<Ticks>,
+    change: fn(&mut Editor),
+    choose: impl Fn(&mut Facts),
+) -> (Vec<(Ticks, Ticks, bool)>, Clip, usize, Ticks) {
+    let (mut editor, track) = editor();
+    let old = add_old(&mut editor, track, begins, 3);
+    if let Some(until) = repeats_until {
+        let until = moss_project_model::Loop::Until(until);
+        editor.loop_clips(&[old], until).unwrap();
+    }
+    let mut take = written(track, 0, 8 * BAR_FRAMES);
+    choose(&mut take.facts);
+    if take.facts.cycle.is_some() {
+        take.frames *= 2;
+        let jump = Segment {
+            frame: 8 * BAR_FRAMES,
+            tick: 0.,
+            pass: 1,
+            ..take.facts.segments[0]
+        };
+        take.facts.segments.push(jump);
+    }
+    if !is_landed {
+        change(&mut editor);
+    }
+    let new = land(&mut editor, &take).unwrap();
+    if is_landed {
+        change(&mut editor);
+    }
+    let end = new.iter().map(|id| clip(&editor, *id).end()).max();
+    let old = clip(&editor, old);
+    let takes = editor.project().takes_of(&old);
+    let takes = takes.map_or(0, |folder| folder.takes.len());
+    (heard(&editor, track), old, takes, end.unwrap())
+}
+
+/// Nobody has sung over what follows, so it stays on top and gets no take, whichever comes first.
+/// The recording keeps its full length all the same. The punch goes on for four bars more.
+#[test]
+fn a_tempo_change_before_or_after_the_landing_sounds_the_same() {
+    use moss_project_model::OverlappingAudio;
+
+    let faster: fn(&mut Editor) = |e| e.set_bpm(Bpm::new(160.).unwrap()).unwrap();
+    let slower: fn(&mut Editor) = |e| e.set_bpm(Bpm::new(60.).unwrap()).unwrap();
+    let later: fn(&mut Editor) = |e| {
+        let tempo = moss_project_model::Automated::Tempo;
+        e.add_points(tempo, &[(4 * BAR, 160.)]).unwrap();
+    };
+    let changes = [
+        ("160", faster, 8 * BAR * 4 / 3),
+        ("60", slower, 4 * BAR),
+        ("160 from bar 5 on", later, 4 * BAR + 4 * BAR * 4 / 3),
+    ];
+    for (name, change, end) in changes {
+        for mode in OverlappingAudio::ALL {
+            for (cycle, right) in [
+                (None, None),
+                (Some((0, 8 * BAR)), None),
+                (None, Some(12 * BAR)),
+            ] {
+                let choose = |facts: &mut Facts| {
+                    facts.overlapping = mode;
+                    facts.cycle = cycle;
+                    facts.punch = right.map(|right| Punch { left: 0, right });
+                };
+                for until in [None, Some(20 * BAR)] {
+                    let what = format!("{name}, {mode:?}, {cycle:?}, {right:?}, {until:?}");
+                    let run = |is_landed| {
+                        sung_before_a_tempo_change(is_landed, 8 * BAR, until, change, choose)
+                    };
+                    let (heard, old, takes, length) = run(false);
+                    assert_eq!(heard, run(true).0, "{what}");
+                    assert_eq!(heard[0], (0, end.min(8 * BAR), true), "{what}");
+                    assert!(heard[1..].iter().all(|(.., is_new)| !is_new), "{what}");
+                    assert_eq!((old.start, old.muted, takes), (8 * BAR, false, 0), "{what}");
+                    assert!((length - end).abs() <= 1, "{what}: {length}");
+                }
+                // The last bar was sung over this one.
+                if mode == OverlappingAudio::TakeFolder && end > 8 * BAR {
+                    let takes = 2 + usize::from(cycle.is_some());
+                    // Of this one it was too little: somebody stopped a little late.
+                    let late = 8 * BAR - BAR / 4;
+                    for (begins, takes) in [(7 * BAR, takes), (late, 0)] {
+                        for is_landed in [false, true] {
+                            let found =
+                                sung_before_a_tempo_change(is_landed, begins, None, change, choose);
+                            let what = format!("{name}, {cycle:?}, {right:?}, from {begins}");
+                            assert_eq!(found.2, takes, "{what}, landed {is_landed}");
+                        }
+                    }
+                    // A loop goes on where nobody has sung, so a punch does not silence it.
+                    for is_landed in [false, true] {
+                        let until = Some(9 * BAR);
+                        let found =
+                            sung_before_a_tempo_change(is_landed, 4 * BAR, until, change, choose);
+                        let what = format!("{name}, {cycle:?}, {right:?}, landed {is_landed}");
+                        assert_eq!(found.1.muted, right.is_none(), "{what}");
+                    }
+                }
+            }
+        }
     }
 }
 

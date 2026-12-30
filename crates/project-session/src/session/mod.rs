@@ -535,14 +535,16 @@ impl Session {
 
     /// Ends a recording and keeps it, stops the sound, closes the plugins. Can take
     /// a second or two, and longer with a slow disk. Files that are still being imported
-    /// go on with that when the project is opened again.
-    pub fn close(mut self) -> Result<(), SessionError> {
+    /// go on with that when the project is opened again. The error says what the disk refuses.
+    /// Without one, the song is whole, and what comes back names the plug-ins that did not give
+    /// their last settings.
+    pub fn close(mut self) -> Result<Option<String>, SessionError> {
         self.shut_down()
     }
 
-    fn shut_down(&mut self) -> Result<(), SessionError> {
+    fn shut_down(&mut self) -> Result<Option<String>, SessionError> {
         if std::mem::replace(&mut self.is_closed, true) {
-            return Ok(());
+            return Ok(None);
         }
         // Nobody is heard any more while the rest takes its time. The recording also ends the music.
         self.stop_file();
@@ -553,20 +555,34 @@ impl Session {
             self.core.notice(error.to_string());
         }
         let mut lost = self.recording.lost();
-        lost.extend(self.close_sounds());
+        let (files, unsaved) = self.close_sounds();
+        lost.extend(files);
         self.sharing.send_rest(&mut self.core);
         self.sharing.close(Some(&mut self.core));
         if let Some(temporary) = self.core.temporary.take() {
             remove_temporary(&temporary);
         }
         self.flush_song()?;
-        match lost.is_empty() {
-            true => Ok(()),
-            false => Err(SessionError::Say(format!(
+        let mut told = Vec::new();
+        if !lost.is_empty() {
+            told.push(format!(
                 "This could not be saved, because the disk refuses it: {}.",
                 lost.join(", ")
-            ))),
+            ));
         }
+        // Of a song that is on no disk, nothing is left to open again.
+        if self.path().is_some() && !unsaved.is_empty() {
+            told.extend(unsaved.iter().map(|(plugin, track)| {
+                format!("Moss did not get the last settings of “{plugin}” on “{track}”.")
+            }));
+            // Another song can be open by the time that somebody reads it.
+            let name = self.project().name();
+            told.push(format!("Open “{name}” again and check the sound."));
+        }
+        if !lost.is_empty() {
+            return Err(SessionError::Say(told.join(" ")));
+        }
+        Ok((!told.is_empty()).then(|| told.join(" ")))
     }
 
     /// The folder of the project. `None` if it is not on disk.

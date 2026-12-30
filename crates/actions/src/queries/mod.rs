@@ -1405,6 +1405,11 @@ impl ActionRunner {
             "project" => self.overview(s, pointing, skip, told),
             "audio" => audio::files(s, &mut self.names(), skip, q.unused),
             "pointing" => self.overview(s, pointing, 0, told)["pointing"].take(),
+            "midi_activity" => {
+                let inputs = s.keyboards().inputs();
+                let used = inputs.iter().filter(|input| input.online && input.enabled);
+                json!({"messages": s.keyboards().messages(), "inputs": used.count()})
+            }
             "region" => match &q.regions {
                 Some(wanted) => self.read_regions(s, pointing, wanted, skip, q.hidden, told)?,
                 None => {
@@ -1834,6 +1839,11 @@ fn knobs(s: &Session, id: SlotId, skip: usize) -> Result<Value, Problem> {
             return Err(problem);
         }
         match s.slot_state(id).status {
+            moss_project_session::SlotStatus::Searching => {
+                return Err(Problem::early(
+                    "Moss is still looking for plug-ins. Read the parameters again in a moment.",
+                ));
+            }
             moss_project_session::SlotStatus::NotInstalled => {
                 return Err(Problem::new(concat!(
                     "Install the plug-in on this ",

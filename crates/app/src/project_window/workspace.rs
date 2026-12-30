@@ -221,12 +221,12 @@ impl Workspace {
     }
 
     /// Ends a recording and keeps it, and closes the plugins. Can take a second.
-    /// Nothing else may be asked afterwards.
-    pub fn close(&mut self) -> Result<(), SessionError> {
+    /// Nothing else may be asked afterwards. See [`Session::close`].
+    pub fn close(&mut self) -> Result<Option<String>, SessionError> {
         if let Some(s) = self.session.as_mut() {
             self.agents.stop(s);
         }
-        self.session.take().map_or(Ok(()), Session::close)
+        self.session.take().map_or(Ok(None), Session::close)
     }
 
     /// Carries on with everything that takes time, about 100 times a second.

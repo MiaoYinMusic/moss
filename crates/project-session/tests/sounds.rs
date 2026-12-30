@@ -328,6 +328,73 @@ fn closing_keeps_the_last_turn_of_a_knob() {
 }
 
 #[test]
+fn closing_names_a_plugin_that_does_not_give_its_settings() {
+    let mut rig = Rig::new("Anna");
+    let (track, organ, _) = song(&mut rig);
+    let gain = rig.insert_plugin(track, effect(), None).unwrap();
+    rig.until("both are ready", |session| {
+        is_ready(session, organ) && is_ready(session, gain)
+    });
+    for plugin in rig.plugins.running() {
+        plugin.keeps_settings.set(true);
+        plugin.turn_knob(99);
+    }
+    let name = rig.project().name().to_owned();
+    let told = rig.try_to_close().unwrap().unwrap();
+    assert_eq!(
+        told,
+        format!(
+            "Moss did not get the last settings of “Fake Organ” on “Keys”. Moss did not get the \
+             last settings of “Fake Gain” on “Keys”. Open “{name}” again and check the sound."
+        )
+    );
+}
+
+/// Nobody can open it again.
+#[test]
+fn closing_a_song_that_is_on_no_disk_names_no_plugin() {
+    let rig = Rig::without_project("Anna");
+    let editor = moss_project_model::Editor::in_memory(rig.profile.me().clone());
+    let mut session = Session::with_editor(editor, rig.setup()).unwrap();
+    let track = session.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+    let gain = session.insert_plugin(track.unwrap(), effect(), None);
+    let gain = gain.unwrap();
+    for () in support::attempts() {
+        if is_ready(&session, gain) {
+            break;
+        }
+        session.tick();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(is_ready(&session, gain));
+    let plugin = rig.plugin();
+    plugin.keeps_settings.set(true);
+    plugin.turn_knob(99);
+    assert_eq!(session.close().unwrap(), None);
+}
+
+#[test]
+fn closing_names_no_plugin_that_owes_nothing() {
+    let mut rig = Rig::new("Anna");
+    let (track, organ, _) = song(&mut rig);
+    let gain = rig.insert_plugin(track, effect(), None).unwrap();
+    rig.until("both are ready", |session| {
+        is_ready(session, organ) && is_ready(session, gain)
+    });
+    let running = rig.plugins.running();
+    // One is quick, one has crashed, and one is still loading.
+    running[0].turn_knob(99);
+    running[1].turn_knob(99);
+    running[1].crash();
+    rig.until("the crash is noticed", |session| !is_ready(session, gain));
+    drop(running);
+    rig.plugins.is_slow.set(true);
+    rig.add_instrument("Bass");
+    rig.tick();
+    rig.close();
+}
+
+#[test]
 fn a_crashed_instrument_comes_back_with_its_settings() {
     let mut rig = Rig::new("Anna");
     let (_, slot, _) = song(&mut rig);
@@ -401,6 +468,116 @@ fn a_plugin_that_is_not_installed_starts_once_it_is_found() {
     // The search for plugins goes on while projects are open.
     host.is_hidden.set(false);
     rig.until("it is ready", |session| is_ready(session, slot));
+}
+
+const LOOKING: &str = "Moss is still looking for “Fake Organ”. Try again in a moment.";
+
+/// macOS can take most of a minute to name its plug-ins, and a scan of many takes longer.
+#[test]
+fn a_slot_says_that_moss_is_still_looking() {
+    for is_found in [true, false] {
+        let mut rig = Rig::new("Anna");
+        rig.plugins.uninstall(&instrument());
+        rig.plugins.is_searching.set(true);
+        let (track, slot) = rig.add_instrument("Keys");
+        rest(&mut rig, MOMENT);
+        assert_eq!(rig.slot_state(slot).status, SlotStatus::Searching);
+        assert_eq!(rig.why_not_heard(slot).unwrap(), LOOKING);
+        let errors = [rig.open_plugin_window(slot), rig.render_track(track)];
+        for error in errors {
+            assert_eq!(error.unwrap_err().to_string(), LOOKING);
+        }
+
+        rig.changes.clear();
+        if is_found {
+            rig.plugins.install(&instrument());
+        }
+        rig.plugins.is_searching.set(false);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !rig.tick().slots.contains(&slot) {
+            assert!(Instant::now() < deadline, "the window is not told");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        match is_found {
+            true => rig.until("it plays by itself", |session| is_ready(session, slot)),
+            false => assert_eq!(rig.slot_state(slot).status, SlotStatus::NotInstalled),
+        }
+    }
+}
+
+/// The plug-in is away, as it is while Moss looks for it.
+fn lose(rig: &mut Rig, plugin: &Plugin, slot: SlotId) {
+    rig.plugins.uninstall(plugin);
+    rig.plugins.is_searching.set(true);
+    // Moss looks at the song again.
+    let track = rig.project().slot(slot).unwrap().track;
+    rig.edit(|editor| editor.rename_track(track, &plugin.name))
+        .unwrap();
+    rig.until("it is gone", |session| {
+        session.slot_state(slot).status == SlotStatus::Searching
+    });
+}
+
+#[test]
+fn a_bounce_refuses_while_moss_is_still_looking() {
+    let mut rig = Rig::new("Anna");
+    let (track, organ, _) = song(&mut rig);
+    let gain = rig.insert_plugin(track, effect(), None).unwrap();
+    rig.until("it is ready", |session| is_ready(session, gain));
+    // Linux cannot read sound files yet, but it can compare them.
+    let bounce = |rig: &mut Rig, name: &str| {
+        let path = rig.folder().join(name);
+        rig.bounce(&path, BounceRange::Song, Format::Float32)
+            .unwrap();
+        rig.until("the bounce is done", |session| !has_job(session));
+        std::fs::read(path).unwrap()
+    };
+    let whole = bounce(&mut rig, "Whole.wav");
+
+    for (slot, plugin) in [(organ, instrument()), (gain, effect())] {
+        lose(&mut rig, &plugin, slot);
+        let looking = format!(
+            "Moss is still looking for “{}”. Try again in a moment.",
+            plugin.name
+        );
+        let path = rig.folder().join("Refused.wav");
+        let job = rig.bounce(&path, BounceRange::Song, Format::Float32);
+        let jobs = [job, rig.freeze_track(track)].map(Result::unwrap);
+        rig.until("both have ended", |session| !has_job(session));
+        for job in jobs {
+            let why = rig.take_finished_job(job).unwrap().unwrap_err();
+            assert!(why.contains(&looking), "{why}");
+        }
+        assert!(!path.exists(), "a file without {}", plugin.name);
+
+        rig.plugins.install(&plugin);
+        rig.plugins.is_searching.set(false);
+        rig.until("it is found", |session| is_ready(session, slot));
+        let found = bounce(&mut rig, "Found.wav");
+        assert!(found == whole, "it sounds different with {}", plugin.name);
+    }
+
+    // Nobody hears a bypassed one.
+    for (slot, plugin) in [(gain, effect()), (organ, instrument())] {
+        rig.bypass_plugin(slot, true).unwrap();
+        lose(&mut rig, &plugin, slot);
+        let without = bounce(&mut rig, "Without.wav");
+        let is_heard = without.iter().skip(1_000).any(|byte| *byte != 0);
+        assert_eq!(is_heard, slot == gain, "without {}", plugin.name);
+    }
+}
+
+#[test]
+fn a_finished_file_is_bounced_while_moss_is_still_looking() {
+    let mut rig = Rig::new("Anna");
+    let (track, organ, clip) = song(&mut rig);
+    rig.render_track(track).unwrap();
+    rig.until("the file is there", |session| {
+        !has_job(session) && session.project().clip(clip).is_some()
+    });
+    lose(&mut rig, &instrument(), organ);
+    let sound = bounce(&mut rig, "File.wav", Format::Float32);
+    assert!(peak(&sound) > 0.01);
 }
 
 #[test]

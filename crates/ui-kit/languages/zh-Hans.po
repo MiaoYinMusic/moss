@@ -835,11 +835,11 @@ msgstr "更改 {name}"
 msgid "Changed"
 msgstr "已改动"
 
-msgid "Changed since you allowed it. Answer in the Moss window."
-msgstr "在你允许之后有了改动。请在 Moss 窗口中回答。"
-
 msgid "Changed since you allowed it. Let it ask again in Settings → Agents."
 msgstr "在你允许之后有了改动。请在“设置 > 智能体”中允许它再次询问。"
+
+msgid "Changed since you allowed it. Moss asks you about it in the window of a song."
+msgstr "在你允许之后有了改动。Moss 会在歌曲的窗口中询问你。"
 
 msgid "Change…"
 msgstr "更改…"
@@ -3208,6 +3208,9 @@ msgstr "Moss 无法保存个人收藏"
 msgid "Moss did not get real-time priority for audio in this project, so sound may drop out when the computer is busy."
 msgstr "Moss 没有为这个项目的音频取得实时优先级，所以电脑繁忙时声音可能中断。"
 
+msgid "Moss did not get the last settings of “{plugin}” on “{track}”."
+msgstr "Moss 没有拿到“{track}”上“{plugin}”的最后设置。"
+
 msgid "Moss does not understand what GitHub says about its releases."
 msgstr "Moss 看不懂 GitHub 返回的版本信息。"
 
@@ -3244,8 +3247,14 @@ msgstr "Moss 已经在使用 {path} 这个配置文件夹运行。请使用那�
 msgid "Moss is still copying it or waiting for files of the others. It tells you when the template is saved."
 msgstr "Moss 还在拷贝模板，或者在等其他人的文件。保存好以后会告诉你。"
 
+msgid "Moss is still looking for plug-ins."
+msgstr "Moss 仍在查找插件。"
+
 msgid "Moss is still looking for the hits in this recording. Try again in a moment."
 msgstr "Moss 仍在这个录音中查找瞬变。请稍后再试。"
+
+msgid "Moss is still looking for “{plugin}”. Try again in a moment."
+msgstr "Moss 仍在查找“{plugin}”。请稍后再试。"
 
 msgid "Moss is still starting the share."
 msgstr "共享还没有准备好。"
@@ -4065,6 +4074,9 @@ msgstr "在音频编辑器中打开"
 
 msgid "Open in Piano Roll"
 msgstr "在钢琴卷帘中打开"
+
+msgid "Open “{name}” again and check the sound."
+msgstr "请重新打开“{name}”，检查一下声音。"
 
 msgid "Opens the guide on GitHub"
 msgstr "在 GitHub 上打开指南"

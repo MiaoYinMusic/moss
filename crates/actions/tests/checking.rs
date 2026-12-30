@@ -467,6 +467,30 @@ fn solo_and_plug_ins_that_are_not_here() {
 }
 
 #[test]
+fn what_moss_is_still_looking_for_is_named_in_a_check() {
+    let mut band = Band::new();
+    for plugin in [support::instrument(), support::effect()] {
+        band.rig.plugins.uninstall(&plugin);
+    }
+    band.rig.plugins.is_searching.set(true);
+    band.rig.add_instrument("Organ");
+    band.act(json!([
+        {"do":"add_track","kind":"bus","name":"Room"},
+        {"do":"set_output","tracks":["Organ"],"to":"Room"},
+        {"do":"add_region","track":"Organ","at":"1","length":"1 bar","notes":[["1","1/4","C3",90]]}
+    ]));
+    let strips = band.rig.project().strips_in_order();
+    let room = strips.iter().find(|strip| strip.name == "Room").unwrap().id;
+    let gain = band.rig.insert_plugin(room, support::effect(), None);
+    gain.unwrap();
+    let answer = band.check();
+    let organ = "Moss is still looking for “Fake Organ”. Try again in a moment.";
+    assert_eq!(answer["not_heard"]["rows"][0][1], organ, "{answer}");
+    let gain = "Moss is still looking for “Fake Gain”. Try again in a moment.";
+    assert_eq!(answer["effects_not_heard"]["rows"][0][2], gain, "{answer}");
+}
+
+#[test]
 fn recordings_that_are_not_here() {
     let mut band = Band::new();
     let path = band.rig.folder().join("Voice.wav");

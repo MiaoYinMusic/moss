@@ -121,6 +121,7 @@ pub(crate) fn share(library: PluginLibrary, cx: &mut App) {
                     cx.notify();
                 }
             });
+            cx.update(plugins::finish_checks);
         }
     })
     .detach();

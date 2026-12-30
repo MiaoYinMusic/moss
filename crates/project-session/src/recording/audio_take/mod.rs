@@ -574,10 +574,13 @@ pub(super) fn land(editor: &mut Editor, written: &Written) -> Result<Vec<ClipId>
         }
     });
     let takes: Vec<_> = takes.collect();
+    let sung_until = stretches.iter().map(|it| it.end).max().unwrap_or(0);
     // The pass that goes on furthest can be stopped although an earlier one is complete.
     let passes = stretches.iter().zip(&takes);
     let complete = passes.filter(|(s, _)| facts.punch.is_some() && facts.is_complete(s));
-    let complete_until = complete.map(|(_, take)| take.end).max();
+    // Without one, nothing is complete behind the left edge, and it is a punch all the same.
+    let complete_until =
+        (complete.map(|(_, take)| take.end).max()).or(facts.punch.map(|punch| punch.left));
     let takes = (takes.into_iter()).filter(|take| take.end - take.start >= TICKS_PER_SHOWN_TICK);
     let new = NewTakes {
         file: written.file,
@@ -597,6 +600,7 @@ pub(super) fn land(editor: &mut Editor, written: &Written) -> Result<Vec<ClipId>
             &name,
             &facts.tempo,
             facts.overlapping,
+            sung_until,
             complete_until,
         )
     })

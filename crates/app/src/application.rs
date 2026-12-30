@@ -1003,10 +1003,13 @@ fn replace_project(event: StartEvent, cx: &mut App) {
     if std::mem::replace(&mut cx.global_mut::<Application>().is_busy, true) {
         return;
     }
-    if let Err(problem) = close_window(cx) {
-        cx.global_mut::<Application>().is_busy = false;
-        return show_start(Some(problem), cx);
-    }
+    let lost = match close_window(cx) {
+        Ok(lost) => lost,
+        Err(problem) => {
+            cx.global_mut::<Application>().is_busy = false;
+            return show_start(Some(problem), cx);
+        }
+    };
     if let StartEvent::FromTemplate { template, name, .. } = &event {
         // It can take a while if it is large, or if Moss still saves it.
         let template = &template.name;
@@ -1021,11 +1024,20 @@ fn replace_project(event: StartEvent, cx: &mut App) {
     let setup = program.setup(cx);
     let outcome = projects::start_event(&program.store, &event, None, setup, cx);
     cx.spawn(async move |cx| {
-        let outcome = outcome.await;
+        let outcome = outcome.await.map_err(|problem| match &lost {
+            Some(lost) => format!("{problem} {lost}"),
+            None => problem,
+        });
         cx.update(|cx| {
             cx.global_mut::<Application>().is_busy = false;
             match outcome {
-                Ok(Outcome::Opened { session, notices }) => show(*session, notices, cx),
+                Ok(Outcome::Opened {
+                    session,
+                    mut notices,
+                }) => {
+                    notices.extend(lost);
+                    show(*session, notices, cx);
+                }
                 Ok(_) => {}
                 Err(problem) if matches!(event, StartEvent::OpenSession { .. }) => {
                     // Refresh both the local identities and the server lists.
@@ -1190,8 +1202,8 @@ pub fn close_project(cx: &mut App) {
     ask_to_leave(Leaving::Close, cx, |cx| {
         let program = cx.global::<Application>();
         if program.project.is_some() && !program.is_busy {
-            let problem = close_window(cx).err();
-            show_start(problem, cx);
+            let told = close_window(cx).unwrap_or_else(Some);
+            show_start(told, cx);
         }
     });
 }
@@ -1350,22 +1362,23 @@ fn who_is_left(people: &[PersonState]) -> Option<String> {
     })
 }
 
-/// Closes the project, and then its window. The error says what could not be
-/// saved, in the language of the window.
-fn close_window(cx: &mut App) -> Result<(), String> {
+/// Closes the project, and then its window. The error says what could not be saved. Otherwise
+/// the song is whole, and there can be something to say about its plug-ins. Both are in the
+/// language of the window.
+fn close_window(cx: &mut App) -> Result<Option<String>, String> {
     let result = close_session(cx);
     if let Some((window, _)) = cx.global_mut::<Application>().project.take() {
         let _ = window.update(cx, |_, window, _| window.remove_window());
     }
-    result.map_err(|error| words::say(&error))
+    result
 }
 
-fn close_session(cx: &mut App) -> Result<(), String> {
+fn close_session(cx: &mut App) -> Result<Option<String>, String> {
     let Some((window, workspace)) = cx.global::<Application>().project.clone() else {
-        return Ok(());
+        return Ok(None);
     };
     if workspace.read(cx).is_closed() {
-        return Ok(());
+        return Ok(None);
     }
     // Fails if the window is gone already, and then there is nothing to keep.
     let _ = window.update(cx, |shell, window, cx| shell.put_away(window, cx));
@@ -1374,7 +1387,10 @@ fn close_session(cx: &mut App) -> Result<(), String> {
     cx.set_global(crate::agents::Status::default());
     let result = workspace.update(cx, |workspace, _| workspace.close());
     show_alternatives(&workspace, cx);
-    result.map_err(|error| error.to_string())
+    match result {
+        Ok(told) => Ok(told.map(|told| words::say(&told))),
+        Err(error) => Err(words::say(&error.to_string())),
+    }
 }
 
 /// Moss > Quit, also from a plugin window.
@@ -1402,14 +1418,14 @@ fn restart_as(is_update: bool, cx: &mut App) {
 }
 
 pub fn quit_now(cx: &mut App) {
-    let Err(problem) = close_session(cx) else {
+    let (Ok(Some(problem)) | Err(problem)) = close_session(cx) else {
         return end(cx);
     };
     let Some((window, _)) = cx.global::<Application>().project.clone() else {
         return end(cx);
     };
     let answer = window.update(cx, |_, window, cx| {
-        file_dialogs::ask(&words::say(&problem), None, &[n!("Quit")], window, cx)
+        file_dialogs::ask(&problem, None, &[n!("Quit")], window, cx)
     });
     cx.spawn(async move |cx| {
         if let Ok(answer) = answer {
@@ -2152,6 +2168,66 @@ mod tests {
                     Some(if cancelled { rig.song() } else { copy })
                 );
             });
+        }
+    }
+
+    /// The window of the song is gone by then. The song is whole, so nothing else has to wait.
+    #[gpui::test]
+    fn a_plugin_that_lost_settings_is_named_and_stops_nothing(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "Next", cx);
+        let damaged = rig.folder().join("Damaged.moss");
+        std::fs::create_dir(&damaged).unwrap();
+        std::fs::write(damaged.join("changes.log"), "no song").unwrap();
+        for way in ["open", "open a damaged one", "close", "quit"] {
+            new_project(&rig, way, cx);
+            let open = cx.update(|cx| project(cx).unwrap().clone());
+            let slot = open.update(cx, |w, _| {
+                let s = w.session_mut();
+                let track =
+                    s.edit(|e| e.add_track(moss_project_model::TrackKind::Audio, "Voice", None));
+                let effect = crate::presenters::support::effect();
+                s.insert_plugin(track.unwrap(), effect, None).unwrap()
+            });
+            crate::presenters::support::until([], "the plug-in is ready", |_| {
+                open.update(cx, |w, cx| {
+                    w.tick(cx);
+                    let is_saved = w.project().slot(slot).is_some_and(|it| it.state.is_some());
+                    is_saved
+                        && w.session().slot_state(slot).status
+                            == moss_project_session::SlotStatus::Ready
+                })
+            });
+            let plugin = rig.plugin();
+            plugin.keeps_settings.set(true);
+            plugin.turn_knob(99);
+            drop(plugin);
+            let path = match way {
+                "open" => rig.folder().join("Next.moss"),
+                _ => damaged.clone(),
+            };
+            cx.update(|cx| match way {
+                "close" => close_project(cx),
+                "quit" => quit_now(cx),
+                _ => perform(StartEvent::Open { path }, cx),
+            });
+            cx.run_until_parked();
+            let lost = format!(
+                "Moss did not get the last settings of “Fake Gain” on “Voice”. Open “{way}” again \
+                 and check the sound."
+            );
+            let next = (way == "open").then_some("Next");
+            assert_eq!(open_project_name(cx).as_deref(), next, "{way}");
+            match way {
+                "open" => assert_eq!(newest_notice(cx), lost),
+                "close" => assert_eq!(start_error(cx), lost),
+                "quit" => assert_eq!(cx.pending_prompt().map(|it| it.0), Some(lost)),
+                _ => {
+                    let told = start_error(cx);
+                    assert!(told.ends_with(&lost) && told.len() > lost.len(), "{told}");
+                }
+            }
         }
     }
 

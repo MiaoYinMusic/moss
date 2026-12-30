@@ -4,8 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use gpui::{App, Entity, Subscription, prelude::*};
-use moss_plugin_host::PluginId;
-use moss_plugin_host::{PluginInfo, PluginLibrary};
+use moss_plugin_host::{Format, PluginId, PluginInfo, PluginLibrary};
 use moss_project_model::Device;
 use moss_project_session::{SessionError, SystemPlugins};
 
@@ -129,6 +128,8 @@ fn catalog_of(source: &Entity<PluginLibrary>, system: &SystemPlugins, cx: &App) 
     };
     catalog.choices.extend(choices(&plugins));
     system.refresh(plugins);
+    let formats = [Format::AudioUnit, Format::Vst3, Format::Clap].into_iter();
+    system.set_searching(formats.filter(|format| source.is_searching(*format)));
     system.set_builds(&source.profile);
     catalog
 }
@@ -219,6 +220,56 @@ mod tests {
             assert_eq!(rig.effect(slots[0].id), Some(Effect::Eq));
             assert!(catalog.recent.is_empty());
         });
+    }
+
+    #[gpui::test]
+    fn a_song_hears_for_which_formats_moss_is_still_looking(cx: &mut gpui::TestAppContext) {
+        use std::sync::{Mutex, mpsc};
+        use std::time::{Duration, Instant};
+
+        let rig = crate::presenters::support::Rig::new("Sam");
+        let folder = rig.folder().join("plug-ins");
+        std::fs::create_dir_all(folder.join("Keys.clap")).unwrap();
+        let (scan, answers) = mpsc::channel();
+        let answers = Mutex::new(answers);
+        let cache = rig.folder().join("cache");
+        let library = PluginLibrary::open_with_scanner(cache, vec![folder], move |_| {
+            let answer = answers
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(30));
+            answer.unwrap()
+        });
+        let system = Rc::new(SystemPlugins::default());
+        let _library = cx.update(|cx| {
+            plugins_tab::share(library.unwrap(), cx);
+            Library::new(system.clone(), cx)
+        });
+        let clap = PluginInfo {
+            path: "Keys.clap".into(),
+            id: PluginId::clap("org.test.keys"),
+            clap_id: "org.test.keys".into(),
+            name: "Keys".into(),
+            vendor: "Test".into(),
+            version: "1".into(),
+            categories: "Instrument".into(),
+        };
+        let vst = PluginInfo {
+            id: [1; 16].into(),
+            ..clap.clone()
+        };
+        let [clap_device, vst] = [&clap, &vst].map(SystemPlugins::describe);
+        let host: &dyn moss_project_session::PluginHost = &*system;
+        assert!(host.is_searching(&clap_device) && !host.is_searching(&vst));
+        scan.send(Ok(vec![clap])).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !host.is_installed(&clap_device) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+            cx.executor().advance_clock(Duration::from_millis(100));
+            cx.run_until_parked();
+        }
+        assert!(!host.is_searching(&clap_device));
     }
 
     #[test]

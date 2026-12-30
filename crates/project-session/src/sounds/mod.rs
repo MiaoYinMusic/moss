@@ -73,6 +73,7 @@ pub use import::FileImport;
 use import::Imports;
 pub use plugins::slots::BuildWait;
 use plugins::slots::Slots;
+pub(crate) use plugins::slots::still_looking_for;
 use shared_renders::Renders;
 
 /// What a [`Sounds::tick`] has to know from elsewhere.
@@ -341,8 +342,10 @@ impl Sounds {
         if slot.device.needs_update() {
             return format!("“{name}” needs a newer Moss.");
         }
-        if let SlotStatus::Crashed(why) = self.slot_state(core, slot.id).status {
-            return format!("“{name}” failed. {why}");
+        match self.slot_state(core, slot.id).status {
+            SlotStatus::Crashed(why) => return format!("“{name}” failed. {why}"),
+            SlotStatus::Searching => return still_looking_for(name),
+            _ => {}
         }
         let gone = format!(
             "“{name}” is missing here and cannot be heard on this {computer}.",
@@ -536,10 +539,10 @@ impl Sounds {
         Ok(())
     }
 
-    /// The name and the track of a plug-in that did not give its last settings when it was
-    /// asked, see [`finish_settings`](crate::Session::finish_settings).
-    pub fn unsaved_plugin(&self) -> Option<(String, String)> {
-        self.slots.unsaved_plugin()
+    /// The names and the tracks of the plug-ins that did not give their last settings when they
+    /// were asked, see [`finish_settings`](crate::Session::finish_settings).
+    pub fn unsaved_plugins(&self) -> impl Iterator<Item = (String, String)> {
+        self.slots.unsaved_plugins()
     }
 
     /// Whoever holds a knob lets go of it, and the ride is written.
@@ -581,8 +584,9 @@ fn unset_slots(project: &Project) -> BTreeSet<SlotId> {
 impl crate::Session {
     /// The project closes. Fetches settings that a plugin has not told yet, see [`Patience`],
     /// and writes them into the project. Returns what could not be imported any more, nor be
-    /// kept for the next time.
-    pub(crate) fn close_sounds(&mut self) -> Vec<String> {
+    /// kept for the next time, and then the [plug-ins](Sounds::unsaved_plugins) that did not
+    /// tell their settings.
+    pub(crate) fn close_sounds(&mut self) -> (Vec<String>, Vec<(String, String)>) {
         self.sounds.bouncing.clear();
         self.sounds.joins = Default::default();
         self.sounds.tick_parameters(&mut self.core, true);
@@ -591,9 +595,11 @@ impl crate::Session {
         self.sounds.files = Files::default();
         self.sounds.frozen = FrozenTracks::default();
         self.finish_settings(true);
+        let unsaved = self.sounds.unsaved_plugins().collect();
         self.sounds.slots.save_stats(&self.core);
         self.sounds.slots = Slots::default();
-        std::mem::take(&mut self.sounds.imports).close(&self.core)
+        let imports = std::mem::take(&mut self.sounds.imports);
+        (imports.close(&self.core), unsaved)
     }
 
     /// Before a disconnect question, capture the same settings as Close.
