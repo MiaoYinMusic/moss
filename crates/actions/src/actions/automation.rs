@@ -485,7 +485,8 @@ impl Act for Thin {
     fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
         let of = self.target.lane(s)?.of;
         check(self.tolerance, 0., 100., "tolerance in percent")?;
-        let removed = s.editor.thin_automation(&[of], self.tolerance / 100.)?;
+        let removed =
+            moss_project_session::thin_automation(s.editor, &[of], self.tolerance / 100.)?;
         Ok(json!({"removed":removed}))
     }
 }

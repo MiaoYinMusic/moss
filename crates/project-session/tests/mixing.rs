@@ -283,6 +283,43 @@ fn a_ride_over_the_types_of_a_reverb_plays_back_each_of_them() {
     assert_eq!(heard, chosen);
 }
 
+#[test]
+fn thinning_keeps_reverb_types_and_undoes_all_curves_together() {
+    let mut rig = Rig::untitled("Anna");
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+        .unwrap();
+    let slot = rig.insert_effect(track, Effect::Reverb, None).unwrap();
+    let kind = Effect::Reverb.parameter(0).unwrap();
+    let space = Automated::Knob(slot, 0);
+    let points = [(0, 0.), (2 * BEAT, 3.), (4 * BEAT, 3.), (6 * BEAT, 4.)];
+    let points = points.map(|(tick, value)| (tick, kind.to_unit(value)));
+    let pans = [Automated::Pan(track), Automated::Pan(TrackId::OUTPUT)];
+    let pan = [(0, -1.), (BEAT, 0.0005), (2 * BEAT, 1.)];
+    rig.edit(|e| {
+        e.add_points(space, &points)?;
+        for of in pans {
+            e.add_points(of, &pan)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let curves = [space, pans[0], pans[1]];
+    let removed = rig
+        .edit(|e| moss_project_session::thin_automation(e, &curves, 0.0005))
+        .unwrap();
+    // The two Chamber points are each only 1/3072 from the line between Room and Bloom.
+    assert_eq!(values(&rig, space), points.map(|(_, value)| value));
+    assert_eq!(removed, 2);
+    for of in pans {
+        assert_eq!(values(&rig, of), [-1., 1.]);
+    }
+    assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Thin Out Automation");
+    for of in pans {
+        assert_eq!(values(&rig, of), [-1., 0.0005, 1.]);
+    }
+}
+
 /// The loudness of each half second, in decibels.
 fn levels(sound: &[f32]) -> Vec<f64> {
     let level = |part: &[f32; 48_000]| {
