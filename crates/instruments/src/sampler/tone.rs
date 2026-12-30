@@ -13,7 +13,7 @@ use crate::{
         step::{Ramp, STEP, settle},
     },
 };
-use moss_sound_kit::octaves;
+use moss_sound_kit::{log2, octaves};
 use std::f64::consts::TAU;
 
 /// The places in the menu Filter.
@@ -124,9 +124,16 @@ fn damped(resonance: f64) -> f64 {
     1.65 - 0.0155 * resonance
 }
 
+/// The low pass of [`Drive`] is at most so many samples late, in a song at 384 kHz.
+const LATEST: usize = 20;
+
 /// A soft clip: x / √(1 + k²x²) with one number k, which is 0 at 0 dB, so a knob can leave it
 /// without a step. It is averaged between two samples, which takes away most of what would
 /// fold. A full tone at 24 dB still folds: 48 dB under it at 3 kHz, 41 at 6 and 37 at 9.
+///
+/// What it changes is added to the sound, so the treble that the clip does not get stays. The
+/// clip is late by its low pass, and so is the sound beside it, or they would cancel each other
+/// up there.
 #[derive(Clone)]
 struct Drive {
     hardness: Ramp,
@@ -137,6 +144,10 @@ struct Drive {
     /// Of the low pass in front of the clip. What nobody hears up there would mix with the rest.
     top: f32,
     state: [[[f32; 2]; 2]; 2],
+    /// The last samples, as many as the low pass is late, and where the oldest of them is.
+    late: [[f32; 2]; LATEST],
+    count: usize,
+    at: usize,
     /// For each side the last sample, and its root in the clip.
     before: [[f32; 2]; 2],
     /// The constant part that it adds to a wave that is not the same upside down. That would
@@ -145,26 +156,39 @@ struct Drive {
     part: f32,
 }
 
+/// The damping of the two halves of the low pass in front of the clip, which together are flat.
+const LOW: [f64; 2] = [1.848, 0.765];
+
 impl Drive {
     /// `gain` is the knob as a gain.
     fn new(gain: f64, rate: f64) -> Self {
         let [hardness, level, way] = Self::shape(gain).map(Ramp::still);
+        let top = warped(18000., rate);
+        // Its two halves at low frequencies, half a sample for the average in the clip, and
+        // another half because high ones are later.
+        let count = LOW.iter().sum::<f64>() / (2. * top) + 1.;
         Self {
             hardness,
             level,
             way,
-            top: warped(18000., rate) as f32,
+            top: top as f32,
             state: Default::default(),
+            late: Default::default(),
+            count: (count.round() as usize).clamp(1, LATEST),
+            at: 0,
             before: [[0., 1.]; 2],
             constant: [0.; 2],
             part: (5. * TAU / (2. * rate)) as f32,
         }
     }
 
+    /// The level lies between what a quiet sound would need, which the clip does not touch, and
+    /// a sample close to full scale: at 12 dB noise at -18 LUFS is 2.6 LU louder, and a drum loop
+    /// 2.2 quieter.
     fn shape(gain: f64) -> [f32; 3] {
         let gain = gain.max(1.);
         let hardness = gain - 1. / gain;
-        let level = (1. + 0.02 * hardness * hardness).sqrt();
+        let level = octaves(log2(1. + 0.2 * hardness * hardness) / 3.);
         let way = (4. * (1. - 1. / (gain * gain))).min(1.);
         [hardness, level, way].map(|x| x as f32)
     }
@@ -175,20 +199,28 @@ impl Drive {
             *ramp = ramp.to(to);
         }
         settle(self.state.iter_mut().flatten().flatten());
+        settle(self.late.iter_mut().flatten());
         settle(&mut self.constant);
     }
 
     fn run(&mut self, done: usize, n: usize, lanes: &mut Twice) {
-        if self.way == Ramp::still(0.) && self.constant == [0.; 2] {
-            return;
-        }
+        let is_off = self.way == Ramp::still(0.) && self.constant == [0.; 2];
         for s in 0..n {
+            let mut low = [lanes[0][s], lanes[1][s]];
+            let late = std::mem::replace(&mut self.late[self.at], low);
+            self.at = if self.at + 1 < self.count {
+                self.at + 1
+            } else {
+                0
+            };
+            if is_off {
+                [lanes[0][s], lanes[1][s]] = late;
+                continue;
+            }
             let ramps = [self.hardness, self.level, self.way];
             let [hardness, level, way] = ramps.map(|ramp| ramp.at(done + s));
-            let plain = [lanes[0][s], lanes[1][s]];
-            let mut low = plain;
-            for (state, damping) in self.state.iter_mut().zip([1.848, 0.765]) {
-                [_, low] = resonate(state, low, self.top, damping);
+            for (state, damping) in self.state.iter_mut().zip(LOW) {
+                [_, low] = resonate(state, low, self.top, damping as f32);
             }
             for c in 0..2 {
                 let [before, root] = self.before[c];
@@ -196,9 +228,9 @@ impl Drive {
                 let next = (1. + bent * bent).sqrt();
                 self.before[c] = [low[c], next];
                 let clipped = (low[c] + before) / (next + root) * level;
-                let added = (clipped - plain[c]) * way;
+                let added = (clipped - 0.5 * (low[c] + before)) * way;
                 self.constant[c] += (added - self.constant[c]) * self.part;
-                lanes[c][s] = plain[c] + added - self.constant[c];
+                lanes[c][s] = late[c] + added - self.constant[c];
             }
         }
     }

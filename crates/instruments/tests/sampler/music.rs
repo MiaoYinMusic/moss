@@ -128,8 +128,9 @@ pub fn string_bass() -> Vec<Sample> {
     vec![sample]
 }
 
-/// Somebody sings eight sounds, half a second each: a buzz behind two or three resonances.
-pub fn voice() -> Vec<Sample> {
+/// Somebody sings eight sounds, half a second each: a buzz behind two or three resonances. A
+/// larger one, below 1, sings lower.
+pub fn voice(size: f64) -> Vec<Sample> {
     /// Key, and the resonances of its vowel.
     const SUNG: [(f64, [f64; 3]); 8] = [
         (57., [730., 1090., 2440.]),
@@ -152,14 +153,14 @@ pub fn voice() -> Vec<Sample> {
         // It comes from a little below, and trembles later.
         let key = key - 0.8 * (-since * 30.).exp()
             + 0.25 * sin(5.6 * t) * ((since - 0.12) * 6.).clamp(0., 1.);
-        turns += hertz(key) / RATE;
+        turns += hertz(key + 60. * size.log2()) / RATE;
         let phase = turns % 1.;
         let buzz = (1. - phase).powi(4) - 0.2;
         let breath = 0.06 * chance.next();
         let level = (since * 45.).min(1.) * ((0.5 - since) * 22.).clamp(0., 1.);
         let mut sum = 0.;
         for (i, (band, hz)) in bands.iter_mut().zip(vowel).enumerate() {
-            sum += band.next(buzz + breath, hz, 0.11)[1] * [1., 0.6, 0.35][i] * 0.35;
+            sum += band.next(buzz + breath, hz * size, 0.11)[1] * [1., 0.6, 0.35][i] * 0.35;
         }
         let consonant = 0.2 * air.next(chance.next(), 5200., 0.7)[1] * (-since * 55.).exp();
         [
@@ -185,8 +186,8 @@ fn snare(t: f64, place: f64, noise: f64, band: &mut [Band; 2]) -> f64 {
         * 0.8
 }
 
-/// Two bars of a drummer in a small room, at this tempo.
-pub fn drum_loop(bpm: f64) -> Vec<Sample> {
+/// Two bars of a drummer in a small room, at this tempo. More `press` makes it denser.
+pub fn drum_loop(bpm: f64, press: f64) -> Vec<Sample> {
     const KICKS: &str = "X..x....x.X.....X..x....x.X...x.";
     const SNARES: &str = "....X..o.o..X.......X..o.o..X.oX";
     const HATS: &str = "X.x.X.x.X.x.X.x.X.x.X.x.X.x.X.x.";
@@ -229,7 +230,8 @@ pub fn drum_loop(bpm: f64) -> Vec<Sample> {
         room[1][j] = 0.3 * dull - 0.62 * a;
         at += 1;
         // Pressed together, as a finished loop is.
-        [drums + 1.2 * hat + 0.55 * a, drums + 0.8 * hat + 0.55 * b].map(|x| 0.7 * (1.6 * x).tanh())
+        [drums + 1.2 * hat + 0.55 * a, drums + 0.8 * hat + 0.55 * b]
+            .map(|x| 0.7 * (press * x).tanh())
     });
     slices(whole, 16)
 }
@@ -429,7 +431,7 @@ pub fn piece(preset: &str) -> Piece {
                 (6.25, 41, 100),
                 (7., 43, 110),
             ];
-            (voice(), steps(&row, 0.42), 104., 8.5)
+            (voice(1.), steps(&row, 0.42), 104., 8.5)
         }
         "Slice" | "Tight Break" | "Crate Break" => {
             let notes = (0..16).map(|i| {
@@ -437,7 +439,7 @@ pub fn piece(preset: &str) -> Piece {
                 let of = [0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 1, 3, 2, 11, 14, 15][i];
                 (i as f64 * 0.5, 0.42, 36 + of, 112)
             });
-            (drum_loop(94.), notes.collect(), 94., 8.5)
+            (drum_loop(94., 1.6), notes.collect(), 94., 8.5)
         }
         "One Shot" | "Living Hits" => {
             // A roll that becomes louder.

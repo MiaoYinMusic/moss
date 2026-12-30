@@ -127,17 +127,68 @@ fn pink(frames: usize) -> Vec<f64> {
     white.collect()
 }
 
+/// A little of it must not take anything away, and the most of it no treble.
+#[test]
+fn drive_leaves_the_top_of_a_quiet_sound() {
+    for rate in [44100., 48000., 96000., 192000.] {
+        for drive in [0.25, 0.5, 0.75, 1., 1.3, 3., 6., 12.] {
+            let level = |hz: f64| {
+                let zone = vec![sample(1, 48000, |i| 0.001 * wave(hz, i))];
+                let x = Player::at(rate, &[(2051, drive)], zone).left(16000, &[on(0, 60)]);
+                fit(&x[8000..], hz, rate).0
+            };
+            let middle = level(1000.);
+            for hz in [5000., 10000., 14000., 16000.] {
+                let change = db(level(hz) / middle);
+                let most = if drive < 5. { 0.15 } else { 1.2 };
+                assert!(
+                    change.abs() < most,
+                    "{rate}, {drive} dB, {hz} Hz: {change:.2}"
+                );
+            }
+        }
+    }
+}
+
+/// Samples as people have them, close to full scale, and a quiet noise.
 #[test]
 fn drive_stays_as_loud() {
-    let pink = pink(96000);
-    for wanted in [-14., -18.] {
+    let whole = |samples: Vec<Sample>| {
+        let (sound, data) = samples.into_iter().next().unwrap();
+        let most = data.iter().fold(0f32, |most, x| most.max(x.abs()));
+        let data = data.iter().map(|x| x * 0.89 / most).collect::<Vec<_>>();
+        let zone = Zone::new(sound.zone.file, data.len() as u64 / 2);
+        (Sound::new(sound.id, zone), data.into())
+    };
+    let quiet = |wanted: f64| {
+        let pink = pink(96000);
         let level = 10f64.powf((wanted - loudness(&pink)) / 20.);
-        let zone = || vec![sample(1, 96000, |i| level * pink[i])];
-        for drive in [3., 6., 12., 18., 24.] {
-            let x = play(&[(2051, drive)], zone(), 96000, &[on(0, 60)]);
-            let change = loudness(&x) - wanted;
-            assert!(change.abs() <= 2.5, "{wanted}, {drive} dB: {change:+.1}");
+        sample(1, 96000, |i| level * pink[i])
+    };
+    let materials: [(&str, Sample); 8] = [
+        ("low drum", whole(music::low_drum())),
+        ("drum loop", whole(music::drum_loop(94., 1.6))),
+        ("snare", whole(music::snares(1))),
+        ("bass", whole(music::string_bass())),
+        ("voice", whole(music::voice(1.))),
+        ("strings", whole(music::strings())),
+        ("noise at -14", quiet(-14.)),
+        ("noise at -18", quiet(-18.)),
+    ];
+    for drive in [3., 6., 12., 18., 24.] {
+        let mut all = 0.;
+        for (name, zone) in &materials {
+            let of = |drive| {
+                let knobs = [(2051, drive), (2040, 1.)];
+                music::programme(&Player::new(&knobs, vec![zone.clone()]).play(96000, &[on(0, 60)]))
+            };
+            let change = of(drive) - of(0.);
+            println!("{drive} dB, {name}: {change:+.1} LU");
+            let most = if drive > 20. { 5.5 } else { 4.5 };
+            assert!(change.abs() <= most, "{name}, {drive} dB: {change:+.1}");
+            all += change / materials.len() as f64;
         }
+        assert!(all.abs() <= 1., "{drive} dB: {all:+.1}");
     }
 }
 
@@ -164,7 +215,7 @@ fn drive_adds_no_constant_part_and_no_thump() {
     );
     let gain = 10f64.powf(0.6);
     let hard = gain - 1. / gain;
-    let clip = |x: f64| x * (1. + 0.02 * hard * hard).sqrt() / (1. + (hard * x).powi(2)).sqrt();
+    let clip = |x: f64| x * (1. + 0.2 * hard * hard).cbrt() / (1. + (hard * x).powi(2)).sqrt();
     let wanted: Vec<_> = (0..240).map(|i| clip(sub(i))).collect();
     let more = db(peak(&x[..240]) / peak(&wanted));
     assert!(more <= 1.5, "{more:.1} dB");
