@@ -142,7 +142,7 @@ pub(crate) struct Sharing {
     retry_at: Option<Instant>,
     /// When it connected, or the last change of others came in.
     heard_at: Option<Instant>,
-    /// This copy is new, and the song may still be on its way.
+    /// The song may still be on its way, see [`Sharing::check_arrived`].
     is_arriving: bool,
     /// After a long time without a connection, changes come in hundreds of parts. The editor
     /// compares each part with everything that was done here meanwhile, which takes nearly as
@@ -243,7 +243,7 @@ impl Sharing {
         let invite = core.editor.folder().map(|folder| &folder.local().invite);
         let Some(Some(text)) = invite else { return };
         // One of my own can have no number either, when it has just gone to this server.
-        self.is_arriving = core.editor.seen() == 0 && core.editor.project().track_count() == 0;
+        self.is_arriving = core.editor.seen() > 0 || core.editor.project().track_count() == 0;
         match invite::read(text) {
             Ok(invite) => match core.profile.connection(&invite) {
                 Some(true) => {
@@ -830,7 +830,6 @@ impl Sharing {
         if !self.is_shared() {
             return;
         }
-        self.is_arriving &= !self.is_quiet();
         if !changes.is_empty() {
             self.files.look_again();
             // Until Welcome, only scan locally. catch_up sends the entire backlog.
@@ -1457,9 +1456,10 @@ impl Sharing {
         }
     }
 
-    /// An alternative that begins with a part of the song has only that for ever.
-    pub fn check_arrived(&self) -> Result<(), SessionError> {
-        match self.is_arriving && self.is_shared() {
+    /// An alternative that begins with a part of the song has only that for ever. A line that is
+    /// quiet can also stand still.
+    pub fn check_arrived(&self, core: &Core) -> Result<(), SessionError> {
+        match self.is_arriving && self.is_shared() && !core.editor.has_joined() {
             true => Err(SessionError::say(NOT_UP_TO_DATE)),
             false => Ok(()),
         }

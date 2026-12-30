@@ -31,7 +31,7 @@ impl Session {
     /// Makes an alternative that begins with the song as it is now, and opens it.
     pub fn new_alternative(&mut self, name: &str) -> Result<ChangeId, SessionError> {
         self.check_leaving()?;
-        self.sharing.check_arrived()?;
+        self.sharing.check_arrived(&self.core)?;
         let name = self.core.editor.check_new_alternative(name)?;
         Self::check_name(&self.core.editor.alternatives(), &name)?;
         self.fetch_settings()?;

@@ -513,33 +513,52 @@ fn a_step_that_is_too_large_is_named_with_the_alternatives_that_have_it() {
     assert!(shown(&a) == shown(&b));
 }
 
-/// A part of the song would be missing in it for ever.
+/// A part of the song would be missing in it for ever, also if nothing has come for a while, and
+/// also after a new start.
 #[test]
 fn nobody_makes_an_alternative_before_the_whole_song_is_here() {
     let mut a = Rig::new("Anna");
     add_track(&mut a, "Voice");
-    a.share().unwrap();
-    let mut b = Rig::without_project("Ben");
-    b.join(&invite(&a));
-    let why = b.new_alternative("Slow").unwrap_err().to_string();
-    assert!(why.starts_with("Not everything has arrived"), "{why}");
-    until([&mut a, &mut b], "a part is here", |[_, b]| {
-        !names(b).is_empty()
-    });
-    let why = b.new_alternative("Slow").unwrap_err().to_string();
-    assert!(why.starts_with("Not everything has arrived"), "{why}");
-    until([&mut a, &mut b], "everything is here", |[_, b]| {
-        b.new_alternative("Slow").is_ok()
-    });
-
-    // Later, what others do does not matter.
+    let part = a.editor().unsent().count();
     add_track(&mut a, "Lead");
-    until([&mut a, &mut b], "it has just come", |[a, b]| {
-        b.editor().seen() == a.editor().seen()
-    });
-    b.new_alternative("Short").unwrap();
-    b.stop_sharing().unwrap();
-    b.new_alternative("Mine").unwrap();
+    let song: Vec<_> = a.editor().unsent().cloned().collect();
+    a.share().unwrap();
+    // What has come, and then the line stands still.
+    let hear = |b: &mut Rig, number: usize, changes: &[Change]| {
+        let bytes: Vec<_> = changes.iter().map(Change::to_bytes).collect();
+        let changes = changes.iter().zip(bytes.iter().map(Vec::as_slice));
+        b.sharing.client = None;
+        let session: &mut Session = b;
+        (session.sharing).handle(&mut session.core, Event::Connected);
+        receive(session, number as u64, &changes.collect::<Vec<_>>());
+        session.sharing.heard_at = Instant::now().checked_sub(super::super::QUIET);
+        session.tick();
+    };
+    let assert_refused = |b: &mut Rig| {
+        let why = b.new_alternative("Slow").unwrap_err().to_string();
+        assert!(why.starts_with("Not everything has arrived"), "{why}");
+    };
+    for everything_comes in [true, false] {
+        let mut b = Rig::without_project("Ben");
+        b.join(&invite(&a));
+        let mine: Vec<_> = b.editor().unsent().cloned().collect();
+        assert_refused(&mut b);
+        hear(&mut b, 1, &song[..part]);
+        assert_eq!(names(&b), ["Voice"]);
+        assert_refused(&mut b);
+        b.open();
+        assert_refused(&mut b);
+        match everything_comes {
+            true => {
+                hear(&mut b, part + 1, &song[part..]);
+                assert_eq!(names(&b), ["Voice", "Lead"]);
+                assert_refused(&mut b);
+                hear(&mut b, song.len() + 1, &mine);
+            }
+            false => b.stop_sharing().unwrap(),
+        }
+        b.new_alternative("Slow").unwrap();
+    }
 }
 
 /// Without a number, a song can also be one that has just gone to another server.

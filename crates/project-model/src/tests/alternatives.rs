@@ -188,6 +188,32 @@ fn somebody_has_a_name_in_an_alternative_that_began_before_they_came() {
     assert_eq!(name(&band), "Benjamin");
 }
 
+/// Whoever joins introduces themselves before anything comes, and the server numbers that last.
+#[test]
+fn a_copy_is_whole_when_its_first_change_has_a_number() {
+    let scratch = Scratch::new("whole");
+    let mut band = band(&scratch, 2);
+    band.editors[0].audio_track();
+    band.sync(0);
+    assert!(band.editors[0].has_joined());
+    let [anna, ben] = &mut band.editors[..] else {
+        unreachable!()
+    };
+    let song = (1..).zip(band.server.iter().cloned());
+    ben.receive(song.clone().take(1)).unwrap();
+    assert!(!ben.has_joined());
+    let (mut ben, _) = reopen(std::mem::replace(ben, editor(1)), 1);
+    ben.receive(song.skip(1)).unwrap();
+    assert!(!ben.has_joined(), "others can have done more before");
+    let mine: Vec<_> = ben.unsent().cloned().collect();
+    ben.receive((3..).zip(mine)).unwrap();
+    assert!(ben.has_joined());
+
+    // The next server gives out other numbers, but nothing is missing.
+    anna.leave_server().unwrap();
+    assert!(anna.seen() == 0 && anna.has_joined());
+}
+
 #[test]
 fn what_is_not_possible_leaves_no_trace() {
     let mut e = editor(0);

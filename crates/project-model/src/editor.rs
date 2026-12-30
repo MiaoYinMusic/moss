@@ -1035,6 +1035,14 @@ impl Editor {
         self.seen
     }
 
+    /// Whether this copy has the whole song as it was on the server when somebody joined with it.
+    /// Its first change introduces them, and is sent before anything comes. So its number is
+    /// behind all that was there.
+    pub fn has_joined(&self) -> bool {
+        let first = self.alternatives.with(&self.history.steps).next();
+        first.is_some_and(|it| it.number.or(it.former_number).is_some())
+    }
+
     /// What somebody who edits now has seen: what was here on the server before, too, even if
     /// the new one has not numbered it yet.
     pub(crate) fn knows_until(&self) -> u64 {

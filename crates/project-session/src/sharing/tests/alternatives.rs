@@ -87,8 +87,6 @@ pub(super) fn together() -> (Rig, Rig, TrackId) {
     let mut b = Rig::without_project("Ben");
     b.join(&invite(&a));
     agree([&mut a, &mut b]);
-    // Moss needs two quiet seconds to know that.
-    b.sharing.is_arriving = false;
     (a, b, voice)
 }
 
