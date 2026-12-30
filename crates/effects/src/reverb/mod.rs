@@ -32,7 +32,10 @@ const LINES: usize = 16;
 type Stereo = [[f32; CELL]; 2];
 type Block = [[f32; CELL]; LINES];
 
-/// How long a change of the space takes, and of everything else but Modulation.
+/// How long a change of the space takes. While a knob moves, one follows the other, and in less
+/// time than this one hears them as a rattle.
+const MOVE: f64 = 0.100;
+/// How long a change of everything else but Modulation takes.
 const FADE: f64 = 0.020;
 const SLOW_FADE: f64 = 0.200;
 const LONGEST_PRE_DELAY: f64 = 1.;
@@ -300,7 +303,7 @@ impl Reverb {
             now: shape,
             next: shape,
             fading: None,
-            fade_cells: (FADE * rate / CELL as f64).ceil() as usize,
+            fade_cells: (MOVE * rate / CELL as f64).ceil() as usize,
             is_held: false,
             was_playing: false,
             cell: None,

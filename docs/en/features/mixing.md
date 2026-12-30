@@ -68,7 +68,7 @@ Ceiling in Limiter sets the peak limit. On a bus fed only by sends, Reverb and D
 - **Ducking** turns the tail down while something plays, by up to this many decibels, and Ducking Release says how soon it comes back. It needs no side chain and no threshold.
 - **Freeze** holds what rings at that moment, and you can play over it. If nothing rings, there is nothing to hold. Stop ends the hold. Switch Freeze off and on again for a new one. If a hold goes on behind the last region, so do a bounce and a frozen track, until automation switches Freeze off. After 30 seconds the hold fades out there.
 - **Shimmer** lets a part of the tail climb by an octave each time it comes round.
-- While automation moves **Size**, the tail gets shorter.
+- While automation moves **Size**, one space blends into the next. The tail gets shorter, and a held note can get softer.
 
 ## Who can do what in a shared project
 

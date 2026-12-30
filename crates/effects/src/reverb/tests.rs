@@ -453,6 +453,44 @@ fn a_knob_that_jumps_does_not_click() {
     }
 }
 
+/// A tone while a knob moves from one end to the other: how much sounds beside it, more than
+/// 30 Hz away.
+fn beside_a_tone(space: usize, id: u16) -> f64 {
+    const MOVES: usize = 4 * RATE as usize;
+    let (mut p, _) = wet(space, &[], RATE);
+    // It rings steadily before the knob moves.
+    let settles = 2 * RATE as usize;
+    let mut sound = vec![];
+    for from in (0..settles + MOVES).step_by(128) {
+        let at = from.saturating_sub(settles) as f32 / MOVES as f32;
+        let tone = |i: usize| 0.3 * (TAU * 440. * i as f64 / RATE).sin() as f32;
+        let mut l: Vec<_> = (from..from + 128).map(tone).collect();
+        let mut r = l.clone();
+        let moved = [event(0, id.into(), at)];
+        p.process(&TRANSPORT, &moved, Instant::now(), &mut l, &mut r);
+        sound.extend(l.into_iter().map(f64::from));
+    }
+    let moving = sound[settles..].iter().enumerate();
+    let shaped: Vec<_> = moving
+        .map(|(i, x)| x * (PI * i as f64 / MOVES as f64).sin().powi(2))
+        .collect();
+    let power = spectrum(&shaped, 1 << 19);
+    let bin = |hz: f64| (hz / (RATE / 2.) * power.len() as f64) as usize;
+    let tone: f64 = power[bin(410.)..=bin(470.)].iter().sum();
+    decibels((power.iter().sum::<f64>() - tone) / tone)
+}
+
+/// Each change of the space fades to the next one. Short fades one behind the other rattle.
+#[test]
+fn a_knob_of_the_space_that_moves_does_not_rattle() {
+    for space in ALL {
+        for id in [SIZE, 3] {
+            let beside = beside_a_tone(space, id);
+            check("beside a tone, dB", space, beside, -99. ..=-28.);
+        }
+    }
+}
+
 #[test]
 fn other_sample_rates_ring_as_long() {
     for space in [ROOM, HALL, PLATE] {
