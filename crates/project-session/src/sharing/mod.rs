@@ -1130,7 +1130,7 @@ impl Sharing {
         }
         let open = core.editor.alternative();
         for (id, awaited) in self.settling.awaited() {
-            // Up to 0.2.13, Moss never does it outside Main.
+            // Up to 0.2.14, Moss never does it outside Main.
             let does_it = |person| id == ChangeId::MAIN || !self.people.knows_only_main(person);
             let mut awaited = awaited.iter().copied();
             let busy = awaited.find(|it| is_there(*it) || records(*it) && does_it(*it));

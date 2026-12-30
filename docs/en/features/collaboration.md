@@ -56,7 +56,7 @@ If someone else has already built on that work, both operations stand. Moss tell
 
 ### A step is not taken back yet
 
-Only the Moss of the person who made an operation can roll it back, and only while it is connected and not recording. Until then, everybody else has both operations. A region can be in the wrong place, or music can play twice. If that lasts longer than five seconds, Moss tells you once, and an orange line appears below that person in People.
+Only the Moss of the person who made an operation can roll it back, and only while it is connected and not recording. If that person has another [alternative](../guide/key-commands.md#project-alternatives) open, it takes a few seconds more. Up to 0.2.14, Moss does it only in Main. Until then, everybody else has both operations. A region can be in the wrong place, or music can play twice. If that lasts longer than five seconds, Moss tells you once, and an orange line appears below that person in People.
 
 You don’t have to do anything. The line goes when their Moss has taken the step back, or has found that both can stay. If you open the project before that, you see the line again, without another message.
 
