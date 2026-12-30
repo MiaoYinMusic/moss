@@ -125,6 +125,7 @@ impl Picture {
             status: String::new(),
             online: false,
             together: false,
+            has_to_take_back: false,
             voice: None,
         });
         Self {

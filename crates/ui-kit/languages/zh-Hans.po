@@ -122,6 +122,9 @@ msgstr "无法连接到网络（错误 {n}）"
 msgid "A song with alternatives cannot be shared yet, even after you delete them. A later version of Moss will share them."
 msgstr "有备选的歌曲目前还不能共享，删除备选后也不行。以后的 Moss 版本会支持。"
 
+msgid "A step is not taken back yet"
+msgstr "有步骤尚未收回"
+
 msgid "A subtrack feeds “{name}” outside the stack. Bounce the subtracks separately, export the stack, or leave the sources for a muted print."
 msgstr "有一个子轨道把声音送到堆栈之外的“{name}”。请单独并轨各个子轨道、导出堆栈，或保留来源（并轨结果会静音）。"
 
@@ -4031,6 +4034,9 @@ msgstr[0] "其他人还有 {n} 个文件没有传到，副本中会缺少它们�
 
 msgid "One of its audio files is damaged."
 msgstr "它的一个音频文件已损坏。"
+
+msgid "One of {who}’s steps hasn’t been taken back yet. It does not fit together with a step of somebody else. {who}’s Moss takes it back as soon as it is connected and not recording. Until then, regions can be in the wrong place or play twice."
+msgstr "{who} 有一个步骤尚未收回。它与别人的步骤无法合在一起。{who} 的 Moss 连接上并且没有在录音时，会自动收回它。在那之前，片段的位置可能不对，或者会重复播放。"
 
 msgid "Only audio tracks have an input."
 msgstr "只有音频轨道有输入。"

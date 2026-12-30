@@ -1591,17 +1591,24 @@ impl Editor {
                 ));
             }
         }
-        for clip in placed {
+        // To redo is to take an undo back. What counts is the step that had been undone, or the
+        // oldest of them, because the undo can have shown the region again.
+        let made = gone.iter().flat_map(|id| self.history.undone_by(*id)).min();
+        let made = made.copied().unwrap_or(id);
+        let mut lost = placed;
+        lost.retain(|clip| {
             let is_clip = self.birth(clip.0) == Some(&Birth::Clip);
-            if is_clip && !is_deleted(clip) && self.project.clip(clip).is_none() {
+            is_clip && !is_deleted(*clip) && self.project.clip(*clip).is_none()
+        });
+        // Go Back also writes to regions that nobody has seen since their track went.
+        let hidden = self.hidden_before(&lost, made);
+        for clip in lost {
+            let track = match self.document.value(clip.0, Field::PLACEMENT) {
+                Value::Placement(placement) => placement.track.0,
+                _ => clip.0,
+            };
+            if !hiding.contains(&track) && !hidden.contains(&clip) {
                 let what = format!("has deleted the track of {}", self.describe(clip.0));
-                let track = match self.document.value(clip.0, Field::PLACEMENT) {
-                    Value::Placement(placement) => placement.track.0,
-                    _ => clip.0,
-                };
-                if hiding.contains(&track) {
-                    continue;
-                }
                 let who = self.document.entry(track, Field::DELETED).map(|e| e.origin);
                 return Err(self.blocked(who, what));
             }

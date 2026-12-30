@@ -23,6 +23,7 @@ mod invite;
 mod local_server;
 mod presence;
 mod shared_playback;
+mod take_backs;
 mod upload_receipts;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -49,6 +50,7 @@ use local_server::{Closed, LocalServer};
 use presence::People;
 pub(crate) use shared_playback::lead;
 use shared_playback::{AfterRecording, SharedPlayback};
+use take_backs::TakeBacks;
 
 /// After an error that has ended the client.
 const RETRY: Duration = Duration::from_secs(5);
@@ -160,6 +162,7 @@ pub(crate) struct Sharing {
     pending_settings: bool,
     files: Files,
     people: People,
+    take_backs: TakeBacks,
     room: SharedPlayback,
 }
 
@@ -1391,7 +1394,11 @@ impl Sharing {
     }
 
     pub(super) fn people(&self, core: &Core) -> Vec<PersonState> {
-        (self.people).list(core, self.is_connected(), self.room.is_following())
+        let mut people = (self.people).list(core, self.is_connected(), self.room.is_following());
+        for person in &mut people {
+            person.has_to_take_back = self.take_backs.people.contains(&person.id);
+        }
+        people
     }
 
     /// A file that is on its way.

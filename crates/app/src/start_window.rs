@@ -1433,6 +1433,7 @@ fn online_person(person: &moss_sharing::Person) -> PersonData {
         you: false,
         online: true,
         together: false,
+        has_to_take_back: false,
         voice: None,
         status: String::new(),
     }
@@ -1757,6 +1758,7 @@ pub(crate) mod preview {
             you: i == 0,
             online: i != 2,
             together: false,
+            has_to_take_back: false,
             voice: None,
             status: status.into(),
         })

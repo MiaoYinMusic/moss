@@ -4012,6 +4012,7 @@ mod tests {
             colour: None,
             is_me,
             is_online,
+            has_to_take_back: false,
             alternative: is_online.then_some(ChangeId::MAIN),
             knows_only_main: false,
             selected_track: None,

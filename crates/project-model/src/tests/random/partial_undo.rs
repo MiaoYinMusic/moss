@@ -136,6 +136,14 @@ fn round(seed: u64) -> Outcome {
     let by_agent = e.history.steps[start..].iter().map(|step| &step.change);
     let by_agent = by_agent.filter(|change| ids.contains(&change.id));
     let is_split = (by_agent.flat_map(|change| &change.writes)).any(|w| e.is_section(w.object));
+    let hidden = (e.history.steps.iter()).filter(|step| ids.contains(&step.change.id));
+    let hidden = hidden.flat_map(|step| &step.change.writes);
+    let hidden = hidden.filter(|w| w.deletes()).map(|w| w.object);
+    let mut hidden: BTreeSet<_> = hidden.collect();
+    // With a track its regions are gone, too.
+    let regions = replay.clips().filter(|c| hidden.contains(&c.track.0));
+    with_track.extend(regions.map(|clip| clip.id.0));
+    hidden.extend(&with_track);
     // Dragging a section border only changes the frame. The music stays put.
     if is_removed
         || !initial
@@ -144,19 +152,7 @@ fn round(seed: u64) -> Outcome {
             .map(|s| s.id)
             .eq(replay.song_sections().iter().map(|s| s.id))
     {
-        let hidden = e
-            .history
-            .steps
-            .iter()
-            .filter(|step| ids.contains(&step.change.id));
-        let hidden = hidden.flat_map(|step| &step.change.writes);
-        let hidden = hidden.filter(|w| w.deletes()).map(|w| w.object);
-        let mut hidden: BTreeSet<_> = hidden.collect();
-        // With a track its regions are gone, too.
-        let regions = replay.clips().filter(|c| hidden.contains(&c.track.0));
-        with_track.extend(regions.map(|clip| clip.id.0));
-        hidden.extend(&with_track);
-        for object in hidden {
+        for &object in &hidden {
             let Some(record) = without.record(object) else {
                 continue;
             };
@@ -259,13 +255,29 @@ fn round(seed: u64) -> Outcome {
     assert_eq!(e.history_len(), len + 1);
     let after = e.document();
     let mut elsewhere = HashSet::new();
+    // A section that stays pushes what comes back behind it. The replay does not know it.
+    let stays = |(things, _): &(BTreeSet<_>, _)| {
+        let mut things = things.iter();
+        things.any(|thing| matches!(thing, HistoryObject::Section(_)))
+    };
+    if left.iter().any(stays) {
+        unpredicted.extend(hidden);
+    }
     for object in unpredicted {
         if after.record(object).is_some_and(|r| r.is_deleted()) {
             elsewhere.insert(object);
         }
         for field in [Field::PLACEMENT, Field::START, Field::LOOP] {
             if let Some(entry) = after.entry(object, field) {
-                without.write(object, field, entry.clone());
+                let mut entry = entry.clone();
+                // Only its time cannot be predicted. The track has to be the right one.
+                if let Value::Placement(now) = &entry.value
+                    && let Value::Placement(place) = without.value(object, field)
+                {
+                    let at = now.at;
+                    entry.value = Value::Placement(crate::Placement { at, ..*place });
+                }
+                without.write(object, field, entry);
             }
         }
     }
@@ -551,6 +563,11 @@ fn a_replaced_region_stays_away() {
     for seed in [1078405, 1442602, 1628827, 2020159, 2101159, 2139862] {
         round(seed);
     }
+}
+
+#[test]
+fn a_track_comes_back_behind_a_section_that_stays() {
+    round(95010);
 }
 
 #[test]

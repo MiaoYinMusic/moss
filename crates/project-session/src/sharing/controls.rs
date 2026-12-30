@@ -99,6 +99,9 @@ pub struct PersonState {
     pub colour: Option<u32>,
     pub is_me: bool,
     pub is_online: bool,
+    /// One of their steps does not fit together with one of somebody else, and only their Moss
+    /// can take it back. That has to wait until they are there and do not record.
+    pub has_to_take_back: bool,
     /// The rest is only known of people who are online.
     ///
     /// Where they are, and where all of this happens. A new alternative can arrive here a moment
