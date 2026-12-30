@@ -312,10 +312,12 @@ impl SharedPlayback {
     pub fn others_have_set(&mut self, old: &TempoMap, tempo: TempoMap, now: Option<i64>) {
         // A change ahead of us is harmless. An edit behind us can move
         // the room clock even when the command's opening BPM still fits.
+        // If it has not fitted before, whoever gave the command had this tempo already.
         if let (Some(command), Some(now)) = (self.command, now)
             && self.is_in_step
             && command.playing
             && now > command.server_time_us
+            && old.bpm_at(ticks(command.beat) as f64).get() == command.bpm
             && ahead(&command, position(&command, now, old), now, &tempo).abs() > NOW as f64
         {
             self.needs_anchor = true;
@@ -1605,7 +1607,8 @@ mod tests {
             sharing.room.tick(core, Some(client), true);
             assert!(sharing.room.pending.is_none(), "Ben takes the lead");
             let (here, tempo) = (core.engine.playhead(), core.editor.project().tempo());
-            let apart = ahead(&command, here, client.server_time_us(), tempo) / 1e3;
+            let heard = client.server_time_us() + lead(core);
+            let apart = ahead(&command, here, heard, tempo) / 1e3;
             assert!(
                 apart.abs() < 1.,
                 "{apart} ms apart, she plays on: {plays_on}"
