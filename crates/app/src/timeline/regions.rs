@@ -1,6 +1,7 @@
 //! Region selection and gestures. Only the preview moves until mouse-up.
 
-use std::ops::Range;
+use std::collections::HashMap;
+use std::ops::{Deref, Range};
 use std::sync::Arc;
 
 use crate::macos::LOOP_POINTER;
@@ -17,8 +18,8 @@ use gpui::{
 };
 use moss_media_files::Peaks;
 use moss_project_model::{
-    Clip, ClipId, ClipTarget, DragMode, EditError, Editor, FileHash, Loop, MAX_TIME, Project,
-    TICKS_PER_SHOWN_TICK, Ticks, TrackId, TrackKind, gain_of,
+    Clip, ClipId, ClipTarget, DragMode, EditError, Editor, FileHash, Loop, MAX_TIME, Placed,
+    Project, TICKS_PER_SHOWN_TICK, Ticks, TrackId, TrackKind, gain_of,
 };
 use moss_project_session::Joined;
 use moss_ui_kit::words::Text;
@@ -51,21 +52,76 @@ impl RegionFade {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often somebody has asked for a region that is dragged.
+    pub(crate) static PREVIEW_LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The regions as a drag shows them, in the order in which they are painted.
+#[derive(Default)]
+pub struct Preview {
+    clips: Vec<Clip>,
+    by_id: HashMap<ClipId, usize>,
+    by_track: HashMap<TrackId, Vec<Placed>>,
+}
+
+impl Preview {
+    fn new(clips: Vec<Clip>) -> Self {
+        let by_id = clips.iter().enumerate().map(|(i, c)| (c.id, i)).collect();
+        let mut on: HashMap<_, Vec<_>> = HashMap::new();
+        for clip in &clips {
+            on.entry(clip.track).or_default().push(clip);
+        }
+        let by_track = on.into_iter();
+        let by_track = by_track
+            .map(|(track, clips)| (track, Placed::in_time(clips)))
+            .collect();
+        Self {
+            clips,
+            by_id,
+            by_track,
+        }
+    }
+
+    pub fn get(&self, id: ClipId) -> Option<&Clip> {
+        #[cfg(test)]
+        PREVIEW_LOOKS.set(PREVIEW_LOOKS.get() + 1);
+        self.by_id.get(&id).map(|&i| &self.clips[i])
+    }
+
+    /// Those on this track at this tick.
+    fn at(&self, track: TrackId, tick: Ticks) -> impl Iterator<Item = &Clip> {
+        let lane = self.by_track.get(&track).map_or(&[][..], Vec::as_slice);
+        Placed::between(lane, tick, tick + 1).filter_map(|placed| self.get(placed.id))
+    }
+
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
+impl Deref for Preview {
+    type Target = [Clip];
+
+    fn deref(&self) -> &[Clip] {
+        &self.clips
+    }
+}
+
 impl Workspace {
     pub(crate) fn region_fade(
         &self,
         c: &Clip,
         start: Ticks,
         incoming: bool,
-        preview: &[Clip],
+        preview: &Preview,
     ) -> Option<RegionFade> {
         let edge = if incoming { start } else { start + c.length };
         let neighbour = |tick| {
             self.between(c.track, tick, tick + 1)
-                .filter(|other| !preview.iter().any(|shown| shown.id == other.id))
-                .chain(preview.iter().filter(|other| {
-                    other.track == c.track && other.start <= tick && tick < other.repeats_until
-                }))
+                .filter(|other| preview.get(other.id).is_none())
+                .chain(preview.at(c.track, tick))
                 .filter(|other| !other.muted)
                 .max_by_key(|other| other.height())
         };
@@ -1117,7 +1173,7 @@ impl Timeline {
                 }
             }
         }
-        self.preview.clear();
+        let mut preview = Vec::with_capacity(self.held.len());
         let extra = (!self.held.contains(&anchor.id)).then_some(anchor);
         for c in clips(&self.held, project).chain(extra) {
             let takes_part = match drag.part {
@@ -1169,9 +1225,9 @@ impl Timeline {
                 }
                 Part::Loop => {
                     // It stops at the next region, and does not play over it.
-                    let next = project.clips_on(c.track).map(|o| o.start);
-                    let next = next.filter(|start| *start > c.start).min();
-                    let until = next.map_or(snapped, |next| snapped.min(next));
+                    let lane = project.placed_on(c.track);
+                    let next = lane.get(lane.partition_point(|o| o.start <= c.start));
+                    let until = next.map_or(snapped, |next| snapped.min(next.start));
                     shown.repeats_until = until.max(c.end());
                     shown.looped = if until > c.end() {
                         Loop::Until(until)
@@ -1214,8 +1270,9 @@ impl Timeline {
                     }
                 }
             }
-            self.preview.push(shown);
+            preview.push(shown);
         }
+        self.preview = Preview::new(preview);
         drag
     }
 

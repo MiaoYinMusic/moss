@@ -6,6 +6,7 @@
 //! emitted, so the number of quads follows the window width. On top of that,
 //! the lane index skips regions that cannot intersect the screen.
 
+use std::collections::HashMap;
 use std::panic::Location;
 use std::time::Instant;
 
@@ -26,6 +27,7 @@ use crate::project_window::workspace::Workspace;
 use crate::timeline::automation;
 use crate::timeline::global_tracks;
 use crate::timeline::grid::{Line, bars_between};
+use crate::timeline::regions::Preview;
 use crate::timeline::ruler::Strip;
 use crate::timeline::takes;
 use crate::timeline::track_header;
@@ -527,26 +529,29 @@ fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
         }
     }
     painter.clipped(lanes, |painter| {
+        let mut rows = HashMap::new();
         for (row, track) in tracks.iter().enumerate() {
             let mut lane = timeline.lane_bounds(row);
             lane.size.height += px(timeline.lanes_below(row));
             if !lane.intersects(&lanes) {
                 continue;
             }
+            rows.insert(track.id, row);
             if w.session().closed(track.id, false) {
                 paint_overview(timeline, w, row, track, painter);
             }
             painter.first_label = painter.labels.len();
             for clip in w.between(track.id, from, to) {
-                if !copying && timeline.preview.iter().any(|c| c.id == clip.id) {
+                if !copying && timeline.preview.get(clip.id).is_some() {
                     continue;
                 }
                 paint_clip(timeline, w, clip, row, w.is_selected(clip.id), painter, cx);
             }
         }
         painter.first_label = 0;
-        for clip in &timeline.preview {
-            if let Some(row) = tracks.iter().position(|t| t.id == clip.track) {
+        let dragged = timeline.preview.iter();
+        for clip in dragged.filter(|c| c.start < to && c.repeats_until > from) {
+            if let Some(&row) = rows.get(&clip.track) {
                 paint_clip(timeline, w, clip, row, true, painter, cx);
             }
         }
@@ -926,7 +931,7 @@ fn paint_overview(
                     }
                 }
             }
-            if let Some(moved) = t.preview.iter().find(|c| c.id == id) {
+            if let Some(moved) = t.preview.get(id) {
                 let shadow = bounds(moved.start, moved.repeats_until).intersect(&lane);
                 if !shadow.is_empty() {
                     p.rounded(shadow, 3., palette.wave.opacity(0.4));
@@ -1300,7 +1305,7 @@ impl Body<'_> {
         }
     }
 
-    fn fades(&self, c: &Clip, start: Ticks, w: &Workspace, preview: &[Clip], p: &mut Painter) {
+    fn fades(&self, c: &Clip, start: Ticks, w: &Workspace, preview: &Preview, p: &mut Painter) {
         let b = self.bounds;
         let tempo = w.project().tempo();
         let visible = b.intersect(&self.lanes);

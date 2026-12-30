@@ -3,7 +3,7 @@
 
 use super::stacks::ben_edits;
 use super::*;
-use moss_project_model::{Automated, Clip, DragMode, Loop};
+use moss_project_model::{Automated, Clip, DragMode, FadeType, Loop};
 
 const NONE: Modifiers = Modifiers {
     alt: false,
@@ -85,6 +85,45 @@ fn let_go(r: &mut Rig, at: Point<Pixels>, modifiers: Modifiers) {
 fn drag_with(r: &mut Rig, from: Point<Pixels>, to: Point<Pixels>, modifiers: Modifiers) {
     r.drag_moves(from, to, modifiers);
     let_go(r, to, modifiers);
+}
+
+#[gpui::test]
+fn a_drag_of_everything_looks_at_each_region_a_few_times(cx: &mut TestAppContext) {
+    use crate::timeline::regions::PREVIEW_LOOKS;
+
+    let mut r = Rig::new(cx);
+    let drums = region(&mut r, DRUMS);
+    let track = drums.track;
+    let next = r.project(|p| p.placed_on(track)[1].id);
+    put(&mut r, next, drums.end());
+    r.edit(|e| {
+        e.set_fade_type(&[DRUMS], FadeType::X).unwrap();
+        e.set_fade_length(&[DRUMS], false, 200.).unwrap();
+    });
+    r.press("cmd-a", false);
+    let count = r.selected().len();
+    assert_eq!(count, 40);
+    let from = r.at(drums.start + BEAT, 1);
+    let to = from + point(px(40.), px(0.));
+    r.drag_moves(from, to, NONE);
+    assert_eq!(r.timeline(|t| t.preview.len()), count);
+    r.cx.read(|cx| {
+        let preview = &r.timeline.read(cx).preview;
+        let incoming = preview.get(next).unwrap();
+        let w = r.document.read(cx);
+        let fade = w
+            .region_fade(incoming, incoming.start, true, preview)
+            .unwrap();
+        assert!(fade.cross);
+    });
+    PREVIEW_LOOKS.set(0);
+    r.cx.update(|window, cx| window.draw(cx).clear(cx));
+    let looks = PREVIEW_LOOKS.get();
+    assert!(
+        (1..=8 * count).contains(&looks),
+        "{looks} looks for {count} regions"
+    );
+    let_go(&mut r, to, NONE);
 }
 
 #[gpui::test]

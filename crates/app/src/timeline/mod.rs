@@ -42,7 +42,7 @@ use crate::timeline::global_tracks::{BoxDrag, ChordDrag, Globals, Selected, Temp
 use crate::timeline::grid::Grid;
 use crate::timeline::paint::TimelineElement;
 use crate::timeline::region_clipboard::Clipboard;
-use crate::timeline::regions::{Band, Pasted, RegionDrag};
+use crate::timeline::regions::{Band, Pasted, Preview, RegionDrag};
 use crate::timeline::ruler::{Locators, RangeDrag, SignatureDrag, Strip};
 use crate::timeline::takes::{Swipe, Takes};
 use crate::timeline::track_header::HeaderDrag;
@@ -83,7 +83,7 @@ pub struct Timeline {
     pub areas: Areas,
     pub levels: HashMap<TrackId, [f32; 2]>,
     pub files: Option<files::FileDrag>,
-    pub preview: Vec<Clip>,
+    pub preview: Preview,
     pub clipboard: Clipboard,
     /// Since the last copy, in this order.
     pub pasted: Vec<Pasted>,
@@ -287,7 +287,7 @@ impl Timeline {
             areas: Areas::default(),
             levels: HashMap::new(),
             files: None,
-            preview: Vec::new(),
+            preview: Preview::default(),
             clipboard: Clipboard::default(),
             pasted: Vec::new(),
             before_drag: Selection::default(),
