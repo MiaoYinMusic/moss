@@ -195,8 +195,8 @@ fn a_preset_holds_only_what_differs() {
     assert_eq!(of(&usual), only(&[(assigned, 0.)]));
     let other = [(assigned, 5.), (both, 0.), (via, 2.)];
     assert_eq!(of(&other), only(&other));
-    // Without an amount nothing is assigned.
-    assert_eq!(of(&other[1..]), only(&[]));
+    // A curve can give the amount.
+    assert_eq!(of(&other[1..]), only(&other[1..]));
     // A song can hold more than the knob has.
     assert_eq!(of(&[(4001, 99.), (4000, 99.)]), only(&[(4000, 6.)]));
     // Something that only a newer Moss knows.

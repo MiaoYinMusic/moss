@@ -7,7 +7,7 @@
 //! A line that begins with a space belongs to the one before it, so only a line that a newer Moss
 //! has added can have some. Empty lines mean nothing.
 
-use super::{Part, pair, parameter, unpair};
+use super::{Part, parameter, unpair};
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
@@ -169,9 +169,8 @@ pub fn values_of(knobs: &BTreeMap<u16, f64>) -> Option<BTreeMap<u16, f64>> {
         let is_kept = match unpair(id) {
             None => differs,
             Some((_, _, Part::Amount)) => true,
-            Some((source, target, _)) => {
-                differs && knobs.contains_key(&pair(source, target, Part::Amount))
-            }
+            // Also without an amount, because a curve can give it.
+            Some(_) => differs,
         };
         if is_kept {
             values.insert(id, value);

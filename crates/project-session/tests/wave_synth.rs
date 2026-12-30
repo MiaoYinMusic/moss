@@ -1196,6 +1196,27 @@ fn loading_clears_what_was_there() {
     until_all_play(&mut rig, track);
 }
 
+/// The amount can be on a curve alone, and the rest of the assignment belongs to the preset.
+#[test]
+fn a_modulation_on_a_curve_keeps_its_via_and_both_ways() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = lead(&mut rig);
+    let to = places("LFO 1", "Osc A Level");
+    let amount = pair(to.0, to.1, Part::Amount);
+    let wheel = SOURCES.iter().position(|it| *it == "Mod Wheel");
+    rig.edit(|e| {
+        wave_synth::assign(e, slot, to, 40.0, Some(false), wheel)?;
+        e.add_points(Automated::Knob(slot, amount), &[(0, 0.7)])?;
+        e.turn_knobs(slot, &[(amount, None)])
+    })
+    .unwrap();
+    let before = wave_synth::modulations(rig.project(), slot);
+    assert_eq!((before[0].both, before[0].via), (false, wheel));
+    save(&mut rig, slot, "Curved", false).unwrap();
+    load(&mut rig, slot, "Curved");
+    assert_eq!(wave_synth::modulations(rig.project(), slot), before);
+}
+
 #[test]
 fn cmd_z_brings_the_old_sound_back() {
     let mut rig = Rig::new("Anna");
