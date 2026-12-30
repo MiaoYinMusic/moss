@@ -12,7 +12,7 @@ use gpui::{
 use moss_effects::{Kind as KnobKind, Parameter};
 use moss_project_model::{
     Automated, Bend, Curve, Editor, MAX_TIME, Motion, Point as CurvePoint, PointId, Project, Slot,
-    SlotId, Ticks, TrackId,
+    Ticks, TrackId,
 };
 use moss_project_session::{Session, built_in_parameter, wave_synth::is_wave_synth};
 use moss_ui_kit::{parameters, words};
@@ -70,11 +70,7 @@ fn knob_name(slot: &Slot, id: u16) -> Option<String> {
 
 /// How a value of it is written, with its unit.
 pub fn control_text(session: &Session, of: Automated, value: f64) -> String {
-    let knob = match of {
-        Automated::Knob(slot, id) => knob(session.project(), slot, id),
-        _ => None,
-    };
-    match knob {
+    match knob(session.project(), of) {
         Some(it) if !matches!(it.kind, KnobKind::Range { .. }) => {
             parameters::value_of(it, it.from_unit(value))
         }
@@ -86,8 +82,24 @@ pub fn control_text(session: &Session, of: Automated, value: f64) -> String {
     }
 }
 
-fn knob(project: &Project, slot: SlotId, id: u16) -> Option<&'static Parameter> {
+/// What a curve moves, if that is a knob of Moss.
+fn knob(project: &Project, of: Automated) -> Option<&'static Parameter> {
+    let Automated::Knob(slot, id) = of else {
+        return None;
+    };
     built_in_parameter(project.slot(slot)?, id)
+}
+
+/// A drawn curve with few points. Two items of a menu can lie closer together than
+/// [`TOLERANCE`]. A line between two points of the same item stays on it, so each stretch on
+/// one item is thinned alone.
+fn thinned(project: &Project, of: Automated, drawn: &[(Ticks, f64)]) -> Vec<(Ticks, f64)> {
+    let menu = knob(project, of).filter(|it| !matches!(it.kind, KnobKind::Range { .. }));
+    let item = |value| menu.map(|it| it.from_unit(value));
+    let stretches = drawn.chunk_by(|a, b| item(a.1) == item(b.1));
+    stretches
+        .flat_map(|stretch| of.thinned(stretch, TOLERANCE))
+        .collect()
 }
 
 /// Times from the first copied point, heights, and the lines between them.
@@ -1198,7 +1210,7 @@ impl Timeline {
                 document.update(cx, |w, cx| {
                     let fixed = w.session().value_of(of);
                     if let (Some(range), Some(fixed)) = (ends, fixed) {
-                        let course = of.thinned(&course, TOLERANCE);
+                        let course = thinned(w.project(), of, &course);
                         w.edit(cx, |e| {
                             e.write_automation_since(pass, of, range, &course, fixed)
                         });

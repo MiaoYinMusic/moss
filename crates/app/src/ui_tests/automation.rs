@@ -277,6 +277,45 @@ fn copied_points_keep_the_tables_of_a_newer_moss(cx: &mut TestAppContext) {
     close(points[6].value, last);
 }
 
+/// Two of 128 places lie closer together than a drawn curve may be from the hand.
+#[gpui::test]
+fn the_pencil_keeps_each_table_that_the_hand_has_chosen(cx: &mut TestAppContext) {
+    if !has_wave_synth(
+        "automation::the_pencil_keeps_each_table_that_the_hand_has_chosen",
+        &["en"],
+    ) {
+        return;
+    }
+    let mut r = Rig::new(cx);
+    let table = Automated::Knob(r.wave_synth(), 4101);
+    r.press("a", false);
+    (r.timeline).update(r.cx, |t, cx| t.show_in_lane(FIRST, 0, table, cx));
+    let lane = r.lanes(0)[0];
+    r.click_widget("tool-pencil");
+    // A hand does not hit the middle of an item. It stays on each for half a beat.
+    let hand = [5.4, 5.7, 5.4, 6.3, 5.6, 5.4];
+    let way = hand.iter().enumerate().flat_map(|(n, item)| {
+        let start = n as Ticks * BEAT / 2;
+        [start, start + BEAT / 2 - BEAT / 16].map(|tick| (tick, item / 127.))
+    });
+    let way: Vec<_> = way
+        .map(|(tick, value)| r.on_curve(lane, tick, value))
+        .collect();
+    let none = Modifiers::default();
+    (r.cx).simulate_mouse_down(way[0], MouseButton::Left, none);
+    for to in &way[1..] {
+        (r.cx).simulate_mouse_move(*to, MouseButton::Left, none);
+    }
+    r.lift(way[way.len() - 1]);
+    let curve = r.project(|p| p.curve(table).unwrap().clone());
+    let heard: Vec<_> = (0..hand.len() as Ticks)
+        .map(|n| (curve.at((n * BEAT / 2 + BEAT / 5) as f64) * 127.).round())
+        .collect();
+    assert_eq!(heard, hand.map(f64::round));
+    // Two points hold an item, and more say nothing.
+    assert!(r.points(table).len() <= 2 * hand.len() + 2);
+}
+
 #[gpui::test]
 fn an_amount_has_a_name_everywhere(cx: &mut TestAppContext) {
     if !has_wave_synth(
