@@ -88,23 +88,25 @@ fn open<'a>(
         let panels = cx.new(|cx| {
             let mut panels = Panels::default();
             panels.open_as(data, Some(family), cx);
-            if let Some(rig) = rig.as_ref().map(Rc::downgrade) {
-                cx.subscribe_self(move |panels, event: &PanelEvent, cx| {
-                    let Some(rig) = rig.upgrade() else { return };
-                    let mut rig = rig.borrow_mut();
-                    let result = Effects::event(&mut rig, event);
+            panels
+        });
+        if let Some(rig) = rig.as_ref().map(Rc::downgrade) {
+            cx.subscribe_in(&panels, w, move |_, panels, event: &PanelEvent, w, cx| {
+                let Some(rig) = rig.upgrade() else { return };
+                let mut rig = rig.borrow_mut();
+                let result = Effects::event(&mut rig, event);
+                panels.update(cx, |panels, cx| {
                     if let PanelEvent::SavePreset { slot, .. } = event {
-                        panels.saved(*slot, result.map_err(|error| error.to_string()), cx);
+                        panels.saved(*slot, result.map_err(|error| error.to_string()), w, cx);
                     } else {
                         result.unwrap();
                     }
                     panels.set_data(vec![self::data(&rig, SlotId::from_raw(slot))], cx);
-                    library::refresh(cx);
-                })
-                .detach();
-            }
-            panels
-        });
+                });
+                library::refresh(cx);
+            })
+            .detach();
+        }
         Host { panels, focus }
     });
     cx.simulate_resize(size(
@@ -1225,5 +1227,46 @@ fn tab_stays_in_the_form_and_the_search_gets_the_keys_back(cx: &mut TestAppConte
         let is_shown = ["preset-0", "preset-1"].map(|id| cx.debug_bounds(id).is_some());
         assert_eq!(is_shown, [false, true], "{way}: only Halo Verse");
     }
+    click(cx, "preset-save-as");
+    cx.simulate_input("Birch");
+    press(cx, "tab");
+    press(cx, "enter");
+    assert!(cx.debug_bounds("preset-ok").is_none());
+    // "halo" is still there.
+    cx.simulate_keystrokes("backspace backspace backspace backspace");
+    cx.simulate_input("bir");
+    paint(cx);
+    assert!(cx.debug_bounds("preset-0").is_some());
+    assert!(cx.debug_bounds("preset-1").is_none(), "only Birch");
     assert_eq!(rig.borrow().slot_tried(), None);
+}
+
+#[gpui::test]
+fn tab_comes_back_to_the_search(cx: &mut TestAppContext) {
+    let (rig, slot) = reverb();
+    cx.update(|cx| library::install(&rig.borrow().profile, cx));
+    let initial = data(&rig.borrow(), slot);
+    let (_, cx) = open(cx, initial, &example::REVERB, Layout::EFFECT, Some(rig));
+    click(cx, "preset-name");
+    // A field for text has no name for a screen reader.
+    let search = name_in_focus(cx);
+    let mut around = |key: &str| {
+        let mut names = Vec::new();
+        loop {
+            cx.simulate_keystrokes(key);
+            paint(cx);
+            let name = name_in_focus(cx);
+            if name == search {
+                return names;
+            }
+            names.push(name);
+            assert!(names.len() < 40, "{names:?}");
+        }
+    };
+    let names = around("tab");
+    assert_eq!(names[0], "Save As…");
+    assert_eq!(names.last().unwrap(), "Next Preset");
+    let mut back = around("shift-tab");
+    back.reverse();
+    assert_eq!(back, names);
 }

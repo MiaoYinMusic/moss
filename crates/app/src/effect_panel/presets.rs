@@ -262,6 +262,11 @@ impl Browser {
         self.search_by_key = self.is_searching && w.last_input_was_keyboard();
     }
 
+    pub(super) fn search_focus(&self, cx: &App) -> Option<gpui::FocusHandle> {
+        let search = self.search.as_ref()?;
+        Some(search.field.focus_handle(cx))
+    }
+
     /// Whether it gets the arrows, too, although somebody types.
     pub(super) fn has_focus(&self, w: &Window, cx: &App) -> bool {
         let field = self.field(w, cx);
@@ -340,16 +345,19 @@ pub(super) fn is_found(preset: &InstrumentPreset, words: &str) -> bool {
 
 impl Panels {
     /// What has become of a sound that somebody saves. The form stays until it is a file.
-    pub fn saved(&self, slot: u128, result: Result<(), String>, cx: &mut Context<Self>) {
+    pub fn saved(
+        &self,
+        slot: u128,
+        result: Result<(), String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(view) = self.get(slot) {
             view.panel.update(cx, |panel, cx| {
-                panel.browser.problem = match result {
-                    Ok(()) => {
-                        panel.browser.form = None;
-                        None
-                    }
-                    Err(why) => Some(words::say(&why)),
-                };
+                panel.browser.problem = result.err().map(|why| words::say(&why));
+                if panel.browser.problem.is_none() {
+                    panel.close_form(w, cx);
+                }
                 cx.notify();
             });
         }
@@ -493,7 +501,7 @@ impl Panel {
 
     fn use_search_field(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.browser.search.is_none() {
-            let field = cx.new(|cx| TextField::new(t!("Search Presets"), cx).bare());
+            let field = cx.new(|cx| TextField::new(t!("Search Presets"), cx).bare().tab_stop());
             let events = cx.subscribe_in(&field, w, |p, _, event, w, cx| match event {
                 TextFieldEvent::Changed => {
                     p.browser.problem = None;
@@ -623,6 +631,14 @@ impl Panel {
         }
     }
 
+    /// The search gets the keys back that the form had.
+    fn close_form(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let was_open = self.browser.form.take().is_some();
+        if was_open && self.is_browsing() && !self.is_wave() {
+            self.use_search_field(w, cx);
+        }
+    }
+
     /// What Escape does on the page: it closes the form, or brings back the sound that was there
     /// before somebody tried others. Returns false if there is no form.
     fn cancel_presets(&mut self, cx: &mut Context<Self>) -> bool {
@@ -632,7 +648,9 @@ impl Panel {
             return true;
         }
         let was_loading = self.loading.take_if(|coming| !coming.is_kept).is_some();
-        if self.data.is_tried || was_loading {
+        // The one that somebody has kept takes the place of the trial as soon as it is ready.
+        let is_kept = self.loading.is_some();
+        if (self.data.is_tried && !is_kept) || was_loading {
             cx.emit(PanelEvent::TryPreset {
                 slot: self.data.slot,
                 preset: None,
@@ -654,8 +672,7 @@ impl Panel {
             return false;
         };
         let name = form.name.field.focus_handle(cx);
-        let search = self.browser.search.as_ref();
-        let search = search.map(|search| search.field.focus_handle(cx));
+        let search = self.browser.search_focus(cx);
         let keys = &["preset-category", "preset-ok", "preset-cancel"];
         self.parameters.update(cx, |params, cx| {
             params.tab_in_form(&name, keys, search, back, w, cx);
@@ -869,7 +886,7 @@ impl Panel {
             let is_done =
                 self.change_files(cx, |files| files.rename(device, &old, &name).map(drop));
             if is_done {
-                self.browser.form = None;
+                self.close_form(w, cx);
                 if was_loaded {
                     let slot = self.data.slot;
                     cx.emit(PanelEvent::NamePreset { slot, name });

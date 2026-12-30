@@ -744,6 +744,48 @@ fn save_is_ready_before_the_next_tick(cx: &mut TestAppContext) {
     assert!(r.is_shown("preset-ok"));
 }
 
+#[gpui::test]
+fn save_right_after_save_as_never_writes_into_the_preset_before(cx: &mut TestAppContext) {
+    let (mut r, slot) = opened(cx);
+    click(&mut r, "preset-name");
+    save_as(&mut r, "Copper");
+    let copper = files(&r).named(WAVE, "Copper").unwrap();
+    turn(&mut r, slot, 4202, 700.);
+    // Without a tick, which would bring the news in any case.
+    r.click_and_draw("preset-save-as");
+    r.press("cmd-a", false);
+    r.enter_text("Birch");
+    r.frames();
+    r.click_and_draw("preset-save");
+    r.tick();
+    assert_eq!(files(&r).named(WAVE, "Copper").unwrap(), copper);
+    let birch = files(&r).named(WAVE, "Birch").unwrap();
+    assert_eq!(birch.sound().unwrap().values[&4202], 700.);
+}
+
+#[gpui::test]
+fn escape_gives_up_no_preset_that_return_has_kept_after_a_trial(cx: &mut TestAppContext) {
+    let test = "wave_presets::escape_gives_up_no_preset_that_return_has_kept_after_a_trial";
+    if !in_each(test, &["en"]) {
+        return;
+    }
+    let (mut r, slot) = opened(cx);
+    let steps = steps_of(&mut r);
+    click(&mut r, "preset-name");
+    let kite = line(&r, "Paper Kite");
+    click(&mut r, kite);
+    press(&mut r, "cmd-f");
+    let panels = (r.cx).read(|cx| r.shell.read(cx).effects.panels.clone());
+    let name = chosen_and(&mut r, |w, cx| {
+        w.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
+        panels.update(cx, |panels, cx| panels.search(w, cx));
+        w.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
+    });
+    assert!(!r.is_shown("search-presets"));
+    assert_eq!(sound(&mut r, slot).name, name);
+    assert_eq!(steps_of(&mut r), steps + 1);
+}
+
 /// Then Save never writes it over the preset before.
 #[gpui::test]
 fn the_window_knows_a_trial_that_changes_only_the_slot(cx: &mut TestAppContext) {

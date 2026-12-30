@@ -825,8 +825,9 @@ impl ProjectWindow {
                 let result = self.document.update(cx, |w, cx| {
                     w.attempt(cx, |session| Effects::event(session, event))
                 });
-                self.effects.panels.update(cx, |panels, cx| {
-                    panels.saved(slot, result.map_err(|error| error.to_string()), cx);
+                let result = result.map_err(|error| error.to_string());
+                (self.effects.panels).update(cx, |panels, cx| {
+                    panels.saved(slot, result, window, cx);
                 });
                 crate::effect_panel::refresh_presets(cx);
             }
@@ -842,7 +843,10 @@ impl ProjectWindow {
                 w.change(cx, |session| Effects::event(session, event));
             }),
         }
-        if let PanelEvent::LoadPreset { slot, .. } | PanelEvent::TryPreset { slot, .. } = *event {
+        if let PanelEvent::LoadPreset { slot, .. }
+        | PanelEvent::TryPreset { slot, .. }
+        | PanelEvent::SavePreset { slot, .. } = *event
+        {
             let session = self.document.read(cx).session();
             let data = effects::panel(session, SlotId::from_raw(slot));
             self.effects.answered(data, cx);
