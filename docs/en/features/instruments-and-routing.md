@@ -114,7 +114,7 @@ Songs from version 0.2.13 and earlier sound the same, except here:
 | Transposer with a scale: a key midway between two notes of the scale goes down | Outside Notes: Up |
 | Arpeggiator: a chord that comes slightly late or early plays its step | Catch: 0 |
 | Two Randomizers, or two Arpeggiators in random order, on one track no longer draw the same numbers | None |
-| Octaves above the highest key, and echoes too quiet to hear, no longer leave holes or silence a track | None |
+| Octaves above the highest key no longer leave holes, and very many echoes no longer silence a track | None |
 
 **Update together.** Versions up to 0.2.13 keep the new settings but play without them: a straight arpeggio instead of the pattern, chords without a strum, and notes without the scale if you chose it in More Scales. If someone applies the effects to a region there, the notes in the song lose the pattern for everyone.
 

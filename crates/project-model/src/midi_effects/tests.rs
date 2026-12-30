@@ -1066,9 +1066,9 @@ fn echoes_fall_by_a_share() {
     let starts: Vec<_> = heard.iter().map(|n| n.start).collect();
     let expected = [0, 7680, 13824, 18739, 22671, 25816, 28332, 30344, 31953];
     assert_eq!(starts, expected);
-    // The row ends where nothing is left, and does not go on at velocity 1.
-    let heard = echoes(&[(3040, 16)]);
-    assert_eq!(loudness(heard), [100, 85, 70, 55, 40, 25, 10]);
+    // With a share, the row ends where nothing is left.
+    let heard = echoes(&[(3040, 16), (4352, 50)]);
+    assert_eq!(loudness(heard), [100, 35, 3]);
     // Chance leaves out single echoes, and never the note itself.
     let heard = |chance| -> Vec<Ticks> {
         let notes = echoes(&[(3040, 16), (3042, 0), (4354, chance)]);
@@ -1078,6 +1078,20 @@ fn echoes_fall_by_a_share() {
     let (some, more) = (heard(40), heard(70));
     assert!(some.len() > 1 && some.len() < more.len() && more.len() < 17);
     assert!(some.iter().all(|start| more.contains(start)));
+}
+
+/// In 0.2.13 an echo goes on at velocity 1, and the next effect can make it loud again.
+#[test]
+fn a_row_without_a_share_never_ends_early() {
+    let echoes = stage(NoteRepeater, &[(3040, 16)]);
+    let alone = keyed(vec![echoes.clone()], 60, 100);
+    let velocities: Vec<_> = alone.iter().map(|n| n.velocity).collect();
+    assert_eq!(velocities[..7], [100, 85, 70, 55, 40, 25, 10]);
+    assert_eq!(velocities[7..], [1; 10]);
+    for (behind, velocity) in [((3031, 100), 100), ((3032, 60), 60)] {
+        let heard = keyed(vec![echoes.clone(), stage(Velocity, &[behind])], 60, 100);
+        assert_eq!((heard.len(), heard[16].velocity), (17, velocity));
+    }
 }
 
 #[test]

@@ -181,7 +181,9 @@ impl MidiPlayer {
         let mut copies = 0;
         for n in 1..=repeats {
             loud = rounded((loud * ratio).into(), 100) as i32 + step;
-            if loud < 1 || gap < CLOSE {
+            // Without a share, the row goes on at velocity 1 as in 0.2.13. The next effect can
+            // make it loud again.
+            if loud < 1 && ratio != 100 || gap < CLOSE {
                 break;
             }
             if way.strike {

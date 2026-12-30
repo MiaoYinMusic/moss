@@ -73,7 +73,7 @@ fn a_song_of_0_2_13_plays_the_same_notes() {
             assert_eq!(plays(&e), old, "{name} in the old way");
         }
     }
-    assert_eq!((count, upgraded.len()), (27, 8));
+    assert_eq!((count, upgraded.len()), (27, 7));
 }
 
 /// An instrument track with these effects and a note on each beat of four bars.
