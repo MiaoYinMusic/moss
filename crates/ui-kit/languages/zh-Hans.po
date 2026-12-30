@@ -7065,8 +7065,8 @@ msgstr "什么是“一起播放”？"
 msgid "What the display shows"
 msgstr "显示屏显示的内容"
 
-msgid "What the display shows. The dot lights up when MIDI arrives."
-msgstr "显示屏显示的内容。收到 MIDI 时，圆点会亮起。"
+msgid "What the display shows.\nThe dot lights up when MIDI arrives."
+msgstr "显示屏显示的内容。\n收到 MIDI 时，圆点会亮起。"
 
 msgid "What this track records from"
 msgstr "这个轨道的录音来源"

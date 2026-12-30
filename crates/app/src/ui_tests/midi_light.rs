@@ -118,7 +118,7 @@ fn midi_lights_the_display_for_a_moment(cx: &mut TestAppContext) {
     r.press("a", false);
     r.pass(20);
     assert_eq!(r.midi_light().0.as_deref(), Some("None"));
-    assert!(r.display_says("What the display shows. The dot lights up when MIDI arrives."));
+    assert!(r.display_says("What the display shows.\nThe dot lights up when MIDI arrives."));
 }
 
 /// It reads a new name or a new value aloud, and would talk into what somebody plays.

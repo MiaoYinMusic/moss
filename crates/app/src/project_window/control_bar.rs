@@ -650,7 +650,7 @@ impl ProjectWindow {
         // Without a MIDI server, or where Moss does not know it yet, nothing can arrive.
         let hears_midi = (self.document.read(cx).session().keyboards().problem()).is_none();
         let hint = match hears_midi {
-            true => t!("What the display shows. The dot lights up when MIDI arrives."),
+            true => t!("What the display shows.\nThe dot lights up when MIDI arrives."),
             false => t!("What the display shows"),
         };
         let choose = div()
