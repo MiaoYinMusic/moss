@@ -608,6 +608,31 @@ fn return_presses_the_button_that_tab_has_reached(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_press_in_another_window_takes_the_keys_from_the_first(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx, &[7, 8]);
+    let mut events = cx.events(&view);
+    let [behind, front] = [7, 8].map(|slot| {
+        cx.read(|cx| {
+            let panel = view.read(cx).get(slot).unwrap().panel.read(cx);
+            panel.parameters.clone()
+        })
+    });
+    cx.update(|w, cx| assert!(Parameters::tab(&[&front], false, w, cx)));
+    let corner = |cx: &mut VisualTestContext| cx.debug_bounds("effect-7").unwrap().origin;
+    let title = corner(cx) + point(px(400.), px(12.));
+    let (left, none) = (MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_down(title, left, none);
+    cx.simulate_mouse_move(title - point(px(100.), px(0.)), left, none);
+    cx.simulate_mouse_up(title - point(px(100.), px(0.)), left, none);
+    let edge = corner(cx) + point(px(815.), px(300.));
+    cx.simulate_click(edge, none);
+    cx.simulate_keystrokes("enter");
+    assert!(events.try_recv().is_err());
+    assert!(page_key(cx, &view, &key("tab")));
+    cx.update(|w, cx| assert!(behind.read(cx).has_focus(w) && !front.read(cx).has_focus(w)));
+}
+
+#[gpui::test]
 fn dry_says_why_it_is_quiet_on_a_bus_that_only_gets_sends(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx, &[7]);
     let panel = cx.read(|cx| view.read(cx).get(7).unwrap().panel.clone());
@@ -623,8 +648,20 @@ fn dry_says_why_it_is_quiet_on_a_bus_that_only_gets_sends(cx: &mut TestAppContex
     };
     assert_eq!(quiet(Vec::new()), None);
     let on_a_bus = vec![(10, Some(0.)), (11, Some(100.))];
-    assert_eq!(quiet(on_a_bus), Some("Dry comes from the track"));
+    assert_eq!(quiet(on_a_bus.clone()), Some("Dry comes from the track"));
     assert_eq!(quiet(Vec::new()), None);
+    assert!(quiet(on_a_bus).is_some());
+    // The knob stands at 0, but a curve brings the sound in.
+    let heard = BTreeMap::from([(10, 50.)]);
+    let news = News {
+        heard: &heard,
+        ..news(0.)
+    };
+    view.update(cx, |panels, cx| panels.hear(7, &news, cx));
+    cx.read(|cx| {
+        let params = panel.read(cx).parameters.read(cx);
+        assert!(params.note(10).is_none());
+    });
 }
 
 #[gpui::test]

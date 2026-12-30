@@ -145,7 +145,7 @@ impl Alive for Dynamics {
         let meters = news.meters;
         let old = std::mem::replace(&mut self.reduction, meters.reduction);
         let changed = if news.song.is_playing {
-            let peak = |[left, right]: [f32; 2]| left.max(right);
+            let peak = |[left, right]: [f32; 2]| 20. * left.max(right).max(0.001).log10();
             self.history.add(
                 news.song.beat,
                 [peak(meters.input), peak(meters.output), meters.reduction],
@@ -221,7 +221,7 @@ fn upright(b: Rect, color: Hsla) -> Option<Shape> {
 }
 
 fn trace(piece: &Piece<3>, b: Rect, seen: f32, on: bool) -> Vec<Shape> {
-    let level = |peak: f32| level_y(20. * peak.max(0.001).log10(), seen);
+    let level = |db| level_y(db, seen);
     let strength = if piece.number.is_multiple_of(4) {
         0.16
     } else {
@@ -249,6 +249,39 @@ mod tests {
     use crate::effect_panel::family::example::tests::open_example;
     use crate::effect_panel::family::tests::drag;
     use gpui::TestAppContext;
+    use std::{cell::RefCell, rc::Rc};
+
+    #[test]
+    fn levels_are_joined_by_a_straight_line_in_decibels() {
+        let mut dynamics = Dynamics::default();
+        for (beat, level) in [(0.005, 0.1), (0.045, 1.)] {
+            dynamics.hear(&News {
+                heard: &BTreeMap::new(),
+                meters: Meters {
+                    input: [level; 2],
+                    ..Meters::default()
+                },
+                sound: &[],
+                song: Song {
+                    beat,
+                    is_playing: true,
+                    ..Song::default()
+                },
+            });
+        }
+        let levels = Rc::new(RefCell::new(Vec::new()));
+        let seen = levels.clone();
+        let read = move |piece: &Piece<3>, _| {
+            let runs = piece.runs();
+            let columns = runs.iter().flat_map(|run| &run.columns);
+            seen.borrow_mut()
+                .extend(columns.map(|(_, levels)| levels[0].round()));
+            Vec::new()
+        };
+        let pieces = dynamics.history.pieces((0., 0., 800., 10.), &[], read);
+        (pieces[0].draw)(Rect::default());
+        assert_eq!(*levels.borrow(), [-20., -15., -10., -5., 0.]);
+    }
 
     #[gpui::test]
     fn only_the_beat_of_now_is_drawn_again_and_at_rest_nothing(cx: &mut TestAppContext) {

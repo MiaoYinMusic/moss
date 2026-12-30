@@ -236,6 +236,8 @@ pub struct Panels {
     /// The same for [`Self::listening`].
     family_turn: usize,
     moving: Option<(u128, Pos)>,
+    /// The key that a hand holds in a panel.
+    sounding: Option<(u128, u8)>,
     /// The one that was opened or touched last, until a press outside.
     in_hand: Option<u128>,
     /// The page and preset shelf a panel had when it closed.
@@ -300,8 +302,10 @@ impl Panels {
             .unwrap_or_default();
         let panel = cx.new(|cx| Panel::new(data, wave, open, shelf, family, cx));
         cx.subscribe(&panel, |this, _, event, cx| {
-            if let PanelEvent::Close { slot } = event {
-                this.close(*slot, cx);
+            match *event {
+                PanelEvent::Close { slot } => this.close(slot, cx),
+                PanelEvent::Play(slot, key, down) => this.sounding = down.then_some((slot, key)),
+                _ => {}
             }
             cx.emit(event.clone());
         })
@@ -338,6 +342,9 @@ impl Panels {
             }
             if view.effect == Face::Instrument(Instrument::Sampler) {
                 cx.emit(PanelEvent::StopSample(slot));
+            }
+            if let Some((_, key)) = self.sounding.take_if(|it| it.0 == slot) {
+                cx.emit(PanelEvent::Play(slot, key, false));
             }
             if self.moving.is_some_and(|m| m.0 == slot) {
                 self.moving = None;
@@ -541,12 +548,7 @@ impl Panels {
             return;
         };
         let (family, live) = (*family, live.clone());
-        let tempo_changed = live.update(cx, |live, cx| {
-            let bpm = live.shown().song.bpm;
-            live.hear(news, cx);
-            bpm != news.song.bpm
-        });
-        if tempo_changed {
+        if live.update(cx, |live, cx| live.hear(news, cx)) {
             let parameters = panel.read(cx).parameters.clone();
             let notes = (family.notes)(&live.read(cx).shown());
             parameters.update(cx, |p, cx| {
@@ -691,6 +693,10 @@ impl Render for Panels {
                 .capture_any_mouse_down(cx.listener(move |this, e: &MouseDownEvent, w, cx| {
                     this.raise(slot, cx);
                     if this.in_hand.replace(slot) != Some(slot) {
+                        for other in this.stack.iter().filter(|f| f.slot != slot) {
+                            let parameters = other.panel.read(cx).parameters.clone();
+                            parameters.update(cx, |p, cx| p.leave(w, cx));
+                        }
                         cx.notify();
                     }
                     let local = e.position - at;

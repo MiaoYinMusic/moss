@@ -48,7 +48,7 @@ pub(in crate::effect_panel) const OTHERS: Family = Family {
 /// Without reverb in the sound, what shapes it has no effect. Dry has none on a bus that only
 /// gets sends, where the tracks are heard already.
 fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
-    let is_zero = |id| shown.values.get(&id) == Some(&0.);
+    let is_zero = |id| shown.heard.get(&id) == Some(&0.);
     // Not in the language files, because no released Moss has this window.
     let mut quiet = BTreeMap::new();
     if is_zero(WET) {

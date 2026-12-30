@@ -135,7 +135,7 @@ impl Stops {
     }
 }
 
-pub(super) fn restore(focus: Option<&FocusHandle>, w: &mut Window, cx: &mut App) {
+fn restore(focus: Option<&FocusHandle>, w: &mut Window, cx: &mut App) {
     if let Some(focus) = focus {
         focus.focus(w, cx);
     } else {
@@ -226,6 +226,13 @@ impl Parameters {
                 .borrow()
                 .values()
                 .any(|focus| focus.is_focused(w))
+    }
+
+    /// Give the keys back to where Tab came from.
+    pub fn leave(&self, w: &mut Window, cx: &mut App) {
+        if self.has_focus(w) {
+            restore(self.stops.before.as_ref(), w, cx);
+        }
     }
 
     /// Tab through only the given panels, keeping the focus that they were entered from.

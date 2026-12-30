@@ -369,6 +369,7 @@ fn quiet(panels: &mut Panels, mut data: PanelData, cx: &mut Context<Panels>) {
 fn bus(panels: &mut Panels, mut data: PanelData, cx: &mut Context<Panels>) {
     let fitted = [(10, 0.), (11, 100.)];
     data.values.extend(fitted);
+    data.sound.knobs.extend(fitted);
     data.fitted = fitted.map(|(id, value)| (id, Some(value))).to_vec();
     panels.set_data(vec![data], cx);
     readings(panels, cx);

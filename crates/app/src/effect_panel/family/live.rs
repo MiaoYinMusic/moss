@@ -166,16 +166,19 @@ impl Live {
         }
     }
 
-    pub(in crate::effect_panel) fn hear(&mut self, news: &News, cx: &mut Context<Self>) {
-        let mut changed = self.alive.hear(news);
+    /// Returns true when the notes of the controls can be different now.
+    pub(in crate::effect_panel) fn hear(&mut self, news: &News, cx: &mut Context<Self>) -> bool {
+        let mut moved = false;
         for (&id, &value) in news.heard {
-            changed |= self.heard.insert(id, value) != Some(value);
+            moved |= self.heard.insert(id, value) != Some(value);
         }
-        self.meters = news.meters;
-        self.song = news.song;
-        if changed {
+        if self.alive.hear(news) || moved {
             cx.notify();
         }
+        let has_new_tempo = self.song.bpm != news.song.bpm;
+        self.meters = news.meters;
+        self.song = news.song;
+        moved || has_new_tempo
     }
 
     /// The controls and the pictures are two views. Whichever is drawn first moves the scales, so

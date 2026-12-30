@@ -205,6 +205,20 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_window_that_closes_lets_go_of_its_key(cx: &mut TestAppContext) {
+        let (panels, cx) = open_example(cx, Face::Midi(MidiEffect::Velocity), &NOTES);
+        let mut events = cx.events(&panels);
+        let board = cx.debug_bounds("velocity-keyboard").unwrap();
+        let at = KEYBOARD.place(board, 61).unwrap().center();
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        assert_eq!(events.try_recv().unwrap(), PanelEvent::Play(7, 61, true));
+        panels.update(cx, |panels, cx| assert!(panels.escape(cx)));
+        assert_eq!(events.try_recv().unwrap(), PanelEvent::Play(7, 61, false));
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        assert!(events.try_recv().is_err());
+    }
+
+    #[gpui::test]
     fn each_velocity_range_grip_turns_its_own_limit(cx: &mut TestAppContext) {
         let (panels, cx) = open_example(cx, Face::Midi(MidiEffect::Velocity), &NOTES);
         let mut events = cx.events(&panels);

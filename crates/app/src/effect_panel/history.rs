@@ -56,7 +56,8 @@ fn slot(column: f64) -> usize {
 }
 
 impl<const N: usize> History<N> {
-    /// `beat` is the place in the song that these levels belong to, in beats.
+    /// `beat` is the place in the song that these levels belong to, in beats. The levels have the
+    /// unit of the picture's axis, because only there the line between two of them is straight.
     /// Returns true when a picture changes.
     pub fn add(&mut self, beat: f64, levels: [f32; N]) -> bool {
         let to = column(beat);
