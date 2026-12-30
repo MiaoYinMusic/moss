@@ -225,11 +225,31 @@ fn the_presets_do_what_they_are_for() {
             assert!((found - time).abs() < 0.5, "{name}: {found} {time}");
         }
     }
+    // And no side has most of it.
+    let echoes = |name: &str| {
+        let knobs = with(preset(name), &[(DRY, 0.)]);
+        settled(&knobs, &in_mono(&music_for(name)))
+    };
+    let ping = echoes("Drum Ping");
+    let [l, r] = [0, 1].map(|side| {
+        let alone: Music = ping.iter().map(|x| [x[side]; 2]).collect();
+        loudness(&alone)
+    });
+    println!("Drum Ping: left {:+.1} dB against right", l - r);
+    assert!((l - r).abs() < 6., "{l} {r}");
+
+    // What moves is a little different on each side.
+    let width = |sound: &Music| {
+        let side: Music = sound.iter().map(|[l, r]| [0.5 * (l - r); 2]).collect();
+        loudness(&side) - loudness(&in_mono(sound))
+    };
+    for name in ["Lead Dotted", "Bass Safe"] {
+        let width = width(&echoes(name));
+        println!("{name}: the sides of its echoes are {width:.1} dB against the middle");
+        assert!((-20.0..0.).contains(&width), "{name}: {width}");
+    }
     // A mono sound is wide then, and still there in mono.
-    let sound = music_for("Synth Width");
-    let wide = settled(&preset("Synth Width"), &sound);
-    let side: Music = wide.iter().map(|[l, r]| [0.5 * (l - r); 2]).collect();
-    let width = loudness(&side) - loudness(&in_mono(&wide));
+    let width = width(&settled(&preset("Synth Width"), &music_for("Synth Width")));
     println!("Synth Width: the sides are {width:.1} dB against the middle");
     assert!((-14.0..-3.).contains(&width));
 }
