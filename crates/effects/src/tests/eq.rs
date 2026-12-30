@@ -712,6 +712,41 @@ fn an_eq_that_moves_sleeps_after_the_sound() {
     assert!(end.is_some_and(|frames| frames < 48000 * 3), "{end:?}");
 }
 
+/// What the last band has heard stayed in the device, and it never slept again.
+#[test]
+fn an_eq_rests_after_a_band_has_stopped_to_listen() {
+    for way in ["Range goes to 0", "the band goes off", "Set from Sound"] {
+        let shown = Arc::<crate::eq::Shown>::default();
+        let mut device = Eq::new(RATE, shown.clone());
+        let mut knobs = DYNAMIC.to_vec();
+        if way == "Set from Sound" {
+            knobs[2].1 = 0.;
+        }
+        device.configure(&new_numbers(&knobs), settings(0));
+        let sound = noise(48000);
+        let play = |device: &mut Eq, seconds: usize, volume: f64| {
+            for i in 0..seconds * 750 {
+                device.show(64);
+                for k in 0..64 {
+                    device.tick([f64::from(sound[(i * 64 + k) % 48000]) * volume; 2]);
+                }
+            }
+        };
+        play(&mut device, 1, 0.5);
+        match way {
+            "Range goes to 0" => knobs[2].1 = 0.,
+            "the band goes off" => knobs.push((BELL, 0.)),
+            _ => {
+                shown.loudest(3);
+            }
+        }
+        device.configure(&new_numbers(&knobs), settings(960));
+        play(&mut device, 4, 0.5);
+        play(&mut device, 10, 0.);
+        assert!(device.at_rest(), "{way}");
+    }
+}
+
 /// A frozen file begins with a new device, and the live one has slept before.
 #[test]
 fn an_eq_that_wakes_plays_as_a_new_one() {

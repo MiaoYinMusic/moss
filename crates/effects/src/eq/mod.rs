@@ -103,7 +103,8 @@ impl Eq {
         };
         let ears = mask(&Band::hears);
         let [front, among] = [true, false].map(|is_front| mask(&|band| band.plays(is_front)));
-        if self.ears == 0 && ears != 0 {
+        // Nobody goes on with what the last ear has heard, and it would keep the device awake.
+        if ears == 0 && self.ears != 0 {
             self.quadrature.clear();
         }
         (self.front, self.among, self.ears) = (front, among, ears);
