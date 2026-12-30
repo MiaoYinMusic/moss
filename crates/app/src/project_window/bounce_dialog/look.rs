@@ -1,13 +1,14 @@
 //! How the Bounce window looks: the song in view, and below it what the file is.
 
 use gpui::{
-    AnyElement, App, BoxShadow, Context, DismissEvent, Div, Focusable, FontWeight, KeyDownEvent,
-    SharedString, Stateful, Window, div, linear_color_stop, linear_gradient, prelude::*, px, rgb,
-    rgba,
+    AccessibleAction, AnyElement, App, BoxShadow, Context, CursorStyle, DismissEvent, Div,
+    FontWeight, MouseButton, MouseDownEvent, Role, SharedString, Stateful, Toggled, Window, div,
+    linear_color_stop, linear_gradient, prelude::*, px, rgb, rgba,
 };
 use moss_project_session::{FileKind, FileRate, Format, NamedRange, Normalize, WRITES_M4A};
 
 use super::BounceDialog;
+use super::input::{Choice, Part, Stop};
 use crate::project_window::bounce_picture::{self, Picture};
 use crate::project_window::bounce_range::{Edge, NAMES};
 use crate::project_window::cards;
@@ -47,7 +48,7 @@ impl Room {
             let widths = texts.iter().map(|text| width_of(text, size, window));
             widths.sum()
         };
-        let words = NAMES.map(range_name);
+        let words = NAMES.map(|name| name_of(Choice::Range(name)).1);
         // Between the buttons, beside the fields, and between both.
         let gaps = 2.0 * 3.0 + 3.0 * 8.0 + 5.0 + 12.0;
         let texts = sum(&words, 12.0) + sum(&[t!("Start"), t!("End")], 12.0) + gaps;
@@ -86,14 +87,6 @@ fn width_of(text: &str, size: f32, window: &Window) -> f32 {
     let text = SharedString::from(text.to_owned());
     let line = (window.text_system()).shape_line(text, px(size), &[run], None);
     f32::from(line.width).ceil()
-}
-
-fn range_name(name: NamedRange) -> &'static str {
-    match name {
-        NamedRange::Song => t!("Whole Song"),
-        NamedRange::Cycle => t!("Cycle Range"),
-        NamedRange::Regions => t!("Selected Regions"),
-    }
 }
 
 // ---- its parts -------------------------------------------------------------
@@ -270,7 +263,7 @@ impl BounceDialog {
             )
     }
 
-    fn picture(&mut self, room: &Room, cx: &mut Context<Self>) -> Div {
+    fn picture(&mut self, room: &Room, window: &Window, cx: &mut Context<Self>) -> Div {
         let width = self.shown_width(cx);
         let points = room.width - 2.0 * (PADDING + bounce_picture::MARGIN);
         let frame = self.place().map(|range| {
@@ -283,13 +276,34 @@ impl BounceDialog {
             width,
             frame,
         };
-        let grips = frame.map(|frame| {
-            Edge::BOTH.map(|edge| {
-                let [start, end] = frame;
-                match edge {
-                    Edge::Start => grip(edge).left(px(bounce_picture::MARGIN + start - 14.0)),
-                    Edge::End => grip(edge).left(px(bounce_picture::MARGIN + end - 4.0)),
-                }
+        let grips =
+            frame.map(|frame| Edge::BOTH.map(|edge| self.grip(edge, frame, points, window, cx)));
+        let middle = frame.map(|[start, end]| {
+            let is_held = self.drag.is_some();
+            div()
+                .id("bounce-range")
+                .debug_selector(|| "bounce-range".into())
+                .absolute()
+                .top(px(bounce_picture::RULER))
+                .left(px(bounce_picture::MARGIN + start))
+                .w(px((end - start).max(1.0)))
+                .h(px(bounce_picture::LANES))
+                .cursor(match is_held {
+                    true => CursorStyle::ClosedHand,
+                    false => CursorStyle::OpenHand,
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        this.press(Part::Whole, event.position, points, cx);
+                    }),
+                )
+        });
+        let this = cx.weak_entity();
+        let tracker = self.drag.is_some().then(|| {
+            widgets::pointer_tracker(move |now, _, cx| {
+                // Fails only if the window has closed meanwhile.
+                let _ = this.update(cx, |this, cx| this.drag_to(now, cx));
             })
         });
         div()
@@ -303,60 +317,29 @@ impl BounceDialog {
                 light(1.0, 0xffffff16),
             ])
             .child(picture.draw().absolute().inset_0())
+            .children(middle)
             .children(grips.into_iter().flatten())
+            .children(tracker)
     }
 
     fn range_row(&self, room: &Room, window: &Window, cx: &Context<Self>) -> Div {
-        let lit = self.lit();
-        let buttons = NAMES.map(|name| {
-            let (id, sign, why) = match name {
-                NamedRange::Song => ("bounce-song", Icon::Song, t!("The song has no regions.")),
-                NamedRange::Cycle => (
-                    "bounce-cycle",
-                    Icon::Cycle,
-                    t!("There is no cycle range. Drag one in the ruler first."),
-                ),
-                NamedRange::Regions => (
-                    "bounce-selected",
-                    Icon::Selection,
-                    t!("No regions are selected."),
-                ),
-            };
-            let label = range_name(name);
-            let is_there = self.named.get(name).is_some();
-            let look = match (is_there, lit == Some(name)) {
-                (false, _) => Look::dimmed(0x212324, 0x93999b),
-                (_, true) => Look::lit(0x99d86b80),
-                (_, false) => Look::quiet(),
-            };
-            let content = div()
-                .flex()
-                .items_center()
-                .gap(px(5.0))
-                .when(room.has_icons, |it| it.child(look.icon(sign, 15.0)))
-                .child(label);
-            let button = button(id, label, look, content);
-            let button = match is_there {
-                false => button.tooltip(widgets::tip(why)),
-                true => button.on_click(cx.listener(move |this, _, _, cx| this.choose(name, cx))),
-            };
-            (button.flex_none().h(px(28.0)))
-                .px(px(11.0))
-                .text_size(px(12.0))
-        });
+        let ranges = (self.group(Stop::Ranges, room.has_icons, window, cx)).flex_none();
         let fields = Edge::BOTH.map(|edge| {
             let (id, label) = match edge {
                 Edge::Start => ("bounce-start", t!("Start")),
                 Edge::End => ("bounce-end", t!("End")),
             };
             let field = self.field(edge);
-            let is_focused = field.focus_handle(cx).is_focused(window);
+            let is_focused = self.handle(Stop::Field(edge)).is_focused(window);
             let (border, ring) = match (self.is_wrong(edge, cx), is_focused) {
                 (true, _) => (0xff958b, 0xff958b55),
                 (_, true) => (0x8cc860, 0x8cc86066),
                 _ => (0x0c0d0d, 0),
             };
             let well = cards::well(id, field, window, cx)
+                .role(Role::TextInput)
+                .aria_label(label)
+                .aria_value(field.read(cx).text().to_owned())
                 .w(px(room.field))
                 .h(px(28.0))
                 .px(px(4.0))
@@ -388,7 +371,7 @@ impl BounceDialog {
             .flex()
             .items_center()
             .justify_between()
-            .child(div().flex().gap(px(3.0)).children(buttons))
+            .child(ranges)
             .child(
                 div()
                     .flex()
@@ -400,83 +383,69 @@ impl BounceDialog {
             )
     }
 
-    /// Buttons of the same width, of which one is lit.
-    fn choices<T: Copy + PartialEq + 'static>(
-        &self,
-        choices: impl IntoIterator<Item = (T, &'static str, &'static str)>,
-        chosen: T,
-        choose: fn(&mut Self, T),
-        cx: &Context<Self>,
-    ) -> Div {
-        let buttons = choices.into_iter().map(|(value, id, label)| {
-            let look = match value == chosen {
-                true => Look::lit(0xa2df711f),
-                false => Look::quiet(),
+    /// Buttons of which one is lit. Those of a setting are of the same width.
+    fn group(&self, group: Stop, has_icons: bool, window: &Window, cx: &Context<Self>) -> Div {
+        let is_range = group == Stop::Ranges;
+        let ringed = self.ring(group, window).and_then(|()| self.at_hand(group));
+        let buttons = self.choices(group).into_iter().map(|choice| {
+            let (id, label) = name_of(choice);
+            let (is_lit, is_there) = (self.is_lit(choice), self.is_there(choice));
+            let look = match (is_there, is_lit) {
+                (false, _) => Look::dimmed(0x212324, 0x93999b),
+                (_, true) if is_range => Look::lit(0x99d86b80),
+                (_, true) => Look::lit(0xa2df711f),
+                (_, false) => Look::quiet(),
             };
-            let check = (value == chosen).then(|| {
-                (look.icon(Icon::Check, 14.0).absolute())
-                    .left(px(-21.0))
-                    .top(px(2.0))
-            });
-            let content = div().relative().child(label).children(check);
-            button(id, label, look, content)
-                .flex_1()
-                .px(px(25.0))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    choose(this, value);
-                    if !this.is_unread {
-                        this.problem = None;
-                    }
-                    cx.notify();
-                }))
+            let content = match choice {
+                Choice::Range(name) => div()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .when(has_icons, |it| it.child(look.icon(sign_of(name), 15.0)))
+                    .child(label),
+                _ => div().relative().child(label).children(is_lit.then(|| {
+                    (look.icon(Icon::Check, 14.0).absolute())
+                        .left(px(-21.0))
+                        .top(px(2.0))
+                })),
+            };
+            let button = button(id, label, look, content)
+                .role(Role::RadioButton)
+                .aria_toggled(match is_lit {
+                    true => Toggled::True,
+                    false => Toggled::False,
+                })
+                .children((ringed == Some(choice)).then(ring));
+            let button = match is_range {
+                true => (button.flex_none().h(px(28.0)))
+                    .px(px(11.0))
+                    .text_size(px(12.0)),
+                false => button.flex_1().px(px(25.0)),
+            };
+            match is_there {
+                true => button.on_click(cx.listener(move |this, _, _, cx| this.choose(choice, cx))),
+                false => button.tooltip(widgets::tip(why_not(choice))),
+            }
         });
-        div().flex_1().flex().gap(px(3.0)).children(buttons)
+        div()
+            .track_focus(self.handle(group))
+            .flex_1()
+            .flex()
+            .gap(px(3.0))
+            .children(buttons)
     }
 
-    fn settings(&self, room: &Room, cx: &Context<Self>) -> Div {
-        let is_wav = self.format.kind != FileKind::M4a;
-        let kinds = [(true, "bounce-wav", "WAV"), (false, "bounce-m4a", "M4A")];
-        let kinds = kinds.into_iter().filter(|it| it.0 || WRITES_M4A);
-        let kinds = self.choices(kinds, is_wav, Self::set_wav, cx);
-        let kinds = kinds.when(!WRITES_M4A, |row| {
-            row.items_center().gap(px(12.0)).child(
-                div()
-                    .flex_none()
-                    .text_size(px(12.0))
-                    .text_color(rgb(DIM))
-                    .child(t!("M4A files can only be written on a Mac.")),
-            )
-        });
-        let resolutions = [
-            (Format::Pcm16, "bounce-16", t!("16-bit")),
-            (Format::Pcm24, "bounce-24", t!("24-bit")),
-            (Format::Float32, "bounce-32", t!("32-bit float")),
-        ];
-        let resolutions = self.choices(resolutions, self.resolution, Self::set_resolution, cx);
-        let rates = [
-            (FileRate::Hz44100, "bounce-44", "44.1 kHz"),
-            (FileRate::Hz48000, "bounce-48", "48 kHz"),
-        ];
-        let set_rate = |this: &mut Self, rate| this.format.rate = rate;
-        let rates = self.choices(rates, self.format.rate, set_rate, cx);
-        let normalize = [
-            (Normalize::Off, "bounce-off", t!("Off")),
-            (
-                Normalize::OverloadProtection,
-                "bounce-overload",
-                t!("Overload Protection Only"),
-            ),
-            (Normalize::On, "bounce-on", t!("On")),
-        ];
-        let set_normalize = |this: &mut Self, normalize| this.normalize = normalize;
-        let normalize = self.choices(normalize, self.normalize, set_normalize, cx);
-        let rows = [
-            Some(kinds),
-            is_wav.then_some(resolutions),
-            Some(rates),
-            Some(normalize),
-        ];
-        let rows = rows.into_iter().zip(SETTINGS).filter_map(|(row, name)| {
+    /// Whether the keys are there and somebody uses them. After a click nobody needs to see it.
+    fn ring(&self, stop: Stop, window: &Window) -> Option<()> {
+        let is_seen = self.handle(stop).is_focused(window) && window.last_input_was_keyboard();
+        is_seen.then_some(())
+    }
+
+    fn settings(&self, room: &Room, window: &Window, cx: &Context<Self>) -> Div {
+        let groups = [Stop::Kind, Stop::Resolution, Stop::Rate, Stop::Normalize];
+        let rows = groups.into_iter().zip(SETTINGS);
+        let rows = rows.filter(|&(group, _)| self.is_shown(group));
+        let rows = rows.map(|(group, name)| {
             let label = div()
                 .flex_none()
                 .w(px(room.label))
@@ -485,14 +454,20 @@ impl BounceDialog {
                 .whitespace_nowrap()
                 .text_color(rgb(LABEL))
                 .child(name.look_up());
-            Some(
+            let why = (group == Stop::Kind && !WRITES_M4A).then(|| {
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(px(18.0))
-                    .child(label)
-                    .child(row?),
-            )
+                    .flex_none()
+                    .text_size(px(12.0))
+                    .text_color(rgb(DIM))
+                    .child(t!("M4A files can only be written on a Mac."))
+            });
+            div()
+                .flex()
+                .items_center()
+                .gap(px(18.0))
+                .child(label)
+                .child(self.group(group, false, window, cx))
+                .children(why)
         });
         section([16.0, 16.0]).gap(px(9.0)).children(rows)
     }
@@ -540,11 +515,14 @@ impl BounceDialog {
             .into_any_element()
     }
 
-    fn foot(&self, cx: &Context<Self>) -> Div {
+    fn foot(&self, window: &Window, cx: &Context<Self>) -> Div {
         let label = t!("Cancel");
         let cancel = button("bounce-cancel", label, Look::quiet(), label)
             .min_w(px(72.0))
             .px(px(12.0))
+            .role(Role::Button)
+            .track_focus(self.handle(Stop::Cancel))
+            .children(self.ring(Stop::Cancel, window).map(|()| ring()))
             .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)));
         let is_ready = self.ready().is_some();
         let look = match is_ready {
@@ -561,6 +539,9 @@ impl BounceDialog {
         let bounce = button("bounce-ok", label, look, content)
             .min_w(px(94.0))
             .px(px(12.0))
+            .role(Role::Button)
+            .track_focus(self.handle(Stop::Bounce))
+            .children(self.ring(Stop::Bounce, window).map(|()| ring()))
             .when(is_ready, |button| {
                 button.on_click(cx.listener(|this, _, _, cx| this.choose_file(cx)))
             });
@@ -586,49 +567,143 @@ impl BounceDialog {
     }
 }
 
-/// The edge of the range, and what to take hold of it with. It stands outside the range, so
-/// that the two never cover each other.
-fn grip(edge: Edge) -> Div {
-    let color = rgb(0xa2db77);
-    let (id, line) = match edge {
-        Edge::Start => ("bounce-in", 13.0),
-        Edge::End => ("bounce-out", 4.0),
-    };
-    let handle = div()
-        .absolute()
-        .top(px(32.0))
-        .left(px(4.0))
-        .w(px(10.0))
-        .h(px(30.0))
-        .rounded(px(3.0))
-        .bg(color)
-        .shadow(vec![light(1.0, 0x00000088).blur_radius(px(3.0))])
-        .child(
-            div()
-                .absolute()
-                .top(px(8.0))
-                .left(px(4.0))
-                .w(px(2.0))
-                .h(px(14.0))
-                .rounded(px(1.0))
-                .bg(rgb(0x314529)),
-        );
+/// Around the button that the keys go to.
+fn ring() -> Div {
     div()
-        .debug_selector(|| id.into())
         .absolute()
-        .top(px(bounce_picture::RULER - 3.0))
-        .w(px(18.0))
-        .h(px(94.0))
-        .child(
+        .inset(px(-3.0))
+        .rounded(px(8.0))
+        .border_2()
+        .border_color(rgb(LIGHT))
+}
+
+impl BounceDialog {
+    /// The edge of the range, and what to take hold of it with. It stands outside the range, so
+    /// that the two never cover each other.
+    fn grip(
+        &self,
+        edge: Edge,
+        [start, end]: [f32; 2],
+        points: f32,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let (id, label, left, line) = match edge {
+            Edge::Start => ("bounce-in", t!("Start"), start - 14.0, 13.0),
+            Edge::End => ("bounce-out", t!("End"), end - 4.0, 4.0),
+        };
+        let handle = self.handle(Stop::Grip(edge)).clone();
+        let is_ringed = self.ring(Stop::Grip(edge), window).is_some();
+        let is_held = (self.drag.as_ref()).is_some_and(|drag| drag.holds(edge));
+        let color = rgb(match is_held || is_ringed {
+            true => 0xccf7a9,
+            false => 0xa2db77,
+        });
+        let part = |[left, top, width, height]: [f32; 4]| {
             div()
                 .absolute()
-                .top(px(2.0))
-                .left(px(line))
-                .w(px(1.0))
-                .h(px(90.0))
-                .bg(color),
+                .left(px(left))
+                .top(px(top))
+                .w(px(width))
+                .h(px(height))
+        };
+        let green =
+            |place| (part(place).bg(color)).group_hover(id, |style| style.bg(rgb(0xccf7a9)));
+        let slit = (part([4.0, 8.0, 2.0, 14.0]).rounded(px(1.0))).bg(rgb(0x314529));
+        let position = self.field(edge).read(cx).text().to_owned();
+        let press = handle.clone();
+        let grip = part([
+            bounce_picture::MARGIN + left,
+            bounce_picture::RULER - 3.0,
+            18.0,
+            94.0,
+        ])
+        .id(id)
+        .debug_selector(|| id.into())
+        .group(id)
+        .track_focus(&handle)
+        .role(Role::Slider)
+        .aria_label(label)
+        .aria_value(position)
+        .cursor(CursorStyle::ResizeLeftRight)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                // The window would take the keys from it.
+                cx.stop_propagation();
+                window.prevent_default();
+                press.focus(window, cx);
+                this.press(Part::Edge(edge), event.position, points, cx);
+            }),
         )
-        .child(handle)
+        .on_a11y_action(AccessibleAction::Increment, self.nudges(edge, true, cx))
+        .on_a11y_action(AccessibleAction::Decrement, self.nudges(edge, false, cx))
+        .child(green([line, 2.0, 1.0, 90.0]))
+        .child(
+            green([4.0, 32.0, 10.0, 30.0])
+                .rounded(px(3.0))
+                .shadow(vec![light(1.0, 0x00000088).blur_radius(px(3.0))])
+                .child(slit),
+        )
+        .when(is_ringed, |grip| {
+            let ring = div().absolute().inset(px(-1.0)).rounded(px(4.0));
+            grip.child(ring.border_2().border_color(rgb(0xe1f9d0)))
+        });
+        widgets::findable(grip, id, label)
+    }
+
+    fn nudges(
+        &self,
+        edge: Edge,
+        is_later: bool,
+        cx: &Context<Self>,
+    ) -> impl FnMut(Option<&gpui::accesskit::ActionData>, &mut Window, &mut App) + 'static {
+        let this = cx.weak_entity();
+        move |_, _, cx| {
+            // Fails only if the window has closed meanwhile.
+            let _ = this.update(cx, |this, cx| this.nudge(edge, is_later, cx));
+        }
+    }
+}
+
+/// Its id, and what it says.
+fn name_of(choice: Choice) -> (&'static str, &'static str) {
+    match choice {
+        Choice::Range(NamedRange::Song) => ("bounce-song", t!("Whole Song")),
+        Choice::Range(NamedRange::Cycle) => ("bounce-cycle", t!("Cycle Range")),
+        Choice::Range(NamedRange::Regions) => ("bounce-selected", t!("Selected Regions")),
+        Choice::Wav => ("bounce-wav", "WAV"),
+        Choice::M4a => ("bounce-m4a", "M4A"),
+        Choice::Resolution(Format::Pcm16) => ("bounce-16", t!("16-bit")),
+        Choice::Resolution(Format::Pcm24) => ("bounce-24", t!("24-bit")),
+        Choice::Resolution(Format::Float32) => ("bounce-32", t!("32-bit float")),
+        Choice::Rate(FileRate::Hz44100) => ("bounce-44", "44.1 kHz"),
+        Choice::Rate(FileRate::Hz48000) => ("bounce-48", "48 kHz"),
+        Choice::Normalize(Normalize::Off) => ("bounce-off", t!("Off")),
+        Choice::Normalize(Normalize::OverloadProtection) => {
+            ("bounce-overload", t!("Overload Protection Only"))
+        }
+        Choice::Normalize(Normalize::On) => ("bounce-on", t!("On")),
+    }
+}
+
+fn sign_of(name: NamedRange) -> Icon {
+    match name {
+        NamedRange::Song => Icon::Song,
+        NamedRange::Cycle => Icon::Cycle,
+        NamedRange::Regions => Icon::Selection,
+    }
+}
+
+/// Of a button that is dimmed.
+fn why_not(choice: Choice) -> &'static str {
+    match choice {
+        Choice::Range(NamedRange::Cycle) => {
+            t!("There is no cycle range. Drag one in the ruler first.")
+        }
+        Choice::Range(NamedRange::Regions) => t!("No regions are selected."),
+        _ => t!("The song has no regions."),
+    }
 }
 
 fn downwards(from: u32, to: u32) -> gpui::Background {
@@ -641,19 +716,20 @@ fn downwards(from: u32, to: u32) -> gpui::Background {
 
 impl Render for BounceDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.keep_the_keys(window, cx);
         let room = Room::new(window);
         let range = section([15.0, 16.0])
             .border_b_1()
             .border_color(rgba(RULE))
             .bg(rgb(0x292c2d))
-            .child(self.picture(&room, cx))
+            .child(self.picture(&room, window, cx))
             .child(self.range_row(&room, window, cx));
         let content = div()
             .w(px(room.width))
             .child(self.header(cx))
             .child(range)
-            .child(self.settings(&room, cx))
-            .child(self.foot(cx));
+            .child(self.settings(&room, window, cx))
+            .child(self.foot(window, cx));
         // Over everything else, or the parts would cover it.
         let border = div()
             .absolute()
@@ -663,6 +739,7 @@ impl Render for BounceDialog {
             .border_color(rgba(0xffffff24))
             .shadow(vec![light(1.0, 0xffffff18).inset()]);
         let dialog = cards::dialog(self.focus.clone(), content)
+            .id("bounce")
             .debug_selector(|| "bounce".into())
             .relative()
             .border_0()
@@ -674,15 +751,11 @@ impl Render for BounceDialog {
                 light(4.0, 0x00000055).blur_radius(px(12.0)),
             ])
             .child(border)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                cx.stop_propagation();
-                match event.keystroke.key.as_str() {
-                    _ if event.is_held => {}
-                    "enter" => this.choose_file(cx),
-                    "escape" => cx.emit(DismissEvent),
-                    _ => {}
-                }
-            }));
+            .role(Role::Dialog)
+            .aria_label(t!("Bounce"))
+            .capture_key_down(cx.listener(Self::capture_key))
+            // Musical Typing would play the others.
+            .on_key_down(|_, _, cx| cx.stop_propagation());
         div()
             .absolute()
             .inset_0()

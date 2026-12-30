@@ -1,5 +1,6 @@
 //! File > Bounce: what to write into a file, and how.
 
+mod input;
 mod look;
 
 use std::path::{Path, PathBuf};
@@ -11,11 +12,12 @@ use gpui::{
 };
 use moss_project_model::{ClipId, SAMPLE_RATE, Ticks};
 use moss_project_session::{
-    BounceRange, ExportOptions, FileFormat, FileKind, Format, NamedRange, NamedRanges, Normalize,
+    BounceRange, ExportOptions, FileFormat, Format, NamedRange, NamedRanges, Normalize,
     RenderOptions,
 };
 use moss_ui_kit::words;
 
+use self::input::{Drag, Stop};
 use crate::file_dialogs;
 use crate::project_window::bounce_picture::{self, Lines};
 use crate::project_window::bounce_range::{
@@ -45,8 +47,11 @@ pub struct BounceDialog {
     problem: Option<SharedString>,
     /// Until the document says something. While it plays it says nothing.
     lines: Option<Rc<Lines>>,
-    /// Has the keys while none of the fields has them.
+    drag: Option<Drag>,
+    /// Has the keys while nothing in the window has them.
     focus: FocusHandle,
+    /// In the order of [`Stop::ALL`].
+    handles: [FocusHandle; Stop::ALL.len()],
     _subscriptions: Vec<Subscription>,
 }
 
@@ -68,17 +73,19 @@ impl BounceDialog {
         let start = cx.new(|cx| TextField::with_value(start, cx).bare().centered());
         let end = cx.new(|cx| TextField::with_value(end, cx).bare().centered());
         start.focus_handle(cx).focus(window, cx);
+        let handles = Stop::ALL.map(|stop| match stop {
+            Stop::Field(Edge::Start) => start.focus_handle(cx),
+            Stop::Field(Edge::End) => end.focus_handle(cx),
+            _ => cx.focus_handle(),
+        });
         let mut subscriptions = vec![cx.observe(&document, |this, _, cx| this.follow(cx))];
         for (edge, field) in Edge::BOTH.into_iter().zip([&start, &end]) {
-            subscriptions.push(cx.subscribe_in(
-                field,
-                window,
-                |this, _, event, _, cx| match event {
-                    TextFieldEvent::Changed => this.read_fields(cx),
-                    TextFieldEvent::Confirmed => this.choose_file(cx),
-                    TextFieldEvent::Cancelled => cx.emit(DismissEvent),
-                },
-            ));
+            // Return and Escape never get there.
+            subscriptions.push(cx.subscribe(field, |this, _, event, cx| {
+                if matches!(event, TextFieldEvent::Changed) {
+                    this.read_fields(cx);
+                }
+            }));
             let focus = field.focus_handle(cx);
             // Also when another program comes to the front.
             let left = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
@@ -100,7 +107,9 @@ impl BounceDialog {
             normalize: Normalize::Off,
             problem: None,
             lines: None,
+            drag: None,
             focus: cx.focus_handle(),
+            handles,
             _subscriptions: subscriptions,
         }
     }
@@ -109,6 +118,9 @@ impl BounceDialog {
 
     /// All that can be chosen is in it.
     fn shown_width(&self, cx: &App) -> Ticks {
+        if let Some(drag) = &self.drag {
+            return drag.width;
+        }
         let project = self.document.read(cx).project();
         let ranges = NAMES.map(|name| self.named.get(name));
         let ranges = ranges.into_iter().chain([self.place()]).flatten();
@@ -193,11 +205,6 @@ impl BounceDialog {
         cx.notify();
     }
 
-    fn choose(&mut self, name: NamedRange, cx: &mut Context<Self>) {
-        (self.is_unread, self.problem) = (false, None);
-        self.set_range(Range::Named(name), cx);
-    }
-
     /// Somebody may have changed the song, the cycle, its bars or its tempo.
     fn follow(&mut self, cx: &mut Context<Self>) {
         let w = self.document.read(cx);
@@ -210,18 +217,6 @@ impl BounceDialog {
         let range = self.range.followed(&self.named, &named);
         self.named = named;
         self.set_range(range, cx);
-    }
-
-    fn set_wav(&mut self, is_wav: bool) {
-        self.format.kind = match is_wav {
-            true => FileKind::Wav(self.resolution),
-            false => FileKind::M4a,
-        };
-    }
-
-    fn set_resolution(&mut self, resolution: Format) {
-        self.resolution = resolution;
-        self.set_wav(true);
     }
 
     /// What gets into the file now.
@@ -351,12 +346,13 @@ pub(crate) fn with_extension(path: &Path, extension: &str, aliases: &[&str]) -> 
 
 #[cfg(test)]
 pub(super) mod tests {
+    use super::input::Choice;
     use super::*;
     use crate::project_window::cards;
     use crate::widgets::theme;
     use gpui::px;
     use moss_project_model::{Bpm, TICKS_PER_WHOLE as BAR, TrackKind};
-    use moss_project_session::{FileRate, WRITES_M4A};
+    use moss_project_session::{FileKind, FileRate, WRITES_M4A};
 
     #[test]
     fn names_with_a_dot_still_become_wav_files() {
@@ -524,8 +520,7 @@ pub(super) mod tests {
         };
         let before = places(cx);
         dialog.update(cx, |this, cx| {
-            this.set_wav(false);
-            cx.notify();
+            this.choose(Choice::M4a, cx);
         });
         cx.run_until_parked();
         assert!(cx.debug_bounds("bounce-16").is_none());
@@ -907,5 +902,264 @@ pub(super) mod tests {
         cx.run_until_parked();
         click(cx, "bounce-selected");
         assert_eq!(place(&dialog, cx), Some([2., 4.]));
+    }
+    // ---- taking hold of it -------------------------------------------------
+
+    /// In the picture, `bars` from the start of the song, which is shown until bar 9.
+    fn spot(cx: &mut VisualTestContext, bars: f32) -> gpui::Point<gpui::Pixels> {
+        let picture = cx.debug_bounds("bounce-picture").unwrap();
+        let song = picture.size.width - px(40.0);
+        picture.origin + gpui::point(px(20.0) + song * (bars / 8.0), px(110.0))
+    }
+
+    fn press(cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>) {
+        cx.simulate_mouse_down(at, gpui::MouseButton::Left, Modifiers::default());
+    }
+
+    fn move_to(cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>) {
+        cx.simulate_mouse_move(at, gpui::MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    fn release(cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>) {
+        cx.simulate_mouse_up(at, gpui::MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    fn enter_stop(dialog: &Entity<BounceDialog>, stop: Stop, cx: &mut VisualTestContext) {
+        dialog.update_in(cx, |this, window, cx| this.enter(stop, window, cx));
+        cx.run_until_parked();
+    }
+
+    fn focused(dialog: &Entity<BounceDialog>, cx: &mut VisualTestContext) -> Option<Stop> {
+        dialog.update_in(cx, |this, window, _| this.focused(window))
+    }
+
+    /// How often it wants to be closed.
+    fn closes(
+        dialog: &Entity<BounceDialog>,
+        cx: &mut VisualTestContext,
+    ) -> std::rc::Rc<std::cell::Cell<usize>> {
+        let count = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counted = count.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(dialog, move |_, _: &DismissEvent, _| {
+                counted.set(counted.get() + 1)
+            })
+            .detach();
+        });
+        count
+    }
+
+    fn key_event(key: &'static str, is_held: bool) -> gpui::KeyDownEvent {
+        gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+            is_held,
+            prefer_character_input: false,
+        }
+    }
+
+    #[gpui::test]
+    fn edges_snap_to_bar_lines(cx: &mut TestAppContext) {
+        let (_parts, document, dialog, cx) = open_song(cx, |_, _, _| ());
+        let near = |x, cx: &mut VisualTestContext| spot(cx, x) + gpui::point(px(5.0), px(0.0));
+        // A press alone moves nothing, also not to the next line.
+        let grip = near(8.0, cx);
+        press(cx, grip);
+        assert_eq!(focused(&dialog, cx), Some(Stop::Grip(Edge::End)));
+        move_to(cx, grip + gpui::point(px(1.0), px(0.0)));
+        release(cx, grip);
+        assert_eq!(lit(&dialog, cx), Some(NamedRange::Song));
+
+        press(cx, grip);
+        let target = near(5.7, cx);
+        move_to(cx, target);
+        assert_eq!(
+            texts(&dialog, cx),
+            ["1 1 1 1", "7 1 1 1"],
+            "while it is held"
+        );
+        let target = near(5.2, cx);
+        move_to(cx, target);
+        release(cx, target);
+        assert_eq!(place(&dialog, cx), Some([0., 5.]));
+        assert_eq!(lit(&dialog, cx), None);
+        // Nobody holds it any more.
+        let far = near(2.0, cx);
+        cx.simulate_mouse_move(far, None, Modifiers::default());
+        assert_eq!(place(&dialog, cx), Some([0., 5.]));
+
+        // Behind the first bar come one of 7/8 and then those of 3/4.
+        document.update(cx, |w, cx| {
+            let of = |beats, unit| moss_project_model::TimeSignature::new(beats, unit);
+            w.edit(cx, |e| {
+                e.set_signature(BAR, of(7, 8))?;
+                e.set_signature(BAR + BAR * 7 / 8, of(3, 4))
+            });
+        });
+        cx.run_until_parked();
+        enter_stop(&dialog, Stop::Grip(Edge::Start), cx);
+        for expected in [1.0, 1.875, 2.625] {
+            cx.simulate_keystrokes("right");
+            assert_eq!(place(&dialog, cx).unwrap()[0], expected);
+        }
+        cx.simulate_keystrokes("left");
+        assert_eq!(texts(&dialog, cx)[0], "3 1 1 1");
+        cx.simulate_keystrokes("home");
+        assert_eq!(place(&dialog, cx).unwrap()[0], 0.0);
+        enter_stop(&dialog, Stop::Grip(Edge::End), cx);
+        cx.simulate_keystrokes("end");
+        // The first bar line behind the end of the song.
+        let end = place(&dialog, cx).unwrap()[1];
+        assert!((8.0..8.75).contains(&end), "{end}");
+    }
+
+    #[gpui::test]
+    fn the_range_moves_as_a_whole(cx: &mut TestAppContext) {
+        let (_parts, _document, dialog, cx) = open_song(cx, |_, _, _| ());
+        enter(&dialog, Edge::Start, "2", cx);
+        enter(&dialog, Edge::End, "4 3", cx);
+        assert_eq!(place(&dialog, cx), Some([1., 3.5]));
+        let from = spot(cx, 2.0);
+        press(cx, from);
+        let to = spot(cx, 4.2);
+        move_to(cx, to);
+        assert_eq!(place(&dialog, cx), Some([3., 5.5]));
+        // As far as the picture goes, and never before the song.
+        let to = spot(cx, 30.0);
+        move_to(cx, to);
+        assert_eq!(place(&dialog, cx), Some([5., 7.5]));
+        let to = spot(cx, -9.0);
+        move_to(cx, to);
+        release(cx, to);
+        assert_eq!(place(&dialog, cx), Some([0., 2.5]));
+        // The keys go to the window, and the field says what it is.
+        assert_eq!(focused(&dialog, cx), None);
+        assert_eq!(texts(&dialog, cx), ["1 1 1 1", "3 3 1 1"]);
+    }
+
+    #[gpui::test]
+    fn tab_goes_round_in_the_window(cx: &mut TestAppContext) {
+        let (_parts, _document, dialog, cx) = open_song(cx, |_, _, _| ());
+        assert_eq!(focused(&dialog, cx), Some(Stop::Field(Edge::Start)));
+        for choice in [Choice::Wav, Choice::M4a] {
+            dialog.update(cx, |this, cx| this.choose(choice, cx));
+            enter_stop(&dialog, Stop::Field(Edge::Start), cx);
+            let mut stops = Stop::ALL.to_vec();
+            stops.retain(|&stop| choice == Choice::Wav || stop != Stop::Resolution);
+            stops.rotate_left(4);
+            for &stop in &stops {
+                cx.simulate_keystrokes("tab");
+                assert_eq!(focused(&dialog, cx), Some(stop));
+            }
+            for &stop in stops.iter().rev().skip(1) {
+                cx.simulate_keystrokes("shift-tab");
+                assert_eq!(focused(&dialog, cx), Some(stop));
+            }
+        }
+        // What is typed after a Tab replaces the field.
+        enter_stop(&dialog, Stop::Field(Edge::Start), cx);
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input("5");
+        assert_eq!(texts(&dialog, cx), ["1 1 1 1", "5"]);
+    }
+
+    #[gpui::test]
+    fn arrows_choose_in_a_group(cx: &mut TestAppContext) {
+        let (_parts, _document, dialog, cx) = open_song(cx, |_, _, _| ());
+        enter_stop(&dialog, Stop::Ranges, cx);
+        cx.simulate_keystrokes("right");
+        assert_eq!(lit(&dialog, cx), Some(NamedRange::Cycle));
+        // Nothing is selected, so it goes on to the first one.
+        cx.simulate_keystrokes("right");
+        assert_eq!(lit(&dialog, cx), Some(NamedRange::Song));
+        enter(&dialog, Edge::End, "3", cx);
+        enter_stop(&dialog, Stop::Ranges, cx);
+        cx.simulate_keystrokes("space");
+        assert_eq!(lit(&dialog, cx), Some(NamedRange::Song));
+        enter_stop(&dialog, Stop::Resolution, cx);
+        cx.simulate_keystrokes("left left");
+        let kind = cx.read(|cx| dialog.read(cx).format.kind);
+        assert_eq!(kind, FileKind::Wav(Format::Float32));
+    }
+
+    #[gpui::test]
+    fn the_keys_stay_when_a_choice_goes(cx: &mut TestAppContext) {
+        let (_parts, document, dialog, cx) = open_song(cx, |_, _, _| ());
+        let closes = closes(&dialog, cx);
+        enter_stop(&dialog, Stop::Resolution, cx);
+        dialog.update(cx, |this, cx| this.choose(Choice::M4a, cx));
+        cx.run_until_parked();
+        assert_eq!(focused(&dialog, cx), Some(Stop::Kind));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(closes.get(), 1);
+        // A friend deletes everything while somebody holds an edge.
+        enter_stop(&dialog, Stop::Grip(Edge::End), cx);
+        document.update(cx, |w, cx| {
+            let all: Vec<_> = w.project().clips().map(|clip| clip.id).collect();
+            w.edit(cx, |e| e.delete_clips(&all));
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        assert_eq!(closes.get(), 2);
+    }
+
+    #[gpui::test]
+    fn return_bounces_wherever_the_keys_are_and_only_once(cx: &mut TestAppContext) {
+        let (_parts, _document, dialog, cx) = open_song(cx, |_, _, _| ());
+        let closes = closes(&dialog, cx);
+        for stop in Stop::ALL.into_iter().filter(|&stop| stop != Stop::Cancel) {
+            enter_stop(&dialog, stop, cx);
+            cx.simulate_event(key_event("enter", true));
+            assert!(!cx.did_prompt_for_new_path(), "{stop:?}, held");
+            cx.simulate_event(key_event("enter", false));
+            assert!(cx.did_prompt_for_new_path(), "{stop:?}");
+            cx.simulate_new_path_selection(|_| None);
+            cx.run_until_parked();
+        }
+        assert_eq!(closes.get(), 0);
+        enter_stop(&dialog, Stop::Cancel, cx);
+        cx.simulate_event(key_event("enter", false));
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        assert!(!cx.did_prompt_for_new_path());
+        assert_eq!(closes.get(), 1);
+        cx.simulate_event(key_event("escape", true));
+        assert_eq!(closes.get(), 1, "a held key that has closed something else");
+        cx.simulate_event(key_event("escape", false));
+        assert_eq!(closes.get(), 2);
+    }
+
+    #[gpui::test]
+    fn voiceover_moves_an_edge(cx: &mut TestAppContext) {
+        let (_parts, _document, dialog, cx) = open_song(cx, |_, _, _| ());
+        let sliders = |cx: &mut VisualTestContext| {
+            let tree = cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                window.debug_a11y_tree_json().unwrap()
+            });
+            let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+            let nodes = tree["nodes"].as_object().unwrap().values();
+            let sliders = nodes.filter(|node| node["aria"]["role"] == "Slider");
+            let said = |node: &serde_json::Value| {
+                let said = |what| node["aria"][what].as_str().unwrap_or_default().to_owned();
+                (said("label"), said("value"))
+            };
+            let mut sliders: Vec<_> = sliders.map(said).collect();
+            sliders.sort();
+            sliders
+        };
+        let pair = |label: &str, value: &str| (label.to_owned(), value.to_owned());
+        let shown = sliders(cx);
+        assert_eq!(shown, [pair("End", "9 1 1 1"), pair("Start", "1 1 1 1")]);
+        dialog.update(cx, |this, cx| {
+            this.nudge(Edge::Start, true, cx);
+            this.nudge(Edge::End, false, cx);
+        });
+        cx.run_until_parked();
+        let shown = sliders(cx);
+        assert_eq!(shown, [pair("End", "8 1 1 1"), pair("Start", "2 1 1 1")]);
     }
 }

@@ -63,6 +63,14 @@ impl Edge {
         }
     }
 
+    /// Goes to a bar line, but never as far as the other one. That one may be within a bar.
+    pub fn moved(self, (start, end): (Ticks, Ticks), to: Ticks, bars: &Bars) -> (Ticks, Ticks) {
+        match self {
+            Self::Start => (to.clamp(0, bars.at(end - 1).start), end),
+            Self::End => (start, to.max(bars.at(start).end)),
+        }
+    }
+
     pub fn of(self, (start, end): (Ticks, Ticks)) -> Ticks {
         match self {
             Self::Start => start,
@@ -171,6 +179,24 @@ mod tests {
         ] {
             assert_eq!(size_text(bytes), text);
         }
+    }
+
+    #[test]
+    fn edges_never_meet() {
+        let bars = Bars::default();
+        let range = (2 * BAR, 4 * BAR);
+        let start = |to| Edge::Start.moved(range, to, &bars);
+        let end = |to| Edge::End.moved(range, to, &bars);
+        assert_eq!(start(9 * BAR), (3 * BAR, 4 * BAR));
+        assert_eq!(start(-BAR), (0, 4 * BAR));
+        assert_eq!(end(0), (2 * BAR, 3 * BAR));
+        assert_eq!(end(9 * BAR), (2 * BAR, 9 * BAR));
+        // A song of half a bar has no other bar line.
+        let half = (0, BAR / 2);
+        assert_eq!(Edge::Start.moved(half, BAR, &bars), half);
+        assert_eq!(Edge::End.moved(half, 0, &bars), (0, BAR));
+        let inside = (BAR / 4, BAR / 2);
+        assert_eq!(Edge::Start.moved(inside, BAR, &bars), (0, BAR / 2));
     }
 
     #[test]
