@@ -58,7 +58,7 @@ impl Piece {
 
     /// Start early enough for everything that still sounds at the start:
     /// held and pedalled notes from their attack, and `tail` seconds of
-    /// releases and effects.
+    /// releases and effects, including the sound that was there before a hold.
     pub fn prepare_lead(&mut self, p: &Project, options: RenderOptions, tail: f64) {
         let from = self.range.0;
         self.lead.start = from;
@@ -66,8 +66,8 @@ impl Piece {
             return;
         }
         let sources = self.sources(p);
-        let back = |seconds: f64| {
-            (from + p.tempo().ticks_for_seconds(from, -seconds).floor() as Ticks).max(0)
+        let back = |at, seconds: f64| {
+            (at + p.tempo().ticks_for_seconds(at, -seconds).floor() as Ticks).max(0)
         };
         let effects = !options.bypass_effects
             && sources.iter().any(|&id| {
@@ -75,9 +75,19 @@ impl Piece {
                     .iter()
                     .any(|s| !s.bypassed && !s.device.is_instrument())
             });
-        let tail = back(tail);
+        let mut lead = back(from, tail);
+        if effects {
+            // What is held now, or was when the tails begin that count, is older than that.
+            let slots = sources.iter().flat_map(|&id| p.slots(id));
+            let slots: Vec<_> = slots.map(|slot| slot.id).collect();
+            let holds = [from, lead].map(|at| p.hold_started_after(slots.iter().copied(), at));
+            if let Some(start) = holds.into_iter().flatten().min() {
+                lead = back(start, tail);
+            }
+        }
+        let tail = lead;
         // Without effects only the filters of the meter need a past.
-        let audio = if effects { tail } else { back(2.) };
+        let audio = if effects { tail } else { back(from, 2.) };
         for track in sources {
             let selected = self.tracks.contains(&track);
             let clips: Vec<_> = p
@@ -106,7 +116,7 @@ impl Piece {
             let first = music.notes.iter().find(|n| n.end > since);
             self.lead.start = first.map_or(from, |n| n.start).min(self.lead.start);
         }
-        let limit = back(60.);
+        let limit = back(from, 60.);
         self.lead.limited = self.lead.start < limit;
         self.lead.start = self.lead.start.max(limit);
     }
