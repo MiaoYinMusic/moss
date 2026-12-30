@@ -21,6 +21,7 @@ mod controls;
 mod file_transfers;
 mod invite;
 mod local_server;
+mod pace;
 mod presence;
 mod shared_playback;
 mod upload_receipts;

@@ -1,0 +1,44 @@
+//! When to read a whole song again. That takes long, so not at each change.
+
+use std::time::{Duration, Instant};
+
+pub(super) struct Pace {
+    /// The first and the last change since then.
+    changed: Option<[Instant; 2]>,
+    /// So long after the last change.
+    pub quiet: Duration,
+    /// At the latest so long after the first one. In a busy song it is never quiet.
+    pub latest: Duration,
+}
+
+impl Default for Pace {
+    fn default() -> Self {
+        Self {
+            changed: None,
+            quiet: Duration::from_secs(2),
+            latest: Duration::from_secs(30),
+        }
+    }
+}
+
+impl Pace {
+    pub fn changed(&mut self) {
+        let now = Instant::now();
+        self.changed = Some([self.changed.map_or(now, |[first, _]| first), now]);
+    }
+
+    /// Nothing has changed since it was read, or is about to be.
+    pub fn is_done(&self) -> bool {
+        self.changed.is_none()
+    }
+
+    pub fn is_due(&self) -> bool {
+        self.changed.is_some_and(|[first, last]| {
+            last.elapsed() >= self.quiet || first.elapsed() >= self.latest
+        })
+    }
+
+    pub fn done(&mut self) {
+        self.changed = None;
+    }
+}

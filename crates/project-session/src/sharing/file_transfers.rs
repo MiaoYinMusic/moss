@@ -20,6 +20,7 @@ use moss_project_model::{
 };
 use moss_sharing::{Client, Event};
 
+use super::pace::Pace;
 use super::upload_receipts::{History, Log, Upload};
 use crate::state::{Core, extension_of, file_hash, media_hash};
 use crate::{FileState, Job, JobKind};
@@ -35,23 +36,6 @@ fn linked(name: &str) -> String {
 
 fn is_linked(reason: &str) -> bool {
     reason.ends_with(" is linked to another file and was not shared.")
-}
-
-/// When to ask what the other alternatives need. That reads the whole song, so not at each change.
-pub(super) struct Pace {
-    /// So long after the last change.
-    pub quiet: Duration,
-    /// At the latest so long after the first one. In a busy song it is never quiet.
-    pub latest: Duration,
-}
-
-impl Default for Pace {
-    fn default() -> Self {
-        Self {
-            quiet: Duration::from_secs(2),
-            latest: Duration::from_secs(30),
-        }
-    }
 }
 
 struct Retry {
@@ -105,14 +89,13 @@ pub(super) struct Files {
     elsewhere: Vec<FileHash>,
     /// With those that are here. Somebody can take one out of the folder.
     all_elsewhere: Vec<FileHash>,
-    /// The first and the last change since the thread was asked for that.
-    changed: Option<[Instant; 2]>,
     /// It reads the songs now.
     is_looking_elsewhere: bool,
     /// It has answered once. With Main alone, nobody asks.
     has_looked_elsewhere: bool,
     /// The alternative that was open in the last tick.
     open: ChangeId,
+    /// When to ask the thread what the other alternatives need.
     pub(super) pace: Pace,
     /// What was not here to hear the open one, in the last tick. Unlike [`Self::wanted`], it has
     /// what the effects of others make.
@@ -152,8 +135,7 @@ impl Files {
 
     pub fn project_changed(&mut self) {
         self.needs_downloads = true;
-        let now = Instant::now();
-        self.changed = Some([self.changed.map_or(now, |[first, _]| first), now]);
+        self.pace.changed();
     }
 
     /// Asked in every frame, so the same one again changes nothing.
@@ -175,7 +157,7 @@ impl Files {
 
     /// Whether [`Self::all_elsewhere`] says what is needed now that this one is open.
     pub fn knows_elsewhere(&self, open: ChangeId) -> bool {
-        let is_new = self.changed.is_none() && !self.is_looking_elsewhere;
+        let is_new = self.pace.is_done() && !self.is_looking_elsewhere;
         self.has_looked_elsewhere && is_new && self.open == open
     }
 
@@ -449,14 +431,10 @@ impl Files {
             self.open = open;
             self.project_changed();
         }
-        let Some([first, last]) = self.changed else {
-            return;
-        };
-        let is_quiet = last.elapsed() >= self.pace.quiet;
-        if self.is_looking_elsewhere || !is_quiet && first.elapsed() < self.pace.latest {
+        if self.is_looking_elsewhere || !self.pace.is_due() {
             return;
         }
-        self.changed = None;
+        self.pace.done();
         let song = core.editor.folder().map(|folder| folder.path().to_owned());
         if let Some(song) = song.filter(|_| core.editor.alternatives().len() > 1) {
             self.is_looking_elsewhere = true;
@@ -1255,7 +1233,7 @@ mod tests {
         (rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None))).unwrap();
         rig.until("it has arrived", |s| {
             assert!(!s.sharing.files.is_looking_elsewhere);
-            s.sharing().unsent == 0 && s.sharing.files.changed.is_none()
+            s.sharing().unsent == 0 && s.sharing.files.pace.is_done()
         });
     }
 

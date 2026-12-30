@@ -16,7 +16,6 @@ use serde::Serialize;
 use super::*;
 use crate::PersonState;
 use crate::sharing::CREATION;
-use crate::sharing::file_transfers::Pace;
 use crate::sharing::shared_playback::AfterRecording;
 use crate::state::media_hash;
 use crate::support::{difference, effect, instrument, peak};
@@ -74,14 +73,14 @@ fn is_everywhere(rigs: &[&mut Rig]) -> bool {
     rigs.iter().all(|rig| has_all(rig))
 }
 
-fn agree<const N: usize>(rigs: [&mut Rig; N]) {
+pub(super) fn agree<const N: usize>(rigs: [&mut Rig; N]) {
     until(rigs, "everybody has everything", |rigs| {
         is_everywhere(&rigs[..])
     });
 }
 
 /// Anna shares a song with one track from her Mac, and Ben is there.
-fn together() -> (Rig, Rig, TrackId) {
+pub(super) fn together() -> (Rig, Rig, TrackId) {
     let mut a = shared();
     let voice = (a.edit(|e| e.add_track(TrackKind::Audio, "Voice", None))).unwrap();
     let mut b = Rig::without_project("Ben");
@@ -90,7 +89,7 @@ fn together() -> (Rig, Rig, TrackId) {
     (a, b, voice)
 }
 
-fn invite(rig: &Rig) -> String {
+pub(super) fn invite(rig: &Rig) -> String {
     rig.sharing().invite.clone().unwrap()
 }
 
@@ -99,7 +98,7 @@ fn shown(rig: &Rig) -> Vec<String> {
     rig.alternatives().into_iter().map(|it| it.name).collect()
 }
 
-fn names(rig: &Rig) -> Vec<String> {
+pub(super) fn names(rig: &Rig) -> Vec<String> {
     let tracks = rig.project().tracks_in_order().into_iter();
     tracks.map(|track| track.name.clone()).collect()
 }
@@ -261,10 +260,8 @@ fn a_recording_that_only_a_deleted_alternative_plays_arrives() {
 #[test]
 fn a_busy_song_fetches_the_files_of_alternatives_as_well() {
     let (mut a, mut b, voice) = together();
-    a.sharing.files.pace = Pace {
-        quiet: crate::support::LIMIT * 2,
-        latest: Duration::from_millis(500),
-    };
+    a.sharing.files.pace.quiet = crate::support::LIMIT * 2;
+    a.sharing.files.pace.latest = Duration::from_millis(500);
     let (_, take) = make_alternatives(&mut b);
     let mut names = 0;
     until([&mut a, &mut b], "the take is here", |[a, b]| {
@@ -1160,7 +1157,7 @@ fn a_hidden_alternative_tells_nothing() {
 
 // ---- a song that everybody can open elsewhere -----------------------------------------
 
-const BAR: Ticks = 4 * TICKS_PER_QUARTER;
+pub(super) const BAR: Ticks = 4 * TICKS_PER_QUARTER;
 
 /// Anna and Ben share a song with “Slow”, and both are in Main. No released Moss lets them go
 /// there yet.
