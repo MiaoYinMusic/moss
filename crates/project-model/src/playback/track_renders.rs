@@ -356,7 +356,12 @@ impl Project {
     ///
     /// It is the same for copies in the same place of a bar.
     pub fn print_recipe(&self, passage: &Passage, segment: &Segment) -> Option<PrintRecipe> {
-        let found = self.print_hashes(passage, segment, Logarithms::SAME_EVERYWHERE);
+        let found = self.print_hashes(
+            passage,
+            segment,
+            Logarithms::SAME_EVERYWHERE,
+            Algorithms::Numbered,
+        );
         found.map(|found| found.0)
     }
 
@@ -365,11 +370,12 @@ impl Project {
         passage: &Passage,
         segment: &Segment,
         logarithms: Logarithms,
+        algorithms: Algorithms,
     ) -> Option<(PrintRecipe, Vec<EffectHash>)> {
         let (start, end) = (passage.start, self.print_end(passage, segment));
         let effects = segment.through.iter().map(|id| {
             let slot = self.slot(*id)?;
-            let hash = self.effect_hash(slot, start, end, logarithms, Algorithms::Numbered)?;
+            let hash = self.effect_hash(slot, start, end, logarithms, algorithms)?;
             Some((*id, hash))
         });
         let effects: Vec<_> = effects.collect::<Option<_>>()?;
@@ -587,10 +593,20 @@ impl Project {
         start: Ticks,
         end: Ticks,
     ) -> Option<Vec<(Passage, Option<Printed>)>> {
+        self.detector_passages_with(id, start, end, Algorithms::Numbered)
+    }
+
+    fn detector_passages_with(
+        &self,
+        id: TrackId,
+        start: Ticks,
+        end: Ticks,
+        algorithms: Algorithms,
+    ) -> Option<Vec<(Passage, Option<Printed>)>> {
         if let Some((source, pair)) = self.track(id)?.input {
             // The bus starts with the instrument file, before the main strip's inserts.
             let mut inputs = Vec::new();
-            for (mut p, _) in self.detector_passages(source, start, end)? {
+            for (mut p, _) in self.detector_passages_with(source, start, end, algorithms)? {
                 if let PassageSound::Notes { version, .. } = p.sound
                     && self.version(version)?.outputs.contains_key(&pair)
                 {
@@ -617,7 +633,9 @@ impl Project {
         }
         let mut found = Vec::new();
         for mut p in self.passages(id).into_iter().filter(|p| p.start < end) {
-            let print = segments.last().and_then(|s| self.exact_print(&p, s));
+            let print = segments
+                .last()
+                .and_then(|s| self.print_with_algorithms(&p, s, algorithms));
             let mut last = p.end;
             if let Some(print) = print {
                 last = last.max(
@@ -670,7 +688,7 @@ impl Project {
         for &id in &tracks {
             let t = self.track(id)?;
             self.hash_route(id, &tracks, start, end, logarithms, &mut hash)?;
-            for (p, print) in self.detector_passages(id, start, end)? {
+            for (p, print) in self.detector_passages_with(id, start, end, algorithms)? {
                 hash.update((p.start - start).to_le_bytes());
                 if let Some(print) = print {
                     hash.update(print.file.0);
@@ -846,9 +864,18 @@ impl Project {
 
     /// The print of a passage behind `segment`, as everything is now.
     pub fn exact_print(&self, passage: &Passage, segment: &Segment) -> Option<&Print> {
+        self.print_with_algorithms(passage, segment, Algorithms::Numbered)
+    }
+
+    fn print_with_algorithms(
+        &self,
+        passage: &Passage,
+        segment: &Segment,
+        algorithms: Algorithms,
+    ) -> Option<&Print> {
         let mut accepted = self.accepted_logarithms(segment).iter();
         accepted.find_map(|logarithms| {
-            let (recipe, _) = self.print_hashes(passage, segment, *logarithms)?;
+            let (recipe, _) = self.print_hashes(passage, segment, *logarithms, algorithms)?;
             self.print(*self.prints.by_recipe.get(&recipe)?)
         })
     }
@@ -950,7 +977,8 @@ impl Project {
             let mut hashes = Vec::new();
             for &algorithms in &algorithms[..1 + usize::from(has_number)] {
                 for with in accepted {
-                    hashes.push(self.effect_hash(slot, start, end, *with, algorithms)?);
+                    // A detector may have a print for only one of these recipes.
+                    hashes.extend(self.effect_hash(slot, start, end, *with, algorithms));
                 }
             }
             now.insert(*id, hashes);
@@ -1082,7 +1110,12 @@ impl Project {
                 }
                 let mut input = None;
                 for segment in &segments {
-                    let hashes = self.print_hashes(&passage, segment, Logarithms::SAME_EVERYWHERE);
+                    let hashes = self.print_hashes(
+                        &passage,
+                        segment,
+                        Logarithms::SAME_EVERYWHERE,
+                        Algorithms::Numbered,
+                    );
                     let Some((recipe, effects)) = hashes else {
                         break;
                     };
@@ -1505,6 +1538,90 @@ mod tempo_tests {
         e.set_clip_fades(&[clip], 3000., 0.).unwrap();
         print(&mut e);
         (e, track, clip, segment)
+    }
+
+    #[test]
+    fn an_old_print_can_hear_another_old_print() {
+        let (mut e, voice, _) = song(TrackKind::Audio);
+        let key = e.add_track(TrackKind::Audio, "Key", None).unwrap();
+        let built_in = |effect, name: &str| {
+            Device::BuiltIn(crate::BuiltIn {
+                effect,
+                name: name.into(),
+            })
+        };
+        let echo = e.project().slots(voice)[0].device.clone();
+        e.add_slot(key, built_in(3, "Reverb"), None, None).unwrap();
+        e.add_slot(key, echo, None, None).unwrap();
+        let compressor = e
+            .add_slot(voice, built_in(2, "Compressor"), Some(0), None)
+            .unwrap();
+        e.set_side_chain(&[compressor], Some(key)).unwrap();
+        for (track, file) in [(key, 2), (voice, 3)] {
+            let recording = NewRecording {
+                file: FileHash([file; 32]),
+                frames: 96_000,
+                beat_zero: 0,
+                bpm: None,
+                follow_tempo: false,
+            };
+            e.add_recording(track, recording, 0, 0, "").unwrap();
+        }
+        let legacy_hashes = |p: &Project, passage: &Passage, segment: &Segment| {
+            p.print_hashes(
+                passage,
+                segment,
+                Logarithms::SAME_EVERYWHERE,
+                Algorithms::LeftOut,
+            )
+            .unwrap()
+        };
+        for (track, file) in [(key, 4), (voice, 5)] {
+            let mut p = e.project().clone();
+            if track == voice {
+                // Let the fixture name the old detector file even with numbered lookup.
+                let passage = &p.passages(key)[0];
+                let segment = &p.segments(key)[0];
+                let (old, _) = legacy_hashes(&p, passage, segment);
+                let id = p.prints.by_recipe[&old];
+                let numbered = p.print_recipe(passage, segment).unwrap();
+                p.prints.by_recipe.insert(numbered, id);
+            }
+            let passage = p.passages(track).remove(0);
+            let segment = p.segments(track).remove(0);
+            let (recipe, effects) = legacy_hashes(&p, &passage, &segment);
+            let tempo = p.tempo().from(passage.start, passage.end);
+            let bpm = tempo.first();
+            let job = PrintJob {
+                tempo,
+                passage,
+                segment,
+                input: None,
+                recipe,
+                effects,
+            };
+            e.publish_print(&NewPrint {
+                job,
+                file: FileHash([file; 32]),
+                gain: 1.,
+                bpm,
+                frames: 96_000,
+            })
+            .unwrap();
+        }
+        let p = e.project();
+        let passage = &p.passages(voice)[0];
+        let segment = &p.segments(voice)[0];
+        assert!(
+            p.detector_passages(key, passage.start, passage.end)
+                .is_none()
+        );
+        assert!(p.exact_print(passage, segment).is_none());
+        // The listener can run only the Compressor and has received both files.
+        let parts = p
+            .older_print(passage, segment, |id| id == compressor, |_| true)
+            .unwrap();
+        assert_eq!(parts[0].file, FileHash([5; 32]));
     }
 
     #[test]
