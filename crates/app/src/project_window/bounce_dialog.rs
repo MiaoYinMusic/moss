@@ -488,7 +488,7 @@ pub(super) mod tests {
         cx.simulate_resize(gpui::size(px(1000.0), px(640.0)));
         let panel = cx.debug_bounds("bounce").unwrap();
         assert!(
-            (px(592.0)..=px(look::MOST_WIDTH)).contains(&panel.size.width),
+            (px(592.0)..=px(620.0)).contains(&panel.size.width),
             "{panel:?}"
         );
         // Nothing gets out of it, nothing covers anything else.

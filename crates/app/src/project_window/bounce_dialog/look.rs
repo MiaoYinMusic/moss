@@ -209,6 +209,7 @@ impl BounceDialog {
             .min_w_0()
             .truncate()
             .pl(px(13.0))
+            .line_height(px(19.0))
             .border_l_1()
             .border_color(rgba(0xffffff24))
             .text_size(px(14.0))
@@ -222,7 +223,7 @@ impl BounceDialog {
             .items_center()
             .gap(px(6.0))
             .text_color(rgb(0xd4d8d9))
-            .child(icon(Icon::Clock, 15.0, rgb(DIM).into()))
+            .child(icon(Icon::Clock, 16.0, rgb(DIM).into()))
             .child(widgets::text("bounce-length", length))
             .tooltip(widgets::tip(t!("Length of the range")));
         let size = div()
@@ -230,6 +231,7 @@ impl BounceDialog {
             .flex_none()
             .min_w(px(78.0))
             .pl(px(12.0))
+            .line_height(px(19.0))
             .border_l_1()
             .border_color(rgba(0xffffff20))
             .flex()
@@ -335,7 +337,9 @@ impl BounceDialog {
     }
 
     fn range_row(&self, room: &Room, window: &Window, cx: &Context<Self>) -> Div {
-        let ranges = (self.group(Stop::Ranges, room.has_icons, window, cx)).flex_none();
+        // In a language with long words the names give way, and never a field.
+        let ranges = self.group(Stop::Ranges, room.has_icons, window, cx);
+        let ranges = ranges.flex_initial().min_w_0();
         let fields = Edge::BOTH.map(|edge| {
             let (id, label) = match edge {
                 Edge::Start => ("bounce-start", t!("Start")),
@@ -371,6 +375,7 @@ impl BounceDialog {
                 .font_weight(FontWeight::MEDIUM)
                 .font_features(widgets::even_digits());
             div()
+                .flex_none()
                 .flex()
                 .items_center()
                 .gap(px(8.0))
@@ -383,9 +388,11 @@ impl BounceDialog {
             .flex()
             .items_center()
             .justify_between()
+            .gap(px(12.0))
             .child(ranges)
             .child(
                 div()
+                    .flex_none()
                     .flex()
                     .gap(px(13.0))
                     .text_size(px(12.0))
@@ -409,12 +416,19 @@ impl BounceDialog {
                 (_, false) => Look::quiet(),
             };
             let content = match choice {
-                Choice::Range(name) => div()
-                    .flex()
-                    .items_center()
-                    .gap(px(5.0))
-                    .when(has_icons, |it| it.child(look.icon(sign_of(name), 15.0)))
-                    .child(label),
+                Choice::Range(name) => {
+                    let (sign, size) = sign_of(name);
+                    div()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .when(has_icons, |it| {
+                            let beside = px((15.0 - size) / 2.0);
+                            it.child(look.icon(sign, size).mx(beside))
+                        })
+                        .child(div().truncate().child(label))
+                }
                 _ => div().relative().child(label).children(is_lit.then(|| {
                     (look.icon(Icon::Check, 17.0).absolute())
                         .left(px(-23.0))
@@ -429,7 +443,7 @@ impl BounceDialog {
                 })
                 .children((ringed == Some(choice)).then(ring));
             let button = match is_range {
-                true => (button.flex_none().h(px(28.0)))
+                true => (button.min_w_0().h(px(28.0)))
                     .px(px(11.0))
                     .text_size(px(12.0)),
                 false => button.flex_1().px(px(25.0)),
@@ -699,11 +713,12 @@ fn name_of(choice: Choice) -> (&'static str, &'static str) {
     }
 }
 
-fn sign_of(name: NamedRange) -> Icon {
+/// Its icon, and the size at which it looks as large as the others. All take the same room.
+fn sign_of(name: NamedRange) -> (Icon, f32) {
     match name {
-        NamedRange::Song => Icon::Song,
-        NamedRange::Cycle => Icon::Cycle,
-        NamedRange::Regions => Icon::Selection,
+        NamedRange::Song => (Icon::Song, 15.0),
+        NamedRange::Cycle => (Icon::Cycle, 17.5),
+        NamedRange::Regions => (Icon::Selection, 15.0),
     }
 }
 
@@ -777,6 +792,7 @@ impl Render for BounceDialog {
             .items_center()
             .justify_center()
             .text_size(px(13.0))
+            .font_weight(FontWeight(450.0))
             .text_color(theme::text())
             .font_features(widgets::even_digits())
             .child(div().h(px(HEIGHT)).flex().items_start().child(dialog))
