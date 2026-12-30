@@ -372,11 +372,12 @@ impl PluginStateSaver {
         self.step = self.ask(plugin, None);
     }
 
-    /// Saves what is not saved yet without waiting for a rest.
+    /// Saves what is not saved yet without waiting for a rest. Whoever has asked with
+    /// [`look`](Self::look) still gets an answer.
     pub fn hurry(&mut self, plugin: &dyn LoadedPlugin, now: Instant) {
         let changes = plugin.changes();
         self.schedule.look(changes, now);
-        self.hurry = self.schedule.is_unsaved().then_some(changes);
+        self.hurry = (self.is_look || self.schedule.is_unsaved()).then_some(changes);
     }
 
     /// Asks for the settings although no change was reported: plug-ins do not tell all that
