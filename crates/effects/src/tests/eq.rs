@@ -1260,7 +1260,7 @@ impl Dsp for Before {
 
 /// Nanoseconds for a stereo frame, the best of many seconds. `curved` get a new value every 64
 /// frames.
-fn cost(mut p: Box<dyn AudioProcessor>, curved: &[u16]) -> f64 {
+fn cost(mut p: Box<dyn AudioProcessor>, curved: &[u16], block: usize) -> f64 {
     let sound: Vec<f32> = noise(48000).iter().map(|x| x * 0.25).collect();
     let mut best = f64::MAX;
     let mut value = 0_f32;
@@ -1268,7 +1268,7 @@ fn cost(mut p: Box<dyn AudioProcessor>, curved: &[u16]) -> f64 {
         let (mut l, mut r) = (sound.clone(), sound.clone());
         r.reverse();
         let start = Instant::now();
-        for (l, r) in l.chunks_mut(512).zip(r.chunks_mut(512)) {
+        for (l, r) in l.chunks_mut(block).zip(r.chunks_mut(block)) {
             let mut notes = Vec::with_capacity(64);
             for offset in (0..l.len() as u32).step_by(64) {
                 value = (value + 0.013) % 0.2;
@@ -1283,7 +1283,7 @@ fn cost(mut p: Box<dyn AudioProcessor>, curved: &[u16]) -> f64 {
     best
 }
 
-/// Its name, its knobs, those that a curve moves, and what it may cost.
+/// Its name, its knobs, those that a curve moves, and what it may cost in blocks of 512 frames.
 type Case<'a> = (&'a str, Vec<(u16, f64)>, &'a [u16], f64);
 
 #[test]
@@ -1312,7 +1312,11 @@ fn cost_of_an_eq() {
         let band = crate::EqBand::of(band);
         [(band.on, 1.), (band.kind, 3.), (band.slope, 2.)]
     };
-    let eight_cuts = (1..=8).flat_map(steep).collect();
+    let eight_cuts: Vec<_> = (1..=8).flat_map(steep).collect();
+    let on_mid = (1..=8).map(|band| (crate::EqBand::of(band).channels, 3.));
+    let on_mid = eight_cuts.iter().copied().chain(on_mid);
+    let on_mid = on_mid.chain([(1, 1.)]).collect();
+    let types = [105, 205, 305, 405, 505, 605, 705, 805];
     // Its noise keeps such a band between 0 and its Range, so it is made anew at each step.
     let dynamic = |bands: std::ops::RangeInclusive<u16>| -> Vec<(u16, f64)> {
         let one = |band: u16| {
@@ -1328,13 +1332,15 @@ fn cost_of_an_eq() {
     };
     let places = [101, 201, 301, 401, 501, 601, 701, 801];
     let two_dynamic = [&mix[..], &dynamic(4..=4), &dynamic(6..=6)].concat();
-    let cases: [Case; 11] = [
+    let cases: [Case; 13] = [
         ("flat", vec![], &[], 12.),
         ("low cut and 4 bands", mix.to_vec(), &[], 40.),
         ("all, cuts 48 dB/oct", all.clone(), &[], 90.),
         ("the same, 8 curves", all.clone(), &places, 170.),
         ("and Auto Gain", with(&[(1, 1.)]), &places, 180.),
-        ("8 cuts of 48 dB/oct", eight_cuts, &[], 200.),
+        ("8 cuts of 48 dB/oct", eight_cuts.clone(), &[], 200.),
+        ("on Mid, 8 curves, Auto Gain", on_mid, &places, 300.),
+        ("8 cuts, curves on the Types", eight_cuts, &types, 350.),
         ("1 dynamic", dynamic(3..=3), &[], 55.),
         ("4 dynamic", dynamic(3..=6), &[], 160.),
         ("8 dynamic", dynamic(1..=8), &[], 300.),
@@ -1342,9 +1348,13 @@ fn cost_of_an_eq() {
         ("a band on Side", vec![(402, 6.), (407, 4.)], &[], 40.),
     ];
     for (name, knobs, curved, limit) in cases {
-        let (new, controls) = create(Effect::Eq, RATE, &knobs);
-        let old = processor(&controls.0, RATE, Before(old_eq::Eq::default()));
-        let (old, new) = (cost(old, curved), cost(new, curved));
-        eprintln!("{name}: {old:.1} ns before, {new:.1} ns now, limit {limit}");
+        let mut line = format!("{name}, limit {limit}, in blocks of");
+        for block in [512, 128, 32] {
+            let (new, controls) = create(Effect::Eq, RATE, &knobs);
+            let old = processor(&controls.0, RATE, Before(old_eq::Eq::default()));
+            let (old, new) = (cost(old, curved, block), cost(new, curved, block));
+            line += &format!(" {block}: {old:.1} ns before, {new:.1} ns now;");
+        }
+        eprintln!("{line}");
     }
 }

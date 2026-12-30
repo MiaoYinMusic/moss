@@ -49,6 +49,8 @@ const RING: usize = HISTORY + moss_audio_engine::MAX_BLOCK;
 struct Shared {
     effect: Effect,
     knobs: Box<[Knob]>,
+    /// Goes up with each knob that somebody turns, so that a block need not look at all of them.
+    turns: AtomicU64,
     peaks: [AtomicU32; 5],
     /// Where each number stands in the table, by its id. An EQ gets hundreds of events in a
     /// block after a jump.
@@ -75,6 +77,7 @@ impl Controls {
     pub fn set(&self, parameter: u16, plain: f64) {
         if let Some(k) = self.knob(parameter) {
             k.manual.set(plain);
+            self.0.turns.fetch_add(1, Release);
         }
     }
     pub fn get(&self, parameter: u16) -> f64 {
@@ -176,6 +179,7 @@ pub fn create(
     let shared = Arc::new(Shared {
         effect,
         knobs,
+        turns: AtomicU64::new(0),
         peaks: Default::default(),
         places: places.into(),
         requested: AtomicBool::new(false),
@@ -238,6 +242,7 @@ struct Processor<D> {
     shared: Arc<Shared>,
     values: Box<[f64]>,
     revisions: Box<[u64]>,
+    turns: u64,
     settings: Settings,
     capture: usize,
     quiet: usize,
@@ -253,6 +258,7 @@ fn processor<D: Dsp + 'static>(shared: &Arc<Shared>, rate: f64, dsp: D) -> Box<d
         shared: shared.clone(),
         values: shared.knobs.iter().map(|k| k.manual.get()).collect(),
         revisions: vec![0; shared.knobs.len()].into_boxed_slice(),
+        turns: 0,
         settings: Settings {
             rate,
             bpm: 0.,
@@ -281,6 +287,11 @@ impl<D: Dsp> Processor<D> {
         let mut change = self.settings.glide == 0
             || (self.shared.effect == Effect::Delay && self.settings.bpm != bpm);
         self.settings.bpm = bpm;
+        let turns = self.shared.turns.load(Acquire);
+        if self.turns == turns {
+            return change;
+        }
+        self.turns = turns;
         for (i, k) in self.shared.knobs.iter().enumerate() {
             if let Some(value) = k.manual.changed(&mut self.revisions[i]) {
                 k.heard.store(value.to_bits(), Relaxed);
