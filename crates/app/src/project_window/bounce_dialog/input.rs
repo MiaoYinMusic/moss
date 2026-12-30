@@ -62,6 +62,8 @@ pub struct Drag {
     pressed: Point<Pixels>,
     /// Where the edges were at the press.
     from: (Ticks, Ticks),
+    /// Nothing was on its way then, and so `from` is a place where it can stay.
+    was_at_rest: bool,
     /// Of the picture, which must not change under the pointer.
     pub width: Ticks,
     /// How much of the song one point is.
@@ -293,7 +295,9 @@ impl BounceDialog {
     fn move_edge(&mut self, edge: Edge, range: (Ticks, Ticks), to: Ticks, cx: &mut Context<Self>) {
         let bars = self.document.read(cx).project().bars();
         let (start, end) = edge.moved(range, to, bars);
-        self.take_range(Range::Ticks(start, end), cx);
+        if (start, end) != range {
+            self.take_range(Range::Ticks(start, end), cx);
+        }
     }
 
     /// The tick where this edge is drawn, also in the middle of its way.
@@ -330,6 +334,7 @@ impl BounceDialog {
             part,
             pressed,
             from,
+            was_at_rest: from == place,
             width,
             ticks_per_px: width as f64 / f64::from(points),
             is_moving: false,
@@ -352,18 +357,23 @@ impl BounceDialog {
             return;
         }
         let way = f64::from(f32::from(now.x - drag.pressed.x)) * drag.ticks_per_px;
-        let (from, width) = (drag.from, drag.width);
+        let (from, was_at_rest, width) = (drag.from, drag.was_at_rest, drag.width);
         let bars = self.document.read(cx).project().bars();
-        let line = |tick: Ticks| {
-            let tick = (tick as f64 + way).clamp(0.0, width as f64);
-            nearest_bar_line(tick, bars)
+        let go = |tick: Ticks, latest: Ticks| {
+            let to = (tick as f64 + way).clamp(0.0, width as f64);
+            let to = nearest_bar_line(to, bars).min(latest);
+            // If it was between two bar lines, the nearest one can lie against the hand.
+            match was_at_rest && (to - tick) as f64 * way <= 0.0 {
+                true => tick,
+                false => to,
+            }
         };
         let (start, end) = match drag.part {
-            Part::Edge(edge) => edge.moved(from, line(edge.of(from)), bars),
+            Part::Edge(edge) => edge.moved(from, go(edge.of(from), width), bars),
             // It keeps its length, as the cycle does in the ruler.
             Part::Whole => {
                 let length = from.1 - from.0;
-                let start = line(from.0).min(bars.at((width - length).max(0)).start);
+                let start = go(from.0, bars.at((width - length).max(0)).start);
                 (start, start + length)
             }
         };

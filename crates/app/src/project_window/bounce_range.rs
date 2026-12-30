@@ -63,11 +63,12 @@ impl Edge {
         }
     }
 
-    /// Goes to a bar line, but never as far as the other one. That one may be within a bar.
+    /// Goes to a bar line, but never as far as the other one. If there is none between them, it
+    /// stays where it is.
     pub fn moved(self, (start, end): (Ticks, Ticks), to: Ticks, bars: &Bars) -> (Ticks, Ticks) {
         match self {
-            Self::Start => (to.clamp(0, bars.at(end - 1).start), end),
-            Self::End => (start, to.max(bars.at(start).end)),
+            Self::Start => (to.clamp(0, bars.at(end - 1).start.max(start)), end),
+            Self::End => (start, to.max(bars.at(start).end.min(end))),
         }
     }
 
