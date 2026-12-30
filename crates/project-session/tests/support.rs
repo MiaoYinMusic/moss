@@ -184,6 +184,10 @@ impl Rig {
         self.folder().join("Song.moss")
     }
 
+    pub fn is_open(&self) -> bool {
+        self.session.is_some()
+    }
+
     pub fn close(&mut self) {
         self.session.take().unwrap().close().unwrap();
     }

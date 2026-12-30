@@ -44,6 +44,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use moss_media_files::Peaks;
+use moss_plugin_host::Timing;
 use moss_project_model::{
     Alternative, ChangeId, Dirty, FileHash, PersonId, Project, Slot, SlotId, TrackId,
 };
@@ -323,6 +324,10 @@ impl Sounds {
 
     pub fn slot_state(&self, core: &Core, slot: SlotId) -> SlotState {
         self.slots.state(core, slot)
+    }
+
+    pub fn plugin_timings(&self) -> impl Iterator<Item = Timing> {
+        self.slots.timings()
     }
 
     /// Why a plug-in that does not run here is not heard, and whether that will change.

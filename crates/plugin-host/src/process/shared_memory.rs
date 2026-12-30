@@ -66,6 +66,8 @@ pub struct Shared {
     // What the plugin process tells about itself.
     /// How long the plugin took for the newest block.
     pub plugin_nanos: AtomicU64,
+    /// How long after its deadline the newest block was done, or zero.
+    pub late_nanos: AtomicU64,
     pub latency: AtomicU32,
     pub tail: AtomicU32,
     pub silence: std::sync::atomic::AtomicBool,
@@ -297,7 +299,7 @@ impl Shared {
         // SAFETY: the block is the plugin's turn, and the app, which runs the same
         // program, has filled it with valid values.
         let block = unsafe { &mut *self.block.get() };
-        let started = Instant::now();
+        let (started, deadline) = (Instant::now(), block.deadline);
         block.sent_count = 0;
         process(ReceivedBlock {
             sent: Sent {
@@ -313,8 +315,10 @@ impl Shared {
             left: &mut block.left[..block.frames],
             right: &mut block.right[..block.frames],
         });
-        let nanos = started.elapsed().as_nanos() as u64;
-        self.plugin_nanos.store(nanos, Ordering::Relaxed);
+        let done = Instant::now();
+        let nanos = |since| done.saturating_duration_since(since).as_nanos() as u64;
+        self.plugin_nanos.store(nanos(started), Ordering::Relaxed);
+        self.late_nanos.store(nanos(deadline), Ordering::Relaxed);
         self.finished.0.store(sent, Ordering::Release);
         wake(&self.finished.0);
         true
@@ -769,7 +773,10 @@ mod tests {
         assert!(!app.send(&TRANSPORT, none(), now, &[9.0; 4], &[9.0; 4], None));
         // The plugin gets to it at last, and the next block is welcome again.
         assert!(plugin.serve(Duration::ZERO, |block| assert_eq!(*block.left, [1.0; 4])));
-        assert!(app.send(&TRANSPORT, none(), now, &sound, &sound, None));
+        assert!(app.late_nanos.load(Ordering::Relaxed) >= 5_000_000);
+        assert!(app.send(&TRANSPORT, none(), soon(), &sound, &sound, None));
+        assert!(plugin.serve(Duration::ZERO, |_| {}));
+        assert_eq!(app.late_nanos.load(Ordering::Relaxed), 0);
     }
 
     #[test]

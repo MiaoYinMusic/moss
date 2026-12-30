@@ -316,6 +316,8 @@ pub(crate) struct Shared {
     listing: Mutex<Option<ListingWish>>,
     offset: AtomicI64,
     correction: Mutex<Option<ClockCorrection>>,
+    // On this connection.
+    has_told_time: AtomicBool,
     rtt: AtomicI64,
     // Of the last connection, see Client::answer_time_us.
     greeting: AtomicI64,
@@ -668,6 +670,12 @@ impl Client {
         let measured = *self.shared.correction.lock().expect("clock");
         measured.map(ClockCorrection::adjusted)
     }
+
+    /// Whether the server has said what time it is since the last [`Event::Connected`]. The time
+    /// from before is wrong if this computer has slept meanwhile.
+    pub fn knows_time(&self) -> bool {
+        self.shared.has_told_time.load(Ordering::Acquire)
+    }
 }
 
 impl Drop for Client {
@@ -773,6 +781,7 @@ impl Clock {
             let offset = shared.offset.load(Ordering::Relaxed);
             let correction = ClockCorrection::new(offset.saturating_sub(ahead) / 1_000);
             *shared.correction.lock().expect("clock") = Some(correction);
+            shared.has_told_time.store(true, Ordering::Release);
         }
         true
     }
@@ -1138,6 +1147,7 @@ impl Worker {
         let connected = Instant::now();
         self.transfers.reconnect();
         self.shared.rtt.store(0, Ordering::Relaxed);
+        self.shared.has_told_time.store(false, Ordering::Release);
         let remote = matches!(self.config.address, Address::Tls { .. });
         let mut awaiting_room = None;
         let mut room_number = 0;

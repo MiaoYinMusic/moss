@@ -50,7 +50,9 @@ Apple describes a spring by its response in seconds and its damping, where 1.0 m
 | A panel opens, or rows make room | 0.35 | 1.0 | 325 ms |
 | Something was thrown | 0.30 | 0.8 | 179 ms |
 
-GPUI wants stiffness and damping instead. With a mass of 1, this gives the same spring:
+For the second row, use `widgets::glide` (`widgets/motion.rs`). It says how far something is on its way from 0 to 1. It turns round with the speed it has, knows Reduce Motion and asks for no frames at rest. For a part that is not always drawn, use `glide_if`, or it asks for frames in which nothing changes. From that number, work out place, width and color, so that they arrive together.
+
+For another spring, GPUI wants stiffness and damping instead. With a mass of 1, this gives the same one:
 
 ```rust
 fn spring(response: f32, damping: f32) -> SpringConfig {
@@ -68,11 +70,11 @@ fn spring(response: f32, damping: f32) -> SpringConfig {
 
 Some people get dizzy from things that move. If they have turned on Reduce Motion, nothing travels, grows or turns: the end shows at once or fades in briefly, and what has changed is still clear.
 
-GPUI does not ask the system for this setting. Moss has to read [`accessibilityDisplayShouldReduceMotion`](https://developer.apple.com/documentation/appkit/nsworkspace/accessibilitydisplayshouldreducemotion) and hand it to `App::set_reduce_motion`, also when it changes while Moss runs. Then `with_spring` and single animations stand at their end without further frames, so a brief fade needs steps of your own with `SpringConfig::step`. If nothing in `crates/app` calls it yet, that is part of your change.
+Moss asks macOS and Windows for this setting twice a second and hands it to GPUI. On Linux it cannot ask yet, so there everything moves. Read it with `cx.reduce_motion()`. `widgets::glide` goes on counting then, for a fade: change a color with it and no place. `with_spring` and single animations of GPUI stand at their end at once.
 
 ## How to check it
 
-1. Take pictures of single frames: before, the first one that moves, the middle, the last one that moves, and at rest. An impression is not enough.
+1. Take pictures of single frames: before, the first one that moves, the middle, the last one that moves, and at rest. An impression is not enough. A [script](ui-tests.md) sees no motion until it says `motion on`; then `shot` and `wait 0.016` take one frame after the other.
 2. Do it again with Reduce Motion.
 3. Click again in the middle, click ten times quickly, use the keyboard, and let somebody else make the change.
 4. Look for a jump between two frames, at the beginning and at the end, also of shadows and colors. Nothing may be cut off, and nothing covered that was visible before.
@@ -82,3 +84,7 @@ GPUI does not ask the system for this setting. Moss has to read [`accessibilityD
 ## What a design says
 
 For each thing that moves: its job, from where to where, the spring with its numbers, what happens if it changes in the middle, what Reduce Motion shows and what a frame costs. And it names what stays still.
+
+## An example
+
+When somebody switches between Alone and Together, one light slides from one half to the other. Its job is to show which half counts now, also for those who only follow. `presenters/together.rs` draws it and works out both of its edges from the widths of the halves in this frame, so a face that comes or a narrower window moves it at once. The words stay where they are, and the light carries a copy of them in the color that is easier to read. Only what stands after the green ring, a face or the number of further people, makes room for it: 6 points at most, with the same spring. With Reduce Motion, one half fades out while the other fades in. The tests in `ui_tests/together.rs` move the clock by hand and look at the way, at a turn in the middle and at the rest.

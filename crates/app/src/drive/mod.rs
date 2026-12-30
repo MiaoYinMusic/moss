@@ -358,6 +358,8 @@ fn open(script: Script, args: Args, mut parts: Parts, notice: Option<String>, cx
         marks::never_translated("Offline");
         cx.set_global(Hidden);
     }
+    cx.set_global(widgets::Still);
+    cx.set_reduce_motion(true);
     // While this is there, no plugins are looked for that the script has not named.
     cx.set_global(script);
     cx.set_global(Answers::default());
@@ -427,6 +429,7 @@ enum Action<'a> {
     Choose(&'a str),
     Offer(crate::updates::Version, &'a str),
     Microphone(Option<f32>),
+    Motion(&'a str),
     Size(Position),
     FullScreen,
     Quit,
@@ -589,6 +592,12 @@ fn parse(mut line: &str) -> Result<Action<'_>> {
             "off" => None,
             pitch => Some(pitch.parse()?),
         }),
+        "motion" => {
+            let kind = word(&mut line)?;
+            let is_known = ["on", "reduced", "off"].contains(&kind);
+            ensure!(is_known, "Use motion on, motion reduced or motion off.");
+            Action::Motion(kind)
+        }
         "wait" => Action::Wait(seconds(word(&mut line)?)?),
         "wait-state" => {
             let count = if line.starts_with('"') {
@@ -1003,6 +1012,14 @@ impl Driver {
             Action::Microphone(pitch) => {
                 cx.update(|cx| cx.global::<Device>().pitch.set(pitch));
             }
+            Action::Motion(kind) => cx.update(|cx| {
+                if kind == "off" {
+                    cx.set_global(widgets::Still);
+                } else if cx.has_global::<widgets::Still>() {
+                    cx.remove_global::<widgets::Still>();
+                }
+                cx.set_reduce_motion(kind != "on");
+            }),
             Action::Mouse(verb, target, mods) => self.mouse(verb, target, mods, cx).await?,
             Action::DragFile(at, path) => {
                 let [position] = self.positions([at], cx).await?;
@@ -1744,6 +1761,11 @@ mod tests {
         assert!(
             matches!(parse("wait 0.5").unwrap(), Action::Wait(t) if t == Duration::from_millis(500))
         );
+        assert!(matches!(
+            parse("motion reduced").unwrap(),
+            Action::Motion("reduced")
+        ));
+        assert!(parse("motion fast").is_err());
         assert!(
             matches!(parse("scroll 1,2 -3 4 alt").unwrap(), Action::Scroll(_, d, m) if d.x == px(-3.) && m.alt)
         );
