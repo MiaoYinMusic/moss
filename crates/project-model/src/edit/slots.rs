@@ -624,10 +624,10 @@ impl Editor {
                 if old.device.midi_effect().is_some() {
                     value = value.map(f64::round);
                 }
-                if value != old.knobs.get(knob).copied() {
-                    editor.put(slot, field, value);
-                } else if is_whole {
+                if is_whole {
                     editor.put_again(slot.into(), field, value.into());
+                } else if value != old.knobs.get(knob).copied() {
+                    editor.put(slot, field, value);
                 }
             }
             Ok(())

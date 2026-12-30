@@ -382,7 +382,11 @@ pub(super) fn apply(
         values.push((p.id, value));
     }
     if !values.is_empty() {
-        s.editor.turn_knobs(id, &values)?;
+        if preset.is_some() {
+            s.editor.set_knobs(id, &values)?;
+        } else {
+            s.editor.turn_knobs(id, &values)?;
+        }
     }
     Ok(parameters
         .iter()

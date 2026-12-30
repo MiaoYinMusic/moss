@@ -3,7 +3,8 @@
 mod support;
 
 use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request};
-use moss_project_session::Format;
+use moss_project_model::{Clock, Editor, Person, PersonId, TrackKind};
+use moss_project_session::{Effect, Format, Session};
 use serde_json::{Value, json};
 use support::Rig;
 
@@ -206,6 +207,46 @@ fn a_reverb_is_loaded_by_its_purpose() {
     assert_eq!(space["preset"], "Cathedral");
     let turned: Vec<_> = space["knobs"].as_object().unwrap().keys().collect();
     assert_eq!(turned, ["Dry", "Wet"], "a bus gives only the wet sound");
+}
+
+#[test]
+fn a_preset_request_keeps_its_knob_override_after_a_merge() {
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
+    let voice = s
+        .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+        .unwrap();
+    let slot = s.insert_effect(voice, Effect::Reverb, None).unwrap();
+    s.turn_knobs(slot, &[(2, Some(3.))]).unwrap();
+    let person = Person {
+        id: PersonId::from_raw(2),
+        name: "Ben".into(),
+        colour: None,
+    };
+    let mut ben = Editor::with_session(person, 2, Clock::fixed(1));
+    let start = s.editor().history_len();
+    ben.receive((1..).zip(s.editor().changes_since(0).cloned()))
+        .unwrap();
+    Session::load_preset_in(&mut ben, slot, 0).unwrap();
+    assert_eq!(ben.project().slot(slot).unwrap().knobs.get(&2), Some(&1.8));
+
+    // Anna's preset wins even though her override returns to the old value.
+    s.edit(|e| {
+        e.set_clock_correction(1000);
+        Ok(())
+    })
+    .unwrap();
+    let id = knobs(&mut d, &mut s, json!({"track":"Voice"}))["items"][0]["slot"].clone();
+    act(
+        &mut d,
+        &mut s,
+        json!([{"do":"set_effect","slot":id,"preset":"Vocal Hall","knobs":{"Decay":"3 s"}}]),
+    );
+    let next = ben.seen() + 1;
+    ben.receive((next..).zip(s.editor().changes_since(start).cloned()))
+        .unwrap();
+    let knobs = &ben.project().slot(slot).unwrap().knobs;
+    assert_eq!(knobs.get(&0), Some(&1.));
+    assert_eq!(knobs.get(&2), Some(&3.));
 }
 
 #[test]

@@ -189,6 +189,34 @@ fn both_set_the_same_knobs_and_one_has_all_of_them() {
 }
 
 #[test]
+fn a_preset_can_keep_a_knob_at_its_previous_value() {
+    let mut band = Band::new(2);
+    let anna = &mut band.editors[0];
+    let track = anna.audio_track();
+    let device = Device::BuiltIn(BuiltIn {
+        effect: 3,
+        name: "Reverb".into(),
+    });
+    let slot = anna.add_slot(track, device, None, None).unwrap();
+    anna.turn_knobs(slot, &[(2, Some(3.))]).unwrap();
+    band.sync_all();
+    band.editors[0]
+        .set_knobs(slot, &[(0, Some(1.)), (2, Some(1.8))])
+        .unwrap();
+    let ben = &mut band.editors[1];
+    ben.set_clock_correction(1000);
+    ben.group("Set Reverb", |e| {
+        e.set_knobs(slot, &[(0, Some(2.)), (2, Some(2.6))])?;
+        e.set_knobs(slot, &[(2, Some(3.))])
+    })
+    .unwrap();
+    band.sync_all();
+    let knobs = &band.editors[0].project().slot(slot).unwrap().knobs;
+    assert_eq!(knobs.get(&0), Some(&2.));
+    assert_eq!(knobs.get(&2), Some(&3.));
+}
+
+#[test]
 fn both_set_the_same_time_signature() {
     let mut band = Band::new(2);
     band.editors[0]
