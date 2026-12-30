@@ -1247,6 +1247,31 @@ fn a_new_side_chain_keeps_what_the_plugin_has_not_reported() {
     assert_eq!(knob_of_the_next_one(&host, &mut stage, slot), 9);
 }
 
+/// A bounce, a template or Disconnect asks all plug-ins while this one still gives its settings.
+#[test]
+fn another_question_for_the_settings_does_not_end_the_wait_of_a_side_chain() {
+    let ways: [fn(&mut Stage); 2] = [
+        |stage| stage.rig.sounds.slots.hurry(),
+        |stage| {
+            stage.rig.finish_settings(false);
+        },
+    ];
+    let knobs = ways.map(|ask| {
+        let (host, mut stage) = moody();
+        let (slot, key) = effect_with_a_key(&mut stage);
+        let plugin = host.fakes.running().remove(0);
+        plugin.takes.set(Duration::from_millis(500));
+        plugin.turn_silently(9);
+        drop(plugin);
+        (stage.rig.edit(|e| e.set_side_chain(&[slot], Some(key)))).unwrap();
+        stage.tick(&[]);
+        assert!(!stage.rig.sounds.slots.is_saved(), "it has been asked");
+        ask(&mut stage);
+        knob_of_the_next_one(&host, &mut stage, slot)
+    });
+    assert_eq!(knobs, [9, 9]);
+}
+
 /// Its settings are different at each save. If those became an edit, Redo would be gone.
 #[test]
 fn a_side_chain_can_be_undone_and_redone_while_the_window_is_open() {
