@@ -120,6 +120,7 @@ crates/sound-kit/src/lib.rs " dB"
 crates/sound-kit/src/lib.rs " kHz"
 crates/sound-kit/src/lib.rs " ms"
 crates/sound-kit/src/lib.rs " st"
+crates/sound-kit/src/lib.rs " ticks"
 
 # Ids, and what a search for a format finds.
 crates/app/src/effect_panel/waveform.rs "sampler-Slice"
@@ -435,3 +436,8 @@ crates/project-model/src/file_name.rs "LPT"
 crates/project-model/src/file_name.rs "NUL"
 crates/project-model/src/file_name.rs "PRN"
 crates/project-model/src/project_file.rs ".moss-aside-"
+
+# The steps of a pattern, one letter for each.
+crates/project-model/src/midi_effects/mod.rs "x.-CLH"
+crates/project-model/src/midi_effects/presets.rs "C.CC.CC.C.CC.CCC"
+crates/project-model/src/midi_effects/presets.rs "LCHC"

@@ -10,7 +10,10 @@ use crate::{
     short_ids::Thing,
 };
 use moss_effects::{Effect, Kind, Parameter, Unit};
-use moss_project_model::{Automated, BuiltIn, Device, MidiEffect, SlotId, TrackId};
+use moss_project_model::{
+    Automated, BuiltIn, Device, DrawnSteps, MIDI_STEPS, MidiEffect, NoteName, Slot, SlotId,
+    StepLane, TrackId,
+};
 use moss_project_session::wave_synth::stored;
 use moss_project_session::{Instrument, ParameterInfo, Session, presets};
 use schemars::JsonSchema;
@@ -38,6 +41,11 @@ pub(super) const ACTIONS: &[Action] = &[
         "set_midi_chord",
         GROUP,
         r#"{"slot":"s4","key":"C3","notes":["C3","Eb3","G3"]}"#,
+    ),
+    action::<Pattern>(
+        "set_midi_pattern",
+        GROUP,
+        r#"{"slot":"s6","steps":"x.xxC-LH","velocity":[100,60,80,60]}"#,
     ),
     action::<Bake>("apply_midi_effects", GROUP, r#"{"regions":"r1"}"#),
     action::<SetParameter>(
@@ -183,6 +191,8 @@ pub(crate) fn info(p: &Parameter) -> Value {
                 Unit::Semitones => "st",
                 Unit::Cents => "ct",
                 Unit::Beats => "beats",
+                Unit::Ticks => "ticks, 960 in a quarter note",
+                Unit::Key => "key, 60 is C3",
             };
             json!({"range":[min,max],"unit":unit})
         }
@@ -234,6 +244,19 @@ pub(crate) fn somebody_elses(editor: &moss_project_model::Editor, id: SlotId) ->
     })
 }
 
+/// Whether two names are the same but for the spelling of a note at the end: “Own C♯” is also
+/// “Own C#” and “Own Db”.
+fn same_note(name: &str, other: &str) -> bool {
+    let parts = |name: &str| {
+        let (words, note) = name.trim().rsplit_once(' ')?;
+        Some((
+            words.to_ascii_lowercase(),
+            NoteName::parse(note)?.pitch_class(),
+        ))
+    };
+    parts(name).is_some_and(|name| Some(name) == parts(other))
+}
+
 pub(super) fn knob(device: &Device, name: &str) -> Result<&'static Parameter, Problem> {
     let list = moss_project_session::built_in_parameters(device).ok_or_else(|| {
         Problem::new("Choose a built-in instrument or effect, or use parameter for a plug-in.")
@@ -242,6 +265,7 @@ pub(super) fn knob(device: &Device, name: &str) -> Result<&'static Parameter, Pr
     let is_modulation = !modulations.is_empty() && name.to_ascii_lowercase().contains(" to ");
     (list.iter().chain(modulations))
         .find(|p| title(p).eq_ignore_ascii_case(name))
+        .or_else(|| list.iter().find(|p| same_note(&title(p), name)))
         .ok_or_else(|| {
             if is_modulation {
                 return Problem::new(format!(
@@ -850,6 +874,193 @@ impl Act for Chord {
     }
 }
 
+/// Draw the pattern of an Arpeggiator, up to 32 steps in each lane. A lane is replaced as a whole and repeats:
+/// steps sets how long the pattern is, velocity and pitch can be shorter or longer. Lanes that you leave out stay.
+/// With from, only the given steps change.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Pattern {
+    slot: String,
+    /// One letter for each step: x next note, . rest, - tie, C all keys at once, L lowest key, H highest key.
+    #[schemars(length(min = 1, max = 32))]
+    steps: Option<String>,
+    /// Percent of the velocity of the key, 0 to 200. A step at 0 is silent and still uses up its note.
+    #[schemars(length(min = 1, max = 32))]
+    velocity: Option<Vec<i32>>,
+    /// Percent of the knob Length, 1 to 200.
+    #[schemars(length(min = 1, max = 32))]
+    length: Option<Vec<i32>>,
+    /// Semitones, -24 to 24.
+    #[schemars(length(min = 1, max = 32))]
+    pitch: Option<Vec<i32>>,
+    /// How often a step strikes, 1 to 8.
+    #[schemars(length(min = 1, max = 32))]
+    hits: Option<Vec<i32>>,
+    /// Percent, 0 to 100. The knob Chance multiplies it.
+    #[schemars(length(min = 1, max = 32))]
+    chance: Option<Vec<i32>>,
+    /// First step to change, from 1. Leave it out to replace whole lanes.
+    #[schemars(range(min = 1, max = 32))]
+    from: Option<usize>,
+}
+impl Pattern {
+    /// The lanes that are given, with the kinds first, because they set how long the others are.
+    fn lanes(&mut self) -> Result<Vec<(StepLane, Vec<i32>)>, Problem> {
+        let mut lanes = Vec::new();
+        if let Some(steps) = self.steps.take() {
+            let kinds = steps.chars().map(StepLane::kind).collect::<Option<_>>();
+            let kinds = kinds.ok_or_else(|| {
+                Problem::new(format!(
+                    "steps “{steps}” has a letter that is no step. Use x next note, . rest, - tie, C chord, L lowest or H highest."
+                ))
+            })?;
+            lanes.push((StepLane::Kind, kinds));
+        }
+        for (lane, values) in [
+            (StepLane::Velocity, &mut self.velocity),
+            (StepLane::Length, &mut self.length),
+            (StepLane::Pitch, &mut self.pitch),
+            (StepLane::Hits, &mut self.hits),
+            (StepLane::Chance, &mut self.chance),
+        ] {
+            lanes.extend(values.take().map(|values| (lane, values)));
+        }
+        for (lane, values) in &lanes {
+            let (name, range) = (lane_name(*lane), lane.range());
+            if !(1..=MIDI_STEPS).contains(&values.len()) {
+                return Err(Problem::new(format!(
+                    "Give {name} 1 to {MIDI_STEPS} values, one for each step."
+                )));
+            }
+            if let Some(value) = values.iter().find(|value| !range.contains(value)) {
+                let (least, most) = range.into_inner();
+                return Err(Problem::new(format!(
+                    "{name} has {value}. Choose whole numbers from {least} to {most}."
+                )));
+            }
+        }
+        Ok(lanes)
+    }
+}
+impl Act for Pattern {
+    fn act(mut self, s: &mut ActionContext) -> Result<Value, Problem> {
+        let slot = s.slot(&self.slot)?;
+        if slot.device.midi_effect() != Some(MidiEffect::Arpeggiator) {
+            return Err(Problem::new(
+                "Choose an Arpeggiator slot. Only this effect has a pattern.",
+            ));
+        }
+        let id = slot.id;
+        let lanes = self.lanes()?;
+        if lanes.is_empty() {
+            return Err(Problem::new(
+                "Give at least one of steps, velocity, length, pitch, hits or chance.",
+            ));
+        }
+        for (lane, mut values) in lanes {
+            let name = lane_name(lane);
+            let (all, own) = lane.lengths();
+            let slot = s.project().slot(id);
+            let count = slot.map_or(0, |slot| lane_length(slot, lane));
+            let first = if let Some(from) = self.from {
+                let end = (from.checked_sub(1)).and_then(|from| from.checked_add(values.len()));
+                if end.is_none_or(|end| end > count) {
+                    return Err(Problem::new(format!(
+                        "{name} has {count} steps now. Stay inside them, or leave from out to replace the whole lane."
+                    )));
+                }
+                from - 1
+            } else {
+                let length = values.len();
+                let knob = if lane == StepLane::Kind {
+                    Some(all)
+                } else {
+                    own
+                };
+                if let Some(knob) = knob {
+                    // Like the steps, also if it is that long already.
+                    s.editor.set_knobs(id, &[(knob, Some(length as f64))])?;
+                } else if length > count {
+                    return Err(Problem::new(format!(
+                        "{name} has {length} values, but the pattern has {count} steps. Give steps with as many letters, or turn the knob Steps."
+                    )));
+                }
+                // What was drawn behind it would come back with a longer pattern.
+                values.resize(MIDI_STEPS, lane.neutral());
+                0
+            };
+            let values = (first..).zip(values).collect();
+            let drawn = DrawnSteps {
+                slot: id,
+                lane,
+                values,
+            };
+            s.editor.set_midi_steps(&drawn)?;
+        }
+        let mut result = json!({"slot":s.name_of(Thing::Slot(id))});
+        if let Some(slot) = s.project().slot(id) {
+            result["pattern"] = pattern(slot, &[]).unwrap_or_else(|| json!({}));
+        }
+        Ok(result)
+    }
+}
+
+/// As the lanes are called in `set_midi_pattern` and in what somebody reads.
+fn lane_name(lane: StepLane) -> &'static str {
+    match lane {
+        StepLane::Kind => "steps",
+        StepLane::Velocity => "velocity",
+        StepLane::Length => "length",
+        StepLane::Pitch => "pitch",
+        StepLane::Hits => "hits",
+        StepLane::Chance => "chance",
+    }
+}
+
+/// After how many steps the lane begins anew.
+fn lane_length(slot: &Slot, lane: StepLane) -> usize {
+    let value = |id| {
+        let (min, max) = MidiEffect::Arpeggiator.range(id).unwrap().into_inner();
+        let saved = Session::standing_knob(slot, id).unwrap_or(0.);
+        (saved.round() as i32).clamp(min, max) as usize
+    };
+    let (all, own) = lane.lengths();
+    match own.map_or(0, value) {
+        0 => value(all),
+        own => own,
+    }
+}
+
+/// The lanes of an Arpeggiator in which something else is drawn than in `from`, the fields of a
+/// preset or nothing. They are written as `set_midi_pattern` takes them.
+pub(crate) fn pattern(slot: &Slot, from: &[(u16, f64)]) -> Option<Value> {
+    if slot.device.midi_effect() != Some(MidiEffect::Arpeggiator) {
+        return None;
+    }
+    let mut lanes = serde_json::Map::new();
+    for lane in StepLane::ALL {
+        let (least, most) = lane.range().into_inner();
+        let ids = (0..lane_length(slot, lane)).map(|step| lane.id(step));
+        let before = |id| from.iter().find(|field| field.0 == id).map(|field| field.1);
+        let number = |value: Option<f64>| {
+            value.map_or(lane.neutral(), |v| (v.round() as i32).clamp(least, most))
+        };
+        let values = ids.clone().map(|id| number(slot.knobs.get(&id).copied()));
+        let values: Vec<_> = values.collect();
+        if values.iter().copied().eq(ids.map(|id| number(before(id)))) {
+            continue;
+        }
+        let values = if lane == StepLane::Kind {
+            let letter = |kind: i32| StepLane::LETTERS.chars().nth(kind as usize);
+            json!(values.into_iter().filter_map(letter).collect::<String>())
+        } else {
+            json!(values)
+        };
+        lanes.insert(lane_name(lane).into(), values);
+    }
+    (!lanes.is_empty()).then_some(Value::Object(lanes))
+}
+
 /// Apply MIDI effects to regions as editable notes. Bypasses the chain on each affected track, including for unselected regions.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -904,6 +1115,31 @@ impl Act for Bake {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pattern_read_rounds_and_caps_saved_lane_lengths() {
+        let mut e = moss_project_model::demo::editor(0, 7);
+        let id = e
+            .insert_midi_effect(TrackId::from_raw(1), MidiEffect::Arpeggiator, None)
+            .unwrap();
+        let mut slot = e.project().slot(id).unwrap().clone();
+        // The editor would refuse these lengths or round them before writing.
+        slot.knobs.extend([
+            (4005, 33.),
+            (4006, 2.6),
+            (4008, 35.),
+            (StepLane::Kind.id(31), 1.),
+            (StepLane::Velocity.id(2), 60.),
+            (StepLane::Pitch.id(31), 12.),
+        ]);
+        let read = pattern(&slot, &[]).unwrap();
+        assert_eq!(read["steps"], json!(format!("{}.", "x".repeat(31))));
+        assert_eq!(read["velocity"], json!([100, 100, 60]));
+        let mut pitch = [0; MIDI_STEPS];
+        pitch[31] = 12;
+        assert_eq!(read["pitch"], json!(pitch));
+    }
+
     #[test]
     fn all_formats_are_listed_and_selectable_even_with_identical_class_bytes() {
         let p = moss_project_model::Plugin {

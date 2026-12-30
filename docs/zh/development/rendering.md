@@ -111,18 +111,20 @@
 - `Device::MidiFx(MidiEffect)` 追加在已有设备之后。`Project::midi_slots` 单独排序，原来音频机架的第一个插槽仍是乐器。参数从 3000 开始，复用 `Automated::Knob`。没有所有者，编辑权跟音符走。
 - `moss-project-model` 的 `MidiChain::score` 把片段音符、延音踏板和片段结束点按时间合并成一串事件。`MidiPlayer` 按歌曲 tick 处理输入、延迟事件和琶音步进。
 
-  小节来自 `Bars`，引擎用速度表把 tick 换成帧。随机只读种子、tick 和键号。离线的 `MidiScore::notes` 也跑这个播放器。同一 tick 同一键的多次击键在最后一级合并，最后一次的力度生效。
+  小节来自 `Bars`。Transposer 会跟着歌曲的调走时，效果链里也有调；有琶音器时也有速度，用来算它等同一只手其他键的 1/120 秒。其他效果链里只有默认值，所以换调、换速度时乐谱不变。引擎用速度表把 tick 换成帧。随机只读种子、tick 和键号。离线的 `MidiScore::notes` 也跑这个播放器。同一 tick 同一键的多次击键在最后一级合并，最后一次的力度生效。
 - `moss_project_session::playback_plan` 缓存乐谱和稀疏的键盘、踏板、待发事件快照。引擎在音频线程外预留播放器。开始播放、预备拍或离线预热结束、跳转和循环时，先从快照追到目标位置，处理该处的松键，再发仍在响的音。
 
   `Engine::set_plan` 在音频线程外比较乐谱，相同就沿用原来的播放器。乐谱有改动时只松开消失的键、弹出新增的键。现场输入和片段在每一步前合并，停播时用当前速度继续计时。
 
-  跳转保留现场的键和待发事件，换效果时按原顺序送回仍按着的键和踏板或“保持”留住的键。录音仍取原始输入。事件堆满时释放全部键，防止丢掉松键。
+  跳转保留现场的键和待发事件，换效果时按原顺序送回仍按着的键和踏板或“保持”留住的键。仍按着的键用 `MidiInput::Again` 送回，带着已经按下多久，扫弦和回声就接着走，不会重来。歌曲停着时，键盘的时钟仍在走，所以用 `MidiPlayer::stand` 告诉播放器停在哪里。录音仍取原始输入。事件堆满时释放全部键，防止丢掉松键。
 - 乐器渲染的配方记的是经过这些效果以后的音符，时间从片段自己的零点算起，另记有没有琶音器。效果怎么设、片段放在哪里都不进配方，所以结果相同的副本和各圈共用一份文件。哪些音会变取决于位置，因此仍逐圈查版本。
 
   哪个线程来查，就在自己的线程局部缓存（`thread_local`）里按轨道留着合并后的演奏，按起点把音符分给覆盖它且结束最晚的窗口。片段位置、源音符、控制器或效果链变化时重算。`Editor::apply_midi_effects` 为替身分离音符，写回所选片段并旁通轨道上的效果，合为一次撤销。
-- 操作都用明确的轨道、插槽或片段编号。`Session` 和 `Editor` 提供 `insert_midi_effect`、`turn_knobs`、`set_midi_chord` 和 `apply_midi_effects`。
+- 操作都用明确的轨道、插槽或片段编号。`Session` 和 `Editor` 提供 `insert_midi_effect`、`turn_knobs`、`set_midi_chord` 和 `apply_midi_effects`。Arpeggiator 音型的每一步、每一行都是插槽的一个字段（`StepLane`），两个人可以同时画不同的步。用 `Editor::set_midi_steps` 写入，拖动时用 `Session::draw_midi_steps`。
 
-  移动、旁通、移除沿用插槽操作。预置从零编号，调用 `Session::load_preset` 或 `Editor::load_midi_preset`。`Editor::quantize_notes_with` 的摇摆和强度用比例，范围用内部 tick，界面上的一个 tick 相当于 16 个内部 tick。
+  移动、旁通、移除沿用插槽操作。预置从零编号，调用 `Session::load_preset` 或 `Editor::load_midi_preset`，内容在 `midi_effects/presets.rs`。载入预置会写效果的每一个字段，没变的也写（`Editor::set_knobs`），所以两个人同时载入两个预置时，留下的是完整的一个。新预置要写明用途，测试会检查它的音量。窗口用 `Session::midi_preview` 画音符：它用播放器本身算一个效果，旋钮取手上正在拧的值。`Session::midi_lights` 是一个无锁的环形缓冲区，引擎把每次按键和松键写进去，每个窗口用自己的读取位置。
+
+  `Editor::quantize_notes_with` 的摇摆和强度用比例，范围用内部 tick，界面上的一个 tick 相当于 16 个内部 tick。
 
 ## 时间
 

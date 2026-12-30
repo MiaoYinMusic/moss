@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::actions::{
-    effects::{built_in, info, param_name, somebody_elses, title},
+    effects::{built_in, info, param_name, pattern, somebody_elses, title},
     groups, pitch as tuning,
     sampler::recording_id,
 };
@@ -1838,6 +1838,9 @@ fn knobs(s: &Session, id: SlotId, skip: usize) -> Result<Value, Problem> {
         let names = presets(&slot.device).into_iter().map(|preset| preset.name);
         result["presets"] = names.collect();
         knob_notes(&slot.device, &mut result);
+        if let Some(pattern) = pattern(slot, &[]) {
+            result["pattern"] = pattern;
+        }
         crate::actions::wave_synth::describe(s, slot, &mut result);
         if let moss_project_session::SlotStatus::Crashed(why) = s.slot_state(id).status {
             result["remarks"] = json!([why]);

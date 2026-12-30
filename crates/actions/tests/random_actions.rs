@@ -927,7 +927,12 @@ fn order(r: &mut Random) -> Vec<&'static str> {
             "replace_effect",
             "remove_effect",
         ],
-        vec!["set_midi_chord", "midi_curve", "apply_midi_effects"],
+        vec![
+            "set_midi_chord",
+            "set_midi_pattern",
+            "midi_curve",
+            "apply_midi_effects",
+        ],
         vec![
             "instrument_curve",
             "volume",
@@ -1019,6 +1024,7 @@ fn setup(r: &mut Random) -> Value {
         {"do":"add_track","kind":"audio","name":"Mic"},
         {"do":"add_track","kind":"bus","name":"Room"},
         {"do":"add_effect","track":"keys","effect":"Chord"},
+        {"do":"add_effect","track":"keys","effect":"Arpeggiator"},
         {"do":"add_effect","track":"bass","effect":"Gain"},
         phrase(&json!("keys"),"1",r), phrase(&json!("bass"),"1.1.1.20",r),
         phrase(&json!("keys"),"2",r),
@@ -1058,6 +1064,7 @@ fn generate(op: &str, v: &Value, r: &mut Random, p: &Project) -> Value {
     let group = &v["groups"][0]["group"];
     let send = &bass["sends"][0]["id"];
     let chord = &keys["midi_effects"][0]["id"];
+    let arp = &keys["midi_effects"][1]["id"];
     let effect = slots(bass)
         .find(|s| s["name"] == "Compressor")
         .unwrap_or(&Value::Null);
@@ -1097,6 +1104,10 @@ fn generate(op: &str, v: &Value, r: &mut Random, p: &Project) -> Value {
             json!({"do":op,"slot":by(&bass["plug_ins"],"name",&json!("Gate"))["id"]})
         }
         "set_midi_chord" => json!({"do":op,"slot":chord,"key":"C3","notes":["C3",62+r.next(6),72]}),
+        "set_midi_pattern" => {
+            let steps = r.pick(&["x.xx", "xC-.LH", "x--x..x.", "C.......C......."]);
+            json!({"do":op,"slot":arp,"steps":steps,"velocity":[100,40+r.next(80)],"hits":[1,1+r.next(4)]})
+        }
         "apply_midi_effects" => json!({"do":op,"regions":{"track":keys["id"]}}),
         "volume" => automate(target, json!(db), json!(-10)),
         "pan" => {

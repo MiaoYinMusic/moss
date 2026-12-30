@@ -733,13 +733,17 @@ impl Planned {
         controls: &[PlanControl],
     ) -> Option<Arc<moss_project_model::MidiScore>> {
         let score = self.midi_fx.as_ref()?;
-        let held = mix.held.keys().any(|of| {
-            matches!(of, Automated::Knob(slot, _) if project.midi_slots(track).iter().any(|s| s.id == *slot))
+        let slots = mix.held.keys().filter_map(|of| match of {
+            Automated::Knob(slot, _) => Some(*slot),
+            _ => None,
         });
-        if overlay.is_none() && !held {
+        let mut slots = slots.chain(mix.drawn.iter().map(|drawn| drawn.slot));
+        let is_here = |slot| project.midi_slots(track).iter().any(|s| s.id == slot);
+        if overlay.is_none() && !slots.any(is_here) {
             return Some(score.clone());
         }
-        let chain = project.midi_chain_with(track, |of| mix.held.get(&of).copied())?;
+        let chain =
+            project.midi_chain_with(track, |of| mix.held.get(&of).copied(), mix.drawn.as_ref())?;
         let mut music = Performance::default();
         music
             .notes

@@ -1149,6 +1149,7 @@ impl Renderer {
             deadline,
             stretch: &self.stretch,
             from: playing.then_some(self.frame),
+            is_stopped: self.state == State::Stopped && !self.leads_in,
             fades: self.fades,
         };
         let live = (self.live).take(callback.0, self.sample_rate, callback.1, frames);

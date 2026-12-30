@@ -238,6 +238,14 @@
 3004|Swing||range 50 62.5 75 Percent|50
 3005|Latch||switch|0
 3006|Seed||range 0 32767.5 65535 Factor|1
+4000|Variation||choice ["Straight", "There and Back", "Outside In", "Leapfrog", "Low Pedal", "High Pedal", "Twice", "Shuffled", "Shuffled Once"]|0
+4001|Restart||choice ["Bar", "2 Bars", "4 Bars", "8 Bars", "Song", "Chord"]|0
+4002|Catch||range 0 60 120 Ticks|48
+4003|Legato||range 0 50 100 Percent|0
+4004|Chance||range 0 50 100 Percent|100
+4005|Steps||range 1 16.5 32 Factor|16
+4006|Velocity Steps||range 0 16 32 Factor|0
+4008|Pitch Steps||range 0 16 32 Factor|0
 [Chord]
 3010|Mode||choice ["Transpose", "Per Key"]|0
 3011|Voice 1||range -24 0.5 25 Semitones|0
@@ -246,23 +254,62 @@
 3014|Voice 4||range -24 0.5 25 Semitones|25
 3015|Voice 5||range -24 0.5 25 Semitones|25
 3016|Voice 6||range -24 0.5 25 Semitones|25
+4256|Strum||range 0 480 960 Ticks|0
+4257|Strum Direction||choice ["Low to High", "High to Low", "Alternate 1/8", "Alternate 1/16"]|0
+4258|Velocity Tilt||range -100 0 100 Percent|0
+4259|Voicing||choice ["As Set", "Close", "Open", "Close and Bass", "Open and Bass"]|0
+4260|Lowest Note||range 24 60 96 Key|55
+4261|Low Key||range 0 63.5 127 Key|0
+4262|High Key||range 0 63.5 127 Key|127
 [Transposer]
 3020|Transpose||range -24 0 24 Semitones|0
 3021|Scale||choice ["Chromatic", "Major", "Minor", "Major Pentatonic", "Minor Pentatonic", "Dorian", "Mixolydian"]|0
 3022|Root||choice ["C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B"]|0
+4288|Outside Notes||choice ["Down", "Up", "Leave Out"]|0
+4289|More Scales||choice ["Off", "Song Key", "Own Notes", "Harmonic Minor", "Melodic Minor", "Phrygian", "Lydian", "Locrian", "Major Blues", "Minor Blues", "Phrygian Dominant", "Hungarian Minor", "Whole Tone", "Half-Whole", "Hirajoshi", "In-sen"]|0
+4290|Scale Steps||range -14 0 14 Factor|0
+4291|Own C||switch|1
+4292|Own C♯||switch|0
+4293|Own D||switch|1
+4294|Own E♭||switch|0
+4295|Own E||switch|1
+4296|Own F||switch|1
+4297|Own F♯||switch|0
+4298|Own G||switch|1
+4299|Own A♭||switch|0
+4300|Own A||switch|1
+4301|Own B♭||switch|0
+4302|Own B||switch|1
 [Velocity]
 3030|Scale||range 0 100 200 Percent|100
 3031|Fixed||range 0 63.5 127 Factor|0
 3032|Minimum||range 1 64 127 Factor|1
 3033|Maximum||range 1 64 127 Factor|127
 3034|Key Track||range -127 0 127 Factor|0
+4320|Curve||range -100 0 100 Percent|0
+4321|Dynamics||range 0 100 200 Percent|100
+4322|Center||range 1 64 127 Factor|80
+4323|Low Key||range 0 63.5 127 Key|0
+4324|High Key||range 0 63.5 127 Key|127
 [Note Repeater]
 3040|Repeats||range 1 8.5 16 Factor|3
 3041|Interval||choice ["1/4.", "1/4", "1/4T", "1/8.", "1/8", "1/8T", "1/16.", "1/16", "1/16T", "1/32.", "1/32", "1/32T"]|4
 3042|Velocity||range -127 0 127 Factor|-15
 3043|Pitch||range -24 0 24 Semitones|0
+4352|Velocity Ratio||range 0 50 100 Percent|100
+4353|Spacing||range 50 100 150 Percent|100
+4354|Chance||range 0 50 100 Percent|100
+4355|Seed||range 0 32767.5 65535 Factor|1
+4356|Low Key||range 0 63.5 127 Key|0
+4357|High Key||range 0 63.5 127 Key|127
 [Randomizer]
 3050|Pitch||range 0 12 24 Semitones|0
 3051|Velocity||range 0 63.5 127 Factor|12
 3052|Delay Ticks||range 0 480 960 Factor|0
 3053|Seed||range 0 32767.5 65535 Factor|1
+4384|Chance||range 0 50 100 Percent|100
+4385|Human Timing||range 0 30 60 Ticks|0
+4386|Human Velocity||range 0 15 30 Factor|0
+4387|Repeat Every||choice ["Never", "1 Bar", "2 Bars", "4 Bars", "8 Bars"]|0
+4388|Low Key||range 0 63.5 127 Key|0
+4389|High Key||range 0 63.5 127 Key|127

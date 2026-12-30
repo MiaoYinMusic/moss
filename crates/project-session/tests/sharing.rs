@@ -408,8 +408,6 @@ fn two_people_who_load_a_preset_hear_one_of_the_two() {
     let (mut a, mut b) = together();
     let mut slots = a.every_device();
     let device = |rig: &Rig, slot| rig.project().slot(slot).unwrap().device.clone();
-    // Those of the MIDI effects are written knob by knob until they get their new presets.
-    slots.retain(|slot| device(&a, *slot).midi_effect().is_none());
     slots.retain(|slot| presets(&device(&a, *slot)).len() > 1);
     let numbers = |rig: &Rig, slot| {
         let knobs = built_in_parameters(&device(rig, slot)).unwrap().iter();

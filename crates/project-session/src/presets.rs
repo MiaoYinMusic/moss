@@ -21,7 +21,11 @@ pub fn presets(device: &Device) -> Vec<Preset> {
         good_for: None,
     };
     if let Some(effect) = device.midi_effect() {
-        return effect.presets().into_iter().map(plain).collect();
+        let presets = effect.presets().iter().map(|preset| Preset {
+            name: preset.name,
+            good_for: Some(preset.purpose),
+        });
+        return presets.collect();
     }
     if let Some(instrument) = instrument_of(device) {
         return instrument.presets().into_iter().map(plain).collect();
@@ -38,8 +42,7 @@ pub fn presets(device: &Device) -> Vec<Preset> {
 /// Where a preset puts the knobs of a device.
 pub fn preset_knobs(device: &Device, index: usize) -> Option<Vec<(u16, f64)>> {
     if let Some(effect) = device.midi_effect() {
-        let knobs = effect.preset(index)?.into_iter();
-        return Some(knobs.filter_map(|(id, value)| Some((id, value?))).collect());
+        return effect.preset(index);
     }
     match instrument_of(device) {
         Some(instrument) => instrument.preset(index),

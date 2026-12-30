@@ -211,10 +211,6 @@ fn values(session: &Session, slot: SlotId) -> BTreeMap<u16, f64> {
     let values = parameters.iter();
     let values = values.filter_map(|it| Some((it.id, session.knob(slot, it.id)?)));
     let mut values: BTreeMap<_, _> = values.collect();
-    if let Some(s) = session.project().slot(slot)
-        && s.device.midi_effect() == Some(moss_project_model::MidiEffect::Chord)
-    {
-        values.extend(s.knobs.range(3100..).map(|(&k, &v)| (k, v)));
-    }
+    values.extend(session.midi_fields(slot));
     values
 }

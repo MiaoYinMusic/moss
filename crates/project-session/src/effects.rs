@@ -2,8 +2,10 @@
 
 use moss_effects::Effect;
 use moss_project_model::{
-    Automated, BuiltIn, Device, EditError, Editor, Project, Slot, SlotId, TrackId, TrackKind,
+    Automated, BuiltIn, Device, DrawnSteps, EditError, Editor, MidiLights, PlayNote, Project, Slot,
+    SlotId, Ticks, TrackId, TrackKind,
 };
+use std::collections::BTreeMap;
 
 use crate::presets::{preset_knobs, write_as_a_whole};
 use crate::wave_synth::stored;
@@ -278,6 +280,12 @@ impl Session {
                 value
             });
         }
+        Self::standing_knob(slot, id)
+    }
+
+    /// Where a knob stands in the song, without its curve and the hands on it.
+    pub fn standing_knob(slot: &Slot, id: u16) -> Option<f64> {
+        let parameter = parameter(slot, id)?;
         Some(slot.knobs.get(&id).copied().unwrap_or(parameter.default))
     }
 
@@ -384,7 +392,11 @@ pub fn midi_parameters(fx: crate::MidiEffect) -> &'static [moss_effects::Paramet
                 .map(|k| {
                     let kind = if k.choices.is_empty() {
                         let unit = match k.id {
-                            3003 | 3004 | 3030 => Unit::Percent,
+                            3003 | 3004 | 3030 | 4003 | 4004 | 4258 | 4320 | 4321 => Unit::Percent,
+                            4352..=4354 | 4384 => Unit::Percent,
+                            4002 | 4256 | 4385 => Unit::Ticks,
+                            4260..=4262 | 4323 | 4324 | 4356 | 4357 => Unit::Key,
+                            4388 | 4389 => Unit::Key,
                             3011..=3016 | 3020 | 3043 | 3050 => Unit::Semitones,
                             _ => Unit::Factor,
                         };
@@ -394,7 +406,7 @@ pub fn midi_parameters(fx: crate::MidiEffect) -> &'static [moss_effects::Paramet
                             max: k.max.into(),
                             unit,
                         }
-                    } else if k.id == 3005 {
+                    } else if k.choices == ["Off", "On"] {
                         Kind::Switch
                     } else {
                         Kind::Choice(k.choices)
@@ -426,6 +438,44 @@ impl Session {
         notes: &[u8],
     ) -> Result<(), SessionError> {
         Ok(self.core.editor.set_midi_chord(slot, key, notes)?)
+    }
+    /// Draws steps of an arpeggiator. Until `finished`, only this computer plays them.
+    pub fn draw_midi_steps(
+        &mut self,
+        drawn: DrawnSteps,
+        finished: bool,
+    ) -> Result<(), SessionError> {
+        self.core.mix.is_new = true;
+        if !finished {
+            self.core.mix.drawn = Some(drawn);
+            return Ok(());
+        }
+        self.core.mix.drawn = None;
+        Ok(self.core.editor.set_midi_steps(&drawn)?)
+    }
+    /// Lets go of the steps as if nobody had drawn them.
+    pub fn cancel_midi_steps(&mut self) {
+        self.core.mix.is_new |= self.core.mix.drawn.take().is_some();
+    }
+    /// What a MIDI effect has besides its knobs: the pitches of Chord for each key, and the
+    /// drawn steps of an arpeggiator, also while somebody draws them.
+    pub fn midi_fields(&self, slot: SlotId) -> BTreeMap<u16, f64> {
+        let project = self.project();
+        let drawn = self.core.mix.drawn.as_ref();
+        project.midi_fields(slot, drawn).unwrap_or_default()
+    }
+    /// What one MIDI effect makes of these notes until this time, with the numbers that
+    /// somebody here holds or draws just now. For the picture in its window.
+    pub fn midi_preview(&self, slot: SlotId, notes: &[PlayNote], until: Ticks) -> Vec<PlayNote> {
+        let mix = &self.core.mix;
+        let held = |of| mix.held.get(&of).copied();
+        let preview = self.project();
+        let preview = preview.midi_preview(slot, held, mix.drawn.as_ref(), notes, until);
+        preview.unwrap_or_default()
+    }
+    /// What the MIDI effects of a track do just now. See [`Project::midi_place`].
+    pub fn midi_lights(&self, track: TrackId) -> Option<&MidiLights> {
+        self.core.engine.midi_lights(crate::state::key_of(track))
     }
     pub fn apply_midi_effects(
         &mut self,
