@@ -2550,3 +2550,40 @@ fn what_was_moved_between_a_step_and_its_undo_still_counts() {
         7 * BAR + BAR / 2
     );
 }
+
+/// Ben was offline. What he had made before arrives on a track that Anna has deleted and brought
+/// back meanwhile, and there both see it.
+#[test]
+fn what_arrives_on_a_track_that_came_back_does_not_go_with_it() {
+    let cases = |nth: u8| [nth & 1 > 0, nth & 2 > 0, nth & 4 > 0];
+    for [goes_back, is_note, is_first] in (0..8).map(cases) {
+        let (mut band, track, clip) = pair();
+        let source = band.editors[0].project().clip(clip).unwrap().source;
+        let [anna, ben] = &mut band.editors[..] else {
+            panic!("two people");
+        };
+        let before = anna.history().last().unwrap().id;
+        if is_note {
+            ben.add_notes(source, &[note(BAR, BEAT, 67)]).unwrap();
+        } else {
+            ben.add_midi_clip(track, 8 * BAR, BAR, "Ben's").unwrap();
+        }
+        anna.delete_tracks(&[track]).unwrap();
+        match goes_back {
+            true => anna.go_back_to(before).unwrap(),
+            false => drop(undo(anna).unwrap()),
+        }
+        // Whose edits reach the server first.
+        band.sync(usize::from(is_first));
+        band.sync_all();
+        let song = band.editors[0].project().clone();
+        let error = match goes_back {
+            true => undo(&mut band.editors[0]),
+            false => redo(&mut band.editors[0]),
+        };
+        let case = format!("goes back {goes_back}, note {is_note}, first {is_first}");
+        let error = error.expect_err(&case).to_string();
+        assert!(error.contains(": Ben has "), "{case}: {error}");
+        assert_eq!(*band.editors[0].project(), song, "{case}");
+    }
+}

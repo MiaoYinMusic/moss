@@ -1949,6 +1949,16 @@ impl Editor {
             && !step.is_some_and(|step| step.change.kind == ChangeKind::Automatic)
     }
 
+    /// Whether this is of somebody else and has come after a step that had brought something back,
+    /// or after a step that is redone now. That can be older than the step.
+    fn has_come_since(&self, origin: ChangeId, id: ChangeId, by: UndoBy, redo: bool) -> bool {
+        let kind = self.history.step(id).map(|step| &step.change.kind);
+        let place = |id| self.history.place(id);
+        (redo || matches!(kind, Some(ChangeKind::Undo(_) | ChangeKind::GoBack(_))))
+            && place(origin) > place(id)
+            && self.is_work_of_others(origin, by)
+    }
+
     /// Every region of notes with its source, and with those of its other takes.
     fn note_windows(&self) -> impl Iterator<Item = (&crate::Clip, SourceId)> {
         let clips = self.project.clips();
@@ -1970,10 +1980,7 @@ impl Editor {
     ) -> Result<(), EditError> {
         // To redo a join gives back what it had copied then. What has come since is not in it,
         // even if it is older.
-        let is_redo = redo || !self.history.undone_by(id).is_empty();
-        let place = |id| self.history.place(id);
-        let has_come =
-            |origin| is_redo && place(origin) > place(id) && self.is_work_of_others(origin, by);
+        let has_come = |origin| self.has_come_since(origin, id, by, redo);
         let is_music = matches!(
             self.birth(object),
             Some(Birth::Clip | Birth::Note { .. } | Birth::Control { .. })
@@ -2126,7 +2133,8 @@ impl Editor {
                 if born.contains(&clip.id.0) || born.contains(&clip.track.0) {
                     if born.contains(&clip.track.0)
                         && let Some(placed) = self.document.entry(clip.id.0, Field::PLACEMENT)
-                        && theirs(placed.origin)
+                        && (theirs(placed.origin)
+                            || self.has_come_since(placed.origin, id, by, redo))
                     {
                         let what = format!("has put {} on that track", self.describe(clip.id.0));
                         return Err(self.blocked(Some(placed.origin), what));
