@@ -1347,14 +1347,10 @@ impl Timeline {
                         w.edit(cx, |e| e.stretch_from_edge(&ids, ratio, left));
                         return;
                     }
-                    let edge = |c: &Clip| if left { c.start } else { c.end() };
-                    let moved = preview.iter().filter(|c| {
-                        (w.project().clip(c.id)).is_some_and(|old| edge(old) != edge(c))
-                    });
-                    let edges: Vec<_> = moved.map(|c| (c.id, edge(c))).collect();
-                    if edges.is_empty() {
-                        return;
-                    }
+                    let edges: Vec<_> = preview
+                        .iter()
+                        .map(|c| (c.id, if left { c.start } else { c.end() }))
+                        .collect();
                     w.edit(cx, |e| {
                         if left {
                             e.trim_left(&edges)

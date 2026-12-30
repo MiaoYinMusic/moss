@@ -542,6 +542,26 @@ fn a_joined_recording_keeps_the_first_place_colour_and_height() {
     assert!(e.project().clips().eq(before.clips()));
 }
 
+/// A hand that slips on an edge says where it is already.
+#[test]
+fn an_edge_that_stays_where_it_is_is_no_edit() {
+    for reversed in [false, true] {
+        for percent in [100., 137.] {
+            let mut e = editor(0);
+            let track = e.audio_track();
+            let clip = e.add_recording(track, two_bars(1), BEAT, 0, "").unwrap();
+            e.set_region_stretch(&[clip], percent).unwrap();
+            e.set_region_reverse(&[clip], reversed).unwrap();
+            let (start, end) = e.span(clip);
+            let before = e.document().clone();
+            e.trim_left(&[(clip, start)]).unwrap();
+            assert!(*e.document() == before, "left, {reversed}, {percent}");
+            e.trim_right(&[(clip, end)]).unwrap();
+            assert!(*e.document() == before, "right, {reversed}, {percent}");
+        }
+    }
+}
+
 #[test]
 fn joining_cannot_cover_or_uncover_another_region() {
     for (start, end) in [(BEAT, 2 * BEAT), (0, BEAT), (BAR, 2 * BAR)] {
