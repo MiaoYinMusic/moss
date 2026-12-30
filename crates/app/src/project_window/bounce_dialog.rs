@@ -91,6 +91,10 @@ impl BounceDialog {
             let focus = field.focus_handle(cx);
             // Also when another program comes to the front. The other field may have waited for this.
             let left = |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                // The window can stay for a question after its project is closed.
+                if this.document.read(cx).is_closed() {
+                    return;
+                }
                 for edge in Edge::BOTH {
                     this.write_field(edge, true, cx);
                 }
