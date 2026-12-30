@@ -4,8 +4,7 @@
 //! of Musical Instruments.
 
 use super::step::{FRAMES, Fall, Lane, Slope, highest, sine};
-use crate::wave::settle;
-use moss_sound_kit::{log2, octaves};
+use moss_sound_kit::{log2, octaves, settle};
 
 pub const MODES: usize = 8;
 

@@ -9,8 +9,8 @@ use super::{
     noise::{Grains, Rise},
     step::{FRAMES, Fall, Lane, Line, Slope},
 };
-use crate::wave::{scatter, transform};
-use moss_sound_kit::{log2, octaves, sine};
+use crate::wave::transform;
+use moss_sound_kit::{log2, octaves, scatter, sine};
 use std::sync::OnceLock;
 
 pub const BANDS: usize = 6;

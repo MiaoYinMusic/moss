@@ -1,5 +1,6 @@
 use super::*;
-use crate::wave::{half::Half, tables::build, transform::transform};
+use crate::wave::{tables::build, transform::transform};
+use moss_sound_kit::Half;
 
 /// Sine, triangle, saw and square, each a third of the way from the one before.
 fn shapes() -> &'static Table {

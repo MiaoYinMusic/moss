@@ -4,8 +4,7 @@
 //! SVF equations using trapezoidal integration (2013).
 
 use super::step::highest;
-use crate::wave::settle;
-use moss_sound_kit::sine;
+use moss_sound_kit::{settle, sine};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Pass {

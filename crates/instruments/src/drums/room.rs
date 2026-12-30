@@ -8,8 +8,7 @@ use super::{
     filter::{Filters, Pass, Shape},
     step::{FRAMES, Line},
 };
-use crate::wave::settle;
-use moss_sound_kit::octaves;
+use moss_sound_kit::{octaves, settle};
 
 const LINES: usize = 8;
 /// In milliseconds. The next prime number of frames is taken.

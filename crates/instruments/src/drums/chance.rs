@@ -1,6 +1,6 @@
 //! What is a little different at each hit, and the same on every computer.
 
-use crate::wave::scatter;
+use moss_sound_kit::scatter;
 
 /// Belongs to one hit.
 pub struct Chance {

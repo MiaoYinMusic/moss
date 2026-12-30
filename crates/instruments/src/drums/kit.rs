@@ -8,8 +8,7 @@ use super::{
     step::{FRAMES, Lane, Line, Slope, knob_gain},
     voice::Glides,
 };
-use crate::wave::settle;
-use moss_sound_kit::{log2, octaves};
+use moss_sound_kit::{log2, octaves, settle};
 
 const MOVING: [All; 6] = [
     All::RoomDecay,

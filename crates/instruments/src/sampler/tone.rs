@@ -9,11 +9,10 @@ use crate::{
     clock::FRAMES,
     wave::{
         filter::{damping, resonate, warped},
-        half::Half,
-        step::{Ramp, STEP, settle},
+        step::{Ramp, STEP},
     },
 };
-use moss_sound_kit::{log2, octaves};
+use moss_sound_kit::{Half, log2, octaves, settle};
 use std::f64::consts::TAU;
 
 /// The places in the menu Filter.

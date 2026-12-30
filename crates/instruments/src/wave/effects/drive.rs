@@ -4,13 +4,10 @@
 use super::{Effect, Moment};
 use crate::{
     db,
-    wave::{
-        half::Half,
-        step::{Ramp, settle},
-    },
+    wave::step::{Ramp, settle},
 };
 use moss_audio_engine::Transport;
-use moss_sound_kit::{octaves, sine};
+use moss_sound_kit::{Half, octaves, sine};
 use std::f64::consts::{LOG2_E, PI, TAU};
 
 /// The crest of a sine at -12 dB, which is a single voice at the default Level. It comes out as

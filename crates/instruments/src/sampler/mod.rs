@@ -28,16 +28,14 @@ use crate::{
     clock::{Clock, FRAMES, place},
     plain,
     wave::{
-        half::Half,
         lfo::{Lfo, Points, Tempo},
-        step::{Ramp, settle},
-        voice::scatter,
+        step::Ramp,
     },
 };
 use map::Maps;
 use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
 use moss_project_model::MOST_TURNS;
-use moss_sound_kit::{Manual, clean, sample_rate_or_default};
+use moss_sound_kit::{Half, Manual, clean, sample_rate_or_default, scatter, settle};
 use moves::Amounts;
 use parameters::{Knobs, Smooth, Way};
 use std::{

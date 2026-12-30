@@ -2,7 +2,7 @@
 //! level is chosen so that a drum stays about as loud, whatever the drive.
 
 use super::step::{FRAMES, Lane, Line};
-use crate::wave::settle;
+use moss_sound_kit::settle;
 
 /// So many times the sound goes into the curve.
 pub fn push(drive: f64) -> f64 {

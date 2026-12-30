@@ -280,3 +280,10 @@ fn constructors_reject_invalid_tables() {
     }
     assert!(std::panic::catch_unwind(|| list(1, "Test", &["A", "B"], 1, 0.)).is_err());
 }
+
+#[test]
+fn only_what_can_be_heard_stays() {
+    let mut numbers = [0.5, -1e-19, 1e-21, -4e11, 2e12, f32::NEG_INFINITY, f32::NAN];
+    settle(&mut numbers);
+    assert_eq!(numbers, [0.5, -1e-19, 0., -4e11, 0., 0., 0.]);
+}

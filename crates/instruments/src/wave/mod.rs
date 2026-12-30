@@ -4,7 +4,6 @@
 mod effects;
 pub(crate) mod envelope;
 pub(crate) mod filter;
-pub(crate) mod half;
 pub(crate) mod lfo;
 mod matrix;
 mod mover;
@@ -29,11 +28,10 @@ pub use shown::{Passing, Stage, View};
 use crate::{Controls, db, plain};
 use effects::Effects;
 use filter::ECHOES;
-use half::Half;
 use lfo::{Lfo, Tempo};
 use matrix::Matrix;
 use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
-use moss_sound_kit::{Manual, clean, sample_rate_or_default};
+use moss_sound_kit::{Half, Manual, clean, sample_rate_or_default};
 use mover::Mover;
 use osc::Room;
 use parameters::Values;
@@ -48,11 +46,9 @@ use std::{
     },
     time::Instant,
 };
-pub(crate) use step::settle;
 use step::{FRAMES, Ramp, STEP};
 pub(crate) use transform::transform;
-pub(crate) use voice::scatter;
-use voice::{Sound, Start, Voice};
+use voice::{Sound, Start, Voice, scatter};
 
 /// The knobs that choose a table.
 pub const TABLES: [u16; 2] = [4101, 4131];
