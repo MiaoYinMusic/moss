@@ -47,6 +47,8 @@ impl Pieces {
         loop {
             into.truncate(before);
             let end = self.written.load(Acquire);
+            // A Compressor that was started anew has written fewer than its reader has seen.
+            let seen = if seen > end { 0 } else { seen };
             let first = seen.max(end.saturating_sub(PIECES as u64 - 1));
             for i in first..end {
                 let of = &self.ring[(i % PIECES as u64) as usize];

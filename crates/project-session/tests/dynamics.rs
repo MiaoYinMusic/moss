@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use moss_effects::Slice;
 use moss_project_model::{
-    Automated, NewNote, TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind, UndoScope,
+    Automated, NewNote, SlotId, TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind, UndoScope,
 };
 use moss_project_session::{Effect, Instrument, MatchLoudness, SessionError};
 use support::{Rig, TICK, peak};
@@ -226,4 +226,31 @@ fn match_loudness_makes_a_track_as_loud_as_without_its_compressor() {
     let of = Automated::Knob(slot, MAKEUP);
     rig.edit(|e| e.add_points(of, &[(0, 0.5)])).unwrap();
     assert!(refused(&rig, slot).starts_with("A curve moves"));
+}
+
+/// It has heard four of its five seconds.
+fn half_matched(rig: &mut Rig, slot: SlotId) -> MatchLoudness {
+    rig.play_from(BAR);
+    rig.play_for(Duration::from_secs(1));
+    let mut matching = MatchLoudness::start(rig, slot, None).unwrap();
+    for _ in 0..400 {
+        assert!(matching.poll(rig).is_none());
+        rig.play_for(TICK);
+    }
+    matching
+}
+
+/// The one that comes back has heard nothing yet.
+#[test]
+fn match_loudness_goes_on_with_a_compressor_that_was_removed_for_a_moment() {
+    let mut rig = Rig::new("Anna");
+    let track = organ(&mut rig);
+    let slot = rig.insert_effect(track, Effect::Compressor, None).unwrap();
+    rig.turn_knobs(slot, &[(THRESHOLD, Some(-40.))]).unwrap();
+    let matching = half_matched(&mut rig, slot);
+    rig.remove_plugin(slot).unwrap();
+    rig.play_for(Duration::from_millis(50));
+    rig.undo(UndoScope::Everything).unwrap();
+    let makeup = matched(&mut rig, matching).unwrap();
+    assert!(makeup > 1., "{makeup}");
 }

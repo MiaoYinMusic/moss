@@ -161,6 +161,19 @@ fn match_loudness_makes_on_and_off_equally_loud() {
     assert_eq!(matching_makeup(&[gone; 40], 1.), None);
 }
 
+/// Whoever takes back that a Compressor was removed starts another one, and the reader has already
+/// seen more of the first than there is of this one.
+#[test]
+fn a_new_compressor_answers_a_reader_of_the_one_before() {
+    let (mut p, c) = create(Compressor, RATE, &[]);
+    let mut pieces = vec![];
+    assert_eq!(c.pieces(20, &mut pieces), 0);
+    render(&mut *p, &tone(SECOND, 1000., -6.));
+    let seen = c.pieces(20, &mut pieces);
+    assert!((8..=10).contains(&seen), "{seen}");
+    assert_eq!(pieces.len() as u64, seen);
+}
+
 /// By how much, over the blocks that both gates of the loudness let through before.
 fn louder_where_it_is_heard(before: &Sound, after: &Sound) -> f64 {
     let blocks = (0..before.len() / 4800 - 3).map(|i| {
