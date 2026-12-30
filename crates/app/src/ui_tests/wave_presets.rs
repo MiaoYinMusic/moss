@@ -198,6 +198,58 @@ fn escape_goes_back_after_a_macro_was_tried(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_menu_stays_with_its_preset(cx: &mut TestAppContext) {
+    if !has_wave_synth("wave_presets::the_menu_stays_with_its_preset", &["en"]) {
+        return;
+    }
+    let (mut r, slot) = opened(cx);
+    // As an agent does it, or another window.
+    let save = |r: &mut Rig, name: &str| {
+        let files = files(r);
+        r.edit(|e| {
+            files.save(e, slot, name, "Other", false).unwrap();
+        });
+        r.tick();
+        r.tick();
+        r.frames();
+    };
+    let own = |r: &Rig| -> Vec<_> {
+        let all = files(r).all().into_iter().filter(|it| it.is_own());
+        all.map(|it| (it.name, it.is_starred)).collect()
+    };
+    let open = |r: &mut Rig, name: &str| {
+        let line = line(r, name);
+        let at = r.center(line);
+        r.right_click(at);
+        assert!(r.is_shown("item-0"));
+    };
+    let pair = |name: &str, is_starred| (name.to_owned(), is_starred);
+    save(&mut r, "Middle");
+    click(&mut r, "preset-name");
+    click(&mut r, "shelf-own");
+    open(&mut r, "Middle");
+    save(&mut r, "Early");
+    assert!(r.is_shown("item-0"));
+    click(&mut r, "item-0");
+    assert_eq!(own(&r), [pair("Early", false), pair("Middle", true)]);
+
+    // A line stands for what it said, also if somebody has done it meanwhile.
+    open(&mut r, "Middle");
+    files(&r).star("Middle", false).unwrap();
+    r.tick();
+    r.frames();
+    click(&mut r, "item-0");
+    assert_eq!(own(&r), [pair("Early", false), pair("Middle", false)]);
+    open(&mut r, "Middle");
+    let delete = |file: &std::path::Path| std::fs::remove_file(file).map_err(|e| e.to_string());
+    files(&r).delete("Middle", delete).unwrap();
+    r.tick();
+    r.frames();
+    click(&mut r, "item-0");
+    assert_eq!(own(&r), [pair("Early", false)]);
+}
+
+#[gpui::test]
 fn save_as_asks_before_replacing(cx: &mut TestAppContext) {
     if !has_wave_synth("wave_presets::save_as_asks_before_replacing", &["en"]) {
         return;

@@ -105,6 +105,9 @@ pub(in crate::effect_panel) struct Browser {
     /// The one that somebody tries here, with the macros as this window has turned them.
     tried: Option<Sound>,
     form: Option<Form>,
+    /// The preset whose menu was opened last, and the lines of that menu. They stay, whatever
+    /// happens to the list below it.
+    asked: (String, Vec<Command>),
     /// Why something did not happen.
     problem: Option<String>,
     scroll: UniformListScrollHandle,
@@ -152,6 +155,11 @@ impl Browser {
             self.before = Some(sound.clone());
             self.tried = None;
         }
+    }
+
+    /// How many lines the menu of a preset has.
+    pub(super) fn count_commands(&self) -> usize {
+        self.asked.1.len()
     }
 
     /// Before each picture.
@@ -394,7 +402,8 @@ impl Panel {
             let all = library::list(cx);
             if let Some(n) = self.loaded(&all) {
                 let place = self.shown(&all, cx).iter().position(|it| *it == n);
-                self.open_preset_menu(n, self.below(place.unwrap_or(0), &all, cx), cx);
+                let at = self.below(place.unwrap_or(0), &all, cx);
+                self.open_preset_menu(&all[n].preset, at, cx);
             }
             return true;
         }
@@ -582,8 +591,7 @@ impl Panel {
     // ---- the menus ---------------------------------------------------------
 
     /// What can be done with a preset.
-    fn commands(&self, listed: &Listed) -> Vec<Command> {
-        let preset = &listed.preset;
+    fn commands(&self, preset: &InstrumentPreset) -> Vec<Command> {
         let is_loaded = preset.name == self.data.wave.sound.name;
         let is_edited = is_loaded && preset.differs_from(&self.data.wave.sound);
         let is_own = preset.is_own();
@@ -597,29 +605,22 @@ impl Panel {
         all
     }
 
-    /// How many lines the menu of a preset has.
-    pub(super) fn count_commands(&self, n: usize, cx: &App) -> usize {
+    /// Does nothing if that is not possible any more, or somebody else has done it.
+    pub(super) fn use_command(&mut self, item: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let (name, commands) = std::mem::take(&mut self.browser.asked);
         let all = library::list(cx);
-        all.get(n).map_or(0, |listed| self.commands(listed).len())
-    }
-
-    pub(super) fn use_command(
-        &mut self,
-        n: usize,
-        item: usize,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let all = library::list(cx);
-        let Some(listed) = all.get(n) else { return };
-        let name = listed.preset.name.clone();
-        match self.commands(listed).get(item) {
-            Some(Command::Star(on)) => self.star(&name, *on, cx),
+        let mut presets = all.iter().map(|it| &it.preset);
+        let Some(preset) = presets.find(|it| it.name == name) else {
+            return;
+        };
+        let command = commands.get(item).copied();
+        match command.filter(|it| self.commands(preset).contains(it)) {
+            Some(Command::Star(on)) => self.star(&name, on, cx),
             Some(Command::Save) => self.save(w, cx),
             Some(Command::SaveAs) => self.open_form(None, w, cx),
             Some(Command::Rename) => self.open_form(Some(name), w, cx),
             Some(Command::Show) => {
-                if let Some(file) = listed.preset.file() {
+                if let Some(file) = preset.file() {
                     cx.reveal_path(file);
                 }
             }
@@ -635,8 +636,9 @@ impl Panel {
         }
     }
 
-    fn open_preset_menu(&mut self, n: usize, at: Pos, cx: &mut Context<Self>) {
-        self.open_menu(menus::Of::Preset(n, at), Some(0), cx);
+    fn open_preset_menu(&mut self, preset: &InstrumentPreset, at: Pos, cx: &mut Context<Self>) {
+        self.browser.asked = (preset.name.clone(), self.commands(preset));
+        self.open_menu(menus::Of::Preset(at), Some(0), cx);
     }
 
     /// Below a line of the list, in the window of the synth.
@@ -649,12 +651,12 @@ impl Panel {
         point(px(x), px(y) + scrolled)
     }
 
-    fn preset_menus(&self, all: &[Listed], cx: &Context<Self>) -> Option<gpui::Deferred> {
+    fn preset_menus(&self, cx: &Context<Self>) -> Option<gpui::Deferred> {
         const ITEM: f32 = 26.;
         let menu = self.menu.as_ref()?;
         let (names, at, wide): (Vec<String>, _, _) = match menu.of {
-            menus::Of::Preset(n, at) => {
-                let commands = self.commands(all.get(n)?).into_iter();
+            menus::Of::Preset(at) => {
+                let commands = self.browser.asked.1.iter();
                 let names = commands.map(|command| match command {
                     Command::Star(true) => t!("Add to Favorites"),
                     Command::Star(false) => t!("Remove from Favorites"),
@@ -867,7 +869,7 @@ impl Panel {
             .child(list)
             .children(nothing)
             .children(problem);
-        body.child(page).children(self.preset_menus(&all, cx))
+        body.child(page).children(self.preset_menus(cx))
     }
 
     /// The name of the sound, its macros, and the buttons that save it, or the form for that.
@@ -1055,7 +1057,8 @@ impl Panel {
                     .text_color(dim)
                     .child(category_name(preset.category())),
             );
-        let wanted = preset.clone();
+        let wanted = std::rc::Rc::new(preset.clone());
+        let asked = wanted.clone();
         named(face, format!("preset-{n}"), name)
             .group("preset")
             .role(gpui::Role::ListItem)
@@ -1078,7 +1081,8 @@ impl Panel {
                 if widgets::wants_menu(event) {
                     let rings = p.rings.as_ref();
                     let corner = rings.map(|rings| rings.read(cx).origin.get());
-                    p.open_preset_menu(n, event.position - corner.unwrap_or_default(), cx);
+                    let at = event.position - corner.unwrap_or_default();
+                    p.open_preset_menu(&asked, at, cx);
                 }
             }))
     }

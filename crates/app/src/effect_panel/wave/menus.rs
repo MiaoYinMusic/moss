@@ -25,8 +25,8 @@ pub(super) enum Of {
     Drawing(u16),
     /// What the Matrix chooses, and where the menu is.
     Matrix(matrix::Cell, Pos),
-    /// The preset at this place in the library, and where the menu is.
-    Preset(usize, Pos),
+    /// The preset that the page Presets has asked about, and where the menu is.
+    Preset(Pos),
     /// Of a preset that is saved.
     Category,
 }
@@ -111,7 +111,7 @@ impl Panel {
             Of::Table(_) => (tables(), CATEGORIES.len()),
             Of::Drawing(_) => ((0..DRAWINGS.len()).map(Some).collect(), 1),
             Of::Matrix(cell, _) => cell.items(),
-            Of::Preset(n, _) => ((0..self.count_commands(n, cx)).map(Some).collect(), 1),
+            Of::Preset(_) => ((0..self.browser.count_commands()).map(Some).collect(), 1),
             Of::Category => (
                 (0..instrument_presets::CATEGORIES.len())
                     .map(Some)
@@ -144,7 +144,7 @@ impl Panel {
                 }
             }
             Of::Matrix(cell, _) => self.choose_cell(cell, item, cx),
-            Of::Preset(n, _) => self.use_command(n, item, w, cx),
+            Of::Preset(_) => self.use_command(item, w, cx),
             Of::Category => self.choose_category(item, cx),
         }
         cx.notify();
