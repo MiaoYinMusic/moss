@@ -409,39 +409,45 @@ fn a_ride_over_the_types_of_a_reverb_plays_back_each_of_them() {
 }
 
 #[test]
-fn thinning_keeps_reverb_types_and_undoes_all_curves_together() {
-    let mut rig = Rig::untitled("Anna");
-    let track = rig
-        .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+fn thinning_keeps_each_choice_and_undoes_all_curves_together() {
+    // The two points in the middle lie next to the line between the others: those of the Type at
+    // 1/3072 of the range, those of the Character at a third of the way to the next item.
+    for (effect, knob, items) in [
+        (Effect::Reverb, 0, [0., 3., 3., 4.]),
+        (Effect::Delay, 12, [0., 1., 1., 2.]),
+    ] {
+        let mut rig = Rig::untitled("Anna");
+        let track = rig
+            .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+            .unwrap();
+        let slot = rig.insert_effect(track, effect, None).unwrap();
+        let parameter = effect.parameter(knob).unwrap();
+        let choice = Automated::Knob(slot, knob);
+        let places = items.map(|item| parameter.to_unit(item));
+        let points = [0, 1, 2, 3].map(|i| (2 * i as i64 * BEAT, places[i]));
+        let pans = [Automated::Pan(track), Automated::Pan(TrackId::OUTPUT)];
+        let pan = [(0, -1.), (BEAT, 0.0005), (2 * BEAT, 1.)];
+        rig.edit(|e| {
+            e.add_points(choice, &points)?;
+            for of in pans {
+                e.add_points(of, &pan)?;
+            }
+            Ok(())
+        })
         .unwrap();
-    let slot = rig.insert_effect(track, Effect::Reverb, None).unwrap();
-    let kind = Effect::Reverb.parameter(0).unwrap();
-    let space = Automated::Knob(slot, 0);
-    let points = [(0, 0.), (2 * BEAT, 3.), (4 * BEAT, 3.), (6 * BEAT, 4.)];
-    let points = points.map(|(tick, value)| (tick, kind.to_unit(value)));
-    let pans = [Automated::Pan(track), Automated::Pan(TrackId::OUTPUT)];
-    let pan = [(0, -1.), (BEAT, 0.0005), (2 * BEAT, 1.)];
-    rig.edit(|e| {
-        e.add_points(space, &points)?;
+        let curves = [choice, pans[0], pans[1]];
+        let removed = rig
+            .edit(|e| moss_project_session::thin_automation(e, &curves, 0.05))
+            .unwrap();
+        assert_eq!(values(&rig, choice), places, "{}", parameter.name);
+        assert_eq!(removed, 2);
         for of in pans {
-            e.add_points(of, &pan)?;
+            assert_eq!(values(&rig, of), [-1., 1.]);
         }
-        Ok(())
-    })
-    .unwrap();
-    let curves = [space, pans[0], pans[1]];
-    let removed = rig
-        .edit(|e| moss_project_session::thin_automation(e, &curves, 0.0005))
-        .unwrap();
-    // The two Chamber points are each only 1/3072 from the line between Room and Bloom.
-    assert_eq!(values(&rig, space), points.map(|(_, value)| value));
-    assert_eq!(removed, 2);
-    for of in pans {
-        assert_eq!(values(&rig, of), [-1., 1.]);
-    }
-    assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Thin Out Automation");
-    for of in pans {
-        assert_eq!(values(&rig, of), [-1., 0.0005, 1.]);
+        assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Thin Out Automation");
+        for of in pans {
+            assert_eq!(values(&rig, of), [-1., 0.0005, 1.]);
+        }
     }
 }
 

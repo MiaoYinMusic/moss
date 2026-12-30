@@ -51,7 +51,7 @@ fn tolerance(project: &Project, of: Automated, requested: f64) -> f64 {
     };
     let parameter = project.slot(slot).and_then(|slot| parameter(slot, id));
     match parameter.map(|parameter| parameter.kind) {
-        Some(Kind::Choice(_) | Kind::Switch) => 0.,
+        Some(Kind::Choice(_) | Kind::List { .. } | Kind::Switch) => 0.,
         _ => requested,
     }
 }
