@@ -27,7 +27,7 @@ pub(super) const ACTIONS: &[Action] = &[
 ];
 
 /// Add a bell, shelf, cut, notch or tilt to an EQ. It takes a band that changes nothing and
-/// that no curve moves, and leaves the others alone. Returns its number and its knobs.
+/// that no curve moves, if it can one that nobody has set. Returns its number and its knobs.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct AddBand {

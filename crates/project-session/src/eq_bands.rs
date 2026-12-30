@@ -50,33 +50,46 @@ pub fn with_usual_q(slot: &Slot, knobs: &[(u16, Option<f64>)]) -> Vec<(u16, Opti
 }
 
 /// A band, from 1 to 8, that nobody hears: it is off or does nothing, and no curve moves it.
-/// `None` if there is none left.
-pub fn free_band(
-    project: &Project,
-    slot: &Slot,
-    kind: EqType,
-    channels: EqChannels,
-) -> Option<u16> {
-    let is_free = |band: &u16| {
-        let ids = EqBand::of(*band);
-        let number = |id| number(slot, id);
+/// `None` if there is none left. One whose numbers somebody has set comes after the others, and
+/// last one that is only off: somebody may have switched it off to compare.
+fn free_band(project: &Project, slot: &Slot, kind: EqType, channels: EqChannels) -> Option<u16> {
+    let number = |id| number(slot, id);
+    let usual = |id| Effect::Eq.parameter(id).map_or(0.0, |knob| knob.default);
+    let has_curve = |id| project.heard_curve(Automated::Knob(slot.id, id)).is_some();
+    let does_nothing = |ids: EqBand| {
         let is_flat = number(ids.gain) == 0.0 && number(ids.range) == 0.0;
-        let does_nothing = EqType::of(number(ids.kind)).has_gain() && is_flat;
-        let has_curve = |id| project.heard_curve(Automated::Knob(slot.id, id)).is_some();
-        (number(ids.on) == 0.0 || does_nothing) && !ids.ids().into_iter().any(has_curve)
+        EqType::of(number(ids.kind)).has_gain() && is_flat
     };
-    // Up to 0.2.13, each band had one role and heard both channels. There, a cut on one channel
-    // does nothing on a band that was a bell, but would cut the whole sound on another.
-    let is_bell = |band: &u16| (3..=6).contains(band);
-    let has_role = |band: &u16| {
-        let role = Effect::Eq.parameter(EqBand::of(*band).kind);
-        role.is_some_and(|role| EqType::of(role.default) == kind)
+    let is_untouched = |ids: EqBand| {
+        let mut others = ids.ids().into_iter().filter(|id| *id != ids.on);
+        others.all(|id| number(id) == usual(id))
     };
-    let is_narrow = kind.is_cut() && channels != EqChannels::Stereo;
-    let first = (1..=8).find(|band| !is_narrow && has_role(band) && is_free(band));
-    let bell = || (3..=6).find(is_free);
-    let any = || (1..=8).find(|band| !is_narrow && !is_bell(band) && is_free(band));
-    first.or_else(bell).or_else(any)
+    // Up to 0.2.13, each band had one role and heard both channels, and that is what somebody
+    // with that version still hears: a bell is mild on a shelf, but on one of the two cuts it
+    // takes most of the sound away. So does a cut on one channel everywhere but on a bell.
+    let has_role = |band: &u16| EqType::of(usual(EqBand::of(*band).kind)) == kind;
+    let order = match is_narrow(kind, channels) {
+        true => vec![3, 4, 5, 6],
+        false => (1..=8)
+            .filter(has_role)
+            .chain([3, 4, 5, 6, 2, 7, 1, 8])
+            .collect(),
+    };
+    let free = order.into_iter().map(EqBand::of).filter(|ids| {
+        let is_heard = number(ids.on) != 0.0 && !does_nothing(*ids);
+        !is_heard && !ids.ids().into_iter().any(has_curve)
+    });
+    let last = |ids: &EqBand| match is_untouched(*ids) {
+        true => 0,
+        false => 1 + u8::from(!does_nothing(*ids)),
+    };
+    free.min_by_key(last)
+        .and_then(|ids| EqBand::number_of(ids.on))
+}
+
+/// A cut on one channel.
+fn is_narrow(kind: EqType, channels: EqChannels) -> bool {
+    kind.is_cut() && channels != EqChannels::Stereo
 }
 
 /// Gives a free band these numbers. It writes all of them: if two people take the same band at
@@ -94,9 +107,10 @@ pub fn take_band(
         return Err(EditError::WrongKind("choose an EQ"));
     }
     let band = free_band(project, there, kind, channels);
-    let band = band.ok_or(EditError::OutOfRange(
-        "all bands are in use; turn one off first",
-    ))?;
+    let band = band.ok_or(EditError::OutOfRange(match is_narrow(kind, channels) {
+        true => "a cut on one channel needs one of the bands 3 to 6; turn one off first",
+        false => "all bands are in use; turn one off first",
+    }))?;
     let ids = EqBand::of(band);
     let mut wanted = vec![
         (ids.on, 1.0),

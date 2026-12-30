@@ -7788,6 +7788,9 @@ msgstr "合成由多个分段组成。要编辑音频，请选择一个分段，
 msgid "a controller event must lie inside of its region"
 msgstr "控制器事件必须在片段之内"
 
+msgid "a cut on one channel needs one of the bands 3 to 6; turn one off first"
+msgstr "只切一个声道的截频需要频段 3 到 6 中的一个；请先关闭一个"
+
 msgid "a flex marker must lie inside of its region"
 msgstr "Flex 标记必须在片段之内"
 

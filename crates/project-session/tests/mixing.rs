@@ -643,6 +643,10 @@ fn a_new_band_takes_one_that_nobody_hears() {
     assert_eq!(take(&mut rig, EqType::Notch, EqChannels::Stereo), Some(6));
     // The last one is only a cut of both.
     assert_eq!(take(&mut rig, EqType::LowCut, EqChannels::Mid), None);
+    let error = rig
+        .edit(|e| take_band(e, eq, EqType::LowCut, EqChannels::Mid, |_| vec![]))
+        .unwrap_err();
+    assert!(error.to_string().contains("bands 3 to 6"), "{error}");
     assert_eq!(take(&mut rig, EqType::LowCut, EqChannels::Stereo), Some(1));
     let before = rig.project().slot(eq).unwrap().knobs.clone();
     assert_eq!(take(&mut rig, EqType::Bell, EqChannels::Stereo), None);
@@ -655,6 +659,54 @@ fn a_new_band_takes_one_that_nobody_hears() {
     let numbers = [shelf.on, shelf.kind, shelf.channels, shelf.range, shelf.q];
     let numbers = numbers.map(|id| rig.knob(eq, id).unwrap());
     assert_eq!(numbers, [1., 0., 0., 0., 1.]);
+}
+
+/// Up to 0.2.13, a band plays its first role whatever its type is. A bell on a shelf does little
+/// there, but one on a cut takes most of the song away.
+#[test]
+fn many_bells_take_the_two_cuts_last() {
+    let mut rig = Rig::new("Anna");
+    let voice = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+    let voice = voice.unwrap();
+    let eq = rig.insert_effect(voice, Effect::Eq, None).unwrap();
+    let bands = [(); 8].map(|()| {
+        rig.edit(|e| {
+            take_band(e, eq, EqType::Bell, EqChannels::Stereo, |band| {
+                vec![(band.gain, 3.)]
+            })
+        })
+        .unwrap()
+    });
+    assert_eq!(bands, [3, 4, 5, 6, 2, 7, 1, 8]);
+}
+
+/// Somebody switches a band off to compare, and wants its numbers back.
+#[test]
+fn a_new_band_takes_one_that_somebody_has_set_last() {
+    let mut rig = Rig::new("Anna");
+    let voice = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+    let voice = voice.unwrap();
+    let eq = rig.insert_effect(voice, Effect::Eq, None).unwrap();
+    let (off, flat) = (EqBand::of(3), EqBand::of(4));
+    let numbers = [
+        (off.on, 0.),
+        (off.gain, -6.),
+        (off.q, 3.),
+        (flat.frequency, 500.),
+    ];
+    rig.turn_knobs(eq, &numbers.map(|(id, value)| (id, Some(value))))
+        .unwrap();
+    // One that is off, but as at first, is as good as any other.
+    rig.turn_knobs(eq, &[(EqBand::of(5).on, Some(0.))]).unwrap();
+    let bands = [(); 8].map(|()| {
+        rig.edit(|e| {
+            take_band(e, eq, EqType::Bell, EqChannels::Stereo, |band| {
+                vec![(band.gain, 3.)]
+            })
+        })
+        .unwrap()
+    });
+    assert_eq!(bands, [5, 6, 2, 7, 1, 8, 4, 3]);
 }
 
 #[test]
