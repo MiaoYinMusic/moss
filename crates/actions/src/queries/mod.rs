@@ -1615,7 +1615,7 @@ impl ActionRunner {
             }
             _ => {
                 return Err(Problem::new(
-                    "choose check, audio, groups, pitches, waveform, zones, presets, project, pointing, region, details, takes, flex, strip, knobs, parameters, plugins, templates, automation, tempo, signatures, keys, chords, markers, sections or history",
+                    "choose check, audio, groups, pitches, waveform, zones, presets, project, pointing, midi_activity, region, details, takes, flex, strip, knobs, parameters, plugins, templates, automation, tempo, signatures, keys, chords, markers, sections or history",
                 ));
             }
         })
