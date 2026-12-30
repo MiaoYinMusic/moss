@@ -344,7 +344,6 @@ impl BounceDialog {
 
     /// `None` once the button is up.
     pub fn drag_to(&mut self, now: Option<Point<Pixels>>, cx: &mut Context<Self>) {
-        cx.notify();
         let Some(now) = now else {
             self.drag = None;
             self.follow(cx);
