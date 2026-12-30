@@ -46,6 +46,7 @@ pub(super) const ACTIONS: &[Action] = &[
         r#"{"slot":"s3","parameter":7,"value":0.7}"#,
     ),
     action::<TakeOver>("take_over", GROUP, r#"{"slots":["s3"]}"#),
+    action::<Match>("match_loudness", GROUP, r#"{"slot":"s8"}"#),
 ];
 
 /// Metadata captured before the editor is borrowed for a request.
@@ -862,6 +863,27 @@ impl Act for TakeOver {
         let names: Vec<_> = slots.iter().map(|id| s.name_of(Thing::Slot(*id))).collect();
         *s.work = Some(crate::jobs::Work::TakeOver(slots));
         Ok(json!({"slots":names}))
+    }
+}
+
+/// Listen to a Compressor for 5 seconds of the song, then set its Makeup Gain so that the track
+/// is as loud as without it. So you can hear what it does and not that it is louder. Turns Auto
+/// Gain off. Set the other knobs first, and start playback at a typical part. Send alone and poll
+/// job.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Match {
+    slot: String,
+}
+impl Act for Match {
+    fn act(self, s: &mut ActionContext) -> Result<Value, Problem> {
+        let slot = s.slot(&self.slot)?;
+        if own_effect(&slot.device) != Some(Effect::Compressor) {
+            return Err(Problem::new("Choose the slot of a Compressor."));
+        }
+        let id = slot.id;
+        *s.work = Some(crate::jobs::Work::Match(id));
+        Ok(json!({"slot":s.name_of(Thing::Slot(id))}))
     }
 }
 

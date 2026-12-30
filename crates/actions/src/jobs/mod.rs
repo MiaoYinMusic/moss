@@ -8,7 +8,9 @@ use crate::{
 };
 use moss_project_model::{ClipId, SlotId, TrackId, TrackKind};
 use moss_project_session::eq_bands::ThresholdFromSound;
-use moss_project_session::{AgentEdit, FileImport, GainMethod, GainProcess, GainTarget, Joined};
+use moss_project_session::{
+    AgentEdit, FileImport, GainMethod, GainProcess, GainTarget, Joined, MatchLoudness,
+};
 use moss_project_session::{
     BounceRange, BounceSource, ExportOptions, FileFormat, FileKind, FileRate, FilesPerBounce,
     Format, InPlaceOptions, JobId, Late, NameTemplate, SavingTemplate, Session, SessionError,
@@ -151,6 +153,7 @@ pub(crate) enum Work {
     Measure(Box<measure::Plan>),
     Template(String, bool),
     Threshold(SlotId, u16),
+    Match(SlotId),
 }
 
 /// Capture as Recording. Keep what the person played on a MIDI keyboard or with
@@ -625,6 +628,7 @@ enum Pending {
     Cancelled,
     Freezing(Freezing),
     Threshold(Box<ThresholdFromSound>, SlotId, u64),
+    Match(Box<MatchLoudness>, SlotId, u64),
     Levels(JobId, Option<u64>, String),
     Rendering(
         JobId,
@@ -810,6 +814,14 @@ fn render(
         }
     }
 }
+
+fn changed(s: &Session, step: u64) -> bool {
+    s.history().iter().any(|h| {
+        h.author.person == s.editor().me()
+            && h.author.agent.as_ref().is_some_and(|a| a.task == step)
+    })
+}
+
 impl Jobs {
     pub fn start(
         &mut self,
@@ -1006,6 +1018,10 @@ impl Jobs {
                 let listening = ThresholdFromSound::start(s, slot, band, Some(by))?;
                 let pending = Pending::Threshold(Box::new(listening), slot, step);
                 return Ok(self.queue(owner, pending));
+            }
+            Work::Match(slot) => {
+                let matching = Box::new(MatchLoudness::start(s, slot, Some(by))?);
+                return Ok(self.queue(owner, Pending::Match(matching, slot, step)));
             }
             Work::Measure(mut plan) => {
                 if plan.tracks.contains(&TrackId::OUTPUT) && solo() {
@@ -1233,7 +1249,22 @@ impl Jobs {
                     return Ok(running(Some(progress)));
                 };
                 let slot = names.of(Thing::Slot(slot));
-                let answer = result.map(|db| json!({"step":step, "slot":slot, "threshold_db":db}));
+                let answer = result.map(|db| {
+                    json!({"step":changed(s, step).then_some(step), "slot":slot, "threshold_db":db})
+                });
+                Ok(done(answer.map_err(|e| e.to_string())))
+            }
+            Pending::Match(mut matching, slot, step) => {
+                let Some(result) = matching.poll(s) else {
+                    let progress = matching.progress();
+                    self.pending
+                        .insert(number, Pending::Match(matching, slot, step));
+                    return Ok(running(Some(progress)));
+                };
+                let slot = names.of(Thing::Slot(slot));
+                let answer = result.map(|db| {
+                    json!({"step":changed(s, step).then_some(step), "slot":slot, "makeup_db":db})
+                });
                 Ok(done(answer.map_err(|e| e.to_string())))
             }
             Pending::Template(saving) => {
@@ -1324,12 +1355,8 @@ impl Jobs {
                                 .map(|id| names.of(Thing::Region(id)))
                                 .collect::<Vec<_>>()
                         };
-                        let changed = s.history().iter().any(|h| {
-                            h.author.person == s.editor().me()
-                                && h.author.agent.as_ref().is_some_and(|a| a.task == step)
-                        });
                         json!({
-                            "step":changed.then_some(step),
+                            "step":changed(s, step).then_some(step),
                             "gain_db":gains, "limited":region_names(levels.limited),
                             "skipped":region_names(levels.skipped),
                             "measured":levels.regions.len()
@@ -1417,7 +1444,12 @@ impl Jobs {
                 state.replace(json!({"finished":true,"error":"Cancelled"}));
                 true
             }
-            Some(Pending::Import(..) | Pending::Sample(..) | Pending::Threshold(..)) => {
+            Some(
+                Pending::Import(..)
+                | Pending::Sample(..)
+                | Pending::Threshold(..)
+                | Pending::Match(..),
+            ) => {
                 self.pending.insert(number, Pending::Cancelled);
                 true
             }

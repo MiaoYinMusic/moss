@@ -441,7 +441,9 @@ impl Mix {
     pub fn writes(&self, project: &Project, of: Automated) -> bool {
         let track = project.track_of(of).and_then(|track| project.track(track));
         let is_heard = track.is_some_and(|track| !track.ignores_automation);
-        is_heard && self.mode_of(project, of) != AutomationMode::Read
+        is_heard
+            && self.mode_of(project, of) != AutomationMode::Read
+            && crate::effects::can_move(project, of)
     }
 }
 

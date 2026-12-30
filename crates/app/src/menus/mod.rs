@@ -610,6 +610,11 @@ impl ProjectWindow {
     pub fn open_menu(&mut self, menu: &OpenMenu, window: &mut Window, cx: &mut Context<Self>) {
         let (popup, at) = (menu.popup, menu.at);
         Self::after_the_next_frame(window, cx, move |this, _, cx| {
+            if let Popup::Knob(of) = popup
+                && this.knob_menu(of, cx).iter().all(Vec::is_empty)
+            {
+                return;
+            }
             this.open_popup = Some(popup);
             this.popup_at = at;
             cx.notify();

@@ -17,7 +17,7 @@ use moss_project_model::{
 use moss_effects::Kind;
 use moss_plugin_host::ParameterInfo;
 
-use crate::effects::{modulations, parameter, parameters, set, standing_at};
+use crate::effects::{modulations, moving_curve, parameter, parameters, set, standing_at};
 use crate::eq_bands::write_knobs;
 use crate::state::Core;
 use crate::wave_synth::{self, Part, pair};
@@ -225,7 +225,7 @@ impl Automation {
                 // Plug-in gestures use the host clock in sounds::rides.
                 if matches!(of, Automated::Parameter(..))
                     || is_frozen && matches!(of, Automated::Knob(..))
-                    || project.heard_curve(of).is_none()
+                    || moving_curve(project, of).is_none()
                     || self.rides.contains_key(&of)
                 {
                     continue;
@@ -401,7 +401,7 @@ fn commit(
         if !is_there(project, of) {
             continue;
         }
-        if project.heard_curve(of).is_none() {
+        if moving_curve(project, of).is_none() {
             fixed.push((of, value));
         } else if core.mix.writes(project, of) && !core.playing_from_rest() {
             points.push((of, value));
@@ -534,7 +534,7 @@ fn movables(session: &Session, track: TrackId) -> Vec<Movable> {
         });
         let ids: BTreeSet<_> = assigned.chain(with_curve).collect();
         let modulations = (modulations(&slot.device).iter()).filter(|it| ids.contains(&it.id));
-        let knobs = params.iter().chain(modulations);
+        let knobs = params.iter().filter(|knob| !knob.fixed).chain(modulations);
         found.push(Movable {
             group: format!("{} {}", index + 1, slot.device.name()),
             slot: Some(slot.id),
@@ -824,7 +824,7 @@ impl Session {
             }
             let next = Self::linked_value(of, target, start, initial, value);
             let writing = self.core.mix.writes(self.project(), target);
-            if click && !writing && self.project().heard_curve(target).is_some() {
+            if click && !writing && moving_curve(self.project(), target).is_some() {
                 continue;
             }
             tracks.extend(self.project().track_of(target));
@@ -941,7 +941,7 @@ impl Session {
         if let Some(value) = self.core.mix.held.get(&of) {
             return Some(*value);
         }
-        let curve = self.project().heard_curve(of)?;
+        let curve = moving_curve(self.project(), of)?;
         Some(curve.at(self.core.engine.playhead().max(0.0)))
     }
 

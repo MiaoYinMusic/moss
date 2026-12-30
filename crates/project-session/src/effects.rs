@@ -1,8 +1,8 @@
 //! The effects that Moss brings along: what their knobs mean in a project.
 
-use moss_effects::Effect;
+use moss_effects::{Effect, Slice as EffectSlice};
 use moss_project_model::{
-    Automated, BuiltIn, Device, EditError, Editor, Project, Slot, SlotId, TrackId, TrackKind,
+    Automated, BuiltIn, Curve, Device, EditError, Editor, Project, Slot, SlotId, TrackId, TrackKind,
 };
 
 use crate::presets::{preset_knobs, write_as_a_whole};
@@ -87,6 +87,20 @@ pub fn parameter(slot: &Slot, id: u16) -> Option<&'static moss_effects::Paramete
     }
 }
 
+/// Whether curves can move it. A knob that changes the latency stands still.
+pub(crate) fn can_move(project: &Project, of: Automated) -> bool {
+    let Automated::Knob(slot, id) = of else {
+        return true;
+    };
+    let parameter = project.slot(slot).and_then(|slot| parameter(slot, id));
+    parameter.is_none_or(|parameter| !parameter.fixed)
+}
+
+/// The curve that moves it now. None moves a fixed knob, whatever somebody has written down.
+pub(crate) fn moving_curve(project: &Project, of: Automated) -> Option<&Curve> {
+    project.heard_curve(of).filter(|_| can_move(project, of))
+}
+
 /// Where the knobs stand that have been turned, in their own units.
 pub(crate) fn knobs_of(slot: &Slot) -> Vec<(u16, f64)> {
     slot.knobs.iter().map(|(id, value)| (*id, *value)).collect()
@@ -94,8 +108,12 @@ pub(crate) fn knobs_of(slot: &Slot) -> Vec<(u16, f64)> {
 
 /// Where the travel of a knob ends: at the last item of a list that this version knows.
 pub(crate) fn knob_end(slot: &Slot, id: u16) -> f64 {
-    let last = |it: &moss_effects::Parameter| Some(it.to_unit(it.value_of(it.items()?.len() - 1)));
-    parameter(slot, id).and_then(last).unwrap_or(1.0)
+    let end = |it: &moss_effects::Parameter| match it.kind {
+        moss_effects::Kind::List { items, .. } => it.to_unit(items.len() as f64 - 1.0),
+        // The last item of a choice can stand anywhere, but always one of them at the end.
+        _ => 1.0,
+    };
+    parameter(slot, id).map_or(1.0, end)
 }
 
 /// Where a fader, a knob or a switch stands while no curve moves it, in the units
@@ -351,7 +369,8 @@ impl Session {
                 self.hold(of, unit);
                 continue;
             }
-            let has_curve = self.project().heard_curve(of).is_some();
+            let project = self.project();
+            let has_curve = moving_curve(project, of).is_some();
             let is_written =
                 self.core.transport.playing && self.core.mix.writes(self.core.editor.project(), of);
             if !has_curve && !is_written {
@@ -416,6 +435,31 @@ impl Session {
         let band = band.and_then(|band| band.checked_sub(1)).map(usize::from);
         if let Some(controls) = self.sounds.controls(slot) {
             controls.listen(band);
+        }
+    }
+
+    /// The same for both sides of a Gain.
+    pub fn effect_output_pair(&self, slot: SlotId, left: &mut [f32], right: &mut [f32]) -> usize {
+        let controls = self.sounds.controls(slot);
+        controls.map_or(0, |controls| controls.recent_pair(left, right))
+    }
+
+    /// What a Compressor, a Gate or a Limiter has done since the `seen` slices that a window
+    /// knows, for its picture over time. See [`moss_effects::Controls::since`].
+    pub fn effect_history(&self, slot: SlotId, seen: u64, into: &mut [EffectSlice]) -> u64 {
+        let controls = self.sounds.controls(slot);
+        controls.map_or(0, |controls| controls.since(seen, into))
+    }
+
+    /// How loud a Limiter's sound has been since playing began, or since somebody has called
+    /// [`Self::restart_effect_loudness`].
+    pub fn effect_loudness(&self, slot: SlotId) -> Option<moss_effects::Loudness> {
+        self.sounds.controls(slot)?.loudness()
+    }
+
+    pub fn restart_effect_loudness(&self, slot: SlotId) {
+        if let Some(controls) = self.sounds.controls(slot) {
+            controls.restart_loudness();
         }
     }
 }

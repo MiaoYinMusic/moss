@@ -2,6 +2,7 @@
 
 mod envelope;
 mod half;
+pub mod level;
 mod math;
 mod voice;
 

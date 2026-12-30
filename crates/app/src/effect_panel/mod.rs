@@ -417,8 +417,8 @@ fn dimensions(effect: Face) -> Size<Pixels> {
         Face::Fx(Effect::Gate) => (520., 444.),
         Face::Fx(Effect::Reverb) => (900., 476.),
         Face::Fx(Effect::Delay) => (900., 473.),
-        Face::Fx(Effect::Limiter) => (416., 312.),
-        Face::Fx(Effect::Gain) => (366., 254.),
+        Face::Fx(Effect::Limiter) => (416., 336.),
+        Face::Fx(Effect::Gain) => (366., 399.),
     };
     size(px(w), px(h))
 }

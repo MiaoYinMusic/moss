@@ -1446,6 +1446,7 @@ fn random_requests() {
                 | "measure"
                 | "save_template"
                 | "set_threshold_from_sound"
+                | "match_loudness"
         ) {
             continue;
         }

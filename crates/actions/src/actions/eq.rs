@@ -19,12 +19,12 @@ pub(super) const ACTIONS: &[Action] = &[
     action::<AddBand>(
         "add_eq_band",
         "Effects",
-        r#"{"slot":"s6","knobs":{"Type":"Notch","Frequency":"50 Hz","Q":30}}"#,
+        r#"{"slot":"s7","knobs":{"Type":"Notch","Frequency":"50 Hz","Q":30}}"#,
     ),
     action::<FromSound>(
         "set_threshold_from_sound",
         "Effects",
-        r#"{"slot":"s6","band":3}"#,
+        r#"{"slot":"s7","band":3}"#,
     ),
 ];
 

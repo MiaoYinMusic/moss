@@ -120,16 +120,6 @@ fn loudest_above(hz: f64, sound: &[[f64; 2]]) -> f64 {
     decibels(peak)
 }
 
-fn settings(glide: usize) -> Settings {
-    Settings {
-        rate: RATE,
-        bpm: 120.,
-        playing: true,
-        glide,
-        is_other: false,
-    }
-}
-
 /// The 33 numbers of an EQ up to 0.2.13, in its order.
 fn old_numbers(knobs: &[(u16, f64)]) -> Vec<f64> {
     let hertz = [30., 100., 250., 600., 1500., 3500., 8000., 18000.];

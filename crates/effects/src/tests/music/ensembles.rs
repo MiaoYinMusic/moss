@@ -32,7 +32,7 @@ pub fn choir() -> Sound {
                 let late = 0.03 + 0.05 * apart + 0.01 * voice as f64;
                 let key = f64::from(chord[voice]) + 0.14 * apart;
                 let mouth = mouths[vowel].map(|hz| hz * (1. + 0.05 * apart));
-                syllable(&mut part, 2. * i as f64 + late, 1.8, key, mouth, 0.6, false);
+                syllable(&mut part, 2. * i as f64 + late, 1.8, key, mouth, 0.6, 0.);
             }
             mix(&mut to, &part, 0.9 * apart + 0.2 * (voice as f64 - 1.5));
         }

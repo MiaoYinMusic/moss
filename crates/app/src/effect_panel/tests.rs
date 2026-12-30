@@ -338,6 +338,7 @@ fn only_changed_readings_notify(cx: &mut TestAppContext) {
                 Meters {
                     input: [input; 2],
                     output: [0.6, 0.3],
+                    level: 0.,
                     reduction: 0.,
                     held: false,
                 },

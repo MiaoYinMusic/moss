@@ -15,7 +15,7 @@ mod sway;
 #[cfg(test)]
 mod tests;
 
-use crate::{Dsp, Frame, Settings, ducker::Ducker};
+use crate::{Dsp, Frame, Seen, Settings, ducker::Ducker};
 use cuts::{Cuts, Filter, Keeps};
 use diffusion::{Diffusion, Places};
 pub use echoes::{Echo, delay_echoes, delay_times};
@@ -428,8 +428,11 @@ impl Dsp for Delay {
         self.done = self.frames;
     }
 
-    fn reduction(&self) -> f32 {
-        self.ducker.reduction as f32
+    fn seen(&mut self) -> Seen {
+        Seen {
+            reduction: self.ducker.reduction as f32,
+            ..Seen::default()
+        }
     }
 
     fn is_held(&self) -> bool {

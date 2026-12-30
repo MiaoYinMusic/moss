@@ -2,7 +2,7 @@
 
 [中文](README.zh-CN.md)
 
-Built-in instruments and effects share [parameters and controls](src/lib.rs). Synth and Sampler also share two envelopes and a stereo filter. The app draws the same envelope stages.
+Built-in instruments and effects share [parameters and controls](src/lib.rs). Synth and Sampler also share two envelopes and a stereo filter. The app draws the same envelope stages. The dynamics effects and the export share [level and loudness](src/level.rs).
 
 Give each parameter a unique ID. Use finite numbers with min < mid < max. Keep the default in range, including the ends. A choice needs at least two items and a valid zero-based index as its default. Its items never change. Use a list for a menu that may grow, and give it more room than it will ever need, because the room stays too.
 

@@ -3,6 +3,7 @@
 
 pub mod clips;
 mod ensembles;
+pub mod takes;
 
 use super::RATE;
 pub use ensembles::{choir, lead_guitar, percussion, strings};
@@ -138,19 +139,22 @@ const LOW_VOICE: [[f64; 3]; 5] = [
     [300., 870., 2240.],
 ];
 
-/// One syllable. The louder it is, the sharper. With `s`, it begins with one.
-fn syllable(to: &mut Sound, beat: f64, beats: f64, key: f64, mouth: [f64; 3], loud: f64, s: bool) {
+/// How loud an S sound is against the vowels in recorded speech.
+const S: f64 = 0.14;
+
+/// One syllable. The louder it is, the sharper. If `s` is above 0, it begins with an S sound as
+/// loud as that.
+fn syllable(to: &mut Sound, beat: f64, beats: f64, key: f64, mouth: [f64; 3], loud: f64, s: f64) {
     let mut noise = Noise(beat.to_bits() as u32 ^ 77);
-    if s {
+    if s > 0. {
         let mut hiss = [Filter::new(7000., 2.), Filter::new(8200., 1.)];
         add(to, beat, 0.12, 0., |t| {
             let x = noise.next();
             let x = hiss[0].tick(x)[1] + 0.6 * hiss[1].tick(x)[2];
-            // As loud against the vowels as in recorded speech.
-            0.14 * x * (PI * t / 0.12).sin()
+            s * x * (PI * t / 0.12).sin()
         });
     }
-    let begin = if s { 0.18 } else { 0. };
+    let begin = if s > 0. { 0.18 } else { 0. };
     let seconds = (beats - begin) * BEAT;
     let mut throat = Oscillator(0.);
     let [a, b, c] = mouth;
@@ -178,8 +182,17 @@ fn syllable(to: &mut Sound, beat: f64, beats: f64, key: f64, mouth: [f64; 3], lo
 }
 
 pub fn voice() -> Sound {
+    singing(S)
+}
+
+/// The same with S sounds that somebody wants to have quieter.
+pub fn sharp_voice() -> Sound {
+    singing(0.35)
+}
+
+fn singing(s: f64) -> Sound {
     let mut to = silence();
-    for (beat, beats, key, vowel, loud, s) in [
+    for (beat, beats, key, vowel, loud, has_s) in [
         (0., 1.4, 64., 0, 0.7, true),
         (1.5, 0.5, 62., 1, 0.55, false),
         (2., 1.4, 60., 3, 0.6, false),
@@ -188,6 +201,7 @@ pub fn voice() -> Sound {
         (5.5, 0.5, 69., 1, 1., true),
         (6., 1.6, 67., 0, 0.9, false),
     ] {
+        let s = if has_s { s } else { 0. };
         syllable(&mut to, beat, beats, key, HIGH_VOICE[vowel], loud, s);
     }
     even(to)
@@ -208,7 +222,7 @@ pub fn speech() -> Sound {
             key,
             LOW_VOICE[vowel],
             loud,
-            i % 3. == 1.,
+            if i % 3. == 1. { S } else { 0. },
         );
     }
     even(to)

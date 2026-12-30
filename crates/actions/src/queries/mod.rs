@@ -1770,24 +1770,41 @@ fn knob_notes(device: &moss_project_model::Device, result: &mut Value) {
     if device.midi_effect() == Some(moss_project_model::MidiEffect::Chord) {
         result["voice_off"] = json!("25 st turns a voice off.");
     }
-    if device
-        .built_in()
-        .is_some_and(|b| b.effect == moss_effects::Effect::Limiter.number())
-    {
-        result["ceiling"] = json!(
-            "8× true-peak detection reserves 0.175 dB below Ceiling. Meter peaks can also trigger limiting."
-        );
-    }
-    if own_effect(device) == Some(moss_effects::Effect::Delay) {
-        result["feedback"] = json!(
-            "Above 100 % the echoes build up and can go on for minutes, at about full scale."
-        );
-        result["input"] = json!(
-            "To throw one word into the echo, write a curve on Input: 0 %, then 100 % on the word, then 0 % again. The echoes ring on."
-        );
-        result["freeze"] = json!(
-            "Freeze holds what is in the line when it goes from Off to On while something sounds, so write that change as a curve. Stop ends the hold."
-        );
+    use moss_effects::Effect;
+    match own_effect(device) {
+        Some(Effect::Compressor) => {
+            result["lookahead"] = json!(
+                "Lookahead makes the track late by that time, and Moss moves the others to fit. It takes no curve."
+            );
+            result["loudness"] = json!(
+                "match_loudness finds the Makeup Gain. Auto Gain only guesses it from the knobs."
+            );
+        }
+        Some(Effect::Gate) => {
+            result["mode"] = json!(
+                "Duck turns the sound down by Range while the side chain is louder than Threshold. Without a side chain the track ducks itself."
+            );
+        }
+        Some(Effect::Limiter) => {
+            result["ceiling"] = json!(
+                "8× true-peak detection reserves 0.175 dB below Ceiling. Meter peaks can also trigger limiting."
+            );
+            result["loudness"] = json!(
+                "Every preset has Input Gain at 0 dB. Raise it until the song is loud enough."
+            );
+        }
+        Some(Effect::Delay) => {
+            result["feedback"] = json!(
+                "Above 100 % the echoes build up and can go on for minutes, at about full scale."
+            );
+            result["input"] = json!(
+                "To throw one word into the echo, write a curve on Input: 0 %, then 100 % on the word, then 0 % again. The echoes ring on."
+            );
+            result["freeze"] = json!(
+                "Freeze holds what is in the line when it goes from Off to On while something sounds, so write that change as a curve. Stop ends the hold."
+            );
+        }
+        _ => {}
     }
 }
 

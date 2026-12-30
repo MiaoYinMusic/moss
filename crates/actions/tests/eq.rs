@@ -126,8 +126,8 @@ fn an_agent_loads_a_preset_by_what_it_is_good_for() {
             assert!(!purpose.as_str().unwrap().is_empty(), "{name}");
         }
     }
-    let gain = read(&mut d, &mut s, json!({"kind":"presets","slot":"Gain"}));
-    assert_eq!(gain["good_for"], Value::Null);
+    let synth = read(&mut d, &mut s, json!({"kind":"presets","slot":"Synth"}));
+    assert_eq!(synth["good_for"], Value::Null);
 
     let answer = act(
         &mut d,
@@ -154,7 +154,7 @@ fn an_agent_loads_a_preset_by_what_it_is_good_for() {
     assert_eq!(summary["items"][0]["knobs"], json!({}));
     let none = json!([{"do":"add_effect","track":"t1","effect":"Gain","preset":"Loud"}]);
     let error = act(&mut d, &mut s, none).unwrap_err().text;
-    assert!(error.contains("Gain has no presets."), "{error}");
+    assert!(error.contains("Choose a preset from Headroom, "), "{error}");
 }
 
 /// It listened for three seconds, and then the band had heard nothing or did not move.

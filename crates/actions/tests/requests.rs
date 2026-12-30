@@ -429,6 +429,45 @@ fn finish(d: &mut ActionRunner, s: &mut Rig, n: u64) -> Value {
 }
 
 #[test]
+fn matching_loudness_twice_reports_only_the_step_that_changed_knobs() {
+    let mut rig = Rig::new("Anna");
+    let mut desk = ActionRunner::new("Band");
+    let setup = request(json!([
+        {"do":"add_track","kind":"instrument","name":"Lead","instrument":"Synth"},
+        {"do":"add_region","track":"Lead","at":"1","length":"4 bars",
+         "notes":[["1","16 beats","C3",100]]},
+        {"do":"add_effect","track":"Lead","effect":"Compressor",
+         "knobs":{"Threshold":0,"Auto Gain":true}}
+    ]));
+    let added = perform(&mut desk, &mut rig, &setup).unwrap();
+    let slot = &added["done"][2]["slot"];
+    assert!(slot.is_string(), "{added}");
+    let matching = request(json!([{"do":"match_loudness","slot":slot}]));
+    let mut run = |rig: &mut Rig| {
+        rig.play_from(0);
+        rig.play_for(10 * support::TICK);
+        let answer = perform(&mut desk, rig, &matching).unwrap();
+        let n = answer["job"].as_u64().unwrap();
+        for _ in 0..600 {
+            rig.play_for(support::TICK);
+            let job = desk.job(rig, n).unwrap();
+            if job["finished"] == true {
+                assert!(job["error"].is_null(), "{job}");
+                return job["result"].clone();
+            }
+        }
+        panic!("job {n} stalled");
+    };
+    let first = run(&mut rig);
+    assert!(first["step"].is_u64(), "{first}");
+    let before = rig.history().len();
+    let second = run(&mut rig);
+    assert_eq!(second["makeup_db"], first["makeup_db"]);
+    assert_eq!(rig.history().len(), before);
+    assert!(second["step"].is_null(), "{second}");
+}
+
+#[test]
 fn an_agent_can_give_a_new_stack_its_color() {
     let (mut d, mut rig) = prepare();
     let before = rig.project().clone();
@@ -599,7 +638,9 @@ fn examples() -> (ActionRunner, Rig) {
             {"do":"set_strip","track":"Melody","flex":"pitch"},
             {"do":"set_pitch","region":"r5","numbers":[1],"gain_db":-1},
             {"do":"create_track_stack","kind":"folder","tracks":["Sampler"],"name":"Layers"},
-            {"do":"add_effect","track":"Melody","effect":"EQ","knobs":{"Band 3 Range":-6}}
+            {"do":"add_effect","track":"Bass","effect":"Arpeggiator"},
+            {"do":"add_effect","track":"Melody","effect":"EQ","knobs":{"Band 3 Range":-6}},
+            {"do":"add_effect","track":"Melody","effect":"Compressor","knobs":{"Threshold":-30}}
         ])),
     )
     .unwrap();
@@ -642,7 +683,7 @@ fn run_every_example_twice_and_restore_the_song() {
             if action.name == "capture_midi" {
                 play_organ(&mut rig);
             }
-            let is_playing = action.name == "set_threshold_from_sound";
+            let is_playing = matches!(action.name, "set_threshold_from_sound" | "match_loudness");
             if is_playing {
                 rig.play_from(0);
                 rig.play_for(10 * support::TICK);
@@ -694,7 +735,10 @@ fn run_every_example_twice_and_restore_the_song() {
             assert_eq!(result["done"][0]["do"], action.name);
             if let Some(n) = result["job"].as_u64() {
                 if is_playing {
-                    rig.play_for(50 * support::TICK);
+                    for _ in 0..50 {
+                        rig.play_for(support::TICK);
+                        d.job(&mut rig, n).unwrap();
+                    }
                     // It keeps what it has heard until then.
                     rig.stop();
                 }
@@ -725,7 +769,8 @@ fn run_every_example_twice_and_restore_the_song() {
                     | "slice_region"
                     | "join_regions"
                     | "flatten_takes"
-                    | "set_threshold_from_sound" => {
+                    | "set_threshold_from_sound"
+                    | "match_loudness" => {
                         if !is_playing && action.name != "normalize_regions" {
                             assert_eq!(output["regions"].as_array().unwrap().len(), 1);
                         }
@@ -867,6 +912,7 @@ fn incorrect_inputs_for_each_action_leave_the_document_alone() {
             "remove_effect" => ("slot", json!("s999")),
             "set_parameter" => ("value", json!(5)),
             "take_over" => ("slots", json!(["s3"])),
+            "match_loudness" => ("slot", json!("s1000")),
             "capture_midi" => ("track", json!("Organ")),
             "write_automation" => ("line", json!([0, "25 dB"])),
             "delete_automation" => ("from", json!("1")),
@@ -941,6 +987,10 @@ fn everyday_phrases_find_an_action_in_the_first_three() {
         (
             "learn the threshold of a dynamic band",
             "set_threshold_from_sound",
+        ),
+        (
+            "make the compressor as loud as without it",
+            "match_loudness",
         ),
         ("simplify the automation", "thin_automation"),
         ("write a snare pattern", "add_notes"),

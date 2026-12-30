@@ -71,13 +71,15 @@ fn one(s: &Session, names: &mut ShortIds, slot: &Slot) -> Result<Value, Problem>
                 .collect::<Vec<_>>()
         };
         // The song does not say which preset was loaded. The one with the fewest
-        // turned knobs describes the sound in the fewest words.
+        // turned knobs describes the sound in the fewest words. For a single knob,
+        // its value says more than a name.
         let mut shown = turned(&[]);
+        let most = shown.len().saturating_sub(1);
         for (i, preset) in presets(&slot.device).iter().enumerate() {
             // The knobs that it does not name go back to their default.
             let from = preset_knobs(&slot.device, i).unwrap_or_default();
             let others = turned(&from);
-            if others.len() < shown.len() {
+            if others.len() < shown.len().min(most) {
                 item["preset"] = json!(preset.name);
                 shown = others;
             }

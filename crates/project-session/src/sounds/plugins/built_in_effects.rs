@@ -12,7 +12,7 @@ use moss_project_model::{Automated, Device, Project, Slot, SlotId};
 
 use super::live_instance::Loaded;
 use super::{LoadedPlugin, Reply};
-use crate::effects::{effect_of, instrument_of, parameter, parameters};
+use crate::effects::{effect_of, instrument_of, moving_curve, parameter, parameters};
 use crate::sounds::background_task::Task;
 use crate::state::Core;
 use crate::wave_synth::is_wave_synth;
@@ -103,7 +103,10 @@ pub(in crate::sounds) fn load(
         return Err(update_to_use(device));
     };
     let plugin = Own {
-        latency: processor.latency(),
+        effect: match &controls {
+            Controls::Effect(c) => Some(c.clone()),
+            Controls::Instrument(_) => None,
+        },
     };
     let own = BuiltInEffect {
         parameters,
@@ -130,7 +133,7 @@ impl BuiltInEffect {
     pub fn follow(&mut self, core: &Core, slot: &Slot, now: Instant) {
         let project = core.editor.project();
         let has_curve: BTreeSet<_> = (project.automated(slot.track).into_iter())
-            .filter(|of| project.heard_curve(*of).is_some())
+            .filter(|of| moving_curve(project, *of).is_some())
             .collect();
         // An amount of a modulation counts as soon as it is or was in use.
         let mut ids: BTreeSet<_> = self.parameters.iter().map(|it| it.id).collect();
@@ -174,8 +177,9 @@ impl BuiltInEffect {
     }
 }
 
+/// Instruments are never late, and some effects are late by one of their knobs.
 struct Own {
-    latency: u32,
+    effect: Option<moss_effects::Controls>,
 }
 
 fn reply<T: 'static>(value: T) -> Reply<T> {
@@ -221,7 +225,7 @@ impl LoadedPlugin for Own {
     }
 
     fn latency(&self) -> u32 {
-        self.latency
+        self.effect.as_ref().map_or(0, |effect| effect.latency())
     }
 
     fn timing(&self) -> Timing {

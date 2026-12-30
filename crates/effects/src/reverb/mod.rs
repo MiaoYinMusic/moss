@@ -16,7 +16,7 @@ mod tank;
 
 use crate::cells::{CELL, Glide, Ring, STEPS};
 use crate::parameter::beats;
-use crate::{Dsp, Frame, Settings};
+use crate::{Dsp, Frame, Seen, Settings};
 pub use curves::{Echoes, reverb_cuts, reverb_decay, reverb_echoes};
 use diffusion::Diffusion;
 use ducker::Ducker;
@@ -608,8 +608,11 @@ impl Dsp for Reverb {
         self.is_held = false;
     }
 
-    fn reduction(&self) -> f32 {
-        self.ducker.reduction as f32
+    fn seen(&mut self) -> Seen {
+        Seen {
+            reduction: self.ducker.reduction as f32,
+            ..Seen::default()
+        }
     }
 
     fn at_rest(&self) -> bool {

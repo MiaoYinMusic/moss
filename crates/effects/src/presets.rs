@@ -13,10 +13,13 @@ pub struct Preset {
 impl Effect {
     pub fn presets(self) -> &'static [Preset] {
         match self {
+            Self::Gain => crate::gain::PRESETS,
             Self::Eq => crate::eq::PRESETS,
+            Self::Compressor => crate::dynamics::presets::COMPRESSOR,
             Self::Reverb => crate::reverb::PRESETS,
             Self::Delay => crate::delay::PRESETS,
-            _ => &[],
+            Self::Limiter => crate::dynamics::presets::LIMITER,
+            Self::Gate => crate::dynamics::presets::GATE,
         }
     }
 

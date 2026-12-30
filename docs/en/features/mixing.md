@@ -52,7 +52,32 @@ Moss includes EQ (8 bands), Compressor, Gate, Reverb, Delay, Limiter and Gain. T
 
 Choose **Presets** in the panel header of an EQ to set all of its knobs for a purpose, such as a lead voice, a kick or a hum of the mains. Hold the pointer over a preset to see what it is good for. The side chain stays. On the sound it is meant for, a preset is about as loud as no EQ. In presets with a Range, the Threshold suits a track with peaks of about −6 dBFS. On a quieter track, turn it down.
 
-Ceiling in Limiter sets the peak limit. On a bus fed only by sends, Reverb and Delay start at Dry 0%, Wet 100% because the original sound already comes through the tracks. Elsewhere they start at Dry 100%, Wet 25%.
+On a bus fed only by sends, Reverb and Delay start at Dry 0%, Wet 100% because the original sound already comes through the tracks. Elsewhere they start at Dry 100%, Wet 25%.
+
+**Update together if a third-party effect follows a built-in one.** The built-in effects sound different from those of Moss 0.2.13 and older, EQ and Gain only if they do something that it cannot do. The files that Moss renders for others then do not fit both versions. Whoever still has the older one hears the track without the third-party effect. The other way round, Moss plays the file of the older version and shows Older sound, until the owner has updated and rendered again.
+
+### Compressor, Limiter, Gate and Gain
+
+**Click Presets in the panel and choose by purpose.** Hold the pointer over one to see what it is good for. A preset sets all knobs in one step of the history. The side chain stays, and a knob with an automation curve goes on following it. The Thresholds suit a part with peaks near −6 dB. If the reduction meter hardly moves, lower the Threshold.
+
+The presets of the Compressor are about as loud as the sound without it, so you hear what they do. **Match Loudness**, which agents can use, listens to your own track for five seconds and sets Makeup Gain to the same end. **Auto Gain** only guesses from the knobs.
+
+| Character | What it is good for |
+| --- | --- |
+| Digital | Does what the knobs say. The gain stands still between the crests of a bass note, so low notes stay clean |
+| Opto | Soft, and slower to let go after a long loud part. For voices and bass |
+| VCA | The louder the hit, the faster it grips. For drums and buses. Between the hits it is the same as Digital, so on even sounds you hear no difference |
+
+- **Range** limits how far a Compressor turns down. **Hold** keeps the reduction for a while before Release begins.
+- **Lookahead** lets the Compressor or Gate see a hit before it comes. Moss makes up for the delay. No curve can move this knob, because every track would jump with it.
+- **Delta** plays only what the Compressor or Limiter takes away. That of the Limiter is never louder than its output, so it stays below the Ceiling, too. **Listen** plays what steers it.
+- **Limiter**: raise Input Gain until the song is loud enough. No peak passes the Ceiling, also not between the samples, and it stays 0.1 to 0.2 dB below. With Auto Release a short peak is forgotten at once and a loud part is not. A lookahead of 6 ms is cleaner on deep bass.
+- **Gate**: a gate that has opened stays open for at least 25 ms, so a dying note does not chatter. With Mode on **Duck** it turns the track down while the side chain sounds, by the Range.
+- **Gain** also sets Mid and Side apart, plays one side on both, and removes an offset with DC Filter. **Bass Mono** makes everything below its frequency the same on both sides. It is gentle: an octave below, 7 dB of the sides are gone.
+
+A very fast Release still follows the waves of a deep bass and roughens it. Digital and VCA without Auto Release are clean from 50 ms on. Opto needs about 75 ms for 42 Hz, and the lowest string of a five-string bass is not quite clean even at 150 ms.
+
+Moss 0.2.13 and older opens such a song and keeps all of these settings, but plays its own older sound. It plays VCA as Opto, and leaves out Range of the Compressor, Hold of the Compressor, Lookahead, Delta and the new knobs of Gain. **A Gate on Duck plays there as a gate**: the track is quieter by the Range until the side chain sounds.
 
 ### The bands of an EQ
 
@@ -193,7 +218,7 @@ Moving or copying by whole bars, looping a region or splitting it in place can r
 
 **While a new render is pending**, after an edit or while the owner is offline, Moss tries these in order.
 
-1. The matching passage from an older file of the same recording with the same effects. Moss adjusts for current gain and shows Older sound before the region name.
+1. The matching passage from an older file of the same recording with the same effects. Moss adjusts for current gain and shows Older sound before the region name. Behind an instrument of Moss, it takes only a file with the notes and knobs of now, as one from Moss 0.2.13 can be.
 2. Audio without the missing effects. Later effects still run. Moss shows Without effects before the region name. Hover over the region to identify the missing plug-in. The region keeps playing.
 
 Moss **runs your plug-ins live** when this computer can run every plug-in on the strip. If another person’s effects follow yours, Moss plays their file only when it matches exactly, your plug-in windows are closed and you have no unsaved plug-in changes. This lets you hear their effects too. Otherwise yours run live and you miss their part.

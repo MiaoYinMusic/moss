@@ -29,6 +29,8 @@ pub use effects::{
 };
 pub use moss_project_model::MidiEffect;
 mod error;
+mod match_loudness;
+pub use match_loudness::MatchLoudness;
 mod midi_files;
 pub use midi_files::MidiPreview;
 mod playback_plan;
@@ -82,8 +84,8 @@ pub use moss_audio_engine::{
     DeviceInfo, Meters, OfflineInput, OutputInfo, input_devices, output_devices,
 };
 pub use moss_effects::{
-    Effect, EqBand, EqChannels, EqCurve, EqType, Kind, Meters as EffectMeters, Parameter, Unit,
-    compressor_curve,
+    Effect, EqBand, EqChannels, EqCurve, EqType, Kind, Loudness, Meters as EffectMeters, Parameter,
+    Slice as EffectSlice, Unit, compressor_curve, side_filter_response,
 };
 pub use moss_media_files::{Channel, FileFacts, Format, Peaks, WRITES_M4A};
 pub use moss_midi_input::{InputId, InputInfo, Message as MidiMessage, MidiEvent};
