@@ -889,11 +889,7 @@ impl Project {
                     continue;
                 }
                 let (sound_from, source) = key(group[0]);
-                let heard = group
-                    .iter()
-                    .copied()
-                    .filter(|c| !c.muted && c.pinned.is_none());
-                let windows = Self::windows(heard);
+                let windows = Self::joined_windows(group.iter().copied());
                 if !windows.is_empty() {
                     self.joined.insert((track, sound_from, source), windows);
                 }

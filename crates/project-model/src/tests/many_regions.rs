@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 use super::{BAR, BEAT, Band, Editor, check, editor, two_bars};
 use crate::project::{CLIP_VISITS, LOOP_REFRESHES};
 use crate::{
-    ClipTarget, ControlKind, EditError, Field, Loop, NewControl, Placed, Project, Ticks, TrackKind,
-    UndoScope, Value,
+    Clip, ClipTarget, ControlKind, EditError, Field, Loop, NewControl, Placed, Project, Ticks,
+    TrackKind, UndoScope, Value,
 };
 
 fn check_placement(project: &Project) {
@@ -123,6 +123,7 @@ fn halves_are_found_as_by_going_through_all_regions() {
     let overlap = alias(e, right, track, 2 * BAR);
     e.trim_left(&[(overlap, 2 * BAR - BEAT)]).unwrap();
     let on_other = alias(e, right, other, 2 * BAR);
+    let another_take = e.chords(other, 0, 2 * BAR);
 
     band.sync_all();
     let e = &mut band.editors[1];
@@ -140,8 +141,24 @@ fn halves_are_found_as_by_going_through_all_regions() {
         project.unbroken(clip(after_loop), 4 * BAR),
         (3 * BAR, 5 * BAR)
     );
+    // A template asks what a region would play with another of its takes. Here only one
+    // region on the track has that source.
+    let source = clip(on_other).source;
+    let with_it = Clip {
+        source,
+        ..clip(another_take).clone()
+    };
+    assert_eq!(project.unbroken(&with_it, 0), (0, 3 * BAR));
 
-    for c in project.clips() {
+    let sources: BTreeSet<_> = project.clips().map(|c| c.source).collect();
+    let asked = project.clips().flat_map(|c| {
+        let with = |&source| Clip {
+            source,
+            ..c.clone()
+        };
+        sources.iter().map(with)
+    });
+    for c in asked {
         for (pass, end) in c.passes() {
             let zero = pass - c.source_start;
             let others = project.clips().filter(|other| {
@@ -168,7 +185,7 @@ fn halves_are_found_as_by_going_through_all_regions() {
                 if touches { to.max(other.1) } else { to }
             });
             assert_eq!(
-                project.unbroken(c, pass),
+                project.unbroken(&c, pass),
                 (before, behind),
                 "{c:?} at {pass}"
             );

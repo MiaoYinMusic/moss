@@ -558,7 +558,7 @@ impl Project {
         self.play_parameters(&Self::windows(clips))
     }
 
-    pub(super) fn windows<'a>(clips: impl IntoIterator<Item = &'a Clip>) -> Vec<Window> {
+    fn windows<'a>(clips: impl IntoIterator<Item = &'a Clip>) -> Vec<Window> {
         let mut windows: Vec<_> = (clips.into_iter())
             .flat_map(|clip| {
                 let (source, start) = (clip.source, clip.source_start);
@@ -586,16 +586,28 @@ impl Project {
         windows
     }
 
+    /// Where regions of one source play on into each other. A muted region and one with a
+    /// pinned version do not.
+    pub(super) fn joined_windows<'a>(clips: impl IntoIterator<Item = &'a Clip>) -> Vec<Window> {
+        let clips = clips.into_iter();
+        Self::windows(clips.filter(|c| !c.muted && c.pinned.is_none()))
+    }
+
     /// Where the notes around a pass begin and end: they go on from one half of a split
-    /// region to the other, as in [`Self::windows`].
-    /// The region has to lie where the song has it.
+    /// region to the other, as in [`Self::windows`]. The region lies where the song has it.
     pub(crate) fn unbroken(&self, clip: &Clip, pass: Ticks) -> (Ticks, Ticks) {
         let zero = pass - clip.source_start;
         let end = (pass + clip.length).min(clip.repeats_until);
-        let windows = self
-            .joined
-            .get(&(clip.track, clip.sound_from, clip.source))
-            .map_or(&[][..], Vec::as_slice);
+        let of = |c: &Clip| (c.track, c.sound_from, c.source);
+        let with_another_take;
+        let windows = if self.clip(clip.id).is_some_and(|c| of(c) == of(clip)) {
+            self.joined.get(&of(clip)).map_or(&[][..], Vec::as_slice)
+        } else {
+            // A template asks what it would play, and `joined` leaves out a region alone.
+            let others = self.clips_on(clip.track).filter(|c| of(c) == of(clip));
+            with_another_take = Self::joined_windows(others);
+            &with_another_take
+        };
         // A silent pass can touch two separate windows. Both go on into it.
         let first = windows.partition_point(|w| (w.zero, w.to) < (zero, pass));
         let behind = windows.partition_point(|w| (w.zero, w.from) <= (zero, end));
