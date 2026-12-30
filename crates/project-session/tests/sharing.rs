@@ -2586,6 +2586,84 @@ fn who_is_back_before_who_plays_joins_her_then() {
     }
 }
 
+/// Ben plays on without a line and changes something there. That is his alone: when the line is back,
+/// he goes where Anna is, and not she where he is.
+#[test]
+fn what_somebody_changes_without_a_line_takes_nobody_away() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Change {
+        Cycle,
+        CycleAndBack,
+        Tempo,
+    }
+    const BEAT: f64 = TICKS_PER_QUARTER as f64;
+    let mut wrong = Vec::new();
+    for (change, ben_leads) in [
+        (Change::Cycle, false),
+        (Change::Cycle, true),
+        (Change::CycleAndBack, false),
+        (Change::Tempo, false),
+        (Change::Tempo, true),
+    ] {
+        let case = format!("{change:?}, Ben leads: {ben_leads}");
+        let mut far = FarAway::new(Duration::ZERO);
+        let mut b = far.person("Ben");
+        b.join(&invite(&far.a));
+        agree(&mut far.a, &mut b);
+        b.follow(true);
+        until([&mut far.a, &mut b], "both are in", |[a, _]| is_in(a));
+        match ben_leads {
+            true => b.play_from(0),
+            false => far.a.play_from(0),
+        }
+        play_together(&mut far.a, &mut b, 0, 40 * BAR);
+        far.line.cut(true);
+        until([&mut far.a, &mut b], "Ben notices", |[_, b]| is_offline(b));
+
+        let here = b.playhead();
+        if change == Change::Tempo {
+            let next = (here / BAR as f64) as i64 + 1;
+            b.edit(|e| e.add_tempo_point(next * BAR, Bpm::new(200.)))
+                .unwrap();
+            let far_behind = ((next + 2) * BAR) as f64;
+            let moved = jumps_until([&mut far.a, &mut b], "Ben plays on", |[_, b]| {
+                b.playhead() > far_behind
+            })
+            .into_iter();
+            wrong.extend(moved.map(|it| format!("{case}, alone: {it:?}")));
+        } else {
+            // It ends in a beat, and then he is at its beginning.
+            let end = (here / BEAT) as i64 + 2;
+            let range = Some((0, end * TICKS_PER_QUARTER));
+            b.set_cycle(range, true);
+            until([&mut far.a, &mut b], "Ben is back at 0", |[_, b]| {
+                b.playhead() < here - BEAT / 2.
+            });
+            b.set_cycle(range, change == Change::Cycle);
+        }
+
+        far.line.cut(false);
+        let mut together_since = None;
+        let moved = jumps_until([&mut far.a, &mut b], "he is back", |rigs| {
+            let is_near = is_connected(rigs[1]) && distance(rigs) < 50.;
+            let since = is_near.then(|| *together_since.get_or_insert_with(Instant::now));
+            together_since = since;
+            // Whoever does not lead takes the lead after 1.5 s.
+            since.is_some_and(|it| it.elapsed() > Duration::from_millis(2500))
+        });
+        let hers = moved.into_iter().filter(|(nth, ..)| *nth == 0);
+        wrong.extend(hers.map(|it| format!("{case}, back: {it:?}")));
+        let cycles = [&far.a, &b].map(|rig| rig.transport().active_cycle());
+        if cycles != [None, None] {
+            wrong.push(format!("{case}: {cycles:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// Anna has pressed Play again without a line, and nobody can know where. She says that she plays
 /// in Together, but the last command of the room is not what she plays.
 #[test]

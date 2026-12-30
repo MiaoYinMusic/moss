@@ -104,6 +104,8 @@ The server forwards room state outside the document. The last command wins.
 
 `PlaybackCommand` carries a start beat, server time and BPM. Recipients advance from that beat using **their own tempo map**. `bpm` gives the tempo at that beat. A mismatch means the two sides have yet to receive the same edit. Moss waits for sync and resends the command if necessary. An edit of the tempo can still wait for the disk of whoever makes it, and then the room hears of the new tempo only together with the edit. If somebody presses Play or jumps meanwhile, the edit waits no longer, because the others could not begin without it. Cycle playback wraps using the received range and locally elapsed seconds.
 
+Whoever changes the tempo or the cycle without a connection plays on where they are. When the connection is back, they go where the room is if somebody still plays there, and the room’s cycle counts. If the others have pressed Stop meanwhile, they stop, too. If nobody else is there any more, the room goes on from their place. One case still takes the others along: the last command was theirs, and the tempo at its start beat is another one now.
+
 ## Voice calls
 
 ```text

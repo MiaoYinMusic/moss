@@ -73,6 +73,7 @@ pub(super) struct SharedPlayback {
     playing_tempo: Option<TempoMap>,
     needs_anchor: bool,
     /// I am in the room, but whether somebody plays there is not known yet. See [`Self::decide`].
+    /// In step, I have changed the tempo or the cycle without a line, and play on by myself.
     is_undecided: bool,
     /// The others do not have the tempo of this computer yet, because this edit still waits for
     /// the disk here.
@@ -187,6 +188,8 @@ impl SharedPlayback {
         if self.plays(client, others) {
             self.obey(core, client.server_time_us(), None);
         } else if core.transport.playing && self.waits_for.is_none() {
+            // Until the answer comes, the last command says nothing about this place.
+            self.is_in_step = false;
             self.go_on(core, client);
         }
     }
@@ -291,13 +294,17 @@ impl SharedPlayback {
         if !has_cycle {
             self.own_cycle = Some((core.transport.cycle, core.transport.cycle_is_on));
         }
-        if has_tempo && has_cycle || self.waits_for.is_some() {
+        if has_tempo && has_cycle || self.waits_for.is_some() || self.is_undecided {
             return;
         }
         match client {
             Some(client) => self.go_on(core, client),
-            // The room hears of it when the line is back.
-            None => self.needs_anchor = self.start.is_none_or(|start| start.plays_on),
+            // Nobody can be told, and whoever plays there must not be taken away later.
+            None if core.transport.playing => {
+                self.is_undecided = true;
+                self.start = self.start.filter(|start| !start.plays_on);
+            }
+            None => {}
         }
     }
 
@@ -351,7 +358,7 @@ impl SharedPlayback {
     pub fn handle_repeated(&mut self, core: &mut Core, client: &Client, command: Command) {
         let has_to_wait = match core.transport.playing {
             // Who has been in the room before goes where it has gone meanwhile.
-            true => self.is_undecided,
+            true => self.is_undecided && !self.is_in_step,
             false => self.is_following && command.playing,
         };
         if self.command == Some(command) || !has_to_wait {
@@ -506,8 +513,9 @@ impl SharedPlayback {
             }
             return;
         }
-        if self.waits_for.is_some() {
-            // The room goes on in the old tempo. It comes here when the others have the new one.
+        if self.waits_for.is_some() || self.is_undecided {
+            // The room goes on in the old tempo. It comes here when the others have the new one, or
+            // this computer goes there when the line is back.
             self.wrong_since = None;
             return;
         }
@@ -781,6 +789,23 @@ mod tests {
             session.sharing.others_play(&session.core).is_some()
         });
         rig
+    }
+
+    /// Ben is in step with a Play of Anna that is 32 seconds old, so at beat 64.
+    fn far_into_the_song() -> (crate::support::Rig, Command) {
+        let mut rig = connected();
+        rig.follow(true);
+        let session: &mut crate::Session = &mut rig;
+        let client = session.sharing.client.as_ref().unwrap();
+        let play = Command {
+            server_time_us: client.server_time_us() - 32 * SECOND,
+            ..playing_at(0.)
+        };
+        hear(session, Event::Room(play));
+        hear_who_is_there(session, Some(HER_BEAT));
+        let beat = session.playhead() / BEAT;
+        assert!(session.sharing.room.is_in_step && (64.0..70.).contains(&beat));
+        (rig, play)
     }
 
     /// Somebody else has pressed Play at this beat, ten seconds ago.
@@ -1442,51 +1467,106 @@ mod tests {
         }
     }
 
+    /// Ben plays in the room and changes this without a line.
+    const WITHOUT_A_LINE: [fn(&mut crate::Session); 2] = [
+        |session| {
+            let bpm = moss_project_model::Bpm::new(200.);
+            session
+                .edit(|e| e.add_tempo_point(ticks(16.), bpm))
+                .unwrap();
+            session.sharing.song_changed(&mut session.core);
+        },
+        |session| session.set_cycle(Some((ticks(60.), ticks(68.))), true),
+    ];
+
     /// Without a line nobody can be told, and the old command says nothing about where the song is
-    /// in the new tempo.
+    /// now. When the line is back, Ben goes where Anna is. If she is gone, he tells the room where he
+    /// is.
     #[test]
     fn a_new_tempo_or_cycle_without_a_line_moves_nobody() {
-        type Act = fn(&mut crate::support::Rig);
-        let acts: [Act; 2] = [
-            |rig| {
-                let point = |e: &mut moss_project_model::Editor| {
-                    e.add_tempo_point(ticks(16.), moss_project_model::Bpm::new(200.))
+        for change in WITHOUT_A_LINE {
+            for anna_plays in [true, false] {
+                let (mut rig, play) = far_into_the_song();
+                let session: &mut crate::Session = &mut rig;
+                let look_after_the_room = |session: &mut crate::Session, is_connected| {
+                    let (sharing, core) = (&mut session.sharing, &mut session.core);
+                    sharing.room.wrong_since = Some(Instant::now() - Duration::from_secs(2));
+                    let client = sharing.client.as_ref();
+                    sharing.room.tick(core, client, is_connected);
+                    core.engine.playhead() / BEAT
                 };
-                rig.edit(point).unwrap();
-            },
-            |rig| rig.core.set_cycle(Some((ticks(60.), ticks(68.))), true),
-        ];
-        for act in acts {
-            let mut rig = connected();
-            let now = rig.sharing.client.as_ref().unwrap().server_time_us();
-            // 64 beats, and 8 more with a line.
-            let command = Command {
-                beat: 0.,
-                server_time_us: now - 32 * SECOND,
-                ..playing(None)
-            };
-            let mut room = SharedPlayback {
-                command: Some(command),
-                is_in_step: true,
-                is_following: true,
-                ..SharedPlayback::default()
-            };
-            rig.core.play_from(ticks(64.));
-            act(&mut rig);
-            room.song_changed(&mut rig.core, None);
-            let long_ago = || Some(Instant::now() - Duration::from_secs(2));
-            room.wrong_since = long_ago();
-            room.tick_at(&mut rig.core, now, None);
-            assert_eq!(rig.playhead(), 64. * BEAT);
-            assert_eq!(room.start, None);
-            // The line is back.
-            room.wrong_since = long_ago();
-            let session: &mut crate::Session = &mut rig;
-            let client = session.sharing.client.as_ref();
-            room.tick_at(&mut session.core, now, client);
-            let told = what_is_told(client.unwrap()).beat;
-            assert!((64.0..67.).contains(&told), "{told}");
+                lose_the_line(session);
+                change(session);
+                // In the cycle, he is back at an earlier beat.
+                session.advance(Duration::from_secs(3));
+                let here = session.playhead() / BEAT;
+                assert_eq!(look_after_the_room(session, false), here);
+                hear(session, Event::Connected);
+                hear(session, Event::Room(play));
+                assert_eq!(look_after_the_room(session, true), here);
+                // Also if he changes something once more.
+                session.sharing.song_changed(&mut session.core);
+                assert!(session.sharing.room.pending.is_none(), "who is there?");
+
+                let cycle = session.transport().active_cycle();
+                hear_who_is_there(session, anna_plays.then_some(HER_BEAT));
+                let beat = session.playhead() / BEAT;
+                if anna_plays {
+                    assert!(session.sharing.room.pending.is_none(), "she goes on");
+                    assert!((beat - here).abs() > 1., "{here}, {beat}");
+                    assert_eq!(session.transport().active_cycle(), None);
+                } else {
+                    assert_eq!(beat, here);
+                    assert_eq!(look_after_the_room(session, true), here, "no answer yet");
+                    let told = what_is_told(session.sharing.client.as_ref().unwrap());
+                    assert!((here..here + 3.).contains(&told.beat), "{here}, {told:?}");
+                    assert_eq!(cycle_of(&told), cycle);
+                }
+            }
         }
+    }
+
+    /// Anna has pressed Stop while Ben had no line.
+    #[test]
+    fn who_has_changed_something_without_a_line_still_stops_with_the_others() {
+        for change in WITHOUT_A_LINE {
+            let (mut rig, play) = far_into_the_song();
+            let session: &mut crate::Session = &mut rig;
+            lose_the_line(session);
+            change(session);
+            hear(session, Event::Connected);
+            let stop = Command {
+                playing: false,
+                number: play.number + 1,
+                ..play
+            };
+            hear(session, Event::Room(stop));
+            hear_who_is_there(session, None);
+            assert!(!session.transport().playing);
+            assert!(session.sharing.room.pending.is_none(), "he starts nobody");
+        }
+    }
+
+    /// Nobody plays, and Ben has chosen another cycle without a line. The next one is for all again.
+    #[test]
+    fn a_cycle_without_a_line_does_not_leave_a_room_that_rests() {
+        let mut rig = connected();
+        rig.follow(true);
+        let session: &mut crate::Session = &mut rig;
+        let stop = Command {
+            playing: false,
+            ..playing_at(8.)
+        };
+        hear(session, Event::Room(stop));
+        lose_the_line(session);
+        session.set_cycle(Some((0, ticks(4.))), true);
+        hear(session, Event::Connected);
+        hear(session, Event::Room(stop));
+        hear_who_is_there(session, None);
+        assert!(session.sharing.room.pending.is_none());
+        session.set_cycle(Some((0, ticks(8.))), true);
+        let told = what_is_told(session.sharing.client.as_ref().unwrap());
+        assert_eq!((told.playing, told.cycle), (false, Some((0., 8.))));
     }
 
     /// Anna has told the room about a new tempo, and the line breaks before the answer. She plays on
