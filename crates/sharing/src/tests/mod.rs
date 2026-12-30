@@ -1144,30 +1144,74 @@ fn a_changed_upload_size_does_not_disconnect_the_project() {
     assert!(matches!(t.request(), Some(Err(Event::FileError { .. }))));
 }
 
+/// Returns where each record begins, and where the last one ends.
+fn write_log(path: &std::path::Path, batches: &[&[Change]]) -> Vec<usize> {
+    let mut log = change_log::Log::open(path).unwrap();
+    for batch in batches {
+        log.append(batch).unwrap();
+    }
+    (0..=log.count())
+        .map(|n| log.offset(n).unwrap() as usize)
+        .collect()
+}
+
+/// The server refuses the log as damaged, and leaves every byte of it.
+fn is_refused_whole(path: &std::path::Path) -> bool {
+    let bytes = fs::read(path).unwrap();
+    let refused = matches!(change_log::Log::open(path), Err(e)
+        if e.to_string().starts_with("The server is missing part"));
+    refused && fs::read(path).unwrap() == bytes
+}
+
+#[test]
+fn no_changed_bit_costs_a_confirmed_change() {
+    let temp = Temp::new();
+    let path = temp.0.join("record");
+    let changes: Vec<_> = (1u8..)
+        .zip([64, 300, 1, 64, 90])
+        .map(|(n, length)| Change {
+            bytes: vec![n; length],
+            ..change(n)
+        })
+        .collect();
+    let starts = write_log(&path, &[&changes]);
+    let bytes = fs::read(&path).unwrap();
+    let mut lost = Vec::new();
+    for at in 0..bytes.len() {
+        for bit in 0..8 {
+            let mut damaged = bytes.clone();
+            damaged[at] ^= 1 << bit;
+            fs::write(&path, &damaged).unwrap();
+            if !is_refused_whole(&path) {
+                let record = starts.partition_point(|start| *start <= at);
+                lost.push((record, at - starts[record - 1], bit));
+            }
+        }
+    }
+    assert!(
+        lost.is_empty(),
+        "{} of {} bits cost a change, the first ones (record, byte, bit): {:?}",
+        lost.len(),
+        bytes.len() * 8,
+        &lost[..lost.len().min(5)]
+    );
+}
+
 #[test]
 fn torn_record_prefix_recovers_the_same_sequence() {
     let temp = Temp::new();
     let path = temp.0.join("record");
-    let mut log = change_log::Log::open(&path).unwrap();
-    log.append(&[change(1)]).unwrap();
-    let n = log.offset(1).unwrap() as usize;
-    log.append(&[change(2)]).unwrap();
-    drop(log);
+    let second = Change {
+        bytes: vec![2; 300],
+        ..change(2)
+    };
+    let starts = write_log(&path, &[&[change(1)], std::slice::from_ref(&second)]);
     let bytes = fs::read(&path).unwrap();
-    for end in [
-        n,
-        n + 1,
-        n + 3,
-        n + 4,
-        n + 5,
-        bytes.len() - 33,
-        bytes.len() - 32,
-        bytes.len() - 1,
-    ] {
+    for end in starts[1]..bytes.len() {
         fs::write(&path, &bytes[..end]).unwrap();
         let mut log = change_log::Log::open(&path).unwrap();
         assert_eq!(log.count(), 1);
-        assert_eq!(log.append(&[change(2)]).unwrap(), [2]);
+        assert_eq!(log.append(std::slice::from_ref(&second)).unwrap(), [2]);
         assert_eq!(fs::read(&path).unwrap(), bytes);
     }
 }
@@ -3843,11 +3887,13 @@ fn greet(socket: &TcpStream) -> io::Result<Reply> {
 
 #[test]
 fn a_damaged_project_is_told() {
-    let history = answer_after(|folder| damage_record(&folder.join("changes"), 20));
-    assert!(
-        matches!(&history, Ok(Reply::Refused(reason)) if reason.starts_with("The server is missing part")),
-        "{history:?}"
-    );
+    for at in [20, 1] {
+        let history = answer_after(|folder| damage_record(&folder.join("changes"), at));
+        assert!(
+            matches!(&history, Ok(Reply::Refused(reason)) if reason.starts_with("The server is missing part")),
+            "byte {at}: {history:?}"
+        );
+    }
     let key = answer_after(|folder| fs::write(folder.join("key"), [1; 5]).unwrap());
     assert!(
         matches!(&key, Ok(Reply::Refused(reason)) if reason.starts_with("The key of this project")),

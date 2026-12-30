@@ -67,6 +67,9 @@ impl Log {
                     log.ends.push(log.file.stream_position()?);
                 }
                 Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
+                    if !is_unfinished(&log.file, log.end(), size)? {
+                        return Err(invalid(DAMAGED));
+                    }
                     log.file.set_len(log.end())?;
                     log.file.sync_all()?;
                     break;
@@ -139,6 +142,25 @@ impl Log {
         self.ends.extend(ends);
         Ok(numbers)
     }
+}
+
+/// Whether a crash can have left this: the beginning of a record, and behind it the end of the
+/// file. Nobody was told of such a change. Everything else is a whole record that is damaged.
+fn is_unfinished(mut file: &File, start: u64, size: u64) -> io::Result<bool> {
+    // A record says twice how long it is: in front, and behind both IDs.
+    let mut head = [0; 4 + 2 * 16 + 5];
+    if size - start < head.len() as u64 {
+        return Ok(true);
+    }
+    file.seek(SeekFrom::Start(start))?;
+    file.read_exact(&mut head)?;
+    let (outer, change) = head.split_first_chunk::<4>().expect("the length");
+    let Ok(((_, _, bytes), rest)) = postcard::take_from_bytes::<(Id, Id, u32)>(change) else {
+        return Ok(false);
+    };
+    let length = (change.len() - rest.len()) as u64 + u64::from(bytes);
+    let sum = start + 4 + length;
+    Ok(length == u64::from(u32::from_be_bytes(*outer)) && size < sum + 32)
 }
 
 /// All of it was on the disk once, so if the file ends too early, that is damage.
