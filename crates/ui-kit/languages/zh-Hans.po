@@ -3274,7 +3274,7 @@ msgid "Major Seventh"
 msgstr "大七和弦"
 
 msgid "Major chords, or those of a key before a Transposer with Song Key"
-msgstr "大三和弦。后面接设为“歌曲调”的 Transposer时是调内和弦"
+msgstr "大三和弦。后面接设为“歌曲调”的 Transposer 时是调内和弦"
 
 msgid "Make Alias of Region"
 msgstr "给片段创建替身"
