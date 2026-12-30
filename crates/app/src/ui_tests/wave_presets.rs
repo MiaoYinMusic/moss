@@ -184,6 +184,34 @@ fn escape_goes_back_after_a_macro_was_tried(cx: &mut TestAppContext) {
     assert_eq!(sound(&mut r, slot), before);
 }
 
+/// What the hand writes goes into a curve, so the sound in the song is still that of the preset.
+#[gpui::test]
+fn escape_goes_back_after_a_macro_has_written_automation(cx: &mut TestAppContext) {
+    let (mut r, slot) = opened(cx);
+    turn(&mut r, slot, 4202, 700.);
+    let before = sound(&mut r, slot);
+    let track = r.project(|p| p.slot(slot).unwrap().track);
+    r.document.update(r.cx, |w, cx| {
+        let touch = moss_project_session::AutomationMode::Touch;
+        w.with_session(cx, |s| s.set_automation_mode(&[track], touch));
+    });
+    press(&mut r, "space");
+    assert!(r.is_playing());
+    click(&mut r, "preset-name");
+    let kite = line(&r, "Paper Kite");
+    click(&mut r, kite);
+    let loaded = sound(&mut r, slot);
+    let macro_1 = r.center("knob-4010");
+    r.drag(macro_1, macro_1 - point(px(0.), px(40.)));
+    r.tick();
+    r.frames();
+    let curve = moss_project_model::Automated::Knob(slot, 4010);
+    assert!(r.project(|p| p.curve(curve).is_some()));
+    assert_eq!(sound(&mut r, slot), loaded);
+    press(&mut r, "escape");
+    assert_eq!(sound(&mut r, slot), before);
+}
+
 /// Without the page there is no search, and nothing that Escape could go back to.
 #[gpui::test]
 fn the_list_is_closed_with_the_window(cx: &mut TestAppContext) {

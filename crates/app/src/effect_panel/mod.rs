@@ -168,11 +168,13 @@ pub enum PanelEvent {
         /// Revert confirms the sound at once so Escape will not undo it.
         revert: bool,
     },
-    /// Gives a slot back its sound if it still has the one tried here.
+    /// Gives a slot back its sound if it still has the one tried here, or the one that this
+    /// window has seen last: what a hand writes into a curve does not change the sound.
     PutSound {
         slot: u128,
         sound: Box<Sound>,
         tried: Box<Sound>,
+        seen: Box<Sound>,
     },
     SavePreset {
         slot: u128,

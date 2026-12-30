@@ -273,7 +273,7 @@ impl Browser {
                     let Some(knob) = device.parameter(id) else {
                         continue;
                     };
-                    let value = knob.clamp(value);
+                    let value = device.stored(knob, value);
                     if wave && value == knob.default {
                         tried.knobs.remove(&id);
                     } else {
@@ -575,6 +575,7 @@ impl Panel {
                 slot: self.data.slot,
                 sound: Box::new(before),
                 tried: Box::new(tried),
+                seen: Box::new(self.data.sound.clone()),
             });
         }
         false

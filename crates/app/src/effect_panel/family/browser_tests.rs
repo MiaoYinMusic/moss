@@ -66,7 +66,8 @@ fn reverb() -> (Rc<RefCell<Rig>>, SlotId) {
 
 fn data(rig: &Rig, slot: SlotId) -> PanelData {
     let slot = rig.project().slot(slot).unwrap();
-    let mut data = preview::data(REVERB, slot.id.raw(), Sound::of(slot));
+    let device = Face::of(&slot.device).unwrap();
+    let mut data = preview::data(device, slot.id.raw(), Sound::of(slot));
     data.fitted = InstrumentPreset::fitted(rig.project(), slot);
     data
 }
@@ -179,6 +180,47 @@ fn reverb_replaces_its_cards_finds_good_for_and_restores_the_tried_sound(cx: &mu
     let after = Sound::of(rig.borrow().project().slot(slot).unwrap());
     assert_eq!(after.name, "Halo Verse");
     assert_eq!(after.knobs[&2], 1.7);
+    rig.borrow_mut().close();
+}
+
+/// A song keeps whole numbers for MIDI effects, and a hand is seldom on one.
+#[gpui::test]
+fn escape_goes_back_after_a_knob_of_a_midi_effect_was_turned(cx: &mut TestAppContext) {
+    const ARPEGGIATOR: Family = Family {
+        sizes: &[Layout::EFFECT],
+        stage: |_, _, _| div(),
+        cards: |_, _, _| div(),
+        pictures: |_, _| Vec::new(),
+        sketch: |_| Vec::new(),
+    };
+    let mut rig = Rig::untitled("Anna");
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+        .unwrap();
+    let effect = moss_project_session::MidiEffect::Arpeggiator;
+    let slot = rig.insert_midi_effect(track, effect, None).unwrap();
+    let rig = Rc::new(RefCell::new(rig));
+    cx.update(|cx| library::install(&rig.borrow().profile, cx));
+    let initial = data(&rig.borrow(), slot);
+    let before = initial.sound.clone();
+    let (view, cx) = open(cx, initial, &ARPEGGIATOR, Layout::EFFECT, Some(rig.clone()));
+    let sound = || Sound::of(rig.borrow().project().slot(slot).unwrap());
+    click(cx, "preset-name");
+    click(cx, "preset-1");
+    let loaded = sound();
+    let turn = PanelEvent::Turn {
+        slot: slot.raw(),
+        knobs: vec![(3003, 62.4)],
+        finished: true,
+    };
+    let panel = cx.read(|cx| view.read(cx).get(slot.raw()).unwrap().panel.clone());
+    panel.update(cx, |_, cx| cx.emit(turn));
+    paint(cx);
+    assert_eq!(sound().knobs[&3003], 62.);
+    assert_ne!(sound(), loaded);
+    cx.simulate_keystrokes("escape");
+    paint(cx);
+    assert_eq!(sound(), before);
     rig.borrow_mut().close();
 }
 

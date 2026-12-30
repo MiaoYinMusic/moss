@@ -67,6 +67,15 @@ impl FactoryDevice {
         }
     }
 
+    /// What a song keeps of a value of this knob.
+    pub fn stored(self, knob: &Parameter, value: f64) -> f64 {
+        let value = knob.clamp(value);
+        match self {
+            Self::Midi(_) => value.round(),
+            _ => value,
+        }
+    }
+
     pub fn categories(self) -> &'static [&'static str] {
         match self {
             Self::Instrument(Instrument::WaveSynth) => &preset::CATEGORIES,
@@ -166,11 +175,7 @@ impl FactoryDevice {
                 continue;
             }
             let knob = self.parameter(id)?;
-            let value = knob.clamp(value);
-            let value = match self {
-                Self::Midi(_) => value.round(),
-                _ => value,
-            };
+            let value = self.stored(knob, value);
             if !knob.knows(value) {
                 return None;
             }

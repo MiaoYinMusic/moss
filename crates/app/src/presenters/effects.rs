@@ -190,13 +190,15 @@ impl Effects {
                 PanelEvent::LoadPreset { slot, preset, .. } => {
                     session.load_instrument_preset(SlotId::from_raw(*slot), preset)
                 }
-                PanelEvent::PutSound { slot, sound, tried } => {
+                PanelEvent::PutSound {
+                    slot,
+                    sound,
+                    tried,
+                    seen,
+                } => {
                     let slot = SlotId::from_raw(*slot);
-                    if session
-                        .project()
-                        .slot(slot)
-                        .is_some_and(|slot| Sound::of(slot) == **tried)
-                    {
+                    let now = session.project().slot(slot).map(Sound::of);
+                    if now.is_some_and(|now| now == **tried || now == **seen) {
                         session.put_instrument_sound(slot, sound)?;
                     }
                     Ok(())
