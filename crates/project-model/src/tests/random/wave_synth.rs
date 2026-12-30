@@ -1,7 +1,10 @@
 //! Songs with Wave Synths: they have the most knobs of all devices, amounts of modulations with
 //! ids behind those of the knobs, and four names.
 
+use super::super::project_folder::Scratch;
 use super::*;
+use crate::Clock;
+use crate::project_folder::read_log;
 
 const TABLE: u16 = 4101;
 /// LFO 1 to a target.
@@ -62,6 +65,23 @@ fn synth(s: &mut Session, who: usize) -> Result<(), EditError> {
     }
 }
 
+/// The three values of each modulation are those of one edit.
+fn assert_no_half_modulation(editor: &Editor, seed: u64) {
+    let project = editor.project();
+    let slots = project.tracks_in_order().into_iter();
+    for slot in slots.flat_map(|track| project.slots(track.id)) {
+        for pair in (0..3).map(|n| AMOUNTS + 4 * n) {
+            let entry = |id| {
+                let field = crate::Field::parameter(id).unwrap();
+                editor.document().entry(slot.id.into(), field)
+            };
+            let mut edits: Vec<_> = (pair..pair + 3).filter_map(entry).collect();
+            edits.dedup_by_key(|entry| entry.stamp);
+            assert!(edits.len() < 2, "seed {seed}: {edits:?}");
+        }
+    }
+}
+
 #[test]
 fn everybody_ends_with_the_same_wave_synths() {
     let [mut named, mut loaded] = [0; 2];
@@ -72,20 +92,55 @@ fn everybody_ends_with_the_same_wave_synths() {
         let project = editor.project();
         let slots = project.tracks_in_order().into_iter();
         let mut slots = slots.flat_map(|track| project.slots(track.id));
-        // Nobody gets half of a modulation: its three values are those of one edit.
-        for slot in slots.clone() {
-            for pair in (0..3).map(|n| AMOUNTS + 4 * n) {
-                let entry = |id| {
-                    let field = crate::Field::parameter(id).unwrap();
-                    editor.document().entry(slot.id.into(), field)
-                };
-                let mut edits: Vec<_> = (pair..pair + 3).filter_map(entry).collect();
-                edits.dedup_by_key(|entry| entry.stamp);
-                assert!(edits.len() < 2, "seed {seed}: {edits:?}");
-            }
-        }
+        assert_no_half_modulation(editor, seed);
         loaded += usize::from(slots.clone().any(|slot| !slot.preset.is_empty()));
         named += usize::from(slots.any(|slot| slot.macro_names.iter().any(|it| !it.is_empty())));
     }
     assert!(named > 100 && loaded > 40, "{named} and {loaded} of 200");
+}
+
+/// Moss stops while it writes what the others have sent, at any byte.
+#[test]
+fn a_cut_log_ends_with_the_same_wave_synths() {
+    let mut torn = 0;
+    for seed in seed_range(50) {
+        let mut session = Session::new(seed);
+        session.run_with(synth);
+        let mut rng = SplitMix64(seed);
+        let scratch = Scratch::new(&format!("wave-{seed}"));
+        let (path, clock) = (scratch.project(), Clock::fixed(1_000_000));
+        let mut e = Editor::create_with(&path, person(3), 500 << 40, clock.clone()).unwrap();
+        session.publish(3, e.take_outgoing());
+        session.deliver(0, true);
+        let whole = &session.editors[0];
+        let sent = || (1..).zip(session.changes.iter().cloned());
+        let read = || fs::read(path.join("changes.log")).unwrap();
+        let start = read().len();
+        let mut coming = sent().peekable();
+        while coming.peek().is_some() {
+            let count = 1 + rng.below(100) as usize;
+            e.receive(coming.by_ref().take(count)).unwrap();
+        }
+        drop(e);
+        let log = read();
+        for _ in 0..4 {
+            let cut = start + rng.below((log.len() - start + 1) as u64) as usize;
+            torn += usize::from(read_log(&log[..cut]).unwrap().length < cut);
+            fs::write(path.join("changes.log"), &log[..cut]).unwrap();
+            let opened = Editor::open_with(&path, person(3), 600 << 40, clock.clone());
+            let mut e = opened.unwrap().0;
+            // Nothing of the others counts as made here.
+            let mut unsent = e.unsent();
+            assert!(
+                unsent.all(|it| it.id.session == 500 << 40),
+                "seed {seed}, {cut}"
+            );
+            drop(unsent);
+            assert_no_half_modulation(&e, seed);
+            e.receive(sent().skip(e.seen() as usize)).unwrap();
+            assert_eq!(e.document(), whole.document(), "seed {seed}, {cut}");
+            assert_eq!(e.project(), whole.project(), "seed {seed}, {cut}");
+        }
+    }
+    assert!(torn > 100, "{torn} of 200");
 }
