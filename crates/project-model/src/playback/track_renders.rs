@@ -631,7 +631,11 @@ impl Project {
     /// The strips that steer the effects of a segment, with all that plays into them.
     pub fn detector_tracks(&self, segment: &Segment) -> BTreeSet<TrackId> {
         let slots = &segment.through[segment.before..];
-        self.upstream(slots.iter().filter_map(|s| self.slot(*s)?.side_chain))
+        self.upstream(
+            slots
+                .iter()
+                .filter_map(|s| self.heard_side_chain(self.slot(*s)?)),
+        )
     }
 
     /// The very files used by the recipe. Never substitute an older print
@@ -739,7 +743,7 @@ impl Project {
         let mut hash = Sha256::new();
         hash.update(b"side chain 1");
         hash.update(source.raw().to_le_bytes());
-        let tracks = self.upstream([source]);
+        let tracks = self.inputs([source], |slot| self.hashed_side_chain(slot, algorithms));
         for &id in &tracks {
             let t = self.track(id)?;
             self.hash_route(id, &tracks, start, until, logarithms, &mut hash)?;
@@ -763,7 +767,8 @@ impl Project {
             }
             for slot in self.detector_effects(id) {
                 hash.update(self.settings_hash(slot, start, until, algorithms)?);
-                hash.update(slot.side_chain.map_or(0, TrackId::raw).to_le_bytes());
+                let source = self.hashed_side_chain(slot, algorithms);
+                hash.update(source.map_or(0, TrackId::raw).to_le_bytes());
             }
         }
         Some(hash.finalize().into())
@@ -841,7 +846,7 @@ impl Project {
         algorithms: Algorithms,
     ) -> Option<[u8; 32]> {
         let settings = self.settings_hash(slot, start, until, algorithms)?;
-        let Some(source) = slot.side_chain else {
+        let Some(source) = self.hashed_side_chain(slot, algorithms) else {
             return Some(settings);
         };
         let mut hash = Sha256::new();
@@ -1912,6 +1917,49 @@ mod tempo_tests {
         assert!(older(&e, true).is_some());
         e.add_notes(source, &[note(64)]).unwrap();
         assert!(older(&e, true).is_none());
+    }
+
+    /// Up to 0.2.13, the recipe had each side chain, also one that the EQ does not listen to.
+    #[test]
+    fn an_old_print_behind_an_eq_with_an_unused_side_chain_stands_in() {
+        let (mut e, bass, _) = song(TrackKind::Audio);
+        let kick = e.add_track(TrackKind::Audio, "Kick", None).unwrap();
+        for (track, file) in [(kick, 2), (bass, 3)] {
+            let recording = NewRecording {
+                file: FileHash([file; 32]),
+                frames: 96_000,
+                beat_zero: 0,
+                bpm: None,
+                follow_tempo: false,
+            };
+            e.add_recording(track, recording, 0, 0, "").unwrap();
+        }
+        let eq = Device::BuiltIn(crate::BuiltIn {
+            effect: 1,
+            name: "EQ".into(),
+        });
+        let eq = e.add_slot(bass, eq, Some(0), None).unwrap();
+        e.set_side_chain(&[eq], Some(kick)).unwrap();
+        let mut old = job(&e);
+        let (now, end) = (old.effects.clone(), old.passage.end);
+        let (same, left_out) = (Logarithms::SAME_EVERYWHERE, Algorithms::LeftOut);
+        let p = e.project();
+        let settings = p.settings_hash(p.slot(eq).unwrap(), 0, end, left_out);
+        let heard = p.detector_hash(kick, 0, end, end, same, left_out);
+        let mut hash = Sha256::new();
+        hash.update(settings.unwrap());
+        hash.update(heard.unwrap());
+        let place = old.effects.iter_mut().find(|(id, _)| *id == eq).unwrap();
+        place.1 = hash.finalize().into();
+        assert_ne!(old.effects, now);
+        old.recipe = [7; 32];
+        publish(&mut e, old);
+
+        let p = e.project();
+        let (passage, segment) = (&p.passages(bass)[0], &p.segments(bass)[0]);
+        assert!(p.exact_print(passage, segment).is_none());
+        let older = p.older_print(passage, segment, |slot| slot == eq, |_| true);
+        assert!(older.is_some());
     }
 
     /// The same behind Drums and a Sampler, which also have a new sound. The Synth has none.

@@ -65,7 +65,9 @@ impl Project {
         let slots = segment.through.iter().copied();
         let held = self.held_until(slots.clone(), passage.end).or_else(|| {
             // The recipe also hears the detectors of earlier inserts in the strip.
-            let mut sources = slots.filter_map(|id| self.slot(id)?.side_chain).peekable();
+            let mut sources = slots
+                .filter_map(|id| self.heard_side_chain(self.slot(id)?))
+                .peekable();
             sources.peek()?;
             let effects = self.upstream(sources).into_iter();
             let effects = effects.flat_map(|id| self.detector_effects(id));

@@ -117,7 +117,7 @@ impl Project {
     /// The strips that the side chains of a track hear, directly or through others.
     pub fn steering(&self, track: TrackId) -> BTreeSet<TrackId> {
         let slots = self.slots(track).iter().filter(|slot| !slot.bypassed);
-        self.upstream(slots.filter_map(|slot| slot.side_chain))
+        self.upstream(slots.filter_map(|slot| self.heard_side_chain(slot)))
     }
 
     /// Where the file of a track ends at the latest. Nothing that comes later is in it.
@@ -136,7 +136,7 @@ impl Project {
             let mut curves = self
                 .automated_knobs(slot.id)
                 .filter_map(|of| self.heard_curve(of));
-            slot.side_chain.is_some()
+            self.heard_side_chain(slot).is_some()
                 || curves.any(|curve| curve.points().last().is_some_and(|p| p.0 > tick))
         })
     }
@@ -248,7 +248,7 @@ impl Project {
             // of the effects of the mixer does that it plays inside.
             hash.update(b"wave 1");
         }
-        if let Some(source) = slot.side_chain {
+        if let Some(source) = self.heard_side_chain(&slot) {
             hash.update(b"side chain");
             hash.update(source.raw().to_le_bytes());
         }

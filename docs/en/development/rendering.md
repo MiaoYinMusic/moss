@@ -94,7 +94,7 @@ The last row explains why **only a file identifies the sound of a version**. A r
 
 Each instrument render includes connected output pairs in the recipe. A version contains equal-length files with a shared gain and tempo map. It replaces the previous version only after all files arrive. Older single-file versions still play the first pair. Exporting or bouncing the instrument alone in place takes only the first pair.
 
-An effect with a side chain renders separately from the instrument. Its print recipe includes side-chain recordings, instrument versions, preceding prints, downstream effects, mute and relevant curves for the passage. For a bus source it also includes outputs and sends feeding the bus. Printing waits for missing files. When exporting just the receiving track or bouncing it in place, the source drives processing without mixing into the file.
+An effect with a side chain renders separately from the instrument. Its print recipe includes side-chain recordings, instrument versions, preceding prints, downstream effects, mute and relevant curves for the passage. For a bus source it also includes outputs and sends feeding the bus. Printing waits for missing files. When exporting just the receiving track or bouncing it in place, the source drives processing without mixing into the file. An EQ listens only with a bell or shelf that is on and has a Range, while Amount is not 0. What a curve can bring counts, too. Otherwise `Project::heard_side_chain` is `None`, and the other track is no part of its recipe, of a freeze or of a job.
 
 A print enters partway through the channel strip. It skips effects already in the file and passes through the rest. The engine aligns it using the latency of the preceding stages.
 

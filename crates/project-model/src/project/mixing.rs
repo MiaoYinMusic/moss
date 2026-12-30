@@ -8,7 +8,7 @@ use crate::change_table::Record;
 use crate::project::value::Birth;
 use crate::{
     Automated, Bend, ChangeId, Clip, Curve, Document, Field, MIN_VOLUME_DB, Motion, ObjectId,
-    PointId, Project, SendId, SlotId, Tap, Ticks, Track, TrackId, TrackKind, Value,
+    PointId, Project, SendId, Slot, SlotId, Tap, Ticks, Track, TrackId, TrackKind, Value,
 };
 
 impl ObjectId {
@@ -242,7 +242,7 @@ impl Project {
 
     /// Everything needed to run a strip, even when its output isn't heard.
     pub fn upstream(&self, roots: impl IntoIterator<Item = TrackId>) -> BTreeSet<TrackId> {
-        self.inputs(roots, |_| true)
+        self.inputs(roots, |slot| self.heard_side_chain(slot))
     }
 
     /// The same, but nobody steers those that play a file.
@@ -251,18 +251,22 @@ impl Project {
         roots: impl IntoIterator<Item = TrackId>,
         plays_file: impl Fn(TrackId) -> bool,
     ) -> BTreeSet<TrackId> {
-        self.inputs(roots, |id| !plays_file(id))
+        self.inputs(roots, |slot| {
+            self.heard_side_chain(slot)
+                .filter(|_| !plays_file(slot.track))
+        })
     }
 
     /// Strips whose audio goes into the mix, excluding side-chain-only sources.
     pub fn audio_inputs(&self, roots: impl IntoIterator<Item = TrackId>) -> BTreeSet<TrackId> {
-        self.inputs(roots, |_| false)
+        self.inputs(roots, |_| None)
     }
 
-    fn inputs(
+    /// `side_chain` gives those that count.
+    pub(crate) fn inputs(
         &self,
         roots: impl IntoIterator<Item = TrackId>,
-        detectors: impl Fn(TrackId) -> bool,
+        side_chain: impl Fn(&Slot) -> Option<TrackId>,
     ) -> BTreeSet<TrackId> {
         let mut needed = BTreeSet::new();
         let mut pending: Vec<_> = roots.into_iter().collect();
@@ -270,14 +274,8 @@ impl Project {
             if !needed.insert(id) {
                 continue;
             }
-            if detectors(id) {
-                pending.extend(
-                    self.slots(id)
-                        .iter()
-                        .filter(|s| !s.bypassed)
-                        .filter_map(|s| s.side_chain),
-                );
-            }
+            let slots = self.slots(id).iter().filter(|s| !s.bypassed);
+            pending.extend(slots.filter_map(&side_chain));
             pending.extend(self.track(id).and_then(|t| t.input).map(|(id, _)| id));
             if self.track(id).is_some_and(|t| !t.kind.has_clips()) {
                 pending.extend(
@@ -819,6 +817,7 @@ fn arrives(
         && p.slots.values().any(|slot| {
             !slot.bypassed
                 && slot.side_chain == Some(id)
+                && p.heard_side_chain(slot).is_some()
                 && arrives(p, slot.track, time, detectors, seen, why)
         })
     {

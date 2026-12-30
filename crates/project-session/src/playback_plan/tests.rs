@@ -13,6 +13,7 @@ use super::*;
 use crate::support::{self, Rig};
 
 mod printed;
+mod side_chains;
 
 const BAR: Ticks = 4 * TICKS_PER_QUARTER;
 /// At 120 BPM.
