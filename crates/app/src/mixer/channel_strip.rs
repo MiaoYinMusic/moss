@@ -561,6 +561,14 @@ fn pan_number(pan: f32) -> i32 {
     (pan * if pan < 0. { 64. } else { 63. }).round() as i32
 }
 
+/// As the strip shows it, with 0 in the middle.
+pub(crate) fn pan_text(pan: f32) -> String {
+    match pan_number(pan) {
+        0 => "0".into(),
+        number => format!("{number:+}"),
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Field {
     Volume,
@@ -778,12 +786,7 @@ impl Controls {
 
     fn pan(&self, cx: &Context<Self>) -> Div {
         let pan = self.data.pan;
-        let value = pan_number(pan);
-        let number = if value == 0 {
-            "0".into()
-        } else {
-            format!("{value:+}")
-        };
+        let number = pan_text(pan);
         let mut row = div()
             .h(px(PAN_HEIGHT))
             .flex_none()

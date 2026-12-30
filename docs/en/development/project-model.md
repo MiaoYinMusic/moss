@@ -377,6 +377,7 @@ Some rare faults remain, as in 0.2.8. If A splits a region, deletes the second p
 - One gesture makes one group of changes. Moss writes it on release. During the drag, others see positions only as temporary information.
 - See [what users can undo](../features/collaboration.md#undo-and-history).
 - History contains every group of changes, with author, time and contents. It uses server arrival order for shared projects and local log order otherwise. It flags values both people changed while disconnected, even if they later undid those changes.
+- `Editor::mixer_edits` works out which controls a mixer step has moved, and from where, when History is shown. The label never says it: it is shared, translated only in the window and compared when merging. So old projects have these details, too. The old value is what the author knew, not what the server had by then. [mixer_history.rs](../../../crates/app/src/presenters/mixer_history.rs) decides which steps share a line. That is only for the window. The log and what agents read keep every step.
 - Go Back to Here restores the state after group n, including other people’s notes and plug-in settings. Moss writes the difference as one **new** group without erasing any history. You can undo the return itself. Matching recipes bring back the audio files from that point too.
 
 ### Frozen tracks

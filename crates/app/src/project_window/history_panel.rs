@@ -5,6 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::presenters::wave_synth::change_label;
 use crate::project_window::people_panel::PersonData;
+use crate::widgets::icons::{Icon, icon};
 use crate::{widgets, widgets::theme};
 use gpui::{
     Context, Div, EventEmitter, ListAlignment, ListState, SharedString, Window, div, list,
@@ -23,12 +24,40 @@ pub struct HistoryLine {
     pub conflict: bool,
     pub can_undo: bool,
     pub by_agent: bool,
+    pub detail: Option<Detail>,
+    pub fold: Option<Fold>,
+}
+
+/// What a step in the mixer has moved.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Detail {
+    /// The tracks, as they are called now.
+    pub of: String,
+    /// The old and the new value. Empty if the label says it, or if there are several.
+    pub value: String,
+}
+
+/// Several steps that moved the same control in a row. The parts come right after the whole
+/// line, and are only shown once it is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fold {
+    Whole { id: [u8; 16], steps: usize },
+    Part { of: [u8; 16] },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HistoryEvent {
-    Undo { id: [u8; 16] },
-    GoBackTo { id: [u8; 16] },
+    /// With all steps that this line stands for.
+    Undo {
+        id: [u8; 16],
+    },
+    /// One step of a [`Fold`].
+    UndoPart {
+        id: [u8; 16],
+    },
+    GoBackTo {
+        id: [u8; 16],
+    },
 }
 
 pub struct HistoryPanel {
@@ -38,6 +67,8 @@ pub struct HistoryPanel {
     filter: Option<usize>,
     choosing: bool,
     visible: Vec<usize>,
+    /// The folds that show their parts.
+    open: HashSet<[u8; 16]>,
     /// The labels in the language of the window. That takes too long for all of them at once,
     /// and for each time that a line is drawn.
     said: HashMap<String, SharedString>,
@@ -53,6 +84,7 @@ impl Default for HistoryPanel {
             filter: None,
             choosing: false,
             visible: Vec::new(),
+            open: HashSet::new(),
             said: HashMap::new(),
             list: ListState::new(0, ListAlignment::Top, px(100.)),
         }
@@ -89,15 +121,37 @@ impl HistoryPanel {
     fn apply_filter(&mut self, filter: Option<usize>, cx: &mut Context<Self>) {
         self.choosing = false;
         self.filter = filter;
-        self.visible = (0..self.lines.len())
-            .filter(|&i| {
-                filter.is_none_or(|index| {
-                    let (a, b) = (&self.lines[index].person, &self.lines[i].person);
-                    a.id == b.id && a.name == b.name
-                })
-            })
-            .collect();
+        self.find_visible();
         self.list.reset(self.visible.len());
+        cx.notify();
+    }
+
+    fn find_visible(&mut self) {
+        let is_visible = |line: &HistoryLine| {
+            let by_author = self.filter.is_none_or(|index| {
+                let (a, b) = (&self.lines[index].person, &line.person);
+                a.id == b.id && a.name == b.name
+            });
+            by_author && !matches!(line.fold, Some(Fold::Part { of }) if !self.open.contains(&of))
+        };
+        let visible = (0..self.lines.len()).filter(|&i| is_visible(&self.lines[i]));
+        self.visible = visible.collect();
+    }
+
+    /// Shows or hides the parts of the fold in this row, and leaves the list where it is.
+    fn toggle_fold(&mut self, index: usize, cx: &mut Context<Self>) {
+        let line = self.visible.get(index).map(|&i| &self.lines[i]);
+        let Some(Fold::Whole { id, steps }) = line.and_then(|line| line.fold) else {
+            return;
+        };
+        let below = index + 1;
+        if self.open.remove(&id) {
+            self.list.splice(below..below + steps, 0);
+        } else {
+            self.open.insert(id);
+            self.list.splice(below..below, steps);
+        }
+        self.find_visible();
         cx.notify();
     }
 
@@ -171,8 +225,14 @@ impl HistoryPanel {
                 .clone(),
         };
         let (day, clock) = local_time(line.time);
-        let first = index == 0 || local_time(self.lines[self.visible[index - 1]].time).0 != day;
+        let is_part = matches!(line.fold, Some(Fold::Part { .. }));
+        // Parts can be older than the line below them.
+        let mut above = self.visible[..index].iter().rev().map(|&i| &self.lines[i]);
+        let above = above.find(|line| !matches!(line.fold, Some(Fold::Part { .. })));
+        let first = !is_part && above.is_none_or(|above| local_time(above.time).0 != day);
         let current = self.current == Some(i);
+        // The first part is the same step as the line above it.
+        let part = if is_part { "part-" } else { "" };
         let author = || {
             div()
                 .flex()
@@ -193,6 +253,7 @@ impl HistoryPanel {
             .group("edit")
             .relative()
             .px(px(10.))
+            .when(is_part, |row| row.pl(px(26.)))
             .py_1()
             .border_l_2()
             .border_color(if current {
@@ -232,6 +293,7 @@ impl HistoryPanel {
                     })
                     .child(widgets::text("history-label", label).truncate()),
             )
+            .children(self.detail(index, line, cx))
             .child(
                 div()
                     .flex()
@@ -241,25 +303,30 @@ impl HistoryPanel {
                     .text_xs()
                     .absolute()
                     .top_1()
-                    .left_2()
+                    .left(px(if is_part { 24. } else { 8. }))
                     .right_2()
                     .invisible()
                     .group_hover("edit", |s| s.visible())
                     .when(line.can_undo, |row| {
                         row.child(
                             widgets::button(
-                                format!("undo-{}", u128::from_be_bytes(id)),
+                                format!("undo-{part}{}", u128::from_be_bytes(id)),
                                 t!("Undo"),
                             )
                             .debug_selector(move || format!("undo-edit-{index}"))
-                            .on_click(
-                                cx.listener(move |_, _, _, cx| cx.emit(HistoryEvent::Undo { id })),
-                            ),
+                            .on_click(cx.listener(
+                                move |_, _, _, cx| {
+                                    cx.emit(match is_part {
+                                        true => HistoryEvent::UndoPart { id },
+                                        false => HistoryEvent::Undo { id },
+                                    })
+                                },
+                            )),
                         )
                     })
                     .child(
                         widgets::toggle(
-                            format!("go-back-{}", u128::from_be_bytes(id)),
+                            format!("go-back-{part}{}", u128::from_be_bytes(id)),
                             t!("Go Back to Here"),
                             true,
                         )
@@ -283,6 +350,55 @@ impl HistoryPanel {
                 )
             })
             .child(row)
+    }
+}
+
+impl HistoryPanel {
+    /// The tracks, what became of the value, and how many steps this line stands for.
+    fn detail(&self, index: usize, line: &HistoryLine, cx: &Context<Self>) -> Option<Div> {
+        let detail = line.detail.as_ref()?;
+        let fold = match line.fold {
+            Some(Fold::Whole { id, steps }) => Some((self.open.contains(&id), steps)),
+            _ => None,
+        };
+        let row = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .min_h(px(18.))
+            .text_xs()
+            .text_color(theme::text_dim())
+            .child(
+                widgets::text("history-track", detail.of.clone())
+                    .min_w_0()
+                    .truncate(),
+            )
+            .when(!detail.value.is_empty(), |row| {
+                row.child(widgets::text("history-value", detail.value.clone()).flex_none())
+            })
+            .children(fold.map(|(is_open, steps)| {
+                let sign = match is_open {
+                    true => Icon::Chevron,
+                    false => Icon::ChevronRight,
+                };
+                let label = t!(steps, "{n} change" | "{n} changes");
+                let button = div()
+                    .id(("history-fold", index))
+                    .debug_selector(move || format!("fold-{index}"))
+                    .ml_auto()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .rounded_sm()
+                    .pl_1()
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(theme::text()))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_fold(index, cx)))
+                    .child(label.clone())
+                    .child(icon(sign, 12., theme::text_dim()));
+                widgets::findable(button, format!("fold-{index}"), label)
+            }));
+        Some(row)
     }
 }
 
@@ -473,6 +589,8 @@ mod tests {
             conflict: false,
             can_undo: index.is_multiple_of(2),
             by_agent: false,
+            detail: None,
+            fold: None,
         }
     }
 
@@ -529,6 +647,72 @@ mod tests {
             events.try_recv().unwrap(),
             HistoryEvent::GoBackTo { id: line(99997).id }
         );
+        assert!(events.try_recv().is_err());
+    }
+
+    #[gpui::test]
+    fn a_fold_opens_in_place_and_its_parts_act_alone(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, _| HistoryPanel::default());
+        let mut events = cx.events(&view);
+        let detail = |value: &str| {
+            Some(Detail {
+                of: "Bass".into(),
+                value: value.into(),
+            })
+        };
+        let of = line(2).id;
+        let data = || {
+            vec![
+                HistoryLine {
+                    detail: detail("0.0 → -6.0 dB"),
+                    fold: Some(Fold::Whole { id: of, steps: 2 }),
+                    ..line(4)
+                },
+                HistoryLine {
+                    detail: detail("-3.0 → -6.0 dB"),
+                    fold: Some(Fold::Part { of }),
+                    ..line(4)
+                },
+                HistoryLine {
+                    detail: detail("0.0 → -3.0 dB"),
+                    fold: Some(Fold::Part { of }),
+                    ..line(2)
+                },
+                line(0),
+            ]
+        };
+        view.update(cx, |panel, cx| panel.set_data(data(), cx));
+        cx.simulate_resize(size(px(280.), px(600.)));
+        assert!(cx.debug_bounds("edit-2").is_none());
+        let click = |cx: &mut gpui::VisualTestContext, row: &'static str, button| {
+            let row = cx.debug_bounds(row).unwrap().center();
+            cx.simulate_mouse_move(row, None, Default::default());
+            let at = cx.debug_bounds(button).unwrap().center();
+            cx.simulate_click(at, Default::default());
+        };
+        click(cx, "edit-0", "undo-edit-0");
+        assert_eq!(
+            events.try_recv().unwrap(),
+            HistoryEvent::Undo { id: line(4).id }
+        );
+        click(cx, "edit-0", "fold-0");
+        assert!(cx.debug_bounds("edit-3").is_some());
+        click(cx, "edit-1", "undo-edit-1");
+        assert_eq!(
+            events.try_recv().unwrap(),
+            HistoryEvent::UndoPart { id: line(4).id }
+        );
+        click(cx, "edit-2", "restore-2");
+        assert_eq!(
+            events.try_recv().unwrap(),
+            HistoryEvent::GoBackTo { id: line(2).id }
+        );
+        // It stays open when something new comes.
+        view.update(cx, |panel, cx| panel.set_data(data(), cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("edit-3").is_some());
+        click(cx, "edit-0", "fold-0");
+        assert!(cx.debug_bounds("edit-2").is_none());
         assert!(events.try_recv().is_err());
     }
 }
