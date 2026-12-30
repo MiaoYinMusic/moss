@@ -3319,6 +3319,33 @@ fn the_count_in_button_changes_the_settings(cx: &mut TestAppContext) {
     assert_eq!(bars(&mut r), 1);
 }
 
+/// Musical Typing would play the letters, and Space the song.
+#[gpui::test]
+fn no_key_reaches_the_song_behind_the_bounce_window(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let body = r.at(BAR / 4, 0);
+    r.double_click(body);
+    r.press("cmd-k", false);
+    r.press("cmd-b", false);
+    let before = r.project(|p| p.clone());
+    // Once through the whole window, and beside all that takes keys.
+    for _ in 0..11 {
+        for key in ["a", "space", "delete", "r", "c"] {
+            r.press(key, false);
+            r.tick();
+            let is_heard =
+                r.cx.read(|cx| r.shell.read(cx).roll.read(cx).key_is_held(60));
+            assert!(!is_heard && !r.is_playing(), "{key}");
+        }
+        if r.cx.did_prompt_for_new_path() {
+            r.cx.simulate_new_path_selection(|_| None);
+        }
+        r.press("tab", false);
+    }
+    assert!(r.cx.debug_bounds("bounce").is_some());
+    assert_eq!(r.project(|p| p.clone()), before);
+}
+
 #[gpui::test]
 fn bounce_asks_for_a_range_and_gives_the_keys_back(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);

@@ -511,6 +511,9 @@ msgstr "第 {bar} 小节，在 {track} 下方的新轨道上"
 msgid "Bar {bar}, on {track}"
 msgstr "第 {bar} 小节，在 {track} 上"
 
+msgid "Bar, beat, division and tick"
+msgstr "小节、节拍、等份和音位"
+
 msgid "Bar, beat, division and tick, or minutes:seconds"
 msgstr "小节、节拍、等份和音位，或者“分:秒”"
 
@@ -1451,6 +1454,9 @@ msgstr "循环"
 msgid "Cycle Mode"
 msgstr "循环模式"
 
+msgid "Cycle Range"
+msgstr "循环范围"
+
 msgid "Damaged"
 msgstr "已损坏"
 
@@ -1720,6 +1726,15 @@ msgstr "下载中断了。请再试一次。"
 msgid "Drag"
 msgstr "拖移"
 
+msgid "Drag to move the end"
+msgstr "拖移结束位置"
+
+msgid "Drag to move the range"
+msgstr "拖移并轨范围"
+
+msgid "Drag to move the start"
+msgstr "拖移开始位置"
+
 msgid "Drag: No Overlap"
 msgstr "拖移：无重叠"
 
@@ -1935,6 +1950,9 @@ msgstr "这不是 Moss 共享服务器。请检查地址和端口。"
 
 msgid "Expected a Moss welcome."
 msgstr "服务器的响应不符合预期。"
+
+msgid "Expected size of the file, without the tail"
+msgstr "文件的预计大小，不含尾音"
 
 msgid "Export"
 msgstr "导出"
@@ -2773,6 +2791,9 @@ msgstr "←"
 
 msgid "Length"
 msgstr "长度"
+
+msgid "Length of the range"
+msgstr "范围的长度"
 
 msgid "Let agents on this {computer} work in Moss"
 msgstr "允许这台 {computer} 上的智能体在 Moss 中工作"
@@ -3800,6 +3821,9 @@ msgstr "没有安装插件。"
 
 msgid "No recent projects."
 msgstr "没有最近使用的项目。"
+
+msgid "No regions are selected."
+msgstr "没有选中的片段。"
 
 msgid "No release notes are available for this version."
 msgstr "这个版本没有更新说明。"
@@ -5194,6 +5218,9 @@ msgctxt "label"
 msgid "Select {name}"
 msgstr "选择 {name}"
 
+msgid "Selected Regions"
+msgstr "所选片段"
+
 msgid "Selected Tracks as Audio Files…"
 msgstr "所选轨道为音频文件…"
 
@@ -6292,6 +6319,9 @@ msgstr "共享服务器已满。请让服务器的所有者腾出空间。"
 msgid "The sharing server stopped answering. Check the connection."
 msgstr "共享服务器没有响应。请检查网络连接。"
 
+msgid "The song has no regions."
+msgstr "歌曲里没有片段。"
+
 msgid "The song still uses part of this step. Undo the related edits together."
 msgstr "歌曲还在使用这个步骤的一部分。请一起撤销相关的编辑。"
 
@@ -7180,6 +7210,9 @@ msgctxt "piano"
 msgid "White"
 msgstr "白键"
 
+msgid "Whole Song"
+msgstr "整首歌"
+
 msgid "Width"
 msgstr "宽度"
 
@@ -7443,6 +7476,9 @@ msgstr "拍号不能放在项目范围之外"
 
 msgid "a track"
 msgstr "某个轨道"
+
+msgid "about {size}"
+msgstr "约 {size}"
 
 msgid "an alternative needs a name"
 msgstr "备选需要名称"
