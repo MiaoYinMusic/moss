@@ -20,8 +20,8 @@ pub struct SampleSearch {
 
 /// Each with the zone as it was then.
 enum Found {
-    Loop(ZoneId, Zone, Loop),
-    Pitches(Vec<(ZoneId, Zone, Option<f64>)>),
+    Loop(Sound, Loop),
+    Pitches(Vec<(Sound, Option<f64>)>),
 }
 
 impl Session {
@@ -31,7 +31,8 @@ impl Session {
         id: ZoneId,
         by: Option<AgentEdit>,
     ) -> Result<SampleSearch, SessionError> {
-        let zone = self.project().sound(id).ok_or_else(gone)?.zone;
+        let heard = self.project().sound(id).ok_or_else(gone)?;
+        let zone = heard.zone;
         let samples = self.loaded(&zone)?;
         let task = Task::start(move |_| {
             let part = zone.start as usize..zone.end as usize;
@@ -47,7 +48,7 @@ impl Session {
                     "This sample has no steady part for a loop. Set one by hand, or play it as One Shot.",
                 )
             })?;
-            Ok(Found::Loop(id, zone, found))
+            Ok(Found::Loop(heard, found))
         });
         Ok(SampleSearch {
             task,
@@ -65,14 +66,15 @@ impl Session {
         by: Option<AgentEdit>,
     ) -> Result<SampleSearch, SessionError> {
         let sounds = self.project().sounds_in_order(slot);
-        let samples = sounds.map(|it| Ok((it.id, it.zone, self.loaded(&it.zone)?)));
+        let samples = sounds.map(|it| Ok((it, self.loaded(&it.zone)?)));
         let samples = samples.collect::<Result<Vec<_>, SessionError>>()?;
         let task = Task::start(move |signals| {
             let count = samples.len() as f32;
-            let of = |(i, (id, zone, samples)): (usize, (ZoneId, Zone, Arc<[f32]>))| {
+            let of = |(i, (heard, samples)): (usize, (Sound, Arc<[f32]>))| {
+                let zone = heard.zone;
                 let part = &samples[2 * zone.start as usize..2 * zone.end as usize];
                 let pitch = steady_pitch(part, |p| signals.report((i as f32 + p) / count));
-                (id, zone, pitch)
+                (heard, pitch)
             };
             Ok(Found::Pitches(
                 samples.into_iter().enumerate().map(of).collect(),
@@ -109,35 +111,39 @@ impl SampleSearch {
 
     fn put(&self, session: &mut Session, found: Found) -> Result<(), SessionError> {
         let project = session.project();
-        // What somebody has changed meanwhile, this did not hear.
-        let is_as_heard = |id, heard: &Zone| {
-            let now = project.zone(id).map(|(_, zone)| *zone);
-            now.is_some_and(|now| {
-                (now.file, now.start, now.end) == (heard.file, heard.start, heard.end)
-            })
+        let is_as_heard = |now: Zone, heard: Zone| {
+            (now.file, now.start, now.end) == (heard.file, heard.start, heard.end)
         };
         let (label, zones, looped) = match found {
-            Found::Loop(id, heard, found) => {
-                if !is_as_heard(id, &heard) {
-                    return Err(gone());
+            Found::Loop(heard, found) => {
+                let now = project.sound(heard.id).ok_or_else(gone)?;
+                if !is_as_heard(now.zone, heard.zone)
+                    || (now.zone.sustain, now.zone.crossfade, now.bounce)
+                        != (heard.zone.sustain, heard.zone.crossfade, heard.bounce)
+                {
+                    return Err(SessionError::say(
+                        "Somebody has changed this sample meanwhile. Try again.",
+                    ));
                 }
                 let zone = Zone {
                     sustain: Some((found.start, found.end)),
                     crossfade: found.fade,
-                    ..*project.zone(id).ok_or_else(gone)?.1
+                    ..now.zone
                 };
-                ("Find Loop", vec![(id, zone)], Some(id))
+                ("Find Loop", vec![(heard.id, zone)], Some(heard.id))
             }
             Found::Pitches(all) => {
-                let heard = (all.into_iter())
-                    .filter(|(id, heard, _)| is_as_heard(*id, heard))
-                    .filter_map(|(id, _, cents)| Some((project.sound(id)?, cents?)));
+                let heard = all
+                    .into_iter()
+                    .filter_map(|(sound, cents)| Some((sound, cents?)));
                 let (firsts, turns): (Vec<_>, Vec<_>) =
                     heard.partition(|(sound, _)| sound.turn_of.is_none());
-                let mut zones: Vec<_> = (firsts.into_iter())
-                    .map(|(Sound { id, mut zone, .. }, cents)| {
+                let mut zones: Vec<_> = firsts
+                    .into_iter()
+                    .map(|(heard, cents)| {
+                        let mut zone = heard.zone;
                         tune(&mut zone, cents);
-                        (id, zone)
+                        (heard, zone)
                     })
                     .collect();
                 if zones.is_empty() {
@@ -150,16 +156,42 @@ impl SampleSearch {
                     zone.keys = keys_of(zone.root, &roots);
                 }
                 let in_tune = |(turn, cents): &(Sound, f64)| {
-                    let first = zones.iter().find(|(id, _)| Some(*id) == turn.turn_of)?;
+                    let first = zones
+                        .iter()
+                        .find(|(heard, _)| Some(heard.id) == turn.turn_of)?;
                     let zone = Zone {
                         cents: f64::from(first.1.root) * 100. - cents,
                         ..turn.zone
                     };
                     // Further away it is another sound.
-                    zone.valid().then_some((turn.id, zone))
+                    zone.valid().then_some((*turn, zone))
                 };
                 let turns: Vec<_> = turns.iter().filter_map(in_tune).collect();
                 zones.extend(turns);
+                let changed = || {
+                    SessionError::say("Somebody has changed these samples meanwhile. Try again.")
+                };
+                let tuning = |z: Zone| (z.root, z.keys, z.cents);
+                let checked = |(heard, mapped): (Sound, Zone)| {
+                    let now = project.sound(heard.id).ok_or_else(changed)?;
+                    if !is_as_heard(now.zone, heard.zone)
+                        || now.turn_of != heard.turn_of
+                        || tuning(now.zone) != tuning(heard.zone)
+                    {
+                        return Err(changed());
+                    }
+                    let zone = Zone {
+                        root: mapped.root,
+                        keys: mapped.keys,
+                        cents: mapped.cents,
+                        ..now.zone
+                    };
+                    Ok((heard.id, zone))
+                };
+                let zones = zones
+                    .into_iter()
+                    .map(checked)
+                    .collect::<Result<Vec<_>, _>>()?;
                 ("Map by Pitch", zones, None)
             }
         };

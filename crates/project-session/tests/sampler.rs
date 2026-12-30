@@ -66,13 +66,16 @@ fn search(
     start: impl Fn(&Rig) -> Result<SampleSearch, SessionError>,
 ) -> Result<(), String> {
     let search = start(rig).map_err(|error| error.to_string())?;
-    loop {
-        rig.tick();
-        if let Some(done) = search.poll(rig) {
-            return done.map_err(|error| error.to_string());
-        }
-        std::thread::sleep(Duration::from_millis(2));
-    }
+    finish_search(rig, search)
+}
+
+fn finish_search(rig: &mut Rig, search: SampleSearch) -> Result<(), String> {
+    let mut result = None;
+    until([rig], "the search has finished", |[rig]| {
+        result = search.poll(rig);
+        result.is_some()
+    });
+    result.unwrap().map_err(|error| error.to_string())
 }
 
 // ---- dropped files -----------------------------------------------------------------
@@ -154,6 +157,44 @@ fn a_loop_is_found_and_set_in_one_step() {
     let hit = zones(&rig, slot)[1].0;
     let error = search(&mut rig, |rig| rig.find_loop(hit, None)).unwrap_err();
     assert!(error.contains("no steady part"), "{error}");
+}
+
+#[test]
+fn finding_a_loop_keeps_a_loop_edited_while_the_search_runs() {
+    let mut rig = Rig::new("Anna");
+    let path = tone(&rig, "Pad.wav", 57., 3.);
+    load(&mut rig, SampleTarget::New, &[path]);
+    let (_, slot) = sampler(&rig).unwrap();
+    let (id, mut zone) = zones(&rig, slot)[0];
+    let search = rig.find_loop(id, None).unwrap();
+    zone.sustain = Some((4800, 24000));
+    zone.crossfade = 960;
+    rig.edit(|e| e.change_zone(id, zone)).unwrap();
+    let result = finish_search(&mut rig, search);
+    assert_eq!(zones(&rig, slot), [(id, zone)]);
+    assert_eq!(
+        result,
+        Err("Somebody has changed this sample meanwhile. Try again.".into())
+    );
+}
+
+#[test]
+fn mapping_by_pitch_keeps_keys_edited_while_the_search_runs() {
+    let mut rig = Rig::new("Anna");
+    let paths = [tone(&rig, "C.wav", 48., 1.), tone(&rig, "G.wav", 55., 1.)];
+    load(&mut rig, SampleTarget::New, &paths);
+    let (_, slot) = sampler(&rig).unwrap();
+    let (id, mut zone) = zones(&rig, slot)[0];
+    let search = rig.map_by_pitch(slot, None).unwrap();
+    zone.keys = (40, 43);
+    rig.edit(|e| e.change_zone(id, zone)).unwrap();
+    let wanted = zones(&rig, slot);
+    let result = finish_search(&mut rig, search);
+    assert_eq!(zones(&rig, slot), wanted);
+    assert_eq!(
+        result,
+        Err("Somebody has changed these samples meanwhile. Try again.".into())
+    );
 }
 
 #[test]
