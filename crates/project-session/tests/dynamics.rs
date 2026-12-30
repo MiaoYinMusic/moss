@@ -1,11 +1,13 @@
-//! What a window sees of a Compressor, a Limiter and a Gain in a song.
+//! Compressor, Gate, Limiter and Gain in a song: their presets, and what a window sees of them.
 
 mod support;
 
 use std::time::Duration;
 
 use moss_effects::Slice;
-use moss_project_model::{NewNote, TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind};
+use moss_project_model::{
+    Automated, NewNote, TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind, UndoScope,
+};
 use moss_project_session::{Effect, Instrument};
 use support::{Rig, peak};
 
@@ -13,6 +15,8 @@ const BAR: Ticks = 4 * BEAT;
 
 const THRESHOLD: u16 = 0;
 const RATIO: u16 = 1;
+const AUTO_GAIN: u16 = 7;
+const MIX: u16 = 8;
 
 /// A chord that sounds for 16 bars, 32 seconds.
 fn organ(rig: &mut Rig) -> TrackId {
@@ -33,6 +37,36 @@ fn organ(rig: &mut Rig) -> TrackId {
     let track = track.unwrap();
     rig.insert_instrument(track, Instrument::Synth).unwrap();
     track
+}
+
+#[test]
+fn a_preset_of_a_compressor_is_one_step_and_leaves_its_side_chain_and_curves() {
+    let mut rig = Rig::new("Anna");
+    let [voice, kick] = ["Voice", "Kick"].map(|name| {
+        rig.edit(|e| e.add_track(TrackKind::Audio, name, None))
+            .unwrap()
+    });
+    let slot = rig.insert_effect(voice, Effect::Compressor, None).unwrap();
+    let mix = Automated::Knob(slot, MIX);
+    rig.edit(|e| {
+        e.set_side_chain(&[slot], Some(kick))?;
+        e.turn_knobs(slot, &[(THRESHOLD, Some(-50.)), (AUTO_GAIN, Some(1.))])?;
+        e.add_points(mix, &[(0, 0.5)])
+    })
+    .unwrap();
+    let before = rig.project().slot(slot).unwrap().knobs.clone();
+    let presets = Effect::Compressor.presets();
+    for index in 0..presets.len() {
+        rig.load_preset(slot, index).unwrap();
+        let there = rig.project().slot(slot).unwrap();
+        let wanted = Effect::Compressor.preset(index).unwrap();
+        assert!(there.knobs.clone().into_iter().eq(wanted));
+        assert_eq!(there.side_chain, Some(kick));
+        assert_eq!(rig.project().points(mix).len(), 1);
+        assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Load Preset");
+        assert_eq!(rig.project().slot(slot).unwrap().knobs, before);
+    }
+    assert!(rig.load_preset(slot, presets.len()).is_err());
 }
 
 /// The curve of a Compressor over time, the loudness behind a Limiter and both sides behind a

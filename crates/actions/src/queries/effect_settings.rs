@@ -8,7 +8,7 @@ use moss_project_session::{Instrument, Session, SlotStatus};
 use serde_json::{Map, Value, json};
 
 use crate::Problem;
-use crate::actions::effects::{param_name, presets, somebody_elses, title};
+use crate::actions::effects::{own_effect, param_name, presets, somebody_elses, title};
 use crate::short_ids::{ShortIds, Thing};
 
 /// Turned knobs of one plug-in. Some hundred of them are a sound that a person has
@@ -70,12 +70,14 @@ fn one(s: &Session, names: &mut ShortIds, slot: &Slot) -> Result<Value, Problem>
                 .collect::<Vec<_>>()
         };
         // The song does not say which preset was loaded. The one with the fewest
-        // turned knobs describes the sound in the fewest words.
+        // turned knobs describes the sound in the fewest words. For a single knob,
+        // its value says more than a name.
         let mut shown = turned(&[]);
+        let most = shown.len().saturating_sub(1);
         for (i, name) in presets(&slot.device).into_iter().enumerate() {
             let from = preset(slot, i);
             let others = turned(&from);
-            if others.len() < shown.len() {
+            if others.len() < shown.len().min(most) {
                 item["preset"] = json!(name);
                 shown = others;
             }
@@ -177,6 +179,8 @@ fn preset(slot: &Slot, index: usize) -> Vec<(u16, f64)> {
         moss_project_model::Device::Instrument { number, .. } => Instrument::from_number(number)
             .and_then(|i| i.preset(index))
             .unwrap_or_default(),
-        _ => Vec::new(),
+        _ => own_effect(&slot.device)
+            .and_then(|effect| effect.preset(index))
+            .unwrap_or_default(),
     }
 }

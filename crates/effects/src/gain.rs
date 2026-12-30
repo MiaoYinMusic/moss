@@ -1,6 +1,88 @@
 //! The Gain: the level of a strip, and what repairs a stereo recording.
 
-use crate::{Dsp, Frame, Ramp, Settings, db, flush, pole};
+use crate::{Dsp, Frame, Preset, Ramp, Settings, db, flush, pole};
+
+/// What a strip or a recording needs now and then. They leave the loudness as it is, except where
+/// the purpose says something else.
+pub const PRESETS: &[Preset] = {
+    const GAIN: u16 = 0;
+    const MONO: u16 = 3;
+    const INVERT_LEFT: u16 = 4;
+    const INVERT_RIGHT: u16 = 5;
+    const SWAP: u16 = 6;
+    const CHANNEL: u16 = 7;
+    const MID: u16 = 8;
+    const SIDE: u16 = 9;
+    const BASS_MONO: u16 = 10;
+    const DC_FILTER: u16 = 11;
+    &[
+        Preset {
+            name: "Headroom",
+            purpose: "Room for the effects behind it",
+            knobs: &[(GAIN, -6.)],
+        },
+        Preset {
+            name: "Bass Mono",
+            purpose: "Low notes of a stereo sound into the middle",
+            knobs: &[(BASS_MONO, 120.)],
+        },
+        Preset {
+            name: "Sub Mono",
+            purpose: "The lowest octaves of a whole mix",
+            knobs: &[(BASS_MONO, 80.)],
+        },
+        Preset {
+            name: "Wider",
+            purpose: "Guitars, keys and pads with more room",
+            knobs: &[(SIDE, 3.)],
+        },
+        Preset {
+            name: "Narrower",
+            purpose: "Makes room beside it for others",
+            knobs: &[(SIDE, -6.)],
+        },
+        Preset {
+            name: "Voice Down",
+            purpose: "Quieter middle, where the voice is",
+            knobs: &[(GAIN, 3.), (MID, -4.)],
+        },
+        Preset {
+            name: "Middle Only",
+            purpose: "What is left of it in mono",
+            knobs: &[(MONO, 1.)],
+        },
+        Preset {
+            name: "Sides Only",
+            purpose: "What mono would lose",
+            knobs: &[(MID, -96.)],
+        },
+        Preset {
+            name: "Left to Both",
+            purpose: "Recording with sound only on the left",
+            knobs: &[(CHANNEL, 1.)],
+        },
+        Preset {
+            name: "Right to Both",
+            purpose: "Recording with sound only on the right",
+            knobs: &[(CHANNEL, 2.)],
+        },
+        Preset {
+            name: "Swap Sides",
+            purpose: "Left and right in the wrong place",
+            knobs: &[(SWAP, 1.)],
+        },
+        Preset {
+            name: "Flip Polarity",
+            purpose: "Microphone that cancels out another one",
+            knobs: &[(INVERT_LEFT, 1.), (INVERT_RIGHT, 1.)],
+        },
+        Preset {
+            name: "Clean Up",
+            purpose: "Recording that does not rest at zero",
+            knobs: &[(DC_FILTER, 1.)],
+        },
+    ]
+};
 
 #[derive(Default)]
 pub struct Gain {

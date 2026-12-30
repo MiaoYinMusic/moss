@@ -3,7 +3,7 @@
 mod support;
 
 use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request};
-use moss_project_session::Format;
+use moss_project_session::{Effect, Format};
 use serde_json::{Value, json};
 use support::Rig;
 
@@ -170,6 +170,55 @@ fn a_preset_says_more_than_its_knobs() {
     let copy = knobs(&mut d, &mut s, json!({"track":"Copy"}))["items"][0].clone();
     assert_eq!(copy["preset"], turned["preset"]);
     assert_eq!(copy["knobs"], turned["knobs"]);
+}
+
+#[test]
+fn a_compressor_is_loaded_by_its_purpose() {
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
+    // Before one is inserted, and for each of the four.
+    for effect in [
+        Effect::Compressor,
+        Effect::Limiter,
+        Effect::Gate,
+        Effect::Gain,
+    ] {
+        let read = json!({"kind":"presets","slot":effect.name()});
+        let presets = d.read(&mut s, &Pointing::default(), read).unwrap();
+        let names = presets["items"].as_array().unwrap();
+        assert_eq!(names.len(), effect.presets().len());
+        assert!(names.len() >= 12);
+        for name in names {
+            let purpose = &presets["good_for"][name.as_str().unwrap()];
+            assert!(!purpose.as_str().unwrap().is_empty(), "{name}");
+        }
+    }
+    let answer = act(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"add_track","kind":"audio","name":"Voice","as":"voice"},
+            {"do":"add_effect","track":"voice","effect":"Compressor","preset":"vocal level","knobs":{"Mix":80}},
+            {"do":"add_effect","track":"voice","effect":"Gain","knobs":{"Gain":-6}}
+        ]),
+    );
+    // The answer tells what the preset has moved, and the knob that was asked for.
+    let told = answer["done"][1]["knobs"].as_object().unwrap();
+    let told = told.values().next().unwrap().as_object().unwrap();
+    assert_eq!(told["Character"]["text"], "Opto");
+    assert_eq!(told["Mix"]["fixed"], 80.);
+    assert!(!told.contains_key("Hold"), "{told:?}");
+
+    let voice = knobs(&mut d, &mut s, json!({"track":"Voice"}));
+    assert_eq!(voice["items"][0]["preset"], "Vocal Level");
+    assert_eq!(voice["items"][0]["knobs"], json!({"Mix":"80 %"}));
+    // The name of a preset that moves a single knob would say less than the knob.
+    let gain = &voice["items"][1];
+    assert_eq!(gain["preset"], Value::Null);
+    assert_eq!(gain["knobs"], json!({"Gain":"−6 dB"}));
+
+    let undone = answer["step"].as_u64().unwrap();
+    d.undo(&mut s, undone).unwrap();
+    assert!(s.project().tracks_in_order().is_empty());
 }
 
 #[test]

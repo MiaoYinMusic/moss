@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::actions::{
-    effects::{built_in, info, param_name, presets, somebody_elses, title},
+    effects::{built_in, info, own_effect, param_name, presets, somebody_elses, title},
     groups, pitch as tuning,
     sampler::recording_id,
 };
@@ -1509,7 +1509,7 @@ impl ActionRunner {
                     && let Some(device) = q.slot.as_deref().and_then(|v| built_in(v.trim()))
                 {
                     return Ok(if q.kind == "presets" {
-                        page(skip, presets(&device).into_iter().map(Value::from))
+                        preset_list(&device, skip)
                     } else {
                         defaults(&device, skip)
                     });
@@ -1526,7 +1526,7 @@ impl ActionRunner {
                     .slot(id)
                     .ok_or_else(|| Problem::new("Read strip and choose a current slot."))?;
                 match q.kind.as_str() {
-                    "presets" => page(skip, presets(&slot.device).into_iter().map(Value::from)),
+                    "presets" => preset_list(&slot.device, skip),
                     "zones" => {
                         if s.instrument(id) != Some(moss_project_session::Instrument::Sampler) {
                             return Err(Problem::new("Choose a Sampler slot."));
@@ -1754,14 +1754,40 @@ fn knob_notes(device: &moss_project_model::Device, result: &mut Value) {
     if device.midi_effect() == Some(moss_project_model::MidiEffect::Chord) {
         result["voice_off"] = json!("25 st turns a voice off.");
     }
-    if device
-        .built_in()
-        .is_some_and(|b| b.effect == moss_effects::Effect::Limiter.number())
-    {
-        result["ceiling"] = json!(
-            "8× true-peak detection reserves 0.175 dB below Ceiling. Meter peaks can also trigger limiting."
-        );
+    use moss_effects::Effect;
+    match own_effect(device) {
+        Some(Effect::Compressor) => {
+            result["lookahead"] = json!(
+                "Lookahead makes the track late by that time, and Moss moves the others to fit. It takes no curve."
+            );
+        }
+        Some(Effect::Gate) => {
+            result["mode"] = json!(
+                "Duck turns the sound down by Range while the side chain is louder than Threshold. Without a side chain the track ducks itself."
+            );
+        }
+        Some(Effect::Limiter) => {
+            result["ceiling"] = json!(
+                "8× true-peak detection reserves 0.175 dB below Ceiling. Meter peaks can also trigger limiting."
+            );
+            result["loudness"] = json!(
+                "Every preset has Input Gain at 0 dB. Raise it until the song is loud enough."
+            );
+        }
+        _ => {}
     }
+}
+
+fn preset_list(device: &moss_project_model::Device, skip: usize) -> Value {
+    let mut result = page(skip, presets(device).into_iter().map(Value::from));
+    let effect = own_effect(device);
+    if let Some(effect) = effect.filter(|effect| !effect.presets().is_empty()) {
+        let all = effect.presets().iter().skip(skip).take(MOST);
+        result["good_for"] = all
+            .map(|preset| (preset.name.to_owned(), json!(preset.purpose)))
+            .collect();
+    }
+    result
 }
 
 fn defaults(device: &moss_project_model::Device, skip: usize) -> Value {

@@ -5,6 +5,7 @@ mod gate;
 mod limiter;
 mod lookahead;
 mod loudness;
+pub(crate) mod presets;
 mod side_filter;
 
 pub(super) use compressor::Compressor;

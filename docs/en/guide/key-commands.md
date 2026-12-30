@@ -343,6 +343,7 @@ On Linux, Moss cannot read audio files yet. Audio regions are silent there, and 
 | Plug-in slot menu | Right-click a plug-in / a group of your own | Same | Choose its groups or make a new one / rename, move or delete the group |
 | Built-in effects | Drag a knob or EQ point / ⇧-drag / ⌥-click / double-click | Drag a knob or EQ point / Shift-drag / Alt-click / double-click | Adjust / fine-tune / reset to default / type a value. Double-clicking an EQ point turns off that band |
 | Built-in effects | Right-click a knob | Same | Show or delete its automation |
+| Panel header of Compressor, Limiter, Gate or Gain | Click Presets, then point at a line | Same | Load settings for a purpose, or see what a preset is good for |
 
 ## Import, export and bounce
 

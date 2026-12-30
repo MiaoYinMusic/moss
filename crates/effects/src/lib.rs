@@ -8,12 +8,14 @@ mod dynamics;
 mod eq;
 mod gain;
 mod parameter;
+mod presets;
 mod reverb;
 
 pub use dynamics::{Loudness, TRUE_PEAK_PHASES, compressor_curve, side_filter_response};
 pub use eq::eq_response;
 pub use moss_sound_kit::{Kind, Parameter, Unit, level::KFilter, level::lufs};
 pub use parameter::Effect;
+pub use presets::Preset;
 
 use dynamics::Board;
 use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};

@@ -1,6 +1,8 @@
 //! Check the numbers of Compressor, Limiter and Gate with sounds, not with constants: a detector
 //! that follows a wave shows its faults only there.
 
+mod presets;
+
 use super::*;
 use Effect::{Compressor, Gate, Limiter};
 

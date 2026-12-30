@@ -50,7 +50,30 @@ See Instruments and routing for [side chains](instruments-and-routing.md#side-ch
 
 Moss includes EQ (8 bands), Compressor, Gate, Reverb, Delay, Limiter and Gain. Their panels open in the project window. A live spectrum appears behind the EQ curve.
 
-Ceiling in Limiter sets the peak limit. On a bus fed only by sends, Reverb and Delay start at Dry 0%, Wet 100% because the original sound already comes through the tracks. Elsewhere they start at Dry 100%, Wet 25%.
+On a bus fed only by sends, Reverb and Delay start at Dry 0%, Wet 100% because the original sound already comes through the tracks. Elsewhere they start at Dry 100%, Wet 25%.
+
+### Compressor, Limiter, Gate and Gain
+
+**Click Presets in the panel and choose by purpose.** Hold the pointer over one to see what it is good for. A preset sets all knobs in one step of the history. The side chain stays, and a knob with an automation curve goes on following it. The Thresholds suit a part with peaks near −6 dB. If the reduction meter hardly moves, lower the Threshold.
+
+The presets of the Compressor are about as loud as the sound without it, so you hear what they do. **Auto Gain** only guesses from the knobs.
+
+| Character | What it is good for |
+| --- | --- |
+| Digital | Does what the knobs say. The gain stands still between the crests of a bass note, so low notes stay clean |
+| Opto | Soft, and slower to let go after a long loud part. For voices and bass |
+| VCA | The louder the hit, the faster it grips. For drums and buses |
+
+- **Range** limits how far a Compressor turns down. **Hold** keeps the reduction for a while before Release begins.
+- **Lookahead** lets the Compressor or Gate see a hit before it comes. Moss makes up for the delay. No curve can move this knob, because every track would jump with it.
+- **Delta** plays only what the Compressor or Limiter takes away. **Listen** plays what steers it.
+- **Limiter**: raise Input Gain until the song is loud enough. No peak passes the Ceiling, also not between the samples, and it stays 0.1 to 0.2 dB below. With Auto Release a short peak is forgotten at once and a loud part is not. A lookahead of 6 ms is cleaner on deep bass.
+- **Gate**: a gate that has opened stays open for at least 25 ms, so a dying note does not chatter. With Mode on **Duck** it turns the track down while the side chain sounds, by the Range.
+- **Gain** also sets Mid and Side apart, plays one side on both, and removes an offset with DC Filter. **Bass Mono** makes everything below its frequency the same on both sides. It is gentle: an octave below, 7 dB of the sides are gone.
+
+A very fast Release still follows the waves of a deep bass and roughens it. From 50 ms on it does not.
+
+Moss 0.2.13 and older opens such a song and keeps all of these settings, but plays its own older sound. It plays VCA as Opto, and leaves out Range of the Compressor, Hold of the Compressor, Lookahead, Delta and the new knobs of Gain. **A Gate on Duck plays there as a gate**: the track is silent until the side chain sounds.
 
 ## Who can do what in a shared project
 
