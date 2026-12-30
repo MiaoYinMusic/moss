@@ -189,7 +189,8 @@ impl Controls {
             }
         }
     }
-    /// How loud a Limiter's sound has been since playing began.
+    /// How loud a Limiter's sound has been since it was made, or since the last
+    /// [`Self::restart_loudness`]. Stop, Play and jumps end nothing.
     pub fn loudness(&self) -> Option<Loudness> {
         Some(self.0.loudness.as_ref()?.read())
     }
@@ -362,8 +363,6 @@ trait Dsp: Send {
     /// For a device that works frame by frame, but does something in steps: which place of the
     /// song is heard in the next frame, if it plays. Called before each block.
     fn begin(&mut self, _song: Option<i64>) {}
-    /// The song begins to play. Called before `begin`, also only frame by frame.
-    fn starts_playing(&mut self) {}
     /// The same after it has slept, before the sound or a knob wakes it: `song` can be any place.
     fn wake(&mut self, song: Option<i64>) {
         self.begin(song);
@@ -723,12 +722,8 @@ impl<D: Dsp> AudioProcessor for Processor<D> {
         if D::CELL > 1 {
             return self.process_cells(t, notes, l, r);
         }
-        let begins = t.playing && !self.settings.playing;
         let mut dirty = self.update(t);
         let connected = std::mem::take(&mut self.connected);
-        if begins {
-            self.dsp.starts_playing();
-        }
         let song = t.playing.then_some(t.position_samples - self.late);
         self.dsp.begin(song);
         self.dsp.show(l.len());

@@ -486,8 +486,8 @@ impl Session {
         controls.map_or(0, |controls| controls.since(seen, into))
     }
 
-    /// How loud a Limiter's sound has been since playing began, or since somebody has called
-    /// [`Self::restart_effect_loudness`].
+    /// How loud a Limiter's sound has been since it was loaded, or since somebody has called
+    /// [`Self::restart_effect_loudness`]. Stop, Play and jumps end nothing.
     pub fn effect_loudness(&self, slot: SlotId) -> Option<moss_effects::Loudness> {
         self.sounds.controls(slot)?.loudness()
     }

@@ -129,9 +129,6 @@ impl<D: Dsp> Dsp for Watched<D> {
     fn wake(&mut self, song: Option<i64>) {
         self.dsp.wake(song);
     }
-    fn starts_playing(&mut self) {
-        self.dsp.starts_playing();
-    }
     fn show(&mut self, frames: usize) {
         self.dsp.show(frames);
     }
