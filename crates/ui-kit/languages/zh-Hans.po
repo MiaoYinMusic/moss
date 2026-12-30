@@ -4541,6 +4541,9 @@ msgctxt "preset"
 msgid "Organ"
 msgstr "管风琴"
 
+msgid "Organs and plucks, for trance"
+msgstr "管风琴和拨弦，适合 Trance"
+
 msgid "Osc A"
 msgstr "振荡器 A"
 
@@ -4650,9 +4653,6 @@ msgstr "铺底"
 
 msgid "Pads and strings with a bass"
 msgstr "带低音的背景音和弦乐"
-
-msgid "Pads and trance"
-msgstr "背景音和 Trance"
 
 msgid "Pads under a voice"
 msgstr "人声下面的背景音"

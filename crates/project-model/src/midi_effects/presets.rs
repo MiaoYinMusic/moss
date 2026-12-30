@@ -110,7 +110,7 @@ const ARPEGGIATOR: &[MidiPreset] = &[
     ),
     pattern(
         "Pulse Chords",
-        "Pads and trance",
+        "Organs and plucks, for trance",
         &[(arp::LENGTH, 60)],
         "C.CC.CC.C.CC.CCC",
         &[(Velocity, &[100, 87, 70, 78])],
