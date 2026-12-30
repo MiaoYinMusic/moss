@@ -3019,6 +3019,12 @@ msgstr "自己单独听"
 msgid "Listen on your own. The others keep playing together."
 msgstr "自己单独听。其他人继续一起播放。"
 
+msgid "Load Instrument Preset"
+msgstr "载入乐器预置"
+
+msgid "Load MIDI FX Preset"
+msgstr "载入 MIDI 效果预置"
+
 msgid "Load Preset"
 msgstr "载入预置"
 

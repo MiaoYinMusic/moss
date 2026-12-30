@@ -1503,6 +1503,9 @@ msgstr "这台 Mac 上没有安装“{name}”。"
             ("Add Pitch Shifter", "", "添加 Pitch Shifter"),
             ("Add Pitch Bend", "", "添加弯音事件"),
             ("Draw Controller 74", "", "绘制控制器 74 事件"),
+            // Older songs have them.
+            ("Load Instrument Preset", "", "载入乐器预置"),
+            ("Load MIDI FX Preset", "", "载入 MIDI 效果预置"),
             // An agent wrote it, and somebody undid that.
             ("Move Region", "Move Region", "Move Region"),
             ("Undo Quieter “Kit”", "Quieter “Kit”", "撤销“Quieter “Kit””"),
