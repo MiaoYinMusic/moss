@@ -539,10 +539,24 @@ impl Panel {
                 self.loading = Some((preset.name.clone(), None));
             }
         }
+        self.stop_typing(w, cx);
+        cx.notify();
+    }
+
+    fn stop_typing(&self, w: &mut Window, cx: &mut App) {
         if self.browser.field(w, cx).is_some() {
             w.blur(cx);
         }
-        cx.notify();
+    }
+
+    /// Another window is in the hand now.
+    pub(super) fn give_up_keys(&self, w: &mut Window, cx: &mut Context<Self>) {
+        self.parameters.update(cx, |p, cx| {
+            p.leave(w, cx);
+            cx.notify();
+        });
+        // Tab may have come from the search.
+        self.stop_typing(w, cx);
     }
 
     /// Loads the next one of those that are shown, or the one before.

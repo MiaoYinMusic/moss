@@ -228,8 +228,9 @@ impl Parameters {
                 .any(|focus| focus.is_focused(w))
     }
 
-    /// Give the keys back to where Tab came from.
-    pub fn leave(&self, w: &mut Window, cx: &mut App) {
+    /// Give the keys back to where Tab came from. A number that somebody still types is given up.
+    pub fn leave(&mut self, w: &mut Window, cx: &mut App) {
+        self.cancel_edit(w, cx);
         if self.has_focus(w) {
             restore(self.stops.before.as_ref(), w, cx);
         }

@@ -672,6 +672,43 @@ fn a_press_in_another_window_takes_the_keys_from_the_first(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn a_press_in_another_window_ends_the_typing_in_the_first(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx, &[7, 8]);
+    let panel = |cx: &mut VisualTestContext, slot| {
+        cx.read(|cx| view.read(cx).get(slot).unwrap().panel.clone())
+    };
+    let tab = |cx: &mut VisualTestContext, of: &Entity<Panel>| {
+        let params = cx.read(|cx| of.read(cx).parameters.clone());
+        cx.update(|w, cx| assert!(Parameters::tab(&[&params], false, w, cx)));
+        cx.run_until_parked();
+        cx.update(|w, cx| params.read(cx).focused(w))
+    };
+    let press = |cx: &mut VisualTestContext, id, at: Pos| {
+        let corner = cx.debug_bounds(id).unwrap().origin;
+        cx.simulate_click(corner + at, Modifiers::none());
+        assert!(cx.update(|w, cx| w.focused(cx).is_none()));
+    };
+    let [behind, front] = [7, 8].map(|slot| panel(cx, slot));
+    let (left, none) = (MouseButton::Left, Modifiers::none());
+    let title = cx.debug_bounds("effect-8").unwrap().origin + point(px(400.), px(12.));
+    cx.simulate_mouse_down(title, left, none);
+    cx.simulate_mouse_move(title - point(px(100.), px(0.)), left, none);
+    cx.simulate_mouse_up(title - point(px(100.), px(0.)), left, none);
+
+    while tab(cx, &front) != Some(2) {}
+    assert!(page_key(cx, &view, &key("enter")));
+    cx.run_until_parked();
+    let params = cx.read(|cx| front.read(cx).parameters.clone());
+    cx.read(|cx| assert!(params.read(cx).editor(2).is_some()));
+    press(cx, "effect-7", point(px(815.), px(300.)));
+
+    cx.update(|w, cx| behind.update(cx, |p, cx| p.search(w, cx)));
+    cx.run_until_parked();
+    tab(cx, &behind);
+    press(cx, "effect-8", point(px(5.), px(300.)));
+}
+
+#[gpui::test]
 fn dry_says_why_it_is_quiet_on_a_bus_that_only_gets_sends(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx, &[7]);
     let panel = cx.read(|cx| view.read(cx).get(7).unwrap().panel.clone());

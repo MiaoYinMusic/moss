@@ -49,7 +49,7 @@ fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
         (id, note)
     });
     let mut notes = BTreeMap::from(range);
-    if shown.values[&FIXED] > 0. {
+    if shown.heard[&FIXED] > 0. {
         let note = Note {
             // Not in the language files, because no released Moss has this window.
             quiet: Some("Fixed replaces it"),
@@ -241,6 +241,27 @@ mod tests {
                 finished = done;
             }
             assert!(finished);
+        }
+    }
+
+    #[gpui::test]
+    fn scale_is_quiet_while_a_curve_brings_a_fixed_velocity(cx: &mut TestAppContext) {
+        let (panels, cx) = open_example(cx, Face::Midi(MidiEffect::Velocity), &NOTES);
+        for (fixed, is_quiet) in [(64., true), (0., false)] {
+            let heard = BTreeMap::from([(FIXED, fixed)]);
+            let news = News {
+                heard: &heard,
+                meters: Meters::default(),
+                sound: &[],
+                song: Song::default(),
+            };
+            panels.update(cx, |panels, cx| panels.hear(7, &news, cx));
+            let quiet = cx.read(|cx| {
+                let panel = panels.read(cx).get(7).unwrap().panel.read(cx);
+                let params = panel.parameters.read(cx);
+                params.note(SCALE).and_then(|note| note.quiet)
+            });
+            assert_eq!(quiet.is_some(), is_quiet);
         }
     }
 

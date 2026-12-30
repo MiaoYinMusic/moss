@@ -268,11 +268,7 @@ impl Parameters {
             }
         })
         .detach();
-        cx.on_release_in(w, |p, w, cx| {
-            p.cancel_edit(w, cx);
-            p.leave(w, cx);
-        })
-        .detach();
+        cx.on_release_in(w, |p, w, cx| p.leave(w, cx)).detach();
     }
 
     fn active(&self, key: &str) -> bool {

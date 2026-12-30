@@ -694,8 +694,7 @@ impl Render for Panels {
                     this.raise(slot, cx);
                     if this.in_hand.replace(slot) != Some(slot) {
                         for other in this.stack.iter().filter(|f| f.slot != slot) {
-                            let parameters = other.panel.read(cx).parameters.clone();
-                            parameters.update(cx, |p, cx| p.leave(w, cx));
+                            other.panel.update(cx, |p, cx| p.give_up_keys(w, cx));
                         }
                         cx.notify();
                     }
