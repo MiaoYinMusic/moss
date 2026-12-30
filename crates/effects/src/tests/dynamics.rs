@@ -918,6 +918,18 @@ fn matching_loudness_leaves_out_pieces_below_the_absolute_gate() {
     near(matching_makeup(&pieces, 1.).unwrap(), 0., 0.1, "makeup");
 }
 
+#[test]
+fn a_restarted_limiter_counts_the_first_burst_after_it_wakes() {
+    let (mut p, c) = create(Limiter, RATE, &[(2, 5.), (3, 0.)]);
+    render(&mut *p, &vec![0.; SECOND]);
+    c.restart_loudness();
+    let mut x = tone(SECOND / 20, 1000., 6.);
+    x.resize(SECOND / 5, 0.);
+    render(&mut *p, &x);
+    let heard = c.loudness().unwrap();
+    assert!(heard.true_peak > 0.5 && heard.reduction > 5., "{heard:?}");
+}
+
 /// How often the reduction of a Gate gets less than half of its Range.
 fn openings(knobs: Knobs, x: &[f32]) -> usize {
     let (_, found) = follow(Gate, knobs, x);

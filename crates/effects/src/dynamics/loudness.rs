@@ -69,6 +69,16 @@ impl Board {
 
     pub fn read(&self) -> Loudness {
         let get = |value: &AtomicU32| f32::from_bits(value.load(Relaxed));
+        // The audio thread can be asleep or still closing a piece from before the restart.
+        if self.restart.load(Acquire) {
+            return Loudness {
+                momentary: get(&self.momentary).into(),
+                short_term: get(&self.short_term).into(),
+                integrated: f64::NEG_INFINITY,
+                true_peak: 0.,
+                reduction: 0.,
+            };
+        }
         let blocks = self.blocks.iter().enumerate();
         let blocks: Vec<_> = blocks
             .map(|(i, count)| {
@@ -132,6 +142,11 @@ impl Meter {
 
     #[inline]
     pub fn add(&mut self, x: Frame, true_peak: f64, gain: f64) {
+        if self.board.restart.load(Relaxed) {
+            self.restart();
+            // Publish the cleared counts before the window can read them again.
+            self.board.restart.swap(false, Release);
+        }
         let [l, r] = [self.filters[0].push(x[0]), self.filters[1].push(x[1])];
         self.energy += l * l + r * r;
         self.true_peak = self.true_peak.max(true_peak);
@@ -144,10 +159,6 @@ impl Meter {
 
     #[inline(never)]
     fn close(&mut self) {
-        if self.board.restart.swap(false, Acquire) {
-            self.restart();
-            return;
-        }
         self.pieces[self.at] = self.energy / self.piece as f64;
         (self.energy, self.frames) = (0., 0);
         self.known = (self.known + 1).min(MOMENTARY);
