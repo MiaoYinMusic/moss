@@ -147,6 +147,26 @@ fn a_start_behind_a_loop_is_a_place_in_it() {
 }
 
 #[test]
+fn one_shot_and_slice_start_behind_the_loop() {
+    for mode in [1., 2.] {
+        for bounce in [false, true] {
+            for reverse in [false, true] {
+                let mut zone = ramp(1);
+                zone.0.zone.sustain = Some((48000, 96000));
+                zone.0.zone.reverse = reverse;
+                zone.0.bounce = bounce;
+                let x = play(&[(2040, mode), (2047, 90.)], vec![zone], 2000, &[on(0, 60)]);
+                let place = if reverse { 22999. } else { 217000. };
+                assert!(
+                    (x[1000] / RISE - place).abs() < 1.,
+                    "{mode}, {bounce}, {reverse}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn fixed_pitch_plays_the_file_on_every_key() {
     let root = play(&[(2045, 1.)], vec![ramp(1)], 9600, &[on(0, 60)]);
     for key in [24, 61, 100] {

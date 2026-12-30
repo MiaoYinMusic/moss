@@ -229,14 +229,14 @@ pub struct Reader {
 
 impl Reader {
     /// Behind the end of a loop it is some turns earlier.
-    pub fn new(x: f64, take: &Take) -> Self {
+    pub fn new(x: f64, take: &Take, loops: bool) -> Self {
         let mut reader = Self {
             x,
-            way: Way::Around,
+            way: if loops { Way::Around } else { Way::Out },
             has_turned: false,
-            fade: 1.,
+            fade: if loops { 1. } else { 0. },
         };
-        if let Some(lap) = take.lap.filter(|lap| x >= lap.end) {
+        if let Some(lap) = take.lap.filter(|lap| loops && x >= lap.end) {
             let length = lap.end - lap.start;
             reader.x -= (((x - lap.end) / length).floor() + 1.) * length;
             reader.has_turned = true;
@@ -302,12 +302,6 @@ impl Reader {
             let is_back = (lap.corner).is_some_and(|corner| self.x > lap.end - corner);
             self.way = if is_back { Way::Turning } else { Way::Out };
         }
-    }
-
-    /// Without a loop from the beginning.
-    pub fn ignore_loop(&mut self) {
-        self.way = Way::Out;
-        self.fade = 0.;
     }
 
     /// For each frame behind the loop.

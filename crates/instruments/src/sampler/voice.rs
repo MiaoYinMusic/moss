@@ -378,7 +378,7 @@ impl Voice {
             lfos: Default::default(),
             mod_envelope: Envelope::new(stages(patch, 2055)),
             has_sounded: false,
-            reader: Reader::new(0., take),
+            reader: Reader::new(0., take, is_classic),
             speed: Line::still(1.),
             bank: bank(1.),
             share: Ramp::default(),
@@ -402,12 +402,9 @@ impl Voice {
         let sources = voice.sources(patch);
         let start = knobs.goal(2047) + sources.sum(START, &patch.amounts);
         let start = (start.clamp(0., 100.) * 0.01 * take.frames as f64).round();
-        voice.reader = Reader::new(start.min((take.frames - 1) as f64), take);
+        voice.reader = Reader::new(start.min((take.frames - 1) as f64), take, is_classic);
         if !take.is_first(voice.reader.place(take)) {
             voice.rise = Rise::Edge(0);
-        }
-        if !is_classic {
-            voice.reader.ignore_loop();
         }
         let aim = voice.aim(take, patch, &sources);
         voice.speed = Line::still(aim.speed);
