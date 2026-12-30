@@ -2,6 +2,7 @@
 
 use super::knob;
 use crate::Preset;
+use crate::presets::{BASS, DRUMS, GUITAR, KEYS, VOCALS, WHOLE_MIX};
 
 // The ids are the places in the table.
 const TYPE: u16 = knob::TYPE as u16;
@@ -35,6 +36,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         name: "Vocal Plate",
         good_for: "Lead voice in a dense mix",
+        category: VOCALS,
         knobs: &[
             (TYPE, PLATE),
             (DECAY, 1.8),
@@ -51,6 +53,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         name: "Vocal Hall",
         good_for: "Ballads. Steps back while somebody sings",
+        category: VOCALS,
         knobs: &[
             (TYPE, HALL),
             (DECAY, 2.6),
@@ -68,6 +71,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         name: "Vocal Chamber",
         good_for: "Voice close to the listener",
+        category: VOCALS,
         knobs: &[
             (TYPE, CHAMBER),
             (SIZE, 80.),
@@ -83,6 +87,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         name: "Choir",
         good_for: "Many voices in a concert hall",
+        category: VOCALS,
         knobs: &[
             (TYPE, HALL),
             (SIZE, 120.),
@@ -97,6 +102,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         name: "Drum Room",
         good_for: "Whole kit in a live room",
+        category: DRUMS,
         knobs: &[
             (TYPE, ROOM),
             (SIZE, 110.),
@@ -114,6 +120,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         name: "Drum Ambience",
         good_for: "Air around dry drums, no tail",
+        category: DRUMS,
         knobs: &[
             (TYPE, ROOM),
             (SIZE, 60.),
@@ -130,6 +137,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         name: "Snare Plate",
         good_for: "Bright tail on the snare",
+        category: DRUMS,
         knobs: &[
             (TYPE, PLATE),
             (DECAY, 1.3),
@@ -145,6 +153,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         name: "Percussion",
         good_for: "Congas, shakers and claps",
+        category: DRUMS,
         knobs: &[
             (TYPE, ROOM),
             (SIZE, 150.),
@@ -161,6 +170,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         name: "Bass Room",
         good_for: "A little space, low notes stay dry",
+        category: BASS,
         knobs: &[
             (TYPE, ROOM),
             (SIZE, 70.),
@@ -178,6 +188,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         name: "Piano Hall",
         good_for: "Piano alone. Long notes stay in tune",
+        category: KEYS,
         knobs: &[
             (TYPE, HALL),
             (SIZE, 90.),
@@ -192,6 +203,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         name: "Acoustic Guitar",
         good_for: "Strummed or picked, without boom",
+        category: GUITAR,
         knobs: &[
             (TYPE, CHAMBER),
             (DECAY, 1.4),
@@ -206,6 +218,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         name: "Guitar Solo",
         good_for: "Lead guitar. The tail follows a 1/16 later",
+        category: GUITAR,
         knobs: &[
             (TYPE, FOIL),
             (SIZE, 110.),
@@ -222,6 +235,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         name: "Strings",
         good_for: "Orchestra heard from the seats",
+        category: KEYS,
         knobs: &[
             (TYPE, HALL),
             (SIZE, 140.),
@@ -238,6 +252,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         name: "Synth Pad",
         good_for: "Pads that grow into a cloud",
+        category: KEYS,
         knobs: &[
             (TYPE, BLOOM),
             (DECAY, 6.),
@@ -252,6 +267,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         name: "Shimmer Pad",
         good_for: "A tail that climbs in octaves",
+        category: KEYS,
         knobs: &[
             (TYPE, BLOOM),
             (DECAY, 11.),
@@ -267,6 +283,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         name: "Cathedral",
         good_for: "Slow notes in a huge building",
+        category: KEYS,
         knobs: &[
             (TYPE, HALL),
             (SIZE, 175.),
@@ -284,6 +301,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         name: "Mix Room",
         good_for: "Whole mix or a bus: one room for all",
+        category: WHOLE_MIX,
         knobs: &[
             (TYPE, CHAMBER),
             (SIZE, 70.),

@@ -1,6 +1,7 @@
 //! Echoes for a purpose. Wet is set by measurement with the music of `tests/music.rs`.
 
 use crate::Preset;
+use crate::presets::{BASS, DRUMS, GUITAR, KEYS, VOCALS, WHOLE_MIX};
 
 const SYNC: u16 = 0;
 const NOTE: u16 = 1;
@@ -34,6 +35,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         name: "Vocal Slap",
         good_for: "One close echo that thickens a voice",
+        category: VOCALS,
         knobs: &[
             (CHARACTER, TAPE),
             (SYNC, 0.),
@@ -49,6 +51,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         name: "Vocal Quarter",
         good_for: "Lead voice. Comes up only in the gaps",
+        category: VOCALS,
         knobs: &[
             (NOTE, QUARTER),
             (FEEDBACK, 30.),
@@ -63,6 +66,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         name: "Vocal Throw",
         good_for: "Echoes for one word: automate Input",
+        category: VOCALS,
         knobs: &[
             (CHARACTER, TAPE),
             (NOTE, QUARTER),
@@ -76,6 +80,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         name: "Lead Dotted",
         good_for: "Guitar or synth melody",
+        category: GUITAR,
         knobs: &[
             (NOTE, EIGHTH_DOTTED),
             (LOW_CUT, 150.),
@@ -89,6 +94,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         name: "Guitar Dual",
         good_for: "Rhythm guitar, another time on each side",
+        category: GUITAR,
         knobs: &[
             (NOTE, EIGHTH_DOTTED),
             (DUAL, 1.),
@@ -101,6 +107,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         name: "Guitar Ambient",
         good_for: "Slow chords that float",
+        category: GUITAR,
         knobs: &[
             (CHARACTER, TAPE),
             (NOTE, QUARTER),
@@ -116,6 +123,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         name: "Drum Ping",
         good_for: "Hats and percussion, from side to side",
+        category: DRUMS,
         knobs: &[
             (NOTE, SIXTEENTH_DOTTED),
             (FEEDBACK, 60.),
@@ -128,6 +136,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         name: "Snare Room",
         good_for: "A small room behind a snare",
+        category: DRUMS,
         knobs: &[
             (SYNC, 0.),
             (TIME, 45.),
@@ -141,6 +150,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         name: "Bass Safe",
         good_for: "Movement in a bass without mud",
+        category: BASS,
         knobs: &[
             (FEEDBACK, 20.),
             (LOW_CUT, 200.),
@@ -154,6 +164,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         name: "Dub Echo",
         good_for: "Long and dirty. Play with Note and Feedback",
+        category: WHOLE_MIX,
         knobs: &[
             (CHARACTER, TAPE),
             (NOTE, EIGHTH_DOTTED),
@@ -168,6 +179,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         name: "Synth Width",
         good_for: "Makes a mono synth wide, no echo",
+        category: KEYS,
         knobs: &[
             (SYNC, 0.),
             (TIME, 17.),
@@ -183,6 +195,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         name: "Pad Cloud",
         good_for: "Pads whose echoes become a room",
+        category: KEYS,
         knobs: &[
             (NOTE, HALF),
             (FEEDBACK, 70.),
@@ -196,6 +209,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         name: "Old Pedal",
         good_for: "Guitar. Dark and a little unsteady",
+        category: GUITAR,
         knobs: &[
             (CHARACTER, ANALOG),
             (SYNC, 0.),

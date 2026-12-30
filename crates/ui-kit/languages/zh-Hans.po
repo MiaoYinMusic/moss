@@ -2324,6 +2324,10 @@ msgstr "鼓组房间"
 msgid "Drums"
 msgstr "鼓组"
 
+msgctxt "category"
+msgid "Drums"
+msgstr "鼓组"
+
 msgctxt "search"
 msgid "Drums"
 msgstr "鼓机"
@@ -3082,6 +3086,10 @@ msgstr "组…"
 msgid "Growl"
 msgstr "咆哮"
 
+msgid "Guitar"
+msgstr "吉他"
+
+msgctxt "category"
 msgid "Guitar"
 msgstr "吉他"
 
@@ -4400,6 +4408,10 @@ msgstr "混音"
 msgctxt "amount"
 msgid "Mix"
 msgstr "混合"
+
+msgctxt "category"
+msgid "Mix"
+msgstr "混音"
 
 msgid "Mix B"
 msgstr "B 混合"
@@ -9521,6 +9533,10 @@ msgctxt "preset"
 msgid "Vocal Throw"
 msgstr "人声单词回声"
 
+msgid "Vocals"
+msgstr "人声"
+
+msgctxt "category"
 msgid "Vocals"
 msgstr "人声"
 

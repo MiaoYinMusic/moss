@@ -21,7 +21,7 @@ pub use dynamics::{
 pub use eq::{EqChannels, EqCurve, EqType};
 pub use moss_sound_kit::{Kind, Parameter, Unit, level::KFilter, level::lufs};
 pub use parameter::{Effect, EqBand};
-pub use presets::Preset;
+pub use presets::{CATEGORIES, Preset};
 pub use reverb::{Echoes, reverb_cuts, reverb_decay, reverb_echoes};
 
 use dynamics::{Board, Pieces};

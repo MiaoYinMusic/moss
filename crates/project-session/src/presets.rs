@@ -12,6 +12,8 @@ pub struct Preset {
     pub name: &'static str,
     /// What it is good for, in a few words, where Moss says it.
     pub good_for: Option<&'static str>,
+    /// One of [`moss_effects::CATEGORIES`]. Only those of the effects have one, but not of a Gain.
+    pub category: Option<&'static str>,
 }
 
 /// Those of a device, in the order of [`Session::load_preset`](crate::Session::load_preset).
@@ -20,6 +22,7 @@ pub fn presets(device: &Device) -> Vec<Preset> {
         let presets = effect.presets().iter().map(|preset| Preset {
             name: preset.name,
             good_for: Some(preset.good_for),
+            category: None,
         });
         return presets.collect();
     }
@@ -28,6 +31,7 @@ pub fn presets(device: &Device) -> Vec<Preset> {
         let presets = presets.map(|(index, name)| Preset {
             name,
             good_for: instrument.good_for(index),
+            category: None,
         });
         return presets.collect();
     }
@@ -36,6 +40,7 @@ pub fn presets(device: &Device) -> Vec<Preset> {
     let presets = presets.map(|preset| Preset {
         name: preset.name,
         good_for: Some(preset.good_for),
+        category: preset.category,
     });
     presets.collect()
 }

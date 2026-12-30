@@ -995,6 +995,17 @@ fn a_reverb_on_a_bus_for_sends_gives_only_its_own_sound() {
     assert_eq!(rig.project().slots(room)[0].id, first);
 }
 
+#[test]
+fn only_the_presets_of_an_effect_have_a_category() {
+    let mut rig = Rig::new("Anna");
+    for slot in rig.every_device() {
+        let has_one = rig.effect(slot).is_some_and(|it| it != Effect::Gain);
+        for preset in presets(&rig.project().slot(slot).unwrap().device) {
+            assert_eq!(preset.category.is_some(), has_one, "{}", preset.name);
+        }
+    }
+}
+
 /// Cmd-Z after a preset brings back every number, and a preset that is there already is no step.
 #[test]
 fn a_preset_of_any_device_is_one_step() {
