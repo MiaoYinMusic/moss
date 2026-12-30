@@ -64,7 +64,7 @@ Ceiling in Limiter sets the peak limit. On a bus fed only by sends, Reverb and D
 
 - With **Dual** the right side has its own time, in Right Note or Right Time. **Ping-Pong** sends each echo to the other side.
 - **Low Cut** and **High Cut** shape every echo, also the first. At 20 Hz and 20 kHz they are off.
-- **Time Change** says what you hear while the time or the tempo changes in Digital. Crossfade goes over to the new time in the same pitch. Glide bends the pitch, as on a tape. The other machines always glide.
+- **Time Change** says what you hear while the time or the tempo changes in Digital. Crossfade goes over to a new time in the same pitch. Glide bends the pitch, as on a tape. The other machines always glide. If a line of automation moves Time, the pitch bends with Crossfade, too.
 - **Drive** saturates the echoes. How fast they fade away depends only on Feedback. With Feedback above 100% they never end, but they stay below full scale.
 - **Diffusion** washes the echoes, until they become a room.
 - **Ducking** turns the echoes down while something plays, by up to this many decibels, and Ducking Release says how soon they come back. It needs no side chain and no threshold.

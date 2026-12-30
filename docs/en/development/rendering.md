@@ -96,9 +96,11 @@ An effect with a side chain renders separately from the instrument. Its print re
 
 A print enters partway through the channel strip. It skips effects already in the file and passes through the rest. The engine aligns it using the latency of the preceding stages.
 
-**An effect of Moss that sounds different from 0.2.13 with the same knobs** also has a number in the recipe, from `playback/algorithms.rs`. Delay has 2. The number goes up with each such change after a release. An old print stands in until the owner of the plug-in has made a new one, and a frozen track plays live until somebody freezes it again. The recipe does not hold the place in the song. A file that is used in several places brings along the wobble of the Delay from where it was made.
+**An effect of Moss that sounds different from 0.2.13 with the same knobs** also has a number in the recipe, from `playback/algorithms.rs`. Delay has 2. The number goes up with each such change after a release. An old print stands in until the owner of the plug-in has made a new one, and a frozen track plays live until somebody freezes it again. The recipe does not hold the place in the song, except behind a Wave Synth. In every other file the Delay wobbles as in a region that begins in bar 1.
 
 **Behind the end of its passage** a print only dies away, and no curve moves any more. It is different where a curve lets Freeze of the Delay hold a sound there: the print then plays on like the song, and its recipe includes everything up to 30 seconds behind the end (`playback/holds.rs`). A bounce with nothing behind its range does the same.
+
+**Each region is a print of its own.** Where its echoes ring on under the next region, Ducking of the Delay and a Compressor do not hear that one. A collaborator who hears the prints then hears these echoes louder than the owner of the plug-in.
 
 ## Built-in instruments
 
