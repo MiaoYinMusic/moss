@@ -2,8 +2,8 @@
 //! songs keep what they have when a preset changes later.
 //!
 //! Each is about as loud as the plain sound of its Mode with the same sample and the same notes.
-//! How much Drive, a filter or an envelope changes that depends on the sample, so Level lies in
-//! the middle of two kinds of them, see `tests/sampler/presets.rs`.
+//! How much a filter or an envelope changes that depends on the sample, so Level lies in the middle
+//! of two kinds of them, see `tests/sampler/presets.rs`. Drive changes it by less than 1 LU.
 
 use super::KNOBS;
 
@@ -80,7 +80,7 @@ const PRESETS: [Preset; 17] = [
             (2042, 90.),
             (2051, 6.),
             (2009, 120.),
-            (2014, 2.1),
+            (2014, 1.3),
         ],
     },
     Preset {
@@ -94,7 +94,7 @@ const PRESETS: [Preset; 17] = [
             (2001, 600.),
             (2003, 30.),
             (2051, 4.),
-            (2014, 2.3),
+            (2014, 2.1),
         ],
     },
     Preset {
@@ -132,7 +132,7 @@ const PRESETS: [Preset; 17] = [
             (2052, 26000.),
             (2053, 12.),
             (2051, 5.),
-            (2014, 0.1),
+            (2014, 0.2),
         ],
     },
     Preset {
@@ -255,7 +255,7 @@ const PRESETS: [Preset; 17] = [
             (2003, 0.),
             (2004, 0.),
             (2051, 6.),
-            (2014, 5.5),
+            (2014, 5.6),
         ],
     },
 ];

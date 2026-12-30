@@ -150,7 +150,8 @@ fn drive_leaves_the_top_of_a_quiet_sound() {
     }
 }
 
-/// Samples as people have them, close to full scale, and a quiet noise.
+/// Samples as people have them, close to full scale, and a quiet noise. A quiet copy of each has
+/// to keep its loudness, too, and a zone that is turned up.
 #[test]
 fn drive_stays_as_loud() {
     let whole = |samples: Vec<Sample>| {
@@ -175,20 +176,94 @@ fn drive_stays_as_loud() {
         ("noise at -14", quiet(-14.)),
         ("noise at -18", quiet(-18.)),
     ];
-    for drive in [3., 6., 12., 18., 24.] {
-        let mut all = 0.;
-        for (name, zone) in &materials {
-            let of = |drive| {
-                let knobs = [(2051, drive), (2040, 1.)];
-                music::programme(&Player::new(&knobs, vec![zone.clone()]).play(96000, &[on(0, 60)]))
-            };
-            let change = of(drive) - of(0.);
-            println!("{drive} dB, {name}: {change:+.1} LU");
-            let most = if drive > 20. { 5.5 } else { 4.5 };
-            assert!(change.abs() <= most, "{name}, {drive} dB: {change:+.1}");
-            all += change / materials.len() as f64;
+    let mut wrong = vec![];
+    for (way, file, zone) in [
+        ("", 1., 0.),
+        (", quiet", 0.126, 0.),
+        (", turned up", 0.126, 18.),
+    ] {
+        for drive in [3., 6., 12., 18., 24.] {
+            let mut all = 0.;
+            for (name, (sound, data)) in &materials {
+                let data: Vec<_> = data.iter().map(|x| x * file).collect();
+                let mut sound = *sound;
+                sound.zone.gain_db = zone;
+                let zone: Sample = (sound, data.into());
+                let of = |drive| {
+                    let mut player = Player::new(&[(2051, drive), (2040, 1.)], vec![zone.clone()]);
+                    music::programme(&player.play(96000, &[on(0, 60)]))
+                };
+                let change = of(drive) - of(0.);
+                println!("{drive} dB, {name}{way}: {change:+.2} LU");
+                let most = match drive {
+                    ..=12. => 1.5,
+                    ..=18. => 2.,
+                    _ => 3.,
+                };
+                if change.abs() > most {
+                    wrong.push(format!("{name}{way}, {drive} dB: {change:+.1}"));
+                }
+                all += change / materials.len() as f64;
+            }
+            println!("{drive} dB, all{way}: {all:+.2} LU");
+            if all.abs() > 1. {
+                wrong.push(format!("all{way}, {drive} dB: {all:+.1}"));
+            }
         }
-        assert!(all.abs() <= 1., "{drive} dB: {all:+.1}");
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A soft layer hardly touches the clip and a hard one does, so each gets back what it loses.
+#[test]
+fn drive_keeps_the_balance_of_two_layers() {
+    let layer = |id, level, velocities| {
+        let mut layer = sample(id, 48000, |i| level * wave(220., i));
+        layer.0.zone.velocities = velocities;
+        layer
+    };
+    let layers = vec![layer(1, 0.1, (1, 80)), layer(2, 0.9, (81, 127))];
+    for drive in [0., 3., 6., 12., 24.] {
+        // Velocity itself changes nothing.
+        let knobs = [(2051, drive), (2005, 0.)];
+        let level = |velocity: f32| {
+            let velocity = velocity / 127.;
+            let note = event(0, 60, On { velocity });
+            let x = Player::new(&knobs, layers.clone()).left(48000, &[note]);
+            db(rms(&x[4800..38400]))
+        };
+        let apart = level(110.) - level(40.);
+        println!("{drive} dB: the layers are {apart:.2} dB apart");
+        assert!((apart - 19.08).abs() < 0.5, "{drive} dB: {apart:.2}");
+    }
+}
+
+/// The second slice gets much louder later, so Drive gives back more there.
+#[test]
+fn drive_goes_from_slice_to_slice_without_a_click() {
+    let file = sample(1, 96000, |i| {
+        let way = (i.saturating_sub(48000) as f64 / 9600.).min(1.);
+        (0.1 + 0.8 * way * way * (3. - 2. * way)) * wave(60., i)
+    });
+    let slices = [0, 1].map(|n: u8| {
+        let mut slice = file.clone();
+        slice.0.id = ZoneId::from_raw(100 + u128::from(n));
+        let zone = &mut slice.0.zone;
+        (zone.start, zone.end) = (48000 * u64::from(n), 48000 * u64::from(n + 1));
+        zone.root = 36 + n;
+        zone.keys = (zone.root, zone.root);
+        slice
+    });
+    for drive in [6., 12., 24.] {
+        let knobs = [(2051, drive), (2040, 2.)];
+        let x = play(&knobs, slices.to_vec(), 60000, &[on(0, 36), on(48000, 37)]);
+        let click = click(&x[..49000], 47000, RATE);
+        println!("{drive} dB: {click:.1} dB");
+        assert!(click <= -58., "{drive} dB: {click:.1} dB");
+        // Later it is as loud as if it had begun there.
+        let alone = play(&knobs, slices.to_vec(), 12000, &[on(0, 37)]);
+        let [x, alone] = [&x[57600..59200], &alone[9600..11200]].map(|x| db(rms(x)));
+        assert!((x - alone).abs() < 0.1, "{drive} dB: {x:.2}, {alone:.2}");
     }
 }
 
@@ -215,8 +290,13 @@ fn drive_adds_no_constant_part_and_no_thump() {
     );
     let gain = 10f64.powf(0.6);
     let hard = gain - 1. / gain;
-    let clip = |x: f64| x * (1. + 0.2 * hard * hard).cbrt() / (1. + (hard * x).powi(2)).sqrt();
-    let wanted: Vec<_> = (0..240).map(|i| clip(sub(i))).collect();
+    let clip = |x: f64| x / (1. + (hard * x).powi(2)).sqrt();
+    let rms = |of: &dyn Fn(usize) -> f64| {
+        let power = (0..96000).map(|i| of(i).powi(2)).sum::<f64>();
+        (power / 96000.).sqrt()
+    };
+    let level = rms(&sub) / rms(&|i| clip(sub(i)));
+    let wanted: Vec<_> = (0..240).map(|i| level * clip(sub(i))).collect();
     let more = db(peak(&x[..240]) / peak(&wanted));
     assert!(more <= 1.5, "{more:.1} dB");
 }
