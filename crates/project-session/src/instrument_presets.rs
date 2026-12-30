@@ -145,10 +145,10 @@ impl InstrumentPreset {
     }
 
     /// Whether each word is in the name, category or description. The window can also give
-    /// its translation of the category.
-    pub fn is_found(&self, words: &str, category: &str) -> bool {
+    /// what it says instead of them in its language.
+    pub fn is_found(&self, words: &str, said: &str) -> bool {
         let text = format!(
-            "{} {} {} {category}",
+            "{} {} {} {said}",
             self.name,
             self.category(),
             self.good_for()

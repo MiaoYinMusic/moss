@@ -220,8 +220,14 @@ impl Text {
 
 /// What `t!` asks without values, also for a label from below the window.
 pub fn text(context: &str, english: &'static str) -> &'static str {
-    let entry = CHOSEN.get().and_then(|table| table.find(context, english));
-    entry.map_or(english, |entry| entry.forms[0])
+    found(context, english).unwrap_or(english)
+}
+
+/// The same for a text of Moss that stands in no code of the window, such as the name of a
+/// preset. `None` in English, and for one without a translation.
+pub fn found(context: &str, english: &str) -> Option<&'static str> {
+    let entry = CHOSEN.get()?.find(context, english)?;
+    Some(entry.forms[0])
 }
 
 /// What `t!` asks with values. `None` in English, and for a text without a translation.

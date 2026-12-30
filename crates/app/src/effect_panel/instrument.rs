@@ -105,17 +105,23 @@ impl Panel {
         cx.notify();
     }
 
+    /// What the button of the presets says.
+    pub(super) fn preset_chosen(&self) -> String {
+        let stored = &self.data.sound.name;
+        match self.presets().into_iter().find(|name| name == stored) {
+            Some(ours) => preset_name(ours).to_owned(),
+            None if stored.is_empty() => t!("Presets").to_owned(),
+            None => stored.clone(),
+        }
+    }
+
     pub(super) fn preset_button(&self, cx: &Context<Self>) -> Option<gpui::Stateful<Div>> {
         let names = self.presets();
         if names.is_empty() {
             return None;
         }
 
-        let name = if self.data.sound.name.is_empty() {
-            t!("Presets").to_owned()
-        } else {
-            self.data.sound.name.clone()
-        };
+        let name = self.preset_chosen();
         Some(
             widgets::findable(
                 button(format!("{name}   ▾"), self.selection.menu).relative(),

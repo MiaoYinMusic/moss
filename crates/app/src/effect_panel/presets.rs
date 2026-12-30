@@ -355,9 +355,24 @@ enum Command {
     Trash,
 }
 
+/// Those of our own presets are translated, and what a person has written is not. The Wave Synth
+/// has its names in English everywhere.
+fn name_and_use(preset: &InstrumentPreset) -> (&str, &str) {
+    let (name, good_for) = (preset.name.as_str(), preset.good_for());
+    if preset.is_own() || preset.device == Face::Instrument(Instrument::WaveSynth) {
+        return (name, good_for);
+    }
+    (
+        words::found("preset", name).unwrap_or(name),
+        words::found("", good_for).unwrap_or(good_for),
+    )
+}
+
 /// How a word of a search is compared.
 fn is_found(preset: &InstrumentPreset, words: &str) -> bool {
-    preset.is_found(words, category_name(preset.category()))
+    let (name, good_for) = name_and_use(preset);
+    let category = category_name(preset.category());
+    preset.is_found(words, &format!("{category} {name} {good_for}"))
 }
 
 impl Panel {
@@ -949,7 +964,9 @@ impl Panel {
         }
         let loaded = self.loaded(all).map(|n| &all[n].preset);
         let is_edited = loaded.is_some_and(|it| it.differs_from(sound, &self.data.fitted));
-        (sound.name.clone(), is_edited)
+        let name = loaded.filter(|it| !it.is_own()).map(name_and_use);
+        let name = name.map_or(sound.name.as_str(), |(name, _)| name);
+        (name.into(), is_edited)
     }
 
     /// The same for a screen reader.
@@ -974,7 +991,8 @@ impl Panel {
         };
         let ink =
             (self.family.is_some() && on).then(|| look::signal(!self.data.bypassed, look::GOLD));
-        crate::favorites::star(&preset.name, on, true, size, "preset".into(), ink, toggle)
+        let (said, _) = name_and_use(preset);
+        crate::favorites::star(said, on, true, size, "preset".into(), ink, toggle)
     }
 
     /// The shared browser, with its device's frames.
@@ -1472,7 +1490,8 @@ impl Panel {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let preset = &listed.preset;
-        let name = preset.name.clone();
+        let (name, good_for) = name_and_use(preset);
+        let name = name.to_owned();
         let problem = preset.sound().err().map(|why| words::say(&why.to_string()));
         let (color, dim) = match (is_loaded, &problem) {
             (true, _) => (theme::accent(), theme::accent()),
@@ -1484,7 +1503,6 @@ impl Panel {
         };
         let sign = |sign| icon(sign, 14., dim);
         let sizes = places.sizes;
-        let good_for = preset.good_for();
         let title = div()
             .min_w_0()
             .truncate()

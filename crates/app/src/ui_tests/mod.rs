@@ -4,7 +4,7 @@
 mod alternative_pictures;
 pub(crate) mod alternatives;
 mod audio;
-mod automation;
+pub(crate) mod automation;
 mod calls;
 mod favorites;
 mod fields;

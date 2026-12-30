@@ -170,6 +170,11 @@ impl Rig<'_> {
 /// Runs a test of the window again in a process for each language, because a process has only
 /// one. Returns whether this is such a process.
 pub(super) fn in_each(test: &str, languages: &[&str]) -> bool {
+    in_each_language(&format!("ui_tests::{test}"), languages)
+}
+
+/// The same for a test anywhere, with the path of its module.
+pub(crate) fn in_each_language(test: &str, languages: &[&str]) -> bool {
     const CHILD: &str = "MOSS_TEST_LANGUAGE";
     if let Ok(language) = std::env::var(CHILD) {
         assert!(words::start(&language));
@@ -177,7 +182,7 @@ pub(super) fn in_each(test: &str, languages: &[&str]) -> bool {
     }
     for language in languages {
         let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([&format!("ui_tests::{test}"), "--exact"])
+            .args([test, "--exact"])
             .env(CHILD, language)
             .output()
             .unwrap();

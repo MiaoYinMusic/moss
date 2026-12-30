@@ -474,6 +474,57 @@ fn the_right_browser_changes_shelves_and_leaves_the_knobs_below_it(cx: &mut Test
     assert!(cx.debug_bounds("search-presets").is_none());
 }
 
+/// The song keeps the English name of ours, and a name that a person gave is never translated.
+#[gpui::test]
+fn the_names_of_our_presets_are_in_the_language_of_the_window(cx: &mut TestAppContext) {
+    use crate::ui_tests::automation::in_each_language;
+    const HERE: &str = "effect_panel::family::browser_tests::";
+    let test = format!("{HERE}the_names_of_our_presets_are_in_the_language_of_the_window");
+    if !in_each_language(&test, &["zh-Hans"]) {
+        return;
+    }
+    let mut rig = Rig::untitled("Anna");
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Beat", None))
+        .unwrap();
+    let slot = rig.insert_instrument(track, Instrument::Drums).unwrap();
+    let presets = rig.instrument_presets();
+    let ours = presets.named(DRUMS, "Bright Club").unwrap();
+    rig.load_instrument_preset(slot, &ours).unwrap();
+    // Also the name of a preset of the Synth.
+    rig.save_instrument_preset(slot, "Glass Pluck", "", Some("Classic"), false)
+        .unwrap();
+    rig.load_instrument_preset(slot, &ours).unwrap();
+    cx.update(|cx| library::install(&rig.profile, cx));
+
+    // The button of a window without a browser.
+    let initial = data(&rig, slot);
+    let (view, cx) = open(cx, initial, &preview::DRUMS, Layout::LOW_DRUMS, None);
+    cx.read(|cx| {
+        let panel = view.read(cx).get(slot.raw()).unwrap().panel.read(cx);
+        assert_eq!(panel.preset_chosen(), "明亮俱乐部");
+    });
+    let said = say(cx);
+    assert!(said.contains("明亮俱乐部") && !said.contains("Bright Club"));
+    click(cx, "preset-name");
+    let said = say(cx);
+    assert!(said.contains("深邃房间") && !said.contains("Deep Room"));
+    assert!(said.contains("Glass Pluck"));
+    let count = presets.all(DRUMS).len();
+    let shown = |cx: &mut VisualTestContext| -> Vec<usize> {
+        (0..count)
+            .filter(|n| cx.debug_bounds(format!("preset-{n}").leak()).is_some())
+            .collect()
+    };
+    assert_eq!(shown(cx).len(), count);
+    cx.simulate_input("俱乐部");
+    paint(cx);
+    let all = presets.all(DRUMS);
+    let club = all.iter().position(|it| it.name == "Bright Club").unwrap();
+    assert_eq!(shown(cx), [club]);
+    rig.close();
+}
+
 #[gpui::test]
 fn a_tall_stage_keeps_its_controls_usable_above_the_browser_and_blocks_them_below(
     cx: &mut TestAppContext,
