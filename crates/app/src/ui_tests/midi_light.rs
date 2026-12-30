@@ -71,14 +71,7 @@ fn at_rest<'a>(parts: support::Rig, cx: &'a mut TestAppContext) -> Rig<'a> {
     let session = Session::with_editor(demo::editor(40, 7), parts.setup()).unwrap();
     let mut r = Rig::with(session, parts, cx);
     r.cx.simulate_accessibility_activation();
-    let started = std::time::Instant::now();
-    // The demo looks for its sounds first.
-    for is_idle in [false, true] {
-        while r.shell(|shell| shell.jobs.is_idle()) != is_idle {
-            assert!(started.elapsed() < support::LIMIT);
-            r.tick();
-        }
-    }
+    r.look_for_sounds();
     r
 }
 

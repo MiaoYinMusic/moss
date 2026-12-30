@@ -151,6 +151,17 @@ impl<'a> Rig<'a> {
         self.cx.run_until_parked();
     }
 
+    /// The demo does this first, and until then something takes time.
+    fn look_for_sounds(&mut self) {
+        let started = std::time::Instant::now();
+        for is_idle in [false, true] {
+            while self.shell(|shell| shell.jobs.is_idle()) != is_idle {
+                assert!(started.elapsed() < support::LIMIT);
+                self.tick();
+            }
+        }
+    }
+
     fn transport(&self) -> Transport {
         self.cx
             .read(|cx| self.document.read(cx).session().transport().clone())
@@ -3036,14 +3047,7 @@ fn a_narrow_window_has_a_place_for_what_is_urgent(cx: &mut TestAppContext) {
 fn what_takes_time_is_a_ring_that_says_more_when_asked(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
     rig.cx.simulate_resize(size(px(1120.0), WINDOW.height));
-    // The demo looks for its sounds first.
-    let started = std::time::Instant::now();
-    for is_idle in [false, true] {
-        while rig.shell(|shell| shell.jobs.is_idle()) != is_idle {
-            assert!(started.elapsed() < support::LIMIT);
-            rig.tick();
-        }
-    }
+    rig.look_for_sounds();
     pretend(&mut rig, &[], None, false);
     assert!(rig.cx.debug_bounds("busy").is_none());
     let before = rig.center("metronome");
