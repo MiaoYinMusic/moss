@@ -1002,14 +1002,14 @@ impl Renderer {
         let position = self.position();
         let per_frame = self.stretch.per_frame(position);
         let mut max_frames = max_frames;
-        if self.state == State::Playing {
+        if self.goes_on() || self.state == State::Playing {
             // Plug-ins hear of a new tempo or time signature at the start of a block.
             let first = self.first_tick();
             let mut signatures = self.plan.plan.bars.signatures().map(|(start, _)| start);
             let signature = signatures.find(|start| *start as f64 > first);
             let tempo = self.stretch.tempo.next_change(first);
             if let Some(tick) = signature.into_iter().chain(tempo).min() {
-                let left = self.stretch.frame_of(tick as f64) - self.frame as i64;
+                let left = self.stretch.frame_of(tick as f64) - self.told_frame() as i64;
                 max_frames = max_frames.min(left.max(1) as usize);
             }
         }
@@ -1085,25 +1085,35 @@ impl Renderer {
         frames
     }
 
+    /// In front of a bounce and behind it the song stands still, but for plug-ins it goes on.
+    fn goes_on(&self) -> bool {
+        self.leads_in && self.state == State::Stopped
+    }
+
+    fn told_frame(&self) -> u64 {
+        self.frame + if self.goes_on() { self.waited } else { 0 }
+    }
+
     fn first_tick(&self) -> f64 {
-        self.stretch.at(self.frame as f64 + 1. - FRAME_EPSILON)
+        self.stretch
+            .at(self.told_frame() as f64 + 1. - FRAME_EPSILON)
     }
 
     /// What plugins are told about the block.
     fn transport(&self) -> Transport {
-        let leads_in = self.leads_in && self.state == State::Stopped;
+        let goes_on = self.goes_on();
         let position = match self.state {
             // They are not meant to play yet, and some cannot count below zero.
             State::CountIn(start) => start as f64,
             // For the same reason it goes on from the start, and then jumps back. Behind the
             // song it goes on from the end.
-            _ if leads_in => self.stretch.tick_at(self.frame + self.waited),
+            _ if goes_on => self.stretch.tick_at(self.told_frame()),
             _ => self.position(),
         };
         // The bar that begins within the first frame counts already, as it does
         // for notes and clicks. After a loop, the position can be that early.
         let per_frame = self.stretch.per_frame(position);
-        let first = if leads_in || self.stretch.tempo.constant().is_some() {
+        let first = if goes_on || self.stretch.tempo.constant().is_some() {
             position + per_frame * (1.0 - FRAME_EPSILON)
         } else {
             self.first_tick()
@@ -1112,7 +1122,7 @@ impl Renderer {
         let position = position.max(bar.start as f64);
         let beats = |ticks: f64| ticks / TICKS_PER_QUARTER as f64;
         Transport {
-            playing: leads_in || self.state == State::Playing,
+            playing: goes_on || self.state == State::Playing,
             bpm: self.stretch.tempo.bpm_at(first).get(),
             position_beats: beats(position),
             time_signature: (bar.signature.beats(), bar.signature.unit()),
