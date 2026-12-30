@@ -28,11 +28,12 @@ pub use sounds::NAMES;
 use crate::{Controls, plain};
 use chance::Chance;
 use kit::Kit;
+use lines::Metal;
 use moss_audio_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
 use moss_sound_kit::{Manual, sample_rate_or_default};
 use parameters::{All, COUNT, Knobs, Of, of};
 use shown::Shown;
-use sounds::sound;
+use sounds::{SOUNDS, Sound, sound};
 use std::{
     sync::{
         Arc,
@@ -63,6 +64,19 @@ impl Shared {
 /// The knobs that choose a sound, by pad.
 pub fn sound_knobs() -> impl Iterator<Item = u16> {
     (0..PADS.len()).map(|pad| KNOBS[of(pad, Of::Sound)].id)
+}
+
+/// A knob and values of it that need all tables there are. Whoever builds them before the first
+/// note lets nobody wait who chooses another sound later.
+pub fn values_with_tables() -> impl Iterator<Item = (u16, u16)> {
+    let id = KNOBS[of(0, Of::Sound)].id;
+    [Metal::Plate, Metal::Squares]
+        .into_iter()
+        .map(move |metal| {
+            let has = |sound: &Sound| (sound.cymbal.as_ref()).is_some_and(|it| it.metal == metal);
+            let sound = SOUNDS.iter().position(has);
+            (id, sound.expect("each metal has a sound") as u16)
+        })
 }
 
 pub(crate) fn prepare(id: u16, value: f64) {
@@ -332,5 +346,21 @@ impl AudioProcessor for Player {
             from = to;
         }
         self.show(left, right);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_sound_needs_a_table_that_nobody_has_built() {
+        for (id, value) in values_with_tables() {
+            prepare(id, value.into());
+        }
+        for sound in &SOUNDS {
+            let table = sound.cymbal.as_ref().map(|it| lines::ready(it.metal));
+            assert!(table.is_none_or(|table| table.is_some()), "{}", sound.name);
+        }
     }
 }

@@ -64,20 +64,20 @@ pub(in crate::sounds) fn unknown_in(slot: &Slot, project: &Project) -> Option<St
 /// The lowest and the highest table that a knob chooses, by its id.
 pub(in crate::sounds) type TableCurve = (u16, u16, u16);
 
-/// Those of all curves. A Wave Synth begins with the ones where its knobs are, but the first that
-/// the Drums need take so long that they come here as well.
+/// Those of all curves. A Wave Synth begins with the ones where its knobs are. The Drums have only
+/// two, which take so long that both come here, before anybody chooses a sound that needs one.
 pub(in crate::sounds) fn table_curves(slot: &Slot, project: &Project) -> Vec<TableCurve> {
-    let (ids, begins_with) = match instrument_of(&slot.device) {
-        Some(Instrument::WaveSynth) => (moss_instruments::wave::TABLES.to_vec(), false),
-        Some(Instrument::Drums) => (moss_instruments::drums::sound_knobs().collect(), true),
+    match instrument_of(&slot.device) {
+        Some(Instrument::WaveSynth) => {}
+        Some(Instrument::Drums) => {
+            let values = moss_instruments::drums::values_with_tables();
+            return values.map(|(id, value)| (id, value, value)).collect();
+        }
         _ => return Vec::new(),
-    };
-    let curves = ids.into_iter().filter_map(|id| {
+    }
+    let curves = moss_instruments::wave::TABLES.iter().filter_map(|&id| {
         let knob = parameter(slot, id)?;
-        let Some(curve) = project.heard_curve(Automated::Knob(slot.id, id)) else {
-            let value = slot.knobs.get(&id).copied().unwrap_or(knob.default) as u16;
-            return begins_with.then_some((id, value, value));
-        };
+        let curve = project.heard_curve(Automated::Knob(slot.id, id))?;
         let tables = curve.points().iter().map(|p| knob.from_unit(p.1) as u16);
         Some((id, tables.clone().min()?, tables.max()?))
     });
