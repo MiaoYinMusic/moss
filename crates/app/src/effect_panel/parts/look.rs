@@ -193,6 +193,7 @@ pub(in crate::effect_panel) fn name(params: &Parameters, at: Pos, ids: &[u16]) -
         says: said(params, ids),
         hand: ids.iter().find_map(|&id| hand(params, id)),
         is_held: ids.iter().any(|&id| params.holds(id)),
+        is_quiet: ids.iter().all(|&id| is_quiet(params, id)),
     }
 }
 
@@ -369,6 +370,8 @@ pub(in crate::effect_panel) fn knob(params: &Parameters, id: u16, ring: Ring, on
     let value = centered()
         .h(px(17.))
         .text_size(px(if large { 14. } else { 12. }))
+        // On one line with the smaller values beside it.
+        .when(large, |d| d.pb(px(2.)))
         .child(value(params, id, on));
     let face = centered()
         .size_full()

@@ -1,10 +1,10 @@
 //! The surface and reading for gain reduction.
 
-use super::{Frame, look, placed};
+use super::look;
 use crate::effect_panel::Pos;
 use crate::effect_panel::drawing::{Shape, below, straight};
 use crate::widgets::even_digits;
-use gpui::{Div, FontWeight, Pixels, prelude::*, px};
+use gpui::{Div, FontWeight, Pixels, div, prelude::*, px};
 
 pub(in crate::effect_panel) fn strip(
     line: &[Pos],
@@ -34,8 +34,11 @@ fn text(reduction: Option<f32>, on: bool) -> String {
     t!("{db} dB", db)
 }
 
-pub(in crate::effect_panel) fn number(at: Frame, reduction: Option<f32>, on: bool) -> Div {
-    placed(at)
+/// Fills its frame, which is 30 high.
+pub(in crate::effect_panel) fn number(reduction: Option<f32>, on: bool) -> Div {
+    div()
+        .debug_selector(|| "reduction".into())
+        .size_full()
         .text_right()
         .whitespace_nowrap()
         .text_size(px(25.))

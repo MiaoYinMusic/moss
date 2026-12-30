@@ -87,8 +87,8 @@ pub(in crate::effect_panel) trait Alive {
         Vec::new()
     }
 
-    /// Numbers that move above the pictures.
-    fn words(&self, _: &Shown, _: Layout) -> Vec<Div> {
+    /// Numbers that move above the pictures, each with its frame.
+    fn words(&self, _: &Shown, _: Layout) -> Vec<(Frame, Div)> {
         Vec::new()
     }
 }
@@ -226,12 +226,7 @@ impl Render for Live {
             .into_iter()
             .enumerate()
             .filter(move |(_, picture)| is_seen(picture.at));
-        // A word has no frame of its own to check against the browser.
-        let words = if self.browsing {
-            Vec::new()
-        } else {
-            self.alive.words(&shown, layout)
-        };
+        let words = self.alive.words(&shown, layout).into_iter();
         let live = cx.entity();
         div()
             .relative()
@@ -258,7 +253,11 @@ impl Render for Live {
                     .size_full(),
                 )
             }))
-            .children(words)
+            .children(
+                words
+                    .filter(move |&(frame, _)| is_seen(frame))
+                    .map(|(frame, word)| parts::placed(frame).child(word)),
+            )
     }
 }
 

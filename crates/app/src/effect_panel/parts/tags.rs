@@ -19,6 +19,8 @@ pub(in crate::effect_panel) struct Name {
     /// Somebody else has it in the hand: their name.
     pub hand: Option<SharedString>,
     pub is_held: bool,
+    /// It has no effect now.
+    pub is_quiet: bool,
 }
 
 impl Name {
@@ -34,7 +36,8 @@ impl Name {
         for (n, (name, value)) in self.says.iter().enumerate() {
             let before = if n == 0 { "" } else { "   " };
             words.push((format!("{before}{name} "), medium, color(DIM)));
-            words.push((value.clone(), bold, color(INK)));
+            let ink = if self.is_quiet { DIM } else { INK };
+            words.push((value.clone(), bold, color(ink)));
         }
         if let Some(hand) = &self.hand {
             words.push((format!("   {hand}"), bold, VIOLET));

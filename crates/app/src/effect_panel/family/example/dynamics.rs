@@ -183,12 +183,11 @@ impl Alive for Dynamics {
         pictures
     }
 
-    fn words(&self, shown: &Shown, layout: Layout) -> Vec<Div> {
+    fn words(&self, shown: &Shown, layout: Layout) -> Vec<(Frame, Div)> {
         let (x, y, w, _) = plot(layout);
-        vec![parts::reduction::number(
+        vec![(
             (x + w + 26., y + 18., 96., 30.),
-            Some(self.reduction),
-            shown.is_on,
+            parts::reduction::number(Some(self.reduction), shown.is_on),
         )]
     }
 }
@@ -234,7 +233,7 @@ fn trace(piece: &Piece<3>, b: Rect, seen: f32, on: bool) -> Vec<Shape> {
         for (channel, tint) in [(0, SILVER), (1, GREEN)] {
             let line = run.line(channel, b, level);
             let color = look::signal(on, tint).opacity(if active { 1. } else { 0.45 });
-            shapes.extend(below(&line, b.bottom(), color.opacity(0.32)));
+            shapes.extend(below(&line, b.bottom(), color.opacity(0.16)));
             shapes.extend(straight(&line, 1.3, color));
         }
         let line = run.line(2, b, |db| level_y(-db, seen));
@@ -281,6 +280,16 @@ mod tests {
         let pieces = dynamics.history.pieces((0., 0., 800., 10.), &[], read);
         (pieces[0].draw)(Rect::default());
         assert_eq!(*levels.borrow(), [-20., -15., -10., -5., 0.]);
+    }
+
+    #[gpui::test]
+    fn the_browser_below_leaves_the_reduction_in_sight(cx: &mut TestAppContext) {
+        let (panels, cx) = open_example(cx, Face::Fx(Effect::Compressor), &DYNAMICS);
+        let panel = cx.read(|cx| panels.read(cx).get(7).unwrap().panel.clone());
+        cx.update(|w, cx| panel.update(cx, |p, cx| p.search(w, cx)));
+        cx.run_until_parked();
+        assert!(cx.read(|cx| panel.read(cx).is_browsing()));
+        assert!(cx.debug_bounds("reduction").is_some());
     }
 
     #[gpui::test]
