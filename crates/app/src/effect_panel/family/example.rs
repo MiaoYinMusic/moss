@@ -50,7 +50,8 @@ fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
     if shown.values.get(&WET) != Some(&0.) {
         return BTreeMap::new();
     }
-    let quiet = Some(t!("Wet is at 0 %"));
+    // Not in the language files, because no released Moss has this window.
+    let quiet = Some("Wet is at 0 %");
     let note = |id| {
         let note = Note {
             quiet,

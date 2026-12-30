@@ -7665,9 +7665,6 @@ msgstr "欢迎使用\nMoss"
 msgid "Wet"
 msgstr "湿声"
 
-msgid "Wet is at 0 %"
-msgstr "湿声为 0 %"
-
 msgid "What is Play Together?"
 msgstr "什么是“一起播放”？"
 
