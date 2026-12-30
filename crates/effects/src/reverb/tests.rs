@@ -945,6 +945,45 @@ fn only_what_rings_can_be_held() {
 }
 
 #[test]
+fn letting_go_of_a_quiet_hold_leaves_the_reverb_ready_for_new_sound() {
+    let set = [
+        (SIZE, 100.),
+        (DECAY, 0.2),
+        (DISTANCE, 100.),
+        (DAMPING, 0.),
+        (MODULATION, 0.),
+        (8, 0.),
+        (SHIMMER, 0.),
+    ];
+    let usual = impulse(ROOM, &set, [0.25; 2], 0.12);
+    let usual = energy(&usual[0]) + energy(&usual[1]);
+    // At −107 dB the line fed at frame 816 gets about 1.1e-6, but after the echoes
+    // spread out the sum on either side peaks below 0.4e-6.
+    for db in -114..=-99 {
+        let (mut p, controls) = wet(ROOM, &set, RATE);
+        let mut faint = vec![0.; 832];
+        faint[0] = 10f64.powf(f64::from(db) / 20.) as f32;
+        play(&mut *p, [faint.clone(), faint]);
+        controls.set(FREEZE, 1.);
+        rest(&mut *p, 0.32);
+        controls.set(FREEZE, 0.);
+        rest(&mut *p, 0.24);
+        let mut sound = vec![0.; 5760];
+        sound[0] = 0.25;
+        let power: f64 = play(&mut *p, [sound.clone(), sound])
+            .iter()
+            .flatten()
+            .map(|&x| f64::from(x).powi(2))
+            .sum();
+        let change = decibels(power / usual);
+        assert!(
+            (-1. ..=1.).contains(&change),
+            "{db} dB before Freeze, {change} dB after"
+        );
+    }
+}
+
+#[test]
 fn a_hold_ends_when_the_song_stops() {
     let (mut p, controls) = wet(HALL, &[(DECAY, 0.5)], RATE);
     play(&mut *p, [noise(24_000), noise(24_000)]);

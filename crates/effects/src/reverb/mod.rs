@@ -613,7 +613,8 @@ impl Dsp for Reverb {
     }
 
     fn at_rest(&self) -> bool {
-        self.still * CELL > self.longest_way()
+        !self.is_held
+            && self.still * CELL > self.longest_way()
             && self.fading.is_none()
             && self.taken == self.wanted
             && self.tank.is_steady()
