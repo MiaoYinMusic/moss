@@ -44,6 +44,8 @@ const KEPT: f64 = 0.33;
 const AHEAD: f64 = 0.6;
 /// It takes all the space again after so many seconds without a movement.
 const PATIENCE: f64 = 0.1;
+/// The heads read a little earlier than the knobs say, so that a machine is on the beat.
+const NEAR: f64 = 1.03;
 /// So many frames of the line go into the rings in one cell. All of them at once would take
 /// longer than all other work of a small callback together.
 const PIECE: usize = 512;
@@ -55,6 +57,8 @@ pub(super) struct Places {
     /// Where they begin to read, in frames, or `None` on the way from one place to another. How
     /// they sway comes on top.
     pub at: Option<[f64; 2]>,
+    /// Where a crossfade that begins here will end, in frames.
+    pub new_head: Option<[f64; 2]>,
     pub sway: [f64; 2],
     pub stand: bool,
 }
@@ -117,6 +121,9 @@ pub(super) struct Diffusion {
     pub presence: Slope,
     factors: Slope,
     pub earlier: [Slope; 2],
+    /// The place at the end of this crossfade is too short for the room. Then the wash fades out
+    /// where the heads were, or what comes in now would be heard through it at once.
+    pub wash_old_head: bool,
 }
 
 /// The largest size that fits into the shorter of both times, in milliseconds. 0 if none does.
@@ -157,6 +164,7 @@ impl Diffusion {
             presence: Slope::default(),
             factors: Slope::default(),
             earlier: [Slope::default(); 2],
+            wash_old_head: false,
         }
     }
 
@@ -209,8 +217,6 @@ impl Diffusion {
 
     /// The size that it shall have now.
     fn wanted(&self, places: &Places) -> f64 {
-        // The heads read a little earlier than the knobs say, so that a machine is on the beat.
-        const NEAR: f64 = 1.03;
         let fits = size(places.times);
         let Some(at) = places.at else {
             return fits.min(self.size);
@@ -230,6 +236,13 @@ impl Diffusion {
     }
 
     pub fn begin_cell(&mut self, frames: usize, amount: f64, places: &Places, line: &Line) {
+        // A turn during the crossfade must not bring back a room that cannot fit at its end.
+        if let Some(next) = places.new_head {
+            let times = next.map(|frames| NEAR * frames * 1000. / self.rate);
+            self.wash_old_head = self.is_on && size(times) < self.size;
+        } else if places.at.is_some() {
+            self.wash_old_head = false;
+        }
         self.stood = if places.stand {
             self.stood.saturating_add(frames)
         } else {
@@ -242,7 +255,11 @@ impl Diffusion {
         if let Some(at) = places.at {
             (self.path).put([0, 1].map(|side| at[side] + places.sway[side]));
         }
-        let wanted = if amount > 0. { self.wanted(places) } else { 0. };
+        let wanted = if amount > 0. && !self.wash_old_head {
+            self.wanted(places)
+        } else {
+            0.
+        };
         if self.faded == 0 && wanted != self.size {
             self.is_on = false;
             self.missing = None;

@@ -233,6 +233,11 @@ impl Delay {
         let places = Places {
             times: knobs.times,
             at: self.heads.place(),
+            new_head: self
+                .heads
+                .fade
+                .filter(|(_, fade)| fade.from == 0.)
+                .map(|(next, _)| next),
             sway,
             stand: self.heads.stand(),
         };
@@ -484,7 +489,7 @@ impl Delay {
                 smooth(fade.at(frame)),
             )
         });
-        let read = |line: &Line, earlier: [f64; 2]| {
+        let read = |line: &Line, earlier: Frame, next: Option<(Frame, f64)>| {
             [0, 1].map(|side| {
                 let read = |at: f64| line.between((at - earlier[side]).max(2.), side);
                 let sound = read(at[side]);
@@ -494,16 +499,17 @@ impl Delay {
             })
         };
         if !self.diffusion.is_on() {
-            return read(&self.line, [0.; 2]);
+            return read(&self.line, [0.; 2], next);
         }
         let earlier = self.diffusion.earlier.map(|slope| slope.at(frame));
-        let washed = read(&self.line, earlier);
+        let wash_next = next.filter(|_| !self.diffusion.wash_old_head);
+        let washed = read(&self.line, earlier, wash_next);
         let washed = self.diffusion.run(frame, washed);
         let presence = smooth(self.diffusion.presence.at(frame));
         if presence == 1. {
             washed
         } else {
-            between(read(&self.line, [0.; 2]), washed, presence)
+            between(read(&self.line, [0.; 2], next), washed, presence)
         }
     }
 }

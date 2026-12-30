@@ -1244,6 +1244,35 @@ fn diffusion_and_time_move_together() {
     assert!(apart < -90., "{apart:.0} dB");
 }
 
+#[test]
+fn a_short_new_time_does_not_let_a_click_through_the_wash() {
+    let play = |block: usize, turn_again: bool| {
+        let mut song = Song::new(&[(0, 0.), (2, 500.), (3, 0.), (15, 100.)]);
+        song.block = block;
+        song.play(&click(512));
+        song.controls.set(2, 1.);
+        song.play(&[0.; 256]);
+        if turn_again {
+            song.controls.set(2, 500.);
+        }
+        let mut sound = [0.; 512];
+        sound[222] = 1.;
+        song.play(&sound)
+    };
+    for turn_again in [false, true] {
+        let wanted = play(512, turn_again);
+        for heard in &wanted {
+            // The clear echo takes 48 frames.
+            let early = heard[..270].iter().map(|x| x.abs()).fold(0., f32::max);
+            assert!(early < 1e-6, "{turn_again}: {early}");
+            assert!(heard[270] > 0.25, "{turn_again}: {}", heard[270]);
+        }
+        for block in [1, 63, 64] {
+            assert_eq!(play(block, turn_again), wanted, "{block}, {turn_again}");
+        }
+    }
+}
+
 /// It would turn into bare clicks under a hand on Time, or while the tempo gets faster.
 #[test]
 fn a_wash_goes_on_while_the_time_moves() {
