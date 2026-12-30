@@ -427,6 +427,36 @@ fn what_happens_while_a_copy_works_is_never_lost() {
     }
 }
 
+/// The log of the copy can be as long as that of the original was.
+#[test]
+fn what_was_read_before_save_as_does_not_get_into_the_new_project() {
+    // The numbers of the server make the log of the original longer, and the name that of the
+    // copy, once for each alternative.
+    let names = ["A", "B", "C", "D", "E", "F", "G", "H"];
+    let name = "x".repeat(200);
+    let file = format!("{name}.moss");
+    let scratch = Scratch::new("closed-save-as-length");
+    let (mut band, _) = crossed_before(&scratch, &names);
+    let ben = &mut band.editors[1];
+    ben.save_as(&scratch.0.join(&file)).unwrap();
+    let length = log_length(ben);
+
+    let scratch = Scratch::new("closed-save-as");
+    let (mut band, ids) = crossed_before(&scratch, &names);
+    let ben = &mut band.editors[1];
+    let empty = 4 + 4 + 1;
+    let missing = length - log_length(ben) - empty;
+    let folder = ben.folder_mut().unwrap();
+    folder.append_raw(99, &vec![0; missing as usize]);
+    let settled = settle_a_copy(ben, ids[0]).unwrap();
+    let there = ben.read_alternative(ids[1]).unwrap();
+    ben.save_as(&scratch.0.join(&file)).unwrap();
+    assert_eq!(log_length(ben), length, "this has to be the case here");
+    assert!(ben.keep_settled(settled).unwrap().is_none());
+    ben.go_to(there).unwrap();
+    assert_eq!(ben.project().name(), name);
+}
+
 /// The open song would not show it.
 #[test]
 fn a_copy_never_settles_the_open_alternative() {

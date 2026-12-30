@@ -16,7 +16,7 @@ use std::fmt;
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -152,6 +152,20 @@ impl Flush {
     }
 }
 
+/// The log at one moment. It is still the same as long as nothing was written.
+pub(crate) struct LogState {
+    /// Whose log it is: Save As goes on in another one, which can be as long. This keeps no file
+    /// open.
+    disk: Weak<Mutex<Disk>>,
+    length: u64,
+}
+
+impl PartialEq for LogState {
+    fn eq(&self, other: &Self) -> bool {
+        self.disk.ptr_eq(&other.disk) && self.length == other.length
+    }
+}
+
 /// Reads the log on any thread. See [`ProjectFolder::read_later`].
 pub(crate) struct ReadLater {
     disk: Arc<Mutex<Disk>>,
@@ -160,11 +174,6 @@ pub(crate) struct ReadLater {
 }
 
 impl ReadLater {
-    /// As [`ProjectFolder::log_length`] was.
-    pub fn length(&self) -> u64 {
-        self.written + self.waiting.len() as u64
-    }
-
     pub fn read(&self) -> io::Result<Vec<Logged>> {
         let mut bytes = vec![0; self.written as usize];
         {
@@ -821,6 +830,13 @@ impl ProjectFolder {
     /// Grows with everything that is written, or still has to be.
     pub(crate) fn log_length(&self) -> u64 {
         self.log_length + self.waiting.iter().map(Vec::len).sum::<usize>() as u64
+    }
+
+    pub(crate) fn log_state(&self) -> LogState {
+        LogState {
+            disk: Arc::downgrade(&self.disk),
+            length: self.log_length(),
+        }
     }
 
     /// Whether the disk has all changes that the song shows. Anything else that waits says only

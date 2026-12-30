@@ -5,12 +5,13 @@ use std::collections::BTreeSet;
 
 use super::{Clock, NOT_SAVED};
 use crate::alternatives::NOT_THERE;
-use crate::project_folder::{Logged, ReadLater};
+use crate::project_folder::{LogState, Logged, ReadLater};
 use crate::{ChangeId, EditConflict, EditError, Editor, PersonId};
 
 /// All that [`Self::settle`] needs of the open project. See [`Editor::plan_settling`].
 pub struct ToSettle {
     id: ChangeId,
+    read: LogState,
     log: ReadLater,
     me: PersonId,
     session: u64,
@@ -22,8 +23,7 @@ pub struct ToSettle {
 /// What has come of it, for [`Editor::keep_settled`]. Nobody has it yet.
 pub struct Settled {
     id: ChangeId,
-    /// Of the log that was read.
-    length: u64,
+    read: LogState,
     /// In the order in which an open song would have written them.
     pub(crate) records: Vec<Logged>,
     objects: u64,
@@ -52,7 +52,7 @@ impl ToSettle {
         let told = copy.settle_crossings()?;
         Ok(Settled {
             id: self.id,
-            length: self.log.length(),
+            read: self.read,
             records: copy.records.take().unwrap_or_default(),
             objects: self.objects,
             next_number: copy.next_number,
@@ -74,9 +74,11 @@ impl Editor {
         if !self.alternatives.is_there(id) {
             return Err(NOT_THERE);
         }
+        let folder = self.folder.as_ref().ok_or(NOT_SAVED)?;
         Ok(ToSettle {
             id,
-            log: self.folder.as_ref().ok_or(NOT_SAVED)?.read_later(),
+            read: folder.log_state(),
+            log: folder.read_later(),
             me: self.me,
             session: self.session,
             clock: self.clock.clone(),
@@ -92,7 +94,7 @@ impl Editor {
     pub fn keep_settled(&mut self, settled: Settled) -> Result<Option<Kept>, EditError> {
         // Whatever was written meanwhile can have used the same ids, or decide something else.
         let is_current =
-            self.saved()?.log_length() == settled.length && self.objects == settled.objects;
+            self.saved()?.log_state() == settled.read && self.objects == settled.objects;
         let is_open = self.alternatives.open == settled.id;
         if !is_current || is_open || !self.can_edit_by_itself() {
             return Ok(None);

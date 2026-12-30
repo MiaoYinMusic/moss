@@ -16,7 +16,7 @@ use crate::conflicts::Looked;
 use crate::history::{History, Step};
 use crate::project::id::random_session;
 use crate::project::value::Birth;
-use crate::project_folder::{FolderError, Logged, ProjectFolder, last_open};
+use crate::project_folder::{FolderError, LogState, Logged, ProjectFolder, last_open};
 mod frozen;
 mod landing;
 mod settling;
@@ -33,8 +33,8 @@ use crate::{
 pub struct ReadAlternative {
     id: ChangeId,
     editor: Box<Editor>,
-    /// Of the log. Whatever was written after this is missing here.
-    length: u64,
+    /// Whatever was written after this is missing here.
+    read: LogState,
 }
 
 /// An open project: what it contains, its history, and all the edits.
@@ -623,9 +623,9 @@ impl Editor {
         if !self.alternatives.is_there(id) {
             return Err(NOT_THERE);
         }
-        let length = self.folder.as_ref().ok_or(NOT_SAVED)?.log_length();
+        let read = self.folder.as_ref().ok_or(NOT_SAVED)?.log_state();
         let editor = Box::new(self.look_into(id)?);
-        Ok(ReadAlternative { id, editor, length })
+        Ok(ReadAlternative { id, editor, read })
     }
 
     /// Opens an alternative that was read, as if the project had been closed in between, with
@@ -633,9 +633,8 @@ impl Editor {
     /// after this. If it fails, nothing has changed.
     pub fn go_to(&mut self, there: ReadAlternative) -> Result<(), EditError> {
         self.between_gestures()?;
-        let ReadAlternative { id, editor, length } = there;
-        let folder = self.saved()?;
-        let is_current = folder.log_length() == length;
+        let ReadAlternative { id, editor, read } = there;
+        let is_current = self.saved()?.log_state() == read;
         let mut other = match is_current {
             true => *editor,
             false => self.look_into(id)?,
