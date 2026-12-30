@@ -71,10 +71,26 @@ impl Drag {
     }
 }
 
-/// The open list of a parameter with a few choices.
+/// The list that is open.
 struct Choices {
-    id: u16,
+    of: Of,
     keys: MenuKeys,
+    /// Its field, in the panel. Without one the owner says where the list is.
+    field: Option<Bounds<Pixels>>,
+}
+
+enum Of {
+    Knob(u16),
+    Own(List),
+}
+
+/// A list of the window's own, for a choice that is no parameter, such as the scale of a picture.
+#[derive(Clone)]
+pub struct List {
+    pub items: Vec<gpui::SharedString>,
+    pub chosen: Option<usize>,
+    /// Gets the number of the item.
+    pub choose: Rc<dyn Fn(usize, &mut App)>,
 }
 
 pub struct Parameters {
@@ -419,8 +435,45 @@ impl Parameters {
             cx.emit(OwnList(id));
             return;
         }
-        let keys = MenuKeys::at(self.value(id) as usize);
-        self.choices = Some(Choices { id, keys });
+        let field = self.places.as_ref().and_then(|places| {
+            let place = places.borrow().get(&id)?.bounds;
+            Some(place - self.origin.get())
+        });
+        self.choices = Some(Choices {
+            of: Of::Knob(id),
+            keys: MenuKeys::at(self.value(id) as usize),
+            field: field.filter(|_| self.choice_position.is_none()),
+        });
+    }
+
+    /// Opens a list of the window's own at a field, whose place is that in the main window. It has
+    /// the same keys as the list of a parameter.
+    pub fn open_list(&mut self, field: Bounds<Pixels>, list: List, cx: &mut Context<Self>) {
+        self.choices = Some(Choices {
+            keys: MenuKeys::at(list.chosen.unwrap_or(0)),
+            of: Of::Own(list),
+            field: Some(field - self.origin.get()),
+        });
+        cx.notify();
+    }
+
+    /// Whether the list of this parameter is open.
+    fn lists(&self, id: u16) -> bool {
+        let of = self.choices.as_ref().map(|choices| &choices.of);
+        matches!(of, Some(Of::Knob(knob)) if *knob == id)
+    }
+
+    /// A line of the open list.
+    fn choose_line(&mut self, item: usize, cx: &mut Context<Self>) {
+        match self.choices.take().map(|choices| choices.of) {
+            Some(Of::Knob(id)) => self.choose(id, item, cx),
+            Some(Of::Own(list)) => {
+                // It can want to read these parameters.
+                cx.defer(move |cx| (list.choose)(item, cx));
+                cx.notify();
+            }
+            None => {}
+        }
     }
 
     /// For these choices the owner shows the list when [`OwnList`] comes, and calls
@@ -478,13 +531,16 @@ impl Parameters {
 
     /// Returns false if no list is open. Otherwise nobody else may get the key.
     pub fn menu_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
-        let Some(Choices { id, keys }) = &self.choices else {
+        let Some(Choices { of, keys, field }) = &self.choices else {
             return false;
         };
-        let id = *id;
-        let count = self.items(id).len();
-        match keys.press_in_columns(event, &vec![true; count], columns(count)) {
-            Some(MenuKey::Choose(item)) => self.choose(id, item, cx),
+        let count = match of {
+            Of::Knob(id) => self.items(*id).len(),
+            Of::Own(list) => list.items.len(),
+        };
+        let columns = if field.is_some() { 1 } else { columns(count) };
+        match keys.press_in_columns(event, &vec![true; count], columns) {
+            Some(MenuKey::Choose(item)) => self.choose_line(item, cx),
             Some(MenuKey::Close) => self.close_menu(cx),
             None => cx.notify(),
         }

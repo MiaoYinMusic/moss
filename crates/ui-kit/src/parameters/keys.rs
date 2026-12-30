@@ -194,6 +194,26 @@ impl Parameters {
             .child(mark.absolute().inset_0())
     }
 
+    /// The same for a field that opens a list of the window's own.
+    pub fn stop_list(
+        &self,
+        element: Stateful<Div>,
+        key: &str,
+        cx: &App,
+        list: impl Fn(&App) -> List + 'static,
+    ) -> Stateful<Div> {
+        let place = Rc::new(Cell::new(Bounds::default()));
+        let field = place.clone();
+        let mark = canvas(|_, _, _| (), move |b, (), _, _| place.set(b));
+        let view = self.view.clone();
+        self.stop_button(element, key, cx, move |_, _, cx| {
+            let list = list(cx);
+            view.update(cx, |p, cx| p.open_list(field.get(), list, cx))
+                .ok();
+        })
+        .child(mark.absolute().inset_0())
+    }
+
     fn stop_handle(&self, key: &str, cx: &App) -> FocusHandle {
         self.stops
             .named
@@ -280,6 +300,31 @@ impl Parameters {
         }
         restore(start.as_ref(), w, cx);
         false
+    }
+
+    /// Tab through a form: its text field and the stops with these keys that it shows, and around
+    /// again. `before` gets the keys when the form goes.
+    pub fn tab_in_form(
+        &mut self,
+        field: &FocusHandle,
+        keys: &[&str],
+        before: Option<FocusHandle>,
+        back: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut stops = vec![field.clone()];
+        stops.extend(keys.iter().filter_map(|&key| {
+            let is_drawn = (self.stops.drawn.borrow()).contains_key(&Stop::Named(key.into()));
+            let named = self.stops.named.borrow();
+            named.get(key).filter(|_| is_drawn).cloned()
+        }));
+        let now = stops.iter().position(|stop| stop.is_focused(w));
+        let step = if back { stops.len() - 1 } else { 1 };
+        let next = now.map_or(0, |now| (now + step) % stops.len());
+        self.stops.before = before.or_else(|| Some(field.clone()));
+        self.watch(w, cx);
+        stops[next].focus(w, cx);
     }
 
     pub(super) fn focus_guard(&self) -> gpui::Canvas<()> {

@@ -28,6 +28,11 @@ pub trait Handle: 'static {
     fn tip(&self) -> Option<String> {
         None
     }
+    /// Whether it is where one finds its number, such as a slider, so that Tab stops there and the
+    /// arrows turn it. A grip in a picture is none if its number has a knob or a field.
+    fn is_knob(&self) -> bool {
+        false
+    }
     /// Whether a press is for this handle. It leaves the others to its owner.
     fn takes(&self, _: &MouseDownEvent) -> bool {
         true
@@ -245,14 +250,11 @@ impl Parameters {
                         } else {
                             gpui::Toggled::True
                         }),
-                    Kind::Choice(_) | Kind::List { .. } => button.role(gpui::Role::ComboBox).when(
-                        !self.own_lists.contains(&id),
-                        |button| {
-                            button.aria_expanded(
-                                self.choices.as_ref().is_some_and(|menu| menu.id == id),
-                            )
-                        },
-                    ),
+                    Kind::Choice(_) | Kind::List { .. } => button
+                        .role(gpui::Role::ComboBox)
+                        .when(!self.own_lists.contains(&id), |button| {
+                            button.aria_expanded(self.lists(id))
+                        }),
                     Kind::Range { min, max, .. } => button
                         .role(gpui::Role::Slider)
                         .aria_numeric_value(value)
@@ -270,6 +272,9 @@ impl Parameters {
                 crate::t!("{choice} selected", choice = label),
             ),
             Target::Knob(_) | Target::Ring(_) => {
+                widgets::findable(self.knob_stop(button, id), key, label)
+            }
+            Target::Handle(h) if h.is_knob() => {
                 widgets::findable(self.knob_stop(button, id), key, label)
             }
             _ => widgets::findable(button, key, label),
@@ -392,7 +397,10 @@ impl Parameters {
     }
 
     fn menu(&self, choices: &Choices, extent: Size<Pixels>) -> Div {
-        let id = choices.id;
+        let id = match (&choices.of, choices.field) {
+            (&Of::Knob(id), None) => id,
+            (_, field) => return self.list(choices, field.unwrap_or_default(), extent),
+        };
         let p = self.parameter(id);
         let items = self.items(id);
         let cols = columns(items.len());
@@ -441,6 +449,103 @@ impl Parameters {
             menu = menu.child(widgets::findable(item, format!("option-{i}"), name));
         }
         menu
+    }
+
+    /// Below its field, or above it where there is more room.
+    fn list(&self, choices: &Choices, field: Rect, extent: Size<Pixels>) -> Div {
+        const ROW: Pixels = px(26.);
+        const PAD: Pixels = px(5.);
+        const EDGE: Pixels = px(6.);
+        const GAP: Pixels = px(4.);
+        let (items, chosen) = match &choices.of {
+            &Of::Knob(id) => {
+                let p = self.parameter(id);
+                let items = self.items(id).iter();
+                let items = items.map(|&item| text::item_of(p, item).into()).collect();
+                (items, Some(self.value(id) as usize))
+            }
+            Of::Own(list) => (list.items.clone(), list.chosen),
+        };
+        let room = (extent.height - EDGE * 2.).min(px(320.));
+        let height = (ROW * items.len() as f32 + PAD * 2.).min(room);
+        let below = field.bottom() + GAP;
+        let above = field.top() - GAP - height;
+        let last = (extent.height - EDGE - height).max(EDGE);
+        let top = if below <= last {
+            below
+        } else {
+            above.clamp(EDGE, last)
+        };
+        let lines = items
+            .into_iter()
+            .enumerate()
+            .map(|(i, name): (usize, gpui::SharedString)| {
+                let is_chosen = chosen == Some(i);
+                let line = div()
+                    .flex_none()
+                    .h(ROW)
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .whitespace_nowrap()
+                    .id(("option", i))
+                    .debug_selector(move || format!("option-{i}"))
+                    .role(gpui::Role::ListItem)
+                    .aria_selected(is_chosen)
+                    .when(is_chosen, |d| d.text_color(theme::accent()))
+                    .child(div().flex_1().child(name.clone()))
+                    .child(
+                        div()
+                            .w(px(12.))
+                            .children(is_chosen.then(|| icon(Icon::Check, 12., theme::accent()))),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        self.listener(move |p, _, _, cx| {
+                            cx.stop_propagation();
+                            p.choose_line(i, cx);
+                        }),
+                    );
+                widgets::findable(choices.keys.line(i, line), format!("option-{i}"), name)
+            });
+        let shadow = |y: f32, blur: f32, color| {
+            gpui::BoxShadow::new(px(0.), px(y), gpui::rgba(color).into()).blur_radius(px(blur))
+        };
+        let list = div()
+            .id("options")
+            .debug_selector(|| "options".into())
+            .role(gpui::Role::List)
+            .flex_none()
+            .min_w(field.size.width)
+            .max_h(height)
+            .p(PAD)
+            .flex()
+            .flex_col()
+            .overflow_y_scroll()
+            .track_scroll(&choices.keys.scroll)
+            .occlude()
+            .bg(gpui::rgb(0x303335))
+            .rounded(px(7.))
+            .shadow(vec![
+                shadow(8., 24., 0x00000099),
+                shadow(0., 0., 0xffffff1c).spread_radius(px(1.)).inset(),
+            ])
+            .on_mouse_down_out(self.listener(|p, _, _, cx| p.close_menu(cx)))
+            .children(lines);
+        // A list that is wider than the room at its right pushes the gap before it together.
+        let before = div().min_w_0().w((field.left() - EDGE).max(px(0.)));
+        div()
+            .absolute()
+            .left(EDGE)
+            .top(top)
+            .w(extent.width - EDGE * 2.)
+            .flex()
+            .items_start()
+            .child(before)
+            .child(list)
     }
 
     /// Panics for an unknown parameter ID.
