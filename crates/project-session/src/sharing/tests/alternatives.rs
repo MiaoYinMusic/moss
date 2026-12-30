@@ -524,6 +524,43 @@ fn a_copy_and_a_move_wait_for_what_the_effects_of_others_make() {
     }
 }
 
+/// To read all alternatives here would stop the window of a large song for seconds, each time that
+/// something new comes.
+#[test]
+fn a_move_leaves_it_to_the_thread_to_read_the_other_alternatives() {
+    if !moss_sharing::test_relay::available() {
+        return;
+    }
+    let (mut a, mut b, _) = together();
+    a.sharing.files.pace.quiet = 2 * crate::support::LIMIT;
+    a.sharing.files.pace.latest = 2 * crate::support::LIMIT;
+    let (take, bytes) = record_without_the_file(&mut b);
+    agree([&mut a, &mut b]);
+    let server = moss_sharing::Server::start(a.folder().join("relay"), 0).unwrap();
+    let relay = moss_sharing::test_relay::Relay::start(server.address(), false);
+    a.profile.set_tls_options(relay.options());
+    (a.profile.set_server(&relay.address().to_string(), "")).unwrap();
+    a.move_to_server(true, 0).unwrap();
+    // This computer can be slow.
+    a.sharing.moving.as_mut().unwrap().until += crate::support::LIMIT;
+    for _ in 0..3 {
+        let next = a.sharing.moving.as_ref().unwrap().look_at;
+        until([&mut a, &mut b], "it looks again", |[a, _]| {
+            a.sharing.moving.as_ref().unwrap().look_at > next
+        });
+        assert!(a.sharing.files.still_wanted().is_empty(), "the window has read them");
+    }
+    a.sharing.files.pace.quiet = Duration::ZERO;
+    until([&mut a, &mut b], "the thread has said it", |[a, _]| {
+        a.sharing.files.still_wanted().contains(&take)
+    });
+    assert!(a.sharing().moving && a.sharing().is_host, "it has left");
+    b.core.store.put_bytes(&bytes, "wav").unwrap();
+    b.sharing.files.look_again();
+    until([&mut a, &mut b], "it moves", |[a, _]| !a.sharing().moving);
+    assert_eq!(a.sharing().not_moved, None);
+}
+
 /// Ben has rendered another verse in “Slow” in this moment. What the thread had said before does
 /// not count any more.
 #[test]

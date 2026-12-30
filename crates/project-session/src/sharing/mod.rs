@@ -1061,10 +1061,13 @@ impl Sharing {
         if server.is_none_or(|server| *server.address() != it.to) {
             return self.stay(core, OTHER_SERVER.into());
         }
-        let missing = self.missing_to_move(core, Some(invite));
-        let count = missing.len();
-        self.files.fetch_too(missing);
-        let reason = match self.waits_for(core, count.saturating_sub(without), is_late) {
+        // The thread says it soon, and before that the project does not leave.
+        if is_late || self.knows_elsewhere(core) {
+            let missing = self.missing_to_move(core, Some(invite));
+            self.files.fetch_too(missing);
+        }
+        let missing = self.files.still_wanted().len().saturating_sub(without);
+        let reason = match self.waits_for(core, missing, is_late) {
             Some(reason) => reason,
             None => match close_here(core, invite) {
                 Ok(Some(closed)) => return self.leave(core, closed),
