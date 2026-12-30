@@ -415,6 +415,13 @@ impl Session {
         self.sharing.missing_files(&self.core)
     }
 
+    /// Those of these files that the project still needs and does not have, also if it is not
+    /// shared any more. Do not ask in every frame.
+    pub fn missing_of(&self, files: &BTreeSet<FileHash>) -> BTreeSet<FileHash> {
+        let missing = self.sharing.missing_to_move(&self.core, None);
+        missing.intersection(files).copied().collect()
+    }
+
     /// Like [`save_as`](Self::save_as), also if files have not arrived: their
     /// regions stay silent in the copy. For somebody who does not want to wait, or if
     /// nobody is there who has them. Still protects outgoing work.

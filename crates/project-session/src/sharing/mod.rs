@@ -1360,7 +1360,7 @@ impl Sharing {
     /// alternatives are among them: what somebody still sends would never arrive. With the
     /// invitation to this Mac, also the others that the server here has got: an undo can bring
     /// back what they are for.
-    fn missing_to_move(&self, core: &Core, at: Option<&Invite>) -> BTreeSet<FileHash> {
+    pub fn missing_to_move(&self, core: &Core, at: Option<&Invite>) -> BTreeSet<FileHash> {
         let mut files = self.files_of_the_open_one(core);
         // The thread also knows the rendered sounds, but not yet what came in the last moment. To
         // read that here takes long in a large song.

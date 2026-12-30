@@ -1266,7 +1266,7 @@ pub(crate) fn ask_to_leave(leaving: Leaving, cx: &mut App, then: impl FnOnce(&mu
 }
 
 /// A question goes away with its window, and macOS never says so. Nobody can answer it then.
-fn is_asking(cx: &App) -> bool {
+pub(crate) fn is_asking(cx: &App) -> bool {
     let asking = cx.global::<Application>().asking;
     asking.is_some_and(|window| cx.windows().contains(&window))
 }
@@ -3405,6 +3405,49 @@ mod tests {
             let copy = rig.folder().join(copy).with_extension("moss");
             assert_eq!(copy.exists(), answer == "Save Anyway");
         }
+    }
+
+    /// Whoever has chosen to wait takes the copy for made, whatever they do meanwhile.
+    #[gpui::test]
+    fn a_copy_that_waits_is_made_although_somebody_asks_to_close(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        let files = song_that_waits(&rig, cx);
+        let ben = ben(cx);
+        assert_eq!(save_as("Copy", cx).as_deref(), Some(ON_ITS_WAY));
+        cx.simulate_prompt_answer("Wait");
+        assert_eq!(look_for_files(1, cx), None);
+        cx.update(close_project);
+        assert_eq!(look_for_files(1, cx).as_deref(), Some(BEN_STAYS));
+        arrive(&files);
+        assert_eq!(look_for_files(2, cx).as_deref(), Some(BEN_STAYS));
+        cx.simulate_prompt_answer("Cancel");
+        assert_eq!(look_for_files(1, cx).as_deref(), Some(BEN_STAYS));
+        cx.simulate_prompt_answer("Save As");
+        cx.run_until_parked();
+        let copy = rig.folder().join("Copy.moss");
+        assert!(copy.join("files").read_dir().unwrap().next().is_some());
+        drop(ben);
+    }
+
+    #[gpui::test]
+    fn a_copy_that_waits_asks_after_stop_sharing(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        song_that_waits(&rig, cx);
+        let ben = ben(cx);
+        let document = cx.update(|cx| project(cx).unwrap().clone());
+        let copy = |name| rig.folder().join(name).with_extension("moss");
+        assert_eq!(save_as("First", cx).as_deref(), Some(ON_ITS_WAY));
+        cx.simulate_prompt_answer("Wait");
+        assert_eq!(look_for_files(1, cx), None);
+        document.update(cx, |w, _| w.session_mut().stop_sharing().unwrap());
+        assert_eq!(look_for_files(1, cx).as_deref(), Some(NOBODY));
+        assert!(!copy("First").exists());
+        cx.simulate_prompt_answer("Save Without It");
+        assert_eq!(look_for_files(1, cx), None);
+        assert!(copy("First").exists());
+        drop(ben);
     }
 
     #[gpui::test]
