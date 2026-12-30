@@ -207,12 +207,23 @@ impl Bouncing {
         };
         for piece in &mut request.pieces {
             piece.prepare_lead(&snapshot.project, request.render, tail);
+            // A freeze knows that by itself, and a meter does not look behind the end.
+            let has_tail = request.render.include_tail && !request.render.bypass_effects;
+            if !matches!(request.purpose, Purpose::Freeze(_) | Purpose::Measure(_))
+                && has_tail
+                && snapshot.rings_out(piece)
+            {
+                piece.play_on_while_held(&snapshot.project);
+            }
         }
         if request.is_reference(&request.pieces[0]) {
-            // All stems must start on the same sample, even mid-song.
-            let start = request.pieces[0].lead.start;
+            // All stems must start on the same sample, even mid-song, and die away in the same way.
+            let (start, until) = (
+                request.pieces[0].lead.start,
+                request.pieces[0].lead.plays_on_to,
+            );
             for stem in &mut request.pieces {
-                stem.lead.start = start;
+                (stem.lead.start, stem.lead.plays_on_to) = (start, until);
             }
         }
         Self {
@@ -557,6 +568,7 @@ impl Bouncing {
                     Purpose::Freeze(_) => Tail::Playing {
                         may_return: piece.lead.plays_on_to.is_some(),
                     },
+                    _ if piece.lead.plays_on_to.is_some() => Tail::Playing { may_return: false },
                     _ => Tail::Stopped,
                 };
                 let task = Task::start(move |signals| {

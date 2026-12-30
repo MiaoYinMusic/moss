@@ -5425,3 +5425,55 @@ fn a_crossing_on_the_other_half_stops_a_join_of_a_stretched_one() {
     let why = "The regions were not joined. The regions changed. Join them again.";
     assert_eq!(done.unwrap_err(), why);
 }
+
+/// Anna's Delay holds the end of her region until a time behind it, and Ben has a file of that
+/// because her plug-in comes after it.
+#[test]
+fn somebody_without_the_plug_in_hears_a_hold_end_where_its_curve_ends() {
+    let mut anna = Rig::new("Anna");
+    let (track, clip) = sing(&mut anna, 1);
+    // Something else goes on, so that a bounce does not end with the region.
+    let late = anna
+        .edit(|e| {
+            let late = e.add_track(TrackKind::Audio, "Late", None)?;
+            e.copy_clips(&[to(clip, late, 6 * BAR)], false)?;
+            Ok(late)
+        })
+        .unwrap();
+    anna.edit(|e| e.set_volume(late, -60.)).unwrap();
+    let delay = anna.insert_effect(track, Effect::Delay, None).unwrap();
+    // One echo after a quarter of a second, and nothing else.
+    let knobs = [(0, 0.), (2, 250.), (3, 0.), (10, 0.), (11, 100.)];
+    anna.turn_knobs(delay, &knobs.map(|(id, value)| (id, Some(value))))
+        .unwrap();
+    let freeze = Automated::Knob(delay, 22);
+    let hold = |end| [(3 * BEAT - 1, 0.), (3 * BEAT, 1.), (end - 1, 1.), (end, 0.)];
+    anna.edit(|e| e.add_points(freeze, &hold(2 * BAR))).unwrap();
+    add_effect(&mut anna, track, effect(), 1);
+    let mut ben = share(&mut anna);
+    agree(&mut anna, &mut ben);
+    for bars in [2, 4] {
+        until([&mut anna, &mut ben], "both hear everything", |[a, b]| {
+            have_the_same(a, b) && is_complete(a) && is_complete(b)
+        });
+        let (sound, other) = (bounce(&mut anna), bounce(&mut ben));
+        // A print ends at -90 dB.
+        let length = sound.len().min(other.len());
+        let most = difference(&sound[..length], &other[..length]);
+        assert!(most < 1e-4, "{bars} bars: they differ by {most}");
+        let end = 4 * bars;
+        let held = loudness(&sound, end - 1, end);
+        assert!(held > 0.01, "{held} at the end of {bars} bars");
+        assert!(loudness(&sound, end + 3, end + 4) < 0.05 * held);
+        if bars == 2 {
+            let points = anna.project().points(freeze);
+            let last: Vec<_> = points[2..].iter().map(|point| point.id).collect();
+            anna.edit(|e| {
+                e.delete_points(freeze, &last)?;
+                e.add_points(freeze, &hold(4 * BAR)[2..])
+            })
+            .unwrap();
+            agree(&mut anna, &mut ben);
+        }
+    }
+}

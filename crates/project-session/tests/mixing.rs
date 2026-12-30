@@ -258,6 +258,71 @@ fn a_ride_around_the_cycle_is_written_for_each_pass() {
     assert_eq!(at(&rig, volume, 2 * BAR + 1), 0.0);
 }
 
+/// The loudness of each half second, in decibels.
+fn levels(sound: &[f32]) -> Vec<f64> {
+    let level = |part: &[f32; 48_000]| {
+        let power: f64 = part.iter().map(|x| f64::from(*x).powi(2)).sum();
+        10. * (power / 48_000.).max(1e-12).log10()
+    };
+    sound.as_chunks().0.iter().map(level).collect()
+}
+
+#[test]
+fn a_bounce_plays_on_while_a_delay_holds_the_last_note() {
+    let mut rig = Rig::new("Anna");
+    let track = rig.edit(|e| e.add_track(TrackKind::Instrument, "Keys", None));
+    let track = track.unwrap();
+    rig.insert_instrument(track, moss_project_session::Instrument::Synth)
+        .unwrap();
+    let delay = rig.insert_effect(track, Effect::Delay, None).unwrap();
+    // One echo after a quarter of a second, and nothing else.
+    let knobs = [(0, 0.), (2, 250.), (3, 0.), (10, 0.), (11, 100.)];
+    rig.turn_knobs(delay, &knobs.map(|(id, value)| (id, Some(value))))
+        .unwrap();
+    let freeze = Automated::Knob(delay, 22);
+    let note = NewNote {
+        hold: Default::default(),
+        start: 0,
+        length: 2 * BEAT,
+        key: 60,
+        velocity: 100,
+    };
+    // The note ends, the hold begins, the region ends, and a bar later the hold.
+    let points = [
+        (0, 0.),
+        (2 * BEAT - 1, 0.),
+        (2 * BEAT, 1.),
+        (2 * BAR - 1, 1.),
+        (2 * BAR, 0.),
+    ];
+    let made = rig.edit(|e| {
+        e.group("Song", |e| {
+            let clip = e.add_midi_clip(track, 0, BAR, "Line")?;
+            let source = e.project().clip(clip).unwrap().source;
+            e.add_notes(source, &[note])?;
+            e.add_points(freeze, &points)
+        })
+    });
+    made.unwrap();
+    rig.tick();
+    rig.play_from(0);
+    let live = levels(&rig.play_for(5 * BAR_TIME / 2));
+    rig.stop();
+    let path = rig.folder().join("Bounce.wav");
+    rig.bounce(&path, BounceRange::Song, Format::Float32)
+        .unwrap();
+    rig.until("the bounce is done", |s| s.bounce_jobs().next().is_none());
+    let bounce = samples(&path);
+    let seconds = bounce.len() as f64 / 96_000.;
+    assert!((4.0..7.0).contains(&seconds), "{seconds} s");
+    let bounce = levels(&bounce);
+    assert!(live[7] > live[4] - 3., "it is held: {live:.1?}");
+    assert!(live[9] < live[7] - 30., "and then it dies away: {live:.1?}");
+    for (live, bounce) in live.iter().zip(&bounce) {
+        assert!((live - bounce).abs() < 1., "{live:.1} {bounce:.1}");
+    }
+}
+
 #[test]
 fn when_nothing_plays_a_fader_puts_one_point() {
     let mut rig = Rig::new("Anna");

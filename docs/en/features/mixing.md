@@ -69,7 +69,7 @@ Ceiling in Limiter sets the peak limit. On a bus fed only by sends, Reverb and D
 - **Diffusion** washes the echoes, until they become a room.
 - **Ducking** turns the echoes down while something plays, by up to this many decibels, and Ducking Release says how soon they come back. It needs no side chain and no threshold.
 - **Input** says how much of the sound goes into the echo. To throw a single word, draw Input at 0% and raise it to 100% on that word. Its echoes ring on.
-- **Freeze** repeats the last sounds in the echo without an end, and you can play over them. If nothing has just sounded, there is nothing to hold. Stop ends the hold. Switch Freeze off and on again for a new one.
+- **Freeze** repeats the last sounds in the echo without an end, and you can play over them. If nothing has just sounded, there is nothing to hold. Stop ends the hold. Switch Freeze off and on again for a new one. If a hold goes on behind the last region, so do a bounce and a frozen track, until automation switches Freeze off. After 30 seconds the hold fades out there.
 
 Moss 0.2.13 and older opens such a song and keeps all of these settings, but does not play Character, Drive, Modulation Rate, Diffusion, Dual, Width, Input, Freeze and Ducking.
 

@@ -4,7 +4,7 @@ use crate::tests::playback::clip_with;
 use crate::tests::*;
 use crate::{
     Automated, Bpm, BuiltIn, ClipTarget, Fit, Loop, NewPrint, NewTake, NewTakes, Passage,
-    PassageSound, PrintId, PrintJob, Printed, SAMPLE_RATE, SlotId, Tap,
+    PassageSound, PrintId, PrintJob, PrintRecipe, Printed, SAMPLE_RATE, SlotId, Tap,
 };
 
 const ANYTHING: fn(&Device) -> bool = |_| true;
@@ -1311,6 +1311,36 @@ fn an_effect_with_a_new_algorithm_gets_another_recipe_and_the_others_keep_theirs
         for (now, old) in now.into_iter().zip(old) {
             assert_eq!(now != old, is_new, "{effect:?} {}", FileHash(now));
         }
+    }
+}
+
+/// Freeze of Anna's Delay goes on and off at these times, counted from the end of her region.
+/// Its Wet goes down behind the end. The recipe of Ben's plug-in behind that.
+fn recipe_of_a_hold(on: Ticks, off: Ticks, wet: f64) -> PrintRecipe {
+    let (mut band, track, delay) = behind(DELAY, false);
+    let anna = &mut band.editors[0];
+    let end = anna.project().passages(track)[0].end;
+    let [on, off] = [end + on, end + off];
+    let freeze = [(0, 0.), (on - 1, 0.), (on, 1.), (off - 1, 1.), (off, 0.)];
+    let down = [(end, 1.), (end + BAR, wet)];
+    anna.add_points(Automated::Knob(delay, 22), &freeze)
+        .unwrap();
+    anna.add_points(Automated::Knob(delay, 11), &down).unwrap();
+    band.sync_all();
+    jobs(&band.editors[1]).remove(0).recipe
+}
+
+#[test]
+fn a_print_knows_the_song_behind_its_end_only_while_something_is_held_there() {
+    // It has ended before the end of the region, or begins when nothing can ring any more.
+    for (on, off) in [(-BAR, -BEAT), (20 * BAR, 21 * BAR)] {
+        let [a, b] = [0.5, 0.25].map(|wet| recipe_of_a_hold(on, off, wet));
+        assert_eq!(a, b);
+    }
+    for on in [-BEAT, 0, BEAT] {
+        let short = recipe_of_a_hold(on, BAR, 0.5);
+        assert_ne!(short, recipe_of_a_hold(on, 2 * BAR, 0.5));
+        assert_ne!(short, recipe_of_a_hold(on, BAR, 0.25));
     }
 }
 

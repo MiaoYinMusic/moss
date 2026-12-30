@@ -367,7 +367,7 @@ impl Project {
         segment: &Segment,
         logarithms: Logarithms,
     ) -> Option<(PrintRecipe, Vec<EffectHash>)> {
-        let (start, end) = (passage.start, passage.end);
+        let (start, end) = (passage.start, self.print_end(passage, segment));
         let effects = segment.through.iter().map(|id| {
             let slot = self.slot(*id)?;
             let hash = self.effect_hash(slot, start, end, logarithms, Algorithms::Numbered)?;
@@ -382,7 +382,7 @@ impl Project {
         let first = std::iter::once((bar.start, bar.signature));
         let ingredients = Ingredients {
             pieces: self.hashed_pieces(passage)?,
-            length: end - start,
+            length: passage.end - start,
             bpm: self.tempo.bpm_at(start as f64).get().to_bits(),
             signatures: first.chain(later).map(signature).collect(),
             effects: effects.iter().map(|(_, hash)| *hash).collect(),
@@ -957,6 +957,7 @@ impl Project {
         let whole = matches!(&passage.sound, PassageSound::Audio(spans) if spans.iter().any(|s|
             s.reversed || s.cross_in != crate::FadeType::Out || s.cross_out != crate::FadeType::Out));
         let accepted = self.accepted_logarithms(segment);
+        let (start, end) = (passage.start, self.print_end(passage, segment));
         let mut now = HashMap::new();
         for id in segment.through.iter().filter(|id| must_fit(**id)) {
             let slot = self.slot(*id)?;
@@ -965,7 +966,6 @@ impl Project {
             let mut hashes = Vec::new();
             for &algorithms in &algorithms[..1 + usize::from(has_number)] {
                 for with in accepted {
-                    let (start, end) = (passage.start, passage.end);
                     hashes.push(self.effect_hash(slot, start, end, *with, algorithms)?);
                 }
             }
