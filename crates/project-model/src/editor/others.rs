@@ -82,19 +82,30 @@ impl Editor {
 /// Everybody with a change here that has met one of somebody else, if neither knew the other and
 /// they have done nothing here since they know both.
 fn who_has_crossed(made: &BTreeMap<u64, Made>) -> BTreeSet<PersonId> {
+    // A song that was private first has thousands of changes in a row that have seen nothing.
+    let mut own: HashMap<PersonId, [Vec<u64>; 2]> = HashMap::new();
+    for (number, it) in made {
+        let [all, waited_for] = own.entry(it.by).or_default();
+        all.push(*number);
+        waited_for.extend(it.is_waited_for.then_some(*number));
+    }
+    let first = |numbers: &[u64], after: u64| {
+        let place = numbers.partition_point(|number| *number <= after);
+        numbers.get(place).copied()
+    };
     let mut looked = HashMap::new();
     for (number, it) in made.iter().filter(|(_, it)| it.is_sign) {
-        let mut own = made.range(it.seen + 1..=*number).map(|(_, own)| own);
-        let open = own.find(|own| own.by == it.by && own.is_waited_for);
+        let open = first(&own[&it.by][1], it.seen).filter(|open| open <= number);
         let looked = looked.entry(it.by).or_default();
-        *looked = open.map_or(it.seen, |open| open.seen).max(*looked);
+        *looked = open.map_or(it.seen, |open| made[&open].seen).max(*looked);
     }
     let mut people = BTreeSet::new();
     for (number, it) in made {
-        let others = made.range(it.seen + 1..*number).map(|(_, other)| other.by);
-        for other in others.filter(|other| *other != it.by) {
+        let others = own.iter().filter(|(other, _)| **other != it.by);
+        let met = others.filter(|(_, [all, _])| first(all, it.seen).is_some_and(|at| at < *number));
+        for (other, _) in met {
             let has_not_looked = |who: &PersonId| looked.get(who).is_none_or(|last| last < number);
-            people.extend([it.by, other].into_iter().filter(has_not_looked));
+            people.extend([it.by, *other].into_iter().filter(has_not_looked));
         }
     }
     people
