@@ -370,7 +370,7 @@ impl Alternatives {
 
     /// Whether a change belongs to an alternative: the rule at the top of this file. The change
     /// is as it is stored.
-    fn belongs(&self, change: &Change, made_in: ChangeId, mut to: ChangeId) -> bool {
+    pub fn belongs(&self, change: &Change, made_in: ChangeId, mut to: ChangeId) -> bool {
         // This ends, because every parent is older.
         while to != made_in {
             match self.begins.get(&to) {

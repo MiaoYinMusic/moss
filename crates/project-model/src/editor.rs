@@ -22,7 +22,7 @@ mod landing;
 mod settling;
 
 pub use landing::Landed;
-pub use settling::{Kept, Settled, ToSettle};
+pub use settling::{Kept, Look, Settled, ToSettle};
 
 use crate::{
     Agent, Author, Change, ChangeId, ChangeKind, ClipId, Dirty, Document, Field, ObjectId, Person,

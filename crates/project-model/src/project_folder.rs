@@ -174,13 +174,15 @@ pub(crate) struct ReadLater {
 }
 
 impl ReadLater {
-    pub fn read(&self) -> io::Result<Vec<Logged>> {
+    pub fn read(self) -> io::Result<Vec<Logged>> {
         let mut bytes = vec![0; self.written as usize];
         {
             let mut disk = lock_disk(&self.disk);
             disk.log.seek(SeekFrom::Start(0))?;
             disk.log.read_exact(&mut bytes)?;
         }
+        // The project can have been closed meanwhile, and Windows moves no folder with an open file.
+        drop(self.disk);
         bytes.extend(&self.waiting);
         read_whole_log(&bytes)
     }

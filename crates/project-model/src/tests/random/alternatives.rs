@@ -11,7 +11,7 @@ use super::super::project_folder::Scratch;
 use super::*;
 use crate::alternatives::with_largest;
 use crate::project_folder::ProjectFolder;
-use crate::{AllSongs, Document};
+use crate::{AllSongs, Document, Look};
 
 struct Versions {
     s: Session,
@@ -31,6 +31,8 @@ struct Versions {
     restarts: u64,
     /// Whoever looks at what has come also settles the closed ones.
     settles_all: bool,
+    /// What each remembers of the closed ones when Moss looks only at those that need it.
+    looks: Vec<BTreeMap<ChangeId, Look>>,
     visits: Visits,
 }
 
@@ -39,6 +41,8 @@ struct Versions {
 #[derive(Clone, Copy, Debug, Default)]
 struct Visits {
     count: usize,
+    /// Those that Moss would have left out.
+    spared: usize,
     made: usize,
     told: usize,
 }
@@ -96,6 +100,7 @@ impl Versions {
             begins: BTreeMap::new(),
             restarts: 0,
             settles_all: false,
+            looks: vec![BTreeMap::new(); count],
             visits: Visits::default(),
         };
         all.go_to_a_new_server();
@@ -106,6 +111,7 @@ impl Versions {
 
     /// Everybody has everything after this.
     fn go_to_a_new_server(&mut self) {
+        self.looks.iter_mut().for_each(BTreeMap::clear);
         self.s.changes.clear();
         self.waiting.iter_mut().for_each(Vec::clear);
         let mut there = HashSet::new();
@@ -214,7 +220,8 @@ impl Versions {
         }
     }
 
-    /// Settles each closed alternative. The open song stays as it was.
+    /// Settles each closed alternative, also those that need no look: nothing comes of them. The
+    /// open song stays as it was.
     fn settle_elsewhere(&mut self, who: usize) {
         let of = |e: &Editor| {
             let steps = e.history.steps.iter().map(|step| step.change.clone());
@@ -231,10 +238,19 @@ impl Versions {
         for it in e.alternatives().iter().filter(|it| it.id != open) {
             let sent = |all: &Self| all.waiting[who].len() + all.withheld.len();
             let count = sent(self);
-            let settled = settle_beside(&mut self.s.editors[who], it.id).unwrap();
+            let e = &mut self.s.editors[who];
+            let needs_look = e.to_settle(&self.looks[who]).contains(&it.id);
+            let look = e.plan_settling(it.id).unwrap().look;
+            let settled = settle_beside(e, it.id).unwrap();
             self.note_in(who, it.id);
+            let made = sent(self) - count;
+            match needs_look {
+                true => drop(self.looks[who].insert(it.id, look)),
+                false => assert_eq!((made, &settled.told), (0, &vec![]), "it needed a look"),
+            }
             self.visits.count += 1;
-            self.visits.made += sent(self) - count;
+            self.visits.spared += usize::from(!needs_look);
+            self.visits.made += made;
             self.visits.told += settled.told.len();
         }
         assert!(
@@ -307,6 +323,7 @@ impl Versions {
 
     /// Whether Moss shows the same after it is started again.
     fn restart(&mut self, who: usize) {
+        self.looks[who].clear();
         self.restarts += 1;
         // Far from the others, see `editor`.
         let session = (100 + 10 * self.restarts + who as u64) << 40;
@@ -572,11 +589,15 @@ fn closed_alternatives_are_settled_beside_the_open_song() {
         all.run();
         let mut sum = sum.lock().unwrap();
         sum.count += all.visits.count;
+        sum.spared += all.visits.spared;
         sum.made += all.visits.made;
         sum.told += all.visits.told;
     });
     let sum = sum.into_inner().unwrap();
+    println!("{sum:?}");
     assert!(sum.made > 0 && sum.told > 0, "{sum:?}");
+    // Most of them, or Moss would read a long log after each edit in the open one.
+    assert!(sum.spared > sum.count / 2, "{sum:?}");
 }
 
 #[test]

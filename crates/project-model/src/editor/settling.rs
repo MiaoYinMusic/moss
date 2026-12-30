@@ -1,15 +1,28 @@
 //! Settle crossed edits in an alternative that nobody here has open. A copy does the work on any
 //! thread, and the open song only writes down what has come of it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Clock, NOT_SAVED};
-use crate::alternatives::NOT_THERE;
+use crate::alternatives::{NOT_THERE, Stored};
 use crate::project_folder::{LogState, Logged, ReadLater};
 use crate::{ChangeId, EditConflict, EditError, Editor, PersonId};
 
+/// What was there when a closed alternative was settled the last time. See [`Editor::to_settle`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Look {
+    /// How many changes all alternatives had together.
+    count: usize,
+    /// Up to which number of the server they were all there. See [`Editor::seen`].
+    seen: u64,
+    /// Everything that belongs to this one had such a number.
+    is_complete: bool,
+}
+
 /// All that [`Self::settle`] needs of the open project. See [`Editor::plan_settling`].
 pub struct ToSettle {
+    /// To remember if it is kept, or if it can never be settled as it is now.
+    pub look: Look,
     id: ChangeId,
     read: LogState,
     log: ReadLater,
@@ -65,6 +78,51 @@ impl ToSettle {
 }
 
 impl Editor {
+    /// The closed alternatives in which something may have to be settled, the oldest first, also
+    /// deleted ones. `looks` are those at the ones that were settled since the server is the same.
+    ///
+    /// What has crossed is only decided when it has a number. So it takes a new number, and one
+    /// that says something about this alternative: it was missing there at the last look, or it is
+    /// that of a change that has come since. Most of the time, that is so for none of them, but
+    /// this can go through the whole list of changes: do not ask in every frame.
+    pub fn to_settle(&self, looks: &BTreeMap<ChangeId, Look>) -> Vec<ChangeId> {
+        let mut ids: Vec<_> = self.alternatives.ids().collect();
+        ids.retain(|id| {
+            let last = looks.get(id).map_or(0, |look| look.seen);
+            *id != self.alternatives.open && last != self.seen
+        });
+        let looks = |id: &ChangeId| looks.get(id);
+        let Some(first) = ids.iter().filter_map(looks).map(|look| look.count).min() else {
+            return ids;
+        };
+        let new: Vec<_> = self.stored().skip(first).collect();
+        ids.retain(|id| {
+            looks(id).is_none_or(|look| {
+                let mut new = new.iter().skip(look.count - first);
+                !look.is_complete || new.any(|it| self.belongs(it, *id))
+            })
+        });
+        ids
+    }
+
+    fn belongs(&self, it: &Stored, to: ChangeId) -> bool {
+        self.alternatives
+            .belongs(it.change, it.change.made_in(), to)
+    }
+
+    fn stored(&self) -> impl Iterator<Item = Stored<'_>> {
+        self.alternatives.with(&self.history.steps)
+    }
+
+    fn look(&self, id: ChangeId) -> Look {
+        let has_number = |it: &Stored| it.number.is_some_and(|number| number <= self.seen);
+        Look {
+            count: self.alternatives.count() + self.history.steps.len(),
+            seen: self.seen,
+            is_complete: (self.stored()).all(|it| has_number(&it) || !self.belongs(&it, id)),
+        }
+    }
+
     /// Begins to settle a closed alternative, see [`Self::settle_crossings`]. This reads nothing
     /// yet and changes nothing.
     ///
@@ -76,6 +134,7 @@ impl Editor {
         }
         let folder = self.folder.as_ref().ok_or(NOT_SAVED)?;
         Ok(ToSettle {
+            look: self.look(id),
             id,
             read: folder.log_state(),
             log: folder.read_later(),

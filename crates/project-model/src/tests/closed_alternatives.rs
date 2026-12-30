@@ -1,7 +1,7 @@
 //! Edits that have crossed in an alternative that nobody has open. Whoever has made the one that
 //! goes settles it there, and goes on in the song that is open.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -9,7 +9,7 @@ use super::alternatives::{band, plain_track, session, spans};
 use super::project_folder::Scratch;
 use super::*;
 use crate::project_folder::{Logged, REFUSED};
-use crate::{ChangeId, ChangeKind, EditError, Kept, Outcome, Settled, UndoScope};
+use crate::{ChangeId, ChangeKind, EditError, Kept, Look, Outcome, Settled, UndoScope};
 
 /// As Moss does it: a copy works on a thread of its own, and nothing happens here meanwhile.
 pub(super) fn settle_beside(e: &mut Editor, id: ChangeId) -> Result<Kept, EditError> {
@@ -50,6 +50,13 @@ fn log_length(e: &Editor) -> u64 {
 /// Both have joined regions in “Slow” without knowing of the other, one of them in both joins. Then
 /// they went to Main, and only after that the server has got it.
 fn crossed_in_slow(scratch: &Scratch) -> (Band, ChangeId) {
+    let (mut band, slow) = joined_in_slow(scratch);
+    exchange(&mut band);
+    (band, slow)
+}
+
+/// The same before the server has got it.
+fn joined_in_slow(scratch: &Scratch) -> (Band, ChangeId) {
     let mut band = band(scratch, 2);
     let track = plain_track(&mut band.editors[0]);
     let clips = [0, 1, 2].map(|bar| band.editors[0].chords(track, bar * BAR, BAR));
@@ -62,7 +69,6 @@ fn crossed_in_slow(scratch: &Scratch) -> (Band, ChangeId) {
         e.join_clips(clips).unwrap();
         e.open_alternative(ChangeId::MAIN).unwrap();
     }
-    exchange(&mut band);
     (band, slow)
 }
 
@@ -531,4 +537,75 @@ fn a_new_start_knows_that_the_take_back_is_his() {
     });
     let from_elsewhere: Vec<_> = mine.map(|step| &step.change.label).collect();
     assert_eq!(from_elsewhere, [] as [&str; 0], "from another computer");
+}
+
+/// As Moss does it: looks at those that need it, and remembers what was there before that.
+fn look(e: &mut Editor, looks: &mut BTreeMap<ChangeId, Look>) -> Vec<(ChangeId, usize)> {
+    let mut told = Vec::new();
+    while let Some(id) = e.to_settle(looks).first().copied() {
+        let look = e.plan_settling(id).unwrap().look;
+        told.push((id, settle_beside(e, id).unwrap().told.len()));
+        looks.insert(id, look);
+    }
+    told
+}
+
+/// Ben looks at “Slow” before the server has got his join. When it has, nothing has come that
+/// would be new there, but only then does he know that he was too late.
+#[test]
+fn an_edit_that_gets_its_number_later_is_looked_at_again() {
+    let scratch = Scratch::new("closed-number");
+    let (mut band, slow) = joined_in_slow(&scratch);
+    band.sync(0);
+    let mut looks = BTreeMap::new();
+    let Band { editors, server } = &mut band;
+    let ben = &mut editors[1];
+    let missed = (1..).zip(server.iter().cloned()).skip(ben.seen() as usize);
+    ben.receive(missed).unwrap();
+    assert_eq!(look(ben, &mut looks), [(slow, 0)]);
+    band.sync(1);
+    // The second time is for what he has taken back, when that has its number.
+    let ben = &mut band.editors[1];
+    assert_eq!(look(ben, &mut looks), [(slow, 1)]);
+    assert_eq!(spans(ben, slow), ONCE);
+    band.sync(1);
+    assert_eq!(look(&mut band.editors[1], &mut looks), [(slow, 0)]);
+}
+
+#[test]
+fn only_what_is_done_there_asks_for_another_look_at_a_closed_alternative() {
+    let scratch = Scratch::new("closed-again");
+    let (mut band, slow) = crossed_in_slow(&scratch);
+    let mut looks = [BTreeMap::new(), BTreeMap::new()];
+    for _ in 0..3 {
+        for (who, looks) in looks.iter_mut().enumerate() {
+            look(&mut band.editors[who], looks);
+            band.sync(who);
+        }
+    }
+    let track = band.editors[0].audio_track();
+    exchange(&mut band);
+    band.editors[1].rename_track(track, "Voice").unwrap();
+    exchange(&mut band);
+    for (e, looks) in band.editors.iter().zip(&looks) {
+        assert_eq!(e.to_settle(looks), []);
+    }
+    let anna = &mut band.editors[0];
+    anna.open_alternative(slow).unwrap();
+    anna.audio_track();
+    exchange(&mut band);
+    assert_eq!(band.editors[1].to_settle(&looks[1]), [slow]);
+}
+
+#[test]
+fn without_a_server_nothing_is_ever_to_be_settled() {
+    let scratch = Scratch::new("closed-alone");
+    let mut band = band(&scratch, 1);
+    let e = &mut band.editors[0];
+    let slow = e.new_alternative("Slow").unwrap();
+    e.audio_track();
+    e.open_alternative(ChangeId::MAIN).unwrap();
+    assert_eq!(e.to_settle(&BTreeMap::new()), []);
+    band.sync(0);
+    assert_eq!(band.editors[0].to_settle(&BTreeMap::new()), [slow]);
 }
