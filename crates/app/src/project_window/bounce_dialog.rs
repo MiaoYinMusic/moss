@@ -98,11 +98,6 @@ impl BounceDialog {
         self.set_wav(true);
     }
 
-    #[cfg(test)]
-    pub fn problem(&self) -> Option<&str> {
-        self.problem.as_deref()
-    }
-
     fn check(&mut self, cx: &mut Context<Self>) {
         self.problem = self.range(cx).err();
         cx.notify();

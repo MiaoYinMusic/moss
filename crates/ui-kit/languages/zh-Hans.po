@@ -5839,9 +5839,6 @@ msgstr "纹理"
 msgid "That MIDI file already exists. Choose its full name to replace it."
 msgstr "这个 MIDI 文件已经存在。要替换它，请在文件名末尾加上“.mid”。"
 
-msgid "That WAV file already exists. Choose its full name to replace it."
-msgstr "这个 WAV 文件已经存在。要替换它，请在文件名末尾加上“.wav”。"
-
 msgid "The 60-second lead-in cut off an earlier attack. Render from an earlier position for the full sound."
 msgstr "60 秒的预卷截断了更早的起音。要得到完整的声音，请从更早的位置开始渲染。"
 
