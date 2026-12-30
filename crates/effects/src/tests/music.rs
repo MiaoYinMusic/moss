@@ -146,7 +146,8 @@ fn syllable(to: &mut Sound, beat: f64, beats: f64, key: f64, mouth: [f64; 3], lo
         add(to, beat, 0.12, 0., |t| {
             let x = noise.next();
             let x = hiss[0].tick(x)[1] + 0.6 * hiss[1].tick(x)[2];
-            0.35 * x * (PI * t / 0.12).sin()
+            // As loud against the vowels as in recorded speech.
+            0.14 * x * (PI * t / 0.12).sin()
         });
     }
     let begin = if s { 0.18 } else { 0. };
@@ -188,6 +189,27 @@ pub fn voice() -> Sound {
         (6., 1.6, 67., 0, 0.9, false),
     ] {
         syllable(&mut to, beat, beats, key, HIGH_VOICE[vowel], loud, s);
+    }
+    even(to)
+}
+
+pub fn speech() -> Sound {
+    let mut to = silence();
+    let vowels = [0, 1, 4, 2, 0, 3, 1, 2, 0, 1, 3, 0, 2, 1];
+    for (i, vowel) in vowels.into_iter().enumerate() {
+        let i = i as f64;
+        let beat = i * 0.5 + if i > 6. { 0.75 } else { 0. };
+        let key = 47. - 0.6 * (i % 7.) + if vowel == 0 { 2. } else { 0. };
+        let loud = if vowel == 0 { 1. } else { 0.65 };
+        syllable(
+            &mut to,
+            beat,
+            0.46,
+            key,
+            LOW_VOICE[vowel],
+            loud,
+            i % 3. == 1.,
+        );
     }
     even(to)
 }
@@ -246,6 +268,10 @@ fn cymbals() -> Sound {
     even(to)
 }
 
+/// The microphones above the drums hear all of them.
+pub fn overheads() -> Sound {
+    together(&[(&cymbals(), 1.), (&snare(), 0.35), (&kick(), 0.3)])
+}
 pub fn drums() -> Sound {
     together(&[(&kick(), 1.), (&snare(), 0.8), (&cymbals(), 0.35)])
 }
@@ -388,4 +414,25 @@ pub fn song() -> Sound {
         (&electric_guitar(), 0.35),
         (&piano(), 0.3),
     ])
+}
+
+/// A bad cable alone. `mains` is the tone of the socket. Each of its ten overtones is 3 dB quieter
+/// than the one before.
+pub fn hum(mains: f64) -> Sound {
+    let tones = (1..=11).map(f64::from);
+    let tones: Vec<_> = tones.map(|k| (k, 0.02 * 0.708_f64.powf(k - 1.))).collect();
+    let at = |i: usize| {
+        let t = i as f64 / RATE;
+        let tones = tones.iter();
+        tones
+            .map(|(k, loud)| loud * (TAU * mains * k * t + k).sin())
+            .sum()
+    };
+    (0..FRAMES).map(|i| [at(i); 2]).collect()
+}
+
+/// A guitar into it.
+pub fn guitar_and_hum(mains: f64) -> Sound {
+    let pairs = electric_guitar().into_iter().zip(hum(mains));
+    pairs.map(|(a, b)| [a[0] + b[0], a[1] + b[1]]).collect()
 }

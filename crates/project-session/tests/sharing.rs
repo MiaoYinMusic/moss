@@ -22,10 +22,11 @@ use moss_project_model::{
     KeySignature, NewControl, NewNote, NewRecording, NewTake, NewTakes, PersonId, Section,
     SongSectionId, StackKind, Stroke, TICKS_PER_QUARTER, TrackId, TrackKind, UndoScope,
 };
+use moss_project_session::eq_bands::take_band;
 use moss_project_session::{
-    AutomationMode, FileState, Format, JobKind, MidiEffect, MidiEvent, PersonState, Preferences,
-    RegionSound, Session, SharingStatus, SlotStatus, TrackSetup, TracksToAdd, built_in_parameters,
-    midi_parameters, preset_knobs, presets,
+    AutomationMode, Effect, EqBand, EqChannels, EqType, FileState, Format, JobKind, MidiEffect,
+    MidiEvent, PersonState, Preferences, RegionSound, Session, SharingStatus, SlotStatus,
+    TrackSetup, TracksToAdd, built_in_parameters, midi_parameters, preset_knobs, presets,
 };
 use moss_sharing::Invite;
 use moss_sharing::test_relay::{Held, Relay};
@@ -455,6 +456,91 @@ fn two_people_who_load_a_preset_hear_one_of_the_two() {
             let now = numbers(&a, slot);
             assert_eq!(now, numbers(&b, slot), "{name}");
             assert!(both.contains(&(slot, now)), "{name}: a mixture");
+        }
+    }
+}
+
+/// Each takes a band while they do not hear of each other. A mixture of two filters is a sound
+/// that nobody wanted, such as a cut with the Q of a narrow bell.
+#[test]
+fn two_people_who_take_a_band_hear_one_of_the_two() {
+    let (mut a, mut b) = together();
+    let track = add_track(&mut a, "Voice");
+    let eq = a.insert_effect(track, Effect::Eq, None).unwrap();
+    agree(&mut a, &mut b);
+
+    a.close();
+    b.until("Ben notices", is_offline);
+    // The first free bell is number 3 for both.
+    let left = |rig: &mut Rig| {
+        rig.edit(|e| {
+            take_band(e, eq, EqType::Notch, EqChannels::Left, |band| {
+                vec![(band.frequency, 50.), (band.q, 30.)]
+            })
+        })
+    };
+    let stereo = |rig: &mut Rig| {
+        rig.edit(|e| {
+            take_band(e, eq, EqType::Bell, EqChannels::Stereo, |band| {
+                vec![(band.frequency, 3000.), (band.gain, 6.), (band.range, -4.)]
+            })
+        })
+    };
+    let numbers = |rig: &Rig| {
+        let band = EqBand::of(3);
+        band.ids().map(|id| rig.knob(eq, id).unwrap())
+    };
+    assert_eq!(left(&mut b).unwrap(), 3);
+    b.tick();
+    a.open();
+    assert_eq!(stereo(&mut a).unwrap(), 3);
+    let both = [numbers(&a), numbers(&b)];
+    agree(&mut a, &mut b);
+    assert_eq!(numbers(&a), numbers(&b));
+    assert!(both.contains(&numbers(&a)), "{:?} of {both:?}", numbers(&a));
+    // The next one is another band.
+    assert_eq!(left(&mut a).unwrap(), 4);
+}
+
+/// The same with two types of a band that is there. One of them with the Q of the other could be
+/// a cut with a peak of 20 dB.
+#[test]
+fn two_people_who_choose_a_type_hear_one_of_the_two() {
+    for by_hand in [false, true] {
+        for [of_a, of_b] in [
+            [EqType::HighCut, EqType::Notch],
+            [EqType::Notch, EqType::HighCut],
+        ] {
+            let (mut a, mut b) = together();
+            let track = add_track(&mut a, "Voice");
+            let eq = a.insert_effect(track, Effect::Eq, None).unwrap();
+            agree(&mut a, &mut b);
+
+            a.close();
+            b.until("Ben notices", is_offline);
+            // This shelf already has the Q of a cut.
+            let band = EqBand::of(7);
+            let choose = |rig: &mut Rig, kind: EqType| {
+                let value = f64::from(kind as u8);
+                if by_hand {
+                    rig.turn_by_hand(eq, &[(band.kind, value)], true).unwrap();
+                } else {
+                    rig.turn_knobs(eq, &[(band.kind, Some(value))]).unwrap();
+                }
+            };
+            choose(&mut b, of_b);
+            b.tick();
+            a.open();
+            choose(&mut a, of_a);
+            let numbers = |rig: &Rig| [band.kind, band.q].map(|id| rig.knob(eq, id).unwrap());
+            let both = [numbers(&a), numbers(&b)];
+            agree(&mut a, &mut b);
+            assert_eq!(numbers(&a), numbers(&b));
+            let now = numbers(&a);
+            assert!(
+                both.contains(&now),
+                "by hand {by_hand}: {now:?} of {both:?}"
+            );
         }
     }
 }

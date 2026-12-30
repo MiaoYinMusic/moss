@@ -111,15 +111,15 @@ An effect hears notes only on the Mac that plays the instrument live. After some
 
 ## Side chains
 
-Use the Side Chain menu in the Compressor or Gate panel header. For VST3 and CLAP effects, choose Side Chain in the channel strip’s effect slot menu. Choose a track, a bus or None.
+Use the Side Chain menu in the Compressor, Gate or EQ panel header. For VST3 and CLAP effects, choose Side Chain in the channel strip’s effect slot menu. Choose a track, a bus or None.
 
 - The signal comes **after effects and before the fader**. Fader level and volume automation leave it unchanged. As with sends, muting the source cuts the signal, including through mute automation.
 - **Solo leaves the side chain active.** When you solo the bass, the kick still triggers compression on it. You hear only the bass, with the same compression as before.
 - Choose No Output to silence the trigger track while keeping its sends and side chains active.
 - As with sends, routing cannot form a loop. Delay compensation aligns the side chain with the audio entering that slot.
-- The built-in Compressor and Gate both support side chains. Each has Filter for low or high cut and Listen to hear only the filtered trigger. VST3 and CLAP effects with a side chain input also work.
+- The built-in Compressor and Gate both support side chains. Each has Filter for low or high cut and Listen to hear only the filtered trigger. In an EQ, a side chain moves [the bands that have a Range](mixing.md#the-bands-of-an-eq). VST3 and CLAP effects with a side chain input also work.
 
-Moving or copying an effect carries its side chain along. Replacing it with Compressor, Gate or a third-party effect keeps the connection. Other built-in replacements disconnect it. Moss can check a third-party effect for a side chain input only after loading it. Deleting the source track disconnects it. Undo restores it.
+Moving or copying an effect carries its side chain along. Replacing it with Compressor, Gate, EQ or a third-party effect keeps the connection. Other built-in replacements disconnect it. Moss can check a third-party effect for a side chain input only after loading it. Deleting the source track disconnects it. Undo restores it.
 
 A VST3 plug-in has to start again for a new side chain or a new output, which takes a moment. Moss first saves what you have turned in it. If you are still turning a knob, it waits up to 10 seconds for you to let go. If the plug-in does not let Moss save its settings, it goes on as before, the side chain or output has no effect yet, and a message says so.
 

@@ -139,39 +139,97 @@
 5|Invert Right||switch|0
 6|Swap Channels||switch|0
 [EQ]
-100|On|Low Cut|switch|0
-101|Frequency|Low Cut|range 20 1000 20000 Hertz|30
-102|Slope|Low Cut|choice ["12 dB/oct", "24 dB/oct", "48 dB/oct"]|0
-103|Q|Low Cut|range 0.1 2 100 Factor|0.7071067811865476
-200|On|Low Shelf|switch|1
-201|Frequency|Low Shelf|range 20 1000 20000 Hertz|100
-202|Gain|Low Shelf|range -24 0 24 Decibels|0
-203|Q|Low Shelf|range 0.1 2 100 Factor|0.7071067811865476
+100|On|Band 1|switch|0
+105|Type|Band 1|choice ["Bell", "Low Shelf", "High Shelf", "Low Cut", "High Cut", "Notch", "Tilt"]|3
+101|Frequency|Band 1|range 20 1000 20000 Hertz|30
+104|Gain|Band 1|range -24 0 24 Decibels|0
+103|Q|Band 1|range 0.1 2 100 Factor|0.7071067811865476
+102|Slope|Band 1|choice ["6 dB/oct", "12 dB/oct", "18 dB/oct", "24 dB/oct", "36 dB/oct", "48 dB/oct"] [0.2, 0.0, 0.4, 1.0, 1.4, 2.0]|0
+107|Channels|Band 1|choice ["Stereo", "Left", "Right", "Mid", "Side"]|0
+108|Range|Band 1|range -24 0 24 Decibels|0
+109|Threshold|Band 1|range -60 -30 0 Decibels|-24
+110|Attack|Band 1|range 1 20 200 Milliseconds|10
+111|Release|Band 1|range 10 200 2000 Milliseconds|120
+200|On|Band 2|switch|1
+205|Type|Band 2|choice ["Bell", "Low Shelf", "High Shelf", "Low Cut", "High Cut", "Notch", "Tilt"]|1
+201|Frequency|Band 2|range 20 1000 20000 Hertz|100
+202|Gain|Band 2|range -24 0 24 Decibels|0
+203|Q|Band 2|range 0.1 2 100 Factor|0.7071067811865476
+206|Slope|Band 2|choice ["6 dB/oct", "12 dB/oct", "18 dB/oct", "24 dB/oct", "36 dB/oct", "48 dB/oct"] [0.2, 0.0, 0.4, 1.0, 1.4, 2.0]|0
+207|Channels|Band 2|choice ["Stereo", "Left", "Right", "Mid", "Side"]|0
+208|Range|Band 2|range -24 0 24 Decibels|0
+209|Threshold|Band 2|range -60 -30 0 Decibels|-24
+210|Attack|Band 2|range 1 20 200 Milliseconds|10
+211|Release|Band 2|range 10 200 2000 Milliseconds|120
 300|On|Band 3|switch|1
+305|Type|Band 3|choice ["Bell", "Low Shelf", "High Shelf", "Low Cut", "High Cut", "Notch", "Tilt"]|0
 301|Frequency|Band 3|range 20 1000 20000 Hertz|250
 302|Gain|Band 3|range -24 0 24 Decibels|0
 303|Q|Band 3|range 0.1 2 100 Factor|1
+306|Slope|Band 3|choice ["6 dB/oct", "12 dB/oct", "18 dB/oct", "24 dB/oct", "36 dB/oct", "48 dB/oct"] [0.2, 0.0, 0.4, 1.0, 1.4, 2.0]|0
+307|Channels|Band 3|choice ["Stereo", "Left", "Right", "Mid", "Side"]|0
+308|Range|Band 3|range -24 0 24 Decibels|0
+309|Threshold|Band 3|range -60 -30 0 Decibels|-24
+310|Attack|Band 3|range 1 20 200 Milliseconds|10
+311|Release|Band 3|range 10 200 2000 Milliseconds|120
 400|On|Band 4|switch|1
+405|Type|Band 4|choice ["Bell", "Low Shelf", "High Shelf", "Low Cut", "High Cut", "Notch", "Tilt"]|0
 401|Frequency|Band 4|range 20 1000 20000 Hertz|600
 402|Gain|Band 4|range -24 0 24 Decibels|0
 403|Q|Band 4|range 0.1 2 100 Factor|1
+406|Slope|Band 4|choice ["6 dB/oct", "12 dB/oct", "18 dB/oct", "24 dB/oct", "36 dB/oct", "48 dB/oct"] [0.2, 0.0, 0.4, 1.0, 1.4, 2.0]|0
+407|Channels|Band 4|choice ["Stereo", "Left", "Right", "Mid", "Side"]|0
+408|Range|Band 4|range -24 0 24 Decibels|0
+409|Threshold|Band 4|range -60 -30 0 Decibels|-24
+410|Attack|Band 4|range 1 20 200 Milliseconds|10
+411|Release|Band 4|range 10 200 2000 Milliseconds|120
 500|On|Band 5|switch|1
+505|Type|Band 5|choice ["Bell", "Low Shelf", "High Shelf", "Low Cut", "High Cut", "Notch", "Tilt"]|0
 501|Frequency|Band 5|range 20 1000 20000 Hertz|1500
 502|Gain|Band 5|range -24 0 24 Decibels|0
 503|Q|Band 5|range 0.1 2 100 Factor|1
+506|Slope|Band 5|choice ["6 dB/oct", "12 dB/oct", "18 dB/oct", "24 dB/oct", "36 dB/oct", "48 dB/oct"] [0.2, 0.0, 0.4, 1.0, 1.4, 2.0]|0
+507|Channels|Band 5|choice ["Stereo", "Left", "Right", "Mid", "Side"]|0
+508|Range|Band 5|range -24 0 24 Decibels|0
+509|Threshold|Band 5|range -60 -30 0 Decibels|-24
+510|Attack|Band 5|range 1 20 200 Milliseconds|10
+511|Release|Band 5|range 10 200 2000 Milliseconds|120
 600|On|Band 6|switch|1
+605|Type|Band 6|choice ["Bell", "Low Shelf", "High Shelf", "Low Cut", "High Cut", "Notch", "Tilt"]|0
 601|Frequency|Band 6|range 20 1000 20000 Hertz|3500
 602|Gain|Band 6|range -24 0 24 Decibels|0
 603|Q|Band 6|range 0.1 2 100 Factor|1
-700|On|High Shelf|switch|1
-701|Frequency|High Shelf|range 20 1000 20000 Hertz|8000
-702|Gain|High Shelf|range -24 0 24 Decibels|0
-703|Q|High Shelf|range 0.1 2 100 Factor|0.7071067811865476
-800|On|High Cut|switch|0
-801|Frequency|High Cut|range 20 1000 20000 Hertz|18000
-802|Slope|High Cut|choice ["12 dB/oct", "24 dB/oct", "48 dB/oct"]|0
-803|Q|High Cut|range 0.1 2 100 Factor|0.7071067811865476
+606|Slope|Band 6|choice ["6 dB/oct", "12 dB/oct", "18 dB/oct", "24 dB/oct", "36 dB/oct", "48 dB/oct"] [0.2, 0.0, 0.4, 1.0, 1.4, 2.0]|0
+607|Channels|Band 6|choice ["Stereo", "Left", "Right", "Mid", "Side"]|0
+608|Range|Band 6|range -24 0 24 Decibels|0
+609|Threshold|Band 6|range -60 -30 0 Decibels|-24
+610|Attack|Band 6|range 1 20 200 Milliseconds|10
+611|Release|Band 6|range 10 200 2000 Milliseconds|120
+700|On|Band 7|switch|1
+705|Type|Band 7|choice ["Bell", "Low Shelf", "High Shelf", "Low Cut", "High Cut", "Notch", "Tilt"]|2
+701|Frequency|Band 7|range 20 1000 20000 Hertz|8000
+702|Gain|Band 7|range -24 0 24 Decibels|0
+703|Q|Band 7|range 0.1 2 100 Factor|0.7071067811865476
+706|Slope|Band 7|choice ["6 dB/oct", "12 dB/oct", "18 dB/oct", "24 dB/oct", "36 dB/oct", "48 dB/oct"] [0.2, 0.0, 0.4, 1.0, 1.4, 2.0]|0
+707|Channels|Band 7|choice ["Stereo", "Left", "Right", "Mid", "Side"]|0
+708|Range|Band 7|range -24 0 24 Decibels|0
+709|Threshold|Band 7|range -60 -30 0 Decibels|-24
+710|Attack|Band 7|range 1 20 200 Milliseconds|10
+711|Release|Band 7|range 10 200 2000 Milliseconds|120
+800|On|Band 8|switch|0
+805|Type|Band 8|choice ["Bell", "Low Shelf", "High Shelf", "Low Cut", "High Cut", "Notch", "Tilt"]|4
+801|Frequency|Band 8|range 20 1000 20000 Hertz|18000
+804|Gain|Band 8|range -24 0 24 Decibels|0
+803|Q|Band 8|range 0.1 2 100 Factor|0.7071067811865476
+802|Slope|Band 8|choice ["6 dB/oct", "12 dB/oct", "18 dB/oct", "24 dB/oct", "36 dB/oct", "48 dB/oct"] [0.2, 0.0, 0.4, 1.0, 1.4, 2.0]|0
+807|Channels|Band 8|choice ["Stereo", "Left", "Right", "Mid", "Side"]|0
+808|Range|Band 8|range -24 0 24 Decibels|0
+809|Threshold|Band 8|range -60 -30 0 Decibels|-24
+810|Attack|Band 8|range 1 20 200 Milliseconds|10
+811|Release|Band 8|range 10 200 2000 Milliseconds|120
 0|Output Gain||range -24 0 24 Decibels|0
+1|Auto Gain||switch|0
+2|Amount||range 0 100 200 Percent|100
 [Compressor]
 0|Threshold||range -60 -30 0 Decibels|-18
 1|Ratio||range 1 4 30 Ratio|4

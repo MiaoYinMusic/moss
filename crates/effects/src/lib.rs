@@ -13,9 +13,9 @@ mod reverb;
 
 pub use delay::{Echo, delay_echoes, delay_times};
 pub use dynamics::{TRUE_PEAK_PHASES, compressor_curve};
-pub use eq::eq_response;
+pub use eq::{EqChannels, EqCurve, EqType};
 pub use moss_sound_kit::{Kind, Parameter, Unit};
-pub use parameter::Effect;
+pub use parameter::{Effect, EqBand};
 pub use presets::Preset;
 pub use reverb::{Echoes, reverb_cuts, reverb_decay, reverb_echoes};
 
@@ -55,21 +55,36 @@ const RING: usize = HISTORY + moss_audio_engine::MAX_BLOCK;
 struct Shared {
     effect: Effect,
     knobs: Box<[Knob]>,
+    /// Goes up with each knob that somebody turns, so that a block need not look at all of them.
+    turns: AtomicU64,
     peaks: [AtomicU32; 5],
     held: AtomicBool,
+    /// Where each number stands in the table, by its id. An EQ gets hundreds of events in a
+    /// block after a jump.
+    places: Box<[Option<u8>]>,
     requested: AtomicBool,
     history: Box<[AtomicU32]>,
+    /// The sound that has come in, only for an EQ.
+    input: Box<[AtomicU32]>,
     written: AtomicU64,
+    eq: Arc<eq::Shown>,
+}
+
+impl Shared {
+    fn place(&self, id: u32) -> Option<usize> {
+        self.places.get(id as usize)?.map(usize::from)
+    }
 }
 
 impl Controls {
     fn knob(&self, id: u16) -> Option<&Knob> {
-        self.0.knobs.iter().find(|k| k.manual.param.id == id)
+        Some(&self.0.knobs[self.0.place(id.into())?])
     }
     /// A write, even of the previous value, takes this parameter out of automation.
     pub fn set(&self, parameter: u16, plain: f64) {
         if let Some(k) = self.knob(parameter) {
             k.manual.set(plain);
+            self.0.turns.fetch_add(1, Release);
         }
     }
     pub fn get(&self, parameter: u16) -> f64 {
@@ -96,11 +111,21 @@ impl Controls {
     /// Request one second of capture and read the latest available mono frames, oldest first.
     /// The first request after inactivity may return zero. A slow reader can miss a block.
     pub fn recent(&self, into: &mut [f32]) -> usize {
+        self.read(&self.0.history, into)
+    }
+    /// The same for what comes into an EQ. Other effects have none.
+    pub fn recent_input(&self, into: &mut [f32]) -> usize {
+        self.read(&self.0.input, into)
+    }
+    fn read(&self, ring: &[AtomicU32], into: &mut [f32]) -> usize {
+        if ring.is_empty() {
+            return 0;
+        }
         self.0.requested.store(true, Relaxed);
         let end = self.0.written.load(Acquire);
         let n = into.len().min(HISTORY).min(end as usize);
         for (i, out) in into[..n].iter_mut().enumerate() {
-            *out = f32::from_bits(self.0.history[(end as usize - n + i) % RING].load(Relaxed));
+            *out = f32::from_bits(ring[(end as usize - n + i) % RING].load(Relaxed));
         }
         if self.0.written.load(Acquire) != end {
             0
@@ -108,9 +133,31 @@ impl Controls {
             n
         }
     }
+
+    /// What each band of an EQ hears and how far that moves it now, in dB. A band that does not
+    /// listen says -120.
+    pub fn bands(&self) -> [(f32, f32); 8] {
+        self.0.eq.bands()
+    }
+    /// The highest level that a band of an EQ has heard since the last call, which can be a
+    /// little above that of its sound. After a call, the band listens for a second, also if
+    /// nothing moves it. `None` as long as there has been no sound.
+    pub fn loudest(&self, band: usize) -> Option<f32> {
+        self.0.eq.loudest(band)
+    }
+    /// Lets one hear only what this band of an EQ, from 0 on, works on. It ends a second after
+    /// the last call, so call it again and again while it should go on.
+    pub fn listen(&self, band: Option<usize>) {
+        self.0.eq.listen(band);
+    }
 }
 
 type Frame = [f64; 2];
+
+/// A knob takes 20 ms to its new value.
+fn glide_frames(rate: f64) -> usize {
+    (rate * 0.020).round() as usize
+}
 
 /// Allocate all state on the control thread. Last occurrence of a known ID wins.
 pub fn create(
@@ -130,18 +177,29 @@ pub fn create(
             }
         })
         .collect();
+    let parameters = effect.parameters();
+    let last = parameters.iter().map(|p| p.id).max().unwrap_or(0);
+    let mut places = vec![None; usize::from(last) + 1];
+    for (i, p) in parameters.iter().enumerate() {
+        places[usize::from(p.id)] = u8::try_from(i).ok();
+    }
+    let ring = |frames| (0..frames).map(|_| AtomicU32::new(0)).collect();
     let shared = Arc::new(Shared {
         effect,
         knobs,
+        turns: AtomicU64::new(0),
         peaks: Default::default(),
         held: AtomicBool::new(false),
+        places: places.into(),
         requested: AtomicBool::new(false),
-        history: (0..RING).map(|_| AtomicU32::new(0)).collect(),
+        history: ring(RING),
+        input: ring(if effect == Effect::Eq { RING } else { 0 }),
         written: AtomicU64::new(0),
+        eq: Arc::default(),
     });
     let processor = match effect {
         Effect::Gain => processor(&shared, rate, Gain::default()),
-        Effect::Eq => processor(&shared, rate, eq::Eq::default()),
+        Effect::Eq => processor(&shared, rate, eq::Eq::new(rate, shared.eq.clone())),
         Effect::Gate => processor(&shared, rate, dynamics::Gate::default()),
         Effect::Compressor => processor(&shared, rate, dynamics::Compressor::default()),
         Effect::Reverb => processor(&shared, rate, reverb::Reverb::new(rate)),
@@ -175,9 +233,18 @@ trait Dsp: Send {
     /// place of the song that is heard in the next frame, while it plays, and `clock` where the
     /// device takes it to be. If this gives a place, the device goes on from there with a new
     /// cell.
-    fn begin(&mut self, _song: Option<i64>, _clock: i64) -> Option<i64> {
+    fn begin_cells(&mut self, _song: Option<i64>, _clock: i64) -> Option<i64> {
         None
     }
+    /// For a device that works frame by frame, but does something in steps: which place of the
+    /// song is heard in the next frame, if it plays. Called before each block.
+    fn begin(&mut self, _song: Option<i64>) {}
+    /// The same after it has slept, before the sound or a knob wakes it: `song` can be any place.
+    fn wake(&mut self, song: Option<i64>) {
+        self.begin(song);
+    }
+    /// Before each block, also while the effect sleeps: what a window wants to know.
+    fn show(&mut self, _frames: usize) {}
     fn configure(&mut self, v: &[f64], s: Settings);
     fn tick(&mut self, x: Frame) -> Frame;
     /// Works in place on a part of one cell. `clock` counts the frames since the start or the
@@ -201,6 +268,10 @@ trait Dsp: Send {
     }
     fn keyed(&mut self, x: Frame, _key: Frame) -> Frame {
         self.tick(x)
+    }
+    /// Whether the side chain changes anything now.
+    fn hears_key(&self) -> bool {
+        true
     }
     fn reset(&mut self);
     /// A device with cells is at rest and is not run until it hears something again.
@@ -231,6 +302,7 @@ struct Processor<D> {
     shared: Arc<Shared>,
     values: Box<[f64]>,
     revisions: Box<[u64]>,
+    turns: u64,
     settings: Settings,
     capture: usize,
     quiet: usize,
@@ -249,6 +321,7 @@ fn processor<D: Dsp + 'static>(shared: &Arc<Shared>, rate: f64, dsp: D) -> Box<d
         shared: shared.clone(),
         values: shared.knobs.iter().map(|k| k.manual.get()).collect(),
         revisions: vec![0; shared.knobs.len()].into_boxed_slice(),
+        turns: 0,
         settings: Settings {
             rate,
             bpm: 0.,
@@ -256,8 +329,11 @@ fn processor<D: Dsp + 'static>(shared: &Arc<Shared>, rate: f64, dsp: D) -> Box<d
             glide: 0,
             is_other: false,
         },
-        detector: matches!(shared.effect, Effect::Compressor | Effect::Gate)
-            .then(|| Box::new([[0.; moss_audio_engine::MAX_BLOCK]; 2])),
+        detector: matches!(
+            shared.effect,
+            Effect::Compressor | Effect::Gate | Effect::Eq
+        )
+        .then(|| Box::new([[0.; moss_audio_engine::MAX_BLOCK]; 2])),
         connected: false,
         late: 0,
         capture: 0,
@@ -280,6 +356,11 @@ impl<D: Dsp> Processor<D> {
             || self.settings.playing != t.playing && self.dsp.listens_to_transport(&self.values);
         self.settings.bpm = bpm;
         self.settings.playing = t.playing;
+        let turns = self.shared.turns.load(Acquire);
+        if self.turns == turns {
+            return change;
+        }
+        self.turns = turns;
         let mut turned = 0;
         for (i, k) in self.shared.knobs.iter().enumerate() {
             if let Some(value) = k.manual.changed(&mut self.revisions[i]) {
@@ -297,11 +378,10 @@ impl<D: Dsp> Processor<D> {
         let NoteKind::Parameter { id, value } = note.kind else {
             return false;
         };
-        let params = self.shared.effect.parameters();
-        let Some(i) = params.iter().position(|p| u32::from(p.id) == id) else {
+        let Some(i) = self.shared.place(id) else {
             return false;
         };
-        let v = params[i].from_unit(value.into());
+        let v = self.shared.knobs[i].manual.param.from_unit(value.into());
         if v == self.values[i] {
             return false;
         }
@@ -318,16 +398,29 @@ impl<D: Dsp> Processor<D> {
         self.capture != 0
     }
 
+    /// What comes into an EQ, before the block changes in place.
+    fn capture_input(&self, l: &[f32], r: &[f32]) {
+        if !self.shared.input.is_empty() {
+            let mono = |i| clean(l[i]) * 0.5 + clean(r[i]) * 0.5;
+            self.write(&self.shared.input, l.len(), mono);
+        }
+    }
+
+    /// The next frames of a ring, in mono.
+    fn write(&self, ring: &[AtomicU32], frames: usize, sound: impl Fn(usize) -> f32) {
+        let start = self.shared.written.load(Relaxed) as usize;
+        for i in 0..frames.min(self.capture) {
+            ring[(start + i) % RING].store(sound(i).to_bits(), Relaxed);
+        }
+    }
+
     fn capture(&mut self, frames: usize, sound: impl Fn(&D, usize) -> f32) {
         let n = frames.min(self.capture);
         if n == 0 {
             return;
         }
+        self.write(&self.shared.history, n, |i| sound(&self.dsp, i));
         let start = self.shared.written.load(Relaxed) as usize;
-        for i in 0..n {
-            let sound = sound(&self.dsp, i).to_bits();
-            self.shared.history[(start + i) % RING].store(sound, Relaxed);
-        }
         self.capture -= n;
         self.shared.written.store(
             if self.capture == 0 {
@@ -352,7 +445,7 @@ impl<D: Dsp> Processor<D> {
         const ASLEEP: usize = usize::MAX;
         self.waiting |= self.update(t);
         let song = t.playing.then_some(t.position_samples - self.late);
-        let place = self.dsp.begin(song, self.clock);
+        let place = self.dsp.begin_cells(song, self.clock);
         self.clock = place.unwrap_or(self.clock);
         let is_watched = self.is_watched();
         let mut peaks = [0f32; 5];
@@ -373,7 +466,7 @@ impl<D: Dsp> Processor<D> {
                 }
                 if std::mem::take(&mut self.waiting) {
                     self.dsp.configure(&self.values, self.settings);
-                    self.settings.glide = (self.settings.rate * 0.020).round() as usize;
+                    self.settings.glide = glide_frames(self.settings.rate);
                     self.settings.is_other = false;
                 }
             }
@@ -466,8 +559,16 @@ impl<D: Dsp> AudioProcessor for Processor<D> {
         }
         let mut dirty = self.update(t);
         let connected = std::mem::take(&mut self.connected);
+        let song = t.playing.then_some(t.position_samples - self.late);
+        self.dsp.begin(song);
+        self.dsp.show(l.len());
+        let is_watched = self.is_watched();
+        if is_watched {
+            self.capture_input(l, r);
+        }
         let mut peaks = [0f32; 5];
         for i in 0..l.len() {
+            let mut was_asleep = self.quiet == usize::MAX;
             while let Some((note, rest)) = notes.split_first() {
                 if note.offset as usize > i {
                     break;
@@ -476,17 +577,23 @@ impl<D: Dsp> AudioProcessor for Processor<D> {
                 notes = rest;
             }
             if dirty {
+                if was_asleep {
+                    self.dsp.wake(song.map(|song| song + i as i64));
+                    was_asleep = false;
+                }
                 self.dsp.configure(&self.values, self.settings);
-                self.settings.glide = (self.settings.rate * 0.020).round() as usize;
+                self.settings.glide = glide_frames(self.settings.rate);
                 self.settings.is_other = false;
                 self.quiet = 0;
                 dirty = false;
             }
-            let key = self.detector.as_deref().filter(|_| connected);
+            let key = self.detector.as_deref();
+            let key = key.filter(|_| connected && self.dsp.hears_key());
+            let key = key.map(|k| [clean(k[0][i]), clean(k[1][i])]);
             let x = [clean(l[i]), clean(r[i])];
             // Check at fixed sample intervals, independent of callback size.
             // Allow two complete tap fades before pausing a silent processor.
-            if x == [0.; 2] && key.is_none() {
+            if x == [0.; 2] && key.is_none_or(|key| key == [0.; 2]) {
                 if self.quiet == usize::MAX {
                     l[i] = 0.;
                     r[i] = 0.;
@@ -502,11 +609,11 @@ impl<D: Dsp> AudioProcessor for Processor<D> {
             } else {
                 self.quiet = 0;
             }
+            if was_asleep {
+                self.dsp.wake(song.map(|song| song + i as i64));
+            }
             let y = match key {
-                Some(k) => self.dsp.keyed(
-                    x.map(f64::from),
-                    [clean(k[0][i]), clean(k[1][i])].map(f64::from),
-                ),
+                Some(key) => self.dsp.keyed(x.map(f64::from), key.map(f64::from)),
                 None => self.dsp.tick(x.map(f64::from)),
             }
             .map(|v| clean(v as f32));
@@ -521,7 +628,7 @@ impl<D: Dsp> AudioProcessor for Processor<D> {
         for (p, v) in self.shared.peaks.iter().zip(peaks) {
             p.store(v.to_bits(), Relaxed);
         }
-        if self.is_watched() {
+        if is_watched {
             self.capture(l.len(), |_, i| l[i] * 0.5 + r[i] * 0.5);
         }
     }

@@ -412,7 +412,7 @@ fn dimensions(effect: Face) -> Size<Pixels> {
         Face::Instrument(Instrument::Synth | Instrument::WaveSynth) => (900., 520.),
         Face::Instrument(Instrument::Drums) => (610., 438.),
         Face::Instrument(Instrument::Sampler) => (900., 664.),
-        Face::Fx(Effect::Eq) => (740., 474.),
+        Face::Fx(Effect::Eq) => (900., 474.),
         Face::Fx(Effect::Compressor) => (740., 440.),
         Face::Fx(Effect::Gate) => (520., 444.),
         Face::Fx(Effect::Reverb) => (900., 476.),
@@ -529,6 +529,8 @@ struct Panel {
     curves: eq::Curves,
     /// Beats in a minute where the song is, for times that are notes.
     tempo: f64,
+    /// The band of an EQ whose other knobs are shown, from 0 on.
+    band: usize,
 
     selection: Selection,
 }
@@ -598,6 +600,7 @@ impl Panel {
             spectrum,
             curves,
             tempo: 120.,
+            band: 2,
             parameters,
             selection: Selection::default(),
         }

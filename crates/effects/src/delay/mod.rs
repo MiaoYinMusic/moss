@@ -320,7 +320,7 @@ fn between(a: Frame, b: Frame, share: f64) -> Frame {
 impl Dsp for Delay {
     const CELL: usize = CELL;
 
-    fn begin(&mut self, song: Option<i64>, clock: i64) -> Option<i64> {
+    fn begin_cells(&mut self, song: Option<i64>, clock: i64) -> Option<i64> {
         // Count the gap before the clock takes the new place of the song.
         self.skipped += clock - self.counted_to;
         self.counted_to = clock;

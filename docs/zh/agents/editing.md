@@ -173,10 +173,13 @@
 
 - `add_effect` 的 `effect` 可给生产企业和格式，如 `"Acme Echo (AU)"`。同名会列出选项。`set_effect` 给 `slot` 或 `slots`。
 - `add_effect` 和 `set_effect` 的结果 `knobs` 只列出给定的旋钮。给了 `preset` 则列出全部，但音频效果器只列与默认值不同的。按插槽编号和旋钮名给出设定值 `fixed` 和显示文字 `text`。有自动化或正在拧动时，另给实际值 `heard`。同一旋钮只写一次。
-- Delay 和 Reverb 有按用途分的预置。Moss 先载入 `preset`，再按 `knobs` 调整，例如 `{"do":"add_effect","track":"Voice","effect":"Reverb","preset":"Vocal Hall","knobs":{"Decay":"3 s"}}`。放在只收发送的总线上时，无论哪个预置，Dry 都保持 0%，Wet 都保持 100%。
+- EQ、Reverb 和 Delay 有按用途分的预置。Moss 先载入 `preset`，再按 `knobs` 调整，例如 `{"do":"add_effect","track":"Voice","effect":"Reverb","preset":"Vocal Hall","knobs":{"Decay":"3 s"}}`。放在只收发送的总线上时，无论哪个预置，Dry 都保持 0%，Wet 都保持 100%。
 - 只想让一个词有回声时，在 Delay 里载入 `Vocal Throw`，把 `Input` 设为 0，再用 `write_automation` 在那个词上写 100。Delay 和 Reverb 的 `Freeze` 只保持播放中从 Off 变成 On 那一刻的声音，所以那一刻也要写成曲线。
-- 移动效果器时，目标要有空位。同轨换序或移除效果器，保留的曲线跟着各自的实例。带参数曲线的插件跨轨移动时，涉及乐器轨就拒绝。`replace_effect` 换到 Compressor、Gate 或第三方效果时保留侧链，换到没有侧链的自带效果时用 `lost_side_chains` 列出原连接。
+- 移动效果器时，目标要有空位。同轨换序或移除效果器，保留的曲线跟着各自的实例。带参数曲线的插件跨轨移动时，涉及乐器轨就拒绝。`replace_effect` 换到 Compressor、Gate、EQ 或第三方效果时保留侧链，换到没有侧链的自带效果时用 `lost_side_chains` 列出原连接。
 - `set_effect` 的 `side_chain` 给轨道或总线编号，给 `null` 断开。`set_strip` 可给 `output:"No Output"`。多输出乐器的第 1 对留在原通道，`add_output_bus`、`remove_output_bus` 选 `pair` 或 `all:true`。要删的总线有子轨道时，先展平，整次请求都不删。
+- `add_eq_band` 给 EQ 加一个滤波器，不用先查哪个频段空着，例如 `{"slot":"s1","knobs":{"Type":"Notch","Frequency":"50 Hz","Q":30}}`。旋钮名和 `read knobs` 里的一样，只是不写频段。没写的用平常的值。结果的 `band` 是频段编号，以后用 `set_effect` 和 `Band 3 Gain` 这样的名字修改。Moss 先用没人设过的频段，没有了才用不起作用或关着的。没有空的频段时，先关掉一个。只切一个声道的截频要用频段 3 到 6。
+- EQ 的钟形或搁架有 `Range` 时跟着声音动。`set_threshold_from_sound` 替它找 `Threshold`，例如 `{"slot":"s1","band":3}`。先设好 Range，再从这个频段有事可做的地方开始播放。Moss 听歌曲的三秒钟，`job` 返回 `threshold_db`：最响的那一刻正好把频段推动整个 Range（按 Amount 缩放），比 Attack 还短的瞬间推动得少一些。频段没有听到声音时，什么也不改。EQ 或频段关着、频段不是钟形或搁架、Threshold 上有曲线，或者 Amount 为 0% 时，Moss 立刻拒绝。如果在听的过程中变成这样，或者你打开了另一个备选，任务会报错，什么也不改。
+- 先载入预置，再拧单个旋钮。预置设定这个效果器的所有旋钮，不动侧链。其中的 Threshold 适合峰值在 −6 dBFS 左右的轨道。轨道更轻时，对每个有 Range 的频段用 `set_threshold_from_sound`。“Room for the Kick”和“Room for the Voice”需要 `side_chain`。
 - MIDI 效果用同一组效果操作，位置从 1 单独计数。例：`{"do":"add_effect","track":"Bass","effect":"Arpeggiator","knobs":{"Rate":"1/16","Swing":"60%"}}`。`set_midi_chord` 给 Chord 的 `slot`、输入音名 `key` 和至多六个音名 `notes`。
 - `apply_midi_effects` 写入指定的 `regions`，并旁通该轨上的 MIDI 效果。静音和发声的片段分开处理。重叠片段的音符各归原片段，跨拆分处的长音仍是一个音，录音时跨过两个片段边界按着的键也是。只指定其中一个片段时，琶音、回声和随机的音会被拒绝，请两个都指定。只有踏板跨过边界时也一样，否则回声到边界为止。琶音器一起处理和弦。
 

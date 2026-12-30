@@ -13,7 +13,7 @@ use moss_project_model::{
     UndoScope,
 };
 use moss_project_session::{
-    Effect, FileState, FreezeState, RegionSound, SessionError, SharingStatus, SlotStatus,
+    Effect, EqBand, FileState, FreezeState, RegionSound, SessionError, SharingStatus, SlotStatus,
 };
 use support::{LIMIT, Rig, Saving, difference, effect, instrument, peak, until};
 
@@ -101,6 +101,31 @@ fn the_file_has_what_other_tracks_do_to_it() {
     assert_same("the frozen bass", &heard, &hear(&mut rig, 3));
     assert_eq!(rig.slot_state(song.duck).status, SlotStatus::Frozen);
     assert_eq!(rig.slot_state(song.boom).status, SlotStatus::Ready);
+}
+
+/// A band of an EQ moves in steps, and those are at the same places of the song in the file.
+#[test]
+fn the_file_has_a_band_that_the_drums_push_down() {
+    let mut rig = Rig::new("Anna");
+    let song = song(&mut rig);
+    let before = hear(&mut rig, 3);
+    let eq = rig.insert_effect(song.bass, Effect::Eq, None).unwrap();
+    let band = EqBand::of(2);
+    rig.edit(|e| {
+        let knobs = [
+            (band.frequency, 2000.),
+            (band.range, -18.),
+            (band.threshold, -50.),
+        ];
+        e.turn_knobs(eq, &knobs.map(|(knob, value)| (knob, Some(value))))?;
+        e.set_side_chain(&[eq], Some(song.drums))
+    })
+    .unwrap();
+    until_all_play(&mut rig, song.bass);
+    let heard = hear(&mut rig, 3);
+    assert!(peak(&heard) < 0.5 * peak(&before));
+    freeze(&mut rig, song.bass).unwrap();
+    assert_same("the file", &heard, &sound_of(&rig, song.bass));
 }
 
 /// Without a side chain, an insert can still go on moving after the last region.

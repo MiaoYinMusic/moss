@@ -12,7 +12,7 @@ use crate::{
 use moss_effects::{Effect, Kind, Parameter, Unit};
 use moss_project_model::{Automated, BuiltIn, Device, MidiEffect, SlotId, TrackId};
 use moss_project_session::wave_synth::stored;
-use moss_project_session::{Instrument, ParameterInfo, Session, presets};
+use moss_project_session::{Instrument, ParameterInfo, Session, eq_bands, presets};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -168,6 +168,15 @@ pub(crate) fn built_in(name: &str) -> Option<Device> {
 pub(crate) fn title(p: &Parameter) -> String {
     format!("{} {}", p.group, p.name).trim().into()
 }
+/// A knob as an agent reads it and can write it again. The stored numbers of some choices tell
+/// nothing, so those have their text.
+pub(crate) fn shown(p: &Parameter, value: f64) -> Value {
+    if p.values.is_empty() {
+        json!(value)
+    } else {
+        json!(p.text(value))
+    }
+}
 pub(crate) fn info(p: &Parameter) -> Value {
     match p.kind {
         Kind::Range { min, max, unit, .. } => {
@@ -186,6 +195,7 @@ pub(crate) fn info(p: &Parameter) -> Value {
             };
             json!({"range":[min,max],"unit":unit})
         }
+        Kind::Choice(items) if !p.values.is_empty() => json!({"choices":items,"unit":"choice"}),
         Kind::Choice(items) | Kind::List { items, .. } => {
             json!({"choices":items,"range":[0,items.len()-1],"unit":"choice"})
         }
@@ -252,11 +262,29 @@ pub(super) fn knob(device: &Device, name: &str) -> Result<&'static Parameter, Pr
             }
             let short = |name: &str| name.to_ascii_lowercase().replace([' ', '-', '_'], "");
             // A high pass is a low cut. Its name alone is nearer to the high cut.
-            let hint = short(name)
-                .replace("highpass", "lowcut")
-                .replace("hpf", "lowcut")
-                .replace("lowpass", "highcut")
-                .replace("lpf", "highcut");
+            let mut hint = short(name);
+            for (other, usual) in [
+                ("highpass", "lowcut"),
+                ("hpf", "lowcut"),
+                ("lowpass", "highcut"),
+                ("lpf", "highcut"),
+            ] {
+                hint = hint.replace(other, usual);
+            }
+            if device
+                .built_in()
+                .is_some_and(|it| it.effect == Effect::Eq.number())
+            {
+                // What its bands do at first, and what they were called up to 0.2.13.
+                for (role, band) in [
+                    ("lowcut", "band1"),
+                    ("lowshelf", "band2"),
+                    ("highshelf", "band7"),
+                    ("highcut", "band8"),
+                ] {
+                    hint = hint.replace(role, band);
+                }
+            }
             let has_it = |p: &&Parameter| short(&title(p)).contains(&hint);
             let nearest = list
                 .iter()
@@ -392,14 +420,19 @@ pub(super) fn apply(
         values.retain(|(id, _)| *id != p.id);
         values.push((p.id, value));
     }
+    let asked = values.len();
+    let values = eq_bands::with_usual_q(slot, &values);
     if !values.is_empty() {
         if preset.is_some() {
             s.editor.set_knobs(id, &values)?;
         } else {
-            s.editor.turn_knobs(id, &values)?;
+            eq_bands::write_knobs(s.editor, id, &values)?;
         }
     }
-    let is_named = |p: &&Parameter| seen.contains_key(&p.id);
+    let is_named = |p: &&Parameter| {
+        let has_come_along = values[asked..].iter().any(|(id, _)| *id == p.id);
+        seen.contains_key(&p.id) || has_come_along
+    };
     // A preset of an effect leaves many knobs where they usually are.
     let is_moved = |p: &&Parameter| {
         let slot = s.project().slot(id);
@@ -429,10 +462,10 @@ fn settings(
             })?;
         for p in changed {
             let fixed = Session::knob_in(s.project(), id, p.id, None).unwrap_or(p.default);
-            let mut item = json!({"fixed":fixed,"text":p.text(fixed)});
+            let mut item = json!({"fixed":shown(p, fixed),"text":p.text(fixed)});
             let of = Automated::Knob(id, p.id);
             if s.project().heard_curve(of).is_some() || s.catalog.held.contains_key(&of) {
-                item["heard"] = json!(heard(s, id, p.id));
+                item["heard"] = heard(s, id, p.id).map_or(Value::Null, |v| shown(p, v));
             }
             report.entry(name.clone()).or_insert_with(|| json!({}))[title(p)] = item;
         }
@@ -532,7 +565,7 @@ struct Set {
     #[schemars(length(min = 1))]
     slots: Option<Vec<String>>,
     bypass: Option<bool>,
-    /// Track or bus feeding the detector of a Compressor, Gate or plug-in. Null disconnects it.
+    /// Track or bus feeding the detector of a Compressor, Gate, EQ or plug-in. Null disconnects it.
     #[serde(default, deserialize_with = "super::nullable")]
     side_chain: Option<Option<TrackRef>>,
     /// Name from read presets. Load before turning knobs.
@@ -582,7 +615,7 @@ impl Act for Set {
                     .device;
                 if input.is_some() && !device.accepts_side_chain() {
                     return Err(Problem::new(format!(
-                        "{} has no side chain. Choose a Compressor, Gate or plug-in.",
+                        "{} has no side chain. Choose a Compressor, Gate, EQ or plug-in.",
                         s.name_of(Thing::Slot(id))
                     )));
                 }

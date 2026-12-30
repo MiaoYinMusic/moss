@@ -1,9 +1,11 @@
+//! The EQ as it was up to 0.2.13. The new one is compared with it, so never change this file.
+//!
 //! Match each analogue pole and zero at z = exp(s), then correct the smooth
 //! error from the periodic images with one more minimum-phase section.
 //! Both sections use trapezoidal state-variable filters (TPT). Interpolating
 //! their state transition matrices preserves contractivity during a sweep.
 
-use crate::{Dsp, Effect, Frame, Ramp, Settings, db, flush, sample_rate_or_default};
+use crate::{Dsp, Frame, Ramp, Settings, db, flush};
 use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 
 /// Analogue: l + b*s + h*s². Digital: the same polynomial in j*tan(w/2),
@@ -223,24 +225,6 @@ fn design(i: usize, v: &[f64], rate: f64, mut visit: impl FnMut(Filter)) {
     }
 }
 
-/// Magnitude of the actual cascade in dB, including output gain.
-pub fn eq_response(values: &dyn Fn(u16) -> f64, sample_rate: f64, hertz: f64) -> f64 {
-    let rate = sample_rate_or_default(sample_rate);
-    let x = (PI * hertz.clamp(0., rate * 0.5) / rate).sin().powi(2);
-    let mut power = 1.;
-    for (i, params) in Effect::Eq
-        .parameters()
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .enumerate()
-    {
-        let v: [f64; 4] = std::array::from_fn(|j| params[j].clamp(values(params[j].id)));
-        design(i, &v, rate, |filter| power *= filter.power(x));
-    }
-    10. * power.max(1e-60).log10() + Effect::Eq.parameters()[32].clamp(values(0))
-}
-
 const IDENTITY: [f64; 6] = [0., 0., 1., 1., 0., 0.];
 
 #[derive(Default)]
@@ -265,7 +249,7 @@ impl Section {
 }
 
 #[derive(Default)]
-pub(super) struct Eq {
+pub struct Eq {
     sections: [Section; 28],
     active: u32,
     retiring: u32,

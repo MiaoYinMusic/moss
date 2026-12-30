@@ -4,6 +4,7 @@
 
 mod automation;
 pub(crate) mod effects;
+mod eq;
 mod events;
 pub(crate) mod flex_markers;
 mod global_tracks;
@@ -121,6 +122,7 @@ pub fn all() -> &'static [Action] {
         global_tracks::ACTIONS,
         harmony::ACTIONS,
         effects::ACTIONS,
+        eq::ACTIONS,
         automation::ACTIONS,
         crate::jobs::ACTIONS,
         wave_synth::ACTIONS,
@@ -248,6 +250,10 @@ fn related(action: &str) -> &'static str {
         "set_effect" => {
             "side chain sidechain duck ducking preset load midi threshold ratio bypass knob wet dry cutoff attack"
         }
+        "add_eq_band" => {
+            "equalizer filter hum resonance harsh muddy boomy highpass lowpass surgical dynamic"
+        }
+        "set_threshold_from_sound" => "learn detect automatic dynamic equalizer",
         "write_automation" => {
             "automate midi knobs synth fade rise swell ride quieter louder chorus ramp curve bend"
         }

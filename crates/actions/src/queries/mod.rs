@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::actions::{
-    effects::{built_in, info, own_effect, param_name, somebody_elses, title},
+    effects::{built_in, info, own_effect, param_name, shown, somebody_elses, title},
     groups, pitch as tuning,
     sampler::recording_id,
 };
@@ -1804,25 +1804,55 @@ fn preset_list(device: &moss_project_model::Device, skip: usize) -> Value {
     result
 }
 
+/// The bands of an EQ have the same knobs, so one row tells them all: "Band 1–8 Gain", with one
+/// default for all of them or a list of eight.
+fn join_bands(rows: impl Iterator<Item = Value>) -> Vec<Value> {
+    let mut bands: Vec<(String, Value, Vec<Value>)> = Vec::new();
+    let mut others = Vec::new();
+    for row in rows {
+        let name = row[0].as_str().unwrap_or_default();
+        let knob = name.strip_prefix("Band ").and_then(|it| it.split_once(' '));
+        let Some((_, knob)) = knob else {
+            others.push(row);
+            continue;
+        };
+        let default = row[2].clone();
+        match bands.iter_mut().find(|(name, ..)| name == knob) {
+            Some((.., defaults)) => defaults.push(default),
+            None => bands.push((knob.to_owned(), row, vec![default])),
+        }
+    }
+    let bands = bands.into_iter().map(|(knob, mut row, defaults)| {
+        row[0] = json!(format!("Band 1–8 {knob}"));
+        if defaults.iter().any(|it| *it != defaults[0]) {
+            row[2] = json!(defaults);
+        }
+        row
+    });
+    bands.chain(others).collect()
+}
+
 fn defaults(device: &moss_project_model::Device, skip: usize) -> Value {
     let parameters = moss_project_session::built_in_parameters(device).unwrap_or_default();
     let none = Default::default();
     let parameters = parameters.iter();
-    let mut result = page(
-        skip,
-        parameters
-            .filter(|k| !is_off_point(device, &none, k.id))
-            .map(|k| {
-                let spec = info(k);
-                let name = title(k);
-                if spec["choices"].is_array() {
-                    json!([name, spec["choices"], k.text(k.default)])
-                } else {
-                    let default = (k.default * 1e6).round() / 1e6;
-                    json!([name, spec["range"], default, spec["unit"]])
-                }
-            }),
-    );
+    let rows = parameters
+        .filter(|k| !is_off_point(device, &none, k.id))
+        .map(|k| {
+            let spec = info(k);
+            let name = title(k);
+            if spec["choices"].is_array() {
+                json!([name, spec["choices"], k.text(k.default)])
+            } else {
+                let default = (k.default * 1e6).round() / 1e6;
+                json!([name, spec["range"], default, spec["unit"]])
+            }
+        });
+    let mut result = if own_effect(device) == Some(moss_effects::Effect::Eq) {
+        page(skip, join_bands(rows))
+    } else {
+        page(skip, rows)
+    };
     result["columns"] = json!(["name", "range or choices", "default", "unit if numeric"]);
     knob_notes(device, &mut result);
     result
@@ -1840,8 +1870,8 @@ fn knobs(s: &Session, id: SlotId, skip: usize) -> Result<Value, Problem> {
                 let v = s.knob(id, k.id).unwrap_or(k.default);
                 let mut item = info(k);
                 item["name"] = json!(title(k));
-                item["value"] = json!(v);
-                item["fixed"] = json!(slot.knobs.get(&k.id).copied().unwrap_or(k.default));
+                item["value"] = shown(k, v);
+                item["fixed"] = shown(k, slot.knobs.get(&k.id).copied().unwrap_or(k.default));
                 item["text"] = json!(k.text(v));
                 item
             }),

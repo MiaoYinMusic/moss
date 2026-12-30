@@ -1,10 +1,12 @@
 //! Check effect responses and side chains.
 
-pub mod music;
-
 use super::*;
 use moss_audio_engine::{AudioThreadGuard, CheckedAllocator, allocation_violations};
 use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
+
+mod eq;
+pub mod music;
+mod old_eq;
 
 #[global_allocator]
 static ALLOCATOR: CheckedAllocator = CheckedAllocator;
@@ -21,6 +23,13 @@ pub const TRANSPORT: Transport = Transport {
     continuous_samples: 0,
     loop_beats: None,
 };
+/// The song plays and has come to this frame.
+fn at(frame: usize) -> Transport {
+    Transport {
+        position_samples: frame as i64,
+        ..TRANSPORT
+    }
+}
 
 /// The song begins at the place of `t` and plays on.
 fn process(p: &mut dyn AudioProcessor, t: &Transport, l: &mut [f32], r: &mut [f32]) {
@@ -59,6 +68,38 @@ pub fn event(offset: u32, id: u32, value: f32) -> NoteEvent {
         offset,
         key: 0,
         kind: NoteKind::Parameter { id, value },
+    }
+}
+
+/// A side chain that is silent, or that nobody listens to, does not keep an effect awake.
+#[test]
+fn an_effect_sleeps_beside_a_side_chain() {
+    struct Ticks(Arc<AtomicU64>, bool);
+    impl Dsp for Ticks {
+        fn configure(&mut self, _: &[f64], _: Settings) {}
+        fn tick(&mut self, x: Frame) -> Frame {
+            self.0.fetch_add(1, Relaxed);
+            x
+        }
+        fn reset(&mut self) {}
+        fn hears_key(&self) -> bool {
+            self.1
+        }
+    }
+    for (is_heard, key, sleeps) in [(true, 0., true), (true, 0.5, false), (false, 0.5, true)] {
+        let ticks = Arc::<AtomicU64>::default();
+        let shared = create(Effect::Eq, RATE, &[]).1.0;
+        let mut device = processor(&shared, RATE, Ticks(ticks.clone(), is_heard));
+        let mut play = |blocks: usize| {
+            ticks.store(0, Relaxed);
+            for _ in 0..blocks {
+                device.side_chain(&[key; 512], &[key; 512]);
+                process(&mut *device, &TRANSPORT, &mut [0.; 512], &mut [0.; 512]);
+            }
+            ticks.load(Relaxed)
+        };
+        play(20);
+        assert_eq!(play(10) == 0, sleeps, "heard {is_heard}, key {key}");
     }
 }
 
@@ -268,6 +309,7 @@ fn eq_impulse_matches_analogue_and_panel() {
                     &[(id, 1.), (id + 1, center), (id + 2, gain), (id + 3, q)],
                 );
                 let ir = render(&mut *p, &impulse(4096)).0;
+                let curve = EqCurve::new(|i| c.get(i), rate);
                 for hz in [
                     center * 0.25,
                     center * 0.8,
@@ -277,7 +319,7 @@ fn eq_impulse_matches_analogue_and_panel() {
                     rate * 0.49,
                 ] {
                     let want = analogue(band, hz / center, q, gain);
-                    let panel = eq_response(&|i| c.get(i), rate, hz);
+                    let panel = curve.sum(EqChannels::Stereo, hz);
                     let actual = response(&ir, hz, rate);
                     assert!(
                         (actual - panel).abs() < 0.003,
@@ -574,11 +616,7 @@ fn event_stream_is_independent_of_block_size() {
                     n += 1;
                     offset += 157;
                 }
-                let transport = Transport {
-                    position_samples: (i * block) as i64,
-                    ..TRANSPORT
-                };
-                p.process(&transport, &notes, Instant::now(), left, right);
+                p.process(&at(i * block), &notes, Instant::now(), left, right);
             }
             (l, r)
         };
@@ -795,8 +833,9 @@ fn upper_bells_are_not_cramped() {
         for center in [10000., 14000., 16000., 18000.] {
             for q in [0.1, 0.5, 1., 2., 4., 10., 100.] {
                 let (_, c) = create(Effect::Eq, RATE, &[(301, center), (302, gain), (303, q)]);
+                let curve = EqCurve::new(|id| c.get(id), RATE);
                 for hz in [center, center * 0.8, center * 1.10, 20000., 22000., 23000.] {
-                    let panel = eq_response(&|id| c.get(id), RATE, hz);
+                    let panel = curve.band(2, hz);
                     let want = analogue(3, hz / center, q, gain);
                     assert!(
                         (panel - want).abs() < 1.,
@@ -1134,7 +1173,7 @@ fn effect_samples_match_at_every_block_size() {
     let mut wrong = Vec::new();
     for (effect, id, expected) in [
         (Gain, 0, [0xf3a65dbf4e2a63b2u64, 0x32275ebc034ec8fb]),
-        (Eq, 402, [0xec8047900b13d2a4u64, 0x458d871cfd8bc428]),
+        (Eq, 402, [0x84e8b748d0175f3fu64, 0x72246fee7ece5293]),
         (Compressor, 0, [0x8fcfd3c35b6b4356u64, 0x55ade9d0b9873874]),
         (Reverb, 11, [0x1cbd1a91dbf5ca51u64, 0xcd4163d8e1114b68]),
         (Delay, 3, [0xd9df449c22587595u64, 0xc32259bc27e6439c]),
@@ -1163,11 +1202,7 @@ fn effect_samples_match_at_every_block_size() {
                     let note = (start..start + l.len())
                         .contains(&777)
                         .then(|| event((777 - start) as u32, id.into(), 0.79));
-                    let transport = Transport {
-                        position_samples: start as i64,
-                        ..TRANSPORT
-                    };
-                    p.process(&transport, note.as_slice(), now, l, r);
+                    p.process(&at(start), note.as_slice(), now, l, r);
                 }
                 let mut hash = 0xcbf29ce484222325_u64;
                 for sample in left.into_iter().zip(right).flat_map(|(l, r)| [l, r]) {

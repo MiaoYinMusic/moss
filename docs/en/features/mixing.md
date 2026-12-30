@@ -50,7 +50,21 @@ See Instruments and routing for [side chains](instruments-and-routing.md#side-ch
 
 Moss includes EQ (8 bands), Compressor, Gate, Reverb, Delay, Limiter and Gain. Their panels open in the project window. A live spectrum appears behind the EQ curve.
 
+Choose **Presets** in the panel header of an EQ to set all of its knobs for a purpose, such as a lead voice, a kick or a hum of the mains. Hold the pointer over a preset to see what it is good for. The side chain stays. On the sound it is meant for, a preset is about as loud as no EQ. In presets with a Range, the Threshold suits a track with peaks of about −6 dBFS. On a quieter track, turn it down.
+
 Ceiling in Limiter sets the peak limit. On a bus fed only by sends, Reverb and Delay start at Dry 0%, Wet 100% because the original sound already comes through the tracks. Elsewhere they start at Dry 100%, Wet 25%.
+
+### The bands of an EQ
+
+Each of the eight bands can be a Bell, a Low or High Shelf, a Low or High Cut, a Notch or a Tilt. A new EQ begins with a low cut and a high cut that are off, two shelves and four bells. Click a band to see the rest of its settings on the right.
+
+- **Channels** limits a band to Left, Right, Mid or Side, for example to cut the low notes only at the sides.
+- **Range** lets a bell or a shelf follow the sound. The louder its own frequencies are, the further the band moves, up to the whole Range. A Range below 0 dB turns a sharp or booming note down only while it is there. Threshold sets how loud that is. Attack and Release set how fast the band moves.
+- **Side Chain** in the header lets another track move the bands that have a Range. The bass can make room for the kick at 60 Hz only.
+- **Auto Gain** makes up for the loudness that the bands add or take, so that you hear their tone and not their level. It follows the knobs, not the sound, and counts on the spectrum of a full mix. On a single voice or a bass, a few dB can remain.
+- **Amount** scales the Gain of bells, shelves and tilts and the Range of bells and shelves. At 0% only cuts and notches remain. At 200% Gain and Range double up to the band's limits.
+
+Moss 0.2.13 and older opens such a song and keeps all of these settings, but does not play Auto Gain, Amount, Channels or Range. A band of another type sounds there like the band it was at first: a bell on Band 1 becomes a low cut.
 
 ### Reverb
 

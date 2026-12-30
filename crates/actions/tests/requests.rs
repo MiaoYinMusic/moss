@@ -598,7 +598,8 @@ fn examples() -> (ActionRunner, Rig) {
             {"do":"add_group","name":"Kit","tracks":["t1","t2"]},
             {"do":"set_strip","track":"Melody","flex":"pitch"},
             {"do":"set_pitch","region":"r5","numbers":[1],"gain_db":-1},
-            {"do":"create_track_stack","kind":"folder","tracks":["Sampler"],"name":"Layers"}
+            {"do":"create_track_stack","kind":"folder","tracks":["Sampler"],"name":"Layers"},
+            {"do":"add_effect","track":"Melody","effect":"EQ","knobs":{"Band 3 Range":-6}}
         ])),
     )
     .unwrap();
@@ -640,6 +641,11 @@ fn run_every_example_twice_and_restore_the_song() {
         for _ in 0..2 {
             if action.name == "capture_midi" {
                 play_organ(&mut rig);
+            }
+            let is_playing = action.name == "set_threshold_from_sound";
+            if is_playing {
+                rig.play_from(0);
+                rig.play_for(10 * support::TICK);
             }
             if matches!(action.name, "freeze_track" | "unfreeze_track") {
                 // The example before has turned it on.
@@ -687,6 +693,11 @@ fn run_every_example_twice_and_restore_the_song() {
                 .unwrap_or_else(|e| panic!("{}: {e}", action.name));
             assert_eq!(result["done"][0]["do"], action.name);
             if let Some(n) = result["job"].as_u64() {
+                if is_playing {
+                    rig.play_for(50 * support::TICK);
+                    // It keeps what it has heard until then.
+                    rig.stop();
+                }
                 let job = finish(&mut d, &mut rig, n);
                 assert!(job["error"].is_null(), "{job}");
                 let output = &job["result"];
@@ -707,9 +718,15 @@ fn run_every_example_twice_and_restore_the_song() {
                         let clicks = track(&rig, "Clicks");
                         rig.unfreeze_track(clicks).unwrap();
                     }
-                    "bounce_in_place" | "normalize_regions" | "import_audio" | "import_midi"
-                    | "slice_region" | "join_regions" | "flatten_takes" => {
-                        if action.name != "normalize_regions" {
+                    "bounce_in_place"
+                    | "normalize_regions"
+                    | "import_audio"
+                    | "import_midi"
+                    | "slice_region"
+                    | "join_regions"
+                    | "flatten_takes"
+                    | "set_threshold_from_sound" => {
+                        if !is_playing && action.name != "normalize_regions" {
                             assert_eq!(output["regions"].as_array().unwrap().len(), 1);
                         }
                         let step = output["step"].as_u64().unwrap();
@@ -844,6 +861,8 @@ fn incorrect_inputs_for_each_action_leave_the_document_alone() {
             }
             "add_effect" | "replace_effect" => ("effect", json!("Unknown")),
             "set_effect" => ("knobs", json!({"Ratio":"900:1"})),
+            "add_eq_band" => ("knobs", json!({"Type":"Comb"})),
+            "set_threshold_from_sound" => ("band", json!(9)),
             "move_effect" => ("position", json!(0)),
             "remove_effect" => ("slot", json!("s999")),
             "set_parameter" => ("value", json!(5)),
@@ -917,6 +936,12 @@ fn everyday_phrases_find_an_action_in_the_first_three() {
         ("send some guitar to the reverb", "add_send"),
         ("insert an echo", "add_effect"),
         ("lower the compressor threshold", "set_effect"),
+        ("filter out the hum", "add_eq_band"),
+        ("cut a resonance at 3 kHz", "add_eq_band"),
+        (
+            "learn the threshold of a dynamic band",
+            "set_threshold_from_sound",
+        ),
         ("simplify the automation", "thin_automation"),
         ("write a snare pattern", "add_notes"),
         ("take it up an octave", "transpose"),
@@ -3428,7 +3453,8 @@ fn every_builtin_knob_and_choice_is_addressable_by_its_display_name() {
                     let answer = perform(&mut desk, &mut rig, &request(json!([edit]))).unwrap();
                     let set = &answer["done"][0]["knobs"][slot.as_str().unwrap()][key];
                     assert_eq!(set["text"], *label, "{name} {key}");
-                    assert_eq!(set["fixed"], i as f64, "{name} {key}");
+                    let fixed = &set["fixed"];
+                    assert!(*fixed == i as f64 || fixed == label, "{name} {key}");
                 }
             }
             let v = knob["choices"]
@@ -3451,11 +3477,10 @@ fn every_builtin_knob_and_choice_is_addressable_by_its_display_name() {
         .unwrap();
         let updated = read(&mut desk, &mut rig, query);
         for knob in updated["items"].as_array().unwrap() {
-            assert_eq!(
-                knob["fixed"].as_f64(),
-                knob["range"][1].as_f64(),
-                "{name} {knob}"
-            );
+            let last = knob["choices"].as_array().and_then(|v| v.last());
+            let is_last = Some(&knob["text"]) == last;
+            let is_most = knob["fixed"].as_f64() == knob["range"][1].as_f64();
+            assert!(is_last || is_most, "{name} {knob}");
         }
     }
 }

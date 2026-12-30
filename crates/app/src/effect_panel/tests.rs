@@ -408,9 +408,7 @@ fn click_through_and_project_space_except_during_entry(cx: &mut TestAppContext) 
 #[cfg(feature = "drive")]
 #[gpui::test]
 fn every_parameter_has_a_label_and_separate_space_at_minimum_size(cx: &mut TestAppContext) {
-    for &effect in Effect::ALL {
-        let (_, cx) = cx.add_window_view(|_, cx| capture::example(effect, cx));
-        cx.simulate_resize(MIN_WINDOW);
+    let shown = |effect: Effect, cx: &mut VisualTestContext| {
         let controls = cx.update(|w, cx| {
             cx.set_global(widgets::Registry::default());
             w.refresh();
@@ -420,27 +418,49 @@ fn every_parameter_has_a_label_and_separate_space_at_minimum_size(cx: &mut TestA
         let frame = cx.debug_bounds("effect-1").unwrap();
         let screen = Rect::new(Pos::default(), MIN_WINDOW);
         assert_eq!(screen.intersect(&frame), frame);
-        let mut seen = vec![];
-        for param in effect.parameters() {
-            let id = format!("knob-{}", param.id);
-            let control = controls
-                .iter()
-                .find(|c| c.id.as_ref() == id)
-                .unwrap_or_else(|| panic!("{effect:?} missing {id}"));
-            assert_eq!(control.text.as_ref(), param.name);
+        let mut seen: Vec<(u16, Rect)> = vec![];
+        for control in controls {
+            let id = control.id.strip_prefix("knob-");
+            let Some(id) = id.and_then(|id| id.parse().ok()) else {
+                continue;
+            };
+            assert_eq!(control.text, effect.parameter(id).unwrap().name);
             let b = control.bounds;
             assert_eq!(b.intersect(&frame), b);
             assert!(
                 b.size.width >= px(70.) && b.size.height >= px(20.),
-                "{effect:?} {id} {b:?}"
+                "{id} {b:?}"
             );
             for (other, bounds) in &seen {
-                assert!(
-                    b.intersect(bounds).is_empty(),
-                    "{effect:?} {id} intersects {other}"
-                );
+                assert!(b.intersect(bounds).is_empty(), "{id} intersects {other}");
             }
             seen.push((id, b));
+        }
+        seen
+    };
+    for &effect in Effect::ALL {
+        let (view, cx) = cx.add_window_view(|_, cx| capture::example(effect, cx));
+        cx.simulate_resize(MIN_WINDOW);
+        let mut ids = BTreeSet::new();
+        let mut look = |cx: &mut VisualTestContext| {
+            ids.extend(shown(effect, cx).into_iter().map(|(id, _)| id));
+        };
+        look(cx);
+        if effect == Effect::Eq {
+            // The knobs that a band has only as this type, and only while it is chosen.
+            for kind in [0., 3.] {
+                let kinds = (1..=8).map(|band| (moss_effects::EqBand::of(band).kind, kind));
+                let kinds: BTreeMap<u16, f64> = kinds.collect();
+                view.update(cx, |v, cx| v.set_values(1, &kinds, cx));
+                for band in 1..=8 {
+                    let at = center(cx, format!("band-{band}").leak()) - point(px(300.), px(0.));
+                    cx.simulate_click(at, Modifiers::none());
+                    look(cx);
+                }
+            }
+        }
+        for param in effect.parameters() {
+            assert!(ids.contains(&param.id), "{effect:?} {param:?}");
         }
     }
 }
@@ -484,6 +504,49 @@ fn cut_slope_accepts_double_click_after_opening_its_menu(cx: &mut TestAppContext
     cx.simulate_keystrokes("enter");
     assert_eq!(events.try_recv().unwrap(), turn(102, 2., true));
     assert!(events.try_recv().is_err());
+}
+
+#[gpui::test]
+fn a_touched_band_shows_the_knobs_of_its_type(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx, Effect::Eq);
+    let is_shown = |cx: &mut VisualTestContext, id| cx.debug_bounds(id).is_some();
+    assert!(is_shown(cx, "knob-305") && !is_shown(cx, "knob-505"));
+    click(cx, "knob-501");
+    assert!(is_shown(cx, "knob-505") && !is_shown(cx, "knob-305"));
+    assert!(is_shown(cx, "knob-502") && is_shown(cx, "knob-508"));
+
+    let mut events = cx.events(&view);
+    click(cx, "knob-505");
+    click(cx, "option-3");
+    assert_eq!(events.try_recv().unwrap(), turn(505, 3., true));
+    // A cut has a slope instead of a gain, and does not follow the sound.
+    let cut = BTreeMap::from([(505, 3.)]);
+    view.update(cx, |v, cx| v.set_values(7, &cut, cx));
+    cx.run_until_parked();
+    assert!(is_shown(cx, "knob-506") && !is_shown(cx, "knob-502"));
+    assert!(!is_shown(cx, "knob-508") && is_shown(cx, "knob-507"));
+
+    // Its point has no gain either, and turns the Q.
+    let mut events = cx.events(&view);
+    let start = center(cx, "point-500");
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    let up = start - point(px(0.), px(20.));
+    cx.simulate_mouse_move(up, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(up, MouseButton::Left, Modifiers::none());
+    let mut last = None;
+    while let Ok(event) = events.try_recv() {
+        last = Some(event);
+    }
+    let Some(PanelEvent::Turn {
+        knobs, finished, ..
+    }) = last
+    else {
+        panic!("{last:?}");
+    };
+    assert!(finished);
+    let q = knobs.iter().find(|knob| knob.0 == 503).unwrap().1;
+    assert!(q > 1.5, "{q}");
+    assert!(knobs.iter().all(|knob| knob.0 != 502));
 }
 
 fn sampler_panel(cx: &mut TestAppContext, start: u64) -> (Entity<Panels>, &mut VisualTestContext) {
@@ -1937,46 +2000,48 @@ fn selecting_another_sample_cancels_the_hidden_cut(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn horizontal_band_drag_holds_resonance_from_press(cx: &mut TestAppContext) {
+fn a_horizontal_band_drag_leaves_a_collaborators_q_alone(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx, Effect::Eq);
     let mut events = cx.events(&view);
-    let start = center(cx, "point-100");
+    let notch = f64::from(moss_effects::EqType::Notch as u8);
+    let cut = f64::from(moss_effects::EqType::HighCut as u8);
+    let usual = moss_effects::EqType::HighCut.usual_q();
+    view.update(cx, |v, cx| {
+        v.set_values(7, &[(301, 1000.), (305, notch), (303, 10.)].into(), cx);
+    });
+    let start = center(cx, "point-300");
+    let middle = start + point(px(15.), px(0.));
     let end = start + point(px(30.), px(0.));
     let none = Modifiers::none();
     cx.simulate_mouse_down(start, MouseButton::Left, none);
+    cx.simulate_mouse_move(middle, MouseButton::Left, none);
+    let frequency = |event, finished| {
+        let PanelEvent::Turn {
+            knobs,
+            finished: done,
+            ..
+        } = event
+        else {
+            panic!("expected a turn");
+        };
+        assert_eq!(done, finished);
+        assert!(matches!(knobs.as_slice(), [(301, _)]), "{knobs:?}");
+        knobs[0].1
+    };
+    let first = frequency(events.try_recv().unwrap(), false);
     view.update(cx, |v, cx| {
-        let panel = &v.get(7).unwrap().panel;
-        let before = panel.read(cx).value(103, cx);
-        v.set_values(7, &[(100, 1.), (103, 1.5)].into(), cx);
-        let panel = v.get(7).unwrap().panel.read(cx);
-        assert_eq!((panel.value(100, cx), panel.value(103, cx)), (0., before));
+        v.set_values(7, &[(305, cut), (303, usual)].into(), cx);
     });
     cx.simulate_mouse_move(end, MouseButton::Left, none);
-    let PanelEvent::Turn {
-        knobs,
-        finished: false,
-        ..
-    } = events.try_recv().unwrap()
-    else {
-        panic!()
-    };
-    assert_eq!(
-        knobs.iter().map(|p| p.0).collect::<Vec<_>>(),
-        [100, 101, 103]
-    );
-    view.update(cx, |v, cx| {
-        v.set_values(7, &BTreeMap::from([(103, 1.5)]), cx);
-        assert_eq!(v.get(7).unwrap().panel.read(cx).value(103, cx), knobs[2].1);
-    });
+    let second = frequency(events.try_recv().unwrap(), false);
+    assert!(second > first && first > 1000.);
     cx.simulate_mouse_up(end, MouseButton::Left, none);
-    assert_eq!(
-        events.try_recv().unwrap(),
-        PanelEvent::Turn {
-            slot: 7,
-            knobs,
-            finished: true
-        }
-    );
+    assert_eq!(frequency(events.try_recv().unwrap(), true), second);
+    cx.read(|cx| {
+        let panel = view.read(cx).get(7).unwrap().panel.read(cx);
+        assert_eq!(panel.value(305, cx), cut);
+        assert_eq!(panel.value(303, cx), usual);
+    });
     assert!(events.try_recv().is_err());
 }
 
@@ -2094,7 +2159,7 @@ fn sampler_knobs_precede_their_envelopes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn vertical_band_drag_holds_enable_and_frequency_but_leaves_q_free(cx: &mut TestAppContext) {
+fn a_vertical_band_drag_keeps_turning_gain_when_it_comes_back(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx, Effect::Eq);
     let mut events = cx.events(&view);
     view.update(cx, |v, cx| {
@@ -2108,6 +2173,7 @@ fn vertical_band_drag_holds_enable_and_frequency_but_leaves_q_free(cx: &mut Test
         v.set_values(7, &[(400, 0.), (401, 300.), (403, 1.5)].into(), cx);
         let panel = v.get(7).unwrap().panel.read(cx);
         assert_eq!(panel.value(400, cx), 1.);
+        assert_eq!(panel.value(401, cx), 300.);
         assert_eq!(panel.value(403, cx), 1.5);
     });
     cx.simulate_mouse_move(end, MouseButton::Left, none);
@@ -2119,8 +2185,18 @@ fn vertical_band_drag_holds_enable_and_frequency_but_leaves_q_free(cx: &mut Test
     else {
         panic!()
     };
-    assert!(matches!(knobs.as_slice(), [(401, 700.), (402, gain)] if *gain > 0.));
-    cx.simulate_mouse_up(end, MouseButton::Left, none);
+    assert!(matches!(knobs.as_slice(), [(402, gain)] if *gain > 0.));
+    cx.simulate_mouse_move(start, MouseButton::Left, none);
+    let PanelEvent::Turn {
+        knobs,
+        finished: false,
+        ..
+    } = events.try_recv().unwrap()
+    else {
+        panic!()
+    };
+    assert!(matches!(knobs.as_slice(), [(402, gain)] if gain.abs() < 1e-6));
+    cx.simulate_mouse_up(start, MouseButton::Left, none);
     assert_eq!(
         events.try_recv().unwrap(),
         PanelEvent::Turn {

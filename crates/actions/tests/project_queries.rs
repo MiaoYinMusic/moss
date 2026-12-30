@@ -80,15 +80,15 @@ fn random_projects_survive_reading_and_writing_again() {
                 {"do":"write_tempo","changes":[{"at":"1","bpm":123.456,"bend":number()},{"at":"2","bpm":90.+number()}]},
                 {"do":"set_strip","track":"Keys","volume_db":-6.-number(),"pan":pan},
                 {"do":"add_send","track":"Keys","to":"Room","level_db":-9.-number()},
-                {"do":"set_effect","slot":"s1","knobs":{"Low Cut Q":0.5+number()}},
+                {"do":"set_effect","slot":"s1","knobs":{"Band 1 Q":0.5+number()}},
                 {"do":"add_region","track":"Keys","at":"1","length":"1 bar","notes":[["1.2","1/8T",60+i,80]]},
                 {"do":"write_controller","region":"r1","controller":"pedal","from":"1","to":"2","points":[["1",0.499],["1.2",number()],["1.3",0.004]]},
                 {"do":"write_automation","target":{"track":"Keys","control":"volume"},"from":"1","to":"2","line":[-6.051,-number()],"keep_last":true},
                 {"do":"write_automation","target":{"track":"Keys","control":"pan"},"from":"1","to":"2","points":[["1",pan],["2",number()]],"keep_last":true},
-                {"do":"write_automation","target":{"slot":"s1","knob":"Low Cut Slope"},"from":"1","to":"2","line":[0,2],"keep_last":true},
-                {"do":"write_automation","target":{"slot":"s1","knob":"Low Cut Slope"},"from":"1.2","to":"1.3","hold":1},
+                {"do":"write_automation","target":{"slot":"s1","knob":"Band 1 Slope"},"from":"1","to":"2","line":["12 dB/oct","48 dB/oct"],"keep_last":true},
+                {"do":"write_automation","target":{"slot":"s1","knob":"Band 1 Slope"},"from":"1.2","to":"1.3","hold":"24 dB/oct"},
                 {"do":"write_automation","target":{"slot":"s1","knob":"Output Gain"},"from":"1","to":"2","line":[0.00045,-number()],"keep_last":true},
-                {"do":"write_automation","target":{"slot":"s1","knob":"Low Cut Q"},"from":"1","to":"2","line":[0.707,0.2+number()],"keep_last":true}
+                {"do":"write_automation","target":{"slot":"s1","knob":"Band 1 Q"},"from":"1","to":"2","line":[0.707,0.2+number()],"keep_last":true}
             ]),
         );
         let tempo = read(&mut d, &mut s, json!({"kind":"tempo"}));
@@ -98,7 +98,7 @@ fn random_projects_survive_reading_and_writing_again() {
             .as_array()
             .unwrap()
             .iter()
-            .find(|k| k["name"] == "Low Cut Q")
+            .find(|k| k["name"] == "Band 1 Q")
             .unwrap();
         let region = read(&mut d, &mut s, json!({"kind":"region","region":"r1"}));
         let cc = region["controller_events"].as_array().unwrap();
@@ -110,7 +110,7 @@ fn random_projects_survive_reading_and_writing_again() {
             json!({"do":"write_tempo","changes":tempo["items"]}),
             json!({"do":"set_strip","track":"Keys","volume_db":strip["volume_db"],"pan":strip["pan"]}),
             json!({"do":"add_send","track":"Keys","to":"Room","level_db":strip["sends"][0]["level_db"]}),
-            json!({"do":"set_effect","slot":"s1","knobs":{"Low Cut Q":q["fixed"]}}),
+            json!({"do":"set_effect","slot":"s1","knobs":{"Band 1 Q":q["fixed"]}}),
             json!({"do":"add_region","track":"Keys","at":region["at"],"length":region["length"],"notes":region["events"]}),
             json!({"do":"write_controller","region":"r1","controller":cc[0][1],"from":"1","to":"2","points":points}),
         ];

@@ -110,8 +110,11 @@ crates/app/src/start_window.rs "Untitled {number}"
 
 # Units.
 crates/effects/src/parameter.rs "12 dB/oct"
+crates/effects/src/parameter.rs "18 dB/oct"
 crates/effects/src/parameter.rs "24 dB/oct"
+crates/effects/src/parameter.rs "36 dB/oct"
 crates/effects/src/parameter.rs "48 dB/oct"
+crates/effects/src/parameter.rs "6 dB/oct"
 crates/effects/src/parameter.rs "RMS"
 crates/sound-kit/src/lib.rs " Hz"
 crates/sound-kit/src/lib.rs " beats"

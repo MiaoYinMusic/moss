@@ -410,21 +410,23 @@ fn inspect_strip(
             let item = items.next().unwrap();
             assert_eq!(tick(&item["at"], bars), pt.tick);
             assert!(item["target"].is_object());
-            let value = item["value"].as_f64().unwrap();
+            let number = || item["value"].as_f64().unwrap();
             let raw = item["exact"]["raw"].as_f64();
             match lane {
                 moss_project_model::Automated::Pan(_) => {
-                    assert_eq!(raw.unwrap_or(value / 100.), pt.value)
+                    assert_eq!(raw.unwrap_or_else(|| number() / 100.), pt.value)
                 }
                 moss_project_model::Automated::Knob(slot, k) => {
                     let knob =
                         moss_project_session::built_in_parameter(p.slot(slot).unwrap(), k).unwrap();
+                    let choice = item["value"].as_str();
+                    let value = choice.map_or_else(number, |text| knob.parse(text).unwrap());
                     assert_eq!(raw.unwrap_or_else(|| knob.to_unit(value)), pt.value);
                     if raw.is_some() {
                         assert_eq!(value, knob.from_unit(pt.value));
                     }
                 }
-                _ => assert_eq!(value, pt.value),
+                _ => assert_eq!(number(), pt.value),
             }
         }
     }
@@ -655,6 +657,10 @@ fn check_values(bars: &Bars, before: &Value, after: &Value, a: &Value, result: &
                 .unwrap_or_else(|| panic!("missing automation for {a}"));
             let expected = if let Some(v) = a["hold"].as_bool() {
                 f64::from(v)
+            } else if a["line"][0].is_string() {
+                // A choice of a knob, as in "Low Cut".
+                assert_eq!(first["text"], a["line"][0], "{a}");
+                return;
             } else {
                 a["line"][0]
                     .as_f64()
@@ -1020,6 +1026,7 @@ fn setup(r: &mut Random) -> Value {
         {"do":"add_track","kind":"bus","name":"Room"},
         {"do":"add_effect","track":"keys","effect":"Chord"},
         {"do":"add_effect","track":"bass","effect":"Gain"},
+        {"do":"add_effect","track":"Room","effect":"EQ"},
         phrase(&json!("keys"),"1",r), phrase(&json!("bass"),"1.1.1.20",r),
         phrase(&json!("keys"),"2",r),
         {"do":"add_section","name":"A","length":"2 bars"},
@@ -1088,6 +1095,12 @@ fn generate(op: &str, v: &Value, r: &mut Random, p: &Project) -> Value {
         "set_group" => json!({"do":op,"group":group,"name":name,"colour":colour,"tracks":[mic,t]}),
         "remove_group" => json!({"do":op,"group":group}),
         "add_effect" => json!({"do":op,"track":bass["id"],"effect":"Compressor"}),
+        "add_eq_band" => {
+            let eq = by(&named(v, "Room")["plug_ins"], "name", &json!("EQ"));
+            let kind = r.pick(&["Bell", "Notch", "Low Cut", "High Shelf"]);
+            let hertz = 50 + r.next(9000);
+            json!({"do":op,"slot":eq["id"],"knobs":{"Type":kind,"Frequency":hertz}})
+        }
         "set_effect" => {
             json!({"do":op,"slot":effect["id"],"knobs":{"Threshold":-1-r.next(44) as i32}})
         }
@@ -1115,11 +1128,12 @@ fn generate(op: &str, v: &Value, r: &mut Random, p: &Project) -> Value {
             let knobs = list(&slot["knobs"]);
             assert!(!knobs.is_empty(), "{op}: {slot}");
             let knob = r.pick(knobs);
-            automate(
-                json!({"slot":slot["id"],"knob":knob["name"]}),
-                knob["range"][0].clone(),
-                knob["range"][1].clone(),
-            )
+            let ends = knob["choices"].as_array().map_or_else(
+                || [knob["range"][0].clone(), knob["range"][1].clone()],
+                |items| [0, items.len() - 1].map(|i| items[i].clone()),
+            );
+            let [first, last] = ends;
+            automate(json!({"slot":slot["id"],"knob":knob["name"]}), first, last)
         }
         "thin_automation" | "delete_automation" => {
             let points: Vec<_> = tracks(v).iter().flat_map(|t| list(&t["points"])).collect();
@@ -1326,8 +1340,10 @@ fn round(seed: u64) -> Counts {
         &mut s,
         json!([{"do":"solo_tracks","tracks":[mic],"on":true}]),
     );
-    let rename = generate("rename", &p.view, &mut r, s.project());
-    p.send(&mut s, rename);
+    for op in ["add_eq_band", "rename"] {
+        let action = generate(op, &p.view, &mut r, s.project());
+        p.send(&mut s, action);
+    }
     p.counts
 }
 
@@ -1429,6 +1445,7 @@ fn random_requests() {
                 | "export"
                 | "measure"
                 | "save_template"
+                | "set_threshold_from_sound"
         ) {
             continue;
         }

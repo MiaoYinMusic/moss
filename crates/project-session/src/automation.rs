@@ -18,6 +18,7 @@ use moss_effects::Kind;
 use moss_plugin_host::ParameterInfo;
 
 use crate::effects::{modulations, parameter, parameters, set, standing_at};
+use crate::eq_bands::write_knobs;
 use crate::state::Core;
 use crate::wave_synth::{self, Part, pair};
 use crate::{Session, SessionError};
@@ -411,7 +412,7 @@ fn commit(
         if let Some((slot, knobs)) = knobs
             && fixed.is_empty()
         {
-            return core.editor.turn_knobs(slot, knobs);
+            return write_knobs(&mut core.editor, slot, knobs);
         }
         match fixed.as_slice() {
             [] => return Ok(()),
@@ -425,7 +426,7 @@ fn commit(
     let first = fixed.first().map(|(of, _)| *of);
     let change = |editor: &mut Editor| {
         if let Some((slot, knobs)) = knobs {
-            editor.turn_knobs(slot, knobs)?;
+            write_knobs(editor, slot, knobs)?;
         }
         for (of, value) in fixed {
             set(editor, of, value)?;
