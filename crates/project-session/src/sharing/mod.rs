@@ -242,7 +242,8 @@ impl Sharing {
         }
         let invite = core.editor.folder().map(|folder| &folder.local().invite);
         let Some(Some(text)) = invite else { return };
-        self.is_arriving = core.editor.seen() == 0;
+        // One of my own can have no number either, when it has just gone to this server.
+        self.is_arriving = core.editor.seen() == 0 && core.editor.project().track_count() == 0;
         match invite::read(text) {
             Ok(invite) => match core.profile.connection(&invite) {
                 Some(true) => {

@@ -245,7 +245,14 @@ fn a_recording_goes_on_in_an_alternative_that_somebody_deletes() {
     assert!(why.to_string().contains("recording"), "{why}");
     sing(&mut a, &mut b, 40);
     b.stop();
-    b.until("the take is there", |s| s.project().clips().len() == 1);
+    // The microphone goes on until the end of the take has come.
+    for () in crate::support::attempts() {
+        if !b.has_pending_recording() {
+            break;
+        }
+        sing(&mut a, &mut b, 1);
+    }
+    assert_eq!(b.project().clips().len(), 1);
     agree([&mut a, &mut b]);
     assert_eq!(a.project().clips().len(), 0);
     a.restore_alternative(slow).unwrap();
@@ -533,6 +540,18 @@ fn nobody_makes_an_alternative_before_the_whole_song_is_here() {
     b.new_alternative("Short").unwrap();
     b.stop_sharing().unwrap();
     b.new_alternative("Mine").unwrap();
+}
+
+/// Without a number, a song can also be one that has just gone to another server.
+#[test]
+fn a_song_that_no_server_has_answered_for_is_not_on_its_way() {
+    let mut a = Rig::new("Anna");
+    add_track(&mut a, "Voice");
+    a.share().unwrap();
+    a.core.editor.leave_server().unwrap();
+    a.open();
+    assert_eq!(a.editor().seen(), 0);
+    make(&mut a, "Slow");
 }
 
 /// Anna is in “Slow”, and Ben edits it with a Moss that does not exist yet.
