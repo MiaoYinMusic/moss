@@ -1544,10 +1544,9 @@ fn go_on_together(ben: &mut Rig, carla: &mut Rig, bpm: Bpm, leader: PersonId, ca
     let mut steps_together = 0;
     crate::support::until([ben, carla], case, |rigs| {
         let now = [rigs[0].playhead(), rigs[1].playhead()];
-        assert!(
-            now[0] >= last[0] && now[1] >= last[1],
-            "{case}: {last:?}, {now:?}"
-        );
+        // Where the clock hands over, a place can be rounded in another way.
+        let goes_on = |nth: usize| now[nth] >= last[nth] - 1.;
+        assert!(goes_on(0) && goes_on(1), "{case}: {last:?}, {now:?}");
         last = now;
         assert_eq!(rigs[1].follow_state().leader, Some(leader), "{case}");
         let is_near = now[0] > 0. && (now[0] - now[1]).abs() < BEAT as f64 / 4.0;
