@@ -836,12 +836,8 @@ fn a_limiter_tells_how_loud_the_song_is() {
     assert!((-6.0..=-5.6).contains(&found), "{found}");
     render(&mut *p, &quarter(3.));
     let found = c.loudness().unwrap();
-    near(
-        20. * f64::from(found.true_peak).log10(),
-        -1.17,
-        0.02,
-        "true peak",
-    );
+    let shown = 20. * f64::from(found.true_peak).log10();
+    near(shown, -1., 0.001, "true peak at the ceiling");
     near(found.reduction.into(), 4.2, 0.4, "reduction");
     // By hand, and when the song begins to play. What is heard now goes on.
     render(&mut *p, &parts(&[(2., -30.)]));

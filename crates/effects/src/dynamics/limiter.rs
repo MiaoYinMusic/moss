@@ -386,7 +386,8 @@ impl Dsp for Limiter {
         }
         let limit = f64::from(limit);
         let out = out.map(|v| v.clamp(-limit, limit));
-        self.meter.add(out, found.min(safe), self.gain);
+        // A true peak lies between what the detector finds of it and the ceiling.
+        self.meter.add(out, found.min(ceiling), self.gain);
         out
     }
 
