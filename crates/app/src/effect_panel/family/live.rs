@@ -239,7 +239,12 @@ impl Live {
         news: &News,
         cx: &mut Context<Self>,
     ) -> (bool, Wants) {
-        let mut moved = false;
+        // The chord of a key that is gone from the song is not heard any more. Every parameter
+        // stays, also one that these news leave out.
+        let before = self.heard.len();
+        let values = &self.values;
+        (self.heard).retain(|id, _| values.contains_key(id) || news.heard.contains_key(id));
+        let mut moved = self.heard.len() != before;
         for (&id, &value) in news.heard {
             moved |= self.heard.insert(id, value) != Some(value);
         }
@@ -472,6 +477,20 @@ mod tests {
         assert_eq!(drawn(cx).1.len(), 1);
         cx.update(|w, cx| panel.update(cx, |p, cx| p.search(w, cx)));
         assert!(drawn(cx).1.is_empty());
+    }
+
+    #[gpui::test]
+    fn a_chord_that_is_gone_from_the_song_is_not_shown_any_more(cx: &mut TestAppContext) {
+        let live = reverb(cx, [100., 2.4]);
+        live.update(cx, |live, cx| {
+            let mut heard = BTreeMap::from([(2, 3.5), (3160, 5.)]);
+            live.hear(&news(&heard), cx);
+            assert_eq!(live.shown().heard[&3160], 5.);
+            heard.remove(&3160);
+            let (is_noted, _) = live.hear(&news(&heard), cx);
+            assert!(is_noted, "the window draws it again");
+            assert_eq!(*live.shown().heard, BTreeMap::from([(1, 100.), (2, 3.5)]));
+        });
     }
 
     #[gpui::test]
