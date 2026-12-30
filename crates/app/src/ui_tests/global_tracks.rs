@@ -559,32 +559,52 @@ fn the_commands_for_markers_find_the_one_at_the_playhead(cx: &mut TestAppContext
     assert_eq!(rig.playhead(), 0.0);
 }
 
-/// What the keyboard of a Linux desktop sends for Shift+' has no Shift.
-#[cfg(target_os = "linux")]
+/// What a keyboard sends for Shift+' has no Shift. With Option, the key of a Mac types Æ, but GPUI
+/// still names the sign.
+#[cfg(not(windows))]
 #[gpui::test]
 fn a_marker_is_renamed_and_made_with_shift(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
-    let quote = |modifiers| gpui::KeyDownEvent {
+    let quote = |modifiers, typed: &str| gpui::KeyDownEvent {
         keystroke: gpui::Keystroke {
             modifiers,
             key: "\"".into(),
-            key_char: Some("\"".into()),
+            key_char: Some(typed.into()),
         },
         is_held: false,
         prefer_character_input: false,
     };
+    let with_alt = if cfg!(target_os = "macos") {
+        "Æ"
+    } else {
+        "\""
+    };
+    let none = Modifiers::default();
     rig.keys("cmd-a");
     rig.frames();
-    rig.cx.simulate_event(quote(Modifiers::alt()));
+    rig.cx.simulate_event(quote(ALT, with_alt));
     rig.tick();
     assert_eq!(rig.named_markers().len(), 1);
     let start = rig.named_markers()[0].0;
     rig.go_to(start);
-    rig.cx.simulate_event(quote(Modifiers::default()));
+
+    // Musical Typing has a note there.
+    rig.keys("cmd-k");
+    rig.cx.simulate_event(quote(none, "\""));
     rig.frames();
+    assert!(rig.timeline(|t| t.dialog.is_none()));
+    rig.keys("cmd-k");
+
+    rig.cx.simulate_event(quote(none, "\""));
+    rig.frames();
+    assert!(rig.timeline(|t| t.dialog.is_some()));
+    // A text field gets the signs themselves.
     rig.keys("cmd-a");
+    rig.cx.simulate_event(quote(none, "\""));
+    rig.cx.simulate_event(quote(ALT, with_alt));
     rig.enter_text("Intro");
-    assert_eq!(rig.named_markers()[0].1, "Intro");
+    let named = [(start, format!("\"{with_alt}Intro"))];
+    assert_eq!(rig.named_markers(), named);
 }
 
 #[gpui::test]
