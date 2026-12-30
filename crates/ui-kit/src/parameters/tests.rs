@@ -86,6 +86,8 @@ fn times_round_to_the_precision_of_the_unit_on_screen() {
 
 #[test]
 fn typed_times_accept_optional_units_and_require_a_finite_number() {
+    let time = range(1, "Time", Milliseconds, -2000., 0., 2000., 0.);
+    let read = |input| text::typed(&time, input);
     for (input, time) in [
         ("250", 250.),
         ("250 ms", 250.),
@@ -94,10 +96,10 @@ fn typed_times_accept_optional_units_and_require_a_finite_number() {
         ("1.5s", 1500.),
         ("−1.5S", -1500.),
     ] {
-        assert_eq!(read_ms(input), Some(time));
+        assert_eq!(read(input), Some(time));
     }
     for input in ["", "s", "1.5 h", "NaN", "-Inf", "Infinity ms", "1e308 s"] {
-        assert_eq!(read_ms(input), None);
+        assert_eq!(read(input), None);
     }
 }
 

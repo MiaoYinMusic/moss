@@ -151,6 +151,9 @@ fn a_row_of_tabs_is_one_stop(cx: &mut TestAppContext) {
     assert!(key(&p, cx, "right"));
     cx.read(|cx| assert_eq!(p.read(cx).value(2040), 1.));
     cx.update(|w, _| assert!(row.is_focused(w)));
+    // A press on the lit one does nothing either.
+    assert!(key(&p, cx, "enter"));
+    cx.read(|cx| assert!(!p.read(cx).has_menu()));
     let next = tab(&p, cx);
     assert_ne!(row, next);
     assert!(key(&p, cx, "end"));
@@ -537,6 +540,34 @@ fn escape_lets_go_of_both_axes_of_a_grip(cx: &mut TestAppContext) {
     assert_eq!(events.try_recv().unwrap(), Edit::LetGo(vec![2007, 2008]));
     cx.simulate_mouse_up(at, MouseButton::Left, none);
     assert!(events.try_recv().is_err());
+}
+
+#[gpui::test]
+fn a_key_turns_nothing_while_a_hand_pulls(cx: &mut TestAppContext) {
+    let (p, cx) = setup(cx);
+    tab(&p, cx);
+    let mut events = cx.events::<Edit, _>(&p);
+    let at = center(cx, "envelope-2006-decay");
+    let none = Modifiers::none();
+    cx.simulate_mouse_down(at, MouseButton::Left, none);
+    while cx.update(|w, cx| p.read(cx).focused(w)) != Some(2040) {
+        tab(&p, cx);
+    }
+    for stroke in ["right", "end", "alt-backspace", "enter"] {
+        assert!(key(&p, cx, stroke), "{stroke}");
+    }
+    assert!(events.try_recv().is_err());
+    cx.simulate_mouse_up(at, MouseButton::Left, none);
+}
+
+#[gpui::test]
+fn option_delete_writes_the_usual_value_over_a_curve_too(cx: &mut TestAppContext) {
+    let (_, p, cx) = panel(cx, false);
+    tab(&p, cx);
+    let mut events = cx.events::<Edit, _>(&p);
+    cx.read(|cx| assert_eq!(p.read(cx).value(1), 50.));
+    assert!(key(&p, cx, "alt-backspace"));
+    assert_eq!(events.try_recv().unwrap(), Edit::Reset(vec![1]));
 }
 
 #[gpui::test]

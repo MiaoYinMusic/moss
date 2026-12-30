@@ -64,6 +64,8 @@ pub(super) struct Stops {
     drawing: RefCell<BTreeMap<Stop, Rc<Cell<bool>>>>,
     drawn: RefCell<BTreeMap<Stop, Rc<Cell<bool>>>>,
     pub(super) before: Option<FocusHandle>,
+    /// The choices that are drawn as a row, with each item in sight.
+    pub(super) rows: RefCell<BTreeSet<u16>>,
 }
 
 impl Stops {
@@ -77,6 +79,7 @@ impl Stops {
             drawing: RefCell::default(),
             drawn: RefCell::default(),
             before: None,
+            rows: RefCell::default(),
         }
     }
 
@@ -209,6 +212,11 @@ impl Parameters {
         }
     }
 
+    /// The knob or field that has the keys.
+    pub fn focused(&self, w: &Window) -> Option<u16> {
+        self.stops.knob(w)
+    }
+
     /// Whether a parameter or a custom stop has the keys.
     pub fn has_focus(&self, w: &Window) -> bool {
         self.stops.knob(w).is_some()
@@ -297,15 +305,14 @@ impl Parameters {
         if self.edit.as_ref().is_some_and(|edit| edit.id == id) {
             return false;
         }
-        if self
-            .drag
-            .as_ref()
-            .is_some_and(|drag| drag.id == id || drag.holds(id))
-        {
+        // One hand at a time: what it pulls could still move this one, too.
+        if self.drag.is_some() {
             return true;
         }
         let p = self.parameter(id);
         match press {
+            // The lit one of a row has the focus, and a press on it does nothing.
+            Press::Click if self.stops.rows.borrow().contains(&id) => {}
             Press::Click => match p.kind {
                 Kind::Switch => self.turn_once(id, 1. - self.value(id), cx),
                 Kind::Choice(_) | Kind::List { .. } => {
@@ -314,11 +321,8 @@ impl Parameters {
                 }
                 Kind::Range { .. } => self.type_value(id, w, cx),
             },
-            Press::Usual => {
-                if self.value(id) != self.rounded(id, p.default) {
-                    self.reset(vec![id], cx);
-                }
-            }
+            // Also where the knob stands there already, because a curve can play something else.
+            Press::Usual => self.reset(vec![id], cx),
             Press::End(end) => {
                 let value = if end * self.direction(id) < 0 { 0. } else { 1. };
                 let next = p.items().map_or_else(

@@ -34,15 +34,6 @@ pub(super) fn item_of(p: &Parameter, item: &'static str) -> &'static str {
 
 /// What somebody types for a value, in English or as `value_of` says it.
 pub(super) fn typed(p: &Parameter, text: &str) -> Option<f64> {
-    if matches!(
-        p.kind,
-        Kind::Range {
-            unit: Unit::Milliseconds,
-            ..
-        }
-    ) {
-        return read_ms(text).map(|value| p.clamp(value));
-    }
     let shown = || (p.items()?.iter()).position(|item| item_of(p, item) == text);
     p.parse(text).or_else(|| Some(shown()? as f64))
 }
@@ -64,18 +55,4 @@ pub fn ms(ms: f64) -> String {
     } else {
         crate::t!("{length} ms", length)
     }
-}
-
-/// Read a finite time in milliseconds, with an optional unit.
-pub fn read_ms(text: &str) -> Option<f64> {
-    let text = text.trim().to_ascii_lowercase().replace('−', "-");
-    let (number, scale) = if let Some(number) = text.strip_suffix("ms") {
-        (number, 1.)
-    } else if let Some(number) = text.strip_suffix('s') {
-        (number, 1000.)
-    } else {
-        (text.as_str(), 1.)
-    };
-    let value = number.trim_end().parse::<f64>().ok()? * scale;
-    value.is_finite().then_some(value)
 }

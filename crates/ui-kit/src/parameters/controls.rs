@@ -492,6 +492,7 @@ impl Parameters {
     /// Panics if the ID is unknown or does not name a choice.
     pub fn each_item(&self, frame: Div, id: u16, face: impl Fn(&'static str, bool) -> Div) -> Div {
         let items = self.parameter(id).items().expect("tabs need a choice");
+        self.stops.rows.borrow_mut().insert(id);
         frame.children(items.iter().enumerate().map(|(i, &label)| {
             let on = self.value(id) == i as f64;
             self.target(face(words::text("", label), on), Target::Tab(id, i))

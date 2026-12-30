@@ -28,7 +28,7 @@ impl Note {
 }
 
 impl Parameters {
-    /// Returns true when a note changes what the window shows or reads.
+    /// Returns true when the controls look different with them.
     pub fn set_notes(&mut self, notes: BTreeMap<u16, Note>) -> bool {
         let empty = Note::default();
         let changed = self.notes.keys().chain(notes.keys()).any(|id| {
