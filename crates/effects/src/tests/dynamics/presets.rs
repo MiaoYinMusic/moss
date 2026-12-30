@@ -479,7 +479,11 @@ fn a_preset_of_a_gain_does_what_its_name_says() {
             "Headroom" => is(all, -6.),
             "Wider" => is(side, 3.),
             "Narrower" => is(side, -6.),
-            "Voice Down" => is(side - mid, 4.),
+            // The voice is quieter against the sides, and by itself.
+            "Voice Down" => {
+                is(mid, -3.);
+                is(side, 3.);
+            }
             "Middle Only" => assert!(side < -100.),
             "Sides Only" => assert!(mid < -100.),
             "Left to Both" | "Right to Both" => {
@@ -501,6 +505,7 @@ fn a_preset_of_a_gain_does_what_its_name_says() {
         }
         let changes_the_level = [
             "Headroom",
+            "Voice Down",
             "Middle Only",
             "Sides Only",
             "Left to Both",

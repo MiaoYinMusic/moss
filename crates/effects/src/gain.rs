@@ -44,7 +44,7 @@ pub const PRESETS: &[Preset] = {
         Preset {
             name: "Voice Down",
             purpose: "Quieter middle, where the voice is",
-            knobs: &[(GAIN, 3.), (MID, -4.)],
+            knobs: &[(GAIN, 3.), (MID, -6.)],
         },
         Preset {
             name: "Middle Only",
